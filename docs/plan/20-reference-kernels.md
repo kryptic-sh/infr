@@ -22,12 +22,14 @@ This plan makes three changes:
 - new kernels close the places where no fully accurate kernel exists yet.
 
 It replaces plan 10's S10 ("split today's tuned values from the generic
-defaults") and the "Generic default proposed" column of plan 10 §6, which aimed
-at correctness-neutral defaults; this plan aims at the most accurate ones.
+defaults") and plan 10's former §6 table (see git history), which aimed at
+correctness-neutral defaults; this plan aims at the most accurate ones.
 
 Tags: **[R]** read in code or docs, **[I]** inferred, **[U]** unknown until
-measured. S0 and S1 are done (S1 without the `rx7900xtx-radv` dump); nothing
-else here is built.
+measured. S0 (docs) and S1 (the fixtures: `rx7900xtx-radv` and
+`raphael-igpu-radv` dumped from real devices, `tested` on every fixture,
+`crates/infr-vulkan/src/tuning/fixtures.toml`) shipped; nothing else here is
+built.
 
 ## Decisions (owner, 2026-11-29)
 
@@ -348,8 +350,6 @@ on any device; after S6 a tested device changes only where a user setting asks.
 
 | #   | Slice                                                                                                                                                                                                                                | Verification                                                                                                                                  |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| S0  | Docs: this plan; plan 10's S10 row and §6 point here; plan 16 gains the relation and loses the stale bullet; index row                                                                                                               | reads true against the tree                                                                                                                   |
-| S1  | Fixtures: dump `rx7900xtx-radv` and add `raphael-igpu-radv` from real devices; add `tested` to every fixture. Done except the `rx7900xtx-radv` dump (needs the XTX on RADV)                                                          | snapshot tests; existing snapshots byte-unchanged, two new files                                                                              |
 | S2  | `reference_ranking.rs`: f64 host references and every candidate per op (§1.1 to §1.6); figures in `docs/gpu-tolerance.md`, "The reference kernels", per device and driver                                                            | each test seen to fail against a planted worse kernel; run on both GPUs under both AMD drivers and on Intel                                   |
 | S3  | `device.coopmat` (default true, ANDed into `Capabilities::f16_coopmat`); the tier line in `infr tune show`; the warning behind a flag still off                                                                                      | default-and-override test; kernel lists identical on both GPUs; hashes change once (new line), values otherwise identical                     |
 | S4  | Safety parameters derive from what runs: `submit.*` and `queue.family`'s rule read `matrix_units && device.coopmat` and `dot_accelerated && device.i8_dot`                                                                           | the XTX fixture with both off gets the slow-class submit values; no fixture's snapshot changes at defaults                                    |

@@ -5004,10 +5004,19 @@ the laptop; their gate run on the iGPU is the next result to record here.
 
 ### B-INTEL-IGPU-PERF — optimizing for Intel integrated GPUs (2026-11-27)
 
-**Kind:** performance work, in progress. Plan 19's correctness slices are done,
-so nothing blocks it.
+**Kind:** performance work, in progress. The Intel iGPU correctness slices and
+tuning rows (the former plan 19, closed 2026-12-08) are done, so nothing blocks
+it.
 
-Plan 19 S5 covers the tuning rows: existing parameters set to measured values.
+The tuning rows are existing parameters set to measured values; the chunk height
+and split-K were swept on this class and have nothing to tune (split-K's
+`split_k.*` steer only the cooperative-matrix GEMM, which this device lacks; the
+integrated prefill chunk stays at 128 rows, every cell within 0.9% of it). The
+core count of the iGPU stays unknown (the driver reports none, and one PCI id
+ships in 80 and 96 EU parts); only the integrated prefill chunk
+(`integrated_ubatch_rows`) and the submit prior (`submit.prior_gflops`) run on
+the fallback there, and a Linux i915/xe topology query is the one way left to
+read it. The NVIDIA MX550 in the same laptop gets its own run and its own rows.
 This entry is the work beyond that, the kernels and paths themselves, each a
 candidate until measured. The baseline bullet below records what has been
 measured and landed; the other bullets are unmeasured. Each one is held to the
@@ -9851,6 +9860,15 @@ rung, the re-clamp and the backend (`Backend::set_kv_spill_reserve`) all read
 them. GPU tests in `vram_limit_tests` (`overflow_*`,
 `spilled_kv_gives_the_logits_of_a_resident_one`). Left:
 
+- **A decision the orchestrator made, open to the owner's veto, not measured.**
+  Under `kv.overflow`, when no cache format fits beside the weights but the
+  weights fit without it, placement keeps the weights resident and spills the
+  cache, where the decided order streams the weights first. Spilled rows are
+  read over PCIe in proportion to the depth a generation reaches, while streamed
+  weights are read again every token whatever the depth, and the fit before the
+  load already spills such a window on the assumption of resident weights. No
+  run compared the two; the comparison is the measurement to take. Streaming
+  still comes first when the weights do not fit resident at all.
 - **The two sides read "explicit" from different places** (read in code, not
   run). Before the load it is which entry point was called:
   `SeamModel::vulkan_session_on` and the token-count arm of
@@ -11619,16 +11637,35 @@ attention-factor rule (`config::yarn_mscale_ratio`).
 
 ### B-PP-SLOW-RUNS — a run started right after another paged its experts (2026-11-25)
 
-**Kind:** fixed 2026-12-02 — plan 14 is complete (the bounded start-up re-read,
-the placement label, promotion at safe points, and the pager drop that restores
-decode replay). Kept as the record of the mechanism the code comments cite:
-`vram_info` reports `heapBudget - heapUsage`, which keeps counting a process
-that has just exited until the driver releases its buffers, so a first-load read
-within ~150 ms of another infr exiting could page every expert layer for the
-run's whole life or refuse it outright; on a 24 GiB card, paging every layer of
-Qwen3-30B-A3B costs 59% of decode (88.4 against 217.9 t/s), which is why the
-promotion path exists. `amdgpu.lockup_timeout` is 2000 ms by default on the
-compute ring here, which is what `submit.budget_ms`'s 500 ms assumes.
+**Kind:** fixed 2026-12-02 — the former plan 14 (closed 2026-12-08) shipped the
+bounded start-up re-read (`settle_vram_reading`), the placement label, promotion
+at safe points, and the pager drop that restores decode replay. Kept as the
+record of the mechanism the code comments cite: `vram_info` reports
+`heapBudget - heapUsage`, which keeps counting a process that has just exited
+until the driver releases its buffers, so a first-load read within ~150 ms of
+another infr exiting could page every expert layer for the run's whole life or
+refuse it outright; on a 24 GiB card, paging every layer of Qwen3-30B-A3B costs
+59% of decode (88.4 against 217.9 t/s), which is why the promotion path exists.
+`amdgpu.lockup_timeout` is 2000 ms by default on the compute ring here, which is
+what `submit.budget_ms`'s 500 ms assumes.
+
+Left, none measured or built:
+
+- What "held by others" reads on an idle RX 7900 XTX and on the integrated GPU;
+  a driver that holds back a constant share would arm the wait on every paged
+  start there.
+- Whether the context clamp before the load (`kv_fit_ctx`, `vulkan_slot_ctx`) is
+  also hit by the stale read, and whether the dense-streaming automatic tier,
+  which has the same single read, should reuse `settle_vram_reading`.
+- Whether every static execute waits before returning, and how the MTP trunk's
+  backend is scoped (matters only if promotion ever runs inside a long call).
+- **Owner's call:** whether the host tier should be dropped with the pager under
+  an explicit `INFR_DRAM_CACHE`.
+- Declined: whole re-placement (drop KV and weights, load again: seconds of
+  upload, serve loses its KV and prefix cache, a failure midway leaves no
+  model); only a bigger arena (a fully held paged model still runs the paged
+  kernels without decode replay, 88.4 against 217.9 t/s above); budgeting
+  against the heap size instead of the live `VK_EXT_memory_budget` figure.
 
 ### B-MOE-EXPERT-TILE — batched expert GEMMs take only whole 64-column tiles (2026-11-25)
 
@@ -12637,10 +12674,14 @@ DeepSeek's quantized noise. With `ernie4_5` mutated to permute its Q/K rows, the
 F16 story-prompt comparison still passed (probability cosine 0.9992, shared
 top-5 4/5) while the max absolute logit difference it now prints went from
 0.0057 to 4.27. So a green run of this test does not show an arch is right; the
-printed max difference does, read against the F16 figures in
-`docs/plan/02-ernie4-5.md`. Making it a check needs per-file floors (an F16 dump
-can be held to about 0.01, a Q4_K_M one cannot: llama.cpp's own CPU and Vulkan
-differ by 1.2 on ERNIE 4.5 0.3B Q4_K_M).
+printed max difference does, read against the F16 figures below (`llama-debug`
+dumps, llama.cpp `5676dfbe0`, max |Δlogit| and shared top-5 with llama.cpp:
+`The capital of France is` 0.0037351847, 5/5; `北京是中国的首都，它的历史`
+0.004545212, 5/5; `Once upon a time, … there lived` 0.0057168007, 5/5; on Q4_K_M
+the same two short prompts give 1.1721492, 3/5 and 0.9078784, 4/5, the size of
+llama.cpp's own CPU against Vulkan spread on that file). Making it a check needs
+per-file floors (an F16 dump can be held to about 0.01, a Q4_K_M one cannot:
+llama.cpp's own CPU and Vulkan differ by 1.2 on ERNIE 4.5 0.3B Q4_K_M).
 
 ### B170 — Jinja behaviour that differs from Python and is not text conversion (2026-11-13)
 
@@ -13412,15 +13453,6 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
 
 **Tag:** tests · lfm3 · metal
 
-- **Metal not run.** `Op::ShortConv` / `Op::HeadGate` have MSL kernels
-  (`shortconv_f32`, `shortconv_par_f32`, `shortconv_shift_f32` in
-  `deltanet.metal`, `head_gate_f32` in `elementwise_norms.metal`), exec arms
-  with a host fallback (`host_causal_conv`), replay gating, and parity cases
-  (`shortconv_parity`, `head_gate_parity` in `infr-metal/tests/parity.rs`). They
-  compile under `cargo clippy -p infr-metal --target aarch64-apple-darwin`; the
-  MSL itself is compiled only at backend init on a Mac, so a syntax error there
-  would surface first in CI's macOS job, and take every Metal test with it.
-  Phase 03 closes once that job has run them.
 - **The goldens run nowhere by default.** `cpu_golden_lfm3` and every LFM3 GPU
   test are model-gated; the `cpu-goldens` CI job downloads Gemma 3 1B and Qwen3
   0.6B only. The Q4_K_M file is 1099627808 bytes. Hashes captured on Windows

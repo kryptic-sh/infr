@@ -2342,7 +2342,7 @@ fn ernie4_5_tokenizes_as_llama_cpp() {
 
 // Captured + verified coherent on Windows: "The capital of France is **Paris**." (the model ends
 // the turn there) and an ocean paragraph ("The ocean is a vast, dynamic body of water …"). How
-// infr's greedy output compares with llama.cpp's is in docs/plan/02-ernie4-5.md. The rendered
+// infr's greedy output compares with llama.cpp's is in the git history of docs/plan/02-ernie4-5.md. The rendered
 // prompt opens with the template's `<|begin_of_sentence|>` and no `<s>`, as the reference's
 // input does; llama.cpp adds an `<s>` for this file and answers differently (B166).
 // Re-blessed 2026-11-18 for the int8 activation split (`docs/cpu-activations.md`): the ocean case's
@@ -2378,7 +2378,7 @@ fn ernie4_5_21b_a3b() -> Option<PathBuf> {
 // Captured + verified coherent: a one-paragraph answer that Paris is the capital, and the numbers
 // one to twenty spelled out. The same hashes came out on Windows and on Linux (WSL). On both
 // prompts infr's CPU greedy ids equal llama.cpp's (CPU, same chat-rendered ids) for 48 tokens;
-// see docs/plan/02-ernie4-5.md.
+// see git history of docs/plan/02-ernie4-5.md.
 const ERNIE4_5_MOE_GOLDEN: &[(&str, usize, u64)] = &[
     (
         "What is the capital of France? Answer in one paragraph.",
@@ -3523,7 +3523,7 @@ fn lfm3_17b_f16() -> Option<PathBuf> {
 
 // Captured + verified coherent; both render with thinking on (the template's default), so the
 // text is the model's reasoning. How infr's output compares with llama.cpp's is in
-// docs/plan/03-lfm3.md.
+// the git history of docs/plan/03-lfm3.md.
 // Re-blessed 2026-11-18 for the int8 activation split (`docs/cpu-activations.md`): both cases' reasoning
 // changed wording from the first clause, same answers; identical
 // natively on Windows and under WSL.
@@ -3569,7 +3569,7 @@ fn gpu_seam_lfm3_decode_replays_from_one_recording() {
 /// generates what a fresh full prefill generates. On the F16 file: at Q4_K_M the integrated GPU's
 /// fresh prefill picks " does" over " marbles" at the third token where its own session, the
 /// 7900 XTX and both CPU paths pick " marbles" — a near tie, not a reuse fault (the same device's
-/// F16 prefill is within 0.0054 of llama.cpp's on a 1092-token prompt; docs/plan/03-lfm3.md).
+/// F16 prefill is within 0.0054 of llama.cpp's on a 1092-token prompt; see git history of docs/plan/03-lfm3.md).
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_lfm3_session_extends_past_the_window() {
@@ -6300,7 +6300,7 @@ fn cpu_prefill_matches_llama_debug_dump_lfm3() {
 }
 
 /// The bound [`cpu_prefill_matches_llama_debug_dump_lfm3`] holds infr's CPU to on the F16 file:
-/// a few times the largest correct gap measured (docs/plan/03-lfm3.md), three orders of magnitude
+/// a few times the largest correct gap measured (git history of docs/plan/03-lfm3.md), three orders of magnitude
 /// under the gaps of a dropped head gate or an ignored window pattern.
 const LFM3_F16_MAX_ABS: f32 = 0.02;
 

@@ -329,8 +329,8 @@ here.
    path covers it — plus minor arch quirks (post-norm / partial RoPE); expect
    recipe steps 3–4 only. Some GLM variants ship native MTP heads, which infr
    currently parks ([`mtp.md`](mtp.md)) — those tensors go unused rather than
-   unsupported. ERNIE 4.5 21B-A3B, the other MoE named here, has landed
-   ([`plan/02-ernie4-5.md`](plan/02-ernie4-5.md)).
+   unsupported. ERNIE 4.5 21B-A3B, the other MoE named here, has landed (its
+   plan was closed 2026-12-08; see the `git log` of `docs/plan/02-ernie4-5.md`).
 3. **Nemotron-Nano / Nemotron-H** (Mamba2-Transformer hybrid MoE). Adds **Mamba2
    SSM**, extending the existing `Conv1dSilu` + `DeltaNet` linear-attention
    machinery — a real differentiator, since llama.cpp's Mamba-hybrid GGUF path

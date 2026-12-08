@@ -9,8 +9,8 @@ The reference is the Prism ML fork at `ref/llama.cpp-bonsai` (branch `prism`,
 `ba8becb`, a shallow clone), built on the Windows box for CPU
 (`ref/llama.cpp-bonsai/build/bin/Release`) and Vulkan (outside the tree: the
 fork's shader generator overruns Windows' 260-character path limit inside it).
-What the fork adds was read from its source on 2026-12-06; nothing below has
-been run against a real Bonsai 2 file yet.
+What the fork adds was read from its source on 2026-12-06; S1 to S5 below ran
+against real Bonsai 2 files.
 
 ## What the fork has that infr does not
 

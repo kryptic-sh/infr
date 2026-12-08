@@ -3,7 +3,7 @@
 //! `rope_freqs` divisors the full layers read, written to a temp file and driven through the REAL
 //! loader and seam — on CPU unconditionally, and on Vulkan behind `#[ignore]`.
 //!
-//! The real 1.7B file is checked against llama.cpp in `cpu_backend.rs` (and docs/plan/03-lfm3.md),
+//! The real 1.7B file is checked against llama.cpp in `cpu_backend.rs` (see git history of docs/plan/03-lfm3.md),
 //! but only where it is in the HF cache; this file is what CI runs. Its window is four tokens, so
 //! the eight-token prompt reaches past it on the window layer.
 //!
@@ -52,7 +52,7 @@ const ORACLE_PROMPT: &[u32] = &[
 /// The llama.cpp logits for [`ORACLE_PROMPT`]'s last position on [`lfm3_model`].
 const ORACLE_FIXTURE: &str = "tests/fixtures/synthetic_lfm3_llama_cpp.txt";
 /// The bound on infr's CPU logits against the fixture: f32 on both sides, so only summation
-/// order separates them (docs/plan/03-lfm3.md records the measured gap).
+/// order separates them (the measured gap is in the git history of docs/plan/03-lfm3.md).
 const ORACLE_MAX_ABS: f32 = 1e-4;
 
 /// Token `id`'s text: the printable ASCII characters from `!` on, each its own GPT-2 byte-level

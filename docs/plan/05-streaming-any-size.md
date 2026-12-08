@@ -104,15 +104,6 @@ measurement in a quiet window before and after.
    file cache serve chunk-major's re-reads there (item 4 would settle it).
    `backlog.md` § B-CPU-EXPERT-PAGING.
 
-## D. Safety
-
-- **The file-change check runs on every block read.** `FileBlockIo::read_block`
-  re-stats each shard it read, after the read, against the stamp taken when the
-  model was mapped, and fails the read (and with it the request) by name when
-  the length or modification time moved. It reads through descriptors reopened
-  from the mapping's own, so a file renamed into place is not a change. Its cost
-  and what it leaves are backlog B35.
-
 ## Verification for the whole phase
 
 - An end-to-end test per gap in group A that fails to load before and passes

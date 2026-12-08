@@ -151,78 +151,37 @@ raw plus the visible prefix of `kv_hca`; no indexer.
 Decode is the same graph with `T = 1`. The raw window `[p-127, p]` matches
 `AttnMask::SlidingWindow`.
 
-## 2. What infr is missing
+## 2. What the slices decided (still binding)
 
-Present: `dsv4_plan.rs` (no caller, re-synced in S0), `Op::CompressPool`,
-`Op::TopkMask`, `Op::LightningIndexer` (V3.2 contract), `Op::Attention` with
-`sinks` and `key_bias`, the ratio-0 `MixerW::Dsv4` emit, `wload`'s `is_dsv4` arm
-(uploads the compressor and indexer tensors; `wpush` does not declare them),
-`dsv4_weight_shape`, the config fields, the refusal in `generate_dense_backend`,
-and the `dsv4_model` fixture.
+The per-item write-up of what infr was missing is in `git log` for this file; S0
+to S7 built all of it. What still binds later slices:
 
-1. **YaRN for compressed layers:** done in S1 —
-   `Config::dsv4_compressed_rope_divisors`, built by the `yarn_freq_divisors`
-   helper the deepseek2 `yarn_ff` now calls too. Not applied anywhere yet.
-2. **A row gather:** done in S3 — `Op::GatherRows` on CPU and Vulkan, Metal
-   written. Its doc spells out the HCA gather and the two overlap halves; any
-   negative index writes the fill. **The sentinel is not `-1` in the
-   reference:** `dsv4_append_zero_row` appends a row to the source and
-   `state_read_idxs` names it by position (`state rows + tokens`), which
-   `dsv4_plan.rs` reproduces. That position equals the gather's source row
-   count, so the gather treats it as out of range: decided contract, a negative
-   index is the fill and an index at or past the source rows is an error, which
-   the CPU refuses and the GPU kernels (which cannot see index values when
-   recording) write as the fill. `Dsv4CompPlan::gather_read_idxs` hands the emit
-   the reads with the sentinel already `DSV4_GATHER_SENTINEL` (`-1`), so no
-   translation is left to the emit. Declined: "index == source rows is the
-   sentinel" everywhere, because a source declared with spare rows would then
-   read a real row where the sentinel was meant, and the out-of-range check
-   would lose the one value it can catch on the CPU. The op reads one source
-   tensor, which must be an internal tensor (the CPU executor does not load KV
-   cache operands into its store), so the emit assembles
-   `[persistent state | this step's rows]` with copies, as the reference's own
-   `ggml_concat` does.
-3. **No scatter is needed [I]:** for one stream the committed rows are
-   consecutive (one `WriteKv` per tier, real commits only, never the dummies),
-   and the persisted ring rows are at most two contiguous runs (copies).
-4. **Two-segment attention:** done in S4a/S4b — `Op::Attention::comp`, a
-   `CompSegment { cache, len, ratio, bias }`; key `j < len` is visible to row
-   `t` iff `j < (pos+t+1)/ratio`, the cache is its own V, and the optional bias
-   is `[rows, len]`, which is `Op::TopkMask`'s output at `kv_len = len`. It
-   requires `key_bias: None` and a causal or sliding-window mask
-   (`check_attention`). CPU, and Vulkan through `-DCOMP` builds of
-   `attn_kv.comp` (f16 caches, head dim up to 512, static recording only); Metal
-   refuses it. `None` leaves every backend on today's path: the attn_kv builds
-   without `-DCOMP` compile to byte-identical SPIR-V, and the CPU arm's raw-key
-   arithmetic is unchanged. Declined: copying both segments into one scratch
-   cache (the Vulkan sinks kernel refuses a canvas mask, and it copies about
-   ctx/4 rows per layer per step).
-5. **`Op::LightningIndexer` gains a block ratio:** done in S4a/S4b —
-   `block_ratio`, key `j` eligible iff `j < (abs+1)/block_ratio`; 1 keeps V3.2
-   bit for bit. The V4 emit passes the LID cache as `k_cache` (one 128-wide f16
-   row per block), `kv_len = n_visible_max` and `top_k = min(kv_len, 512)`. The
-   scoring is ggml's `GGML_OP_LIGHTNING_INDEXER` (`Σ_h w·relu(q·k)`, `w`
-   pre-scaled by `1/sqrt(128·64)`), the same as V3.2's non-fused branch. The LID
-   compressor and the indexer query are Hadamard-rotated in the reference
-   (`attn_rot_k` is forced on for the LID cache); one orthogonal transform on
-   both sides, so the emit skips it on both. S7 measured what that costs: 2 of
-   432 selections differ from llama.cpp's at f16-scale near-ties (section 3,
-   S7).
-6. **Persistent buffers:** done in S5 — `seam::dsv4_comp_bufs`, held in
-   `SeamKv::cbufs`; see "S5 and S6" below for where they are threaded and the
-   no-rewind predicate.
-7. **`wpush` handles:** done in S5 — `Dsv4W::comp`, the build closure's assert
-   removed.
-8. **Per-step i32 inputs:** done in S6 — `Dsv4Tier`, bound through
-   `upload_step_i32`.
-9. **Fixtures:** the all-CSA, all-HCA and mixed layouts exist since S5a, as
-   llama.cpp oracle cases (`synthetic_deepseek4_llama_cpp.rs`, section 4), all
-   at `hc_mult = 4` and with YaRN keys. A one-layer `hc_mult = 1` variant for
-   from-definition checks is still owed, and can only be checked against a hand
-   computation: llama.cpp asserts `hc_mult == 4`, and a one-layer HCA file does
-   not load there at all (no ratio-4 layer, section 4). The fixture builder
-   moved to `tests/dsv4_fixture/mod.rs` so both test binaries build the same
-   file.
+- **The gather sentinel contract.** A negative index in `Op::GatherRows` is the
+  fill; an index at or past the source rows is an error, which the CPU refuses
+  and the GPU kernels (which cannot see index values when recording) write as
+  the fill. `Dsv4CompPlan::gather_read_idxs` hands the emit the reads with the
+  sentinel already `DSV4_GATHER_SENTINEL` (`-1`). The reference's sentinel is a
+  position (`dsv4_append_zero_row`, `state_read_idxs`), which `dsv4_plan.rs`
+  reproduces. Declined: "index == source rows is the sentinel" everywhere,
+  because a source with spare rows would read a real row where the sentinel was
+  meant. The op reads one source tensor, which must be an internal tensor, so
+  the emit assembles `[persistent state | this step's rows]` with copies.
+- **`Op::Attention::comp`** (`CompSegment { cache, len, ratio, bias }`; key
+  `j < len` is visible to row `t` iff `j < (pos+t+1)/ratio`) requires
+  `key_bias: None` and a causal or sliding-window mask (`check_attention`).
+  Vulkan runs it through `-DCOMP` builds of `attn_kv.comp` (f16 caches, head dim
+  up to 512, static recording only); Metal refuses it. Declined: copying both
+  segments into one scratch cache.
+- **`Op::LightningIndexer`'s `block_ratio`** (1 keeps V3.2 bit for bit); the V4
+  emit passes the LID cache as `k_cache`, `kv_len = n_visible_max` and
+  `top_k = min(kv_len, 512)`. The Hadamard rotation of the LID compressor and
+  the indexer query is skipped on both sides (one orthogonal transform each
+  way); S7 measured 2 of 432 selections differing from llama.cpp's at f16-scale
+  near-ties.
+- **No scatter is needed [I]:** committed rows are consecutive and the persisted
+  ring rows are at most two contiguous runs.
+- **Still owed:** a one-layer `hc_mult = 1` fixture for from-definition checks
+  (llama.cpp asserts `hc_mult == 4`), checkable only against a hand computation.
 
 ## 3. Slices
 

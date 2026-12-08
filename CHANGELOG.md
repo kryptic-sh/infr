@@ -142,6 +142,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr_vulkan::bench::run`**, a runner that keeps a GPU bench's submits under
+  the time budget a forward runs under. It probes the op's GPU time and cuts
+  segments by the largest per-op segment average measured so far (the probe's,
+  then each completed segment's), under `submit.budget_ms` (at most
+  `infr_core::SUBMIT_BUDGET_NS`), and pipelines them as a forward does. An op
+  that turns out costlier than estimated overruns the segments cut before it was
+  measured, for a few segments with no fixed count, until a segment of the new
+  cost has been measured; a cost that rises continuously overruns without bound,
+  so ops must cost the same or step rarely (one `run` per point of a sweep). It
+  returns a `BenchReport`: per-segment GPU ns, the GPU and host windows,
+  dispatches, `segments()`, `max_segment_ns()` and `over_budget()`. Warm up
+  before calling: the probe assumes steady clocks.
+
 - **`infr_vulkan::Recorder::finish_timed` and `PendingSegment::wait_timed`**
   return the last segment's GPU time in nanoseconds (`Result<Option<u64>>`),
   from the same timestamps the submit splitter reads; `None` on a queue that

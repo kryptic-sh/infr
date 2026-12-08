@@ -6325,6 +6325,14 @@ fn lower_e2b_gate(
     Ok(true)
 }
 
+/// In-flight segments allowed at once. Each one pins a command buffer plus its descriptor
+/// pools until the GPU is done reading them, and the devices that split are exactly the
+/// memory-tight ones — letting every segment of a forward pile up (6+ on a Qwen3-8B prefill
+/// chunk) is what made RADV report `Not enough memory for command submission` on the 2-CU
+/// iGPU under the validation layer. Two keeps the pipeline full — the CPU records segment
+/// N+1 while the GPU chews N — at a bounded, constant cost. Shared with [`crate::bench`].
+pub(crate) const MAX_INFLIGHT: usize = 2;
+
 /// Per-execute static recording: allocate `Internal` scratch fresh, record every op via `lower_op`,
 /// submit + wait. Used for prefill batches, every decode the replay cannot serve, and a decode it
 /// could serve but is kept off (the `no_replay` knob, a paged MoE model). The first two lower in
@@ -6457,13 +6465,6 @@ fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Re
     });
     let clock = be_.forward_clock();
     let mut submitted_dispatches = 0usize;
-    /// In-flight segments allowed at once. Each one pins a command buffer plus its descriptor
-    /// pools until the GPU is done reading them, and the devices that split are exactly the
-    /// memory-tight ones — letting every segment of a forward pile up (6+ on a Qwen3-8B prefill
-    /// chunk) is what made RADV report `Not enough memory for command submission` on the 2-CU
-    /// iGPU under the validation layer. Two keeps the pipeline full — the CPU records segment
-    /// N+1 while the GPU chews N — at a bounded, constant cost.
-    const MAX_INFLIGHT: usize = 2;
     // Submitted-but-unwaited segments, oldest first. They hold command buffers/descriptor pools
     // the GPU is still reading, so they must outlive every buffer they reference — `transient`,
     // `pool` and the scratch arena all live to the end of this function, and the drain below

@@ -11,6 +11,7 @@
 
 mod adapter;
 mod attn_chunk;
+pub mod bench;
 mod caps;
 pub mod ep;
 mod gemm;

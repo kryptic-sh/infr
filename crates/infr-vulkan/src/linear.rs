@@ -426,8 +426,8 @@ mod tests {
                 // reaches the Vulkan backend as I2S — no native kernel (all *_kernel_name/spv gates
                 // return None), correctly excluded from native_dense_dtypes.
                 | Iq4Xs | Tq1_0 | Tq2_0 | Ptq1_0 | Q2_0 | Pq2_0 | Q1_0 | Pq1_0 | Mxfp4 | Nvfp4
-                // Exl3 (ExLlamaV3 trellis tiles): refused at model load until EXL3 execution
-                // lands, so no Vulkan gate takes it either.
+                // Exl3 (ExLlamaV3 trellis tiles): the runner refuses it on every backend but
+                // the CPU until the GPU kernels land (plan 31 S7d), so no Vulkan gate takes it.
                 | I2S | Exl3 | Turbo2 | Turbo3 | Turbo4 => {}
             }
         }

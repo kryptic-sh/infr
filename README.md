@@ -348,7 +348,9 @@ is indexed at [`docs/perf/`](docs/perf/README.md).
   llama.cpp's converter would write, and reads the weights in place. Pickle
   weights (`pytorch_model.bin` and the like) are refused. `infr pull org/repo`
   fetches such a directory (the weights and the files the loader reads, nothing
-  else) when the repo has no GGUF; `infr run org/repo` runs it.
+  else) when the repo has no GGUF; `infr run org/repo` runs it. An ExLlamaV3
+  (EXL3) directory of `qwen3` runs on the CPU backend only, dequantized to F16
+  at load (Vulkan and Metal refuse it for now).
 - **Models:** Llama, Llama 4 (Scout — GPU by default via the paged expert cache,
   37 GB Q2_K on a 24 GB card; pure CPU under `--dev cpu`), SmolLM3, ERNIE 4.5
   (dense + MoE), Qwen2/2.5, Qwen3 (dense + MoE), Gemma 3, Gemma 4 (dense + E2B +

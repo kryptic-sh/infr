@@ -14,7 +14,7 @@
 //! `lm_head.weight` is left out, since transformers ties the head to the embedding and ignores it.
 //!
 //! Supported: unquantised weights (F32, F16, BF16) for the architectures [`config::ARCHES`] lists,
-//! and EXL3 directories, which are read and validated but not yet run ([`exl3`]).
+//! and EXL3 directories, which are read and validated, and run on the CPU backend ([`exl3`]).
 //! Pickle weights (`pytorch_model.bin` and the like) are never read: unpickling runs code the
 //! file chooses.
 

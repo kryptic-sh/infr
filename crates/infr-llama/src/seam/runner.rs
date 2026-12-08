@@ -921,6 +921,7 @@ pub(crate) fn generate_dense_backend_bound(
         let fresh = if prebound.is_some() {
             None
         } else {
+            super::exl3::refuse_off_cpu(be.name(), g.exl3_weights())?;
             // ── upload weights in their NATIVE GGUF dtype (no host pre-dequant — the backend dequants
             //    lazily in `bytes_to_f32`, so a quant weight occupies ~quant size, not 8× f32). `wspecs`
             //    records each (dtype, numel) so `build` can declare the handle with the matching dtype; its
@@ -976,12 +977,16 @@ pub(crate) fn generate_dense_backend_bound(
                 // Found AND the shape the graph will index it as: a mismatch is refused here, naming
                 // both shapes, rather than read out of bounds by the first forward pass.
                 let info = |name: &str| {
-                    let t = g
+                    let mut t = g
                         .tensors()
                         .iter()
                         .find(|t| t.name == name)
                         .cloned()
                         .ok_or_else(|| anyhow!("tensor not found: {name}"))?;
+                    // An EXL3 weight is stored padded; it is loaded at its real shape.
+                    if t.dtype == DType::Exl3 {
+                        t.shape = super::exl3::real_shape(c, name, g)?.to_vec();
+                    }
                     super::wshape::check_weight_shape(c, name, &t.shape)?;
                     Ok::<_, anyhow::Error>(t)
                 };
@@ -994,29 +999,35 @@ pub(crate) fn generate_dense_backend_bound(
                         infr_gguf::nbytes(dt, c.n_embd)
                     }
                 };
-                let (bytes, dt, numel) = if info(names[0])?.dtype == DType::I2S {
+                let first_dtype = info(names[0])?.dtype;
+                let (bytes, dt, numel) = if matches!(first_dtype, DType::I2S | DType::Exl3) {
                     // BitNet i2_s carries a per-TENSOR trailing f32 scale and an interleaved 128-group
                     // packing (see `DType::I2S`) — neither composes with the per-row weight streaming
                     // the seam does (permute_rows / row_bytes / the CPU Op::Linear all assume one quant
                     // block per weight row, and the GPU has no i2_s kernel). Host-dequant to f16 ONCE
                     // here; every downstream stage then treats it as a plain f16 weight. The f16
                     // footprint (numel*2) is exactly what `weights::tensor_resident_bytes` prices
-                    // for `I2S`, so the VRAM budget stays honest.
+                    // for `I2S`, so the VRAM budget stays honest. An EXL3 trellis (`DType::Exl3`) is
+                    // not a row format either, and is dequantized the same way, on the CPU backend
+                    // only (`exl3::refuse_off_cpu` refuses the others before the first upload).
                     let mut cat: Vec<u8> = Vec::new();
                     let mut numel = 0usize;
                     for name in names {
                         let i = info(name)?;
-                        if i.dtype != DType::I2S {
+                        if i.dtype != first_dtype {
                             return Err(anyhow!("wload concat dtype mismatch: {names:?}"));
                         }
                         numel += i.shape.iter().product::<usize>();
-                        let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
-                        let f32v =
-                            crate::dequant_block(DType::I2S, &tb).map_err(|e| anyhow!("{e}"))?;
-                        let f16: Vec<u8> = f32v
-                            .iter()
-                            .flat_map(|&x| infr_gguf::dequant::f32_to_f16_sat(x).to_le_bytes())
-                            .collect();
+                        let f16: Vec<u8> = if first_dtype == DType::Exl3 {
+                            super::exl3::dense_f16(c, name, g)?
+                        } else {
+                            let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
+                            let f32v = crate::dequant_block(DType::I2S, &tb)
+                                .map_err(|e| anyhow!("{e}"))?;
+                            f32v.iter()
+                                .flat_map(|&x| infr_gguf::dequant::f32_to_f16_sat(x).to_le_bytes())
+                                .collect()
+                        };
                         match qk_perm_heads(name) {
                             Some(heads) => cat.extend_from_slice(&permute_rows(
                                 &f16,

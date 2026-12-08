@@ -65,9 +65,9 @@ pub enum DType {
     /// `[in / 16, out / 16, 16 * K]` grid of 16x16 tiles, `K` bits per weight, in a rotated basis.
     /// It is NOT a per-row block format: a tile is not a row segment, and the weight also needs its
     /// `suh` / `svh` scale vectors and the Hadamard rotations (`infr_gguf::Exl3Weight` names them).
-    /// So it has no block geometry ([`crate::decode_spec::block_layout`] is `(0, 0)`), no host
-    /// block dequant and no kernel yet: a loader that reads a model with one validates it, and every
-    /// path that would run or dequantize it refuses by name until EXL3 execution lands (plan 31 S7c).
+    /// So it has no block geometry ([`crate::decode_spec::block_layout`] is `(0, 0)`), no per-row
+    /// dequant and no GPU kernel yet: the CPU backend runs it from a whole-matrix host dequant at
+    /// load (plan 31 S7c), and every other path that would run or dequantize it refuses by name.
     Exl3,
     // fp4 quants
     Mxfp4,

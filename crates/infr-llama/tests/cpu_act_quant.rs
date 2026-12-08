@@ -13,7 +13,7 @@ use infr_core::precision::{MinSum, Round};
 use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
 use infr_cpu::linear_tap::{self, ActSim};
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead};
-use infr_llama::tolerance::{score_row, RowScore};
+use infr_llama::tolerance::{self, score_row, PathClass, RowScore};
 use infr_llama::{EngineConfig, SeamModel};
 use std::path::PathBuf;
 
@@ -671,4 +671,128 @@ fn llama_cpp_last_row_against_the_reference() {
     show("llama.cpp vs reference", &r, &llama);
     show("production vs reference", &r, &p);
     show("production vs llama.cpp", &llama, &p);
+}
+
+/// The tolerance-table row whose steady limits hold the EXL3 last row: the F16 `Float` row of a
+/// dense f16-weight model, see [`exl3_last_row_matches_exllamav3`].
+const EXL3_CLASS_ROW: &str = "ERNIE-4.5-0.3B-PT-F16.gguf";
+
+/// The ExLlamaV3 qwen3 `3.0bpw` model's last row on the dump's token ids (plan 31 S7a) against
+/// infr's CPU, which dequantizes each EXL3 linear to f16 at load (plan 31 S7c). The dump comes
+/// from `scripts/exl3_dump_logits.py` (CUDA, or Linux ROCm):
+///
+/// ```text
+/// INFR_EXL3_DUMP=<dir>/exl3-qwen3-0.6b-3.0bpw.bin INFR_EXL3_DUMP_MODEL=<model dir> \
+///   cargo test --release -p infr-llama --test cpu_act_quant -- --nocapture exl3_last_row
+/// ```
+///
+/// Skipped, saying so, when either is unset; with `INFR_TEST_REQUIRE_MODELS` set that is a
+/// failure.
+///
+/// **The limits are BORROWED from a known class (route 2), not derived for this model.** The
+/// model runs f16 weights through a float path (no int8 activation quantizer) and is scored
+/// against an external engine's float run, which is the class the tolerance table's `Float`
+/// rows hold: a dense f16-weight model, there a GPU's float path against the CPU reference.
+/// The steady limits of the F16 `Float` row [`EXL3_CLASS_ROW`]
+/// (`infr_llama::tolerance::table`) are read from the table, not copied: this row is the last
+/// position, past the first rows. Top-1 must agree whenever the reference's top-2 margin clears
+/// the row's near tie, and the reference's top-1 must rank at most `rank_max` (and the test's
+/// top-1 must be ` Paris`, the ExLlamaV3 choice). KL, the top-k cosine and the logit deviation
+/// are held to the row. The row is a different model's, so passing it is a class check, not a
+/// bound derived for this one: a derivation would have to carry the errors through the norms,
+/// the residual stream and the head, which is not done here. The measured values are printed
+/// by the run and recorded in plan 31, never fed back into a limit.
+#[test]
+fn exl3_last_row_matches_exllamav3() {
+    let required = std::env::var_os("INFR_TEST_REQUIRE_MODELS").is_some();
+    let dump = std::env::var("INFR_EXL3_DUMP").ok().map(PathBuf::from);
+    let dir = std::env::var("INFR_EXL3_DUMP_MODEL")
+        .ok()
+        .map(PathBuf::from);
+    let (Some(dump), Some(dir)) = (dump.filter(|p| p.is_file()), dir.filter(|p| p.is_dir())) else {
+        assert!(
+            !required,
+            "INFR_EXL3_DUMP and INFR_EXL3_DUMP_MODEL must name the ExLlamaV3 logits dump and the \
+             EXL3 model directory, and INFR_TEST_REQUIRE_MODELS requires them"
+        );
+        eprintln!(
+            "skip: INFR_EXL3_DUMP (<stem>.bin, with <stem>-tokens.bin beside it) or \
+             INFR_EXL3_DUMP_MODEL (turboderp/Qwen3-0.6B-exl3 at 3.0bpw) is unset; \
+             scripts/exl3_dump_logits.py writes the dump on a CUDA or Linux ROCm host"
+        );
+        return;
+    };
+    let read = |p: &std::path::Path| std::fs::read(p).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+    let reference: Vec<f32> = read(&dump)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
+        .collect();
+    let stem = dump.to_string_lossy();
+    let toks: Vec<u32> = read(&PathBuf::from(format!(
+        "{}-tokens.bin",
+        stem.trim_end_matches(".bin")
+    )))
+    .as_chunks::<4>()
+    .0
+    .iter()
+    .map(|&c| u32::from_le_bytes(c))
+    .collect();
+    let model = load(&dir, false);
+    let l = logits(&model, &toks);
+    assert_eq!(
+        l.len(),
+        toks.len() * reference.len(),
+        "the vocabularies differ"
+    );
+    let row = &l[l.len() - reference.len()..];
+    let s = score_row(&reference, row).expect("scorable rows");
+    let limit = tolerance::tolerance(EXL3_CLASS_ROW, PathClass::Float).steady;
+    println!(
+        "{} tokens {toks:?}, last row vs ExLlamaV3: KL {:.3e} (limit {:.3e})  top-k cos {:.6} \
+         (limit {})  dev {:.4} (limit {})  top-1 {}  margin {:.3} (near tie {})  reference \
+         top-1 rank {} (limit {})",
+        toks.len(),
+        s.kl,
+        limit.kl_max,
+        s.topk_cos,
+        limit.topk_cos_min,
+        s.logit_dev,
+        limit.logit_dev_max,
+        if s.top1_agrees { "=" } else { "x" },
+        s.margin,
+        limit.near_tie,
+        s.ref_top1_rank,
+        limit.rank_max
+    );
+    let top = argmax(row);
+    assert_eq!(
+        top,
+        argmax(&reference),
+        "the top-1 token differs from ExLlamaV3's"
+    );
+    assert_eq!(model.decode(&[top]).expect("decode").trim(), "Paris");
+    assert!(
+        s.margin <= limit.near_tie || s.top1_agrees,
+        "top-1 disagrees past the near tie"
+    );
+    assert!(
+        s.ref_top1_rank <= limit.rank_max,
+        "reference top-1 rank {}",
+        s.ref_top1_rank
+    );
+    assert!(s.kl <= limit.kl_max, "KL {} over {}", s.kl, limit.kl_max);
+    assert!(
+        s.topk_cos >= limit.topk_cos_min,
+        "top-k cosine {} under {}",
+        s.topk_cos,
+        limit.topk_cos_min
+    );
+    assert!(
+        s.logit_dev <= limit.logit_dev_max,
+        "logit deviation {} over {}",
+        s.logit_dev,
+        limit.logit_dev_max
+    );
 }

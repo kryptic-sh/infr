@@ -548,47 +548,234 @@ fn a_directory_declaring_yarn_is_applied_and_one_declaring_linear_is_refused() {
     }
 }
 
-/// An EXL3 directory opens and validates, but no backend runs it yet: loading it for a run is
-/// refused by name, on the CPU path, before any weight is read or dequantized.
-#[test]
-fn an_exl3_directory_is_refused_for_a_run_until_execution_exists() {
+/// A one-layer qwen3 checkout whose every linear is EXL3 at `bits` (the head at 6), with the
+/// declared `nff` and `vocab` and the stored (padded) widths `nff_stored` and `vocab_stored`;
+/// and its twin, the same weights dequantized by hand into an F16 checkout. Trellis bytes are
+/// pseudo-random, which is a valid trellis. Returns `(exl3_dir, twin_dir)`.
+fn exl3_dirs(
+    tag: &str,
+    nff: usize,
+    nff_stored: usize,
+    vocab: usize,
+    vocab_stored: usize,
+) -> (PathBuf, PathBuf) {
+    const HIDDEN: usize = 128;
+    const HEAD_DIM: usize = 64;
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let (mut exl3, mut twin): (Vec<StTensor>, Vec<StTensor>) = (Vec::new(), Vec::new());
+    let bf16 = |n: usize, v: f32| -> Vec<u8> {
+        (0..n)
+            .flat_map(|i| (((v + (i % 3) as f32 / 8.0).to_bits() >> 16) as u16).to_le_bytes())
+            .collect()
+    };
+    let l = "model.layers.0";
+    let embed = (
+        "model.embed_tokens.weight".to_string(),
+        "BF16",
+        vec![vocab, HIDDEN],
+    );
+    let mut both = |name: String, shape: Vec<usize>, v: f32| {
+        let t = (name, "BF16", shape.clone(), bf16(shape.iter().product(), v));
+        exl3.push(t.clone());
+        twin.push(t);
+    };
+    both(embed.0, embed.2.clone(), 0.25);
+    for norm in [
+        "model.norm.weight".to_string(),
+        format!("{l}.input_layernorm.weight"),
+        format!("{l}.post_attention_layernorm.weight"),
+    ] {
+        both(norm, vec![HIDDEN], 1.0);
+    }
+    for norm in ["q_norm", "k_norm"] {
+        both(format!("{l}.self_attn.{norm}.weight"), vec![HEAD_DIM], 1.0);
+    }
+    // `(stem, real in, real out, stored in, stored out, bits)`.
+    let linears = [
+        (
+            format!("{l}.self_attn.q_proj"),
+            HIDDEN,
+            HIDDEN,
+            HIDDEN,
+            HIDDEN,
+            3,
+        ),
+        (
+            format!("{l}.self_attn.k_proj"),
+            HIDDEN,
+            HIDDEN,
+            HIDDEN,
+            HIDDEN,
+            3,
+        ),
+        (
+            format!("{l}.self_attn.v_proj"),
+            HIDDEN,
+            HIDDEN,
+            HIDDEN,
+            HIDDEN,
+            3,
+        ),
+        (
+            format!("{l}.self_attn.o_proj"),
+            HIDDEN,
+            HIDDEN,
+            HIDDEN,
+            HIDDEN,
+            3,
+        ),
+        (
+            format!("{l}.mlp.gate_proj"),
+            HIDDEN,
+            nff,
+            HIDDEN,
+            nff_stored,
+            3,
+        ),
+        (
+            format!("{l}.mlp.up_proj"),
+            HIDDEN,
+            nff,
+            HIDDEN,
+            nff_stored,
+            3,
+        ),
+        (
+            format!("{l}.mlp.down_proj"),
+            nff,
+            HIDDEN,
+            nff_stored,
+            HIDDEN,
+            3,
+        ),
+        (
+            "lm_head".to_string(),
+            HIDDEN,
+            vocab,
+            HIDDEN,
+            vocab_stored,
+            6,
+        ),
+    ];
+    for (stem, real_in, real_out, stored_in, stored_out, bits) in linears {
+        let trellis: Vec<u8> = (0..stored_in / 16 * (stored_out / 16) * 16 * bits * 2)
+            .map(|_| next() as u8)
+            .collect();
+        let scale = |n: usize, seed: usize| -> Vec<u8> {
+            (0..n)
+                .flat_map(|i| {
+                    let v = 0.04 + 0.01 * ((i * 7 + seed) % 5) as f32;
+                    infr_gguf::dequant::f32_to_f16_sat(v).to_le_bytes()
+                })
+                .collect()
+        };
+        let (suh, svh) = (scale(stored_in, 1), scale(stored_out, 2));
+        let full = infr_gguf::exl3::dequant_exl3(&trellis, &suh, &svh, stored_in, stored_out, bits)
+            .expect("dequant");
+        // HF's `[out, in]` weight: the transpose of the dequantized `[in, out]`, padding cut.
+        // A declared width past the stored one has no twin (the mis-sized case builds none).
+        let fits = real_in <= stored_in && real_out <= stored_out;
+        let dense: Vec<u8> = (0..real_out)
+            .flat_map(|o| (0..real_in).map(move |i| (i, o)))
+            .filter(|_| fits)
+            .flat_map(|(i, o)| {
+                infr_gguf::dequant::f32_to_f16_sat(full[i * stored_out + o]).to_le_bytes()
+            })
+            .collect();
+        exl3.push((
+            format!("{stem}.trellis"),
+            "I16",
+            vec![stored_in / 16, stored_out / 16, 16 * bits],
+            trellis,
+        ));
+        exl3.push((format!("{stem}.suh"), "F16", vec![stored_in], suh));
+        exl3.push((format!("{stem}.svh"), "F16", vec![stored_out], svh));
+        twin.push((
+            format!("{stem}.weight"),
+            "F16",
+            vec![real_out, real_in],
+            dense,
+        ));
+    }
     let mut config = synthetic_config("Qwen3ForCausalLM", serde_json::Value::Null);
-    config["quantization_config"] = serde_json::json!({
+    for (k, v) in [
+        ("hidden_size", HIDDEN),
+        ("intermediate_size", nff),
+        ("head_dim", HEAD_DIM),
+        ("vocab_size", vocab),
+    ] {
+        config[k] = v.into();
+    }
+    config["tie_word_embeddings"] = false.into();
+    let mut exl3_config = config.clone();
+    exl3_config["quantization_config"] = serde_json::json!({
         "quant_method": "exl3", "version": "0.0.1", "bits": 3.0, "head_bits": 6,
         "calibration": {"rows": 100, "cols": 2048}, "out_scales": "auto",
     });
-    let stem = "model.layers.0.self_attn.q_proj";
-    let tensors: Vec<StTensor> = vec![
-        (
-            "model.embed_tokens.weight".into(),
-            "BF16",
-            vec![8, 8],
-            vec![0u8; 128],
-        ),
-        (
-            format!("{stem}.trellis"),
-            "I16",
-            vec![8, 8, 48],
-            vec![0u8; 8 * 8 * 48 * 2],
-        ),
-        (format!("{stem}.suh"), "F16", vec![128], vec![0u8; 256]),
-        (format!("{stem}.svh"), "F16", vec![128], vec![0u8; 256]),
-    ];
-    let dir = synthetic_dir("exl3", &config, &tensors);
-    // The directory itself is valid.
-    let g = infr_gguf::Gguf::open(&dir).expect("an EXL3 directory opens");
-    assert_eq!(g.exl3_weights().len(), 1);
-    let mut c = infr_llama::EngineConfig::default();
-    infr_testkit::honour_env(&mut c);
-    let result = SeamModel::load_with(&dir, None, std::sync::Arc::new(c));
-    std::fs::remove_dir_all(&dir).expect("remove temp dir");
-    let why = match result {
-        Ok(_) => panic!("an EXL3 directory must not load for a run"),
-        Err(e) => e.to_string(),
+    (
+        synthetic_dir(&format!("{tag}-exl3"), &exl3_config, &exl3),
+        synthetic_dir(&format!("{tag}-twin"), &config, &twin),
+    )
+}
+
+/// An EXL3 directory runs on the CPU backend, dequantized once at load, and gives the logits of
+/// the same weights stored densely as F16, bit for bit: the transpose into the graph's layout,
+/// the load-time dequant and the dense weight's dtype are all on the path, so a wrong orientation
+/// or a missing hookup changes the bits. With padded widths (a vocabulary of 100 and an
+/// intermediate size of 192, both stored as the next multiple of 128) the padding is sliced
+/// back off before the graph sees the weight.
+#[test]
+fn an_exl3_directory_runs_on_the_cpu_as_its_dense_twin() {
+    for (tag, nff, nff_stored, vocab, vocab_stored) in [
+        ("plain", 128, 128, 128, 128),
+        ("padded", 192, 256, 100, 128),
+    ] {
+        let (exl3, twin) = exl3_dirs(tag, nff, nff_stored, vocab, vocab_stored);
+        let prompt = [0u32, 1, 2, 3, 4];
+        let logits =
+            |dir: &std::path::Path| load(dir).prefill_logits_cpu(&prompt).expect("prefill");
+        let (got, want) = (logits(&exl3), logits(&twin));
+        for d in [&exl3, &twin] {
+            std::fs::remove_dir_all(d).expect("remove temp dir");
+        }
+        assert_eq!(want.len(), vocab, "{tag}: the twin's last row");
+        assert!(
+            want.iter().all(|x| x.is_finite()) && want.iter().any(|x| *x != 0.0),
+            "{tag}: the twin computes something"
+        );
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "{tag}: EXL3 logits differ from the dense twin's"
+        );
+    }
+}
+
+/// A stored width that is not the declared one padded to 128 is refused at load, naming both.
+#[test]
+fn an_exl3_weight_stored_at_the_wrong_width_is_refused() {
+    let (exl3, twin) = exl3_dirs("badpad", 384, 256, 128, 128);
+    let run = |dir: &std::path::Path| {
+        let mut c = infr_llama::EngineConfig::default();
+        infr_testkit::honour_env(&mut c);
+        SeamModel::load_with(dir, None, std::sync::Arc::new(c))
+            .and_then(|m| m.prefill_logits_cpu(&[0, 1]))
     };
+    let why = run(&exl3)
+        .expect_err("a mis-sized EXL3 weight must not run")
+        .to_string();
+    for d in [&exl3, &twin] {
+        std::fs::remove_dir_all(d).expect("remove temp dir");
+    }
     assert!(
-        why.contains("EXL3 execution is not implemented yet")
-            && why.contains("blk.0.attn_q.weight"),
+        why.contains("is stored as") && why.contains("[128, 384]"),
         "{why}"
     );
 }

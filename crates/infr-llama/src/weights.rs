@@ -32,14 +32,16 @@ impl WeightFootprint {
 
 /// Resident VRAM bytes for one tensor, by its file dtype alone: the file's raw bytes, padded to
 /// u32, for every dtype — quant blocks, f16 and f32 alike, as `seam::vulkan_moe_binder` uploads
-/// them — except BitNet `I2S`, which the runner's `wload` host-dequantizes to f16 at load.
+/// them — except BitNet `I2S` and `Exl3`, which the runner's `wload` host-dequantizes to f16 at
+/// load. An `Exl3` weight is priced from its stored shape, which ExLlamaV3 pads to 128, so the
+/// price can exceed the real dense weight by the padding.
 ///
 /// Not priced: `wload` also widens a few tensors to f32 by NAME (an f16/bf16 `ssm_conv1d` or
 /// `shortconv.conv` kernel or `.bias`, deepseek2's quantised `attn_k_b`/`attn_v_b`), and those
 /// still count at their file size here — small tensors; see `docs/backlog.md` B193.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbytes: usize) -> u64 {
-    if dtype == infr_core::DType::I2S {
+    if matches!(dtype, infr_core::DType::I2S | infr_core::DType::Exl3) {
         (numel * 2) as u64 // dequantized to f16
     } else {
         ((nbytes + 3) & !3) as u64 // raw, padded to u32 alignment
@@ -89,5 +91,7 @@ mod tests {
         assert_eq!(tensor_resident_bytes(DType::F16, 3, 6), 8);
         // BitNet's packed ternary is widened to f16 at load.
         assert_eq!(tensor_resident_bytes(DType::I2S, 256, 68), 512);
+        // So is an EXL3 trellis: the dense weight, not the packed bytes, is what sits in memory.
+        assert_eq!(tensor_resident_bytes(DType::Exl3, 256, 96), 512);
     }
 }

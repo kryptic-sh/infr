@@ -3,10 +3,11 @@
 **Status:** S1 done (unquantised safetensors directories for `qwen3`); S2a done
 (`qwen2`, and `infr pull` for directories); S2b done (tensor transforms,
 `lfm3`); S7a done (the EXL3 oracle); S7b done (EXL3 directories are read and
-validated, and a matrix dequantizes on the CPU against ExLlamaV3); S0, S2c–S2g,
-S3–S6 and S7c–S7f not started. S7 (EXL3) is lifted ahead of the rest: priority
-queue item 7, after the rope and correctness items and `B108` (owner, 2026-12-06
-and 2026-12-07); it needs only S1's container. This widens `B-SAFETENSORS-EXL3`
+validated, and a matrix dequantizes on the CPU against ExLlamaV3); S7c done (an
+EXL3 model runs on the CPU, scored against ExLlamaV3); S0, S2c–S2g, S3–S6 and
+S7d–S7f not started. S7 (EXL3) is lifted ahead of the rest: priority queue item
+7, after the rope and correctness items and `B108` (owner, 2026-12-06 and
+2026-12-07); it needs only S1's container. This widens `B-SAFETENSORS-EXL3`
 (owner, 2026-11-26: safetensors first, EXL3 after, and a plan plus a dependency
 policy before either) to the other formats models now ship in (owner,
 2026-12-06: "we will need to add support for other formats as well"). Backlog
@@ -295,10 +296,10 @@ lands.
        `.bias`, `.scale` and legacy `.su` / `.sv`, an incomplete linear, a width
        that is not a multiple of 128, and any other `quantization_config` key or
        version. The container reads `I16` only for a `.trellis` and `I32` only
-       for a marker. `SeamModel::load_with` refuses an EXL3 model for a run with
-       "EXL3 execution is not implemented yet". Tests: synthetic directories for
-       every refusal, and the S7a model's header (`INFR_EXL3_DUMP_MODEL`, 197
-       linears at `K` 3 and 6, no markers). Not done: any decode.
+       for a marker. `SeamModel::load_with` refused an EXL3 model for a run
+       until S7c. Tests: synthetic directories for every refusal, and the S7a
+       model's header (`INFR_EXL3_DUMP_MODEL`, 197 linears at `K` 3 and 6, no
+       markers). Not done: any decode.
      - **S7b-2, the dequant and its oracle. Done 2026-12-08.** `infr_gguf::exl3`
        (`crates/infr-gguf/src/exl3.rs`) decodes a whole EXL3 matrix on the CPU,
        transcribed from ExLlamaV3's `tests/testlib/trellis.py` (MIT notice in
@@ -310,42 +311,99 @@ lands.
        `infr_core::graph::hadamard_block`, the butterfly `Op::Hadamard` fixes,
        moved there from `infr-cpu` so both share it; the two `1/sqrt(128)`
        factors are one exact `1/128`. `dequant_block` and `dequant_factored`
-       still refuse `Exl3` (a row has no meaning), and `SeamModel::load_with`
-       still refuses an EXL3 run. Verified: synthetic tests in CI (an
-       independent bit-by-bit pack and unpack round trip for every `K`,
-       hand-built `K=1` and `K=3` tiles with the tail-biting wrap, the codebook
-       against `decode`'s values, the butterfly against the Sylvester
-       definition, the placement and the full weight against a dense f64
-       `dequant`); and, with `INFR_EXL3_TENSOR_DUMP` set, tensors dumped from
-       ExLlamaV3 by `scripts/exl3_dump_tensors.py` on the MX550 (layer-0
-       `q_proj` and `down_proj` at `K=3`, three 128-column blocks of the `K=6`
-       head): the rotated weight is bit-exact with both ExLlamaV3's CUDA
-       `reconstruct` and `dequant_rotated` (which agree with each other), and
-       the full weight is within a bound derived from the operations (the
-       reference rounds to fp16 after each of its four steps, ours does not),
-       stated in `full_weight_bound`'s doc comment.
-   - **S7c, CPU end to end.** The EXL3 linear on the CPU backend (the Hadamard
-     rotation through `Op::Hadamard`, then the trellis decode and dot), and the
-     S7a model's logits scored against the oracle's dump with
-     `llama_cpp_last_row_against_the_reference`'s method. This is the CPU
-     reference every GPU path is then held to. The test reads the dump from the
-     path in `INFR_EXL3_DUMP` (`<stem>.bin`, with `<stem>-tokens.bin` beside it,
-     as `INFR_LLAMA_DUMP` does) and the model directory from
-     `INFR_EXL3_DUMP_MODEL` (as `INFR_LLAMA_DUMP_MODEL` names the GGUF);
-     `INFR_EXL3_DUMP_MODEL` is already in `NOT_MIGRATED` and the env-read
-     guard's `FIXTURE_KEYS` (S7b-1's header test reads it), and `INFR_EXL3_DUMP`
-     is added with the test, not before. It skips with a clear message when
-     either is absent, like the other model-backed tests, and the message names
-     the files and says that another machine regenerates the dump on a CUDA or
-     Linux-ROCm host with `scripts/exl3_dump_logits.py`. The simplest first path
-     is a host dequant of each weight to F16 at load (as `I2S` is), which costs
-     about twice the file in RAM; the `Op::Hadamard` route on the activations,
-     with the trellis kept packed, replaces it. The q/k rows need no permute for
-     qwen3. ExLlamaV3 zero-pads a linear's widths up to a multiple of 128
-     (`linear.py`, `pad_out`: output columns, and input rows too), so a stored
-     `out` (or `in`) can exceed the model's real one: S7c compares each weight's
-     widths against the config's hidden, head and vocabulary sizes, and trims or
-     refuses, before they become the GGUF shape.
+       still refuse `Exl3` (a row has no meaning), and S7c later ran an EXL3
+       model on the CPU. Verified: synthetic tests in CI (an independent
+       bit-by-bit pack and unpack round trip for every `K`, hand-built `K=1` and
+       `K=3` tiles with the tail-biting wrap, the codebook against `decode`'s
+       values, the butterfly against the Sylvester definition, the placement and
+       the full weight against a dense f64 `dequant`); and, with
+       `INFR_EXL3_TENSOR_DUMP` set, tensors dumped from ExLlamaV3 by
+       `scripts/exl3_dump_tensors.py` on the MX550 (layer-0 `q_proj` and
+       `down_proj` at `K=3`, three 128-column blocks of the `K=6` head): the
+       rotated weight is bit-exact with both ExLlamaV3's CUDA `reconstruct` and
+       `dequant_rotated` (which agree with each other), and the full weight is
+       within a bound derived from the operations (the reference rounds to fp16
+       after each of its four steps, ours does not), stated in
+       `full_weight_bound`'s doc comment.
+   - **S7c, CPU end to end. Done 2026-12-08.** An EXL3 model runs on the CPU
+     backend, and the S7a model's logits are scored against the oracle's dump.
+     The first path is the simple one: `wload` (`seam/runner.rs`) dequantizes
+     each `Exl3` weight once at load, as it does `I2S`, with
+     `infr_gguf::exl3::dequant_exl3`, into a dense F16 weight in the graph's
+     layout (`seam/exl3.rs`: GGUF order, so the transpose of ExLlamaV3's
+     `[in, out]` `W`). F16 is the precision ExLlamaV3's own reconstructed weight
+     has, and what `I2S` is widened to; the CPU runs it natively, with no
+     activation quantizer. ExLlamaV3 zero-pads a linear's widths up to a
+     multiple of 128 (`linear.py`, `pad_out`), so each weight's stored widths
+     are compared with the config's hidden, head, intermediate and vocabulary
+     sizes (`wshape::expected_weight_shape`): equal to the real one padded to
+     128 is sliced back, anything else is refused naming both. The q/k rows need
+     no permute for qwen3. `SeamModel::load_with` no longer refuses an EXL3
+     model; the refusal moved to `wload`'s funnel, which refuses it on every
+     backend but the CPU before the first upload ("EXL3 on the vulkan backend is
+     not implemented yet (plan 31 S7d, S7e)"). The weight footprint
+     (`weights::tensor_resident_bytes`) prices an `Exl3` tensor at its dense F16
+     size, from the stored (padded) shape.
+     - **Memory, the known limit.** The dense weight replaces the packed trellis
+       in RAM: `16 / K` times the packed bytes (`K` is 3 for the linears of the
+       S7a model and 6 for its head, and its embedding is F16 already); the
+       dense F16 copy made at load is S7c's known limit. Measured: peak RSS was
+       2,153,216 KiB (about 2.05 GiB), about 3.7 times the 594,777,400-byte
+       `model.safetensors`, against 471,608 KiB, about 1.2 times the
+       396,705,472-byte file, for the same model as a Q4_K_M GGUF (unsloth). One
+       run each, on an i7-1355U laptop under Linux, a release build, peak RSS
+       from the kernel's maxrss for the child, command
+       `infr run <model> "The capital of France is" --dev cpu --ctx 512 --max-new 4 --temp 0 --no-think`.
+       The packed bytes stay mapped. Removing it takes the native route, a CPU
+       trellis dot over activations rotated with `Op::Hadamard`; it is in the
+       backlog (`B-EXL3-CPU-NATIVE`).
+     - **Tests.** Synthetic, no model, in CI (`tests/hf_safetensors.rs`): a
+       one-layer qwen3 directory of EXL3 linears (pseudo-random trellis bytes)
+       runs on the CPU and gives the logits of the same weights stored densely
+       as F16, bit for bit, plain and with padded widths (vocabulary 100 and
+       intermediate size 192, stored at 128 and 256); a mis-sized width is
+       refused; and a unit test holds the GPU backends' refusal
+       (`seam/exl3.rs`), and the refusal was also seen end to end:
+       `infr run --dev Vulkan1` on the EXL3 directory (MX550) fails with "the
+       model is EXL3 (e.g. 'blk.0.attn_k.weight'), and EXL3 on the vulkan
+       backend is not implemented yet (plan 31 S7d, S7e); run it on the CPU
+       backend". Broken once to see them fail: reading the dequantized matrix
+       without the transpose makes the twin comparison fail and the model-level
+       test miss (top-1 and the bound).
+     - **The model-level oracle**, `exl3_last_row_matches_exllamav3` in
+       `tests/cpu_act_quant.rs` (the machinery of
+       `llama_cpp_last_row_against_the_reference`: `score_row` on the last row
+       of a prefill of the dump's token ids). It reads the dump from the path in
+       `INFR_EXL3_DUMP` (`<stem>.bin`, with `<stem>-tokens.bin` beside it, as
+       `INFR_LLAMA_DUMP` does) and the model directory from
+       `INFR_EXL3_DUMP_MODEL`, skips with a message naming the files when either
+       is absent (another machine regenerates the dump on a CUDA or Linux-ROCm
+       host with `scripts/exl3_dump_logits.py`), and fails when
+       `INFR_TEST_REQUIRE_MODELS` is set and one is. It asserts the top-1 token
+       (` Paris`, as ExLlamaV3's) and holds KL, the top-k cosine, the logit
+       deviation and the reference's top-1 rank to the steady limits of the
+       tolerance table's `Float` row for `ERNIE-4.5-0.3B-PT-F16.gguf`, read from
+       `infr_llama::tolerance::table` rather than copied. **Route 2, the known
+       class: the limits are BORROWED from that row, not derived for this
+       model.** The row is the F16 float class (a dense f16-weight model on a
+       float path), and this is an f16-dequant float model scored against an
+       external engine's float run. Passing it is a class check, not a bound
+       derived through the norms, the residual stream and the head. (A first
+       attempt, a sum of f16 roundings applied to `logit_dev`, was dropped: it
+       ignored how errors propagate and sat only 1.8 times under the broken
+       transpose.) No limit was taken from the measurement.
+     - **Measured** (2026-12-08, `exl3-qwen3-0.6b-3.0bpw`, five tokens
+       `[785, 6722, 315, 9625, 374]`, CPU production, release), against the
+       asserted limits: KL 1.222e-5 (limit 1.2e-4), top-k cosine 0.999997 (limit
+       0.9999), `logit_dev` 0.0008 (limit 1.4e-3), reference top-1 rank 0 (limit
+       1), top-1 ` Paris` agreeing (margin 1.336, past the 0.25 near tie). With
+       the transpose removed: KL 15.86, cosine 0.0606, `logit_dev` 0.8532, rank
+       20423, top-1 token 15837: red on every one. With the padding slice
+       reading shifted rows, and with the width check disabled, the synthetic
+       twin and refusal tests go red respectively. The S7a model has no padded
+       width, so the slice is checked only by the synthetic twin.
+     - **Not done:** other models and prompts (one row of one 3 bpw model), and
+       any GPU run. S7d holds the Vulkan path to this CPU reference.
    - **S7d, Vulkan.** Review the contributor's `exl3_dot.comp` and
      `exl3_hadamard.comp` against S7c, port what holds, and add tolerance rows
      for the S7a model on every device we have. Kernel shapes are tuning

@@ -19,6 +19,7 @@ use infr_gguf::{Gguf, TensorBytes};
 
 mod dsv4_emit;
 mod dsv4_plan;
+mod exl3;
 pub(crate) mod logits;
 pub mod model;
 mod routing;

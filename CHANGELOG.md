@@ -105,16 +105,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **EXL3 models run on the CPU backend** (plan 31 S7c). An ExLlamaV3 directory
+  no longer stops at load on the CPU backend: each EXL3 linear is dequantized
+  once at load (`infr_gguf::exl3::dequant_exl3`) into a dense F16 weight, and a
+  stored width ExLlamaV3 padded to a multiple of 128 is sliced back to the
+  config's. **Memory:** the dense F16 copy made at load replaces the packed
+  trellis in RAM at `16 / K` times its size, the known limit of this path; peak
+  RSS was 2,153,216 KiB (about 2.05 GiB), about 3.7 times the 594,777,400-byte
+  `model.safetensors`, against 471,608 KiB, about 1.2 times the 396,705,472-byte
+  file, for the same model as a Q4_K_M GGUF (unsloth). One run each, on an
+  i7-1355U laptop under Linux, a release build, peak RSS from the kernel's
+  maxrss for the child, command
+  `infr run <model> "The capital of France is" --dev cpu --ctx 512 --max-new 4 --temp 0 --no-think`.
+  A native trellis dot that removes this is not written yet. Vulkan and Metal
+  refuse an EXL3 model with "EXL3 on the vulkan backend is not implemented yet"
+  until their kernels land. Scored against ExLlamaV3 on the `3.0bpw` model's
+  last row: top-1 ` Paris` agrees, logit deviation 0.0008, KL 1.2e-5, inside the
+  limits of the tolerance table's ERNIE-4.5-0.3B-PT-F16 `Float` row (borrowed,
+  not derived).
+
 - **`infr_gguf::exl3`, the host dequant of an EXL3 matrix** (plan 31 S7b-2):
   `dequant_exl3_rotated` gives the fp16 rotated weight, bit-exact with
   ExLlamaV3's `reconstruct`, and `dequant_exl3` the full `[in, out]` f32 weight
   with the 128-block Hadamards and the `suh` / `svh` scales applied, for integer
   bit widths 1 to 8 and the 3inst codebook. `codebook_3inst`, `TILE_PERM` and
-  `tile_words` expose the pieces. A model still does not run:
-  `SeamModel::load_with` keeps refusing EXL3, and the per-row `dequant_block`
-  still refuses the dtype. `infr_core::graph::hadamard_block`, the butterfly
-  `Op::Hadamard` defines (it panics on a length that is not a power of two), is
-  now public (the CPU backend's own copy moved there).
+  `tile_words` expose the pieces. The per-row `dequant_block` still refuses the
+  dtype (a row has no meaning). `infr_core::graph::hadamard_block`, the
+  butterfly `Op::Hadamard` defines (it panics on a length that is not a power of
+  two), is now public (the CPU backend's own copy moved there).
   `scripts/exl3_dump_tensors.py` dumps the oracle tensors.
 
 - **`infr_cpu::emulation::Emulation::cpu_production_int8`, `ActSim::CPU_Q8` and
@@ -137,10 +155,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unknown key, half-integer or out-of-range bit widths, the `mcg` and `mul1`
   codebooks (only the default 3inst is read), a linear's `.bias`, `.scale` or
   legacy packed `.su` / `.sv`, an incomplete linear, and a width that is not a
-  multiple of 128. Loading such a model for a run (`SeamModel::load_with`) stops
-  with "EXL3 execution is not implemented yet": nothing decodes the trellis
-  codes yet. The safetensors reader accepts `I16` only for a `.trellis` tensor
-  and `I32` only for a codebook marker.
+  multiple of 128. Such a model runs on the CPU backend only (see the S7c entry
+  above); Vulkan and Metal refuse it. The safetensors reader accepts `I16` only
+  for a `.trellis` tensor and `I32` only for a codebook marker.
 
 - **`RequestCtx::with_tail_flush` and `flushes_tail`** make a decode emit the
   incomplete UTF-8 tail it still holds when it ends (see Fixed). It is off

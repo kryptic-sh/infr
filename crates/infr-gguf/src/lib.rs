@@ -1023,7 +1023,7 @@ impl Gguf {
     /// The EXL3 linears of this model, keyed by the name of their [`DType::Exl3`] weight tensor
     /// (the trellis bytes). Empty unless the model is a Hugging Face directory whose
     /// `config.json` declares EXL3. Each entry names the F16 scale vectors it needs, which are
-    /// ordinary tensors of the model. Nothing executes or dequantizes one yet.
+    /// ordinary tensors of the model. [`exl3::dequant_exl3`] dequantizes one whole.
     pub fn exl3_weights(&self) -> &BTreeMap<String, Exl3Weight> {
         &self.exl3
     }
@@ -1375,7 +1375,10 @@ mod tests {
         let e = dequant::dequant_block(DType::Exl3, &[0u8; 64])
             .expect_err("EXL3 has no per-row dequant")
             .to_string();
-        assert!(e.contains("EXL3 execution is not implemented"), "{e}");
+        assert!(
+            e.contains("EXL3 trellis tiles have no per-row dequant"),
+            "{e}"
+        );
         let Err(e) = dequant::dequant_factored(DType::Exl3, &[0u8; 64]) else {
             panic!("EXL3 has no factored form");
         };

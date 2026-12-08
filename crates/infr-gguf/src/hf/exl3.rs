@@ -6,7 +6,8 @@
 //! float16 scale vectors `<stem>.suh` (`in` values) and `<stem>.svh` (`out` values). The codebook
 //! that turns a code into a value is named by a marker tensor (`<stem>.mcg`, `<stem>.mul1`), and
 //! the default one ("3inst") by the absence of both. This module only reads and validates that
-//! layout; nothing here decodes a code (that is [`crate::exl3`]) or runs one (plan 31 S7c).
+//! layout; nothing here decodes a code (that is [`crate::exl3`]) or runs one (`infr-llama`'s
+//! `seam/exl3.rs`).
 //!
 //! The weight is presented as one [`DType::Exl3`] tensor under the GGUF weight name, pointing at
 //! the trellis bytes in the mapped file, with the two scale vectors as F16 tensors under the side

@@ -325,9 +325,16 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          (infr-testkit/src/llama_cpp.rs); unset, they only compare.",
     ),
     (
+        "INFR_EXL3_DUMP",
+        "test/dev fixture: the ExLlamaV3 last-row logits dump (`<stem>.bin`, with \
+         `<stem>-tokens.bin` beside it) the EXL3 CPU oracle test scores against, skipped when \
+         unset (infr-llama/tests/cpu_act_quant.rs).",
+    ),
+    (
         "INFR_EXL3_DUMP_MODEL",
         "test/dev fixture: the EXL3 model directory (turboderp/Qwen3-0.6B-exl3 at 3.0bpw) the \
-         model-backed EXL3 tests read, skipped when unset (infr-gguf/src/hf/exl3_tests.rs).",
+         model-backed EXL3 tests read, skipped when unset (infr-gguf/src/hf/exl3_tests.rs, \
+         infr-llama/tests/cpu_act_quant.rs).",
     ),
     (
         "INFR_EXL3_TENSOR_DUMP",

@@ -4351,8 +4351,6 @@ run:
   never parked together") failed once with the Intel patch applied while the
   machine was loaded, and passed on the branch tip without it. Not reproduced,
   and unconfirmed as load flakes.
-- **PRs:** #120's `nc_fa` unroll cap comes as its own PR, to be measured here on
-  the iGPU and on the XTX with `INFR_NO_COOPMAT=1` (B-GQA-DECODE-PARKED).
 - **Next in the queue:** B233 (`%Z` strftime on Windows), plan 11 G4 remainder
   (G3 is done and G4 is partly done), the `TILE_BKS` per-device tuning
   candidate, the f32 `slo` staging cost, B-GEMMA3-FLOAT-GREEDY-WIN-IGPU,
@@ -4449,29 +4447,12 @@ binaries, `seam_op_parity` and `test(gpu_synthetic)`, release build at
 `2813f6e4`, run serially: 484 run, 475 passed, 9 failed. The failures fall into
 four groups.
 
-1. **RoPE misses the reference on Intel; the other failures are harness
-   problems.** `ops::tests::rope_matches_host` (5.2901835 against 5.290327,
-   bound 1e-4, at angles of at most 12 rad) and
-   `rope_freq_factors_match_ggml_at_long_positions`: the worst error over
-   tolerance is 0.31 to 0.39 at every position up to 65535, and 2.687 at
-   position 131070. The CPU backend reaches 0.039 there. The CPU reference
-   rounds `sin_cos` and `powf` correctly (`infr_core::math`), while every RoPE
-   shader (`rope.comp`, `qk_norm_rope.comp`, `qk_norm_rope_interleaved.comp`,
-   `mla.comp`) calls GLSL's built-in `sin`, `cos` and `pow`. GLSL only promises
-   2^-11 absolute error for `sin`/`cos`; AMD's results sit far inside that, and
-   Intel's hardware math unit apparently does not. Which of the three built-ins
-   carries the error is not yet measured. Queued as the slice after the test
-   margin (below).
-2. **Three multi-device tests open llvmpipe and fail instead of skipping.**
-   `adapter::tests::ep_matches_single_device_synthetic`,
-   `multi::tests::wrappers_report_an_integrated_rank_behind_a_discrete_rank_0`
-   and `pipeline::tests::kv_past_the_last_layer_is_refused_across_devices`
-   enumerate every Vulkan device and `new_on(i).expect(..)` each. llvmpipe
-   enumerates, but the backend refuses it (subgroup range 8 to 8), so the
-   `expect` panics. A box whose only other device is the CPU rasterizer has one
-   usable GPU, and these tests should skip there. A test-kit filter that left
-   CPU devices out of these tests' listing was the first fix; it is gone now
-   that CPU devices take no `VulkanN` index anywhere (`listed_devices`).
+1. **RoPE missed the reference on Intel:** fixed in `8e0a650a` (every rotary
+   shader takes its angle from `rope_angle.glsl`; `rope_angle_matches_f64`,
+   `rope_matches_host` and `rope_freq_factors_match_ggml_at_long_positions` hold
+   it).
+2. **Three multi-device tests failed on llvmpipe instead of skipping:** fixed,
+   since CPU devices take no `VulkanN` index (`listed_devices`).
 3. **Two slow-device tests force wave64, which Intel cannot pin.**
    `gpu_seam_first_forward_split_on_a_slow_device` and
    `gpu_seam_work_split_slow_class_forward_under_the_default_budget` set
@@ -4926,8 +4907,7 @@ plan recommends turning the loop around and `verify`.
 
 **Kind:** work raised and not finished, in the order it should be picked up.
 
-1. **Plan 14 slices L and W** (placement label; bounded wait at start-up).
-2. Then B-DECISIONS-2026-11-25 from item 3 on.
+1. B-DECISIONS-2026-11-25, from item 3 on.
 
 Plan 15 R0 (the live KV spill priced before the weights' automatic host tier)
 covers only the spill placement decides before the load, a streamed dense
@@ -5107,11 +5087,6 @@ by default"); what is below is not.
   blocks (8 elements simulated at about 40% fewer differing selections on the
   GPU; 32-element blocks cut the CPU's dense-Linear part 3 to 7 times), and
   float activations with a faster kernel. B207 holds the study's detail.
-- **Plan 14, slice D:** when every expert is back in VRAM and the pager is
-  dropped, an explicitly sized RAM tier (`INFR_DRAM_CACHE`) keeps its address
-  range and releases its pages to the OS until needed again. That needs the
-  shrinkable arena from plan 15 (slice R3) first, so D follows R3, or drops the
-  tier with a log line until R3 exists.
 
 - **How to read the unforced (own-routing) figures, measured 2026-11-26.** A run
   that picks its own experts is deterministic (two processes gave byte-identical
@@ -6229,9 +6204,9 @@ their branch. If it comes back, it should be a per-device tuning parameter in
 and needs: a test running every (head dim, group) build it adds, with a
 per-shape check that the batched kernel ran; timings out of code comments;
 `attn_decode_parity.rs`'s module doc updated; a Breaking entry for any new
-`VulkanCfg` field; and the MTP verify path gated the same way as decode. The
-same PR's `nc_fa` P·V unroll cap was asked for as its own PR, to be measured
-here on the iGPU and on the RX 7900 XTX with `INFR_NO_COOPMAT=1`.
+`VulkanCfg` field; and the MTP verify path gated the same way as decode.
+`attn_nc_fa.pv_unroll8` (shipped in 30effffb, default on) has not been measured
+on the iGPU or the XTX with `INFR_NO_COOPMAT=1`; no table row sets it.
 
 ### B-KQ-FMA-BW-IGPU — `kq_fma_mrow_bw` trips the integrated GPU's watchdog (2026-11-26)
 
@@ -6299,8 +6274,7 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
 3. **`kv.overflow` without `VK_EXT_memory_budget`.** Stays off there
    (`kv_spill_armed`). Add a one-line load warning that the flag has no effect
    on this driver and why.
-4. **Breaking API changes in `[Unreleased]`.** Accepted as they are; the next
-   cut is a minor bump. No shims.
+4. (done: shipped in 0.5.0)
 5. **Spill ordering and the spilled session's chunk.** Measure decode and
    prefill for spill-before-stream against stream-before-spill, and a short
    against a tall prefill chunk on a spilled session (RX 7900 XTX under
@@ -6318,9 +6292,8 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
 8. **A bare model reference always means the default quant** (`store.rs`
    `fallback_quant`): `infr run org/repo` fetches the default quant when it is
    not cached, as `llama-cli -hf` does, rather than running whichever quant is
-   cached. Fix in the same slice, no decision needed: `Match::Exact` returning
-   before the `is_mmproj` exclusion, and `is_mmproj` missing the
-   `name.mmproj-Q8_0.gguf` form.
+   cached. Decision stands; not built: the cache fallback still runs the cached
+   quant, now with a log line naming it (`fallback_notice`).
 9. **Sampler order: match llama.cpp.** Top-p on the raw probabilities,
    temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
    `sample_topk.comp` and the Metal sampler together; a test at logits
@@ -11238,7 +11211,8 @@ Left, none measured or built:
 - Whether every static execute waits before returning, and how the MTP trunk's
   backend is scoped (matters only if promotion ever runs inside a long call).
 - **Owner's call:** whether the host tier should be dropped with the pager under
-  an explicit `INFR_DRAM_CACHE`.
+  an explicit `INFR_DRAM_CACHE`. Releasing the tier's pages to the OS needs plan
+  15 R3 (a shrinkable arena) first, or drop the tier with a log line until then.
 - Declined: whole re-placement (drop KV and weights, load again: seconds of
   upload, serve loses its KV and prefix cache, a failure midway leaves no
   model); only a bigger arena (a fully held paged model still runs the paged

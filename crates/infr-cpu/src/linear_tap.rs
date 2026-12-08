@@ -76,6 +76,30 @@ pub struct ActSim {
 }
 
 impl ActSim {
+    /// The production CPU's activation quantizer for weights whose format has a super-block
+    /// (`quant::quantize_q8`): one scale per `block` elements, and the outlier split.
+    pub const CPU_Q8: ActSim = ActSim {
+        block: 256,
+        keep: crate::quant::HI_KEEP,
+        ratio: crate::quant::HI_RATIO as u32,
+        qmax: 127,
+        split: true,
+        sub: 0,
+        emax: 0,
+    };
+
+    /// The production CPU's activation quantizer for the formats with 32-element blocks
+    /// (`quant::quantize_q8_32`, [`uses_q8_32`]): one scale per `block` elements, no split.
+    pub const CPU_Q8_32: ActSim = ActSim {
+        block: 32,
+        keep: 0,
+        ratio: 0,
+        qmax: 127,
+        split: false,
+        sub: 0,
+        emax: 0,
+    };
+
     /// The indices of `blk` this quantizer passes through unquantized.
     pub fn kept(&self, blk: &[f32]) -> Vec<usize> {
         if self.keep == 0 {
@@ -274,6 +298,35 @@ mod tests {
         assert_eq!(sim.round_trip(&x), want);
         // Keeping the outliers changes the result, so the comparison above is not vacuous.
         assert_ne!(ActSim { keep: 2, ..sim }.round_trip(&x), want);
+    }
+
+    /// The two production quantizers' constants are the production quantizers, value for value:
+    /// `CPU_Q8` on rows with and without outliers to split, `CPU_Q8_32` on rows of several blocks.
+    #[test]
+    fn the_cpu_constants_are_the_production_quantizers() {
+        use crate::quant::{dequantize_q8, quantize_q8, quantize_q8_32};
+        let row = |spike: f32| -> Vec<f32> {
+            (0..512)
+                .map(|i| {
+                    let v = ((i * 37 % 101) as f32 - 50.0) / 25.0;
+                    if i == 5 {
+                        spike
+                    } else {
+                        v
+                    }
+                })
+                .collect()
+        };
+        for spike in [1.0f32, 3.0e3] {
+            let x = row(spike);
+            let q = quantize_q8(&x);
+            assert_eq!(q.hi.is_empty(), spike == 1.0, "spike {spike}");
+            assert_eq!(ActSim::CPU_Q8.round_trip(&x), dequantize_q8(&q));
+        }
+        let x = row(1.0);
+        let q = quantize_q8_32(&x);
+        let want: Vec<f32> = (0..x.len()).map(|i| q.qs[i] as f32 * q.d[i / 32]).collect();
+        assert_eq!(ActSim::CPU_Q8_32.round_trip(&x), want);
     }
 
     /// The simulation's split mode at the production constants is the production quantizer,

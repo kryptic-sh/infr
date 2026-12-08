@@ -387,6 +387,23 @@ op the report did not file is refused when it executes. A run whose ops declared
 two precisions (a 32-row prefill's short last chunk), a dispatch that is
 inconsistent or untagged, and FP8 are refused whole.
 
+**The CPU proving ground** (plan 23 S4). The same machinery runs on the CPU's
+own int8 path, in CI with no GPU: `Emulation::cpu_production_int8()` declares
+production's activation quantizers, and
+`crates/infr-llama/tests/cpu_emulation.rs` holds production to the reference
+emulating them on a synthetic quantized llama. Production is the same bits at
+every thread count and SIMD tier. Its distance from the emulated reference is
+1.2e-3 or less in logits of 2e3 to 3e3 (Q4_K, Q6_K), against 3 to 2e3 from the
+f32 reference: 2.5e3 times closer or more, and within a bound of a measured
+per-op figure (3.3e-7) times the 15 Linears of a pass times the largest logit.
+Four different quantizers, run in the reference mode as proxies for a production
+bug, are 265 to 630 times over the emulated bound; the gate's own logit
+deviation scores each inside a stand-in for a table row built by the rule above
+(worst clean value times 1.5). The figures, and what the emulation does not
+reproduce (the order of each dot's sum; a flipped quantizer code, which the
+other formats' whole-model distances show), are in `docs/cpu-activations.md`,
+"The emulated reference of production".
+
 **In the gate** (plan 23 S3d; a report, not a check). `gate::check_cached` (so
 the `gpu_seam_tolerance_*` tests and `infr tune check`) sets
 `Comparison::emulated`, and for each GPU run it makes the emulated reference of

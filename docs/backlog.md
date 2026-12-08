@@ -2725,6 +2725,29 @@ int8-activation kernel was found.
   established; measuring it per op along a real run (each op's GPU output
   against the emulation on the GPU's own inputs) is plan 23 S5's tool and would
   say.
+- **What plan 23 S4 leaves (2026-12-08).** The CPU proving ground
+  (`cpu_emulation.rs`, `docs/cpu-activations.md`) asserts the whole-model
+  distance on Q4_K and Q6_K only. Q8_0, Q5_K, Q3_K and Q2_K weights are within
+  the per-op figure on every Linear tapped (the per-op test covers Q8_0, Q5_K
+  and Q3_K), yet on some prompts the whole-model distance is 0.02 to 0.75. The
+  ignored
+  `counts_of_activation_codes_that_differ_between_production_and_the_emulation`
+  was run once (24 format and prompt cases): every case with a code flipped
+  somewhere in the run has such a distance and every case with none has 2.4e-3
+  or less, so a flipped quantizer code amplified by the synthetic model fits all
+  of them. It is a correlation: no run forces or suppresses a flip, and the
+  counts include rows downstream of the first flip. Open: a tamer synthetic
+  model (smaller logits) so every format can be asserted. The planted bugs are
+  quantizers the reference mode ran, proxies, not edits to production: no fault
+  hook in `infr-cpu` reaches an integration test, so a rounding-mode or
+  f16-scale bug (which `ActSim` cannot express) and the outlier split are not
+  planted; the synthetic model has no row the split fires on (a split-off
+  quantizer is bit-identical to production's there), so the split is held by
+  `infr_cpu::linear_tap`'s unit test alone. The stand-in for the table's bound
+  uses four prompts of this one model, not a row built from device measurements.
+  Everything else is the CPU's reference path, so attention, KV and MoE are held
+  to the f32 reference in this test, not to an emulation of production (the MoE
+  banks take the quantizer through the same table; no MoE case runs).
 - **S3d's measurement, taken 2026-12-07.** `gpu_seam_tolerance_qwen3` and
   `gpu_seam_tolerance_gemma3` on `Vulkan0`, the RX 7900 XTX under RADV (Mesa
   26.3.1, Linux), release build of `7aa9925e`, reference cache `on` (the

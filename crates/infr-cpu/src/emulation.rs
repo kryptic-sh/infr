@@ -32,7 +32,8 @@ pub enum ActEmu {
     Round(Round),
     /// Quantized by the GPU's int8 quantizer, then decoded as its consumers read them.
     Int8(Int8Quant),
-    /// A candidate quantizer under study, for the CPU's quantized weights only: `q8` where the
+    /// A quantizer for the CPU's quantized weights only (a candidate under study, or the
+    /// production one: [`Emulation::cpu_production_int8`]): `q8` where the
     /// production CPU quantizes the activation in 256-element blocks, `q8_32` where it uses
     /// 32-element ones ([`uses_q8_32`]).
     Candidate { q8: ActSim, q8_32: ActSim },
@@ -456,6 +457,26 @@ impl Emulation {
         }
         lines.sort();
         lines.join("\n")
+    }
+
+    /// The production CPU's own int8 activations as an emulation: every quantized-weight Linear
+    /// (and every part of a routed-expert FFN) takes the activation quantizer the production
+    /// backend feeds that weight's format ([`ActSim::CPU_Q8`], [`ActSim::CPU_Q8_32`]), float weights
+    /// stay as they are, and nothing else is rounded. The reference this builds computes what
+    /// production does up to the order of each dot's sum (plan 23 S4); the CPU backend files no
+    /// precision report of its own, so this table is where its int8 path declares itself.
+    pub fn cpu_production_int8() -> Emulation {
+        Self::uniform(
+            LinearEmu {
+                act: ActEmu::Candidate {
+                    q8: ActSim::CPU_Q8,
+                    q8_32: ActSim::CPU_Q8_32,
+                },
+                weight: Round::None,
+                min: MinSum::None,
+            },
+            Round::None,
+        )
     }
 
     /// One emulation for every Linear (and every part of every routed-expert FFN) and one source

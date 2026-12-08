@@ -1,6 +1,8 @@
 //! The emulated CPU reference (`infr_cpu::CpuBackend::reference_emulating`) on synthetic models:
 //! a table that rounds nothing is the reference bit for bit, at either graph shape, and each
-//! rounding it can apply moves the output, so none of them is a no-op.
+//! rounding it can apply moves the output, so none of them is a no-op. The tests from
+//! `production_int8_is_the_same_bits_at_every_thread_count_and_simd_tier` on are plan 23 S4's:
+//! the CPU's own int8 path against the reference emulating it.
 
 #[allow(dead_code, unused_imports)]
 #[path = "support/forced.rs"]
@@ -10,10 +12,12 @@ use forced::{argmax, synthetic_llama, synthetic_moe};
 use infr_core::precision::{
     Int8Block, Int8Quant, Int8Variant, MinSum, Part, PrecisionReport, QRound, Round, ScaleType,
 };
+use infr_core::simd::SimdTier;
 use infr_core::DType;
 use infr_cpu::emulation::{ActEmu, AttnEmu, Emulation, LinearEmu};
-use infr_cpu::linear_tap;
+use infr_cpu::linear_tap::{self, ActSim};
 use infr_llama::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead};
+use infr_llama::tolerance::score_row;
 use infr_llama::{EngineConfig, SeamModel};
 use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf};
 use std::sync::Arc;
@@ -363,4 +367,415 @@ fn attention_rounds_scores_probabilities_and_blocks() {
         "short blocks against the whole row"
     );
     assert!(!same_bits(&short, &long), "short blocks against long ones");
+}
+
+// ── plan 23 S4: the CPU's own int8 path against the reference emulating it ──────────────────
+
+/// A measured per-op figure: a production Linear's output is within this relative error of the
+/// exact dot of its decoded weight with its decoded activation (3.3e-7 on SmolLM3-3B,
+/// `docs/cpu-activations.md`). The test
+/// `production_int8_linears_are_within_the_per_op_figure_of_the_exact_dot` re-measures it on the
+/// synthetic model.
+const EPS_OP: f32 = 3.3e-7;
+
+/// The least factor by which emulating the quantizer must cut the distance from production.
+const MIN_RATIO: f32 = 100.0;
+
+/// A stand-in for a `TABLE` row's logit-deviation bound built by the table's rule: the worst
+/// legitimate value times 1.5 (`docs/gpu-tolerance.md`, "The table"). The value scored is the
+/// gate's own ([`score_row`]'s `logit_dev`, centred and relative to the reference row's range),
+/// worst over the run's positions; the legitimate value here is the clean production's distance
+/// from the f32 reference over this test's prompts, not a measurement over devices.
+const GATE_MARGIN: f64 = 1.5;
+
+/// Formats whose production Linears take the 256-element quantizer and whose whole-model
+/// distance from the emulation stays at the per-op figure (the other formats tried did not on
+/// every prompt: `docs/cpu-activations.md`, "The emulated reference of production").
+const NEAR_EXACT: [DType; 2] = [DType::Q4K, DType::Q6K];
+
+const PROMPTS: u32 = 4;
+
+fn prompt_at(i: u32) -> Vec<u32> {
+    (0..24).map(|k| (k * 7 + 3 + i * 5) % 64).collect()
+}
+
+/// One prompt's runs on one model: the f32 reference, production and the emulated reference's
+/// logits along the reference's own tokens.
+struct Runs {
+    reference: ForcedLogits,
+    production: ForcedLogits,
+    /// The Linears one forward pass runs, counted off the activation tap on the production run.
+    linears: usize,
+}
+
+fn run_on(
+    model: &SeamModel,
+    on: ForcedOn,
+    prompt: &[u32],
+    seq: Option<&[u32]>,
+    edit: impl FnOnce(&mut EngineConfig),
+) -> ForcedLogits {
+    model
+        .forced_logits(
+            on,
+            edit,
+            prompt,
+            N_DECODE,
+            PrefillHead::All,
+            None,
+            |s, row| seq.map_or_else(|| argmax(row), |q| q[prompt.len() + s]),
+        )
+        .expect("forced run")
+}
+
+fn runs(model: &SeamModel, i: u32) -> Runs {
+    let prompt = prompt_at(i);
+    let reference = run_on(model, ForcedOn::CpuReference, &prompt, None, no_edit);
+    linear_tap::start(&[0]);
+    let production = run_on(model, ForcedOn::Cpu, &prompt, Some(&reference.seq), no_edit);
+    let taps = linear_tap::take().len();
+    // One prefill graph and `N_DECODE` decode graphs.
+    assert_eq!(taps % (1 + N_DECODE), 0, "{taps} Linears over a run");
+    Runs {
+        reference,
+        production,
+        linears: taps / (1 + N_DECODE),
+    }
+}
+
+/// `r`'s tokens through the reference emulating `quantizer` for every Linear.
+fn emulating(model: &SeamModel, i: u32, r: &Runs, quantizer: Emulation) -> ForcedLogits {
+    let p = prompt_at(i).len();
+    let seq = &r.reference.seq;
+    model
+        .forced_logits_emulated(
+            Arc::new(quantizer),
+            r.reference.shape,
+            no_edit,
+            &seq[..p],
+            N_DECODE,
+            PrefillHead::All,
+            r.reference.routing.as_ref(),
+            |s, _| seq[p + s],
+        )
+        .expect("emulated run")
+}
+
+/// The Linear quantizers a stand-in for a production with a bug in its activation quantizer
+/// feeds, 256-element blocks first.
+fn quantizers(q8: ActSim) -> Emulation {
+    Emulation::uniform(
+        LinearEmu {
+            act: ActEmu::Candidate {
+                q8,
+                q8_32: ActSim::CPU_Q8_32,
+            },
+            weight: Round::None,
+            min: MinSum::None,
+        },
+        Round::None,
+    )
+}
+
+fn largest_logit(r: &ForcedLogits) -> f32 {
+    r.logits.iter().fold(0.0, |m, v| m.max(v.abs()))
+}
+
+/// The gate's logit deviation of `test` from `reference` (`score_row`), worst over the positions.
+fn gate_dev(reference: &ForcedLogits, test: &ForcedLogits) -> f64 {
+    assert_eq!(reference.positions, test.positions);
+    let width = reference.logits.len() / reference.positions.len();
+    reference
+        .logits
+        .chunks(width)
+        .zip(test.logits.chunks(width))
+        .map(|(r, t)| score_row(r, t).expect("a scorable row").logit_dev)
+        .fold(0.0, f64::max)
+}
+
+/// What the near-exact distance may be, in logits: [`EPS_OP`] (relative) for each of the Linears
+/// one forward pass chains, in units of the largest logit. It assumes each Linear's error reaches
+/// the logits at gain one; it does not cover a quantizer code that flips, which a different
+/// order of a sum upstream can cause (`docs/cpu-activations.md`).
+fn emulated_bound(r: &Runs) -> f32 {
+    EPS_OP * r.linears as f32 * largest_logit(&r.reference)
+}
+
+/// Puts the SIMD ceiling back (`kernels.cpu.max_tier` is process-wide) when the test ends.
+struct RestoreTier;
+
+impl Drop for RestoreTier {
+    fn drop(&mut self) {
+        infr_core::simd::set_max(None);
+    }
+}
+
+/// The CPU's int8 path is bit-deterministic over thread counts and SIMD tiers: the int8 dots sum
+/// integers (exact in any order) and add one float epilogue per block, so no order of a sum
+/// differs, which is what lets the emulated reference be compared with it at all. Every run
+/// builds its own backend, and a construction applies the tier ceiling (`CpuBackend::new_with`),
+/// which the test reads back. The ceiling is process-wide, so this relies on nextest running each
+/// test in a process of its own; under plain `cargo test` the other tests share it (harmlessly:
+/// every tier gives the same bits).
+#[test]
+fn production_int8_is_the_same_bits_at_every_thread_count_and_simd_tier() {
+    let _restore = RestoreTier;
+    let (_f, model) = open("emu-s4-det", &synthetic_llama(Fill::Quant(DType::Q4K)));
+    let prompt = prompt_at(0);
+    let reference = run_on(&model, ForcedOn::CpuReference, &prompt, None, no_edit);
+    let seq = Some(&reference.seq[..]);
+    let base = run_on(&model, ForcedOn::Cpu, &prompt, seq, no_edit);
+    // A control that can fail: the reference's f32 activations move production's bits.
+    assert!(
+        !same_bits(&reference, &base),
+        "int8 activations moved nothing"
+    );
+    for threads in [1, 2, 3, 7] {
+        let run = run_on(&model, ForcedOn::Cpu, &prompt, seq, |c| {
+            c.device.threads = Some(threads)
+        });
+        assert!(same_bits(&run, &base), "{threads} threads moved the output");
+    }
+    let tiers: Vec<SimdTier> = SimdTier::ALL
+        .into_iter()
+        .filter(|t| t.supported())
+        .collect();
+    println!("tiers compared: {tiers:?}");
+    assert!(tiers.len() >= 2, "only {tiers:?} to compare");
+    for &tier in &tiers {
+        let run = run_on(&model, ForcedOn::Cpu, &prompt, seq, |c| {
+            c.kernels.cpu.max_tier = Some(tier)
+        });
+        assert_eq!(
+            infr_core::simd::active(),
+            tier,
+            "the ceiling was not applied"
+        );
+        assert!(same_bits(&run, &base), "tier {tier:?} moved the output");
+    }
+}
+
+/// What [`emulated_bound`] rests on, op by op and on every format the production CPU feeds the
+/// 256-element quantizer: each production Linear's output is within [`EPS_OP`] (relative to its
+/// norm) of the exact f64 dot of its decoded weight with the production quantizer's round trip
+/// of the same row, the very value the emulated reference computes in f32.
+#[test]
+fn production_int8_linears_are_within_the_per_op_figure_of_the_exact_dot() {
+    for dt in [DType::Q4K, DType::Q6K, DType::Q8_0, DType::Q5K, DType::Q3K] {
+        let (_f, model) = open("emu-s4-op", &synthetic_llama(Fill::Quant(dt)));
+        let prompt = prompt_at(0);
+        let reference = run_on(&model, ForcedOn::CpuReference, &prompt, None, no_edit);
+        linear_tap::start(&[0, 5, 23]);
+        run_on(
+            &model,
+            ForcedOn::Cpu,
+            &prompt,
+            Some(&reference.seq),
+            no_edit,
+        );
+        let mut rows = 0;
+        let mut worst = 0f64;
+        for t in linear_tap::take() {
+            assert_eq!(t.dtype, dt, "op {}", t.op_idx);
+            for row in &t.rows {
+                let norm = row.exact_q256.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let err = row
+                    .out
+                    .iter()
+                    .zip(&row.exact_q256)
+                    .map(|(&o, &e)| (f64::from(o) - e).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                worst = worst.max(err / norm);
+                rows += 1;
+            }
+        }
+        println!("{dt:?}: {rows} rows, worst per-op relative error {worst:.3e}");
+        assert!(rows > 0, "{dt:?}: the tap saw no row");
+        assert!(
+            worst <= f64::from(EPS_OP),
+            "{dt:?}: {worst:e} over {EPS_OP:e}"
+        );
+    }
+}
+
+/// Production's logits are as far from the f32 reference as its quantizer puts them, and the
+/// reference emulating that quantizer closes the distance by orders of magnitude, to within the
+/// per-op figure times the Linears of a forward pass. The figures print with `--no-capture`.
+#[test]
+fn emulating_the_cpu_quantizer_cuts_the_distance_from_production_by_orders_of_magnitude() {
+    for dt in NEAR_EXACT {
+        let (_f, model) = open("emu-s4", &synthetic_llama(Fill::Quant(dt)));
+        for i in 0..PROMPTS {
+            let r = runs(&model, i);
+            let emu = emulating(&model, i, &r, Emulation::cpu_production_int8());
+            let (from_f32, from_emu) = (
+                max_dev(&r.production, &r.reference),
+                max_dev(&r.production, &emu),
+            );
+            let bound = emulated_bound(&r);
+            println!(
+                "{dt:?} prompt {i}: production from f32 {from_f32:.3e}, from emulated {from_emu:.3e} \
+                 (x{:.0}), bound {bound:.3e}, {} Linears a pass, largest logit {:.3e}",
+                from_f32 / from_emu,
+                r.linears,
+                largest_logit(&r.reference)
+            );
+            assert!(
+                from_emu <= bound,
+                "{dt:?} prompt {i}: {from_emu:e} over {bound:e}"
+            );
+            assert!(
+                from_emu > 0.0,
+                "{dt:?} prompt {i}: the emulation is production's bits"
+            );
+            assert!(
+                from_f32 >= MIN_RATIO * from_emu,
+                "{dt:?} prompt {i}: {from_f32:e} from f32 against {from_emu:e} from the emulation"
+            );
+        }
+    }
+}
+
+/// A production whose activation quantizer is not the one declared, which the emulated check
+/// refuses by a wide margin. Production's own code cannot be altered from here, so the proxy for
+/// a production bug is the reference mode run through a different quantizer: a smaller code range
+/// (125 and 100 where production's is [`ActSim::CPU_Q8`]'s) and blocks of 128 and 64 in place of
+/// production's. The synthetic model amplifies any change of the quantizer, so where such a run
+/// lands against the f32 reference, above or below the clean production's, is by chance; the
+/// distance from it is reported beside the stand-in for the table's bound ([`GATE_MARGIN`]);
+/// the emulated check is asserted for every plant, and that at least one plant is inside the
+/// stand-in, so that "a bug the f32 bound misses" is checked and not claimed. The emulated
+/// distance is in absolute logits and the f32 one is the gate's relative metric, so the two
+/// figures are not comparable.
+#[test]
+fn a_planted_quantizer_bug_fails_the_emulated_check() {
+    let (_f, model) = open("emu-s4-bug", &synthetic_llama(Fill::Quant(DType::Q4K)));
+    let all: Vec<(Runs, ForcedLogits)> = (0..PROMPTS)
+        .map(|i| {
+            let r = runs(&model, i);
+            let emu = emulating(&model, i, &r, Emulation::cpu_production_int8());
+            (r, emu)
+        })
+        .collect();
+    let f32_bound = GATE_MARGIN
+        * all
+            .iter()
+            .map(|(r, _)| gate_dev(&r.reference, &r.production))
+            .fold(0.0, f64::max);
+    let emulated_bound = all
+        .iter()
+        .map(|(r, _)| emulated_bound(r))
+        .fold(0.0, f32::max);
+    let clean = all
+        .iter()
+        .map(|(r, e)| max_dev(&r.production, e))
+        .fold(0.0, f32::max);
+    assert!(
+        clean <= emulated_bound,
+        "clean production: {clean:e} over {emulated_bound:e}"
+    );
+    let q8 = ActSim::CPU_Q8;
+    let mut inside = 0;
+    for (what, q8) in [
+        ("code range 125", ActSim { qmax: 125, ..q8 }),
+        ("code range 100", ActSim { qmax: 100, ..q8 }),
+        ("block 128", ActSim { block: 128, ..q8 }),
+        ("block 64", ActSim { block: 64, ..q8 }),
+    ] {
+        let mut from_f32 = 0f64;
+        let mut from_emu = 0f32;
+        for (i, (r, emu)) in all.iter().enumerate() {
+            let bug = emulating(&model, i as u32, r, quantizers(q8));
+            from_f32 = from_f32.max(gate_dev(&r.reference, &bug));
+            from_emu = from_emu.max(max_dev(&bug, emu));
+        }
+        inside += usize::from(from_f32 <= f32_bound);
+        println!(
+            "{what}: gate logit deviation from f32 {from_f32:.3e} (stand-in bound {f32_bound:.3e}, \
+             {}), from emulated {from_emu:.3e} (bound {emulated_bound:.3e}, clean {clean:.3e})",
+            if from_f32 <= f32_bound { "inside" } else { "over" }
+        );
+        assert!(
+            from_emu > emulated_bound * MIN_RATIO,
+            "{what}: the emulated check passes it ({from_emu:e} against {emulated_bound:e})"
+        );
+    }
+    assert!(
+        inside > 0,
+        "every plant is over the f32 stand-in ({f32_bound:e}): none is a bug it misses"
+    );
+}
+
+/// Measurement, not a check: per format, how many activation elements entering a Linear differ
+/// between production and the emulated reference, and how many of those land on another
+/// quantizer code (the round trip through [`ActSim::CPU_Q8`] differs by over half a step), over
+/// the same rows both runs tap; the first such element is reported as a tap number (the position
+/// in the run's taps) and the op's index in its graph. Run with
+/// `cargo nextest run -p infr-llama --test cpu_emulation --run-ignored all --no-capture -E 'test(counts_of_activation_codes)'`.
+#[test]
+#[ignore = "measurement: prints counts"]
+fn counts_of_activation_codes_that_differ_between_production_and_the_emulation() {
+    let rows: Vec<usize> = (0..24).collect();
+    for dt in [
+        DType::Q4K,
+        DType::Q6K,
+        DType::Q8_0,
+        DType::Q5K,
+        DType::Q3K,
+        DType::Q2K,
+    ] {
+        let (_f, model) = open("emu-s4-count", &synthetic_llama(Fill::Quant(dt)));
+        for i in 0..PROMPTS {
+            let r = runs(&model, i);
+            linear_tap::start(&rows);
+            run_on(
+                &model,
+                ForcedOn::Cpu,
+                &prompt_at(i),
+                Some(&r.reference.seq),
+                no_edit,
+            );
+            let prod = linear_tap::take();
+            linear_tap::start(&rows);
+            let emu = emulating(&model, i, &r, Emulation::cpu_production_int8());
+            let emu_taps = linear_tap::take();
+            assert_eq!(prod.len(), emu_taps.len());
+            let (mut elems, mut differ, mut codes, mut first_op) = (0usize, 0usize, 0usize, None);
+            for (tap, (p, e)) in prod.iter().zip(&emu_taps).enumerate() {
+                assert_eq!(
+                    (p.op_idx, p.dtype, p.rows.len()),
+                    (e.op_idx, e.dtype, e.rows.len()),
+                    "tap {tap}: the runs' ops are not the same"
+                );
+                for (pr, er) in p.rows.iter().zip(&e.rows) {
+                    assert_eq!(pr.x.len(), er.x.len(), "tap {tap}");
+                    let (qp, qe) = (
+                        ActSim::CPU_Q8.round_trip(&pr.x),
+                        ActSim::CPU_Q8.round_trip(&er.x),
+                    );
+                    for (b, blk) in pr.x.chunks(256).enumerate() {
+                        // A code differs when the decoded values are more than half a step
+                        // apart: a scale one ulp off moves every decoded value by an ulp.
+                        let step = blk.iter().fold(0f32, |m, v| m.max(v.abs())) / 127.0;
+                        for (k, &v) in blk.iter().enumerate() {
+                            let at = b * 256 + k;
+                            elems += 1;
+                            differ += usize::from(v != er.x[at]);
+                            let flipped = (qp[at] - qe[at]).abs() > step / 2.0;
+                            codes += usize::from(flipped);
+                            if flipped && first_op.is_none() {
+                                first_op = Some((tap, p.op_idx));
+                            }
+                        }
+                    }
+                }
+            }
+            println!(
+                "{dt:?} prompt {i}: {elems} activation elements, {differ} differ, {codes} on another \
+                 code (first at (tap, op_idx) {first_op:?}); production from emulated {:.3e}",
+                max_dev(&r.production, &emu)
+            );
+        }
+    }
 }

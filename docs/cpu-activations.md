@@ -526,3 +526,86 @@ one from 0.52 to 0.09, on the 32-block weights (gemma's Q5_0 and Q8_0
 projections at width 1152) alone to 0.32, and on both to 1e-5: it is the int8
 activations' ordinary noise on a model that amplifies it, on both paths (backlog
 B209).
+
+## The emulated reference of production (plan 23 S4)
+
+`Emulation::cpu_production_int8()` is production's own quantizers as an
+emulation (`ActSim::CPU_Q8` with its outlier split for the formats with a
+256-element super-block, `ActSim::CPU_Q8_32` for the 32-element ones; their unit
+tests hold both to `quant::quantize_q8` and `quantize_q8_32` value for value).
+The CPU backend files no precision report, so this table is where its int8 path
+declares what it computes; the reference emulating it
+(`CpuBackend::reference_emulating`) quantizes each row as production does and
+dots the decoded weight in f32. `crates/infr-llama/tests/cpu_emulation.rs` runs
+it in CI against production on the synthetic llama (two layers, width 256,
+vocabulary 64, 24 prompt tokens and six decoded), Q4_K and Q6_K weights, four
+prompts, in the debug profile (the file's twelve non-ignored tests take about a
+second: 0.58 s and 1.2 s on two runs by nextest's summary):
+
+| Weights | Production from the f32 reference (max logit deviation) | From the emulated reference | Ratio          | Bound            |
+| ------- | ------------------------------------------------------- | --------------------------- | -------------- | ---------------- |
+| Q4_K    | 3.0 to 5.0                                              | 9.8e-4 to 1.2e-3            | 2.5e3 to 5.1e3 | 1.6e-2           |
+| Q6_K    | 62 to 1.9e3                                             | 4.9e-4 to 7.3e-4            | 8.5e4 to 2.6e6 | 1.1e-2 to 1.4e-2 |
+
+The ratio is asserted at 100 or more. The bound is a measured per-op figure
+times the Linear count: each Linear is within 3.3e-7 relative of the exact dot
+of its decoded operands (the figure above, measured on SmolLM3-3B; the test
+re-measures it per op on this model, 5.8e-8 on Q3_K to 1.04e-7 on Q8_0, on rows
+0, 5 and 23 of every Linear), times the 15 Linears of a forward pass, in units
+of the largest logit (2.3e3 to 3.3e3 here), assuming each Linear's error reaches
+the logits at gain one. The measured distance is a tenth of it or less.
+
+What the emulated reference does not reproduce is the order of each dot's sum:
+production sums integer products (exact in any order) per sub-block and adds one
+float epilogue per block, the reference sums f32 products in its own order.
+Everything else (norms, RoPE, attention, softmax, the head's non-Linear parts)
+is the same code in both. Production is **bit-identical across thread counts (1,
+2, 3, 7) and SIMD tiers** (on this host Scalar, Avx2, Avx512 and Avx512Vnni,
+through `kernels.cpu.max_tier`; each run builds a backend, which applies the
+ceiling, and the test reads the active tier back), which the test holds; it
+relies on nextest's process per test, since the ceiling is process-wide.
+
+The distance stays at the per-op figure only while no quantizer code flips. The
+ignored
+`counts_of_activation_codes_that_differ_between_production_and_the_emulation`
+counts, over the rows both runs tap (every prompt row and every decode row,
+126208 activation elements a prompt and format), the elements that land on
+another code of the 256-element quantizer (over half a step apart). A last-bit
+difference in an upstream activation, from the reference's dot order, is
+everywhere (43e3 to 80e3 elements differ), and codes flip on a few:
+
+| Weights | Prompts with no code flipped | Distance there   | Prompts with codes flipped (count) | Distance there |
+| ------- | ---------------------------- | ---------------- | ---------------------------------- | -------------- |
+| Q4_K    | 4 of 4                       | 9.8e-4 to 1.2e-3 | none                               |                |
+| Q6_K    | 4 of 4                       | 4.9e-4 to 7.3e-4 | none                               |                |
+| Q8_0    | 0 of 4                       | none             | 4 of 4 (78 to 1281)                | 0.24 to 0.70   |
+| Q5_K    | 1 of 4                       | 2.4e-3           | 3 of 4 (3 to 19)                   | 2.3e-2 to 0.54 |
+| Q3_K    | 2 of 4                       | 2.3e-5 to 3.1e-5 | 2 of 4 (17 to 177)                 | 0.25 to 0.75   |
+| Q2_K    | 2 of 4                       | 4.6e-5           | 2 of 4 (29 to 478)                 | 0.10 to 0.22   |
+
+On every one of the 24 format and prompt cases a flip comes with a distance of
+0.02 or more and no flip with one of 2.4e-3 or less (the counts are of the
+downstream rows too, the first at the tap number and op index the test prints),
+which is the evidence for the amplification: the random synthetic model, with
+logits in the thousands, turns one flipped code into a large distance. It is a
+correlation over those cases, with no run that forces or suppresses a flip. The
+whole-model check asserts Q4_K and Q6_K only, which did not flip on any prompt
+(`NEAR_EXACT`). The same amplification puts a changed quantizer's f32 distance
+on either side of production's own by chance.
+
+**Planted bugs.** Production's code cannot be altered from an integration test,
+so the proxy for a production bug is the reference run through a different
+quantizer: a code range of 125 and of 100 (against production's) and blocks of
+128 and of 64 in place of its own. Each is 4.4 to 10 from the emulated
+reference, 265 to 630 times its bound (1.6e-2); that is asserted. Against the
+f32 reference the test reports the gate's own logit deviation (`score_row`:
+centred, relative to the reference row's range, worst over positions) beside a
+stand-in for a `TABLE` row built by the table's rule, the worst clean value
+times 1.5 (`docs/gpu-tolerance.md`, "The table"): 2.4e-3 here. The four plants
+score 1.4e-3, 1.6e-3, 1.1e-3 and 1.8e-3, all inside it, so none would be seen by
+it. Every plant being inside is a report; that at least one is inside is
+asserted, since where a changed quantizer lands against f32 is chance on this
+model (with the absolute max-deviation metric, a code range of 126 reached 54
+against 5.0 on one prompt). Mutating the declared quantizer (`ActSim::CPU_Q8`)
+turns the distance tests red, and replacing a plant with the declared quantizer
+turns the planted-bug test red.

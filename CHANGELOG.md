@@ -98,6 +98,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr_cpu::emulation::Emulation::cpu_production_int8`, `ActSim::CPU_Q8` and
+  `ActSim::CPU_Q8_32`** (plan 23 S4): the production CPU's own activation
+  quantizers (the 256-element one with its outlier split, the 32-element one) as
+  an emulation, for a reference that computes what production does up to the
+  order of each dot's sum. Held in CI by `cpu_emulation.rs` on a synthetic
+  quantized model: production is bit-identical over thread counts and SIMD
+  tiers, and 2.5e3 times closer to this reference than to the f32 one on Q4_K
+  and Q6_K.
+
 - **`RequestCtx::with_tail_flush` and `flushes_tail`** make a decode emit the
   incomplete UTF-8 tail it still holds when it ends (see Fixed). It is off
   unless set, so a generation with no request, such as `infr run`, `infr bench`

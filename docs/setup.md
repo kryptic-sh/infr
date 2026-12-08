@@ -231,10 +231,10 @@ and still holds the paged run to the CPU reference. On a discrete GPU every one
 of them runs.
 
 On a small iGPU, do **not** enable the whole ignored suite. `bandwidth_probe`
-retains large allocations, `decode_gemv_bw` skips an integrated device (its
-cache-busting workloads go in one submit of every rep), and `interconnect_probe`
-uses POSIX-only cross-process sharing (backlog B69). Name the binaries to run
-instead.
+retains large allocations, `decode_gemv_bw` runs on an integrated device too
+(through the segmented bench runner) but takes minutes there on its
+cache-busting weight sets, and `interconnect_probe` uses POSIX-only
+cross-process sharing (backlog B69). Name the binaries to run instead.
 
 ### Windows memory accounting
 

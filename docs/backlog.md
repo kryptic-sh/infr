@@ -8218,8 +8218,7 @@ or tiled grid, each needing real shader rework:
 | layernorm, softmax, the eager `ops.rs` rmsnorm, `embed_gather`, `dg_eb_sample`, `moe_topk`, `quant_f8_row`, `quant_q8_row` | one workgroup per row                                       | rows > 65,535                                                                  |
 | DeltaNet norm and scan passes, `hyper_mix`, `conv1d_silu_at`, `moe_ep_band_remap`                                          | per the dispatcher                                          | not computed                                                                   |
 
-Only the GEMM tiles are near today's shapes. `decode_gemv_bw` (a bench) skips an
-integrated device: its single-submit loop reset the iGPU when pointed at it.
+Only the GEMM tiles are near today's shapes.
 
 ### B-DSV4-WIRING — what the V4 graph slice still owes (2026-08-10)
 
@@ -9922,13 +9921,10 @@ a hot path
   not rediscovered as a GPU bug. (The 7900 XTX failure of the old text-asserting
   Vulkan KV test, which this bullet used to describe, went with B141's numeric
   check: `gpu_seam_kv_formats_track_cpu` passes on both GPUs.)
-- **Remaining iGPU benchmark exclusions.** `decode_gemv_bw` honours `INFR_DEV`
-  and skips an integrated device; measuring there still needs scaled
-  cache-busting allocations, bounded repetition submissions and asserted parity.
-  `bandwidth_probe` needs a separate small-workload/upload-cache design;
-  `interconnect_probe` remains blocked by B69. Do not run these unchanged on a
-  small Windows iGPU. The selected bounded command is in
-  [setup.md](setup.md#bounded-igpu-benchmarks-2026-10-09).
+- **Remaining iGPU benchmark exclusions.** `bandwidth_probe` needs a separate
+  small-workload/upload-cache design; `interconnect_probe` remains blocked by
+  B69. Do not run these unchanged on a small Windows iGPU. The selected bounded
+  command is in [setup.md](setup.md#bounded-igpu-benchmarks-2026-10-09).
 - **Benchmark hardware coverage remains limited.** The bounded Windows run did
   not exercise discrete profiles, direct cooperative-matrix kernels,
   shared-memory-ineligible K-tile/DeltaNet variants, Linux GPUs or other

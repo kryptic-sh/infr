@@ -22,8 +22,9 @@
 //! `quant_q8` of the activation per GEMV, as the fused-residual decode Linear pays it; a plain
 //! decode Linear that reads the same activation as the one before it skips that dispatch.
 //!
-//! Runs on the device `INFR_DEV` names and prints it; skips an integrated GPU (its hang watchdog)
-//! and a non-Vulkan `INFR_DEV`. Run:
+//! Runs on the device `INFR_DEV` names and prints it, an integrated GPU included (the reps go
+//! through `infr_vulkan::bench::run`, which cuts them into segments inside its watchdog); skips a
+//! non-Vulkan `INFR_DEV`. The bandwidth is the host window, per op. Run:
 //!   INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --test decode_gemv_bw -- --ignored --nocapture
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::DType;
@@ -213,16 +214,6 @@ fn decode_gemv_bw() {
     let i8_dot = {
         let caps = be_for(Col::Tree).capabilities();
         println!("device={dev:?} name={}", caps.name);
-        if caps.integrated {
-            // Each bandwidth sample is one submit of every rep, so a large shape runs past an
-            // integrated GPU's hang watchdog and resets it (`ring gfx_0.0.0 timeout`). Splitting
-            // the reps across submits would time the submits along with the GEMVs.
-            eprintln!(
-                "skip: {} is integrated; one submit of every rep runs past its GPU hang watchdog",
-                caps.name
-            );
-            return;
-        }
         if !caps.i8_dot {
             eprintln!(
                 "note: {} has no int8 dot; the i8 column (quant_q8 + linear_mmv_mrow) is left out",
@@ -460,21 +451,21 @@ fn decode_gemv_bw() {
             maxrel[ci] = Some((mr, err));
         }
 
-        // Bandwidth (cold, rotated).
+        // Bandwidth (cold, rotated), in the host window (recording and submission included, as
+        // the device pages were recorded with). The runner cuts the reps into segments by
+        // measured GPU time, so a large shape stays inside an integrated GPU's watchdog; one
+        // untimed run first keeps pipeline creation and first touch out of its probe.
         let bench = |ci: usize| -> f64 {
             let b = be_ix[ci];
             let run = || {
-                let rec = bes[b].recorder().unwrap();
-                for r in 0..reps {
-                    record(ci, &rec, per_be[b].0[r % n_w].as_ref());
-                }
-                rec.finish().unwrap();
+                infr_vulkan::bench::run(&bes[b], reps, |rec, r| {
+                    record(ci, rec, per_be[b].0[r % n_w].as_ref());
+                    Ok(())
+                })
+                .unwrap()
             };
             run();
-            let t = std::time::Instant::now();
-            run();
-            let us = t.elapsed().as_secs_f64() * 1e6 / reps as f64;
-            wbytes as f64 / (us * 1e-6) / 1e9
+            infr_testkit::bench::gbps(wbytes, run().host_per_op())
         };
         // Best-of-3, interleaved, to fight the ~25% thermal swing.
         let mut best = vec![0f64; cols.len()];

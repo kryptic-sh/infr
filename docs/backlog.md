@@ -11883,12 +11883,12 @@ GGUF is cached here, so none of it was run end to end. Left:
 **Tag:** tests · ci
 
 `cpu_golden_smollm3` (`crates/infr-llama/tests/cpu_backend.rs`) is `#[ignore]`d
-because the `cpu-goldens` CI job downloads only Gemma 3 1B and Qwen3 0.6B. Its
-two 32-token hashes were captured on Windows only; 32 is the length the other
-goldens keep OS-stable, but no Linux run has confirmed it for this model. To run
-it in CI: add `unsloth/SmolLM3-3B-GGUF` `SmolLM3-3B-Q4_K_M.gguf` (about 1.9 GB)
-to that job's download list, bump its cache key and drop the `#[ignore]`; one
-hash serves every platform (plan 11).
+because the `cpu-goldens` CI job downloads only Gemma 3 1B, Qwen3 0.6B and
+Qwen3.5 0.8B. Its two 32-token hashes were captured on Windows only; 32 is the
+length the other goldens keep OS-stable, but no Linux run has confirmed it for
+this model. To run it in CI: add `unsloth/SmolLM3-3B-GGUF`
+`SmolLM3-3B-Q4_K_M.gguf` (about 1.9 GB) to that job's download list, bump its
+cache key and drop the `#[ignore]`; one hash serves every platform (plan 11).
 
 Against llama.cpp, measured 2026-11-13 on this Windows box, CPU, on identical
 prompt ids (llama.cpp's own 39-token render, which infr's now matches byte for
@@ -12040,11 +12040,12 @@ llama.cpp forces it on for the `gemma4` pre-tokenizer even when the key says
 
 `cpu_golden_ernie4_5` and `ernie4_5_tokenizes_as_llama_cpp`
 (`crates/infr-llama/tests/cpu_backend.rs`) are `#[ignore]`d for the same reason
-as B161: the `cpu-goldens` CI job downloads only Gemma 3 1B and Qwen3 0.6B. The
-golden's two 32-token hashes were captured on Windows only; no Linux run has
-confirmed them. To run them in CI: add `unsloth/ERNIE-4.5-0.3B-PT-GGUF`
-`ERNIE-4.5-0.3B-PT-Q4_K_M.gguf` (240645600 bytes) to that job, drop the
-`#[ignore]`s; one hash serves every platform (plan 11).
+as B161: the `cpu-goldens` CI job downloads only Gemma 3 1B, Qwen3 0.6B and
+Qwen3.5 0.8B. The golden's two 32-token hashes were captured on Windows only; no
+Linux run has confirmed them. To run them in CI: add
+`unsloth/ERNIE-4.5-0.3B-PT-GGUF` `ERNIE-4.5-0.3B-PT-Q4_K_M.gguf` (240645600
+bytes) to that job, drop the `#[ignore]`s; one hash serves every platform (plan
+11).
 
 `cpu_golden_ernie4_5_moe` (the 21B-A3B MoE) is `#[ignore]`d too. Its two hashes
 are the same on Windows and Linux (WSL, 2026-11-14), but its file is 13331015456
@@ -12490,14 +12491,15 @@ covers:
   would run, and any x86_64 runner covers the scalar and (with AVX2) AVX2 ones.
   The packed GEMM still needs a VNNI runner.
 - `cargo test (CPU goldens, real models)` (ubuntu, release,
-  `--test cpu_backend`): downloads gemma-3-1b and Qwen3-0.6B Q4_K_M only. Their
-  multi-token prompts run prefill `Op::Linear` on Q4_K/Q6_K weights (packed with
-  VNNI, per-row without), `QkNormRope`, `Attention` (the `dot_n` scoring) and
-  the buffer recycler. No MoE model is downloaded, so `Op::MoeFfn`'s changed
-  stages (the packed expert tiles, the down-stage scatter, the `dot_n` f32
-  router) are not reached by any CI golden; the MoE goldens
-  (`cpu_golden_qwen3moe`, `cpu_golden_ernie4_5_moe`) ran only on the Windows dev
-  box. Plain `Op::Rope` (SmolLM3's path) is likewise exercised only there.
+  `--test cpu_backend`): downloads gemma-3-1b, Qwen3-0.6B and Qwen3.5-0.8B
+  Q4_K_M only. Their multi-token prompts run prefill `Op::Linear` on Q4_K/Q6_K
+  weights (packed with VNNI, per-row without), `QkNormRope`, `Attention` (the
+  `dot_n` scoring) and the buffer recycler. No MoE model is downloaded, so
+  `Op::MoeFfn`'s changed stages (the packed expert tiles, the down-stage
+  scatter, the `dot_n` f32 router) are not reached by any CI golden; the MoE
+  goldens (`cpu_golden_qwen3moe`, `cpu_golden_ernie4_5_moe`) ran only on the
+  Windows dev box. Plain `Op::Rope` (SmolLM3's path) is likewise exercised only
+  there.
 
 Closing the gap would mean a small MoE GGUF in the goldens job and a way to
 force the per-row route on a VNNI host (or the packed route's absence) so both
@@ -12786,9 +12788,10 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
     below the larger per-thread tiles lost to register spills. Untried:
     nibble-packed Q4_K in shared memory (half the weight reads, llama.cpp's
     layout) and a wider k step with fewer staging registers.
-  - Prefill chunks of 64 rows or fewer keep the `native_gemm_mmq_*` tile
-    (`DP4A_KQ_MIN_ROWS`, measured on Qwen3 only: pp64 139.3 t/s dp4a against
-    145.3 mmq, pp80 162.6 against 93.8). A 64-token dp4a tile was not built.
+  - Prefill chunks of 64 rows or fewer keep the `native_gemm_mmq_*` tile (tuning
+    parameter `gemm.dp4a_kq_min_rows`, default 64, measured on Qwen3 only: pp64
+    139.3 t/s dp4a against 145.3 mmq, pp80 162.6 against 93.8). A 64-token dp4a
+    tile was not built.
   - Decode device time (`INFR_SEAM_NO_REPLAY=1`, 32 tokens): LFM3 1.20 s, Qwen3
     1.18 s, against llama.cpp's 39666.6 and 40111.4 us for one token. The LFM3
     2048x512 k/v projections stay on the dequant GEMV (61.1 us `gemv_rm_v2`,
@@ -12867,12 +12870,12 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
 **Tag:** tests · lfm3 · metal
 
 - **The goldens run nowhere by default.** `cpu_golden_lfm3` and every LFM3 GPU
-  test are model-gated; the `cpu-goldens` CI job downloads Gemma 3 1B and Qwen3
-  0.6B only. The Q4_K_M file is 1099627808 bytes. Hashes captured on Windows
-  only. To run it in CI: add `LiquidAI/LFM3-1.7B-GGUF` `LFM3-1.7B-Q4_K_M.gguf`
-  to that job, drop the `#[ignore]`; one hash serves every platform (plan 11).
-  The synthetic tests (`synthetic_lfm3.rs`, `seam::runner`'s
-  `lfm3_divergent_turn_matches_a_fresh_slot` /
+  test are model-gated; the `cpu-goldens` CI job downloads Gemma 3 1B, Qwen3
+  0.6B and Qwen3.5 0.8B only. The Q4_K_M file is 1099627808 bytes. Hashes
+  captured on Windows only. To run it in CI: add `LiquidAI/LFM3-1.7B-GGUF`
+  `LFM3-1.7B-Q4_K_M.gguf` to that job, drop the `#[ignore]`; one hash serves
+  every platform (plan 11). The synthetic tests (`synthetic_lfm3.rs`,
+  `seam::runner`'s `lfm3_divergent_turn_matches_a_fresh_slot` /
   `lfm3_extending_turn_matches_a_fresh_prefill`) do run in CI.
 - **Only the CPU is scored against llama.cpp in CI.**
   `synthetic_lfm3_cpu_matches_llama_cpp` holds the CPU to a committed llama.cpp
@@ -12899,8 +12902,10 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
   zero-and-refill path in release) is unreachable by construction and has no
   test. Multi-GPU (pipeline, tensor-, expert-parallel) refuses LFM3 by its
   recurrent state, as it refuses qwen35.
-- **GPU parity tests pass silently without a device.** `seam_op_parity.rs`'s
-  `gpu()` returns `None` when no Vulkan device opens and every case returns
+- **GPU parity tests pass silently without a device, unless one is named.**
+  `seam_op_parity.rs`'s `gpu()` goes through `infr_testkit::gpu_or_skip`, which
+  panics when `INFR_DEV` names a Vulkan device or `INFR_FORCE_WAVE64` is set;
+  otherwise it returns `None` when no Vulkan device opens and every case returns
   early as a pass, with nothing on stderr; `synthetic_lfm3_vulkan_matches_cpu`
   and the other `prefill_logits_vulkan` tests fail instead. A run on a GPU-less
   box therefore reports the parity cases green. Printing the skip on the
@@ -14362,19 +14367,21 @@ tests have to go by. **[read]**
   takes a public `infr-hub` call that returns the picked file name from the
   listing alone; `infr-hub` was outside the slice that built the command.
 
-### B231 — RADV runs on the generic Vulkan tuning: no table row matches it (2026-11-23)
+### B231 — RADV on RDNA3 runs mostly on the generic Vulkan tuning (2026-11-23)
 
 **Tag:** vulkan · tuning · linux · perf · tests · **Kind:** coverage gap,
 measurement to run
 
-`crates/infr-vulkan/src/tuning/table.toml` has MESA_RADV rows for the RDNA2
-iGPU, both RDNA4 cards and each card's `device.llc_bytes`, but **no row sets a
-performance parameter on RDNA3 under RADV**, so the RX 7900 XTX runs the generic
-defaults (`split_k.scale_by_cu` off, `gemm_i8cm_kq.enabled` off) and the
-integrated GPU the generic `queue.family`. **[read]** the table; **[ran]** the
-kernels a shipped run builds on the RX 7900 XTX under RADV 26.3.1 hold
-`native_gemm_warp_*` and no `native_gemm_i8cm_*` (Qwen3-0.6B and gemma-3-1b,
-2026-11-23).
+`crates/infr-vulkan/src/tuning/table.toml` has MESA_RADV rows for both RDNA4
+cards and each card's `device.llc_bytes` (the RDNA2 iGPU's rows are
+AMD_PROPRIETARY); on RDNA3 under RADV only `attn_flash.row_own`
+(`radv-rdna3-flash-row-own`) and `logits.decode_row`
+(`radv-rx7900xtx-logits-direct`) have rows, so the RX 7900 XTX runs the generic
+defaults for the rest (`split_k.scale_by_cu` off, `gemm_i8cm_kq.enabled` off)
+and the integrated GPU the generic `queue.family`. **[read]** the table;
+**[ran]** the kernels a shipped run builds on the RX 7900 XTX under RADV 26.3.1
+hold `native_gemm_warp_*` and no `native_gemm_i8cm_*` (Qwen3-0.6B and
+gemma-3-1b, 2026-11-23).
 
 - **Coverage.** The Linux GPU gate never runs `native_gemm_i8cm_kq` through a
   model: on the RX 7900 XTX under RADV the Int8 tolerance configurations prefill
@@ -15913,11 +15920,7 @@ A file without a digest is now downloaded only from the host it was asked of
 
 ### B-HUB-SMALL-NITS — three wording and error-path nits in the hub (2026-12-07)
 
-- **`hf_dir::populate`'s doc** says only side files outside LFS are capped at
-  `MAX_JSON_BYTES`; the call always passes the cap, so an LFS side file with a
-  digest is capped too, and forced to a single stream. The behaviour matches the
-  loader's own cap; the doc (and the `5bdc70b4` commit message) is wrong.
-- **`hf_dir::weight_files`** reads any `fs::metadata` error on the index (a
+- **`hf_dir::weight_files`** reads any `fs::File::open` error on the index (a
   permission error, a dangling link) as "no index" and falls back to
   `model.safetensors`, so `populate` then fails with the wrong cause.
 - **`pull::pick`**: a repo whose only GGUFs are `mmproj-*` next to a safetensors
@@ -16290,11 +16293,8 @@ only after the reasoning closes. Quality impact inferred, not measured.
   `ConstrainedReply::finish` cannot fire.
 - **Stale docs:** `grammar.rs`'s module doc says the server falls back to
   unconstrained generation and ends in a `TODO` (a forced tool fails instead);
-  `tools.rs`'s doc cites a scratch script outside the repo and a
-  whole-system-plan "DiffusionGemma spec" section that does not exist, as does a
-  comment in `parse_tool_calls_bash_single_arg`; `lib.rs`'s doc names
-  `split_channels` / `parse_tool_calls` as the entry points, not
-  `parse_any_tool_calls`.
+  `lib.rs`'s doc names `split_channels` / `parse_tool_calls` as the entry
+  points, not `parse_any_tool_calls`.
 
 Verified by reading each site.
 

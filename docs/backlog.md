@@ -10854,26 +10854,33 @@ and 3.72 / 3.65 at d16384 (23.8 / 23.7), so infr's share drops from 0.36× to
 and `B-BENCH-CPU-DEPTH`). The fall with depth fits this entry; a profile at
 depth still has to confirm it.
 
-**Measured 2026-12-08, stopped unfinished at a wrap-up** (Ryzen 5 7600, 6
-threads, `gatr perf`, `Qwen3-0.6B` `Q4_K_M`, release `infr` at `816ad00a`
+**Measured 2026-12-08** (Ryzen 5 7600, 6 threads, `gatr perf`, `Qwen3-0.6B`
+`Q4_K_M`, release `infr` at `816ad00a`
 `--config <empty> bench --ngl 0 -t 6 -p 0 -n 64 -d D -r 3` against
 `llama-bench -ngl 0 -dev none -t 6 -p 0 -n 64 -d D -r 3` from `ref/llama.cpp`
-`db11654`, order infr, llama, llama, infr; load 0.76 to 0.99): d0 infr 122.51 /
-116.78 t/s, llama.cpp 130.75 / 131.29; d4096 infr 16.81 / 19.83, llama.cpp 40.32
-/ 39.48. The d16384 cells and the `samply` profiles at d4096 / d16384 were not
-run; the script and raw lines were local to that box
-(`~/.cache/infr-b108/profile2.sh`, `~/infr-logs/b108/baseline-results.txt`).
-Next: the profile, then the fix (crates/infr-cpu only, with a bit-identity
-test). Note on reading the code at `816ad00a`: the f16 prefix widening in
-`attn_kv::kv_prefix_f32` already runs across the pool, so "on one thread" above
-holds only for the other KV dtypes; the per-call conversion of the whole prefix
-still stands.
+`db11654`, order infr, llama, llama, infr per depth; avg t/s of each run, load
+at its start):
 
-**Parked branch:** `rdna4-linux/math-microbench-records` (`dd741edf`) records
-the 2026-12-08 math microbenchmarks on `rx9060xt-radv.md` and
-`raphael-radv-ddr5-5600-32gb.md`; reviewed, prettier-clean. It waits for the
-plan 24 native-math commit that removes the GPU benchmark (its banners say so),
-then is rebased onto main and landed.
+| depth | infr run 1 | infr run 2 | llama.cpp run 1 | llama.cpp run 2 | load      |
+| ----- | ---------- | ---------- | --------------- | --------------- | --------- |
+| 0     | 122.51     | 116.78     | 130.75          | 131.29          | 0.76–0.90 |
+| 4096  | 16.81      | 19.83      | 40.32           | 39.48           | 0.86–0.99 |
+| 16384 | 2.97       | 2.98       | 10.90           | 8.39            | 0.25–0.93 |
+
+d0 and d4096 ran 11:45–12:28 +08:00; d16384 ran 14:01–16:45 +08:00 after a
+reboot (a wrap-up stopped the first run), same binaries. **The two llama.cpp
+runs at d16384 disagree by 23% (reps 10.90 / 10.91 / 10.90 against 8.39 / 8.38 /
+8.39, loads 0.88 and 0.93) and the cause is not known**; a second pair has to
+say which is typical, so the d16384 ratio is 0.27× to 0.35× and not one figure.
+infr's share still falls with depth (about 0.9× at d0, 0.42× to 0.50× at d4096).
+Each infr d16384 cell took about 45 minutes, most of it the CPU depth fill. The
+`samply` profiles at d4096 / d16384 are not taken yet; script and raw lines are
+local to that box (`~/.cache/infr-b108/profile3.sh`,
+`~/infr-logs/b108/baseline-results.txt`). Next: the profile, then the fix
+(crates/infr-cpu only, with a bit-identity test). Note on reading the code at
+`816ad00a`: the f16 prefix widening in `attn_kv::kv_prefix_f32` already runs
+across the pool, so "on one thread" below holds only for the other KV dtypes;
+the per-call conversion of the whole prefix still stands.
 
 In the `Op::Attention` arm of `crates/infr-cpu/src/lib.rs`, the `deq` closure
 builds a fresh `Vec<f32>` of the K cache and another of the V cache —

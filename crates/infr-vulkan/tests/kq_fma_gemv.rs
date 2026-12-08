@@ -117,12 +117,75 @@ fn kq_fma_gemv_parity() {
     }
 }
 
+/// Dispatches recorded into one bench segment at most: enough to average out launch jitter, and
+/// few enough that a fast kernel's segment stays short.
+const REPS: usize = 32;
+
+/// How long one bench segment may run: the target the backend's own submit splitter holds a
+/// submit to (see `SUBMIT_BUDGET_NS` for why). A raw `Recorder` never cuts a segment, so the bench
+/// has to keep each one under it itself.
+const SEGMENT_BUDGET_SECS: f64 = infr_core::SUBMIT_BUDGET_NS as f64 / 1e9;
+
+/// Dispatches per bench segment, given the measured time of one dispatch: as many as fit in
+/// [`SEGMENT_BUDGET_SECS`], at least one and at most [`REPS`]. A zero, negative or NaN time is
+/// treated as instantaneous and gets [`REPS`].
+fn reps_for(one_dispatch_secs: f64) -> usize {
+    if one_dispatch_secs.is_nan() || one_dispatch_secs <= 0.0 {
+        return REPS;
+    }
+    ((SEGMENT_BUDGET_SECS / one_dispatch_secs) as usize).clamp(1, REPS)
+}
+
+/// Best-of-three weight bandwidth in GB/s of what `f` records, cycling through `ws`, and the
+/// dispatches per segment it used. One dispatch is timed alone first so a segment never outlasts
+/// [`SEGMENT_BUDGET_SECS`].
+fn time_gbps(
+    be: &VulkanBackend,
+    wbytes: usize,
+    ws: &[Box<dyn Buffer>],
+    f: &dyn Fn(&infr_vulkan::Recorder<'_>, &dyn Buffer),
+) -> (f64, usize) {
+    let run = |reps: usize| {
+        let rec = be.recorder().unwrap();
+        for i in 0..reps {
+            f(&rec, ws[i % ws.len()].as_ref());
+        }
+        rec.finish().unwrap();
+    };
+    run(1); // untimed: pipeline creation and first-touch costs stay out of the estimate
+    let t = std::time::Instant::now();
+    run(1);
+    let reps = reps_for(t.elapsed().as_secs_f64());
+    run(reps);
+    let mut best = 0f64;
+    for _ in 0..3 {
+        let t = std::time::Instant::now();
+        run(reps);
+        let s = t.elapsed().as_secs_f64() / reps as f64;
+        best = best.max(wbytes as f64 / s / 1e9);
+    }
+    (best, reps)
+}
+
+#[test]
+fn bench_segment_reps_fit_the_submit_budget() {
+    assert_eq!(reps_for(0.087), 2);
+    assert_eq!(reps_for(0.001), REPS);
+    assert_eq!(reps_for(0.137), 1);
+    assert_eq!(reps_for(10.0), 1);
+    assert_eq!(reps_for(SEGMENT_BUDGET_SECS / 2.0), 2);
+    assert_eq!(reps_for(SEGMENT_BUDGET_SECS), 1);
+    assert_eq!(reps_for(0.0), REPS);
+    assert_eq!(reps_for(-1.0), REPS);
+    assert_eq!(reps_for(1e-12), REPS);
+    assert_eq!(reps_for(f64::NAN), REPS);
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn kq_fma_gemv_bw() {
     let be = VulkanBackend::new().unwrap();
     const N_W: usize = 4;
-    const REPS: usize = 32;
     for (label, dt, in_f, out_f) in [
         ("gate+up", DType::Q4K, 2560, 20480),
         ("down q4", DType::Q4K, 10240, 2560),
@@ -149,25 +212,9 @@ fn kq_fma_gemv_bw() {
         let qa = be.alloc(in_f, BufferUsage::Activations).unwrap();
         let dact = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
         let sact = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
-        let time = |f: &dyn Fn(&infr_vulkan::Recorder<'_>, &dyn Buffer)| -> f64 {
-            let run = || {
-                let rec = be.recorder().unwrap();
-                for i in 0..REPS {
-                    f(&rec, ws[i % n_w].as_ref());
-                }
-                rec.finish().unwrap();
-            };
-            run();
-            let mut best = 0f64;
-            for _ in 0..3 {
-                let t = std::time::Instant::now();
-                run();
-                let s = t.elapsed().as_secs_f64() / REPS as f64;
-                best = best.max(wbytes as f64 / s / 1e9);
-            }
-            best
-        };
-        let mrow = time(&|rec, w| {
+        let time =
+            |f: &dyn Fn(&infr_vulkan::Recorder<'_>, &dyn Buffer)| time_gbps(&be, wbytes, &ws, f);
+        let (mrow, mrow_reps) = time(&|rec, w| {
             rec.quant_q8(
                 x.as_ref(),
                 qa.as_ref(),
@@ -190,7 +237,7 @@ fn kq_fma_gemv_bw() {
                 out_f,
             );
         });
-        let fuseq = time(&|rec, w| {
+        let (fuseq, fuseq_reps) = time(&|rec, w| {
             rec.linear_mmv_mrow_fuseq(dt, w, 0, x.as_ref(), None, y.as_ref(), 1, in_f, out_f)
         });
         let kq = |nr: usize| {
@@ -198,11 +245,11 @@ fn kq_fma_gemv_bw() {
                 rec.linear_kq_fma_nr(dt, w, 0, x.as_ref(), None, y.as_ref(), in_f, out_f, nr)
             })
         };
-        let (k4, k8) = (kq(4), kq(8));
+        let ((k4, k4_reps), (k8, k8_reps)) = (kq(4), kq(8));
         let pick = be.recorder().unwrap().kq_fma_gemv_rows(in_f, out_f);
         let best = if pick == 4 { k4 } else { k8 };
         println!(
-            "{label:8} {dt:?} {in_f}x{out_f} [{} MiB]: quant_q8+mrow {mrow:4.0}  mrow_fuseq {fuseq:4.0}  kq_fma nr4 {k4:4.0} nr8 {k8:4.0} GB/s  picked nr{pick} ({:+.0}%)",
+            "{label:8} {dt:?} {in_f}x{out_f} [{} MiB]: quant_q8+mrow {mrow:4.0}  mrow_fuseq {fuseq:4.0}  kq_fma nr4 {k4:4.0} nr8 {k8:4.0} GB/s  picked nr{pick} ({:+.0}%)  reps {mrow_reps}/{fuseq_reps}/{k4_reps}/{k8_reps} of {REPS}",
             wbytes >> 20,
             (best / mrow - 1.0) * 100.0
         );
@@ -317,7 +364,6 @@ fn kq_fma_mrow_parity() {
 fn kq_fma_mrow_bw() {
     let be = VulkanBackend::new().unwrap();
     const N_W: usize = 4;
-    const REPS: usize = 32;
     // Verify-shaped (m = drafts+1): the MTP draft window is <= 7 (spec.k default 6); 13/16 probe
     // the second mrow band.
     for (label, dt, in_f, out_f) in [
@@ -344,25 +390,10 @@ fn kq_fma_mrow_bw() {
             let qa = be.alloc(m * in_f, BufferUsage::Activations).unwrap();
             let dact = be.alloc(m * nblk * 2, BufferUsage::Activations).unwrap();
             let sact = be.alloc(m * nblk * 2, BufferUsage::Activations).unwrap();
-            let time = |f: &dyn Fn(&infr_vulkan::Recorder<'_>, &dyn Buffer)| -> f64 {
-                let run = || {
-                    let rec = be.recorder().unwrap();
-                    for i in 0..REPS {
-                        f(&rec, ws[i % n_w].as_ref());
-                    }
-                    rec.finish().unwrap();
-                };
-                run();
-                let mut best = 0f64;
-                for _ in 0..3 {
-                    let t = std::time::Instant::now();
-                    run();
-                    let s = t.elapsed().as_secs_f64() / REPS as f64;
-                    best = best.max(wbytes as f64 / s / 1e9);
-                }
-                best
+            let time = |f: &dyn Fn(&infr_vulkan::Recorder<'_>, &dyn Buffer)| {
+                time_gbps(&be, wbytes, &ws, f)
             };
-            let int8 = time(&|rec, w| {
+            let (int8, int8_reps) = time(&|rec, w| {
                 rec.quant_q8(
                     x.as_ref(),
                     qa.as_ref(),
@@ -387,17 +418,17 @@ fn kq_fma_mrow_bw() {
             });
             // f32-dequant mrow: today's path wherever the int8 gate fails (small weights) —
             // and the exact-but-slow fallback the kq tier must beat, not just the int8 one.
-            let deq = time(&|rec, w| {
+            let (deq, deq_reps) = time(&|rec, w| {
                 rec.linear_native_mrow(dt, w, 0, x.as_ref(), y.as_ref(), m, in_f, out_f);
             });
-            let kq = time(&|rec, w| {
+            let (kq, kq_reps) = time(&|rec, w| {
                 rec.linear_kq_fma_mrow(dt, w, 0, x.as_ref(), y.as_ref(), m, in_f, out_f);
             });
             // The tiled K-quant GEMM reference is not re-landed (its shader came with the
             // prefill tier); the adapter falls through to the per-row GEMV past the mrow bands.
             let gemm: Option<f64> = None;
             println!(
-                "{label:8} {dt:?} m={m:<2} [{} MiB]: int8-mrow {int8:5.1}  deq-mrow {deq:5.1}  kq_fma-mrow {kq:5.1} GB/s  kq/int8 {mul:+.0}%{gemm}",
+                "{label:8} {dt:?} m={m:<2} [{} MiB]: int8-mrow {int8:5.1}  deq-mrow {deq:5.1}  kq_fma-mrow {kq:5.1} GB/s  kq/int8 {mul:+.0}%{gemm}  reps {int8_reps}/{deq_reps}/{kq_reps} of {REPS}",
                 wbytes >> 20,
                 mul = (kq / int8 - 1.0) * 100.0,
                 gemm = gemm.map(|g| format!("  kq_fma-gemm {g:5.1} GB/s")).unwrap_or_default(),

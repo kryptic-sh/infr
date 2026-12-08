@@ -34,7 +34,9 @@ impl WeightFootprint {
 /// u32, for every dtype — quant blocks, f16 and f32 alike, as `seam::vulkan_moe_binder` uploads
 /// them — except BitNet `I2S` and `Exl3`, which the runner's `wload` host-dequantizes to f16 at
 /// load. An `Exl3` weight is priced from its stored shape, which ExLlamaV3 pads to 128, so the
-/// price can exceed the real dense weight by the padding.
+/// price can exceed the real dense weight by the padding, and as F16, the dense weight of every
+/// backend that fits its load against a device (Vulkan). The CPU reference's F32 weight is
+/// [`exl3_extra_bytes`] more.
 ///
 /// Not priced: `wload` also widens a few tensors to f32 by NAME (an f16/bf16 `ssm_conv1d` or
 /// `shortconv.conv` kernel, `.bias` or norm weight, deepseek2's quantised `attn_k_b`/`attn_v_b`),
@@ -46,6 +48,18 @@ pub(crate) fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbyte
     } else {
         ((nbytes + 3) & !3) as u64 // raw, padded to u32 alignment
     }
+}
+
+/// What `mode`'s dense EXL3 weights cost over the F16 [`tensor_resident_bytes`] prices them at.
+pub(crate) fn exl3_extra_bytes(g: &Gguf, mode: infr_core::Exl3Weights) -> u64 {
+    let Some(elem) = mode.element_bytes() else {
+        return 0;
+    };
+    g.tensors()
+        .iter()
+        .filter(|t| t.dtype == infr_core::DType::Exl3)
+        .map(|t| (t.shape.iter().product::<usize>() * (elem - 2)) as u64)
+        .sum()
 }
 
 /// Sum the resident weight footprint across all tensors (MoE-aware). Enumerating every tensor means

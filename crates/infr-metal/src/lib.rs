@@ -405,6 +405,8 @@ impl Backend for MetalBackend {
             // Same write-back set as the CPU reference (`infr_core::exec::writes_back`): a mutated
             // f32 `Input` is copied back into its bound buffer at the end of the call.
             graph_input_inplace: true,
+            // No EXL3 kernel or dense upload is wired for Metal until plan 31 S7e.
+            exl3: infr_core::Exl3Weights::Refused,
         }
     }
 

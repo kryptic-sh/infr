@@ -69,6 +69,20 @@ pub mod layout {
     ];
     /// The directory of named chat templates beside `chat_template.jinja`.
     pub const NAMED_TEMPLATES_DIR: &str = "additional_chat_templates";
+    /// The EXL3 converter's description of each quantized module.
+    pub const QUANTIZATION_CONFIG: &str = "quantization_config.json";
+    /// Every file beside the weights that decides what the model computes or how its text becomes
+    /// tokens: [`SIDE_FILES`], the shard index and the EXL3 description. A key that identifies the
+    /// model by its weights must cover these too, and [`NAMED_TEMPLATES_DIR`] beside them.
+    pub const IDENTITY_FILES: &[&str] = &[
+        CONFIG,
+        TOKENIZER,
+        TOKENIZER_CONFIG,
+        CHAT_TEMPLATE_JINJA,
+        CHAT_TEMPLATE_JSON,
+        INDEX,
+        QUANTIZATION_CONFIG,
+    ];
     /// Upper bound on a JSON side file's size. The largest real one is `tokenizer.json`, tens of
     /// megabytes for the biggest vocabularies; this stops a hostile directory from making us read
     /// a multi-gigabyte "config" into memory.
@@ -224,7 +238,8 @@ pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
     };
     Ok(Gguf::assemble(parts, None)?
         .with_built(built)?
-        .with_exl3(exl3_weights))
+        .with_exl3(exl3_weights)
+        .with_hf_dir(dir))
 }
 
 /// A weight file's name, with the tensor names the shard index assigns it (`None` for a single

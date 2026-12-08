@@ -125,6 +125,10 @@ fn merge_conservative(mut caps: impl Iterator<Item = Capabilities>) -> Capabilit
         c.i8_dot &= o.i8_dot;
     }
     c.default_ubatch = any_explicit.then_some(min_ubatch);
+    // Rank 0's dense EXL3 mode is for one device: sharding a dense EXL3 weight across ranks is
+    // untested, and these wrappers refused EXL3 before S7d-1, so they still do (the refusal
+    // names the wrapper's backend, `seam::exl3::weight_mode`).
+    c.exl3 = infr_core::Exl3Weights::Refused;
     c
 }
 
@@ -143,6 +147,24 @@ mod tests {
             kv_swa_ring: true,
             ..Default::default()
         }
+    }
+
+    /// The tensor-, expert- and pipeline-parallel wrappers all report this merge, and refuse an
+    /// EXL3 model even when every rank alone runs one on the dense weights.
+    #[test]
+    fn a_multi_device_world_refuses_exl3_whatever_its_ranks_do() {
+        let rank = Capabilities {
+            exl3: infr_core::Exl3Weights::DenseF16Unpadded,
+            ..caps(false, 96, 65536)
+        };
+        assert_eq!(
+            merge_conservative(std::iter::once(rank.clone())).exl3,
+            infr_core::Exl3Weights::Refused
+        );
+        assert_eq!(
+            merge_conservative([rank.clone(), rank].into_iter()).exl3,
+            infr_core::Exl3Weights::Refused
+        );
     }
 
     /// A discrete rank 0 must not hide an integrated rank 1: the chunk the runner derives from the

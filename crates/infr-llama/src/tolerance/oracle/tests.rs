@@ -564,3 +564,85 @@ fn workspace_deps(text: &str) -> Vec<String> {
     }
     out
 }
+
+/// The synthetic Hugging Face checkouts the integration tests share.
+#[path = "../../../tests/support/hf_dir.rs"]
+mod hf_dir;
+
+/// A Hugging Face model directory's key lines, as `Oracle::new` takes them for its cache key.
+fn dir_key(dir: &Path) -> String {
+    weights_lines(&Gguf::open(dir).expect("open the directory")).expect("key lines")
+}
+
+/// A directory model's reference-cache key covers the files beside its weights, each alone: the
+/// same shards under another `config.json` (a rope or norm setting), tokenizer or EXL3
+/// description are other logits from the same bytes, which a key over the shards alone served the
+/// first one's cached reference for.
+#[test]
+fn a_directory_models_key_covers_its_config_and_tokenizer_files() {
+    let dir = hf_dir::synthetic_qwen3_dir("refcache-key", serde_json::Value::Null);
+    let base = dir_key(&dir);
+    assert_eq!(dir_key(&dir), base, "the key is stable");
+    assert!(base.contains("shard 0 "), "{base}");
+    // The side files are the key's own lines, beside the shard's.
+    assert!(base.ends_with(&side_file_lines(&dir).unwrap()), "{base}");
+    for file in infr_gguf::hf_layout::IDENTITY_FILES {
+        let path = dir.join(file);
+        let before = std::fs::read(&path).ok();
+        // A file the checkout has is edited by one byte; one it lacks is added, so that an
+        // `absent` line turning into a present one is a change too.
+        match &before {
+            Some(bytes) => {
+                let mut edited = bytes.clone();
+                edited.push(b'\n');
+                std::fs::write(&path, edited).unwrap();
+            }
+            None => std::fs::write(&path, b"{}").unwrap(),
+        }
+        // A file added whole may not load as what its name says, so its key is read off the
+        // files; an edited one is still the file the loader reads, and goes through the loader.
+        let changed = match before {
+            Some(_) => dir_key(&dir),
+            None => format!("{}{}", shard_line(&dir), side_file_lines(&dir).unwrap()),
+        };
+        match &before {
+            Some(bytes) => std::fs::write(&path, bytes).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        assert_ne!(changed, base, "{file} changed and the key did not");
+    }
+    assert_eq!(dir_key(&dir), base, "every edit was put back");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The shard line of the directory's one weights file.
+fn shard_line(dir: &Path) -> String {
+    let file = File::open(dir.join("model.safetensors")).unwrap();
+    let len = file.metadata().unwrap().len();
+    format!("shard 0 {len} {}\n", hex(&hash_file(&file, len).unwrap()))
+}
+
+/// A GGUF's key is its shards' lines and nothing else, as it was before directory models had a
+/// key of their own.
+#[test]
+fn a_ggufs_key_is_its_shard_lines_alone() {
+    use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+    let model = SyntheticModel {
+        meta: vec![("general.architecture".into(), Meta::Str("llama".into()))],
+        tensors: vec![TensorSpec::new(
+            "token_embd.weight",
+            vec![8, 4],
+            Fill::Rand(1.0),
+        )],
+    };
+    let file = TempGguf::write("refcache-gguf-key", &model);
+    let g = Gguf::open(file.path()).expect("open the GGUF");
+    assert!(g.hf_dir().is_none());
+    let bytes = std::fs::read(file.path()).unwrap();
+    let want = format!(
+        "shard 0 {} {}\n",
+        bytes.len(),
+        hex(&hash_file(&File::open(file.path()).unwrap(), bytes.len() as u64).unwrap())
+    );
+    assert_eq!(weights_lines(&g).unwrap(), want);
+}

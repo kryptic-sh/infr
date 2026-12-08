@@ -107,6 +107,9 @@ pub struct Gguf {
     /// The EXL3 linears of a Hugging Face directory, by the GGUF name of the [`DType::Exl3`]
     /// weight. Empty for every other model. See [`Gguf::exl3_weights`].
     exl3: BTreeMap<String, Exl3Weight>,
+    /// The directory a Hugging Face model was read from; `None` for a GGUF. See
+    /// [`Gguf::hf_dir`].
+    hf_dir: Option<PathBuf>,
 }
 
 /// One tensor built at load: its name and its bytes, in the dtype and layout its
@@ -971,6 +974,7 @@ impl Gguf {
             tensors,
             built: Vec::new(),
             exl3: BTreeMap::new(),
+            hf_dir: None,
         })
     }
 
@@ -1018,6 +1022,20 @@ impl Gguf {
     pub(crate) fn with_exl3(mut self, exl3: BTreeMap<String, Exl3Weight>) -> Self {
         self.exl3 = exl3;
         self
+    }
+
+    /// Record the directory a Hugging Face model was read from (`hf::open_dir`).
+    pub(crate) fn with_hf_dir(mut self, dir: &Path) -> Self {
+        self.hf_dir = Some(dir.to_path_buf());
+        self
+    }
+
+    /// The directory this model was read from, when it is a Hugging Face directory rather than a
+    /// GGUF. The weights are in its shards ([`Self::shard_handles`]); the configuration and the
+    /// tokenizer it also read are in files beside them, which anything keyed on the model's
+    /// identity has to cover too.
+    pub fn hf_dir(&self) -> Option<&Path> {
+        self.hf_dir.as_deref()
     }
 
     /// The EXL3 linears of this model, keyed by the name of their [`DType::Exl3`] weight tensor

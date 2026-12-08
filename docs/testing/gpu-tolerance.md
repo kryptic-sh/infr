@@ -2118,15 +2118,18 @@ target, profile, opt level, debug info, flags and features, and every
 target features). It names the generation directory, whose marker holds it
 whole: an open whose fingerprint differs from the marker's is refused. Within a
 generation, each entry's key is stored in the entry verbatim and compared on
-read: a SHA-256 over every shard of the model file; the prompt's length and a
-SHA-256 of its ids (written out, a deep prompt's ids would pass the envelope's
-key limit), the step count, the prefill head, the tokens forced along (or
-greedy, likewise as a length and digest), a digest of any forced routing; every
-path of the engine configuration as text; the architecture and OS; and for an
-emulated reference (plan 23 S3d) a digest of its table and its graph shape, in
-place of the plain reference's backend line. `infr-vulkan` and `infr-metal` are
-not hashed, so a shader edit keeps the cache warm; an edit to any hashed crate
-starts a new generation cold. The reference takes no decision from the GPU
+read: a SHA-256 over every shard of the model file and, for a Hugging Face
+directory, a line for each file beside the shards that the loader reads
+(`config.json`, the tokenizer files, the chat templates, the shard index and
+`quantization_config.json`; name, length and SHA-256, or `absent`); the prompt's
+length and a SHA-256 of its ids (written out, a deep prompt's ids would pass the
+envelope's key limit), the step count, the prefill head, the tokens forced along
+(or greedy, likewise as a length and digest), a digest of any forced routing;
+every path of the engine configuration as text; the architecture and OS; and for
+an emulated reference (plan 23 S3d) a digest of its table and its graph shape,
+in place of the plain reference's backend line. `infr-vulkan` and `infr-metal`
+are not hashed, so a shader edit keeps the cache warm; an edit to any hashed
+crate starts a new generation cold. The reference takes no decision from the GPU
 backends: the dtype tables it reads (`NATIVE_DENSE_DTYPES` and
 `EMBED_GATHER_DTYPES`, which pick the on-device embedding gather or the host
 embed) are in `infr-core`, which is hashed, and the `embed_gather_host_parity`
@@ -2279,6 +2282,40 @@ INFR_ROPE_SCALING=yarn INFR_ROPE_SCALE=4 INFR_ROPE_YARN_ORIG_CTX=1024 INFR_DEV=V
   cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all \
   --test-threads 1 --no-capture -E 'test(=gpu_seam_tolerance_qwen3)'
 ```
+
+## A model directory as a subject
+
+A case is usually a GGUF file in the HF cache (`forced::MODELS`). One that is a
+Hugging Face directory, such as an EXL3 model, is listed in `forced::DIR_MODELS`
+instead: its key, the environment variable naming its directory
+(`INFR_EXL3_DUMP_MODEL` for the EXL3 model of plan 31 S7a), the name its table
+rows go by and the SHA-256 of its weights file. The name is fixed in the list
+because a directory's own name differs from machine to machine; the hash is
+checked when the case opens, and a directory holding other weights is refused
+rather than scored against rows measured on these. The case skips, or fails
+under `INFR_TEST_REQUIRE_MODELS`, when the variable is unset or names no
+directory.
+
+Two things differ from a GGUF. The reference case is reloaded from the directory
+(`Gguf::hf_dir`), not from a shard's file. And the cache key must cover more
+than the shards: `config.json` (rope scaling, norm epsilon, head counts), the
+tokenizer and the EXL3 description each change what the same weights compute or
+how a prompt is tokenized. Until 2026-12-08 the key hashed the shards alone, so
+two directories with the same weights and another `config.json` shared one
+cached reference; `a_directory_models_key_covers_its_config_and_tokenizer_files`
+edits each file in turn and asks for another key, and
+`a_ggufs_key_is_its_shard_lines_alone` holds a GGUF's key to the shard lines it
+had.
+
+**The reference of an EXL3 model carries no f16 weight rounding.** The CPU
+reference mode takes an EXL3 weight as the f32 `W` of
+`infr_gguf::exl3::dequant_exl3`, unrounded (`Capabilities::exl3`,
+`Exl3Weights::DenseF32`); production CPU and Vulkan take the F16 weight, so the
+rows measure the f16 rounding of the dense weight together with the GPU's own
+arithmetic. The native path (plan 31 S7d-3) keeps `W_hat` exact in f16 and
+rotates in f32, and is held to the same reference by its own measured rows.
+`the_cpu_reference_takes_an_exl3_weight_as_f32` (`tests/hf_safetensors.rs`)
+holds the reference to the f32 dense twin bit for bit.
 
 ## At depth
 

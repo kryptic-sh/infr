@@ -141,6 +141,69 @@ pub const MODELS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// A model that is a Hugging Face directory rather than a GGUF in the HF cache, found through an
+/// environment variable that names its directory.
+pub struct DirModel {
+    /// The key a test opens it by.
+    pub key: &'static str,
+    /// The variable naming the directory.
+    pub dir_env: &'static str,
+    /// The name the tolerance table knows it by: stable across machines, which the directory's
+    /// own name is not.
+    pub table: &'static str,
+    /// The weights file the table's rows were measured on, and its SHA-256: a directory holding
+    /// other weights is another model, and is refused rather than scored against these rows.
+    pub weights_file: &'static str,
+    pub weights_sha256: &'static str,
+}
+
+/// The directory models: `turboderp/Qwen3-0.6B-exl3`, branch `3.0bpw`, the model of plan 31 S7a.
+/// Its directory is the one `INFR_EXL3_DUMP_MODEL` names, as for the EXL3 oracle tests.
+pub const DIR_MODELS: &[DirModel] = &[DirModel {
+    key: "exl3-qwen3-0.6b-3.0bpw",
+    dir_env: "INFR_EXL3_DUMP_MODEL",
+    table: "exl3-qwen3-0.6b-3.0bpw",
+    weights_file: "model.safetensors",
+    weights_sha256: "9c0159c61063a9a2fa632f7e028eb0f1ce6fa75606859fe5d7f6bb773a56a730",
+}];
+
+/// The [`DIR_MODELS`] entry for `key`.
+fn dir_model(key: &str) -> Option<&'static DirModel> {
+    DIR_MODELS.iter().find(|m| m.key == key)
+}
+
+/// The directory of `m` its variable names, with its weights file held to [`DirModel`]'s hash;
+/// `None` when the variable is unset or names no directory.
+///
+/// # Panics
+///
+/// When the directory's weights are not the ones the rows were measured on.
+fn dir_of(m: &DirModel) -> Option<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let dir = std::path::PathBuf::from(std::env::var_os(m.dir_env)?);
+    if !dir.is_dir() {
+        return None;
+    }
+    let file = dir.join(m.weights_file);
+    let mut hasher = Sha256::new();
+    let mut f = std::fs::File::open(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    std::io::copy(&mut f, &mut hasher).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let got: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        got,
+        m.weights_sha256,
+        "{} is not the {} the tolerance rows of {} were measured on",
+        file.display(),
+        m.weights_file,
+        m.key
+    );
+    Some(dir)
+}
+
 /// A [`gate::Case`] the tests opened, with what only they need of it.
 pub struct Case {
     case: gate::Case,
@@ -199,6 +262,18 @@ pub fn open_case_scaled(key: &str, scaled: Option<(&str, f32)>) -> Option<Case> 
         return Some(open_file(TempGguf::write(&tag, &m), true, true));
     }
     assert!(scaled.is_none(), "only a synthetic llama can be scaled");
+    if let Some(m) = dir_model(key) {
+        let dir = dir_of(m)?;
+        let model = load(&dir);
+        // What a resident run holds is the dense weights the loader makes of the packed ones, not
+        // the file's bytes, so that is what the room checks are given.
+        let bytes = infr_llama::weight_footprint(model.gguf()).total();
+        return Some(Case {
+            case: gate::Case::of_model(model).expect("the model's prompts"),
+            bytes,
+            _file: None,
+        });
+    }
     if key == SYNTHETIC_MOE {
         let file = TempGguf::write(&format!("tolerance-{key}"), &synthetic_moe());
         return Some(open_file(file, true, false));
@@ -262,6 +337,7 @@ pub fn table_name(key: &str) -> &'static str {
         "synthetic-f32" => "synthetic-f32",
         "synthetic-f16" => "synthetic-f16",
         SYNTHETIC_MOE => SYNTHETIC_MOE,
+        _ if dir_model(key).is_some() => dir_model(key).map_or("", |m| m.table),
         _ => {
             MODELS
                 .iter()
@@ -857,9 +933,10 @@ pub fn open_or_skip(key: &str) -> Option<Case> {
 fn not_downloaded(key: &str) {
     assert!(
         std::env::var_os("INFR_TEST_REQUIRE_MODELS").is_none(),
-        "{key} is not in the HF cache, and INFR_TEST_REQUIRE_MODELS requires it"
+        "{key} is not in the HF cache (or the directory its variable names), and \
+         INFR_TEST_REQUIRE_MODELS requires it"
     );
-    eprintln!("skip: {key} not in the HF cache");
+    eprintln!("skip: {key} not in the HF cache (or the directory its variable names)");
 }
 
 /// The device the `key` model's `bytes` of model files will run on, named; `None`, with a printed
@@ -1200,7 +1277,11 @@ pub fn reference_engine_config(rope: infr_core::config::RopeCfg) -> EngineConfig
 /// [`reference_engine_config`] directly. A GPU tolerance run with `INFR_ROPE_*` set scores YaRN
 /// GPU output against this reference, so dropping `env_rope()` fails that run.
 pub fn reference_case(case: &Case) -> gate::Case {
-    let path = case.model.gguf().shard_handles()[0].path.to_path_buf();
+    // A directory model is reloaded from its directory; a GGUF from its first shard's file.
+    let path = case.model.gguf().hf_dir().map_or_else(
+        || case.model.gguf().shard_handles()[0].path.to_path_buf(),
+        std::path::Path::to_path_buf,
+    );
     let model = SeamModel::load_with(
         &path,
         None,

@@ -48,6 +48,7 @@ use infr_core::kernel_cache::{
     seal, sealed_header, unseal, write_sealed, Rejected, FORMAT_VERSION, HEADER_LEN,
 };
 use infr_cpu::emulation::Emulation;
+use infr_gguf::Gguf;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::fs::File;
@@ -687,7 +688,10 @@ impl<'a> Oracle<'a> {
                     model.config().planted.is_none(),
                     "a model with a planted bug is never served from the reference cache"
                 );
-                Some((c, weights_lines(model).context("hash the model's weights")?))
+                Some((
+                    c,
+                    weights_lines(model.gguf()).context("hash the model's weights")?,
+                ))
             }
         };
         Ok(Self {
@@ -894,14 +898,54 @@ fn same_bits(a: &ForcedLogits, b: &ForcedLogits) -> Result<bool> {
     Ok(encode(a)? == encode(b)?)
 }
 
-/// One key line per shard of `model`'s file: its index, length and a SHA-256 over its bytes.
-fn weights_lines(model: &SeamModel) -> Result<String> {
+/// The key lines of `g`'s weights: one per shard of its file (its index, length and a SHA-256
+/// over its bytes), and for a Hugging Face directory the lines of the side files beside the
+/// shards ([`side_file_lines`]). A GGUF's key is its shards' lines alone.
+fn weights_lines(g: &Gguf) -> Result<String> {
     let mut out = String::new();
-    for (i, shard) in model.gguf().shard_handles().iter().enumerate() {
+    for (i, shard) in g.shard_handles().iter().enumerate() {
         let len = shard.stamp.len;
         let digest =
             hash_file(shard.file, len).with_context(|| format!("read {}", shard.path.display()))?;
         out.push_str(&format!("shard {i} {len} {}\n", hex(&digest)));
+    }
+    if let Some(dir) = g.hf_dir() {
+        out.push_str(&side_file_lines(dir)?);
+    }
+    Ok(out)
+}
+
+/// One key line per file of the model directory `dir` that decides what the model computes or how
+/// its text becomes tokens ([`infr_gguf::hf_layout::IDENTITY_FILES`], and the named chat
+/// templates beside the template file): its name, length and SHA-256, or `absent`. The weights
+/// alone do not name a model: the same shards under another `config.json` (a rope or norm
+/// setting, the head count) or another tokenizer compute other logits from the same bytes.
+fn side_file_lines(dir: &Path) -> Result<String> {
+    use infr_gguf::hf_layout::{IDENTITY_FILES, NAMED_TEMPLATES_DIR};
+    let mut names: Vec<String> = IDENTITY_FILES.iter().map(|n| n.to_string()).collect();
+    if let Ok(entries) = std::fs::read_dir(dir.join(NAMED_TEMPLATES_DIR)) {
+        let mut named: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| format!("{NAMED_TEMPLATES_DIR}/{}", e.file_name().to_string_lossy()))
+            .collect();
+        named.sort();
+        names.extend(named);
+    }
+    let mut out = String::new();
+    for name in names {
+        let path = dir.join(&name);
+        match std::fs::read(&path) {
+            Ok(bytes) => out.push_str(&format!(
+                "side {name} {} {}\n",
+                bytes.len(),
+                hex(&Sha256::digest(&bytes))
+            )),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                out.push_str(&format!("side {name} absent\n"))
+            }
+            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+        }
     }
     Ok(out)
 }

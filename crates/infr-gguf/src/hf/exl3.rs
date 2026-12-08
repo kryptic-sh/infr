@@ -30,9 +30,7 @@ use std::collections::BTreeMap;
 const QUANT_METHOD: &str = "exl3";
 /// The one `quantization_config.version` this reader knows the layout of.
 const SUPPORTED_VERSION: &str = "0.0.1";
-/// The side file the converter writes next to `config.json`: the config block plus a
-/// `tensor_storage` entry per module.
-pub(super) const QUANTIZATION_CONFIG: &str = "quantization_config.json";
+pub(super) use super::layout::QUANTIZATION_CONFIG;
 /// Suffix of the GGUF-side name of a weight's input scale vector (`suh`).
 const SUH_SUFFIX: &str = ".exl3_suh";
 /// Suffix of the GGUF-side name of a weight's output scale vector (`svh`).

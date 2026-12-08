@@ -4,14 +4,15 @@
 (`qwen2`, and `infr pull` for directories); S2b done (tensor transforms,
 `lfm3`); S7a done (the EXL3 oracle); S7b done (EXL3 directories are read and
 validated, and a matrix dequantizes on the CPU against ExLlamaV3); S7c done (an
-EXL3 model runs on the CPU, scored against ExLlamaV3); S0, S2c–S2g, S3–S6 and
-S7d–S7f not started. S7 (EXL3) is lifted ahead of the rest: priority queue item
-7, after the rope and correctness items and `B108` (owner, 2026-12-06 and
-2026-12-07); it needs only S1's container. This widens `B-SAFETENSORS-EXL3`
-(owner, 2026-11-26: safetensors first, EXL3 after, and a plan plus a dependency
-policy before either) to the other formats models now ship in (owner,
-2026-12-06: "we will need to add support for other formats as well"). Backlog
-entry `B-MODEL-FORMATS`.
+EXL3 model runs on the CPU, scored against ExLlamaV3); S7d-1 done (the tolerance
+harness takes a model directory, and an EXL3 model runs on Vulkan on the dense
+weights); S0, S2c–S2g, S3–S6 and S7d-2 to S7f not started. S7 (EXL3) is lifted
+ahead of the rest: priority queue item 7, after the rope and correctness items
+and `B108` (owner, 2026-12-06 and 2026-12-07); it needs only S1's container.
+This widens `B-SAFETENSORS-EXL3` (owner, 2026-11-26: safetensors first, EXL3
+after, and a plan plus a dependency policy before either) to the other formats
+models now ship in (owner, 2026-12-06: "we will need to add support for other
+formats as well"). Backlog entry `B-MODEL-FORMATS`.
 
 ## Why
 
@@ -341,9 +342,9 @@ lands.
      no permute for qwen3. `SeamModel::load_with` no longer refuses an EXL3
      model; the refusal moved to `wload`'s funnel, which refuses it on every
      backend but the CPU before the first upload ("EXL3 on the vulkan backend is
-     not implemented yet (plan 31 S7d, S7e)"). The weight footprint
-     (`weights::tensor_resident_bytes`) prices an `Exl3` tensor at its dense F16
-     size, from the stored (padded) shape.
+     not implemented yet (plan 31 S7d, S7e)"; S7d-1 lifted it for Vulkan). The
+     weight footprint (`weights::tensor_resident_bytes`) prices an `Exl3` tensor
+     at its dense F16 size, from the stored (padded) shape.
      - **Memory, the known limit.** The dense weight replaces the packed trellis
        in RAM: `16 / K` times the packed bytes (`K` is 3 for the linears of the
        S7a model and 6 for its head, and its embedding is F16 already); the
@@ -404,10 +405,96 @@ lands.
        width, so the slice is checked only by the synthetic twin.
      - **Not done:** other models and prompts (one row of one 3 bpw model), and
        any GPU run. S7d holds the Vulkan path to this CPU reference.
-   - **S7d, Vulkan.** Review the contributor's `exl3_dot.comp` and
-     `exl3_hadamard.comp` against S7c, port what holds, and add tolerance rows
-     for the S7a model on every device we have. Kernel shapes are tuning
-     parameters, as for every new kernel.
+   - **S7d, Vulkan**, in four slices. The shaders are written from ExLlamaV3's
+     own sources (MIT: `tests/testlib/trellis.py` and the CUDA kernels
+     `reconstruct.cu`, `exl3_dq.cuh`, `codebook.cuh` and the GEMM and GEMV
+     kernels), not from the issue #104 contributor's fork, which is not read.
+     The orchestrator's decisions (2026-12-08), for S7d-2 onwards:
+   - **Execution.** The first Vulkan cut runs the dense weights (S7d-1); the
+     real deliverable is the native path, a hybrid: a trellis GEMV (`exl3_mmv`)
+     for decode, and for prefill `exl3_dequant` writing the exact f16 `W_hat`
+     into a scratch for the existing tuned f16 GEMM. The reason is VRAM: the
+     dense weights are 16 / K times the packed trellis, so the S7a model's dense
+     weights (about 1.5 GB) leave the MX550's 2 GiB little for a context,
+     against about 0.6 GB packed.
+   - **Graph shape.** Explicit ops through the seam, `Op::Hadamard` (forward,
+     `suh`) then `Op::Linear` on the trellis weight (in the rotated basis) then
+     `Op::Hadamard` (inverse, `svh / 128`), the one graph the CPU native path
+     (`B-EXL3-CPU-NATIVE`) shares. A linear's gate and up (and q, k and v) stay
+     unfused, since each has its own `suh` and `svh`; the decode dispatch cost
+     of that is measured and recorded in the backlog.
+   - **LM head.** Chunked by output columns if the GEMM can write a column slice
+     with no new kernel variant, else kept dense F16; measured either way.
+   - **Padded widths** (a width ExLlamaV3 padded to 128) are refused on the GPU
+     backends with a message naming the weight and both shapes; the CPU runs
+     them. S7d-1 already does this on the dense path, so GPU behaviour matches
+     the native plan. The dense path could carry the padding (the slice at load
+     is the same as the CPU's), so the refusal costs a model that would run
+     today; it is the owner's call to keep it, and it lifts with the native
+     path's pad and slice ops (`docs/backlog.md`).
+   - **Precision and tuning.** Each new kernel declares its precision in the
+     report (`Recorder::math`; the GEMV's `Linear` is f32 activations, an f16
+     weight widened exactly, f32 accumulation), marks `precise` only where a
+     bit-level match with the host needs it, and exposes every tile, workgroup
+     and threshold through `crates/infr-vulkan/src/tuning/`.
+     - **S7d-1, the harness and the dense weights. Done 2026-12-08.** No
+       kernels.
+       - The tolerance harness takes a model directory. `forced::DIR_MODELS`
+         lists one, `exl3-qwen3-0.6b-3.0bpw`, found through
+         `INFR_EXL3_DUMP_MODEL` (the variable the EXL3 oracle tests already
+         read) and held to the S7a `model.safetensors` sha256, so another
+         checkpoint is refused rather than scored against these rows; its
+         tolerance table name is that key, stable across machines.
+         `forced::reference_case` reloads a directory from the directory
+         (`Gguf::hf_dir`), not from a shard's file.
+       - **A defect fixed.** The reference cache's key hashed the weights shards
+         alone, so for a directory model two `config.json`s (or tokenizers, or
+         EXL3 descriptions) over the same shards shared one cached reference. It
+         now also covers every file beside the weights that the loader reads
+         (`hf_layout::IDENTITY_FILES` and the named chat templates), by name,
+         length and SHA-256, `absent` included. A GGUF's key is unchanged.
+       - **The reference takes the f32 weight.** `Capabilities::exl3` names how
+         a backend takes an EXL3 weight. The CPU in reference mode
+         (`kernels.cpu.reference`, not an emulated reference) gets the f32 `W`
+         of `dequant_exl3`, unrounded, so the reference carries none of the f16
+         weight's rounding; production CPU and Vulkan keep the dense F16 weight.
+         The f32 weights cost twice the F16 ones in host memory; the fit code
+         does not price the CPU, and the progress total does.
+       - **Vulkan runs EXL3.** `refuse_off_cpu` is gone: a backend whose
+         capabilities name no EXL3 mode (Metal) is refused naming S7e, and a
+         padded width is refused on Vulkan as above. The weights are the S7c
+         dense F16, uploaded like any f16 weight; `weight_footprint` prices them
+         dense, from the stored shape, so the existing fit refuses or pages a
+         model that does not fit.
+       - **Tolerance rows**, one `Float` row for the S7a model, measured on Xe1
+         (`Vulkan0`) alone: worst legitimate values from position 2 on were KL
+         2.6057e-5 and mean 2.6603e-6, cosine 0.999988, logit deviation
+         1.0089e-3, at most one token ranked above the reference's choice, and
+         top-1 misses only at a 0.001-nat margin, at the rule's factors
+         (`TABLE`'s doc comment) to the row's 5.3e-5, 5.4e-6, 0.99997, 1.6e-3,
+         near tie 0.25 and rank 3 (first rows 5.3e-5, which is the steady bound
+         as no row holds the first rows tighter, 1.1e-5, cosine 0.99997 (the
+         steady bound: it printed 1.000000, a distance under the log's
+         resolution), 1.8e-3). The eight configurations of `GPU_CONFIGS` that
+         keep the f16 KV cache measure the same worst values on this device, so
+         the `FloatNoCoopmat` row is not needed. **The MX550 (`Vulkan1`) has no
+         rows:** the dense weights are about 1.4 GiB against its 2 GiB, and the
+         load is refused there ("VRAM budget exceeded ... > 1.99 GiB budget",
+         the Vulkan allocation guard in `infr-vulkan`'s `alloc`, not the fit's
+         pre-load pricing, which prices the weights dense and, since an `Exl3`
+         weight is not a streamable format, has nothing to stream); its rows
+         wait for the native path (S7d-3).
+     - **S7d-2, the kernels, host-checked.** `exl3_dequant.comp` (the trellis
+       tile to exact f16 `W_hat`, bit-exact with `dequant_exl3_rotated`, the
+       codebook add formed in f32, which is exact, and rounded to f16 by an
+       integer round-to-nearest-even of our own), `exl3_mmv.comp`, their
+       recorder methods, tuning rows and op tests against the host.
+     - **S7d-3, the native path.** The graph shape above, `wload` choosing by
+       backend capability, the fit accounting at the packed size plus the
+       scratch, new tolerance rows.
+     - **S7d-4, follow-ups.** Padded widths on the GPU, the LM head's prefill
+       scratch, and a dedicated prefill GEMM if the hybrid proves slow.
+
    - **S7e, Metal**, held to the same CPU reference.
    - **S7f, issue #104:** once S7a–S7e have landed, the comment and close "When
      it is done" describes.

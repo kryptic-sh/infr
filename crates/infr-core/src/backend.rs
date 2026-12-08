@@ -38,6 +38,33 @@ pub const COOPMAT_TILE_16: (u32, u32, u32) = (16, 16, 16);
 /// (opt-in via the Vulkan tuning parameter `gemm.cm8`; see the Vulkan backend's shape selection).
 pub const COOPMAT_TILE_8: (u32, u32, u32) = (8, 8, 16);
 
+/// How a backend takes an EXL3 weight (plan 31 S7d): the dense weight the runner dequantizes it to
+/// at load, or no way at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Exl3Weights {
+    /// The backend has no way to run an EXL3 weight, and the load is refused before an upload.
+    #[default]
+    Refused,
+    /// A dense F16 weight, the precision ExLlamaV3's own reconstructed weight has.
+    DenseF16,
+    /// [`Self::DenseF16`] for a weight stored at its real width only: a GPU backend, whose native
+    /// path (plan 31 S7d) will not pad, refuses a model whose widths ExLlamaV3 padded to 128.
+    DenseF16Unpadded,
+    /// A dense F32 weight: the full `W` unrounded, which a reference mode scores against.
+    DenseF32,
+}
+
+impl Exl3Weights {
+    /// The bytes of one dense weight element, or `None` when the backend refuses EXL3.
+    pub fn element_bytes(self) -> Option<usize> {
+        match self {
+            Exl3Weights::Refused => None,
+            Exl3Weights::DenseF16 | Exl3Weights::DenseF16Unpadded => Some(2),
+            Exl3Weights::DenseF32 => Some(4),
+        }
+    }
+}
+
 /// Device capabilities the graph compiler queries to pick fast vs fallback kernels.
 #[derive(Clone, Debug, Default)]
 pub struct Capabilities {
@@ -252,6 +279,9 @@ pub struct Capabilities {
     /// one layer's dispatch to the next through exactly such a buffer, and keeps the chunk-major
     /// order on a backend that answers false.
     pub graph_input_inplace: bool,
+    /// How this backend takes an EXL3 weight; [`Exl3Weights::Refused`] (the default) until a
+    /// backend says otherwise.
+    pub exl3: Exl3Weights,
 }
 
 /// The DEFAULT prefill chunk (rows) for an INTEGRATED GPU with `cu` compute units (0 = unknown).

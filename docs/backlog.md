@@ -136,13 +136,51 @@ The packed bytes stay mapped. Finishing it: a CPU trellis dot that keeps the
 weight packed, over activations rotated with `Op::Hadamard` (`x · diag(suh)`,
 the left Hadamard, the product with `W_hat`, the right Hadamard, `· diag(svh)`),
 held to the dense path's logits (the synthetic twin test, then the S7a dump).
-Not started; the dense path is the CPU reference S7d's Vulkan kernels are held
-to, and the native dot would need its own bound, since it sums in a different
-order. Coverage gap: the S7a model has no padded width, so the padding slice is
-checked only by the synthetic twin test, whose twin is built with the same
-formula as the slice; no real padded EXL3 model was run. Also open: the padded
-weight's price in `weights::tensor_resident_bytes` counts the stored (padded)
-shape.
+Not started; the native dot would need its own bound, since it sums in a
+different order. The tolerance harness's reference is not this path: in
+reference mode the CPU takes the unrounded f32 `W` (plan 31 S7d-1). Coverage
+gap: the S7a model has no padded width, so the padding slice is checked only by
+the synthetic twin test, whose twin is built with the same formula as the slice;
+no real padded EXL3 model was run. Also open: the padded weight's price in
+`weights::tensor_resident_bytes` counts the stored (padded) shape.
+
+### B-EXL3-VULKAN-NATIVE — Vulkan runs EXL3 on the dense F16 weights, which costs the VRAM the format saves (2026-12-08)
+
+Plan 31 S7d-1 lifted the Vulkan refusal with no kernel: the S7c host dequant
+makes the dense F16 weight and the backend uploads it like any f16 weight, so a
+3 bpw model takes `16 / K` times the packed bytes in VRAM, against 2 GiB on the
+MX550. The native path (S7d-2 to S7d-4, `docs/plan/31-model-formats.md`) keeps
+the trellis packed: a trellis GEMV for decode and `W_hat` dequantized into a
+scratch for the existing f16 GEMM at prefill, over activations rotated with
+`Op::Hadamard`. What it needs, from the orchestrator's decisions of 2026-12-08:
+
+- **Decode dispatch cost.** The graph shape is `Hadamard`, `Linear`, `Hadamard`
+  per linear, with gate and up (and q, k, v) unfused since each has its own
+  `suh` and `svh`. Measure the dispatches that adds per token against the dense
+  path's fused ones, and record it here.
+- **The LM head at prefill.** `W_hat` of the head is as large as the dense head:
+  chunk it by output columns if the GEMM can write a column slice with no new
+  kernel variant, else keep the head dense F16. Measure either way.
+- **Padded widths on the GPU.** S7d-1 refuses them on Vulkan naming the weight
+  and both shapes (`seam::exl3::refuse_padded`), though the dense path could
+  slice them as the CPU does, so GPU behaviour matches the native plan. The
+  native path needs a zero pad of the activations before the left rotation and a
+  slice after the right one; lift the refusal with them. No real padded EXL3
+  model has been run on any backend.
+- **Multi-device wrappers refuse EXL3.** The tensor-, expert- and
+  pipeline-parallel backends report `Exl3Weights::Refused`
+  (`multi::merge_conservative`), as they did before S7d-1: sharding a dense EXL3
+  weight across ranks is untested. Enabling them means a rank-wise weight split
+  of the dense (or native) weight and a run on a multi-GPU machine; none is
+  available here.
+- **The MX550 has no tolerance rows.** The dense weights do not fit its 2 GiB:
+  the load is refused by the Vulkan allocation guard ("VRAM budget exceeded"),
+  not by the fit's pre-load pricing, which prices them dense but has no way to
+  stream an `Exl3` weight. Measure the S7a model's rows there with the native
+  path (S7d-3), against the same f32 reference.
+- **Tolerance.** The native path rounds differently from the dense one (`W_hat`
+  exact in f16, rotations in f32), so it gets rows of its own, measured against
+  the same f32 reference.
 
 ### B-IMAGE-GENERATION — image generation, diffusion pipelines first (owner, 2026-12-06)
 

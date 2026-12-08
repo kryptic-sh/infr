@@ -20,6 +20,12 @@ use infr_gguf::Gguf;
 use infr_llama::SeamModel;
 use std::path::PathBuf;
 
+/// The synthetic checkouts, shared with the reference cache's key tests
+/// (`src/tolerance/oracle/tests.rs`, through `#[path]`).
+#[path = "support/hf_dir.rs"]
+mod hf_dir;
+use hf_dir::{synthetic_config, synthetic_dir, synthetic_qwen3_dir, StTensor};
+
 /// Where a pair's GGUF comes from.
 enum Twin {
     /// `(repo, file)` in the HF cache.
@@ -355,74 +361,6 @@ fn cpu_logits_are_bit_identical_to_the_converted_gguf() {
     }
 }
 
-/// The qwen2 split regex a qwen3 `tokenizer.json` carries (llama.cpp's `qwen2` pre-type).
-const QWEN2_SPLIT: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
-
-/// One tensor of a synthetic checkout: HF name, safetensors dtype, HF shape, raw bytes.
-type StTensor = (String, &'static str, Vec<usize>, Vec<u8>);
-
-/// A minimal checkout in a fresh directory under the system temp dir: `config`, a five-token
-/// byte-level vocabulary, and `tensors` in one `model.safetensors`.
-fn synthetic_dir(tag: &str, config: &serde_json::Value, tensors: &[StTensor]) -> PathBuf {
-    use serde_json::json;
-    let dir = std::env::temp_dir().join(format!("infr-hf-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let write = |name: &str, bytes: &[u8]| std::fs::write(dir.join(name), bytes).expect(name);
-    write("config.json", config.to_string().as_bytes());
-    let tokenizer = json!({
-        "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
-            {"type": "Split", "pattern": {"Regex": QWEN2_SPLIT}, "behavior": "Isolated",
-             "invert": false},
-            {"type": "ByteLevel", "add_prefix_space": false, "use_regex": false}]},
-        "post_processor": {"type": "ByteLevel"},
-        "decoder": {"type": "ByteLevel"},
-        "model": {"type": "BPE", "byte_fallback": false,
-                  "vocab": {"a": 0, "b": 1, "ab": 2, "Ġ": 3, "Ġa": 4},
-                  "merges": ["a b", "Ġ a"]},
-        "added_tokens": [{"id": 5, "content": "<|im_end|>", "special": true}],
-    });
-    write("tokenizer.json", tokenizer.to_string().as_bytes());
-    let mut header = serde_json::Map::new();
-    let mut data = Vec::new();
-    for (name, dtype, shape, bytes) in tensors {
-        header.insert(
-            name.clone(),
-            json!({"dtype": dtype, "shape": shape,
-                   "data_offsets": [data.len(), data.len() + bytes.len()]}),
-        );
-        data.extend_from_slice(bytes);
-    }
-    let header = serde_json::Value::Object(header).to_string();
-    let mut st = (header.len() as u64).to_le_bytes().to_vec();
-    st.extend_from_slice(header.as_bytes());
-    st.extend_from_slice(&data);
-    write("model.safetensors", &st);
-    dir
-}
-
-/// The one-layer, 8-wide config the synthetic checkouts share, for the HF class `class`.
-fn synthetic_config(class: &str, rope: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
-        "architectures": [class], "hidden_act": "silu",
-        "hidden_size": 8, "intermediate_size": 16, "num_hidden_layers": 1,
-        "num_attention_heads": 2, "num_key_value_heads": 2, "head_dim": 4,
-        "max_position_embeddings": 64, "rms_norm_eps": 1e-6, "rope_theta": 10000,
-        "rope_scaling": rope, "tie_word_embeddings": true, "vocab_size": 8,
-    })
-}
-
-/// A minimal qwen3 checkout: a tied 8×8 BF16 embedding as the only weight, with `rope_scaling`
-/// set to `rope`.
-fn synthetic_qwen3_dir(tag: &str, rope: serde_json::Value) -> PathBuf {
-    let embd = (
-        "model.embed_tokens.weight".to_string(),
-        "BF16",
-        vec![8, 8],
-        vec![0u8; 128],
-    );
-    synthetic_dir(tag, &synthetic_config("Qwen3ForCausalLM", rope), &[embd])
-}
-
 /// A complete one-layer qwen2 checkout: every projection and the embedding BF16, the q/k/v biases
 /// `bias_dtype` ("BF16" or "F32"), scaled by `bias_scale` (0 for all-zero biases), and the
 /// three norm weights, which are `norm_dtype` ("BF16" or "F16"). Every value is a small multiple
@@ -562,10 +500,12 @@ fn a_directory_declaring_yarn_is_applied_and_one_declaring_linear_is_refused() {
 
 /// A one-layer qwen3 checkout whose every linear is EXL3 at `bits` (the head at 6), with the
 /// declared `nff` and `vocab` and the stored (padded) widths `nff_stored` and `vocab_stored`;
-/// and its twin, the same weights dequantized by hand into an F16 checkout. Trellis bytes are
+/// and its twin, the same weights dequantized by hand into a checkout of `twin_dtype` (`"F16"`,
+/// rounded once from the f32 weight, or `"F32"`, the f32 weight itself). Trellis bytes are
 /// pseudo-random, which is a valid trellis. Returns `(exl3_dir, twin_dir)`.
 fn exl3_dirs(
     tag: &str,
+    twin_dtype: &'static str,
     nff: usize,
     nff_stored: usize,
     vocab: usize,
@@ -697,7 +637,11 @@ fn exl3_dirs(
             .flat_map(|o| (0..real_in).map(move |i| (i, o)))
             .filter(|_| fits)
             .flat_map(|(i, o)| {
-                infr_gguf::dequant::f32_to_f16_sat(full[i * stored_out + o]).to_le_bytes()
+                let v = full[i * stored_out + o];
+                match twin_dtype {
+                    "F32" => v.to_le_bytes().to_vec(),
+                    _ => infr_gguf::dequant::f32_to_f16_sat(v).to_le_bytes().to_vec(),
+                }
             })
             .collect();
         exl3.push((
@@ -710,7 +654,7 @@ fn exl3_dirs(
         exl3.push((format!("{stem}.svh"), "F16", vec![stored_out], svh));
         twin.push((
             format!("{stem}.weight"),
-            "F16",
+            twin_dtype,
             vec![real_out, real_in],
             dense,
         ));
@@ -748,7 +692,7 @@ fn an_exl3_directory_runs_on_the_cpu_as_its_dense_twin() {
         ("plain", 128, 128, 128, 128),
         ("padded", 192, 256, 100, 128),
     ] {
-        let (exl3, twin) = exl3_dirs(tag, nff, nff_stored, vocab, vocab_stored);
+        let (exl3, twin) = exl3_dirs(tag, "F16", nff, nff_stored, vocab, vocab_stored);
         let prompt = [0u32, 1, 2, 3, 4];
         let logits =
             |dir: &std::path::Path| load(dir).prefill_logits_cpu(&prompt).expect("prefill");
@@ -770,10 +714,115 @@ fn an_exl3_directory_runs_on_the_cpu_as_its_dense_twin() {
     }
 }
 
+/// The CPU reference mode, which the tolerance gate scores against, takes an EXL3 weight as the
+/// f32 `W` of `dequant_exl3`, unrounded, and gives the logits of the same weights stored densely
+/// as F32, bit for bit: the weight's dtype, its transpose and its padding slice are on the path.
+/// The F16 twin's reference logits differ from them, so that the comparison can tell an F16 weight
+/// from the F32 one.
+#[test]
+fn the_cpu_reference_takes_an_exl3_weight_as_f32() {
+    use infr_llama::tolerance::gate::forced_reference;
+    let prompt = [0u32, 1, 2, 3, 4];
+    let reference = |dir: &std::path::Path| {
+        forced_reference(&load(dir), &prompt, 2)
+            .expect("reference run")
+            .logits
+    };
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    for (tag, nff, nff_stored, vocab, vocab_stored) in [
+        ("ref-plain", 128, 128, 128, 128),
+        ("ref-padded", 192, 256, 100, 128),
+    ] {
+        let (exl3, twin32) = exl3_dirs(tag, "F32", nff, nff_stored, vocab, vocab_stored);
+        let (exl3_again, twin16) = exl3_dirs(
+            &format!("{tag}-16"),
+            "F16",
+            nff,
+            nff_stored,
+            vocab,
+            vocab_stored,
+        );
+        let (got, want, rounded) = (reference(&exl3), reference(&twin32), reference(&twin16));
+        for d in [&exl3, &twin32, &exl3_again, &twin16] {
+            std::fs::remove_dir_all(d).expect("remove temp dir");
+        }
+        assert!(
+            want.iter().all(|x| x.is_finite()) && want.iter().any(|x| *x != 0.0),
+            "{tag}: the F32 twin computes something"
+        );
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "{tag}: the reference's EXL3 logits differ from the F32 twin's"
+        );
+        assert_ne!(
+            bits(&want),
+            bits(&rounded),
+            "{tag}: the F16 twin's reference logits equal the F32 twin's, so this cannot tell them apart"
+        );
+    }
+}
+
+/// An EXL3 directory runs on the Vulkan backend on the dense F16 weights, and gives the logits of
+/// the same weights stored densely as F16 on the same device, bit for bit: the same buffers go
+/// through the same kernels, so only the load-time hookup (the dtype, the transpose, the fusing
+/// of a group's weights into one upload) can differ. A model that refuses a padded width on a GPU
+/// says so, naming the weight.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
+    use infr_llama::seam::{ForcedOn, PrefillHead};
+    use infr_llama::tolerance::gate::{forced_along, forced_reference};
+    let prompt = [0u32, 1, 2, 3, 4];
+    let gpu = |dir: &std::path::Path, along: &infr_llama::seam::ForcedLogits| {
+        let model = SeamModel::load_with(
+            dir,
+            None,
+            std::sync::Arc::new(infr_testkit::env_device_config()),
+        )
+        .expect("load");
+        forced_along(
+            &model,
+            ForcedOn::Vulkan,
+            |_| {},
+            PrefillHead::All,
+            along,
+            None,
+        )
+    };
+    let (exl3, twin) = exl3_dirs("gpu", "F16", 128, 128, 128, 128);
+    let along = forced_reference(&load(&twin), &prompt, 2).expect("reference run");
+    let (got, want) = (gpu(&exl3, &along), gpu(&twin, &along));
+    let (padded, padded_twin) = exl3_dirs("gpu-padded", "F16", 192, 256, 100, 128);
+    let padded_run = gpu(&padded, &along);
+    for d in [&exl3, &twin, &padded, &padded_twin] {
+        std::fs::remove_dir_all(d).expect("remove temp dir");
+    }
+    let (got, want) = (got.expect("EXL3 on Vulkan"), want.expect("twin on Vulkan"));
+    assert!(
+        want.logits.iter().all(|x| x.is_finite()) && want.logits.iter().any(|x| *x != 0.0),
+        "the twin computes something on the GPU"
+    );
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(
+        bits(&got.logits),
+        bits(&want.logits),
+        "EXL3 logits on Vulkan differ from the dense twin's"
+    );
+    let why = format!(
+        "{:#}",
+        padded_run.expect_err("a padded width must be refused on Vulkan")
+    );
+    assert!(
+        why.contains("padded") && why.contains("[256, 128]"),
+        "{why}"
+    );
+}
+
 /// A stored width that is not the declared one padded to 128 is refused at load, naming both.
 #[test]
 fn an_exl3_weight_stored_at_the_wrong_width_is_refused() {
-    let (exl3, twin) = exl3_dirs("badpad", 384, 256, 128, 128);
+    let (exl3, twin) = exl3_dirs("badpad", "F16", 384, 256, 128, 128);
     let run = |dir: &std::path::Path| {
         let mut c = infr_llama::EngineConfig::default();
         infr_testkit::honour_env(&mut c);

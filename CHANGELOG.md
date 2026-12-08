@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::Capabilities` has a new public field, `exl3`**, an
+  `infr_core::Exl3Weights` (new, exported from the crate root: `Refused`, the
+  default, `DenseF16`, `DenseF16Unpadded`, `DenseF32`) saying how a backend
+  takes an EXL3 weight. Code that builds a `Capabilities` field by field names
+  it, or takes `..Default::default()`, which refuses EXL3. The CPU backend
+  answers `DenseF32` in reference mode (not when emulating a GPU) and `DenseF16`
+  otherwise, Vulkan `DenseF16Unpadded`, Metal `Refused`.
 - **Host profiling is the `profile` cargo feature, not `INFR_PROFILE=1`.** The
   build-time `INFR_PROFILE` variable and the five `build.rs` inputs that turned
   it into `cfg(infr_profile)` are gone; build the instrumented binary with
@@ -142,6 +149,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   device that reports `VK_EXT_memory_budget`; `infr tune show` says so where it
   is not. Every tuning hash, snapshot and `tune:` banner changes once, each
   gaining the new line.
+- **EXL3 models run on the Vulkan backend** (plan 31 S7d-1), on the dense F16
+  weights the CPU backend also makes at load: no trellis kernel yet, so the
+  weights take `16 / K` times the packed bytes in VRAM. For the
+  `Qwen3-0.6B-exl3` 3.0 bpw model that is 1,503,133,696 bytes dense against
+  593,002,496 packed (computed from the model's shapes: 440,401,920 linear
+  parameters at 3 bits, the head at 6 bits, and the 155,582,464-parameter F16
+  embedding either way). A device that cannot hold them refuses at load: the
+  MX550's 2 GiB does, with the allocation guard's "VRAM budget exceeded". A
+  model whose widths ExLlamaV3 padded to a multiple of 128 is refused on Vulkan
+  naming the weight and both shapes, and Metal still refuses an EXL3 model
+  (S7e). The native path that keeps the trellis packed is
+  `B-EXL3-VULKAN-NATIVE`. `Gguf::hf_dir()` gives the directory a Hugging Face
+  model was read from, and `hf_layout::IDENTITY_FILES` and `QUANTIZATION_CONFIG`
+  name the files beside its weights.
 - **EXL3 models run on the CPU backend** (plan 31 S7c). An ExLlamaV3 directory
   no longer stops at load on the CPU backend: each EXL3 linear is dequantized
   once at load (`infr_gguf::exl3::dequant_exl3`) into a dense F16 weight, and a
@@ -386,6 +407,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The tolerance gate's reference cache keyed a Hugging Face directory by its
+  weights alone.** Two directories with the same shards and another
+  `config.json`, tokenizer or EXL3 `quantization_config.json` shared one cached
+  CPU reference, so a changed rope or norm setting was scored against the old
+  run's logits. The key now also covers every such file the loader reads (name,
+  length and SHA-256, or `absent`); a GGUF's key is unchanged. The tolerance
+  harness also scores a model directory (`forced::DIR_MODELS`), and the CPU
+  reference mode takes an EXL3 weight as the unrounded f32 `W` rather than the
+  F16 one production uses.
 - **Vulkan misread F16/BF16 norm weights from safetensors directories.** A
   directory (plain HF F16/BF16, and EXL3) stores norm weights narrower than the
   F32 a GGUF holds, and the Vulkan `rmsnorm` kernels read the weight as plain

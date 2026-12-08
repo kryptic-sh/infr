@@ -1235,6 +1235,15 @@ fn gpu_seam_tolerance_ernie() {
     forced::gate("ernie-0.3b-f16");
 }
 
+/// The EXL3 model of plan 31 S7a, a model directory (`INFR_EXL3_DUMP_MODEL`, `forced::DIR_MODELS`),
+/// on the dense F16 weights, against the CPU reference's f32 weights. The MX550 cannot
+/// hold them and has no rows (plan 31 S7d-1).
+#[test]
+#[ignore = "needs the Qwen3-0.6B EXL3 3.0bpw directory and a Vulkan GPU"]
+fn gpu_seam_tolerance_exl3_qwen3() {
+    forced::gate("exl3-qwen3-0.6b-3.0bpw");
+}
+
 // ─── at depth (`docs/testing/gpu-tolerance.md`, "At depth") ─────────────────────────────
 // Opt-in, not in the GPU gate's filter: each runs a prefill `gate::DEEP_DEPTH` tokens deep per
 // configuration. A change to the attention kernels, the KV formats or paths, or the chunked

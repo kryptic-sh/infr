@@ -1499,6 +1499,14 @@ impl Backend for CpuBackend {
             // `execute`'s write-back loop copies every mutated f32 `Input` back into its bound
             // buffer (`infr_core::exec::writes_back`), so a value the ops advanced survives.
             graph_input_inplace: true,
+            // The reference mode the tolerance gate scores against takes the full weight
+            // unrounded; an emulated reference computes what a GPU run declared, and that run
+            // holds the F16 weight, so it takes the F16 one.
+            exl3: if self.cfg.kernels.cpu.reference && self.emulation.is_none() {
+                infr_core::Exl3Weights::DenseF32
+            } else {
+                infr_core::Exl3Weights::DenseF16
+            },
         }
     }
 

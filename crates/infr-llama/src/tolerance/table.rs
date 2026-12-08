@@ -467,6 +467,30 @@ pub const TABLE: &[Entry] = &[
         t(6.7e-4, 5.9e-5, 0.9992, 3.9e-3, 0.25, 1),
         t(6.7e-4, 5.9e-5, 0.9992, 3.9e-3, 0.25, 1),
     ),
+    // `turboderp/Qwen3-0.6B-exl3` at 3.0 bpw (plan 31 S7a: `model.safetensors` sha256
+    // `9c0159c6...`), a directory model (`forced::DIR_MODELS`) run on the dense F16 weights the
+    // loader makes of the trellis, scored against the CPU reference in its f32-weight mode
+    // (`Exl3Weights::DenseF32`), so the row carries the f16 rounding of the dense weight and the
+    // GPU's own arithmetic. From `measure_gpu_tolerance` on 2026-12-08, Linux 7.3.7-arch1-1, Mesa
+    // ANV, `Vulkan0` the Intel Raptor Lake-U integrated GPU (Xe-LP) alone, native lanes, tuning
+    // rows on, at the prompts' own ends, every configuration of `GPU_CONFIGS` with the f16 KV
+    // cache (`gpu`, `gpu-ub32`, `gpu-float`, `gpu-float-ub32`, `gpu-float-static` and the three
+    // `gpu-float-nocoopmat` ones, which measure the same on this device). Worst legitimate values
+    // from position 2 on: KL 2.6057e-5 (`gpu-ub32`, prefill), mean 2.6603e-6, cosine 0.999988,
+    // logit deviation 1.0089e-3, a reference top-1 ranked second at most, and top-1 misses only
+    // at a reference margin of 0.001 nats. The first rows' worst: KL 9.6648e-6, mean 5.1762e-6,
+    // logit deviation 1.1359e-3, no miss. Their KL and cosine take the steady bound: no row holds
+    // the first rows tighter than the rest, and their cosine prints as 1.000000, a distance under
+    // the log's resolution, so the steady bound is the safe one. The steady cosine bound is the
+    // rule applied to the value as the log prints it, cut to five places. One device, one driver:
+    // the MX550 (`Vulkan1`) cannot hold the dense weights, so its rows wait for the native path
+    // (plan 31 S7d-3).
+    row(
+        "exl3-qwen3-0.6b-3.0bpw",
+        Float,
+        t(5.3e-5, 5.4e-6, 0.99997, 1.6e-3, 0.25, 3),
+        t(5.3e-5, 1.1e-5, 0.99997, 1.8e-3, 0.25, 1),
+    ),
     // The synthetic routed-expert model (`synthetic_moe` in `tests/support/routed.rs`: f32
     // experts, a softmax router with a selection bias), forced along the reference's expert
     // selections. From RADV alone, both GPUs, 2026-11-23 (configurations `gpu` and

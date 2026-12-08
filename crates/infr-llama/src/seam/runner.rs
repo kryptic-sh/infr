@@ -962,14 +962,15 @@ pub(crate) fn generate_dense_backend_bound(
         // backends without a display return a no-op scope. Guard drops when the init block ends.
         let _weight_pb = prebound.is_none().then(|| {
             let fp = crate::weights::weight_footprint(g);
-            be.weight_progress(Some(fp.dense + fp.expert))
+            let extra = crate::weights::exl3_extra_bytes(g, be.capabilities().exl3);
+            be.weight_progress(Some(fp.dense + fp.expert + extra))
         });
         // `None` when `prebound` carries this backend's weights from an earlier call: nothing is
         // loaded or bound, and the `SeamWeights` below is that call's.
         let fresh = if prebound.is_some() {
             None
         } else {
-            super::exl3::refuse_off_cpu(be.name(), g.exl3_weights())?;
+            let exl3_mode = super::exl3::weight_mode(be.name(), be.capabilities().exl3, c, g)?;
             // ── upload weights in their NATIVE GGUF dtype (no host pre-dequant — the backend dequants
             //    lazily in `bytes_to_f32`, so a quant weight occupies ~quant size, not 8× f32). `wspecs`
             //    records each (dtype, numel) so `build` can declare the handle with the matching dtype; its
@@ -1056,10 +1057,12 @@ pub(crate) fn generate_dense_backend_bound(
                     // here; every downstream stage then treats it as a plain f16 weight. The f16
                     // footprint (numel*2) is exactly what `weights::tensor_resident_bytes` prices
                     // for `I2S`, so the VRAM budget stays honest. An EXL3 trellis (`DType::Exl3`) is
-                    // not a row format either, and is dequantized the same way, on the CPU backend
-                    // only (`exl3::refuse_off_cpu` refuses the others before the first upload).
+                    // not a row format either, and is dequantized the same way, in the dtype the
+                    // backend's EXL3 mode names (`exl3::weight_mode`, which has refused a backend
+                    // with none before the first upload).
                     let mut cat: Vec<u8> = Vec::new();
                     let mut numel = 0usize;
+                    let mut dense_dt = DType::F16;
                     for name in names {
                         let i = info(name)?;
                         if i.dtype != first_dtype {
@@ -1067,7 +1070,9 @@ pub(crate) fn generate_dense_backend_bound(
                         }
                         numel += i.shape.iter().product::<usize>();
                         let f16: Vec<u8> = if first_dtype == DType::Exl3 {
-                            super::exl3::dense_f16(c, name, g)?
+                            let (bytes, dt) = super::exl3::dense(c, name, g, exl3_mode)?;
+                            dense_dt = dt;
+                            bytes
                         } else {
                             let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
                             let f32v = crate::dequant_block(DType::I2S, &tb)
@@ -1080,12 +1085,12 @@ pub(crate) fn generate_dense_backend_bound(
                             Some(heads) => cat.extend_from_slice(&permute_rows(
                                 &f16,
                                 heads,
-                                row_bytes(name, DType::F16),
+                                row_bytes(name, dense_dt),
                             )),
                             None => cat.extend_from_slice(&f16),
                         }
                     }
-                    (WBytes::Owned(cat), DType::F16, numel)
+                    (WBytes::Owned(cat), dense_dt, numel)
                 } else if let [name] = names {
                     let i = info(name)?;
                     // MLA absorbed-form weights: the `mla` kernels (Vulkan/Metal) read wk_b/wv_b as

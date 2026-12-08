@@ -4644,6 +4644,9 @@ impl VulkanBackend {
             // `Internal` handles get backend scratch — see `alloc_scratch`), so an op writing a
             // bound `Input` writes the caller's memory and the next execute sees it.
             graph_input_inplace: true,
+            // An EXL3 weight is dequantized on the host at load and uploaded as dense F16 (plan
+            // 31 S7d-1); there is no trellis kernel yet.
+            exl3: infr_core::Exl3Weights::DenseF16Unpadded,
         };
 
         // Publish this device's descriptor-range ceiling before anything can record a binding

@@ -1873,7 +1873,7 @@ fn lower_op(
                 if matches!(dt, infr_core::DType::F16 | infr_core::DType::F32) {
                     return float_linear(
                         be_, graph, dt, arena_addr, w_off, x, xb, y, dst, m, in_f, out_f, rec,
-                        pool, transient, memo_prev, mmv_memo,
+                        pool, transient, memo_prev, mmv_memo, true,
                     );
                 }
                 // Placement admits only `dense_stream_supported` dtypes, and everything past the
@@ -2066,7 +2066,7 @@ fn lower_op(
                     .expect("resident-BDA weight: float Linear requires a u64 BDA address");
                 return float_linear(
                     be_, graph, dt, w_addr, w_off, x, xb, y, dst, m, in_f, out_f, rec, pool,
-                    transient, memo_prev, mmv_memo,
+                    transient, memo_prev, mmv_memo, true,
                 );
             }
             let w_addr = w.device_addr().ok_or_else(|| {
@@ -8315,6 +8315,7 @@ fn float_linear(
     transient: &mut Vec<Box<dyn Buffer>>,
     memo_prev: Option<(TensorId, usize, usize, &'static str)>,
     mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    coopmat: bool,
 ) -> Result<()> {
     let is_f16 = match dt {
         infr_core::DType::F16 => true,
@@ -8334,8 +8335,21 @@ fn float_linear(
     let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
     // Only f16 has a coopmat GEMM (`gemm_proj` stages the weight as f16 for the matrix cores);
     // an f32 prefill on a coopmat device keeps the row-tiled f32 GEMV.
-    let is_gemm = is_f16 && gemm_ok && be_.caps().f16_coopmat();
-    let nc = nc_gemm_choice(NcTier::of(be_), graph, dt, gemm_ok, m, in_f, out_f, w_off);
+    let is_gemm = is_f16 && gemm_ok && coopmat && be_.caps().f16_coopmat();
+    // A caller that turned the coopmat tier off sees the device as one without it, so the
+    // non-coopmat tier (the f32-activation fma GEMM for f16) takes the rows.
+    let no_coopmat_caps = (!coopmat).then(|| infr_core::backend::Capabilities {
+        coopmat_f16: None,
+        ..be_.caps().clone()
+    });
+    let tier = match &no_coopmat_caps {
+        Some(caps) => NcTier {
+            caps,
+            ..NcTier::of(be_)
+        },
+        None => NcTier::of(be_),
+    };
+    let nc = nc_gemm_choice(tier, graph, dt, gemm_ok, m, in_f, out_f, w_off);
     // The tiled GEMMs decode a 64-row weight tile that cannot be split into single input rows, so a
     // `>= 2^32`-element weight fails loudly there rather than wrap (issue #77).
     if (is_gemm || nc.is_some())

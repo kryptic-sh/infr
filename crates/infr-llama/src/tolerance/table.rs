@@ -492,14 +492,21 @@ pub const TABLE: &[Entry] = &[
     // than the rest, and their cosine prints as 1.000000, a distance under the log's resolution.
     // The dense run re-measured on this tree reproduces the S7d-1 values to every digit.
     //
-    // **Prefill GEMM class of the measuring devices.** Both ran `native_gemm_fma_f16` on the
-    // scratch `W_hat` (an fma GEMM, f32 activations, no cooperative matrix: neither reports f16
-    // cooperative matrices), so neither measured the f16-operand coopmat prefill
-    // (`native_gemm_warp_f16_sk`). On an RX 9060 XT under the AMD Windows driver, which does run
-    // it, `gpu-ub32` prompt 2 prefill reads top-k cosine 0.999958 at position 40 (a 0.015-nat
-    // near tie in the reference; KL there 3.06e-5), under this row's 0.99997. That is f16-operand
-    // rounding, not wrong math, and the row is not widened for it: the cell is a known failure
-    // there, owed to plan 23 S7 (`docs/backlog.md`, `B-EXL3-VULKAN-NATIVE`).
+    // **Prefill GEMM class of the measuring devices.** The Xe1 and the MX550 ran
+    // `native_gemm_fma_f16` on the scratch `W_hat` (an fma GEMM, f32 activations: neither reports
+    // f16 cooperative matrices). The RX 7900 XTX (`Vulkan0`, RADV, 2026-12-09) has them and, with
+    // `exl3.prefill_coopmat` on, runs the f16-operand coopmat GEMM (`gemm_proj`,
+    // `native_gemm_warp_f16_sk`) and fails this row at prefill position 0: prompt 2 first-row KL
+    // 1.9458e-4 and prompt 1 7.0588e-5 (bound 5.3e-5), mean KL 1.96e-5 (prompt 0) and 3.67e-5
+    // (prompt 1), both over the first-row mean bound 1.1e-5. Qwen3's first token carries a
+    // massive activation that the `suh` rotation spreads over every lane before the f16 rounding.
+    // With the default (`exl3.prefill_coopmat` off, the fma GEMM) the same tree passes on the
+    // XTX: worst KL 1.1259e-5 anywhere, first-row worst KL 5.2570e-7 (prompt 0, position 0) and
+    // 3.9369e-7 (prompt 2, position 1), all from `gpu_seam_tolerance_exl3_qwen3` runs of that tree
+    // on 2026-12-09, Vulkan0, `INFR_TOL_REFCACHE=on`. The row is not widened for the coopmat route.
+    // The RX 9060 XT under the AMD Windows driver failed one cell on that kernel (`gpu-ub32` prompt
+    // 2 prefill, top-k cosine 0.999958 at position 40, under this row's 0.99997); the default route
+    // is the fix there too, pending a confirming run (`docs/backlog.md`, `B-EXL3-VULKAN-NATIVE`).
     row(
         "exl3-qwen3-0.6b-3.0bpw",
         Float,

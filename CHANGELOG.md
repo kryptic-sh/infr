@@ -142,6 +142,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`exl3.prefill_coopmat` tuning key**
+  (`--set kernels.vulkan.tune.exl3.prefill_coopmat=V`,
+  `INFR_TUNE=exl3.prefill_coopmat=V`, default `false`): whether the native EXL3
+  multi-row linear's f16 GEMM may take the f16 cooperative-matrix tier on a
+  device that has one. Off takes `native_gemm_fma_f16` on f32 activations; on
+  keeps the coopmat GEMM. No other model's GEMM choice is read from it.
+
 - **`infr_vulkan::bench::run`**, a runner that keeps a GPU bench's submits under
   the time budget a forward runs under. It probes the op's GPU time and cuts
   segments by the largest per-op segment average measured so far (the probe's,
@@ -475,6 +482,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `INFR_MATH_BENCH_CPU_REPS` (the CPU math benchmark) stay.
 
 ### Fixed
+
+- **Native EXL3 prefill on a GPU with f16 cooperative matrices is held to the
+  reference.** Its multi-row linears ran the f16 coopmat GEMM, which rounds the
+  activations to f16 after the rotation spreads Qwen3's massive first-token
+  activation over every lane; on the RX 7900 XTX (RADV) that put
+  `gpu_seam_tolerance_exl3_qwen3` past its row at prefill position 0. They now
+  take the f32-activation fma GEMM by default (`exl3.prefill_coopmat`, above).
+  Devices without f16 cooperative matrices already ran that GEMM and see no
+  change; the prefill speed of the RDNA cards that lose the coopmat tier here is
+  not measured yet.
 
 - **`infr bench --ngl 0` fills `-d` for prefill and `--pg`.** Before, only the
   decode figure took the depth: `-p 512 -d 4096` and `--pg p,g -d D` timed the

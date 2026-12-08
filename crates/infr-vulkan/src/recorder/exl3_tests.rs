@@ -693,4 +693,98 @@ mod tests {
         be.compile(&graph(4, 256)).unwrap();
         assert!(be.exl3_scratch(128 * 256 * 2).is_ok(), "compile grew it");
     }
+
+    /// The native EXL3 prefill linear takes the f32-activation fma GEMM by default, even on a
+    /// device with f16 cooperative matrices, and the coopmat GEMM (`gemm_proj`, or its split-K
+    /// build) only with `exl3.prefill_coopmat` on. The route is asserted by the GEMM kernels each
+    /// run's backend built (a fresh backend per run, so only that run's linear built one). Without
+    /// f16 coopmat the default and `false` runs are still asserted; only the `true` arm is skipped.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for() {
+        use infr_core::{DType, Graph, Op, TensorDesc};
+        let (m, in_f, out_f, bits) = (64u32, 128u32, 128u32, 3usize);
+        let graph = || {
+            let f32d = |n: u32| TensorDesc::new(vec![n as usize], DType::F32);
+            let mut g = Graph::new();
+            let (x, y) = (g.input(f32d(in_f * m)), g.output(f32d(out_f * m)));
+            let (xr, yr) = (g.internal(f32d(in_f * m)), g.internal(f32d(out_f * m)));
+            let (si, so) = (g.weight(f32d(in_f)), g.weight(f32d(out_f)));
+            let w = g.weight(TensorDesc::new(vec![(in_f * out_f) as usize], DType::Exl3));
+            let had = |x, signs, dst, n, inverse| Op::Hadamard {
+                x,
+                signs,
+                dst,
+                rows: m,
+                n,
+                block: 128,
+                inverse,
+            };
+            g.push(had(x, si, xr, in_f, false));
+            g.push(Op::Linear {
+                x: xr,
+                weight: w,
+                dst: yr,
+                m,
+                in_f,
+                out_f,
+                w_off: 0,
+            });
+            g.push(had(yr, so, y, out_f, true));
+            (g, [x, si, w, so], y)
+        };
+        let trellis = random_trellis(&mut Rng(11), (in_f * out_f) as usize / 256, bits);
+        let run = |coopmat: Option<&str>| {
+            let mut cfg = crate::test_config();
+            if let Some(v) = coopmat {
+                cfg.kernels
+                    .vulkan
+                    .tune
+                    .entries
+                    .push(infr_core::config::TuneEntry {
+                        key: "exl3.prefill_coopmat".into(),
+                        value: v.into(),
+                        level: infr_core::config::TuneLevel::Cli,
+                    });
+            }
+            let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+            let (g, [x, si, w, so], y) = graph();
+            let f32s = |n: u32, v: f32| infr_testkit::f32_bytes(&vec![v; n as usize]);
+            let bound = [
+                (x, f32s(in_f * m, 1.0)),
+                (si, f32s(in_f, 1.0)),
+                (w, words_to_bytes(&trellis)),
+                (so, f32s(out_f, 1.0)),
+            ];
+            infr_testkit::run_graph(&be, &g, &bound, y, (out_f * m) as usize);
+            (
+                be.capabilities().f16_coopmat(),
+                be.built_kernel_names()
+                    .iter()
+                    .map(|k| k.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let gemms = |kernels: &[String]| -> Vec<String> {
+            kernels
+                .iter()
+                .filter(|k| k.starts_with("native_gemm") || *k == "gemm_proj")
+                .cloned()
+                .collect()
+        };
+        let (coopmat, default) = run(None);
+        let (_, off) = run(Some("false"));
+        assert_eq!(gemms(&default), ["native_gemm_fma_f16"], "{default:?}");
+        assert_eq!(gemms(&off), ["native_gemm_fma_f16"], "{off:?}");
+        if !coopmat {
+            eprintln!("skip the `true` arm: this device has no f16 cooperative matrices");
+            return;
+        }
+        let (_, on) = run(Some("true"));
+        let on = gemms(&on);
+        assert!(
+            on.len() == 1 && (on[0] == "gemm_proj" || on[0] == "native_gemm_warp_f16_sk"),
+            "{on:?}"
+        );
+    }
 }

@@ -2192,6 +2192,22 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.exl3_native = v.flag(),
     },
     Param {
+        family: "exl3",
+        name: "prefill_coopmat",
+        kind: Kind::Host,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the native EXL3 multi-row linear's f16 GEMM on the f16 cooperative-matrix tier, \
+              where the device has one: faster, but it rounds the activations to f16 after the \
+              rotation, which spreads a first token's massive activation over every lane; off \
+              takes the fma GEMM on f32 activations (the rotated weight is f16 either way)",
+        rule: "false on every device: the coopmat GEMM puts a Qwen3 EXL3 first position past the \
+               tolerance row on an RX 7900 XTX, and the fma GEMM holds it (accuracy first)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.exl3_prefill_coopmat),
+        set: |t, _, v| t.exl3_prefill_coopmat = v.flag(),
+    },
+    Param {
         family: "exl3_dequant",
         name: "tiles",
         kind: Kind::Variant,

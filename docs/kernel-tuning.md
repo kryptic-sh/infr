@@ -741,6 +741,19 @@ no row sets them:
   model does not fit its 2 GiB), and the RX 7900 XTX and RX 9060 XT. The min and
   max of every cell are in `B-EXL3-NATIVE-SPEED` (`docs/backlog.md`).
 
+- `exl3.prefill_coopmat` (default `false` everywhere) lets the native path's
+  multi-row linear take the f16 cooperative-matrix GEMM on a device that has it
+  (`gemm_proj`, or `native_gemm_warp_f16_sk` split along k). The coopmat GEMM
+  rounds the activations to f16 after the `suh` rotation, which spreads a first
+  token's massive activation over every lane; off, the linear takes
+  `native_gemm_fma_f16` (f32 activations, the same f16 `W_hat`), the GEMM a
+  device without f16 cooperative matrices already runs. With
+  `kernels.vulkan.mmq_fallback` off, the non-coopmat tier is off too and these
+  rows take the per-row GEMV instead, slower. It reaches only this linear: no
+  other model's GEMM choice changes. On the RX 7900 XTX (Vulkan0, RADV) with it
+  on, `gpu_seam_tolerance_exl3_qwen3` fails at prefill position 0 and with it
+  off passes (`B-EXL3-VULKAN-NATIVE`, `docs/backlog.md`). Its cost in prefill
+  speed is not measured here.
 - `exl3_dequant.tiles` (`2`, `4` or `8`, default `4`) is the 16x16 trellis tiles
   per workgroup of `exl3_dequant`, one 32-lane fragment each, so 64, 128 or 256
   invocations (the `exl3_dequant_t{2,4,8}` builds).

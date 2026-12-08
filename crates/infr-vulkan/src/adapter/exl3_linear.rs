@@ -165,6 +165,7 @@ pub(super) fn exl3_linear(
         transient,
         memo_prev,
         mmv_memo,
+        be_.tuning().exl3_prefill_coopmat,
     )
 }
 

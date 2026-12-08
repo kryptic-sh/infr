@@ -385,6 +385,11 @@ act_recycle_mb = 64
 # EXL3 models run on their packed trellis (default true) or, when false, on
 # dense F16 weights dequantized at load (16 / bits times the VRAM).
 # "exl3.native" = true
+# The native EXL3 prefill linear's f16 GEMM on the f16 cooperative-matrix tier
+# (default false: the fma GEMM on f32 activations; true rounds the activations
+# to f16 after the rotation, which a massive first-token activation does not
+# survive on an RX 7900 XTX).
+# "exl3.prefill_coopmat" = false
 # EXL3 trellis kernels (plan 31 S7d): 16x16 tiles per exl3_dequant workgroup
 # (2, 4 or 8), 16-column strips per exl3_mmv workgroup (1, 2 or 4), and the most
 # k ranges exl3_mmv splits the input into (1..=16, 1 = no split-K reduce pass).

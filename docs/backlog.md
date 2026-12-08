@@ -232,14 +232,22 @@ LM head stays a dense F16 weight. What it leaves:
   the native path's KL bound (2.6057e-5 against 1.2979e-5, the dense weight's
   f16 rounding of `W` after the rotations), so the row is about twice as loose
   as the native path needs: an accuracy gap of the fallback, not hidden.
-- **The RX 9060 XT under AMD Windows 26.11.2 fails one cell of the row**
-  (`gpu-ub32` prompt 2 prefill, top-k cosine 0.999958 at position 40 against
-  0.99997): the coopmat prefill GEMM's f16 operands (`native_gemm_warp_f16_sk`)
-  tip a 0.015-nat near tie in the reference (KL there 3.06e-5); with
-  `INFR_NO_COOPMAT=1` (`native_gemm_fma_f16`) it passes. Neither the Xe1 nor the
-  MX550 has f16 cooperative matrices, so both measured the fma GEMM. Not
-  widened; resolved by plan 23 S7 (the f16-operand tier against the emulated
-  reference).
+- **The native prefill GEMM on an f16-coopmat GPU (fixed by default,
+  2026-12-09).** The coopmat GEMM (`gemm_proj`, `native_gemm_warp_f16_sk`)
+  rounds the activations to f16, which fails the row at prefill position 0 on
+  the RX 7900 XTX (Vulkan0, RADV: Qwen3's first token carries a massive
+  activation that the `suh` rotation spreads over every lane; prompt 2's
+  first-row KL is 1.9458e-4 at position 0 with the coopmat GEMM and 3.9369e-7 at
+  worst, at position 1, with the fma one, both from
+  `gpu_seam_tolerance_exl3_qwen3` runs on Vulkan0 on 2026-12-09).
+  `exl3.prefill_coopmat` (default off) now sends the native linear to
+  `native_gemm_fma_f16`, which is what the Xe1 and the MX550 always ran. The RX
+  9060 XT under AMD Windows 26.11.2 failed one cell (`gpu-ub32` prompt 2
+  prefill, top-k cosine 0.999958 at position 40 against 0.99997) on the same
+  kernel; it takes the same route now, pending a confirming run on
+  windows-9060xt. Open: the prefill cost of the fma GEMM on the RDNA cards (not
+  measured here; the orchestrator's A/B), and plan 23 S7 (the f16-operand tier
+  against the emulated reference) for the opt-in coopmat route.
 - **Weight-side precision mark.** `exl3_dequant` is neutral and the GEMM reading
   its scratch declares `Weight::F16 { exact: true }`. If plan 23's emulation
   needs the dequant's f16 store held to its reader, that needs a

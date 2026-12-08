@@ -47,6 +47,32 @@ pub(crate) struct QuiWeight {
     dshift: u32,
 }
 
+/// Refuse an `Op::WriteKv` that would write past the end of its cache (`cache_elems` declared
+/// elements, rows `rs` wide). Metal's writers index rows directly by position, with no ring wrap.
+/// A replay tape (`dynamic_pos`) reads the position from the positions buffer on the GPU, so only
+/// the rows-fit-at-all bound is checkable when recording; the baked `pos` is not the replayed one.
+fn check_kv_write(
+    cache_elems: usize,
+    rows: usize,
+    rs: usize,
+    pos: usize,
+    dynamic_pos: bool,
+) -> std::result::Result<(), String> {
+    let cap_rows = cache_elems / rs.max(1);
+    let first = if dynamic_pos { 0 } else { pos };
+    match first.checked_add(rows) {
+        Some(end) if end <= cap_rows => Ok(()),
+        _ if dynamic_pos => Err(format!(
+            "metal Op::WriteKv: {rows} rows exceed the KV cache's {cap_rows} rows \
+             (row width {rs})"
+        )),
+        _ => Err(format!(
+            "metal Op::WriteKv: {rows} rows at position {pos} overrun the KV cache's \
+             {cap_rows} rows (row width {rs})"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +128,19 @@ mod tests {
             src.contains("float vacc[MLA_MAX_KV_LORA_RANK];"),
             "attention.metal's vacc[] is no longer sized by MLA_MAX_KV_LORA_RANK"
         );
+    }
+
+    #[test]
+    fn a_kv_write_past_the_cache_end_is_refused() {
+        // 4 rows of width 8.
+        assert!(check_kv_write(32, 1, 8, 3, false).is_ok());
+        assert!(check_kv_write(32, 4, 8, 0, false).is_ok());
+        assert!(check_kv_write(32, 1, 8, 4, false).is_err());
+        assert!(check_kv_write(32, 2, 8, 3, false).is_err());
+        assert!(check_kv_write(32, 1, 8, usize::MAX, false).is_err());
+        // A replay tape's position is dynamic: only the row count is checkable.
+        assert!(check_kv_write(32, 1, 8, 99, true).is_ok());
+        assert!(check_kv_write(32, 5, 8, 0, true).is_err());
     }
 
     #[test]
@@ -3838,12 +3877,21 @@ impl MetalBackend {
                 let bx = self.ensure_device(r, x)?;
                 let bs = self.weight_buf(signs, g, bindings)?;
                 let bd = self.dev_dst(r, dst, rows * n)?;
+                const TG: usize = 256;
                 let pso = self.pipelines.get("hadamard_f32")?;
+                // The kernel assumes its full threadgroup; a pipeline capped lower would skip
+                // elements silently, and there is no narrower tier to degrade to.
+                if (pso.max_total_threads_per_threadgroup() as usize) < TG {
+                    return Err(Error::Unsupported(format!(
+                        "metal Op::Hadamard: hadamard_f32 allows {} threads per threadgroup, \
+                         the kernel needs {TG}",
+                        pso.max_total_threads_per_threadgroup()
+                    )));
+                }
                 let mut p = Vec::with_capacity(16);
                 for w in [n as u32, block as u32, u32::from(inverse), blocks_u32] {
                     p.extend_from_slice(&w.to_ne_bytes());
                 }
-                const TG: usize = 256;
                 self.encode_tg_w(
                     r,
                     &pso,
@@ -4201,6 +4249,11 @@ impl MetalBackend {
                         .get(cache)
                         .expect("metal backend: unbound KV cache"),
                 );
+                // Metal has no ring wrap (`kv_swa_ring: false`) and no general check upstream
+                // bounds a write by the cache (only the MTP head asserts its own
+                // `start_pos + rows <= max_ctx`), so refuse one that would land past the end.
+                check_kv_write(g.desc(cache).numel(), rows, rs, pos, r.posbuf.is_some())
+                    .map_err(Error::Unsupported)?;
                 let base = pos * rs;
                 let n = rows * rs;
                 if let Some(posbuf) = r.posbuf.clone() {
@@ -5676,11 +5729,22 @@ impl MetalBackend {
                                 "deltanet_prepared_k8",
                             ][kpl],
                         };
-                        let fits = self
-                            .pipelines
-                            .get(dn_kern)
-                            .map(|pl| pl.max_total_threads_per_threadgroup() >= 128)
-                            .unwrap_or(false);
+                        // The norm-prep kernel launches the same 128-wide threadgroup as the
+                        // scan; a pipeline capped lower would skip elements, so it must fit too.
+                        let norm_kern = norm_prep.then(|| {
+                            [
+                                "deltanet_norm_k1",
+                                "deltanet_norm_k2",
+                                "deltanet_norm_k4",
+                                "deltanet_norm_k8",
+                            ][kpl]
+                        });
+                        let fits = std::iter::once(dn_kern).chain(norm_kern).all(|name| {
+                            self.pipelines
+                                .get(name)
+                                .map(|pl| pl.max_total_threads_per_threadgroup() >= 128)
+                                .unwrap_or(false)
+                        });
                         if fits {
                             let bq = self.ensure_device(r, q)?;
                             let bk = self.ensure_device(r, k)?;
@@ -5733,13 +5797,7 @@ impl MetalBackend {
                                     rr * nv,
                                 );
                             }
-                            if norm_prep {
-                                let norm_kern = [
-                                    "deltanet_norm_k1",
-                                    "deltanet_norm_k2",
-                                    "deltanet_norm_k4",
-                                    "deltanet_norm_k8",
-                                ][kpl];
+                            if let Some(norm_kern) = norm_kern {
                                 let npso = self.pipelines.get(norm_kern)?;
                                 let mut np = (rr as u32).to_ne_bytes().to_vec();
                                 np.extend_from_slice(&(nk as u32).to_ne_bytes());

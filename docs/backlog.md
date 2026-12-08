@@ -208,18 +208,12 @@ reference and the matching Vulkan shader, and its host binding in
 `crates/infr-metal/src/exec.rs` was read; nothing was built or run, and no Metal
 device ran them. No wrong math or precision defect was found. What is left:
 
-- **`Op::WriteKv` writes with no bounds check on Metal** (the missing check is
-  confirmed; whether a caller can reach it is not). The `exec.rs` arm computes
-  `base = pos * rs` and `n = rows * rs` and dispatches the writer without
-  checking `base + n` against the cache, and Metal has no ring wrap
-  (`kv_swa_ring: false`). The Attention arm guards its reads with
-  `cache_cap_rows`; the CPU path panics on the slice. Add the same refusal here,
-  and check whether the runner already guarantees `pos + rows <= cap` on Metal.
-- **Kernels that assume their full threadgroup width.** `deltanet_norm_k*` (128)
-  and `hadamard_f32` (256, the `Op::Hadamard` arm's `TG`) do not check
-  `max_total_threads_per_threadgroup()` the way the DeltaNet scan and
-  `rmsnorm_*` do; a pipeline capped lower would skip elements silently.
-  Inference; unlikely on Apple GPUs, but the check is one line.
+- **A replayed tape's `WriteKv` position is unchecked.** The tape reads the
+  position from the positions buffer on the GPU, so `check_kv_write` can only
+  require `rows <= cap` at record time; a replayed position past the cache end
+  writes out of bounds. Options, not a decision: a capacity check in the replay
+  driver before each replay, or a clamp or early return in the `writekv_dyn_*`
+  kernels.
 - **Nits:** the writers' `base` and `n` go to the kernel as `u32` (a cache of
   2^32 elements wraps, as on Vulkan); `topk_mask_f32` fills `kv_len` slots in
   one thread per row (correct, slow at long context; Vulkan spreads it over 256

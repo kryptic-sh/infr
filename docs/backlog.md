@@ -4609,8 +4609,7 @@ run:
   and unconfirmed as load flakes.
 - **Next in the queue:** B233 (`%Z` strftime on Windows), plan 11 G4 remainder
   (G3 is done and G4 is partly done), the `TILE_BKS` per-device tuning
-  candidate, the f32 `slo` staging cost, B-MOE-FLOAT-BITS-WIN-XTX and
-  B-WIN-VRAM-LIMIT.
+  candidate, the f32 `slo` staging cost and B-MOE-FLOAT-BITS-WIN-XTX.
 
 ### B-CI-PR-SCOPE — scope pull request CI runs to the jobs a change needs (asked by the owner, 2026-11-28)
 
@@ -6380,32 +6379,6 @@ with the parameter on (both models ran, no skip).
 Not known: whether two runs of one configuration agree bit for bit on that card
 and driver (the test compares two configurations and does not run either twice),
 which is the first thing to check, and how far apart the two runs' logits are.
-
-### B-WIN-VRAM-LIMIT — `vram_limit_tests` fail on both GPUs under the AMD Windows driver (2026-11-28)
-
-**Kind:** failing ignored GPU tests at the shipped defaults, on `main`; not
-diagnosed. Seen on `72e8d84f` and identical on the change tested on top of it,
-so not caused by that change; not re-run since.
-
-- **RX 7900 XTX (Vulkan0):** six tests in `seam::model::vram_limit_tests::tests`
-  fail because the room left under the test's VRAM limit comes out as zero:
-  `clamped_default_ctx_allocates_its_estimate`,
-  `clamped_kv_opens_no_pooled_block`,
-  `explicit_ctx_f16_cannot_hold_is_served_in_q8`,
-  `explicit_ctx_short_of_the_room_after_the_weights_is_refused`,
-  `overflow_spills_a_second_slot_past_the_reserve` and
-  `overflow_spills_the_minimum_when_nothing_fits`.
-- **Integrated GPU (Vulkan1):**
-  `overflow_refuses_what_cannot_stream_before_the_load` fails: "not the refusal
-  with the sizes: context 4096 does not fit this device: after its KV cache
-  (0.47 GB in F16/F16) and the activation reserve, 0.00 GB is left for streaming
-  the 0.39 GB of dense weights", so the refusal fires, but with a message the
-  test does not expect.
-- **First thing to check:** what the driver reports as the heap budget under the
-  test's limit on each device (the budget extension's numbers against the limit
-  the test sets), since both failures point at the room after the limit being
-  read as zero. The Intel iGPU's budget work (B-ANV-UMA-BUDGET-GUARD) is
-  ANV-only and does not touch this path.
 
 ### B-GQA-DECODE-PARKED — a GQA-batched decode attention pass, parked (2026-11-28)
 

@@ -25,8 +25,9 @@ mod tests {
     use super::super::{open_backend, DenseVulkanSession, SeamModel};
     use super::vram_settle::settled_use;
     use crate::seam::{
-        dense_act_reserve_at, kv_bytes_estimate_fmt, kv_recurrent_alloc_bytes, kv_spill_reserve,
-        kv_spill_split, KvAlign, SeamKv, MIN_SESSION_CTX,
+        dense_act_reserve_at, extra_slot_logits_rows, kv_bytes_estimate_fmt,
+        kv_recurrent_alloc_bytes, kv_spill_reserve, kv_spill_split, KvAlign, SeamKv,
+        MIN_SESSION_CTX,
     };
     use crate::EngineConfig;
     use infr_testkit::settle::SETTLE_SLACK;
@@ -1642,15 +1643,79 @@ mod tests {
         retry_if_moved("the window that cannot stream", run).unwrap_or_else(|e| panic!("{e}"));
     }
 
+    /// The room above what is in use, in bytes, at which a backend holds what `need` prices, read
+    /// off one limited backend: the probe's room plus `need` less the room the backend reports.
+    /// The probe loads `path` under `kv.overflow` with the chunk pinned and `want` tokens (and
+    /// `kv` as the cache format, when given); `need` is handed the model, the backend, the weights
+    /// at the least the arena commits for them and the upload staging (`resident_load_held`). The
+    /// probe's room is held to what the device has free, since a limit past it caps nothing and the
+    /// backend would hold less than the room the sum assumes.
+    fn room_for_need(
+        path: &std::path::Path,
+        reader: &infr_vulkan::VulkanBackend,
+        want: usize,
+        kv: Option<DType>,
+        need: impl FnOnce(&SeamModel, &infr_vulkan::VulkanBackend, u64, u64) -> u64,
+    ) -> u64 {
+        const PROBE_ROOM: u64 = 2048 * MIB;
+        let used = settled_use(reader);
+        let probe_room = PROBE_ROOM.min(reader.driver_vram().available);
+        let limit = used + probe_room;
+        let model = SeamModel::load_with(path, None, overflow_cfg(limit, Some(want), kv))
+            .expect("model load");
+        let vk = open_backend(None, model.ecfg.clone()).expect("backend");
+        let _scope = crate::seam::enter_backend_scope(&vk);
+        let (held, staging) =
+            crate::seam::resident_load_held(&vk, &model.gguf, &model.cfg, &model.ecfg);
+        let need = need(&model, &vk, held, staging);
+        (probe_room + need).saturating_sub(vk.alloc_room())
+    }
+
+    /// The room above what is in use, in bytes, at which a backend holds the loaded weights, the
+    /// spill reserve at `want` tokens, the second slot's logits row and one and a half f16 caches
+    /// of `want` tokens: one cache fits whole beside the weights, with about half a cache to
+    /// spare, and two do not. Priced as placement prices it after the load, so without the upload
+    /// staging, which the load frees before the caches are placed (the pre-load fit,
+    /// `kv_fit_ctx_fmt`, still counts it). See [`room_for_need`].
+    fn two_slot_spill_room(
+        path: &std::path::Path,
+        reader: &infr_vulkan::VulkanBackend,
+        want: usize,
+    ) -> u64 {
+        room_for_need(
+            path,
+            reader,
+            want,
+            Some(DType::F16),
+            |model, vk, weights, _staging| {
+                let reserve = kv_spill_reserve(&model.cfg, &model.ecfg, want, SPILL_UBATCH, false);
+                let cache = kv_bytes_estimate_fmt(
+                    &model.cfg,
+                    want,
+                    false,
+                    SPILL_UBATCH,
+                    KvAlign::of(vk),
+                    DType::F16,
+                    DType::F16,
+                );
+                let caches = cache + cache / 2;
+                weights + reserve + extra_slot_logits_rows(&model.cfg, 2) + caches
+            },
+        )
+    }
+
     /// Two serve slots on one backend under `kv.overflow`, with an f16 window per slot that one
-    /// cache holds beside the weights at [`B12_ROOM`] and two do not: the engine opens with at
-    /// least a whole cache's buffers in device memory (the first slot's, which the ladder serves
-    /// whole and allocates first, with no reserve; the backend's tally does not say which slot a
-    /// buffer belongs to), the second slot's fork spills past the one spill reserve the backend
-    /// holds, the room left after both is at least that reserve, and both slots then run the spill
-    /// prompt at once, taking turns on the GPU. One reserve serves every slot because the slots
-    /// take turns step by step (`sampling::StepGate`), and a step's activations are released with
-    /// it.
+    /// cache holds beside the weights and two do not (the room is [`two_slot_spill_room`]; the
+    /// test skips where the device does not have that much free). The engine opens with at least a
+    /// whole cache's buffers in device memory (the first slot's, which the ladder serves whole and
+    /// allocates first, with no reserve; the backend's tally does not say which slot a buffer
+    /// belongs to), the second slot's fork spills past the one spill reserve the backend holds,
+    /// the room left after both is at least that reserve, and both slots then run the spill prompt
+    /// at once, taking turns on the GPU. One reserve serves every slot because the slots take
+    /// turns step by step (`sampling::StepGate`), and a step's activations are released with it.
+    /// The room is derived, not a fixed constant, and the premise is read off the placement, not
+    /// off the pre-load fit: that fit prices the upload staging, which is freed before placement,
+    /// so it understates the room the caches are placed in.
     #[test]
     #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
     fn overflow_spills_a_second_slot_past_the_reserve() {
@@ -1658,7 +1723,7 @@ mod tests {
             eprintln!("skip: Qwen3-0.6B is not in the HF cache");
             return;
         };
-        let Some(reader) = reader_with_room(B12_ROOM) else {
+        let Some(reader) = reader() else {
             return;
         };
         if reader.capabilities().unified_memory {
@@ -1666,27 +1731,15 @@ mod tests {
             return;
         }
         let want = 4096;
+        let room = two_slot_spill_room(&path, reader, want);
+        if let Err(why) = device_holds(reader, room) {
+            eprintln!("skip: {why}");
+            return;
+        }
         let run = || -> Result<(), String> {
-            let limit = settled_use(reader) + B12_ROOM;
-            let model =
-                SeamModel::load_with(&path, None, overflow_cfg(limit, None, Some(DType::F16)))
-                    .expect("model load");
-            let vk = open_backend(None, model.ecfg.clone()).expect("backend");
-            let _scope = crate::seam::enter_backend_scope(&vk);
-            let fit = model
-                .kv_fit_ctx_fmt(&vk, false)
-                .expect("an attention model");
-            drop(vk);
-            settled_use(reader);
-            ensure(want <= fit && fit < 2 * want, || {
-                format!("{fit} tokens fit: not one {want}-token cache and short of two")
-            })?;
-            let model = SeamModel::load_with(
-                &path,
-                None,
-                overflow_cfg(limit, Some(want), Some(DType::F16)),
-            )
-            .expect("model load");
+            let limit = settled_use(reader) + room;
+            let two_slot_cfg = overflow_cfg(limit, Some(want), Some(DType::F16));
+            let model = SeamModel::load_with(&path, None, two_slot_cfg).expect("model load");
             let cfg = model.cfg.clone();
             let ecfg = model.ecfg.clone();
             let engine =
@@ -1696,7 +1749,9 @@ mod tests {
             let placed = be.kv_spill_counts();
             let reserve = kv_spill_reserve(&cfg, &ecfg, want, SPILL_UBATCH, false);
             let left = be.alloc_room();
-            eprintln!("two slots of {want}: {placed:?}; {left} left, reserve {reserve}");
+            eprintln!(
+                "two slots of {want}: {placed:?}; {left} left, reserve {reserve}, room {room}"
+            );
             ensure(placed.host_bytes > 0, || {
                 format!("nothing spilled: {placed:?}")
             })?;
@@ -1748,20 +1803,10 @@ mod tests {
         reader: &infr_vulkan::VulkanBackend,
         want: usize,
     ) -> u64 {
-        const PROBE_ROOM: u64 = 2048 * MIB;
-        let used = settled_use(reader);
-        let probe_room = PROBE_ROOM.min(reader.driver_vram().available);
-        let limit = used + probe_room;
-        let model = SeamModel::load_with(path, None, overflow_cfg(limit, Some(want), None))
-            .expect("model load");
-        let vk = open_backend(None, model.ecfg.clone()).expect("backend");
-        let _scope = crate::seam::enter_backend_scope(&vk);
-        let (held, staging) =
-            crate::seam::resident_load_held(&vk, &model.gguf, &model.cfg, &model.ecfg);
-        let ubatch = crate::seam::spill_ubatch(&model.ecfg);
-        let need = held + staging + kv_spill_reserve(&model.cfg, &model.ecfg, want, ubatch, false);
-        let room = vk.alloc_room();
-        (probe_room + need).saturating_sub(room) / MIB
+        room_for_need(path, reader, want, None, |model, _vk, held, staging| {
+            let ubatch = crate::seam::spill_ubatch(&model.ecfg);
+            held + staging + kv_spill_reserve(&model.cfg, &model.ecfg, want, ubatch, false)
+        }) / MIB
     }
 
     /// A model whose weights do not fit the device even without its cache streams them, with the

@@ -148,8 +148,8 @@ near-ties more often than one would guess. A synthetic file has to be one
 llama.cpp loads, which is a stricter bar than infr's loader: for V4 it took the
 real file's `value_length`, hyper-connection count and indexer width, a
 tokenizer a prompt string maps onto, and at least one ratio-4 layer, without
-which the reference's cache setup crashes
-(`docs/plan/09-deepseek-v4-compressed.md` section 4).
+which the reference's cache setup crashes (`docs/models/deepseek-v4.md` § "The
+synthetic llama.cpp oracle").
 
 **Reusable as-is** (everything above `mla_model`): `Meta` (the metadata value
 writer), `TensorSpec` + `Fill` (name, ggml-order shape, deterministic values),

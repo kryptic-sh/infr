@@ -1,7 +1,7 @@
 //! DeepSeek V4's per-ubatch compressor plan — the state machine that decides which
 //! compressor-state rows a ubatch reads, which cache rows it commits, and which persistent-state
 //! ring rows it overwrites. Ported from `dsv4_build_comp_plan` in llama.cpp's
-//! `src/llama-kv-cache-dsv4.cpp` (the pin `docs/plan/09-deepseek-v4-compressed.md` names), and
+//! `src/llama-kv-cache-dsv4.cpp` (the pin `docs/models/deepseek-v4.md` names), and
 //! specified in prose in `docs/models/deepseek-v4.md`'s "The compressed-KV state machine" section — read
 //! that first, it names the traps this file guards against.
 //!

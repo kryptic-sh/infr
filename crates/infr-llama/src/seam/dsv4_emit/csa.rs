@@ -7,8 +7,8 @@
 //! Walsh-Hadamard matrix (`llama_kv_cache` forces the rotation on the LID cache because its head
 //! width is the indexer's). An orthogonal transform applied to both sides of every dot product
 //! changes no score in exact arithmetic; what differs is where the f16 rounding of the stored LID
-//! row lands, which moves a score only at the scale of that rounding (plan 09 § 4, "What S7 must do
-//! about indexer precision").
+//! row lands, which moves a score only at the scale of that rounding (`docs/models/deepseek-v4.md` "The synthetic
+//! llama.cpp oracle", "Indexer precision").
 
 use super::{Dsv4LayerIn, Dsv4Rope, Dsv4Tier};
 use crate::seam::weights::{Dsv4CompressorW, Dsv4IndexerW};
@@ -66,8 +66,8 @@ impl Dsv4Tier {
     /// indexer's top-k over the LID cache, expanded into the bias of the returned CSA segment.
     /// `bufs` are the layer's six compressed-tier Inputs (CSA cache and ring, then LID cache and
     /// ring). Returns `None` while no block is visible to any row: the reference's all-masked
-    /// compressed half adds nothing, and the indexer and mask ops refuse zero keys (plan 09 "Notes
-    /// for S6 and S7").
+    /// compressed half adds nothing, and the indexer and mask ops refuse zero keys (`docs/models/deepseek-v4.md`
+    /// "Before the first block").
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_csa(
         &self,

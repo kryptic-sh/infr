@@ -4,7 +4,7 @@
 //! Transcribes `build_attention_impl`'s compressor half, `build_hca_compressed_kv_from_state`,
 //! `build_overlap_compressed_kv_from_state`, `build_lid_top_k`, `build_top_k_mask` and the
 //! compressed half of `build_csa_lid_attention` from llama.cpp's `src/models/deepseek4.cpp` (the
-//! pin `docs/plan/09-deepseek-v4-compressed.md` names); the index vectors come from
+//! pin `docs/models/deepseek-v4.md` names); the index vectors come from
 //! [`super::dsv4_plan`], the port of `dsv4_build_comp_plan`.
 //!
 //! The runner's V4 arm owns the shared prologue (query, raw kv row, raw cache write) and the
@@ -465,8 +465,8 @@ impl Dsv4Tier {
 
     /// Emit one HCA layer's compressor over `x` (the attention-normed layer input,
     /// `[tokens, n_embd]`) and return the compressed segment the layer's attention reads, or
-    /// `None` while no block is visible to any row (an all-masked segment adds nothing; plan 09
-    /// "Notes for S6 and S7"). `bufs` are the layer's compressed-tier Inputs (cache, ring kv, ring
+    /// `None` while no block is visible to any row (an all-masked segment adds nothing; `docs/models/deepseek-v4.md`
+    /// "Before the first block"). `bufs` are the layer's compressed-tier Inputs (cache, ring kv, ring
     /// score).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_hca(

@@ -8025,8 +8025,9 @@ tier's lightning indexer, the persistent caches and rings
 (`seam::dsv4_comp_bufs`, `SeamKv::cbufs`), the `wpush` handles and the no-rewind
 predicate (`Config::has_unrewindable_state`), matched to llama.cpp's logits on
 the synthetic all-HCA, all-CSA and every-tier files
-(`docs/models/deepseek-v4.md` § "The HCA tier" and "The CSA tier", plan 09 § "S5
-and S6" and § S7 for the numbers and the breaks). What is left:
+(`docs/models/deepseek-v4.md` § "The HCA tier" and "The CSA tier", and its
+"Buffers, rewind and breaks" and "Slice S7" sections for the numbers and the
+breaks). What is left:
 
 - **The shipped V4-Flash file's numbers.** It runs on the CPU since 2026-11-16
   and generated coherent text for two prompts (§ B-DSV4-REAL), but no oracle has
@@ -8047,7 +8048,7 @@ and S6" and § S7 for the numbers and the breaks). What is left:
   an f32 Input, and the two-segment attention all exist on Vulkan, but no
   GPU-vs-CPU test of the whole tier exists (plan 09 S9).
 - **Batched prefill is the CPU's only.** Since 2026-11-16 the CPU prefills a V4
-  prompt in chunks (`dsv4_emit::batched_prefill_ok`; plan 09 § 5 "Batched
+  prompt in chunks (`dsv4_emit::batched_prefill_ok`; the model doc's "Batched
   prefill"), bit-identical to one position per graph on every synthetic layout.
   A GPU backend still prefills one position per graph: the compressed tiers are
   refused there anyway, and a multi-row ratio-0 V4 graph (the hyper-connection
@@ -8175,7 +8176,7 @@ a silent fallback.
   (2026-11-16): `len` rows per op, the same pattern as its raw cache, so a CSA
   layer at long context converts `ctx/4` rows per decode step before attending
   any of them. Converting per key inside the dot (or an f32 shadow cache) would
-  remove it; not measured yet (plan 09 § 5).
+  remove it; not measured yet (plan 09 § 2).
 - **`Op::Attention { sinks }` on Metal** runs only `ATTN_SINKS_KERNEL`'s two
   instantiations (`attention_sinks_f32`, `attention_sinks_f16kv`). Refused: a
   decoupled or quantized K/V pair, `AttnMask::Canvas`, and the decode-replay
@@ -8255,7 +8256,7 @@ and parity-tested on CPU + Vulkan (and typechecked on Metal). What is left:
 
 ### B-DSV4-CPU-PERF — what the V4 compressed layers still cost on the CPU (2026-11-16)
 
-**Tag:** deepseek · performance · **Blocked on:** nothing (plan 09 § 5)
+**Tag:** deepseek · performance · **Blocked on:** nothing (plan 09 § 2)
 
 The S7 review's two findings are fixed: `Op::Attention` attends only the
 compressed keys whose top-k bias is finite and converts only the cache rows some
@@ -8474,10 +8475,10 @@ oracle (§ B-DSV4-ORACLE) says the emit computes what llama.cpp computes on smal
 files at this file's hyper-connection count and YaRN keys; it says nothing about
 the quantized weights, the 64-head indexer at `top_k` 512 past 2051 tokens, or
 long-context top-k selection, and llama.cpp cannot load this file on this
-machine (plan 09 § 4). Coherent English for two prompts is the only evidence.
-Its tokenizer IS checked: `joyai-llm` now maps to the `deepseek-v3` regex list,
-and `deepseek_v4_tokenizes_as_llama_cpp` holds twelve strings to
-`llama-tokenize`'s ids (vocabulary only, first shard). The "Hi" prompt's ids
+machine (plan 09 S8). Coherent English for two prompts is the only evidence. Its
+tokenizer IS checked: `joyai-llm` now maps to the `deepseek-v3` regex list, and
+`deepseek_v4_tokenizes_as_llama_cpp` holds twelve strings to `llama-tokenize`'s
+ids (vocabulary only, first shard). The "Hi" prompt's ids
 (`[0, 128803, 23166, 128804, 128822]`) did not change with the mapping. Vulkan
 and Metal refuse the file's first compressed layer by name.
 
@@ -8668,8 +8669,8 @@ only its routed experts (`CpuBackend::moe_banks`). Left:
 **Tag:** deepseek · **Blocked on:** nothing (each gap names its own)
 
 `crates/infr-llama/tests/synthetic_deepseek4_llama_cpp.rs` and
-`docs/plan/09-deepseek-v4-compressed.md` section 4 have the design and the
-numbers. Open items:
+`docs/models/deepseek-v4.md` § "The synthetic llama.cpp oracle" have the design
+and the numbers. Open items:
 
 - **Two llama.cpp defects at `5676dfbe0`, not reported upstream.** A V4 file
   with no ratio-4 layer dies with an integer division by zero in
@@ -8678,7 +8679,7 @@ numbers. Open items:
   Reporting them is the user's call; the oracle works around the first with a
   null ratio-4 tail layer (`OracleCase::null_tail`), which is exact only while
   `attn_output_b` multiplies a finite attention output.
-- **Every case is scored in CI** since plan 09 S7 (`ratio0`, `hca`, `mixed`,
+- **Every case is scored in CI** since slice S7 (`ratio0`, `hca`, `mixed`,
   `csa`; max |logit diff| at most 1.6e-4 at any stored length). `csa`'s first
   data (4 indexer heads) missed by 3.4e-3 at 131 tokens; the bisect found exact
   zero-score ties at the top-k boundary, broken differently by llama.cpp's
@@ -8724,12 +8725,31 @@ numbers. Open items:
 - **The indexer's top-k is oracle-checked only up to 131 tokens, on one case
   (`csa`).** Longer prompts with a biting `top_k` always held a near-tie that
   ±1e-3 noise on the indexer weights flips (40 prompt sequences tried at 300
-  tokens, 30 at 520; plan 09 section 4; at 4 indexer heads). Covering
-  long-context selection needs a fixture whose indexer scores are decisive by
-  construction (for example keys with a few strongly separated levels) rather
-  than random; not attempted. The robustness check is by perturbation, not by
-  reading the score gaps, which `llama-debug` prints only as the first and last
-  three values of each row.
+  tokens, 30 at 520; the model doc's "The synthetic llama.cpp oracle"; at 4
+  indexer heads). Covering long-context selection needs a fixture whose indexer
+  scores are decisive by construction (for example keys with a few strongly
+  separated levels) rather than random; not attempted. The robustness check is
+  by perturbation, not by reading the score gaps, which `llama-debug` prints
+  only as the first and last three values of each row.
+
+### B-DSV4-HC1-FIXTURE — a one-layer `hc_mult = 1` V4 fixture for from-definition checks (2026-12-08)
+
+**Tag:** deepseek · testing · **Blocked on:** nothing
+
+llama.cpp asserts `hc_mult == 4` (`build_hc_mixes`), so no oracle can check a V4
+file at `hc_mult = 1`, and the canonical fixture keeps `hc_mult = 2`. A
+one-layer `hc_mult = 1` file would let a from-definition host computation check
+a whole layer (not only the compressor's ops, which
+`hca_compressor_rows_match_their_definition_in_any_graphs` and the CSA twins
+already check) with the hyper-connection collapsed to its trivial case. Planned
+under S5/S6 of the old plan 09 and not built; the compressor ops are checked
+alone instead (`docs/models/deepseek-v4.md` § "Contracts the emit keeps").
+Evidence: a ratio-0 `hc_mult = 1` file exists as the CPU control arm of
+`synthetic_deepseek4_stream_mixing_is_load_bearing`
+(`crates/infr-llama/tests/synthetic_deepseek2.rs`; read: it asserts the `comb`
+perturbation is exactly inert there), but it checks no layer against a
+definition, and no compressed-layer `hc_mult = 1` fixture exists. llama.cpp's
+`hc_mult == 4` assert means no oracle can check such a file.
 
 ### B-GGUF-META-IGNORED — GGUF keys infr still does not apply (2026-11-12)
 
@@ -9397,7 +9417,7 @@ three hyper-connection ops (`lightning_indexer.comp`, `dsv4_hc_comb.comp`,
 likewise has the four but not the mask. Listed by grepping each backend's op
 switch and the Vulkan shader directory, not by reading the kernels. These are
 the reference kernels to read before writing or tuning infr's own (B-DSV4-HC and
-the indexer's Vulkan cost in plan 09 § 5).
+the indexer's Vulkan cost in plan 09 § 2).
 
 The reference's CSA attention is sparse where flash attention is on.
 `deepseek4.cpp`'s `build_top_k_mask` still expands the selected indices into a
@@ -9409,7 +9429,7 @@ mask and attend over at most that many columns (`fattn-common.cuh`'s
 in `fa_aux.metal`. Read on 2026-11-16, kernels not run. So infr's two-segment
 attention (`Op::Attention::comp`), which masks rather than gathers, does more
 work than the reference from position 2051 on, when a CSA row's visible blocks
-first outnumber the top-k; plan 09 § 5 lists gathering the CSA top-k as its
+first outnumber the top-k; plan 09 § 2 lists gathering the CSA top-k as its
 answer. The OpenCL and Hexagon backends also have cases for these ops and were
 not looked at.
 
@@ -10175,9 +10195,6 @@ in `backends/igpu.md` and `testing/synthetic-models.md`. Still open:
 
 - **Split `docs/testing/gpu-tolerance.md`.** Deferred until the YaRN and
   native-math branches land, since both edit it.
-- **Reconcile plan 09 with `docs/models/deepseek-v4.md`.** The plan
-  (`docs/plan/09-deepseek-v4-compressed.md`) and the model doc overlap; decide
-  what each keeps.
 - **`docs/models/mtp.md`.** MTP is parked and the Phase 1-3 build plan is
   history, but code comments in `crates/infr-llama/src/mtp/` and
   `crates/infr-cli/src/main.rs` cite "mtp.md Phase 1/2/3" by name. Condensing it

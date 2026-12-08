@@ -1,6 +1,6 @@
 //! llama.cpp as an external oracle for the synthetic `deepseek4` (V4) model, with no download: the
 //! real V4-Flash file does not load in llama.cpp on a 64 GB machine (`docs/plan/09-deepseek-v4-compressed.md`
-//! section 4), but llama.cpp runs the fixture `dsv4_fixture` builds in seconds.
+//! S8), but llama.cpp runs the fixture `dsv4_fixture` builds in seconds.
 //!
 //! Each [`OracleCase`] is one synthetic file. `tests/fixtures/synthetic_dsv4_<case>_llama_cpp.txt`
 //! holds the logits llama.cpp computed for it at every length in its [`OracleCase::prompt_lens`],
@@ -180,7 +180,7 @@ const BITING_TOP_K: usize = 5;
 /// `std::partial_sort`'s order (unspecified, and not infr's lower-index rule), and no noise on the
 /// weights can show it, since a negative dot stays negative. Four heads gave nine exact ties at
 /// the boundary over 131 tokens, which moved llama.cpp's selection away from infr's at those rows
-/// and, through them, later ones (plan 09 § S7). The real file has 64 heads.
+/// and, through them, later ones (`docs/models/deepseek-v4.md` "Slice S7"). The real file has 64 heads.
 const BITING_INDEXER_HEADS: usize = 16;
 
 /// The only hyper-connection count llama.cpp's `build_hc_mixes` accepts.
@@ -553,7 +553,7 @@ impl std::fmt::Display for Score {
 
 /// The bound on infr's CPU logits against llama.cpp's. The scores
 /// measured when the data was generated are recorded, as generated lines, in the case's fixture
-/// header (`# infr CPU at ...`); docs/plan/09-deepseek-v4-compressed.md § S5a records them with
+/// header (`# infr CPU at ...`); docs/models/deepseek-v4.md "The synthetic llama.cpp oracle" records them with
 /// the gaps a window off by one and dropped attention sinks give, which this bound separates.
 /// Probability cosine is printed, not asserted: it stays close to 1 under both breaks.
 const ORACLE_MAX_ABS: f32 = 2e-3;
@@ -1331,7 +1331,7 @@ const SELECTION_MARGIN: f64 = 1e-3;
 ///
 /// The `csa` rows below are the last layer at earlier positions, so no stored logit reads them.
 /// llama.cpp keeps another block at both; a temporary Hadamard rotation of infr's LID keys and
-/// queries made both agree (plan 09 § S7).
+/// queries made both agree (`docs/models/deepseek-v4.md` "Slice S7").
 const NEAR_TIES: &[(&str, usize, usize, f64)] = &[
     ("csa", 111, 3, 3.6955584767615923e-4),
     ("csa", 122, 3, 4.0974090716636846e-4),

@@ -1272,6 +1272,8 @@ fn values_past_each_bound_are_refused() {
         ("attn_pv.kv_per_split", "0", "1..="),
         ("attn_canvas.chunks", "0", "1..="),
         ("moe.small_m", "65", "0..=64"),
+        ("memory.wddm_budget_pct", "0", "1..=100"),
+        ("memory.wddm_budget_pct", "101", "1..=100"),
         ("device.sg_pref", "64", "16 or 32"),
         ("mmv_mw.decode_int8", "2", "true or false"),
         ("mmv_mw.decode_int8@q4_k", "maybe", "true or false"),
@@ -1295,6 +1297,8 @@ fn values_past_each_bound_are_refused() {
         "attn_pv.splits=8",
         "attn_pv.max_splits=8",
         "moe.small_m=64",
+        "memory.wddm_budget_pct=1",
+        "memory.wddm_budget_pct=100",
         "mmv_mw.decode_int8@iq4_nl=off",
         "gemv.variant=none",
         "gemv.variant=wg128",
@@ -1781,6 +1785,37 @@ fn initial_submit_cap_follows_the_device_facts() {
         &env_cfg(&[("INFR_TUNE", "submit.initial_dispatches=16")]),
     );
     assert_eq!(r.tuning.submit_initial_dispatches, 16);
+}
+
+/// `memory.wddm_budget_pct` is 85 on every device, except RDNA4 under the AMD Windows driver,
+/// whose row raises it to 90; `INFR_TUNE` overrides the row.
+#[test]
+fn wddm_budget_pct_is_85_except_on_rdna4_under_the_amd_windows_driver() {
+    for id in [
+        "rx7900xtx-amdwin",
+        "rx9060xt-radv",
+        "mx550-nvidia",
+        "unknown",
+    ] {
+        assert_eq!(fixture_tuning(id).wddm_budget_pct, 85, "{id}");
+    }
+    let r = resolve_fixture("rx9060xt-amdwin", &Config::default());
+    assert_eq!(r.tuning.wddm_budget_pct, 90);
+    assert_eq!(
+        value_of(&r, "memory.wddm_budget_pct"),
+        (
+            "90".into(),
+            "row amd-proprietary-rdna4-wddm-budget-90".into()
+        )
+    );
+    assert_eq!(
+        fixture_tuning_env(
+            "rx9060xt-amdwin",
+            &[("INFR_TUNE", "memory.wddm_budget_pct=100")]
+        )
+        .wddm_budget_pct,
+        100
+    );
 }
 
 /// `queue.family` is `auto` by default on every discrete device, so inference leaves the ring

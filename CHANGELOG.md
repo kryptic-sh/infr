@@ -120,6 +120,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tuning parameter `memory.wddm_budget_pct`: the share of each device-local
+  heap that a Windows discrete device's memory budget is held at.** It replaces
+  the fixed 85% constant (`WDDM_DISCRETE_BUDGET_NUM` / `_DEN`), so the cap is
+  named in `infr tune show`, settable (`INFR_TUNE=memory.wddm_budget_pct=100`,
+  `--set kernels.vulkan.tune.memory.wddm_budget_pct=100`, or the config file)
+  and 1 to 100, where 100 turns the cap off. The default stays 85 for every
+  driver; the new row `amd-proprietary-rdna4-wddm-budget-90` sets 90 for RDNA4
+  under the AMD Windows driver. The cap was measured on the RX 7900 XTX only
+  (commit `14c49034`: `heapBudget` about 97% of the heap idle, about 85% once
+  the weights are allocated); on the RX 9060 XT under AMD Windows 26.11.2
+  (2.0.416), with the cap off, it read 15419.5 MiB idle (94.6% of the 16304 MiB
+  heap), about 15080 MiB (92.5%) once the weights were allocated, and held at
+  15082.8 MiB over about 8.5 minutes of `tg128` at d12288 (Qwen3-14B `Q6_K`, 15
+  reps at 21.42 to 21.44 t/s, no demotion), so 90% sits under what the driver
+  keeps granting. The device log says at info level when the cap is below the
+  driver's idle budget. The parameter is read only on Windows, on a discrete
+  device that reports `VK_EXT_memory_budget`; `infr tune show` says so where it
+  is not. Every tuning hash, snapshot and `tune:` banner changes once, each
+  gaining the new line.
 - **EXL3 models run on the CPU backend** (plan 31 S7c). An ExLlamaV3 directory
   no longer stops at load on the CPU backend: each EXL3 linear is dequantized
   once at load (`infr_gguf::exl3::dequant_exl3`) into a dense F16 weight, and a

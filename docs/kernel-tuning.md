@@ -176,6 +176,16 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   rule, kept by the project owner's decision so that the desktop stays
   responsive), and on an integrated GPU under the AMD Windows driver by a table
   row; described under "Which queue inference runs on" below.
+- `memory.wddm_budget_pct` (1 to 100) is the share of each device-local heap
+  that a Windows discrete device's memory budget is held at. The driver's idle
+  `heapBudget` starts near 97% of the heap and can contract once the weights are
+  allocated, so placement, the context fit and the pager are sized against this
+  share; 100 turns the cap off. It is read only on Windows, on a discrete device
+  that reports `VK_EXT_memory_budget`, and `infr tune show` says so where it is
+  not. Default: 85 on every device; the row
+  `amd-proprietary-rdna4-wddm-budget-90` sets 90 for RDNA4 under the AMD Windows
+  driver. The device log says at info level when the cap is below the driver's
+  idle budget.
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads, unless the `Readback`

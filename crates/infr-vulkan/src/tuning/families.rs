@@ -11,7 +11,8 @@ use super::{DeviceFacts, Tuning, MMV_MW_DTYPES};
 /// How a parameter acts on the kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// A number the host uses to choose a dispatch: a threshold, a split count, a band.
+    /// A number or word the host uses to choose a dispatch or size a budget: a threshold, a split
+    /// count, a band, a queue family, a share of VRAM.
     Host,
     /// Selects which BUILD of a kernel runs (no new build appears; it picks among existing ones).
     Variant,
@@ -1592,6 +1593,24 @@ pub(crate) static PARAMS: &[Param] = &[
             t.queue_family =
                 super::QueueFamily::from_name(v.text()).expect("validated as a queue family");
         },
+    },
+    // ── memory ───────────────────────────────────────────────────────────────
+    Param {
+        family: "memory",
+        name: "wddm_budget_pct",
+        kind: Kind::Host,
+        ty: uint(1, 100),
+        axis: Axis::None,
+        doc: "the share, in percent, of each device-local heap that a Windows discrete device's \
+              memory budget is held at. The driver's idle `heapBudget` starts near 97% of the \
+              heap and can contract once the weights are allocated, so placement, the context \
+              fit and the pager are sized against this share instead; 100 turns the cap off. \
+              Read only on Windows, on a discrete device that reports VK_EXT_memory_budget",
+        rule: "85 (a driver's row sets another share where its budget was measured: 90 for \
+               RDNA4 under the AMD Windows driver)",
+        default: |_, _| Value::Uint(85),
+        get: |t, _| Value::Uint(u64::from(t.wddm_budget_pct)),
+        set: |t, _, v| t.wddm_budget_pct = v.u32(),
     },
     // ── logits ───────────────────────────────────────────────────────────────
     Param {

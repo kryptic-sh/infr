@@ -677,6 +677,9 @@ pub(crate) struct Tuning {
     /// `queue.family`: which queue family inference submits on
     /// (`VulkanBackend::pick_queue_family`).
     pub queue_family: QueueFamily,
+    /// `memory.wddm_budget_pct`: the percentage of each device-local heap a Windows discrete
+    /// device's memory budget is held at (`ceiling_kind` in `lib.rs`); 100 is no cap.
+    pub wddm_budget_pct: u32,
     /// `logits.decode_row`: where the LM head writes a session's decode logits row.
     pub logits_decode_row: LogitsDecodeRow,
     /// `submit.initial_dispatches`: the submit splitter's cap before any forward has been

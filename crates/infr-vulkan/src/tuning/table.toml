@@ -51,6 +51,20 @@ command = "none: the row records that RDNA4 is unmeasured, not a measurement"
 evidence = "unmeasured on RDNA4 (docs/backlog.md B-RDNA4-UNMEASURED); amd-proprietary-i8cm-kq's numbers are RDNA3's"
 
 [[row]]
+id = "amd-proprietary-rdna4-wddm-budget-90"
+match = { vendor = "amd", arch = "AmdRdna4", driver = "AMD_PROPRIETARY" }
+verified = "maintainer"
+params = { "memory.wddm_budget_pct" = 90 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 9060 XT (GFX1200)"
+driver = "AMD Windows driver 26.11.2 (2.0.416) (AMD_PROPRIETARY)"
+date = "2026-12-07"
+command = "infr run and infr bench with INFR_PROF_VRAM=1, the budget cap at 100 (INFR_TUNE=memory.wddm_budget_pct=100) in a probe build"
+evidence = "heapBudget 15419.5 MiB idle (94.6% of the 16304 MiB heap) and about 15080 MiB (92.5%) once the weights are allocated; it held at 15082.8 MiB with usage at 14434.6 MiB (88.5%) over about 8.5 min of tg128 at d12288 (Qwen3-14B Q6_K), 15 reps at 21.42 to 21.44 t/s, so no demotion; 90% sits under the 92.5% the driver keeps granting"
+
+[[row]]
 id = "amd-proprietary-integrated-compute-queue"
 match = { vendor = "amd", driver = "AMD_PROPRIETARY", integrated = true }
 verified = "maintainer"

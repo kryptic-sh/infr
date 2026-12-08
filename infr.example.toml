@@ -173,6 +173,11 @@ act_recycle_mb = 64
 # compute (the same, warning when it has to fall back), or graphics (always the
 # universal family; a little faster on some devices, see docs/kernel-tuning.md).
 # "queue.family" = "auto"
+# Percent (1 to 100) of each device-local heap that a Windows discrete device's
+# memory budget is held at; 100 turns the cap off. Read only on Windows.
+# Default: 85; 90 on RDNA4 under the AMD Windows driver
+# (amd-proprietary-rdna4-wddm-budget-90).
+# "memory.wddm_budget_pct" = 85
 # Where the LM head writes a session's decode logits row: auto (a device-local
 # buffer copied to the host once per row the host reads, unless the host buffer
 # is itself mapped device-local memory, as on the Intel Xe1 iGPU; the Raphael

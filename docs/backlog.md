@@ -94,10 +94,11 @@ orchestrator to decide these on its recommendation and to list them here for a
 later look. Each is in effect now; revisit and either confirm (delete the line)
 or overrule.
 
-- **Windows VRAM cap.** Picked: an 85% default for the WDDM budget, moved into
-  the tuning layer as a device-class parameter, with a 90% row for RDNA4 on the
-  AMD Windows driver (where it was measured). Alternative: keep one fixed
-  constant. Assigned to windows-9060xt.
+- **Windows VRAM cap.** Decided and in effect: the WDDM budget is the tuning
+  parameter `memory.wddm_budget_pct`, 85 by default for every driver, with the
+  row `amd-proprietary-rdna4-wddm-budget-90` setting 90 for RDNA4 on the AMD
+  Windows driver (where it was measured). Alternative: keep one fixed constant.
+  NVIDIA and Intel rows wait on measurements (B-WDDM-CAP-NVIDIA-INTEL).
 - **Stuck-grammar status codes.** Picked: keep what shipped in `c7a2b623` — 500
   when a grammar gets stuck mid-generation, 400 at compile for a schema that
   accepts nothing, `finish_reason: "length"` when the token budget runs out.
@@ -16314,89 +16315,20 @@ reviews did not cover. Nothing was built or run. Each finding was re-read at its
 site before being recorded; what was confirmed by that re-read and what is still
 inference is stated per entry. Coverage is at the end of the section.
 
-### B-WDDM-CAP-ALL-VENDORS — the Windows 85% VRAM cap applies to every vendor (2026-12-07)
+### B-WDDM-CAP-NVIDIA-INTEL — the Windows VRAM budget is unmeasured on NVIDIA and Intel (2026-12-08)
 
-`wddm_discrete_budget_ceiling` (`crates/infr-vulkan/src/lib.rs`, the
-`WDDM_DISCRETE_BUDGET_NUM` / `_DEN` ratio, 17/20) is installed at backend open
-for any device where `cfg!(windows)`, the device is not unified-memory and the
-driver reports a memory budget. Nothing keys it on vendor or driver. The
-evidence for 85% is one AMD card: commit `14c49034`'s message measures
-`heapBudget` on an RX 7900 XTX under the AMD Windows driver contracting from
-about 97% at idle to about 85% once the weights are allocated. The ratio is a
-constant, not a tuning parameter or config key, so it cannot be relaxed per
-device.
-
-- **Failure scenario (inference, not run):** an MX550 laptop on the NVIDIA
-  Windows driver has about 300 MiB of its 2 GiB withheld from the budget, which
-  shrinks the auto context or forces paging. Nobody has measured whether
-  NVIDIA's WDDM `heapBudget` contracts the way AMD's does. An Intel Arc card on
-  Windows gets the same cap.
-- **Verified by reading:** the gate and its condition. Only the pure function
-  has a test
-  (`wddm_discrete_heap_ceilings_cap_device_local_heaps_at_85_percent`), not the
-  gate.
-- **What it would take:** move the ratio into the tuning layer (a `memory.*`
-  parameter, 85% where measured, rows per driver), and measure NVIDIA and Intel
-  Windows budgets before giving them rows. Needs hardware we do not have on
-  Windows.
-
-**Fix design (2026-12-07, read only, not built; the Windows session codes it).**
-Add a tuning parameter `memory.wddm_budget_pct` (no `memory` family exists yet;
-`queue.family` is the precedent for a tuning parameter that is not a kernel
-choice): `Kind::Host` (widen that kind's doc, which says "a number the host uses
-to choose a dispatch", or ask the owner), `uint(1, 100)`, default 85, a
-`Tuning::wddm_budget_pct` field: the share of each device-local heap a Windows
-discrete device's budget is held at, 100 for no cap. Tuning is resolved before
-device creation and stored in `VulkanShared.tuning` before the ceiling is
-installed (verified by reading), so it can be read there. On other OSes add a
-`tuning_report` note, as `queue.family` does, since `infr tune show` would
-otherwise print a value nothing reads. `wddm_discrete_heap_ceilings(heaps, pct)`
-computes `size * pct / 100` and the two constants go. The gate becomes a pure
-function returning a small enum named apart from the existing `BudgetCeiling`
-(for example
-`fn ceiling_kind(windows, probe, unified, has_mem_budget, wddm_pct) -> CeilingKind { AnvProbe, Wddm(pct), None }`),
-keeping `budget_probe_applies` first and returning `None` at 100 (equivalent to
-a 100% ceiling, since both reduce to the capped raw figure). The install site
-matches on it, and `wddm_discrete_budget_ceiling` logs the percentage (its debug
-line hard-codes 85%).
-
-- **Default: 85 for every driver,** today's behaviour, rather than no cap with
-  an AMD row. No cap on a driver whose budget shrinks repeats AMD's failure
-  before `14c49034` (measured: the context re-clamped after load; inferred: WDDM
-  demoting allocations mid-run). The cap on a driver whose budget holds costs up
-  to 15% of VRAM (about 307 MiB on a 2 GiB MX550), decided at load, bounded, and
-  now named in the log and reversible with
-  `INFR_TUNE=memory.wddm_budget_pct=100`. Log at `info` when the cap is below
-  the driver's idle budget, naming the parameter. Ask an NVIDIA or Intel Windows
-  owner to run `INFR_PROF_VRAM=1` with the cap off and report whether
-  `heapBudget` shrinks; rows per driver follow. No `table.toml` row while the
-  default is 85; rows cannot key on the OS (B-MX550-ROWS-ON-WINDOWS), harmless
-  here since the parameter is read only on Windows. The measurement history
-  (`14c49034`, AMD only) goes in the changelog, not the rule text.
-- **Test that fails without it:**
-  `the_wddm_ceiling_follows_memory_wddm_budget_pct` beside
-  `the_budget_probe_runs_on_anv_with_unified_memory_only`: on Windows, discrete,
-  with a budget, every driver gets `Wddm(85)`; 100 gives `None`; not Windows,
-  unified, or no budget gives `None`; ANV unified gives `AnvProbe`; and
-  `wddm_discrete_heap_ceilings` at 90 caps a 24 GiB heap at 90% and leaves a
-  host heap alone. Hard-coding 17/20 fails the 90% case; dropping the 100 check
-  fails `None`. The gate has no test today, so this covers it. The test passes
-  85 directly; the default itself is pinned by the snapshots. Update
-  `wddm_discrete_heap_ceilings_cap_device_local_heaps_at_85_percent` to pass 85,
-  and refuse 0 and 101 at resolve in `tuning/tests.rs`.
-- **Files:** `families.rs`, `tuning/mod.rs`, `lib.rs` (the constants, both
-  functions, and every doc that states 85% as fact:
-  `BudgetCeiling::WddmPhysical`, the `budget_ceiling` field, `vram_info_from`
-  and `vram()`), every `tuning/snapshots/*.toml` (one new line each, and each
-  `hash =` line, since `TuningReport::hash` covers every parameter),
-  `docs/kernel-tuning.md` (the parameter), `infr.example.toml` (a commented
-  line), `CHANGELOG.md` (`Added`: the parameter, default unchanged at 85%; and
-  that every tuning hash, snapshot and the `tune:` banner change once, as the
-  0.5.0 `mmv_mw` entry said).
-- **Owner's call:** the default (85 for all, recommended, against 100 with an
-  `AMD_PROPRIETARY` discrete row at 85); and whether a memory budget belongs in
-  the tuning layer rather than a config key beside `kernels.vulkan.vram_limit`
-  (the tuning layer gives `infr tune show` sourcing and per-driver rows).
+`memory.wddm_budget_pct` (`crates/infr-vulkan/src/tuning/families.rs`) holds a
+Windows discrete device's memory budget at 85% of each device-local heap by
+default, for every driver. Only AMD has rows: the RX 7900 XTX contracted from
+about 97% to about 85% (commit `14c49034`), and the RX 9060 XT kept about 92.5%
+(`amd-proprietary-rdna4-wddm-budget-90`). Nobody has measured whether the NVIDIA
+or Intel Windows driver's `heapBudget` contracts, so an MX550 (2 GiB) may lose
+about 300 MiB it could use. To finish: run `INFR_PROF_VRAM=1` with
+`INFR_TUNE=memory.wddm_budget_pct=100` on office-infr's MX550 and Xe1 under
+Windows, read how `heapBudget` moves from idle to a loaded long run, and add a
+row per driver only where it holds above 85%. Rows cannot key on the OS
+(B-MX550-ROWS-ON-WINDOWS), which is harmless here since the parameter is read
+only on Windows. Needs hardware we do not have on Windows.
 
 ### B-XE1-ROWS-MATCH-ALL-XE1 — the Intel ANV rows match every integrated Xe1 GPU (2026-12-07)
 

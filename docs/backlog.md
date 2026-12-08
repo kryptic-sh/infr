@@ -542,18 +542,19 @@ recorded decision.
 On the RX 7900 XTX (RADV), `gpu_seam_tolerance_qwen3` fails one row: run
 `gpu-float-ub32`, prompt 2, prefill "KL 8.7249e-5 at position 155 over
 8.5000e-5", a 3% miss. Every other qwen3 row passes. It fails identically at
-`15c82e28`, before the KV row alignment fix, so that fix did not cause it. The
-same test passed on the RX 9060 XT under AMD's Windows driver on `d57944e4`
-code, so it may be specific to the XTX, or to RADV.
+`15c82e28` (after the interval in the bisect below), before the KV row alignment
+fix, so that fix did not cause it. The same test passed on the RX 9060 XT under
+AMD's Windows driver on `d57944e4` code, so it may be specific to the XTX, or to
+RADV.
 
 It is not RADV-wide: on the RX 9060 XT under RADV, at `8478dd8e` (with the KV
 row alignment fix) and `INFR_TOL_REFCACHE=verify`, the same row passes with its
 worst KL 4.118e-5 at the same position 155 (mean 3.57e-6), about half the XTX's
 figure. The bound stays as it is: find the cause, don't widen the row.
 
-**Diagnosis (XTX, 2026-12-08): not a split-K defect, the row is fitted to one
-draw of a noisy position.** All figures are `measure_gpu_tolerance`,
-`gpu-float-ub32`, prompt 2, prefill `kl_max` on Vulkan0 at `781e2119`:
+**Diagnosis (XTX, 2026-12-08): not a split-K defect, the row sits on a noisy
+position.** All figures are `measure_gpu_tolerance`, `gpu-float-ub32`, prompt 2,
+prefill `kl_max` on Vulkan0 at `781e2119`:
 
 - The split-K GEMM gets more accurate with more splits, as shorter f32 chains
   should: `matmul_native_splitk` against an f64 host reference (m=32, k=n=1024,
@@ -573,7 +574,8 @@ draw of a noisy position.** All figures are `measure_gpu_tolerance`,
   activations and dequantized weights to f16 before the multiply, and that
   rounding is the dominant error in every arm above.
 
-So the row's 8.5e-5 was calibrated from one XTX measurement, while the F16
+So the 8.5e-5 bound passed when it was set (3.093270e-5 at 4c4ccb89, see the
+bisect below) and the failure came with a commit in that interval. The F16
 operand class's real spread at position 155 runs from 2.3e-5 to 8.7e-5 with the
 summation order. Lowering `max_splits` only picks a better draw and costs pp512.
 The resolution is plan 23's: S7's shadow gate judges the GPU against the
@@ -581,6 +583,44 @@ emulated reference (f16 operands simulated), where this noise belongs to the
 class, and S9 replaces the hand-set rows. Until then the row stays failing on
 the XTX and is not widened. Not tested: why `gemm.kq_fma` (the f32-operand
 K-quant tile) is never dispatched in `gpu-float-ub32` on the XTX.
+
+**Bisect (XTX, 2026-12-08): the row passed earlier, and the step is in a
+22-commit interval.** Measured on the XTX (Vulkan0, RADV, Mesa 26.3.1, kernel
+7.3.7), the same row (`Qwen3-0.6B-Q4_K_M.gguf`, Float, `t(8.5e-5, ...)` in
+`crates/infr-llama/src/tolerance/table.rs`; the 8.5e-5 bound entered with the
+per-model table at 448eb90a, and the current `t(...)` form is present since
+4c4ccb89, where it passes):
+
+- It passes at 4c4ccb89 and 11b8a547 with KL worst 3.093270e-5 at position 56.
+- It fails with the identical 8.724865e-5 at 14aa555d, 6c30b77c, e227b993,
+  f30c3229, 60130101, b2c4feab, 007021d8, 60f0a777, f9e1a0d3 and cbc06bf3 (mean
+  KL 3.966959e-6; against the emulated reference 3.544879e-5 at that position).
+- The GPU output and the CPU reference are bit-identical across
+  60130101..cbc06bf3, native math (f9e1a0d3) included, and the bound is
+  unchanged.
+- The first bad commit is in 11b8a547..14aa555d (22 commits, 2026-11-27 and
+  2026-11-28). Candidates that change GPU math on this path: 3fe01993
+  "fix(vulkan): compensate the fp32 K-quant GEMM's sums", 754ec2b1 "fix(vulkan):
+  keep precise to the K-quant tile's Kahan step", 8e0a650a "fix(vulkan): compute
+  RoPE angles without the built-ins", 3def4aec "fix(vulkan): write the RoPE
+  angle limit as a float literal", and 100302da "perf(vulkan): bind the CPU's
+  RoPE frequency table". The bisect stopped at 3def4aec, for low-compute mode;
+  about three more runs remain. Next, in normal mode: first check which
+  candidates touch a kernel this row dispatches; then resume at 3def4aec,
+  compare the row's KL and reference lines at the last good and first bad
+  commit, and read what that commit changed.
+- **Hypothesis, not verified:** the likely candidates are the RoPE-angle commits
+  (8e0a650a, 3def4aec, 100302da), which change math on every path. The
+  compensated K-quant sums (3fe01993, 754ec2b1) can move this row only if they
+  touch a kernel it dispatches: the diagnosis above says `gemm.kq_fma` is never
+  dispatched in `gpu-float-ub32` on the XTX, which takes the f16 coopmat tile. A
+  commit that changes the row's rounding moves it from one draw (3.09e-5 at
+  position 56) to another (8.72e-5 at 155), consistent with the diagnosis above;
+  the finished bisect confirms or refutes it.
+- Passing on `cbc06bf3`, same row: the RX 9060 XT (RADV) at 4.118115e-5 at
+  position 155, and the Ryzen 5 7600 iGPU (RADV) at 7.243988e-6 at position 159.
+
+The bound stays as it is.
 
 ### B-FIT-RESIDENT-CLAMPS-CTX — a resident placement clamps the context below the request where streaming would hold it (2026-12-07)
 

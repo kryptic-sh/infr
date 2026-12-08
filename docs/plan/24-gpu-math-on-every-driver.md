@@ -4,9 +4,11 @@
 and the shaders use the hardware GLSL built-ins (owner, 2026-12-08: "if we pass
 the tolerance gates with the native math version, then we keep it"). The
 tolerance gate and the quantizer and RoPE bit-exact tests passed (NVFP4's decode
-parity: see B-GPU-MATH-LEFT) on the devices listed in `f9e1a0d3`'s message, so
-the native version stays. This file is kept as the design record for what stays
-exact, and why.
+parity: see B-GPU-MATH-LEFT) on every device listed in `f9e1a0d3`'s message
+except the RX 7900 XTX. There `gpu_seam_tolerance_qwen3` fails (22 of 23) on a
+row whose failure predates native math and is bit-identical with or without it
+(`B-TOL-QWEN3-UB32-XTX`), so the native version stays. This file is kept as the
+design record for what stays exact, and why.
 
 ## What was built, and why it is gone
 

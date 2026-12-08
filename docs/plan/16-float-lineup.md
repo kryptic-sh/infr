@@ -6,12 +6,12 @@ for that hardware (`native_gemv_kq_fma` for decode, `native_gemm_kq_fma` for
 prefill), but each covers only some weight formats, and a model that runs some
 Linears on f32 and the rest on int8 measured **further** from the CPU reference
 than all-int8 does (gemma-3, worst KL 0.741 against 0.310, bound 0.52:
-`docs/gpu-tolerance.md`). The owner decided 2026-11-26 to build the full lineup:
-on that hardware every Linear of a model runs on f32 activations, prefill,
-decode and MoE experts, so the run belongs to the Float tolerance class at the
-best speed the device has. The contributor of the two kernels has no further
-float kernels in their fork (checked 2026-11-26, told on PR #112), so this is
-ours to build; they own an RX 580 and can measure it.
+`docs/testing/gpu-tolerance.md`). The owner decided 2026-11-26 to build the full
+lineup: on that hardware every Linear of a model runs on f32 activations,
+prefill, decode and MoE experts, so the run belongs to the Float tolerance class
+at the best speed the device has. The contributor of the two kernels has no
+further float kernels in their fork (checked 2026-11-26, told on PR #112), so
+this is ours to build; they own an RX 580 and can measure it.
 
 Nothing here is built. Statements marked **guess** are guesses. The format
 table's "what people run" column comes from reading the tensor types of the
@@ -149,11 +149,11 @@ Each ships alone through coder then reviewer.
   Linears (one prompt each, the integrated GPU under RADV, at the slice counts
   its plan can pick for them) it is at least as close as the GEMV. Under RADV
   gemma-3 measures 3.4e-4 on the integrated GPU and 1.5e-4 on the RX 7900 XTX
-  (`docs/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float runs");
-  under the AMD Windows driver the integrated GPU measures 7.8e-4, against
-  1.6e-3 for the GEMV there, and the RX 7900 XTX 4.8e-4 against 3.0e-4, the tile
-  the further of the two on that card and driver. So the tile can be the
-  lineup's base; whether `gemm.kq_fma` goes on under Float is S1's decision,
+  (`docs/testing/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float
+  runs"); under the AMD Windows driver the integrated GPU measures 7.8e-4,
+  against 1.6e-3 for the GEMV there, and the RX 7900 XTX 4.8e-4 against 3.0e-4,
+  the tile the further of the two on that card and driver. So the tile can be
+  the lineup's base; whether `gemm.kq_fma` goes on under Float is S1's decision,
   taken on these figures, on why the RX 7900 XTX orders the two kernels
   differently under the Windows driver, and on a speed measurement.
 - **Int8 sites the single gate must also cover**, found during the PR #112

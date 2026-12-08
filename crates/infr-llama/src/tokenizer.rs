@@ -452,7 +452,7 @@ fn spm_merge_order(a: (f64, u32, u32), b: (f64, u32, u32)) -> std::cmp::Ordering
 }
 
 /// Build a `PreSequence` for a list of successive `Split` pre-tokenizers (DeepSeek's multi-regex
-/// approach — see docs/deepseek.md §0.2). Each regex splits the output of the previous one in
+/// approach — see docs/models/deepseek.md §0.2). Each regex splits the output of the previous one in
 /// order, followed by `ByteLevel`; mirrors llama.cpp's `unicode_regex_split` pipeline.
 ///
 /// That N successive `Isolated` splits reproduce llama.cpp's sequential `unicode_regex_split` is

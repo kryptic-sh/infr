@@ -13,7 +13,7 @@
 // -DHI (the routed experts' outlier build, `quant_q8.experts_hi`): a block whose largest magnitude
 // stands more than QUANT_Q8_HI_RATIO times above every other one quantizes the rest on THEIR own
 // scale (the first token's massive activations otherwise round the other 31 elements of their
-// block to 0 or ±1, docs/gpu-tolerance.md). The outlier keeps a code clamped to ±127 at that
+// block to 0 or ±1, docs/testing/gpu-tolerance.md). The outlier keeps a code clamped to ±127 at that
 // scale, and what the code leaves of it goes to one more output:
 //   hres[m,nblk] vec2 — (v − q·d, its lane), written for a split block only
 // so `q·|dact| + hres.x` is the outlier again, and a consumer adds `hres.x · w[lane]` per block.

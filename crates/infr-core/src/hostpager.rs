@@ -1,5 +1,5 @@
 //! The DRAM tier of the weight pager: a fixed-size host arena of uniform slots, filled from a
-//! [`BlockIo`] on a miss and read IN PLACE while pinned (`docs/disk-streaming-plan.md` §3.3).
+//! [`BlockIo`] on a miss and read IN PLACE while pinned (`docs/internals/disk-streaming.md` §3.3).
 //!
 //! Unlike the VRAM pagers, whose callers copy a slot's bytes out and then forget it, this tier's
 //! callers dereference the slot itself — a CPU kernel reads a weight for a whole op, a staging copy
@@ -505,7 +505,7 @@ impl HostPager {
 
     /// Deliver `id`'s bytes into `dst`, admitting the block only while the arena has room.
     ///
-    /// The PARTITION shape of the tier (`docs/disk-streaming-plan.md` §3.6), for a caller that
+    /// The PARTITION shape of the tier (`docs/internals/disk-streaming.md` §3.6), for a caller that
     /// copies the bytes straight out — a GPU staging ring — rather than reading the slot in place:
     ///
     /// - resident: copied out of the arena, nothing read;

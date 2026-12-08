@@ -1204,7 +1204,7 @@ pub(crate) fn layer_major_this_prompt(
 /// length (its later chunks may shrink below the minimum and still run layer-major), while a turn
 /// that extends a session from deep in its context may get a first chunk below the minimum and
 /// prefill chunk-major (`layer_major_gate_follows_the_first_chunk` pins where). Measured on V4-Flash with a 12 GB
-/// arena (`docs/deepseek.md` § "Layer-major prefill on the CPU"): at the default 1024-row chunk a
+/// arena (`docs/models/deepseek.md` § "Layer-major prefill on the CPU"): at the default 1024-row chunk a
 /// 1443-token prompt prefilled in 206.8 s layer-major, where chunk-major had spent 209.5 s on its
 /// first chunk alone; in 32-row chunks a 69-token prompt was SLOWER layer-major (98.96 and 114.89
 /// s against 91.59 s). A small chunk routes to a small part of each bank, so chunk-major re-reads
@@ -6528,9 +6528,9 @@ pub(crate) fn verify_dense_cpu(
     Ok(logits)
 }
 
-/// [`verify_dense_cpu`]'s MTP Phase 1 twin (issue #33, docs/mtp.md): ALSO captures the LM-head
+/// [`verify_dense_cpu`]'s MTP Phase 1 twin (issue #33, docs/models/mtp.md): ALSO captures the LM-head
 /// input rows (`h_out` — `DecodeHandles::h_out`'s doc) alongside the logits, for the
-/// `lm_head(h_row) == logits_row` consistency check `docs/mtp.md`'s Phase 1 validation calls for.
+/// `lm_head(h_row) == logits_row` consistency check `docs/models/mtp.md`'s Phase 1 validation calls for.
 /// Returns `(logits, h)`, both `[vocab]`/`[n_embd]` for the last prompt token.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn verify_dense_cpu_with_h(
@@ -6572,7 +6572,7 @@ pub(crate) fn verify_dense_cpu_with_h(
 /// [`verify_dense_cpu_with_h`]'s ALL-ROWS twin (MTP Phase 2, issue #33): rides the speculative-
 /// VERIFY batched forward (the `verify` param, not `logits_out`) so `h`/`logits` cover EVERY one of
 /// `tokens`, not just the last — the shape `crate::mtp::catch_up` needs to prime the head's KV over
-/// a whole prompt in one call (`docs/mtp.md`'s `process()` runs after every target ubatch, not just
+/// a whole prompt in one call (`docs/models/mtp.md`'s `process()` runs after every target ubatch, not just
 /// the sampled row). Dense non-MoE models only (mirrors the VERIFY branch's own guard). Returns
 /// `(logits [tokens.len()*vocab], h [tokens.len()*n_embd])`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -6766,7 +6766,7 @@ pub struct ForcedLogits {
     /// scored no prefill row ([`PrefillHead::Off`]) or took no batched prefill.
     pub chunk_starts: Vec<usize>,
     /// Which data type each phase's Linear and attention dispatches computed in (Vulkan; `None`
-    /// on the CPU): `docs/gpu-tolerance.md`, "The precision report".
+    /// on the CPU): `docs/testing/gpu-tolerance.md`, "The precision report".
     pub precision: Option<infr_core::precision::PrecisionReport>,
     /// The choices that shaped the run's graphs, which an emulated CPU reference of it makes the
     /// same way ([`crate::SeamModel::forced_logits_emulated`]).
@@ -7174,7 +7174,7 @@ pub struct GreedyTail {
     /// declines the state the chain left for the snapshot the decode loop took at its start.
     pub resumed_at_boundary: bool,
     /// Which data type each phase of the generation and the step after it computed in:
-    /// `docs/gpu-tolerance.md`, "The precision report".
+    /// `docs/testing/gpu-tolerance.md`, "The precision report".
     pub precision: infr_core::precision::PrecisionReport,
 }
 

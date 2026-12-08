@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase-0 baseline for the tiered weight pager (docs/disk-streaming-plan.md §1.1).
+"""Phase-0 baseline for the tiered weight pager (docs/internals/disk-streaming.md §1.1).
 
 Measures what the GGUF mmap + OS page cache actually deliver when the weights do
 not fit the memory the process is allowed to use — the bar the bespoke DRAM/disk

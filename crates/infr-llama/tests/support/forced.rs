@@ -417,7 +417,7 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
         reference_kv: None,
     },
     // Where the int8 error a routed-expert model's routers see comes from
-    // (`docs/gpu-tolerance.md`, "MoE routing, int8 against float"). The router's own GEMV is
+    // (`docs/testing/gpu-tolerance.md`, "MoE routing, int8 against float"). The router's own GEMV is
     // float in every configuration (no router dispatch of the Vulkan adapter reaches an int8
     // tier, whatever the router's dtype), so these split the int8 kernels upstream of it, at `SMALL_UBATCH` so every prefill chunk fits the small-batch MoE path. With
     // `moe.small_m` at the chunk height the routed experts take the per-row float GEMVs at every
@@ -463,7 +463,7 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
         reference_kv: None,
     },
     // The routed experts' batched GEMMs back on the plain int8 quantizer (the tuning parameter
-    // `quant_q8.experts_hi` off, `docs/gpu-tolerance.md`), everything else as shipped: at the
+    // `quant_q8.experts_hi` off, `docs/testing/gpu-tolerance.md`), everything else as shipped: at the
     // shipped chunk height and at `SMALL_UBATCH`, beside `gpu` and `gpu-ub32`.
     GpuConfig {
         name: "gpu-no-experts-hi",
@@ -563,7 +563,7 @@ fn dense_float_ub32(c: &mut EngineConfig) {
 /// the kernels the run built. On a routed-expert model every run is forced along the reference's
 /// expert selections and a [`route_line`] per comparison gives its own; `INFR_TOL_OWN_ROUTING`
 /// leaves the CPU production and Vulkan runs on their own routers' selections instead (what a user
-/// gets), the comparison a router near tie throws off (`docs/gpu-tolerance.md`), for telling a
+/// gets), the comparison a router near tie throws off (`docs/testing/gpu-tolerance.md`), for telling a
 /// routing difference from an arithmetic one. The `{name}-cpuprod` lines then compare two runs that
 /// each followed their own routers, not one routing. `INFR_TOL_DEPTH` (a token count) scores the
 /// deep case at that depth instead ([`open_deep_case`]): its tail and decode rows, against the
@@ -1042,7 +1042,7 @@ pub fn deep_reference_bytes(case: &Case) -> u64 {
 /// the integrated GPU most of all, where a run is minutes long.
 pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90 * 60);
 
-/// The deep-context gate (`docs/gpu-tolerance.md`, "At depth"): the `key` model's prompt
+/// The deep-context gate (`docs/testing/gpu-tolerance.md`, "At depth"): the `key` model's prompt
 /// [`gate::DEEP_DEPTH`] tokens deep, each run of [`gate::deep_runs_for`] held to the model's
 /// [`DEEP_TABLE`](infr_llama::tolerance::DEEP_TABLE) rows on the prompt's tail and the decode
 /// after it. Skips as [`gate`] does; when the host lacks the memory for the reference and run at
@@ -1173,7 +1173,7 @@ pub fn refuse_without_cache(asked: bool, has_fingerprint: bool) -> bool {
 /// The reference cache the gate reads, as [`cache_choice`] decides from the environment. Opened
 /// once per process, which is when its cleanup runs; its lines go to stderr. A cache that cannot
 /// be opened is reported in one line and the gate runs without it, unless
-/// [`refuse_without_cache`] says otherwise. See `docs/gpu-tolerance.md`, "The reference cache".
+/// [`refuse_without_cache`] says otherwise. See `docs/testing/gpu-tolerance.md`, "The reference cache".
 pub fn ref_cache() -> Option<&'static RefCache> {
     static CACHE: std::sync::OnceLock<Option<RefCache>> = std::sync::OnceLock::new();
     CACHE

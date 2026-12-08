@@ -963,7 +963,7 @@ pub struct RunOutcome {
     /// A routed-expert model's routing comparison, merged over every prompt.
     pub routing: Option<RouteScore>,
     /// What the run's dispatches computed in, per phase, merged over every prompt
-    /// (`docs/gpu-tolerance.md`, "The precision report"); `None` for a run on the CPU.
+    /// (`docs/testing/gpu-tolerance.md`, "The precision report"); `None` for a run on the CPU.
     pub precision: Option<PrecisionReport>,
     /// With [`Comparison::emulated`], each scored prompt's index and what the emulated reference
     /// came to beside the f32 reference's rows. A report only: no limit is held to it.

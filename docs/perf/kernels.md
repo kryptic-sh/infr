@@ -75,7 +75,7 @@ everywhere too.
   weight elements into `wk[16]` per 16-element block index, instantiated across
   the GEMV / row-tile / coopmat-GEMM kernel families. Byte-wise decode
   (alignment-safe for odd block strides) rather than packed `ushort` loads. See
-  `docs/metal.md`.
+  `docs/backends/metal.md`.
 
 ## Relationship to the perf docs
 

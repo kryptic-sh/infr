@@ -43,7 +43,7 @@ pub(super) enum FfnW {
     },
     /// diffusion-gemma's per-layer dual FFN: a dense GeGLU branch (the "shared expert") ∥ a
     /// 128-expert MoE branch (fused `gate_up_exps` + per-expert `down_exps` scale), summed and
-    /// sandwich-normed. See the FFN wiring in `docs/diffusion-gemma.md`. `LayerW::ffn_norm` is the
+    /// sandwich-normed. See the FFN wiring in `docs/models/diffusion-gemma.md`. `LayerW::ffn_norm` is the
     /// dense branch's INPUT norm and `LayerW::post_ffw` the shared FINAL norm (both reused as-is —
     /// every gemma model already carries them); the fields below are the pieces unique to the
     /// dual-FFN block.
@@ -128,7 +128,7 @@ pub(super) struct ShortConvW {
     pub(super) out_proj: TensorId,
 }
 
-/// qwen35 gated-DeltaNet linear-attention mixer weights (see `docs/qwen35.md`). Unlike `AttnW` this
+/// qwen35 gated-DeltaNet linear-attention mixer weights (see `docs/models/qwen35.md`). Unlike `AttnW` this
 /// mixer owns no KV cache — its recurrent state (a rolling conv history + the DeltaNet `S` matrix)
 /// is session state, held in the SAME `kbufs`/`vbufs` slots a KV-caching layer would use (see
 /// `SeamKv` and the state-buffer alloc in `generate_dense_backend`).
@@ -146,10 +146,10 @@ pub(super) struct DeltaW {
 
 /// DeepSeek V2+ MLA (Multi-head Latent Attention) mixer weights — absorbed form. The KV cache holds
 /// ONE compressed row per token (`key_length = kv_lora_rank + qk_rope_dim`); V is an aliased prefix —
-/// no separate V cache. See `docs/deepseek.md` § Stage 2.
+/// no separate V cache. See `docs/models/deepseek.md` § Stage 2.
 ///
 /// `deepseek32` (V3.2) uses this same mixer plus the five per-layer lightning-indexer tensors on
-/// [`IndexerW`] — see `docs/deepseek.md` § Stage 3.
+/// [`IndexerW`] — see `docs/models/deepseek.md` § Stage 3.
 pub(super) struct MlaW {
     /// Q low-rank input projection `[n_embd, q_lora_rank]` (absent in lite models).
     pub(super) wq_a: Option<TensorId>,
@@ -176,7 +176,7 @@ pub(super) struct MlaW {
 
 /// DeepSeek V3.2's per-layer lightning-indexer weights — the five tensors V3.2 adds to
 /// `deepseek2`'s absorbed MLA, on EVERY layer (dense-lead included: `deepseek32.cpp` creates them
-/// outside the dense/MoE branch). See `docs/deepseek.md` § "The lightning indexer".
+/// outside the dense/MoE branch). See `docs/models/deepseek.md` § "The lightning indexer".
 pub(super) struct IndexerW {
     /// `indexer.k_norm.weight` `[indexer_head_size]` — the gain of a mean-centred LayerNorm
     /// (`Op::LayerNorm`), the only non-RMS norm anywhere in the DeepSeek family.
@@ -195,7 +195,7 @@ pub(super) struct IndexerW {
     pub(super) attn_q_b: TensorId,
 }
 
-/// DeepSeek V4's attention-mixer weights. See `docs/deepseek.md` § Stage 4.
+/// DeepSeek V4's attention-mixer weights. See `docs/models/deepseek.md` § Stage 4.
 ///
 /// V4 is NOT MLA: there is no `kv_lora_rank`, no `wk_b`/`wv_b`, and one MQA KV head serves every
 /// query head. What it keeps from deepseek2 is the Q-LoRA triple; everything after it is its own.
@@ -214,7 +214,7 @@ pub(super) struct Dsv4W {
     /// head. Not a per-head bank, and not deepseek2's `wkv_a_mqa` (there is no latent to compress).
     pub(super) wkv: TensorId,
     /// `attn_kv_a_norm.weight` `[head_dim]` — RMSNorm over the whole KV row. Shares its on-disk
-    /// name with deepseek2's `attn_kv_a_norm` (`docs/deepseek.md` open question 8).
+    /// name with deepseek2's `attn_kv_a_norm` (`docs/models/deepseek.md` open question 8).
     pub(super) wkv_norm: TensorId,
     /// Grouped low-rank output projection, replacing `attn_output`:
     /// `attn_output_a` `[n_head*head_dim / o_group_count, o_lora_rank * o_group_count]` read as
@@ -419,7 +419,7 @@ pub(crate) struct SeamKv {
     /// CPU (it never sets it) and for every non-diffusion-gemma caller. `Arc` so `fork()`
     /// shares it with forked conversation slots for free — mirrors `self_cond_w`.
     pub(super) sc_embt: Option<std::sync::Arc<dyn Buffer>>,
-    /// Perf (Vulkan only — see docs/diffusion-gemma.md's Phase-B "sc round-trip" elimination):
+    /// Perf (Vulkan only — see docs/models/diffusion-gemma.md's Phase-B "sc round-trip" elimination):
     /// ping-pong pair of persistent `[cc*vocab]` device buffers backing the denoise loop's canvas
     /// logits, so the previous step's raw output is already GPU-resident for this step's
     /// self-conditioning softmax input — no host download+reupload. Kept across `denoise_cache`
@@ -851,7 +851,7 @@ impl SeamKv {
     /// fixed-size summary of EVERY token fed so far, and a V4 compressor ring holds the source's
     /// latest rows whatever position they were for — there's no "first `p` tokens' worth" of
     /// either to slice out and copy the way a real per-position KV cache allows (see
-    /// `docs/qwen35.md` and the no-rewind rule in `generate_dense_backend`). Leaving
+    /// `docs/models/qwen35.md` and the no-rewind rule in `generate_dense_backend`). Leaving
     /// `self.cached` empty is the CORRECT fallback: the next call on this slot fully re-prefills
     /// from a reset state, exactly like the single-slot session's divergent-prompt reset.
     pub(crate) fn seed_from(

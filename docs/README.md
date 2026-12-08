@@ -37,36 +37,38 @@ at that index. It holds:
 
 ## Backends
 
-- [metal.md](metal.md) — Apple GPU backend (`infr-metal`) architecture: the
-  `DEC16` decode kernels, decode-parity campaign, multi-slot serve, native-read
-  KV, MTP, and the replay-tape correctness fix.
-- [igpu.md](igpu.md) — integrated-GPU correctness campaign (AMD APU / Intel iGPU
-  / Strix Halo class): the UMA heap-table insight, the per-submit watchdog
-  root-cause + submit-splitter fix, and the model survey. Correctness done; iGPU
-  perf is `backlog.md` B99.
+- [backends/metal.md](backends/metal.md) — Apple GPU backend (`infr-metal`)
+  architecture: the `DEC16` decode kernels, decode-parity campaign, multi-slot
+  serve, native-read KV, MTP, and the replay-tape correctness fix.
+- [backends/igpu.md](backends/igpu.md) — integrated-GPU correctness campaign
+  (AMD APU / Intel iGPU / Strix Halo class): the UMA heap-table insight, the
+  per-submit watchdog root-cause + submit-splitter fix, and the model survey.
+  Correctness done; iGPU perf is `backlog.md` B99.
 
-- [gpu-tolerance.md](gpu-tolerance.md) — how a GPU is held to the CPU reference:
-  the teacher-forced comparison, its metrics, the per-model tolerance table, the
-  bugs it catches and the ones it cannot see.
+- [testing/gpu-tolerance.md](testing/gpu-tolerance.md) — how a GPU is held to
+  the CPU reference: the teacher-forced comparison, its metrics, the per-model
+  tolerance table, the bugs it catches and the ones it cannot see.
 
 ## Models & architectures
 
-- [qwen35.md](qwen35.md) — Qwen3.5 / Qwen3.6 (`qwen35`): the gated-DeltaNet
-  linear-attention + full-attention hybrid, and the interleaved q+gate trap.
-- [qwen38.md](qwen38.md) — Qwen3.8 support plan. One release name, three archs:
-  the dense 27B is `qwen35` and may already run, the 2.4T is `qwen35moe`, and
-  Flash-Next is a net-new `qwen4exp` (hyper-connections, n-gram PLE,
-  block-sparse QSA) that reuses DeepSeek V4's compressed-KV machinery.
-- [diffusion-gemma.md](diffusion-gemma.md) — DiffusionGemma design for the
-  unified seam: block text-diffusion, the canvas denoise graph, and
+- [models/qwen35.md](models/qwen35.md) — Qwen3.5 / Qwen3.6 (`qwen35`): the
+  gated-DeltaNet linear-attention + full-attention hybrid, and the interleaved
+  q+gate trap.
+- [plan/33-qwen38-support.md](plan/33-qwen38-support.md) — Qwen3.8 support plan.
+  One release name, three archs: the dense 27B is `qwen35` and may already run,
+  the 2.4T is `qwen35moe`, and Flash-Next is a net-new `qwen4exp`
+  (hyper-connections, n-gram PLE, block-sparse QSA) that reuses DeepSeek V4's
+  compressed-KV machinery.
+- [models/diffusion-gemma.md](models/diffusion-gemma.md) — DiffusionGemma design
+  for the unified seam: block text-diffusion, the canvas denoise graph, and
   self-conditioning.
-- [mtp.md](mtp.md) — multi-token prediction (MTP) speculative decoding for
-  qwen35's single NextN head (issue #33). Built, then **parked**: `INFR_MTP=1`
-  is ignored; the doc says why and keeps the design record.
-- [deepseek.md](deepseek.md) — the DeepSeek family port plan (V1 → V2/V3 → V3.2
-  → V4), staged around the fact that only the first two stages have a model
-  small enough to develop against. V2/V3 (`deepseek2`, which is also what
-  published V3.2 files declare) and the V3.2 indexer path (`deepseek32`,
+- [models/mtp.md](models/mtp.md) — multi-token prediction (MTP) speculative
+  decoding for qwen35's single NextN head (issue #33). Built, then **parked**:
+  `INFR_MTP=1` is ignored; the doc says why and keeps the design record.
+- [models/deepseek.md](models/deepseek.md) — the DeepSeek family port plan (V1 →
+  V2/V3 → V3.2 → V4), staged around the fact that only the first two stages have
+  a model small enough to develop against. V2/V3 (`deepseek2`, which is also
+  what published V3.2 files declare) and the V3.2 indexer path (`deepseek32`,
   synthetic fixtures only) generate; V4 (`deepseek4`) loads, but its
   compressed-KV tiers are unbuilt.
 
@@ -77,26 +79,29 @@ at that index. It holds:
 - [plan.md](plan.md) — the whole-system shape in one place: what shipped against
   the original MVP, the crate layout and backend seam, the step-by-step recipe
   for **adding a model architecture**, and the ranked candidate families.
-- [disk-streaming-plan.md](disk-streaming-plan.md) — tiered weight paging (VRAM
-  → DRAM → disk): phases 0–3 landed and engage automatically when a model does
-  not fit; phase 4 (Metal) unbuilt; open items in `backlog.md` B35/B36.
-- [train.md](train.md) — LLM training support plan (not yet built).
+- [internals/disk-streaming.md](internals/disk-streaming.md) — tiered weight
+  paging (VRAM → DRAM → disk): phases 0–3 landed and engage automatically when a
+  model does not fit; phase 4 (Metal) unbuilt; open items in `backlog.md`
+  B35/B36.
+- [plan/34-training.md](plan/34-training.md) — LLM training support plan (not
+  yet built).
 
 ## Testing & CI
 
-- [synthetic-models.md](synthetic-models.md) — plan to give every architecture a
-  fake in-repo GGUF fixture, so real multi-GB models can be deleted without
-  losing coverage. Why token-hash goldens are not portable, why a golden must be
-  blessed against an external oracle, and which archs are dark today.
-- [infr-plat.md](infr-plat.md) — the platform seam, as shipped: `infr-plat` owns
-  every direct use of an operating system (file locks, positional IO, memory
-  query, signals, process liveness, config/cache dirs, interruptible stdin), and
-  a test forbids any other crate from depending on `libc` or `windows`. Read it
-  before adding platform-specific code.
-- [ci-matrix.md](ci-matrix.md) — the three-platform CI matrix, as shipped: what
-  runs natively on Linux, macOS and Windows, which jobs stay single-platform and
-  why, and the `target-cpu=native` and `msvc`-vs-`gnu` traps to know before
-  editing the workflow.
+- [testing/synthetic-models.md](testing/synthetic-models.md) — plan to give
+  every architecture a fake in-repo GGUF fixture, so real multi-GB models can be
+  deleted without losing coverage. Why token-hash goldens are not portable, why
+  a golden must be blessed against an external oracle, and which archs are dark
+  today.
+- [internals/infr-plat.md](internals/infr-plat.md) — the platform seam, as
+  shipped: `infr-plat` owns every direct use of an operating system (file locks,
+  positional IO, memory query, signals, process liveness, config/cache dirs,
+  interruptible stdin), and a test forbids any other crate from depending on
+  `libc` or `windows`. Read it before adding platform-specific code.
+- [testing/ci-matrix.md](testing/ci-matrix.md) — the three-platform CI matrix,
+  as shipped: what runs natively on Linux, macOS and Windows, which jobs stay
+  single-platform and why, and the `target-cpu=native` and `msvc`-vs-`gnu` traps
+  to know before editing the workflow.
 
 ## Audit
 

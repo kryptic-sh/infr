@@ -1,5 +1,5 @@
 //! Reading one pageable block's bytes off the model file — the bottom tier of the weight pager
-//! (`docs/disk-streaming-plan.md` §3.2, §3.5).
+//! (`docs/internals/disk-streaming.md` §3.2, §3.5).
 //!
 //! What a block IS lives in [`crate::pager`] (an opaque `BlockId` plus residency bookkeeping);
 //! what a block's bytes ARE lives here: a [`BlockDesc`] naming one or more byte ranges of the

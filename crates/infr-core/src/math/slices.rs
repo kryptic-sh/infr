@@ -183,7 +183,7 @@ fn tanh_body<const B: usize>(xs: &mut [f32]) {
 // The helpers in two passes per `PASS` elements, at every tier: the `exp`/`tanh` lanes in
 // blocks of `B` into a buffer, then the helper's binary32 arithmetic (the same `*_finish` its
 // lane function ends with) in a plain loop, which runs at twice the lanes the binary64 part
-// can, the division included. Measured faster at every tier than one fused loop (docs/math.md).
+// can, the division included. Measured faster at every tier than one fused loop (docs/internals/math.md).
 
 /// Elements per pass of the two-pass helpers.
 const PASS: usize = 64;
@@ -228,7 +228,7 @@ fn gelu_tanh_body<const B: usize>(xs: &mut [f32]) {
 }
 
 /// The block of the baseline tier, the two-lane path (SSE2, NEON). Chosen by measurement on
-/// x86-64; see docs/math.md.
+/// x86-64; see docs/internals/math.md.
 const NARROW: usize = 4;
 
 static BASELINE: SliceFns = SliceFns {

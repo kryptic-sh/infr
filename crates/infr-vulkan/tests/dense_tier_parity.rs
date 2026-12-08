@@ -1,5 +1,5 @@
 //! Proves the dense streaming path's THIRD tier — VRAM over host DRAM over the model file
-//! (`docs/disk-streaming-plan.md` §3.7) — stages the right bytes in all three of its cases, and
+//! (`docs/internals/disk-streaming.md` §3.7) — stages the right bytes in all three of its cases, and
 //! that it stages the SAME bytes the mmap source does.
 //!
 //! `DensePagerSession::stage` resolves one weight group per call and has three outcomes:

@@ -603,7 +603,7 @@ struct KqFmaError {
 /// to the owner, rather than loosening the comparison. The value sits above the compensated
 /// tile's worst case with a margin and below what most direct cases give with the carry dropped,
 /// so on the direct path the bound on its own catches a lost compensation; the figures are in
-/// `docs/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float runs". That margin was
+/// `docs/testing/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float runs". That margin was
 /// measured on these seeded inputs, one driver release and two GPUs whose shader compilers agree
 /// to the printed digit, and on nothing else: not RADV in these units, not Intel. Before calling
 /// a crossing on a new driver a regression, compare the tile against a host emulation of the same

@@ -8,7 +8,7 @@
 //! [`metrics::score_row`]. A routed-expert (MoE) model is forced along the reference's expert
 //! selections as well, so the rows compare the two backends' arithmetic under one routing, and
 //! what each router would have selected itself is compared on its own
-//! ([`metrics::RouteScore`]). See `docs/gpu-tolerance.md`.
+//! ([`metrics::RouteScore`]). See `docs/testing/gpu-tolerance.md`.
 //!
 //! [`metrics`] has the distances, [`table`] the bounds, and [`gate`] and [`greedy`] the
 //! evaluation that holds a model to them: what the GPU tolerance tests and `infr tune check` run.

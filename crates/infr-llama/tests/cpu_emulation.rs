@@ -373,7 +373,7 @@ fn attention_rounds_scores_probabilities_and_blocks() {
 
 /// A measured per-op figure: a production Linear's output is within this relative error of the
 /// exact dot of its decoded weight with its decoded activation (3.3e-7 on SmolLM3-3B,
-/// `docs/cpu-activations.md`). The test
+/// `docs/internals/cpu-activations.md`). The test
 /// `production_int8_linears_are_within_the_per_op_figure_of_the_exact_dot` re-measures it on the
 /// synthetic model.
 const EPS_OP: f32 = 3.3e-7;
@@ -382,7 +382,7 @@ const EPS_OP: f32 = 3.3e-7;
 const MIN_RATIO: f32 = 100.0;
 
 /// A stand-in for a `TABLE` row's logit-deviation bound built by the table's rule: the worst
-/// legitimate value times 1.5 (`docs/gpu-tolerance.md`, "The table"). The value scored is the
+/// legitimate value times 1.5 (`docs/testing/gpu-tolerance.md`, "The table"). The value scored is the
 /// gate's own ([`score_row`]'s `logit_dev`, centred and relative to the reference row's range),
 /// worst over the run's positions; the legitimate value here is the clean production's distance
 /// from the f32 reference over this test's prompts, not a measurement over devices.
@@ -390,7 +390,7 @@ const GATE_MARGIN: f64 = 1.5;
 
 /// Formats whose production Linears take the 256-element quantizer and whose whole-model
 /// distance from the emulation stays at the per-op figure (the other formats tried did not on
-/// every prompt: `docs/cpu-activations.md`, "The emulated reference of production").
+/// every prompt: `docs/internals/cpu-activations.md`, "The emulated reference of production").
 const NEAR_EXACT: [DType; 2] = [DType::Q4K, DType::Q6K];
 
 const PROMPTS: u32 = 4;
@@ -496,7 +496,7 @@ fn gate_dev(reference: &ForcedLogits, test: &ForcedLogits) -> f64 {
 /// What the near-exact distance may be, in logits: [`EPS_OP`] (relative) for each of the Linears
 /// one forward pass chains, in units of the largest logit. It assumes each Linear's error reaches
 /// the logits at gain one; it does not cover a quantizer code that flips, which a different
-/// order of a sum upstream can cause (`docs/cpu-activations.md`).
+/// order of a sum upstream can cause (`docs/internals/cpu-activations.md`).
 fn emulated_bound(r: &Runs) -> f32 {
     EPS_OP * r.linears as f32 * largest_logit(&r.reference)
 }

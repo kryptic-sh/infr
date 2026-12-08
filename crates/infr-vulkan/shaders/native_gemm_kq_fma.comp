@@ -190,7 +190,7 @@ void storeTile(uint k0) {
 // following writes to the variables it reads (locals, globals and the shared arrays alike) into
 // other functions, so from `main` it would reach the products and the dequantization in
 // `storeTile` and `loadRaw`. A function parameter or return value stops that propagation, so here
-// only the three compensation operations carry it (docs/gpu-tolerance.md, "The fix").
+// only the three compensation operations carry it (docs/testing/gpu-tolerance.md, "The fix").
 vec4 kahanStep(inout vec4 acc, vec4 p) {
     precise vec4 t = acc + p;
     precise vec4 carry = p - (t - acc);
@@ -218,7 +218,7 @@ void main() {
     // tile's BK products go into `part` with fused multiply-adds, and `part` is Kahan-added into
     // `acc` once per tile (`kahanStep`); the compensation is carried as the next tile's starting
     // `part`, so no third register set is needed. What this buys against the per-row GEMV is in
-    // docs/gpu-tolerance.md, "The fp32 K-quant prefill GEMM in the float runs".
+    // docs/testing/gpu-tolerance.md, "The fp32 K-quant prefill GEMM in the float runs".
     // Overflow: once a partial or the sum reaches +-inf the compensation is inf - inf, so the
     // output is NaN where a plain sum would write inf. Finite sums are not affected.
     vec4 acc[8][TNV];

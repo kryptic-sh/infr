@@ -55,12 +55,12 @@ unchanged, including the llama.cpp line counts and every GGUF key name.
 
 The generic procedure for adding any architecture — dump, diff, register, load,
 graph, verify — is
-[plan.md § Adding a model architecture](plan.md#adding-a-model-architecture-the-recipe).
+[plan.md § Adding a model architecture](../plan.md#adding-a-model-architecture-the-recipe).
 This document is only what is DeepSeek-specific on top of it.
 
 Disk paging is what stages 3–4 run on at all; it landed (`69b6de0`, `588653b`).
-[backlog.md](backlog.md) B36 holds the paging optimizations that were measured
-but **not** built, including the one §0.3 below depends on.
+[backlog.md](../backlog.md) B36 holds the paging optimizations that were
+measured but **not** built, including the one §0.3 below depends on.
 
 ## Why this order
 
@@ -2059,7 +2059,7 @@ Ordered by how much damage a wrong assumption does.
 - The **DSpark speculative module** (`dspark_block_size`,
   `dspark_target_layer_ids`, `dspark_markov_rank`). It is a separate head over
   V4's last three layers and does not appear in the graph builder at all. `infr`
-  has MTP machinery (`docs/mtp.md`) that may host it; not investigated.
+  has MTP machinery (`docs/models/mtp.md`) that may host it; not investigated.
 - V3.2's **NextN** tensors — loaded but skipped by llama.cpp.
 - Performance. This plan is about correctness only. Nothing here is measured,
   and no throughput claim is made.

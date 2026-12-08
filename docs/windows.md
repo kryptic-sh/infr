@@ -8,8 +8,8 @@ Windows genuinely behaves differently.
 Verified on Windows 11 with an AMD RX 7900 XTX and the Ryzen iGPU beside it, on
 the AMD proprietary (Adrenalin) Vulkan driver. CI builds, lints and unit-tests
 on `windows-2025` and runs one end-to-end CPU generation there
-([ci-matrix.md](ci-matrix.md)); CI has no GPU, so the Vulkan path on Windows is
-verified only on developer machines.
+([testing/ci-matrix.md](testing/ci-matrix.md)); CI has no GPU, so the Vulkan
+path on Windows is verified only on developer machines.
 
 ## Prerequisites
 
@@ -88,8 +88,8 @@ other indices keep their devices.
 On an integrated GPU infr detects unified memory and budgets against system RAM,
 and splits each forward into several submits to stay under the driver's hang
 watchdog — on Windows that is TDR, which resets the GPU after about two seconds
-of work in one submit. The startup banner says both. [igpu.md](igpu.md) has the
-details.
+of work in one submit. The startup banner says both.
+[backends/igpu.md](backends/igpu.md) has the details.
 
 **AMD proprietary driver:** it advertises cooperative-matrix support on every
 AMD GPU, but only RDNA3 and newer have the hardware, so infr refuses it on older
@@ -222,8 +222,9 @@ file.
 - **CPU golden hashes.** Every `cpu_golden_*` case has one hash for every
   platform: the CPU backend's transcendental functions are `infr_core::math`'s
   (correctly rounded), not the C runtime's, so Windows and Linux compute the
-  same bits ([`math.md`](math.md)). Re-bless with `INFR_BLESS=1` on both
-  platforms when a golden legitimately moves, and expect the same value.
+  same bits ([`internals/math.md`](internals/math.md)). Re-bless with
+  `INFR_BLESS=1` on both platforms when a golden legitimately moves, and expect
+  the same value.
 
 ## Small-model iGPU baseline (2026-10-08)
 

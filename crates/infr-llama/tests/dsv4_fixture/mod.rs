@@ -8,7 +8,7 @@
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
 
 /// The `deepseek32` lightning indexer's three hyperparameters — the only metadata V3.2 adds to
-/// `Ds2Dims` (synthetic_deepseek2.rs). See `docs/deepseek.md` § Stage 3.
+/// `Ds2Dims` (synthetic_deepseek2.rs). See `docs/models/deepseek.md` § Stage 3.
 #[derive(Clone, Debug)]
 pub struct IndexerDims {
     /// `attention.indexer.head_count` — the indexer's QUERY heads. One key head serves all of them.

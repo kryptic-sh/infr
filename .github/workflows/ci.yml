@@ -19,7 +19,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 # infr builds on Linux, macOS and Windows, and `clippy` + `test` run natively on
-# all three (see `docs/ci-matrix.md`). Every runner needs `glslc` — shaderc's GLSL
+# all three (see `docs/testing/ci-matrix.md`). Every runner needs `glslc` — shaderc's GLSL
 # compiler — because `infr-vulkan/build.rs` compiles the compute shaders to SPIR-V
 # at build time with no prebuilt fallback; `.github/actions/install-glslc` is the
 # one place that knows how per platform. ash dlopens Vulkan at runtime, so no
@@ -73,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # `infr-llama`'s `mutations` feature (the planted-bug hooks of
-      # `docs/gpu-tolerance.md`) is compiled out of every other build, so a
+      # `docs/testing/gpu-tolerance.md`) is compiled out of every other build, so a
       # change near its hooks would break only the feature build. Linux only:
       # the hooks are the same code on every platform.
       - name: cargo clippy with the mutations feature
@@ -156,7 +156,7 @@ jobs:
       - run: cargo nextest run --workspace --locked
       - run: cargo test --doc --workspace --locked
       # The planted-bug demonstration that needs no GPU or model: every bug of
-      # `docs/gpu-tolerance.md`'s Mutations section planted in the synthetic
+      # `docs/testing/gpu-tolerance.md`'s Mutations section planted in the synthetic
       # models and scored on the CPU reference, so the gate is shown to fail
       # on every push. Linux only, like the feature's clippy step.
       - name: The planted-bug CPU demonstration
@@ -429,7 +429,7 @@ jobs:
   # C/C++ for the TARGET even under `check`. `-D warnings` is set explicitly
   # through the action's `rustflags` input, as in the other jobs: the
   # `RUSTFLAGS` it exports replaces `.cargo/config.toml`'s `target-cpu=native`,
-  # which keeps CI on the baseline CPU (docs/ci-matrix.md).
+  # which keeps CI on the baseline CPU (docs/testing/ci-matrix.md).
   # Keep it on every new job.
   #
   # Only `main` saves caches here: the repo's cache is near its size limit, and

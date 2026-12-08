@@ -1,4 +1,4 @@
-//! The greedy check shown to fail (`docs/gpu-tolerance.md`, "The greedy check"): bugs in how a
+//! The greedy check shown to fail (`docs/testing/gpu-tolerance.md`, "The greedy check"): bugs in how a
 //! decode recording is driven, which every teacher-forced run is blind to because it executes
 //! each recording once, and what the check's token rule sees of a bug in the model.
 
@@ -157,7 +157,7 @@ const GREEDY_BUGS: &[Bug] = &[
 
 /// The bugs among [`GREEDY_BUGS`] the greedy tokens must show in both classes: those that put
 /// several tokens of a prompt past the near-tie margin. The others move one token or none
-/// (`docs/gpu-tolerance.md`, "The greedy check").
+/// (`docs/testing/gpu-tolerance.md`, "The greedy check").
 const GREEDY_GROSS: &[Bug] = &[Bug::GateUpSwapped, Bug::RopePairing];
 
 /// What the greedy check's token rule sees of a bug in the model, on Qwen3-0.6B Q4_K_M: the

@@ -219,9 +219,10 @@ re-derivation in both arms, so those ratios understate the difference; the
 | `math_two_prod`   | `a * b + fma error` | 0.00106 / 0.00103 / 0.00107   | 0.00027 / 0.00027 / 0.00028   | 3.91x / 3.86x / 3.85x    |
 | `math_two_sum`    | `a + b`             | 0.00060 / 0.00061 / 0.00062   | 0.00026 / 0.00027 / 0.00027   | 2.28x / 2.28x / 2.28x    |
 
-`infr_core::math` against std ([docs/math.md](../../math.md)) on this machine's
-CPU, an AMD Ryzen 9 9950X3D (16 cores, one thread), Linux 7.3.7, compiled-in
-features `sse4.2 avx avx2 fma avx512f avx512dq avx512vl avx512bw`, slice tiers
+`infr_core::math` against std
+([docs/internals/math.md](../../internals/math.md)) on this machine's CPU, an
+AMD Ryzen 9 9950X3D (16 cores, one thread), Linux 7.3.7, compiled-in features
+`sse4.2 avx avx2 fma avx512f avx512dq avx512vl avx512bw`, slice tiers
 `baseline`, `avx2` and `avx512`,
 `cargo nextest run -p infr-core --release --locked --test math_bench --run-ignored all --no-capture -E 'test(=measure_math_against_std)'`,
 with the test's default size (65536 inputs per case, 15 timed reps per arm after

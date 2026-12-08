@@ -7,7 +7,7 @@
 //! each returns the binary32 nearest to the exact mathematical value (round to nearest, ties
 //! to even), which is a single well-defined answer that any other correctly rounded library
 //! agrees with, and which tests can take from a multi-precision reference rather than from this
-//! code. See `docs/math.md`.
+//! code. See `docs/internals/math.md`.
 //!
 //! # The determinism rule
 //!
@@ -123,7 +123,7 @@ fn sigmoid_finish(e: f32) -> f32 {
 
 /// `x / (1 + e^-x)`, as the CPU backend's SiLU and gated norms wrote it. At `-inf` that
 /// expression is `-inf/inf`, NaN, which is what today's call sites compute too (see
-/// `docs/math.md`); it is returned as [`NAN`].
+/// `docs/internals/math.md`); it is returned as [`NAN`].
 #[inline]
 pub fn silu(x: f32) -> f32 {
     silu_lane(x)

@@ -157,8 +157,8 @@ O(kv_len) chain:
 - **`attention_*`** — the lean one-simdgroup-per-(query, head) kernel for
   short-context leftovers.
 - **`attention_canvas_*` / `attention_canvas32_*`** (Phase D, DiffusionGemma
-  denoise, `AttnMask::Canvas` — see `docs/diffusion-gemma.md`) — every row
-  attends the SAME fixed bidirectional `[lo, kv_len)` regardless of its own
+  denoise, `AttnMask::Canvas` — see `docs/models/diffusion-gemma.md`) — every
+  row attends the SAME fixed bidirectional `[lo, kv_len)` regardless of its own
   position, which none of the kernels above can express (they all derive their
   bound from `pos + row_index`). A dedicated `ATTNSPLIT_CANVAS_KERNEL` family
   (not a sentinel on the ordinary split kernels' otherwise-dead fields — that
@@ -285,8 +285,9 @@ contexts).
 ## MTP (multi-token prediction, `INFR_MTP=1`)
 
 > **Parked.** MTP is disabled on every backend (`mtp_enabled()` returns `false`,
-> `INFR_MTP=1` is ignored); see [`mtp.md`](mtp.md#mtp-is-parked-2026-07-31).
-> This section records what the Metal path measured before that.
+> `INFR_MTP=1` is ignored); see
+> [`models/mtp.md`](../models/mtp.md#mtp-is-parked-2026-07-31). This section
+> records what the Metal path measured before that.
 
 A qwen35 GGUF that ships a trained MTP head (`nextn.*` at `blk.{n_layer}`,
 `Config::n_layer_nextn`) can draft with the head instead of a separate draft
@@ -480,7 +481,8 @@ a new evidence class or new hardware:
   (cross-backend), amplified on Metal only because f16 alpha (0.82) is below the
   Vulkan reference (~0.95). No Metal-side lever; measured and handed back.
 - DiffusionGemma batched MoE (Phase D left this unbuilt, see
-  `docs/diffusion-gemma.md`): the fused `ffn_gate_up_exps`/`ffn_down_exps`
-  layout doesn't fit the device MoE kernels' assumed shape, so DG's MoE FFN
-  still runs a per-token host loop on Metal — the biggest remaining DG perf gap,
-  and too large to build blind (needs hardware to iterate against).
+  `docs/models/diffusion-gemma.md`): the fused
+  `ffn_gate_up_exps`/`ffn_down_exps` layout doesn't fit the device MoE kernels'
+  assumed shape, so DG's MoE FFN still runs a per-token host loop on Metal — the
+  biggest remaining DG perf gap, and too large to build blind (needs hardware to
+  iterate against).

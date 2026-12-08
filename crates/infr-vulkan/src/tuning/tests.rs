@@ -1786,7 +1786,7 @@ fn initial_submit_cap_follows_the_device_facts() {
 /// `queue.family` is `auto` by default on every discrete device, so inference leaves the ring
 /// the compositor renders on wherever a usable compute-only family exists. An integrated GPU is
 /// `graphics` by rule (the compute ring's hang budget measured tighter there under RADV,
-/// `docs/igpu.md`) and `auto` only through the row of a driver it was measured on.
+/// `docs/backends/igpu.md`) and `auto` only through the row of a driver it was measured on.
 #[test]
 fn queue_family_follows_the_device_facts() {
     use super::QueueFamily::{Auto, Compute, Graphics};

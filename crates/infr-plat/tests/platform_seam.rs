@@ -1,6 +1,6 @@
 //! **The seam guard**: no crate but `infr-plat` names an operating-system library.
 //!
-//! This is what `docs/infr-plat.md` set out to make true and what keeps it true. The rule is
+//! This is what `docs/internals/infr-plat.md` set out to make true and what keeps it true. The rule is
 //! stated over Cargo manifests rather than over `cfg` attributes in source, and that choice is the
 //! point: a `cfg(target_os)` is two different things wearing one syntax.
 //!
@@ -96,7 +96,7 @@ fn only_the_seam_depends_on_an_os_library() {
             if !allowed {
                 offenders.push(format!(
                     "{name} depends on `{lib}`: platform code belongs in infr-plat \
-                     (see docs/infr-plat.md), or add {name} to the allow-list here with a reason"
+                     (see docs/internals/infr-plat.md), or add {name} to the allow-list here with a reason"
                 ));
             }
         }

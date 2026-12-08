@@ -931,7 +931,7 @@ pub trait Backend: Send + Sync {
         KvAllocCost::IDENTITY
     }
 
-    /// Perf (DiffusionGemma denoise, perf slice 3 — docs/diffusion-gemma.md): fused per-canvas-row
+    /// Perf (DiffusionGemma denoise, perf slice 3 — docs/models/diffusion-gemma.md): fused per-canvas-row
     /// entropy-bound sampler reduction over raw `[rows, dim]` logits, avoiding a full `[rows,
     /// dim]` host download. `u` is `rows` host-drawn uniform `[0,1)` floats (the seeded
     /// CDF-inversion target draw — reproducibility rides the SAME host RNG as the CPU sampler,

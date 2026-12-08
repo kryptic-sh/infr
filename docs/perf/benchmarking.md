@@ -29,9 +29,9 @@ one family covers one corner of the grid.
   accuracy harness uses.
 - **Bonsai / ternary** (small ternary models, which must run fast as well as
   correctly): the `Ternary-Bonsai-1.7B/4B/8B` GGUFs in the `Q2_0_g64` layout
-  `docs/igpu.md` lists as supported; the `TQ1_0`/`TQ2_0` and `Q2_0_g64` kernels
-  exist, but none is cached here yet. `bitnet-b1.58` is untested
-  (`docs/synthetic-models.md`).
+  `docs/backends/igpu.md` lists as supported; the `TQ1_0`/`TQ2_0` and `Q2_0_g64`
+  kernels exist, but none is cached here yet. `bitnet-b1.58` is untested
+  (`docs/testing/synthetic-models.md`).
 
 One model at pp512 does not make a tuning decision — the `fixed_grid`
 128/256/512 run was one model, which is why it is a revisit — so exercise the
@@ -49,14 +49,15 @@ line ends with it (`[workload llama-bench]`; `"workload"` in `--json`):
   tokens, so **earlier MoE decode figures do not compare with `llama-bench`'s**,
   nor with later ones. Dense models compute the same either way.
 - **`text`** prefills, and fills the depth, from a built-in text (the GPU
-  tolerance gate's frozen deep-context prompt, `docs/gpu-tolerance.md`: infr's
-  own docs and code, no repetition), and decodes the model's own greedy tokens,
-  as a real session does. **`text:FILE`** does the same from FILE. A text that
-  holds fewer tokens than the run feeds is refused, never repeated; the built-in
-  text is 52715 tokens in Qwen3's tokenizer, so prompt plus depth stays below
-  that there. Use it for realistic MoE numbers: random ids load the experts
-  unlike text does (on Qwen3-30B-A3B one expert per layer takes most of a random
-  prompt, `docs/perf/cpu.md`, "The bench prompt's routing, before and after").
+  tolerance gate's frozen deep-context prompt, `docs/testing/gpu-tolerance.md`:
+  infr's own docs and code, no repetition), and decodes the model's own greedy
+  tokens, as a real session does. **`text:FILE`** does the same from FILE. A
+  text that holds fewer tokens than the run feeds is refused, never repeated;
+  the built-in text is 52715 tokens in Qwen3's tokenizer, so prompt plus depth
+  stays below that there. Use it for realistic MoE numbers: random ids load the
+  experts unlike text does (on Qwen3-30B-A3B one expert per layer takes most of
+  a random prompt, `docs/perf/cpu.md`, "The bench prompt's routing, before and
+  after").
 
 The ids are drawn as `llama-bench` draws them (uniform over the vocabulary, one
 id per step), not the same ids: infr's are a fixed-seed xorshift stream, the
@@ -201,7 +202,7 @@ fallback caveat). It prints two rows instead of the usual pp/tg matrix:
 both implementations run entropy-bound and take a different number of denoise
 steps) and `dg-e2e` (informational end-to-end tok/s, each side's own step count
 folded into the row so the mismatch is visible). Details in
-[`docs/diffusion-gemma.md`](../diffusion-gemma.md).
+[`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md).
 
 Useful knobs: `--temp` / `--top-k` / `--top-p` (sampling; `--temp 0` → greedy),
 `--max-new`, `--ctx` — or the `sampling.*` / `device.*` config paths, or their

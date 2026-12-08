@@ -63,7 +63,8 @@ ports of `infr_core::math`, f32 only (many GPUs lack f64), named after it:
   or inverse-root seed and three Newton steps) and decide the result from the
   exact integer remainder, not a Dekker residual: a faithful root's residual
   `x - s * s` can need 25 bits, so it is not always exact in binary32, while the
-  integer remainder modulo 2^32 always is. `docs/math.md` has the details;
+  integer remainder modulo 2^32 always is. `docs/internals/math.md` has the
+  details;
 - `math_exp`, `math_expm1`, `math_tanh`, `math_ln_1p`, `math_ln`, and
   `math_sigmoid`, `math_silu`, `math_gelu_tanh`, `math_softplus` copying
   `infr_core::math`'s expressions operation for operation.

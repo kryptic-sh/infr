@@ -837,7 +837,7 @@ non-factored expert dtype dequantized per row through `bytes_to_f32`.
 | Qwen3-1.7B pp512 | 1078.38–1111.61 and 1026.68–1143.06 | 1128.14–1141.88 and 1120.53–1151.13 |
 | Qwen3-1.7B tg128 | 56.83 and 56.72                     | 59.88–60.24                         |
 
-### aarch64 `dotprod` against scalar (`math.md`)
+### aarch64 `dotprod` against scalar (`docs/internals/math.md`)
 
 2026-11-19, GitHub-hosted `macos-15` (Apple Silicon) runners, release; CPU
 backend, so no device driver. `kernel_speed_by_tier`, `ns/row`, two runs:
@@ -862,7 +862,7 @@ Whole model, Qwen3-0.6B Q4_K_M, medians in t/s (`scalar` =
 So Qwen3-0.6B Q4_K_M decodes about 8.5× faster than scalar and prefills only
 about 1.9×; pp512 is about 100 t/s on those runners (`backlog.md` B206).
 
-### Paired A/B deltas (`math.md`)
+### Paired A/B deltas (`docs/internals/math.md`)
 
 2026-11-17, Windows, native builds, eight rounds of three reps, three binaries
 interleaved per round:
@@ -874,7 +874,7 @@ interleaved per round:
 - Baseline builds: gemma-3-1b pp512 −4.0 t/s (−1.1%), below in 5 of 8;
   Qwen3-1.7B pp512 −1.5 t/s (−0.4%), below in 6 of 8.
 
-### Baseline-build op times and whole-model gains (`math.md`)
+### Baseline-build op times and whole-model gains (`docs/internals/math.md`)
 
 Qwen3-1.7B Q4_K_M pp512 per-op profile (`INFR_PROF_OPS=1`, the last of two reps,
 16 threads, three alternations):

@@ -3,7 +3,7 @@
 //!
 //! A teacher-forced run builds, records and executes a fresh decode plan for every step, so it
 //! never replays one recording at advancing positions and never chains several steps into one
-//! submit (`docs/gpu-tolerance.md`). Here the same prompt is generated greedily on one device and
+//! submit (`docs/testing/gpu-tolerance.md`). Here the same prompt is generated greedily on one device and
 //! configuration by the production call (chained where its backend allows), by the same call with
 //! the chain off (one replay of a single recording per token), and by the teacher-forced driver
 //! left to its own argmax. They must stop at the same step, choose the same tokens and leave the
@@ -195,7 +195,7 @@ pub struct GreedyRun {
     pub class: PathClass,
     pub tokens: Option<TokenScore>,
     /// What the production generations (chained and one replay per token) computed in, over
-    /// every prompt: `docs/gpu-tolerance.md`, "The precision report".
+    /// every prompt: `docs/testing/gpu-tolerance.md`, "The precision report".
     pub precision: PrecisionReport,
 }
 
@@ -254,7 +254,7 @@ pub struct GreedyOutcome {
 /// Over a configuration, the production tokens are then held to the CPU reference fed the same
 /// tokens, at the row's steady near-tie margin, with at least [`MIN_TOP1_SCORED`] steps above it.
 /// A routed-expert model's tokens are not: left to its own routers a run legitimately parts from
-/// the reference at a router near tie (`docs/gpu-tolerance.md`), which the token rule cannot tell
+/// the reference at a router near tie (`docs/testing/gpu-tolerance.md`), which the token rule cannot tell
 /// from a wrong token.
 ///
 /// The device and the chain length are those of the engine configuration `test`'s model was

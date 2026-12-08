@@ -37,7 +37,7 @@ const ROPE_DIM: usize = 128;
 const ROPE_DIVISOR: f32 = 4.0;
 /// The largest distance in binary32 steps the two arms of a transcendental case may be apart:
 /// the platform libraries are a few steps off the correctly rounded result, the module's
-/// functions are not (`docs/math.md`, "What it guarantees").
+/// functions are not (`docs/internals/math.md`, "What it guarantees").
 const LIBM_ULPS: u32 = 4;
 /// Absolute slack of `gelu_tanh`: its `1 + tanh(..)` cancels to a few steps of 1 for negative
 /// inputs, where one step of either arm's `tanh` is a large relative change of the result.

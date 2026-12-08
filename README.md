@@ -23,10 +23,10 @@ dims, proportional RoPE, V-norm, per-layer output scale — including the **E2B*
 variant: per-layer input embeddings, per-layer FFN widths, KV-layer sharing) on
 the Vulkan backend, competitive with llama.cpp at long context (`infr compare`).
 **Qwen3.5 / Qwen3.6** (`qwen35` — hybrid gated-DeltaNet + attention, a sibling
-of Qwen3-Next) run on the same unified runner, CPU + Vulkan (`docs/qwen35.md`).
-**DiffusionGemma** (the original target — block text-diffusion MoE on a Gemma-4
-backbone, entropy-bound denoise decode) runs end-to-end on CPU + Vulkan
-(`docs/diffusion-gemma.md`).
+of Qwen3-Next) run on the same unified runner, CPU + Vulkan
+(`docs/models/qwen35.md`). **DiffusionGemma** (the original target — block
+text-diffusion MoE on a Gemma-4 backbone, entropy-bound denoise decode) runs
+end-to-end on CPU + Vulkan (`docs/models/diffusion-gemma.md`).
 
 ```bash
 infr pull   <model-ref>        # org/repo[:quant] (HuggingFace GGUF or safetensors repo) | path to a .gguf
@@ -76,7 +76,7 @@ system prompt) is read from the GGUF's own `tokenizer.chat_template`.
 | DeepSeek V4       | `deepseek4`       | every tier runs on CPU; synthetic files match llama.cpp; V4-Flash Q2_K_S runs from disk on CPU: 1.28 s/token with a 12 GB cache on this NVMe, unchecked by an oracle |
 
 DeepSeek status and what each stage is verified against:
-[`docs/deepseek.md`](docs/deepseek.md).
+[`docs/models/deepseek.md`](docs/models/deepseek.md).
 
 Fine-tunes on any of these backbones run unchanged. **Ornith-1.0**
 (DeepReinforce.AI agentic-coding) validated 2026-07-09 — the 9B rides `qwen35`
@@ -120,7 +120,7 @@ infr run unsloth/diffusiongemma-26B-A4B-it-GGUF:Q4_K_M  "What is the capital of 
 infr run unsloth/Qwen3-8B-GGUF:Q6_K       "Summarize the plot of Hamlet."
 infr run unsloth/Qwen3-0.6B-GGUF:IQ4_XS   "Write a haiku about Rust."
 
-# MTP speculative decoding is currently DISABLED (rationale in docs/mtp.md).
+# MTP speculative decoding is currently DISABLED (rationale in docs/models/mtp.md).
 # INFR_MTP=1 is ignored with a warning; MTP-head models run the ordinary decode
 # path (their `nextn` tensors are simply unused) and are otherwise fully supported.
 infr run unsloth/Qwen3.5-4B-MTP-GGUF:Q4_K_XL "Explain how a hash map works."
@@ -337,7 +337,7 @@ is indexed at [`docs/perf/`](docs/perf/README.md).
 
 > MTP self-speculative decode is currently **parked** — `INFR_MTP=1` is ignored
 > with a warning and MTP-head GGUFs run the ordinary decode path. Rationale in
-> [`docs/mtp.md`](docs/mtp.md).
+> [`docs/models/mtp.md`](docs/models/mtp.md).
 
 ## Scope
 
@@ -357,8 +357,8 @@ is indexed at [`docs/perf/`](docs/perf/README.md).
   26B-A4B MoE), Qwen3.5/3.6 (dense + MoE), LFM3, DiffusionGemma (block
   text-diffusion, CPU + GPU), BitNet b1.58 (`bitnet` and Microsoft's
   `bitnet-b1.58`, ternary weights, CPU + GPU), and DeepSeek V1–V4 (see
-  [`docs/deepseek.md`](docs/deepseek.md)) — all through the unified runner with
-  a CPU reference.
+  [`docs/models/deepseek.md`](docs/models/deepseek.md)) — all through the
+  unified runner with a CPU reference.
 - **GPU:** AMD / NVIDIA / Intel via Vulkan (cooperative-matrix matmul; older
   wave64-only AMD GCN cards such as Polaris and Vega run the same kernels on
   64-lane waves, without coopmat — verified here only by forcing that path on
@@ -368,7 +368,7 @@ is indexed at [`docs/perf/`](docs/perf/README.md).
   (`qwen3moe`) and Qwen3.5 (`qwen35`). Dense is optimized (simdgroup-matrix
   GEMM + flash attention, raw-block quant decode; decode at parity with
   llama.cpp Metal on M3 Pro, prefill 0.80–0.92× of it — architecture and numbers
-  in [`docs/metal.md`](docs/metal.md))
+  in [`docs/backends/metal.md`](docs/backends/metal.md))
 - **Store:** the shared **HuggingFace Hub cache** — located via `$HF_HUB_CACHE`,
   else `$HF_HOME/hub`, else `~/.cache/huggingface/hub`, in HF's own
   `models--<org>--<repo>/{blobs,snapshots,refs}` layout. A model pulled by
@@ -424,8 +424,8 @@ Deeper design docs, backend architecture, and performance material live in
 [`docs/`](docs/README.md) — start with that index. Highlights:
 [`docs/perf/`](docs/perf/README.md) (all performance: results, benchmarking,
 optimization playbook, kernel coverage), [`docs/config.md`](docs/config.md) (the
-configuration reference), [`docs/metal.md`](docs/metal.md) and
-[`docs/igpu.md`](docs/igpu.md) (backends).
+configuration reference), [`docs/backends/metal.md`](docs/backends/metal.md) and
+[`docs/backends/igpu.md`](docs/backends/igpu.md) (backends).
 
 ## Acknowledgments
 

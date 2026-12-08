@@ -8,7 +8,7 @@
 //! (`target-cpu=native` on x86-64, `dotprod` on `aarch64-apple-darwin`) folds it to a constant, so
 //! the interpreter is exactly the code it was before the ceiling existed. Any run-time test there,
 //! even one load and a well-predicted branch per dispatch, measurably slowed prefill on such a
-//! build (docs/math.md has the numbers). With `CAPPED = true` a check asks
+//! build (docs/internals/math.md has the numbers). With `CAPPED = true` a check asks
 //! [`infr_core::simd::allows`], the CPU's widest tier under the `kernels.cpu.max_tier` ceiling,
 //! at every dispatch on every thread, the pool's included. A run without a ceiling never pays
 //! for one; a run under one is a debug run.

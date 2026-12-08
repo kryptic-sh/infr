@@ -137,7 +137,7 @@ use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 /// `N_DECODE` forced decode steps, prefill at the default chunk and at `SMALL_UBATCH` rows) on
 /// branch `feat/gpu-tolerance`, Windows 11, AMD proprietary driver (`driver_version=0x800161` in
 /// `infr tune show`): `Vulkan0` RX 7900 XTX (RDNA3), native and forced wave64, tuning rows on and
-/// off; `Vulkan1` the Ryzen 9950X3D's integrated GPU (RDNA2), only what `docs/gpu-tolerance.md`
+/// off; `Vulkan1` the Ryzen 9950X3D's integrated GPU (RDNA2), only what `docs/testing/gpu-tolerance.md`
 /// lists. Re-derived 2026-11-18 with the first rows split out.
 ///
 /// **gemma-3's rows, 2026-11-23.** Its Float row was split in two and its Int8 row's steady
@@ -145,7 +145,7 @@ use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 /// 26.3.1, headless: `Vulkan0` RX 7900 XTX (RADV NAVI31) and `Vulkan1` the integrated GPU (RADV
 /// RAPHAEL_MENDOCINO). At the prompts' own ends: every gemma configuration of `GPU_CONFIGS`
 /// with a class here, native lanes and forced wave64, tuning rows on and off (no row matches
-/// RADV, so the two agree). At the `INFR_TOL_SPLIT` prompt ends `docs/gpu-tolerance.md` lists:
+/// RADV, so the two agree). At the `INFR_TOL_SPLIT` prompt ends `docs/testing/gpu-tolerance.md` lists:
 /// native lanes only, and `gpu`, `gpu-float`, `gpu-float-static`, `gpu-float-nocoopmat` and
 /// `gpu-float-nocoopmat-static` only (no `-ub32` configuration). The moved ends count toward
 /// the two Float rows and not toward the Int8 row. The comment above each gemma row says which
@@ -171,7 +171,7 @@ use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 /// the top-k cosine's distance from 1 times 2 (floored at 0.01 where a row has no usable cosine);
 /// the logit deviation times 1.5; the rank at twice the worst plus one; the near-tie margin at 1.5
 /// times the widest legitimate top-1 miss, and at least 0.25 nats (float) or 1 nat (int8, q8 KV).
-/// `docs/gpu-tolerance.md` gives both sides of each gap, and the rows where there is none.
+/// `docs/testing/gpu-tolerance.md` gives both sides of each gap, and the rows where there is none.
 ///
 /// **Routed-expert (MoE) rows.** Such a model is forced along the reference's expert selections
 /// as well as its tokens, so its limits above are set from runs that route as the reference does
@@ -182,7 +182,7 @@ use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 ///
 /// **No ratchet.** A row may be loosened only by its owner, with the measurement that needs it
 /// (device, driver, configuration, the run's printed values) and with the planted bugs of
-/// `docs/gpu-tolerance.md` re-run against the new value, keeping the gap stated there; never to make
+/// `docs/testing/gpu-tolerance.md` re-run against the new value, keeping the gap stated there; never to make
 /// a failing run pass without that evidence. A device that lands outside a row is a finding first.
 pub const TABLE: &[Entry] = &[
     row(
@@ -207,7 +207,7 @@ pub const TABLE: &[Entry] = &[
     // runs those GEMMs (`native_gemm_warp_*`) gemma-3's distance is the accuracy cost of their f16
     // operands and moves with the summation order and with where the prompt ends (B207), so this
     // row admits a fine planted bug its FloatNoCoopmat row catches ((d) of
-    // `docs/gpu-tolerance.md`). Set from the RX 7900 XTX under RADV, native lanes, configurations
+    // `docs/testing/gpu-tolerance.md`). Set from the RX 7900 XTX under RADV, native lanes, configurations
     // `gpu-float*`: worst KL 1.03e-2 (prompt 1 ended after 6 tokens, position 13), mean 8.1e-4
     // and logit deviation 2.8e-2 (ended after 16), cosine 0.98952, against 1.02e-2, 4.9e-4,
     // 2.7e-2 and 0.98979 at the prompt's own end. The Windows figure for the same path, a worst
@@ -275,7 +275,7 @@ pub const TABLE: &[Entry] = &[
     // 2.675e-5, mean 2.48e-6, cosine 0.999983, logit deviation 1.615e-3, no top-1 miss and
     // nothing ranked above the reference's choice. The first rows measure less (KL 1.6e-6) and
     // take the steady bound. What `gpu_planted_llama32` catches against this row is recorded in
-    // docs/gpu-tolerance.md, "Mutations".
+    // docs/testing/gpu-tolerance.md, "Mutations".
     row(
         "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
         Float,
@@ -489,7 +489,7 @@ pub const TABLE: &[Entry] = &[
     ),
 ];
 
-/// The rows of the deep-context case (`docs/gpu-tolerance.md`, "At depth"): the same models
+/// The rows of the deep-context case (`docs/testing/gpu-tolerance.md`, "At depth"): the same models
 /// and classes as [`TABLE`], scored on the last `gate::DEEP_TAIL` prefill rows and the decode
 /// rows of one prompt `gate::DEEP_DEPTH` tokens deep, where the attention reads a cache that
 /// long. Every position scored is far past [`FIRST_ROWS`], so each row's `first` bound is its

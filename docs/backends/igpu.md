@@ -39,9 +39,10 @@ DDR. Under RADV the "device-local" heap is itself GTT (the heap table and
 placement evidence below), so weights land in the same system RAM either way,
 and the placement probe measured system memory reading as fast as device-local
 there. Under the AMD Windows driver the host-visible types read at a fraction of
-the device-local one ([perf/vulkan-uma-memory.md](perf/vulkan-uma-memory.md)).
-The goal is NOT to squeeze models into 2 GB; it is to make placement
-carveout-agnostic and let the model live in system RAM.
+the device-local one
+([perf/vulkan-uma-memory.md](../perf/vulkan-uma-memory.md)). The goal is NOT to
+squeeze models into 2 GB; it is to make placement carveout-agnostic and let the
+model live in system RAM.
 
 The heap table on this iGPU:
 

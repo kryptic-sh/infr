@@ -302,47 +302,48 @@ and these exist to force one off when bisecting a correctness or perf problem.
   so one file serves both; the backend logs a warning). It is a process-wide
   debug switch: every CPU backend applies it when built, unset meaning no
   ceiling, so the last backend built decides for the whole process. A misspelt
-  name is a config error at load; see [`math.md`](math.md)). And the prefill
-  cache blocking of `Op::Linear` and of the `Op::MoeFfn` expert GEMMs:
-  `prefill_rows` (`INFR_CPU_PREFILL_ROWS`: weight rows one task holds while its
-  token blocks pass over them, rounded down to the route's eight-row group where
-  it has one), `prefill_tokens` (`INFR_CPU_PREFILL_TOKENS`: tokens a task runs
-  over those rows at a time) and `prefill_span` (`INFR_CPU_PREFILL_SPAN`: tokens
-  one pass over the whole weight takes). Each unset is sized from the caches one
-  compute thread gets, read from the OS (`infr_plat::cache`: L1d, L2 and L3 with
-  how many logical processors share each, divided among the workers on it), so
-  the defaults follow the CPU; set, it is taken as given, at least one. Unset,
-  the packed AVX-512 VNNI GEMM (Q4_K, Q5_K, Q6_K) is blocked at every level; the
-  decode-once per-row kernels (x86-64 at AVX2 and up: Q6_K, Q5_0, and Q8_0 and
-  Q4_K below AVX-512) keep eight rows a task and take the automatic token blocks
-  and spans; every other per-row kernel keeps eight rows a task and every token
-  in one call, since it decodes a row again per call. With `moe_blocking` (no
-  env twin; off by default) the MoE expert GEMMs take the same sizes on the same
-  kinds of route (the packed GEMM, the cached Q4_K pack, the decode-once
-  kernels), per bucket of the tokens routed to one expert; a bucket no larger
-  than one token block runs unblocked, and there is no span level. It is off
-  because on a Ryzen 9 9950X3D it gained on `infr bench`'s old prompt, which
-  sent nearly every token to one expert (up to +3.5% with AVX2 forced), but not
-  on real text, where the experts' buckets are smaller. On a Ryzen 5 7600 it
-  lost at the default tier on ERNIE-4.5-21B-A3B and was level on Qwen3-30B-A3B,
-  but with AVX2 forced it gained 0.9 and 2.4% on real text, so a CPU limited to
-  AVX2 may want it on. `moe_largest_first` (no env twin; off by default) has
-  those GEMMs claim their tasks largest bucket first instead of in expert order;
-  it lost about 3% on real text there, against at most +1.2% on the old bench
-  prompt. Both are kept for other CPUs to try. `packed_tile` (no env twin; `4`,
-  `6` or `8`, any other value a config error) forces the token tile of the
-  packed AVX-512 VNNI GEMM, dense and MoE alike: how many tokens one pass over a
-  packed 8-row weight group feeds. Unset, it is eight tokens; the automatic
-  token blocks are whole numbers of the tile, and a call's last few tokens run
-  as one narrower pass. On a Ryzen 9 9950X3D eight tokens ran 2.3 to 7.6% faster
-  at pp512, 2.5 to 4.8% at pp2048 and 0.2 to 2.8% on real text than the
-  four-token tile the GEMM used before, and six tokens about as fast. On a Ryzen
-  5 7600 six is level with eight on pp512 and pp2048 and ahead on real text, by
-  3.5% on a Q6_K model and 2.3% on Q4_K_M, so `6` is the faster setting there
-  (`perf/cpu.md`, "Packed GEMM token tiles"). Every blocking, order and tile
-  gives the same bits; they change only speed. `RUST_LOG=infr_cpu=debug` logs
-  each route's chosen sizes and tile once per route, format and weight shape
-  (`cpu prefill blocks: …`). See [`perf/cpu.md`](perf/cpu.md).
+  name is a config error at load; see [`internals/math.md`](internals/math.md)).
+  And the prefill cache blocking of `Op::Linear` and of the `Op::MoeFfn` expert
+  GEMMs: `prefill_rows` (`INFR_CPU_PREFILL_ROWS`: weight rows one task holds
+  while its token blocks pass over them, rounded down to the route's eight-row
+  group where it has one), `prefill_tokens` (`INFR_CPU_PREFILL_TOKENS`: tokens a
+  task runs over those rows at a time) and `prefill_span`
+  (`INFR_CPU_PREFILL_SPAN`: tokens one pass over the whole weight takes). Each
+  unset is sized from the caches one compute thread gets, read from the OS
+  (`infr_plat::cache`: L1d, L2 and L3 with how many logical processors share
+  each, divided among the workers on it), so the defaults follow the CPU; set,
+  it is taken as given, at least one. Unset, the packed AVX-512 VNNI GEMM (Q4_K,
+  Q5_K, Q6_K) is blocked at every level; the decode-once per-row kernels (x86-64
+  at AVX2 and up: Q6_K, Q5_0, and Q8_0 and Q4_K below AVX-512) keep eight rows a
+  task and take the automatic token blocks and spans; every other per-row kernel
+  keeps eight rows a task and every token in one call, since it decodes a row
+  again per call. With `moe_blocking` (no env twin; off by default) the MoE
+  expert GEMMs take the same sizes on the same kinds of route (the packed GEMM,
+  the cached Q4_K pack, the decode-once kernels), per bucket of the tokens
+  routed to one expert; a bucket no larger than one token block runs unblocked,
+  and there is no span level. It is off because on a Ryzen 9 9950X3D it gained
+  on `infr bench`'s old prompt, which sent nearly every token to one expert (up
+  to +3.5% with AVX2 forced), but not on real text, where the experts' buckets
+  are smaller. On a Ryzen 5 7600 it lost at the default tier on
+  ERNIE-4.5-21B-A3B and was level on Qwen3-30B-A3B, but with AVX2 forced it
+  gained 0.9 and 2.4% on real text, so a CPU limited to AVX2 may want it on.
+  `moe_largest_first` (no env twin; off by default) has those GEMMs claim their
+  tasks largest bucket first instead of in expert order; it lost about 3% on
+  real text there, against at most +1.2% on the old bench prompt. Both are kept
+  for other CPUs to try. `packed_tile` (no env twin; `4`, `6` or `8`, any other
+  value a config error) forces the token tile of the packed AVX-512 VNNI GEMM,
+  dense and MoE alike: how many tokens one pass over a packed 8-row weight group
+  feeds. Unset, it is eight tokens; the automatic token blocks are whole numbers
+  of the tile, and a call's last few tokens run as one narrower pass. On a Ryzen
+  9 9950X3D eight tokens ran 2.3 to 7.6% faster at pp512, 2.5 to 4.8% at pp2048
+  and 0.2 to 2.8% on real text than the four-token tile the GEMM used before,
+  and six tokens about as fast. On a Ryzen 5 7600 six is level with eight on
+  pp512 and pp2048 and ahead on real text, by 3.5% on a Q6_K model and 2.3% on
+  Q4_K_M, so `6` is the faster setting there (`perf/cpu.md`, "Packed GEMM token
+  tiles"). Every blocking, order and tile gives the same bits; they change only
+  speed. `RUST_LOG=infr_cpu=debug` logs each route's chosen sizes and tile once
+  per route, format and weight shape (`cpu prefill blocks: …`). See
+  [`perf/cpu.md`](perf/cpu.md).
 
 **`kernels.vulkan.vram_limit`** (`INFR_VRAM_LIMIT`, the size grammar: `4g`,
 `1536m`, or a percentage of the device's own figure) makes a Vulkan device
@@ -427,7 +428,7 @@ a parameter (`INFR_TUNE=…` or `--set kernels.vulkan.tune.…` on the same comm
 line), after a driver update, or on hardware no table row was written for. It
 needs a model that has rows in the tolerance table, exits 0 within tolerance and
 3 outside it, and takes `--dev` and `--json` like `show`
-([`gpu-tolerance.md`](gpu-tolerance.md), "The command").
+([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "The command").
 
 `infr tune audit` audits the built-in Vulkan tuning table (`table.toml`) offline
 against the built-in device fixtures without opening a GPU. It warns on
@@ -509,13 +510,14 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   device. Where int8 arms run, only those Linears move to f32, and gemma-3
   measured further from the CPU reference with that mix than all-int8; where
   none run, the tile put gemma-3 outside a float row that the per-row GEMV meets
-  ([`gpu-tolerance.md`](gpu-tolerance.md), "Mixing f32 and int8 prefill Linears"
-  and "The fp32 K-quant prefill GEMM in the float runs"). Set, it still leaves a
-  shape to the kernels it ran without it when the device's shared memory cannot
-  hold the tile, the tile grid would pass `maxComputeWorkGroupCount[0]`, or the
-  weight is past the 2³² addressing cap. Its split-k sum pass splits its grid in
-  two dimensions past 65,535 workgroups, Vulkan's guaranteed minimum, on every
-  device, whatever limit the device reports.
+  ([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "Mixing f32 and int8
+  prefill Linears" and "The fp32 K-quant prefill GEMM in the float runs"). Set,
+  it still leaves a shape to the kernels it ran without it when the device's
+  shared memory cannot hold the tile, the tile grid would pass
+  `maxComputeWorkGroupCount[0]`, or the weight is past the 2³² addressing cap.
+  Its split-k sum pass splits its grid in two dimensions past 65,535 workgroups,
+  Vulkan's guaranteed minimum, on every device, whatever limit the device
+  reports.
 - `gemm.kq_fma_split_k` lets that GEMM split its k range across workgroups when
   its tiles alone would leave compute units idle; `splitk_reduce_kahan` sums the
   slices. Off, every shape runs one slice, which changes the last bits. Default:
@@ -1044,8 +1046,8 @@ one code is faster, except on an integrated Intel Xe1 GPU (Xe-LP and Xe-LPG)
 under Mesa ANV, where a class row turns it on because one code fails gemma-3's
 Int8 row there (`CHANGELOG.md`). Cooperative-matrix devices, the decode GEMVs
 and the routed experts' GEMMs do not read it. The accuracy and the prefill cost
-measured are in [`gpu-tolerance.md`](gpu-tolerance.md), "Two int8 codes per
-activation".
+measured are in [`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "Two
+int8 codes per activation".
 
 `gemm.dp4a_kq` and `gemm.dp4a_kq_min_rows` control the non-coopmat tier's Q4_K,
 Q5_K and Q6_K prefill GEMMs on the register-blocked int8-dot GEMM

@@ -64,7 +64,7 @@ on every command. Run GPU commands one at a time.
   The numbers come from `-E 'test(=measure_gpu_tolerance)'` instead; without a
   filter the run takes every ignored test, `gpu_planted_*` included.
   `INFR_TOL_REFCACHE` picks the CPU-reference cache mode. See
-  `docs/gpu-tolerance.md`.
+  `docs/testing/gpu-tolerance.md`.
 - Wrap heavy runs in `gatr job` and timings in `gatr perf` (the global rules say
   how).
 
@@ -77,7 +77,7 @@ on every command. Run GPU commands one at a time.
 - Keep the docs up to date in the same commit as the change, whether it lands on
   `main` directly or through a pull request. Every doc that describes what
   changed is updated: `README.md`, `docs/config.md`, `infr.example.toml`, the
-  tuning docs, `docs/perf/`, `docs/gpu-tolerance.md`, the plans under
+  tuning docs, `docs/perf/`, `docs/testing/gpu-tolerance.md`, the plans under
   `docs/plan/`, and code doc comments. A doc that no longer matches the code is
   a defect, the same as a failing test; grep the docs for the names a change
   touches before committing. The list in "Changelog and docs, in the same pull
@@ -341,7 +341,7 @@ missed in a pull request we then had to correct by hand:
   (`INFR_TOL_REFCACHE`: `on` by default, `off`, `verify`, `refresh`, `clear`;
   off when `CI` is set). Say which mode a reported run used; `verify` recomputes
   every reference and fails on a stored entry that differs. See
-  `docs/gpu-tolerance.md`, "The reference cache".
+  `docs/testing/gpu-tolerance.md`, "The reference cache".
 - Model math is compared with a reference: llama.cpp's embeddings or logits on
   the same input. Output that reads well is not evidence.
 - A server feature has a test against a real small model, not only the stub

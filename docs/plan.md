@@ -37,16 +37,16 @@ one trait_, never refactoring the stack.
 The original MVP targeted DiffusionGemma over Vulkan. It shipped — but the
 autoregressive families landed first and are now the primary path.
 
-| Dimension    | Original MVP                       | As built (2026-11-11)                                                                                        |
-| ------------ | ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Format       | GGUF                               | GGUF (safetensors still unbuilt)                                                                             |
-| Model source | HF + Ollama pull, or a local path  | **HF only** — `org/repo[:quant]`, or a local path. The Ollama registry client was dropped                    |
-| Store        | infr's own OCI-style store         | the **shared HF Hub cache** (`$HF_HUB_CACHE` > `$HF_HOME/hub` > `~/.cache/huggingface/hub`) — see `infr-hub` |
-| Model        | DiffusionGemma                     | every arch string listed below, DiffusionGemma among them                                                    |
-| GPU backend  | Vulkan on AMD (RADV)               | Vulkan (AMD/NVIDIA/Intel, incl. iGPU/UMA), native **Metal**, and a **CPU reference** — one `Backend` trait   |
-| Decode       | diffusion (block denoise)          | autoregressive **and** block-diffusion; MTP speculative is built but **parked** ([`mtp.md`](mtp.md))         |
-| API          | OpenAI-compatible HTTP (streaming) | same, plus a persistent KV prefix cache and multi-slot serve                                                 |
-| Perf         | "correct and usable"               | benchmarked against llama.cpp per model × quant — [`perf/results.md`](perf/results.md)                       |
+| Dimension    | Original MVP                       | As built (2026-11-11)                                                                                                   |
+| ------------ | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Format       | GGUF                               | GGUF (safetensors still unbuilt)                                                                                        |
+| Model source | HF + Ollama pull, or a local path  | **HF only** — `org/repo[:quant]`, or a local path. The Ollama registry client was dropped                               |
+| Store        | infr's own OCI-style store         | the **shared HF Hub cache** (`$HF_HUB_CACHE` > `$HF_HOME/hub` > `~/.cache/huggingface/hub`) — see `infr-hub`            |
+| Model        | DiffusionGemma                     | every arch string listed below, DiffusionGemma among them                                                               |
+| GPU backend  | Vulkan on AMD (RADV)               | Vulkan (AMD/NVIDIA/Intel, incl. iGPU/UMA), native **Metal**, and a **CPU reference** — one `Backend` trait              |
+| Decode       | diffusion (block denoise)          | autoregressive **and** block-diffusion; MTP speculative is built but **parked** ([`docs/models/mtp.md`](models/mtp.md)) |
+| API          | OpenAI-compatible HTTP (streaming) | same, plus a persistent KV prefix cache and multi-slot serve                                                            |
+| Perf         | "correct and usable"               | benchmarked against llama.cpp per model × quant — [`perf/results.md`](perf/results.md)                                  |
 
 **Architectures accepted today** — what actually decides acceptance is the match
 in `Config::from_gguf`; `arch::ALL` in `crates/infr-llama/src/arch.rs` lists the
@@ -57,9 +57,9 @@ different:
 / 26B-A4B MoE on the one string), `qwen35`, `qwen35moe`, `diffusion-gemma`,
 `bitnet`, `bitnet-b1.58`, `smollm3`, `ernie4_5`, `ernie4_5-moe`, `lfm3`, and the
 DeepSeek line — `deepseek`, `deepseek2`, `deepseek32`, `deepseek4` (status per
-stage in [`deepseek.md`](deepseek.md): `deepseek4` runs every layer tier on the
-CPU backend only; the shipped V4-Flash file runs there from disk at 1.28 s a
-token with a 12 GB cache, unchecked by any oracle).
+stage in [`docs/models/deepseek.md`](models/deepseek.md): `deepseek4` runs every
+layer tier on the CPU backend only; the shipped V4-Flash file runs there from
+disk at 1.28 s a token with a 12 GB cache, unchecked by any oracle).
 
 Fine-tunes on those backbones run with no code change (Ornith-1.0 and
 Ternary-Bonsai are the validated examples — see the root
@@ -117,7 +117,7 @@ The workspace members, from the root `Cargo.toml`:
 infr/
 ├── crates/
 │   ├── infr-core       # Tensor, dtypes/quant, Graph, Op, Backend trait, config, pagers, errors
-│   ├── infr-plat       # the platform seam: every OS-specific call (leaf crate — docs/infr-plat.md)
+│   ├── infr-plat       # the platform seam: every OS-specific call (leaf crate — docs/internals/infr-plat.md)
 │   ├── infr-cpu        # Backend impl: the reference backend (also the correctness oracle)
 │   ├── infr-vulkan     # Backend impl: ash + gpu-allocator + SPIR-V dispatch, VRAM/expert pagers
 │   ├── infr-metal      # Backend impl: native MSL (Apple GPUs)
@@ -211,8 +211,9 @@ Classify the delta before writing code:
 
 If the family has no model small enough to develop against on the local card,
 say so in the plan and stage the work so the pieces are independently testable
-before the untestable stage starts. [`deepseek.md`](deepseek.md) is the worked
-example of this shape.
+before the untestable stage starts.
+[`docs/models/deepseek.md`](models/deepseek.md) is the worked example of this
+shape.
 
 ### 3. Declare the arch and parse it
 
@@ -318,19 +319,21 @@ here.
 
 1. **DeepSeek V4** (`deepseek4`) — the rest of the DeepSeek line has landed (MLA
    for `deepseek2`, the lightning indexer for `deepseek32`; see
-   [`deepseek.md`](deepseek.md)), and V4's compressed-KV tiers (`compress_ratio`
-   4 and 128) now run on the CPU backend, matched to llama.cpp on synthetic
-   files. The shipped V4-Flash file runs on the CPU from disk (1.28 s a decode
-   token with a 12 GB arena). What is left is an oracle for its numbers
-   (llama.cpp cannot load it here), its decode speed and the GPU backends,
-   tracked as B-DSV4-WIRING and B-DSV4-REAL in [`backlog.md`](backlog.md) and
+   [`docs/models/deepseek.md`](models/deepseek.md)), and V4's compressed-KV
+   tiers (`compress_ratio` 4 and 128) now run on the CPU backend, matched to
+   llama.cpp on synthetic files. The shipped V4-Flash file runs on the CPU from
+   disk (1.28 s a decode token with a 12 GB arena). What is left is an oracle
+   for its numbers (llama.cpp cannot load it here), its decode speed and the GPU
+   backends, tracked as B-DSV4-WIRING and B-DSV4-REAL in
+   [`backlog.md`](backlog.md) and
    [`plan/09-deepseek-v4-compressed.md`](plan/09-deepseek-v4-compressed.md).
 2. **GLM-4.7-Flash** (~30B MoE). Mostly standard MoE FFN — infr's batched-expert
    path covers it — plus minor arch quirks (post-norm / partial RoPE); expect
    recipe steps 3–4 only. Some GLM variants ship native MTP heads, which infr
-   currently parks ([`mtp.md`](mtp.md)) — those tensors go unused rather than
-   unsupported. ERNIE 4.5 21B-A3B, the other MoE named here, has landed (its
-   plan was closed 2026-12-08; see the `git log` of `docs/plan/02-ernie4-5.md`).
+   currently parks ([`docs/models/mtp.md`](models/mtp.md)) — those tensors go
+   unused rather than unsupported. ERNIE 4.5 21B-A3B, the other MoE named here,
+   has landed (its plan was closed 2026-12-08; see the `git log` of
+   `docs/plan/02-ernie4-5.md`).
 3. **Nemotron-Nano / Nemotron-H** (Mamba2-Transformer hybrid MoE). Adds **Mamba2
    SSM**, extending the existing `Conv1dSilu` + `DeltaNet` linear-attention
    machinery — a real differentiator, since llama.cpp's Mamba-hybrid GGUF path
@@ -477,6 +480,7 @@ Treat these checkouts as the source of truth over any summary in these docs.
 
 The DiffusionGemma model spec (canvas length, mask token, entropy-bound
 defaults, the `<|turn>` / `<|channel>` / `<|tool_call>` wire format) is **not
-duplicated here** — it is in [`diffusion-gemma.md`](diffusion-gemma.md),
-alongside the denoise-graph design. Read those values from GGUF metadata at
-runtime; do not hardcode them.
+duplicated here** — it is in
+[`docs/models/diffusion-gemma.md`](models/diffusion-gemma.md), alongside the
+denoise-graph design. Read those values from GGUF metadata at runtime; do not
+hardcode them.

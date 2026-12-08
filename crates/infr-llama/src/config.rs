@@ -83,7 +83,7 @@ pub struct Config {
     /// gemma4: adds per-layer heterogeneous head dims (the `*_swa` fields), a weightless RMSNorm on V,
     /// attention scale 1.0 (no 1/√d — QK-norm handles magnitude), a final logit softcap, and
     /// proportional RoPE (freq_factors) on the full-attention layers. `true` for gemma4 AND
-    /// diffusion-gemma (its backbone is gemma4's, verbatim — see `docs/diffusion-gemma.md`); use
+    /// diffusion-gemma (its backbone is gemma4's, verbatim — see `docs/models/diffusion-gemma.md`); use
     /// `diffusion_gemma` below to gate the DIFFERENCES (dual FFN, encoder/decoder output scalars).
     pub gemma4: bool,
     /// diffusion-gemma (block text-diffusion MoE on the gemma4 backbone): `true` only for
@@ -105,7 +105,7 @@ pub struct Config {
     /// mask_token_id`). Unused until the denoise decode loop (Phase 3). `0` for every other model.
     pub mask_token_id: u32,
     /// diffusion-gemma: the entropy-bound sampler's parameters (Phase 3 — see
-    /// `docs/diffusion-gemma.md`'s "Decode loop" section and `diffusion_generate_entropy_bound` in
+    /// `docs/models/diffusion-gemma.md`'s "Decode loop" section and `diffusion_generate_entropy_bound` in
     /// the reference `examples/diffusion/diffusion.cpp`). Parsed from `diffusion.eb_*` GGUF
     /// metadata with the reference's own fallbacks (`diffusion-cli.cpp`'s `meta_f`/`meta_i`
     /// defaults) when a key is absent. All zero/unused for every non-diffusion-gemma model.
@@ -147,7 +147,7 @@ pub struct Config {
     /// qwen35: attention layers sit at `i` where `(i+1) % full_attn_interval == 0`; every other
     /// layer is gated-DeltaNet linear attention. `0` for every non-qwen35 model (never read).
     pub full_attn_interval: usize,
-    /// qwen35 SSM (gated-DeltaNet) dims — see `docs/qwen35.md`. `0` for non-qwen35 models.
+    /// qwen35 SSM (gated-DeltaNet) dims — see `docs/models/qwen35.md`. `0` for non-qwen35 models.
     pub ssm_d_conv: usize,
     pub ssm_d_state: usize,
     pub ssm_d_inner: usize,
@@ -166,7 +166,7 @@ pub struct Config {
     pub rope_sections: [u32; 4],
     /// qwen35 attention layers pack `q` and an output SIGMOID gate INTERLEAVED per head in
     /// `attn_q` (`[h0 q(hd) | h0 gate(hd) | h1 q | h1 gate | …]`, NOT two contiguous blocks) —
-    /// the one real trap in `docs/qwen35.md`. `true` only for qwen35.
+    /// the one real trap in `docs/models/qwen35.md`. `true` only for qwen35.
     pub attn_out_gate: bool,
     /// LFM3 (`arch == "lfm3"`): gated short-convolution layers ([`Config::is_shortconv_layer`])
     /// interleaved with attention layers that carry QK-norm and a per-head sigmoid output gate
@@ -187,7 +187,7 @@ pub struct Config {
     /// `post_ffw_norm`), applied to the sublayer output before its residual add: every gemma, and
     /// an LFM3 file that ships them.
     pub sandwich_norm: bool,
-    /// MTP/NextN (Qwen3.5/3.6, issue #33 — see `docs/mtp.md`): the number of extra decoder blocks
+    /// MTP/NextN (Qwen3.5/3.6, issue #33 — see `docs/models/mtp.md`): the number of extra decoder blocks
     /// `{arch}.block_count` includes BEYOND the trunk (`{arch}.nextn_predict_layers`). `n_layer`
     /// above is already the TRUNK count (`block_count - n_layer_nextn`) — every existing field/
     /// helper on this `Config` keeps working unmodified. `0` for every model without an MTP head
@@ -243,7 +243,7 @@ pub struct Config {
     pub sub_norm: bool,
     /// DeepSeek V1 (and later): `true` only for `arch == "deepseek"`. Gates the MoE with
     /// no-renormalization softmax gating, threshold-mode `is_moe_layer`, and an ungated
-    /// shared expert (summed in plain, like llama4). See docs/deepseek.md § Stage 1.
+    /// shared expert (summed in plain, like llama4). See docs/models/deepseek.md § Stage 1.
     pub deepseek: bool,
     /// DeepSeek V1/V2/V3.2 and ernie4_5-moe (`leading_dense_block_count`): the first
     /// `n_layer_dense_lead` layers use a DENSE FFN; the rest are MoE where the interleave step
@@ -258,21 +258,21 @@ pub struct Config {
     /// DeepSeek V2+: `true` for `arch == "deepseek2"` AND for `arch == "deepseek32"` (V3.2 is the
     /// same skeleton plus an indexer — see [`Config::deepseek32`]). Gates MLA attention (absorbed
     /// form with asymmetric K/V dims + single K row), YaRN rope scaling, and group-limited MoE
-    /// routing with router bias correction. See docs/deepseek.md § Stage 2.
+    /// routing with router bias correction. See docs/models/deepseek.md § Stage 2.
     pub deepseek2: bool,
     /// DeepSeek V3.2: `true` only for `arch == "deepseek32"`, which also sets
     /// [`Config::deepseek2`] (every MLA/KV/MoE gate is shared verbatim). This flag alone gates what
     /// V3.2 adds: the three `indexer_*` hyperparameters below, the five per-layer lightning-indexer
     /// tensors the loader consumes, and the keys the reference reads UNCONDITIONALLY where
     /// `deepseek2` tolerates their absence (`attention.q_lora_rank`, `expert_gating_func`) plus its
-    /// refusal of a non-MLA file. See docs/deepseek.md § Stage 3.
+    /// refusal of a non-MLA file. See docs/models/deepseek.md § Stage 3.
     pub deepseek32: bool,
     /// DeepSeek V4: `true` only for `arch == "deepseek4"`, and it sets NEITHER [`Config::deepseek2`]
     /// nor [`Config::deepseek32`] — V4 is not MLA (no `kv_lora_rank`, no `wk_b`/`wv_b`), so every
     /// gate those two drive is wrong for it. What V4 shares with the family is the MoE block, the
     /// shared expert, the Q-LoRA projection, the norms and the generic rope/embedding plumbing;
     /// everything else is new and lives on the `deepseek4`-only fields below. See
-    /// docs/deepseek.md § Stage 4.
+    /// docs/models/deepseek.md § Stage 4.
     ///
     /// **Every V4 layer is sliding-window** — `deepseek4.cpp::load_arch_hparams` ends with
     /// `set_swa_pattern(0)`, which marks every layer SWA rather than interleaving. [`Config::
@@ -389,7 +389,7 @@ pub struct Config {
     /// DeepSeek V2+ and the generic archs of `Yarn::declared` (qwen2, qwen3, qwen3moe). Gates the
     /// per-dimension frequency ramp (`freq_scale` interpolation) applied to the rope divisors and
     /// the magnitude that goes with it: DeepSeek's constant mscale² attention boost — see
-    /// `docs/deepseek.md` § YaRN — and [`Config::yarn_score_gain`] elsewhere.
+    /// `docs/models/deepseek.md` § YaRN — and [`Config::yarn_score_gain`] elsewhere.
     /// llama.cpp activates the full ramp whenever this flag is set (`yarn_ext_factor = 1.0` in
     /// `llama-context.cpp`) unless the file sets `rope.scaling.yarn_ext_factor`
     /// ([`Config::rope_yarn_ext_factor`]), regardless of the current context length.
@@ -399,7 +399,7 @@ pub struct Config {
     pub rope_scaling_yarn: bool,
     /// YaRN: `rope.scaling.factor` — the long-context interpolate factor (40 for
     /// DeepSeek V2-Lite). `1.0` when the GGUF omits it. The per-pair divisor is
-    /// `freq_scale = 1/factor` ramped toward 1.0 below `corr_dim` (see `docs/deepseek.md`).
+    /// `freq_scale = 1/factor` ramped toward 1.0 below `corr_dim` (see `docs/models/deepseek.md`).
     ///
     /// On `deepseek4` it is also the uniform divisor of a `"linear"` file, and it
     /// is forced to `1.0` when the file declares `rope.scaling.type = "none"`.
@@ -961,7 +961,7 @@ impl Config {
         }
     }
 
-    /// qwen35 gated-DeltaNet derived dims (see `docs/qwen35.md`) — ports of the old seam's `Cfg`
+    /// qwen35 gated-DeltaNet derived dims (see `docs/models/qwen35.md`) — ports of the old seam's `Cfg`
     /// helpers of the same name, now living on the shared `Config`.
     pub fn q35_num_k_heads(&self) -> usize {
         self.ssm_n_group
@@ -1012,7 +1012,7 @@ impl Config {
             | crate::arch::GEMMA4
             | crate::arch::DIFFUSION_GEMMA
             | crate::arch::LFM3 => true,
-            // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/qwen35.md`).
+            // qwen35's full-attention layers are qk-normed like qwen3/gemma (see `docs/models/qwen35.md`).
             // Kept as its own match arm (rather than folded into `arch::TRANSFORMER` above) because
             // `is_qwen35` gates a handful of qwen35-only fields below it; the error message renders
             // both lists so the supported set can't drift from the match arms above. `QWEN35_MOE`
@@ -1039,7 +1039,7 @@ impl Config {
         let sub_norm = crate::arch::is_bitnet(&arch);
         // DeepSeek V1: the llama skeleton (NORM/interleaved rope, no bias, no qk-norm) plus a
         // softmax-gated MoE (no top-k renormalization, shared expert summed in plain). See
-        // docs/deepseek.md § Stage 1. All the divergent semantics are HARDCODED in the reference
+        // docs/models/deepseek.md § Stage 1. All the divergent semantics are HARDCODED in the reference
         // loader (`src/models/deepseek.cpp`), not metadata-driven.
         let deepseek = arch == crate::arch::DEEPSEEK;
         // DeepSeek V3.2 IS deepseek2 plus the lightning indexer: the same absorbed MLA, the same
@@ -1070,7 +1070,7 @@ impl Config {
         let ernie4_5_moe = arch == crate::arch::ERNIE4_5_MOE;
         let diffusion_gemma = arch == crate::arch::DIFFUSION_GEMMA;
         // diffusion-gemma's backbone IS gemma4's (heterogeneous per-layer dims, V-norm,
-        // freq_factors, softcap) verbatim — see docs/diffusion-gemma.md — so it folds into the same
+        // freq_factors, softcap) verbatim — see docs/models/diffusion-gemma.md — so it folds into the same
         // gate as every other gemma4-shared parse below. `diffusion_gemma` gates only what's
         // actually different (dual FFN, canvas/mask fields, encoder-scalar tensor name).
         let gemma4 = arch == crate::arch::GEMMA4 || diffusion_gemma;
@@ -1356,7 +1356,7 @@ impl Config {
         // below), which stays whatever the GGUF declares.
         let norm_eps = if deepseek32 { 1e-6 } else { 0.0 };
         let n_layer_all = meta_u64(g, &mk("block_count")).context("block_count")? as usize;
-        // MTP/NextN (Qwen3.5/3.6, issue #33 — see docs/mtp.md): `{arch}.nextn_predict_layers`
+        // MTP/NextN (Qwen3.5/3.6, issue #33 — see docs/models/mtp.md): `{arch}.nextn_predict_layers`
         // extra decoder block(s) appended AFTER the trunk — `block_count` INCLUDES them. Ported
         // from the reference loader's `hparams.n_layer_nextn`
         // (`llama.cpp/src/models/qwen35.cpp::load_arch_hparams`). The confirmed 4B MTP GGUF sets
@@ -1393,7 +1393,7 @@ impl Config {
         if n_layer_nextn > 1 && !deepseek32 {
             bail!(
                 "qwen35 MTP: nextn_predict_layers={n_layer_nextn} > 1 not supported (the \
-                 reference implementation caps at a single MTP block — see docs/mtp.md)",
+                 reference implementation caps at a single MTP block — see docs/models/mtp.md)",
             );
         }
         if n_layer_nextn >= n_layer_all {
@@ -1572,7 +1572,7 @@ impl Config {
             q_lora_rank
         };
         // DeepSeek2 "lite" detection: the direct `wq` is present instead of the
-        // wq_a/q_a_norm/wq_b LoRA triple — a tensor-presence test, per docs/deepseek.md § Stage 2.
+        // wq_a/q_a_norm/wq_b LoRA triple — a tensor-presence test, per docs/models/deepseek.md § Stage 2.
         // llama.cpp reaches the same conclusion from a layer-count table
         // (`deepseek2.cpp::load_arch_hparams`), which misclassifies any other model with the same
         // depth; the tensors say it directly.
@@ -2056,7 +2056,7 @@ impl Config {
         // NO such key — its shared expert is the SAME width as a routed expert
         // (`models/llama4.cpp`: `n_ff_shexp = n_ff_exp`). DeepSeek's shared expert is
         // `n_ff_exp * n_expert_shared` wide (llama.cpp fuses `n_expert_shared` experts into one
-        // wider branch — see docs/deepseek.md § Stage 1). `0` = no shared expert.
+        // wider branch — see docs/models/deepseek.md § Stage 1). `0` = no shared expert.
         // ernie4_5-moe reads `expert_shared_feed_forward_length` as qwen35moe does (optional, 0 = no
         // shared expert) and sums the branch in with no gate.
         let shexp_ff = if qwen35_moe || ernie4_5_moe {

@@ -1,5 +1,5 @@
 //! Bugs a test plants in ONE loaded model, to show that the GPU tolerance gate fails on them
-//! (`docs/gpu-tolerance.md`, "Mutations"). Compiled only with the `mutations` feature, so a normal
+//! (`docs/testing/gpu-tolerance.md`, "Mutations"). Compiled only with the `mutations` feature, so a normal
 //! build has no trace of them.
 //!
 //! A bug is planted with [`crate::SeamModel::plant`] and lives in that model's [`crate::Config`]:
@@ -11,7 +11,7 @@
 //! production code on wrong weights. Some are of neither kind: [`Planted::ReplayFeedsStaleToken`]
 //! and [`Planted::ReplayRewritesLastRow`] are in how the runner drives a decode recording, for
 //! the check that holds the replayed and the chained decode to the per-token path
-//! (`docs/gpu-tolerance.md`, "The greedy check").
+//! (`docs/testing/gpu-tolerance.md`, "The greedy check").
 
 use crate::Config;
 use infr_core::graph::{AttnMask, Graph};
@@ -36,7 +36,7 @@ pub enum Planted {
     /// Every full-attention layer reads only the last this-many keys, a sliding window the model
     /// does not have: what a length clamp or a window applied to the wrong layers does. A
     /// sequence no longer than the window computes exactly what it did, so only a prompt deeper
-    /// than it can show the bug (the deep case, `docs/gpu-tolerance.md`, "At depth").
+    /// than it can show the bug (the deep case, `docs/testing/gpu-tolerance.md`, "At depth").
     FullAttentionWindow(usize),
     /// Not a bug of the graph but of how one decode recording is driven: every execution of it
     /// after the first within a generation is fed the token before the one it should be (a

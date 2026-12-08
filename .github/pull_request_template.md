@@ -33,8 +33,8 @@ after it: an unticked box means work still owed.
       value
 - [ ] A change to the attention kernels, the KV formats or paths, or the chunked
       prefill also ran the deep-context tolerance tests
-      (`-E 'test(gpu_deep_tolerance)'`, `docs/gpu-tolerance.md`, "At depth") on
-      each device it reaches, named in "How it was checked"
+      (`-E 'test(gpu_deep_tolerance)'`, `docs/testing/gpu-tolerance.md`, "At
+      depth") on each device it reaches, named in "How it was checked"
 - [ ] Model math is compared with llama.cpp on the same input
 - [ ] A server feature is tested against a real small model
 - [ ] Every site with the same defect is fixed, and shared code is reused

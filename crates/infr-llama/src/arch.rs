@@ -76,7 +76,7 @@ pub const QWEN35_MOE: &str = "qwen35moe";
 /// DiffusionGemma: block text-diffusion MoE on a Gemma-4 backbone (shares gemma4's heterogeneous
 /// per-layer dims, V-norm, freq_factors, softcap, sandwich norms), plus a per-layer DUAL FFN
 /// (dense GeGLU ∥ 128-expert MoE, summed) and encoder/decoder per-layer output scalars. See
-/// `docs/diffusion-gemma.md`.
+/// `docs/models/diffusion-gemma.md`.
 pub const DIFFUSION_GEMMA: &str = "diffusion-gemma";
 /// BitNet b1.58 (1bitLLM): the llama skeleton (NEOX rope like qwen2 — GGUF q/k stay in HF order,
 /// so the loader permutes rows via `Config::permute_qk_neox`; no qk-norm, no attention bias, tied
@@ -89,13 +89,13 @@ pub const BITNET: &str = "bitnet";
 /// DeepSeek V1 (DeepSeek-LLM 7B/67B, DeepSeek-MoE-16B): the llama skeleton (NORM/interleaved rope,
 /// no qk-norm, no attention bias) plus a routed-expert softmax-gated MoE FFN (no top-k
 /// renormalization, no group-limited routing) with an ungated shared expert summed in plain.
-/// First `n_layer_dense_lead` layers are dense FFN; the rest are MoE. See docs/deepseek.md § Stage 1.
+/// First `n_layer_dense_lead` layers are dense FFN; the rest are MoE. See docs/models/deepseek.md § Stage 1.
 pub const DEEPSEEK: &str = "deepseek";
 /// DeepSeek V2/V2-Lite/V3/V3.1: adds MLA attention (absorbed form, K 576 wide, V 512 wide aliased
 /// from K, n_kv=1), YaRN rope scaling, group-limited MoE routing, router bias correction
 /// (`exp_probs_b`), and multi-function gating (softmax/sigmoid/sqrt-softplus/softmax-on-weights).
 /// The `deepseek2` GGUF arch string covers ALL of V2, V2-Lite, V3 (non-0324), and V3.1 —
-/// llama.cpp keeps them in one model class (`src/models/deepseek2.cpp`). See docs/deepseek.md
+/// llama.cpp keeps them in one model class (`src/models/deepseek2.cpp`). See docs/models/deepseek.md
 /// § Stage 2.
 pub const DEEPSEEK2: &str = "deepseek2";
 /// DeepSeek V3.2: [`DEEPSEEK2`]'s absorbed MLA + group-limited MoE verbatim, plus the per-layer
@@ -105,7 +105,7 @@ pub const DEEPSEEK2: &str = "deepseek2";
 /// MLA/KV-geometry/MoE-shape gate — is TRUE for this string too and `Config::deepseek32` gates only
 /// what is new. llama.cpp keeps it in its own model class (`src/models/deepseek32.cpp`). The
 /// indexer's five per-layer tensors load and the seam emits the indexer, so this arch generates on
-/// the CPU and Vulkan backends. See docs/deepseek.md § Stage 3.
+/// the CPU and Vulkan backends. See docs/models/deepseek.md § Stage 3.
 pub const DEEPSEEK32: &str = "deepseek32";
 /// DeepSeek V4 (V4-Flash / V4-Pro): a genuinely different architecture, NOT an increment on
 /// [`DEEPSEEK2`]. There is no MLA here — no `kv_lora_rank`, no `wk_b`/`wv_b` — so `Config::deepseek2`
@@ -121,7 +121,7 @@ pub const DEEPSEEK32: &str = "deepseek32";
 ///
 /// The load path is complete — config, every tensor — and every tier generates: the pure
 /// sliding-window one on CPU and Vulkan, the compressed ones (ratio 4, CSA with the lightning
-/// indexer; ratio 128, HCA) on the CPU backend only. See docs/deepseek.md § Stage 4.
+/// indexer; ratio 128, HCA) on the CPU backend only. See docs/models/deepseek.md § Stage 4.
 pub const DEEPSEEK4: &str = "deepseek4";
 /// Microsoft's official BitNet-b1.58 GGUFs (`microsoft/bitnet-b1.58-2B-4T-gguf`) declare
 /// `general.architecture = "bitnet-b1.58"` and prefix EVERY metadata key with it

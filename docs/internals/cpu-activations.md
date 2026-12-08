@@ -343,7 +343,8 @@ release builds of `1b16e66b` (`before`, the parent of the split's commit
 `18d5f2bf`) and `afbb3b14` (`split`, `main` with the split and the later
 commits, none of which touches a dense model's CPU path), native and baseline
 (`-C target-cpu=x86-64`). Twelve rounds, the binaries' order reversed every
-other round; the same rounds also measured the FMA tier (`docs/math.md`):
+other round; the same rounds also measured the FMA tier
+(`docs/internals/math.md`):
 
 | Model, run          | native `before`                                                                                | native `split`                                                                                 | baseline `before`                                                                              | baseline `split`                                                                             |
 | ------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -368,9 +369,10 @@ table shows them:
 
 The noise, from the same protocol with one native binary against a copy of
 itself (five rounds): single-round differences of -1.8 to +3.2%, medians within
-±1.1% (`docs/math.md` lists them). So the prefill costs are real (every or all
-but one of the rounds, medians above the noise) and decode is level; the
-baseline Qwen3-1.7B decode median of -1.3% is at the edge of the noise.
+±1.1% (`docs/internals/math.md` lists them). So the prefill costs are real
+(every or all but one of the rounds, medians above the noise) and decode is
+level; the baseline Qwen3-1.7B decode median of -1.3% is at the edge of the
+noise.
 
 **Per op** (`INFR_PROF_OPS=1`, the last of two reps of pp512, native builds,
 four alternating rounds, ms per forward over every call of the op): Qwen3-1.7B's
@@ -601,9 +603,9 @@ reference, 265 to 630 times its bound (1.6e-2); that is asserted. Against the
 f32 reference the test reports the gate's own logit deviation (`score_row`:
 centred, relative to the reference row's range, worst over positions) beside a
 stand-in for a `TABLE` row built by the table's rule, the worst clean value
-times 1.5 (`docs/gpu-tolerance.md`, "The table"): 2.4e-3 here. The four plants
-score 1.4e-3, 1.6e-3, 1.1e-3 and 1.8e-3, all inside it, so none would be seen by
-it. Every plant being inside is a report; that at least one is inside is
+times 1.5 (`docs/testing/gpu-tolerance.md`, "The table"): 2.4e-3 here. The four
+plants score 1.4e-3, 1.6e-3, 1.1e-3 and 1.8e-3, all inside it, so none would be
+seen by it. Every plant being inside is a report; that at least one is inside is
 asserted, since where a changed quantizer lands against f32 is chance on this
 model (with the absolute max-deviation metric, a code range of 126 reached 54
 against 5.0 on one prompt). Mutating the declared quantizer (`ActSim::CPU_Q8`)

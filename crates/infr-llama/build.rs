@@ -1,5 +1,5 @@
 // This build script writes the code fingerprint of the tolerance gate's reference cache
-// (`src/tolerance/oracle.rs`, `docs/gpu-tolerance.md`): a SHA-256 over everything the CPU
+// (`src/tolerance/oracle.rs`, `docs/testing/gpu-tolerance.md`): a SHA-256 over everything the CPU
 // reference's output can depend on that is fixed at build time. A manually bumped constant fails
 // silently when someone forgets it, and a git commit needs git at build time, so the content
 // itself is hashed. `infr-vulkan` and `infr-metal` are left out on purpose: hashing them would

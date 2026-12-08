@@ -380,7 +380,7 @@ its expert banks read once per prompt instead of once per chunk, with residency
 hints from the producer: a layer's chunks insert what they pin at the hot end
 (`WeightReuse::Again`), and its last chunk demotes the layer's weights so the
 next layer evicts them first (`WeightReuse::Done`, `Pager::demote`). Measured
-and what is left: `docs/deepseek.md` § "Layer-major prefill on the CPU",
+and what is left: `docs/models/deepseek.md` § "Layer-major prefill on the CPU",
 `backlog.md` § B-CPU-EXPERT-PAGING.
 
 **Prefetch:**
@@ -612,8 +612,8 @@ testable without a machine that happens to have the right amount of RAM free.
 
 Phases 0–3 shipped, and the per-phase build log that used to live here is in
 `git log`
-(`git log -S'Phase 3 — Vulkan third tier' -- docs/disk-streaming-plan.md` finds
-the last copy). In one line each:
+(`git log -S'Phase 3 — Vulkan third tier' -- docs/internals/disk-streaming.md`
+finds the last copy). In one line each:
 
 - **Phase 0** — the mmap baseline, measured by `scripts/paging-baseline.py`.
 - **Phase 1** — `blockio` / `hostpager` / pins in `infr-core`, no backend wired.

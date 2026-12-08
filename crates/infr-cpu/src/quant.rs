@@ -11,7 +11,7 @@
 /// its outliers and every other element rounds to 0 or ±1. The first token of a sequence carries
 /// such rows into every projection (its massive-activation dimensions, whose keys and values feed
 /// every later token); the inputs of the FFN down projections carry them all through a sequence,
-/// so there the split works as a general two-scale quantizer (`docs/cpu-activations.md`). A
+/// so there the split works as a general two-scale quantizer (`docs/internals/cpu-activations.md`). A
 /// block with nothing to split is quantized as it always was, to the same bits.
 #[derive(Clone)]
 pub(crate) struct Q8 {
@@ -83,7 +83,7 @@ pub(crate) const HI_KEEP: usize = 2;
 
 /// An element moves to the sparse part only when its magnitude exceeds this many times the
 /// largest magnitude outside the block's top [`HI_KEEP`]. A power of two, so the test multiplies
-/// exactly. Measured in `docs/cpu-activations.md`: at this ratio the first token's rows split in
+/// exactly. Measured in `docs/internals/cpu-activations.md`: at this ratio the first token's rows split in
 /// every projection, and FFN-down inputs split all through a sequence (a few to a few tens of
 /// percent of their rows, by model), which is where the split's prefill cost is (each split
 /// block is a second one-block dot per weight row); half of it costs far more, and four times it

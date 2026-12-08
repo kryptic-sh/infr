@@ -1,4 +1,4 @@
-//! GPU logits within tolerance of the CPU reference (`docs/gpu-tolerance.md`).
+//! GPU logits within tolerance of the CPU reference (`docs/testing/gpu-tolerance.md`).
 //!
 //! Each case runs the CPU reference backend (`kernels.cpu.reference`) greedily on a prompt, then
 //! teacher-forces the very same tokens through the Vulkan seam and compares the two backends'
@@ -546,7 +546,7 @@ fn gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm() {
     }
 }
 
-// ─── the precision report (`docs/gpu-tolerance.md`, "The precision report") ──────────────
+// ─── the precision report (`docs/testing/gpu-tolerance.md`, "The precision report") ──────────────
 
 /// One forced run of `case` per prompt in `prompts`, on its own argmax for [`PRECISION_STEPS`]
 /// decode steps, scoring the prefill rows the gate scores: the precision report merged over the
@@ -1122,7 +1122,7 @@ fn gpu_seam_tolerance_ernie() {
     forced::gate("ernie-0.3b-f16");
 }
 
-// ─── at depth (`docs/gpu-tolerance.md`, "At depth") ─────────────────────────────
+// ─── at depth (`docs/testing/gpu-tolerance.md`, "At depth") ─────────────────────────────
 // Opt-in, not in the GPU gate's filter: each runs a prefill `gate::DEEP_DEPTH` tokens deep per
 // configuration. A change to the attention kernels, the KV formats or paths, or the chunked
 // prefill runs them on the devices it reaches: `-E 'test(gpu_deep_tolerance)'`.

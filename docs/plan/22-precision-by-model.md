@@ -15,10 +15,11 @@ them.
 **What "int8" and "float" mean here.** Both decode the same quantized weights;
 they differ in the activations. Int8 kernels round each activation block to int8
 with a scale, float kernels keep f32 (f16 on matrix units). The CPU reference
-decodes weights to f32 and keeps f32 activations (`docs/cpu-activations.md`), so
-the tolerance gate measures activation rounding and summation only, never the
-weight-quantization error. Relative to the weight error, int8 activations cost
-least on low-bit formats (Q4_K) and most on high-precision ones (Q8_0, Q6_K).
+decodes weights to f32 and keeps f32 activations
+(`docs/internals/cpu-activations.md`), so the tolerance gate measures activation
+rounding and summation only, never the weight-quantization error. Relative to
+the weight error, int8 activations cost least on low-bit formats (Q4_K) and most
+on high-precision ones (Q8_0, Q6_K).
 
 ## Device classes
 

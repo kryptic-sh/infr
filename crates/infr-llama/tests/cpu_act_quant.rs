@@ -576,7 +576,7 @@ fn wanted_seq(i: usize) -> bool {
 }
 
 /// Position-0 KL bounds for [`position_0_matches_the_reference`], per model, on the first prompt
-/// as raw text. Measured (docs/cpu-activations.md): SmolLM3-3B 1.92 before the split
+/// as raw text. Measured (docs/internals/cpu-activations.md): SmolLM3-3B 1.92 before the split
 /// and 4e-5 after, Qwen3-0.6B 7.5e-2 and 2.0e-3; each model's later positions run to a few 1e-3
 /// on the same prompt. A bound sits between, at the steady state's order.
 const POSITION_0_BOUNDS: &[(&str, f64)] = &[("smollm3-3b", 1e-2), ("qwen3-0.6b", 2e-2)];

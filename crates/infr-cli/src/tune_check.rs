@@ -1,5 +1,5 @@
 //! `infr tune check`: the GPU tolerance gate's evaluation on one model and the selected Vulkan
-//! device, from the shipped binary (`docs/gpu-tolerance.md`, "The command").
+//! device, from the shipped binary (`docs/testing/gpu-tolerance.md`, "The command").
 
 use super::{resolve, selected_backend, tune_backend, Backend};
 use anyhow::anyhow;
@@ -292,7 +292,7 @@ fn no_row_error(table: &str) -> anyhow::Error {
     anyhow!(
         "the GPU tolerance table has no row for `{table}` (rows are keyed by the GGUF file \
          name), so nothing was scored and this is not a pass. Models with rows: {}. A row is \
-         measured, not guessed: docs/gpu-tolerance.md (\"The table\", \"Running it\") has the \
+         measured, not guessed: docs/testing/gpu-tolerance.md (\"The table\", \"Running it\") has the \
          procedure (`measure_gpu_tolerance` on each device, then a row and its planted-bug runs).",
         models.join(", ")
     )
@@ -568,7 +568,7 @@ mod tests {
             "no row for `Some-Model-Q4_K_M.gguf`",
             "not a pass",
             "Qwen3-0.6B-Q4_K_M.gguf",
-            "docs/gpu-tolerance.md",
+            "docs/testing/gpu-tolerance.md",
         ] {
             assert!(msg.contains(part), "{part:?} missing from: {msg}");
         }

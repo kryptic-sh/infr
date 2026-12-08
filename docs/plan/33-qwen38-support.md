@@ -40,7 +40,7 @@ Everything in this document was read from the shipped artifacts, not inferred:
 **Expected cost: a config check and a bench run. Possibly zero code.**
 
 This is the same dense gated-DeltaNet hybrid described in
-[`qwen35.md`](qwen35.md), at 27 B instead of 0.8 B.
+[`models/qwen35.md`](../models/qwen35.md), at 27 B instead of 0.8 B.
 
 ### It is the arch infr already loads
 
@@ -70,7 +70,7 @@ Qwen3.5-4B's, with exactly two differences:
 
 The metadata-key sets differ only by `qwen35.nextn_predict_layers` and
 provenance/imatrix keys. So this classifies as **"only metadata differs"** under
-[`plan.md`](plan.md)'s recipe — the cheapest of the three categories.
+[`plan.md`](../plan.md)'s recipe — the cheapest of the three categories.
 
 ### The shapes that look alarming are already exercised
 
@@ -121,7 +121,8 @@ skips where it does not.
   `Gguf` handle, and nothing in `infr-hub`/`infr-cli` opens a second GGUF
   (`fetch_companions` is hardcoded to `generation_config.json`). So the head is
   loadable in principle and unreachable in practice. This is also moot until MTP
-  is unparked — see [`mtp.md`](mtp.md). Base text inference does not need it.
+  is unparked — see [`models/mtp.md`](../models/mtp.md). Base text inference
+  does not need it.
 - **Vision is ignored.** infr has no multimodal support at all, and the
   `mmproj-*.gguf` is a separate file infr never opens. The text GGUF still runs
   correctly text-only: nothing in the `qwen35` path reads or reserves image
@@ -157,9 +158,9 @@ first that would exercise it.
 The smallest published conversion is `unsloth/Qwen3.8-2.4T-A95B-GGUF:UD-Q1_0` at
 **397.3 GB across 10 shards**; Q8_0 is 2.6 TB and BF16 is 4.9 TB. That exceeds
 local disk, so this model is **not developable here** — the same shape of
-constraint [`deepseek.md`](deepseek.md) is staged around. Treat Stage B as:
-confirm the config parses, and stop. Do not claim support for a model that has
-never been loaded.
+constraint [`models/deepseek.md`](../models/deepseek.md) is staged around. Treat
+Stage B as: confirm the config parses, and stop. Do not claim support for a
+model that has never been loaded.
 
 ---
 
@@ -285,10 +286,10 @@ part of it into reuse. Doing it before means building that machinery twice.
 but not the 25.75 GB card, so Stage C needs the expert pager plus host residency
 for the PLE table from the outset — and it is, with Stage B, the first run of
 `moe_topk` at 512 experts (B70). There is no small `qwen4exp` model to develop
-against, which is exactly the situation [`deepseek.md`](deepseek.md) is staged
-around: build and test each op against the CPU reference on synthetic shapes
-first, and treat the full-model run as the last step rather than the development
-loop.
+against, which is exactly the situation
+[`models/deepseek.md`](../models/deepseek.md) is staged around: build and test
+each op against the CPU reference on synthetic shapes first, and treat the
+full-model run as the last step rather than the development loop.
 
 ---
 

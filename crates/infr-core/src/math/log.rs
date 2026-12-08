@@ -166,7 +166,7 @@ pub(super) fn ln_1p_fast(x: f32) -> f64 {
 
 /// [`ln_1p_fast`] from `LN1P_BIG` up, kept out of line. Inlined, a baseline x86-64 build of
 /// `ln_1p` took about 2.5 times as long per call as a native one on inputs that never reach this
-/// branch, and out of line the two are level (docs/math.md); the compiler presumably computed
+/// branch, and out of line the two are level (docs/internals/math.md); the compiler presumably computed
 /// the branch's division speculatively.
 #[cold]
 #[inline(never)]

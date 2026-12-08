@@ -4463,7 +4463,7 @@ impl<'a> Recorder<'a> {
         let mpad = m.div_ceil(64) * 64;
         // The compensated build: a plain f32 sum of the slice planes would round against the
         // running total at every plane, the error the tile compensates within each slice
-        // (docs/gpu-tolerance.md, "The fp32 K-quant prefill GEMM in the float runs").
+        // (docs/testing/gpu-tolerance.md, "The fp32 K-quant prefill GEMM in the float runs").
         self.label_gemm("splitk_reduce_kahan", m, k, n);
         let rk = self.be.kernel(
             "splitk_reduce_kahan",
@@ -6697,7 +6697,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// Row-wise softmax: `y[r,:] = softmax(x[r,:] * scale)` over `dim` columns, one workgroup per
-    /// row (diffusion-gemma's in-graph self-conditioning — see docs/diffusion-gemma.md's Phase-B
+    /// row (diffusion-gemma's in-graph self-conditioning — see docs/models/diffusion-gemma.md's Phase-B
     /// and the reference's `dg_canvas_embed`). Same 256-thread subgroup-reduction shape as
     /// `rmsnorm` — `dim` here is the vocab, so the cooperative reduction matters just as much.
     pub fn softmax(&self, x: &dyn Buffer, y: &dyn Buffer, rows: usize, dim: usize, scale: f32) {
@@ -6716,7 +6716,7 @@ impl<'a> Recorder<'a> {
     /// host-updated via a tiny 4-byte `upload` between calls) instead of a push constant — the
     /// DiffusionGemma denoise self-conditioning path uses this to vary the softmax temperature
     /// every step on a plan compiled/cached ONCE (see `Op::Softmax::scale_buf`'s doc and
-    /// docs/diffusion-gemma.md's Phase-B). `USE_SCALE_BUF`-compiled variant of the same shader.
+    /// docs/models/diffusion-gemma.md's Phase-B). `USE_SCALE_BUF`-compiled variant of the same shader.
     pub fn softmax_dyn(
         &self,
         x: &dyn Buffer,
@@ -9023,7 +9023,7 @@ impl<'a> Recorder<'a> {
         n_chunks: usize,
         scale: f32,
         window: usize,
-        // DiffusionGemma canvas denoise (docs/diffusion-gemma.md, `AttnMask::Canvas`): every row
+        // DiffusionGemma canvas denoise (docs/models/diffusion-gemma.md, `AttnMask::Canvas`): every row
         // attends the SAME fixed bidirectional `[lo, kv_len)`, overriding BOTH the per-row causal
         // end (`qpos1 = pos+row+1` → `kv_len`) and the sliding-window `lo` formula. Rides the
         // shader's otherwise-dead `rows` push-constant slot (see `attn_partial.comp`: the
@@ -11692,7 +11692,7 @@ impl<'a> Recorder<'a> {
         self.dispatch(k, &[Self::vkb(logits), Self::vkb(out_id)], 1, &push, 1);
     }
 
-    /// DiffusionGemma perf slice 3 (docs/diffusion-gemma.md): fused per-canvas-row entropy-bound
+    /// DiffusionGemma perf slice 3 (docs/models/diffusion-gemma.md): fused per-canvas-row entropy-bound
     /// sampler reduction — argmax/entropy/CDF-sample over `[rows, dim]` logits, one workgroup per
     /// row. `u` is `rows` host-drawn uniform `[0,1)` floats (the CDF-inversion target draw).
     /// Writes `argmax_out`/`entropy_out`/`sampled_out` (each `[rows]`) — only those tiny arrays

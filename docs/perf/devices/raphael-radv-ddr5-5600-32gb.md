@@ -274,8 +274,8 @@ box:
 
 - **Size.** The system heap is heap 0, 5.24 GiB, half the device-local heap, so
   a `system` default caps the weights it can hold. The heap sizes follow the RAM
-  and the carveout; [`docs/igpu.md`](../../igpu.md)'s table came from another
-  configuration.
+  and the carveout; [`docs/backends/igpu.md`](../../backends/igpu.md)'s table
+  came from another configuration.
 - **No zero copy.** Importing a file mapping, which plan 25 S5's zero-copy load
   needs, is refused under RADV, both read-only and copy-on-write. Only an
   anonymous allocation imports, and that is 3 to 14% slower.

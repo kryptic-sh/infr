@@ -1153,7 +1153,7 @@ fn float_dots_are_fused_at_every_tier() {
 /// Median ns per element of each f32 dot, single thread, interleaved rounds: its scalar definition
 /// (`*_scalar`, which on a build without FMA calls the C runtime's `fmaf` per element) against
 /// its dispatcher (uncapped: the FMA tier where the build lacks FMA and the CPU has it).
-/// Information for docs/math.md; run on a baseline build to see the FMA tier's gain, and on a
+/// Information for docs/internals/math.md; run on a baseline build to see the FMA tier's gain, and on a
 /// native one, where both columns are the same code.
 #[test]
 #[ignore = "benchmark: run in release on a quiet machine"]

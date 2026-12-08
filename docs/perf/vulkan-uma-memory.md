@@ -412,7 +412,7 @@ budgets read.
 ## Weights that do not fit memory — the mmap/page-cache baseline
 
 The phase-0 measurement for the tiered weight pager
-(`docs/disk-streaming-plan.md`): what the GGUF mmap plus the OS page cache
+(`docs/internals/disk-streaming.md`): what the GGUF mmap plus the OS page cache
 deliver today when the weights do not fit the memory the process may use. It is
 the bar that design has to beat, and every later phase re-runs this harness.
 

@@ -1,6 +1,6 @@
 //! Host-paged weights for the CPU backend: weights read from the model file into a bounded DRAM
 //! arena instead of being mapped and left to the OS page cache
-//! (`docs/disk-streaming-plan.md` §3.6).
+//! (`docs/internals/disk-streaming.md` §3.6).
 //!
 //! # Why pools
 //! [`infr_core::hostpager::HostPager`] holds UNIFORM slots, and a model's tensors are anything but

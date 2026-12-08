@@ -4,7 +4,7 @@
 //!
 //! # Why this exists
 //!
-//! `docs/deepseek.md` § "Why this order": stages 3 (`deepseek32`/V3.2) and 4 (`deepseek4`/V4) have
+//! `docs/models/deepseek.md` § "Why this order": stages 3 (`deepseek32`/V3.2) and 4 (`deepseek4`/V4) have
 //! **no model small enough to develop against** — V3.2 is 671B and V4-Flash's smallest quant is
 //! 82.5 GB — so "stages 1–2 must leave behind MLA and MoE-routing pieces that are independently
 //! tested". `docs/backlog.md` B46 names the two pieces stage 3 inherits verbatim that no test on a
@@ -121,7 +121,7 @@ impl Ds2Dims {
 /// and `n_ff_exp` are ≥ 32 and multiples of 32; `mla.comp` packs the f16 KV row two-per-`uint`, so
 /// `kv_row()` is even. `qk_nope`, `kv_lora_rank` and `value_length_mla` are deliberately three
 /// DIFFERENT numbers, so `wk_b` `[qk_nope, kv_lora, n_head]` and `wv_b` `[kv_lora, v_head, n_head]`
-/// have different shapes — swapping them (the classic MLA porting bug, `docs/deepseek.md` § Stage
+/// have different shapes — swapping them (the classic MLA porting bug, `docs/models/deepseek.md` § Stage
 /// 2) cannot go unnoticed the way it would if the dims coincided as they do on V2-Lite/V3.
 fn ds2_dims(n_groups: usize, n_groups_used: usize, exp_probs_b: Option<Vec<f32>>) -> Ds2Dims {
     Ds2Dims {
@@ -182,7 +182,7 @@ fn mla_model(arch: &str, d: &Ds2Dims, indexer: Option<&IndexerDims>) -> Syntheti
         u("attention.value_length_mla", d.value_length_mla),
         u("rope.dimension_count", d.qk_rope_dim),
         f("rope.freq_base", 10000.0),
-        // YaRN, in the shape the V2-Lite GGUF declares it (`docs/deepseek.md` open question 6):
+        // YaRN, in the shape the V2-Lite GGUF declares it (`docs/models/deepseek.md` open question 6):
         // `type = yarn` is what makes llama.cpp run the FULL ramp at every context length, and the
         // convert script writes `0.1 * mscale_all_dim`, which the loader divides back out.
         (
@@ -270,7 +270,7 @@ fn mla_model(arch: &str, d: &Ds2Dims, indexer: Option<&IndexerDims>) -> Syntheti
             Fill::Gain,
         ));
         // `wk_b` is TRANSPOSED relative to the HF weight and `wv_b` is not — the conversion script
-        // calls `.transpose(1, 2)` on `k_b` only (docs/deepseek.md § Stage 2).
+        // calls `.transpose(1, 2)` on `k_b` only (docs/models/deepseek.md § Stage 2).
         tensors.push(TensorSpec::new(
             p("attn_k_b.weight"),
             vec![d.qk_nope(), d.kv_lora_rank, d.n_head],
@@ -909,7 +909,7 @@ const RESTRICT_TOP_K: usize = 5;
 /// pushed its own `hidden += sub` and then fell through to the shared post-mixer one, so every
 /// layer ran `x + 2·Wo·attn`. That is upstream of the indexer on every layer but the first (its
 /// queries and keys are both projections of the attn-normed residual), so the selected key set was
-/// blessed off a wrong residual stream. `docs/deepseek.md` § Stage 2 records the fix and the
+/// blessed off a wrong residual stream. `docs/models/deepseek.md` § Stage 2 records the fix and the
 /// llama.cpp-oracle numbers behind it.
 ///
 /// Re-blessed 2026-11-25, when deepseek32's YaRN attention factor took the reference's own rule
@@ -1457,7 +1457,7 @@ fn synthetic_deepseek32_top_k_variants_differ_only_in_top_k() {
 ///
 /// So this is a LOCK, not a proof: the numbers were blessed from this implementation, and what they
 /// buy is that any later change to the indexer's arithmetic is visible instead of silent. Each of
-/// those three details was individually shown to move it (`docs/deepseek.md` § Stage 3).
+/// those three details was individually shown to move it (`docs/models/deepseek.md` § Stage 3).
 ///
 /// The tolerance is deliberately relative and loose: a different rope pairing or head order changes
 /// the selected key set, which moves the logits by a real fraction of their own scale, while
@@ -1475,7 +1475,7 @@ fn synthetic_deepseek32_indexer_selection_is_locked() {
         d < 1e-4 * scale,
         "the synthetic deepseek32 logits moved (max|Δ| = {d:e}, logit rms {scale:e}) — the \
          lightning indexer selected a different key set. If that was intended, say why in \
-         docs/deepseek.md before re-blessing; do not re-bless to make this green.\n  got  = \
+         docs/models/deepseek.md before re-blessing; do not re-bless to make this green.\n  got  = \
          {got:?}\n  want = {GOLDEN:?}"
     );
 }

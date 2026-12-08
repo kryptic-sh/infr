@@ -1,5 +1,5 @@
 //! An on-disk cache of the CPU reference the tolerance gate scores against
-//! (`docs/plan/17-reference-cache.md`, `docs/gpu-tolerance.md`).
+//! (`docs/plan/17-reference-cache.md`, `docs/testing/gpu-tolerance.md`).
 //!
 //! The CPU reference is bit-identical across systems, tiers and thread counts, so one commit's
 //! reference is the same for every GPU, lane width and tuning mode that is held to it. This

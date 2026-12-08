@@ -3,7 +3,7 @@
 use anyhow::{anyhow, Result};
 
 /// The text `infr bench --workload text` feeds when no file is named: the frozen deep-context
-/// prompt of the GPU tolerance gate (`docs/gpu-tolerance.md`, "The prompt"), files of this
+/// prompt of the GPU tolerance gate (`docs/testing/gpu-tolerance.md`, "The prompt"), files of this
 /// repository joined in a fixed order. Real prose and code with no repetition, as a coding
 /// agent's context is, and frozen, so a figure measured on it stays comparable with a later one.
 pub const BENCH_TEXT_BUILTIN: &str = include_str!("../../../tests/fixtures/deep_context.txt");

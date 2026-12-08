@@ -4621,7 +4621,7 @@ fn copy_parity() {
     assert_parity(&g, &bound, dst, n, 0.0);
 }
 
-// ---- DiffusionGemma canvas denoise (Phase D — docs/diffusion-gemma.md, `AttnMask::Canvas`) ----
+// ---- DiffusionGemma canvas denoise (Phase D — docs/models/diffusion-gemma.md, `AttnMask::Canvas`) ----
 // Metal's blind implementation (attention_canvas*/attention_canvas32* in attention.metal, see
 // exec.rs's `canvas_lo` routing) checked against the CPU reference — the SAME numeric-parity
 // contract every other attention tier in this file gets. Unlike a bare "doesn't return
@@ -5540,7 +5540,7 @@ fn lightning_indexer_parity() {
     }
 }
 
-// ── DeepSeek V4 attention primitives (docs/deepseek.md § Stage 4) ─────────────────────────────
+// ── DeepSeek V4 attention primitives (docs/models/deepseek.md § Stage 4) ─────────────────────────────
 //
 // Metal-vs-CPU for the three ops slice 2 of stage 4 extended. The op-level references live with
 // the Vulkan probes (`infr-llama/tests/seam_op_parity.rs`); here the CPU interpreter — which those
@@ -6176,7 +6176,7 @@ fn hyper_connect_post_parity() {
     }
 }
 
-// ── DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE (docs/deepseek.md § Stage 4). ──
+// ── DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE (docs/models/deepseek.md § Stage 4). ──
 // CPU is the oracle, as everywhere in this file; the arithmetic itself is pinned against a
 // from-definition reference in infr-llama's `seam_op_parity.rs` (`swiglu_clamp_*`, `moe_hash_*`).
 

@@ -2,7 +2,7 @@
 //! compressor-state rows a ubatch reads, which cache rows it commits, and which persistent-state
 //! ring rows it overwrites. Ported from `dsv4_build_comp_plan` in llama.cpp's
 //! `src/llama-kv-cache-dsv4.cpp` (the pin `docs/plan/09-deepseek-v4-compressed.md` names), and
-//! specified in prose in `docs/deepseek.md`'s "The compressed-KV state machine" section — read
+//! specified in prose in `docs/models/deepseek.md`'s "The compressed-KV state machine" section — read
 //! that first, it names the traps this file guards against.
 //!
 //! This is a PURE function: no graph emission, no backend calls, no I/O. It only computes index
@@ -41,7 +41,7 @@ pub const DSV4_GATHER_SENTINEL: i32 = -1;
 
 /// The per-ubatch compressor-state recipe: which compressor-state rows this ubatch reads to
 /// build compressed rows, which cache rows it commits, and which persistent-state ring rows it
-/// overwrites. See `docs/deepseek.md`'s "The per-ubatch plan" for the derivation this mirrors.
+/// overwrites. See `docs/models/deepseek.md`'s "The per-ubatch plan" for the derivation this mirrors.
 ///
 /// **Real commits come first.** Every dummy commit (see [`build_dsv4_comp_plan`]) is appended
 /// after the loop over tokens has pushed every real one, in the write vectors and in each of the

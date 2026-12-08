@@ -566,7 +566,7 @@ fn resident_verdict_skips_only_what_starves_a_unified_host() {
 // its greedy text, captured with `INFR_BLESS=1` and read to confirm it is coherent and correct: any
 // op regression flips the hash. A GPU does not reproduce those bits, and its kernels are tunable
 // per device, so `gpu_tolerance.rs` holds a model with a row in the tolerance table to the CPU
-// reference instead (`docs/gpu-tolerance.md`): its logits within the row, its chained and replayed
+// reference instead (`docs/testing/gpu-tolerance.md`): its logits within the row, its chained and replayed
 // decode to its per-token one bit for bit, its greedy tokens to the reference's outside near
 // ties. The GPU-against-CPU tests in this file are the ones that page records as kept, each
 // with its reason (a model, a quantization or a KV format with no row, or a row Windows has not
@@ -682,7 +682,7 @@ fn gpu_seam_matches_cpu_qwen2() {
 // platform: the CPU's transcendental functions are `infr_core::math`'s, not the C runtime's, so
 // Windows and Linux compute the same bits (re-blessed 2026-11-17, identical natively on Windows
 // and under WSL; before that the last two cases had a Windows and a Linux hash).
-// Re-blessed 2026-11-18 for the int8 activation split (`docs/cpu-activations.md`): the France and ocean
+// Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): the France and ocean
 // cases changed wording ("I need to make sure I recall" became "Let me think. I know that"); identical
 // natively on Windows and under WSL.
 const QWEN3_GOLDEN: &[(&str, usize, u64)] = &[
@@ -1258,7 +1258,7 @@ fn gpu_seam_matches_cpu_qwen3_q8_0_i8coopmat() {
 /// argmax split (f16 GPU kernels vs f32 CPU) would show here as an early divergence; none of the
 /// covered models exhibit one on these prompts today, so keep the strict compare until it flakes.
 /// `gpu_tolerance.rs` holds the greedy tokens of every model with a row in the tolerance table to
-/// the same oracle outside near ties (`docs/gpu-tolerance.md`, "The greedy check"); the callers
+/// the same oracle outside near ties (`docs/testing/gpu-tolerance.md`, "The greedy check"); the callers
 /// here are the cases that page lists as kept.
 ///
 /// The oracle is the REFERENCE CPU backend (`CpuBackend::reference`: weights decoded to f32, f32
@@ -1985,7 +1985,7 @@ fn gpu_seam_bf16_matches_cpu() {
 // round (Q4_0), k-quants (Q2_K/Q4_K/Q5_K/Q6_K), high-bit (Q8_0), i-quant codebook (IQ4_XS), and float
 // (BF16). Each exercises a different dequant/dot path; the per-quant golden hash is locked.
 // Missing quants are skipped, except a row marked required (below). Refresh with `INFR_BLESS=1`.
-// Re-blessed 2026-11-18 for the int8 activation split (`docs/cpu-activations.md`): Q4_K_M changed
+// Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): Q4_K_M changed
 // with `QWEN3_GOLDEN`'s France case, identical natively on Windows and under WSL.
 // Every row re-checked 2026-11-19 with all eight files cached, identical natively on Windows and
 // under WSL: Q5_K_M, Q6_K and Q8_0 were stale (their files had not been cached at the earlier
@@ -2114,7 +2114,7 @@ fn llama32_1b() -> Option<PathBuf> {
 // Re-blessed the same day for `infr_core::math` (correctly rounded transcendentals in place of
 // the C runtime's): the knight story's text changed, the France case kept its hash; identical
 // natively on Windows and under WSL.
-// Re-blessed 2026-11-18 for the int8 activation split (`docs/cpu-activations.md`): the knight story's
+// Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): the knight story's
 // stated tone changed ("melancholic and thoughtful" became "melancholic but ultimately hopeful"); identical
 // natively on Windows and under WSL.
 const GEMMA3_GOLDEN: &[(&str, usize, u64)] = &[
@@ -2160,7 +2160,7 @@ fn smollm3_render(model: &infr_llama::SeamModel, prompt: &str) -> String {
 // Captured + verified coherent: "The capital of France is Paris. Paris is a city known for its rich
 // history, art, fashion, and cuisine. …", and an ocean paragraph ("The ocean is a vast and
 // mysterious world, teeming with life …"). Re-blessed 2026-11-18 for the int8 activation split
-// (`docs/cpu-activations.md`): the France case used to end the turn after "Paris."; the ocean case
+// (`docs/internals/cpu-activations.md`): the France case used to end the turn after "Paris."; the ocean case
 // kept its hash. Identical natively on Windows and under WSL.
 //
 // Against llama.cpp on the same prompt ids: the ocean case matches for all 32 tokens. The France
@@ -2345,7 +2345,7 @@ fn ernie4_5_tokenizes_as_llama_cpp() {
 // infr's greedy output compares with llama.cpp's is in the git history of docs/plan/02-ernie4-5.md. The rendered
 // prompt opens with the template's `<|begin_of_sentence|>` and no `<s>`, as the reference's
 // input does; llama.cpp adds an `<s>` for this file and answers differently (B166).
-// Re-blessed 2026-11-18 for the int8 activation split (`docs/cpu-activations.md`): the ocean case's
+// Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): the ocean case's
 // second line changed ("a vast, dynamic body of water" became "a vast, vast body of saltwater"); identical
 // natively on Windows and under WSL.
 const ERNIE4_5_GOLDEN: &[(&str, usize, u64)] = &[
@@ -2801,7 +2801,7 @@ fn qwen35_08b() -> Option<PathBuf> {
 // Captured + verified coherent (qwen35 / Qwen3-Next: gated-DeltaNet + gated full-attention): "The
 // capital of France is **Paris**. It is the largest city …", a knight story ("Elara … Aethelgard").
 // Renders with thinking ON (the infr-wide default; INFR_NO_THINK turns it off).
-// Re-blessed 2026-11-18 for the int8 activation split (`docs/cpu-activations.md`): the knight
+// Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): the knight
 // case's first line changed ("that could lead to" became "that leads to"); identical natively on
 // Windows and under WSL.
 const QWEN35_GOLDEN: &[(&str, usize, u64)] = &[
@@ -2835,12 +2835,12 @@ fn cpu_golden_qwen35() {
 // ─── qwen35 on the UNIFIED shared-transformer path ─────────────────────────────────
 //
 // `Config::from_gguf` accepts `arch == "qwen35"` and `seam`'s layer loop has a `MixerW::DeltaNet`
-// branch (see `docs/qwen35.md`) — so `SeamModel::load` on a qwen35 GGUF drives the SAME shared
+// branch (see `docs/models/qwen35.md`) — so `SeamModel::load` on a qwen35 GGUF drives the SAME shared
 // runner every other arch uses, and production routing (`infr run`/`serve`/`bench` in infr-cli)
 // sends qwen35 through this path unconditionally.
 
 /// qwen35's gated-DeltaNet recurrent state is an APPEND-ONLY summary — it can't rewind to an
-/// arbitrary shared prefix the way a real KV cache can (see docs/qwen35.md and the no-rewind rule
+/// arbitrary shared prefix the way a real KV cache can (see docs/models/qwen35.md and the no-rewind rule
 /// in `seam::generate_dense_backend`). On the unified Vulkan session (`vulkan_session` /
 /// `generate_vulkan_session`, the seam twin of `gpu_seam_kv_reuse_matches_fresh`):
 ///   (a) a prompt that EXACTLY EXTENDS the previous turn's fed sequence continues the recurrent
@@ -2916,7 +2916,7 @@ fn unified_qwen35_session_no_rewind() {
 
 // ─── MTP (multi-token prediction) speculative decoding — Phase 1 (issue #33) ────────────────
 //
-// See docs/mtp.md. Phase 1 only parses `{arch}.nextn_predict_layers` into `Config` (splitting the
+// See docs/models/mtp.md. Phase 1 only parses `{arch}.nextn_predict_layers` into `Config` (splitting the
 // GGUF's `block_count` into trunk + head) and loads/shape-checks the head's own tensors — no MTP
 // forward yet, so these tests validate LOADING + the `h`-tap primitive Phase 2 needs, not drafting.
 
@@ -2930,7 +2930,7 @@ fn qwen35_4b_mtp() -> Option<PathBuf> {
 /// a gated-DeltaNet layer and fail on missing `ssm_*` tensors — see `Config::n_layer_nextn`'s doc).
 /// `mtp::load_mtp_head` must then find every required head tensor and correctly report the three
 /// optional `nextn.*` fallback tensors ABSENT — this shipped GGUF's live path is 100% fallback to
-/// the main model's `token_embd`/`output`/`output_norm` (see `docs/mtp.md`'s confirmed dump).
+/// the main model's `token_embd`/`output`/`output_norm` (see `docs/models/mtp.md`'s confirmed dump).
 #[test]
 #[ignore = "needs Qwen3.5-4B-MTP in the HF cache"]
 fn mtp_gguf_loads() {
@@ -2976,7 +2976,7 @@ fn mtp_gguf_loads() {
         head.shared_head_norm.as_ref().map(|t| &t.shape)
     );
 
-    // Confirmed dump (docs/mtp.md): the shipped GGUF omits `embed_tokens`/`shared_head_head` (so
+    // Confirmed dump (docs/models/mtp.md): the shipped GGUF omits `embed_tokens`/`shared_head_head` (so
     // those fall back to the main model's `token_embd`/tied lm_head) but DOES ship its own
     // `shared_head_norm` (unlike the other two, this one is NOT a fallback in this GGUF).
     assert!(head.embed_tokens.is_none(), "confirmed absent in this GGUF");
@@ -2986,7 +2986,7 @@ fn mtp_gguf_loads() {
     );
     assert!(
         head.shared_head_norm.is_some(),
-        "confirmed PRESENT in this GGUF (docs/mtp.md)"
+        "confirmed PRESENT in this GGUF (docs/models/mtp.md)"
     );
 }
 
@@ -3086,13 +3086,13 @@ fn h_tap_matches_lm_head() {
 
 // ─── MTP Phase 2: the head forward + the draft loop (issue #33) ─────────────────────────────
 //
-// See docs/mtp.md. Phase 2 builds the head's own 1-layer forward + the catch_up/draft driver
+// See docs/models/mtp.md. Phase 2 builds the head's own 1-layer forward + the catch_up/draft driver
 // primitives (`crate::mtp`) — these tests drive the ACTUAL 4B MTP GGUF's head, not just load it.
 
 /// Prime a fresh [`infr_llama::mtp::MtpHeadSession`] over `prompt_tokens`: prefill the TRUNK on the
 /// CPU backend (capturing `h` for every prompt row via the Phase-1 VERIFY tap), then `catch_up` the
 /// head over the whole prompt in one call. Returns the session plus `(last_token, pending_h)` —
-/// `draft`'s starting point (`docs/mtp.md`'s `process()`/`pending_h` handoff).
+/// `draft`'s starting point (`docs/models/mtp.md`'s `process()`/`pending_h` handoff).
 fn prime_head<'a>(
     model: &'a infr_llama::SeamModel,
     head: &infr_llama::mtp::MtpHeadWeights,
@@ -3118,7 +3118,7 @@ fn prime_head<'a>(
     )
     .expect("MtpHeadSession::new_cpu");
 
-    // docs/mtp.md's process(): the head decodes the SAME tokens with `h` shifted right by one
+    // docs/models/mtp.md's process(): the head decodes the SAME tokens with `h` shifted right by one
     // (`embd[i] = h_tgt[i-1]`); row 0 has no predecessor in a fresh session, so it's paired with a
     // zero `pending_h` (`speculative.cpp`'s `pending_h` starts zero-initialized — see
     // `common_speculative_impl_draft_mtp`'s ctor, `pending_h.assign(n_seq, vector<float>(n_embd,
@@ -3136,7 +3136,7 @@ fn prime_head<'a>(
 
 /// The head forward, end to end, on the real 4B MTP GGUF: prefill a short prompt on the TRUNK
 /// (capturing `h` via the Phase-1 tap), `catch_up` the head over it, then `draft` 6 tokens
-/// (`--spec-draft-n-max 6`, matching `docs/mtp.md`'s oracle run). Asserts every logits row is
+/// (`--spec-draft-n-max 6`, matching `docs/models/mtp.md`'s oracle run). Asserts every logits row is
 /// finite (no NaN/Inf — the eh_proj concat layout is exactly the kind of bug that would show up as
 /// garbage here) and prints the drafted ids + top-1 probabilities.
 #[test]
@@ -3321,7 +3321,7 @@ fn mtp_draft_chain_matches_per_step() {
     }
 }
 
-/// Oracle-invariant fallback (`docs/mtp.md`'s validation ladder — capturing the oracle's OWN
+/// Oracle-invariant fallback (`docs/models/mtp.md`'s validation ladder — capturing the oracle's OWN
 /// verbose drafted-token trace proved impractical: llama.cpp's `SPC_DBG`/`SPC_TRC` macros gate on
 /// `common_log`'s verbosity, not a dedicated spec-debug env var, and piping a live CPU generation's
 /// stderr for a handful of draft steps is a lot of process-control machinery for what this simpler
@@ -3329,7 +3329,7 @@ fn mtp_draft_chain_matches_per_step() {
 /// measure how often the trunk's argmax agrees with what the head drafted — the PER-STEP acceptance
 /// probability `alpha` a real spec-verify pass would see (stops at the first mismatch, like a real
 /// verify). For `n_max=6` and i.i.d. per-step acceptance `alpha`, expected tokens/cycle is `(1 -
-/// alpha^7) / (1 - alpha)`; solving that for the oracle's captured 2.0x (`docs/mtp.md`) gives
+/// alpha^7) / (1 - alpha)`; solving that for the oracle's captured 2.0x (`docs/models/mtp.md`) gives
 /// `alpha ≈ 0.5`, not a flat 60-80% — this test reports the measured per-prompt rate (averaged over
 /// a couple of short prompts to dilute single-prompt noise) against that ~0.5 reference rather than
 /// hard-gating on a specific number (still a coarse sanity check, not a benchmark).
@@ -3420,13 +3420,13 @@ fn mtp_head_trunk_acceptance_rate() {
 
 // ─── MTP Phase 3: the self-speculative generation loop (issue #33) ──────────────────────────────
 //
-// See docs/mtp.md. Phase 3 wires the head into a full generation loop (`crate::mtp::
+// See docs/models/mtp.md. Phase 3 wires the head into a full generation loop (`crate::mtp::
 // generate_mtp_spec_vulkan`) on the production Vulkan seam — these tests drive THAT loop, not the
 // head primitives directly (Phase 2's tests above already cover those in isolation).
 
 /// **The Phase 3 hard bar**: self-speculative MTP decoding must be output-IDENTICAL to plain
 /// target-only greedy decoding on the SAME (real, production) Vulkan seam — the spec ≡
-/// target-greedy invariant `docs/mtp.md`'s own oracle run holds ("byte-identical output"). No
+/// target-greedy invariant `docs/models/mtp.md`'s own oracle run holds ("byte-identical output"). No
 /// tolerance, no golden hash — a real string equality on a real generation. If this fails, the
 /// accept/commit/KV logic is wrong (see `crate::mtp::generate_mtp_spec_vulkan`'s doc on the
 /// KV-overwrite/no-rewind semantics it relies on) — debug that, don't relax this assertion.
@@ -3524,7 +3524,7 @@ fn lfm3_17b_f16() -> Option<PathBuf> {
 // Captured + verified coherent; both render with thinking on (the template's default), so the
 // text is the model's reasoning. How infr's output compares with llama.cpp's is in
 // the git history of docs/plan/03-lfm3.md.
-// Re-blessed 2026-11-18 for the int8 activation split (`docs/cpu-activations.md`): both cases' reasoning
+// Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): both cases' reasoning
 // changed wording from the first clause, same answers; identical
 // natively on Windows and under WSL.
 const LFM3_GOLDEN: &[(&str, usize, u64)] = &[
@@ -3657,7 +3657,7 @@ fn qwen3moe_30b() -> Option<PathBuf> {
 // capital of France is\". I need to provide the correct answer.") — re-blessed for the
 // attention-SIMD reassociation (numerics policy: match-or-beat llama.cpp CPU precision).
 // Since `infr_core::math` (2026-11-17) Windows and Linux give the same text, the one Windows
-// gave before. Re-blessed 2026-11-18 for the int8 activation split (`docs/cpu-activations.md`):
+// gave before. Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`):
 // the quoted question now ends in "is..." where it ended in "is"; identical natively on Windows
 // and under WSL. Re-blessed the same day when one-row `Op::MoeFfn` (every decode step) moved
 // onto the int8 expert kernels: the text forks after "is...\"", which is now followed by "and then
@@ -4453,7 +4453,7 @@ fn cpu_golden_gemma4_e2b() {
 // expert on EVERY layer) ──────────────────────────────────────────────────────────────────────
 //
 // `general.architecture == "qwen35moe"` — the routed-expert sibling of dense `qwen35` (see
-// `docs/qwen35.md` + `arch::QWEN35_MOE`'s doc). 256 experts / 8 used / 512-wide, plus a
+// `docs/models/qwen35.md` + `arch::QWEN35_MOE`'s doc). 256 experts / 8 used / 512-wide, plus a
 // Qwen2-MoE-style shared expert (`ffn_*_shexp`, sigmoid-gated via `ffn_gate_inp_shexp`) — both on
 // EVERY layer (DeltaNet and full-attention alike, confirmed against the actual GGUF tensor list
 // and llama.cpp's `qwen35moe.cpp::build_layer_ffn`). UD-Q4_K_M chosen over the smaller UD-IQ*
@@ -4730,7 +4730,7 @@ fn gemma4_12b() -> Option<PathBuf> {
 // Phase 1 scope only: Config + weight loading + a CAUSAL PROMPT PREFILL through the unified
 // runner (dual FFN — dense GeGLU ∥ 128-expert MoE with a fused gate_up_exps + per-expert down
 // scale, encoder-scalar per-layer output, heterogeneous per-layer attn dims). No canvas/denoise —
-// see docs/diffusion-gemma.md. 26B-A4B Q4_K_M is large (16 GB); a CPU prefill of ~16 tokens takes
+// see docs/models/diffusion-gemma.md. 26B-A4B Q4_K_M is large (16 GB); a CPU prefill of ~16 tokens takes
 // on the order of a minute.
 
 fn diffusion_gemma_model() -> Option<PathBuf> {
@@ -4861,7 +4861,7 @@ fn gpu_seam_matches_cpu_diffusion_gemma() {
 //
 // One bidirectional forward over the C canvas rows, reusing the prompt KV Phase 1's causal
 // prefill already wrote (encoder scalars, rows 0..P) — decoder scalars, the `AttnMask::Canvas`
-// bidirectional mask, and (optionally) self-conditioning. See docs/diffusion-gemma.md.
+// bidirectional mask, and (optionally) self-conditioning. See docs/models/diffusion-gemma.md.
 
 /// CPU-only: prefill a short prompt, then ONE denoise forward over an all-mask canvas
 /// (`sc_logits=None`, matching the reference's step-0 zero-SC gate). Also proves the WriteKv
@@ -5005,7 +5005,7 @@ fn gpu_seam_matches_cpu_diffusion_gemma_denoise() {
         .expect("vulkan session");
     vk_session.prefill(&model, &tokens).expect("vulkan prefill");
     let t1 = std::time::Instant::now();
-    // `u: None` opts out of the perf-slice-3 GPU reducer (docs/diffusion-gemma.md) — this test
+    // `u: None` opts out of the perf-slice-3 GPU reducer (docs/models/diffusion-gemma.md) — this test
     // wants the FULL `[canvas_len, vocab]` array back for its row-by-row cosine comparison below,
     // not just the reduced {argmax, entropy, sampled}.
     let gpu_outcome = vk_session
@@ -5166,7 +5166,7 @@ fn gpu_diffusion_gemma_denoise_replay_matches_static() {
 //
 // The full block-diffusion decode (`infr_llama::diffusion::diffusion_generate`) driven on the
 // Vulkan session, for the same chat-templated prompt the oracle (`llama-diffusion-cli`) was run
-// on (see docs/diffusion-gemma.md's "Oracle reference outputs"). NOT a token-identical check (a
+// on (see docs/models/diffusion-gemma.md's "Oracle reference outputs"). NOT a token-identical check (a
 // 128-expert top-8 MoE model's CPU-vs-Vulkan routing legitimately diverges — the same class of
 // divergence `gpu_seam_matches_cpu_diffusion_gemma[_denoise]` above already calibrate against);
 // this asserts the DECODED TEXT is coherent (contains "Paris") and prints both texts + step/block
@@ -5235,7 +5235,7 @@ fn diffusion_gemma_decode_matches_oracle() {
     );
     println!("infr   text: {text:?}");
     // Oracle reference (CPU, `-p \"What is the capital of France?\" -n 64 -s 42 --temp 0`, captured
-    // 2026-07-05 — see docs/diffusion-gemma.md): 10 EB steps, 1 block, thinking span then "The
+    // 2026-07-05 — see docs/models/diffusion-gemma.md): 10 EB steps, 1 block, thinking span then "The
     // capital of France is Paris."
     println!(
         "oracle text: \"<|channel>thought\\nThe user is asking for the capital of France.\\n    \
@@ -5789,7 +5789,7 @@ fn deepseek_v1_7b() -> Option<PathBuf> {
     // `general.architecture = "llama"` — TheBloke's does, so it loads and generates fine while
     // testing none of the `deepseek` path. This file carries the arch string, 64 experts, 2
     // shared and 1 dense-lead layer, so it also exercises the `n_expert_shared > 1` shared-expert
-    // width that docs/deepseek.md open question 4 flags as unverified.
+    // width that docs/models/deepseek.md open question 4 flags as unverified.
     find_gguf(
         "mradermacher--deepseek-moe-16b-chat-GGUF",
         "deepseek-moe-16b-chat.Q4_K_M.gguf",
@@ -6225,7 +6225,7 @@ fn read_llama_debug_dump(bin: &std::path::Path) -> (Vec<u32>, Vec<f32>) {
 ///
 /// Scored on mutual top-5 containment plus a cosine over the SOFTMAX PROBABILITIES — not on token
 /// equality (a quantized near-tie flips the argmax), and above all not on the raw logits. The raw
-/// cosine is still reported, for continuity with docs/deepseek.md, but it is nearly worthless as a
+/// cosine is still reported, for continuity with docs/models/deepseek.md, but it is nearly worthless as a
 /// check: it is dominated by the per-token bias every row of a given model shares, so it stays
 /// high for rows that have nothing to do with each other. Every row below was measured on this
 /// box:
@@ -6238,7 +6238,7 @@ fn read_llama_debug_dump(bin: &std::path::Path) -> (Vec<u32>, Vec<f32>) {
 /// | V3.2 Q2_K after "…France is Paris." (dead heat) |        0.9950 |             0.8586 |
 ///
 /// Two things are baked into the floor. 0.851 for two UNRELATED rows is inside the ~0.79–0.91
-/// range docs/deepseek.md records as deepseek2 agreement, so the raw cosine cannot be the check.
+/// range docs/models/deepseek.md records as deepseek2 agreement, so the raw cosine cannot be the check.
 /// And the last row is a real three-way tie the two engines AGREE on — same top-3 set, spread
 /// ~0.3 logits — where the argmax still flips, and it drags the probability cosine to 0.859. So
 /// the floor sits below that legitimate value while staying far above the 0.016 of an unrelated
@@ -6249,7 +6249,7 @@ fn read_llama_debug_dump(bin: &std::path::Path) -> (Vec<u32>, Vec<f32>) {
 /// ids and prints them. That is the GREEDY half of the same oracle — the text to hold beside
 /// `llama-cli -m <gguf> -p <prompt> -n N --temp 0 -st -no-cnv`, which starts from exactly those
 /// ids. It prints rather than asserts because llama.cpp's continuation is not a value this test
-/// can hold: it is the other engine's output, and it belongs in docs/deepseek.md next to the run
+/// can hold: it is the other engine's output, and it belongs in docs/models/deepseek.md next to the run
 /// that produced it.
 #[test]
 #[ignore = "needs INFR_LLAMA_DUMP and INFR_LLAMA_DUMP_MODEL (a llama.cpp logits dump and its GGUF)"]

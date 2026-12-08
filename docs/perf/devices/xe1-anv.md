@@ -212,8 +212,9 @@ others.
 The MX550's table is on
 [its page](mx550.md#2026-12-07-math-microbenchmarks-63bc16f1).
 
-`infr_core::math` against std ([docs/math.md](../../math.md)) on this machine's
-CPU, an i7-1355U (2 P-cores, 8 E-cores, one thread, not pinned), Linux 7.3.7,
+`infr_core::math` against std
+([docs/internals/math.md](../../internals/math.md)) on this machine's CPU, an
+i7-1355U (2 P-cores, 8 E-cores, one thread, not pinned), Linux 7.3.7,
 compiled-in features `sse4.2 avx avx2 fma`, slice tiers `baseline` and `avx2`,
 `cargo nextest run -p infr-core --release --locked --run-ignored all --no-capture -E 'test(=measure_math_against_std)'`,
 with the test's default size (65536 inputs per case, 15 timed reps per arm after

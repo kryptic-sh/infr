@@ -754,9 +754,9 @@ Only where the simulator shows a gap to Belady worth closing:
 - **Tier-coordinated placement for MoE:** each tier caches by the same policy,
   and the DRAM tier sees only VRAM's misses, so it holds the experts most
   recently missed rather than a mirror of VRAM's hot set
-  (`disk-streaming-plan.md` §3.6 says what that costs). Exclusive placement
-  would make DRAM hold the next-hottest set instead (B36 lists it as unbuilt).
-  Simulate the two-tier miss counts before building.
+  (`docs/internals/disk-streaming.md` §3.6 says what that costs). Exclusive
+  placement would make DRAM hold the next-hottest set instead (B36 lists it as
+  unbuilt). Simulate the two-tier miss counts before building.
 - **Dense stays as it is:** `schedule`'s stable prefix is within
   `(n_slots − 1)/(n_blocks − 1)` misses per pass of Belady in steady state (0.5–
   5.8% of misses on the recorded dense pools), and the planned partition
@@ -771,8 +771,8 @@ Read in step 1, measured before changing:
   (`ring_bytes` documents the stall), and whether misses within a batch are
   uploaded together.
 - Lock scope: `DensePagerSession::stage` copies under the session mutex
-  (`disk-streaming-plan.md` §1.1). A pager that is cheap per touch still
-  serialises `serve --parallel` behind that lock.
+  (`docs/internals/disk-streaming.md` §1.1). A pager that is cheap per touch
+  still serialises `serve --parallel` behind that lock.
 
 ### 5. Paged decode without per-token recording or per-layer drains
 

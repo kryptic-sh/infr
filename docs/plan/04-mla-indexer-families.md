@@ -35,9 +35,9 @@ column is what those names imply and nothing more.
 
 ## What makes this tractable
 
-- The synthetic-model harness (`docs/synthetic-models.md`) exists because the
-  DeepSeek files were too large to develop against; the same approach covers
-  these.
+- The synthetic-model harness (`docs/testing/synthetic-models.md`) exists
+  because the DeepSeek files were too large to develop against; the same
+  approach covers these.
 - These are large models. With streaming (phase 05) they run on this hardware at
   whatever the physics allow, which is the reason phases 04 and 05 are worth
   doing together.

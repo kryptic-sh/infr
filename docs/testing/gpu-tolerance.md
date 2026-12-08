@@ -1,10 +1,10 @@
 # GPU logits within tolerance of the CPU reference
 
 The CPU backend gives the same bits on every system, tier, thread count and
-prefill chunk height ([plan 11](plan/11-cpu-bit-identical.md)), so it is the one
-reference every GPU is held to. GPU kernels do not reproduce its bits, and
-become tunable per device ([plan 10](plan/10-tunable-kernels.md)), so the check
-is a tolerance. This page says how the comparison is made, what it can and
+prefill chunk height ([plan 11](../plan/11-cpu-bit-identical.md)), so it is the
+one reference every GPU is held to. GPU kernels do not reproduce its bits, and
+become tunable per device ([plan 10](../plan/10-tunable-kernels.md)), so the
+check is a tolerance. This page says how the comparison is made, what it can and
 cannot see, and where the tolerances came from. The values themselves live in
 one place, `infr_llama::tolerance::table::TABLE`
 (`crates/infr-llama/src/tolerance/table.rs`); this page does not repeat them.
@@ -401,8 +401,8 @@ bug, are 265 to 630 times over the emulated bound; the gate's own logit
 deviation scores each inside a stand-in for a table row built by the rule above
 (worst clean value times 1.5). The figures, and what the emulation does not
 reproduce (the order of each dot's sum; a flipped quantizer code, which the
-other formats' whole-model distances show), are in `docs/cpu-activations.md`,
-"The emulated reference of production".
+other formats' whole-model distances show), are in
+`docs/internals/cpu-activations.md`, "The emulated reference of production".
 
 **In the gate** (plan 23 S3d; a report, not a check). `gate::check_cached` (so
 the `gpu_seam_tolerance_*` tests and `infr tune check`) sets
@@ -1806,12 +1806,12 @@ Every test ends as a pass, a fail or a printed `skip:` line, never a hang:
   every int8 kernel off that head is one vocabulary-wide dispatch of about 25 ms
   per chunk row there (3.26 s at the default 128-row chunk), and one submit of
   more than about 2 s is what Windows resets
-  ([plan 12](plan/12-low-capability-vulkan.md) sections 0c and 0d). The backend
-  now cuts such a dispatch into ranges of its grid, each in a submit of its own
-  and bit-identical to the whole (`submit.budget_ms`, plan 12 S2), so the head
-  runs as it is. Until 2026-11-22 those runs scored the prefill on each chunk's
-  last row only, under a submit cap of 4: a harness workaround, removed with no
-  table row changed.
+  ([plan 12](../plan/12-low-capability-vulkan.md) sections 0c and 0d). The
+  backend now cuts such a dispatch into ranges of its grid, each in a submit of
+  its own and bit-identical to the whole (`submit.budget_ms`, plan 12 S2), so
+  the head runs as it is. Until 2026-11-22 those runs scored the prefill on each
+  chunk's last row only, under a submit cap of 4: a harness workaround, removed
+  with no table row changed.
 
 These tests are one part of the **GPU gate**, the ignored GPU tests run on each
 device before a slice lands. Its filter was kept in the scripts of whoever ran
@@ -2073,7 +2073,7 @@ list is typed by hand (B207).
 
 The CPU reference is the same for every GPU, configuration and tuning mode of
 one commit, so the gate keeps it on disk and computes it once per build rather
-than once per run ([plan 17](plan/17-reference-cache.md)). The cache is
+than once per run ([plan 17](../plan/17-reference-cache.md)). The cache is
 `infr_llama::tolerance::oracle`; the gate reads it through `gate::check_cached`,
 whose reference is built by `Reference::cached`. Only the `gpu_seam_tolerance_*`
 cases that call `forced::gate` go through it.
@@ -2843,10 +2843,10 @@ What the numbers say:
   XTX and 3.9e-2 on the integrated GPU (position 0 worst on every prompt, both
   GPUs), three times the CPU production's 1.1e-2; with the routed experts float
   (`gpu-ub32-moe-float`), 1.8e-5 and 1.2e-3. Two candidate causes, neither
-  tried: the massive-activation case `docs/cpu-activations.md` fixed on the CPU
-  with the outlier split, here in the GPU's `quant_q8` (one scale per 32
-  activations, `amax/127`, no split); and `quant_q8.comp` storing each block's
-  scale and sum (`dact`, `sact`) as f16.
+  tried: the massive-activation case `docs/internals/cpu-activations.md` fixed
+  on the CPU with the outlier split, here in the GPU's `quant_q8` (one scale per
+  32 activations, `amax/127`, no split); and `quant_q8.comp` storing each
+  block's scale and sum (`dact`, `sact`) as f16.
 - **Unforced, a router near tie goes either way even on the Float path**, and
   every later router and row inherits it: Float runs select differently at 49 to
   377 selections and score a worst KL of 2.7e-3 to 5.0e-2 (Qwen3-30B-A3B on
@@ -3869,4 +3869,4 @@ separated out.
   paged MoE models (a forced run of one is refused), quantized KV caches below 8
   bits, and what the greedy check leaves of the chained and the replayed decode
   (the chained sampler, other chain lengths, Windows): see B207 in
-  [`backlog.md`](backlog.md).
+  [`backlog.md`](../backlog.md).

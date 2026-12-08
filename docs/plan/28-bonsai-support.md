@@ -80,7 +80,7 @@ blocks.
      the transform as `Op::Hadamard`. The gate passes on the RX 7900 XTX with
      the reference cache `refresh` and on the iGPU with it `on`, and a planted
      sign flip in the GPU upload fails every configuration.
-     `docs/gpu-tolerance.md`, "The table", has the figures.
+     `docs/testing/gpu-tolerance.md`, "The table", has the figures.
    - The gate's greedy check had refused a recurrent model's chained generation
      that ends on an end token (the step after it resumes from the
      prefill-boundary snapshot by design), so on the RX 7900 XTX it failed this

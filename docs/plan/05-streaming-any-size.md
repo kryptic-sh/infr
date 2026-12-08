@@ -6,9 +6,9 @@ streaming the rest. Slow is acceptable where the physics say so, and the banner
 says how slow before the wait. "Cannot load" is not acceptable.
 
 The design, the measurements and what shipped are in
-[`../disk-streaming-plan.md`](../disk-streaming-plan.md) (phases 0 to 3, the
-concurrent reader, the admission rule, auto-sizing); open residue is in
-`backlog.md` B35 and B36. This file is the list of what still stands between
+[`docs/internals/disk-streaming.md`](../internals/disk-streaming.md) (phases 0
+to 3, the concurrent reader, the admission rule, auto-sizing); open residue is
+in `backlog.md` B35 and B36. This file is the list of what still stands between
 that and the goal, in build order. Each item names where the gap was read; an
 item marked **to confirm** was taken from a doc and not re-read in code on
 2026-11-13.
@@ -49,8 +49,9 @@ These are the ones that break the goal outright, so they come first.
    model that needs two GPUs and still does not fit has no path. Last in this
    group: it needs a per-device budget story and MTP is parked.
 6. **Metal has no pager.** Phase 4 of the design, blocked on a decision
-   (`disk-streaming-plan.md` §7 item 4): no Apple hardware is available, so it
-   could only be written unverified. Not started until that is decided.
+   (`docs/internals/disk-streaming.md` §7 item 4): no Apple hardware is
+   available, so it could only be written unverified. Not started until that is
+   decided.
 7. **The KV cache must also fit.** `INFR_KV_OVERFLOW` spills KV to host; what
    happens when KV plus the activation reserve exceed VRAM on a small card at a
    long context was not read. **To confirm**, and add to the placement ladder if
@@ -58,7 +59,7 @@ These are the ones that break the goal outright, so they come first.
 
 ## B. Unified memory, which can now be verified
 
-`disk-streaming-plan.md` §4.0 says the two-tier unified shape (disk →
+`docs/internals/disk-streaming.md` §4.0 says the two-tier unified shape (disk →
 GPU-visible RAM, `HostPager::stream_only`) was never run on unified hardware.
 The Windows dev box's integrated GPU is one. In order:
 

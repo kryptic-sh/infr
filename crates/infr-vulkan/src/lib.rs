@@ -7468,7 +7468,7 @@ impl Backend for VulkanBackend {
         true
     }
 
-    /// DiffusionGemma perf slice 3 (docs/diffusion-gemma.md): one eager dispatch of
+    /// DiffusionGemma perf slice 3 (docs/models/diffusion-gemma.md): one eager dispatch of
     /// `dg_eb_sample` + a synchronous wait (`Recorder::finish`) — this isn't part of a cached
     /// [`Plan`], it runs once per denoise step right after that step's forward `execute()`, on
     /// the same `logits` buffer the forward just wrote (still GPU-resident).

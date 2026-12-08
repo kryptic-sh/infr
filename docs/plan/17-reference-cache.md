@@ -10,10 +10,11 @@ it speeds our own work and every contributor's.
 Slice 1 is built: the cache (`infr_llama::tolerance::oracle`), the gate wiring
 (`gate::check_cached`, `Reference::cached`) and the timing line. How it works,
 how to run and clear it, and what it never serves are in
-[`docs/gpu-tolerance.md`](../gpu-tolerance.md), "The reference cache"; the
-cleanup rules and the key are in the module's own doc. Figures marked **guess**
-are guesses. The one measured split: on ERNIE-21B-A3B the reference took 3.9 to
-10.5 s a prompt against 1.1 to 3.2 s for each GPU configuration.
+[`docs/testing/gpu-tolerance.md`](../testing/gpu-tolerance.md), "The reference
+cache"; the cleanup rules and the key are in the module's own doc. Figures
+marked **guess** are guesses. The one measured split: on ERNIE-21B-A3B the
+reference took 3.9 to 10.5 s a prompt against 1.1 to 3.2 s for each GPU
+configuration.
 
 Choices slice 1 made that the next slices inherit:
 

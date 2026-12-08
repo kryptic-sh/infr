@@ -25,9 +25,9 @@ Why it is non-negotiable:
   "regression" measured next to other device work is an artifact, not a finding.
 - **The GPU can wedge.** On UMA/integrated parts two big models running at once
   exhaust GTT and wedge the device; a job killed mid-submit leaves an unkillable
-  D-state task holding the GPU until reboot (see `docs/igpu.md`). Serial,
-  patient device use is also a stability requirement, not only a measurement
-  one.
+  D-state task holding the GPU until reboot (see `docs/backends/igpu.md`).
+  Serial, patient device use is also a stability requirement, not only a
+  measurement one.
 
 The rules that follow from it:
 
@@ -51,8 +51,8 @@ The rules that follow from it:
 5. **Never `timeout`/SIGTERM a GPU job mid-submit.** On some devices (integrated
    AMD especially) a kill during a submit leaves an unkillable D-state task in
    `dma_fence_wait` holding the GPU, dropped from enumeration until reboot
-   (`docs/igpu.md`). Give device runs a generous `timeout` and never wrap them
-   in a tool call that can time out first.
+   (`docs/backends/igpu.md`). Give device runs a generous `timeout` and never
+   wrap them in a tool call that can time out first.
 6. **Cool down between manual bench runs.** 60s+ between back-to-back
    `infr bench` A/B runs so the GPU returns to idle temperature — a hot GPU
    depresses the next run 2-8%, enough to reverse a winning variant.
@@ -153,7 +153,7 @@ Rules that exist because we got burned:
 - **DiffusionGemma sweeps differently.** `arch=diffusion-gemma` has no upstream
   `llama-bench` support, so its sweep row comes from the reference fork's
   `llama-diffusion-cli` instead (see the README's Compare section and
-  `docs/diffusion-gemma.md`) and prints `dg-step`/`dg-e2e` instead of
+  `docs/models/diffusion-gemma.md`) and prints `dg-step`/`dg-e2e` instead of
   pp512/tg128/tg64@d/mtp128. Only `dg-step` (in-step-parallel throughput) feeds
   the ranked "BIGGEST GAPS" summary — `dg-e2e` is informational because the two
   implementations' entropy-bound samplers run different step counts for the same

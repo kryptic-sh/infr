@@ -11,7 +11,7 @@ Nothing else may depend on `libc` or on the `windows` crate.
 That is enforced, not asked for: `crates/infr-plat/tests/platform_seam.rs` reads
 every crate's manifest and fails on a new edge, naming the crate. There is one
 allow-listed exception, `infr-vulkan`, with its reason in the list — see B69 in
-[backlog.md](backlog.md).
+[backlog.md](../backlog.md).
 
 New platform work goes in a module here, with an arm per platform and a test
 that runs on the dev box. The crate is a **leaf**: it depends on no other

@@ -25,6 +25,7 @@ GPU seam test.
 | 29    | [Image input: one pipeline, a family per projector](29-image-input.md) (Gemma 4 first, then the Qwen line)       | not started                                                                                                                                                                                |
 | 30    | [Image generation: diffusion pipelines and models that emit images](30-image-generation.md) (Bonsai Image first) | not started                                                                                                                                                                                |
 | 31    | [Model formats beyond GGUF](31-model-formats.md) (safetensors, FP8, MLX, EXL3)                                   | S1 (safetensors, `qwen3`), S2a (`qwen2`, pull), S2b (transforms, `lfm3`), S7a (EXL3 oracle), S7b (reading the format, CPU dequant), S7c (CPU end to end) done; S7d (Vulkan) next, queue #6 |
+| 33    | [Qwen 3.8 support](33-qwen38-support.md) (dense 27B on `qwen35`, 2.4T on `qwen35moe`, Flash-Next `qwen4exp`)     | not started: Stage A verification not run; Stage B blocked on hardware; Stage C after plan 09                                                                                              |
 
 ## Streaming and paging
 
@@ -72,6 +73,12 @@ reference to judge tuned values against.
 | 13    | [Replace the caps, refusals and open decisions with implementations](13-caps-refusals-and-decisions.md) | S1 to S5 and S9 done, S11 block-IO items (B35, B30) done; S6 to S8, S10 and the rest of S11 not started                                                                                                      |
 | 14    | Expert placement that recovers                                                                          | done 2026-12-02, plan closed 2026-12-08: a paged run promotes layers back into VRAM and drops the pager when all are resident, so decode replay returns; what it left is in `docs/backlog.md` B-PP-SLOW-RUNS |
 | 15    | [KV cache tiers: our own disk store](15-kv-disk-store.md)                                               | R0 done; the rest not started                                                                                                                                                                                |
+
+## Other
+
+| Phase | What                       | Status      |
+| ----- | -------------------------- | ----------- |
+| 34    | [Training](34-training.md) | not started |
 
 ## Notes on the model phases
 

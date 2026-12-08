@@ -23,7 +23,7 @@
 //! from a rounding boundary is NOT proven: there are `2^64` input pairs and no published bound
 //! for binary32 `pow` that this code relies on. It is tested: the known-answer table (hard and
 //! exact cases from mpmath, and RoPE's `theta^(-2p/d)` for the bases models use) and a
-//! dense-grid hash. docs/math.md records the gap.
+//! dense-grid hash. docs/internals/math.md records the gap.
 
 use super::dd::{dd_to_f32, exp2i, next_down, next_up, round_if_clear};
 use super::exp::{exp_dd_fast, exp_from_parts, exp_parts_dd};

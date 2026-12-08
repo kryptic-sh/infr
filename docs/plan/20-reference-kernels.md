@@ -8,10 +8,10 @@ the GPUs that have already been tested) into the tuning table."
 Today the opposite holds. A GPU that matches no tuning row gets the fastest
 kernels its capabilities allow: int8 activations wherever the packed dot exists,
 and f16 cooperative-matrix GEMMs and attention wherever the unit is enumerated.
-Those are the Int8 and Float classes of `docs/gpu-tolerance.md`, both known to
-sit far from the CPU reference (gemma-3's Int8 row reaches a worst KL of 0.52,
-its Float row 2.1e-2 against 1.8e-3 with the cooperative-matrix tier off), and
-both were held to the tolerance gate only on the hardware in §3.1.
+Those are the Int8 and Float classes of `docs/testing/gpu-tolerance.md`, both
+known to sit far from the CPU reference (gemma-3's Int8 row reaches a worst KL
+of 0.52, its Float row 2.1e-2 against 1.8e-3 with the cooperative-matrix tier
+off), and both were held to the tolerance gate only on the hardware in §3.1.
 
 This plan makes three changes:
 
@@ -311,8 +311,9 @@ constants, `attn_nc_fa.pv_unroll8`, `attn_nc_fa.gqa_heads`).
 
 ## 4. Cost and risk
 
-**Expected speed**, from the "int8 off" columns of `docs/gpu-tolerance.md`, "Two
-int8 codes per activation" (AMD Windows driver, coopmat masked or absent):
+**Expected speed**, from the "int8 off" columns of
+`docs/testing/gpu-tolerance.md`, "Two int8 codes per activation" (AMD Windows
+driver, coopmat masked or absent):
 
 | Device                   | Model             | pp512 today → int8 off | tg128 today → int8 off |
 | ------------------------ | ----------------- | ---------------------- | ---------------------- |
@@ -350,7 +351,7 @@ on any device; after S6 a tested device changes only where a user setting asks.
 
 | #   | Slice                                                                                                                                                                                                                                | Verification                                                                                                                                  |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| S2  | `reference_ranking.rs`: f64 host references and every candidate per op (§1.1 to §1.6); figures in `docs/gpu-tolerance.md`, "The reference kernels", per device and driver                                                            | each test seen to fail against a planted worse kernel; run on both GPUs under both AMD drivers and on Intel                                   |
+| S2  | `reference_ranking.rs`: f64 host references and every candidate per op (§1.1 to §1.6); figures in `docs/testing/gpu-tolerance.md`, "The reference kernels", per device and driver                                                    | each test seen to fail against a planted worse kernel; run on both GPUs under both AMD drivers and on Intel                                   |
 | S3  | `device.coopmat` (default true, ANDed into `Capabilities::f16_coopmat`); the tier line in `infr tune show`; the warning behind a flag still off                                                                                      | default-and-override test; kernel lists identical on both GPUs; hashes change once (new line), values otherwise identical                     |
 | S4  | Safety parameters derive from what runs: `submit.*` and `queue.family`'s rule read `matrix_units && device.coopmat` and `dot_accelerated && device.i8_dot`                                                                           | the XTX fixture with both off gets the slow-class submit values; no fixture's snapshot changes at defaults                                    |
 | S5  | Watchdog check of the reference on the forced tier: every gated model, a 3B dense, an MoE, full chunk height, the integrated GPU under both drivers                                                                                  | completes without device loss; blocks S6                                                                                                      |

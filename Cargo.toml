@@ -30,7 +30,7 @@ repository = "https://github.com/kryptic-sh/infr"
 infr-core = { path = "crates/infr-core", version = "0.5.0" }
 # The platform seam: every `cfg(unix)` / `cfg(windows)` / `cfg(target_os)` arm in
 # the workspace lives here, so the OS-specific surface is one reviewable crate.
-# A LEAF — it must not depend on any other infr crate (see docs/infr-plat.md).
+# A LEAF — it must not depend on any other infr crate (see docs/internals/infr-plat.md).
 infr-plat = { path = "crates/infr-plat", version = "0.5.0" }
 infr-vulkan = { path = "crates/infr-vulkan", version = "0.5.0" }
 infr-metal = { path = "crates/infr-metal", version = "0.5.0" }

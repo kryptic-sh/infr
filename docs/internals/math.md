@@ -9,7 +9,7 @@ them with functions that return the **correctly rounded** binary32 result — th
 one nearest the exact mathematical value, ties to even — so there is exactly one
 right answer, the same everywhere, and tests can take it from a multi-precision
 library instead of from the code under test. The plan this serves is
-[`plan/11-cpu-bit-identical.md`](plan/11-cpu-bit-identical.md).
+[`plan/11-cpu-bit-identical.md`](../plan/11-cpu-bit-identical.md).
 
 Every call site in the workspace uses it (slice S2, which changed every CPU
 output once), and the lint `crates/infr-core/tests/no_platform_libm.rs` fails on
@@ -519,8 +519,8 @@ quiet machine on 2026-11-19: no other build, test or model run, the process list
 read before every round (only an idle, hung `cargo test` of another project was
 present, at no CPU). "Before" is `f8b70055` (the parent of `65c99e45`, which
 added the tier), "after" is `1b16e66b` (the tier and its follow-ups, before the
-activation split; `docs/cpu-activations.md` measures the split from the same
-rounds). Release builds, native (`target-cpu=native`) and baseline
+activation split; `docs/internals/cpu-activations.md` measures the split from
+the same rounds). Release builds, native (`target-cpu=native`) and baseline
 (`-C target-cpu=x86-64`); six binaries in each of twelve rounds, their order
 reversed every other round:
 
@@ -691,7 +691,7 @@ there, so `baseline` is the NEON path.
 ## On the GPU: `math.glsl`
 
 The Vulkan shaders get the same guarantee one function at a time
-([plan 24](plan/24-gpu-math-on-every-driver.md)), from
+([plan 24](../plan/24-gpu-math-on-every-driver.md)), from
 `crates/infr-vulkan/shaders/math.glsl`. Vulkan holds the GLSL built-ins (`/`,
 `sqrt`, `inversesqrt`, `exp`, `log`, `tanh`, ...) only to loose bounds, and
 drivers differ inside them; the library builds its functions from what Vulkan
@@ -877,11 +877,11 @@ France: "**Analyze the Request:** The user is asking for the capital of France."
 became "**Analyze the Request:**\n \* Question: …"; knight: "**Topic:** A short
 story about a brave knight." became "**Topic:** A brave knight.". The new knight
 hash is the value a CI runner printed when the golden was dropped from CI as not
-portable (`docs/synthetic-models.md`). The France hash does not match that run:
-France passed there with the old value, so a July runner and this code disagree
-on it (much else has changed since, the math migration and RoPE among it), and
-the Q8_0 association is not established as the July cause. The golden's first
-Linux CI run after this change is the real test.
+portable (`docs/testing/synthetic-models.md`). The France hash does not match
+that run: France passed there with the old value, so a July runner and this code
+disagree on it (much else has changed since, the math migration and RoPE among
+it), and the Q8_0 association is not established as the July cause. The golden's
+first Linux CI run after this change is the real test.
 
 How the changed texts fork, for example: Qwen3-0.6B's ocean paragraph went from
 "brainstorming the key elements … Maybe use words like" to "brainstorming key

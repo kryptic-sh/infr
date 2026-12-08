@@ -30,7 +30,7 @@ pub enum AttnMask {
     /// Causal sliding-window attention with the given window size (in tokens).
     SlidingWindow(usize),
     /// DiffusionGemma canvas denoise mask (bidirectional, NOT causal — see
-    /// `docs/diffusion-gemma.md`'s "Seam extensions" and the reference
+    /// `docs/models/diffusion-gemma.md`'s "Seam extensions" and the reference
     /// `llm_graph_input_attn_diffusion_decode::set_input` in `diffusion-gemma.cpp`): EVERY query
     /// row attends the SAME fixed range `[lo, kv_len)` regardless of its own row index — `pos`/
     /// per-row causal bounds are ignored entirely. `lo = 0` on full-attention layers (every
@@ -230,7 +230,7 @@ pub enum Op {
         w_off: u32,
     },
     /// Row-wise softmax: `dst[r, :] = softmax(x[r, :] * scale)` over `dim` columns, `rows` rows.
-    /// diffusion-gemma's in-graph self-conditioning (see `docs/diffusion-gemma.md`'s Phase-B and
+    /// diffusion-gemma's in-graph self-conditioning (see `docs/models/diffusion-gemma.md`'s Phase-B and
     /// the reference's `dg_canvas_embed`): softmaxes the previous step's canvas logits over the
     /// FULL vocab before the soft-embedding matmul. `scale` is baked in so a temperature that
     /// changes per call doesn't need a separate `Scale` op ahead of this one — production code
@@ -280,7 +280,7 @@ pub enum Op {
     },
     /// Fused per-head RMSNorm + SiLU gate multiply: `QkNorm` immediately followed by an
     /// `Op::GatedAct` (`Activation::Silu`) consuming QkNorm's own output (qwen35's DeltaNet
-    /// silu-gated RMSNorm — see docs/qwen35.md). One pass: for each of `rows * n_head` heads,
+    /// silu-gated RMSNorm — see docs/models/qwen35.md). One pass: for each of `rows * n_head` heads,
     /// `dst[i] = (x[i] * rms_scale * weight[i]) * silu(gate[i])` where `rms_scale =
     /// 1/sqrt(mean_head(x^2) + eps)` and `i` ranges over the head's `head_dim` elements. `gate` is
     /// a same-shape `[rows, n_head*head_dim]` buffer, indexed by the SAME flat element position as
@@ -327,7 +327,7 @@ pub enum Op {
         /// * `true` — **NEOX** (`LLAMA_ROPE_TYPE_NEOX`): split-half pairs `(p, p + rope_dim/2)`.
         ///   The same pairing [`Op::QkNormRope`] applies unconditionally (qwen/gemma), and the
         ///   pairing deepseek32's lightning indexer hardcodes for `indexer_q`/`indexer_k` while the
-        ///   MLA rope beside it stays NORM (see `docs/deepseek.md` § Stage 3).
+        ///   MLA rope beside it stays NORM (see `docs/models/deepseek.md` § Stage 3).
         ///
         /// `Config::permute_qk_neox` is a DIFFERENT mechanism for a different problem: it rewrites
         /// a whole model's `attn_q`/`attn_k` ROWS at load so that a NORM rope reproduces NEOX for a
@@ -466,7 +466,7 @@ pub enum Op {
     },
     /// Multi-head Latent Attention (DeepSeek V2/V3). Absorbed form: one compressed K row per token
     /// (V is an aliased prefix view), `wk_b` absorbs Q nope into the latent space before the dot
-    /// product, and `wv_b` maps the attention output back to per-head space. See `docs/deepseek.md`.
+    /// product, and `wv_b` maps the attention output back to per-head space. See `docs/models/deepseek.md`.
     Mla {
         /// Query: `rows × n_head × q_head_dim` (`[nope|rope]` per head, q_pe already rope'd).
         q: TensorId,
@@ -504,7 +504,7 @@ pub enum Op {
         /// deepseek32's only caller: the lightning indexer's top-k selection, expanded by
         /// [`Op::TopkMask`] into `0` on the selected keys and `-inf` everywhere else. llama.cpp
         /// does exactly this — it adds the top-k mask to the ordinary causal mask and runs DENSE
-        /// attention over the full `n_kv`, realising none of the FLOP saving (see `docs/deepseek.md`
+        /// attention over the full `n_kv`, realising none of the FLOP saving (see `docs/models/deepseek.md`
         /// § "How top-k feeds attention"). Indexing is by KEY POSITION `j`, not by the cache row
         /// `j % cap_rows`, so a ring cache does not shift it.
         ///
@@ -523,7 +523,7 @@ pub enum Op {
     /// them masked — the reference's `build_top_k_mask` likewise ADDS this mask to the causal
     /// one, so a key is attended only when it is both selected and causally visible.
     ///
-    /// This is the whole of "how top-k feeds attention" (`docs/deepseek.md`): llama.cpp materialises
+    /// This is the whole of "how top-k feeds attention" (`docs/models/deepseek.md`): llama.cpp materialises
     /// the same `[n_kv, n_tokens]` mask and adds it to the causal one, so the numerics are faithful
     /// and the FLOP saving is not taken. Keeping the expansion in its own op (rather than having the
     /// indexer emit a mask directly) is what leaves a later gather open as a pure optimisation.
@@ -554,7 +554,7 @@ pub enum Op {
     /// `pre`/`post` gate arithmetic that reference leaves as elementwise views.
     ///
     /// V4 widens the residual stream to `hc` parallel copies and wraps every sublayer
-    /// `pre → sublayer → post` (`docs/deepseek.md` § "Sinkhorn hyper-connections"). ONE matmul over
+    /// `pre → sublayer → post` (`docs/models/deepseek.md` § "Sinkhorn hyper-connections"). ONE matmul over
     /// the RMS-normed flattened streams produces `mixes` `[rows, (2 + hc)*hc]`; this op turns that
     /// into the three coefficient sets the wrap needs. Per token `t`:
     ///
@@ -769,7 +769,7 @@ pub enum Op {
     /// * **The head sum runs `h` ASCENDING** (`ggml_sum_rows` over the contiguous head axis), which
     ///   is the accumulation order every backend here reproduces.
     ///
-    /// What the CALLER owes (deepseek32's traps, see `docs/deepseek.md` § "The lightning indexer"):
+    /// What the CALLER owes (deepseek32's traps, see `docs/models/deepseek.md` § "The lightning indexer"):
     /// `q` arrives ALREADY ASSEMBLED and ALREADY ROPE'D — this op does no rope of its own (unlike
     /// [`Op::Mla`], which ropes its q_pe internally). V3.2's indexer head is laid out
     /// `[rope | nope]`, the OPPOSITE of the MLA head, and its rope is NEOX where the main rope is
@@ -792,7 +792,7 @@ pub enum Op {
     /// does V4's block cache, which holds every block of the context; the caches that wrap in this
     /// codebase are the SWA ones.) Emitting indices rather than a `-inf`
     /// mask keeps both the mask expansion and a later gather open to the consumer (see
-    /// `docs/deepseek.md` § "How top-k feeds attention"): llama.cpp itself expands them back into a
+    /// `docs/models/deepseek.md` § "How top-k feeds attention"): llama.cpp itself expands them back into a
     /// mask and runs dense attention, realising none of the FLOP saving.
     ///
     /// **Ordering is total and identical on every backend**: by score descending, ties broken
@@ -918,7 +918,7 @@ pub enum Op {
     /// Broadcast elementwise multiply: `dst[r*n+c] = x[r*n+c] * vec[c]` for `r` in `0..rows`, `c`
     /// in `0..n` — the multiplicative twin of [`Op::AddBias`]. `vec` is a length-`n` weight
     /// (diffusion-gemma's router input scale `ffn_gate_inp.scale`, applied to the router's
-    /// rmsnorm-noscale'd input before the router `Linear`; see `docs/diffusion-gemma.md`).
+    /// rmsnorm-noscale'd input before the router `Linear`; see `docs/models/diffusion-gemma.md`).
     MulVec {
         x: TensorId,
         vec: TensorId,
@@ -1175,7 +1175,7 @@ pub enum Op {
         n: u32,
     },
     /// Mixture-of-experts FFN for a single token row (qwen3moe; diffusion-gemma's MoE branch — see
-    /// `docs/diffusion-gemma.md`). The router (`Linear` of `router_x[ne] → n_expert`) is softmaxed,
+    /// `docs/models/diffusion-gemma.md`). The router (`Linear` of `router_x[ne] → n_expert`) is softmaxed,
     /// the top-`n_used` experts selected, their softmax weights renormalized, and each runs a gated
     /// FFN on `x` (`act(gate·x) * (up·x)`, then `down·`); the outputs are summed weighted by the
     /// renormalized weights × `scale` into `dst[ne]` (the residual contribution).

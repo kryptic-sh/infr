@@ -1,5 +1,5 @@
 //! How much host memory a weight arena may take, and how much there is to take
-//! (`docs/disk-streaming-plan.md` §7 question 3).
+//! (`docs/internals/disk-streaming.md` §7 question 3).
 //!
 //! The DRAM tier's arena is ANONYMOUS, non-evictable memory — the expensive kind backlog B30
 //! measured — so its size cannot be a guess. Two separate concerns live here:

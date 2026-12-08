@@ -1062,7 +1062,7 @@ fn quantized_banks_chunked_prefill_is_exact_in_both_modes() {
     );
 }
 
-/// The canonical layout stored in the shipped V4-Flash file's dtypes (`docs/deepseek.md`, "The
+/// The canonical layout stored in the shipped V4-Flash file's dtypes (`docs/models/deepseek.md`, "The
 /// shipped file's dtypes"): every attention, compressor, indexer, hyper-connection and
 /// shared-expert matmul weight, the APE tables, `token_embd` and `output_hc_fn` Q8_0, the head
 /// `output` Q6_K, the routers BF16 and the routed expert banks Q2_K; norms, sinks, biases and the

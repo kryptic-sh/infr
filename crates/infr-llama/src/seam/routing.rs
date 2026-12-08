@@ -1,4 +1,4 @@
-//! The routing half of the teacher-forced comparison (`crate::tolerance`, `docs/gpu-tolerance.md`)
+//! The routing half of the teacher-forced comparison (`crate::tolerance`, `docs/testing/gpu-tolerance.md`)
 //! for a routed-expert (MoE) model: what a run's routers selected ([`Routing`]), and what the
 //! runner adds to a graph to read a selection back and to run the experts on a supplied one
 //! ([`RouteTap`]). Nothing here is reached outside a forced run (`super::forced_run`).

@@ -3801,7 +3801,7 @@ fn main() {
         ("argmax_prob", "argmax_prob_part", &[]),
         ("argmax_prob", "argmax_prob", &["-DPASS2"]),
         ("moe_sample", "moe_sample", &[]),
-        // DiffusionGemma perf slice 3 (docs/diffusion-gemma.md): fused per-row entropy-bound
+        // DiffusionGemma perf slice 3 (docs/models/diffusion-gemma.md): fused per-row entropy-bound
         // sampler reduction — argmax/entropy/CDF-sample over [rows, vocab] logits on-GPU.
         ("dg_eb_sample", "dg_eb_sample", &[]),
         ("moe_bucket_count", "moe_bucket_count", &[]),

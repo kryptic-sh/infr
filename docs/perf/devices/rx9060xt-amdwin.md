@@ -27,6 +27,70 @@ measurements below.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-08 — `memory.wddm_budget_pct` at the RDNA4 row's 90%
+
+Commit `f8e3fa2d` made the Windows WDDM device-local budget cap a tuning
+parameter, `memory.wddm_budget_pct` (default 85). The `table.toml` row
+`amd-proprietary-rdna4-wddm-budget-90` sets it to 90 on RDNA4 under the AMD
+proprietary driver. This entry checks what that row buys on this card.
+
+- Build: release `infr-cli` of `f8e3fa2d`. Device: Vulkan0, AMD Radeon RX 9060
+  XT, AMD Windows driver 26.11.2 (Vulkan 2.0.416).
+- `infr tune show --dev Vulkan0` printed
+  `memory.wddm_budget_pct 90 row amd-proprietary-rdna4-wddm-budget-90`. The
+  startup info log read "device-local memory budget held at 90% of each heap,
+  below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap
+  off)".
+- Model: `unsloth/Qwen3-14B-GGUF`, `Q6_K`, 11.52 GiB of weights loaded.
+
+**Context fit.** Command:
+`INFR_PROF_VRAM=1 RUST_LOG=info,infr_vulkan=debug infr run <Qwen3-14B-Q6_K.gguf> "Say hi." --dev Vulkan0 --max-new 16 --temp 0 --seed 1 --no-think`.
+The 85% and 100% rows are the 2026-12-07 evidence runs of the same command: 85%
+was the old fixed cap, 100% a throwaway probe build.
+
+| Cap                     | Ceiling on the 16304 MiB heap (bytes) | Default ctx 40960 clamped to (estimate) | Then (measured) | End-of-run usage / driver budget (MiB) |
+| ----------------------- | ------------------------------------: | --------------------------------------: | --------------: | -------------------------------------: |
+| 85% (before `f8e3fa2d`) |                           14531585638 |                                    7424 |            5376 |                      13314.9 / 15075.5 |
+| 90% (`f8e3fa2d`, row)   |                           15386384793 |                                   13056 |           10752 |                      13866.9 / 15069.9 |
+| 100% (probe build)      |                           17095983104 |                                   17408 |           13056 |                      14514.9 / 15082.8 |
+
+**Sustained decode at the 90% row.** Command, under `gatr perf --expires 120`:
+`infr bench <model> --dev Vulkan0 --ctx 10752 -r 5 -p 0 -n 128 -d 9984`, three
+timed runs; depth 9984 fills the fitted 10752 context. The bench line read
+`[ubatch 128, kv f16, submit unlimited] [workload llama-bench]`. Window
+2026-12-08 17:48:00 to 17:55:20 +08:00; the perf lock drained all agent jobs,
+and the desktop load was not recorded.
+
+| Run | `tg128` at d9984 (t/s) | Min–max over 5 reps |
+| --- | ---------------------: | ------------------: |
+| 1   |                   22.1 |           22.1–22.2 |
+| 2   |                   22.1 |           22.1–22.2 |
+| 3   |                   22.1 |           22.1–22.1 |
+
+Spread 0.2%. One further untimed run of the same bench with `INFR_PROF_VRAM=1`
+logged usage against the driver budget, which read 15071.9 MiB at every
+checkpoint from the weight load on (15419.5 MiB idle at backend open): 12286.6
+MiB after the weight load and context fit, before the KV cache; 13762.6 MiB
+after the session init; 13770.9 MiB after the first forward, the peak; 12282.9
+MiB at the end of the run. Usage stayed below the budget at every checkpoint
+(backend open, after the weight load, after the session init, after the first
+forward, end of run). None was sampled mid-decode, and the budget read the same
+15071.9 MiB at the end of the run as after the weight load.
+
+What it shows:
+
+- At 90% the fitted context doubles against 85%: 10752 against 5376 tokens.
+- Peak usage at the checkpoints stays 1301.0 MiB below the driver's budget, and
+  the budget at the end of the run matched the one after the weight load, after
+  decode at a depth that fills that context.
+- The 100% probe fits more (13056) but runs closer to the budget. That is why
+  the row stops at 90, under the about 92.5% of the heap the driver keeps
+  granting once weights are loaded.
+- For context only, at a different depth and context so not comparable: the
+  2026-12-07 probe at 100% ran `tg128` at d12288 with ctx 13056 at 21.42–21.44
+  t/s and peaked at 14434.9 MiB against a 15082.8 MiB budget. That evidence is
+  what the row's `[row.source]` cites.
+
 ### 2026-12-07 — `logits.decode_row`, `auto` against `direct`
 
 A/B of the tuning parameter `logits.decode_row` (values `auto`, the default, and

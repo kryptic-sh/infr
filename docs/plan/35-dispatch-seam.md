@@ -4,7 +4,9 @@
 `Segmenter` core (see "The decision"). S1 landed as `c89654ad`; S2
 (`infr_testkit::bench`) and S3 (`Recorder::finish_timed`,
 `PendingSegment::wait_timed`) have landed, S4 (`infr_vulkan::bench`), S5 (every
-pattern-A bench migrated) and S6 (the `bench_seam` guard); S7 and S8 are next.
+pattern-A bench migrated) and S6 (the `bench_seam` guard), and S8
+(`docs/perf/benchmarking.md`); S7 (the Metal driver) is next, waiting on a
+session with a Mac.
 
 Source: two read-only reviews on `main` at `cbc06bf3`, a survey of every GPU
 benchmark and a review of production dispatch handling. Both were code reads

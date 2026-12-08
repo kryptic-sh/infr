@@ -169,6 +169,49 @@ the `--pg` turn when set, else decode when `-n` is above 0 (`-p` is then
 ignored), else prefill of `-p` tokens. So profile prefill and decode in separate
 runs, as above.
 
+**GPU micro-benches** (`crates/infr-vulkan/tests/`: `decode_gemv_bw`,
+`float_gemv_bw`, `kq_fma_gemv`, `logits_tail`) time their reps through
+[`infr_vulkan::bench::run`](../../crates/infr-vulkan/src/bench.rs), never
+through a raw `Recorder` they submit once. A recorder never closes a submit
+between ops, so N reps recorded into one put all N in a single submit, and a
+slow kernel at a large N passes the hang watchdog of an integrated GPU (about 2
+s on RADV; `kq_fma_mrow_bw` reset the Raphael iGPU this way). `run` probes a few
+ops, packs as many into a segment as fit the budget (`submit.budget_ms`, never
+above `infr_core::SUBMIT_BUDGET_NS`), submits the segments through the same cut
+decision the forwards use, and returns a
+[`BenchReport`](../../crates/infr-vulkan/src/bench.rs). Writing a new one:
+
+- **Pass the op as the closure** (`record(&recorder, k)` records op `k`; a new
+  segment opens with a barrier, so op `k` may read what op `k - 1` wrote), and
+  take every time from the report. A fixed rep count is fine; a bench that sizes
+  its reps from a probe uses `infr_testkit::bench::reps_for`. Take the best of N
+  with `best_of` and convert with `gbps`.
+- **Know what it guarantees.** Segments are cut by the largest per-op average
+  measured so far, so ops must cost the same or _step_ rarely: a step in cost
+  overruns the segments cut before it was measured (`BenchReport::over_budget`
+  says one did), but after a few segments the cuts catch up; a cost that _ramps_
+  continuously overruns by an unbounded multiple. A sweep over depth or size
+  therefore calls `run` once per point, not once over the whole sweep. A queue
+  without timestamps is an error, not a fallback.
+- **Warm up first.** The probe assumes steady clocks and built pipelines; one
+  untimed `run` before the timed ones keeps pipeline creation, first touch and
+  clock ramp out of it (the same ramping the paragraph above measures for
+  `infr bench`).
+- **Pick a window and say which.** `BenchReport::host_ns` is the wall time
+  around the run, recording and submission included; `gpu_ns` is the sum of the
+  segments' GPU time. The benches above print the host window per op
+  (`host_per_op`), because every figure already on the device pages was recorded
+  that way. A bench that also reports `gpu_ns` labels it and keeps it out of the
+  host column; do not mix the two in one table.
+
+`tests/bench_seam.rs` fails the build of a bench that bypasses this: it scans
+every file under the crate's `tests/` and `examples/` for an item that builds a
+recorder, reads a clock and submits it. A bench that is deliberately raw (one
+dispatch per submit, say) adds an entry to the guard's `ALLOWED` list with the
+file, the function name and the reason; an entry that no longer matches also
+fails, so the list cannot go stale. The guard's header lists what a text scan
+misses.
+
 **Validate Vulkan work** — any change touching `infr-vulkan` (kernels, recorder,
 adapter, pager) must run its GPU tests and at least one end-to-end generation
 under the Khronos validation layer, and fix every error AND warning it reports

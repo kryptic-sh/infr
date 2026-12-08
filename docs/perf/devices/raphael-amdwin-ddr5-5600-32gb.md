@@ -102,8 +102,9 @@ Coverage:
 - There is no figure for item 3. `decode_gemv_bw` ignored `INFR_DEV` in that
   build and always ran on the default device, the RX 9060 XT, so the three runs
   logged under Vulkan1 are RX 9060 XT runs. It now opens the device `INFR_DEV`
-  names and skips an integrated GPU, whose hang watchdog its one-submit rep loop
-  runs past.
+  names. It skipped an integrated GPU then, whose hang watchdog its one-submit
+  rep loop ran past; it now runs there through the segmented bench runner
+  (`infr_vulkan::bench::run`).
 - Item 9 was run without `INFR_SEAM_NO_REPLAY=1`, so the decode (`tg32`) run
   carries no per-op profile: decode replays a tape without timestamps. The
   prefill runs do carry one.

@@ -344,8 +344,9 @@ decode replays a tape without timestamps. The prefill runs do carry one.
 `decode_gemv_bw` (item 3) ignored `INFR_DEV` in that build and always ran on the
 default device, this card. So the three runs logged under Vulkan1 in that
 session are RX 9060 XT runs too, and there is no iGPU figure for item 3. It now
-opens the device `INFR_DEV` names and skips an integrated GPU, whose hang
-watchdog its one-submit rep loop runs past.
+opens the device `INFR_DEV` names. It skipped an integrated GPU then, whose hang
+watchdog its one-submit rep loop ran past; it now runs there through the
+segmented bench runner (`infr_vulkan::bench::run`).
 
 Each figure below is run 1, then the mean and range over the runs (n=3 unless
 stated). The Q4_K `decode_gemv_bw` rows' "SG8 / tree" labels are not separate

@@ -294,10 +294,11 @@ accident.
   counts**: 50k dispatches per chunk is a finding in itself, regardless of what
   any one op costs.
 - Micro-probes: `crates/infr-vulkan/tests/` (`gemm_bench`, `decode_gemv_bw`,
-  `small_m_bench`, `bandwidth_probe`), `crates/infr-metal/tests/` (`gemv_bw`,
-  `dispatch_overhead`, `moe_bw`). Chained-dispatch numbers there are thermally
-  unstable across back-to-back runs; trust e2e benches for accept / revert
-  calls.
+  `small_m_bench`, `bandwidth_probe`; a new one times its reps through
+  `infr_vulkan::bench::run`, see `benchmarking.md`, "GPU micro-benches"),
+  `crates/infr-metal/tests/` (`gemv_bw`, `dispatch_overhead`, `moe_bw`).
+  Chained-dispatch numbers there are thermally unstable across back-to-back
+  runs; trust e2e benches for accept / revert calls.
 - For a suspect GEMM shape, add it to the per-shape micro-bench
   (`crates/infr-vulkan/tests/gemm_bench.rs`) and print µs + TFLOPS. Compare
   against the kernel's known ceiling — a shape far below ceiling is a shape

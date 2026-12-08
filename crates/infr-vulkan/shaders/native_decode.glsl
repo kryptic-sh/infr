@@ -630,15 +630,14 @@ float e8m0_half(uint x) {
 }
 #endif
 #if defined(FMT_NVFP4)
-#include "math.glsl"
-// The CPU's `ue4m3_to_fp32` (`infr_gguf::dequant`), bit for bit: the powers of two come from
-// math_exp2 (exact for the integer exponents) and the mantissa's / 8 is the exact * 0.125, where
-// the driver's exp2 and `/` are only loose.
+// The CPU's `ue4m3_to_fp32`: the powers of two come from `ldexp`, exact for an integer exponent
+// (unlike `exp2`, whose Vulkan bound is loose even there), and the mantissa's / 8 is the exact
+// * 0.125.
 float ue4m3(uint x) {
     if (x == 0u || x == 0x7Fu) { return 0.0; }
     uint e = (x >> 3u) & 0xFu; float man = float(x & 7u);
-    float raw = (e == 0u) ? (man * math_exp2(-9.0))
-                          : ((1.0 + man * 0.125) * math_exp2(float(int(e) - 7)));
+    float raw = (e == 0u) ? ldexp(man, -9)
+                          : ldexp(1.0 + man * 0.125, int(e) - 7);
     return raw * 0.5;
 }
 #endif

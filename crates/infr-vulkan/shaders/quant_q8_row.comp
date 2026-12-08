@@ -23,7 +23,7 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
-#include "math.glsl"
+#include "exact_div.glsl"
 
 #ifndef SG
 #define SG 32
@@ -64,10 +64,10 @@ void main() {
     barrier();
 
     float amax = rowMaxSh;
-    float d = math_div(amax, 127.0);
-    float inv = (amax > 0.0) ? math_div(1.0, d) : 0.0;
+    float d = exact_div(amax, 127.0);
+    float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
     for (uint i = t; i < pc.k; i += 256u) {
-        int q = clamp(int(math_round_even(a[base + i] * inv)), -127, 127);
+        int q = clamp(int(roundEven(a[base + i] * inv)), -127, 127);
         qa[base + i] = int8_t(q);
     }
     if (t == 0u) {

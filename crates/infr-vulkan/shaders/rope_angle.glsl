@@ -1,18 +1,33 @@
 // RoPE angle arithmetic shared by every rotary shader (rope, qk_norm_rope,
-// qk_norm_rope_interleaved, mla), so the GPU angle is the CPU reference's
-// (infr_core::math::rope: `pos * rope_freqs[p]`, then `/ divisor`, each rounded to binary32) and
-// its sine and cosine are accurate. The frequencies themselves are the CPU's `rope_freqs` table,
-// built on the host and bound to each shader, so only the product, the divide and the sincos
-// happen here. The GLSL built-ins are not good enough for those: Vulkan lets `/` be off by 2.5
-// ulp and `sin`/`cos` by an absolute 2^-11, and drivers use that slack (Mesa ANV on Intel does).
-//
-// Exactness rests only on binary32 add, subtract and multiply under `precise` and on integer
-// operations, as in math.glsl (whose header says why not `fma`), which supplies the exact
-// two-product and the correctly rounded divide (`math_div`) the rotary shaders take the angle's
-// `/ divisor` from. The GPU test `rope_angle_matches_f64` holds the sine and cosine here to f64,
-// and `math_glsl_matches_cpu` holds the divide to the CPU.
+// qk_norm_rope_interleaved, mla). The CPU reference's angle is infr_core::math::rope (`pos *
+// rope_freqs[p]`, then `/ divisor`, each rounded to binary32); the frequencies are the CPU's
+// `rope_freqs` table, built on the host and bound to each shader, so only the product, the divide
+// and the sincos happen here. The product is the driver's own `*`; the divide by a frequency factor
+// is `exact_div` (`exact_div.glsl`), correctly rounded; sine and cosine are not the `sin`/`cos`
+// built-ins, which Vulkan lets be off by an absolute 2^-11, but the polynomials below, with an
+// angle reduction whose exact products come from Dekker's splitting. The GPU test
+// `rope_angle_matches_f64` holds the sine and cosine to f64 and `exact_div` bit for bit to the
+// CPU's quotient.
 
-#include "math.glsl"
+#include "exact_div.glsl"
+
+// The exact product a * b as hi + lo: Veltkamp's split into 12-bit halves (by 2^12 + 1), then
+// Dekker's two-product. Not `fma(a, b, -(a * b))`: Vulkan lets `fma` round like a multiply then an
+// add, which RADV does, and that form then yields zero instead of the product's rounding error.
+// Exact while 4097 * a and 4097 * b do not overflow and the partial products stay normal, under
+// round to nearest (what every device tested uses; Vulkan leaves the direction to the
+// implementation).
+vec2 rope_two_prod(float a, float b) {
+    precise float ca = 4097.0 * a;
+    precise float ah = ca - (ca - a);
+    precise float al = a - ah;
+    precise float cb = 4097.0 * b;
+    precise float bh = cb - (cb - b);
+    precise float bl = b - bh;
+    precise float p = a * b;
+    precise float e = (((ah * bh - p) + ah * bl) + al * bh) + al * bl;
+    return vec2(p, e);
+}
 
 // x - k*pi/2 for an integer-valued k below 2^24, pi/2 split in three binary32 parts (Cody-Waite).
 // k * PIO2_1 is exact as a two-product and x minus its high half is exact (Sterbenz); each later
@@ -23,8 +38,8 @@ float rope_pio2_rem(float x, float k) {
     const float PIO2_1 = uintBitsToFloat(0x3fc90fdbu);
     const float PIO2_2 = uintBitsToFloat(0xb33bbd2eu);
     const float PIO2_3 = uintBitsToFloat(0xa6f72cedu);
-    vec2 p1 = math_two_prod(k, PIO2_1);
-    vec2 p2 = math_two_prod(k, PIO2_2);
+    vec2 p1 = rope_two_prod(k, PIO2_1);
+    vec2 p2 = rope_two_prod(k, PIO2_2);
     precise float r = (((x - p1.x) - p1.y) - p2.x) - (p2.y + k * PIO2_3);
     return r;
 }

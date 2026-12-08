@@ -47,6 +47,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_vulkan::VulkanBackend` a new public method, `activations_held`.** Code
   that builds a `VulkanCfg` field by field needs the field (`..Default` covers
   it); the method returns the bytes the activation cache holds.
+- **`INFR_MATH_BENCH_ELEMENTS`, `INFR_MATH_BENCH_ITERS` and
+  `INFR_MATH_BENCH_REPS` are removed**, with the GPU math benchmark they sized
+  (see Removed). No alias.
 - **`infr_llama::GenStats` has a new public field, `grammar_stuck`**, set when a
   constrained generation ended on a grammar that was not accepting and allowed
   no token. Code that builds a `GenStats` field by field needs it; `..Default`
@@ -269,6 +272,54 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The Vulkan shaders use the GLSL built-ins again, `math.glsl` is gone
+  (pending the tolerance gate).** On the owner's decision of 2026-12-08, every
+  call of `math_round_even`, `math_rsqrt` and `math_exp2` is the hardware
+  operation: `roundEven` for the int8 codes, `inversesqrt` for
+  `attn_flash_cm2`'s fallback scale, `ldexp` for the NVFP4 scale decode's powers
+  of two (exact for an integer exponent), and every other `math_div` and
+  `math_two_prod` outside the two exceptions below.
+- **Two things stay exact, held to the CPU rather than to the driver.** The RoPE
+  angle (`rope_angle.glsl`) carries a Dekker two-product for its reduction and
+  takes `exact_div` (the shared include `exact_div.glsl`, a correctly rounded
+  divide) for the angle's division by the frequency factor (`rope`,
+  `qk_norm_rope`, `qk_norm_rope_interleaved`, `mla`), because the driver's `/`
+  there moved Bonsai-1.7B Q1_0's logit KL on RADV past its bound (8.1247e-6
+  against 7.1e-6; exact 3.5577e-6). The int8 and KV quantizers' scales and
+  reciprocals (`quant_q8`, `quant_q8_row`, `store_q8`, `quant_kv` in every
+  format, `quant_f8_row`, `quant_turbo`, `native_mmv_mrow`'s fused quantizer)
+  take `exact_div` too, because the native `/` took gemma3's int8 decode past
+  its bound on the AMD Windows driver (mean KL 2.788e-2 against 2.7e-2; exact
+  1.07e-2) and because the GPU codes must equal the host emulation bit for bit
+  on every driver. The quantizers' codes and scales therefore stay the CPU's bit
+  for bit.
+- **The GPU quantizer parity tests hold equality again.**
+  `the_gpu_kv_stores_match_the_host_quantizers` (`quant_kv_parity.rs`),
+  `the_gpu_quantizers_match_their_emulation` (`quant_emulation_parity.rs`) and
+  `quant_q8_matches_the_hosts_ties_to_even_exactly` (was
+  `quant_q8_rounds_ties_to_even_like_the_host`) require the stored scales and
+  codes to equal the host's bit for bit, with rounding ties of both kinds (the
+  even code toward zero and away from it) in the fixtures so they still tell
+  `roundEven` from half-away, half-toward-zero, half-up and truncation. All of
+  them, and
+  `quant_q8_matches_the_host_on_blocks_a_last_bit_of_the_scale_decides`, also
+  hold blocks with a scale that is not a power of two and elements within a few
+  ULP of a tie (`infr_testkit::near_tie_block`), which is where a native
+  divide's last bit changes a code. The quantizers' multiplies and adds that
+  feed a compared value (`quant_kv`'s `x * id + 0.5`, `iq4_nl`'s scaled value
+  and sums, `quant_q8`'s remainders, `native_mmv_mrow`'s block sum) are
+  `precise`, so a compiler cannot fuse them into an fma and round once where the
+  host rounds twice. Mesa RADV does fuse a single-use `x * id + 8.5`: without
+  `precise` on one `q4_0` temporary the KV parity test fails.
+- **`shader_builtin_lint.rs` keeps three rules**: no `tanh` outside
+  `safe_tanh.glsl`, no `dotPacked4x8AccSatEXT`, and the quantizer shaders
+  (`quant_q8`, `quant_q8_row`, `store_q8`, `quant_kv`, `quant_f8_row`,
+  `quant_turbo`, `native_mmv_mrow`) include `exact_div.glsl` and divide only by
+  integers or `16777216.0` with a bare `/`, every other division being
+  `exact_div` (`quantizers_divide_floats_only_with_exact_div`). For
+  `quant_f8_row` and `quant_turbo` that is a policy, not a bit-exact claim: no
+  test holds their output to a host reference. The built-in allowlist it carried
+  is gone with `math.glsl` (see Removed).
 - **A `tokenizer.json` beside the GGUF that spells the GGUF's vocabulary
   differently is no longer used.** `load_tokenizer` compares a sample of the
   sidecar's token ids with `tokenizer.ggml.tokens`; on a mismatch it warns
@@ -321,6 +372,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cells measured are within their spread, and Qwen3-1.7B runs the same kernels
   as with `2`. The output is bit-identical to `1` and `2`. Other RDNA4 cards
   keep `2`.
+
+### Removed
+
+- **`math.glsl` and what only existed for it** (see Changed): the
+  `math_glsl_matches_cpu`, `math_glsl_matches_cpu_on_every_input` and
+  `math_corrections_stay_below_their_bound` GPU tests, the
+  `measure_math_glsl_against_the_builtins` benchmark, the probe kernels
+  `math_test.comp` and `math_bench.comp`, and the built-in lint
+  `no_shader_calls_a_loose_builtin_outside_math_glsl` with its allowlist. The
+  benchmark's knobs `INFR_MATH_BENCH_ELEMENTS`, `INFR_MATH_BENCH_ITERS` and
+  `INFR_MATH_BENCH_REPS` are gone with no alias; `INFR_MATH_BENCH_CPU_ELEMENTS`
+  and `INFR_MATH_BENCH_CPU_REPS` (the CPU math benchmark) stay.
 
 ### Fixed
 

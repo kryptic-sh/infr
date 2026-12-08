@@ -176,6 +176,9 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 ### 2026-12-07: math microbenchmarks (`63bc16f1`)
 
+> Removed 2026-12-08, see plan 24: `math.glsl` and its benchmark are gone, so
+> this table cannot be re-run on current code.
+
 Release build of `63bc16f1` (`main`), 3 runs per benchmark, interleaved Xe1 GPU,
 MX550 GPU, CPU per round, all in one script under `gatr perf` that started at a
 1-minute load of 0.12 and ended at 3.76, which was not explained: nothing else

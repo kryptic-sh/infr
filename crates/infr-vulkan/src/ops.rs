@@ -722,11 +722,6 @@ impl VulkanBackend {
 }
 
 #[cfg(test)]
-mod math_glsl_bench;
-#[cfg(test)]
-mod math_glsl_tests;
-
-#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use infr_core::backend::Buffer;
@@ -1068,9 +1063,11 @@ pub(crate) mod tests {
     /// rope_angle.glsl, which every RoPE shader takes its angle from, against the host: `sin`
     /// and `cos` against f64 over the RoPE domain (to its 2^24 limit, densely around the odd
     /// multiples of pi/4, plus tiny and negative angles, and NaN past the limit), and the divide
-    /// the rotary shaders take from math.glsl (`math_div`) on RoPE's own quotients, bit for bit
-    /// against the CPU's binary32 `a / b` (the frequencies are the CPU's own table, see
-    /// `rope_freq_table_is_the_cpu_table_built_once`). The trig bound follows from the
+    /// the rotary shaders take (`exact_div`, correctly rounded) on RoPE's own quotients, bit for bit
+    /// against the CPU's binary32 `a / b`, and the driver's `/` on the same quotients within the
+    /// 2.5 ULP Vulkan allows it, for comparison (the frequencies are the CPU's own table, see
+    /// `rope_freq_table_is_the_cpu_table_built_once`). `exact_div` also takes the special values
+    /// (zero, infinity, subnormal and overflowing operands). The trig bound follows from the
     /// reduction: `r` is within about 2^-24 ABSOLUTE of `x - k*pi/2` over the domain, however
     /// small `r` is, and the polynomials and the final rounding add about another 2^-24, so 2^-22
     /// absolute has room; below pi/4 there is no reduction and the bound is 2 ulp of the result.
@@ -1114,6 +1111,7 @@ pub(crate) mod tests {
             };
             pairs.extend([next(), next()]);
         }
+        // `exact_div` is the CPU's binary32 quotient, bit for bit.
         let got = run(1, pairs.len() / 2, &pairs);
         let bad: Vec<_> = pairs
             .chunks(2)
@@ -1122,7 +1120,58 @@ pub(crate) mod tests {
             .take(8)
             .map(|(ab, g)| (ab[0], ab[1], *g))
             .collect();
-        assert!(bad.is_empty(), "math_div differs from a / b: {bad:?}");
+        assert!(
+            bad.is_empty(),
+            "exact_div differs from the CPU a / b: {bad:?}"
+        );
+        let special = [
+            0.0f32,
+            -0.0,
+            1e-40,
+            -3e-41,
+            1.0,
+            3.0,
+            1e38,
+            3.4e38,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let sp: Vec<f32> = special
+            .iter()
+            .flat_map(|&a| special.iter().flat_map(move |&b| [a, b]))
+            .collect();
+        let got_sp = run(1, sp.len() / 2, &sp);
+        for (ab, g) in sp.chunks(2).zip(&got_sp) {
+            let want = ab[0] / ab[1];
+            assert!(
+                want.to_bits() == g.to_bits() || (want.is_nan() && g.is_nan()),
+                "exact_div({}, {}) = {g}, the CPU's {want}",
+                ab[0],
+                ab[1]
+            );
+        }
+        // The driver's `/` is held only to the 2.5 ULP Vulkan allows (an ULP being the spacing of
+        // binary32 around the exact quotient, read in f64).
+        let got = run(2, pairs.len() / 2, &pairs);
+        let dist = |ab: &[f32], g: f32| {
+            let exact = ab[0] as f64 / ab[1] as f64;
+            let spacing =
+                2f64.powi(exact.abs().max(f32::MIN_POSITIVE as f64).log2().floor() as i32 - 23);
+            (g as f64 - exact).abs() / spacing
+        };
+        let worst_div = pairs
+            .chunks(2)
+            .zip(&got)
+            .map(|(ab, g)| dist(ab, *g))
+            .fold(0f64, f64::max);
+        println!(
+            "the driver's `/` over {} quotients: worst {worst_div:.2} ULP",
+            got.len()
+        );
+        assert!(
+            worst_div <= 2.5,
+            "the driver's `/` is more than 2.5 ULP from the exact quotient: {worst_div}"
+        );
 
         // sin and cos over the RoPE domain.
         let mut xs: Vec<f32> = (0..1 << 20)

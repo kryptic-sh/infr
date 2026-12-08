@@ -688,130 +688,43 @@ and both columns beside every ratio. On a Mac (or any aarch64 machine), where
 nothing has been measured yet, run it as is: the build has no `target-cpu` flags
 there, so `baseline` is the NEON path.
 
-## On the GPU: `math.glsl`
+## On the GPU
 
-The Vulkan shaders get the same guarantee one function at a time
-([plan 24](../plan/24-gpu-math-on-every-driver.md)), from
-`crates/infr-vulkan/shaders/math.glsl`. Vulkan holds the GLSL built-ins (`/`,
-`sqrt`, `inversesqrt`, `exp`, `log`, `tanh`, ...) only to loose bounds, and
-drivers differ inside them; the library builds its functions from what Vulkan
-does require to be correctly rounded (binary32 add, subtract and multiply, under
-`precise`, never `fma`) and from integer arithmetic, so every conformant driver
-gives the same bits. Its functions so far:
+The Vulkan shaders use the GLSL built-ins (`/`, `sqrt`, `inversesqrt`,
+`roundEven`, `exp`, `exp2`, `ldexp`, `fma`, ...) as the driver gives them.
+Vulkan holds several of them only to loose bounds (`/` 2.5 ulp, `inversesqrt` 2
+ulp, `exp` and `exp2` 3 + 2|x| ulp) and drivers differ inside them, so the GPU
+is not the CPU bit for bit; the tolerance gate
+([plan 23](../plan/23-tolerance-by-data-type.md)) decides whether the result is
+close enough. [Plan 24](../plan/24-gpu-math-on-every-driver.md) records the
+other way, a library `math.glsl` of correctly rounded functions held to the
+CPU's, which was built and then removed on the owner's decision of 2026-12-08
+(pending that gate).
 
-- `math_two_prod`, `math_two_sum`: the error-free product (Dekker's splitting)
-  and sum (Knuth's).
-- `math_div`, `math_sqrt`: correctly rounded, ties to even, for every input
-  (subnormal operands and results, overflow, signed zeros, infinities; NaN in,
-  or 0/0, inf/inf and the root of a negative number, gives NaN). A float
-  estimate (a reciprocal or inverse-root seed and `MATH_NEWTON_STEPS` Newton
-  steps) lands within a few ulp; the exact integer remainder of the significand
-  division or root then steps it to the truncated result (at most
-  `MATH_CORRECTION_STEPS` steps) and gives its round and sticky bits, and one
-  rounding step places them at the result's binary32 position, so a subnormal
-  result is rounded once.
-- `math_rsqrt`: `math_div(1, math_sqrt(x))`, the CPU norms' `1.0 / x.sqrt()`, so
-  the same bits as the CPU and not the correctly rounded inverse square root.
-- `math_round`: the CPU's `f32::round`, ties away from zero, taken from the
-  exponent and significand bits, so the quantizer codes do not depend on the
-  driver's `round` (Vulkan leaves its tie direction implementation-defined).
-  Plan 24 S4 moved the int8 activation quantizers onto it (`quant_q8.comp`,
-  `quant_q8_row.comp`, `store_q8.comp` and `native_mmv_mrow.comp`'s fused
-  quantizer), together with `math_div` for their `amax / 127` and `1 / d` scales
-  — and then moved them off it the same day, onto `math_round_even`: the
-  correctly rounded scale and reciprocal make exact ties common, and rounding
-  every one of them away from zero biased the block (gemma-3's Int8 row went
-  2.4× over its mean bound; `B-GEMMA3-INT8-MARGIN`). The KV quantizer
-  (`quant_kv.comp`) takes only `math_div`: its code rounding was already the
-  CPU's expression (`int(x * id + 8.5)`, truncation), not a `round`.
-- `math_exp2`: `2^x` exactly for an integer-valued `x`, built from the binary32
-  exponent bits, the NVFP4 scale decode's `powi(2.0, n)` on the CPU (S4). A
-  non-integer is not an exponent and gives NaN; a correctly rounded general
-  `exp2` is not what a scale decode needs.
+What still binds:
 
-The rotary shaders take their angle's two-product and divide from it
-(`rope_angle.glsl` holds only the RoPE-specific reduction and sine and cosine);
-the quantizers (`quant_q8.comp`, `quant_q8_row.comp`, `store_q8.comp`,
-`quant_kv.comp`, `quant_turbo.comp` and `quant_f8_row.comp`) take their
-divisions from it too (`math_div`; `math_round` only in the four int8 quantizers
-named above, since the KV, TurboQuant and E4M3 paths round by other rules), and
-the NVFP4 scale decode (`native_decode.glsl`, `native_gemm_mmq_nvfp4.comp`) its
-powers of two (`math_exp2`). Plan 24's later slices move the remaining call
-sites.
-
-**Names.** A public function is `math_` and the name of the CPU function its
-test holds it to (`math_ln`, not `log`). For `math_div`, `math_sqrt` and
-`math_rsqrt` that CPU function is an IEEE operation rather than an
-`infr_core::math` function: binary32 `/`, `f32::sqrt`, and the norms'
-`1.0 / x.sqrt()`; `math_round`'s is `f32::round` and `math_exp2`'s is the scale
-decode's exact `f32::powi(2.0, n)`. `math_unpack`, `math_round_pack`,
-`math_div_traced` and `math_sqrt_traced` (the last two report the correction
-steps for the probe test) are internal helpers.
-
-**Rounding direction.** Vulkan's "correctly rounded" does not fix the direction:
-without a `RoundingModeRTE` execution mode, which no shader declares yet (plan
-24 S9), each such operation returns either neighbour of the exact result, which
-one being implementation-defined (Vulkan specification, appendix "Vulkan
-Environment for SPIR-V", "Precision and Operation of SPIR-V Instructions").
-`math_div`, `math_sqrt` and `math_rsqrt` do not depend on it, since their float
-arithmetic is only the estimate the integer correction absorbs. `math_two_prod`,
-`math_two_sum` and RoPE's reduction need round to nearest, which every device
-tested has; `math_glsl_matches_cpu` compares their high parts with the CPU's
-round-to-nearest results, so a device that rounds otherwise fails it.
-
-**Loose operations the library does not replace yet,** recorded in
-`docs/backlog.md` (B-GPU-MATH-LEFT): division `/` outside these functions, `dot`
-and `mix` (their multiplies and adds may be ordered and contracted by the
-driver), and the f16 conversions (`packHalf2x16`, `unpackHalf2x16`, `float16_t`
-casts), whose rounding direction is the driver's unless the module declares it.
-The quantizers' f16 scale rounding (`roundEven` in `quant_q8.comp`'s
-`f16_round`) is ties-to-even on purpose: it reproduces the f16 conversion's own
-rule, not the int8 code rounding.
-
-Tests, in `crates/infr-vulkan`:
-
-- `math_glsl_matches_cpu` (ignored, needs a GPU): each function bit for bit
-  against the CPU through the probe kernel `math_test.comp`, over every pair of
-  special values, every divisor significand against a few dividends (every
-  reciprocal estimate), every square-root significand at both exponent parities
-  (every inverse-root estimate) and every subnormal, random bit patterns, and
-  the hard cases (quotients and roots next to a rounding midpoint, quotients at
-  the subnormal and overflow boundaries), the exact `.5` ties on both sides of
-  every integer up to 2^20 and every significand of [0.5, 2) for `math_round`,
-  and every integer exponent in [-200, 128] and every positive subnormal for
-  `math_exp2`. A NaN matches any NaN: the CPU's NaN bits are not specified.
-- `math_corrections_stay_below_their_bound` (ignored, needs a GPU): over the
-  same division and square-root sweeps, the correction steps taken stay strictly
-  below `MATH_CORRECTION_STEPS`, which the test reads from `math.glsl`.
-- `math_glsl_matches_cpu_on_every_input` (ignored): `math_sqrt` over all 2^32
-  inputs and `math_div` over all 2^32 dividends for each of a set of divisors,
-  among them 2 and 2^24, whose exact quotients put a tie at every subnormal
-  rounding position.
-- `no_shader_calls_a_loose_builtin_outside_math_glsl` (in the normal suite,
-  `tests/shader_builtin_lint.rs`): no shader, `math.glsl` included, calls `exp`,
-  `exp2`, `log`, `log2`, `pow`, `sqrt`, `inversesqrt`, `fma`, `round`, the
-  trigonometric or hyperbolic functions or their inverses, or `length`,
-  `distance` and `normalize` (built on a square root), beyond what its `ALLOWED`
-  list still allows: a count of calls per file, function and built-in, with no
-  entry for `math.glsl`. More calls than an entry allows fail it, and so do
-  fewer, so the list only shrinks: 81 entries, 148 calls, after S4 removed the
-  quantizers' five `round` and the NVFP4 decode's four `exp2` (87 and 157 at
-  S2). Its doc lists what it does not lint and what its scanner does not see.
-
-**Devices that pass all three GPU tests:** the RX 7900 XTX and a Raphael iGPU on
-the AMD Windows driver, and the RX 9060 XT and a Raphael iGPU under RADV (Mesa
-25.3.5). On all four the correction probe reports at most 2 steps in `math_div`
-and 4 in `math_sqrt`. Not run yet: Intel, NVIDIA and Apple.
-
-The quick tests, then the exhaustive one (`test(=...)` matches one test by its
-full name, so the first command leaves the exhaustive test out):
-
-```sh
-INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --release --lib --run-ignored all \
-  --no-capture -E 'test(=ops::math_glsl_tests::tests::math_glsl_matches_cpu) | test(math_corrections)'
-INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --release --lib --run-ignored all \
-  --no-capture -E 'test(math_glsl_matches_cpu_on_every_input)'
-```
+- `safe_tanh.glsl` clamps `tanh`'s argument, because the AMD Windows driver
+  returns NaN for a large one (B-DEEP-IGPU-FLOAT). `shader_builtin_lint.rs`
+  fails a shader that calls `tanh` outside it.
+- RoPE keeps its own sine and cosine (`rope_angle.glsl`), held to f64 by the GPU
+  test `rope_angle_matches_f64`: the `sin` and `cos` built-ins are allowed an
+  absolute 2^-11. Its angle reduction takes the two-product's error term from a
+  Dekker split, not `fma`, which RADV rounds like a multiply then an add, and
+  its divide by the frequency factor (`ang / ff[p]`, YaRN and proportional rope)
+  is `exact_div`, correctly rounded: the driver's `/` there moved a Bonsai logit
+  KL from 3.5577e-6 to 8.1247e-6, past the 7.1e-6 bound. The int8 and KV
+  quantizers take the same divide (`exact_div.glsl`) for their scales and
+  reciprocals: on the AMD Windows driver 2.0.353 the native `/` took gemma3's
+  int8 decode KL to 2.788e-2 against a 2.7e-2 bound, where the exact divide
+  gives 1.07e-2.
+- The quantizers' scales and reciprocals are `exact_div` (`exact_div.glsl`, the
+  correctly rounded divide), so their codes and scales equal the CPU's bit for
+  bit; `roundEven` is exact. The GPU parity tests (`quant_kv_parity.rs`,
+  `quant_emulation_parity.rs`,
+  `quant_q8_matches_the_hosts_ties_to_even_exactly`) hold equality, with
+  rounding ties of both kinds in the fixtures.
+- The NVFP4 scale decode builds its power of two with `ldexp`, exact for an
+  integer exponent, and multiplies by `0.125`, also exact.
 
 ## Regenerating the tables
 

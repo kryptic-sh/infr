@@ -7,11 +7,39 @@
 //! split), one past it, and seeded noise. Only the non-finite inputs the emulation leaves
 //! unspecified, and `f16_ceil`'s NaN branch, are left to its host tests.
 //!
-//! The codes, the scales (`dact`, as stored), the outlier's remainder and the second codes must
-//! equal the emulation bit for bit. A block's sum (`sact`, and the `slo` taken against it) is a
-//! subgroup reduction on the GPU, in an order the emulation does not reproduce: a stored sum may
-//! differ by one f16 step only where the emulation's f32 sum lies within what reordering can move
-//! it of the midpoint between the two, and `slo` only by what that reordering moves it.
+//! Every divide that sets a scale or its reciprocal is `exact_div` in the shaders, correctly
+//! rounded like the emulation's, and `roundEven` is exact, so the stored scales and the codes are
+//! held to equality, in every build. What is left on the GPU is the multiplies and adds, which
+//! Vulkan allows one ULP off but every device tested rounds as the emulation does; a device that
+//! does not fails here, with the differing indices printed, and the bound it would need is not one
+//! to assume.
+//!
+//! - **Codes and scales** (`qa`, `dact`, as stored) equal the emulation's, bit for bit.
+//! - **The tie row** (`TIE_ROW`) is where a shader rounding half away from zero is told from
+//!   `roundEven`: its scale is 1 (set by the first element, 127) and every element after it is a
+//!   half-way product, of two kinds told apart by where the even code lies, toward zero (2.5 gives
+//!   2) or away from it (3.5 gives 4). Half-away, half-toward-zero, half-up and truncation each
+//!   get one kind wrong, so equality of the row's codes tells them from `roundEven`; the row must
+//!   hold at least `MIN_TIES_PER_KIND` ties of each kind, so the check cannot pass by not running.
+//! - **A block's sum** (`sact`) is a subgroup reduction on the GPU, in an order the emulation does
+//!   not reproduce: where no code moved and the scale is the host's, a stored sum may differ by one
+//!   f16 step only where the emulation's f32 sum lies within what reordering can move it of the
+//!   midpoint between the two (`sums_close`; its moved-code and scale terms are zero here, as the
+//!   codes and scales are equal).
+//! - **The outlier's remainder** (`hres`) differs by f32 rounding of `v - q * d` only (the codes and
+//!   scale are equal); its lane is a comparison, and equal.
+//! - **The two-code build's second code** (`qlo`) equals the emulation's too; `slo`, with the sum
+//!   it corrects, is held to the reordering bound.
+//!
+//! The rows after the tie row repeat a block whose scale is not a power of two and whose elements
+//! are `(k + 0.5)` scales, so the host's product `v * (1 / d)` is within a few ULP of a tie: a
+//! divide differing from the host's by a last bit changes a code there, which the power-of-two
+//! tie row cannot show, as a driver's `/` is exact for it.
+//!
+//! The multiplies and adds that feed a compared value are `precise` in the shaders. Vulkan lets a
+//! compiler fuse a multiply and an add into one fma (one rounding, not two) unless the result is
+//! `NoContraction`, and the emulation rounds each separately, so a fused site would differ from it
+//! by a last bit.
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --test quant_emulation_parity -- --ignored`
 use half::f16;
@@ -55,17 +83,46 @@ fn special(i: usize) -> usize {
 }
 
 /// The special blocks [`rows`] builds, by their place in its list.
-const FLUSHED: usize = 6;
-const SUBNORMAL: usize = 7;
-const SPLIT_SUBNORMAL: usize = 8;
-const WINDOW: usize = 9;
-const SPLIT_WINDOW: usize = 10;
-const PAST: usize = 11;
-const SPLIT_PAST: usize = 12;
-const PAST_RATIO: usize = 2;
-const AT_RATIO: usize = 3;
-const TIED: usize = 4;
-const LONE: usize = 5;
+const FLUSHED: usize = 5;
+const SUBNORMAL: usize = 6;
+const SPLIT_SUBNORMAL: usize = 7;
+const WINDOW: usize = 8;
+const SPLIT_WINDOW: usize = 9;
+const PAST: usize = 10;
+const SPLIT_PAST: usize = 11;
+const PAST_RATIO: usize = 1;
+const AT_RATIO: usize = 2;
+const TIED: usize = 3;
+const LONE: usize = 4;
+
+/// The row [`rows`] fills with the tie block alone, after the special rows: its amax is 127, so
+/// its scale is 1 in every build (the plain and two-code builds' and the row build's) and every
+/// product `v * id` is `v`, a rounding tie, on a driver whose divide is exact here.
+const TIE_ROW: usize = 12;
+/// The tie block: the amax 127 (so the scale is 1 and no element is a tie) and then `+-(m + 0.5)`
+/// for `m` in `0..16`, every one a half-way product. Their even codes lie toward zero for even `m`
+/// (2.5 gives 2) and away from it for odd `m` (3.5 gives 4): the two kinds of tie. A shader
+/// rounding half away from zero gets the first kind wrong and the second right, one rounding
+/// toward zero or truncating the reverse, so each kind is counted on its own.
+fn tie_block() -> Vec<f32> {
+    let mut b = vec![127.0];
+    b.extend((0..BLOCK - 1).map(|i| {
+        let m = (i / 2) as f32;
+        if i % 2 == 0 {
+            m + 0.5
+        } else {
+            -(m + 0.5)
+        }
+    }));
+    b
+}
+/// Rows after the tie row that repeat one `infr_testkit::near_tie_block`: the scale is not a power
+/// of two, so a divide off the host's by a last bit changes some code.
+const NEAR_TIE_ROWS: usize = 4;
+/// Each of them must hold at least this many elements within 4 ULP of a tie.
+const MIN_NEAR_TIES_PER_ROW: usize = 40;
+/// The tie row must hold at least this many ties of each kind.
+const MIN_TIES_PER_KIND: usize = 20;
 
 /// `x` is a nonzero f16 subnormal, negative when `negative`.
 fn f16_subnormal(x: f32, negative: bool) -> bool {
@@ -84,8 +141,6 @@ fn rows() -> Vec<Vec<f32>> {
     };
     // Each special block, with noise blocks around it so it is never the first or the only one.
     let special = [
-        // amax 127: a scale of 1, and elements at half a step tie to even.
-        block(&[127.0, 2.5, -2.5, 3.5, -3.5, 0.5, -0.5, 126.5]),
         vec![0.0; BLOCK],
         // An outlier past the ratio, exactly at it, two lanes tied, a lone nonzero element.
         block(&[1.0, 1000.0, -0.75, 0.3]),
@@ -107,6 +162,8 @@ fn rows() -> Vec<Vec<f32>> {
     let mut rng = Lcg(0x5EED);
     let mut noise = || (0..BLOCK).map(|_| rng.next()).collect::<Vec<f32>>();
     let mut out = Vec::new();
+    assert_eq!(special.len(), TIE_ROW, "TIE_ROW follows the special rows");
+    let tie_row: Vec<f32> = (0..K / BLOCK).flat_map(|_| tie_block()).collect();
     for s in &special {
         let mut row = Vec::with_capacity(K);
         row.extend(noise());
@@ -115,6 +172,18 @@ fn rows() -> Vec<Vec<f32>> {
             row.extend(noise());
         }
         out.push(row);
+    }
+    out.push(tie_row);
+    // Rows of one block repeated, so the row's amax (the row build's) is the block's and every
+    // element is within a few ULP of a tie for a scale that is not a power of two.
+    for seed in 0..NEAR_TIE_ROWS as u32 {
+        let block = infr_testkit::near_tie_block(seed, infr_testkit::NearTie::Scale(127));
+        let near = (K / BLOCK) * infr_testkit::near_ties(&block, infr_testkit::NearTie::Scale(127));
+        assert!(
+            near >= MIN_NEAR_TIES_PER_ROW,
+            "near-tie row {seed} holds too few near-ties: {near}"
+        );
+        out.push((0..K / BLOCK).flat_map(|_| block.clone()).collect());
     }
     for _ in 0..8 {
         out.push((0..K / BLOCK).flat_map(|_| noise()).collect());
@@ -153,23 +222,6 @@ fn f32s(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-/// `got` and `want` hold the same f32 bits at every index; `what` names them in the failure.
-fn same_bits(what: &str, got: &[f32], want: &[f32]) {
-    assert_eq!(got.len(), want.len(), "{what}: lengths");
-    let bad: Vec<_> = got
-        .iter()
-        .zip(want)
-        .enumerate()
-        .filter(|(_, (g, w))| g.to_bits() != w.to_bits())
-        .map(|(i, (g, w))| (i, *g, *w))
-        .take(8)
-        .collect();
-    assert!(
-        bad.is_empty(),
-        "{what} differs (index, GPU, emulation): {bad:?}"
-    );
-}
-
 /// f32's unit roundoff, 2^-24.
 const U: f64 = f32::EPSILON as f64 / 2.0;
 
@@ -191,9 +243,10 @@ fn reorder_bound(q: &Quantized, b: usize) -> f64 {
     2.0 * gamma(BLOCK - 1) * mag
 }
 
-/// The GPU's stored block sums `got` against the emulation's `want`: each equal, or one f16 step
-/// apart only where the emulation's f32 sum lies within [`reorder_bound`] of the midpoint between
-/// the two, the one place a reordered sum can round the other way. Returns how many differ.
+/// The GPU's stored block sums `got` against the emulation's `want`. The codes and scales are
+/// equal, so each sum is equal, or one f16 step apart only where the emulation's f32 sum lies
+/// within [`reorder_bound`] of the midpoint between the two, the one place a reordered sum can
+/// round the other way. Returns how many differ.
 fn sums_close(what: &str, got: &[f32], want: &Quantized) -> usize {
     let mut differ = 0;
     for (b, (&g, &w)) in got.iter().zip(&want.sact).enumerate() {
@@ -218,6 +271,59 @@ fn sums_close(what: &str, got: &[f32], want: &Quantized) -> usize {
         );
     }
     differ
+}
+
+/// Every stored scale of `got` equal to `want`'s, bit for bit.
+fn scales_equal(what: &str, got: &[f32], want: &[f32]) {
+    assert_eq!(got.len(), want.len(), "{what}: lengths");
+    let bad: Vec<_> = got
+        .iter()
+        .zip(want)
+        .enumerate()
+        .filter(|(_, (g, w))| g.to_bits() != w.to_bits())
+        .map(|(i, (g, w))| (i, *g, *w))
+        .take(8)
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "{what} differs from the emulation (index, GPU, emulation): {bad:?}"
+    );
+}
+
+/// Every code of `got` equal to `want`'s.
+fn codes_equal(what: &str, got: &[i8], want: &[i8]) {
+    assert_eq!(got.len(), want.len(), "{what}: lengths");
+    let bad: Vec<_> = got
+        .iter()
+        .zip(want)
+        .enumerate()
+        .filter(|(_, (g, w))| g != w)
+        .map(|(i, (g, w))| (i, *g, *w))
+        .take(8)
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "{what} differs from the emulation (index, GPU, emulation): {bad:?}"
+    );
+}
+
+/// The tie row of the uploaded input `x` (the `rows()` data): the emulation's codes there are the
+/// ties-to-even codes, and the row holds ties of both kinds in numbers (the GPU's codes are held
+/// equal to the emulation's by the caller's `codes_equal`).
+fn tie_row_holds_both_kinds(what: &str, x: &[f32], want: &[i8]) {
+    let row = TIE_ROW * K..(TIE_ROW + 1) * K;
+    let x = &x[row.clone()];
+    let expect: Vec<i8> = x.iter().map(|v| v.round_ties_even() as i8).collect();
+    assert_eq!(&want[row], &expect[..], "{what}: the emulation's tie codes");
+    // [even code toward zero, even code away from zero]
+    let mut ties = [0usize; 2];
+    for v in x.iter().filter(|v| v.fract().abs() == 0.5) {
+        ties[(v.round_ties_even().abs() > v.abs()) as usize] += 1;
+    }
+    assert!(
+        ties.iter().all(|&t| t >= MIN_TIES_PER_KIND),
+        "{what}: the tie row holds too few ties (even code toward zero, away): {ties:?}"
+    );
 }
 
 /// The emulation of every row, concatenated.
@@ -318,16 +424,11 @@ fn the_gpu_quantizers_match_their_emulation() {
             f16_subnormal(scale(SUBNORMAL), false),
             "{name}: subnormal scale"
         );
-        assert_eq!(
-            codes(&download(&be, qa.as_ref(), m * K)),
-            want.codes,
-            "{name}: codes"
-        );
-        same_bits(
-            &format!("{name}: dact"),
-            &f16s(&download(&be, dact.as_ref(), nblk * 2)),
-            &want.dact,
-        );
+        let got_codes = codes(&download(&be, qa.as_ref(), m * K));
+        codes_equal(&format!("{name}: codes"), &got_codes, &want.codes);
+        tie_row_holds_both_kinds(&format!("{name}: codes"), &x, &want.codes);
+        let got_dact = f16s(&download(&be, dact.as_ref(), nblk * 2));
+        scales_equal(&format!("{name}: dact"), &got_dact, &want.dact);
         let differ = sums_close(
             &format!("{name}: sact"),
             &f16s(&download(&be, sact.as_ref(), nblk * 2)),
@@ -339,17 +440,32 @@ fn the_gpu_quantizers_match_their_emulation() {
             for (b, h) in want.hres.iter().enumerate() {
                 if let Some((rem, lane)) = h {
                     split += 1;
-                    same_bits(
-                        &format!("{name}: block {b}'s remainder and lane"),
-                        &got[2 * b..2 * b + 2],
-                        &[*rem, *lane as f32],
+                    assert_eq!(
+                        got[2 * b + 1].to_bits(),
+                        (*lane as f32).to_bits(),
+                        "{name}: block {b}'s outlier lane"
+                    );
+                    // `rem = v - q * d` with `q` the clamped code (at most 127 in magnitude) and
+                    // the codes and scale equal: the product's and the subtraction's f32
+                    // rounding, `4u` of `127 * d` and of the result.
+                    let d = f64::from(got_dact[b].abs());
+                    let bound =
+                        4.0 * U * 127.0 * d + 8.0 * U * f64::from(got[2 * b].abs() + rem.abs());
+                    assert!(
+                        (f64::from(got[2 * b]) - f64::from(*rem)).abs() <= bound
+                            || got[2 * b].to_bits() == rem.to_bits(),
+                        "{name}: block {b}'s remainder {} against {rem}, past {bound:e}",
+                        got[2 * b]
                     );
                 }
             }
             // Past the ratio, the lone element, the subnormal, window and overflowing scales.
             assert!(split >= 5, "the outlier rows split too few blocks: {split}");
         }
-        eprintln!("{name}: {nblk} blocks, {split} split, {differ} sums one f16 step apart");
+        eprintln!(
+            "{name}: {nblk} blocks, {split} split, codes and scales equal the emulation's, \
+             {differ} sums differ"
+        );
     }
 
     // The two-code build.
@@ -387,27 +503,20 @@ fn the_gpu_quantizers_match_their_emulation() {
         f16_subnormal(want.dact[special(SUBNORMAL)], false),
         "two-code: subnormal scale"
     );
-    assert_eq!(
-        codes(&download(&be, qa.as_ref(), m * K)),
-        want.codes,
-        "two-code: codes"
-    );
-    assert_eq!(
-        codes(&download(&be, qlo.as_ref(), m * K)),
-        want.qlo,
-        "two-code: second codes"
-    );
-    same_bits(
-        "two-code: dact",
-        &f16s(&download(&be, dact.as_ref(), nblk * 2)),
-        &want.dact,
-    );
+    let got_codes = codes(&download(&be, qa.as_ref(), m * K));
+    codes_equal("two-code: codes", &got_codes, &want.codes);
+    tie_row_holds_both_kinds("two-code: codes", &x, &want.codes);
+    let got_dact = f16s(&download(&be, dact.as_ref(), nblk * 2));
+    scales_equal("two-code: dact", &got_dact, &want.dact);
+    // The second codes equal the emulation's too: the remainder `v - q * d` is the same f32
+    // arithmetic on equal codes and scale.
+    let got_qlo = codes(&download(&be, qlo.as_ref(), m * K));
+    codes_equal("two-code: second codes", &got_qlo, &want.qlo);
     let got_sact = f16s(&download(&be, sact.as_ref(), nblk * 2));
     let differ = sums_close("two-code: sact", &got_sact, &want);
     // `slo` is the second codes' sum (exact) plus `LO_DIV·(s − sact)/dread`: a reordered f32 sum
     // `s` moves it by `LO_DIV/dread` times the reordering bound, besides the f32 rounding of
-    // that term and of the sum. Where `sact` itself differs, `slo` takes the step back, so the
-    // pair is compared as the sum it stands for, `sact + slo·dread/LO_DIV`.
+    // that term and of the sum.
     let got_slo = f32s(&download(&be, slo.as_ref(), nblk * 4));
     let mut slo_differ = 0;
     for b in 0..nblk {
@@ -419,26 +528,16 @@ fn the_gpu_quantizers_match_their_emulation() {
         let dread = f64::from(want.dact[b]);
         let bound_s = reorder_bound(&want, b);
         let rounding = 4.0 * U * (g.abs() + w.abs());
-        if got_sact[b].to_bits() == want.sact[b].to_bits() {
-            let bound = LO_DIV as f64 * bound_s / dread + rounding;
-            assert!(
-                (g - w).abs() <= bound,
-                "two-code: block {b}'s slo {g} against {w}, past the reordering bound {bound:e}"
-            );
-        } else {
-            let step = dread / LO_DIV as f64;
-            let (cg, cw) = (
-                f64::from(got_sact[b]) + g * step,
-                f64::from(want.sact[b]) + w * step,
-            );
-            let bound = bound_s + rounding * step;
-            assert!(
-                (cg - cw).abs() <= bound,
-                "two-code: block {b}'s sum {cg} against {cw}, past the reordering bound {bound:e}"
-            );
-        }
+        let bound = LO_DIV as f64 * bound_s / dread + rounding;
+        assert!(
+            (g - w).abs() <= bound,
+            "two-code: block {b}'s slo {g} against {w}, past the reordering bound {bound:e}"
+        );
     }
-    eprintln!("two-code: {differ} sums one f16 step apart, {slo_differ} slo values differ");
+    eprintln!(
+        "two-code: codes and scales equal the emulation's, {differ} sums differ, {slo_differ} slo \
+         values differ"
+    );
 
     // The row build.
     let q = Int8Quant {
@@ -450,14 +549,13 @@ fn the_gpu_quantizers_match_their_emulation() {
     rec.quant_q8_row(a.as_ref(), qa.as_ref(), dact.as_ref(), m, K);
     rec.finish().unwrap();
     let want = emulate_rows(q, &rows);
-    assert_eq!(
-        codes(&download(&be, qa.as_ref(), m * K)),
-        want.codes,
-        "row: codes"
-    );
-    same_bits(
+    let got_codes = codes(&download(&be, qa.as_ref(), m * K));
+    codes_equal("row: codes", &got_codes, &want.codes);
+    tie_row_holds_both_kinds("row: codes", &x, &want.codes);
+    scales_equal(
         "row: dact",
         &f16s(&download(&be, dact.as_ref(), m * 2)),
         &want.dact,
     );
+    eprintln!("row: codes and scales equal the emulation's");
 }

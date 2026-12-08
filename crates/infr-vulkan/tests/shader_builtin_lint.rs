@@ -1,160 +1,10 @@
-//! The built-in lint (plan 24): no shader, `shaders/math.glsl` included, calls a GLSL built-in
-//! whose result Vulkan leaves loose, except the calls [`ALLOWED`] still lists.
-//!
-//! Vulkan holds `exp`, `log`, `pow`, `sqrt`, `inversesqrt`, the trigonometric and hyperbolic
-//! functions and their inverses, the geometric functions built on a square root (`length`,
-//! `distance`, `normalize`) and `fma` only to loose bounds (or none: `fma` may round twice), and
-//! lets `round` break a tie either way, and drivers differ inside that freedom, so the same shader
-//! gives different bits on different GPUs. math.glsl has replacements built from correctly
-//! rounded operations, and calls none of these itself. [`ALLOWED`] lists the calls that have not
-//! moved to it yet: per file, function and built-in, how many calls there are, generated once
-//! from the tree and shrunk by each slice that moves a call site. The test fails when a file,
-//! function and built-in has more calls than its entry allows (a new call goes through math.glsl
-//! instead; one in math.glsl has no entry to take) and when it has fewer (a call site that moved
-//! takes its count with it, so the list only ever shrinks honestly).
-//!
-//! Loose but not linted, each recorded in `docs/backlog.md` (B-GPU-MATH-LEFT): division `/`,
-//! which Vulkan holds only to 2.5 ulp, is in too many shaders to list call by call today
-//! (`math_div` is the exact replacement where a site needs one); `dot` and `mix`, whose
-//! multiplies and adds Vulkan lets a driver order and contract as it likes; and the f16
-//! conversions (`packHalf2x16`, `unpackHalf2x16`, `float16_t` casts), whose rounding direction is
-//! the driver's unless a module declares it (see `spirv::with_rte_f16`).
-//!
-//! What the scanner does not see, none of which a shader does today: a built-in reached through
-//! a macro that names it without a call (`#define E exp`); a call in a macro body counts once per
-//! definition, not once per use, and a call written in a macro argument counts where it is
-//! written; a `//` comment ending in `\`, which the preprocessor continues onto the next line,
-//! ends at its own line here; and both branches of an `#if`/`#else` are scanned, so a function
-//! header or brace that differs between branches can put a call under the wrong function.
+//! Shader source lints. The old built-in lint (plan 24), which banned the loose GLSL built-ins
+//! outside `math.glsl`, is gone with that library: the shaders use the driver's built-ins now.
+//! What remains guards two real rules: no raw `tanh` outside `safe_tanh.glsl` (a driver may return
+//! NaN for a large argument, which the clamp there prevents), and no `dotPacked4x8AccSatEXT`. A
+//! third keeps the quantizers' float divides on `exact_div`.
 
-use std::collections::BTreeMap;
 use std::path::Path;
-
-/// The built-ins this lint bans, sorted.
-const BANNED: &[&str] = &[
-    "acos",
-    "acosh",
-    "asin",
-    "asinh",
-    "atan",
-    "atanh",
-    "cos",
-    "cosh",
-    "distance",
-    "exp",
-    "exp2",
-    "fma",
-    "inversesqrt",
-    "length",
-    "log",
-    "log2",
-    "normalize",
-    "pow",
-    "round",
-    "sin",
-    "sinh",
-    "sqrt",
-    "tan",
-    "tanh",
-];
-
-/// The library of replacements: linted like every shader, and never in [`ALLOWED`].
-const LIBRARY: &str = "math.glsl";
-
-/// The calls not yet moved to math.glsl, as (file, function, built-in, number of calls), sorted.
-/// The function is the GLSL function the call sits in, `#define NAME` for a macro body, or
-/// `<global>` for a global initializer.
-const ALLOWED: &[(&str, &str, &str, usize)] = &[
-    ("argmax_prob.comp", "main", "exp", 4),
-    ("attn.comp", "main", "exp", 2),
-    ("attn.comp", "main", "sqrt", 1),
-    ("attn_combine.comp", "main", "exp", 1),
-    ("attn_decode.comp", "main", "exp", 1),
-    ("attn_decode.comp", "main", "sqrt", 1),
-    ("attn_flash.comp", "main", "sqrt", 1),
-    ("attn_flash_own.comp", "main", "sqrt", 1),
-    ("attn_flash_partial.comp", "main", "sqrt", 1),
-    ("attn_flash_reg.comp", "main", "sqrt", 1),
-    ("attn_flash_sg.comp", "main", "sqrt", 1),
-    ("attn_flash_softmax.glsl", "#define FLASH_CORR", "exp", 1),
-    ("attn_flash_softmax.glsl", "#define FLASH_P", "exp", 1),
-    ("attn_flash_warp.comp", "main", "sqrt", 1),
-    ("attn_ktile.comp", "main", "exp", 1),
-    ("attn_ktile.comp", "main", "sqrt", 1),
-    ("attn_kv.comp", "main", "exp", 6),
-    ("attn_kv.comp", "main", "sqrt", 1),
-    ("attn_nc_fa.comp", "main", "exp", 2),
-    ("attn_nc_fa.comp", "main", "sqrt", 1),
-    ("attn_partial.comp", "main", "exp", 1),
-    ("attn_partial.comp", "main", "sqrt", 1),
-    ("attn_partial_dsplit.comp", "main", "exp", 1),
-    ("attn_partial_dsplit.comp", "main", "sqrt", 1),
-    ("attn_partial_mrows.comp", "main", "exp", 1),
-    ("attn_partial_mrows.comp", "main", "sqrt", 1),
-    ("attn_softmax.comp", "main", "exp", 2),
-    ("attn_temp.comp", "main", "log", 1),
-    ("compress_pool.comp", "main", "exp", 1),
-    ("compress_pool.comp", "main", "fma", 1),
-    ("conv1d_silu.comp", "#define CONV_OUT", "exp", 1),
-    ("conv1d_silu_par.comp", "#define CONV_OUT", "exp", 1),
-    ("deltanet.comp", "main", "exp", 3),
-    ("deltanet.comp", "main", "log", 1),
-    ("deltanet.comp", "main", "sqrt", 2),
-    ("deltanet_chunked.comp", "main", "exp", 7),
-    ("deltanet_chunked.comp", "main", "log", 1),
-    ("deltanet_chunked.comp", "main", "sqrt", 2),
-    ("deltanet_gates.comp", "main", "exp", 2),
-    ("deltanet_gates.comp", "main", "log", 1),
-    ("deltanet_gates_seq.comp", "main", "exp", 3),
-    ("deltanet_gates_seq.comp", "main", "log", 1),
-    ("deltanet_norm.comp", "main", "sqrt", 2),
-    ("deltanet_prep.comp", "main", "sqrt", 2),
-    ("deltanet_scan.comp", "main", "exp", 5),
-    ("deltanet_strided.comp", "main", "exp", 3),
-    ("deltanet_strided.comp", "main", "log", 1),
-    ("deltanet_strided.comp", "main", "sqrt", 2),
-    ("dg_eb_sample.comp", "main", "exp", 3),
-    ("dg_eb_sample.comp", "main", "log", 1),
-    ("head_gate.comp", "main", "exp", 1),
-    ("hyper_mix.comp", "main", "exp", 3),
-    ("hyper_post.comp", "main", "fma", 1),
-    ("hyper_pre.comp", "main", "fma", 1),
-    ("layernorm.comp", "main", "inversesqrt", 1),
-    ("math_bench.comp", "main", "exp2", 1),
-    ("math_bench.comp", "main", "fma", 1),
-    ("math_bench.comp", "main", "inversesqrt", 1),
-    ("math_bench.comp", "main", "round", 1),
-    ("math_bench.comp", "main", "sqrt", 1),
-    ("mla.comp", "main", "exp", 3),
-    ("moe_sample.comp", "main", "exp", 1),
-    ("moe_shared_expert_add.comp", "main", "exp", 1),
-    ("moe_topk.comp", "score_of", "exp", 3),
-    ("moe_topk.comp", "score_of", "log", 1),
-    ("moe_topk.comp", "score_of", "sqrt", 1),
-    ("moe_topk.comp", "sel_score", "exp", 3),
-    ("moe_topk.comp", "sel_score", "log", 1),
-    ("moe_topk.comp", "sel_score", "sqrt", 1),
-    ("moe_topk.comp", "select_topk", "exp", 1),
-    ("moe_topk.comp", "weights_of", "exp", 2),
-    ("mul_sigmoid.comp", "main", "exp", 1),
-    ("native_gemm_dp4a_kq.comp", "main", "fma", 8),
-    ("native_gemm_i8cm_kq.comp", "main", "fma", 4),
-    ("native_gemm_kq_fma.comp", "main", "fma", 8),
-    ("native_gemv_kq_warp.comp", "dot4b", "fma", 3),
-    ("native_gemv_kq_warp.comp", "main", "fma", 15),
-    ("native_gemv_kq_warp_mrow.comp", "dot4b", "fma", 3),
-    ("native_gemv_kq_warp_mrow.comp", "main", "fma", 15),
-    ("qk_norm_rope.comp", "main", "inversesqrt", 1),
-    ("qk_norm_rope_interleaved.comp", "main", "inversesqrt", 1),
-    ("quant_turbo.comp", "main", "sqrt", 2),
-    ("rmsnorm.comp", "main", "exp", 1),
-    ("rmsnorm.comp", "main", "inversesqrt", 1),
-    ("safe_tanh.glsl", "safe_tanh", "tanh", 1),
-    ("sample_topk.comp", "main", "exp", 1),
-    ("silu_mul.comp", "main", "exp", 1),
-    ("silu_mul_fused.comp", "main", "exp", 1),
-    ("softmax.comp", "main", "exp", 2),
-];
 
 /// Comments blanked to spaces, newlines kept, so a commented-out call is not a use.
 fn strip_comments(src: &str) -> String {
@@ -190,262 +40,65 @@ fn strip_comments(src: &str) -> String {
     out
 }
 
-fn is_ident(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
-
-/// The banned calls in one shader's source, counted per (function, built-in): an identifier in
-/// [`BANNED`] that is not a method (no `.` before it) and is followed by `(`, on the same line or
-/// a later one, with the function it sits in found by brace depth.
-fn banned_calls(src: &str) -> BTreeMap<(String, String), usize> {
-    let src = strip_comments(src);
-    let mut found = BTreeMap::new();
-    // The code with its preprocessor directives blanked, newlines kept; only a macro body among
-    // the directives can hold a call, and it is counted on its own.
-    let mut code = String::with_capacity(src.len());
-    let mut lines = src.lines();
-    while let Some(line) = lines.next() {
-        if !line.trim_start().starts_with('#') {
-            code.push_str(line);
-            code.push('\n');
-            continue;
-        }
-        let mut text = line.to_string();
-        code.push('\n');
-        while text.ends_with('\\') {
-            text.pop();
-            text.push_str(lines.next().unwrap_or(""));
-            code.push('\n');
-        }
-        if let Some(rest) = text.trim_start()[1..].trim_start().strip_prefix("define") {
-            let name: String = rest
-                .trim_start()
-                .chars()
-                .take_while(|&c| is_ident(c))
-                .collect();
-            for ((_, b), n) in banned_calls(&format!("void m() {{ {text} }}")) {
-                *found.entry((format!("#define {name}"), b)).or_default() += n;
-            }
-        }
-    }
-    let chars: Vec<char> = code.chars().collect();
-    let mut depth = 0usize;
-    // Text at depth 0 since the last `;` or `}`: the next `{` there opens what it declares.
-    let mut header = String::new();
-    let mut scope = String::from("<global>");
-    // The last character before the current one that is not whitespace.
-    let mut prev = ' ';
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if is_ident(c) {
-            let start = i;
-            while i < chars.len() && is_ident(chars[i]) {
-                i += 1;
-            }
-            let word: String = chars[start..i].iter().collect();
-            let next = chars[i..].iter().find(|c| !c.is_whitespace());
-            if next == Some(&'(') && prev != '.' && BANNED.contains(&word.as_str()) {
-                let s = if depth == 0 {
-                    "<global>"
-                } else {
-                    scope.as_str()
-                };
-                *found.entry((s.to_string(), word.clone())).or_default() += 1;
-            }
-            if depth == 0 {
-                header.push_str(&word);
-            }
-            prev = chars[i - 1];
-            continue;
-        }
-        match c {
-            '{' => {
-                if depth == 0 {
-                    scope = declared_name(&header);
-                }
-                depth += 1;
-            }
-            '}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    header.clear();
-                }
-            }
-            ';' if depth == 0 => header.clear(),
-            _ if depth == 0 => header.push(c),
-            _ => {}
-        }
-        if !c.is_whitespace() {
-            prev = c;
-        }
-        i += 1;
-    }
-    found
-}
-
-/// The name a depth-0 `{` opens: the identifier before the header's first `(` other than
-/// `layout`'s (a function), else the header's last identifier (a block or struct).
-fn declared_name(header: &str) -> String {
-    let mut rest = header;
-    while let Some(p) = rest.find('(') {
-        let before = rest[..p].trim_end();
-        let name: String = before
-            .chars()
-            .rev()
-            .take_while(|&c| is_ident(c))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        if name != "layout" && !name.is_empty() {
-            return name;
-        }
-        rest = &rest[p + 1..];
-    }
-    header
-        .split(|c: char| !is_ident(c))
-        .rfind(|w| !w.is_empty())
-        .unwrap_or("<global>")
-        .to_string()
-}
-
-type Uses = BTreeMap<(String, String, String), usize>;
-
-/// Every banned call in `dir`'s `.comp` and `.glsl` files, counted per (file, function,
-/// built-in), and the names of the files read.
-fn scan(dir: &Path) -> (Uses, Vec<String>) {
-    let mut uses = Uses::new();
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).expect("read shaders/") {
+/// The shader sources under `shaders/` as (file name, source with comments blanked).
+fn shader_sources() -> Vec<(String, String)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("read shaders/") {
         let path = entry.expect("shaders/ entry").path();
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
         let ext = path.extension().and_then(|e| e.to_str());
         if !matches!(ext, Some("comp" | "glsl")) {
             continue;
         }
-        let src = std::fs::read_to_string(&path).expect("read shader");
-        for ((f, b), n) in banned_calls(&src) {
-            uses.insert((name.clone(), f, b), n);
-        }
-        files.push(name);
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let src = strip_comments(&std::fs::read_to_string(&path).expect("read shader"));
+        out.push((name, src));
     }
-    (uses, files)
-}
-
-/// What the lint reports for the calls found against an allowlist: the (file, function,
-/// built-in) with more calls than allowed, and those with fewer, each as the entry it should
-/// have (a count of 0 means delete it).
-fn verdict(uses: &Uses, allowed: &[(&str, &str, &str, usize)]) -> (Vec<String>, Vec<String>) {
-    let listed: Uses = allowed
-        .iter()
-        .map(|&(a, b, c, n)| ((a.to_string(), b.to_string(), c.to_string()), n))
-        .collect();
-    let fmt = |(a, b, c): &(String, String, String), n: usize, was: usize| {
-        format!("(\"{a}\", \"{b}\", \"{c}\", {n}), // allowed {was}")
-    };
-    let over = uses
-        .iter()
-        .filter_map(|(k, &n)| {
-            let was = listed.get(k).copied().unwrap_or(0);
-            (n > was).then(|| fmt(k, n, was))
-        })
-        .collect();
-    let under = listed
-        .iter()
-        .filter_map(|(k, &was)| {
-            let n = uses.get(k).copied().unwrap_or(0);
-            (n < was).then(|| fmt(k, n, was))
-        })
-        .collect();
-    (over, under)
-}
-
-#[test]
-fn no_shader_calls_a_loose_builtin_outside_math_glsl() {
     assert!(
-        ALLOWED
-            .windows(2)
-            .all(|w| (w[0].0, w[0].1, w[0].2) < (w[1].0, w[1].1, w[1].2)),
-        "ALLOWED must be sorted and free of duplicates"
-    );
-    assert!(
-        ALLOWED.iter().all(|e| e.0 != LIBRARY && e.3 > 0),
-        "ALLOWED may not list {LIBRARY} or a count of 0"
-    );
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
-    let (uses, files) = scan(&dir);
-    assert!(
-        files.len() > 100 && files.iter().any(|f| f == LIBRARY),
-        "read {} shaders in {} ({LIBRARY} among them or not): the lint ran over the wrong \
-         directory",
-        files.len(),
+        out.len() > 100,
+        "read {} shaders in {}",
+        out.len(),
         dir.display()
     );
-    let (over, under) = verdict(&uses, ALLOWED);
-    assert!(
-        over.is_empty(),
-        "shaders call GLSL built-ins Vulkan leaves loose; use math.glsl's replacement instead \
-         (or, for a call being moved in a later slice, raise its entry in ALLOWED):\n{}",
-        over.join("\n")
-    );
-    assert!(
-        under.is_empty(),
-        "ALLOWED allows calls no shader makes any more; lower these entries (0: delete it):\n{}",
-        under.join("\n")
-    );
+    out
 }
 
-/// The scanner on a made-up shader: calls counted by function, macro and global initializer,
-/// across a line break too; nothing from comments, longer names (`math_sqrt`, `exp2f_like`), a
-/// banned name not called, or the `.length()` method.
+/// No shader calls the `tanh` built-in outside `safe_tanh.glsl`: Vulkan only requires `tanh` to be
+/// as accurate as `(e^x - e^-x) / (e^x + e^-x)`, which is NaN for a large argument (inf / inf),
+/// and the AMD Windows driver returns it (B-DEEP-IGPU-FLOAT). `safe_tanh` clamps the argument
+/// first. A call is `tanh` not preceded by an identifier character (so `safe_tanh(`, `atanh(`
+/// are not hits) and followed by `(`.
 #[test]
-fn the_lint_counts_calls_by_scope_and_skips_what_is_not_a_call() {
-    let src = r#"
-#version 460
-#define SOFTPLUS(x) log(1.0 + \
-    exp(x))
-layout(binding = 0) buffer B { float y[]; };
-const float K = sqrt(2.0);
-// exp(1.0) in a comment
-float f(float x) {
-    /* tanh(x) in a block comment */
-    if (x > 0.0) { return math_sqrt(x) + exp2f_like(x) + float(y.length()); }
-    float exp = 1.0;
-    return pow (x, exp) + pow(x, 2.0) + length
-        (vec2(x));
-}
-void main() { y[0] = f(inversesqrt(y[1])); }
-"#;
-    let got: Vec<((String, String), usize)> = banned_calls(src).into_iter().collect();
-    let want = [
-        ("#define SOFTPLUS", "exp", 1),
-        ("#define SOFTPLUS", "log", 1),
-        ("<global>", "sqrt", 1),
-        ("f", "length", 1),
-        ("f", "pow", 2),
-        ("main", "inversesqrt", 1),
-    ];
-    let want: Vec<((String, String), usize)> = want
-        .iter()
-        .map(|&(a, b, n)| ((a.to_string(), b.to_string()), n))
-        .collect();
-    assert_eq!(got, want);
-
-    // The verdict: more calls than allowed is over, fewer (none at all included) is under.
-    let key = |f: &str| ("a.comp".to_string(), f.to_string(), "exp".to_string());
-    let uses: Uses = [(key("main"), 2)].into_iter().collect();
-    let (over, under) = verdict(
-        &uses,
-        &[("a.comp", "f", "exp", 1), ("a.comp", "main", "exp", 1)],
+fn no_shader_calls_tanh_outside_safe_tanh() {
+    let mut hits = Vec::new();
+    let mut guarded = false;
+    for (name, src) in shader_sources() {
+        let mut from = 0;
+        while let Some(i) = src[from..].find("tanh") {
+            let at = from + i;
+            from = at + 4;
+            let before = src[..at].chars().next_back();
+            let after = src[from..].trim_start().chars().next();
+            if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') || after != Some('(') {
+                continue;
+            }
+            if name == "safe_tanh.glsl" {
+                guarded = true;
+            } else {
+                hits.push(name.clone());
+            }
+        }
+    }
+    assert!(
+        guarded,
+        "safe_tanh.glsl no longer calls tanh: the scan matched nothing"
     );
-    assert_eq!(over, ["(\"a.comp\", \"main\", \"exp\", 2), // allowed 1"]);
-    assert_eq!(under, ["(\"a.comp\", \"f\", \"exp\", 0), // allowed 1"]);
-    let (over, under) = verdict(&uses, &[("a.comp", "main", "exp", 3)]);
-    assert!(over.is_empty());
-    assert_eq!(under, ["(\"a.comp\", \"main\", \"exp\", 2), // allowed 3"]);
-    let (over, under) = verdict(&uses, &[("a.comp", "main", "exp", 2)]);
-    assert!(over.is_empty() && under.is_empty());
+    hits.sort();
+    assert!(
+        hits.is_empty(),
+        "shaders call tanh directly (use `safe_tanh` from safe_tanh.glsl):\n{}",
+        hits.join("\n")
+    );
 }
 
 /// No shader calls `dotPacked4x8AccSatEXT` (`OpSDotAccSatKHR`): GPUs whose hardware accelerates
@@ -455,26 +108,382 @@ void main() { y[0] = f(inversesqrt(y[1])); }
 /// `acc += dotPacked4x8EXT(a, b)` is bitwise identical and maps directly to `OpSDotKHR`.
 #[test]
 fn no_shader_calls_dot_packed_4x8_acc_sat() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
-    let mut hits = Vec::new();
-    let mut files = 0usize;
-    for entry in std::fs::read_dir(&dir).expect("read shaders/") {
-        let path = entry.expect("shaders/ entry").path();
-        let ext = path.extension().and_then(|e| e.to_str());
-        if !matches!(ext, Some("comp" | "glsl")) {
-            continue;
-        }
-        files += 1;
-        let src = strip_comments(&std::fs::read_to_string(&path).expect("read shader"));
-        if src.contains("dotPacked4x8AccSatEXT") {
-            hits.push(path.file_name().unwrap().to_string_lossy().to_string());
-        }
-    }
-    assert!(files > 100, "read {files} shaders in {}", dir.display());
+    let mut hits: Vec<String> = shader_sources()
+        .into_iter()
+        .filter(|(_, src)| src.contains("dotPacked4x8AccSatEXT"))
+        .map(|(name, _)| name)
+        .collect();
     hits.sort();
     assert!(
         hits.is_empty(),
         "shaders call dotPacked4x8AccSatEXT (use `acc += dotPacked4x8EXT(a, b)` instead):\n{}",
         hits.join("\n")
     );
+}
+
+/// The quantizer shaders: the int8 and KV quantizers, whose stored scales and codes the host
+/// quantizers define bit for bit (`quant_q8`, `quant_q8_row`, `store_q8`, `quant_kv`,
+/// `native_mmv_mrow`'s fused quantizer), and `quant_f8_row` and `quant_turbo`, whose divides use
+/// `exact_div` as a policy so a driver's `/` cannot move them. No test holds `quant_f8_row`'s or
+/// `quant_turbo`'s output bit for bit to a host reference (their `sqrt` and `x * x` sums are the
+/// driver's own), so for those two the lint only keeps the divides exact; it does not claim the
+/// output is.
+const QUANTIZERS: [&str; 7] = [
+    "quant_q8.comp",
+    "quant_q8_row.comp",
+    "store_q8.comp",
+    "quant_kv.comp",
+    "quant_f8_row.comp",
+    "quant_turbo.comp",
+    "native_mmv_mrow.comp",
+];
+
+/// The float divisors the [`QUANTIZERS`] may divide by with a bare `/`: `quant_q8.comp`'s f16 grid
+/// step `16777216.0` (2^24), a power of two, so the division is exact in binary32.
+const POWER_OF_TWO_DIVISORS: [&str; 1] = ["16777216.0"];
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '.'
+}
+
+/// The names `code` declares as integers: a `uint` or `int` followed by a name followed by `=`,
+/// `;`, `,`, `[` or `)` (a function's last parameter), so the argument of a cast `int(x)` is not
+/// one: a declaration needs whitespace after the type, and `int(` has none. The names are
+/// file-wide: a name declared as an integer in one function counts in every other, so a float of
+/// the same name elsewhere that shadows it would be missed (a known limit).
+fn declared_integers(code: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for ty in ["uint", "int"] {
+        for (at, _) in code.match_indices(ty) {
+            let before = code[..at].chars().next_back();
+            let rest = &code[at + ty.len()..];
+            if before.is_some_and(is_word) || !rest.starts_with(char::is_whitespace) {
+                continue;
+            }
+            let rest = rest.trim_start();
+            let end = rest.find(|c: char| !is_word(c)).unwrap_or(rest.len());
+            let after = rest[end..].trim_start().chars().next();
+            if end > 0 && matches!(after, Some('=' | ';' | ',' | '[' | ')')) {
+                names.push(rest[..end].to_string());
+                // The rest of a declarator list: `int ml = 0, mu = 15;`.
+                let list_end = rest.find([';', ')']).unwrap_or(rest.len());
+                let mut depth = 0;
+                let mut seg = end;
+                for (i, c) in rest[..list_end].char_indices().skip(end) {
+                    match c {
+                        '(' | '[' => depth += 1,
+                        ')' | ']' => depth -= 1,
+                        ',' if depth == 0 => seg = i + 1,
+                        _ => continue,
+                    }
+                    if c == ',' && depth == 0 {
+                        // A bare name only. A segment of two words is a declaration of its
+                        // own (`out int b`, `float c`): `int b` is found by this scan on its
+                        // own, and a qualifier or another type's name is no integer.
+                        let next = rest[seg..].trim_start();
+                        let n = next.find(|c: char| !is_word(c)).unwrap_or(next.len());
+                        let second = next[n..].trim_start().chars().next();
+                        if n > 0 && !second.is_some_and(is_word) {
+                            names.push(next[..n].to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+/// A token that is an integer: a decimal or hex literal (with `u`), a declared integer name, a
+/// built-in `gl_` id (all integers here), or a push-constant field (`pc.`): the rule takes every
+/// push-constant field of the [`QUANTIZERS`] to be an integer, which holds today and is not
+/// checked.
+fn is_integer_token(tok: &str, ints: &[String]) -> bool {
+    let digits = tok.trim_end_matches(['u', 'U']);
+    (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+        || tok.starts_with("0x")
+        || tok.starts_with("gl_")
+        || tok.starts_with("pc.")
+        || ints.iter().any(|n| n == tok)
+}
+
+/// Whether the expression `e` (the text of an operand) is an integer: every token is.
+fn is_integer_expr(e: &str, ints: &[String]) -> bool {
+    let mut any = false;
+    for t in e.split(|c: char| !is_word(c)).filter(|t| !t.is_empty()) {
+        any = true;
+        if !is_integer_token(t, ints) {
+            return false;
+        }
+    }
+    any
+}
+
+/// The operand ending just before byte `at` (the left of an operator), as its start and text: a
+/// parenthesised group (with the name of a call before it), an indexed name, or a word.
+fn left_operand(code: &str, at: usize) -> (usize, String) {
+    let head = code[..at].trim_end();
+    let open_of = |close: char, open: char| {
+        let mut depth = 0;
+        for (i, c) in head.char_indices().rev() {
+            if c == close {
+                depth += 1;
+            } else if c == open {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+        }
+        0
+    };
+    let start = match head.chars().next_back() {
+        Some(')') => {
+            let open = open_of(')', '(');
+            // A call: the callee's name is part of the operand, and decides it below.
+            head[..open]
+                .rfind(|c: char| !is_word(c))
+                .map_or(0, |i| i + 1)
+        }
+        Some(']') => {
+            let open = open_of(']', '[');
+            head[..open]
+                .rfind(|c: char| !is_word(c))
+                .map_or(0, |i| i + 1)
+        }
+        _ => head.rfind(|c: char| !is_word(c)).map_or(0, |i| i + 1),
+    };
+    (start, head[start..].to_string())
+}
+
+/// Whether every factor of the product, quotient or remainder chain that ends at the `/` at byte
+/// `at` is an integer: `amax * n / 127` is a float division though `n` and `127` are integers.
+fn is_integer_numerator(code: &str, at: usize, ints: &[String]) -> bool {
+    let mut end = at;
+    loop {
+        let (start, operand) = left_operand(code, end);
+        if !is_integer_left(&operand, ints) {
+            return false;
+        }
+        let head = code[..start].trim_end();
+        match head.chars().next_back() {
+            Some('*' | '/' | '%') => end = head.len() - 1,
+            _ => return true,
+        }
+    }
+}
+
+/// Whether the left operand text from [`left_operand`] is an integer: a call counts only as the
+/// `int` or `uint` cast, and an indexed name as its declared name.
+fn is_integer_left(e: &str, ints: &[String]) -> bool {
+    if let Some(open) = e.find('(') {
+        let callee = &e[..open];
+        return matches!(callee, "" | "int" | "uint") && is_integer_expr(&e[open..], ints)
+            || matches!(callee, "int" | "uint");
+    }
+    let name = e.split('[').next().unwrap_or(e);
+    is_integer_expr(name, ints)
+}
+
+/// The divisions in `code` (comments gone, preprocessor lines turned into statements) that are
+/// not integer divisions, and not by one of the [`POWER_OF_TWO_DIVISORS`], as the statement
+/// around each, with the number of divisions seen. An integer division has an integer numerator
+/// AND an integer divisor: `amax / 127` and `x / 32u` are float divisions in GLSL when `x` and
+/// `amax` are floats.
+fn float_divisions(code: &str, ints: &[String]) -> (Vec<String>, usize) {
+    let mut hits = Vec::new();
+    let mut seen = 0;
+    for (at, _) in code.match_indices('/') {
+        seen += 1;
+        let mut rest = code[at + 1..].trim_start_matches('=').trim_start();
+        let divisor: String = if rest.starts_with('(') {
+            let mut depth = 0;
+            let mut end = rest.len();
+            for (i, c) in rest.char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let inner = rest[1..end].to_string();
+            rest = &rest[end..];
+            inner
+        } else {
+            let end = rest.find(|c: char| !is_word(c)).unwrap_or(rest.len());
+            let tok = &rest[..end];
+            // A call (`max(`) is not an integer divisor.
+            if rest[end..].trim_start().starts_with('(') {
+                format!("{tok}(")
+            } else {
+                tok.to_string()
+            }
+        };
+        let integer = !divisor.ends_with('(')
+            && is_integer_expr(&divisor, ints)
+            && is_integer_numerator(code, at, ints);
+        if !integer && !POWER_OF_TWO_DIVISORS.contains(&divisor.as_str()) {
+            let from = code[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+            let to = code[at..].find(';').map_or(code.len(), |i| at + i);
+            hits.push(
+                code[from..to]
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+    }
+    (hits, seen)
+}
+
+/// The float divisions in the shader source `raw` (comments already blanked), `#define` bodies
+/// included, and the number of divisions seen.
+fn scan_divisions(raw: &str) -> (Vec<String>, usize) {
+    let mut code = String::new();
+    for line in raw.lines() {
+        match line.trim_start().strip_prefix("#define ") {
+            // A macro's body is code: `NAME body` or `NAME(args) body`.
+            Some(def) => {
+                let body = match def.find(|c: char| c.is_whitespace() || c == '(') {
+                    Some(i) if def[i..].starts_with('(') => {
+                        def[i..].find(')').map_or("", |close| &def[i + close + 1..])
+                    }
+                    Some(i) => &def[i..],
+                    None => "",
+                };
+                code.push_str(body);
+                code.push_str(";\n");
+            }
+            None if line.trim_start().starts_with('#') => {}
+            None => {
+                code.push_str(line);
+                code.push('\n');
+            }
+        }
+    }
+    let mut ints = declared_integers(&code);
+    // Integer macros (`#define NSG (256 / SG)`), in definition order so one may name another.
+    for line in raw.lines() {
+        if let Some(def) = line.trim_start().strip_prefix("#define ") {
+            let mut it = def.splitn(2, char::is_whitespace);
+            let (name, body) = (it.next().unwrap(), it.next().unwrap_or("").trim());
+            if !name.contains('(') && !body.is_empty() && is_integer_expr(body, &ints) {
+                ints.push(name.to_string());
+            }
+        }
+    }
+    float_divisions(&code, &ints)
+}
+
+/// Every quantizer shader includes `exact_div.glsl`, and divides by nothing but integers (and the
+/// [`POWER_OF_TWO_DIVISORS`]) with a bare `/`: Vulkan lets a driver's `/` be 2.5 ULP off, which
+/// moves a code at a rounding tie (the Windows gemma3 decode regression), so every other division
+/// is `exact_div`. A division is an integer one when its numerator and its divisor both are:
+/// literals, declared `uint` and `int` names (file-wide), push-constant fields, `gl_` ids and
+/// integer macros, or parenthesised expressions of those. `#define` bodies are scanned too. No
+/// list of scale names is kept.
+#[test]
+fn quantizers_divide_floats_only_with_exact_div() {
+    let sources = shader_sources();
+    let mut missing = Vec::new();
+    let mut hits = Vec::new();
+    let mut integer_divisions = 0;
+    for name in QUANTIZERS {
+        let raw = &sources
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name} is gone: update QUANTIZERS"))
+            .1;
+        if !raw.contains("#include \"exact_div.glsl\"") {
+            missing.push(name);
+        }
+        let (floats, seen) = scan_divisions(raw);
+        integer_divisions += seen - floats.len();
+        hits.extend(floats.into_iter().map(|h| format!("{name}: {h}")));
+    }
+    assert!(
+        integer_divisions > 0,
+        "the scan saw no integer division: it matched nothing"
+    );
+    assert!(
+        missing.is_empty(),
+        "quantizer shaders must include exact_div.glsl:\n{}",
+        missing.join("\n")
+    );
+    assert!(
+        hits.is_empty(),
+        "a float is divided with a bare `/` (use `exact_div`):\n{}",
+        hits.join("\n")
+    );
+}
+
+/// The scan catches the divisions it is for, and passes the ones it allows.
+#[test]
+fn the_division_scan_flags_float_divisions_only() {
+    let flagged = |src: &str| scan_divisions(src).0.len();
+    let decl = "uint n; int m; uint i[4]; float amax; float x;\n";
+    let with = |body: &str| format!("{decl}{body}");
+    // Float divisions.
+    assert_eq!(flagged(&with("float s = amax / 127.0;")), 1);
+    assert_eq!(flagged(&with("if (c) d = a / b;")), 1);
+    assert_eq!(flagged(&with("d /= scale;")), 1);
+    assert_eq!(flagged(&with("d = a / max(b, 1.0);")), 1);
+    assert_eq!(flagged(&with("return ceil(x * 4194304.0) / 4194304.0;")), 1);
+    // (a) An integer literal divisor does not make a float numerator an integer one.
+    assert_eq!(flagged(&with("float s = amax / 127;")), 1);
+    assert_eq!(flagged(&with("float s = x / 32u;")), 1);
+    assert_eq!(flagged(&with("float s = (amax * 2.0) / 4;")), 1);
+    assert_eq!(flagged(&with("float s = float(n) / 4;")), 1);
+    // The whole numerator chain must be integer: `amax` here is a float.
+    assert_eq!(flagged(&with("float s = amax * n / 127;")), 1);
+    assert_eq!(flagged(&with("float s = n * amax / 127;")), 1);
+    assert_eq!(
+        flagged(&with("uint r = n * 4u / 8u; uint t = n % 3u / 2u;")),
+        0
+    );
+    // Integer divisions, and the power-of-two step.
+    assert_eq!(
+        flagged(&with("uint r = n / 32u; int q = m / 2; uint e = i[1] / n;")),
+        0
+    );
+    assert_eq!(
+        flagged(&with(
+            "uint r = (n + 1u) / (n * 2u); uint c = uint(x) / 4u;"
+        )),
+        0
+    );
+    assert_eq!(
+        flagged(&with("return ceil(x * 16777216.0) / 16777216.0;")),
+        0
+    );
+    // (b) A cast's argument is not a declaration: `foo` is not an integer name.
+    let ints = declared_integers("float z = float(int(foo)); uint k = 3u; void f(uint a, int b)");
+    assert!(ints.contains(&"k".to_string()) && ints.contains(&"b".to_string()));
+    assert!(!ints.contains(&"foo".to_string()), "{ints:?}");
+    assert_eq!(
+        flagged("float foo; float y = float(int(foo)); float w = y / foo;"),
+        1
+    );
+    // A parameter list: `float c` is no integer, so `x / c` is a float division.
+    let ints = declared_integers("void f(uint a, out int b, float c, in uint d)");
+    for name in ["a", "b", "d"] {
+        assert!(ints.contains(&name.to_string()), "{name}: {ints:?}");
+    }
+    for name in ["c", "out", "int", "float", "in"] {
+        assert!(!ints.contains(&name.to_string()), "{name}: {ints:?}");
+    }
+    assert_eq!(
+        flagged("void f(uint a, out int b, float c) { float y = a / c; }"),
+        1
+    );
+    // (c) A `#define` body is scanned, function-like or not, and an integer macro is an integer.
+    assert_eq!(flagged("#define SCALE amax / 127.0\n"), 1);
+    assert_eq!(flagged("#define HALF(v) ((v) / 2.0)\n"), 1);
+    assert_eq!(flagged("#define SG 32\n#define NSG (256 / SG)\n"), 0);
 }

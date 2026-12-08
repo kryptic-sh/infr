@@ -190,6 +190,9 @@ added the device row for the decode logits, gave `tg128` 652.8 to 617.9 t/s
 
 ### 2026-12-08: math microbenchmarks (`d9e509ba`)
 
+> Removed 2026-12-08, see plan 24: `math.glsl` and its benchmark are gone, so
+> this table cannot be re-run on current code.
+
 Release build of `d9e509ba` (`main`), 3 rounds, each the GPU run on this card
 (`Vulkan0`) and then the CPU run, all in one script under `gatr perf`. The
 1-minute load was 0.90 at the start and 0.90 at the end, and the script's marker

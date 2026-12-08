@@ -101,7 +101,7 @@ void main() {
         float b = xs[i1] * scale * nw[i1];
         precise float ang = float(absp) * rf[p];
 #ifdef FREQ_FACTORS
-        ang = math_div(ang, ff[p]);
+        ang = exact_div(ang, ff[p]);
 #endif
         vec2 sc = rope_sincos(ang);
         float s = sc.x;

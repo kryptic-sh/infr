@@ -253,10 +253,7 @@ conventions in use.
   `_bda`, `_pvfull`). Use `attn_` (not `attention_`) for attention kernels, and
   keep quant suffixes consistent within a family (preferring the canonical
   lowercase dtype spelling like `q4_k`, `q2_0`). GLSL has no namespaces, so
-  every helper function carries its domain as a prefix (`rope_sincos`). Shared
-  numeric functions are `math_<name>` in `math.glsl`, with `<name>` the name of
-  the CPU function in `infr_core::math` they port (`math_tanh`, `math_ln_1p`),
-  so each GPU function names the CPU one its test holds it to.
+  every helper function carries its domain as a prefix (`rope_sincos`).
 - **Settings:** a tuning parameter is `family.param` (`gemm.kq_fma`,
   `attn_nc_fa.gqa_heads`), with `@format` for a per-format value
   (`mmv_mw.decode_int8@q4_k`); a config key is a dotted path

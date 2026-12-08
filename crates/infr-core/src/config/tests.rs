@@ -831,9 +831,6 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_UMA_PROBE_MIB",
         "INFR_UMA_PROBE_ROUNDS",
         "INFR_UMA_PROBE_DIR",
-        "INFR_MATH_BENCH_ELEMENTS",
-        "INFR_MATH_BENCH_ITERS",
-        "INFR_MATH_BENCH_REPS",
         "INFR_MATH_BENCH_CPU_ELEMENTS",
         "INFR_MATH_BENCH_CPU_REPS",
     ];

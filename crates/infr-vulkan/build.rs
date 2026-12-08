@@ -731,10 +731,6 @@ fn main() {
         ("rope", "rope", &[]),
         // Test-only: drives rope_angle.glsl for `ops::tests::rope_angle_matches_f64`.
         ("rope_angle_test", "rope_angle_test", &[]),
-        // Test-only: drives math.glsl for `ops::math_glsl_tests` (`math_glsl_matches_cpu`).
-        ("math_test", "math_test", &[]),
-        // Test-only: times math.glsl against the built-ins for `ops::math_glsl_bench`.
-        ("math_bench", "math_bench", &[]),
         // YaRN freq_factors variant: the rotation angle is DIVIDED by ff[pair] (`-DFREQ_FACTORS`
         // adds the ff buffer after the frequency table — see `Recorder::rope`).
         ("rope", "rope_ff", &["-DFREQ_FACTORS"]),

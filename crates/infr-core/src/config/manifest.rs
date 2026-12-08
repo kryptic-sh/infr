@@ -364,16 +364,6 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          (infr-vulkan/src/uma_probe.rs).",
     ),
     (
-        "INFR_MATH_BENCH_ELEMENTS",
-        "test/dev knob: the ignored math.glsl cost benchmark's elements per dispatch \
-         (infr-vulkan/src/ops/math_glsl_bench.rs).",
-    ),
-    (
-        "INFR_MATH_BENCH_ITERS",
-        "test/dev knob: the ignored math.glsl cost benchmark's chained calls per element \
-         (infr-vulkan/src/ops/math_glsl_bench.rs).",
-    ),
-    (
         "INFR_MATH_BENCH_CPU_ELEMENTS",
         "test/dev knob: the ignored CPU math benchmark's inputs per case \
          (infr-core/tests/math_bench.rs).",
@@ -382,11 +372,6 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "INFR_MATH_BENCH_CPU_REPS",
         "test/dev knob: the ignored CPU math benchmark's timed reps per arm \
          (infr-core/tests/math_bench.rs).",
-    ),
-    (
-        "INFR_MATH_BENCH_REPS",
-        "test/dev knob: the ignored math.glsl cost benchmark's timed reps per arm \
-         (infr-vulkan/src/ops/math_glsl_bench.rs).",
     ),
     (
         "INFR_DIFFUSION_VISUAL",

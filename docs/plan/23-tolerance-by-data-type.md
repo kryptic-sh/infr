@@ -137,9 +137,12 @@ found where today's rows are weak:
    `precision: None`, and S3 and S7 treat that as no emulation, keeping today's
    rows for it (`docs/backlog.md` B-METAL-PRECISION).
 2. **The CPU reference emulates it per op**, keyed by graph and op index from
-   the GPU run's report. The int8 emulation is the GPU quantizer bit for bit
-   (f16 `dact`/`sact`, `f16_read_ceil`, the HI/LO variants), testable since plan
-   24 S4 made the quantizers deterministic.
+   the GPU run's report. The int8 emulation is the GPU quantizer with a
+   correctly rounded division and ties to even (f16 `dact`/`sact`,
+   `f16_read_ceil`, the HI/LO variants). Every divide that sets a scale or a
+   reciprocal in the shaders is `exact_div` (plan 24, 2026-12-08), correctly
+   rounded like the emulation's, so the GPU's scales and codes equal the
+   emulation's (`quant_emulation_parity.rs` holds them to equality).
 3. **Two measurements:**
    - **GPU against the emulated reference.** Per op this is gated near-ulp and
      catches kernel bugs that hide inside today's wide rows. Per whole model it
@@ -161,11 +164,11 @@ found where today's rows are weak:
 **What it cannot capture:** summation order (inside a GEMM or GEMV and its
 split-K partition, the open Bonsai first-row question; the subgroup sums behind
 a quantizer's `sact` and a softmax's row sum), shared-memory reductions, fma
-contraction, driver transcendentals (plan 24 S3, S5, S8), f16 overflow and
-flushed subnormals in coopmat GEMMs, the order of a flash kernel's
-online-softmax rescale, fused ops that do not declare their intermediate
-precision (`QkNormRope`'s inside), and the RX 7900 XTX's cooperative-matrix
-GEMMs pulling a negative activation times a zero weight one f32 step toward −∞
+contraction, driver transcendentals and divisions, f16 overflow and flushed
+subnormals in coopmat GEMMs, the order of a flash kernel's online-softmax
+rescale, fused ops that do not declare their intermediate precision
+(`QkNormRope`'s inside), and the RX 7900 XTX's cooperative-matrix GEMMs pulling
+a negative activation times a zero weight one f32 step toward −∞
 (`docs/backlog.md` B-COOPMAT-F16-RTZ): an emulation that rounds the operands
 exactly still differs from that path by this bias, and whether to model it waits
 on a measurement of its effect.
@@ -221,10 +224,12 @@ key gains the profile).
 - **The F32 class needs a floor.** It has no rounding to simulate, so its
   simulated distance is zero and "distance × margin" gives a zero bound. The
   floor must absorb what still differs between correct drivers: reduction order,
-  contraction into fma, and the driver math plan 24 replaces.
-- **The int8 simulation assumes the GPU's int8 codes are the CPU's.** Today the
-  GPU quantizers' `round()` tie direction and their 2.5-ulp scale divides can
-  differ; plan 24 S4 makes them the CPU's and comes before S2 here.
+  contraction into fma, and the driver's own math (plan 24).
+- **The int8 simulation assumes the GPU's int8 codes are the CPU's.** They are
+  on the devices tested: the scale and reciprocal divides are `exact_div` and
+  `roundEven` is exact (plan 24, 2026-12-08), and the parity tests hold the
+  codes and scales to equality. A device whose multiplies and adds round
+  differently from the host's would break that, and those tests would say so.
 
 ## Slices, in order
 

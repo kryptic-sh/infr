@@ -1745,7 +1745,7 @@ the loss here and close).
 ### B-SHADER-NAMING-CLEANUP — normalize legacy Vulkan shader filenames (2026-12-04)
 
 **Kind:** low-priority naming cleanup in `crates/infr-vulkan/shaders/` (and
-their `build.rs` / `gemm.rs` / `shader_builtin_lint.rs` / doc references).
+their `build.rs` / `gemm.rs` / doc references).
 
 The `attention*` → `attn_*`, K-quant underscore (`q4_k`/`q5_k`/`q6_k`), and
 flash include (`attn_flash_*.glsl`) renames are done. One legacy filename
@@ -2139,72 +2139,28 @@ attention with GQA groups").
   slower" rests on the narrowing (such a layer takes the unchanged one-head
   build) and on G=1 matching the base build within the spread on the XTX.
 
-### B-GPU-MATH-LEFT — what plan 24 S2 left outside its slices (2026-12-01)
+### B-GPU-MATH-LEFT — what the native-math decision leaves open (2026-12-08)
 
-**Kind:** scoped out of plan 24 S2 (`math.glsl`'s exact core, the
-`math_glsl_matches_cpu` harness and
-`no_shader_calls_a_loose_builtin_outside_math_glsl`); an item a later slice of
-the plan covers names it.
+**Kind:** open questions after plan 24's custom math library was removed for the
+hardware built-ins (owner, 2026-12-08, pending the tolerance gate; see
+`docs/plan/24-gpu-math-on-every-driver.md`).
 
-- **Division is not linted.** `/` is held only to 2.5 ulp by Vulkan, like the
-  linted built-ins, but it is in too many shaders to list call by call; the
-  lint's doc says so. A lint for it needs a way to tell a divide by a power of
-  two or an integer divide (exact) from a float one.
-- **Metal is not linted.** The lint reads `crates/infr-vulkan/shaders/` only;
-  Metal's shaders are plan 24 S10 (B-METAL-ROPE-BUILTINS).
-- **Not measured:** the cost of `math_div`, `math_sqrt` and `math_rsqrt` against
-  the built-ins (the benchmark exists, `measure_math_glsl_against_the_builtins`,
-  run as `docs/plan/24-gpu-math-on-every-driver.md` says; no device has run it
-  yet, so there are no figures), and the rotary kernels' cost since their divide
-  moved from `rope_angle.glsl`'s restoring long division (a 25-step loop) to
-  `math_div` (the same bits on RoPE's domain). The rotary shaders call
-  `math_div` in production, and since S4 so do the quantizers' divisions, while
-  the NVFP4 scale decode's `/ 8` became the exact multiply `* 0.125`; none of
-  those call sites has been measured against the built-in (S4 landed on
-  correctness), and S6 measures the ones it moves.
-- **Loose operations the lint does not cover.** `dot` and `mix` (Vulkan lets a
-  driver order and contract their multiplies and adds), and the f16 conversions
-  (`packHalf2x16`, `unpackHalf2x16`, `float16_t` casts: the rounding direction
-  is the driver's unless the module declares it; `spirv::with_rte_f16` declares
-  round to nearest even only on devices seen to truncate). `round` and `exp2`
-  are linted: their results are the driver's beyond the loose bounds, and S4
-  moved every call (the int8 quantizers onto `math_round_even`, changed from
-  `math_round` in `5e1f0286`; the NVFP4 scale decode onto `math_exp2`), so the
-  allowlist has no entry for either. Banning `dot`, `mix` and the f16
-  conversions needs an allowlist each, or a decision that they stay: S9's
-  contraction and float-controls work is where that is settled.
-- **Rounding direction is assumed, not declared.** Vulkan's correctly rounded
-  operations round in an implementation-defined direction without
-  `RoundingModeRTE` (specification appendix "Vulkan Environment for SPIR-V",
-  "Precision and Operation of SPIR-V Instructions"). `math_div`, `math_sqrt` and
-  `math_rsqrt` do not depend on it; `math_two_prod`, `math_two_sum` and
-  `rope_angle.glsl`'s reduction need round to nearest, which both devices tested
-  have (`math_glsl_matches_cpu` fails on one that does not). Declaring
-  `RoundingModeRTE` for 32-bit floats on the shaders that include `math.glsl`,
-  where the device reports `shaderRoundingModeRTEFloat32`, belongs to plan 24
-  S9.
-- **Two drivers tested, both AMD.** Every S2 test (`math_glsl_matches_cpu`,
-  `math_corrections_stay_below_their_bound`,
-  `math_glsl_matches_cpu_on_every_input`, and the rope and mla parity tests)
-  passes on the AMD Windows driver (RX 7900 XTX, Raphael iGPU) and under RADV,
-  Mesa 25.3.5 (RX 9060 XT, Raphael iGPU). Intel, NVIDIA and Apple are not run.
-- **No timing figures.** S2 showed the rotary shaders' bits unchanged but
-  measured no speed. `measure_math_glsl_against_the_builtins`
-  (`ops/math_glsl_bench.rs`) now times each public `math_*` function against its
-  built-in in a dependent chain, on the GPU timestamps, but no device has run it
-  (written under low compute mode; the plan's "Measuring the cost" has the
-  command). Still wanted: S3 adding its functions to it (S8 puts `math_exp` in
-  attention's softmax); the RoPE angle against the old `rope_div`; a throughput
-  form over independent values beside the chain (the chain at full occupancy is
-  neither pure latency nor pure throughput); and the rotary and quantizer
-  kernels' own cost.
-- **The lint's scanner limits**, none reached by a shader today (its doc lists
-  them): a macro naming a built-in without calling it; a call in a macro body
-  counted once per definition, not per use, and a call in a macro argument
-  counted where it is written; a `//` comment ending in a backslash, which the
-  preprocessor continues onto the next line, ending at its own line; and
-  `#if`/`#else` branches both scanned, so a function header or brace that
-  differs between them can put a call under the wrong function.
+- **The tolerance gate has not run on the native version.** Until it does, the
+  changelog says "pending" and the library is recoverable from history.
+- **Not run on the native build:** `rope_angle_matches_f64` (its divide
+  assertion for the driver's own `/` is the 2.5 ulp Vulkan allows, RADV measured
+  1.77; not run on Mesa ANV on Intel, where `/` may use more of it), the
+  quantizer parity tests (`quant_kv_parity`, `quant_emulation_parity`,
+  `quant_q8_matches_the_hosts_ties_to_even_exactly`, which hold equality and
+  were run on the XTX only), and the NVFP4 paths using `ldexp`.
+- **Loose operations never covered:** `dot` and `mix` (a driver may order and
+  contract their multiplies and adds), and the f16 conversions (`packHalf2x16`,
+  `unpackHalf2x16`, `float16_t` casts: the rounding direction is the driver's
+  unless the module declares it; `spirv::with_rte_f16` declares round to nearest
+  even only on devices seen to truncate). No shader declares float controls
+  (`DenormPreserve`, `SignedZeroInfNanPreserve`, `RoundingModeRTE` for f32), and
+  arithmetic outside `precise` may be contracted into an fma.
+- **Metal is separate.** Its shaders keep built-ins (B-METAL-ROPE-BUILTINS).
 
 ### B-METAL-PRECISION — Metal records no precision (2026-12-06)
 

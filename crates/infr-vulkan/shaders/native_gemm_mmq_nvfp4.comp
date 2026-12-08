@@ -16,7 +16,6 @@
 #extension GL_EXT_shader_8bit_storage : require
 #extension GL_EXT_integer_dot_product : require
 #extension GL_EXT_control_flow_attributes : require
-#include "math.glsl"
 
 #ifndef BM_TILE
 #define BM_TILE 64u
@@ -103,8 +102,8 @@ int kv_mxfp4(uint idx) {
 float ue4m3(uint x) {
     if (x == 0u || x == 0x7Fu) { return 0.0; }
     uint e = (x >> 3u) & 0xFu; float man = float(x & 7u);
-    float raw = (e == 0u) ? (man * math_exp2(-9.0))
-                          : ((1.0 + man * 0.125) * math_exp2(float(int(e) - 7)));
+    float raw = (e == 0u) ? ldexp(man, -9)
+                          : ldexp(1.0 + man * 0.125, int(e) - 7);
     return raw * 0.5;
 }
 

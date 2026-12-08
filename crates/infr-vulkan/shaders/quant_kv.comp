@@ -9,7 +9,6 @@
 #extension GL_EXT_shader_8bit_storage : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-#include "math.glsl"
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 // #74: write the GGUF-block KV cache by 64-bit device address (kv_addr.glsl `k_addr`, d_lo/d_hi) —
@@ -29,6 +28,7 @@ layout(binding = 1) readonly buffer PB { uint p_pos; uint p_kvlen; };
 #endif
 #define KV_STORE_BYTE
 #include "kv_addr.glsl"
+#include "exact_div.glsl"
 #define STB(bo, v) kv_store_byte(k_addr, (bo), uint(v))
 
 // Write an f16 value as 2 little-endian bytes at byte offset `bo`.
@@ -75,12 +75,14 @@ void main() {
     float vmax = -1e30, vmin = 1e30;
     for (uint j = 0u; j < 32u; j++) { vmax = max(vmax, x[j]); vmin = min(vmin, x[j]); }
     float mx = (abs(vmax) >= abs(vmin)) ? vmax : vmin;
-    float d = math_div(mx, -8.0);
-    float id = d != 0.0 ? math_div(1.0, d) : 0.0;
+    float d = exact_div(mx, -8.0);
+    float id = d != 0.0 ? exact_div(1.0, d) : 0.0;
     wf16(bo, d);
     for (uint j = 0u; j < 16u; j++) {
-        int xi0 = clamp(int(x[j] * id + 8.5), 0, 15);
-        int xi1 = clamp(int(x[j + 16u] * id + 8.5), 0, 15);
+        precise float t0 = x[j] * id + 8.5;
+        precise float t1 = x[j + 16u] * id + 8.5;
+        int xi0 = clamp(int(t0), 0, 15);
+        int xi1 = clamp(int(t1), 0, 15);
         STB(bo + 2u + j, xi0 | (xi1 << 4));
     }
 
@@ -88,13 +90,15 @@ void main() {
     uint bo = dblk * 20u;
     float vmin = 1e30, vmax = -1e30;
     for (uint j = 0u; j < 32u; j++) { vmin = min(vmin, x[j]); vmax = max(vmax, x[j]); }
-    float d = math_div(vmax - vmin, 15.0);
-    float id = d != 0.0 ? math_div(1.0, d) : 0.0;
+    float d = exact_div(vmax - vmin, 15.0);
+    float id = d != 0.0 ? exact_div(1.0, d) : 0.0;
     wf16(bo, d);
     wf16(bo + 2u, vmin);
     for (uint j = 0u; j < 16u; j++) {
-        int xi0 = clamp(int((x[j] - vmin) * id + 0.5), 0, 15);
-        int xi1 = clamp(int((x[j + 16u] - vmin) * id + 0.5), 0, 15);
+        precise float t0 = (x[j] - vmin) * id + 0.5;
+        precise float t1 = (x[j + 16u] - vmin) * id + 0.5;
+        int xi0 = clamp(int(t0), 0, 15);
+        int xi1 = clamp(int(t1), 0, 15);
         STB(bo + 4u + j, xi0 | (xi1 << 4));
     }
 
@@ -103,13 +107,15 @@ void main() {
     float vmax = -1e30, vmin = 1e30;
     for (uint j = 0u; j < 32u; j++) { vmax = max(vmax, x[j]); vmin = min(vmin, x[j]); }
     float mx = (abs(vmax) >= abs(vmin)) ? vmax : vmin;
-    float d = math_div(mx, -16.0);
-    float id = d != 0.0 ? math_div(1.0, d) : 0.0;
+    float d = exact_div(mx, -16.0);
+    float id = d != 0.0 ? exact_div(1.0, d) : 0.0;
     wf16(bo, d);
     uint qh = 0u;
     for (uint j = 0u; j < 16u; j++) {
-        int xi0 = clamp(int(x[j] * id + 16.5), 0, 31);
-        int xi1 = clamp(int(x[j + 16u] * id + 16.5), 0, 31);
+        precise float t0 = x[j] * id + 16.5;
+        precise float t1 = x[j + 16u] * id + 16.5;
+        int xi0 = clamp(int(t0), 0, 31);
+        int xi1 = clamp(int(t1), 0, 31);
         STB(bo + 6u + j, (xi0 & 0xF) | ((xi1 & 0xF) << 4));
         qh |= (uint(xi0 & 0x10) >> 4) << j;
         qh |= (uint(xi1 & 0x10) >> 4) << (j + 16u);
@@ -123,16 +129,18 @@ void main() {
     uint bo = dblk * 24u;
     float vmin = 1e30, vmax = -1e30;
     for (uint j = 0u; j < 32u; j++) { vmin = min(vmin, x[j]); vmax = max(vmax, x[j]); }
-    float d = math_div(vmax - vmin, 31.0);
-    float id = d != 0.0 ? math_div(1.0, d) : 0.0;
+    float d = exact_div(vmax - vmin, 31.0);
+    float id = d != 0.0 ? exact_div(1.0, d) : 0.0;
     wf16(bo, d);
     wf16(bo + 2u, vmin);
     uint qh = 0u;
     for (uint j = 0u; j < 16u; j++) {
         // clamp to [0,31] to match the Q4_0/Q4_1/Q5_0 siblings. Byte-identical here (can't exceed 31:
         // (x-vmin)*id <= (vmax-vmin)*id = 31), but keeps the severe 0-not-31 wrap trap out defensively.
-        int xi0 = clamp(int((x[j] - vmin) * id + 0.5), 0, 31);
-        int xi1 = clamp(int((x[j + 16u] - vmin) * id + 0.5), 0, 31);
+        precise float t0 = (x[j] - vmin) * id + 0.5;
+        precise float t1 = (x[j + 16u] - vmin) * id + 0.5;
+        int xi0 = clamp(int(t0), 0, 31);
+        int xi1 = clamp(int(t1), 0, 31);
         STB(bo + 8u + j, (xi0 & 0xF) | ((xi1 & 0xF) << 4));
         qh |= (uint(xi0 & 0x10) >> 4) << j;
         qh |= (uint(xi1 & 0x10) >> 4) << (j + 16u);
@@ -152,18 +160,19 @@ void main() {
     int L[32];
     float d = 0.0;
     if (amax >= 1e-15) {
-        d = math_div(mxv, float(KVALUES[0]));
-        float id = math_div(1.0, d);
-        float sumqx = 0.0, sumq2 = 0.0;
+        d = exact_div(mxv, float(KVALUES[0]));
+        float id = exact_div(1.0, d);
+        precise float sumqx = 0.0, sumq2 = 0.0;
         for (uint j = 0u; j < 32u; j++) {
-            int li = best_index(id * x[j]);
+            precise float xs = id * x[j];
+            int li = best_index(xs);
             L[j] = li;
             float q = float(KVALUES[li]);
             float w = x[j] * x[j];
             sumqx += w * q * x[j];
             sumq2 += w * q * q;
         }
-        d = sumq2 > 0.0 ? math_div(sumqx, sumq2) : 0.0;
+        d = sumq2 > 0.0 ? exact_div(sumqx, sumq2) : 0.0;
     } else {
         for (uint j = 0u; j < 32u; j++) { L[j] = 0; }
     }

@@ -199,7 +199,7 @@ void main() {
         uint i1 = i0 + 1u;
         precise float ang = float(abs_pos) * rf[p];
 #ifdef FREQ_FACTORS
-        ang = math_div(ang, ff[p]);
+        ang = exact_div(ang, ff[p]);
 #endif
         vec2 sc = rope_sincos(ang);
         float s = sc.x;

@@ -1726,23 +1726,29 @@ mod tests {
         );
     }
 
-    /// The int8 activation quantizer at exact rounding ties: each block's amax is `127 * 2^e` with
-    /// `e` cycling over the f16-safe range, so the correctly rounded `amax / 127` is exactly `2^e`
-    /// and every other element is `(k + 0.5) * 2^e`, whose `v * (1/d)` is exactly `k + 0.5` at
-    /// every rounding position. The codes must be **ties-to-even** (`math_round_even`): ties-away
-    /// from zero biased the whole block and put gemma-3's Int8 row 2.4x over its mean bound
-    /// (B-GEMMA3-INT8-MARGIN), and ties-to-even is both deterministic and what the hardware unit's
-    /// own `round` does on RADV.
+    /// The int8 activation quantizer at rounding ties: each block's amax is `127 * 2^e` with `e`
+    /// cycling over the f16-safe range, so the host's correctly rounded `amax / 127` is exactly
+    /// `2^e` and every other element is `(k + 0.5) * 2^e`, whose host `v * (1/d)` is exactly
+    /// `k + 0.5` at every rounding position. The shader's scale and reciprocal are `exact_div`,
+    /// correctly rounded like the host's, and `roundEven` is exact, so every code and every scale
+    /// must equal the host's ties-to-even ones, bit for bit (what is left on the GPU is the
+    /// product, which Vulkan allows one ULP off and the devices tested round as the host does).
+    /// Ties come in two kinds, told apart by where the even code lies: toward zero (2.5 gives 2)
+    /// or away from it (3.5 gives 4); half-away, half-toward-zero, half-up and truncation each get
+    /// one kind wrong (rounding them all away from zero biased the block, B-GEMMA3-INT8-MARGIN).
+    /// The fixture must hold enough ties of each kind for equality to mean something.
     ///
     /// It drives the plain `rec.quant_q8` build only. The `-DHI`/`-DLO` variants (taken where
-    /// `mmq_lo` is on) run the same `math_round`/`math_div` code but are not exercised at ties
-    /// here — a recorded gap, not a silent one.
+    /// `mmq_lo` is on) run the same `roundEven` and `exact_div` code but are not exercised at ties
+    /// here (`quant_emulation_parity` covers them) — a recorded gap, not a silent one.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
-    fn quant_q8_rounds_ties_to_even_like_the_host() {
+    fn quant_q8_matches_the_hosts_ties_to_even_exactly() {
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
             return;
         };
+        // The fixture must hold at least this many ties of each kind.
+        const MIN_TIES_PER_KIND: usize = 500;
         let nblk = K / 32;
         let mut x = vec![0f32; M * K];
         for (i, blk) in x.chunks_mut(32).enumerate() {
@@ -1767,37 +1773,33 @@ mod tests {
         let qa = download_bytes(&fx.be, fx.qa.as_ref());
         let dact = download_bytes(&fx.be, fx.dact.as_ref());
         let mut bad = Vec::new();
-        let mut ties_where_even_differs = 0usize;
+        // Per tie kind: [even code toward zero, even code away from zero].
+        let mut ties = [0usize; 2];
         for r in 0..M {
             for b in 0..nblk {
                 let blk = &x[r * K + b * 32..r * K + b * 32 + 32];
                 let amax = blk.iter().fold(0f32, |m, &v| m.max(v.abs()));
                 let d = amax / 127.0;
                 let id = 1.0 / d;
-                let want_scale = half::f16::from_f32(d).to_le_bytes();
-                let got_scale = &dact[2 * (r * nblk + b)..2 * (r * nblk + b) + 2];
+                let want_scale = half::f16::from_f32(d).to_bits();
+                let at = 2 * (r * nblk + b);
+                let got_scale = u16::from_le_bytes([dact[at], dact[at + 1]]);
                 if got_scale != want_scale {
                     bad.push(format!(
-                        "row {r} block {b}: scale {:02x?}, the CPU's {want_scale:02x?}",
-                        got_scale
+                        "row {r} block {b}: scale {got_scale:#06x}, the host's {want_scale:#06x}"
                     ));
                 }
                 for (j, &v) in blk.iter().enumerate() {
                     let scaled = v * id;
-                    // Ties to even, the rule S4 settled on: the correctly rounded scale and
-                    // reciprocal make exact ties common, and rounding them all away from zero
-                    // biased the block (B-GEMMA3-INT8-MARGIN).
-                    let want = scaled.round_ties_even().clamp(-127.0, 127.0) as i8 as u8;
-                    let got = qa[r * K + b * 32 + j];
+                    let want = scaled.round_ties_even().clamp(-127.0, 127.0) as i8;
+                    let got = qa[r * K + b * 32 + j] as i8;
                     if got != want {
                         bad.push(format!(
-                            "row {r} block {b} element {j}: code {got} ({}), the CPU's {want} \
-                             ({})",
-                            got as i8, want as i8
+                            "row {r} block {b} element {j}: code {got}, the host's {want}"
                         ));
                     }
-                    if scaled.round().clamp(-127.0, 127.0) as i8 as u8 != want {
-                        ties_where_even_differs += 1;
+                    if scaled.fract().abs() == 0.5 {
+                        ties[(scaled.round_ties_even().abs() > scaled.abs()) as usize] += 1;
                     }
                 }
             }
@@ -1805,16 +1807,97 @@ mod tests {
         let bad: Vec<_> = bad.into_iter().take(16).collect();
         assert!(
             bad.is_empty(),
-            "quant_q8's codes or scales are not ties-to-even at rounding ties:\n{}",
+            "quant_q8's codes or scales differ from the host's:\n{}",
             bad.join("\n")
         );
         assert!(
-            ties_where_even_differs > 0,
-            "no tie in the fixture separates half-away from half-even: the test cannot fail"
+            ties.iter().all(|&t| t >= MIN_TIES_PER_KIND),
+            "the fixture holds too few rounding ties (even code toward zero, away): {ties:?}"
         );
         eprintln!(
-            "quant_q8: {} blocks of half-way codes are ties-to-even; {ties_where_even_differs} \
-             elements would differ under round-half-away",
+            "quant_q8: {} blocks; all {} codes and {} scales equal the host's, {} ties with the \
+             even code toward zero and {} with it away among them",
+            M * nblk,
+            M * K,
+            M * nblk,
+            ties[0],
+            ties[1]
+        );
+    }
+
+    /// The same bit equality on blocks whose scale is not a power of two, so the scale and the
+    /// reciprocal are inexact and every element sits within a few ULP of a rounding tie
+    /// (`infr_testkit::near_tie_block`). A divide off the host's by a last bit moves such an
+    /// element across the tie; the power-of-two fixture above cannot see that, as a driver's `/`
+    /// is exact there.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn quant_q8_matches_the_host_on_blocks_a_last_bit_of_the_scale_decides() {
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+            return;
+        };
+        // The fixture must hold at least this many elements within 4 ULP of a tie.
+        const MIN_NEAR_TIES: usize = 200;
+        let nblk = K / 32;
+        let mut x = Vec::with_capacity(M * K);
+        for i in 0..M * nblk {
+            x.extend(infr_testkit::near_tie_block(
+                i as u32,
+                infr_testkit::NearTie::Scale(127),
+            ));
+        }
+        let near: usize = x
+            .chunks(32)
+            .map(|b| infr_testkit::near_ties(b, infr_testkit::NearTie::Scale(127)))
+            .sum();
+        assert!(
+            near >= MIN_NEAR_TIES,
+            "the fixture holds too few near-ties: {near}"
+        );
+        let fx = Fixture::with_x(be, &x);
+        let rec = fx.be.recorder().unwrap();
+        rec.quant_q8(
+            fx.xbuf.as_ref(),
+            fx.qa.as_ref(),
+            fx.dact.as_ref(),
+            fx.sact.as_ref(),
+            M,
+            K,
+        );
+        rec.finish().unwrap();
+        let qa = download_bytes(&fx.be, fx.qa.as_ref());
+        let dact = download_bytes(&fx.be, fx.dact.as_ref());
+        let mut bad = Vec::new();
+        for (i, blk) in x.chunks(32).enumerate() {
+            let amax = blk.iter().fold(0f32, |m, &v| m.max(v.abs()));
+            let d = amax / 127.0;
+            let id = 1.0 / d;
+            let want_scale = half::f16::from_f32(d).to_bits();
+            let got_scale = u16::from_le_bytes([dact[2 * i], dact[2 * i + 1]]);
+            if got_scale != want_scale {
+                bad.push(format!(
+                    "block {i}: scale {got_scale:#06x}, the host's {want_scale:#06x}"
+                ));
+            }
+            for (j, &v) in blk.iter().enumerate() {
+                let want = (v * id).round_ties_even().clamp(-127.0, 127.0) as i8;
+                let got = qa[i * 32 + j] as i8;
+                if got != want {
+                    bad.push(format!(
+                        "block {i} element {j}: code {got}, the host's {want}"
+                    ));
+                }
+            }
+        }
+        let bad: Vec<_> = bad.into_iter().take(16).collect();
+        assert!(
+            bad.is_empty(),
+            "quant_q8's codes or scales differ from the host's:\n{}",
+            bad.join("\n")
+        );
+        eprintln!(
+            "quant_q8: {} blocks, {near} elements within 4 ULP of a tie; every code and scale \
+             equals the host's",
             M * nblk
         );
     }

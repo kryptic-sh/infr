@@ -200,10 +200,13 @@ pub fn quantize_row(dt: DType, src: &[f32], dst: &mut [u8]) {
 }
 
 /// Quantize `src.len()` activations (a multiple of 32) into GGUF Q8_0 blocks in `dst` (34 bytes
-/// each: the f16 scale, then 32 codes), as the GPU's `store_q8.comp` quantizes them: `d` is the
-/// block's largest magnitude over 127, each code `x · (1 / d)` rounded to nearest, ties to even,
-/// with both divisions correctly rounded. llama.cpp's `quantize_row_q8_0_ref` rounds ties away
-/// from zero instead, so the two differ on an exact halfway product.
+/// each: the f16 scale, then 32 codes), as the GPU's `store_q8.comp` quantizes them, except for its
+/// divisions: `d` is the block's largest magnitude over 127, each code `x · (1 / d)` rounded to
+/// nearest, ties to even, with both divisions correctly rounded. The shader's divisions are
+/// `exact_div`, correctly rounded too, so its scale and codes equal these (`quant_kv_parity`
+/// holds them to equality). llama.cpp's
+/// `quantize_row_q8_0_ref` rounds ties away from zero instead, so the two differ on an exact
+/// halfway product.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn quantize_q8_0_row(src: &[f32], dst: &mut [u8]) {
     let bb = infr_gguf::nbytes(DType::Q8_0, QK);

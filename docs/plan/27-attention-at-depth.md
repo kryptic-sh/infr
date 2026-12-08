@@ -238,7 +238,6 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
 - Every new switch (`attn_flash.row_own`, `.sg_rows`, `.kv_stage`, `.gqa_fold`)
   is a `Param` in `tuning/families.rs`, a `fixture_snapshots` regeneration, and
   a line in `docs/kernel-tuning.md` and `infr.example.toml`.
-- `tests/shader_builtin_lint.rs` covers the new shader's `exp`/`sqrt` counts.
 - `docs/perf/devices/rx7900xtx-radv.md` gets the slice's raw t/s and ratio, and
   `CHANGELOG.md` the behaviour change.
 - Verify gate: fmt, clippy, release build, nextest, and

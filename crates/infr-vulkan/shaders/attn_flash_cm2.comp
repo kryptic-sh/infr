@@ -34,7 +34,6 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
 #include "attn_flash_softmax.glsl"
-#include "math.glsl"
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
@@ -126,7 +125,7 @@ void main() {
     uint kvh = h / (pc.nh / pc.nkv);
     uint nhhd = pc.nh * HD;
     uint nkvhd = pc.nkv * HD;
-    float scale = pc.scale > 0.0 ? pc.scale : math_rsqrt(float(HD));
+    float scale = pc.scale > 0.0 ? pc.scale : inversesqrt(float(HD));
     uint qpos0 = pc.pos_offset + qr0;
 
     tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> tlQ =

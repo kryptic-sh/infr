@@ -6,9 +6,10 @@
 //! The quantizers are transcribed from their shaders, which are the specification:
 //! `quant_q8.comp` (the plain build, `-DHI` for [`Int8Variant::Outlier`] and `-DLO` for
 //! [`Int8Variant::TwoCode`]), `quant_q8_row.comp` ([`Int8Block::Row`]) and `native_mmv_mrow.comp`'s
-//! `fuse_quant` ([`ScaleType::F32`]). Division is f32 `/`, which the shaders' `math_div` matches
-//! (correctly rounded), and rounding to an integer is ties to even, as their `math_round_even`
-//! is.
+//! `fuse_quant` ([`ScaleType::F32`]). Division is correctly rounded f32 `/` and rounding to an
+//! integer is ties to even. The shaders divide with `exact_div` (`exact_div.glsl`), correctly
+//! rounded like the host's `/` where the driver's own is only held to 2.5 ulp, and `roundEven` is
+//! exact, so the scales and codes the shaders store equal the emulation's.
 //!
 //! **Not reproduced:**
 //!

@@ -52,11 +52,11 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "wave64.glsl"
-#include "math.glsl"
 
 #define QUANT_Q8_BLOCKS_PER_WG 8u
 #define QUANT_Q8_HI_RATIO 16.0
 #include "quant_lo.glsl"
+#include "exact_div.glsl"
 layout(local_size_x = 32 * QUANT_Q8_BLOCKS_PER_WG, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC { uint m; uint k; uint blk; } pc;
@@ -160,21 +160,21 @@ void main() {
         amax = next;
     }
 #endif
-    float d = math_div(amax, 127.0);
+    float d = exact_div(amax, 127.0);
 #ifdef HI
     if (split) {
         d = f16_read_ceil(d);
     }
 #endif
-    float inv = (amax > 0.0) ? math_div(1.0, d) : 0.0;
+    float inv = (amax > 0.0) ? exact_div(1.0, d) : 0.0;
 #ifdef LO
     // The scale rounded up to a value f16 holds, so it is what consumers read and no element
     // exceeds 127 of its steps: every remainder stays within half a step.
     d = f16_read_ceil(d);
     float dread = d;
-    inv = (dread > 0.0) ? math_div(1.0, dread) : 0.0;
+    inv = (dread > 0.0) ? exact_div(1.0, dread) : 0.0;
 #endif
-    int q = int(math_round_even(v * inv));
+    int q = int(roundEven(v * inv));
     q = clamp(q, -127, 127);
     qa[idx] = int8_t(q);
 #ifdef LO
@@ -188,7 +188,8 @@ void main() {
 #ifdef HI
     // The outlier's own lane holds its remainder, so it writes it without a reduction.
     if (split && t == top) {
-        hres[row * nblk + blk] = vec2(v - float(q) * d, float(top));
+        precise float rem = v - float(q) * d;
+        hres[row * nblk + blk] = vec2(rem, float(top));
     }
 #endif
     if (t == 0u) {
@@ -204,15 +205,15 @@ void main() {
 #endif
     }
 #ifdef LO
-    float r = v - float(q) * dread;
-    int ql = clamp(int(math_round_even(r * inv * QUANT_Q8_LO_DIV)), -127, 127);
+    precise float r = v - float(q) * dread;
+    int ql = clamp(int(roundEven(r * inv * QUANT_Q8_LO_DIV)), -127, 127);
     qlo[idx] = int8_t(ql);
     float sl = subgroupAdd(float(ql));
     if (t == 0u) {
         // A sum past f16's range stores as inf in `sact`, as the plain build stores it; its
         // remainder is then left out, so the block's sum reads inf, not inf - inf.
         float fix = (dread > 0.0 && !isinf(sh))
-            ? math_div(QUANT_Q8_LO_DIV * (s - sh), dread) : 0.0;
+            ? exact_div(QUANT_Q8_LO_DIV * (s - sh), dread) : 0.0;
         slo[row * nblk + blk] = sl + fix;
     }
 #endif

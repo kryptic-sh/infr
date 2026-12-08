@@ -115,7 +115,7 @@ void main() {
         precise float ang = float(absp) * rf[p];
 #ifdef FREQ_FACTORS
         // proportional rope: ff[p] huge → ang≈0 → this dim left unrotated
-        ang = math_div(ang, ff[p]);
+        ang = exact_div(ang, ff[p]);
 #endif
         vec2 sc = rope_sincos(ang);
         float s = sc.x;

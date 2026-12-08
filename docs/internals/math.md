@@ -698,8 +698,8 @@ is not the CPU bit for bit; the tolerance gate
 ([plan 23](../plan/23-tolerance-by-data-type.md)) decides whether the result is
 close enough. [Plan 24](../plan/24-gpu-math-on-every-driver.md) records the
 other way, a library `math.glsl` of correctly rounded functions held to the
-CPU's, which was built and then removed on the owner's decision of 2026-12-08
-(pending that gate).
+CPU's, which was built and then removed on the owner's decision of 2026-12-08,
+after the gate passed on the native version.
 
 What still binds:
 

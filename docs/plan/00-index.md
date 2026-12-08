@@ -51,7 +51,7 @@ reference to judge tuned values against.
 | 21    | CPU prefill cache blocking on every CPU                                                            | done 2026-12-01; per-CPU and per-format settings left in `docs/backlog.md` B235 and B-CPU-TUNING-TABLE                                                          |
 | 22    | [The right precision per op, format and model](22-precision-by-model.md)                           | parked until the current GPU kernel work is done (plan 21 is done)                                                                                              |
 | 23    | [GPU tolerance bounds by data type, generated from the CPU](23-tolerance-by-data-type.md)          | in progress: S1, S2, S3a to S3d and S4 done; extended 2026-12-06 with per-op precision and an emulated reference; queue #2, before any tolerance-measured work  |
-| 24    | [GPU math on every driver](24-gpu-math-on-every-driver.md)                                         | custom math library removed for the built-ins, pending the tolerance gate                                                                                       |
+| 24    | [GPU math on every driver](24-gpu-math-on-every-driver.md)                                         | done 2026-12-08: custom math library removed for the built-ins; kept as the design record                                                                       |
 
 ## Vulkan backend
 

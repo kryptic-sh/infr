@@ -1,11 +1,12 @@
 # 24 — GPU math on every driver
 
-**Status:** decided 2026-12-08, pending the tolerance gate: the custom GPU math
-library is removed and the shaders use the hardware GLSL built-ins (owner,
-2026-12-08: "if we pass the tolerance gates with the native math version, then
-we keep it"). The `xtx/native-math` branch is that version. If the gates fail,
-the library comes back from history (the commit before the removal) and this
-plan returns to the one below.
+**Status:** done 2026-12-08 (`f9e1a0d3`). The custom GPU math library is removed
+and the shaders use the hardware GLSL built-ins (owner, 2026-12-08: "if we pass
+the tolerance gates with the native math version, then we keep it"). The
+tolerance gate and the quantizer and RoPE bit-exact tests passed (NVFP4's decode
+parity: see B-GPU-MATH-LEFT) on the devices listed in `f9e1a0d3`'s message, so
+the native version stays. This file is kept as the design record for what stays
+exact, and why.
 
 ## What was built, and why it is gone
 
@@ -42,6 +43,47 @@ Removed on the owner's decision, with everything that only existed for it:
   allowlist. `tests/shader_builtin_lint.rs` keeps two rules that still guard
   something: no shader calls `tanh` outside `safe_tanh.glsl`, and no shader
   calls `dotPacked4x8AccSatEXT`.
+
+## What the library cost
+
+The library's cost per call, as a multiple of the GLSL built-in it replaced,
+from its own chained-call microbenchmark (524288 elements, 1024 chained calls
+per dispatch, device time from GPU timestamps, 3 runs; the figures are the
+lowest and highest run, or the one figure where the runs agreed to two
+decimals). `math_two_prod` is against `a * b`, and `math_two_prod` and
+`math_two_sum` also add their two halves, which the plain baseline does not, and
+every chain pays the same operand re-derivation in both arms, so those ratios
+understate the difference. `exp2` is left out because the device pages called
+its ratio not comparable to the others, and so is `math_two_prod` against an
+`fma` error term, which the same pages gave as a second baseline for it.
+
+| Function          | RX 7900 XTX    | RX 9060 XT     | Ryzen 5 7600 iGPU | Intel Xe1      | MX550          |
+| ----------------- | -------------- | -------------- | ----------------- | -------------- | -------------- |
+| `math_div`        | 20.53 - 21.70x | 19.97 - 21.54x | 16.58x            | 13.22 - 13.32x | 19.25 - 19.26x |
+| `math_sqrt`       | 19.98 - 20.74x | 19.39 - 19.81x | 18.40x            | 14.58 - 14.60x | 19.64x         |
+| `math_rsqrt`      | 35.35 - 35.48x | 34.60 - 35.85x | 33.10 - 33.12x    | 24.58 - 24.71x | 35.17 - 35.22x |
+| `math_round`      | 4.48 - 4.52x   | 4.46 - 4.49x   | 3.98x             | 2.85 - 2.88x   | 5.11 - 5.15x   |
+| `math_round_even` | 3.28 - 3.41x   | 3.29 - 3.32x   | 3.50x             | 2.46x          | 3.90x          |
+| `math_two_prod`   | 3.71 - 3.86x   | 3.92 - 3.99x   | 4.40x             | 2.86 - 2.88x   | 6.37 - 6.42x   |
+| `math_two_sum`    | 2.28x          | 2.32 - 2.33x   | 2.20x             | 1.64 - 1.66x   | 2.45x          |
+
+`math_div` in ns per call, library against built-in: RX 7900 XTX 0.00883 -
+0.00936 against 0.00043 - 0.00045, RX 9060 XT 0.0255 against 0.0013, Ryzen 5
+7600 iGPU 0.396 against 0.0239, Xe1 0.12349 - 0.12352 against 0.00927 - 0.00934,
+MX550 0.05308 - 0.05311 against 0.00276.
+
+Where each column comes from:
+
+- RX 7900 XTX: Mesa RADV 26.3.1, `d9e509ba`, run 2026-12-08.
+- RX 9060 XT and Ryzen 5 7600 iGPU: Mesa 26.3.1 RADV, kernel 7.3.7, `816ad00a`,
+  `gatr perf`, run 2026-12-08 on the `linux-9060xt` machine. The iGPU's ratios
+  are one figure each except `rsqrt` (three runs agreed to two decimals
+  elsewhere).
+- Intel Xe1 (RPL-U): Mesa ANV 26.3.1, and MX550: NVIDIA driver 620.85.02, both
+  `63bc16f1`, run 2026-12-07.
+
+The cost is the reason for the change: a divide, square root or reciprocal
+square root cost 13 to 36 times the built-in on every device measured.
 
 ## What still binds
 
@@ -118,13 +160,5 @@ Removed on the owner's decision, with everything that only existed for it:
   in `iq4_nl`'s `best_index`, whose product `xs` is used elsewhere, stayed split
   and gave the host's bits. So the quantizers' `precise` temporaries are
   load-bearing on RADV, not only on drivers that contract more.
-- **Not covered, as before:** `dot`, `mix`, the f16 conversions, float controls
-  and contraction (B-GPU-MATH-LEFT), and Metal (B-METAL-ROPE-BUILTINS).
-
-## Decision gate
-
-Run the tolerance gates (`docs/testing/gpu-tolerance.md`) on the native version
-on each device. Pass: keep it, delete the "pending" wording in the changelog and
-close this plan. Fail: say which rows moved and by how much, and decide between
-a per-op library function (`math_div` for the scales is the likeliest) and
-reverting.
+- **Not covered:** `dot`, `mix`, the f16 conversions, float controls and
+  contraction (B-GPU-MATH-LEFT), and Metal (B-METAL-ROPE-BUILTINS).

@@ -174,46 +174,13 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 ## Dated sweeps and A/Bs
 
-### 2026-12-07: math microbenchmarks (`63bc16f1`)
+### 2026-12-07: CPU math against std (`63bc16f1`)
 
-> Removed 2026-12-08, see plan 24: `math.glsl` and its benchmark are gone, so
-> this table cannot be re-run on current code.
-
-Release build of `63bc16f1` (`main`), 3 runs per benchmark, interleaved Xe1 GPU,
-MX550 GPU, CPU per round, all in one script under `gatr perf` that started at a
-1-minute load of 0.12 and ended at 3.76, which was not explained: nothing else
-was recorded running. In run 1 the Xe1 GPU run and the CPU run rebuilt their
-crates inside the lock before timing, since the binaries built beforehand had
-different feature unification; the MX550 run reused the Xe1 run's build, and
-runs 2 and 3 rebuilt nothing.
-
-`math.glsl` against the GLSL built-ins (plan 24) on the Xe1: Intel(R) Graphics
-(RPL-U), Mesa ANV 26.3.1,
-`INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --release --locked --run-ignored all --no-capture -E 'test(=ops::math_glsl_bench::tests::measure_math_glsl_against_the_builtins)'`.
-With the test's default size (524288 elements, 1024 chained calls per dispatch,
-9 timed reps per arm after one warm-up each, arms alternated), every figure
-device time from GPU timestamps, and its check "all 17 chains match the host at
-one call per element" passing in every run. Each figure is the median of its
-run. As the test prints, `math_two_prod` and `math_two_sum` also add their two
-halves, which the plain baseline does not (the fma baseline does), and every
-chain but `exp2` pays the same operand re-derivation in both arms, so those
-ratios understate the difference; the `exp2` ratio is not comparable to the
-others.
-
-| Function          | Built-in            | `math_*` ns/call (runs 1/2/3) | Built-in ns/call (runs 1/2/3) | Ratio (runs 1/2/3)       |
-| ----------------- | ------------------- | ----------------------------- | ----------------------------- | ------------------------ |
-| `math_div`        | `a / b`             | 0.12350 / 0.12352 / 0.12349   | 0.00929 / 0.00927 / 0.00934   | 13.29x / 13.32x / 13.22x |
-| `math_sqrt`       | `sqrt`              | 0.11161 / 0.11159 / 0.11162   | 0.00766 / 0.00764 / 0.00766   | 14.58x / 14.60x / 14.58x |
-| `math_rsqrt`      | `inversesqrt`       | 0.20138 / 0.20140 / 0.20140   | 0.00819 / 0.00815 / 0.00815   | 24.58x / 24.70x / 24.71x |
-| `math_round`      | `round`             | 0.02531 / 0.02529 / 0.02526   | 0.00887 / 0.00883 / 0.00878   | 2.85x / 2.87x / 2.88x    |
-| `math_round_even` | `roundEven`         | 0.02171 / 0.02167 / 0.02170   | 0.00882 / 0.00882 / 0.00883   | 2.46x / 2.46x / 2.46x    |
-| `math_exp2`       | `exp2`              | 0.04432 / 0.04452 / 0.04452   | 0.00785 / 0.00772 / 0.00773   | 5.65x / 5.77x / 5.76x    |
-| `math_two_prod`   | `a * b`             | 0.02581 / 0.02577 / 0.02581   | 0.00895 / 0.00894 / 0.00902   | 2.88x / 2.88x / 2.86x    |
-| `math_two_prod`   | `a * b + fma error` | 0.02579 / 0.02580 / 0.02576   | 0.00901 / 0.00892 / 0.00903   | 2.86x / 2.89x / 2.85x    |
-| `math_two_sum`    | `a + b`             | 0.01628 / 0.01624 / 0.01617   | 0.00983 / 0.00981 / 0.00985   | 1.66x / 1.65x / 1.64x    |
-
-The MX550's table is on
-[its page](mx550.md#2026-12-07-math-microbenchmarks-63bc16f1).
+Release build of `63bc16f1` (`main`), 3 runs, all in one script under
+`gatr perf` that started at a 1-minute load of 0.12 and ended at 3.76, which was
+not explained: nothing else was recorded running. Run 1 rebuilt its crate inside
+the lock before timing, since the binary built beforehand had different feature
+unification; runs 2 and 3 rebuilt nothing.
 
 `infr_core::math` against std
 ([docs/internals/math.md](../../internals/math.md)) on this machine's CPU, an

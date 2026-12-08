@@ -272,13 +272,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- **The Vulkan shaders use the GLSL built-ins again, `math.glsl` is gone
-  (pending the tolerance gate).** On the owner's decision of 2026-12-08, every
-  call of `math_round_even`, `math_rsqrt` and `math_exp2` is the hardware
-  operation: `roundEven` for the int8 codes, `inversesqrt` for
-  `attn_flash_cm2`'s fallback scale, `ldexp` for the NVFP4 scale decode's powers
-  of two (exact for an integer exponent), and every other `math_div` and
-  `math_two_prod` outside the two exceptions below.
+- **The Vulkan shaders use the GLSL built-ins again, `math.glsl` is gone.** On
+  the owner's decision of 2026-12-08, every call of `math_round_even`,
+  `math_rsqrt` and `math_exp2` is the hardware operation: `roundEven` for the
+  int8 codes, `inversesqrt` for `attn_flash_cm2`'s fallback scale, `ldexp` for
+  the NVFP4 scale decode's powers of two (exact for an integer exponent), and
+  every other `math_div` and `math_two_prod` outside the two exceptions below.
 - **Two things stay exact, held to the CPU rather than to the driver.** The RoPE
   angle (`rope_angle.glsl`) carries a Dekker two-product for its reduction and
   takes `exact_div` (the shared include `exact_div.glsl`, a correctly rounded

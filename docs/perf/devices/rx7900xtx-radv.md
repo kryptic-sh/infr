@@ -188,39 +188,11 @@ added the device row for the decode logits, gave `tg128` 652.8 to 617.9 t/s
 656.1 652.2 650.0 and B 620.3 617.8 615.7 t/s. The cause is not found
 (`docs/backlog.md`, `B-LM-HEAD-VRAM-WRITE-REPLAY`).
 
-### 2026-12-08: math microbenchmarks (`d9e509ba`)
+### 2026-12-08: CPU math against std (`d9e509ba`)
 
-> Removed 2026-12-08, see plan 24: `math.glsl` and its benchmark are gone, so
-> this table cannot be re-run on current code.
-
-Release build of `d9e509ba` (`main`), 3 rounds, each the GPU run on this card
-(`Vulkan0`) and then the CPU run, all in one script under `gatr perf`. The
-1-minute load was 0.90 at the start and 0.90 at the end, and the script's marker
-before every one of the 6 runs read 0.90.
-
-`math.glsl` against the GLSL built-ins (plan 24) on the AMD Radeon RX 7900 XTX
-(RADV NAVI31), Mesa RADV 26.3.1,
-`INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --release --locked --run-ignored all --no-capture -E 'test(=ops::math_glsl_bench::tests::measure_math_glsl_against_the_builtins)'`.
-With the test's default size (524288 elements, 1024 chained calls per dispatch,
-9 timed reps per arm after one warm-up each, arms alternated), every figure
-device time from GPU timestamps, and its check "all 17 chains match the host at
-one call per element" passing in every run. As the test prints, `math_two_prod`
-and `math_two_sum` also add their two halves, which the plain baseline does not
-(the fma baseline does), and every chain but `exp2` pays the same operand
-re-derivation in both arms, so those ratios understate the difference; the
-`exp2` ratio is not comparable to the others.
-
-| Function          | Built-in            | `math_*` ns/call (runs 1/2/3) | Built-in ns/call (runs 1/2/3) | Ratio (runs 1/2/3)       |
-| ----------------- | ------------------- | ----------------------------- | ----------------------------- | ------------------------ |
-| `math_div`        | `a / b`             | 0.00936 / 0.00933 / 0.00883   | 0.00045 / 0.00043 / 0.00043   | 20.82x / 21.70x / 20.53x |
-| `math_sqrt`       | `sqrt`              | 0.00691 / 0.00721 / 0.00710   | 0.00035 / 0.00035 / 0.00034   | 19.98x / 20.70x / 20.74x |
-| `math_rsqrt`      | `inversesqrt`       | 0.01277 / 0.01271 / 0.01282   | 0.00036 / 0.00036 / 0.00036   | 35.48x / 35.35x / 35.40x |
-| `math_round`      | `round`             | 0.00130 / 0.00132 / 0.00136   | 0.00029 / 0.00029 / 0.00030   | 4.52x / 4.48x / 4.50x    |
-| `math_round_even` | `roundEven`         | 0.00094 / 0.00097 / 0.00095   | 0.00029 / 0.00028 / 0.00029   | 3.28x / 3.41x / 3.29x    |
-| `math_exp2`       | `exp2`              | 0.00184 / 0.00182 / 0.00186   | 0.00032 / 0.00032 / 0.00033   | 5.79x / 5.66x / 5.69x    |
-| `math_two_prod`   | `a * b`             | 0.00096 / 0.00098 / 0.00100   | 0.00026 / 0.00026 / 0.00026   | 3.71x / 3.78x / 3.86x    |
-| `math_two_prod`   | `a * b + fma error` | 0.00106 / 0.00103 / 0.00107   | 0.00027 / 0.00027 / 0.00028   | 3.91x / 3.86x / 3.85x    |
-| `math_two_sum`    | `a + b`             | 0.00060 / 0.00061 / 0.00062   | 0.00026 / 0.00027 / 0.00027   | 2.28x / 2.28x / 2.28x    |
+Release build of `d9e509ba` (`main`), 3 runs under `gatr perf`. The 1-minute
+load was 0.90 at the start and 0.90 at the end, and the script's marker before
+every run read 0.90.
 
 `infr_core::math` against std
 ([docs/internals/math.md](../../internals/math.md)) on this machine's CPU, an

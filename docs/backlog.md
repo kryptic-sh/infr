@@ -2142,17 +2142,14 @@ attention with GQA groups").
 ### B-GPU-MATH-LEFT — what the native-math decision leaves open (2026-12-08)
 
 **Kind:** open questions after plan 24's custom math library was removed for the
-hardware built-ins (owner, 2026-12-08, pending the tolerance gate; see
+hardware built-ins (owner, 2026-12-08; the tolerance gate and the quantizer and
+RoPE bit-exact tests passed on the native version; see
 `docs/plan/24-gpu-math-on-every-driver.md`).
 
-- **The tolerance gate has not run on the native version.** Until it does, the
-  changelog says "pending" and the library is recoverable from history.
-- **Not run on the native build:** `rope_angle_matches_f64` (its divide
-  assertion for the driver's own `/` is the 2.5 ulp Vulkan allows, RADV measured
-  1.77; not run on Mesa ANV on Intel, where `/` may use more of it), the
-  quantizer parity tests (`quant_kv_parity`, `quant_emulation_parity`,
-  `quant_q8_matches_the_hosts_ties_to_even_exactly`, which hold equality and
-  were run on the XTX only), and the NVFP4 paths using `ldexp`.
+- **NVFP4 `ldexp` decode paths** (`native_decode.glsl`'s ue4m3 decode,
+  `native_gemm_mmq_nvfp4.comp`): the parity tests that exercise them
+  (`moe_id_gemv_new_formats_parity`, `moe_mmq_fp4_parity`, `nc_gemm_parity`) are
+  not confirmed run on the native build.
 - **Loose operations never covered:** `dot` and `mix` (a driver may order and
   contract their multiplies and adds), and the f16 conversions (`packHalf2x16`,
   `unpackHalf2x16`, `float16_t` casts: the rounding direction is the driver's

@@ -4,7 +4,7 @@
 //! shim at `~/Projects/scratch/dgemma-openai-server.py`. See docs/architecture.md.
 //!
 //! Routes (`auth` = gated by `serve.api_keys` when any is configured — see `auth_gate`):
-//!   GET  /health                -> 200 OK                                              (open)
+//!   GET  /health                -> 200 OK, or 503 once a backend is poisoned           (open)
 //!   GET  /v1/models             -> { object: "list", data: [{ id, object, owned_by }] } (auth)
 //!   GET  /metrics               -> Prometheus text exposition (see `metrics`)          (auth)
 //!   GET  /status                -> JSON: per-model backend, device, ctx, slots, memory (auth)
@@ -182,6 +182,14 @@ pub trait ChatGenerator: Send + Sync {
     /// cannot see rather than a placeholder. It must not wait on a generation: both routes call it
     /// while requests are running.
     fn status(&self) -> GeneratorStatus;
+
+    /// Has the backend under this generator failed for good, so that every later request on it
+    /// errors until the process restarts (a Vulkan fence timeout or lost device)? `/health` turns
+    /// 503 once any hosted generator says so. Must not wait on a generation. Default `false`: the
+    /// CPU and Metal backends have no such state.
+    fn poisoned(&self) -> bool {
+        false
+    }
 
     /// Does this backend produce log probabilities? Checked before the response headers so a
     /// request for them is a `400` naming the field, not a reply shaped as if it had them.
@@ -1915,6 +1923,13 @@ impl AppState {
         }
     }
 
+    /// Does any hosted model sit on a poisoned backend (see [`ChatGenerator::poisoned`])?
+    fn any_poisoned(&self) -> bool {
+        self.models
+            .iter()
+            .any(|m| m.engine.as_ref().is_some_and(|e| e.poisoned()))
+    }
+
     /// KV slot occupancy across every hosted model: `(busy, total)` permits.
     fn slot_occupancy(&self) -> (u64, u64) {
         self.models.iter().fold((0, 0), |(busy, total), m| {
@@ -2065,8 +2080,18 @@ async fn shutdown_latched() {
 /// bearer token, and the response is a bare 200 with no body: it discloses nothing about the model
 /// set, the config, or the machine. Every route that DOES disclose something is gated — see
 /// [`auth_gate`].
-async fn health_handler() -> StatusCode {
-    StatusCode::OK
+///
+/// 503 once any hosted model's backend is poisoned ([`ChatGenerator::poisoned`]): that backend
+/// answers every request with an error until the process restarts, so a supervisor or load
+/// balancer should stop sending traffic and restart it. Any one poisoned model fails the whole
+/// probe, because `/health` is per process and the remedy, a restart, is too; the status code
+/// alone says so, the body stays empty.
+async fn health_handler(State(state): State<AppState>) -> StatusCode {
+    if state.any_poisoned() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    }
 }
 
 /// The hosted model list — GATED by the same bearer check as `/v1/chat/completions`.
@@ -3462,6 +3487,69 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// A generator whose backend the test poisons.
+    struct PoisonableGen(Arc<AtomicBool>);
+    impl ChatGenerator for PoisonableGen {
+        fn status(&self) -> GeneratorStatus {
+            cpu_status()
+        }
+
+        fn vocab_size(&self) -> usize {
+            TEST_VOCAB
+        }
+
+        fn poisoned(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+
+        fn chat(
+            &self,
+            _messages: &[ChatMessage],
+            _tools: Option<&serde_json::Value>,
+            _tool_choice: Option<&str>,
+            _params: &GenParams,
+            _cancel: &Arc<AtomicBool>,
+            _on_delta: &mut dyn FnMut(Delta),
+        ) -> anyhow::Result<ChatOutcome> {
+            anyhow::bail!("poisoned")
+        }
+    }
+
+    #[tokio::test]
+    async fn health_turns_503_with_no_body_once_any_hosted_backend_is_poisoned() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let ok: Arc<dyn ChatGenerator> = Arc::new(EchoGen("ok"));
+        let sick: Arc<dyn ChatGenerator> = Arc::new(PoisonableGen(flag.clone()));
+        let mut cfg = Config::default();
+        cfg.serve.api_keys = Some(vec!["s3cret".into()]);
+        let router = build_router(AppState::multi(
+            vec![("ok".into(), ok, 1), ("sick".into(), sick, 1)],
+            Arc::new(cfg),
+        ));
+        let probe = |router: Router| async move {
+            let resp = router
+                .oneshot(
+                    Request::builder()
+                        .uri("/health")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            (status, body)
+        };
+        let (status, body) = probe(router.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.is_empty());
+
+        flag.store(true, Ordering::SeqCst);
+        let (status, body) = probe(router).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.is_empty());
     }
 
     #[tokio::test]

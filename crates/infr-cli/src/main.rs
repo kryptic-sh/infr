@@ -2347,6 +2347,13 @@ fn request_sampling(p: &infr_server::GenParams) -> infr_llama::sampling::Request
 }
 
 impl infr_server::ChatGenerator for SeamGenerator {
+    /// Only a Vulkan model can be poisoned. The process-wide flag is read because the model sits
+    /// behind a lock a generation holds, so its backend cannot be asked directly; the flag is
+    /// process-wide, so it also fires for a poisoned device this model does not use.
+    fn poisoned(&self) -> bool {
+        self.backend == "vulkan" && infr_vulkan::any_backend_poisoned()
+    }
+
     /// Only the backend: the device, context and memory sit behind the model's lock, and the
     /// backends served this way do not expose them through `ChatModel`.
     fn status(&self) -> infr_server::GeneratorStatus {
@@ -2431,6 +2438,11 @@ impl infr_server::ChatGenerator for SeamGenerator {
 }
 
 impl infr_server::ChatGenerator for ParallelGenerator {
+    fn poisoned(&self) -> bool {
+        // Always a Vulkan engine, so no backend check as in `SeamGenerator`.
+        infr_vulkan::any_backend_poisoned()
+    }
+
     fn status(&self) -> infr_server::GeneratorStatus {
         let vram = self.engine.vram();
         infr_server::GeneratorStatus {

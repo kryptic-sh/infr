@@ -28,7 +28,7 @@
 use ash::vk;
 use infr_core::error::{backend as be, Error, Result};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -234,6 +234,18 @@ fn fmt_duration(d: Duration) -> String {
 /// The closing sentence every poisoned error carries.
 const UNUSABLE: &str = "this Vulkan backend is unusable from here on and every later call returns \
                         this error; restart the process";
+
+/// Set by the first poisoning of ANY device in this process, never cleared: a poisoned backend is
+/// unusable until the process restarts (see the module doc), so a server that has to say whether
+/// it can still serve reads this instead of finding the device behind each model.
+static ANY_POISONED: AtomicBool = AtomicBool::new(false);
+
+/// Has any Vulkan backend in this process been poisoned by a failed GPU wait? Always `false` on a
+/// process that never created one, and on the CPU and Metal backends, which have no such state. It
+/// does not cover a server whose model never touched Vulkan.
+pub fn any_backend_poisoned() -> bool {
+    ANY_POISONED.load(Ordering::Acquire)
+}
 
 impl VulkanShared {
     /// Has a wait failed on this device? Every drop path that frees something the GPU might still
@@ -467,6 +479,7 @@ impl VulkanShared {
         // The FIRST failure is the cause; a later one (another thread's wait on the same dead
         // device) reports that cause rather than its own echo.
         let first = self.gpu_wait.poison.get_or_init(|| msg);
+        ANY_POISONED.store(true, Ordering::Release);
         tracing::error!("[infr] {first}");
         be(first)
     }

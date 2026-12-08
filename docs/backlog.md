@@ -15936,13 +15936,13 @@ not checked, so it may be intended.
 - **`infr serve` with a poisoned backend was read, not run.** A request fails
   with the error (500, or the stream's error frame) and so does every later one
   on that model, as a lost device already did; the server keeps running, so
-  other models it hosts stay usable and an operator restarts it. `/health` does
-  not report the poisoned backend. **To do:** make `/health` reflect the poison,
-  with a test that poisons the backend through the `cfg(test)` GPU-wait timeout
-  and asserts `/health` is not 200 (expected to fail today; not written).
-  `health_handler` is deliberately unauthenticated and bodyless today (its doc
-  says why), so the change must keep it disclosing nothing. Verified by reading
-  (the main session spot-checked `health_handler`); not run. See
+  other models it hosts stay usable and an operator restarts it. `/health` now
+  answers 503 once a backend is poisoned (tested with a stub generator; the real
+  poisoning needs a GPU, so no test poisons a device and asserts `/health` —
+  `gpu_wait_timeout_poisons_the_backend_and_drops_cleanly` could be extended to
+  read `infr_vulkan::any_backend_poisoned()`). That flag is never reset, so a
+  GPU test that asserts it must run in its own process, or gain a `#[cfg(test)]`
+  reset first. Verified by reading; not run. See
   [plan 35](plan/35-dispatch-seam.md).
 - **Teardown after a timeout leaks the device** (`VulkanShared::drop` skips
   every destroy once poisoned). Process exit was checked on Windows (the

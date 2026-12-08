@@ -44,7 +44,7 @@ mod work;
 
 pub use ep::{EpBuffer, ExpertParallelBackend};
 pub use gemm::Q2WarpMode;
-pub use gpu_wait::DEFAULT_GPU_WAIT_TIMEOUT_MS;
+pub use gpu_wait::{any_backend_poisoned, DEFAULT_GPU_WAIT_TIMEOUT_MS};
 pub use llc::LlcFigure;
 pub use p2p::{P2pExport, P2pHandleType};
 pub use pipeline::{PipelineBackend, PipelineBuffer};

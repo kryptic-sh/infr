@@ -418,6 +418,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`GET /health` answers 503 once a Vulkan backend is poisoned.** A fence
+  timeout, a lost device or a missing closing timestamp leaves the backend
+  unusable until the process restarts, and every request on it already failed
+  with a 500; `/health` still answered 200, so a supervisor saw a healthy
+  server. Any hosted model on a poisoned backend turns the probe 503, with the
+  same empty body and no authentication. `infr_server::ChatGenerator` gains a
+  defaulted `poisoned()` (false), and `infr_vulkan::any_backend_poisoned()` is
+  the process-wide flag the CLI's generators read.
+
 - **The tolerance gate's reference cache keyed a Hugging Face directory by its
   weights alone.** Two directories with the same shards and another
   `config.json`, tokenizer or EXL3 `quantization_config.json` shared one cached

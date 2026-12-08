@@ -291,8 +291,12 @@ behind the same API key, `Host` check and body limit as the chat route.
 
 Set `serve.api_keys` (`INFR_API_KEYS`, comma-separated) to require
 `Authorization: Bearer <key>` with any one of the listed keys on every route but
-`/health`; unset or empty means no auth. By default every request shares one KV
-prefix cache, so a client can tell from
+`/health`; unset or empty means no auth. `/health` has an empty body and needs
+no key: it answers `200`, or `503` once a Vulkan backend has been poisoned (a
+GPU wait timed out or the device was lost), which leaves every request on it
+failing until the process restarts. One poisoned model fails the probe for the
+whole process, since a restart is the only remedy. By default every request
+shares one KV prefix cache, so a client can tell from
 `usage.prompt_tokens_details.cached_tokens` or a fast first token that someone
 else's prompt starts with a prefix it guessed. With mutually distrustful
 clients, give each its own key and set `serve.prefix_cache_per_key`

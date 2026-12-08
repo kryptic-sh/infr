@@ -100,22 +100,18 @@ fn logits_tail_time() {
     let part = be.alloc(512 * 4, BufferUsage::Activations).unwrap();
     let out = be.alloc(4, BufferUsage::Activations).unwrap();
     const REPS: usize = 64;
+    // Microseconds per op in the host window, best of three, after one untimed run (pipeline
+    // creation and first touch stay out of the runner's probe).
     let time = |f: &dyn Fn(&infr_vulkan::Recorder<'_>)| -> f64 {
         let run = || {
-            let rec = be.recorder().unwrap();
-            for _ in 0..REPS {
-                f(&rec);
-            }
-            rec.finish().unwrap();
+            infr_vulkan::bench::run(&be, REPS, |rec, _| {
+                f(rec);
+                Ok(())
+            })
+            .unwrap()
         };
         run();
-        let mut best = f64::MAX;
-        for _ in 0..3 {
-            let t = std::time::Instant::now();
-            run();
-            best = best.min(t.elapsed().as_secs_f64() / REPS as f64 * 1e6);
-        }
-        best
+        infr_testkit::bench::best_of(3, || run().host_per_op()).as_secs_f64() * 1e6
     };
     let sc = time(&|r| r.softcap(x.as_ref(), y.as_ref(), 30.0, n));
     let am = time(&|r| r.argmax(y.as_ref(), part.as_ref(), out.as_ref(), n, 1));

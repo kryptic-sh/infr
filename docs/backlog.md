@@ -324,6 +324,35 @@ prices the upload staging ring, which the load frees). Not checked: whether it
 passes on the 9060 XT or the iGPUs, and whether the test or the engine's pricing
 is the one to change; read `cac702d7`'s derivation first. Command:
 `INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --lib --run-ignored all --test-threads 1 -E 'test(a_paged_default_context_just_above_the_minimum_generates)'`.
+Possibly the same pre-load pricing as B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD.
+
+### B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD — the pre-load fit opens a context the MX550 then refuses (2026-12-09)
+
+**Tag:** vulkan · memory · tests · **Blocked on:** nothing; needs a diagnosis
+
+`auto_ctx_before_the_load_is_the_ctx_after_it`
+(`crates/infr-llama/src/seam/model/vram_limit_tests.rs`) fails on the MX550
+(Vulkan1, NVIDIA 620.85.02) on `c53d59ec` and on `c208e6ec`, the same rows with
+the same figures, so it predates S7d-3. In seven rows of its sweep the pre-load
+fit opens a context and the post-load re-clamp refuses the session:
+
+- Qwen3-0.6B (weights 396 361 728 bytes) at 1150, 1200 and 1300 MiB: opened with
+  1204, 1024 and 1024 tokens; after the load the device reports 0.15, 0.20 and
+  0.29 GiB allocatable against a 1024-token floor of 0.60 to 0.65 GiB.
+- Qwen3.5-0.8B (weights 545 259 520 bytes) at 1300, 1350, 1400 and 1500 MiB:
+  opened with 1536, 4096, 6144 and 14336 tokens; after the load 0.15 to 0.35 GiB
+  allocatable against a floor of 0.54 GiB.
+
+Each floor is the KV cache, the activations at the chunk and the 0.25 GiB held
+for the driver's later allocations. The pre-load fit and the post-load reading
+disagree by 0.34 to 0.45 GiB, so either the pre-load fit leaves out something
+the load holds on this driver or the driver charges the load more than its
+bytes. The test passed on the Xe1 (Vulkan0) on S7d-3's tree (`b8b9d145` before
+its last rebase). Read alongside B-FIT-RESIDENT-CLAMPS-CTX (the MX550 shows that
+boundary too) and B-XTX-PAGED-JUST-ABOVE-MIN (a similar disagreement on the XTX,
+which may be the same pricing). Not checked: what the load holds beyond the
+weights on this driver (`INFR_PROF_VRAM=1` checkpoints would say). Command:
+`INFR_DEV=Vulkan1 cargo nextest run -p infr-llama --release --run-ignored only -E 'test(=seam::model::vram_limit_tests::tests::auto_ctx_before_the_load_is_the_ctx_after_it)'`.
 
 ### B-METAL-SHADER-REVIEW — first read of the Metal KV writers, indexer, norms and DeltaNet (2026-12-09)
 

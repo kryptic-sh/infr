@@ -12,6 +12,11 @@ repository.workspace = true
 name = "infr"
 path = "src/main.rs"
 
+[features]
+# Host instrumentation: turns the build-time profiler on in every crate that has it
+# (`docs/perf/playbook.md`). Off by default: a normal build has no profiling code.
+profile = ["infr-core/profile", "infr-vulkan/profile", "infr-llama/profile"]
+
 [dependencies]
 infr-core.workspace = true
 infr-plat.workspace = true

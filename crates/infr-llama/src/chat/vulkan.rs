@@ -36,7 +36,7 @@ pub struct DenseSeamChat {
     dev: Option<usize>,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DenseSeamChat {
     pub fn new(model: SeamModel) -> Self {
         Self {
@@ -127,7 +127,7 @@ impl DenseSeamChat {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ChatModel for DenseSeamChat {
     fn render_model(&self) -> &SeamModel {
         &self.model

@@ -13,8 +13,9 @@
 //!    tokens, `infr bench` / `infr compare` tables, `--json`, `infr devices`, the serve banner.
 //!    This is the CLI's contract — users pipe it, and a filterable logger would break it.
 //! 4. **Profiling REPORTS**, same marker, but only in [`REPORT_FILES`]: column-aligned tables the
-//!    user asked for by setting `INFR_PROFILE`/`INFR_PROF_OPS`, which a per-line `tracing` prefix
-//!    would destroy, and which partly run from a C `atexit` hook where no subscriber is left.
+//!    user asked for by building with `--features profile` or setting `INFR_PROF_OPS`, which a
+//!    per-line `tracing` prefix would destroy, and which partly run from a C `atexit` hook where no
+//!    subscriber is left.
 //! 5. **Test-harness diagnostics**, same marker, but only in [`HARNESS_FILES`]: code only a
 //!    `#[test]` reaches, where no `tracing` subscriber is installed, so a `tracing` line would
 //!    never show.
@@ -33,7 +34,7 @@ const OUTPUT_CRATES: &[&str] = &["infr-cli"];
 /// Library files allowed to carry `// print-ok:` markers, each for one named reason. Exact paths,
 /// crate-relative — never a whole crate.
 const REPORT_FILES: &[&str] = &[
-    // The `INFR_PROFILE` / `INFR_PROF_OPS` exit report. Runs from a C `atexit` hook.
+    // The `profile` feature / `INFR_PROF_OPS` exit report. Runs from a C `atexit` hook.
     "infr-prof-rt/src/lib.rs",
     // `OpProf::flush`'s per-op table, which feeds the report above.
     "infr-core/src/prof.rs",

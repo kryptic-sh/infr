@@ -808,8 +808,6 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
 /// This is the shell grep `env::var(_os)?("INFR_` over `crates/*/src` + `crates/*/build.rs`, in
 /// Rust, minus comments. The allowed hits are exactly the permanent exclusions below:
 ///
-/// * `INFR_PROFILE` in the five `build.rs` — a BUILD-time input; a runtime `Config` cannot exist
-///   when it is read.
 /// * `INFR_TEST_GGUF` / `INFR_TEST_MODEL` / `INFR_LLAMA_DIFFUSION_CLI` — test/dev fixtures that
 ///   point at files on disk, deliberately left on the environment; `INFR_TEST_REQUIRE_MODELS`,
 ///   which makes a test whose model is missing fail instead of skip (CI's golden jobs).
@@ -847,12 +845,8 @@ fn no_infr_env_reads_outside_the_config_layer() {
         scan_file_for_env_reads(&dir.join("build.rs"), &mut offenders);
     }
     offenders.retain(|hit| {
-        let (path, key) = hit.rsplit_once(' ').expect("hit is `path KEY`");
-        if FIXTURE_KEYS.contains(&key) {
-            return false;
-        }
-        // `INFR_PROFILE` is the build scripts' alone.
-        !(key == "INFR_PROFILE" && path.ends_with("build.rs"))
+        let (_, key) = hit.rsplit_once(' ').expect("hit is `path KEY`");
+        !FIXTURE_KEYS.contains(&key)
     });
     assert!(
         offenders.is_empty(),

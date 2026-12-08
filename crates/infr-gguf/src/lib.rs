@@ -160,7 +160,7 @@ enum Backing {
     Built(Arc<[u8]>),
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl std::ops::Deref for TensorBytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
@@ -172,7 +172,7 @@ impl std::ops::Deref for TensorBytes {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl AsRef<[u8]> for TensorBytes {
     fn as_ref(&self) -> &[u8] {
         self
@@ -233,7 +233,7 @@ struct Reader<'a> {
     pos: usize,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Reader<'a> {
     fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
@@ -396,7 +396,7 @@ impl<'a> Reader<'a> {
 
 // ─── ggml_type → DType + block sizing ────────────────────────────────────────
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn ggml_type_to_dtype(t: u32) -> Result<DType> {
     match t {
         0 => Ok(DType::F32),
@@ -449,7 +449,7 @@ fn ggml_type_to_dtype(t: u32) -> Result<DType> {
 /// Public so placement code (dense layer streaming) can align streamed slot strides to whole
 /// quant blocks — a slot base that isn't a whole number of blocks breaks the kernels'
 /// element-offset weight addressing.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn block_layout(dtype: DType) -> (usize, usize) {
     infr_core::decode_spec::block_layout(dtype)
 }
@@ -466,7 +466,7 @@ pub fn block_layout(dtype: DType) -> (usize, usize) {
 /// it is about to address. Rounding up can only ever produce a range that is too LARGE, which the
 /// same bounds checks catch loudly instead. `debug_assert` states the contract so a new caller that
 /// breaks it trips in tests rather than inheriting the rounding.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn checked_tensor_nbytes(dtype: DType, numel: usize) -> Option<usize> {
     // i2_s stores `numel/4` bytes of 2-bit ternary codes followed by ONE per-tensor f32 scale (see
     // `DType::I2S`). The scale is part of the tensor's data region (in the file the tensor
@@ -491,7 +491,7 @@ fn checked_tensor_nbytes(dtype: DType, numel: usize) -> Option<usize> {
     numel.div_ceil(be).checked_mul(bb)
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn tensor_nbytes(dtype: DType, numel: usize) -> usize {
     checked_tensor_nbytes(dtype, numel).expect("tensor byte count overflows usize")
 }
@@ -510,7 +510,7 @@ fn tensor_nbytes(dtype: DType, numel: usize) -> usize {
 /// The contract is instead enforced by `tensor_nbytes`'s `debug_assert` plus its round-UP
 /// behaviour, so a violation is a loud test failure or an out-of-range slice panic, never a
 /// silently short buffer.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn nbytes(dtype: DType, numel: usize) -> usize {
     tensor_nbytes(dtype, numel)
 }
@@ -672,7 +672,7 @@ fn map_file(path: &Path) -> Result<(File, FileStamp, Mmap)> {
 
 // ─── Gguf::open ───────────────────────────────────────────────────────────────
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Gguf {
     /// Open and parse a GGUF file.
     ///
@@ -1306,7 +1306,7 @@ struct ShardParts {
 
 // ─── WeightSource impl ────────────────────────────────────────────────────────
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl WeightSource for Gguf {
     fn metadata(&self) -> &Metadata {
         &self.metadata

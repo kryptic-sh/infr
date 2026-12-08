@@ -16,7 +16,7 @@ pub struct Sampler {
     /// disables it. Inert under greedy, which only ever draws the top token.
     pub min_p: f32,
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Default for Sampler {
     fn default() -> Self {
         Self {
@@ -28,7 +28,7 @@ impl Default for Sampler {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Sampler {
     /// The process-default sampler, read from the resolved [`infr_core::config::SamplingCfg`] — the seam paths'
     /// sampling config (the bespoke path plumbs the same values through `Llama::set_sampling`).
@@ -679,7 +679,7 @@ impl Penalties {
 /// [`resolve_seed`] does. The mix keeps a small `INFR_SEED` from opening with the greedy token
 /// (see [`resolve_seed`]); the remap keeps `INFR_SEED=2` and `INFR_SEED=3` DIFFERENT streams and
 /// stops the wall-clock fallback from ever handing back xorshift's forbidden zero state.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn seed_rng(cfg: &infr_core::config::SamplingCfg) -> u64 {
     legal_xorshift_state(splitmix64(cfg.seed.unwrap_or_else(|| {
         std::time::SystemTime::now()
@@ -692,7 +692,7 @@ pub(crate) fn seed_rng(cfg: &infr_core::config::SamplingCfg) -> u64 {
 /// Advance the xorshift64 state and return a uniform draw in [0, 1) — the factored-out RNG step
 /// shared by the host sampler and the GPU `Op::Sample` path (which uploads the draw as the
 /// kernel's `u` input, keeping the two paths distribution-identical).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn next_uniform(rng: &mut u64) -> f32 {
     let mut x = *rng;
     x ^= x << 13;
@@ -702,7 +702,7 @@ pub(crate) fn next_uniform(rng: &mut u64) -> f32 {
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn argmax(v: &[f32]) -> usize {
     let mut bi = 0;
     let mut bv = f32::NEG_INFINITY;
@@ -937,7 +937,7 @@ fn truncated_softmax(
 /// than aborting a live request over a slice a caller mis-sliced. The MTP speculative path calls
 /// this with caller-computed per-position slices, so "the caller built the slice" is the case that
 /// motivates a defined answer at all.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn sample_logits(logits: &[f32], s: Sampler, rng: &mut u64) -> u32 {
     if logits.is_empty() {
         debug_assert!(false, "sample_logits over an empty logits row");
@@ -982,7 +982,7 @@ pub(crate) fn sample_logits(logits: &[f32], s: Sampler, rng: &mut u64) -> u32 {
 /// target (`p`, from the trunk verify) distributions are truncated with the SAME `Sampler` config,
 /// so the importance ratio `p(x)/q(x)` and the residual `max(p-q,0)` are well-defined — a token
 /// truncated out of a distribution simply has probability 0 in it.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn truncated_dist(logits: &[f32], s: Sampler) -> Vec<(u32, f32)> {
     // Same support selection as `sample_logits`, but renormalized to sum to 1 over the nucleus (a
     // proper distribution) rather than collapsed into one draw. The nucleus renorm happens ONCE,
@@ -1000,7 +1000,7 @@ pub(crate) fn truncated_dist(logits: &[f32], s: Sampler) -> Vec<(u32, f32)> {
 /// the model's distribution: renormalizing over the nucleus reports 0.0 for a token the model was
 /// merely the most likely to emit, which is exactly the confidence signal a logprobs client
 /// reads. Text is left empty for the caller that owns the tokenizer.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn token_logprob(
     logits: &[f32],
     selected: u32,
@@ -1061,7 +1061,7 @@ pub(crate) fn token_logprob(
 /// states for an empty logits row. Keep the two arms identical; they are the crate's two "draw an
 /// id" entry points, and a caller that hits the degenerate case should not get a panic from one
 /// and a `0` from the other depending on which one it happened to call.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn sample_from_dist(dist: &[(u32, f32)], rng: &mut u64) -> u32 {
     let Some(&(last_id, _)) = dist.last() else {
         debug_assert!(false, "sample_from_dist over an empty distribution");

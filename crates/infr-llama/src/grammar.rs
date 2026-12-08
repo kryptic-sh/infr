@@ -41,7 +41,7 @@ use toktrie_hf_tokenizers::{ByteTokenizer, ByteTokenizerEnv};
 /// `compute_mask` and `consume_token` agree.
 struct NonCanonicalEnv(ByteTokenizerEnv);
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl TokenizerEnv for NonCanonicalEnv {
     fn tok_trie(&self) -> &TokTrie {
         self.0.tok_trie()
@@ -58,7 +58,7 @@ impl TokenizerEnv for NonCanonicalEnv {
 /// and reparses it on toktrie's side (decoupling the `tokenizers` versions); `eos_ids` mark stop
 /// tokens; `vocab` is the model's logit width so the token trie matches the logits exactly. Wrapped in
 /// `NonCanonicalEnv` so the mask is consistent with `consume` (see that type's docs).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn build_tok_env(tokenizer: &Tokenizer, vocab: usize, eos_ids: &[u32]) -> Result<TokEnv> {
     let json = tokenizer
         .to_string(false)
@@ -89,7 +89,7 @@ pub struct ConstraintEnv {
     vocab: usize,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ConstraintEnv {
     /// Build the environment for `tokenizer` (see [`build_tok_env`] for `vocab` and `eos_ids`).
     pub fn new(tokenizer: &Tokenizer, vocab: usize, eos_ids: &[u32]) -> Result<Self> {
@@ -223,7 +223,7 @@ pub struct Constraint {
     vocab: usize,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Constraint {
     /// Construct a constraint for `grammar` over `tok_env`.
     pub fn new(tok_env: TokEnv, grammar: TopLevelGrammar) -> Result<Self> {
@@ -343,7 +343,7 @@ impl StepEnd {
 /// allows nothing more while not accepting ([`StepEnd::Stuck`]), or no budget left
 /// ([`StepEnd::NoBudget`]). ONE implementation shared by the bespoke decode loop and both seam
 /// decode paths.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn constrained_step(
     c: &mut Constraint,
     logits: &mut [f32],
@@ -404,7 +404,7 @@ pub struct ToolConstrainer {
     env: std::sync::OnceLock<std::result::Result<ConstraintEnv, String>>,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ToolConstrainer {
     /// The forced tool-call constraint for one request, or `None` for `"auto"`/`"none"`/absent
     /// `tool_choice` — and when `tools` is absent, without reading `tool_choice` at all.
@@ -522,7 +522,7 @@ fn forced_tool_grammar(
 /// so the grammar stays pure JSON over normal byte tokens (no special-token / byte-grammar mismatch).
 /// Used for `tool_choice: "required"` / a named tool — the model MUST emit one valid, schema-conforming
 /// call. `tools` is the OpenAI `tools` array.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn forced_tool_call_grammar(tools: &Value) -> Result<TopLevelGrammar> {
     Ok(TopLevelGrammar::from_json_schema(call_schema(tools)?))
 }

@@ -24,7 +24,7 @@ pub enum Error {
     Other(String),
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Error {
     /// Construct a backend error from anything Display — the constructor each backend used to
     /// reinvent (Vulkan's local `fn be`).
@@ -36,7 +36,7 @@ impl Error {
 /// Free-function form of [`Error::backend`] — the terse `be(msg)` shorthand every backend crate
 /// used to re-declare locally (metal, vulkan). Import it under the short name instead of
 /// defining a wrapper: `use infr_core::error::backend as be;`. Same error variant, same text.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn backend(msg: impl std::fmt::Display) -> Error {
     Error::backend(msg)
 }

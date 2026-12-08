@@ -146,7 +146,7 @@ impl SpecialStrip {
 /// the control / unknown / user-defined tokens registered by [`register_token_types`] (control and
 /// unknown are special, user-defined are normal added tokens; all encode atomically).
 /// SentencePiece-family models (`llama`, `gemma4`) are built by [`build_spm_tokenizer`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn build_tokenizer(g: &Gguf) -> Result<Tokenizer> {
     tokenizer_from_metadata(g.metadata())
 }
@@ -488,7 +488,7 @@ fn build_multi_split_seq(patterns: &[&str]) -> Result<PreSequence> {
 /// byte fallback, found by their vocab strings; the control / unknown / user-defined token types
 /// register through [`register_token_types`]. The Metaspace replacement (▁) maps spaces;
 /// `add_space_prefix` controls the leading dummy space.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn build_spm_tokenizer(md: &Metadata) -> Result<Tokenizer> {
     let toks = md
         .get("tokenizer.ggml.tokens")

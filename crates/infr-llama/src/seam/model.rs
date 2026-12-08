@@ -241,7 +241,7 @@ pub struct DenseSession<B, X = ()> {
     pub(crate) ext: X,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<B, X> DenseSession<B, X> {
     /// Forget every slot's materialized tokens (buffers and the weight upload stay) — discards a
     /// warmup generation so the first real prompt starts from clean slots. The ONE implementation
@@ -269,7 +269,7 @@ pub struct VulkanSessionPins(std::sync::Arc<crate::seam::PlacementPins>);
 /// generation.
 pub type DenseVulkanSession = DenseSession<infr_vulkan::VulkanBackend, VulkanSessionPins>;
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DenseVulkanSession {
     /// This session's placement pins — the `ext` state the Vulkan pairing carries (see
     /// [`VulkanSessionPins`]); entered as a placement scope around every generation.
@@ -346,7 +346,7 @@ impl DenseVulkanSession {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SlotPool {
     fn new() -> Self {
         Self {
@@ -525,7 +525,7 @@ impl SlotPool {
 #[cfg(target_os = "macos")]
 pub type DenseMetalSession = DenseSession<infr_metal::MetalBackend>;
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SeamModel {
     /// The engine configuration this model was loaded with (see the `ecfg` field). Handed to every
     /// backend this model — or a caller holding it (`ParallelSeam`, `DenseSeamChat`, the MTP entry
@@ -2887,7 +2887,7 @@ pub struct DiffusionGemmaMetalSession {
     max_ctx: usize,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionGemmaCpuSession {
     /// Causal prefill of `tokens` (encoder scalars, chunked/per-token like every other dense
     /// prefill on this seam) — writes KV rows `0..tokens.len()`. Call once per block before
@@ -2970,7 +2970,7 @@ impl DiffusionGemmaCpuSession {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionGemmaVulkanSession {
     /// [`DiffusionGemmaCpuSession::prefill`]'s Vulkan twin. Weights bind through the SHARED
     /// `crate::seam::vulkan_moe_binder` so DG gets the same MoE expert placement tiers
@@ -3091,7 +3091,7 @@ impl DiffusionGemmaVulkanSession {
 /// with no padding (matching `generate_dense_metal_session`'s closure), unlike Vulkan's
 /// `pad_to_u32_align`.
 #[cfg(target_os = "macos")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionGemmaMetalSession {
     /// [`DiffusionGemmaCpuSession::prefill`]'s Metal twin.
     pub fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
@@ -3177,7 +3177,7 @@ impl DiffusionGemmaMetalSession {
 /// target-only greedy; a wrong draft only shortens the accepted prefix, never commits a wrong
 /// token. Backend-agnostic (no `cfg` gate): the macOS spec driver above and `crate::mtp`'s Vulkan
 /// MTP spec driver (issue #33) both call this — one pure acceptance rule for every spec flavor.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn spec_accept(cand: &[u32], verify_argmax: &[u32]) -> (usize, u32) {
     debug_assert_eq!(verify_argmax.len(), cand.len() + 1);
     let accepted = cand
@@ -3241,7 +3241,7 @@ fn residual_dist(p: &[(u32, f32)], q: &[(u32, f32)]) -> Vec<(u32, f32)> {
     residual
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn spec_accept_stochastic(
     cand: &[u32],
     q_dists: &[Vec<(u32, f32)>],

@@ -316,11 +316,6 @@ knobs! {
 /// "someone added a knob and forgot the manifest".
 pub const NOT_MIGRATED: &[(&str, &str)] = &[
     (
-        "INFR_PROFILE",
-        "build-time input: read by build.rs in core/cpu/gguf/llama/vulkan to set cfg(infr_profile). \
-         A runtime Config cannot exist when it is read.",
-    ),
-    (
         "INFR_LLAMA_DIFFUSION_CLI",
         "test/dev fixture: points at a llama.cpp binary on disk (cli/main.rs).",
     ),

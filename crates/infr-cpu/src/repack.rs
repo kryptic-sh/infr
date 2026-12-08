@@ -92,7 +92,7 @@ pub(crate) struct Q4kPack {
     pub(crate) nb: usize,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Q4kPack {
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub(crate) fn bytes(&self) -> usize {
@@ -108,7 +108,7 @@ impl Q4kPack {
 /// Build the pack for `wbytes` (a `[out_f, in_f]` Q4_K bank). AVX2 is enough for the expansion.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) unsafe fn q4k_pack(wbytes: &[u8], in_f: usize, out_f: usize) -> Q4kPack {
     let nb = in_f / 256;
     let bpr = wbytes.len() / out_f;
@@ -130,7 +130,7 @@ pub(crate) unsafe fn q4k_pack(wbytes: &[u8], in_f: usize, out_f: usize) -> Q4kPa
 /// `dpbusd` takes as they are — so both run the same GEMM.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) unsafe fn q4k_pack_group_into(
     pg: &mut Q4kPackGroup,
     dt: DType,
@@ -509,7 +509,7 @@ unsafe fn q4k_gemm_tiles<const T: usize>(
 /// contract for rows `o0..o0 + 8`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) unsafe fn q4k_gemm_group_out(
     pg: &Q4kPackGroup,
     nb: usize,
@@ -540,7 +540,7 @@ thread_local! {
 /// As [`q4k_gemm_group_out`].
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) unsafe fn q4k_pack_and_gemm_group(
     dt: DType,
     rows: [&[u8]; 8],
@@ -574,7 +574,7 @@ pub(crate) struct Q6kPackGroup {
 /// The CPU must have AVX2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) unsafe fn q6k_pack_group_into(pg: &mut Q6kPackGroup, rows: [&[u8]; 8], nb: usize) {
     use std::arch::x86_64::*;
     const PERM: [usize; 8] = [0, 1, 4, 5, 2, 3, 6, 7];
@@ -655,7 +655,7 @@ thread_local! {
 /// As [`q6k_gemm_group_out`].
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) unsafe fn q6k_pack_and_gemm_group(
     rows: [&[u8]; 8],
     nb: usize,
@@ -696,7 +696,7 @@ thread_local! {
 /// As [`q4k_gemm_group_out`], for rows `8 * groups.start..8 * groups.end` of `out`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn pack_and_gemm_groups<'w>(
     dt: DType,
@@ -859,7 +859,7 @@ unsafe fn q6k_gemm_tiles<const T: usize>(
 /// contract for rows `o0..o0 + 8`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) unsafe fn q6k_gemm_group_out(
     pg: &Q6kPackGroup,
     nb: usize,

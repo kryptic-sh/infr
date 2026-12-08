@@ -1399,7 +1399,7 @@ pub enum Op {
     },
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Op {
     /// The op's variant name — used by backends for per-op profiling / error messages so the
     /// mapping lives in ONE place (was duplicated as `op_kind`/`op_name` in each backend).
@@ -2045,7 +2045,7 @@ pub enum WeightReuse {
     Done,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Graph {
     pub fn new() -> Self {
         Self::default()

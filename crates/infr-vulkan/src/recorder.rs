@@ -1446,7 +1446,7 @@ pub(crate) const NONFA_KV_TILE: usize = 256;
 /// Source of [`Recorder::serial`].
 static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     pub(crate) fn new(backend: &'a VulkanBackend) -> Result<Self> {
         Self::new_inner(backend, false)
@@ -13371,7 +13371,7 @@ impl<'a> Recorder<'a> {
     /// name, unless overridden via [`label_next`](Self::label_next) or the shape itemizers).
     /// Each label's total also feeds the process-wide aggregate (`infr_prof_rt::gpu_add`),
     /// printed once at exit — and merged with the host-side function table when the binary was
-    /// ALSO built with `INFR_PROFILE=1`.
+    /// ALSO built with `--features profile`.
     fn report_timestamps(&self) {
         let labels = self.ts_labels.borrow();
         let n = labels.len();
@@ -13428,7 +13428,7 @@ impl<'a> Recorder<'a> {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
     /// Start recording a single-submit forward.
     pub fn recorder(&self) -> Result<Recorder<'_>> {
@@ -13508,7 +13508,7 @@ impl RecordedCmd {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl RecordedCmd {
     /// The longest chain `replay_n` may be given on this device: `n` copies of the recording go
     /// into ONE submit, and the GPU hang watchdog is armed per submit, so an unbounded chain is
@@ -13612,7 +13612,7 @@ impl RecordedCmd {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Drop for RecordedCmd {
     fn drop(&mut self) {
         // A replay that never completed may still be executing these command buffers: on a

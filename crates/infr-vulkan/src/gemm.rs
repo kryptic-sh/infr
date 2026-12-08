@@ -12,7 +12,7 @@ use super::{as_vk_buf, VulkanBackend};
 use crate::caps::I8cmLayout;
 use crate::tuning::ladder::{Ladder, Schedule};
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn spv_words(bytes: &[u8]) -> Vec<u32> {
     bytes
         .as_chunks::<4>()
@@ -31,7 +31,7 @@ include!(concat!(env!("OUT_DIR"), "/native_gemm_map.rs"));
 /// short-suffix-prefill shape) for `dtype`, or `None` for formats without an mrow build (they keep
 /// the tiled GEMM route). Availability + name oracle; the SPIR-V (the sole, arena-addressed weight
 /// build) is loaded via [`native_mrow_spv`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V table the recorder loads, so the gate cannot name a missing build.
     native_mrow_spv(dtype).map(|(name, _)| name)
@@ -135,7 +135,7 @@ pub(crate) fn native_idm_f16_coopvec_spv() -> (&'static str, &'static [u32]) {
 
 /// SPIR-V (kernel-cache name + words) for `native_gemv_f16_coopvec.comp` (`res = false`) and its
 /// `-DUSE_RES` fused-residual twin (`res = true`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_f16_coopvec_spv(res: bool) -> (&'static str, &'static [u32]) {
     macro_rules! v {
         ($name:literal) => {{
@@ -166,7 +166,7 @@ pub(crate) fn f8cm_coopmat2_ok(
 
 /// SPIR-V (kernel-cache name + words) for `native_gemv_bf16.comp`'s opt-in variants
 /// (`Bf16Dot` / `SubgroupRotate`) and default build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_bf16_build_spv(
     variant: Bf16GemvVariant,
     res: bool,
@@ -194,7 +194,7 @@ pub(crate) fn native_bf16_build_spv(
 
 /// SPIR-V (kernel-cache name + words) for `native_gemv_bf16.comp -DMROW`'s opt-in variants
 /// (`Bf16Dot` / `SubgroupRotate`) and default build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mrow_bf16_spv(variant: Bf16GemvVariant) -> (&'static str, &'static [u32]) {
     macro_rules! v {
         ($name:literal) => {{
@@ -224,7 +224,7 @@ pub(crate) fn native_mrow_bf16_spv(variant: Bf16GemvVariant) -> (&'static str, &
 /// `res`: production dispatches fused-residual GEMVs too (the decode Linear+Add fusion,
 /// [`crate::recorder::Recorder::linear_add_native`]), so both arms are load-bearing. `None` for a
 /// dtype without a native GEMV build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_streamed_build_spv(
     dtype: infr_core::DType,
     res: bool,
@@ -309,7 +309,7 @@ pub(crate) fn native_streamed_build_spv(
 /// via [`crate::recorder::Recorder::linear_native_mrow`]; parity tests call the streamed entry
 /// directly with an explicit arena address (`tests/weight_addr_parity.rs`). `None` for a dtype
 /// without an mrow build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;
     macro_rules! v {
@@ -352,7 +352,7 @@ pub(crate) fn native_mrow_spv(dtype: infr_core::DType) -> Option<(&'static str, 
 /// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience. Only the
 /// K-quant formats that dominate decode (Q4_K/Q6_K) have RM builds; everything else stays on the
 /// RM=1 path.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_rm_streamed_build_spv(
     dtype: infr_core::DType,
     res: bool,
@@ -395,7 +395,7 @@ pub(crate) const GEMV_RM_V2_VARIANTS: &[&str] = &["reg", "sg", "dbuf", "wg128"];
 /// variant, the `gemv.variant` escapes aside) dispatches THIS table with
 /// `res = true`, so the residual arm is load-bearing for
 /// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_rm_v2_streamed_build_spv(
     variant: &str,
     dtype: infr_core::DType,
@@ -439,7 +439,7 @@ pub(crate) fn native_rm_v2_streamed_build_spv(
 /// [`crate::recorder::Recorder::linear_add_native_at`], not just a parity convenience. `sg16`
 /// selects the `-DSG=16` twin (Intel, `caps.sg_pref == 16` — pass false everywhere else for the
 /// byte-identical SG=32 build).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_sg_streamed_build_spv(
     dtype: infr_core::DType,
     res: bool,
@@ -478,7 +478,7 @@ pub(crate) fn native_sg_streamed_build_spv(
 /// Paged variant of the id-indexed native GEMV (`infr_vulkan::pager`) — one extra LUT-buffer
 /// binding. (The old bound-SSBO resident id GEMV is gone; STREAMED / this paged build are the
 /// only weight builds.)
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_id_paged_build_spv(dtype: infr_core::DType) -> Option<&'static [u32]> {
     use infr_core::DType::*;
     macro_rules! v {
@@ -528,7 +528,7 @@ pub(crate) fn native_id_paged_build_spv(dtype: infr_core::DType) -> Option<&'sta
 /// Paged variant of the multi-slot id-indexed native GEMV (`infr_vulkan::pager`) — one extra
 /// LUT-buffer binding. (The old bound-SSBO resident build is gone; STREAMED / this paged build are
 /// the only weight builds.)
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_idm_paged_build_spv(dtype: infr_core::DType) -> Option<&'static [u32]> {
     use infr_core::DType::*;
     macro_rules! v {
@@ -580,7 +580,7 @@ pub(crate) fn native_idm_paged_build_spv(dtype: infr_core::DType) -> Option<&'st
 /// tensor read from a `bufferDeviceAddress` arena; `stride` becomes the per-expert BYTE stride
 /// applied on the 64-bit pointer (no LUT); the sole weight build. Dispatched via
 /// [`crate::recorder::Recorder::linear_native_id`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_id_build_spv(
     dtype: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -635,7 +635,7 @@ pub(crate) fn native_id_build_spv(
 /// tensor read from a `bufferDeviceAddress` arena; `stride` becomes the per-expert BYTE stride
 /// applied on the 64-bit pointer (no LUT); the sole weight build. Production dispatches it via
 /// [`crate::recorder::Recorder::linear_native_id_multi`] (resident MoE decode).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_idm_build_spv(
     dtype: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -689,7 +689,7 @@ pub(crate) fn native_idm_build_spv(
 /// The subgroup multi-slot id GEMV (kernel-cache name + SPIR-V); the sole weight build for this
 /// family. Production dispatches it via [`crate::recorder::Recorder::linear_native_id_multi`]'s
 /// SG routing (m=1 Q5K/Q6K/IQ3S projection band).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_idm_sg_build_spv(
     dtype: infr_core::DType,
     nr: u32,
@@ -731,7 +731,7 @@ pub(crate) fn native_idm_sg_build_spv(
 }
 /// The id-indexed int8 Q4_K decode GEMV; the sole weight build for this variant. Env-gated
 /// measurement entry ([`crate::recorder::Recorder::linear_mmv_id_multi_q4k`]) + parity tests.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_id_q4k_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_mmv_id_q4k.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -740,7 +740,7 @@ pub(crate) fn native_mmv_id_q4k_spv() -> &'static [u32] {
 /// Kernel-cache NAME + availability for the int8 dp4a decode GEMV (m=1, NUM_ROWS=2,
 /// `native_mmv.comp`); the SPIR-V lives in [`native_mmv_spv`]. `None` = format
 /// has no int-dot build (falls back to the dequant `native_gemv`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_kernel_name(dtype: infr_core::DType, res: bool) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the name gate and the loaded shader can never
     // drift apart (a name-table-only dtype was a mid-inference `expect()` panic; see AUDIT #1).
@@ -751,7 +751,7 @@ pub(crate) fn native_mmv_kernel_name(dtype: infr_core::DType, res: bool) -> Opti
 /// takes `native_mmv_mrow` at rows=1); its parity tests do. `warps` ∈ {4, 8}. `sg16` selects the
 /// `-DSG=16` twin (`caps.sg_pref == 16`).
 /// `None` for formats/warp counts without a build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_mw_kernel_name(
     dtype: infr_core::DType,
     res: bool,
@@ -764,7 +764,7 @@ pub(crate) fn native_mmv_mw_kernel_name(
 /// Kernel-cache NAME + availability for the multi-row int8 dp4a GEMV (m = 2..8,
 /// `native_mmv_mrow.comp`); the SPIR-V lives in [`native_mmv_mrow_variant_spv`]. `None` = format
 /// has no int-dot build (falls back to the dequant `native_gemv_mrow`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_mrow_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // The plain (o4=false, m4=false, res=false) build IS this table's entry; delegate to the
     // SPIR-V source of truth so the availability gate can never drift from the shader (AUDIT #1).
@@ -785,7 +785,7 @@ pub(crate) fn native_mmv_mrow_m16_kernel_name(dtype: infr_core::DType) -> Option
 /// fused-residual int8 decode GEMV, so the residual twin
 /// ([`crate::recorder::Recorder::linear_add_mmv_at`]) is load-bearing, not just a parity-test
 /// convenience like the plain arm ([`crate::recorder::Recorder::linear_mmv_at`]).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_spv(
     dtype: infr_core::DType,
     res: bool,
@@ -821,7 +821,7 @@ pub(crate) fn native_mmv_spv(
 /// select through [`crate::recorder::mmv_mrow_variant`], which applies the layout knobs. `res =
 /// true` is load-bearing for [`crate::recorder::Recorder::linear_mmv_mrow_at`]'s residual
 /// path, not just a parity-test convenience.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_mrow_variant_spv(
     dtype: infr_core::DType,
     o4: bool,
@@ -928,7 +928,7 @@ pub(crate) fn native_mmv_mrow_variant_spv(
 /// `(m4, res)` selects the same row caps as [`native_mmv_mrow_variant_spv`]; `None` where that
 /// matrix has no such build (an OUTS4 residual without the rows<=4 specialization). Dots, lane
 /// layout and reduction tree are unchanged, so the output is bit-identical.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_mrow_q4k_meta_spv(
     m4: bool,
     res: bool,
@@ -954,7 +954,7 @@ pub(crate) fn native_mmv_mrow_q4k_meta_spv(
 
 /// FUSE_QUANT twin of [`native_mmv_mrow_variant_spv`] — kernel-cache name + SPIR-V for the
 /// inline-activation-quantization variants. Q4_K/Q6_K only, m4+res combos only (decode).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_mrow_variant_fuseq_spv(
     dtype: infr_core::DType,
     o4: bool,
@@ -988,7 +988,7 @@ pub(crate) fn native_mmv_mrow_variant_fuseq_spv(
 /// SPIR-V (kernel-cache name + words) for [`native_mmv_mrow_m16_kernel_name`]'s pick — the rows 9..=16
 /// tier; the sole weight build. Production dispatches it via
 /// [`crate::recorder::Recorder::linear_mmv_mrow`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_mrow_m16_spv(
     dtype: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -1025,7 +1025,7 @@ pub(crate) fn native_mmv_mrow_m16_spv(
 /// int8 dp4a decode GEMV. `res` mirrors [`native_mmv_mw_kernel_name`]'s residual arm, present at every
 /// `(dtype, warps, sg16)` combination the resident table has (see
 /// [`crate::recorder::Recorder::linear_mmv_mw`]).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_mw_spv(
     dtype: infr_core::DType,
     res: bool,
@@ -1091,14 +1091,14 @@ pub(crate) fn native_mmv_mw_spv(
     }
 }
 /// SPIR-V for the tiled Q4_K dp4a (mmq) GEMM.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4k.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the tiled Q6_K dp4a (mmq) GEMM (the MoE down projection).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q6k.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1110,7 +1110,7 @@ pub(crate) fn native_gemm_mmq_q6k_spv() -> &'static [u32] {
 /// `nc_prefill_gemm`, with a resident weight's BDA or a streamed slot's arena base);
 /// [`crate::recorder::Recorder::matmul_mmq`] is the bound-buffer wrapper the parity tests use. The `_xp*` EXPERT_GRID twins are also emitted (same gate in build.rs) but get their lookup
 /// when the expert router grows an `arena: Option<u64>` arm at integration time.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_dense_spv(
     dtype: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -1147,7 +1147,7 @@ pub(crate) fn native_gemm_mmq_dense_spv(
 /// buffer_reference — see the shader's STREAMED doc) — the ONLY weight build (the bound-SSBO
 /// resident build died with the eager `VulkanBackend::linear_f16` caller, its sole consumer).
 /// Production entry: [`crate::recorder::Recorder::linear_at`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn linear_f16_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linear_f16.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1155,7 +1155,7 @@ pub(crate) fn linear_f16_spv() -> &'static [u32] {
 }
 /// `-DSTREAMED` twin SPIR-V of `linear_f16_noext` (slice A4; see the shader's
 /// STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn linear_f16_noext_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linear_f16_noext.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1165,7 +1165,7 @@ pub(crate) fn linear_f16_noext_spv() -> &'static [u32] {
 /// buffer_reference — see the shader's STREAMED doc) — the ONLY weight build (the bound-SSBO
 /// resident build died with the eager `VulkanBackend::linear_bf16` caller, its sole consumer).
 /// Production entry: [`crate::recorder::Recorder::linear_bf16_at`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn linear_bf16_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linear_bf16.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1173,7 +1173,7 @@ pub(crate) fn linear_bf16_spv() -> &'static [u32] {
 }
 /// `-DSTREAMED` twin SPIR-V of `linear_f32r` (slice A4; see the shader's
 /// STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn linear_f32r_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linear_f32r.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1181,7 +1181,7 @@ pub(crate) fn linear_f32r_spv() -> &'static [u32] {
 }
 /// `-DSTREAMED` twin SPIR-V of `linear_f32r_mrow8` (slice A4; see the shader's
 /// STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn linear_f32r_mrow8_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linear_f32r_mrow8.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1189,7 +1189,7 @@ pub(crate) fn linear_f32r_mrow8_spv() -> &'static [u32] {
 }
 /// `-DSTREAMED` twin SPIR-V of `linear_f32r_v4` (one row, vec4 K stream; see the shader's
 /// `MROW && VEC4` arm).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn linear_f32r_v4_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linear_f32r_v4.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1197,7 +1197,7 @@ pub(crate) fn linear_f32r_v4_spv() -> &'static [u32] {
 }
 /// `-DSTREAMED` twin SPIR-V of `linear_f32r_mrow4_v4` (slice A4; see the shader's
 /// STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn linear_f32r_mrow4_v4_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linear_f32r_mrow4_v4.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1205,7 +1205,7 @@ pub(crate) fn linear_f32r_mrow4_v4_spv() -> &'static [u32] {
 }
 /// `-DSTREAMED` twin SPIR-V of `linear_f32r_mrow8_v4` (slice A4; see the shader's
 /// STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn linear_f32r_mrow8_v4_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linear_f32r_mrow8_v4.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1213,7 +1213,7 @@ pub(crate) fn linear_f32r_mrow8_v4_spv() -> &'static [u32] {
 }
 /// `-DSTREAMED` twin SPIR-V of `linear_res` (slice A4; see the shader's
 /// STREAMED doc — weight read through a typed 64-bit buffer_reference). Parity-test entry.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn linear_res_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/linear_res.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1248,7 +1248,7 @@ pub(crate) fn bw_sweep_spv() -> &'static [u32] {
 /// build — production dispatches it via [`crate::recorder::Recorder::matmul_fma_at`] (the
 /// adapter's `nc_prefill_gemm`, resident or streamed); [`crate::recorder::Recorder::matmul_fma`]
 /// is the bound-buffer wrapper the parity tests use.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_fma_spv(
     dtype: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -1271,7 +1271,7 @@ pub(crate) fn native_gemm_fma_spv(
 /// SPIR-V (kernel-cache name + words) for the fp32 K-quant decode GEMV (`native_gemv_kq_fma.comp`),
 /// with or without the fused residual add, at `nr` (4 or 8) rows per workgroup; `None` for dtypes
 /// without a build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemv_kq_fma_spv(
     dtype: infr_core::DType,
     res: bool,
@@ -1301,7 +1301,7 @@ pub(crate) fn native_gemv_kq_fma_spv(
 /// (`native_gemv_kq_fma_mrow.comp`), MR=4 input rows per workgroup sharing each superblock's
 /// weight-word load, at `nr` (4 or 8) output columns per workgroup; `None` for dtypes without
 /// a build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemv_kq_fma_mrow_spv(
     dtype: infr_core::DType,
     nr: usize,
@@ -1325,7 +1325,7 @@ pub(crate) fn native_gemv_kq_fma_mrow_spv(
 /// SPIR-V (kernel-cache name + words) for the 1-warp fp32 K-quant decode GEMV
 /// (`native_gemv_kq_warp.comp`), with or without the fused residual add, at `nr` (2 or 4) rows per
 /// workgroup; `None` for dtypes or row counts without a build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemv_kq_warp_spv(
     dtype: infr_core::DType,
     res: bool,
@@ -1355,7 +1355,7 @@ pub(crate) fn native_gemv_kq_warp_spv(
 /// [`native_gemv_kq_warp_spv`] (`native_gemv_kq_warp_mrow.comp`), MR=4 input rows per workgroup
 /// sharing each superblock's weight-word load, at `nr` (2 or 4) output columns per workgroup;
 /// `None` for dtypes or row counts without a build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemv_kq_warp_mrow_spv(
     dtype: infr_core::DType,
     nr: usize,
@@ -1427,7 +1427,7 @@ impl Q2WarpMode {
 
 /// SPIR-V (kernel-cache name + words) for the 1-warp int8 dp4a `Q2_0` decode GEMV
 /// (`native_mmv_q2_warp.comp`), with or without the fused residual add, for `mode`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_q2_warp_spv(
     mode: Q2WarpMode,
     res: bool,
@@ -1453,7 +1453,7 @@ pub(crate) fn native_mmv_q2_warp_spv(
 /// SPIR-V (kernel-cache name + words) for the multi-row MTP-verify twin of
 /// [`native_mmv_q2_warp_spv`] (`native_mmv_q2_warp_mrow.comp`), MR=4 input rows per workgroup
 /// sharing each `Q2_0` half-block's load and unpack, for `mode`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_q2_warp_mrow_spv(
     mode: Q2WarpMode,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -1490,7 +1490,7 @@ pub(crate) const fn native_gemm_kq_fma_shared_bytes(bn: usize) -> u32 {
 /// SPIR-V (kernel-cache name + words) for the fp32 K-quant prefill GEMM
 /// (`native_gemm_kq_fma.comp`), tiled [`KQ_FMA_BM`]` x bn`, weights dequantized in-shader; `None`
 /// for dtypes or tile widths without a build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_kq_fma_spv(
     dtype: infr_core::DType,
     bn: usize,
@@ -1526,7 +1526,7 @@ pub(crate) fn native_gemm_kq_fma_supported(dtype: infr_core::DType) -> bool {
 /// without a usable f16 coopmat (adapter.rs `nc_fma`). Returns the kernel-cache NAME (SPIR-V via
 /// [`native_gemm_fma_spv`]);
 /// `None` for any other dtype.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_fma_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V table the recorder loads, so the gate cannot name a missing build.
     native_gemm_fma_spv(dtype).map(|(name, _)| name)
@@ -1541,7 +1541,7 @@ pub(crate) fn native_gemm_fma_kernel_name(dtype: infr_core::DType) -> Option<&'s
 /// Returns the smallest head build that fits `hd` as `(kernel_cache_name, spv, BM row tile)`,
 /// where a workgroup covers BM / `gqa_heads` query rows of each of its heads; `None` for
 /// hd > 512 or a `gqa_heads` other than 1, 2 or 4.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_nc_fa_spv(
     hd: usize,
     pv_unroll8: bool,
@@ -1613,7 +1613,7 @@ macro_rules! i8cm_spv {
 /// SPIR-V for the int8 cooperative-matrix (WMMA) prefill GEMM, Q8_0 only — measurement kernel
 /// gated behind `gemm.i8_coopmat_q8` (see `native_gemm_i8cm_q8_0.comp` for the design doc), in
 /// the build that reads `layout`: `(kernel cache name, spv)`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_i8cm_q8_0_spv(layout: I8cmLayout) -> (&'static str, &'static [u32]) {
     i8cm_spv!(layout, "native_gemm_i8cm_q8_0")
 }
@@ -1622,7 +1622,7 @@ pub(crate) fn native_gemm_i8cm_q8_0_spv(layout: I8cmLayout) -> (&'static str, &'
 /// see the shader's STREAMED doc. Parity-test entry (the `-DROW_SCALE` twin
 /// `native_gemm_i8cm_q8_0_rowscale_streamed.spv` also compiles — same `rb()`/`NW()` seam, only the
 /// activation-scale binding differs — but isn't wired into Rust yet; covered by composition).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_i8cm_q8_0_streamed_spv(
     layout: I8cmLayout,
 ) -> (&'static str, &'static [u32]) {
@@ -1654,7 +1654,7 @@ pub(crate) fn native_gemm_i8cm_q8_0_streamed_spv(
 /// SPIR-V + cache name for the row-wise (whole-K) activation quant pass — int8-coopmat GEMM
 /// "Idea 2" measurement variant (see `quant_q8_row.comp`), gated behind `INFR_I8_ROW_SCALE=1`.
 /// `sg16` selects the `-DSG=16` twin (`caps.sg_pref == 16`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn quant_q8_row_build_spv(sg16: bool) -> (&'static str, &'static [u32]) {
     if sg16 {
         const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_row_sg16.spv"));
@@ -1669,7 +1669,7 @@ pub(crate) fn quant_q8_row_build_spv(sg16: bool) -> (&'static str, &'static [u32
 /// SPIR-V for the fp8 (E4M3) cooperative-matrix (WMMA) prefill GEMM, Q8_0 only, WIDE tile
 /// (BM=64xBN=256, same warptile shape as `native_gemm_warp`) — gated behind `gemm_f8cm.enabled=true` +
 /// `caps.f8_coopmat` (see `native_gemm_f8cm_q8_0.comp` for the design doc).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_f8cm_q8_0_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_f8cm_q8_0.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1677,7 +1677,7 @@ pub(crate) fn native_gemm_f8cm_q8_0_spv() -> &'static [u32] {
 }
 /// SPIR-V for the fp8-coopmat GEMM's NARROW_N tile (BM=64xBN=128, BK=64) — the occupancy fix for
 /// n%128 (not n%256) shapes, mirroring `native_gemm_warp_n128_kernel_name`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_f8cm_q8_0_n128_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_f8cm_q8_0_n128.spv"));
@@ -1687,7 +1687,7 @@ pub(crate) fn native_gemm_f8cm_q8_0_n128_spv() -> &'static [u32] {
 /// SPIR-V for the `-DUSE_CM2` (`VK_NV_cooperative_matrix2`) fp8-coopmat GEMM WIDE tile
 /// (`native_gemm_f8cm_q8_0.comp -DUSE_CM2`): descales each 16x16 accumulator fragment in-register
 /// with `coopMatPerElementNV` and stores full interior tiles directly via `coopMatStore`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_f8cm_cm2_q8_0_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_f8cm_cm2_q8_0.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1695,7 +1695,7 @@ pub(crate) fn native_gemm_f8cm_cm2_q8_0_spv() -> &'static [u32] {
 }
 /// SPIR-V for the `-DUSE_CM2` (`VK_NV_cooperative_matrix2`) fp8-coopmat GEMM NARROW_N tile
 /// (`native_gemm_f8cm_q8_0.comp -DUSE_CM2 -DNARROW_N`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_f8cm_cm2_q8_0_n128_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -1707,7 +1707,7 @@ pub(crate) fn native_gemm_f8cm_cm2_q8_0_n128_spv() -> &'static [u32] {
 /// SPIR-V for the row-wise (whole-K) fp8 activation quant pass — the activation-scaling step for
 /// `native_gemm_f8cm_q8_0` (see `quant_f8_row.comp`), gated behind `gemm_f8cm.enabled=true` +
 /// `caps.f8_coopmat`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn quant_f8_row_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_f8_row.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1717,7 +1717,7 @@ pub(crate) fn quant_f8_row_spv() -> &'static [u32] {
 /// directly (no in-shader Q8_0 dequant) — the measurement variant for whether removing the dqblk
 /// bottleneck lets fp8 beat f16 (see `native_gemm_f8cm_q8_0.comp` header + `repack_q8_to_f8.comp`).
 /// Gated behind `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1` + `caps.f8_coopmat`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_f8cm_q8_0_prepack_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -1728,7 +1728,7 @@ pub(crate) fn native_gemm_f8cm_q8_0_prepack_spv() -> &'static [u32] {
 }
 /// SPIR-V for the `-DPREPACK` fp8-coopmat GEMM's NARROW_N tile (BM=64xBN=128, BK=64) — the n%128
 /// occupancy fix, mirroring `native_gemm_f8cm_q8_0_n128_spv` but reading pre-packed E4M3 weights.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_f8cm_q8_0_prepack_n128_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -1742,7 +1742,7 @@ pub(crate) fn native_gemm_f8cm_q8_0_prepack_n128_spv() -> &'static [u32] {
 /// `gemm_bf16cm.enabled=true` + `caps.bf16_coopmat` (see `native_gemm_warp.comp`'s BF16CM doc). Same
 /// tuned warptile as `native_gemm_warp_bf16_spv`'s f16-operand path, just bf16-typed coopmat
 /// operands — replaces the old standalone `native_gemm_bf16cm.comp` measurement kernel.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_bf16cm_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_warp_bf16cm.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1750,7 +1750,7 @@ pub(crate) fn native_gemm_warp_bf16cm_spv() -> &'static [u32] {
 }
 /// SPIR-V for the bf16-coopmat warptile's NARROW_N tile (BM=64xBN=128, BK=64) — the occupancy fix
 /// for n%128 (not n%256) shapes, mirroring `native_gemm_warp_bf16cm_spv`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_bf16cm_n128_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -1762,7 +1762,7 @@ pub(crate) fn native_gemm_warp_bf16cm_n128_spv() -> &'static [u32] {
 /// SPIR-V for `repack_q8_to_f8.comp`: bakes each Q8_0 32-block's scale into an E4M3 output
 /// (decode-once via `dqblk`), producing the pre-packed weight buffer the PREPACK GEMM variants
 /// above read directly. Gated behind `gemm_f8cm.enabled=true` + `INFR_F8_PREPACK=1`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn repack_q8_to_f8_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/repack_q8_to_f8.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1773,7 +1773,7 @@ pub(crate) fn repack_q8_to_f8_spv() -> &'static [u32] {
 /// same as `native_gemm_warp`) into the resident arena instead of the bound binding-0 SSBO. The
 /// E4M3 output buffer (binding 1) is a derived scratch buffer and stays bound in both builds — see
 /// the shader's STREAMED doc. Parity-test entry.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn repack_q8_to_f8_streamed_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/repack_q8_to_f8_streamed.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -1818,7 +1818,7 @@ impl I8cmTile {
 /// legacy (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM (`native_gemm_i8cm_kq.comp`): `(kernel cache name,
 /// spv)` for `dtype` at `tile` in the build that reads `layout`, `None` for a dtype it has no
 /// build for.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_i8cm_kq_spv(
     dtype: infr_core::DType,
     tile: I8cmTile,
@@ -1885,7 +1885,7 @@ pub(crate) const DP4A_KQ_TILE: Dp4aKqTile = Dp4aKqTile {
 
 /// SPIR-V for the packed-int8-dot K-quant prefill GEMM (`native_gemm_dp4a_kq.comp`):
 /// `(kernel cache name, spv)` for `dtype`, `None` for a dtype it has no build for.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_dp4a_kq_spv(
     dtype: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -1993,7 +1993,7 @@ impl MmqWideTile {
 /// SPIR-V for the wide non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide.comp`):
 /// `(kernel cache name, spv)` for `(dtype, tile, lo)`, or `None` when `tile == Off` or `dtype`
 /// has no wide build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_wide_spv(
     dtype: infr_core::DType,
     tile: MmqWideTile,
@@ -2065,14 +2065,14 @@ pub(crate) fn mmq_wide_shared_bytes(dtype: infr_core::DType, tile: MmqWideTile, 
 /// SPIR-V for the int8-coopmat GEMM's "Idea 2" whole-row-activation-scale measurement variant
 /// (see `native_gemm_i8cm_q8_0.comp` #ifdef ROW_SCALE), gated behind `INFR_I8_ROW_SCALE=1`, in the
 /// build that reads `layout`: `(kernel cache name, spv)`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_i8cm_q8_0_rowscale_spv(
     layout: I8cmLayout,
 ) -> (&'static str, &'static [u32]) {
     i8cm_spv!(layout, "native_gemm_i8cm_q8_0_rowscale")
 }
 /// SPIR-V for the MoE weighted-accumulate (sum of selected experts' down outputs into hidden).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_accumulate_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_accumulate.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2080,14 +2080,14 @@ pub(crate) fn moe_accumulate_spv() -> &'static [u32] {
 }
 /// SPIR-V for the MoE weighted-accumulate with a per-expert down-output scale (diffusion-gemma
 /// `ffn_down_exps.scale`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_accumulate_scaled_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_accumulate_scaled.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the GPU MoE router top-k.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_topk_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_topk.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2096,7 +2096,7 @@ pub(crate) fn moe_topk_spv() -> &'static [u32] {
 /// SPIR-V for the expert-parallel (multi-GPU EP) band remap — rewrite router-selected GLOBAL expert
 /// ids into this rank's LOCAL expert-shard indices (out-of-band → id 0, weight 0). See
 /// `Op::MoeFfn`'s `ep_band` and `moe_ep_band_remap.comp`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_ep_band_remap_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_ep_band_remap.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2105,7 +2105,7 @@ pub(crate) fn moe_ep_band_remap_spv() -> &'static [u32] {
 /// Kernel-cache NAME + availability for the embedding-row gather+dequant (`Op::EmbedGather`); the
 /// SPIR-V lives in [`embed_gather_spv`]. `None` = format has no
 /// build (grid-table IQ formats) — the runner then keeps the host embed path.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn embed_gather_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the gate and the loaded shader can never drift
     // (a name-table-only dtype was a mid-inference `expect()` panic; see AUDIT #1).
@@ -2115,7 +2115,7 @@ pub(crate) fn embed_gather_kernel_name(dtype: infr_core::DType) -> Option<&'stat
 /// table read from a `bufferDeviceAddress` arena, same convention as [`native_streamed_build_spv`];
 /// the sole weight build. Production dispatches it via
 /// [`crate::recorder::Recorder::embed_gather`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn embed_gather_spv(dtype: infr_core::DType) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::*;
     macro_rules! v {
@@ -2154,35 +2154,35 @@ pub(crate) fn embed_gather_spv(dtype: infr_core::DType) -> Option<(&'static str,
 }
 /// SPIR-V for the I32 lookup-table row gather (`gather_i32.comp`, `Op::GatherI32`). One build, no
 /// dtype ladder: the table is I32 and its values are copied, not decoded.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn gather_i32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gather_i32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the chained-decode id ring log (ring[pos & 63] = sampled id).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn id_log_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/id_log.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the decode-replay params advance (device-side [pos, kv_len] increment).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn params_advance_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/params_advance.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the vocab sampler's slice pass (256 workgroups → 256*k (val, idx) candidates).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn sample_topk_part_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sample_topk_part.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the vocab sampler's select+softmax+nucleus+CDF pass (candidates → token id).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn sample_topk_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sample_topk.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2190,21 +2190,21 @@ pub(crate) fn sample_topk_spv() -> &'static [u32] {
 }
 /// SPIR-V for the vocab sampler's chained-decode select+softmax+nucleus+CDF pass: `u` is read
 /// from the 64-slot ring at `u_buf[params[0] & 63]` instead of `u_buf[0]` (see sample_topk.comp).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn sample_topk_chain_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sample_topk_chain.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the greedy-argmax slice pass (256 workgroups → 256 (val, idx) partials).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn argmax_part_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/argmax_part.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the greedy-argmax reduce pass (256 partials → token id).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn argmax_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/argmax.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2212,21 +2212,21 @@ pub(crate) fn argmax_spv() -> &'static [u32] {
 }
 /// SPIR-V for the fused argmax+top1-prob slice pass (256 workgroups → 256 (max, idx, sum_exp)
 /// partials) — `Op::ArgmaxProb`, the MTP draft-loop accept.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn argmax_prob_part_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/argmax_prob_part.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the fused argmax+top1-prob reduce pass (256 partials → token id + top1 probability).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn argmax_prob_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/argmax_prob.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for GPU stochastic sampling (radix top-k + temp + top-p → token id).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_sample_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_sample.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2234,7 +2234,7 @@ pub(crate) fn moe_sample_spv() -> &'static [u32] {
 }
 /// SPIR-V for the DiffusionGemma entropy-bound sampler reduction (perf slice 3): per-canvas-row
 /// argmax/entropy/CDF-sample over `[rows, vocab]` logits — see `shaders/dg_eb_sample.comp`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn dg_eb_sample_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dg_eb_sample.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2243,40 +2243,40 @@ pub(crate) fn dg_eb_sample_spv() -> &'static [u32] {
 /// Max `top_k` the GPU sampler supports (matches the shader's KMAX); larger falls back to host.
 pub const SAMPLE_KMAX: usize = 64;
 /// SPIR-V for the MoE expert-bucketing passes (count / exclusive-scan / scatter).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_bucket_count_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_bucket_count.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_bucket_scan_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_bucket_scan.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_bucket_scatter_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_bucket_scatter.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for `moe_bucket_scatter`'s per-expert-`dscale`-baking variant (diffusion-gemma).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_bucket_scatter_scaled_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_bucket_scatter_scaled.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the indexed axpy (`acc += wts[slot]*x`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn add_scaled_id_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/add_scaled_id.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for llama4's weight-before-FFN in-place per-row scale (`Op::MoeFfn`'s `weight_before`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_weight_scale_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_weight_scale.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2288,7 +2288,7 @@ pub(crate) fn moe_weight_scale_spv() -> &'static [u32] {
 /// formats are compiled (the caller falls back to the 64×64 `native_gemm` kernel). Availability +
 /// kernel-cache NAME only — the SPIR-V is loaded via [`native_gemm_spv`]; the weight is read by
 /// 64-bit device address from the arena, so no resident SSBO tile is bound.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
@@ -2310,7 +2310,7 @@ pub(crate) fn native_gemm_warp_kernel_name(dtype: infr_core::DType) -> Option<&'
 
 /// Kernel-cache NAME for the NARROW-N warptile (BN=128/BK=64) — same math per thread, 2× the workgroups; the
 /// occupancy fix for n=1024/2048 GEMMs. `None` for formats without a warp build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_n128_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
@@ -2336,7 +2336,7 @@ pub(crate) fn native_gemm_warp_n128_kernel_name(dtype: infr_core::DType) -> Opti
 /// `gemm.cm8` tuning parameter; see `caps::select_f16_coopmat_shape`). Name+SPIR-V so
 /// `kernel_sg` caches distinct pipelines. Hot k-quants + Q8_0 only; `None` routes the shape to the
 /// nc_mmq/nc_fma non-coopmat tier (the Arc default).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_cm8_build_spv(
     dtype: infr_core::DType,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -2365,7 +2365,7 @@ pub(crate) fn native_gemm_warp_cm8_build_spv(
 /// from global memory — no As staging, no As LDS. Shrinking LDS to Bs-only lifts occupancy from
 /// 2 to 3 workgroups/WGP, which is worth ~1.5x on the 8B prefill shapes (29→44 TF on the o
 /// projection). Name+SPIR-V per tile so `kernel_sg` caches distinct pipelines.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_ag_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
@@ -2383,7 +2383,7 @@ pub(crate) fn native_gemm_warp_ag_kernel_name(dtype: infr_core::DType) -> Option
 }
 
 /// NARROW_N (BN=128) + A_GLOBAL.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_n128_ag_kernel_name(
     dtype: infr_core::DType,
 ) -> Option<&'static str> {
@@ -2403,7 +2403,7 @@ pub(crate) fn native_gemm_warp_n128_ag_kernel_name(
 }
 
 /// SPLIT_K (NARROW_N tile) + A_GLOBAL.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_sk_ag_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
@@ -2425,7 +2425,7 @@ pub(crate) fn native_gemm_warp_sk_ag_kernel_name(dtype: infr_core::DType) -> Opt
 /// hits (Q4_K/Q5_K/Q6_K/Q8_0) are built. NOT built for the sk_ag (split-K) family —
 /// `dense_small_m_row_tile_bench` measured a net LOSS there (split-K's own `splits` dimension
 /// already fills the device; see `matmul_native_splitk`'s doc).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_n128_ag_bm32_kernel_name(
     dtype: infr_core::DType,
 ) -> Option<&'static str> {
@@ -2442,7 +2442,7 @@ pub(crate) fn native_gemm_warp_n128_ag_bm32_kernel_name(
 /// BM=16 row-tile variant of [`native_gemm_warp_n128_ag_kernel_name`] — one coopmat M-frag floor,
 /// see the recorder's `DENSE_SMALL_TILE_MAX_M16` doc. Same format coverage as the BM=32 variant
 /// (Q4_K/Q5_K/Q6_K/Q8_0), no sk_ag family.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_n128_ag_bm16_kernel_name(
     dtype: infr_core::DType,
 ) -> Option<&'static str> {
@@ -2459,7 +2459,7 @@ pub(crate) fn native_gemm_warp_n128_ag_bm16_kernel_name(
 /// Kernel-cache NAME for the A_DIRECT n128 warptile (NARROW_N + A_DIRECT, BM=64/32/16) — f32
 /// activations read directly, staged to As with f32→f16 cast. Same tile shapes as the n128_ag
 /// family; replaces the store_f16 + n128_ag dispatch pair. Opt-in behind `gemm_warp.direct_a`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_n128_direct_kernel_name(
     dtype: infr_core::DType,
 ) -> Option<&'static str> {
@@ -2474,7 +2474,7 @@ pub(crate) fn native_gemm_warp_n128_direct_kernel_name(
 }
 
 /// A_DIRECT BM=32 variant — see [`native_gemm_warp_n128_direct_kernel_name`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_n128_direct_bm32_kernel_name(
     dtype: infr_core::DType,
 ) -> Option<&'static str> {
@@ -2489,7 +2489,7 @@ pub(crate) fn native_gemm_warp_n128_direct_bm32_kernel_name(
 }
 
 /// A_DIRECT BM=16 variant — see [`native_gemm_warp_n128_direct_kernel_name`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_n128_direct_bm16_kernel_name(
     dtype: infr_core::DType,
 ) -> Option<&'static str> {
@@ -2504,7 +2504,7 @@ pub(crate) fn native_gemm_warp_n128_direct_bm16_kernel_name(
 }
 
 /// Kernel-cache NAME for the SPLIT-K narrow warptile (NARROW_N + a k-split grid dimension writing partials).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_warp_sk_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
@@ -2526,7 +2526,7 @@ pub(crate) fn native_gemm_warp_sk_kernel_name(dtype: infr_core::DType) -> Option
 }
 
 /// SPIR-V for the split-K reduce (sum the partials planes).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn splitk_reduce_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -2539,7 +2539,7 @@ pub(crate) fn splitk_reduce_spv() -> &'static [u32] {
 
 /// SPIR-V for the compensated split-K reduce (`splitk_reduce.comp -DKAHAN`): the same planes
 /// summed with Kahan compensation, for the fp32 K-quant tile's split-K path.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn splitk_reduce_kahan_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -2760,22 +2760,22 @@ static ATTN_PV_WARP_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_PV_REDUCE_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static RMSNORM_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn gemm_tiled_spv() -> &'static [u32] {
     GEMM_TILED_SPV.get_or_init(|| spv_words(GEMM_TILED_SPV_BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn gemm_warp_spv() -> &'static [u32] {
     GEMM_WARP_SPV.get_or_init(|| spv_words(GEMM_WARP_SPV_BYTES))
 }
 /// SPIR-V for the activation int8 quantize pass (Q8 per block) feeding the dp4a mmq matmul.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn quant_q8_spv() -> &'static [u32] {
     QUANT_Q8_SPV.get_or_init(|| spv_words(QUANT_Q8_SPV_BYTES))
 }
 /// `-DSTREAMED` twin SPIR-V of `gemm_proj` (the coopmat f16 projection GEMM, weight read through a
 /// typed 64-bit buffer_reference — see the shader's STREAMED doc). Parity-test entry.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn gemm_proj_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gemm_proj.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2783,59 +2783,59 @@ pub(crate) fn gemm_proj_spv() -> &'static [u32] {
 }
 /// `-DSTREAMED` twin SPIR-V of `gemm_proj_warp` (same STREAMED convention as `gemm_proj`).
 /// Parity-test entry.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn gemm_proj_warp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gemm_proj_warp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the subgroup-reduction flash-decoding pass-1 (split-K) kernel. Used by the recorder.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_partial_spv() -> &'static [u32] {
     ATTN_PARTIAL_SPV.get_or_init(|| spv_words(ATTN_PARTIAL_SPV_BYTES))
 }
 /// Rows-batched split pass 1 (K/V streamed once per 4-row group; chunk <= 256).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_partial_mrows_c256_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_partial_mrows_c256.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the non-FA prefill attention kernels (QK scores / row softmax / PV). Recorder use.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_qk_spv() -> &'static [u32] {
     ATTN_QK_SPV.get_or_init(|| spv_words(ATTN_QK_SPV_BYTES))
 }
 /// 8-warp/256-thread QK GEMM (kv_pad % 256). Matches ollama's mul_mm warptile; the recorder uses it
 /// over the 4-warp attn_qk unless `attn_nonfa.qk_warp` is off.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_qk_warp_spv() -> &'static [u32] {
     ATTN_QK_WARP_SPV.get_or_init(|| spv_words(ATTN_QK_WARP_SPV_BYTES))
 }
 /// Fused flash-attention prefill (QK→softmax→PV, no materialized S). Recorder `attention_prefill_flash`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_spv() -> &'static [u32] {
     ATTN_FLASH_SPV.get_or_init(|| spv_words(ATTN_FLASH_SPV_BYTES))
 }
 /// BM=32 build of the fused flash prefill (30080 B shared) for sub-64 KB shared devices.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_bm32_spv() -> &'static [u32] {
     ATTN_FLASH_BM32_SPV.get_or_init(|| spv_words(ATTN_FLASH_BM32_SPV_BYTES))
 }
 /// Flash-attention split-K partial pass (per kv-split online-softmax partials). Recorder use.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_partial_spv() -> &'static [u32] {
     ATTN_FLASH_PARTIAL_SPV.get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_SPV_BYTES))
 }
 /// BM=32 build of the split-K flash partial (30080 B shared) for sub-64 KB shared devices.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_partial_bm32_spv() -> &'static [u32] {
     ATTN_FLASH_PARTIAL_BM32_SPV.get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_BM32_SPV_BYTES))
 }
 /// Lever 5 (`attn_flash.stage`): f16-staged coopMatLoad build of the flash partial. Stages the K/V
 /// tile into a 32-wide `KVstg` shmem slab (reused K→V) and `coopMatLoad`s from shmem. `bm32` picks
 /// the small-tile twin.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_partial_stage_spv(bm32: bool) -> (&'static str, &'static [u32]) {
     if bm32 {
         (
@@ -2854,7 +2854,7 @@ pub(crate) fn attn_flash_partial_stage_spv(bm32: bool) -> (&'static str, &'stati
 /// Lever 2 (`attn_flash.dequant`): dequant-in-flash build for a quantized KV cache — decodes the
 /// GGUF block cache to f16 in the stage (native_decode `dqblk`), skipping the dequant_kv_f16
 /// prepass. `None` for a format without a build. `bm32` picks the small-tile twin.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_partial_deq_spv(
     dt: infr_core::DType,
     bm32: bool,
@@ -2906,20 +2906,20 @@ pub(crate) fn attn_flash_partial_deq_spv(
     Some((name, spv))
 }
 /// Register-blocked flash partial (hd=128). Used over attn_flash_partial when hd==128.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_warp_spv() -> &'static [u32] {
     ATTN_FLASH_WARP_SPV.get_or_init(|| spv_words(ATTN_FLASH_WARP_SPV_BYTES))
 }
 /// BM=32 build of the flash partial (31104 B shared vs 62208 B): for devices whose
 /// maxComputeSharedMemorySize is under the 64 KB the default BM=64 tile needs (NVIDIA, MoltenVK).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_warp_bm32_spv() -> &'static [u32] {
     ATTN_FLASH_WARP_BM32_SPV.get_or_init(|| spv_words(ATTN_FLASH_WARP_BM32_SPV_BYTES))
 }
 /// Plan 27 S1: the warp flash partial with O in loop-carried accumulators (`attn_flash.row_own`).
 /// Same arithmetic and split boundaries as [`attn_flash_warp_spv`], so the output is
 /// bit-identical; it holds no `Os` slab. `bm` picks the 16-, 32- or 64-row build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_own_spv(bm: u32) -> (&'static str, &'static [u32]) {
     let (name, spv): (&'static str, &'static [u32]) = match bm {
         16 => (
@@ -2940,7 +2940,7 @@ pub(crate) fn attn_flash_own_spv(bm: u32) -> (&'static str, &'static [u32]) {
 /// Plan 27 S5: the GQA-folded flash prefill (a tile row is a (token, query head) pair), selected
 /// by `attn_flash.gqa_fold`. Same kernel and split layout as [`attn_flash_own_spv`]; `bm` picks
 /// the 16-, 32- or 64-row build.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_own_fold_spv(bm: u32) -> (&'static str, &'static [u32]) {
     let (name, spv): (&'static str, &'static [u32]) = match bm {
         16 => (
@@ -2962,13 +2962,13 @@ pub(crate) fn attn_flash_own_fold_spv(bm: u32) -> (&'static str, &'static [u32])
 }
 /// The flash partial in which each subgroup owns 16 query rows (hd=128, `attn_flash.sg_rows`):
 /// bit-identical to [`attn_flash_warp_spv`], with O in registers and no workgroup barrier.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_sg_spv() -> &'static [u32] {
     ATTN_FLASH_SG_SPV.get_or_init(|| spv_words(ATTN_FLASH_SG_SPV_BYTES))
 }
 /// The `VK_NV_cooperative_matrix2` flash partial (hd=128, `attn_flash.coopmat2`): workgroup-scope
 /// S/P/O with the online softmax done in-fragment (see `attn_flash_cm2.comp`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_cm2_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -2992,7 +2992,7 @@ pub(crate) fn flash_coopmat2_ok(
 /// in the QK/PV stage (native_decode `dqblk`), skipping the dequant_kv_f16 prepass without dropping
 /// to the ~2x-slower `attn_flash_partial`. `None` for a format without a build. `bm32` picks the
 /// small-tile twin (small-m deep-kv split tiles / `attn_flash.force_bm32` coverage).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_warp_deq_spv(
     dt: infr_core::DType,
     bm32: bool,
@@ -3044,12 +3044,12 @@ pub(crate) fn attn_flash_warp_deq_spv(
     Some((name, spv))
 }
 /// FlashAttention-2 register-O flash partial (Br=128, per-thread register accumulator). hd=128.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_reg_spv() -> &'static [u32] {
     ATTN_FLASH_REG_SPV.get_or_init(|| spv_words(ATTN_FLASH_REG_SPV_BYTES))
 }
 /// BR=64 build of the register-O flash partial (31488 B shared) for sub-64 KB shared devices.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_reg_br64_spv() -> &'static [u32] {
     ATTN_FLASH_REG_BR64_SPV.get_or_init(|| spv_words(ATTN_FLASH_REG_BR64_SPV_BYTES))
 }
@@ -3059,51 +3059,51 @@ pub(crate) fn attn_flash_reg_br64_spv() -> &'static [u32] {
 // buffer_reference base (~+33-40% code, ~0.8x prefill) so the bound build stays the default; kept for
 // silicon that addresses coopmat loads better. Selected by `attention_prefill_flash`/`_reg` when the
 // KV buffers report a device address AND the caller opts in (adapter's `kv_coopmat_bda` gate).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_partial_bda_spv() -> &'static [u32] {
     ATTN_FLASH_PARTIAL_BDA_SPV.get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_BDA_SPV_BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_partial_bm32_bda_spv() -> &'static [u32] {
     ATTN_FLASH_PARTIAL_BM32_BDA_SPV.get_or_init(|| spv_words(ATTN_FLASH_PARTIAL_BM32_BDA_SPV_BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_warp_bda_spv() -> &'static [u32] {
     ATTN_FLASH_WARP_BDA_SPV.get_or_init(|| spv_words(ATTN_FLASH_WARP_BDA_SPV_BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_warp_bm32_bda_spv() -> &'static [u32] {
     ATTN_FLASH_WARP_BM32_BDA_SPV.get_or_init(|| spv_words(ATTN_FLASH_WARP_BM32_BDA_SPV_BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_reg_bda_spv() -> &'static [u32] {
     ATTN_FLASH_REG_BDA_SPV.get_or_init(|| spv_words(ATTN_FLASH_REG_BDA_SPV_BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_reg_br64_bda_spv() -> &'static [u32] {
     ATTN_FLASH_REG_BR64_BDA_SPV.get_or_init(|| spv_words(ATTN_FLASH_REG_BR64_BDA_SPV_BYTES))
 }
 /// Flash-attention split-K combine (merge partials → final O). Recorder use.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_flash_combine_spv() -> &'static [u32] {
     ATTN_FLASH_COMBINE_SPV.get_or_init(|| spv_words(ATTN_FLASH_COMBINE_SPV_BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_softmax_spv() -> &'static [u32] {
     ATTN_SM_SPV.get_or_init(|| spv_words(ATTN_SM_SPV_BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_pv_spv() -> &'static [u32] {
     ATTN_PV_SPV.get_or_init(|| spv_words(ATTN_PV_SPV_BYTES))
 }
 /// 8-warp/256-thread PV GEMM (BN=128=hd, hd % 128). The recorder uses it over the 4-warp attn_pv
 /// when hd % 128 == 0 and `attn_nonfa.pv_warp` is on.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_pv_warp_spv() -> &'static [u32] {
     ATTN_PV_WARP_SPV.get_or_init(|| spv_words(ATTN_PV_WARP_SPV_BYTES))
 }
 /// SPIR-V for the attn_pv split-K partial reducer (sums n_splits partial-O buffers).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_pv_reduce_spv() -> &'static [u32] {
     ATTN_PV_REDUCE_SPV.get_or_init(|| spv_words(ATTN_PV_REDUCE_SPV_BYTES))
 }
@@ -3143,7 +3143,7 @@ pub(crate) fn mla_sg_tier(
 ///
 /// Returned as a pair, not as eight getters, so a caller cannot pair a name with another build's
 /// SPIR-V.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn mla_kernel(sg: bool, ff: bool, bias: bool) -> (&'static str, &'static [u32]) {
     macro_rules! mla_build {
         ($name:literal, $spv:literal) => {{
@@ -3171,7 +3171,7 @@ pub(crate) fn mla_kernel(sg: bool, ff: bool, bias: bool) -> (&'static str, &'sta
 /// SPIR-V for the int8 coopmat accumulator-layout known-answer probe (`coopmat_i8_layout.comp`) —
 /// dispatched once at init when an int8 coopmat tier could run, to find which layout this driver
 /// gives a 16x16 SINT32 accumulator fragment, and so which int8 coopmat GEMM build it gets.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn coopmat_i8_layout_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -3184,7 +3184,7 @@ pub(crate) fn coopmat_i8_layout_spv() -> &'static [u32] {
 /// SPIR-V for the wave64 path's known-answer probe (`wave64_probe.comp`) — dispatched once at init
 /// on a device that takes that path, to check that a 32-wide workgroup is one subgroup scanned in
 /// invocation order.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn wave64_probe_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -3195,13 +3195,13 @@ pub(crate) fn wave64_probe_spv() -> &'static [u32] {
     })
 }
 /// SPIR-V for the 256-thread subgroup RMSNorm (`y=rmsnorm(x,w)`). Used by the recorder's `rmsnorm`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rmsnorm_spv() -> &'static [u32] {
     RMSNORM_SPV.get_or_init(|| spv_words(RMSNORM_SPV_BYTES))
 }
 /// SPIR-V for the 1024-thread vec4 RMSNorm (`rmsnorm.comp`'s -DWIDE build) — the decode-shaped
 /// twin of [`rmsnorm_spv`], picked by the recorder when `rows==1 && dim>=2048 && dim%4==0`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rmsnorm_wide_spv() -> &'static [u32] {
     static RMSNORM_WIDE_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     RMSNORM_WIDE_SPV.get_or_init(|| {
@@ -3213,34 +3213,34 @@ pub(crate) fn rmsnorm_wide_spv() -> &'static [u32] {
 }
 /// SPIR-V for the fused per-head RMSNorm + SiLU gate multiply (`rmsnorm.comp`'s -DGATE build,
 /// `Op::GatedRmsNorm`) — the qwen35 DeltaNet z-gate, one dispatch instead of `rmsnorm`+`silu_mul`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rmsnorm_gate_spv() -> &'static [u32] {
     static RMSNORM_GATE_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     RMSNORM_GATE_SPV.get_or_init(|| spv_words(RMSNORM_GATE_SPV_BYTES))
 }
 /// SPIR-V for fused RMSNorm + in-place add (`rmsnorm.comp`'s -DADD build, `Op::RmsNormAdd`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rmsnorm_add_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/rmsnorm_add.spv"))))
 }
 /// SPIR-V for f16-in/f16-out RMSNorm (`rmsnorm.comp`'s -DF16IO build) — llama4's post-rope
 /// weightless Q/K L2-norm (`Op::QkNorm` on the f16 rope scratch).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rmsnorm_f16_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/rmsnorm_f16.spv"))))
 }
 /// SPIR-V for the WEIGHTLESS RMSNorm (`rmsnorm.comp`'s -DNO_WEIGHT build) — `Op::QkNorm` with
 /// `weight: None`, deepseek4's bare per-head `ggml_rms_norm` on Q. No `w` binding at all.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rmsnorm_nw_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/rmsnorm_nw.spv"))))
 }
 /// SPIR-V for the 256-thread subgroup mean-centred LayerNorm (`layernorm.comp`, `Op::LayerNorm`)
 /// — deepseek32's `indexer_k_norm`. Used by the recorder's `layernorm`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn layernorm_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/layernorm.spv"))))
@@ -3248,7 +3248,7 @@ pub(crate) fn layernorm_spv() -> &'static [u32] {
 /// SPIR-V for the DeepSeek V3.2 lightning indexer (`lightning_indexer.comp`,
 /// `Op::LightningIndexer`) — one workgroup per query row, scores then top-k. Used by the recorder's
 /// `lightning_indexer`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn lightning_indexer_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -3260,7 +3260,7 @@ pub(crate) fn lightning_indexer_spv() -> &'static [u32] {
 }
 /// SPIR-V for the top-k index → additive score mask expansion (`topk_mask.comp`, `Op::TopkMask`)
 /// — one workgroup per query row, fill then scatter. Used by the recorder's `topk_mask`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn topk_mask_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/topk_mask.spv"))))
@@ -3268,14 +3268,14 @@ pub(crate) fn topk_mask_spv() -> &'static [u32] {
 /// SPIR-V for the DeepSeek V4 hyper-connection coefficients (`hyper_mix.comp`,
 /// `Op::HyperConnectMix`) — the `build_hc_head` form: `pre` only, no `post`/`comb`. Used by the
 /// recorder's `hyper_mix`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn hyper_mix_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/hyper_mix.spv"))))
 }
 /// SPIR-V for the sublayer-wrapping `hyper_mix.comp` build (`-DGATES`) — `pre`, `post` and the
 /// Sinkhorn-normalised `comb`. Used by the recorder's `hyper_mix`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn hyper_mix_gates_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -3287,28 +3287,28 @@ pub(crate) fn hyper_mix_gates_spv() -> &'static [u32] {
 }
 /// SPIR-V for the hyper-connection stream collapse (`hyper_pre.comp`, `Op::HyperConnectPre`).
 /// Used by the recorder's `hyper_pre`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn hyper_pre_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/hyper_pre.spv"))))
 }
 /// SPIR-V for the hyper-connection stream re-expansion (`hyper_post.comp`,
 /// `Op::HyperConnectPost`). Used by the recorder's `hyper_post`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn hyper_post_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/hyper_post.spv"))))
 }
 /// SPIR-V for the DeepSeek V4 compressor source gather (`gather_rows.comp`, `Op::GatherRows`).
 /// Used by the recorder's `gather_rows`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn gather_rows_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/gather_rows.spv"))))
 }
 /// SPIR-V for the DeepSeek V4 compressor pooling (`compress_pool.comp`, `Op::CompressPool`). Used
 /// by the recorder's `compress_pool`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn compress_pool_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -3320,27 +3320,27 @@ pub(crate) fn compress_pool_spv() -> &'static [u32] {
 }
 /// SPIR-V for the 256-thread subgroup row-softmax (`y=softmax(x*scale)`). Used by the recorder's
 /// `softmax` (diffusion-gemma's in-graph self-conditioning).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn softmax_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/softmax.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the elementwise add (`y=a+b`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn add_spv() -> &'static [u32] {
     static ADD_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     ADD_SPV.get_or_init(|| spv_words(ADD_SPV_BYTES))
 }
 /// SPIR-V for the scaled add / axpy (`acc += scale*x`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn add_scaled_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/add_scaled.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the broadcast bias add (`dst[i] = x[i] + bias[i % n]`; Qwen2 q/k/v projections).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn add_bias_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/add_bias.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -3348,21 +3348,21 @@ pub(crate) fn add_bias_spv() -> &'static [u32] {
 }
 /// SPIR-V for the broadcast vector multiply (`dst[i] = x[i] * vec[i % n]`; diffusion-gemma's
 /// router input scale — the multiplicative twin of `add_bias`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn mul_vec_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mul_vec.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for Prism's block Walsh-Hadamard transform (`Op::Hadamard`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn hadamard_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hadamard.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the position-dependent attention temperature (`Op::AttnTemp`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_temp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_temp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -3370,21 +3370,21 @@ pub(crate) fn attn_temp_spv() -> &'static [u32] {
 }
 /// SPIR-V for the qwen35moe shared-expert combine (`dst[r,c] = moe[r,c] + sigmoid(gate[r]) *
 /// shexp[r,c]`; row-broadcast gate — the shared-expert twin of `mul_vec`'s column broadcast).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_shared_expert_add_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_shared_expert_add.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the in-place scalar multiply (`y *= scale`). gemma4 per-layer output scale.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn scale_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/scale.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for elementwise softcap `y = cap·tanh(x/cap)` (gemma logit softcap).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn softcap_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/softcap.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -3400,26 +3400,26 @@ pub(crate) fn softcap_spv() -> &'static [u32] {
 
 // PAGED expert-grid variants — the batched-MoE mmq GEMM reading a GpuPager arena through the
 // word-base LUT (Scout's batched paged prefill; see the shaders' PAGED doc).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q2_k_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q2_k_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q3_k_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q3_k_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q2_k_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q2_k_xpg32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q3_k_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q3_k_xpg32.spv"));
@@ -3427,13 +3427,13 @@ pub(crate) fn native_gemm_mmq_q3_k_xpg32_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4_0_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4_0_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4_0_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4_0_xpg32.spv"));
@@ -3441,13 +3441,13 @@ pub(crate) fn native_gemm_mmq_q4_0_xpg32_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q2_0_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q2_0_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q2_0_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q2_0_xpg32.spv"));
@@ -3455,26 +3455,26 @@ pub(crate) fn native_gemm_mmq_q2_0_xpg32_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq2_s_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq2_s_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq2_s_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq2_s_xpg32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq3_s_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq3_s_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq3_s_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq3_s_xpg32.spv"));
@@ -3482,13 +3482,13 @@ pub(crate) fn native_gemm_mmq_iq3_s_xpg32_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4_1_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4_1_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4_1_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4_1_xpg32.spv"));
@@ -3496,14 +3496,14 @@ pub(crate) fn native_gemm_mmq_q4_1_xpg32_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq4_nl_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq4_nl_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq4_nl_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -3513,14 +3513,14 @@ pub(crate) fn native_gemm_mmq_iq4_nl_xpg32_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq4_xs_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq4_xs_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq4_xs_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -3533,89 +3533,89 @@ pub(crate) fn native_gemm_mmq_iq4_xs_xpg32_spv() -> &'static [u32] {
 // PAGED expert-grid variants for the remaining mmq dtype set (Q8_0/Q5_0/Q5_1/Q4_K/Q5_K/Q6_K)
 // — `MOE_MMQ_PAGED_DTYPES` now mirrors `MOE_MMQ_DTYPES` in full (fused gemma-4 MoE /
 // DiffusionGemma banks and UD mixed-dtype roles page through these).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q8_0_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q8_0_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q8_0_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q8_0_xpg32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5_0_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5_0_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5_0_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5_0_xpg32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5_1_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5_1_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5_1_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5_1_xpg32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4k_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4k_xpg32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5k_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5k_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5k_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5k_xpg32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q6k_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q6k_xpg32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_mxfp4_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_mxfp4_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_mxfp4_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_mxfp4_xpg32.spv"));
@@ -3623,13 +3623,13 @@ pub(crate) fn native_gemm_mmq_mxfp4_xpg32_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_nvfp4_xpg_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_nvfp4_xpg.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_nvfp4_xpg32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_nvfp4_xpg32.spv"));
@@ -3643,234 +3643,234 @@ pub(crate) fn native_gemm_mmq_nvfp4_xpg32_spv() -> &'static [u32] {
 // the per-expert BYTE stride under this build (see the shaders' `#elif defined(STREAMED)`
 // EXPERT_GRID arm). PAGED builds never get a twin (STREAMED is the LUT-less resident form
 // of the same arena read) — same exclusion build.rs applies to the dense family.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4k_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4k_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_xp32w_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4k_xp32w.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_xp128_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4k_xp128.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q6k_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q6k_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_xp32w_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q6k_xp32w.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_xp128_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q6k_xp128.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q8_0_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q8_0_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q8_0_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q8_0_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5_0_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5_0_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5_0_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5_0_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5k_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5k_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5k_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5k_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5_1_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5_1_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q5_1_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q5_1_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q2_k_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q2_k_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q2_k_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q2_k_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q3_k_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q3_k_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q3_k_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q3_k_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4_0_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4_0_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4_0_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4_0_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q2_0_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q2_0_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q2_0_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q2_0_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq2_s_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq2_s_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq2_s_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq2_s_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq3_s_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq3_s_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq3_s_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq3_s_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4_1_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4_1_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4_1_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4_1_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq4_nl_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq4_nl_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq4_nl_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq4_nl_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq4_xs_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq4_xs_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq4_xs_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_iq4_xs_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_mxfp4_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_mxfp4_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_mxfp4_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_mxfp4_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_nvfp4_xp_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_nvfp4_xp.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_nvfp4_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_nvfp4_xp32.spv"));
@@ -3878,7 +3878,7 @@ pub(crate) fn native_gemm_mmq_nvfp4_xp32_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn quant_q8_gather_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_gather.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -3887,7 +3887,7 @@ pub(crate) fn quant_q8_gather_spv() -> &'static [u32] {
 
 /// SPIR-V of the routed experts' outlier builds (`quant_q8.comp`'s `-DHI`, and the Q4_K/Q6_K
 /// expert GEMM tiles that read it, `-DACT_HI`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn quant_q8_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_hi.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -3921,28 +3921,28 @@ pub(crate) fn native_gemm_mmq_lo_spv(
 }
 
 /// SPIR-V of the two-code activation quantizer (`quant_q8.comp`'s `-DLO`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn quant_q8_lo_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_lo.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn quant_q8_gather_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8_gather_hi.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_xp_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4k_xp_hi.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_xp128_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -3952,7 +3952,7 @@ pub(crate) fn native_gemm_mmq_q4k_xp128_hi_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_xp32_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q4k_xp32_hi.spv"));
@@ -3960,7 +3960,7 @@ pub(crate) fn native_gemm_mmq_q4k_xp32_hi_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q4k_xp32w_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -3970,14 +3970,14 @@ pub(crate) fn native_gemm_mmq_q4k_xp32w_hi_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_xp_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q6k_xp_hi.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_xp128_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -3987,7 +3987,7 @@ pub(crate) fn native_gemm_mmq_q6k_xp128_hi_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_xp32_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] =
         include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q6k_xp32_hi.spv"));
@@ -3995,7 +3995,7 @@ pub(crate) fn native_gemm_mmq_q6k_xp32_hi_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q6k_xp32w_hi_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -4005,7 +4005,7 @@ pub(crate) fn native_gemm_mmq_q6k_xp32w_hi_spv() -> &'static [u32] {
     S.get_or_init(|| spv_words(BYTES))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn moe_scatter_reduce_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/moe_scatter_reduce.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -4014,19 +4014,19 @@ pub(crate) fn moe_scatter_reduce_spv() -> &'static [u32] {
 /// SPIR-V for the row gather (`dst[j]=src[idx[j]]`).
 /// SPIR-V for the weighted row scatter-add (`dst[idx[j]] += w[j]*y[j]`).
 /// SPIR-V for the SwiGLU activation (`y=silu(gate)*up`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn silu_mul_spv() -> &'static [u32] {
     static SILU_MUL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     SILU_MUL_SPV.get_or_init(|| spv_words(SILU_MUL_SPV_BYTES))
 }
 /// SPIR-V for the gated-DeltaNet recurrence step (qwen35/Qwen3.5 SSM).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn deltanet_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(DELTANET_SPV_BYTES))
 }
 /// SPIR-V for DeltaNet reading q/k/v from a single strided source buffer (env-gated).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn deltanet_strided_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -4037,50 +4037,50 @@ pub(crate) fn deltanet_strided_spv() -> &'static [u32] {
     })
 }
 /// SPIR-V for the chunked-DeltaNet PREP pass (normalize + intra-chunk dot matrices).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn deltanet_prep_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(DELTANET_PREP_SPV_BYTES))
 }
 /// SPIR-V for the chunked-DeltaNet GATES pass (β + prefix log-decay per chunk/head).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn deltanet_gates_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(DELTANET_GATES_SPV_BYTES))
 }
 /// SPIR-V for the chunked-DeltaNet SCAN pass (the sequential state-coupled part).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn deltanet_scan_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(DELTANET_SCAN_SPV_BYTES))
 }
 /// SPIR-V for the sequential-DeltaNet NORM pass (q/k L2-normalize; prep without the D/Dq dots).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn deltanet_norm_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(DELTANET_NORM_SPV_BYTES))
 }
 /// SPIR-V for the sequential-DeltaNet GATES pass (β + per-token decay, flat rows·nv grid).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn deltanet_gates_seq_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(DELTANET_GATES_SEQ_SPV_BYTES))
 }
 /// SPIR-V for the token-serial DeltaNet SCAN with the state column register-resident.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn deltanet_seq_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(DELTANET_SEQ_SPV_BYTES))
 }
 /// SPIR-V for the CHUNKED gated-DeltaNet prefill (chunkwise delta rule, C=32).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn deltanet_chunked_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(DELTANET_CHUNKED_SPV_BYTES))
 }
 /// SPIR-V for the BATCH depthwise conv1d history rebuild (pass 2; never reads the weight, so it
 /// has no STREAMED twin — the same build serves both the sequential and batch conv paths).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn conv1d_shift_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(CONV1D_SHIFT_SPV_BYTES))
@@ -4089,7 +4089,7 @@ pub(crate) fn conv1d_shift_spv() -> &'static [u32] {
 /// buffer_reference — see the shader's STREAMED doc) — the ONLY weight build (the bound-SSBO
 /// resident build died with `Recorder::conv1d_silu`'s own resident dispatch, its sole consumer).
 /// Production entry: [`crate::recorder::Recorder::conv1d_silu`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn conv1d_silu_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/conv1d_silu.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -4099,7 +4099,7 @@ pub(crate) fn conv1d_silu_spv() -> &'static [u32] {
 /// `conv1d_silu`) — the ONLY weight build (the bound-SSBO resident build died with
 /// `Recorder::conv1d_silu_batch`'s own resident dispatch, its sole consumer). Production entry:
 /// [`crate::recorder::Recorder::conv1d_silu_batch`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn conv1d_silu_par_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/conv1d_silu_par.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
@@ -4109,91 +4109,91 @@ pub(crate) fn conv1d_silu_par_spv() -> &'static [u32] {
 /// LFM's gated short convolution (`Op::ShortConv`), token-serial, batch pass 1 and the batch history
 /// rebuild. Production entries: [`crate::recorder::Recorder::shortconv`] and
 /// [`crate::recorder::Recorder::shortconv_batch`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn shortconv_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shortconv.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn shortconv_par_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shortconv_par.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn shortconv_shift_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shortconv_shift.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the per-head sigmoid output gate (`Op::HeadGate`, LFM3 attention).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn head_gate_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/head_gate.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for the batched strided row copy (Op::CopyStrided in one dispatch).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn copy_strided_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(COPY_STRIDED_SPV_BYTES))
 }
 /// SPIR-V for the elementwise sigmoid gate `y = a * sigmoid(b)`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn mul_sigmoid_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(MUL_SIGMOID_SPV_BYTES))
 }
 /// SPIR-V for the GeGLU activation with separate gate/up buffers (`y=gelu(gate)*up`). gemma4's
 /// per-layer-embd gate.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn gelu_mul_spv() -> &'static [u32] {
     static GELU_MUL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     GELU_MUL_SPV.get_or_init(|| spv_words(GELU_MUL_SPV_BYTES))
 }
 /// SPIR-V for the fused SwiGLU over a combined gate||up buffer.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn silu_mul_fused_spv() -> &'static [u32] {
     static SILU_MUL_FUSED_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     SILU_MUL_FUSED_SPV.get_or_init(|| spv_words(SILU_MUL_FUSED_SPV_BYTES))
 }
 /// SPIR-V for the fused GeGLU (GELU tanh-approx gate) over a combined gate||up buffer (gemma).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn gelu_mul_fused_spv() -> &'static [u32] {
     static GELU_MUL_FUSED_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     GELU_MUL_FUSED_SPV.get_or_init(|| spv_words(GELU_MUL_FUSED_SPV_BYTES))
 }
 /// SPIR-V for the f32→f16 cast-store into an f16 cache.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn store_f16_spv() -> &'static [u32] {
     static STORE_F16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     STORE_F16_SPV.get_or_init(|| spv_words(STORE_F16_SPV_BYTES))
 }
 /// SPIR-V for RoPE (ggml NORM, interleaved pairs).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rope_spv() -> &'static [u32] {
     static ROPE_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     ROPE_SPV.get_or_init(|| spv_words(ROPE_SPV_BYTES))
 }
 /// SPIR-V for RoPE with YaRN freq_factors (`rope.comp`'s -DFREQ_FACTORS build): the rotation
 /// angle is DIVIDED by the bound per-pair divisor `ff[p]`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rope_ff_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(ROPE_FF_SPV_BYTES))
 }
 /// SPIR-V for NEOX RoPE (`rope.comp`'s -DNEOX build): pairs `(i, i + rope_dim/2)` instead of the
 /// interleaved `(2i, 2i+1)` — deepseek32's lightning indexer (`Op::Rope::neox`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rope_neox_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/rope_neox.spv"))))
 }
 /// SPIR-V for NEOX RoPE with YaRN freq_factors (`rope.comp`'s -DNEOX -DFREQ_FACTORS build) —
 /// deepseek32's production indexer shape (its rope carries the same YaRN ramp as the MLA one).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rope_ff_neox_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -4205,7 +4205,7 @@ pub(crate) fn rope_ff_neox_spv() -> &'static [u32] {
 }
 /// SPIR-V for BACKWARD RoPE (`rope.comp`'s -DBACKWARD build): `sin` negated, `cos` untouched —
 /// llama.cpp's `ggml_rope_ext_back` (`Op::Rope::backward`), deepseek4's attention-output de-rope.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rope_back_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/rope_back.spv"))))
@@ -4213,7 +4213,7 @@ pub(crate) fn rope_back_spv() -> &'static [u32] {
 /// SPIR-V for backward RoPE with YaRN freq_factors (`rope.comp`'s -DBACKWARD -DFREQ_FACTORS
 /// build) — V4's compressed layers rope (and de-rope) with the YaRN ramp; its ratio-0 layers use
 /// the plain [`rope_back_spv`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn rope_ff_back_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -4227,14 +4227,14 @@ pub(crate) fn rope_ff_back_spv() -> &'static [u32] {
 /// 64-bit buffer_reference — see the shader's STREAMED doc) — the ONLY weight build (the
 /// bound-SSBO resident build died with `Recorder::e2b_gate`'s own resident dispatch, its sole
 /// production consumer). Production entry: [`crate::recorder::Recorder::e2b_gate`].
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn e2b_gate_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/e2b_gate.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
 /// SPIR-V for fused QkNormRope reading from interleaved q+g buffer (qwen35 CopyStrided elim).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn qk_norm_rope_interleaved_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -4245,7 +4245,7 @@ pub(crate) fn qk_norm_rope_interleaved_spv() -> &'static [u32] {
     })
 }
 /// SPIR-V for interleaved QkNormRope with USE_PARAMS (record-once decode replay).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn qk_norm_rope_interleaved_dyn_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| {
@@ -4256,31 +4256,31 @@ pub(crate) fn qk_norm_rope_interleaved_dyn_spv() -> &'static [u32] {
     })
 }
 /// SPIR-V for the online-softmax GQA attention (hd<=128).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attention_spv() -> &'static [u32] {
     static ATTENTION_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     ATTENTION_SPV.get_or_init(|| spv_words(ATTENTION_SPV_BYTES))
 }
 /// SPIR-V for flash-decode combine (merge split-K partials).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_combine_spv() -> &'static [u32] {
     static ATTN_COMBINE_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     ATTN_COMBINE_SPV.get_or_init(|| spv_words(ATTN_COMBINE_SPV_BYTES))
 }
 /// SPIR-V for tiled online-softmax attention over an f16 KV cache.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_kv_spv() -> &'static [u32] {
     static ATTN_KV_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     ATTN_KV_SPV.get_or_init(|| spv_words(ATTN_KV_SPV_BYTES))
 }
 /// SPIR-V for fused per-head QK-norm + NEOX RoPE (f16 out).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn qk_norm_rope_spv() -> &'static [u32] {
     static QK_NORM_ROPE_SPV: OnceLock<Vec<u32>> = OnceLock::new();
     QK_NORM_ROPE_SPV.get_or_init(|| spv_words(QK_NORM_ROPE_SPV_BYTES))
 }
 /// SPIR-V for QK-norm + RoPE with proportional-rope freq_factors (gemma4 full-attention layers).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn qk_norm_rope_ff_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(QK_NORM_ROPE_FF_SPV_BYTES))
@@ -4323,7 +4323,7 @@ dyn_spv!(attn_partial_dynac_nohd_spv, "attn_partial_dynac_nohd");
 /// un-memoized because a `OnceLock` latched whatever the first attention record saw and made the
 /// knob unsettable from a test. Reading it off the recorder's backing `Config` removes both
 /// the memo question and the `getenv`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_hd_spec_disabled(vk: &infr_core::config::VulkanCfg) -> bool {
     vk.no_attn_hd_spec
 }
@@ -4421,7 +4421,7 @@ dyn_spv!(dequant_turbo_t3_spv, "dequant_turbo_t3");
 dyn_spv!(dequant_turbo_t4_spv, "dequant_turbo_t4");
 
 /// (kernel name, SPIR-V) for the TurboQuant KV quantize of `dt` (`src_f16` = f16 K, else f32 V).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn quant_turbo_kernel(
     dt: infr_core::DType,
     src_f16: bool,
@@ -4439,7 +4439,7 @@ pub(crate) fn quant_turbo_kernel(
 }
 
 /// (kernel name, SPIR-V) for the TurboQuant KV dequant→f16 of `dt`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn dequant_turbo_kernel(dt: infr_core::DType) -> (&'static str, &'static [u32]) {
     use infr_core::DType::*;
     match dt {
@@ -4451,7 +4451,7 @@ pub(crate) fn dequant_turbo_kernel(dt: infr_core::DType) -> (&'static str, &'sta
 }
 
 /// (kernel name, SPIR-V) for the dense KV cast-store into `dst_dt` (F32/Bf16), `src_f16` = f16 K.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn store_kv_dense_kernel(
     dst_dt: infr_core::DType,
     src_f16: bool,
@@ -4468,7 +4468,7 @@ pub(crate) fn store_kv_dense_kernel(
 
 /// (kernel name, SPIR-V) for the KV quantize kernel of `dt` (`src_f16` = f16 K source, else f32 V).
 /// Distinct names per variant so the recorder's name-keyed pipeline cache never collides.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn quant_kv_kernel(
     dt: infr_core::DType,
     src_f16: bool,
@@ -4490,7 +4490,7 @@ pub(crate) fn quant_kv_kernel(
 }
 
 /// (kernel name, SPIR-V) for the KV dequant→f16 prefix expander of `dt`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn dequant_kv_kernel(dt: infr_core::DType) -> (&'static str, &'static [u32]) {
     use infr_core::DType::*;
     match dt {
@@ -4723,7 +4723,7 @@ dyn_spv!(
 /// `-DKMAINLINE -DVMAINLINE -DFMT_* -DKV_BDA`) of the low-bit block quant `dt`. `nohd` selects the
 /// `-DNO_HD_SPEC` A/B twin (INFR_NO_ATTN_HD). Covers the formats with a coalesced inline vec4 decoder
 /// (q4_0/q4_1/q5_0/q5_1); iq4_nl (codebook gather) + other prepass dtypes keep the dequant→f16 path.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_partial_ml_kernel(
     dt: infr_core::DType,
     nohd: bool,
@@ -4756,24 +4756,24 @@ pub(crate) fn attn_partial_ml_kernel(
 dyn_spv!(dequant_q8_f16_spv, "dequant_q8_f16");
 /// SPIR-V for the SELF-CHUNKING record-once split-K decode partial (adaptive chunk from the live
 /// kv_len; workgroups past the live range early-exit with a zero-weight header).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_partial_dynac_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(ATTN_PARTIAL_DYNAC_SPV_BYTES))
 }
 /// SPIR-V for the live-count combine (record-once replay; loops the prologue's live chunks).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_combine_live_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(ATTN_COMBINE_LIVE_SPV_BYTES))
 }
 /// SPIR-V for the split-K replay prologue (indirect args + live count from kv_len).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_live_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(ATTN_LIVE_SPV_BYTES))
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
     /// mul_mm-style warp-tiled coopmat GEMM `C[m,n]=A[m,k]·B[k,n]`. m,n %128, k %16.
     pub fn matmul_warp(

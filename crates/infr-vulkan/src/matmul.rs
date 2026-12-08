@@ -18,7 +18,7 @@ use super::{as_vk_buf, be, VulkanBackend};
 
 static MATMUL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn matmul_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/matmul_f32.spv"));
     // Reuse the shared byte→word decode instead of re-inlining it (AUDIT #6).
@@ -133,7 +133,7 @@ impl Drop for Transients<'_> {
 
 // ── VulkanBackend::matmul_f32 ─────────────────────────────────────────────────
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
     /// GPU f32 matmul: C[m×n] = A[m×k] × B[k×n].
     ///

@@ -20,7 +20,7 @@ pub struct MetalSeamChat {
 }
 
 #[cfg(target_os = "macos")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl MetalSeamChat {
     pub fn new(model: SeamModel) -> Self {
         Self {
@@ -68,7 +68,7 @@ impl MetalSeamChat {
 }
 
 #[cfg(target_os = "macos")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ChatModel for MetalSeamChat {
     fn render_model(&self) -> &SeamModel {
         &self.model
@@ -161,7 +161,7 @@ pub struct SpecMetalChat {
 }
 
 #[cfg(target_os = "macos")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SpecMetalChat {
     pub fn new(target: SeamModel, draft: SeamModel, k: usize) -> Self {
         Self {
@@ -190,7 +190,7 @@ impl SpecMetalChat {
 }
 
 #[cfg(target_os = "macos")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ChatModel for SpecMetalChat {
     fn render_model(&self) -> &SeamModel {
         &self.target

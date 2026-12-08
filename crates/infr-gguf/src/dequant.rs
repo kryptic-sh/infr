@@ -7,7 +7,7 @@ use anyhow::{bail, Result};
 /// Dequantize a tensor's raw `bytes` of `dtype` into host f32. Handles plain floats
 /// (F32/F16/BF16), affine quants (via [`dequant_factored`]), and codebook quants (via
 /// [`dequant_codebook`]). The single host-side dequant entry point.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> {
     use infr_core::DType::*;
     Ok(match dtype {
@@ -62,7 +62,7 @@ pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> 
 /// f32 → f16, saturating to ±65504 (f16 max) instead of overflowing to ±inf. Preserves NaN. Used
 /// when down-converting bf16/f32 weights for the f16 fused path so a large-magnitude weight clips
 /// to the largest finite f16 rather than corrupting the matmul with inf/NaN.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn f32_to_f16_sat(x: f32) -> half::f16 {
     const F16_MAX: f32 = 65504.0;
     if x.is_nan() {
@@ -73,13 +73,13 @@ pub fn f32_to_f16_sat(x: f32) -> half::f16 {
 }
 
 // per-call leaf, too small to probe (see docs/perf/playbook.md)
-#[cfg_attr(infr_profile, infr_prof::skip)]
+#[cfg_attr(feature = "profile", infr_prof::skip)]
 #[inline]
 pub fn rdf16(b: &[u8]) -> f32 {
     half::f16::from_le_bytes([b[0], b[1]]).to_f32()
 }
 // per-call leaf, too small to probe (see docs/perf/playbook.md)
-#[cfg_attr(infr_profile, infr_prof::skip)]
+#[cfg_attr(feature = "profile", infr_prof::skip)]
 #[inline]
 pub fn k4(j: usize, q: &[u8]) -> (u32, u32) {
     // get_scale_min_k4: extract 6-bit scale `d` and min `m` for sub-block j (0..8) from scales[12]
@@ -113,7 +113,7 @@ pub struct Factored {
 }
 
 // per-call leaf, too small to probe (see docs/perf/playbook.md)
-#[cfg_attr(infr_profile, infr_prof::skip)]
+#[cfg_attr(feature = "profile", infr_prof::skip)]
 fn rf16(b: &[u8]) -> half::f16 {
     half::f16::from_le_bytes([b[0], b[1]])
 }
@@ -132,7 +132,7 @@ pub fn has_factored_form(dtype: infr_core::DType) -> bool {
 /// llama.cpp reference dequant (see the per-format comments), but instead of expanding to
 /// per-element f32 scale/min it records the format's own structure: the f16 super scale(s) per
 /// block and the small integer multipliers per 16-element sub-block.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_factored(dtype: infr_core::DType, bytes: &[u8]) -> Result<Factored> {
     // Only affine quants have a factored form; a non-affine dtype (F16/Iq*/Tq*/fp4)
     // must error, never panic — callers can pass an untrusted-model dtype here.
@@ -475,7 +475,7 @@ pub const KVALUES_MXFP4: [i8; 16] = [0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4,
 /// Decode an E8M0 exponent byte to float32, halved (= 2^(x-128)).
 /// Matches llama.cpp `ggml_e8m0_to_fp32_half` (ggml-impl.h l.477).
 #[inline(always)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn e8m0_to_fp32_half(x: u8) -> f32 {
     if x < 2 {
         f32::from_bits(0x0020_0000u32 << x)
@@ -487,7 +487,7 @@ pub fn e8m0_to_fp32_half(x: u8) -> f32 {
 /// Decode a UE4M3 byte (unsigned, 4 exp bits bias=7, 3 mantissa bits) to float32, halved.
 /// Matches llama.cpp `ggml_ue4m3_to_fp32` (ggml-impl.h l.502).
 #[inline(always)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn ue4m3_to_fp32(x: u8) -> f32 {
     if x == 0 || x == 0x7F {
         return 0.0;
@@ -509,7 +509,7 @@ pub const KVALUES_IQ4NL: [i8; 16] = [
 ];
 
 /// True for codebook quants (IQ*/TQ*/fp4) that go host-dequant → f16, NOT the GPU affine path.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn is_codebook_quant(d: infr_core::DType) -> bool {
     use infr_core::DType::*;
     matches!(
@@ -639,7 +639,7 @@ pub const I2S_GROUP_ELEMS: usize = 128;
 
 /// Dequantize a codebook (non-affine) quant to f32. Ported from llama.cpp `ggml-quants.c`.
 /// Returns a `Vec<f32>` of length `numel` in natural tensor order.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
     use infr_core::DType::*;
     match dtype {
@@ -1201,7 +1201,7 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
 /// True for types that go through the GPU in-kernel affine dequant path (`Wt::Q`).
 /// All affine quants: legacy round quants + k-quants (Q2K–Q6K).
 /// Codebook quants (IQ*/TQ*/fp4) are NOT included — they go host-dequant → f16.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn is_quant(d: infr_core::DType) -> bool {
     use infr_core::DType::*;
     matches!(

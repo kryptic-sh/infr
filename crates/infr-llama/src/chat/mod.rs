@@ -180,7 +180,7 @@ pub trait ChatModel {
 /// every session-backed [`ChatModel::reset_kv`] (and warmup discard) copy-pasted. Generic over the
 /// backend/extension pairing so ONE implementation serves Vulkan and Metal; a chat whose
 /// session is still `None` has nothing to reset (its first `generate` opens a clean one).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn reset_session<B, X>(session: &mut Option<crate::seam::model::DenseSession<B, X>>) {
     if let Some(s) = session {
         s.reset_cache();
@@ -195,7 +195,7 @@ pub(crate) fn reset_session<B, X>(session: &mut Option<crate::seam::model::Dense
 /// Takes the borrowed engine config each chat already owns through its [`crate::SeamModel`] —
 /// this used to read the `INFR_CTX` variable from the process environment, where an unparseable
 /// value fell through to `None`; the env LAYER now drops it just the same (R5).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn cfg_ctx_spec(cfg: &crate::EngineConfig) -> Option<infr_core::SizeSpec> {
     cfg.device.ctx
 }
@@ -204,7 +204,7 @@ pub(crate) fn cfg_ctx_spec(cfg: &crate::EngineConfig) -> Option<infr_core::SizeS
 /// context, since these paths have no VRAM-fit calc to take a fraction of. `None` = no override —
 /// the caller supplies its own default. Shared by the Metal chat and the diffusion-gemma chat,
 /// whose own copy of the resolve this replaced.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn cfg_ctx(cfg: &crate::EngineConfig, n_ctx_train: usize) -> Option<usize> {
     cfg_ctx_spec(cfg).map(|s| s.resolve(n_ctx_train as u64) as usize)
 }
@@ -216,7 +216,7 @@ pub(crate) fn cfg_ctx(cfg: &crate::EngineConfig, n_ctx_train: usize) -> Option<u
 /// for the turn (`thinking_enabled` of the engine config the prompt was rendered with): off, a
 /// quoted `<think>` after the answer started stays in history. Unterminated reasoning (truncated
 /// turn) → empty.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn strip_think(reply: &str, thinking: bool) -> String {
     infr_chat::split_reasoning(reply, thinking).1
 }
@@ -231,7 +231,7 @@ pub struct Chat<'a> {
     history: Vec<(String, String)>,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Chat<'a> {
     /// Wrap a per-backend [`ChatModel`] in the shared multi-turn chat. `thinking` is whether
     /// thinking is on for its turns, the value its prompts are rendered with
@@ -347,7 +347,7 @@ pub struct OaiRenderer {
     ecfg: std::sync::Arc<crate::EngineConfig>,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl OaiRenderer {
     pub fn open(path: &std::path::Path, ecfg: std::sync::Arc<crate::EngineConfig>) -> Result<Self> {
         Self::open_with_tokenizer(path, None, ecfg)

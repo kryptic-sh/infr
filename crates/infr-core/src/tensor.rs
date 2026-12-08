@@ -114,7 +114,7 @@ pub fn embed_gather_supported(dtype: DType) -> bool {
     EMBED_GATHER_DTYPES.contains(&dtype)
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DType {
     /// True for block-quantized weight types.
     pub fn is_quant(self) -> bool {
@@ -345,7 +345,7 @@ pub struct TensorDesc {
     pub dtype: DType,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl TensorDesc {
     pub fn new(shape: impl Into<Shape>, dtype: DType) -> Self {
         Self {

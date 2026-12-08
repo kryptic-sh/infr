@@ -226,7 +226,7 @@ Every backend prints the same table, tagged with its name, sorted by total time:
 
 and every backend also folds its rows into ONE process-exit aggregate over the
 whole run (`== per-op device report: …`), which is the same report the
-`INFR_PROFILE=1` host function table prints into and the same one
+`--features profile` host function table prints into and the same one
 `INFR_PROF_OUT` writes as JSON. So the host section tells you _that_ the GPU
 path waits in `replay_n`; the device section tells you which ops it waited on —
 on any backend, now, rather than only on Vulkan.
@@ -304,13 +304,13 @@ accident.
   problem (grid/occupancy), the ceiling itself being too low is a kernel
   micro-arch problem.
 
-### Build-time auto-instrumentation (`INFR_PROFILE=1`)
+### Build-time auto-instrumentation (`--features profile`)
 
 Whole-workspace CPU-side function timing with **zero code in default builds**
 and **zero manual timer edits**:
 
 ```bash
-INFR_PROFILE=1 cargo build --release -p infr-cli   # instrumented binary
+cargo build --release -p infr-cli --features profile   # instrumented binary
 ./target/release/infr bench "$M" -p 0 -n 128 -r 3  # report prints at exit
 INFR_PROF_OUT=prof.json ./target/release/infr ... # + full table as JSON
 ```
@@ -318,7 +318,7 @@ INFR_PROF_OUT=prof.json ./target/release/infr ... # + full table as JSON
 At process exit the run prints a merged, self-time-sorted table:
 
 ```
-== INFR_PROFILE report: 200 sites, 1 threads, wall 1.96s (...), accounted self 1.92s ==
+== profile report: 200 sites, 1 threads, wall 1.96s (...), accounted self 1.92s ==
         self   self%        total        calls  avg(self)  function
      624.2ms  31.91%      624.2ms           49     12.7ms  infr_vulkan::recorder::RecordedCmd::replay_n
      581.0ms  29.70%      670.0ms            1    581.0ms  infr_gguf::dequant::dequant_unified
@@ -330,26 +330,28 @@ recursion counts inclusive time once at the outermost frame). Accumulation is
 thread-local (no shared state on the hot path); per-thread tables merge at
 report time, so rayon/spin-pool threads are covered.
 
-**How it works.** Each hot crate's `build.rs` turns `INFR_PROFILE=1` into
-`cfg(infr_profile)`; every top-level `fn` and `impl` block in infr-core,
-infr-cpu, infr-vulkan, infr-gguf and infr-llama carries
-`#[cfg_attr(infr_profile, infr_prof::instrument)]`. Without the env the
-attribute is compiled away entirely — the default binary contains no profiling
-code, no runtime branch, nothing. With it, the `infr-prof` proc macro rewrites
-every function in the item to open an RAII span (`infr-prof-rt`) that survives
-`?`, `return` and panics.
+**How it works.** Each hot crate has a `profile` cargo feature (it enables the
+crate's optional `infr-prof` dependency and the `profile` feature of the
+workspace crates it builds on; `infr-cli`'s turns them all on); every top-level
+`fn` and `impl` block in infr-core, infr-cpu, infr-vulkan, infr-gguf and
+infr-llama carries `#[cfg_attr(feature = "profile", infr_prof::instrument)]`.
+Without the feature the attribute is compiled away entirely — the default binary
+contains no profiling code, no runtime branch, nothing. With it, the `infr-prof`
+proc macro rewrites every function in the item to open an RAII span
+(`infr-prof-rt`) that survives `?`, `return` and panics.
 
 **Coverage rules — what a new function needs:**
 
 - new method in an already-annotated `impl` block: **nothing**, covered
   automatically.
 - new top-level `fn` or new `impl` block: one line —
-  `#[cfg_attr(infr_profile, infr_prof::instrument)]`.
+  `#[cfg_attr(feature = "profile", infr_prof::instrument)]`.
 - `#[inline]` / `#[inline(always)]` fns are **auto-skipped**: declaring a fn
   inline already asserts it is smaller than the ~50ns probe pair. Non-inline
-  sub-100ns leaves opt out with `#[cfg_attr(infr_profile, infr_prof::skip)]`
-  (see `infr_gguf::dequant::k4` — at 1.7e9 calls/run, probing such leaves made
-  CPU decode 12x slower and drowned the report).
+  sub-100ns leaves opt out with
+  `#[cfg_attr(feature = "profile", infr_prof::skip)]` (see
+  `infr_gguf::dequant::k4` — at 1.7e9 calls/run, probing such leaves made CPU
+  decode 12x slower and drowned the report).
 - `const fn`, `async fn`, `#[naked]`, `#[test]` fns and closures are skipped
   automatically; generics share one site across instantiations; trait impls
   report as `<Ty as Trait>::fn`.
@@ -372,17 +374,16 @@ the "no source markers at all" niche. (A proc-macro attribute on non-inline
 
 **Deprecation rule:** do not add new one-off `Instant::now()` accumulators or
 config-gated eprintln timers (`prof.prof_dec` / `INFR_PROF_STAGES`-style) —
-build with `INFR_PROFILE=1` instead. The existing `prof.*` knobs stay until this
-system has proven itself in a few campaigns, then get removed. (`INFR_PROFILE`
-itself is a BUILD-time input read by `build.rs`, which is why it is one of the
-few `INFR_*` keys that is deliberately not a `Config` field.) Device-side timing
-is the same idea at each backend's dispatch chokepoint: `INFR_PROF_OPS` per-op
+build with `--features profile` instead. The existing `prof.*` knobs stay until
+this system has proven itself in a few campaigns, then get removed. (The feature
+is a BUILD-time choice, so it is not a `Config` field.) Device-side timing is
+the same idea at each backend's dispatch chokepoint: `INFR_PROF_OPS` per-op
 timing is auto-labeled (no manual stamp calls — see the Profiling section
 above), but stays **runtime**-gated, not build-gated: the instrumentation costs
 nothing when off, and toggling profiling without a rebuild is worth keeping. The
-two compose: run an `INFR_PROFILE=1` build with `INFR_PROF_OPS=1` and the exit
-report prints the host function table AND the per-op device aggregate in one
-output (`INFR_PROF_OUT` JSON carries both as `"sites"` + `"gpu"`, beside
+two compose: run a `--features profile` build with `INFR_PROF_OPS=1` and the
+exit report prints the host function table AND the per-op device aggregate in
+one output (`INFR_PROF_OUT` JSON carries both as `"sites"` + `"gpu"`, beside
 `"untimed_replays"`, the replayed forwards the device section is missing) — the
 host section tells you _that_ the GPU path waits in `replay_n`; the device
 section tells you which ops it spent that time on.

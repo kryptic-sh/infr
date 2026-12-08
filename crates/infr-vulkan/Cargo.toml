@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+# Host instrumentation: turns every `#[cfg_attr(feature = "profile", infr_prof::instrument)]` live
+# (`docs/perf/playbook.md`). Off by default: a normal build has no profiling code.
+profile = ["dep:infr-prof", "infr-core/profile", "infr-gguf/profile"]
 # Compiles the parity-only `_at`/`_streamed` recorder entry points that have NO production caller
 # and exist solely for the `weight_addr_parity` integration test to exercise a `_streamed` SPV
 # directly. Off by default so those stay out of the crate's public API and a normal build; the
@@ -19,7 +22,7 @@ parity = []
 infr-core.workspace = true
 
 [dependencies]
-infr-prof.workspace = true
+infr-prof = { workspace = true, optional = true }
 infr-prof-rt.workspace = true
 infr-core.workspace = true
 ash.workspace = true

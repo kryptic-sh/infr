@@ -98,10 +98,6 @@ or overrule.
   the tuning layer as a device-class parameter, with a 90% row for RDNA4 on the
   AMD Windows driver (where it was measured). Alternative: keep one fixed
   constant. Assigned to windows-9060xt.
-- **Profiling builds.** Picked: a `profile` cargo feature across the five crates
-  that use `infr-prof`, replacing `INFR_PROFILE=1` at build time. It ends the
-  stale `unused_dependencies` lint on `infr-core`. Cost: a build flag instead of
-  an env var. Alternative: keep the env var and silence nothing.
 - **Stuck-grammar status codes.** Picked: keep what shipped in `c7a2b623` — 500
   when a grammar gets stuck mid-generation, 400 at compile for a schema that
   accepts nothing, `finish_reason: "length"` when the token budget runs out.
@@ -10149,9 +10145,10 @@ So:
 - **Option A — one build-script `cfg(metal)`, used uniformly.** No Cargo
   feature. Every crate gating on Metal emits `cfg(metal)` from its `build.rs`
   when `CARGO_CFG_TARGET_OS == "macos"` unless an opt-out env var is set. This
-  matches in-tree precedent: `infr-core`, `infr-cpu`, `infr-gguf` and
-  `infr-llama` already carry byte-identical build scripts of that shape for
-  `INFR_PROFILE` → `cfg(infr_profile)`. Cost is two new `build.rs` files.
+  matches the precedent `infr-core`, `infr-cpu` and `infr-gguf` had, with
+  byte-identical build scripts of that shape for the old `INFR_PROFILE` →
+  `cfg(infr_profile)` input (replaced by the `profile` cargo feature). Cost is
+  two new `build.rs` files.
 - **Option B — a real Cargo feature end-to-end.** Discoverable via `--features`,
   no build script, but consumer code still cannot key on its own feature per
   target, so only `infr-metal` itself becomes feature-gated and about 55 gates

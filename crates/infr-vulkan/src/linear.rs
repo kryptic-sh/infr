@@ -28,7 +28,7 @@ use super::VulkanBackend;
 /// plus F16/F32 for float expert banks — resident float banks arrive as effective f16 (the seam's
 /// `bind_weight` converts and reports the effective dtype), while PAGED float banks stage raw GGUF
 /// bytes into the arena, so both float variants exist.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_id_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the recorder's `is_some()` gate and its
     // `native_id_build_spv().expect()` load can never disagree — a name-table-only dtype used to be
@@ -37,7 +37,7 @@ pub fn native_id_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
 }
 
 /// Kernel cache name for the multi-slot id-indexed native GEMV; `None` for formats without it.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_idm_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     // Delegate to the SPIR-V source of truth so the gate and the loaded shader can never drift
     // (see AUDIT #1 and [`native_id_kernel_name`]).
@@ -60,7 +60,7 @@ pub fn moe_expert_dtype_ok(dtype: infr_core::DType) -> bool {
 /// hop, `w_addr = arena_base + uint64_t(lut[expert_id]) * slot_bytes` (a resident slot index
 /// scaled onto the arena's 64-bit device address), see `shaders/native_gemv_id.comp`'s `-DPAGED`
 /// doc comment).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_id_paged_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
@@ -101,7 +101,7 @@ pub fn native_id_paged_kernel_name(dtype: infr_core::DType) -> Option<&'static s
 
 /// [`native_idm_kernel_name`]'s paged twin — same LUT hop, for the decode/small-m multi-expert
 /// dispatch.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_idm_paged_kernel_name(dtype: infr_core::DType) -> Option<&'static str> {
     use infr_core::DType::*;
     Some(match dtype {
@@ -140,7 +140,7 @@ pub fn native_idm_paged_kernel_name(dtype: infr_core::DType) -> Option<&'static 
     })
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_kernel_name(dtype: infr_core::DType, residual: bool) -> &'static str {
     use infr_core::DType::*;
     match (dtype, residual) {
@@ -207,7 +207,7 @@ pub fn native_kernel_name(dtype: infr_core::DType, residual: bool) -> &'static s
 }
 
 /// Kernel-cache key for the native-block prefill GEMM (one coopmat pipeline per quant format).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_kernel_name(dtype: infr_core::DType) -> &'static str {
     use infr_core::DType::*;
     match dtype {
@@ -302,7 +302,7 @@ pub fn dense_stream_slot_stride(dtype: infr_core::DType, raw_bytes: usize) -> us
 /// `to_vec()` every tensor — a full host copy of the entire model (~9 GiB on Qwen3-14B, ~1.26s of
 /// pure memcpy + allocation) purely to append zero bytes that, in the overwhelming majority of
 /// cases, did not exist.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn pad_to_u32_align(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     let padded = (bytes.len() + 3) & !3;
     if padded == bytes.len() {
@@ -313,7 +313,7 @@ pub fn pad_to_u32_align(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     std::borrow::Cow::Owned(v)
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
     /// Upload an `[out, in]` f32 weight to a persistent device buffer.
     pub fn upload_weight(&self, data: &[f32]) -> Result<Box<dyn Buffer>> {

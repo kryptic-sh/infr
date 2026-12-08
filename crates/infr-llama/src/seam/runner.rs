@@ -579,7 +579,7 @@ fn zero_unrewindable_state(
 /// [`generate_dense_backend_bound`] with nothing bound yet: a cold `state` binds every weight
 /// through `bind_weight`.
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_backend(
     be: &dyn Backend,
     bind_weight: &BindWeight,
@@ -671,7 +671,7 @@ impl TapRows {
 /// [`BoundWeights`]): a cold `state` then takes those weights and session-stable derivations
 /// instead of binding and deriving its own, and allocates only its KV and IO buffers.
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn generate_dense_backend_bound(
     prebound: Option<&BoundWeights>,
     be: &dyn Backend,

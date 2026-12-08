@@ -40,7 +40,7 @@ pub trait DiffusionSession {
     ) -> Result<DenoiseOutcome>;
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionSession for DiffusionGemmaCpuSession {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
         DiffusionGemmaCpuSession::prefill(self, model, tokens)
@@ -64,7 +64,7 @@ impl DiffusionSession for DiffusionGemmaCpuSession {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionSession for DiffusionGemmaVulkanSession {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
         DiffusionGemmaVulkanSession::prefill(self, model, tokens)
@@ -91,7 +91,7 @@ impl DiffusionSession for DiffusionGemmaVulkanSession {
 }
 
 #[cfg(target_os = "macos")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionSession for crate::seam::model::DiffusionGemmaMetalSession {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
         crate::seam::model::DiffusionGemmaMetalSession::prefill(self, model, tokens)
@@ -129,7 +129,7 @@ pub struct EbConfig {
     pub confidence_threshold: f32,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl EbConfig {
     pub fn from_config(cfg: &Config) -> Self {
         Self {
@@ -186,7 +186,7 @@ pub struct StepView<'a> {
 /// prompt ([`crate::seam::model::bench_prompt_ids`]) draws its token ids from it too.
 pub(crate) struct Rng(u64);
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Rng {
     pub(crate) fn new(seed: u64) -> Self {
         // The sampler's zero-seed policy, not `seed | 1`: that collapsed every even seed onto the
@@ -216,7 +216,7 @@ impl Rng {
 /// E0499 (no Polonius yet): each iteration's reborrow of the `&mut dyn FnMut` needs to be shorter
 /// than the OUTER lifetime the function signature ties it to, which a method call inline can't
 /// express — routing through this free function gives the reborrow its own elided lifetime.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn reborrow_step_hook<'b>(
     hook: &'b mut Option<&mut dyn FnMut(StepView)>,
 ) -> Option<&'b mut dyn FnMut(StepView)> {
@@ -230,7 +230,7 @@ fn reborrow_step_hook<'b>(
 /// (`DenoiseOutcome::Reduced`) adopts `entropy` verbatim, and a single NaN row would make
 /// `partial_cmp(..).unwrap()` panic mid-generation. `total_cmp` gives a total order (NaN sorts to
 /// the end), turning a numeric glitch back into a merely-degraded step instead of a hard crash.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn entropy_order(entropy: &[f32]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..entropy.len()).collect();
     order.sort_by(|&a, &b| entropy[a].total_cmp(&entropy[b]));
@@ -248,7 +248,7 @@ fn entropy_order(entropy: &[f32]) -> Vec<usize> {
 /// crossed — hence at and after the crossing every remaining term is `>= 0` and the prefix only
 /// grows. A NaN (sorted last by `entropy_order`) makes `cum_e` NaN, the comparison false, and the
 /// loop breaks — identical to the un-broken loop, which also accepts no NaN position.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn accept_by_entropy_bound(entropy: &[f32], order: &[usize], bound: f32) -> Vec<bool> {
     let mut accepted = vec![false; entropy.len()];
     let mut cum_e = 0f64;
@@ -269,7 +269,7 @@ fn accept_by_entropy_bound(entropy: &[f32], order: &[usize], bound: f32) -> Vec<
 /// every step regardless of acceptance) and the number of steps actually run (early stop —
 /// `diffusion.cpp:665`).
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn denoise_block(
     session: &mut impl DiffusionSession,
     model: &SeamModel,
@@ -509,7 +509,7 @@ fn budget_take(cut: usize, so_far: usize, n_predict: usize) -> usize {
 /// Cut a denoised canvas at the first end-of-generation token, or (many checkpoints emit no stop
 /// token) at the onset of a repetition loop — a token recurring at stride 1-2 for >= 6 reps
 /// (`diffusion-cli.cpp:388-411`'s `trim_canvas`). A cut shorter than the canvas ends the turn.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn trim_canvas(canvas: &[u32], is_eog: impl Fn(u32) -> bool) -> usize {
     let n = canvas.len();
     let mut cut = n;
@@ -558,7 +558,7 @@ fn trim_canvas(canvas: &[u32], is_eog: impl Fn(u32) -> bool) -> usize {
 /// exactly `response` (equivalently `result.tokens`) — purely an earlier, chunked view of the same
 /// bytes, never a different set of tokens.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn diffusion_generate(
     session: &mut impl DiffusionSession,
     model: &SeamModel,
@@ -675,7 +675,7 @@ pub fn diffusion_generate(
 /// Cheap architecture peek (mirrors [`crate::qwen35::is_qwen35`]): open the GGUF and read
 /// `general.architecture` without building a full [`SeamModel`] — lets `infr run`/`serve` pick the
 /// diffusion decode loop (and its own default token budget) before paying a full model load.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn is_diffusion_gemma(path: &std::path::Path) -> bool {
     use infr_core::WeightSource;
     infr_gguf::Gguf::open(path)

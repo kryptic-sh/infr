@@ -141,7 +141,7 @@ pub(crate) struct SpinPool {
     in_run: AtomicBool,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn worker_loop(me: usize, shared: Arc<Shared>) {
     // Baseline generation is the CONSTRUCTION-time value (0), not a fresh load: a worker whose
     // OS thread starts late — after the first `run()` already bumped `seq` — must still join
@@ -231,7 +231,7 @@ impl<T> Drop for CollectGuard<'_, T> {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SpinPool {
     /// Thread count follows rayon's (`RAYON_NUM_THREADS` / available parallelism) so `-t` pins
     /// both pools identically. Both knobs (`spin`, `spinpool`) are read out of `cfg` HERE and
@@ -562,7 +562,7 @@ impl<T> Clone for SendPtr<T> {
 }
 impl<T> Copy for SendPtr<T> {}
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Drop for SpinPool {
     fn drop(&mut self) {
         self.shared.shutdown.store(true, Ordering::SeqCst);

@@ -168,7 +168,7 @@ pub(crate) fn vec_dot_q8_any<const CAP: bool>(
 /// `d·sc_s·q4 − dmin·m_s` over 8 sub-blocks of 32; dispatches to the best SIMD path available at
 /// runtime (avx512bw → avx2 → scalar). The `sm` term uses `q8.bsums` (precomputed in `quantize_q8`)
 /// instead of re-summing q8 values per row.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q4k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(in_f % 256, 0, "vec_dot_q4k: in_f must be a multiple of 256");
     #[cfg(target_arch = "x86_64")]
@@ -190,7 +190,7 @@ pub(crate) fn vec_dot_q4k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
 }
 
 /// Scalar fallback for `vec_dot_q4k`; also used on non-x86 targets. Uses `q8.bsums` for `isum`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q4k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let nb = in_f / 256;
     let mut sumf = 0f32;
@@ -231,7 +231,7 @@ fn vec_dot_q4k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// to i32 via `_mm256_madd_epi16`. `isum` comes from `q8.bsums`, not the inner loop.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -310,7 +310,7 @@ fn k4_all(scales: &[u8]) -> (u64, u64) {
 /// mattered (measured in the CHANGELOG).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -363,7 +363,7 @@ unsafe fn vec_dot_q4k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// 8 per-32). Same `Σ scale·(Σ q2·qa) − min·(Σ qa)` shape as Q4_K; the min correction uses the
 /// activation's per-16 sub-block sums (`q8.bsums16`, not the per-32 `bsums` Q4_K uses). Dispatches
 /// avx512bw → avx2 → scalar.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q2k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(in_f % 256, 0, "vec_dot_q2k: in_f must be a multiple of 256");
     #[cfg(target_arch = "x86_64")]
@@ -383,7 +383,7 @@ pub(crate) fn vec_dot_q2k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
 /// sub-blocks in the EXACT order `dequant_block(DType::Q2K)` does (`n`×`shift`×`half`), so element
 /// `is*16 + l` maps to the same `(sub-block, code)` the dequant reference produces. Uses
 /// `q8.bsums16` for the `sm` (min) correction.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q2k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let nb = in_f / 256;
     let mut sumf = 0f32;
@@ -432,7 +432,7 @@ fn vec_dot_q2k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// two 16-elem sub-block dots. The `sm` (min) term is an order-free i32 sum over `q8.bsums16`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q2k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -485,7 +485,7 @@ unsafe fn vec_dot_q2k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// One `maddubs512 → madd512` covers 64 elements; the 16×i32 result splits into four 16-elem dots.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q2k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -537,7 +537,7 @@ unsafe fn vec_dot_q2k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// `Σ weight·x` for one Q6_K row (210 bytes / 256 elems). Dispatches to the best SIMD path
 /// available at runtime (avx512bw → avx2 → scalar). Weight value is `d·sc·(q6−32)` over 16
 /// sub-blocks of 16 (int8 scales).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q6k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(in_f % 256, 0, "vec_dot_q6k: in_f must be a multiple of 256");
     #[cfg(target_arch = "x86_64")]
@@ -560,7 +560,7 @@ pub(crate) fn vec_dot_q6k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
 
 /// Scalar fallback for `vec_dot_q6k`; also used on non-x86 targets.
 /// Accumulates `Σ q6·q8` and `Σ q8` per 16-element sub-block, then applies int8 scales.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q6k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let nb = in_f / 256;
     let mut sumf = 0f32;
@@ -609,7 +609,7 @@ fn vec_dot_q6k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// parallel `maddubs(1_u8, q8_i8)` sum so no per-element loop is needed.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q6k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -726,7 +726,7 @@ unsafe fn vec_dot_q6k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// this used to take. Bit-identical to the scalar kernel.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q6k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -848,7 +848,7 @@ fn q3k_scales(scales_raw: &[u8]) -> [i16; 16] {
 /// reduction with the offset 32→4. The 3-bit code is 2 low bits from `qs` (traversed exactly like
 /// Q2_K) plus 1 high bit from `hmask`. The `−4·bsum` correction reuses `q8.bsums16` (per-16 sums).
 /// Dispatches avx512bw → avx2 → scalar.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q3k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(in_f % 256, 0, "vec_dot_q3k: in_f must be a multiple of 256");
     #[cfg(target_arch = "x86_64")]
@@ -870,7 +870,7 @@ pub(crate) fn vec_dot_q3k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
 /// advances once per `_j` (8 planes total across the block, 4 per `n`) — NOT once per `n`. The
 /// integer epilogue folds the signed `(sc6−32)` scale into `sc·(iprod − 4·bsum16)`, one f32 multiply
 /// per super-block (order-free i32 sum — see `vec_dot_q6k_scalar`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q3k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let nb = in_f / 256;
     let mut sumf = 0f32;
@@ -919,7 +919,7 @@ fn vec_dot_q3k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// sub-block dots. Signed `(sc6−32)` scale × `(iprod − 4·bsum16)` in the order-free i32 epilogue.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q3k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -973,7 +973,7 @@ unsafe fn vec_dot_q3k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// `maddubs512 → madd512` covers 64 elements; the result splits into four 16-elem sub-block dots.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q3k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -1034,7 +1034,7 @@ unsafe fn vec_dot_q3k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// (avx512bw → avx2 → scalar). Same signed-weight × int8-activation regime as Q6_K, but the weight
 /// is a codebook lookup (Q8_0's `abs/sign` maddubs trick) rather than the `q6−32` linear offset, and
 /// the per-sub-block `(ls−32)` scale folds into the SAME i32 integer epilogue Q6_K uses.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq4xs<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -1066,7 +1066,7 @@ fn iq4xs_ls_minus_32(scales_h: u16, scales_l: &[u8], ib: usize) -> i32 {
 /// Scalar fallback for `vec_dot_iq4xs`; also used on non-x86 targets. Accumulates a signed integer
 /// dot per 32-element sub-block, weights the dots by the integer `(ls−32)` scale in an i32 epilogue
 /// (order-free, exact — see `vec_dot_q6k_scalar`), then ONE f32 multiply per super-block.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_iq4xs_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let nb = in_f / 256;
     let mut sumf = 0f32;
@@ -1103,7 +1103,7 @@ fn vec_dot_iq4xs_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// same i32 `(ls−32)`-weighted epilogue as the scalar path → bit-identical (integer dot, order-free).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_iq4xs_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -1154,7 +1154,7 @@ unsafe fn vec_dot_iq4xs_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// per-sub-block dots for the SAME i32 `(ls−32)` epilogue → bit-identical to scalar.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512f")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_iq4xs_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -1209,7 +1209,7 @@ unsafe fn vec_dot_iq4xs_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     sumf
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q8_0<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -1233,7 +1233,7 @@ pub(crate) fn vec_dot_q8_0<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) ->
     vec_dot_q8_0_scalar(row, q8, in_f)
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q8_0_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let bpr = 34usize; // bytes per Q8_0 weight block (32 elems)
     let nb_super = in_f / 256; // activation super-blocks
@@ -1257,7 +1257,7 @@ fn vec_dot_q8_0_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// Sign trick: `maddubs(abs(qw), sign(qw)·qx)` handles i8×i8 without overflow.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q8_0_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let bpr = 34usize;
@@ -1290,7 +1290,7 @@ unsafe fn vec_dot_q8_0_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// `q8.qs`, so a single `_mm512_loadu_si512` covers both.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q8_0_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let bpr = 34usize;
@@ -1337,7 +1337,7 @@ unsafe fn vec_dot_q8_0_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     sumf
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q5k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(in_f % 256, 0, "vec_dot_q5k: in_f must be a multiple of 256");
     #[cfg(target_arch = "x86_64")]
@@ -1352,7 +1352,7 @@ pub(crate) fn vec_dot_q5k<const CAP: bool>(row: &[u8], q8: &Q8, in_f: usize) -> 
     vec_dot_q5k_scalar(row, q8, in_f)
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q5k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     let nb = in_f / 256;
     let mut sumf = 0f32;
@@ -1399,7 +1399,7 @@ fn vec_dot_q5k_scalar(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// bit is set the value adds 16.  `maddubs` works directly since q5 ∈ 0..31 (unsigned).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q5k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -1465,7 +1465,7 @@ unsafe fn vec_dot_q5k_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// are inserted into zmm for the 512-bit `maddubs → madd` pass.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q5k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let nb = in_f / 256;
@@ -1524,7 +1524,7 @@ unsafe fn vec_dot_q5k_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     sumf
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q4k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
     let nb = in_f / 256;
@@ -1631,7 +1631,7 @@ unsafe fn q4k_decode_row(row: &[u8], nb: usize, dec: &mut rows::Q4kDec) {
 /// The CPU must have `avx2`, and `dec` must be a whole decoded row.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4k_dec_avx2(dec: &rows::Q4kDec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -1670,7 +1670,7 @@ unsafe fn vec_dot_q4k_dec_avx2(dec: &rows::Q4kDec, q8s: &[Q8], out: &mut [f32]) 
 /// The CPU must have `avx512bw`, and `dec` must be a whole decoded row.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4k_dec_avx512bw(dec: &rows::Q4kDec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -1721,7 +1721,7 @@ unsafe fn vec_dot_q4k_dec_avx512bw(dec: &rows::Q4kDec, q8s: &[Q8], out: &mut [f3
 /// hadd/scale order is unchanged.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4k_dec_vnni(dec: &rows::Q4kDec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -1758,7 +1758,7 @@ unsafe fn vec_dot_q4k_dec_vnni(dec: &rows::Q4kDec, q8s: &[Q8], out: &mut [f32]) 
 
 /// Batch Q4_K dot: `out[r] = vec_dot_q4k(row, &q8s[r], in_f)` for all r, bit-identical to
 /// the single-token kernel. The weight row is decoded ONCE; per-token work is the integer dot only.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q4k_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8],
@@ -1784,7 +1784,7 @@ pub(crate) fn vec_dot_q4k_batch<const CAP: bool>(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4k_batch2_avx512bw(
     row_a: &[u8],
     row_b: &[u8],
@@ -1910,7 +1910,7 @@ unsafe fn vec_dot_q4k_batch2_avx512bw(
 /// dpbusd replacing maddubs+madd — see [`vec_dot_q4k_dec_vnni`]'s bit-identity note).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4k_batch2_vnni(
     row_a: &[u8],
     row_b: &[u8],
@@ -2022,7 +2022,7 @@ unsafe fn vec_dot_q4k_batch2_vnni(
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q4k_batch2<const CAP: bool>(
     row_a: &[u8],
     row_b: &[u8],
@@ -2052,7 +2052,7 @@ pub(crate) fn vec_dot_q4k_batch2<const CAP: bool>(
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4k_batch8_avx512bw(
     rows: [&[u8]; 8],
     q8s: &[Q8],
@@ -2175,7 +2175,7 @@ unsafe fn vec_dot_q4k_batch8_avx512bw(
 /// AVX-512BW machines the Q8 activation is loaded once per (block, nibble-pair) and dotted
 /// against all 8 weight rows — 8× activation reuse over single-row, 4× over 2-row. Falls back to
 /// 8× `vec_dot_q4k_batch` on older CPUs.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q4k_batch8<const CAP: bool>(
     rows: [&[u8]; 8],
     q8s: &[Q8],
@@ -2206,7 +2206,7 @@ pub(crate) fn vec_dot_q4k_batch8<const CAP: bool>(
     vec_dot_q4k_batch::<CAP>(row7, q8s, in_f, out7);
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q6k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
     let nb = in_f / 256;
@@ -2348,7 +2348,7 @@ unsafe fn q6k_decode_avx2(row: &[u8], nb: usize, dec: &mut rows::Q6kDec) {
 /// AVX2 must be available, and `dec` must be a whole decoded row.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q6k_dec_avx2(dec: &rows::Q6kDec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -2478,7 +2478,7 @@ unsafe fn q6k_decode_vnni(row: &[u8], nb: usize, dec: &mut rows::Q6kDec) {
 /// AVX-512BW and AVX-512 VNNI must be available, and `dec` must be a whole decoded row.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q6k_dec_vnni(dec: &rows::Q6kDec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -2578,7 +2578,7 @@ unsafe fn vec_dot_q6k_dec_vnni(dec: &rows::Q6kDec, q8s: &[Q8], out: &mut [f32]) 
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q6k_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8],
@@ -2606,7 +2606,7 @@ pub(crate) fn vec_dot_q6k_batch<const CAP: bool>(
 /// avx2 → scalar. Mirrors `vec_dot_q6k_batch`: the weight row's codebook lookup (nibble unpack +
 /// `pshufb`) is done ONCE into a flat signed-i8 buffer, then reused across all `m` token
 /// activations — amortising the decode the single-token path would repeat per token.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq4xs_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8],
@@ -2627,7 +2627,7 @@ pub(crate) fn vec_dot_iq4xs_batch<const CAP: bool>(
     vec_dot_iq4xs_batch_scalar(row, q8s, in_f, out);
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_iq4xs_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
     let nb = in_f / 256;
@@ -2677,7 +2677,7 @@ fn vec_dot_iq4xs_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f3
 /// Integer dot is order-free, and the epilogue formula matches the scalar path → bit-identical.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_iq4xs_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -2788,7 +2788,7 @@ fn iq2s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// super-block activation scale `q8.d[b]`. No offset/min/bsum term — grid weights are already signed
 /// and zero-centred. Same per-sub-block→super-block accumulation shape as `vec_dot_iq4xs`, minus the
 /// SIMD dot (the grid gather is inherently scalar). `in_f` must be a multiple of 256.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -2819,7 +2819,7 @@ pub(crate) fn vec_dot_iq2s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// grid-codebook weight row to signed i8 ONCE (`iq2s_expand_row`), then reuses it across all `m`
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq2s` (same group order, same f32 epilogue), so batch and single agree to the bit.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % 256,
@@ -2907,7 +2907,7 @@ fn iq2xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// the super-block activation scale `q8.d[b]`. No offset/min/bsum term — grid weights are already
 /// signed and zero-centred. Same per-group→super-block accumulation shape as `vec_dot_iq2s` (the
 /// grid gather is inherently scalar). `in_f` must be a multiple of 256.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -2938,7 +2938,7 @@ pub(crate) fn vec_dot_iq2xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// grid-codebook weight row to signed i8 ONCE (`iq2xxs_expand_row`), then reuses it across all `m`
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq2xxs` (same group order, same f32 epilogue), so batch and single agree to the bit.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % 256,
@@ -3008,7 +3008,7 @@ fn tq2_0_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// i8 once (`tq2_0_expand_row`, `−1` already folded in), then per 256-block runs ONE integer dot and
 /// scales by `d · q8.d[b]` — a single term per super-block, no min/bsum correction (the weights are
 /// already zero-centred). `in_f` must be a multiple of 256.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_tq2_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -3034,7 +3034,7 @@ pub(crate) fn vec_dot_tq2_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// weight row to signed i8 ONCE (`tq2_0_expand_row`), then reuses it across all `m` token activations
 /// — the amortisation the single-token path can't do. Bit-identical accumulation to `vec_dot_tq2_0`
 /// (same 256-block int dot, same `d·q8.d[b]` f32 epilogue), so batch and single agree to the bit.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_tq2_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % 256,
@@ -3112,7 +3112,7 @@ fn tq1_0_expand_row<const QK: usize>(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f
 /// i8 once (`tq1_0_expand_row`, `−1` already folded in), then per 256-block runs ONE integer dot and
 /// scales by `d · q8.d[b]` — a single term per super-block, no min/bsum correction (the weights are
 /// already zero-centred). `in_f` must be a multiple of 256.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_tq1_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -3138,7 +3138,7 @@ pub(crate) fn vec_dot_tq1_0(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// weight row to signed i8 ONCE (`tq1_0_expand_row`), then reuses it across all `m` token activations
 /// — the amortisation the single-token path can't do. Bit-identical accumulation to `vec_dot_tq1_0`
 /// (same 256-block int dot, same `d·q8.d[b]` f32 epilogue), so batch and single agree to the bit.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_tq1_0_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % 256,
@@ -3198,7 +3198,7 @@ fn vec_dot_i8_blocks_q8x32<const QK: usize>(
 /// against `m` [`Q8x32`] activations, as the fork's `ggml_vec_dot_ptq1_0_q8_0` pairs it with Q8_0:
 /// the row expanded ONCE (`tq1_0_expand_row::<128>`, `−1` folded in), then
 /// [`vec_dot_i8_blocks_q8x32`]. `in_f` must be a multiple of 128.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_ptq1_0_batch(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % 128,
@@ -3237,7 +3237,7 @@ fn q1_0_expand_row<const QK: usize>(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f3
 /// Prism ML's `PQ1_0` at 64) against `m` [`Q8x32`] activations, as the fork's
 /// `ggml_vec_dot_q1_0_q8_0` pairs it with Q8_0: the row expanded ONCE (`q1_0_expand_row`), then
 /// [`vec_dot_i8_blocks_q8x32`]. `in_f` must be a multiple of `QK`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q1_0_batch<const QK: usize>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -3318,7 +3318,7 @@ fn iq1s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Vec<f32>) {
 /// `Σ dl·(grid+delta)·(as·qa) = dl·as·(iprod + delta·asum)`, since the fractional `delta` can't be
 /// folded into the i8 grid. ONE multiply by the super-block activation scale `q8.d[b]` per 256.
 /// `in_f` must be a multiple of 256.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq1s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -3351,7 +3351,7 @@ pub(crate) fn vec_dot_iq1s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// row to signed i8 ONCE (`iq1s_expand_row`), then reuses it across all `m` token activations — the
 /// amortisation the single-token path can't do. Bit-identical accumulation to `vec_dot_iq1s` (same
 /// group order, same `iprod`/`asum` split, same f32 epilogue), so batch and single agree to the bit.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq1s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % 256,
@@ -3485,7 +3485,7 @@ fn iq1m_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>, Vec<f32>) {
 /// `Σ dl·(grid+delta)·(as·qa) = dl·as·(iprod + delta·asum)`, since the fractional `delta` can't be
 /// folded into the i8 grid. ONE multiply by the super-block activation scale `q8.d[b]` per 256.
 /// Bit-identical accumulation to `vec_dot_iq1s`. `in_f` must be a multiple of 256.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq1m(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -3518,7 +3518,7 @@ pub(crate) fn vec_dot_iq1m(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// to signed i8 ONCE (`iq1m_expand_row`), then reuses it across all `m` token activations — the
 /// amortisation the single-token path can't do. Bit-identical accumulation to `vec_dot_iq1m` (same
 /// group order, same `iprod`/`asum` split, same f32 epilogue), so batch and single agree to the bit.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq1m_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % 256,
@@ -3610,7 +3610,7 @@ fn iq2xs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// the super-block activation scale `q8.d[b]`. No offset/min/bsum term — grid weights are already
 /// signed and zero-centred. Same per-group→super-block accumulation shape as `vec_dot_iq2s` (the
 /// grid gather is inherently scalar). `in_f` must be a multiple of 256.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2xs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -3641,7 +3641,7 @@ pub(crate) fn vec_dot_iq2xs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// grid-codebook weight row to signed i8 ONCE (`iq2xs_expand_row`), then reuses it across all `m`
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq2xs` (same group order, same f32 epilogue), so batch and single agree to the bit.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq2xs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % 256,
@@ -3747,7 +3747,7 @@ fn iq3s_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// `dl`; the block's `dl·iprod` terms accumulate in an f32 running sum, then ONE multiply by the
 /// super-block activation scale `q8.d[b]`. No offset/min/bsum term — grid weights are already signed
 /// and zero-centred. Identical accumulation shape to `vec_dot_iq2s`. `in_f` must be a multiple of 256.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq3s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -3778,7 +3778,7 @@ pub(crate) fn vec_dot_iq3s(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// grid-codebook weight row to signed i8 ONCE (`iq3s_expand_row`), then reuses it across all `m`
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq3s` (same group order, same f32 epilogue), so batch and single agree to the bit.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq3s_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % 256,
@@ -3874,7 +3874,7 @@ fn iq3xxs_expand_row(row: &[u8], in_f: usize) -> (Vec<i8>, Vec<f32>) {
 /// `dl`; the block's `dl·iprod` terms accumulate in an f32 running sum, then ONE multiply by the
 /// super-block activation scale `q8.d[b]`. No offset/min/bsum term — grid weights are already signed
 /// and zero-centred. Identical accumulation shape to `vec_dot_iq3s`. `in_f` must be a multiple of 256.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq3xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     debug_assert_eq!(
         in_f % 256,
@@ -3905,7 +3905,7 @@ pub(crate) fn vec_dot_iq3xxs(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
 /// grid-codebook weight row to signed i8 ONCE (`iq3xxs_expand_row`), then reuses it across all `m`
 /// token activations — the amortisation the single-token path can't do. Bit-identical accumulation
 /// to `vec_dot_iq3xxs` (same group order, same f32 epilogue), so batch and single agree to the bit.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq3xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     debug_assert_eq!(
         in_f % 256,
@@ -3936,7 +3936,7 @@ pub(crate) fn vec_dot_iq3xxs_batch(row: &[u8], q8s: &[Q8], in_f: usize, out: &mu
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q8_0_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
     let nb_super = in_f / 256;
@@ -4000,7 +4000,7 @@ fn q8_0_decode(row: &[u8], nb_super: usize, dec: &mut rows::Q8_0Dec) {
 /// AVX2 must be available, and `dec` must hold whole super-blocks ([`rows::Q8_0Dec::nb`]).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q8_0_dec_avx2(dec: &rows::Q8_0Dec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -4034,7 +4034,7 @@ unsafe fn vec_dot_q8_0_dec_avx2(dec: &rows::Q8_0Dec, q8s: &[Q8], out: &mut [f32]
 /// AVX-512BW must be available, and `dec` must hold whole super-blocks.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q8_0_dec_avx512bw(dec: &rows::Q8_0Dec, q8s: &[Q8], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -4078,7 +4078,7 @@ unsafe fn vec_dot_q8_0_dec_avx512bw(dec: &rows::Q8_0Dec, q8s: &[Q8], out: &mut [
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q8_0_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8],
@@ -4102,7 +4102,7 @@ pub(crate) fn vec_dot_q8_0_batch<const CAP: bool>(
     vec_dot_q8_0_batch_scalar(row, q8s, in_f, out);
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q5k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
     let nb = in_f / 256;
@@ -4172,7 +4172,7 @@ fn vec_dot_q5k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q5k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -4259,7 +4259,7 @@ unsafe fn vec_dot_q5k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q5k_batch_avx512bw(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -4341,7 +4341,7 @@ unsafe fn vec_dot_q5k_batch_avx512bw(row: &[u8], q8s: &[Q8], in_f: usize, out: &
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q5k_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8],
@@ -4369,7 +4369,7 @@ pub(crate) fn vec_dot_q5k_batch<const CAP: bool>(
 /// `q2_flat[b*256 + is*16 + l]`, matching `q8b` layout) plus per-16 sub-block scale/min arrays,
 /// then run the integer dot against every one of the `m` Q8 activations. Bit-identical to
 /// `vec_dot_q2k_scalar` (same `is=0..16` accumulation order, same `sm` via `bsums16`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q2k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
     let nb = in_f / 256;
@@ -4434,7 +4434,7 @@ fn vec_dot_q2k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]
 /// epilogue matches scalar → bit-identical.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q2k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -4472,7 +4472,7 @@ unsafe fn vec_dot_q2k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 /// 16-elem dots. Bit-identical to the scalar path.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q2k_batch_avx512bw(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -4519,7 +4519,7 @@ unsafe fn vec_dot_q2k_batch_avx512bw(row: &[u8], q8s: &[Q8], in_f: usize, out: &
 /// the hadd/scale order is unchanged.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q2k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -4602,7 +4602,7 @@ fn q2k_decode_row(row: &[u8], nb: usize) -> (Vec<f32>, Vec<f32>, Vec<i32>, Vec<i
 /// Batch Q2_K dot: `out[r] = vec_dot_q2k(row, &q8s[r], in_f)` for all r, bit-identical to the
 /// single-token kernel. The weight row is decoded ONCE; per-token work is the integer dot only.
 /// Dispatches VNNI → avx512bw → avx2 → scalar.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q2k_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8],
@@ -4678,7 +4678,7 @@ fn q3k_decode_row(row: &[u8], nb: usize) -> (Vec<f32>, Vec<i32>, Vec<u8>) {
 /// `q3_flat[b*256 + is*16 + l]`, matching `q8b`) plus the per-16 signed scale array, then run the
 /// integer dot against every one of the `m` Q8 activations. Bit-identical to `vec_dot_q3k_scalar`
 /// (same `is=0..16` accumulation order, same `−4·bsum` correction via `q8.bsums16`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q3k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     let m = q8s.len();
     let nb = in_f / 256;
@@ -4745,7 +4745,7 @@ fn vec_dot_q3k_batch_scalar(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]
 /// signed-scale × `(iprod − 4·bsum16)` epilogue matches scalar → bit-identical.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q3k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -4781,7 +4781,7 @@ unsafe fn vec_dot_q3k_batch_avx2(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 /// 16-elem dots. Bit-identical to the scalar path.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q3k_batch_avx512bw(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -4823,7 +4823,7 @@ unsafe fn vec_dot_q3k_batch_avx512bw(row: &[u8], q8s: &[Q8], in_f: usize, out: &
 /// never saturate the i16 pairs either, so the i32 lanes hold the same per-4-byte-group sums.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q3k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let m = q8s.len();
@@ -4861,7 +4861,7 @@ unsafe fn vec_dot_q3k_batch_vnni(row: &[u8], q8s: &[Q8], in_f: usize, out: &mut 
 /// Batch Q3_K dot: `out[r] = vec_dot_q3k(row, &q8s[r], in_f)` for all r, bit-identical to the
 /// single-token kernel. The weight row is decoded ONCE; per-token work is the integer dot only.
 /// Dispatches VNNI → avx512bw → avx2 → scalar.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q3k_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8],
@@ -4902,7 +4902,7 @@ pub(crate) fn vec_dot_q3k_batch<const CAP: bool>(
 /// same two SEPARATE f32 adds per pair as the scalar oracle).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q8_0_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -4949,7 +4949,7 @@ unsafe fn vec_dot_q8_0_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q8_0_32_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -4984,7 +4984,7 @@ pub(crate) fn vec_dot_q8_0_32_batch<const CAP: bool>(
 
 /// Scalar fallback for `vec_dot_q8_0_32_batch`; also used on non-x86 targets, and the exactness
 /// oracle the SIMD kernels below are tested against.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q8_0_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     let nb = in_f / 32;
     let bpr = 34usize; // f16 d (2B) + 32 × i8 qs
@@ -5012,7 +5012,7 @@ fn vec_dot_q8_0_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mu
 /// of per-256-superblock (each native block carries its own `d_w`, and the activation's own `d[b]`).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q8_0_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -5044,7 +5044,7 @@ unsafe fn vec_dot_q8_0_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
 /// crate has seen (e.g. DiffusionGemma's 22), but an odd tail block is handled scalarly for safety.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q8_0_32_batch_avx512bw(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -5101,7 +5101,7 @@ unsafe fn vec_dot_q8_0_32_batch_avx512bw(row: &[u8], q8s: &[Q8x32], in_f: usize,
 /// Batched Q5_0 dot at native 32-block granularity: `y = d_w·(code−16)`, `code ∈ 0..31` (4 nibble
 /// bits from `qs` + 1 high bit from `qh`, per `dequant_block`'s Q5_0 case) — so
 /// `Σy·x = d_w·(Σcode·x − 16·Σx) ≈ d_w·d8·(Σcode·q8 − 16·bsum)`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q5_0_32_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -5129,7 +5129,7 @@ pub(crate) fn vec_dot_q5_0_32_batch<const CAP: bool>(
 /// bit-identical to the scalar oracles (same per-block f32 expression and order).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q32_batch8_ilv_vnni(
     rows: [&[u8]; 8],
     q8s: &[Q8x32],
@@ -5234,7 +5234,7 @@ unsafe fn vec_dot_q32_batch8_ilv_vnni(
 
 /// 8-row tile dispatcher for the native-32-block dots (Q8_0/Q5_0): the interleaved VNNI kernel
 /// on capable hardware, else 8x the per-row batch kernel.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q32_batch8<const CAP: bool>(
     rows: [&[u8]; 8],
     q8s: &[Q8x32],
@@ -5274,7 +5274,7 @@ pub(crate) fn vec_dot_q32_batch8<const CAP: bool>(
 /// `flat[b*32 + j]` = code j of block b (j 0..15 = lo nibbles, 16..31 = hi).
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[inline]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn q5_0_expand_codes(row: &[u8], nb: usize, dec: &mut rows::Q5_0Dec) {
     let bpr = 22usize;
     dec.codes.resize(nb * 32, 0);
@@ -5305,7 +5305,7 @@ fn q5_0_expand_codes(row: &[u8], nb: usize, dec: &mut rows::Q5_0Dec) {
 /// per-block f32 accumulation expression and order are unchanged).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q5_0_32_dec_avx2(dec: &rows::Q5_0Dec, q8s: &[Q8x32], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = dec.nb();
@@ -5335,7 +5335,7 @@ unsafe fn vec_dot_q5_0_32_dec_avx2(dec: &rows::Q5_0Dec, q8s: &[Q8x32], out: &mut
 /// bit-identity note; the two per-block f32 adds stay SEPARATE and in scalar order).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q5_0_32_dec_vnni(dec: &rows::Q5_0Dec, q8s: &[Q8x32], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = dec.nb();
@@ -5368,7 +5368,7 @@ unsafe fn vec_dot_q5_0_32_dec_vnni(dec: &rows::Q5_0Dec, q8s: &[Q8x32], out: &mut
 }
 
 /// Scalar oracle for `vec_dot_q5_0_32_batch` (also the non-x86 path).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q5_0_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     let nb = in_f / 32;
     let bpr = 22usize; // f16 d (2B) + u32 qh (4B) + 16 × packed-nibble qs
@@ -5401,7 +5401,7 @@ fn vec_dot_q5_0_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mu
 /// bits from `qs`, per `dequant_block`'s Q4_0 case) — so
 /// `Σy·x = d_w·(Σcode·x − 8·Σx) ≈ d_w·d8·(Σcode·q8 − 8·bsum)`. Q4_0 is [`vec_dot_q5_0_32_batch`]
 /// without the 5th (`qh`) bit and with offset 8 not 16; block stride is 18 bytes not 22.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q4_0_32_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -5432,7 +5432,7 @@ pub(crate) fn vec_dot_q4_0_32_batch<const CAP: bool>(
 /// 16..31 = hi).
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[inline]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn q4_0_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>) {
     let mut flat = vec![0u8; nb * 32];
     let mut d_arr = vec![0f32; nb];
@@ -5456,7 +5456,7 @@ fn q4_0_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>) {
 /// [`vec_dot_q5_0_32_dec_avx2`] with offset 8 instead of 16.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4_0_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -5482,7 +5482,7 @@ unsafe fn vec_dot_q4_0_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
 /// SEPARATE and in scalar order). Mirrors [`vec_dot_q5_0_32_dec_vnni`] with offset 8.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4_0_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -5516,7 +5516,7 @@ unsafe fn vec_dot_q4_0_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out
 }
 
 /// Scalar oracle for `vec_dot_q4_0_32_batch` (also the non-x86 path).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q4_0_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     let nb = in_f / 32;
     let bpr = 18usize; // f16 d (2B) + 16 × packed-nibble qs
@@ -5552,7 +5552,7 @@ fn vec_dot_q4_0_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mu
 /// multiple of `QK`: `Op::Linear` takes this kernel through `blk32_batch` only when it is. Block
 /// stride is `2 + QK / 4` bytes (`[f16 d][u8 qs[QK / 4]]`); code `j` is
 /// `(qs[j/4] >> ((j%4)*2)) & 3`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q2_0_batch<const CAP: bool, const QK: usize>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -5594,7 +5594,7 @@ const fn q2_0_block_bytes(qk: usize) -> usize {
 /// sub-blocks occupy flat elements `b*QK + 32·sub ..`). `code j = (qs[j/4] >> ((j%4)*2))&3`.
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[inline]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn q2_0_expand_codes<const QK: usize>(row: &[u8], nb: usize) -> (Vec<u8>, Vec<f32>) {
     let bpr = q2_0_block_bytes(QK);
     let mut flat = vec![0u8; nb * QK];
@@ -5618,7 +5618,7 @@ fn q2_0_expand_codes<const QK: usize>(row: &[u8], nb: usize) -> (Vec<u8>, Vec<f3
 /// [`vec_dot_q4_0_32_batch_avx2`] with offset 1 and `QK / 32` sub-blocks per block.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q2_0_batch_avx2<const QK: usize>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -5655,7 +5655,7 @@ unsafe fn vec_dot_q2_0_batch_avx2<const QK: usize>(
 /// [`vec_dot_q4_0_32_batch_vnni`].
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q2_0_batch_vnni<const QK: usize>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -5690,7 +5690,7 @@ unsafe fn vec_dot_q2_0_batch_vnni<const QK: usize>(
 
 /// Scalar oracle for `vec_dot_q2_0_batch` (also the non-x86 path). Per `QK`-weight block: `QK / 32`
 /// 32-element sub-blocks, each `d · q8.d[s] · (iprod_s − bsum[s])` with `iprod_s = Σ code·qa`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q2_0_batch_scalar<const QK: usize>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -5733,7 +5733,7 @@ fn vec_dot_q2_0_batch_scalar<const QK: usize>(
 /// `Σy·x = Σ(d_w·q4_i + m_w)·a_i = as·( d_w·Σ(q4_i·qa_i) + m_w·Σqa_i ) = as·( d_w·iprod + m_w·bsum )`.
 /// Block stride is 20 bytes (`[f16 d][f16 m][u8 qs[16]]`), not Q4_0's 18. Reuses the same `Q8x32`
 /// activation as Q4_0 unchanged; `iprod` is the identical `maddubs/dpbusd` unsigned·signed dot.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q4_1_32_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -5764,7 +5764,7 @@ pub(crate) fn vec_dot_q4_1_32_batch<const CAP: bool>(
 /// (j 0..15 = lo nibbles, 16..31 = hi).
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[inline]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn q4_1_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>, Vec<f32>) {
     let mut flat = vec![0u8; nb * 32];
     let mut d_arr = vec![0f32; nb];
@@ -5790,7 +5790,7 @@ fn q4_1_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>, V
 /// with `+m·bsum` in place of `−8·bsum`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4_1_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -5816,7 +5816,7 @@ unsafe fn vec_dot_q4_1_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
 /// SEPARATE and in scalar order). Mirrors [`vec_dot_q4_0_32_batch_vnni`] with the affine form.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q4_1_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -5850,7 +5850,7 @@ unsafe fn vec_dot_q4_1_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out
 }
 
 /// Scalar oracle for `vec_dot_q4_1_32_batch` (also the non-x86 path). Affine: `as·(d·iprod + m·bsum)`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q4_1_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     let nb = in_f / 32;
     let bpr = 20usize; // f16 d (2B) + f16 m (2B) + 16 × packed-nibble qs
@@ -5886,7 +5886,7 @@ fn vec_dot_q4_1_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mu
 /// Block stride is 24 bytes (`[f16 d][f16 m][u8 qh[4]][u8 qs[16]]`); the `qh` 5th-bit assembly is
 /// identical to [`vec_dot_q5_0_32_batch`] (per `dequant_block`'s Q5_1 case). Reuses the same `Q8x32`
 /// activation unchanged; `iprod` is the identical `maddubs/dpbusd` unsigned·signed dot.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_q5_1_32_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -5917,7 +5917,7 @@ pub(crate) fn vec_dot_q5_1_32_batch<const CAP: bool>(
 /// code j of block b (j 0..15 = lo nibbles + `xh0` high bit, 16..31 = hi nibbles + `xh1` high bit).
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[inline]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn q5_1_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>, Vec<f32>) {
     let mut flat = vec![0u8; nb * 32];
     let mut d_arr = vec![0f32; nb];
@@ -5946,7 +5946,7 @@ fn q5_1_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<u8>, Vec<f32>, V
 /// [`vec_dot_q5_0_32_dec_avx2`] with `+m·bsum` in place of `−16·bsum`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q5_1_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -5972,7 +5972,7 @@ unsafe fn vec_dot_q5_1_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
 /// SEPARATE and in scalar order). Mirrors [`vec_dot_q5_0_32_dec_vnni`] with the affine form.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_q5_1_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -6007,7 +6007,7 @@ unsafe fn vec_dot_q5_1_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out
 
 /// Scalar oracle for `vec_dot_q5_1_32_batch` (also the non-x86 path). Affine `as·(d·iprod + m·bsum)`
 /// with Q5_0's 5-bit (4 nibble + 1 high) code assembly.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_q5_1_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     let nb = in_f / 32;
     let bpr = 24usize; // f16 d (2B) + f16 m (2B) + u32 qh (4B) + 16 × packed-nibble qs
@@ -6045,7 +6045,7 @@ fn vec_dot_q5_1_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mu
 /// `[f16 d][u8 qs[16]]`, `Q8x32` activation). Per block `Σy·x = d·as·Σ(KV[code_i]·qa_i)`, where the
 /// codebook weight is signed i8 and the activation is int8 → Q8_0's `abs(w)`/`sign(w)·a` maddubs
 /// trick. No `bsum` term (no offset). Dispatches vnni → avx2 → scalar.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_iq4nl_32_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -6077,7 +6077,7 @@ pub(crate) fn vec_dot_iq4nl_32_batch<const CAP: bool>(
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[target_feature(enable = "avx2")]
 #[inline]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn iq4nl_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec<f32>) {
     use std::arch::x86_64::*;
     let mut flat = vec![0i8; nb * 32];
@@ -6108,7 +6108,7 @@ unsafe fn iq4nl_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
 /// per-block f32 accumulation `d·as·iprod` and order match the scalar oracle → bit-identical.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_iq4nl_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -6138,7 +6138,7 @@ unsafe fn vec_dot_iq4nl_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, ou
 /// in scalar order → bit-identical to the scalar oracle. Mirrors [`vec_dot_q4_0_32_batch_vnni`].
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_iq4nl_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -6189,7 +6189,7 @@ unsafe fn vec_dot_iq4nl_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, ou
 /// Scalar oracle for `vec_dot_iq4nl_32_batch` (also the non-x86 path). Signed codebook weight
 /// `KV[code]` × int8 activation, summed to an exact i32 `iprod` per 32-block, then ONE f32 multiply
 /// `d·as·iprod` per block (no offset/min term).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_iq4nl_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     let nb = in_f / 32;
     let bpr = 18usize; // f16 d (2B) + 16 × packed-nibble qs
@@ -6224,7 +6224,7 @@ fn vec_dot_iq4nl_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &m
 /// Everything else — the signed-i8 codebook × int8 activation reduction (`Q8x32`), the per-block
 /// `d·as·Σ(KV[code_i]·qa_i)` form, and the accumulation order — matches IQ4_NL. Dispatches vnni →
 /// avx2 → scalar.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_mxfp4_32_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -6256,7 +6256,7 @@ pub(crate) fn vec_dot_mxfp4_32_batch<const CAP: bool>(
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[target_feature(enable = "avx2")]
 #[inline]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn mxfp4_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec<f32>) {
     use std::arch::x86_64::*;
     let mut flat = vec![0i8; nb * 32];
@@ -6286,7 +6286,7 @@ unsafe fn mxfp4_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
 /// per-block `d·as·iprod` accumulation → bit-identical to the scalar oracle.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_mxfp4_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -6314,7 +6314,7 @@ unsafe fn vec_dot_mxfp4_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, ou
 /// `dpbusd`; the two per-block f32 adds stay SEPARATE and in scalar order → bit-identical.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_mxfp4_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 32;
@@ -6366,7 +6366,7 @@ unsafe fn vec_dot_mxfp4_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, ou
 /// [`vec_dot_iq4nl_32_batch_scalar`] with the 17-byte block (E8M0 scale byte at offset 0, `qs` at
 /// offset 1) and the [`KVALUES_MXFP4`] codebook. Signed codebook weight × int8 activation → exact
 /// i32 `iprod` per 32-block, then ONE f32 multiply `d·as·iprod` per block (no offset/min term).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_mxfp4_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     let nb = in_f / 32;
     let bpr = 17usize; // E8M0 e (1B) + 16 × packed-nibble qs
@@ -6406,7 +6406,7 @@ fn vec_dot_mxfp4_32_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &m
 /// (16 elems), with `t = 2b + s/2`: `Σ (KV[code]·d_s)·a = d_s · q8.d[t] · Σ(KV[code]·qa)` — a
 /// 16-element signed int dot, one f32 multiply, summed over the 4 sub-blocks (no offset/min term).
 /// `in_f` must be a multiple of 64. Dispatches vnni → avx2 → scalar.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn vec_dot_nvfp4_batch<const CAP: bool>(
     row: &[u8],
     q8s: &[Q8x32],
@@ -6441,7 +6441,7 @@ pub(crate) fn vec_dot_nvfp4_batch<const CAP: bool>(
 #[cfg(target_arch = "x86_64")] // only the x86 SIMD kernels call this — dead code on aarch64
 #[target_feature(enable = "avx2")]
 #[inline]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn nvfp4_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec<f32>) {
     use std::arch::x86_64::*;
     let mut flat = vec![0i8; nb * 64];
@@ -6475,7 +6475,7 @@ unsafe fn nvfp4_expand_codes(row: &[u8], nb: usize, bpr: usize) -> (Vec<i8>, Vec
 /// order 0,1,2,3).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_nvfp4_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 64;
@@ -6510,7 +6510,7 @@ unsafe fn vec_dot_nvfp4_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: 
 /// f32 adds in scalar order 0,1,2,3).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512bw,avx512vnni,avx512vl")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 unsafe fn vec_dot_nvfp4_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = in_f / 64;
@@ -6537,7 +6537,7 @@ unsafe fn vec_dot_nvfp4_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: 
 /// Scalar oracle for `vec_dot_nvfp4_batch` (also the non-x86 path). Per 64-weight block: four 16-
 /// element sub-blocks, each `d_s · q8.d[t] · iprod_s` with `t = 2b + s/2`, `iprod_s = Σ KV[code]·qa`
 /// (signed codebook weight × int8 activation). No offset/min term.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn vec_dot_nvfp4_batch_scalar(row: &[u8], q8s: &[Q8x32], in_f: usize, out: &mut [f32]) {
     let nb = in_f / 64;
     let bpr = 36usize; // 4 × UE4M3 sub-block scale + 32 × packed-nibble qs
@@ -6810,7 +6810,7 @@ unsafe fn widen8_f16c(b: &[u8; 16]) -> [f32; 8] {
 /// [`Dots::dot_f16`]'s definition. A build with F16C (`target-cpu=native` here) widens each chunk
 /// with one conversion; `half`'s per-element `to_f32` is not merged into one by the compiler, and
 /// made the native dot three times slower than the baseline build's FMA tier.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn dot_f16_scalar(w: &[u8], x: &[f32]) -> f32 {
     dot_f16_body!(w, x, widen8_f16)
 }
@@ -6878,7 +6878,7 @@ unsafe fn f16_from_f32_fma(dst: &mut [u16], src: &[f32]) {
 
 fma_twin! {
     /// [`Dots::dot_bf16`]'s definition.
-    #[cfg_attr(infr_profile, infr_prof::instrument)]
+    #[cfg_attr(feature = "profile", infr_prof::instrument)]
     fn dot_bf16_scalar / dot_bf16_fma (w: &[u8], x: &[f32]) -> f32 {
         let mut acc = [0f32; 8];
         let n = x.len();
@@ -6903,7 +6903,7 @@ fma_twin! {
 fma_twin! {
     /// [`Dots::dot`]'s definition.
     #[inline]
-    #[cfg_attr(infr_profile, infr_prof::instrument)]
+    #[cfg_attr(feature = "profile", infr_prof::instrument)]
     fn dot_scalar / dot_fma (a: &[f32], b: &[f32]) -> f32 {
         debug_assert_eq!(a.len(), b.len(), "dot: a and b must have equal length");
         let n = a.len().min(b.len());
@@ -6926,7 +6926,7 @@ fma_twin! {
 fma_twin! {
     /// [`Dots::dot_n`]'s definition.
     // per-call leaf, too small to probe (see docs/perf/playbook.md)
-    #[cfg_attr(infr_profile, infr_prof::skip)]
+    #[cfg_attr(feature = "profile", infr_prof::skip)]
     #[inline]
     fn dot_n_scalar / dot_n_fma <const N: usize> (a: &[f32], bs: [&[f32]; N]) -> [f32; N] {
         let n = a.len();
@@ -6958,7 +6958,7 @@ fma_twin! {
 fma_twin! {
     /// [`Dots::dot_mn`]'s definition.
     // per-call leaf, too small to probe (see docs/perf/playbook.md)
-    #[cfg_attr(infr_profile, infr_prof::skip)]
+    #[cfg_attr(feature = "profile", infr_prof::skip)]
     #[inline]
     fn dot_mn_scalar / dot_mn_fma <const M: usize, const N: usize> (
         a_s: [&[f32]; M],

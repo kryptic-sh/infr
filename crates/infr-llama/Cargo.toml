@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+# Host instrumentation: turns every `#[cfg_attr(feature = "profile", infr_prof::instrument)]` live
+# (`docs/perf/playbook.md`). Off by default: a normal build has no profiling code.
+profile = ["dep:infr-prof", "infr-core/profile", "infr-gguf/profile", "infr-cpu/profile", "infr-vulkan/profile"]
 # Compiles `infr_llama::mutation`: bugs a test plants in one loaded model's graph
 # (`SeamModel::plant`), so the GPU tolerance gate can be shown to fail on them
 # (`docs/gpu-tolerance.md`, "Mutations"). Off by default: a normal build has no trace of them.
@@ -15,7 +18,7 @@ repository.workspace = true
 mutations = []
 
 [dependencies]
-infr-prof.workspace = true
+infr-prof = { workspace = true, optional = true }
 infr-prof-rt.workspace = true
 infr-core.workspace = true
 infr-chat.workspace = true

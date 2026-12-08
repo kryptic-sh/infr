@@ -14,7 +14,7 @@ pub struct WeightFootprint {
     /// MoE expert weights (GGUF `*_exps` stacked tensors). 0 for dense models.
     pub expert: u64,
 }
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl WeightFootprint {
     /// All-resident footprint: dense + every expert kept in VRAM.
     pub fn total(&self) -> u64 {
@@ -37,7 +37,7 @@ impl WeightFootprint {
 /// Not priced: `wload` also widens a few tensors to f32 by NAME (an f16/bf16 `ssm_conv1d` or
 /// `shortconv.conv` kernel or `.bias`, deepseek2's quantised `attn_k_b`/`attn_v_b`), and those
 /// still count at their file size here — small tensors; see `docs/backlog.md` B193.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbytes: usize) -> u64 {
     if dtype == infr_core::DType::I2S {
         (numel * 2) as u64 // dequantized to f16
@@ -55,7 +55,7 @@ pub(crate) fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbyte
 /// embd) carried a phantom +1.6 GiB that alone pushed the dense placement into streaming a model
 /// whose weights fit resident. (The rare host-embed fallback paths keep the table off-VRAM, so
 /// counting it is the safe over-estimate direction there.)
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn weight_footprint(g: &Gguf) -> WeightFootprint {
     let mut dense = 0u64;
     let mut expert = 0u64;

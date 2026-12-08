@@ -82,7 +82,7 @@ use super::{
 /// the end, as U+FFFD, where a non-streamed reply wants it; these take no request to carry it, so
 /// a caller with one passes whether its request asked for the flush
 /// ([`RequestCtx::flushes_tail`](crate::sampling::RequestCtx::flushes_tail)).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_vulkan(
     model: &crate::SeamModel,
     head: &MtpHeadWeights,
@@ -107,7 +107,7 @@ pub fn generate_mtp_spec_vulkan(
 /// the backend itself — otherwise every call re-pays a full VkDevice + allocator + pipeline-cache
 /// init (issue: an `INFR_MTP=1` chat run used to construct TWO full Vulkan backends — one for
 /// `warmup()`, one for the first real turn — for exactly this reason).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_vulkan_timed(
     model: &crate::SeamModel,
     head: &MtpHeadWeights,
@@ -127,7 +127,7 @@ pub fn generate_mtp_spec_vulkan_timed(
 /// SESSION (KV cache state) by design — see this module's doc on "no cross-turn KV reuse" — that
 /// is an ordinary-sized allocation, not a VkDevice re-init, so sharing the backend loses nothing
 /// while dropping the redundant device construction.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_vulkan_timed_on(
     vk: &infr_vulkan::VulkanBackend,
     model: &crate::SeamModel,
@@ -177,7 +177,7 @@ pub fn generate_mtp_spec_vulkan_timed_on(
 /// Metal twin of [`generate_mtp_spec_vulkan_timed`] — the SAME draft-verify-catchup driver over
 /// the Apple-GPU trunk + head (raw native-dtype weight upload, `MtpHeadSession::new_metal`).
 #[cfg(target_os = "macos")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_metal_timed(
     model: &crate::SeamModel,
     head: &MtpHeadWeights,
@@ -223,7 +223,7 @@ pub fn generate_mtp_spec_metal_timed(
 /// CPU MTP driver — the exact-f32 reference (no GPU). Same draft-verify-catchup loop; used to
 /// establish the acceptance-rate oracle (a backend whose head numerics differ from the trunk's
 /// shows up as a lower alpha here vs on a GPU backend).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_cpu_timed(
     model: &crate::SeamModel,
     head: &MtpHeadWeights,
@@ -270,7 +270,7 @@ pub fn generate_mtp_spec_cpu_timed(
 
 /// Non-timed Metal MTP driver (drops the [`MtpTiming`]) — the `ChatModel::generate` entry.
 #[cfg(target_os = "macos")]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_metal(
     model: &crate::SeamModel,
     head: &MtpHeadWeights,

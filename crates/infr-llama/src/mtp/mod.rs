@@ -101,7 +101,7 @@ pub fn mtp_enabled() -> bool {
 /// `INFR_MTP=1` but MTP is parked it warns once and returns `false` (the head-bearing GGUF still
 /// runs — its `nextn` tensors are simply unused). Extracted because the Vulkan and Metal gates had
 /// drifted: one warned on the parked path, the other silently ignored the env var.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn should_use_mtp(cfg: &crate::Config, ec: &crate::EngineConfig) -> bool {
     // `spec.mtp` is the EXACT string "1" — `INFR_MTP=true` did nothing before and still
     // does nothing; the env layer owns that comparison now.
@@ -126,7 +126,7 @@ pub fn should_use_mtp(cfg: &crate::Config, ec: &crate::EngineConfig) -> bool {
 /// extra measurement at all, cheaper than `Config::from_gguf` (which validates every other field
 /// too) for a check this narrow. Callers must ALSO check [`mtp_enabled`] — while MTP is parked this
 /// stays truthful about the FILE (the head really is there), it just must not be acted on.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn has_mtp_head(path: &std::path::Path) -> bool {
     let Ok(g) = Gguf::open(path) else {
         return false;
@@ -138,12 +138,12 @@ pub fn has_mtp_head(path: &std::path::Path) -> bool {
         > 0
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn find<'a>(g: &'a Gguf, name: &str) -> Option<&'a TensorInfo> {
     g.tensors().iter().find(|t| t.name == name)
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn require(g: &Gguf, name: &str, want: &[usize]) -> Result<MtpTensor> {
     let t = find(g, name).ok_or_else(|| anyhow!("MTP head: missing tensor {name}"))?;
     if t.shape != want {
@@ -159,7 +159,7 @@ fn require(g: &Gguf, name: &str, want: &[usize]) -> Result<MtpTensor> {
 /// Like [`require`] but `None` (not an error) when the tensor is simply absent — the reference's
 /// fallback tensors (`nextn.embed_tokens`/`shared_head_head`/`shared_head_norm`). A PRESENT tensor
 /// with the wrong shape is still an error (a real corruption, not an intentional omission).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn optional(g: &Gguf, name: &str, want: &[usize]) -> Result<Option<MtpTensor>> {
     match find(g, name) {
         Some(t) if t.shape == want => Ok(Some(t.clone())),
@@ -175,7 +175,7 @@ fn optional(g: &Gguf, name: &str, want: &[usize]) -> Result<Option<MtpTensor>> {
 /// Locate + shape-check the qwen35 MTP head's tensors (see the module doc). Requires
 /// `cfg.n_layer_nextn == 1` (Phase 1's only supported case — `Config::from_gguf` already rejects
 /// anything else) and `cfg.qwen35`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
     if !cfg.qwen35 || cfg.n_layer_nextn != 1 {
         bail!(
@@ -237,7 +237,7 @@ type WBufs = (Vec<Box<dyn Buffer>>, Vec<(DType, usize)>);
 
 /// Resolve a fallback tensor from the MAIN model (the reference's `layer.nextn.X ? layer.nextn.X :
 /// model.Y` — `qwen35.cpp:624-638`) when the head's own `nextn.*` tensor is absent.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn main_output_norm(g: &Gguf, ne: usize) -> Result<MtpTensor> {
     require(g, "output_norm.weight", &[ne])
 }
@@ -245,7 +245,7 @@ fn main_output_norm(g: &Gguf, ne: usize) -> Result<MtpTensor> {
 /// The tied/untied lm_head fallback (`qwen35.cpp:636`'s `layer.nextn.shared_head_head ? ... :
 /// model.output`), mirroring `seam.rs`'s own tied-weight rule (`wload(&["output.weight"])`
 /// vs the `token_embd.weight` fallback right above it in that file).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn main_lm_head(g: &Gguf, ne: usize, vocab: usize) -> Result<MtpTensor> {
     if find(g, "output.weight").is_some() {
         require(g, "output.weight", &[ne, vocab])
@@ -257,7 +257,7 @@ fn main_lm_head(g: &Gguf, ne: usize, vocab: usize) -> Result<MtpTensor> {
 /// The main model's `token_embd.weight` fallback (`qwen35.cpp`'s `layer.nextn.embed_tokens ? ... :
 /// model.tok_embd`) for [`build_embed_chain_buf`]'s device-side table upload, when the head has no
 /// own `nextn.embed_tokens` — mirrors [`main_lm_head`]'s fallback shape.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn main_token_embd(g: &Gguf, ne: usize, vocab: usize) -> Result<MtpTensor> {
     require(g, "token_embd.weight", &[ne, vocab])
 }
@@ -266,7 +266,7 @@ fn main_token_embd(g: &Gguf, ne: usize, vocab: usize) -> Result<MtpTensor> {
 /// one — `None` when it doesn't (the shipped 4B GGUF: `docs/mtp.md`'s confirmed dump), in which
 /// case the caller passes the main model's already-dequantized `token_embd` straight to
 /// [`MtpHeadSession::new_cpu`]/[`MtpHeadSession::new_vulkan`] instead.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn resolve_own_embed_table(g: &Gguf, head: &MtpHeadWeights) -> Result<Option<Vec<f32>>> {
     match &head.embed_tokens {
         Some(t) => Ok(Some(crate::load_tensor_dequant(g, &t.name)?.0)),
@@ -281,7 +281,7 @@ pub fn resolve_own_embed_table(g: &Gguf, head: &MtpHeadWeights) -> Result<Option
 /// exactly like the trunk's do. Falls back to the main model's `output_norm`/tied lm_head for the
 /// two optional NextN tensors that are absent (`docs/mtp.md`'s confirmed dump — `shared_head_norm`
 /// IS present in the shipped 4B GGUF, so only the lm_head fallback fires there in practice).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn upload_mtp_head_bufs(
     be: &dyn Backend,
     bind_weight: &BindWeightFn,
@@ -341,7 +341,7 @@ fn upload_mtp_head_bufs(
 /// re-deriving a parallel dtype allowlist. Returns `(None, DType::F32)` when any gate fails —
 /// `MtpHeadSession::can_draft_chain` reflects the `None` and `draft_chain` refuses to run, falling
 /// back to the host-driven [`draft`] loop (Metal today: `argmax_prob == false`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn build_embed_chain_buf(
     be: &dyn Backend,
     bind_weight: &BindWeightFn,
@@ -444,7 +444,7 @@ struct MtpHandles {
 /// downloading a full vocab-wide row was pure waste. The retained ops (through the `WriteKv`s) are
 /// byte-identical to the `want_logits == true` build. `fuse_prob == true` forces logits on (the
 /// `Op::ArgmaxProb` reads them).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn build_mtp_graph(
     cfg: &crate::Config,
     wspecs: &[(DType, usize)],
@@ -912,7 +912,7 @@ struct MtpChainHandles {
 /// reusing one scratch id across `n_steps` sequential step-bodies is exactly as safe as reusing it
 /// across the ops WITHIN one step already is today. Per-step tensors that must NOT be shared
 /// (`e_raw_s`/`logits_s`/`h_mtp_s`/`id_s`/its prob scratch) get a fresh id every step instead.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[allow(clippy::too_many_arguments)]
 fn build_mtp_draft_chain_graph(
     cfg: &crate::Config,
@@ -1385,7 +1385,7 @@ pub struct MtpHeadSession<'a> {
     exec_secs: f64,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> MtpHeadSession<'a> {
     /// Construct over the CPU reference backend (zero-copy mmap weight upload — mirrors
     /// `seam/model.rs`'s `DiffusionGemmaCpuSession` closures).
@@ -1945,7 +1945,7 @@ pub const DEFAULT_P_MIN: f32 = 0.0;
 /// overwrite semantics a re-draft relies on. Runs the KV-only forward (`want_logits == false`,
 /// AUDIT #2): only the `WriteKv` ops matter here, so the lm_head `[rows*vocab]` GEMM + its readback
 /// are omitted — catch_up discarded that logits row every call.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn catch_up(
     sess: &mut MtpHeadSession,
     tokens: &[u32],
@@ -1969,7 +1969,7 @@ pub fn catch_up(
 /// `data[0]`). Returns `(token, top1_prob)` pairs so a caller can inspect confidence without a
 /// second pass; re-drafting from the same `n_past` OVERWRITES the head's KV at those positions
 /// (`forward`'s doc) — the caller doesn't need to reset anything first.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn draft(
     sess: &mut MtpHeadSession,
     id_last: u32,
@@ -2014,7 +2014,7 @@ type TruncDist = Vec<(u32, f32)>;
 /// `rng` stream. Returns `(id, q_i)` pairs — the drafted id AND its full truncated proposal
 /// distribution `q_i`, since the caller's accept rule needs `q_i(x)` for arbitrary `x` (the
 /// residual-resample case), not just the drafted token's own probability.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn draft_stochastic(
     sess: &mut MtpHeadSession,
     id_last: u32,
@@ -2043,7 +2043,7 @@ fn draft_stochastic(
 /// candidate's OWN probability mass is needed (not the runner-up ids a real top-k sampler would
 /// keep), argmax + `1/Σexp(logit - max)` is exactly `softmax(logits)[argmax]` without materializing
 /// the full distribution.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn top1_softmax(logits: &[f32]) -> (u32, f32) {
     let (mut amax, mut m) = (0usize, f32::NEG_INFINITY);
     for (i, &v) in logits.iter().enumerate() {
@@ -2084,7 +2084,7 @@ pub const DEFAULT_N_MAX: usize = 6;
 /// empty) and THIS function does the exact host argmax per row — either way the caller sees the
 /// same `[m]` id vector, bit-identical (both paths argmax the same f32 logits with strict-`>`
 /// lowest-index tie-break).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn run_verify(
     be: &dyn Backend,
     bind: &BindWeightFn,
@@ -2147,7 +2147,7 @@ fn run_verify(
 /// download every verify cycle instead of `m*4` bytes — the perf tradeoff noted on
 /// [`generate_mtp_spec_core`]'s doc. Returns `(logits [m*vocab], h [m*n_embd])`.
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn run_verify_full(
     be: &dyn Backend,
     bind: &BindWeightFn,
@@ -2206,7 +2206,7 @@ fn run_verify_full(
 /// this fn's single-row path, occasionally flipping a greedy token). Returns `(id, logits or
 /// empty, h[ne])` — `logits` is only populated when `want_logits` (the stochastic flavor).
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn run_prime_last(
     be: &dyn Backend,
     bind: &BindWeightFn,
@@ -2268,7 +2268,7 @@ pub struct MtpTiming {
     pub total_accepted: usize,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl MtpTiming {
     /// Fold another run's counters in (bench averages several reps — see `infr-cli`'s
     /// `bench_mtp_tg`).
@@ -2344,7 +2344,7 @@ enum LeadingPred {
 
 /// Greedy argmax over one `[vocab]` logits row (unlike [`top1_softmax`], no probability needed —
 /// `spec_accept`/the verify-round check only reads the winning id).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn argmax_row(row: &[f32]) -> u32 {
     let mut bi = 0usize;
     let mut bv = f32::NEG_INFINITY;
@@ -2376,7 +2376,7 @@ fn argmax_row(row: &[f32]) -> u32 {
 /// just an argmax id — so it downloads the full `[vocab]` logits row on every draft step AND every
 /// verify row instead of 4 bytes each. Correctness over speed: the greedy path stays the fast one.
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn generate_mtp_spec_core(
     be: &dyn Backend,
     bind: &BindWeightFn,

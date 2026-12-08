@@ -204,7 +204,7 @@ impl Bank<'_> {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl std::ops::Deref for CpuRead<'_> {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
@@ -233,7 +233,7 @@ fn lock_bytes(m: &Mutex<Vec<u8>>) -> std::sync::MutexGuard<'_, Vec<u8>> {
     })
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl CpuBuffer {
     /// A writable buffer over `bytes` (KV, recurrent state, per-step IO).
     fn owned_buf(bytes: Vec<u8>) -> Self {
@@ -282,7 +282,7 @@ impl CpuBuffer {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Buffer for CpuBuffer {
     fn len_bytes(&self) -> usize {
         match &self.store {
@@ -385,7 +385,7 @@ impl Default for CpuBackend {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl CpuBackend {
     /// A backend on the shipped configuration, with the environment folded in (see the `cfg`
     /// field). Prefer [`Self::new_with`] when you have a `Config`; nothing in this repo calls this.
@@ -1093,7 +1093,7 @@ impl CpuBackend {
 
 /// Reinterpret raw buffer bytes as `f32` values per `dtype` (dequantizing quant/f16/bf16, widening
 /// integer position tensors). The universal "read a tensor's value on the host".
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Vec<f32> {
     // Decoded per element, never cast: a weight slice of the GGUF mapping is only as aligned as the
     // file's `general.alignment`, which may be below 4.
@@ -1220,7 +1220,7 @@ fn borrow_two_mut<T>(v: &mut [T], a: usize, b: usize) -> (&T, &mut T) {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 /// Whether this CPU takes the fused Q4_K expert path whose packs fill the repack cache
 /// (`kernels.cpu.repack_mb`): the VNNI GEMM, which needs the AVX-512 VNNI tier (under the
 /// `kernels.cpu.max_tier` ceiling the backends built so far set). A model with a fused Q4_K
@@ -1276,7 +1276,7 @@ fn refuse_relock(op: &str, held: (&str, &dyn Buffer), others: &[(&str, Option<&d
 /// use — never the whole `max_ctx`-row allocation, which at DeepSeek's 576-wide latent is most of
 /// the cost of a decode step. Every dtype `WriteKv` can produce is covered; anything else is read
 /// as plain f32.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn dequant_cache_prefix(b: &[u8], dtype: DType, need: usize) -> Vec<f32> {
     match dtype {
         DType::F16 => bytemuck::cast_slice::<u8, u16>(b)[..need]
@@ -1296,7 +1296,7 @@ pub(crate) fn dequant_cache_prefix(b: &[u8], dtype: DType, need: usize) -> Vec<f
 }
 
 /// Dequantize the first `need` elements of a Q8_0-block buffer (34 B / 32 elems, y = d*q).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn dequant_prefix_q8_0(bytes: &[u8], need: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(need);
     for b in 0..need.div_ceil(32) {
@@ -1349,7 +1349,7 @@ fn hyper_check_hc(hc: usize, what: &str) {
 ///
 /// Named for the axis each normalisation REDUCES over, which is the opposite of what llama.cpp's
 /// `norm_cols`/`norm_rows` lambdas are called there.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn hyper_sinkhorn(m: &mut [f32], hc: usize, eps: f32, n_iter: u32) {
     // Softmax over dst — a contiguous run of `hc` per src column — then the post-softmax eps.
     for src in 0..hc {
@@ -1398,7 +1398,7 @@ pub(crate) fn hyper_sinkhorn(m: &mut [f32], hc: usize, eps: f32, n_iter: u32) {
 /// the host `sample_logits` (top-k select desc, softmax(temp), nucleus, CDF walk) with the uniform
 /// draw `uu` factored out. `top_k == 0` is the "disable top-k" sentinel → NO truncation (`k == len`);
 /// any `top_k >= 1` truncates to `min(top_k, len)`. Returns the sampled token index.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn sample_token(logits: &[f32], uu: f32, top_k: usize, temp: f32, top_p: f32) -> u32 {
     // top_k == 0 disables truncation; otherwise cap at the vocab length. Guarding here keeps the
     // `select_nth_unstable_by(k - 1)` below from underflowing when top_k == 0 (k would be 0).
@@ -1451,7 +1451,7 @@ pub(crate) fn sample_token(logits: &[f32], uu: f32, top_k: usize, temp: f32, top
     tok
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Backend for CpuBackend {
     fn name(&self) -> &str {
         "cpu"
@@ -1586,7 +1586,7 @@ impl Backend for CpuBackend {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl CpuBackend {
     /// The graph interpreter, compiled once per `CAP` (`crate::simd`): every SIMD dispatch in it
     /// takes `::<CAP>`, so the uncapped compilation decides the kernel tier from the CPU's

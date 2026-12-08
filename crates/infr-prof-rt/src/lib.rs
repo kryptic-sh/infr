@@ -1,4 +1,4 @@
-//! Runtime for the `INFR_PROFILE=1` build-time instrumentation (see `infr-prof` and
+//! Runtime for the `profile` feature's build-time instrumentation (see `infr-prof` and
 //! docs/perf/playbook.md § "Build-time auto-instrumentation").
 //!
 //! `#[infr_prof::instrument]` rewrites every `fn` it covers to open a [`Site`]-keyed span at
@@ -16,15 +16,15 @@
 //! and average self per call.
 //!
 //! This crate compiles to dead code in default builds — nothing calls it unless a crate was
-//! built with the `infr_profile` cfg (emitted by build.rs when `INFR_PROFILE=1`).
+//! built with the `profile` cargo feature.
 //!
 //! It ALSO hosts the process-wide **per-op device aggregate** ([`gpu_add`] / [`gpu_reset`]): every
 //! backend's per-op profiler folds its per-forward/per-submit rows in here through the shared
 //! reporter (`infr_core::prof::OpProf`), and the exit report prints them as a separate device
 //! section (and a `"gpu"` array in the `INFR_PROF_OUT` JSON). This path is runtime-gated
-//! (`INFR_PROF_OPS` / `INFR_PROF_OPS`, via `prof.per_op()`), not build-gated — in a default build with
-//! the knob set, the exit report contains only the device section; in an `INFR_PROFILE=1` build it
-//! merges with the host function table in one report.
+//! (`INFR_PROF_OPS` / `INFR_PROF_OPS`, via `prof.per_op()`), not build-gated — in a default build
+//! with the knob set, the exit report contains only the device section; in a
+//! `--features profile` build it merges with the host function table in one report.
 //!
 //! Vulkan fed this alone until U3. metal and the cpu backend each accumulated and printed
 //! their own totals and appeared nowhere in the exit report or the JSON — so "correlate the host
@@ -463,7 +463,7 @@ fn fmt_ns(ns: u64) -> String {
 
 /// Print the merged profile to stderr and, if `INFR_PROF_OUT` is set, write the full table
 /// as JSON to that path. Two sections, each printed only when it has data: the host function
-/// table (build-time instrumentation, `INFR_PROFILE=1` builds) and the GPU op aggregate
+/// table (build-time instrumentation, `--features profile` builds) and the GPU op aggregate
 /// (runtime `INFR_PROF_OPS` timestamps fed via [`gpu_add`]). Once profiling was asked for
 /// ([`arm_device_report`]), one more line says why the device section is empty, or how many
 /// replayed forwards it is missing; the JSON carries that count as `untimed_replays`. Runs
@@ -485,11 +485,11 @@ pub fn report() {
     gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
     let untimed = untimed_replays();
     let armed = DEVICE_REPORT_ARMED.load(Relaxed);
-    // This is the `INFR_PROFILE` / `INFR_PROF_OPS` REPORT the user asked for by setting the env
-    // var, and it runs from a C `atexit` hook (see `report_at_exit`). Two reasons it must not go
-    // through `tracing`: a per-line level/target prefix would destroy the column alignment the
-    // table IS, and at `atexit` the CLI's subscriber guard may already be gone. A failed write to
-    // stderr has nowhere to be reported, so the JSON below is still written.
+    // This is the REPORT the user asked for by building with the `profile` feature or setting
+    // `INFR_PROF_OPS`, and it runs from a C `atexit` hook (see `report_at_exit`). Two reasons it
+    // must not go through `tracing`: a per-line level/target prefix would destroy the column
+    // alignment the table IS, and at `atexit` the CLI's subscriber guard may already be gone. A
+    // failed write to stderr has nowhere to be reported, so the JSON below is still written.
     let printed = write_report(
         &mut std::io::stderr().lock(),
         &rows,
@@ -536,7 +536,7 @@ fn write_report(
         writeln!(out)?;
         writeln!(
             out,
-            "== INFR_PROFILE report: {} sites, {} threads, wall {} (since first instrumented call), accounted self {} ==",
+            "== profile report: {} sites, {} threads, wall {} (since first instrumented call), accounted self {} ==",
             rows.len(),
             n_threads,
             fmt_ns(wall_ns),

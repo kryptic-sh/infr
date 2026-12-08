@@ -20,7 +20,7 @@ enum DiffusionSess {
     Metal(Box<crate::seam::model::DiffusionGemmaMetalSession>),
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl crate::diffusion::DiffusionSession for DiffusionSess {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
         match self {
@@ -92,7 +92,7 @@ pub struct DiffusionGemmaChat {
     max_ctx: usize,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionGemmaChat {
     /// Production Vulkan session.
     pub fn new(model: SeamModel) -> Self {
@@ -126,7 +126,7 @@ impl DiffusionGemmaChat {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionGemmaChat {
     /// The turn plan for `prompt` tokens and a reply budget of `max_new` (see [`plan_turn`]):
     /// the session the turn needs and the budget the room left allows.
@@ -173,7 +173,7 @@ impl DiffusionGemmaChat {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ChatModel for DiffusionGemmaChat {
     fn render_model(&self) -> &SeamModel {
         &self.model
@@ -257,7 +257,7 @@ impl ChatModel for DiffusionGemmaChat {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionGemmaChat {
     /// Shared body of [`ChatModel::generate`]/[`ChatModel::generate_with_step_hook`] — `on_step:
     /// None` (the plain `generate` path) is byte-identical to the pre-hook implementation: the

@@ -1,7 +1,7 @@
 //! `#[infr_prof::instrument]` — build-time profiling injection (see docs/perf/playbook.md).
 //!
-//! Applied (always behind `#[cfg_attr(infr_profile, ...)]`) to a `fn`, an `impl` block, or an
-//! inline `mod`, it rewrites EVERY function inside to open an `infr_prof_rt` span on entry and
+//! Applied (always behind `#[cfg_attr(feature = "profile", ...)]`) to a `fn`, an `impl` block, or
+//! an inline `mod`, it rewrites EVERY function inside to open an `infr_prof_rt` span on entry and
 //! close it via RAII on any exit path. Coverage is therefore per-item: annotate an impl block
 //! once and every method in it — including ones added later — is profiled for free.
 //!
@@ -10,7 +10,7 @@
 //!   `#[naked]` fns (no prologue allowed), `#[test]`/`#[bench]` fns
 //! - `#[inline]`/`#[inline(always)]` fns — declaring a fn inline asserts it is smaller than
 //!   the ~50ns probe pair, so probing it would only measure the probe
-//! - fns carrying `#[infr_prof::skip]` (or `#[cfg_attr(infr_profile, infr_prof::skip)]`) —
+//! - fns carrying `#[infr_prof::skip]` (or `#[cfg_attr(feature = "profile", infr_prof::skip)]`) —
 //!   explicit opt-out for measured-too-hot functions
 //! - closures (only `fn` items are touched) and macro invocations inside items
 //!
@@ -111,7 +111,7 @@ fn should_skip(attrs: &[Attribute], sig: &Signature) -> bool {
         // Any #[inline] fn is treated as a sub-probe-cost leaf: the author already declared it
         // small enough to inline, so a ~50ns enter/exit pair would dominate it (measured:
         // hadd_i32_xmm at 1.7e9 calls/decode-run). Un-inline'd hot leaves opt out explicitly
-        // with #[cfg_attr(infr_profile, infr_prof::skip)].
+        // with #[cfg_attr(feature = "profile", infr_prof::skip)].
         if path.is_ident("inline") {
             return true;
         }
@@ -213,7 +213,7 @@ mod tests {
         // Real opt-outs: the attribute PATH is infr_prof::skip (direct or via cfg_attr).
         assert!(is_skip_attr(&fn_attr("#[infr_prof::skip]")));
         assert!(is_skip_attr(&fn_attr(
-            "#[cfg_attr(infr_profile, infr_prof::skip)]"
+            "#[cfg_attr(feature = \"profile\", infr_prof::skip)]"
         )));
         // A doc comment merely mentioning the words is NOT an opt-out.
         assert!(!is_skip_attr(&fn_attr(

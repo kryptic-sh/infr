@@ -76,7 +76,7 @@ pub(crate) struct PerLayerEmbd {
     pub(crate) tok_embd_row_bytes: usize,        // bytes per token row (npl*n_layer elements)
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerLayerEmbd>> {
     if cfg.n_embd_per_layer == 0 {
         return Ok(None);
@@ -241,7 +241,7 @@ impl StreamDecode for Tokenizer {
 /// UTF-8-safe incremental detokenizer for streaming: appends `id` to `acc` and emits the text it
 /// completes — holding back a trailing `�` (a multi-byte char split across tokens) until it
 /// completes. Mirrors the GPU path's streamer.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn stream_token(
     tokenizer: &impl StreamDecode,
     acc: &mut Vec<u32>,
@@ -258,7 +258,7 @@ pub(crate) fn stream_token(
 /// use this so the new ids are decoded ONCE per span instead of once per id. Same UTF-8 holdback
 /// semantics and same emitted bytes as feeding the ids through [`stream_token`] one at a time —
 /// only the number of `decode` calls (and `on_piece` chunk boundaries) differs.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn stream_tokens(
     tokenizer: &impl StreamDecode,
     acc: &mut Vec<u32>,
@@ -309,7 +309,7 @@ pub(crate) fn tail_flush(req: Option<&crate::sampling::RequestCtx>) -> bool {
 ///
 /// Only `acc[at.prefix..]` is decoded, never the whole accumulator. Re-decoding everything per
 /// token made a reply's detokenization quadratic in its length, paid while the GPU waits.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn emit_decoded_suffix(
     tokenizer: &impl StreamDecode,
     acc: &[u32],
@@ -350,7 +350,7 @@ fn emit_decoded_suffix(
 /// recorder ANDs into its `INFR_PROF_OPS` check) rather than mutating the `INFR_PROF_OPS` env var —
 /// mutating the env table around a rayon-parallel forward is a data race, and `set_var` is
 /// `unsafe` under edition 2024.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn with_profiling_suppressed<T>(f: impl FnOnce() -> T) -> T {
     let prev = infr_prof_rt::set_profiling_suppressed(true);
     let r = f();
@@ -363,7 +363,7 @@ pub(crate) fn with_profiling_suppressed<T>(f: impl FnOnce() -> T) -> T {
 // only models that ship a `tokenizer.chat_template`, so a missing/broken template is a hard error.
 
 /// The error surfaced when a GGUF has no usable chat template (none embedded, or it failed to render).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn no_template_err() -> anyhow::Error {
     anyhow!(
         "model GGUF has no usable chat template (no `tokenizer.chat_template`, or it failed to \
@@ -376,7 +376,7 @@ pub(crate) fn no_template_err() -> anyhow::Error {
 /// unit tests; `None` → the test self-skips. We use the shared HF cache everywhere now (no bespoke
 /// local model dir).
 #[cfg(test)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn test_qwen3_06b() -> Option<std::path::PathBuf> {
     if let Ok(p) = std::env::var("INFR_TEST_MODEL") {
         return Some(std::path::PathBuf::from(p));
@@ -453,7 +453,7 @@ const UNTYPED_EOG_TOKEN_TEXTS: &[&str] = &["<|im_end|>", "<|endoftext|>", "<|eot
 /// Append the end-of-generation ids to `cfg.eos_ids` so generation stops on any of them, not just
 /// the GGUF `eos`: the GGUF's own `eot` / `eom` ids, and the [`EOG_TOKEN_TEXTS`] entries the
 /// vocabulary has as control tokens.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn add_chat_eos(cfg: &mut Config, tokenizer: &Tokenizer, md: &infr_core::Metadata) {
     for id in eog_ids(tokenizer, md, cfg.vocab) {
         if !cfg.eos_ids.contains(&id) {
@@ -517,14 +517,14 @@ fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) -> Vec
     ids
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn meta_u64(g: &Gguf, key: &str) -> Option<u64> {
     g.metadata().u64(key)
 }
 
 /// Float metadata lookup (diffusion-gemma's `eb_*` sampler params are stored as GGUF strings —
 /// same KV store, no typed float accessor on `Metadata` — so parse through `as_f64`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn meta_f64(g: &Gguf, key: &str) -> Option<f64> {
     g.metadata().get(key).and_then(|v| v.as_f64())
 }

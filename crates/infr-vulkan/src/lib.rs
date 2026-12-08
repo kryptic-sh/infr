@@ -357,7 +357,7 @@ fn snapshot_positions(snap: &[DeviceId], ids: &[DeviceId]) -> Vec<(usize, usize)
 /// else — the message is built in the failure branch only (`ok_or_else`), never formatted eagerly.
 /// `&dyn Buffer` exposes no type name, so the error reports what it CAN see (the logical extent and
 /// whether the buffer carries a device address) plus the impls it plausibly was.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn as_vk_buf(b: &dyn Buffer) -> Result<&VkBuffer> {
     b.as_any().downcast_ref::<VkBuffer>().ok_or_else(|| {
         be(format!(
@@ -927,7 +927,7 @@ struct VulkanShared {
     gpu_wait: gpu_wait::GpuWait,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanShared {
     /// Wait for every in-flight staging copy and tear the ring down. Called when the weight-load
     /// scope ends, so all weights are fully resident before any forward is recorded — this is the
@@ -1006,7 +1006,7 @@ impl VulkanShared {
 unsafe impl Send for VulkanShared {}
 unsafe impl Sync for VulkanShared {}
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanShared {
     /// Debounced disk save of the pipeline cache — call after a NEW pipeline lands so long-lived
     /// processes (serve) persist without waiting for a clean Drop.
@@ -1040,7 +1040,7 @@ impl VulkanShared {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Drop for VulkanShared {
     fn drop(&mut self) {
         // Also the pipeline cache's TRIPWIRE verdict (see `pcache.rs`): a lost device, or work
@@ -1181,7 +1181,7 @@ struct VkBuffer {
     act_bytes: u64,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VkBuffer {
     /// This buffer as the precision log keys it: its handle and the offset a dispatch binds it at
     /// (`Recorder::vkb`'s: the sub-tensor's offset for a resident-BDA weight, else 0).
@@ -1223,7 +1223,7 @@ impl VkBuffer {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Drop for VkBuffer {
     fn drop(&mut self) {
         // A later buffer may reuse the handle: it must not inherit this one's last rounding.
@@ -1309,7 +1309,7 @@ impl Drop for VkBuffer {
 unsafe impl Send for VkBuffer {}
 unsafe impl Sync for VkBuffer {}
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Buffer for VkBuffer {
     fn len_bytes(&self) -> usize {
         self.size
@@ -2623,7 +2623,7 @@ pub struct WeightProgress {
     vram_log: bool,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Drop for WeightProgress {
     fn drop(&mut self) {
         // Drain the staging ring FIRST: its copies may still be in flight (we fence per slot
@@ -3031,7 +3031,7 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
     /// The limits every kernel is built against and every wide-vs-narrow kernel choice consults.
     pub(crate) fn kernel_limits(&self) -> caps::KernelLimits {
@@ -7085,7 +7085,7 @@ impl VulkanBackend {
 
 // ── Backend impl ──────────────────────────────────────────────────────────────
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Backend for VulkanBackend {
     fn name(&self) -> &str {
         "vulkan"

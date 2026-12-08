@@ -31,7 +31,7 @@ pub(crate) struct VkDecodePlan {
     replay: Mutex<Option<DecodeReplay>>,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VkDecodePlan {
     fn boxed(be_: &VulkanBackend, graph: &Graph) -> Box<dyn Plan> {
         Box::new(VkDecodePlan {
@@ -42,7 +42,7 @@ impl VkDecodePlan {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Plan for VkDecodePlan {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -95,7 +95,7 @@ struct DecodeReplay {
     _transient: Vec<Box<dyn Buffer>>,
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan>> {
     // Eligibility (record-once replay vs per-execute static recording) is a pure function of the
     // graph shape and the backend's `kernels.vulkan.no_replay`, so decide it here, once. `execute`
@@ -110,28 +110,28 @@ pub(crate) fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan
 /// else (prefill batches, dequant-prepass KV dtypes, f32 in-place Rope) falls back to the static
 /// per-execute path.
 /// Standard-GGUF-block low-bit KV quants that ride the dequant→f16 prepass path (not native reads).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn is_kv_quant(dt: infr_core::DType) -> bool {
     use infr_core::DType::*;
     matches!(dt, Q4_0 | Q4_1 | Q5_0 | Q5_1 | Iq4Nl)
 }
 
 /// Dense non-f16 KV caches (f32/bf16): stored via a cast-store, read via a cast→f16 prepass.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn is_kv_dense_alt(dt: infr_core::DType) -> bool {
     use infr_core::DType::*;
     matches!(dt, F32 | Bf16)
 }
 
 /// TurboQuant KV caches (WHT-rotated): quantizing WriteKv + dequant→f16 prepass.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn is_turbo(dt: infr_core::DType) -> bool {
     use infr_core::DType::*;
     matches!(dt, Turbo2 | Turbo3 | Turbo4)
 }
 
 /// Any KV cache dtype that rides the dequant/cast → f16 prepass (not f16 or native-Q8).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn is_kv_prepass(dt: infr_core::DType) -> bool {
     is_kv_quant(dt) || is_kv_dense_alt(dt) || is_turbo(dt)
 }
@@ -141,7 +141,7 @@ fn is_kv_prepass(dt: infr_core::DType) -> bool {
 /// `attn_partial_ml_kernel`) — so decode reads the compact cache directly instead of a dequant→f16
 /// prepass. A strict subset of the `is_kv_quant` prepass set: exactly the formats with an inline
 /// decoder. iq4_nl (codebook gather, awkward to coalesce), bf16/f32/turbo keep the prepass.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn is_kv_inline_decode(dt: infr_core::DType) -> bool {
     use infr_core::DType::*;
     matches!(dt, Q4_0 | Q4_1 | Q5_0 | Q5_1)
@@ -176,12 +176,12 @@ fn is_kv_inline_decode(dt: infr_core::DType) -> bool {
 /// isn't just slow, it trips the amdgpu ring watchdog and device-losts the whole process
 /// (reproduced: `INFR_MOE_SMALL_M=100000` on a 1024-row chunk hangs the GPU; see `runner.rs`'s
 /// UBATCH doc for the same failure class with an unchunked prefill). A value past 64 is refused.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn moe_small_m_threshold(be_: &VulkanBackend) -> usize {
     be_.tuning().moe_small_m
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn decode_eligible(be_: &VulkanBackend, graph: &Graph) -> bool {
     decode_refusal(be_, graph).is_none()
 }
@@ -271,7 +271,7 @@ impl std::fmt::Display for DecodeRefusal {
 }
 
 /// Why [`decode_eligible`] refuses `graph`, or `None` when it replays.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn decode_refusal(be_: &VulkanBackend, graph: &Graph) -> Option<DecodeRefusal> {
     // `kernels.vulkan.no_replay` (`INFR_SEAM_NO_REPLAY`) forces the static per-execute path
     // (INFR_PROF_OPS timestamps work there; the replay path can't report them). ONE field read
@@ -453,7 +453,7 @@ fn graph_decode_refusal(graph: &Graph) -> Option<DecodeRefusal> {
 /// straight from the mapping — zero submit/sync. (The generic `download` on a CpuToGpu buffer would
 /// allocate a staging buffer + one_shot copy + `queue_wait_idle` EVERY token; on the hot decode loop
 /// that per-token full sync is the dominant residual cost.) Falls back to `download` if unmapped.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn read_pos0(be_: &VulkanBackend, buf: &dyn Buffer) -> Result<u32> {
     if let Some(vb) = buf.as_any().downcast_ref::<crate::VkBuffer>() {
         if let Some(ptr) = vb.mapped_ptr() {
@@ -557,7 +557,7 @@ fn bindings_unchanged(replay: &DecodeReplay, bindings: &Bindings) -> bool {
 ///
 /// `aliases` is `None` on every run that never promotes a layer, which is the whole hot path's
 /// cost here: one `None` branch per resolved tensor, no lock and no allocation.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn resolve<'a>(
     scratch: &'a [Option<Box<dyn Buffer>>],
     bindings: &'a Bindings,
@@ -585,7 +585,7 @@ fn resolve<'a>(
 /// [`alloc_scratch`]'s result: the per-tensor `Internal` scratch, indexed by `TensorId`.
 type ScratchSet = Vec<Option<Box<dyn Buffer>>>;
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn alloc_scratch(be_: &VulkanBackend, graph: &Graph) -> Result<ScratchSet> {
     let mut scratch: Vec<Option<Box<dyn Buffer>>> =
         (0..graph.tensors.len()).map(|_| None).collect();
@@ -1084,7 +1084,7 @@ fn mmv_mw_choice(
 
 /// Get-or-alloc the pool buffer for (tag, bytes); returns the map key so callers can hold several
 /// pool buffers at once via immutable indexing (`pool[&k].as_ref()`).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn pooled(
     pool: &mut ScratchPool,
     be_: &VulkanBackend,
@@ -1133,7 +1133,7 @@ impl SmB {
 /// doc for the per-buffer argument), or a fresh calloc-contract `Backend::alloc` when `no_pool`
 /// (the `INFR_NO_MOE_SM_POOL=1` A/B escape — each device-local zero-fill costs a one-shot submit +
 /// queue_wait_idle, the exact per-layer overhead pooling kills).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn sm_buf(
     pool: &mut ScratchPool,
     be_: &VulkanBackend,
@@ -1682,7 +1682,7 @@ fn may_be_ring_cache(graph: &Graph, cache: TensorId) -> bool {
 /// Lower ONE graph op into the recorder. Shared by the static (`execute_static`) and record-once
 /// (`record_decode_replay`) paths — only the three pos-dependent ops branch on `mode`.
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn lower_op(
     be_: &VulkanBackend,
     graph: &Graph,
@@ -5542,7 +5542,7 @@ fn replays(be_: &VulkanBackend, plan: &VkDecodePlan) -> bool {
 
 /// `Backend::decode_replay_ready`: the decision [`execute`] will make for `plan`, read off the
 /// compiled plan so the caller need not mirror it.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn decode_replay_ready(be_: &VulkanBackend, plan: &dyn Plan) -> bool {
     plan.as_any()
         .downcast_ref::<VkDecodePlan>()
@@ -5577,7 +5577,7 @@ fn refuse_replay_only(be_: &VulkanBackend, plan: &VkDecodePlan) -> Result<()> {
     )))
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings) -> Result<()> {
     let plan = plan
         .as_any()
@@ -5670,7 +5670,7 @@ pub(crate) fn execute(be_: &VulkanBackend, plan: &dyn Plan, bindings: &Bindings)
 /// each iteration's id into the ring. Returns the n ids read from the ring, or `None` when the
 /// plan can't chain (ineligible graph, host-pos fallback, no device sampler, or n out of the
 /// ring's range) — the caller falls back to per-token `execute`.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn execute_chain(
     be_: &VulkanBackend,
     plan: &dyn Plan,
@@ -5948,7 +5948,7 @@ fn unfuse_streamed_adds(
 /// graph reads, at the slot address it is resident at (see [`current_replay`]). The Linear reads
 /// the arena there, as `execute_static` does after staging, and no pager state changes. A streamed
 /// weight missing from it is an error, never a read of the placeholder buffer.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn record_decode_replay(
     be_: &VulkanBackend,
     graph: &Graph,
@@ -6311,7 +6311,7 @@ fn lower_e2b_gate(
 /// could serve but is kept off (the `no_replay` knob, a paged MoE model). The first two lower in
 /// Static mode (pos as a push constant read from `positions[0]`); the last in the replay's own
 /// Dynamic mode, its `params` written from that position.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn execute_static(be_: &VulkanBackend, graph: &Graph, bindings: &Bindings) -> Result<()> {
     be_.note_static_execute();
     let scratch = alloc_scratch(be_, graph)?;
@@ -6751,7 +6751,7 @@ impl EarlySubmit {
 /// Get-or-alloc a pooled buffer with an explicit `usage` (unlike [`pooled`], which is always
 /// `Activations`) — the paged MoE router-ids scratch needs `Staging` (host-visible, so the
 /// small-m split path's readback is a plain mapped memcpy with no extra submit).
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn pooled_usage(
     pool: &mut ScratchPool,
     be_: &VulkanBackend,
@@ -8526,7 +8526,7 @@ fn stage_and_window<'a>(
 /// the resident fused arms. `rows`/`n_used` are general (not hardcoded to llama4's rows=1/
 /// n_used=1).
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn execute_paged_moe<'a>(
     be_: &'a VulkanBackend,
     graph: &Graph,

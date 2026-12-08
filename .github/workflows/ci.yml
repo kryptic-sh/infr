@@ -81,6 +81,15 @@ jobs:
         run:
           cargo clippy --workspace --all-targets --locked --features
           infr-llama/mutations -- -D warnings
+      # The `profile` feature (host instrumentation, `docs/perf/playbook.md`)
+      # is compiled out of every other build, so a missed optional-dependency
+      # edge would only show in a profiling build. Linux only, like the
+      # feature above.
+      - name: cargo clippy with the profile feature
+        if: runner.os == 'Linux'
+        run:
+          cargo clippy -p infr-cli --all-targets --locked --features profile --
+          -D warnings
 
   # Intra-doc links are not checked by `cargo build` or `clippy`, so they rot
   # silently: this job was added after a single pass fixed 140 broken links across

@@ -1,6 +1,6 @@
 [package]
 name = "infr-prof"
-description = "#[infr_prof::instrument] — rewrites every fn in the annotated item to record a profiling span (INFR_PROFILE builds)"
+description = "#[infr_prof::instrument] — rewrites every fn in the annotated item to record a profiling span (`profile` feature builds)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

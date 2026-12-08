@@ -644,7 +644,7 @@ fn qwen35_recurrent_block(il: usize, n_layer: usize, full_attn_interval: usize) 
     il < n_layer && full_attn_interval > 0 && !(il + 1).is_multiple_of(full_attn_interval)
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Config {
     /// Whether layer `il` uses sliding-window (vs full) attention. gemma interleaves SWA with full
     /// attention on a fixed period, LFM3 names each layer in [`Config::swa_layers`]; every other

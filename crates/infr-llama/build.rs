@@ -1,9 +1,4 @@
-// INFR_PROFILE=1 at build time -> cfg(infr_profile) -> #[cfg_attr(infr_profile,
-// infr_prof::instrument)] annotations become live and inject profiling spans into every fn.
-// Default builds get NO cfg, the attributes vanish, and zero profiling code is compiled in.
-// See docs/perf/playbook.md § "Build-time auto-instrumentation".
-//
-// It also writes the code fingerprint of the tolerance gate's reference cache
+// This build script writes the code fingerprint of the tolerance gate's reference cache
 // (`src/tolerance/oracle.rs`, `docs/gpu-tolerance.md`): a SHA-256 over everything the CPU
 // reference's output can depend on that is fixed at build time. A manually bumped constant fails
 // silently when someone forgets it, and a git commit needs git at build time, so the content
@@ -39,15 +34,9 @@ const BUILD_ENV: &[&str] = &[
     "OPT_LEVEL",
     "DEBUG",
     "CARGO_ENCODED_RUSTFLAGS",
-    "INFR_PROFILE",
 ];
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=INFR_PROFILE");
-    println!("cargo:rustc-check-cfg=cfg(infr_profile)");
-    if std::env::var("INFR_PROFILE").is_ok_and(|v| !v.is_empty() && v != "0") {
-        println!("cargo:rustc-cfg=infr_profile");
-    }
     println!("cargo:rerun-if-env-changed=RUSTFLAGS");
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     // An empty value is "no fingerprint": a build without its sibling sources (a published crate)

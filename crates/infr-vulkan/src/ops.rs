@@ -91,7 +91,7 @@ pub(crate) fn subgroup_pin(
 /// whether a device can honour a tier must be able to answer "no" (a driver that returns a null
 /// pipeline for an unsupported coopmat config is exactly the case being probed for), and a panic
 /// there would turn a refused tier into a crashed process.
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_make_compute_kernel(
     device: &ash::Device,
@@ -305,7 +305,7 @@ fn create_pipeline(
     .map_err(|(_, e)| e)
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn destroy_compute_kernel(device: &ash::Device, k: &ComputeKernel) {
     unsafe {
         device.destroy_descriptor_pool(k.desc_pool, None);
@@ -382,7 +382,7 @@ impl EagerBind {
     }
 }
 
-#[cfg_attr(infr_profile, infr_prof::instrument)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanBackend {
     /// Fetch-or-build a named kernel from precompiled SPIR-V (build-compiled GLSL → `.spv`).
     pub(crate) fn kernel(

@@ -7,8 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Host instrumentation: turns every `#[cfg_attr(feature = "profile", infr_prof::instrument)]` live
+# (`docs/perf/playbook.md`). Off by default: a normal build has no profiling code.
+profile = ["dep:infr-prof", "infr-core/profile", "infr-gguf/profile"]
+
 [dependencies]
-infr-prof.workspace = true
+infr-prof = { workspace = true, optional = true }
 infr-prof-rt.workspace = true
 infr-core.workspace = true
 infr-gguf.workspace = true

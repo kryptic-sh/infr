@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Host profiling is the `profile` cargo feature, not `INFR_PROFILE=1`.** The
+  build-time `INFR_PROFILE` variable and the five `build.rs` inputs that turned
+  it into `cfg(infr_profile)` are gone; build the instrumented binary with
+  `cargo build --release -p infr-cli --features profile` instead. The feature
+  exists on `infr-core`, `infr-gguf`, `infr-cpu`, `infr-vulkan`, `infr-llama`
+  and `infr-cli`, each enabling the others' below it, and makes `infr-prof` an
+  optional dependency, which ends the `unused dependency infr-prof` warning on
+  `infr-core`. The exit report's heading reads `== profile report: ...` and the
+  runtime profilers (`INFR_PROF_OPS`, `INFR_PROF_STAGES`, ...) are unchanged.
 - **A `sampling.temp` or `sampling.top_p` outside its range is a hard error.**
   `--temp nan` used to sample at temperature 1 and `--top-p nan` never cut, with
   no message; a value from the config file, `INFR_TEMP` / `INFR_TOP_P`, a flag

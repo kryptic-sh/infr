@@ -271,10 +271,10 @@ impl TensorSpec {
             return crate::synth_weight(dt, self.numel(), seed);
         }
         let v = self.values();
-        match self.fill {
-            Fill::ExpertIds(_) | Fill::ExactIds(_) => {
-                v.iter().flat_map(|x| (*x as i32).to_le_bytes()).collect()
-            }
+        match &self.fill {
+            // The ids themselves, not their `f32` values, which cannot hold every `i32`.
+            Fill::ExactIds(ids) => ids.iter().flat_map(|e| e.to_le_bytes()).collect(),
+            Fill::ExpertIds(_) => v.iter().flat_map(|x| (*x as i32).to_le_bytes()).collect(),
             Fill::ExactF16(_) => v
                 .iter()
                 .flat_map(|x| half::f16::from_f32(*x).to_le_bytes())
@@ -337,6 +337,12 @@ impl SyntheticModel {
         for (t, off) in self.tensors.iter().zip(&offsets) {
             let base = data_start + off;
             let bytes = t.bytes();
+            assert_eq!(
+                bytes.len(),
+                t.byte_len(),
+                "{}: bytes() and byte_len() disagree",
+                t.name
+            );
             b[base..base + bytes.len()].copy_from_slice(&bytes);
         }
         b

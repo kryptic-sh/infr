@@ -31,7 +31,8 @@ pub fn force_wave64() -> bool {
 }
 
 /// Apply the GPU-path knobs of the test environment to a config a helper built by hand: the forced
-/// wave64 path; `INFR_TUNE_NO_ROWS` (`kernels.vulkan.tuning.rows`), which runs every tuning
+/// wave64 path (which, like the masks below, only switches on: unset, it leaves a helper's own
+/// `true` alone); `INFR_TUNE_NO_ROWS` (`kernels.vulkan.tuning.rows`), which runs every tuning
 /// parameter at its generic default, so a run with it set tests the kernels a device with no table
 /// row gets, and which unset leaves a helper's own `false` alone; `INFR_TUNE`
 /// (`kernels.vulkan.tune`), which forces single tuning parameters, so a run with
@@ -79,7 +80,7 @@ const TUNING_LAYERED: &[&str] = &[
 /// [`honour_env`] over an environment layer the caller parsed.
 fn carry_gpu_knobs(layer: &PartialConfig, cfg: &mut Config) {
     let env = Config::load_from_layers(std::slice::from_ref(layer));
-    cfg.kernels.vulkan.force_wave64 = env.kernels.vulkan.force_wave64;
+    cfg.kernels.vulkan.force_wave64 |= env.kernels.vulkan.force_wave64;
     cfg.kernels.vulkan.coopmat &= env.kernels.vulkan.coopmat;
     cfg.kernels.vulkan.f16 &= env.kernels.vulkan.f16;
     cfg.kernels.vulkan.i8_dot &= env.kernels.vulkan.i8_dot;

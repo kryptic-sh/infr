@@ -13,7 +13,8 @@
 //!
 //! Metrics per site: call count, inclusive total (recursion-aware: only the outermost frame of
 //! a site on a given thread adds to total), self time (inclusive minus instrumented children),
-//! and average self per call.
+//! and average self per call. `self%` is self time over the process's wall time, so with several
+//! threads running instrumented code the column can add up to more than 100%.
 //!
 //! This crate compiles to dead code in default builds — nothing calls it unless a crate was
 //! built with the `profile` cargo feature.
@@ -22,7 +23,7 @@
 //! backend's per-op profiler folds its per-forward/per-submit rows in here through the shared
 //! reporter (`infr_core::prof::OpProf`), and the exit report prints them as a separate device
 //! section (and a `"gpu"` array in the `INFR_PROF_OUT` JSON). This path is runtime-gated
-//! (`INFR_PROF_OPS` / `INFR_PROF_OPS`, via `prof.per_op()`), not build-gated — in a default build
+//! (`INFR_PROF_OPS`, via `prof.per_op()`), not build-gated — in a default build
 //! with the knob set, the exit report contains only the device section; in a
 //! `--features profile` build it merges with the host function table in one report.
 //!
@@ -197,14 +198,25 @@ fn global() -> &'static Global {
 /// A Mutex is fine — this is touched once per submit/forward (not per dispatch), profiling only.
 static GPU: Mutex<Vec<(String, f64, u64)>> = Mutex::new(Vec::new());
 
+/// Samples [`gpu_add`] refused because their time was not finite, since the last [`gpu_reset`].
+static GPU_NONFINITE: AtomicU64 = AtomicU64::new(0);
+
 /// Accumulate `us` device-microseconds / `count` dispatches under `label`. Registers the exit
 /// report (idempotent) so a default build with only the runtime knob set still prints the
 /// aggregate.
 ///
 /// Call this through `infr_core::prof::OpProf::flush`, not directly — that is what keeps every
 /// backend's label grammar, sort order and units consistent.
+///
+/// A non-finite `us` (a bad timestamp delta) is dropped, with its `count`, and tallied instead:
+/// one NaN in the total would turn every row's `gpu%` into nonsense and put a bare `NaN` in the
+/// JSON. The report says how many samples were dropped.
 pub fn gpu_add(label: &str, us: f64, count: u64) {
     let _ = global(); // ensure the atexit report hook exists
+    if !us.is_finite() {
+        GPU_NONFINITE.fetch_add(1, Relaxed);
+        return;
+    }
     let mut g = GPU.lock().unwrap();
     match g.iter_mut().find(|(l, _, _)| l == label) {
         Some(row) => {
@@ -217,9 +229,11 @@ pub fn gpu_add(label: &str, us: f64, count: u64) {
 
 /// Clear the GPU aggregate. Benches call this after their untimed warmup so warmup dispatches
 /// (pipeline compiles' first submits, cache-warming turns) don't pollute the exit report. The
-/// untimed-replay count goes with it, so the report's note covers the same window as its rows.
+/// untimed-replay and dropped-sample counts go with it, so the report's note covers the same
+/// window as its rows.
 pub fn gpu_reset() {
     GPU.lock().unwrap().clear();
+    GPU_NONFINITE.store(0, Relaxed);
     UNTIMED_REPLAYS.store(0, Relaxed);
 }
 
@@ -467,7 +481,8 @@ fn fmt_ns(ns: u64) -> String {
 /// (runtime `INFR_PROF_OPS` timestamps fed via [`gpu_add`]). Once profiling was asked for
 /// ([`arm_device_report`]), one more line says why the device section is empty, or how many
 /// replayed forwards it is missing; the JSON carries that count as `untimed_replays`. Runs
-/// automatically at process exit; may also be called on demand.
+/// automatically at process exit. It reports once per process: calling it ends the profile, and
+/// the exit-time report (or a second call) then prints nothing.
 pub fn report() {
     // atexit may fire in odd states; never run twice.
     static DONE: AtomicBool = AtomicBool::new(false);
@@ -484,6 +499,7 @@ pub fn report() {
     // is a total order (NaN sorts deterministically) so the report always prints.
     gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
     let untimed = untimed_replays();
+    let nonfinite = GPU_NONFINITE.load(Relaxed);
     let armed = DEVICE_REPORT_ARMED.load(Relaxed);
     // This is the REPORT the user asked for by building with the `profile` feature or setting
     // `INFR_PROF_OPS`, and it runs from a C `atexit` hook (see `report_at_exit`). Two reasons it
@@ -494,8 +510,11 @@ pub fn report() {
         &mut std::io::stderr().lock(),
         &rows,
         &gpu,
-        armed,
-        untimed,
+        DeviceNotes {
+            armed,
+            untimed,
+            nonfinite,
+        },
         n_threads,
         wall_ns,
     )
@@ -505,7 +524,7 @@ pub fn report() {
     }
     if let Some(path) = profile_out() {
         if !path.is_empty() {
-            match write_json(&path, &rows, &gpu, untimed, n_threads, wall_ns) {
+            match write_json(&path, &rows, &gpu, untimed, nonfinite, n_threads, wall_ns) {
                 // print-ok: report line, see `write_report`'s call above.
                 Ok(()) => eprintln!("profile JSON written to {path}"),
                 // print-ok: report line, see `write_report`'s call above.
@@ -515,6 +534,17 @@ pub fn report() {
     }
 }
 
+/// What the device section of a report says about itself beyond its rows.
+#[derive(Clone, Copy)]
+struct DeviceNotes {
+    /// Per-op profiling was asked for ([`arm_device_report`]).
+    armed: bool,
+    /// Forwards replayed untimed ([`note_untimed_replay`]).
+    untimed: u64,
+    /// Samples [`gpu_add`] dropped for a non-finite time.
+    nonfinite: u64,
+}
+
 /// [`report`]'s text, written to `out`: the host function table, the device table and the note
 /// on what the device table is missing, each only when it has something to say. Returns whether
 /// it wrote anything, which is also whether [`report`] goes on to write its JSON.
@@ -522,13 +552,17 @@ fn write_report(
     out: &mut impl std::io::Write,
     rows: &[Row],
     gpu: &[(String, f64, u64)],
-    armed: bool,
-    untimed: u64,
+    notes: DeviceNotes,
     n_threads: usize,
     wall_ns: u64,
 ) -> std::io::Result<bool> {
+    let DeviceNotes {
+        armed,
+        untimed,
+        nonfinite,
+    } = notes;
     let note = device_report_note(armed, !gpu.is_empty(), untimed);
-    if rows.is_empty() && gpu.is_empty() && note.is_none() {
+    if rows.is_empty() && gpu.is_empty() && note.is_none() && nonfinite == 0 {
         return Ok(false);
     }
     if !rows.is_empty() {
@@ -536,7 +570,7 @@ fn write_report(
         writeln!(out)?;
         writeln!(
             out,
-            "== profile report: {} sites, {} threads, wall {} (since first instrumented call), accounted self {} ==",
+            "== profile report: {} sites, {} threads, wall {} (since profiler init), accounted self {} ==",
             rows.len(),
             n_threads,
             fmt_ns(wall_ns),
@@ -547,6 +581,7 @@ fn write_report(
             "{:>12} {:>7} {:>12} {:>12} {:>10}  function",
             "self", "self%", "total", "calls", "avg(self)"
         )?;
+        // `self%` is a share of wall time, so rows from several threads can sum past 100%.
         const TOP: usize = 50;
         for r in rows.iter().take(TOP) {
             writeln!(
@@ -594,8 +629,17 @@ fn write_report(
             )?;
         }
     }
-    if let Some(note) = note {
+    if nonfinite > 0 {
         if gpu.is_empty() {
+            writeln!(out)?;
+        }
+        writeln!(
+            out,
+            "(dropped {nonfinite} device samples whose time was not finite: not in this table)"
+        )?;
+    }
+    if let Some(note) = note {
+        if gpu.is_empty() && nonfinite == 0 {
             writeln!(out)?;
         }
         writeln!(out, "{note}")?;
@@ -603,24 +647,43 @@ fn write_report(
     Ok(true)
 }
 
+/// `s` as the inside of a JSON string: `\`, `"` and every control character escaped.
+fn json_escape(s: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => write!(out, "\\u{:04x}", c as u32).expect("write to a String"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn write_json(
     path: &str,
     rows: &[Row],
     gpu: &[(String, f64, u64)],
     untimed_replays: u64,
+    nonfinite: u64,
     n_threads: usize,
     wall_ns: u64,
 ) -> std::io::Result<()> {
     use std::io::Write;
-    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     writeln!(f, "{{")?;
     writeln!(f, "  \"wall_ns\": {wall_ns},")?;
     writeln!(f, "  \"threads\": {n_threads},")?;
     writeln!(f, "  \"untimed_replays\": {untimed_replays},")?;
+    writeln!(f, "  \"nonfinite_gpu_samples\": {nonfinite},")?;
     writeln!(f, "  \"sites\": [")?;
     for (i, r) in rows.iter().enumerate() {
-        let name = esc(&r.name);
+        let name = json_escape(&r.name);
         let comma = if i + 1 < rows.len() { "," } else { "" };
         writeln!(
             f,
@@ -631,7 +694,7 @@ fn write_json(
     writeln!(f, "  ],")?;
     writeln!(f, "  \"gpu\": [")?;
     for (i, (label, us, count)) in gpu.iter().enumerate() {
-        let label = esc(label);
+        let label = json_escape(label);
         let comma = if i + 1 < gpu.len() { "," } else { "" };
         writeln!(
             f,
@@ -646,6 +709,9 @@ fn write_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serializes the tests that read or clear the process-global device aggregate.
+    static GPU_LOCK: Mutex<()> = Mutex::new(());
 
     /// Serializes tests that mutate the process-global site registry (`global().names`), so one
     /// test padding `names` up to `MAX_SITES` can never make another test's sites register past
@@ -705,6 +771,14 @@ mod tests {
     }
 
     #[test]
+    fn json_strings_escape_control_characters() {
+        assert_eq!(
+            json_escape("a\"b\\c\nd\te\u{1}"),
+            "a\\\"b\\\\c\\nd\\te\\u0001"
+        );
+    }
+
+    #[test]
     fn gpu_sort_total_cmp_no_nan_panic() {
         // Same comparator report() uses. A NaN `us` (bad timestamp delta) must NOT panic —
         // partial_cmp().unwrap() would abort the atexit reporter; total_cmp is a total order.
@@ -751,6 +825,68 @@ mod tests {
         global().names.lock().unwrap().truncate(saved_len);
     }
 
+    /// A non-finite device time (a bad timestamp delta) never reaches the totals: the report's
+    /// percentages stay finite and the JSON carries no bare `NaN`/`inf`, which is not JSON.
+    #[test]
+    fn a_non_finite_device_time_does_not_poison_the_report() {
+        let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        gpu_reset();
+        gpu_add("op_a", 30.0, 3);
+        gpu_add("op_bad", f64::NAN, 1);
+        gpu_add("op_bad", f64::INFINITY, 1);
+        gpu_add("op_b", 10.0, 1);
+        let gpu = GPU.lock().unwrap().clone();
+        let dropped = GPU_NONFINITE.load(Relaxed);
+        gpu_reset();
+        assert_eq!(GPU_NONFINITE.load(Relaxed), 0, "reset clears the tally");
+
+        let mut out = Vec::new();
+        let wrote = write_report(
+            &mut out,
+            &[],
+            &gpu,
+            DeviceNotes {
+                armed: true,
+                untimed: 0,
+                nonfinite: dropped,
+            },
+            1,
+            1_000,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(wrote);
+        assert_eq!(dropped, 2);
+        assert!(text.contains("dropped 2 device samples"), "{text}");
+        assert!(!text.contains("NaN") && !text.contains("inf"), "{text}");
+        assert!(text.contains(" 75.00%"), "{text}");
+        assert!(text.contains(" 25.00%"), "{text}");
+
+        let path = std::env::temp_dir().join(format!(
+            "infr-prof-rt-nonfinite-{}.json",
+            std::process::id()
+        ));
+        write_json(path.to_str().unwrap(), &[], &gpu, 0, dropped, 1, 1_000).unwrap();
+        let json = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(!json.contains("NaN") && !json.contains("inf"), "{json}");
+    }
+
+    /// A run whose only device samples were non-finite still reports that it dropped them.
+    #[test]
+    fn write_report_mentions_dropped_samples_when_nothing_else_is_there() {
+        let mut out = Vec::new();
+        let notes = DeviceNotes {
+            armed: false,
+            untimed: 0,
+            nonfinite: 2,
+        };
+        let wrote = write_report(&mut out, &[], &[], notes, 1, 1_000).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(wrote, "{text:?}");
+        assert!(text.contains("dropped 2 device samples"), "{text}");
+    }
+
     /// The one-line note says why the device section is empty or short, and stays silent when
     /// profiling was never asked for or nothing is missing.
     #[test]
@@ -776,6 +912,7 @@ mod tests {
     /// [`gpu_reset`] clears with the aggregate.
     #[test]
     fn untimed_replay_notice_fires_once_and_counts_every_step() {
+        let _gpu = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let armed_before = DEVICE_REPORT_ARMED.load(Relaxed);
         gpu_reset();
         assert!(
@@ -802,7 +939,19 @@ mod tests {
 
     fn report_text(gpu: &[(String, f64, u64)], armed: bool, untimed: u64) -> (bool, String) {
         let mut out = Vec::new();
-        let wrote = write_report(&mut out, &[], gpu, armed, untimed, 1, 1_000).unwrap();
+        let wrote = write_report(
+            &mut out,
+            &[],
+            gpu,
+            DeviceNotes {
+                armed,
+                untimed,
+                nonfinite: 0,
+            },
+            1,
+            1_000,
+        )
+        .unwrap();
         (wrote, String::from_utf8(out).unwrap())
     }
 
@@ -836,7 +985,7 @@ mod tests {
     fn write_json_carries_the_untimed_replay_count() {
         let path =
             std::env::temp_dir().join(format!("infr-prof-rt-untimed-{}.json", std::process::id()));
-        write_json(path.to_str().unwrap(), &[], &[], 7, 1, 1_000).unwrap();
+        write_json(path.to_str().unwrap(), &[], &[], 7, 0, 1, 1_000).unwrap();
         let json = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert!(json.contains("\"untimed_replays\": 7,"), "{json}");

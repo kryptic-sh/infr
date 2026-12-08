@@ -418,6 +418,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The `INFR_PROF_*` reports survive a non-finite device time.** A bad
+  timestamp delta fed to `infr_prof_rt::gpu_add` as NaN made every row's `gpu%`
+  in the per-op device report read as a huge number and put a bare `NaN` in the
+  `INFR_PROF_OUT` JSON, which is not JSON. The sample is now dropped; the text
+  report says how many were (`dropped N device samples ...`) and the JSON
+  carries the count as `nonfinite_gpu_samples`. The JSON also escapes control
+  characters in names now, and the host table's header says its wall time runs
+  from profiler init.
+- **`#[inline(never)]` functions are profiled** by `#[infr_prof::instrument]`
+  (the `profile` feature). The skip for `#[inline]` fns matched
+  `#[inline(never)]` too, so those never appeared in the host table; only
+  `#[inline]` and `#[inline(always)]` are skipped.
 - **`GET /health` answers 503 once a Vulkan backend is poisoned.** A fence
   timeout, a lost device or a missing closing timestamp leaves the backend
   unusable until the process restarts, and every request on it already failed

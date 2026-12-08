@@ -415,12 +415,6 @@ impl CaseReport {
     }
 }
 
-/// Build + run one `Op::Linear` case on `be` and score it against the oracle
-/// (`dequant_block` of the SAME bytes, then [`ref_linear`]).
-///
-/// The oracle is deliberately the HOST DECODE, not another backend: comparing two backends only
-/// proves they agree, while comparing to `dequant_block` proves the device decoder implements the
-/// format. `tol` is a RELATIVE bound against `max|oracle|` — see each call site for its rationale.
 /// The synthetic `(weight bytes, activations)` a [`LinearCase`] stands for — the same pair
 /// [`check_linear`] scores, exposed so a caller can drive TWO backends (or two modes of one
 /// backend) on identical inputs and compare them to each other instead of to the oracle.
@@ -477,6 +471,12 @@ pub fn run_linear(be: &dyn Backend, case: LinearCase) -> Vec<f32> {
     )
 }
 
+/// Build + run one `Op::Linear` case on `be` and score it against the oracle
+/// (`dequant_block` of the SAME bytes, then [`ref_linear`]).
+///
+/// The oracle is deliberately the HOST DECODE, not another backend: comparing two backends only
+/// proves they agree, while comparing to `dequant_block` proves the device decoder implements the
+/// format. `tol` is a RELATIVE bound against `max|oracle|` — see each call site for its rationale.
 pub fn check_linear(be: &dyn Backend, case: LinearCase, tol: f32) -> CaseReport {
     let LinearCase {
         dtype,
@@ -521,6 +521,7 @@ fn score(case: LinearCase, want: &[f32], got: &[f32], tol: f32) -> CaseReport {
         out_f,
         ..
     } = case;
+    assert_eq!(want.len(), got.len(), "oracle and backend output lengths");
     let abs = want
         .iter()
         .zip(got)

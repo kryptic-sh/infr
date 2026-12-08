@@ -43,7 +43,9 @@ pub fn llama_cpp_version(exe: &str) -> String {
 
 /// Run `llama-debug` (`exe`) on `gguf` with `prompt` and `--save-logits`, plus `extra` arguments,
 /// and return the token ids it tokenized the prompt to and its logits at the last position. The
-/// files it writes go to a directory beside `gguf` and are removed before returning.
+/// files it writes go to a directory beside `gguf`, which is emptied before the run (so a file a
+/// crashed earlier run left cannot be read back as this run's output) and removed before
+/// returning.
 pub fn llama_debug_logits(
     exe: &str,
     gguf: &Path,
@@ -61,6 +63,11 @@ pub fn llama_debug_logits(
         out_dir.as_os_str(),
     ];
     args.extend_from_slice(extra);
+    match std::fs::remove_dir_all(&out_dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("clear {}: {e}", out_dir.display()),
+    }
     run_headless(exe, &args);
     let stem = gguf
         .file_stem()
@@ -92,12 +99,6 @@ pub fn llama_debug_logits(
     (tokens, logits)
 }
 
-/// The environment variable naming the directory a fixture regenerator writes into. Without it a
-/// regenerator only compares what llama.cpp computes now with the checked-in fixture, so running
-/// every ignored test (`--run-ignored all`) with a llama.cpp binary configured never rewrites a
-/// file in the tree.
-pub const FIXTURE_OUT_ENV: &str = "INFR_LLAMA_FIXTURE_OUT";
-
 /// The lines of a llama.cpp fixture that carry its data: every line that is not a `#` comment, and
 /// the `# tokens:`, `# position:` and `# gguf:` lines that frame it. The other comment lines (the
 /// build, the commands, measurements made at generation time) are left out of a comparison.
@@ -112,12 +113,15 @@ pub fn fixture_data_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Deliver a regenerated fixture: write `text` into the directory [`FIXTURE_OUT_ENV`] names (under
-/// `checked_in`'s file name) and return the path written, or, when it is unset, panic unless
-/// `text` carries the same data ([`fixture_data_lines`]) as the checked-in file and return `None`.
+/// Deliver a regenerated fixture: write `text` into the directory `INFR_LLAMA_FIXTURE_OUT` names
+/// (under `checked_in`'s file name) and return the path written, or, when it is unset, panic
+/// unless `text` carries the same data ([`fixture_data_lines`]) as the checked-in file and return
+/// `None`. Without the variable a regenerator only compares what llama.cpp computes now with the
+/// checked-in fixture, so running every ignored test (`--run-ignored all`) with a llama.cpp
+/// binary configured never rewrites a file in the tree.
 pub fn write_or_compare_fixture(checked_in: &Path, text: &str) -> Option<PathBuf> {
     let name = checked_in.file_name().expect("a fixture file name");
-    if let Some(dir) = std::env::var_os(FIXTURE_OUT_ENV) {
+    if let Some(dir) = std::env::var_os("INFR_LLAMA_FIXTURE_OUT") {
         let path = Path::new(&dir).join(name);
         std::fs::write(&path, text).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
         return Some(path);
@@ -126,7 +130,7 @@ pub fn write_or_compare_fixture(checked_in: &Path, text: &str) -> Option<PathBuf
         .unwrap_or_else(|e| panic!("read {}: {e}", checked_in.display()));
     assert!(
         fixture_data_lines(&old) == fixture_data_lines(text),
-        "llama.cpp no longer reproduces {}: set {FIXTURE_OUT_ENV} to a directory to write the new \
+        "llama.cpp no longer reproduces {}: set INFR_LLAMA_FIXTURE_OUT to a directory to write the new \
          data there, and review it before copying it over the checked-in file",
         checked_in.display()
     );

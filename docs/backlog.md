@@ -197,48 +197,29 @@ scratch for the existing f16 GEMM at prefill, over activations rotated with
 
 ### B-PROF-TESTKIT-REVIEW — first read of `infr-prof`, `infr-prof-rt` and `infr-testkit` (2026-12-08)
 
-**Tag:** review · profiler · tests · **Blocked on:** nothing; small fixes
+**Tag:** review · tests · **Blocked on:** a decision on the test knobs below
 
 One read-only pass over the three crates no earlier review covered; nothing was
 built or run. Marked "confirmed" where the site was re-read before recording.
 
-- **`INFR_LLAMA_DEBUG` is on neither env list** (confirmed). The llama.cpp
-  oracle tests `synthetic_qwen3_yarn_llama_cpp.rs` and
-  `synthetic_gemma3_linear_llama_cpp.rs` read it straight from the environment;
-  it is in neither `config::manifest`'s `NOT_MIGRATED` nor `FIXTURE_KEYS`. The
-  env-read guards scan only `crates/*/src` and `build.rs`, so test files escape
-  them: widen the scan to `tests/`, then register the name.
-  `INFR_LLAMA_FIXTURE_OUT` (`infr-testkit`'s `llama_cpp.rs`, read through a
-  constant) is the known case of the same gap.
-- **A non-finite device time breaks the profiler's report** (confirmed).
-  `infr_prof_rt::gpu_add` adds `us` unguarded, though `report()` notes a bad
-  timestamp delta can give NaN. The text report then divides by
-  `total_us.max(f64::MIN_POSITIVE)`, which returns `MIN_POSITIVE` for a NaN
-  total, so every row's `gpu%` reads as a huge number, and `write_json` prints a
-  bare `NaN`, which is not JSON. Fix: drop or count non-finite samples in
-  `gpu_add`, with a test.
-- **`report()` is one-shot.** Its doc says it may be called on demand, but the
-  `DONE` swap makes the exit-time report print nothing after an earlier call. No
-  caller does that today; fix the doc or the behaviour.
-- **`#[inline(never)]` functions are never profiled** (confirmed). The
-  instrument macro's skip check is `path.is_ident("inline")`, which matches
-  `#[inline(never)]` too; the doc says only `#[inline]` and `#[inline(always)]`
-  are skipped. The macro's tests cover the skip predicates, not the emitted
-  span.
-- **The llama.cpp oracle can read stale files.** `llama_debug_logits` reuses
-  `<gguf>.llama-debug/` without clearing it first and removes it only after
-  every read succeeds, so a panicked run leaves files a later run that exits 0
-  without writing would read back. Inference, not reproduced; the temp GGUF name
-  carries the pid and a counter, which makes a collision unlikely. Clear the
-  directory before the run.
-- **Nits:** the doc of `infr-prof-rt` names `INFR_PROF_OPS` twice; the wall
-  header says "since first instrumented call" but counts from profiler init, and
-  `self%` can pass 100% on several threads undocumented; the JSON escaper
-  handles only `\` and `"`; `testkit::score` zips `want`/`got` without a length
-  assert; the doc above `case_inputs` belongs to `check_linear`;
-  `carry_gpu_knobs` assigns `force_wave64` where the masks use `&=`;
-  `to_gguf_bytes` sizes a tensor by `byte_len()` but copies `bytes()` with no
-  equality assert; `ExactIds` passes ids through `f32`.
+- **The env-read guards do not scan `tests/`, and widening them is red.**
+  `manifest_matches_the_tree` and `no_infr_env_reads_outside_the_config_layer`
+  (`infr-core`'s `config/tests.rs`) read only `crates/*/src` and `build.rs`.
+  Scanning `crates/*/tests` as well (confirmed by running it) fails both on
+  these unregistered names: `INFR_ACC_LLAMA`, `INFR_ACC_MODEL`, `INFR_AQ_*`
+  (`DETAIL`, `MODELS`, `ROWS`, `SCHEMES`, `SEQ`, `SEQS`, `SIM32`, `UBATCH`),
+  `INFR_BLESS`, `INFR_DSV4_GGUF_DIR`, `INFR_DSV4_MOE_BENCH`, `INFR_L4_N`,
+  `INFR_L4_NOBOS`, `INFR_L4_PROMPT`, `INFR_LLAMA_DEBUG`, `INFR_LLAMA_DUMP`,
+  `INFR_LLAMA_DUMP_GEN`, `INFR_LLAMA_DUMP_MODEL`, `INFR_METAL_MOE_REPS`,
+  `INFR_METAL_MOE_ROWS`, `INFR_OP_HASH_BLESS`, `INFR_PRECISION_MODELS`,
+  `INFR_TEST_DEEPSEEK`, `INFR_TEST_DEEPSEEK2`, `INFR_TEST_DEEPSEEK_V32`,
+  `INFR_TEST_DIFFUSION_GEMMA`, `INFR_TEST_LLAMA`, `INFR_TEST_PAGER_TRACE`,
+  `INFR_TEST_QWEN2` and `INFR_TOL_*` (`DEPTH`, `HEAD`, `MODELS`, `NO_REPLAY`,
+  `ONLY`, `OWN_ROUTING`, `PROMPTS`, `REFCACHE`, `ROWS`, `SPLIT`, `SUBMIT`,
+  `UBATCH`). Each needs a decision: `NOT_MIGRATED` with a reason plus
+  `FIXTURE_KEYS` (a test or probe knob), or a rename or removal. The
+  `INFR_TOL_*` ones are the tolerance gate's documented knobs
+  (`docs/testing/gpu-tolerance.md`), so they may belong in the manifest.
 
 Read clean: the profiler's nesting and self-time accounting and its threading,
 `nan_max`/`nan_max64` and `CaseReport::ok` (NaN and zero oracles fail),
@@ -2016,16 +1997,6 @@ one), with every doc and script that names them:
 - `REFCACHE_CODE_FINGERPRINT`, `REFCACHE_CODE_CRATES` (the tolerance reference
   cache's build-time code fingerprint).
 - `PROBE_CHAIN`, `N`, `MATH_HARD_OUT`, `BW_SCAN_MIB` (test and probe knobs).
-
-One prefixed name also escapes the env-read guard
-(`no_infr_env_reads_outside_the_config_layer`), which only sees a literal name
-in `env::var("INFR_…")` or `env::var_os("INFR_…")`:
-
-- `INFR_LLAMA_FIXTURE_OUT` is read as `std::env::var_os(FIXTURE_OUT_ENV)`
-  (`infr-testkit/src/llama_cpp.rs`). It is in `config::manifest`'s
-  `NOT_MIGRATED` already; the fix is a literal name at the read site plus an
-  entry in the guard's `FIXTURE_KEYS` (or a guard that also sees through
-  constants and helpers).
 
 The grep covers literal names only; a name built at run time would escape it.
 

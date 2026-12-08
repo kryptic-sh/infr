@@ -10795,6 +10795,27 @@ and 3.72 / 3.65 at d16384 (23.8 / 23.7), so infr's share drops from 0.36× to
 and `B-BENCH-CPU-DEPTH`). The fall with depth fits this entry; a profile at
 depth still has to confirm it.
 
+**Measured 2026-12-08, stopped unfinished at a wrap-up** (Ryzen 5 7600, 6
+threads, `gatr perf`, `Qwen3-0.6B` `Q4_K_M`, release `infr` at `816ad00a`
+`--config <empty> bench --ngl 0 -t 6 -p 0 -n 64 -d D -r 3` against
+`llama-bench -ngl 0 -dev none -t 6 -p 0 -n 64 -d D -r 3` from `ref/llama.cpp`
+`db11654`, order infr, llama, llama, infr; load 0.76 to 0.99): d0 infr 122.51 /
+116.78 t/s, llama.cpp 130.75 / 131.29; d4096 infr 16.81 / 19.83, llama.cpp 40.32
+/ 39.48. The d16384 cells and the `samply` profiles at d4096 / d16384 were not
+run; the script and raw lines were local to that box
+(`~/.cache/infr-b108/profile2.sh`, `~/infr-logs/b108/baseline-results.txt`).
+Next: the profile, then the fix (crates/infr-cpu only, with a bit-identity
+test). Note on reading the code at `816ad00a`: the f16 prefix widening in
+`attn_kv::kv_prefix_f32` already runs across the pool, so "on one thread" above
+holds only for the other KV dtypes; the per-call conversion of the whole prefix
+still stands.
+
+**Parked branch:** `rdna4-linux/math-microbench-records` (`dd741edf`) records
+the 2026-12-08 math microbenchmarks on `rx9060xt-radv.md` and
+`raphael-radv-ddr5-5600-32gb.md`; reviewed, prettier-clean. It waits for the
+plan 24 native-math commit that removes the GPU benchmark (its banners say so),
+then is rebased onto main and landed.
+
 In the `Op::Attention` arm of `crates/infr-cpu/src/lib.rs`, the `deq` closure
 builds a fresh `Vec<f32>` of the K cache and another of the V cache —
 `min(kv_len, cap_rows) * n_kv * head_dim` elements each — before the per-head

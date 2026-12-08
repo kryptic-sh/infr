@@ -196,6 +196,26 @@ scratch for the existing f16 GEMM at prefill, over activations rotated with
   exact in f16, rotations in f32), so it gets rows of its own, measured against
   the same f32 reference.
 
+### B-XTX-PAGED-JUST-ABOVE-MIN — a VRAM-limit test fails on the RX 7900 XTX (2026-12-09)
+
+**Tag:** vulkan · memory · tests · **Blocked on:** nothing; needs a diagnosis
+
+`a_paged_default_context_just_above_the_minimum_generates`
+(`crates/infr-llama/src/seam/model/vram_limit_tests.rs`) fails on the XTX
+(Vulkan0, RADV) on `3059bdf1`, and on `cac702d7`'s own base, so it predates that
+fix. The other 22 `vram_limit` tests pass there. The test derives an
+`INFR_VRAM_LIMIT` meant to leave just over the minimum session context for a
+paged MoE model, but the default session is refused: "fits at F16/F16 KV: 320
+tokens" against the 2048 it asks for, with "free after weights 0.28 GiB (2.38
+GiB allocatable - 1.72 GiB resident weights - 0.12 GiB upload staging - 0.25 GiB
+held for the driver)". So the room the test derives and what the engine's
+pre-load fit leaves disagree on this device by more than the margin. The same
+shape was fixed for the two-slot spill test in `cac702d7` (the pre-load fit
+prices the upload staging ring, which the load frees). Not checked: whether it
+passes on the 9060 XT or the iGPUs, and whether the test or the engine's pricing
+is the one to change; read `cac702d7`'s derivation first. Command:
+`INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --lib --run-ignored all --test-threads 1 -E 'test(a_paged_default_context_just_above_the_minimum_generates)'`.
+
 ### B-METAL-SHADER-REVIEW — first read of the Metal KV writers, indexer, norms and DeltaNet (2026-12-09)
 
 **Tag:** review · metal · **Blocked on:** nothing; small fixes

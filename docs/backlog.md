@@ -253,12 +253,10 @@ LM head stays a dense F16 weight. What it leaves:
 (`B-EXL3-VULKAN-NATIVE`, tolerance). A measured regression is this slice, not a
 row. What to build, in the order the evidence points:
 
-- **(c) Dequantize once per weight per prompt**, or keep the `W_hat` scratch
-  across a prompt's chunks, instead of once per linear per chunk
-  (`adapter/exl3_linear.rs`). The gap it closes, measured at round 2 of S7d-3
-  (the provisioning-at-compile change of round 3 moves a one-time allocation
-  only): Intel Xe1 (RPL-U), Mesa 26.3.1-arch1.3 ANV, Qwen3-0.6B EXL3 3.0 bpw
-  (the dir model),
+- **(c) The native prefill gap.** Measured at round 2 of S7d-3 (the
+  provisioning-at-compile change of round 3 moves a one-time allocation only):
+  Intel Xe1 (RPL-U), Mesa 26.3.1-arch1.3 ANV, Qwen3-0.6B EXL3 3.0 bpw (the dir
+  model),
   `infr bench <model> --dev Vulkan0 <cell> --json --set kernels.vulkan.tune.exl3.native=true|false`,
   under `gatr perf` (1-minute load 0.95 at the start, 0.02 at the end). Each
   cell is `-r 2`, run as two ABBA blocks (native, dense, dense, native), so four
@@ -272,13 +270,40 @@ row. What to build, in the order the evidence points:
   | pp512 at d16384 (ctx 17408) | 66.51 [66.42-66.59]    | 69.82 [69.81-69.85]    | 0.953        |
   | tg128 at d16384             | 6.86 [6.85-6.87]       | 6.75 [6.73-6.75]       | 1.017        |
 
-  The prefill gap is the per-linear dequantization of `W_hat` before the fma
-  GEMM, and it narrows with depth as attention takes over the time. A scratch
-  per weight costs the dense weights back (what the format saves); a cache keyed
-  by the largest layer's weights, or a larger default chunk for a native model,
-  trades the two. Not measured: d32768 (skipped for the Xe1's time budget; a
-  d16384 cell already takes minutes per run on the iGPU), the MX550's dense arm
-  (the dense model does not fit its 2 GiB), and the RX 7900 XTX and RX 9060 XT.
+  The gap narrows with depth as attention takes over the time. Where it goes,
+  from `INFR_PROF_OPS=1` on the same device and model (`-p 512 -n 0 -r 1`, one
+  profiled graph segment each; profiling slows the run, so these are shares, not
+  `t/s`): native spends 70.6% of device time in `native_gemm_fma_f16` (29.99 ms,
+  the dense route's 30.76 ms), 14.7% in `hadamard` (21 dispatches, 297 us each)
+  and 7.6% in `exl3_dequant_t4` (11 dispatches, 294 us each); dense spends 91.4%
+  in the GEMM. So the rotations cost about twice the dequantization, and the
+  GEMM itself is not slower. Plan, in this order:
+
+  1. **(c1) A faster `hadamard.comp`**, bit-identical to today's. It runs one
+     256-thread workgroup per block with a `HADAMARD_MAX_BLOCK`-float (16 KiB)
+     shared array, so for EXL3's 128-wide block three quarters of the threads
+     idle in every butterfly stage and the shared array caps the workgroups in
+     flight. Size the workgroup and the shared array to the block (a
+     specialization constant), or give one workgroup several blocks, and keep
+     the stage and pair order, so every add is the one the CPU makes. Checked by
+     `hadamard_vulkan_is_the_cpu_bits` (`seam_op_parity.rs`), plus a
+     before/after A/B of pp512, pp2048 and tg128 on the Xe1 and the MX550. It
+     helps Prism's Bonsai models too (the same op), and does not touch the
+     `W_hat` GEMM, which `B-EXL3-NATIVE-XTX-POS0` is diagnosing.
+  2. **(c2) Fold the rotations into their neighbours**: the forward one into the
+     preceding norm's output or the dequant-GEMM's activation load, the inverse
+     into the GEMM's epilogue, which removes two dispatches and two activation
+     round trips per linear. This touches the GEMM, so it waits for the XTX
+     diagnosis.
+  3. **(c3) Dequantize less**: reuse a weight's `W_hat` across a prompt's chunks
+     instead of once per linear per chunk. At most the 7.6% above; a scratch per
+     weight costs the dense weights back (what the format saves), so a cache
+     keyed to the room left, or a larger default chunk for a native model,
+     trades the two.
+
+  Not measured: d32768 (skipped for the Xe1's time budget; a d16384 cell already
+  takes minutes per run on the iGPU), the MX550's dense arm (the dense model
+  does not fit its 2 GiB), and the RX 7900 XTX and RX 9060 XT.
 
 - **Fuse the gate/up and q/k/v linears of the trellis path.** They are separate
   because each has its own `suh` and `svh`; their forward rotations read the

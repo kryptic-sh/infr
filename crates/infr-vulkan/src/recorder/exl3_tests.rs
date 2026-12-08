@@ -640,6 +640,7 @@ mod tests {
     /// single-row graph, which dequantizes nothing, without one. `execute` only looks it up, so a
     /// lookup before any compile is an error and not an allocation.
     #[test]
+    #[ignore = "requires a Vulkan GPU"]
     fn compile_provisions_the_dequant_scratch_and_execute_never_allocates_it() {
         use infr_core::{DType, Graph, Op, TensorDesc};
         let be = backend();

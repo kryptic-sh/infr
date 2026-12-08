@@ -2,9 +2,10 @@
 
 One line per phase, in build order within each track. A phase file says what the
 phase builds and how it is verified; what was raised and not done lives in
-[`../backlog.md`](../backlog.md). The whole-system description, the recipe for
-adding an architecture and the larger candidates (DeepSeek V4, Nemotron-H) are
-in [`../plan.md`](../plan.md).
+[`../backlog.md`](../backlog.md). The whole-system description is
+[`../architecture.md`](../architecture.md); the recipe for adding an
+architecture is
+[`../models/adding-an-architecture.md`](../models/adding-an-architecture.md).
 
 ## Model families
 
@@ -103,5 +104,19 @@ Considered and declined, with the reason, so they are not re-proposed:
 - **`granite`** (Granite 3.x / 4.0): llama-shaped plus four scale factors and a
   deepstack embedding mapping that was not read through. Revisit only if it
   turns out to be config-only once dumped.
-- **`glm4-moe`** (GLM-4.7-Flash, named in `plan.md`): superseded as a target by
-  `glm5-next`, which is in phase 04's table.
+- **`glm4-moe`** (GLM-4.7-Flash, a ~30B MoE): superseded as a target by
+  `glm5-next`, which is in phase 04's table. Scoped as mostly a standard MoE FFN
+  (infr's batched-expert path) with minor quirks (post-norm, partial RoPE); some
+  GLM variants ship native MTP heads, which infr parks
+  ([`../models/mtp.md`](../models/mtp.md)).
+
+## Candidates with no phase yet
+
+Not declined, not planned:
+
+- **Nemotron-Nano / Nemotron-H** (Mamba2-Transformer hybrid MoE): adds a Mamba2
+  SSM, extending the existing `Conv1dSilu` and `DeltaNet` linear-attention
+  machinery. Medium-high effort and a weaker oracle (llama.cpp's Mamba-hybrid
+  GGUF path is weak), which is the reason to do it after the MLA families (phase
+  04). Step 0 of the recipe (dump the file, diff it) comes before believing any
+  estimate.

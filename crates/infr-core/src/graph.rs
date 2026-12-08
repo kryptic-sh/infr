@@ -2,8 +2,8 @@
 //!
 //! The model layer builds a [`Graph`] — an explicit, ordered list of semantic [`Op`]s over
 //! typed [`TensorId`] handles — and a [`crate::backend::Backend`] compiles + executes it
-//! however it likes (Vulkan SPIR-V, CPU loops, Metal MSL). See docs/plan.md
-//! "The backend abstraction".
+//! however it likes (Vulkan SPIR-V, CPU loops, Metal MSL). See docs/architecture.md
+//! "The backend seam".
 //!
 //! ## Why an op-list, not a pure DAG
 //!

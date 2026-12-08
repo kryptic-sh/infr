@@ -15,7 +15,8 @@ Cargo.lock.bak
 *.swp
 
 # Reference checkouts (llama.cpp, the Bonsai fork, transformers, diffusers, mlx,
-# mlx-lm, exllamav3, stable-diffusion.cpp): see AGENTS.md and docs/plan.md
+# mlx-lm, exllamav3, stable-diffusion.cpp): see AGENTS.md and
+# docs/testing/reference-implementations.md
 /ref/
 target-prof/
 

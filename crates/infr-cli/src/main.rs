@@ -1,5 +1,5 @@
 //! `infr` CLI — `pull` / `run` / `serve`, all over the same engine + backend.
-//! See docs/plan.md "Product surface".
+//! See docs/architecture.md "Product surface".
 
 use clap::{Parser, Subcommand};
 use infr_core::config::{Config, ConfigOverrides, PartialConfig, TEMPERATURE_RANGE, TOP_P_RANGE};

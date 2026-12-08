@@ -1,7 +1,7 @@
 //! OpenAI-compatible HTTP server (axum + SSE). Talks only to `infr-engine` — never the GPU.
 //!
 //! Reference for the wire mapping (streaming, `reasoning_content`, tool_calls): the working
-//! shim at `~/Projects/scratch/dgemma-openai-server.py`. See docs/plan.md "server".
+//! shim at `~/Projects/scratch/dgemma-openai-server.py`. See docs/architecture.md.
 //!
 //! Routes (`auth` = gated by `serve.api_keys` when any is configured — see `auth_gate`):
 //!   GET  /health                -> 200 OK                                              (open)

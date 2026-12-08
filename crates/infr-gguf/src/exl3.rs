@@ -3,10 +3,10 @@
 //! `diag(suh) · H · W_hat · H · diag(svh)`.
 //!
 //! Transcribed from ExLlamaV3's NumPy reference, `tests/testlib/trellis.py`
-//! (<https://github.com/turboderp-org/exllamav3>, pinned in docs/plan.md, "Reference
-//! implementations"), which its own kernel tests use as the oracle for `exllamav3_ext/quant/
-//! reconstruct.cu`, `exl3_dq.cuh` and `codebook.cuh`. ExLlamaV3's licence, which asks for this
-//! notice where its code lands, is:
+//! (<https://github.com/turboderp-org/exllamav3>, pinned in
+//! docs/testing/reference-implementations.md), which its own kernel tests use as the oracle for
+//! `exllamav3_ext/quant/reconstruct.cu`, `exl3_dq.cuh` and `codebook.cuh`. ExLlamaV3's licence,
+//! which asks for this notice where its code lands, is:
 //!
 //! ```text
 //! MIT License

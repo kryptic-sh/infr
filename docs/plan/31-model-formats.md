@@ -247,9 +247,9 @@ lands.
    - **S7a, the oracle. Done 2026-12-08.** `ref/exllamav3` is cloned (MIT,
      checked 2026-12-07; in the README's Acknowledgments), and ExLlamaV3 1.7.1
      runs as the reference from `ref/.venv-exl3` on CUDA, on the MX550 laptop
-     (Turing, 2 GiB). The recipe and pinned versions are in `docs/plan.md`,
-     "Reference implementations". `scripts/exl3_dump_logits.py` dumps an EXL3
-     model's last-row logits for a prompt, as llama.cpp's
+     (Turing, 2 GiB). The recipe and pinned versions are in
+     `docs/testing/reference-implementations.md`. `scripts/exl3_dump_logits.py`
+     dumps an EXL3 model's last-row logits for a prompt, as llama.cpp's
      `llama-debug --save-logits` does for GGUF, with a provenance JSON. The dump
      is not tracked: regenerate it and check it against what is recorded here.
      - Model: `turboderp/Qwen3-0.6B-exl3`, branch `3.0bpw`, hub commit
@@ -432,7 +432,7 @@ it as done (owner, 2026-12-06).
   as oracles from `ref/.venv`; ExLlamaV3 has `ref/.venv-exl3`. It needs CUDA or
   ROCm, and upstream does not support ROCm on Windows, so the Windows ROCm route
   is closed. The oracle runs on CUDA (the MX550 laptop, done in S7a) or on Linux
-  ROCm (the RX 9060 XT box) if a second device is wanted (see `docs/plan.md`,
-  "Reference implementations").
+  ROCm (the RX 9060 XT box) if a second device is wanted (see
+  `docs/testing/reference-implementations.md`).
 - **Order:** S3 (FP8) is what Qwen3.8's official FP8 releases need, and S5 is
   what the Bonsai Image packs need; both can come before S2's later archs.

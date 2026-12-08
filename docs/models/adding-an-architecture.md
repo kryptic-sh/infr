@@ -1,0 +1,138 @@
+# Adding a model architecture (the recipe)
+
+This is the procedure every family since Qwen2 has followed. There is **no
+plugin system**: an architecture is a set of fields on one `Config`, branched on
+inside one weight-load loop and one graph builder. Work the steps in order — the
+early ones are cheap and decide how much of the later ones you need.
+
+**The rule that makes the rest cheap: make the CPU reference backend correct
+first, and only then look at a GPU.** A wrong graph and a wrong shader look
+identical from the top, and only one of them is cheap to debug.
+
+## 0. Get the file and read what is actually in it
+
+```bash
+infr pull <org/repo>:Q4_K_M
+cargo run -p infr-gguf --example dump -- ~/.cache/huggingface/hub/models--<org>--<repo>/snapshots/*/<file>.gguf
+```
+
+That prints every metadata KV and the tensor directory (name, dtype, shape). Two
+things come out of it: the exact `general.architecture` string, and the
+tensor-name set.
+
+## 1. Diff against a family infr already runs
+
+Dump a GGUF of the closest supported family and diff the two tensor-name lists
+and metadata keys. Then read the reference builder in llama.cpp
+(`ref/llama.cpp`): `src/llama-arch.cpp` for the arch's tensor table and metadata
+keys, `src/models/<arch>.cpp` for its forward pass. **That file is the
+specification** — every claim you make about the maths should come out of it,
+and anything you did not read there should say so.
+
+Classify the delta before writing code:
+
+- **only metadata differs** → step 3 alone (a config branch).
+- **tensor names/shapes differ, same maths** → steps 3–4.
+- **the forward pass has a step no existing `Op` performs** → steps 3–5, and
+  budget for the op landing on all three backends.
+
+## 2. Decide whether it is worth it, and write that down
+
+If the family has no model small enough to develop against on the local card,
+say so in the plan and stage the work so the pieces are independently testable
+before the untestable stage starts. [`deepseek.md`](deepseek.md) is the worked
+example of this shape.
+
+## 3. Declare the arch and parse it
+
+- `crates/infr-llama/src/arch.rs` — add the `pub const`, with a doc comment
+  saying what the family does differently (that is where the next reader looks).
+  Add it to `TRANSFORMER` when it goes through the shared transformer path, and
+  to `ALL`. Neither list gates loading — `TRANSFORMER` is read once to render
+  the rejection message and `ALL` has no consumer — so keep them honest for the
+  next reader, but do not expect either to make the arch work.
+- `Config::from_gguf` in `crates/infr-llama/src/config.rs` — an unrecognised
+  arch bails out of the `qk_norm` match at the top of that function, so add the
+  arm there first, then the per-arch booleans below it (the existing `llama4` /
+  `gemma4` / `qwen35_moe` flags are the pattern to copy). Metadata keys are
+  namespaced by the arch string itself (`{arch}.block_count`), which the local
+  `mk` closure already handles.
+
+Never invent an arch string, and never rename metadata keys to be tidier: both
+must match what the converter wrote into the file.
+
+## 4. Load the weights
+
+`crates/infr-llama/src/seam/weights.rs` holds the per-layer handle structs
+(`LayerW`, `FfnW`, …); the `wload` closure in
+`crates/infr-llama/src/seam/runner.rs` is what actually uploads each block. A
+new tensor means a handle field plus a load site, gated on the config flag from
+step 3 — not an unconditional load, which breaks every other family.
+
+## 5. Build the graph (and, if needed, a new op)
+
+The layer graph is assembled in `crates/infr-llama/src/seam/runner.rs`. Prefer
+composing existing `Op`s. If the family genuinely needs a new one:
+
+1. add the variant to `Op` in `crates/infr-core/src/graph.rs`, and make sure its
+   `io()` names **every** buffer the body reads — the CPU backend panics on a
+   read the `io()` did not declare, which is the check that catches this.
+2. implement it in `infr-cpu` first;
+3. add a parity case to `crates/infr-llama/tests/seam_op_parity.rs`;
+4. implement it in `infr-vulkan` and `infr-metal`, each verified against the CPU
+   result through that same parity test.
+
+A backend left unimplemented must fail loudly, not silently skip: "not supported
+here" arriving as "passed" is the failure mode this seam is most prone to.
+
+## 6. Tokenizer and chat
+
+Most families need nothing here — the tokenizer and the jinja chat template come
+out of the GGUF. When they do:
+
+- `crates/infr-llama/src/tokenizer.rs` — the `tokenizer.ggml.model` branch picks
+  SPM vs BPE, and a `tokenizer.ggml.pre` value maps to a pre-tokenizer regex.
+  Beware that these GGUF namespaces reuse arch-like literals with different
+  meanings (`tokenizer.ggml.model == "llama"` means SentencePiece).
+- chat-end markers are appended by `add_chat_eos`
+  (`crates/infr-llama/src/util.rs`) — it appends a fixed list, so a family whose
+  end-of-turn marker is not in it and not the GGUF's declared `eos_token_id`
+  will ramble.
+- recommended sampling defaults go in the `arch_sampling` family table in
+  `crates/infr-cli/src/main.rs` (optional — it falls back to a generic triple).
+
+## 7. Verify against the oracle
+
+In this order:
+
+1. **Logits vs llama.cpp** on a fixed prompt — build the reference
+   (`ref/llama.cpp`) and compare top-k on the CPU backend. Disagreement here is
+   an arch bug; every later check is noise until it passes.
+2. **CPU golden** — add a case to `crates/infr-llama/tests/cpu_backend.rs`. The
+   goldens render a plain prompt through the model's own template, generate
+   greedily, and lock an FNV-1a of the output. The CPU goldens are **not**
+   `#[ignore]`d — each self-skips when its GGUF is not in the HF cache — so they
+   run wherever the model exists. Capture with `INFR_BLESS=1`, then **read the
+   generated text**: a blessed hash of garbage is a green light wired to
+   nothing.
+
+   ```bash
+   INFR_TEMP=0 cargo test --release -p infr-llama --test cpu_backend -- --nocapture
+   ```
+
+3. **GPU seam** — the `gpu_seam_matches_cpu_*` tests in the same file compare
+   the production Vulkan path against the CPU reference on the same model. These
+   ones _are_ `#[ignore]`d behind a Vulkan device, so they need
+   `--include-ignored` on a GPU box. Use the strict token-identical form for a
+   dense model and the loose form (top-5 overlap + a cosine floor) for MoE,
+   where near-tie routing legitimately flips between f32 CPU and f16 GPU.
+4. **End to end** — `infr run <ref> "…"` produces coherent text, and
+   `infr compare` puts a tok/s row next to llama.cpp.
+
+## 8. Land it
+
+`cargo clippy --all-targets -- -D warnings`, `cargo fmt --all`, `cargo test` on
+the workspace. Then the paperwork that keeps the docs from drifting: a
+`CHANGELOG.md` entry under `## [Unreleased]`, a row in the root `README.md`
+supported-models table, and — if the family got its own design doc — a line in
+[`docs/README.md`](../README.md).

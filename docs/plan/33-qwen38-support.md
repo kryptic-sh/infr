@@ -70,7 +70,8 @@ Qwen3.5-4B's, with exactly two differences:
 
 The metadata-key sets differ only by `qwen35.nextn_predict_layers` and
 provenance/imatrix keys. So this classifies as **"only metadata differs"** under
-[`plan.md`](../plan.md)'s recipe — the cheapest of the three categories.
+[the recipe](../models/adding-an-architecture.md) — the cheapest of the three
+categories.
 
 ### The shapes that look alarming are already exercised
 

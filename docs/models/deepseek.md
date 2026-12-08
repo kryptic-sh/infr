@@ -54,8 +54,7 @@ shared-expert and LayerNorm questions. Everything else below survived the check
 unchanged, including the llama.cpp line counts and every GGUF key name.
 
 The generic procedure for adding any architecture — dump, diff, register, load,
-graph, verify — is
-[plan.md § Adding a model architecture](../plan.md#adding-a-model-architecture-the-recipe).
+graph, verify — is [Adding a model architecture](adding-an-architecture.md).
 This document is only what is DeepSeek-specific on top of it.
 
 Disk paging is what stages 3–4 run on at all; it landed (`69b6de0`, `588653b`).

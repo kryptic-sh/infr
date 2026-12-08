@@ -166,8 +166,8 @@ is the same-hardware baseline for S5's timings, as llama.cpp is for text.
 ## Decisions owed
 
 - **Python reference:** decided (owner, 2026-12-06): diffusers and transformers
-  run as oracles from `ref/.venv` (see `docs/plan.md`, "Reference
-  implementations").
+  run as oracles from `ref/.venv` (see
+  `docs/testing/reference-implementations.md`).
 - **PNG encoding:** checked 2026-12-06: `crcbl-image` encodes RGBA8 PNG through
   the `png` crate, which it is replacing with its own encoder (crcbl topic 61).
   What S6 still needs is requested in crcbl's backlog ("Requested by infr:

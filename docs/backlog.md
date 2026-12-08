@@ -1318,18 +1318,21 @@ From the 2026-12-05 `infr-vulkan` capability audit:
        per-element callback `descaleElem` lacks the domain prefix `AGENTS.md`
        asks of GLSL helpers (it would be `gemm_f8cm_descale`); left for a change
        that touches that shader anyway.
-     - **P3 `VK_NV_cooperative_vector` follow-ons**: hardware validation of
-       `gemv.coopvec` and `moe.coopvec` on NVIDIA Ada/Blackwell. `moe.coopvec`
-       (2026-12-06, `native_gemv_id_f16_coopvec.comp`: the F16 expert-bank id
-       GEMV for decode and small-batch MoE, swapped in by
-       `Recorder::linear_native_id_multi_at`) is compile-checked and
-       `spirv-val`'d only; run the ignored `moe_f16_coopvec_gemv_matches_host`
-       on a device with the extension, then measure against `native_idm_f16`.
-       Not covered: quantized expert banks (coopvec takes f16 / fp8 / int8
-       matrices, so a Q8_0 or K-quant bank would need a repack or an int8
-       coopvec path), the paged pager arena, and the single-slot
-       `linear_native_id`. Known gaps in both coopvec kernels (`gemv.coopvec`,
-       `moe.coopvec`), to settle on hardware:
+     - **P3 `VK_NV_cooperative_vector` follow-ons**: RADV does not expose the
+       extension (checked on Mesa 26.1.4 in default and driconf modes, per the
+       former whole-system plan doc's "GPU / driver leads"; re-check with
+       `vulkaninfo` when Mesa moves, not measured since), so AMD cannot run
+       these kernels; hardware validation of `gemv.coopvec` and `moe.coopvec` on
+       NVIDIA Ada/Blackwell. `moe.coopvec` (2026-12-06,
+       `native_gemv_id_f16_coopvec.comp`: the F16 expert-bank id GEMV for decode
+       and small-batch MoE, swapped in by `Recorder::linear_native_id_multi_at`)
+       is compile-checked and `spirv-val`'d only; run the ignored
+       `moe_f16_coopvec_gemv_matches_host` on a device with the extension, then
+       measure against `native_idm_f16`. Not covered: quantized expert banks
+       (coopvec takes f16 / fp8 / int8 matrices, so a Q8_0 or K-quant bank would
+       need a repack or an int8 coopvec path), the paged pager arena, and the
+       single-slot `linear_native_id`. Known gaps in both coopvec kernels
+       (`gemv.coopvec`, `moe.coopvec`), to settle on hardware:
        - **The mapping, not the primitive, is the likely cost.** Each invocation
          points `coopVecMatMulNV` at its own 16-row matrix tile with `RowMajor`
          layout, not one shared matrix in `InferencingOptimal` layout (which
@@ -10551,22 +10554,20 @@ dequant.
 The 2026-11-10 cleanup retired the shipped parts of the plan docs: `audit.md`
 was deleted (its deferrals are B98), and the finished plan / status sections of
 `diffusion-gemma.md`, `qwen35.md`, `igpu.md`, `perf/cpu.md`,
-`disk-streaming-plan.md` §5 and `plan.md`'s milestone table were cut, their open
-items moved to B35/B36 and B99–B101. Still open:
+`disk-streaming-plan.md` §5 and the milestone table of the former whole-system
+plan doc were cut, their open items moved to B35/B36 and B99–B101. Still open:
 
 - **`docs/models/mtp.md`** — MTP is parked and the Phase 1–3 build plan is
   history, but code comments in `crates/infr-llama/src/mtp/` cite "mtp.md Phase
   1/2/3" by name. Condensing it means rewording those comments in the same
   change.
 - **Plan layout.** The global working rules put plans in `docs/plan/` with a
-  `00-index.md` and one `NN-name.md` per phase; this repo has `docs/plan.md`
-  plus free-standing plan docs (`deepseek.md`, `qwen38.md`, `train.md`,
-  `synthetic-models.md`, `disk-streaming-plan.md`). Options: migrate to
-  `docs/plan/` (one index line per campaign, campaign docs moved under it), or
-  keep the current layout and say so in `docs/README.md`. Needs the user's call
-  — it moves files that code comments and every other doc link to.
-- **`docs/plan.md`'s "As built (2026-08-05)" table** is dated and was only
-  patched for the DeepSeek line; re-date it when it is next reviewed whole.
+  `00-index.md` and one `NN-name.md` per phase; this repo has free-standing plan
+  docs (`deepseek.md`, `qwen38.md`, `train.md`, `synthetic-models.md`,
+  `disk-streaming-plan.md`). Options: migrate to `docs/plan/` (one index line
+  per campaign, campaign docs moved under it), or keep the current layout and
+  say so in `docs/README.md`. Needs the user's call — it moves files that code
+  comments and every other doc link to.
 - **Code comments not swept:** any comment citing an env var or doc section that
   has moved. (The `arch.rs` DeepSeek comments and `deny.toml`'s wildcard comment
   were corrected on 2026-11-12.)
@@ -10692,11 +10693,11 @@ allocation.
 
 ## Plan and code review 2026-11-11
 
-Every plan doc (`plan.md`, `deepseek.md`, `qwen38.md`, `synthetic-models.md`,
-`train.md`, `mtp.md`) was read against the tree and corrected in place where it
-had drifted; the entries below are what that pass and the accompanying code
-review left open. `disk-streaming-plan.md` was not re-read in this pass (it was
-condensed on 2026-11-10).
+Every plan doc (the whole-system plan doc, `deepseek.md`, `qwen38.md`,
+`synthetic-models.md`, `train.md`, `mtp.md`) was read against the tree and
+corrected in place where it had drifted; the entries below are what that pass
+and the accompanying code review left open. `disk-streaming-plan.md` was not
+re-read in this pass (it was condensed on 2026-11-10).
 
 ### B102 — a real DeepSeek V3.2 file runs without the lightning indexer (2026-11-11)
 
@@ -12845,9 +12846,10 @@ The token test on a margin-checked prompt
 (`gpu_seam_matches_cpu_ernie4_5_moe_tokens`) is what failed ("one, two, three,
 …" against "1. One\n2. Two\n…"). So for a MoE port the loose form shows the
 graph is wired, and only a token comparison on a prompt with measured leads
-shows the router picks the reference's experts. `docs/plan.md`'s recipe step 3
-says only the loose form for MoE; adding the token test to it is the change. Not
-done here because the recipe is shared text the next port should decide on.
+shows the router picks the reference's experts.
+`docs/models/adding-an-architecture.md`'s step 3 says only the loose form for
+MoE; adding the token test to it is the change. Not done here because the recipe
+is shared text the next port should decide on.
 
 ### B175 — llama.cpp's ERNIE 4.5 MoE loader and graph disagree on layer kinds for an interleave step above 1 (2026-11-14)
 
@@ -16914,10 +16916,11 @@ only after the reasoning closes. Quality impact inferred, not measured.
   `ConstrainedReply::finish` cannot fire.
 - **Stale docs:** `grammar.rs`'s module doc says the server falls back to
   unconstrained generation and ends in a `TODO` (a forced tool fails instead);
-  `tools.rs`'s doc cites a scratch script outside the repo and a `docs/plan.md`
-  "DiffusionGemma spec" that does not exist, as does a comment in
-  `parse_tool_calls_bash_single_arg`; `lib.rs`'s doc names `split_channels` /
-  `parse_tool_calls` as the entry points, not `parse_any_tool_calls`.
+  `tools.rs`'s doc cites a scratch script outside the repo and a
+  whole-system-plan "DiffusionGemma spec" section that does not exist, as does a
+  comment in `parse_tool_calls_bash_single_arg`; `lib.rs`'s doc names
+  `split_channels` / `parse_tool_calls` as the entry points, not
+  `parse_any_tool_calls`.
 
 Verified by reading each site.
 

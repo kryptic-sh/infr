@@ -18,9 +18,9 @@ column is what those names imply and nothing more.
 
 ## Order
 
-1. **Finish `deepseek4`** — already the first candidate in `plan.md`, tracked as
-   B-DSV4-WIRING and B-DSV4-REAL: the compressed-KV tiers. `deepseek41` and
-   `qwen4exp` both read compress ratios, so this unblocks the most.
+1. **Finish `deepseek4`** — tracked as B-DSV4-WIRING and B-DSV4-REAL: the
+   compressed-KV tiers. `deepseek41` and `qwen4exp` both read compress ratios,
+   so this unblocks the most.
 2. **`mistral-large4`** — read in full on 2026-11-13 and scoped as its own
    phase, [07-mistral-large4.md](07-mistral-large4.md): one new op (a per-head
    scale on the query), the rest configuration and graph assembly. The guess in

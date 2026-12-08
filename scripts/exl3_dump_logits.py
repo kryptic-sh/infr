@@ -2,7 +2,7 @@
 """Dump an EXL3 model's last-row logits for a prompt: the oracle for plan 31's EXL3 slices.
 
 A development-time tool, never run by CI, and never a dependency of infr. It runs ExLlamaV3 on
-CUDA (or ROCm) from the pinned `ref/.venv-exl3` (docs/plan.md, "Reference implementations") and
+CUDA (or ROCm) from the pinned `ref/.venv-exl3` (docs/testing/reference-implementations.md) and
 writes what `llama-debug --save-logits` writes for a GGUF, in the files the infr tests read
 (`llama_cpp_last_row_against_the_reference` in crates/infr-llama/tests/cpu_act_quant.rs):
 

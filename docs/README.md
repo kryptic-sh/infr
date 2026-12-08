@@ -72,13 +72,17 @@ at that index. It holds:
   synthetic fixtures only) generate; V4 (`deepseek4`) loads, but its
   compressed-KV tiers are unbuilt.
 
+- [models/adding-an-architecture.md](models/adding-an-architecture.md) — the
+  step-by-step recipe for adding a model architecture: dump, diff against a
+  family infr runs, declare, load, graph, verify against the oracle.
+
 ## Roadmaps & history
 
 - [plan/](plan/00-index.md) — the phase plans: new model families, streaming for
   any model size, pager eviction. One file per phase, indexed in `00-index.md`.
-- [plan.md](plan.md) — the whole-system shape in one place: what shipped against
-  the original MVP, the crate layout and backend seam, the step-by-step recipe
-  for **adding a model architecture**, and the ranked candidate families.
+- [architecture.md](architecture.md) — the whole-system shape in one place: what
+  shipped against the original MVP, the seams, the crate layout, the CLI surface
+  and the standing risks.
 - [internals/disk-streaming.md](internals/disk-streaming.md) — tiered weight
   paging (VRAM → DRAM → disk): phases 0–3 landed and engage automatically when a
   model does not fit; phase 4 (Metal) unbuilt; open items in `backlog.md`
@@ -98,6 +102,10 @@ at that index. It holds:
   positional IO, memory query, signals, process liveness, config/cache dirs,
   interruptible stdin), and a test forbids any other crate from depending on
   `libc` or `windows`. Read it before adding platform-specific code.
+- [testing/reference-implementations.md](testing/reference-implementations.md) —
+  the gitignored `ref/` checkouts (llama.cpp, transformers, diffusers, MLX,
+  ExLlamaV3, stable-diffusion.cpp) that are the oracles, and how to recreate the
+  Python environments that run them.
 - [testing/ci-matrix.md](testing/ci-matrix.md) — the three-platform CI matrix,
   as shipped: what runs natively on Linux, macOS and Windows, which jobs stay
   single-platform and why, and the `target-cpu=native` and `msvc`-vs-`gnu` traps

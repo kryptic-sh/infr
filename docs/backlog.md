@@ -106,8 +106,11 @@ or overrule.
   `ffma_weak` split in `nir_opt_algebraic.py`, then `~fadd(fneg(a), a) → 0`).
   RoPE's angle reduction uses a Dekker product instead. A drafted upstream
   request is not to be filed.
-- **Owner action:** `gh` is logged out on the linux-9060xt box; run
-  `gh auth login` there. Until then the orchestrator watches its CI.
+- **CI watching on the RX 9060 XT box (owner, 2026-12-08): no login needed.**
+  `gh` has no anonymous mode even for this public repository, and the
+  unauthenticated API allows 60 requests an hour, which `gh run watch` exceeds.
+  So the linux-9060xt and windows-9060xt sessions send the orchestrator the sha
+  they pushed, and the orchestrator watches its CI run.
 
 ### Priority queue (owner, 2026-12-06; B108 moved up 2026-12-07)
 

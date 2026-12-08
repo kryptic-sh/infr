@@ -757,6 +757,7 @@ mod tests {
                 &model.cfg,
                 &model.ecfg,
                 vk.capabilities().combined_gu,
+                vk.capabilities().exl3,
             );
             let cost = vk.weight_load_cost();
             let floor = crate::seam::weight_arena_floor(&units, cost);
@@ -2163,7 +2164,8 @@ mod tests {
         };
         // The resident fit: every tensor, as the arena commits them plus pre-load overhead, plus
         // staging and reserve.
-        let resident_units = crate::seam::weight_upload_units(&g, &cfg, &ec, true);
+        let resident_units =
+            crate::seam::weight_upload_units(&g, &cfg, &ec, true, infr_core::Exl3Weights::Refused);
         let resident = fit(crate::seam::with_preload_weight_overhead(
             crate::seam::weight_arena_floor(&resident_units, cost),
         )
@@ -2171,9 +2173,14 @@ mod tests {
         .saturating_add(reserve));
         // The paged fit: exactly `paged_load_held`'s bytes, at the session's chunk only — the one
         // the paged placement prices (`SeamModel::paged_preload_fit`).
-        let paged_units = crate::seam::weight_upload_units_of(&g, &cfg, &ec, true, |name| {
-            !crate::seam::moe_bank_pages(name, &cfg)
-        });
+        let paged_units = crate::seam::weight_upload_units_of(
+            &g,
+            &cfg,
+            &ec,
+            true,
+            infr_core::Exl3Weights::Refused,
+            |name| !crate::seam::moe_bank_pages(name, &cfg),
+        );
         let pager_min = floor.saturating_add(crate::seam::pager_ring_over(
             floor,
             ec.paging.ring,
@@ -2276,7 +2283,8 @@ mod tests {
         };
         // The resident fit: every tensor, as the arena commits them plus pre-load overhead, plus
         // staging and reserve.
-        let resident_units = crate::seam::weight_upload_units(&g, &cfg, &ec, true);
+        let resident_units =
+            crate::seam::weight_upload_units(&g, &cfg, &ec, true, infr_core::Exl3Weights::Refused);
         let resident = fit(crate::seam::with_preload_weight_overhead(
             crate::seam::weight_arena_floor(&resident_units, cost),
         )
@@ -2287,9 +2295,14 @@ mod tests {
             .iter()
             .flat_map(|grp| grp.comps.iter().map(String::as_str))
             .collect();
-        let streamed_units = crate::seam::weight_upload_units_of(&g, &cfg, &ec, true, |name| {
-            !streamed.contains(name)
-        });
+        let streamed_units = crate::seam::weight_upload_units_of(
+            &g,
+            &cfg,
+            &ec,
+            true,
+            infr_core::Exl3Weights::Refused,
+            |name| !streamed.contains(name),
+        );
         let resident_floor = crate::seam::with_preload_weight_overhead(
             crate::seam::weight_arena_floor(&streamed_units, cost),
         );

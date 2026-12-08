@@ -1236,8 +1236,9 @@ fn gpu_seam_tolerance_ernie() {
 }
 
 /// The EXL3 model of plan 31 S7a, a model directory (`INFR_EXL3_DUMP_MODEL`, `forced::DIR_MODELS`),
-/// on the dense F16 weights, against the CPU reference's f32 weights. The MX550 cannot
-/// hold them and has no rows (plan 31 S7d-1).
+/// on its packed trellis (plan 31 S7d-3), against the CPU reference's f32 weights. The dense
+/// fallback (`exl3.native` off) holds the same row but is not a gate run: it does not fit every
+/// device (the MX550's 2 GiB), and the gate has no per-model configuration (`docs/backlog.md`).
 #[test]
 #[ignore = "needs the Qwen3-0.6B EXL3 3.0bpw directory and a Vulkan GPU"]
 fn gpu_seam_tolerance_exl3_qwen3() {

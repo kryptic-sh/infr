@@ -152,6 +152,15 @@ impl Recorder<'_> {
         Ok(())
     }
 
+    /// Declare that the dispatch recorded next reads `scratch`, the buffer [`Self::exl3_dequant`]
+    /// wrote, by device address. The f16 GEMM takes its weight as an address, so none of its
+    /// bindings names the scratch and the hazard tracker would not order the GEMM after the
+    /// dequantizer, nor the next dequantizer after the GEMM: this records the read, which barriers
+    /// after the write and makes the next write a write-after-read.
+    pub fn read_by_address(&self, scratch: &dyn Buffer) {
+        self.sync(&[Self::vkb(scratch).buffer], &[], false);
+    }
+
     /// The k ranges [`Self::exl3_mmv`] cuts an `in_f`-wide input into by default:
     /// `exl3_mmv.split_k`, but never more than the input has 16-row tiles. The partials buffer
     /// it takes, when this is above 1, holds `splits * out_f` f32 values.

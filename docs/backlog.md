@@ -145,56 +145,165 @@ the synthetic twin test, whose twin is built with the same formula as the slice;
 no real padded EXL3 model was run. Also open: the padded weight's price in
 `weights::tensor_resident_bytes` counts the stored (padded) shape.
 
-### B-EXL3-VULKAN-NATIVE — Vulkan runs EXL3 on the dense F16 weights, which costs the VRAM the format saves (2026-12-08)
+### B-EXL3-VULKAN-NATIVE — the native EXL3 Vulkan path: what is left after S7d-3 (2026-12-08)
 
-Plan 31 S7d-1 lifted the Vulkan refusal with no kernel: the S7c host dequant
-makes the dense F16 weight and the backend uploads it like any f16 weight, so a
-3 bpw model takes `16 / K` times the packed bytes in VRAM, against 2 GiB on the
-MX550. The native path (S7d-2 to S7d-4, `docs/plan/31-model-formats.md`) keeps
-the trellis packed: a trellis GEMV for decode and `W_hat` dequantized into a
-scratch for the existing f16 GEMM at prefill, over activations rotated with
-`Op::Hadamard`. What it needs, from the orchestrator's decisions of 2026-12-08:
+Plan 31 S7d-3 landed the native path (`exl3.native`, default on): the packed
+trellis stays in VRAM, `exl3_mmv` serves one row, `exl3_dequant` plus the f16
+GEMM serve more, the rotations are graph ops (`seam::exl3::Rotations`), and the
+LM head stays a dense F16 weight. What it leaves:
 
-- **Decode dispatch cost.** The graph shape is `Hadamard`, `Linear`, `Hadamard`
-  per linear, with gate and up (and q, k, v) unfused since each has its own
-  `suh` and `svh`. Measure the dispatches that adds per token against the dense
-  path's fused ones, and record it here.
-- **The LM head at prefill.** `W_hat` of the head is as large as the dense head:
-  chunk it by output columns if the GEMM can write a column slice with no new
-  kernel variant, else keep the head dense F16. Measure either way.
-- **Padded widths on the GPU.** S7d-1 refuses them on Vulkan naming the weight
-  and both shapes (`seam::exl3::refuse_padded`), though the dense path could
-  slice them as the CPU does, so GPU behaviour matches the native plan. The
-  native path needs a zero pad of the activations before the left rotation and a
-  slice after the right one; lift the refusal with them. No real padded EXL3
-  model has been run on any backend.
-- **Multi-device wrappers refuse EXL3.** The tensor-, expert- and
-  pipeline-parallel backends report `Exl3Weights::Refused`
-  (`multi::merge_conservative`), as they did before S7d-1: sharding a dense EXL3
-  weight across ranks is untested. Enabling them means a rank-wise weight split
-  of the dense (or native) weight and a run on a multi-GPU machine; none is
-  available here.
-- **The MX550 has no tolerance rows.** The dense weights do not fit its 2 GiB:
-  the load is refused by the Vulkan allocation guard ("VRAM budget exceeded"),
-  not by the fit's pre-load pricing, which prices them dense but has no way to
-  stream an `Exl3` weight. Measure the S7a model's rows there with the native
-  path (S7d-3), against the same f32 reference.
-- **Unmeasured kernels.** `exl3_dequant` and `exl3_mmv` pass their host checks
-  on `Vulkan0` and `Vulkan1`, but no timing exists: the defaults of
-  `exl3_dequant.tiles`, `exl3_mmv.warps` and `exl3_mmv.split_k` are guesses, and
-  `exl3_mmv` reads each position's window with two word loads rather than one
-  span per lane. Measure them with the native path (S7d-3), at decode against
-  the dense F16 GEMV and at depth, and record the raw `t/s`. Also open for
-  S7d-3: the trellis is bound as a storage buffer, not read by device address
-  like a weight arena, and a weight past `maxStorageBufferRange` (the LM head)
-  is not chunked by the kernels.
-- **Weight-side precision mark.** `exl3_dequant` is declared neutral, and the
-  GEMM reading its scratch declares `Weight::F16 { exact: true }`. If S7d-3's
-  emulation (plan 23) needs the dequant's f16 store held to its reader, that
-  needs a `WeightF16`-style `Rounds` variant in `infr-core`; decide then.
-- **Tolerance.** The native path rounds differently from the dense one (`W_hat`
-  exact in f16, rotations in f32), so it gets rows of its own, measured against
-  the same f32 reference.
+- **Decode dispatch cost, measured.** Every projection is `Hadamard`, `Linear`
+  (`exl3_mmv`, plus a `splitk_reduce` while `exl3_mmv.split_k` is above 1),
+  `Hadamard`: up to four dispatches where the dense path's one GEMV was one
+  (gate and up, q, k and v also lose their fusion), so a layer's seven
+  projections are up to 28 dispatches against 5 to 7. Decode on the Xe1,
+  Qwen3-0.6B EXL3 3.0 bpw, `infr bench -p 0 -n 128 -r 3`, alternated, under
+  `gatr perf` (load 1.06 at the start, Linux, Mesa ANV), native against dense
+  `t/s`: 17.19 and 17.05 against 16.32 and 16.53 (d0), 12.68 and 12.67 against
+  12.11 and 12.12 (d4096), so the native path decodes 3 to 5 percent faster on
+  this bandwidth-bound device in spite of the extra dispatches. Prefill is
+  slower: the dequantization of every projection's `W_hat` into the scratch runs
+  before the fma GEMM (the figures are in item (c) of `B-EXL3-NATIVE-SPEED`).
+  MX550 (native alone, the dense weights do not fit): pp512 780.24 and 775.17,
+  tg128 49.29 and 49.29, tg128 at d1024 46.04 and at d2048 43.42 (`-u 128`). A
+  fused rotation (the forward `Hadamard` into the GEMV's input read, the inverse
+  into its epilogue) is the follow-up if a device with cheap bandwidth shows the
+  dispatches; unmeasured on an RX 7900 XTX. `-d 4096` on the MX550 is refused by
+  the VRAM guard in `infr bench` while `infr run` holds 0.92 GiB at a context of
+  1024; the gap is not investigated.
+- **The LM head is dense.** Its trellis (117 MB for this model) would need a
+  `W_hat` scratch as large as the dense head (311 MB) at every multi-row
+  dispatch, and chunking by output columns takes `exl3_dequant` a tile-range
+  parameter (a trellis tile index is `kt * tn + nt`, so a column chunk is
+  strided across tiles); no GEMM writes a dst column slice either. The
+  tile-range parameter of `exl3_dequant` (a first and a count of tile columns,
+  with the matching `exl3_mmv` window) was not built; a column-chunked head with
+  it, one scratch of a chunk's `W_hat` instead of the head's, is the way to put
+  the trellis head back. Not measured against a column-chunked head. The dense
+  head costs about 194 MB more than the packed one.
+- **Fit.** The Qwen3-0.6B EXL3 model prices at the trellis 165,150,720 bytes,
+  the sign vectors 2,523,136 bytes (f32), the largest `W_hat` scratch 6,291,456
+  bytes, the dense head 311,164,928 bytes and the F16 embedding table; the MX550
+  holds 0.92 GiB of it at a context of 1024 (`INFR_PROF_VRAM=1`, after the
+  session init). The VRAM saving against the dense route, from those figures
+  (the dense projections are the trellis times 16 / 3 bits, derived, not
+  measured): dense 880,803,840 + 311,164,928 (head) + 311,164,928 (embedding) =
+  1,503,133,696 bytes; native 165,150,720 + 2,523,136 + 6,291,456 +
+  311,164,928 + 311,164,928 = 796,295,168 bytes, so about 1.9 times smaller for
+  this model (1.89), the projections alone about 5 times (880,803,840 against
+  173,965,312). The head and embedding stay F16 on both routes.
+- **Open from S7d-2.** `exl3_mmv` still reads each position's window with two
+  word loads. The trellis is a plain storage-buffer binding (a resident weight's
+  own sub-range), and `exl3_linear` refuses a trellis past
+  `maxStorageBufferRange` rather than chunking it; no trellis of this model
+  comes near it (the largest projection's is 1.2 MB). The decode GEMV parameters
+  `exl3_mmv.warps`, `exl3_mmv.split_k` and `exl3_dequant.tiles` are guesses,
+  unmeasured. `exl3_mmv` takes one activation row with no offset, so there is no
+  row-count threshold: more than one row dequantizes, and a row-batched GEMV
+  (spec-verify at two to eight rows) is a new kernel.
+- **The `W_hat` scratch is allocated at the first compile of a multi-row graph,
+  not at load.** `adapter::compile` provisions it
+  (`VulkanBackend::provision_exl3_scratch`), and the runner compiles each
+  prefill chunk's graph (`pf_plan = be.compile(&pf_g)` in the chunk loop of
+  `seam/runner.rs`, after the chunk takes its baton turn), so an allocation
+  failure is an error before any recording, but after the model has loaded. The
+  fit already prices the scratch, so it is not expected to fail; allocating it
+  at load needs a backend hook the runner calls after placement, which does not
+  exist. It is freed when the backend drops (each loaded model owns its
+  backend); it never shrinks while the model lives. Nothing else holds it.
+- **Padded widths on the GPU.** Refused (`seam::exl3::refuse_padded`), though
+  the dense path could slice them. The native path needs a zero pad of the
+  activations before the left rotation and a slice after the right one. No real
+  padded EXL3 model has been run on any backend.
+- **Other architectures.** Native mode refuses an EXL3 weight that is not a
+  dense transformer's attention or feed-forward projection or the head
+  (`refuse_unrotated`), and `check_rotated` refuses a graph that reads a trellis
+  outside its rotations; MoE, MLA, DeltaNet and the like run on the dense
+  fallback or the CPU.
+- **Multi-device wrappers refuse EXL3** (`Exl3Weights::Refused`): sharding a
+  trellis or a rotated activation across ranks is untested, and no multi-GPU
+  machine is available here.
+- **Dense fallback not gated.** The model's one Float row holds the native path
+  on the Xe1 and the MX550 and the dense fallback on the Xe1 (the MX550 cannot
+  hold the dense weights), and the gate runs the native path only: it has no
+  per-model configuration, and a dense run would have to skip on a device
+  without the room. The fallback's last measurement (2026-12-08, the same tree)
+  reproduced the S7d-1 values to every digit. The dense route needs about twice
+  the native path's KL bound (2.6057e-5 against 1.2979e-5, the dense weight's
+  f16 rounding of `W` after the rotations), so the row is about twice as loose
+  as the native path needs: an accuracy gap of the fallback, not hidden.
+- **The RX 9060 XT under AMD Windows 26.11.2 fails one cell of the row**
+  (`gpu-ub32` prompt 2 prefill, top-k cosine 0.999958 at position 40 against
+  0.99997): the coopmat prefill GEMM's f16 operands (`native_gemm_warp_f16_sk`)
+  tip a 0.015-nat near tie in the reference (KL there 3.06e-5); with
+  `INFR_NO_COOPMAT=1` (`native_gemm_fma_f16`) it passes. Neither the Xe1 nor the
+  MX550 has f16 cooperative matrices, so both measured the fma GEMM. Not
+  widened; resolved by plan 23 S7 (the f16-operand tier against the emulated
+  reference).
+- **Weight-side precision mark.** `exl3_dequant` is neutral and the GEMM reading
+  its scratch declares `Weight::F16 { exact: true }`. If plan 23's emulation
+  needs the dequant's f16 store held to its reader, that needs a
+  `WeightF16`-style `Rounds` variant in `infr-core`; decide then.
+
+### B-EXL3-NATIVE-SPEED — win back the native EXL3 path's prefill and decode dispatch cost (2026-12-08)
+
+**Native stays the default on every Vulkan device, and no tuning row may turn
+`exl3.native` off, even where a fast card measures it slower** (orchestrator,
+2026-12-08): it is about twice as close to the f32 reference as the dense route
+(`B-EXL3-VULKAN-NATIVE`, tolerance). A measured regression is this slice, not a
+row. What to build, in the order the evidence points:
+
+- **(c) Dequantize once per weight per prompt**, or keep the `W_hat` scratch
+  across a prompt's chunks, instead of once per linear per chunk
+  (`adapter/exl3_linear.rs`). The gap it closes, measured at round 2 of S7d-3
+  (the provisioning-at-compile change of round 3 moves a one-time allocation
+  only): Intel Xe1 (RPL-U), Mesa 26.3.1-arch1.3 ANV, Qwen3-0.6B EXL3 3.0 bpw
+  (the dir model),
+  `infr bench <model> --dev Vulkan0 <cell> --json --set kernels.vulkan.tune.exl3.native=true|false`,
+  under `gatr perf` (1-minute load 0.95 at the start, 0.02 at the end). Each
+  cell is `-r 2`, run as two ABBA blocks (native, dense, dense, native), so four
+  runs per arm per cell. Means with [min to max], `t/s`:
+
+  | Cell                        | native (`t/s`)         | dense (`t/s`)          | native/dense |
+  | --------------------------- | ---------------------- | ---------------------- | ------------ |
+  | pp512 (`-p 512 -n 0`)       | 297.98 [297.25-298.75] | 380.26 [380.02-380.44] | 0.784        |
+  | pp2048 (`-p 2048 -n 0`)     | 259.47 [259.18-259.75] | 319.27 [318.42-319.65] | 0.813        |
+  | pp512 at d4096              | 166.55 [166.48-166.63] | 188.32 [188.21-188.39] | 0.884        |
+  | pp512 at d16384 (ctx 17408) | 66.51 [66.42-66.59]    | 69.82 [69.81-69.85]    | 0.953        |
+  | tg128 at d16384             | 6.86 [6.85-6.87]       | 6.75 [6.73-6.75]       | 1.017        |
+
+  The prefill gap is the per-linear dequantization of `W_hat` before the fma
+  GEMM, and it narrows with depth as attention takes over the time. A scratch
+  per weight costs the dense weights back (what the format saves); a cache keyed
+  by the largest layer's weights, or a larger default chunk for a native model,
+  trades the two. Not measured: d32768 (skipped for the Xe1's time budget; a
+  d16384 cell already takes minutes per run on the iGPU), the MX550's dense arm
+  (the dense model does not fit its 2 GiB), and the RX 7900 XTX and RX 9060 XT.
+
+- **Fuse the gate/up and q/k/v linears of the trellis path.** They are separate
+  because each has its own `suh` and `svh`; their forward rotations read the
+  same input, so one input rotation per distinct `suh` is still needed, but the
+  trellis GEMVs of a group can be one dispatch over a concatenated output.
+- **Cut the dispatches per linear.** Fold the forward `Hadamard` into the GEMV's
+  activation read (a block of 128 is one workgroup's shared-memory butterfly)
+  and the inverse into its epilogue (a block of 128 outputs), and skip the
+  `splitk_reduce` pass where `exl3_mmv.split_k` is 1.
+- **Dispatch count, an estimate from the graph shape, not a measurement.** Each
+  projection is `Hadamard`, `Linear` (`exl3_mmv`), `splitk_reduce` while
+  `exl3_mmv.split_k` is above 1, `Hadamard`: four dispatches. A dense layer has
+  seven projections, q, k, v, o, gate, up, down; counted as the runner emits
+  them, 5 to 7 GEMVs (gate and up fuse into one with `combined_gu`, q, k and v
+  into one or stay three), so up to 7 x 4 = 28 native dispatches against 5 to 7
+  dense per layer, before the norms, RoPE, attention and the activation that
+  both paths share. `exl3_mmv.split_k` is 4 by default, so the four-dispatch
+  figure is the default one. On the Xe1 the native decode is still 3 to 5
+  percent faster (17.19 and 17.05 against 16.32 and 16.53 `t/s`), the device
+  being bandwidth-bound; a device with cheap bandwidth and costly dispatches
+  would show the count. **Pending from the orchestrator:** the RX 7900 XTX and
+  RX 9060 XT measurements.
+- **Multi-row decode** (speculative verify, two to eight rows) dequantizes the
+  whole weight per linear; a row-batched trellis GEMV (a new kernel) would serve
+  it. Open in `B-EXL3-VULKAN-NATIVE`.
 
 ### B-XTX-PAGED-JUST-ABOVE-MIN — a VRAM-limit test fails on the RX 7900 XTX (2026-12-09)
 

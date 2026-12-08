@@ -3227,8 +3227,9 @@ pub(crate) fn weight_upload_units(
     cfg: &Config,
     ec: &EngineConfig,
     combined_gu: bool,
+    exl3: infr_core::Exl3Weights,
 ) -> Vec<u64> {
-    weight_upload_units_of(g, cfg, ec, combined_gu, |_| true)
+    weight_upload_units_of(g, cfg, ec, combined_gu, exl3, |_| true)
 }
 
 /// [`weight_upload_units`] of the tensors whose names `keep` accepts: the units a load that
@@ -3238,10 +3239,25 @@ pub(crate) fn weight_upload_units_of(
     cfg: &Config,
     ec: &EngineConfig,
     combined_gu: bool,
+    exl3: infr_core::Exl3Weights,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<u64> {
     let fuse_qkv = runner::fuse_qkv_decision(combined_gu, g, cfg, ec);
-    let fuse_gu = runner::fuse_gu_decision(combined_gu, g, cfg);
+    // The runner uploads native EXL3 linears unfused (each has its own rotation signs).
+    let native = exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
+    let fuse_gu = runner::fuse_gu_decision(combined_gu, g, cfg) && !native;
+    upload_units_of_tensors(g.tensors(), fuse_qkv, fuse_gu, exl3, keep)
+}
+
+/// [`weight_upload_units_of`] over `tensors`, given the fusion decisions: the pricing itself, with
+/// no model behind it.
+fn upload_units_of_tensors(
+    tensors: &[infr_core::TensorInfo],
+    fuse_qkv: bool,
+    fuse_gu: bool,
+    exl3: infr_core::Exl3Weights,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<u64> {
     // The fused unit a tensor belongs to, keyed by its layer and which concatenation it joins.
     let fused_unit = |name: &str| -> Option<(usize, bool)> {
         let (layer, tensor) = name.strip_prefix("blk.")?.split_once('.')?;
@@ -3254,15 +3270,20 @@ pub(crate) fn weight_upload_units_of(
     };
     let mut units = Vec::new();
     let mut fused: std::collections::BTreeMap<(usize, bool), u64> = Default::default();
-    for t in g.tensors().iter().filter(|t| keep(&t.name)) {
-        let numel: usize = t.shape.iter().product();
-        let bytes = crate::weights::tensor_resident_bytes(t.dtype, numel, t.nbytes);
+    for t in tensors.iter().filter(|t| keep(&t.name)) {
+        let uploads = crate::weights::upload_units(t, exl3);
         match fused_unit(&t.name) {
-            Some(key) => *fused.entry(key).or_default() += bytes,
-            None => units.push(bytes),
+            Some(key) => *fused.entry(key).or_default() += uploads.iter().sum::<u64>(),
+            None => units.extend(uploads),
         }
     }
     units.extend(fused.into_values());
+    // The native path's one `W_hat` scratch is a device allocation of the session beside the weights.
+    let scratch =
+        crate::weights::exl3_scratch_bytes(tensors.iter().filter(|t| keep(&t.name)), exl3);
+    if scratch > 0 {
+        units.push(scratch);
+    }
     units
 }
 
@@ -3334,7 +3355,13 @@ pub(crate) fn resident_load_held(
     ec: &EngineConfig,
 ) -> (u64, u64) {
     let cost = vk.weight_load_cost();
-    let units = weight_upload_units(g, cfg, ec, vk.capabilities().combined_gu);
+    let units = weight_upload_units(
+        g,
+        cfg,
+        ec,
+        vk.capabilities().combined_gu,
+        vk.capabilities().exl3,
+    );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost)),
         cost.staging,
@@ -3502,9 +3529,14 @@ fn moe_resident_load_held(
     ec: &EngineConfig,
 ) -> (u64, u64) {
     let cost = vk.weight_load_cost();
-    let units = weight_upload_units_of(g, cfg, ec, vk.capabilities().combined_gu, |name| {
-        !moe_bank_pages(name, cfg)
-    });
+    let units = weight_upload_units_of(
+        g,
+        cfg,
+        ec,
+        vk.capabilities().combined_gu,
+        vk.capabilities().exl3,
+        |name| !moe_bank_pages(name, cfg),
+    );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost)),
         cost.staging,
@@ -3582,9 +3614,14 @@ fn dense_stream_resident_held(
         .flat_map(|grp| grp.comps.iter().map(String::as_str))
         .collect();
     let cost = vk.weight_load_cost();
-    let units = weight_upload_units_of(g, cfg, ec, vk.capabilities().combined_gu, |name| {
-        !streamed.contains(name)
-    });
+    let units = weight_upload_units_of(
+        g,
+        cfg,
+        ec,
+        vk.capabilities().combined_gu,
+        vk.capabilities().exl3,
+        |name| !streamed.contains(name),
+    );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost)),
         cost.staging,
@@ -4781,7 +4818,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 pager_budget_bytes = paging_cache_budget(spec, &vk.vram());
             }
             None => {
-                let fp = crate::weights::weight_footprint(g);
+                let fp = crate::weights::weight_footprint_for(g, vk.capabilities().exl3);
                 let mut vram = vk.vram();
                 // The KV cache (SWA layers ring at window+ubatch rows, see `kv_rows_at`, and the
                 // pair is the one the runner will allocate) and the activation reserve at the
@@ -5062,7 +5099,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
     let mut kv_spill_host = 0u64;
     if first_load && cfg.moe.is_none() {
         let groups = dense_stream_groups(g, cfg, ec, vk.capabilities().combined_gu);
-        let fp = crate::weights::weight_footprint(g);
+        let fp = crate::weights::weight_footprint_for(g, vk.capabilities().exl3);
         let vram = vk.vram();
         // Per-layer rows ring at window+ubatch rows (see `kv_rows_at`) — what lets a mostly-SWA
         // model (gemma-4-31B: 50/60 layers SWA) price its KV small enough to take the try-resident
@@ -12195,6 +12232,80 @@ mod seam_helper_tests {
     /// `first_fit` is a hand copy of `VulkanBackend::bda_weight_alloc`'s placement, cap included,
     /// so a change there is not seen here; the GPU test `arena_commits_its_floor_for_a_model`
     /// compares the floor with the real arena's blocks.
+    /// The pre-load fit prices a native EXL3 model as the runner uploads it: each linear unfused,
+    /// as its trellis and its two sign vectors, one scratch of the largest `W_hat` beside them, the
+    /// head dense. The dense modes keep the fused gate/up unit and price the dense weight.
+    #[test]
+    fn upload_units_price_native_exl3_as_it_is_uploaded() {
+        let t = |name: &str, dtype, shape: &[usize], nbytes| infr_core::TensorInfo {
+            name: name.into(),
+            shape: shape.to_vec(),
+            dtype,
+            offset: 0,
+            nbytes,
+        };
+        let tensors = vec![
+            t(
+                "blk.0.ffn_gate.weight",
+                infr_core::DType::Exl3,
+                &[256, 512],
+                3 * 16384,
+            ),
+            t(
+                "blk.0.ffn_up.weight",
+                infr_core::DType::Exl3,
+                &[256, 512],
+                3 * 16384,
+            ),
+            t(
+                "output.weight",
+                infr_core::DType::Exl3,
+                &[256, 1000],
+                3 * 32000,
+            ),
+        ];
+        let mut native = super::upload_units_of_tensors(
+            &tensors,
+            false,
+            false,
+            infr_core::Exl3Weights::Native,
+            |_| true,
+        );
+        native.sort_unstable();
+        let (trellis, sign_in, sign_out) = (3 * 16384, 256 * 4, 512 * 4);
+        let mut want = vec![
+            trellis,
+            sign_in,
+            sign_out,
+            trellis,
+            sign_in,
+            sign_out,       // gate, up
+            256 * 1000 * 2, // the head, dense F16
+            256 * 512 * 2,  // one scratch
+        ];
+        want.sort_unstable();
+        assert_eq!(native, want);
+        // Dense, with gate and up fused into one unit and the trellises priced as dense weights.
+        let mut dense = super::upload_units_of_tensors(
+            &tensors,
+            false,
+            true,
+            infr_core::Exl3Weights::DenseF16,
+            |_| true,
+        );
+        dense.sort_unstable();
+        assert_eq!(dense, vec![256 * 1000 * 2, 2 * 256 * 512 * 2]);
+        // Only the kept tensors count, the scratch included.
+        let only_head = super::upload_units_of_tensors(
+            &tensors,
+            false,
+            false,
+            infr_core::Exl3Weights::Native,
+            |n| n == "output.weight",
+        );
+        assert_eq!(only_head, vec![256 * 1000 * 2]);
+    }
+
     #[test]
     fn weight_arena_floor_is_a_lower_bound_on_first_fit() {
         let mib = 1u64 << 20;

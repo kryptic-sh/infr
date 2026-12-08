@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce MX550 (NvidiaPreTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaPreTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1f9f cu=16 subgroup=32-32 driver_version=0x9b124100"
-hash = "a349402c"
+hash = "38e70ecf"
 rows = [
   "nvidia-mx550-nc-fa-head-rows [device row, maintainer] sets attn_nc_fa.min_head_rows",
   "nvidia-mx550-gemv-kq-fma [device row, maintainer] sets gemv.kq_fma",
@@ -170,6 +170,7 @@ rows = [
 "rmsnorm.wide_min_dim" = { value = "2048", source = "default" }
 "quant_q8.blocks_per_wg" = { value = "8", source = "fixed" }
 "quant_q8.experts_hi" = { value = "true", source = "default" }
+"exl3.native" = { value = "true", source = "default" }
 "exl3_dequant.tiles" = { value = "4", source = "default" }
 "exl3_mmv.warps" = { value = "2", source = "default" }
 "exl3_mmv.split_k" = { value = "4", source = "default" }

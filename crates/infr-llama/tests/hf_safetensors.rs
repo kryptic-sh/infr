@@ -615,19 +615,31 @@ fn exl3_dirs(
             6,
         ),
     ];
-    for (stem, real_in, real_out, stored_in, stored_out, bits) in linears {
+    for (index, (stem, real_in, real_out, stored_in, stored_out, bits)) in
+        linears.into_iter().enumerate()
+    {
         let trellis: Vec<u8> = (0..stored_in / 16 * (stored_out / 16) * 16 * bits * 2)
             .map(|_| next() as u8)
             .collect();
+        // Each linear's sign vectors differ from every other's and carry both signs, so a
+        // pairing of the wrong vectors (or a lost sign) changes the logits.
         let scale = |n: usize, seed: usize| -> Vec<u8> {
             (0..n)
                 .flat_map(|i| {
-                    let v = 0.04 + 0.01 * ((i * 7 + seed) % 5) as f32;
+                    let magnitude = 0.04 + 0.01 * ((i * 7 + seed) % 5) as f32;
+                    let v = if (i * 5 + seed).is_multiple_of(3) {
+                        -magnitude
+                    } else {
+                        magnitude
+                    };
                     infr_gguf::dequant::f32_to_f16_sat(v).to_le_bytes()
                 })
                 .collect()
         };
-        let (suh, svh) = (scale(stored_in, 1), scale(stored_out, 2));
+        let (suh, svh) = (
+            scale(stored_in, 1 + 2 * index),
+            scale(stored_out, 2 + 2 * index),
+        );
         let full = infr_gguf::exl3::dequant_exl3(&trellis, &suh, &svh, stored_in, stored_out, bits)
             .expect("dequant");
         // HF's `[out, in]` weight: the transpose of the dequantized `[in, out]`, padding cut.
@@ -763,24 +775,27 @@ fn the_cpu_reference_takes_an_exl3_weight_as_f32() {
     }
 }
 
-/// An EXL3 directory runs on the Vulkan backend on the dense F16 weights, and gives the logits of
-/// the same weights stored densely as F16 on the same device, bit for bit: the same buffers go
-/// through the same kernels, so only the load-time hookup (the dtype, the transpose, the fusing
-/// of a group's weights into one upload) can differ. A model that refuses a padded width on a GPU
-/// says so, naming the weight.
+/// An EXL3 directory runs on the Vulkan backend's dense route (`exl3.native` off: the F16 weights
+/// the host dequantizes at load), and gives the logits of the same weights stored densely as F16 on
+/// the same device, bit for bit: the same buffers go through the same kernels, so only the
+/// load-time hookup (the dtype, the transpose, the fusing of a group's weights into one upload) can
+/// differ. The native route (the default) computes the rotations and the dequantization on the
+/// device, so it is not bit-identical to the twin; it is held to the CPU reference's f32 weights by
+/// `gpu_seam_tolerance_exl3_qwen3`. A model that refuses a padded width on a GPU says so, naming
+/// the weight, on either route.
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
     use infr_llama::seam::{ForcedOn, PrefillHead};
     use infr_llama::tolerance::gate::{forced_along, forced_reference};
     let prompt = [0u32, 1, 2, 3, 4];
-    let gpu = |dir: &std::path::Path, along: &infr_llama::seam::ForcedLogits| {
-        let model = SeamModel::load_with(
-            dir,
-            None,
-            std::sync::Arc::new(infr_testkit::env_device_config()),
-        )
-        .expect("load");
+    let gpu = |dir: &std::path::Path, native: bool, along: &infr_llama::seam::ForcedLogits| {
+        let mut cfg = infr_testkit::env_device_config();
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("exl3.native", if native { "true" } else { "false" });
+        let model = SeamModel::load_with(dir, None, std::sync::Arc::new(cfg)).expect("load");
         forced_along(
             &model,
             ForcedOn::Vulkan,
@@ -792,9 +807,9 @@ fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
     };
     let (exl3, twin) = exl3_dirs("gpu", "F16", 128, 128, 128, 128);
     let along = forced_reference(&load(&twin), &prompt, 2).expect("reference run");
-    let (got, want) = (gpu(&exl3, &along), gpu(&twin, &along));
+    let (got, want) = (gpu(&exl3, false, &along), gpu(&twin, false, &along));
     let (padded, padded_twin) = exl3_dirs("gpu-padded", "F16", 192, 256, 100, 128);
-    let padded_run = gpu(&padded, &along);
+    let padded_runs = [true, false].map(|native| gpu(&padded, native, &along));
     for d in [&exl3, &twin, &padded, &padded_twin] {
         std::fs::remove_dir_all(d).expect("remove temp dir");
     }
@@ -809,14 +824,93 @@ fn gpu_runs_an_exl3_directory_as_its_dense_twin() {
         bits(&want.logits),
         "EXL3 logits on Vulkan differ from the dense twin's"
     );
-    let why = format!(
-        "{:#}",
-        padded_run.expect_err("a padded width must be refused on Vulkan")
+    for (native, run) in [true, false].into_iter().zip(padded_runs) {
+        let why = format!(
+            "{:#}",
+            run.expect_err("a padded width must be refused on Vulkan")
+        );
+        assert!(
+            why.contains("padded") && why.contains("[256, 128]"),
+            "native {native}: {why}"
+        );
+    }
+}
+
+/// The native route (`exl3.native`, the default) runs an EXL3 directory end to end on Vulkan, from
+/// the packed trellis through the sign pairing and the rotations, and agrees with the CPU
+/// reference (the f32 weights of the EXL3 decode) within the tolerance row of the real EXL3 model.
+/// It needs no model download, so a machine without `INFR_EXL3_DUMP_MODEL` still runs the native
+/// path end to end.
+///
+/// No per-logit bound is derived for a whole forward pass of this fixture: it would be a sum, over
+/// every layer, of the f16 GEMM's and the rotations' f32 accumulation terms, which nothing here
+/// measures. So the row of `exl3-qwen3-0.6b-3.0bpw` is read at run time, as S7c reads the ERNIE
+/// row, and every one of its limits applies to this run. The check is a wiring check, not an
+/// accuracy claim, and it is sensitive to some wiring faults and not others: a lost scale moves the
+/// logits far past the row, a reversed `suh` exceeds only the logit-deviation limit, by a small
+/// factor, and swapping `suh` between the first two trellis weights in upload order was not caught
+/// (the gate/up and `svh` swaps were not run). Which signs pair with which weight is not held by
+/// this test. The handle side (the positions of `weights` and `wspecs` to the sign handles) is held
+/// by `signs_are_paired_with_their_trellis_weight_by_upload_order` in `seam::exl3`; the upload side
+/// is paired by construction in `wload` (`seam::runner`), where the one branch that yields a
+/// `DType::Exl3` upload also records the name the sign uploads follow. That the native kernels ran
+/// is asserted, because the dense route also lands inside the row.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn gpu_native_exl3_directory_agrees_with_the_cpu_reference() {
+    use infr_llama::seam::{ForcedOn, PrefillHead};
+    use infr_llama::tolerance::gate::{forced_along, forced_reference, try_score};
+    use infr_llama::tolerance::{lookup, PathClass};
+    let row = lookup("exl3-qwen3-0.6b-3.0bpw", PathClass::Float).expect("the EXL3 Float row");
+    let prompt = [0u32, 1, 2, 3, 4];
+    let (exl3, twin) = exl3_dirs("gpu-native", "F16", 128, 128, 128, 128);
+    let reference = forced_reference(&load(&exl3), &prompt, 2).expect("reference run");
+    let mut cfg = infr_testkit::env_device_config();
+    cfg.kernels.vulkan.tune.pin("exl3.native", "true");
+    let model = SeamModel::load_with(&exl3, None, std::sync::Arc::new(cfg)).expect("load");
+    let run = forced_along(
+        &model,
+        ForcedOn::Vulkan,
+        |_| {},
+        PrefillHead::All,
+        &reference,
+        None,
     );
-    assert!(
-        why.contains("padded") && why.contains("[256, 128]"),
-        "{why}"
-    );
+    for d in [&exl3, &twin] {
+        std::fs::remove_dir_all(d).expect("remove temp dir");
+    }
+    let run = run.expect("native EXL3 on Vulkan");
+    // The dense route sits well inside the row too, so say that the native kernels ran: the
+    // 5-row prefill dequantizes, the forced decode steps take the trellis GEMV.
+    for stem in ["exl3_dequant", "exl3_mmv"] {
+        assert!(
+            run.kernels.iter().any(|k| k.starts_with(stem)),
+            "the run built no {stem} kernel, so it was not the native route: {:?}",
+            run.kernels
+        );
+    }
+    let scored = try_score(&reference, &run, row.steady.near_tie, row.first.near_tie)
+        .expect("score native against the reference");
+    for (phase, score) in scored.phases() {
+        let tol = if phase == "first" {
+            &row.first
+        } else {
+            &row.steady
+        };
+        eprintln!(
+            "native EXL3 {phase}: KL {:.3e} (mean {:.3e}), top-k cosine {:.9}, logit deviation {:.3e}",
+            score.kl.worst.value,
+            score.kl.mean(),
+            score.topk_cos.worst.value,
+            score.logit_dev.worst.value
+        );
+        let why = tol.violations(score);
+        assert!(
+            why.is_empty(),
+            "native EXL3 on Vulkan, {phase} rows, outside the EXL3 row: {why:?}"
+        );
+        assert!(score.positions > 0, "{phase}: no rows were scored");
+    }
 }
 
 /// A stored width that is not the declared one padded to 128 is refused at load, naming both.

@@ -1,21 +1,23 @@
 //! EXL3 weights on the CPU and Vulkan backends: each linear is dequantized once at load into the
-//! dense weight the backend runs natively, as `wload` does for BitNet `I2S` (plan 31 S7c, S7d-1).
+//! dense weight the backend runs natively, as `wload` does for BitNet `I2S` (plan 31 S7c, S7d-1),
+//! or, on a backend whose mode is [`Exl3Weights::Native`], stays a packed trellis between the
+//! rotations the graph applies around it (plan 31 S7d-3).
 //!
 //! The dense weight is the full `W = diag(suh) · H · W_hat · H · diag(svh)` of
 //! [`infr_gguf::exl3::dequant_exl3`]. Production backends round it to F16, which is the precision
 //! ExLlamaV3's own reconstructed weight has; the CPU reference mode the tolerance gate scores
 //! against keeps the f32 `W` whole, so the reference carries none of the F16 weight's rounding.
 //! It costs `16 / K` times the packed trellis in memory for F16 and twice that for F32 (the
-//! packed bytes stay mapped beside it); the native trellis kernels that remove that cost are not
-//! written yet. Metal refuses an EXL3 model until S7e.
+//! packed bytes stay mapped beside it); the native mode removes that cost. Metal refuses an EXL3
+//! model until S7e.
 
 use crate::seam::wshape::expected_weight_shape;
 use crate::Config;
 use anyhow::{anyhow, bail, Result as AResult};
-use infr_core::{DType, Exl3Weights};
+use infr_core::{DType, Exl3Weights, Graph, Op, TensorId};
 use infr_gguf::exl3::HADAMARD_BLOCK;
 use infr_gguf::{Exl3Weight, Gguf};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// What `backend` does with the model's EXL3 weights: the mode its capabilities name, or the
 /// reason it takes none, before a weight is uploaded. A model with no EXL3 weight is none of this
@@ -27,6 +29,7 @@ pub(super) fn weight_mode(
     g: &Gguf,
 ) -> AResult<Exl3Weights> {
     refuse_unsupported(backend, mode, g.exl3_weights())?;
+    refuse_unrotated(mode, g.exl3_weights().keys().map(String::as_str))?;
     refuse_padded(
         mode,
         g.exl3_weights().iter().map(|(name, w)| {
@@ -59,15 +62,198 @@ fn refuse_unsupported(
     }
 }
 
-/// Refuse, in [`Exl3Weights::DenseF16Unpadded`] mode, a weight whose stored widths are its real
-/// ones padded to [`HADAMARD_BLOCK`]: the native GPU path will not pad activations, so the dense
-/// path holds the same line. Each item is `(name, stored, real)`, the real shape being the error
+use crate::weights::EXL3_DENSE_HEAD as LM_HEAD;
+
+/// Whether the EXL3 weight `name` stays a packed trellis in `mode`.
+pub(super) fn takes_trellis(mode: Exl3Weights, name: &str) -> bool {
+    mode == Exl3Weights::Native && name != LM_HEAD
+}
+
+/// The projections the native graph rotates around: the dense transformer's own attention and
+/// feed-forward linears. Any other EXL3 weight would reach a `Linear` the builder does not wrap in
+/// its rotations, and read the product in the wrong basis, so the load refuses it by name.
+fn rotated_projection(name: &str) -> bool {
+    const STEMS: [&str; 7] = [
+        "attn_q",
+        "attn_k",
+        "attn_v",
+        "attn_output",
+        "ffn_gate",
+        "ffn_up",
+        "ffn_down",
+    ];
+    name == LM_HEAD
+        || name.strip_prefix("blk.").is_some_and(|rest| {
+            rest.split_once('.').is_some_and(|(layer, tail)| {
+                layer.parse::<usize>().is_ok()
+                    && tail
+                        .strip_suffix(".weight")
+                        .is_some_and(|stem| STEMS.contains(&stem))
+            })
+        })
+}
+
+/// Refuse, in [`Exl3Weights::Native`] mode, an EXL3 weight that is not one of the
+/// [`rotated_projection`]s.
+fn refuse_unrotated<'a>(
+    mode: Exl3Weights,
+    mut names: impl Iterator<Item = &'a str>,
+) -> AResult<()> {
+    if mode != Exl3Weights::Native {
+        return Ok(());
+    }
+    match names.find(|n| !rotated_projection(n)) {
+        Some(name) => bail!(
+            "EXL3 weight {name} is not an attention or feed-forward projection of a dense \
+             transformer, the only linears the native Vulkan path rotates around (plan 31 S7d-3); \
+             run this model on the CPU backend, or set `exl3.native` to false to run its dense \
+             F16 weights"
+        ),
+        None => Ok(()),
+    }
+}
+
+/// The graph handles of the rotations a native EXL3 linear sits between: the sign vectors of each
+/// trellis weight, and the two scratch activations the rotated product passes through.
+pub(super) struct Rotations {
+    /// A trellis weight's `(suh, svh / HADAMARD_BLOCK)` handles.
+    pub signs: HashMap<TensorId, (TensorId, TensorId)>,
+    /// Holds the forward rotation's result, the trellis `Linear`'s input.
+    pub x_rot: TensorId,
+    /// Holds the trellis `Linear`'s result, the inverse rotation's input.
+    pub y_rot: TensorId,
+}
+
+impl Rotations {
+    /// `dst[m, out_f] = x[m, in_f] · W^T`: a plain `Linear` for a weight with no rotations, else
+    /// `W = diag(suh) · H · W_hat · H · diag(svh)` as the graph `Hadamard(forward, suh)`, `Linear`
+    /// on the trellis (the product `x_rot · W_hat`), `Hadamard(inverse, svh / HADAMARD_BLOCK)`.
+    /// The butterflies are unnormalized, so the two `1 / sqrt(HADAMARD_BLOCK)` of the two `H`
+    /// are the `1 / HADAMARD_BLOCK` in the second sign vector.
+    pub fn linear(
+        &self,
+        g: &mut Graph,
+        x: TensorId,
+        weight: TensorId,
+        dst: TensorId,
+        m: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let Some(&(suh, svh)) = self.signs.get(&weight) else {
+            g.push(Op::Linear {
+                x,
+                weight,
+                dst,
+                m: m as u32,
+                in_f: in_f as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            });
+            return;
+        };
+        let block = HADAMARD_BLOCK as u32;
+        g.push(Op::Hadamard {
+            x,
+            signs: suh,
+            dst: self.x_rot,
+            rows: m as u32,
+            n: in_f as u32,
+            block,
+            inverse: false,
+        });
+        g.push(Op::Linear {
+            x: self.x_rot,
+            weight,
+            dst: self.y_rot,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        g.push(Op::Hadamard {
+            x: self.y_rot,
+            signs: svh,
+            dst,
+            rows: m as u32,
+            n: out_f as u32,
+            block,
+            inverse: true,
+        });
+    }
+}
+
+/// The sign-vector handles of every native trellis weight: `weights` are the handles declared so
+/// far and `wspecs` the dtype and size each was uploaded as, in the same order, and `declare`
+/// declares the next uploaded weight. The loader uploads `suh` then `svh` for each trellis weight
+/// in that same order after all others, so the pairing is by position and a reordering of either
+/// side pairs a weight with another's signs.
+pub(super) fn pair_signs(
+    weights: &[TensorId],
+    wspecs: &[(DType, usize)],
+    mut declare: impl FnMut() -> TensorId,
+) -> HashMap<TensorId, (TensorId, TensorId)> {
+    weights
+        .iter()
+        .zip(wspecs)
+        .filter(|(_, (dt, _))| *dt == DType::Exl3)
+        .map(|(&w, _)| {
+            let suh = declare();
+            (w, (suh, declare()))
+        })
+        .collect()
+}
+
+/// The scale vectors of a native linear, as the f32 vectors of its two rotations: `suh` (the
+/// left rotation's signs, `in` values) and `svh / HADAMARD_BLOCK` (the right rotation's signs
+/// with both `1 / sqrt(128)` normalizations folded in, `out` values). Both stored fp16 vectors
+/// widen exactly, and the division is by a power of two, so the fold is exact.
+pub(super) fn rotation_signs(name: &str, g: &Gguf) -> AResult<(Vec<f32>, Vec<f32>)> {
+    let w = g.exl3_weights().get(name).ok_or_else(|| {
+        anyhow!("{name} is EXL3, but the model lists no EXL3 linear of that name")
+    })?;
+    let bytes = |tensor: &str, len: usize| {
+        let b = g
+            .tensor_bytes_arc(tensor)
+            .map_err(|e| anyhow!("{tensor}: {e}"))?;
+        if b.len() != len * 2 {
+            bail!(
+                "{tensor} must hold {len} fp16 values, got {} bytes",
+                b.len()
+            );
+        }
+        Ok::<_, anyhow::Error>(b)
+    };
+    Ok(fold_signs(
+        &bytes(&w.suh, w.in_features)?,
+        &bytes(&w.svh, w.out_features)?,
+    ))
+}
+
+/// [`rotation_signs`] over the stored fp16 vectors' little-endian bytes.
+fn fold_signs(suh: &[u8], svh: &[u8]) -> (Vec<f32>, Vec<f32>) {
+    let widen = |bytes: &[u8]| -> Vec<f32> {
+        bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| half::f16::from_le_bytes(b).to_f32())
+            .collect()
+    };
+    let mut svh = widen(svh);
+    svh.iter_mut().for_each(|s| *s /= HADAMARD_BLOCK as f32);
+    (widen(suh), svh)
+}
+
+/// Refuse, in [`Exl3Weights::DenseF16Unpadded`] and [`Exl3Weights::Native`] mode, a weight whose
+/// stored widths are its real ones padded to [`HADAMARD_BLOCK`]: the GPU paths do not pad
+/// activations. Each item is `(name, stored, real)`, the real shape being the error
 /// [`real_shape`] gave when the model's metadata disagrees.
 fn refuse_padded<'a>(
     mode: Exl3Weights,
     weights: impl Iterator<Item = (&'a str, [usize; 2], AResult<[usize; 2]>)>,
 ) -> AResult<()> {
-    if mode != Exl3Weights::DenseF16Unpadded {
+    if !matches!(mode, Exl3Weights::DenseF16Unpadded | Exl3Weights::Native) {
         return Ok(());
     }
     for (name, stored, real) in weights {
@@ -154,6 +340,7 @@ pub(super) fn dense(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use infr_core::TensorDesc;
 
     fn linear() -> BTreeMap<String, Exl3Weight> {
         let w = Exl3Weight {
@@ -174,6 +361,7 @@ mod tests {
             Exl3Weights::DenseF16,
             Exl3Weights::DenseF16Unpadded,
             Exl3Weights::DenseF32,
+            Exl3Weights::Native,
         ] {
             assert!(refuse_unsupported("any", mode, &linear()).is_ok());
         }
@@ -215,16 +403,327 @@ mod tests {
         ] {
             assert!(refuse_padded(mode, padded()).is_ok(), "{mode:?}");
         }
-        let why = refuse_padded(Exl3Weights::DenseF16Unpadded, padded())
-            .expect_err("a padded width must be refused")
-            .to_string();
-        assert!(
-            why.contains("blk.0.ffn_down.weight")
-                && why.contains("[256, 128]")
-                && why.contains("[192, 128]"),
-            "{why}"
+        for mode in [Exl3Weights::DenseF16Unpadded, Exl3Weights::Native] {
+            let why = refuse_padded(mode, padded())
+                .expect_err("a padded width must be refused")
+                .to_string();
+            assert!(
+                why.contains("blk.0.ffn_down.weight")
+                    && why.contains("[256, 128]")
+                    && why.contains("[192, 128]"),
+                "{why}"
+            );
+            let exact = [("blk.0.attn_q.weight", [128, 128], Ok([128, 128]))].into_iter();
+            assert!(refuse_padded(mode, exact).is_ok());
+        }
+    }
+
+    /// Native mode keeps every projection of a dense transformer, and the dense head, as the weights
+    /// it rotates around, and refuses any other EXL3 weight by name; the other modes ask nothing.
+    #[test]
+    fn native_mode_takes_only_the_projections_it_rotates_around() {
+        let ok = [
+            "blk.0.attn_q.weight",
+            "blk.27.attn_k.weight",
+            "blk.3.attn_v.weight",
+            "blk.3.attn_output.weight",
+            "blk.12.ffn_gate.weight",
+            "blk.12.ffn_up.weight",
+            "blk.12.ffn_down.weight",
+            "output.weight",
+        ];
+        assert!(refuse_unrotated(Exl3Weights::Native, ok.into_iter()).is_ok());
+        for bad in [
+            "blk.0.ffn_gate_exps.weight",
+            "blk.0.attn_q_a.weight",
+            "blk.x.attn_q.weight",
+            "blk.0.attn_qkv.weight",
+            "token_embd.weight",
+        ] {
+            let why = refuse_unrotated(Exl3Weights::Native, [bad].into_iter())
+                .expect_err("an unrotated weight must be refused")
+                .to_string();
+            assert!(why.contains(bad), "{why}");
+            assert!(refuse_unrotated(Exl3Weights::DenseF16, [bad].into_iter()).is_ok());
+        }
+        assert!(takes_trellis(Exl3Weights::Native, "blk.0.attn_q.weight"));
+        assert!(!takes_trellis(Exl3Weights::Native, "output.weight"));
+        assert!(!takes_trellis(
+            Exl3Weights::DenseF16Unpadded,
+            "blk.0.attn_q.weight"
+        ));
+    }
+
+    /// A deterministic synthetic EXL3 linear: any `bits * 16` words of a tile are a valid tile, so
+    /// pseudo-random bytes are a trellis; the scale vectors are fp16 values of both signs.
+    struct Linear {
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+        trellis: Vec<u8>,
+        suh: Vec<u8>,
+        svh: Vec<u8>,
+    }
+
+    fn synthetic_linear(in_f: usize, out_f: usize, bits: usize) -> Linear {
+        let mut state = 0x9e37_79b9_u32;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state >> 8
+        };
+        let trellis = (0..in_f * out_f / 256 * 16 * bits * 2)
+            .map(|_| next() as u8)
+            .collect();
+        let mut scales = |n: usize| -> Vec<u8> {
+            (0..n)
+                .flat_map(|_| {
+                    let mag = 0.5 + (next() % 16) as f32 / 16.0;
+                    let v = if next() % 2 == 0 { mag } else { -mag };
+                    half::f16::from_f32(v).to_le_bytes()
+                })
+                .collect()
+        };
+        let (suh, svh) = (scales(in_f), scales(out_f));
+        Linear {
+            in_f,
+            out_f,
+            bits,
+            trellis,
+            suh,
+            svh,
+        }
+    }
+
+    impl Linear {
+        /// `x · W` for `m` rows of `x`, with `W = diag(suh) · H · W_hat · H · diag(svh)` from
+        /// `dequant_exl3`, the host definition of the format.
+        fn reference(&self, x: &[f32], m: usize) -> Vec<f32> {
+            let w = infr_gguf::exl3::dequant_exl3(
+                &self.trellis,
+                &self.suh,
+                &self.svh,
+                self.in_f,
+                self.out_f,
+                self.bits,
+            )
+            .unwrap();
+            // `ref_linear` takes `[out][in]`, ExLlamaV3's `W` is `[in][out]`.
+            let wt: Vec<f32> = (0..self.out_f)
+                .flat_map(|o| (0..self.in_f).map(move |i| (i, o)))
+                .map(|(i, o)| w[i * self.out_f + o])
+                .collect();
+            infr_testkit::ref_linear(x, &wt, m, self.in_f, self.out_f)
+        }
+
+        /// The graph `Rotations::linear` builds for `m` rows over a weight handle of dtype
+        /// `weight_dt`: the input, the weight, its two sign vectors and the output.
+        fn graph(
+            &self,
+            m: usize,
+            weight_dt: DType,
+        ) -> (Graph, TensorId, TensorId, [TensorId; 2], TensorId) {
+            let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+            let mut g = Graph::new();
+            let x = g.input(f32d(m * self.in_f));
+            let w = g.weight(TensorDesc::new(vec![self.in_f * self.out_f], weight_dt));
+            let (suh, svh) = (g.weight(f32d(self.in_f)), g.weight(f32d(self.out_f)));
+            let width = self.in_f.max(self.out_f);
+            let rot = Rotations {
+                signs: HashMap::from([(w, (suh, svh))]),
+                x_rot: g.internal(f32d(m * width)),
+                y_rot: g.internal(f32d(m * width)),
+            };
+            let y = g.output(f32d(m * self.out_f));
+            rot.linear(&mut g, x, w, y, m, self.in_f, self.out_f);
+            (g, x, w, [suh, svh], y)
+        }
+
+        fn signs(&self) -> [Vec<u8>; 2] {
+            let (suh, svh) = fold_signs(&self.suh, &self.svh);
+            [suh, svh].map(|v| infr_testkit::f32_bytes(&v))
+        }
+    }
+
+    fn activations(m: usize, n: usize) -> Vec<f32> {
+        (0..m * n)
+            .map(|i| ((i * 37 % 101) as f32 - 50.0) * 0.02)
+            .collect()
+    }
+
+    fn worst_of_rms(got: &[f32], want: &[f32]) -> f64 {
+        let rms =
+            (want.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / want.len() as f64).sqrt();
+        got.iter()
+            .zip(want)
+            .map(|(g, w)| (f64::from(*g) - f64::from(*w)).abs())
+            .fold(0.0, f64::max)
+            / rms
+    }
+
+    /// The graph shape is the weight's product: `Hadamard(forward, suh)`, `Linear` on `W_hat`,
+    /// `Hadamard(inverse, svh / HADAMARD_BLOCK)` on the CPU backend, with `W_hat` the dense rotated weight,
+    /// gives `x · W` of `dequant_exl3` (the order, the transpose and the normalization).
+    #[test]
+    fn the_rotated_linear_is_the_products_of_the_dense_weight() {
+        let (m, lin) = (3, synthetic_linear(256, 384, 3));
+        let x = activations(m, lin.in_f);
+        let (g, xi, wi, [suh, svh], yi) = lin.graph(m, DType::F16);
+        let what =
+            infr_gguf::exl3::dequant_exl3_rotated(&lin.trellis, lin.in_f, lin.out_f, lin.bits)
+                .unwrap();
+        // The GGUF order the graph's `Linear` reads: one row of `in` values per output.
+        let dense: Vec<u8> = (0..lin.out_f)
+            .flat_map(|o| (0..lin.in_f).map(move |i| (i, o)))
+            .flat_map(|(i, o)| what[i * lin.out_f + o].to_le_bytes())
+            .collect();
+        let [suh_b, svh_b] = lin.signs();
+        let got = infr_testkit::run_graph(
+            &infr_cpu::CpuBackend::new(),
+            &g,
+            &[
+                (xi, infr_testkit::f32_bytes(&x)),
+                (wi, dense),
+                (suh, suh_b),
+                (svh, svh_b),
+            ],
+            yi,
+            m * lin.out_f,
         );
-        let exact = [("blk.0.attn_q.weight", [128, 128], Ok([128, 128]))].into_iter();
-        assert!(refuse_padded(Exl3Weights::DenseF16Unpadded, exact).is_ok());
+        let off = worst_of_rms(&got, &lin.reference(&x, m));
+        assert!(
+            off < 1e-4,
+            "{off:.2e} of the output RMS off the dense weight"
+        );
+    }
+
+    /// On Vulkan the same graph over the packed trellis matches the host's `x · W` and takes the
+    /// kernels the plan names: the trellis GEMV for one row, the dequantizer and the f16 GEMM for
+    /// more. Which kernels were built is what shows the route, since the two routes agree on the
+    /// product within the GEMM's operand rounding.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn the_native_route_runs_the_kernels_its_row_count_names() {
+        let lin = synthetic_linear(256, 384, 3);
+        let [suh_b, svh_b] = lin.signs();
+        for (m, want_kernels, bound) in [(1, ["exl3_mmv"], 1e-5), (4, ["exl3_dequant"], 5e-3)] {
+            let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new())
+            else {
+                return;
+            };
+            let x = activations(m, lin.in_f);
+            let (g, xi, wi, [suh, svh], yi) = lin.graph(m, DType::Exl3);
+            let got = infr_testkit::run_graph(
+                &vk,
+                &g,
+                &[
+                    (xi, infr_testkit::f32_bytes(&x)),
+                    (wi, lin.trellis.clone()),
+                    (suh, suh_b.clone()),
+                    (svh, svh_b.clone()),
+                ],
+                yi,
+                m * lin.out_f,
+            );
+            let built = vk.built_kernel_names();
+            eprintln!("m={m} built {built:?}");
+            let has = |stem: &str| built.iter().any(|k| k.starts_with(stem));
+            assert!(
+                want_kernels.iter().all(|k| has(k)),
+                "m={m} built {built:?}, wanted {want_kernels:?}"
+            );
+            let other = if m == 1 { "exl3_dequant" } else { "exl3_mmv" };
+            assert!(!has(other), "m={m} built {other} too: {built:?}");
+            let off = worst_of_rms(&got, &lin.reference(&x, m));
+            assert!(
+                off < bound,
+                "m={m}: {off:.2e} of the output RMS off the host"
+            );
+        }
+    }
+
+    /// A weight is paired with the signs uploaded for it, by position among the trellis weights:
+    /// trellises interleaved with other weights, in an order that is no size order.
+    #[test]
+    fn signs_are_paired_with_their_trellis_weight_by_upload_order() {
+        let ids: Vec<TensorId> = (0..5).map(TensorId).collect();
+        let wspecs = [
+            (DType::F32, 8),
+            (DType::Exl3, 100),
+            (DType::F16, 50),
+            (DType::Exl3, 200),
+            (DType::Exl3, 100),
+        ];
+        let mut next = 10;
+        let pairs = pair_signs(&ids, &wspecs, || {
+            next += 1;
+            TensorId(next - 1)
+        });
+        let want = HashMap::from([
+            (ids[1], (TensorId(10), TensorId(11))),
+            (ids[3], (TensorId(12), TensorId(13))),
+            (ids[4], (TensorId(14), TensorId(15))),
+        ]);
+        assert_eq!(pairs, want);
+    }
+
+    /// Three projections of one input (q, k, v: one `in_f`, three outputs) with signs of their
+    /// own, in one graph: each output is its own linear's product, so no linear took another's
+    /// `suh` or `svh`.
+    #[test]
+    fn each_projection_of_one_input_takes_its_own_signs() {
+        let (m, in_f) = (2, 256);
+        let lins: Vec<Linear> = [128, 256, 128]
+            .iter()
+            .enumerate()
+            .map(|(i, &out)| {
+                let mut l = synthetic_linear(in_f, out, 3);
+                // Distinct signs per linear: the generator is deterministic, so rotate the scales.
+                l.suh.rotate_left(2 * (i + 1));
+                l.svh.rotate_left(2 * (i + 3));
+                l
+            })
+            .collect();
+        let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
+        let mut g = Graph::new();
+        let x = g.input(f32d(m * in_f));
+        let mut signs = HashMap::new();
+        let mut handles = Vec::new();
+        for l in &lins {
+            let w = g.weight(TensorDesc::new(vec![in_f * l.out_f], DType::F16));
+            let (suh, svh) = (g.weight(f32d(in_f)), g.weight(f32d(l.out_f)));
+            signs.insert(w, (suh, svh));
+            handles.push((w, suh, svh));
+        }
+        let rot = Rotations {
+            signs,
+            x_rot: g.internal(f32d(m * 256)),
+            y_rot: g.internal(f32d(m * 256)),
+        };
+        let outs: Vec<TensorId> = lins.iter().map(|l| g.output(f32d(m * l.out_f))).collect();
+        for ((l, &(w, ..)), &y) in lins.iter().zip(&handles).zip(&outs) {
+            rot.linear(&mut g, x, w, y, m, in_f, l.out_f);
+        }
+        let xs = activations(m, in_f);
+        let mut bound = vec![(x, infr_testkit::f32_bytes(&xs))];
+        for (l, &(w, suh, svh)) in lins.iter().zip(&handles) {
+            let what =
+                infr_gguf::exl3::dequant_exl3_rotated(&l.trellis, in_f, l.out_f, l.bits).unwrap();
+            let dense: Vec<u8> = (0..l.out_f)
+                .flat_map(|o| (0..in_f).map(move |i| (i, o)))
+                .flat_map(|(i, o)| what[i * l.out_f + o].to_le_bytes())
+                .collect();
+            let [suh_b, svh_b] = l.signs();
+            bound.extend([(w, dense), (suh, suh_b), (svh, svh_b)]);
+        }
+        // `run_graph` reads one output: read each in turn on a fresh run.
+        for (l, &y) in lins.iter().zip(&outs) {
+            let got =
+                infr_testkit::run_graph(&infr_cpu::CpuBackend::new(), &g, &bound, y, m * l.out_f);
+            let off = worst_of_rms(&got, &l.reference(&xs, m));
+            assert!(off < 1e-4, "{off:.2e} of the output RMS off its own weight");
+        }
+        // The check can fail: another linear's signs on the same weight give another product.
+        let (a, b) = (&lins[0], &lins[2]);
+        assert_ne!(a.signs(), b.signs());
     }
 }

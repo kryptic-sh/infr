@@ -599,4 +599,97 @@ mod tests {
             .unwrap();
         rec.finish().unwrap();
     }
+
+    /// The f16 GEMM reads the dequantized scratch by address, which no binding names, so
+    /// `read_by_address` is what orders them: a barrier between the write and the read, none for a
+    /// second read, and one again before the scratch is written over (write after read).
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn the_dequant_scratch_is_ordered_by_its_declared_read() {
+        let be = backend();
+        let (in_f, out_f, bits) = (TILE, TILE, 2);
+        let trellis = up_words(&be, &random_trellis(&mut Rng(7), 1, bits));
+        let scratch = be
+            .alloc(in_f * out_f * 2, BufferUsage::Activations)
+            .unwrap();
+        let rec = be.recorder().unwrap();
+        let barriers = || *rec.barriers.borrow();
+        rec.exl3_dequant(trellis.as_ref(), scratch.as_ref(), in_f, out_f, bits)
+            .unwrap();
+        let b0 = barriers();
+        rec.read_by_address(scratch.as_ref());
+        assert_eq!(
+            barriers(),
+            b0 + 1,
+            "the read follows the dequantizer's write"
+        );
+        rec.read_by_address(scratch.as_ref());
+        assert_eq!(barriers(), b0 + 1, "a second read needs no barrier");
+        rec.exl3_dequant(trellis.as_ref(), scratch.as_ref(), in_f, out_f, bits)
+            .unwrap();
+        assert_eq!(
+            barriers(),
+            b0 + 2,
+            "the next write follows the declared read"
+        );
+        rec.finish().unwrap();
+    }
+
+    /// `compile` provisions the `W_hat` scratch of a graph with a multi-row trellis linear (so a
+    /// failure to allocate it surfaces there), grows it for a bigger graph, and leaves a
+    /// single-row graph, which dequantizes nothing, without one. `execute` only looks it up, so a
+    /// lookup before any compile is an error and not an allocation.
+    #[test]
+    fn compile_provisions_the_dequant_scratch_and_execute_never_allocates_it() {
+        use infr_core::{DType, Graph, Op, TensorDesc};
+        let be = backend();
+        let graph = |m: u32, out_f: u32| {
+            let f32d = |n: u32| TensorDesc::new(vec![n as usize], DType::F32);
+            let mut g = Graph::new();
+            let (x, y) = (g.input(f32d(128 * m)), g.output(f32d(out_f * m)));
+            let (xr, yr) = (g.internal(f32d(128 * m)), g.internal(f32d(out_f * m)));
+            let (si, so) = (g.weight(f32d(128)), g.weight(f32d(out_f)));
+            let w = g.weight(TensorDesc::new(vec![(128 * out_f) as usize], DType::Exl3));
+            let had = |x, signs, dst, n, inverse| Op::Hadamard {
+                x,
+                signs,
+                dst,
+                rows: m,
+                n,
+                block: 128,
+                inverse,
+            };
+            g.push(had(x, si, xr, 128, false));
+            g.push(Op::Linear {
+                x: xr,
+                weight: w,
+                dst: yr,
+                m,
+                in_f: 128,
+                out_f,
+                w_off: 0,
+            });
+            g.push(had(yr, so, y, out_f, true));
+            g
+        };
+        let why = be
+            .exl3_scratch(1)
+            .err()
+            .expect("a lookup before any compile")
+            .to_string();
+        assert!(why.contains("not provisioned"), "{why}");
+
+        be.compile(&graph(1, 128)).unwrap();
+        assert!(be.exl3_scratch(1).is_err(), "a single-row graph needs none");
+
+        be.compile(&graph(4, 128)).unwrap();
+        assert!(be.exl3_scratch(128 * 128 * 2).is_ok());
+        assert!(
+            be.exl3_scratch(128 * 256 * 2).is_err(),
+            "a lookup does not grow it"
+        );
+
+        be.compile(&graph(4, 256)).unwrap();
+        assert!(be.exl3_scratch(128 * 256 * 2).is_ok(), "compile grew it");
+    }
 }

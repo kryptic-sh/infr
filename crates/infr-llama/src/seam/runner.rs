@@ -367,7 +367,10 @@ fn session_stable(
     // dense "shared expert" branch, separate from the MoE bank) and its dense n_ff=2112 out_f clears
     // neither warp-tile gate on its own (%256 nor %128) so it fell to the slower mmq path — fused
     // out_f=2*2112=4224 clears %128. See `FfnW::DiffusionMoe::fused_gu`.
-    let fuse_gu = fuse_gu_decision(caps.combined_gu, g, c);
+    // Each native EXL3 linear has its own `suh` and `svh`, so gate and up (and q, k and v) cannot
+    // share one weight upload.
+    let native_exl3 = caps.exl3 == infr_core::Exl3Weights::Native && !g.exl3_weights().is_empty();
+    let fuse_gu = fuse_gu_decision(caps.combined_gu, g, c) && !native_exl3;
     // Combined QKV: one [qrow+2·kvrow, ne] weight → prefill runs ONE wide GEMM (the separate
     // q/k/v GEMMs are narrow-n and underfill a big GPU — the pp512 sweep's dominant cost), and
     // decode keeps three offset GEMVs into the same buffer (`Op::Linear.w_off`), so its dispatch
@@ -961,7 +964,7 @@ pub(crate) fn generate_dense_backend_bound(
         // load without it. The ticking lives in each backend's `alloc` (Weights/HostWeights);
         // backends without a display return a no-op scope. Guard drops when the init block ends.
         let _weight_pb = prebound.is_none().then(|| {
-            let fp = crate::weights::weight_footprint(g);
+            let fp = crate::weights::weight_footprint_for(g, be.capabilities().exl3);
             let extra = crate::weights::exl3_extra_bytes(g, be.capabilities().exl3);
             be.weight_progress(Some(fp.dense + fp.expert + extra))
         });
@@ -1022,6 +1025,9 @@ pub(crate) fn generate_dense_backend_bound(
                 }
                 out
             };
+            // The EXL3 linears kept as packed trellis, in upload order: each gets its two rotation
+            // sign vectors after every other weight (`build` declares them in the same order).
+            let mut native_names: Vec<String> = Vec::new();
             let mut wload = |names: &[&str]| -> AResult<()> {
                 // Found AND the shape the graph will index it as: a mismatch is refused here, naming
                 // both shapes, rather than read out of bounds by the first forward pass.
@@ -1049,7 +1055,27 @@ pub(crate) fn generate_dense_backend_bound(
                     }
                 };
                 let first_dtype = info(names[0])?.dtype;
-                let (bytes, dt, numel) = if matches!(first_dtype, DType::I2S | DType::Exl3) {
+                let (bytes, dt, numel) = if first_dtype == DType::Exl3
+                    && super::exl3::takes_trellis(exl3_mode, names[0])
+                {
+                    // A native EXL3 linear keeps its packed trellis: the graph rotates around it
+                    // (`exl3::Rotations`) and each linear has its own `suh` and `svh`, so there
+                    // is no fused group, and a q/k row permute cannot be applied to packed tiles.
+                    let [name] = names else {
+                        return Err(anyhow!("native EXL3 weights are not fused: {names:?}"));
+                    };
+                    if qk_perm_heads(name).is_some() {
+                        return Err(anyhow!(
+                            "{name}: this model permutes q and k rows at load, which a packed EXL3 \
+                             trellis cannot take; set `exl3.native` to false to run its dense F16 \
+                             weights"
+                        ));
+                    }
+                    let numel = info(name)?.shape.iter().product();
+                    let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
+                    native_names.push((*name).to_string());
+                    (WBytes::Mmap(tb), DType::Exl3, numel)
+                } else if matches!(first_dtype, DType::I2S | DType::Exl3) {
                     // BitNet i2_s carries a per-TENSOR trailing f32 scale and an interleaved 128-group
                     // packing (see `DType::I2S`) — neither composes with the per-row weight streaming
                     // the seam does (permute_rows / row_bytes / the CPU Op::Linear all assume one quant
@@ -1562,6 +1588,20 @@ pub(crate) fn generate_dense_backend_bound(
             // (`crate::hadamard`, and the matching `hadamard` handles in `build`).
             if let Some(h) = &c.hadamard {
                 for v in h.widths().iter().map(|&w| h.scaled_signs(w)) {
+                    let b = be
+                        .alloc(v.len() * 4, BufferUsage::Weights)
+                        .map_err(|e| anyhow!("{e}"))?;
+                    be.upload(b.as_ref(), bytemuck::cast_slice(&v))
+                        .map_err(|e| anyhow!("{e}"))?;
+                    wbufs.push(b);
+                    wspecs.push((DType::F32, v.len()));
+                }
+            }
+            // The native EXL3 linears' rotation signs: `suh`, then `svh / 128`, per linear in upload
+            // order (`super::exl3::rotation_signs`; the matching handles are in `build`).
+            for name in &native_names {
+                let (suh, svh) = super::exl3::rotation_signs(name, g)?;
+                for v in [suh, svh] {
                     let b = be
                         .alloc(v.len() * 4, BufferUsage::Weights)
                         .map_err(|e| anyhow!("{e}"))?;
@@ -2853,6 +2893,10 @@ pub(crate) fn generate_dense_backend_bound(
                 out: g.internal(f32d(batch * widest)),
             }
         });
+        // Native EXL3 (`exl3::Rotations`): the two sign vectors of every trellis weight, declared
+        // after all else in the order the upload loop pushed them.
+        let declared = weights.clone();
+        let exl3_signs = super::exl3::pair_signs(&declared, wspecs, || wpush(&mut g, &mut weights));
         // `logits_rows == 0` (task #27): a HEADLESS graph — the chunked batched-prefill path,
         // whose per-chunk logits nothing ever consumes (the sampler reads the decode loop's own
         // fresh logits for the LAST prompt token; earlier rows' logits were always discarded).
@@ -2863,6 +2907,32 @@ pub(crate) fn generate_dense_backend_bound(
 
         // scratch (sized to the per-layer max × batch; ops reallocate dst, so these are upper bounds)
         let hn = g.internal(f32d(batch * ne));
+        // Native EXL3: the activation before and after each trellis `Linear`, in the rotated
+        // basis, as wide as the widest input and output of the projections that use them.
+        let exl3_rot = (!exl3_signs.is_empty()).then(|| super::exl3::Rotations {
+            signs: exl3_signs,
+            x_rot: g.internal(f32d(batch * ne.max(nff).max(max_qrow))),
+            y_rot: g.internal(f32d(batch * ne.max(nff).max(max_qrow).max(max_kvrow))),
+        });
+        // One dense transformer projection: `dst = x · Wᵀ`, between its rotations when native.
+        let lin = |g: &mut Graph,
+                   x: TensorId,
+                   weight: TensorId,
+                   dst: TensorId,
+                   m: usize,
+                   in_f: usize,
+                   out_f: usize| match &exl3_rot {
+            Some(rot) => rot.linear(g, x, weight, dst, m, in_f, out_f),
+            None => g.push(Op::Linear {
+                x,
+                weight,
+                dst,
+                m: m as u32,
+                in_f: in_f as u32,
+                out_f: out_f as u32,
+                w_off: 0,
+            }),
+        };
         let q = g.internal(f32d(batch * max_qrow));
         let k = g.internal(f32d(batch * max_kvrow));
         let v = g.internal(f32d(batch * max_kvrow));
@@ -4346,15 +4416,7 @@ pub(crate) fn generate_dense_backend_bound(
                     // GatedAct(sigmoid) reads gate from qg with stride.
                     // No CopyStrided needed — both ops consume qg directly.
                 } else {
-                    g.push(Op::Linear {
-                        x: mix_x,
-                        weight: aw.wq,
-                        dst: q,
-                        m: batch as u32,
-                        in_f: ne as u32,
-                        out_f: qrow as u32,
-                        w_off: 0,
-                    });
+                    lin(&mut g, mix_x, aw.wq, q, batch, ne, qrow);
                 }
                 // Qwen2 q-bias: `q += qb` after the projection (all three projection paths converge on
                 // `q` here), before RoPE. `Wx + b`.
@@ -4369,29 +4431,20 @@ pub(crate) fn generate_dense_backend_bound(
                 }
                 if own_kv {
                     if !fuse_qkv {
-                        g.push(Op::Linear {
-                            x: mix_x,
-                            weight: aw
-                                .wk
+                        lin(
+                            &mut g,
+                            mix_x,
+                            aw.wk
                                 .expect("a layer that owns its KV always loads attn_k (has_wk)"),
-                            dst: k,
-                            m: batch as u32,
-                            in_f: ne as u32,
-                            out_f: kvrow as u32,
-                            w_off: 0,
-                        });
+                            k,
+                            batch,
+                            ne,
+                            kvrow,
+                        );
                         // V projection, or (gemma4 full layers) V = the raw K projection, copied BEFORE
                         // K is QK-normed + RoPE'd.
                         match aw.wv {
-                            Some(wv) => g.push(Op::Linear {
-                                x: mix_x,
-                                weight: wv,
-                                dst: v,
-                                m: batch as u32,
-                                in_f: ne as u32,
-                                out_f: kvrow as u32,
-                                w_off: 0,
-                            }),
+                            Some(wv) => lin(&mut g, mix_x, wv, v, batch, ne, kvrow),
                             None => g.push(Op::Copy {
                                 src: k,
                                 src_off: 0,
@@ -4678,15 +4731,7 @@ pub(crate) fn generate_dense_backend_bound(
                     Some(h) if hfold(Site::MixerOut) => h.forward(&mut g, attn, batch, qrow),
                     _ => attn,
                 };
-                g.push(Op::Linear {
-                    x: out_x,
-                    weight: aw.wo,
-                    dst: sub,
-                    m: batch as u32,
-                    in_f: qrow as u32,
-                    out_f: ne as u32,
-                    w_off: 0,
-                });
+                lin(&mut g, out_x, aw.wo, sub, batch, qrow, ne);
             } // else (MixerW::Attn) — matches the `if let MixerW::DeltaNet` above
               // gemma sandwich: post-attention norm on the sublayer output BEFORE the residual add.
             if let Some(pa) = lw.post_attn {
@@ -4800,24 +4845,8 @@ pub(crate) fn generate_dense_backend_bound(
                     });
                 }
                 FfnW::Dense { wgate, wup, wdown } => {
-                    g.push(Op::Linear {
-                        x: ffn_x,
-                        weight: wgate,
-                        dst: gbuf,
-                        m: batch as u32,
-                        in_f: ne as u32,
-                        out_f: nff_l as u32,
-                        w_off: 0,
-                    });
-                    g.push(Op::Linear {
-                        x: ffn_x,
-                        weight: wup,
-                        dst: ubuf,
-                        m: batch as u32,
-                        in_f: ne as u32,
-                        out_f: nff_l as u32,
-                        w_off: 0,
-                    });
+                    lin(&mut g, ffn_x, wgate, gbuf, batch, ne, nff_l);
+                    lin(&mut g, ffn_x, wup, ubuf, batch, ne, nff_l);
                     g.push(Op::GatedAct {
                         gate: gbuf,
                         up: ubuf,
@@ -4844,15 +4873,7 @@ pub(crate) fn generate_dense_backend_bound(
                         });
                     }
                     let down_in = down_x(&mut g);
-                    g.push(Op::Linear {
-                        x: down_in,
-                        weight: wdown,
-                        dst: sub,
-                        m: batch as u32,
-                        in_f: nff_l as u32,
-                        out_f: ne as u32,
-                        w_off: 0,
-                    });
+                    lin(&mut g, down_in, wdown, sub, batch, nff_l, ne);
                 }
                 FfnW::Moe {
                     router,
@@ -9740,7 +9761,13 @@ mod tests {
         // A backend without combined weights: no concatenation, one unit per tensor.
         assert!(!super::fuse_qkv_decision(false, &g, &cfg, &ec));
         assert_eq!(
-            sorted(crate::seam::weight_upload_units(&g, &cfg, &ec, false)),
+            sorted(crate::seam::weight_upload_units(
+                &g,
+                &cfg,
+                &ec,
+                false,
+                infr_core::Exl3Weights::Refused
+            )),
             every
         );
 
@@ -9765,7 +9792,13 @@ mod tests {
             .collect();
         expect.sort_unstable();
         assert_eq!(
-            sorted(crate::seam::weight_upload_units(&g, &cfg, &ec, true)),
+            sorted(crate::seam::weight_upload_units(
+                &g,
+                &cfg,
+                &ec,
+                true,
+                infr_core::Exl3Weights::Refused
+            )),
             expect
         );
 
@@ -9785,7 +9818,13 @@ mod tests {
             .collect();
         expect.sort_unstable();
         assert_eq!(
-            sorted(crate::seam::weight_upload_units(&g, &cfg, &no_qkv, true)),
+            sorted(crate::seam::weight_upload_units(
+                &g,
+                &cfg,
+                &no_qkv,
+                true,
+                infr_core::Exl3Weights::Refused
+            )),
             expect
         );
     }

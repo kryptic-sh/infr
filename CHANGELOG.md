@@ -10,11 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **`infr_core::Capabilities` has a new public field, `exl3`**, an
   `infr_core::Exl3Weights` (new, exported from the crate root: `Refused`, the
-  default, `DenseF16`, `DenseF16Unpadded`, `DenseF32`) saying how a backend
-  takes an EXL3 weight. Code that builds a `Capabilities` field by field names
-  it, or takes `..Default::default()`, which refuses EXL3. The CPU backend
+  default, `DenseF16`, `DenseF16Unpadded`, `DenseF32`, `Native`) saying how a
+  backend takes an EXL3 weight. Code that builds a `Capabilities` field by field
+  names it, or takes `..Default::default()`, which refuses EXL3. The CPU backend
   answers `DenseF32` in reference mode (not when emulating a GPU) and `DenseF16`
-  otherwise, Vulkan `DenseF16Unpadded`, Metal `Refused`.
+  otherwise, Vulkan `Native` (`DenseF16Unpadded` with `exl3.native` off), Metal
+  `Refused`.
 - **Host profiling is the `profile` cargo feature, not `INFR_PROFILE=1`.** The
   build-time `INFR_PROFILE` variable and the five `build.rs` inputs that turned
   it into `cfg(infr_profile)` are gone; build the instrumented binary with
@@ -153,9 +154,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `--set kernels.vulkan.tune.exl3_mmv.warps=4`, or the config file): `2`, `4` or
   `8` tiles per dequant workgroup (default `4`), `1`, `2` or `4` strips of 16
   columns per GEMV workgroup (default `2`), and `1..=16` k ranges (default `4`).
-  The kernels are not wired into model execution yet (plan 31 S7d-3), so the
-  parameters change nothing a run does; every tuning hash and snapshot changes
-  once, as it does when any parameter is added.
+  The native EXL3 path runs them (below); no device has measured them. Every
+  tuning hash and snapshot changes once, as it does when any parameter is added.
+- **EXL3 models run on Vulkan on their packed trellis** (plan 31 S7d-3). Each
+  attention and feed-forward projection is the graph `Hadamard` (forward,
+  `suh`), `Linear` on the trellis, `Hadamard` (inverse, `svh / 128`): one row
+  takes the trellis GEMV `exl3_mmv`, more rows dequantize the trellis into a
+  scratch `W_hat` (`exl3_dequant`) for the f16 GEMM. A 3 bpw 0.6B model now
+  loads on the 2 GiB MX550, which could not hold its dense weights. The LM head
+  stays a dense F16 weight. A padded width, an EXL3 weight that is not such a
+  projection, and a model whose graph does not wrap every trellis `Linear` in
+  its rotations are refused with a message. Native is the default because it is
+  closer to the f32 reference and is about 1.9 times smaller for the Qwen3-0.6B
+  test model (the projections about 5 times; the head and embedding stay F16).
+  Its prefill is slower than the dense route on the Xe1 (0.78 at pp512,
+  narrowing to 0.95 at a depth of 16384) and its decode at depth is faster;
+  `exl3.native=false` chooses dense.
+- **`infr_llama::weight_footprint_for(g, mode)`** prices a model's weights for a
+  backend's EXL3 mode (the packed trellis, its f32 sign vectors and one `W_hat`
+  scratch in `Native` mode); `weight_footprint` is the dense pricing.
+- **Tuning parameter `exl3.native`** (default `true`;
+  `--set kernels.vulkan.tune.exl3.native=false`, `INFR_TUNE=exl3.native=false`):
+  off runs the dense F16 weights dequantized at load instead, which take about
+  `16 / bits` times the VRAM.
 
 - **Tuning parameter `memory.wddm_budget_pct`: the share of each device-local
   heap that a Windows discrete device's memory budget is held at.** It replaces

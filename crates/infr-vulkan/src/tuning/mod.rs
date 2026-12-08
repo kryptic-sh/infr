@@ -674,6 +674,9 @@ pub(crate) struct Tuning {
     /// `quant_q8.experts_hi`: the routed experts' batched GEMMs on the outlier quantizer
     /// (`quant_q8.comp`'s `-DHI` build) where their weight format has a build that reads it.
     pub quant_q8_experts_hi: bool,
+    /// `exl3.native`: an EXL3 model runs on its packed trellis (`Exl3Weights::Native`) rather than
+    /// on dense F16 weights dequantized at load (`Exl3Weights::DenseF16Unpadded`).
+    pub exl3_native: bool,
     /// `exl3_dequant.tiles`: 16x16 trellis tiles per workgroup of `exl3_dequant` (the
     /// `exl3_dequant_t{2,4,8}` builds).
     pub exl3_dequant_tiles: usize,

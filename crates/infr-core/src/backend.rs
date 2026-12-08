@@ -39,7 +39,7 @@ pub const COOPMAT_TILE_16: (u32, u32, u32) = (16, 16, 16);
 pub const COOPMAT_TILE_8: (u32, u32, u32) = (8, 8, 16);
 
 /// How a backend takes an EXL3 weight (plan 31 S7d): the dense weight the runner dequantizes it to
-/// at load, or no way at all.
+/// at load, the packed trellis it runs natively, or no way at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Exl3Weights {
     /// The backend has no way to run an EXL3 weight, and the load is refused before an upload.
@@ -52,14 +52,21 @@ pub enum Exl3Weights {
     DenseF16Unpadded,
     /// A dense F32 weight: the full `W` unrounded, which a reference mode scores against.
     DenseF32,
+    /// The packed trellis stays packed (`DType::Exl3` on the device), and each linear is the graph
+    /// `Hadamard` (forward, `suh`), `Linear` on the trellis in the rotated basis, `Hadamard`
+    /// (inverse, `svh` over the Hadamard block width), the backend running the middle op by a trellis GEMV for one row and
+    /// by a dequantized `W_hat` for the f16 GEMM otherwise. Like [`Self::DenseF16Unpadded`] it
+    /// takes no padded width. The LM head stays dense F16 (plan 31 S7d-3).
+    Native,
 }
 
 impl Exl3Weights {
-    /// The bytes of one dense weight element, or `None` when the backend refuses EXL3.
+    /// The bytes of one dense weight element, or `None` when the backend refuses EXL3. A
+    /// [`Self::Native`] backend keeps its LM head dense, in F16.
     pub fn element_bytes(self) -> Option<usize> {
         match self {
             Exl3Weights::Refused => None,
-            Exl3Weights::DenseF16 | Exl3Weights::DenseF16Unpadded => Some(2),
+            Exl3Weights::DenseF16 | Exl3Weights::DenseF16Unpadded | Exl3Weights::Native => Some(2),
             Exl3Weights::DenseF32 => Some(4),
         }
     }

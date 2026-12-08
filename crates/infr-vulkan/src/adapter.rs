@@ -17,6 +17,8 @@ use std::sync::Mutex;
 
 use crate::recorder::RecordedCmd;
 
+mod exl3_linear;
+
 /// Vulkan-specific compiled plan. Carries the cloned graph (like the old `GraphPlan`) plus, for an
 /// eligible single-token decode graph, a lazily-built record-once replay (see [`DecodeReplay`]). An
 /// ineligible graph (prefill batch, gemma/E2B/MoE/qwen35 decode, …) re-records every `execute` — the
@@ -99,6 +101,8 @@ struct DecodeReplay {
 pub(crate) fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan>> {
     infr_core::graph::check_norm_weights_f32(graph)
         .map_err(|e| be(format!("vulkan adapter: {e}")))?;
+    exl3_linear::check_rotated(graph)?;
+    exl3_linear::provision_scratch(be_, graph)?;
     // Eligibility (record-once replay vs per-execute static recording) is a pure function of the
     // graph shape and the backend's `kernels.vulkan.no_replay`, so decide it here, once. `execute`
     // builds the replay lazily on first run.
@@ -1844,6 +1848,19 @@ fn lower_op(
             }
             let (w, xb, y) = (r(*weight)?, r(*x)?, r(*dst)?);
             let dt = graph.desc(*weight).dtype;
+            // An EXL3 trellis weight is resident and never streamed: the rotations around it are
+            // graph ops, so this is the product in the rotated basis alone.
+            if dt == infr_core::DType::Exl3 {
+                if wsub.is_some() {
+                    return Err(be(
+                        "vulkan adapter: a streamed Linear weight is an EXL3 trellis",
+                    ));
+                }
+                return exl3_linear::exl3_linear(
+                    be_, graph, w, w_off, x, xb, y, dst, m, in_f, out_f, rec, pool, transient,
+                    memo_prev, mmv_memo,
+                );
+            }
             // Dense layer streaming: the weight lives in a `bufferDeviceAddress` arena pool (see
             // the `wsub` param doc). The op reads the arena by 64-bit address (`arena_addr`), with
             // the op's own `w_off` (a fused-qkv slice offset, usually 0) riding on top as a

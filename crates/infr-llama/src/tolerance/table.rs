@@ -468,23 +468,38 @@ pub const TABLE: &[Entry] = &[
         t(6.7e-4, 5.9e-5, 0.9992, 3.9e-3, 0.25, 1),
     ),
     // `turboderp/Qwen3-0.6B-exl3` at 3.0 bpw (plan 31 S7a: `model.safetensors` sha256
-    // `9c0159c6...`), a directory model (`forced::DIR_MODELS`) run on the dense F16 weights the
-    // loader makes of the trellis, scored against the CPU reference in its f32-weight mode
-    // (`Exl3Weights::DenseF32`), so the row carries the f16 rounding of the dense weight and the
-    // GPU's own arithmetic. From `measure_gpu_tolerance` on 2026-12-08, Linux 7.3.7-arch1-1, Mesa
-    // ANV, `Vulkan0` the Intel Raptor Lake-U integrated GPU (Xe-LP) alone, native lanes, tuning
-    // rows on, at the prompts' own ends, every configuration of `GPU_CONFIGS` with the f16 KV
-    // cache (`gpu`, `gpu-ub32`, `gpu-float`, `gpu-float-ub32`, `gpu-float-static` and the three
-    // `gpu-float-nocoopmat` ones, which measure the same on this device). Worst legitimate values
-    // from position 2 on: KL 2.6057e-5 (`gpu-ub32`, prefill), mean 2.6603e-6, cosine 0.999988,
-    // logit deviation 1.0089e-3, a reference top-1 ranked second at most, and top-1 misses only
-    // at a reference margin of 0.001 nats. The first rows' worst: KL 9.6648e-6, mean 5.1762e-6,
-    // logit deviation 1.1359e-3, no miss. Their KL and cosine take the steady bound: no row holds
-    // the first rows tighter than the rest, and their cosine prints as 1.000000, a distance under
-    // the log's resolution, so the steady bound is the safe one. The steady cosine bound is the
-    // rule applied to the value as the log prints it, cut to five places. One device, one driver:
-    // the MX550 (`Vulkan1`) cannot hold the dense weights, so its rows wait for the native path
-    // (plan 31 S7d-3).
+    // `9c0159c6...`), a directory model (`forced::DIR_MODELS`) scored against the CPU reference
+    // in its f32-weight mode (`Exl3Weights::DenseF32`). One row holds both Vulkan routes, since
+    // the table keys rows by model and class: the native path (the packed trellis, `exl3_mmv`
+    // at decode, `exl3_dequant` and the f16 GEMM at prefill, plan 31 S7d-3, what the gate runs)
+    // and the dense fallback (`exl3.native` off, the F16 weights of the host dequant, plan 31
+    // S7d-1, not a gate run). From `measure_gpu_tolerance` on 2026-12-08, Linux 7.3.7-arch1-1,
+    // native lanes, tuning rows on, at the prompts' own ends, the eight configurations of
+    // `GPU_CONFIGS` with the f16 KV cache scored against the reference: native on `Vulkan0` (Intel
+    // Raptor Lake-U, Xe-LP, Mesa ANV) and on `Vulkan1` (NVIDIA MX550, proprietary driver), dense
+    // on `Vulkan0` alone (the MX550 cannot hold the dense weights). Worst legitimate values from
+    // position 2 on, by route and device:
+    //   native Xe1:   KL 1.1737e-5, mean 1.0895e-6, cosine 0.999987, deviation 9.7415e-4, rank 0.
+    //   native MX550: KL 1.2979e-5, mean 1.2865e-6, cosine 0.999994, deviation 9.4513e-4, rank 0.
+    //   dense Xe1:    KL 2.6057e-5, mean 2.6603e-6, cosine 0.999988, deviation 1.0089e-3, rank 1,
+    //                 top-1 misses only at a margin of 0.001 nats.
+    // The dense route sets every worst value but the cosine's (the native Xe1's, 0.999987), so the
+    // row is the dense route's, at the rule's factors, to 5.3e-5, 5.4e-6, 0.99997, 1.6e-3, near
+    // tie 0.25 and rank 3: about twice the KL the native path needs, which is the dense weight's
+    // f16 rounding of `W` after the rotations (`docs/backlog.md`). The first rows' worst (dense
+    // Xe1: KL 9.6648e-6, mean 5.1762e-6, deviation 1.1359e-3; native at most KL 9.3e-7 and
+    // deviation 2.7e-4) take the steady KL and cosine bounds: no row holds the first rows tighter
+    // than the rest, and their cosine prints as 1.000000, a distance under the log's resolution.
+    // The dense run re-measured on this tree reproduces the S7d-1 values to every digit.
+    //
+    // **Prefill GEMM class of the measuring devices.** Both ran `native_gemm_fma_f16` on the
+    // scratch `W_hat` (an fma GEMM, f32 activations, no cooperative matrix: neither reports f16
+    // cooperative matrices), so neither measured the f16-operand coopmat prefill
+    // (`native_gemm_warp_f16_sk`). On an RX 9060 XT under the AMD Windows driver, which does run
+    // it, `gpu-ub32` prompt 2 prefill reads top-k cosine 0.999958 at position 40 (a 0.015-nat
+    // near tie in the reference; KL there 3.06e-5), under this row's 0.99997. That is f16-operand
+    // rounding, not wrong math, and the row is not widened for it: the cell is a known failure
+    // there, owed to plan 23 S7 (`docs/backlog.md`, `B-EXL3-VULKAN-NATIVE`).
     row(
         "exl3-qwen3-0.6b-3.0bpw",
         Float,

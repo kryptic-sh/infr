@@ -44,7 +44,7 @@ pub use config::Config;
 pub use infr_core::config::Config as EngineConfig;
 mod weights;
 mod yarn;
-pub use weights::{weight_footprint, WeightFootprint};
+pub use weights::{weight_footprint, weight_footprint_for, WeightFootprint};
 
 /// Notices a weight file being overwritten under a live mapping — see [`infr_gguf::watch`].
 ///

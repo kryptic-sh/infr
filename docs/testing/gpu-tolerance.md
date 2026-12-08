@@ -2315,7 +2315,12 @@ reference mode takes an EXL3 weight as the f32 `W` of
 `Exl3Weights::DenseF32`); production CPU and Vulkan take the F16 weight, so the
 rows measure the f16 rounding of the dense weight together with the GPU's own
 arithmetic. The native path (plan 31 S7d-3) keeps `W_hat` exact in f16 and
-rotates in f32, and is held to the same reference by its own measured rows.
+rotates in f32, and is held to the same reference; the model's one Float row
+holds both routes (rows are keyed by model and class), set by the worst of the
+native path on two devices and the dense fallback, and the gate runs the native
+path (the dense fallback does not fit every device, and the gate has no
+per-model configuration). The row's comment names each route's worst values and
+which prefill GEMM each measuring device ran.
 `the_cpu_reference_takes_an_exl3_weight_as_f32` (`tests/hf_safetensors.rs`)
 holds the reference to the f32 dense twin bit for bit.
 

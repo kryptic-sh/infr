@@ -709,9 +709,37 @@ alongside `split_k.fixed_grid`, `split_k.fill_per_cu`, and
 
 The EXL3 trellis kernels (`exl3_dequant`, the trellis to the exact fp16 rotated
 weight for the f16 GEMM, and `exl3_mmv`, the decode GEMV over the trellis; plan
-31 S7d) take three parameters. They are not wired into model execution yet, so
-they change nothing a run does until the native path (plan 31 S7d-3) lands; no
-device has measured them, and no row sets them:
+31 S7d) take three parameters, and `exl3.native` chooses whether a model uses
+them. The native path (plan 31 S7d-3) runs `exl3_mmv` for one row and
+`exl3_dequant` plus the f16 GEMM for more; no device has measured the three, and
+no row sets them:
+
+- `exl3.native` (default `true` everywhere) keeps an EXL3 model's trellis packed
+  in VRAM and runs it on those kernels, the rotations around each projection
+  being graph ops. `false` dequantizes every weight to dense F16 at load, which
+  takes `16 / bits` times the VRAM (a 3 bpw 0.6B model does not fit a 2 GiB card
+  that way). Both routes are held to one tolerance row. Native is the default
+  because it is closer to the f32 reference and is about 1.9 times smaller in
+  VRAM for the Qwen3-0.6B test model (the projections about 5 times; the head
+  and embedding stay F16). Its prefill is slower than the dense route on the Xe1
+  and its decode at depth is faster. Measured at round 2 of S7d-3 on the Intel
+  Xe1 (RPL-U, Mesa 26.3.1-arch1.3 ANV), Qwen3-0.6B EXL3 3.0 bpw,
+  `infr bench <model> --dev Vulkan0 <cell> --json --set kernels.vulkan.tune.exl3.native=true|false`,
+  two ABBA blocks of `-r 2` per cell (four runs per arm), under `gatr perf`
+  (load 0.95 at the start, 0.02 at the end); means, `t/s`:
+
+  | Cell                        | native | dense  | native/dense |
+  | --------------------------- | ------ | ------ | ------------ |
+  | pp512                       | 297.98 | 380.26 | 0.784        |
+  | pp2048                      | 259.47 | 319.27 | 0.813        |
+  | pp512 at d4096              | 166.55 | 188.32 | 0.884        |
+  | pp512 at d16384 (ctx 17408) | 66.51  | 69.82  | 0.953        |
+  | tg128 at d16384             | 6.86   | 6.75   | 1.017        |
+
+  Not measured: d32768 (skipped for the Xe1's time budget, as a d16384 cell
+  already takes minutes per run on the iGPU), the MX550's dense arm (the dense
+  model does not fit its 2 GiB), and the RX 7900 XTX and RX 9060 XT. The min and
+  max of every cell are in `B-EXL3-NATIVE-SPEED` (`docs/backlog.md`).
 
 - `exl3_dequant.tiles` (`2`, `4` or `8`, default `4`) is the 16x16 trellis tiles
   per workgroup of `exl3_dequant`, one 32-lane fragment each, so 64, 128 or 256

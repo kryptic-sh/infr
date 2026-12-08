@@ -2476,6 +2476,11 @@ pub struct VulkanBackend {
     /// whole device for a paged-MoE session before `moe_pager` was moved off it — see
     /// `backend_drop_frees_device_after_moe_pager`.
     bda_weight_arena: Mutex<Option<BdaWeightArena>>,
+    /// The native EXL3 path's `W_hat` scratch (see [`VulkanBackend::provision_exl3_scratch`]):
+    /// one device-address buffer shared by every multi-row trellis linear, provisioned at compile,
+    /// grown when a graph needs more and otherwise reused. Owned by the backend handle, not
+    /// `VulkanShared`, for the reason `bda_weight_arena` gives.
+    exl3_scratch: Mutex<Option<std::sync::Arc<dyn Buffer>>>,
     /// Resident replacements for paged MoE expert banks (plan 14, slices A/P): a paged
     /// placeholder's identity -> the owned `Weights` buffer that now holds its layer's bytes (see
     /// `pager::WeightAliases` and [`Self::promote_moe_layer`]). Empty for every run that never
@@ -4644,9 +4649,14 @@ impl VulkanBackend {
             // `Internal` handles get backend scratch — see `alloc_scratch`), so an op writing a
             // bound `Input` writes the caller's memory and the next execute sees it.
             graph_input_inplace: true,
-            // An EXL3 weight is dequantized on the host at load and uploaded as dense F16 (plan
-            // 31 S7d-1); there is no trellis kernel yet.
-            exl3: infr_core::Exl3Weights::DenseF16Unpadded,
+            // An EXL3 weight stays packed and runs on the trellis kernels (plan 31 S7d-3), or,
+            // with `exl3.native` off, is dequantized on the host at load and uploaded as dense
+            // F16 (plan 31 S7d-1).
+            exl3: if tuned.exl3_native {
+                infr_core::Exl3Weights::Native
+            } else {
+                infr_core::Exl3Weights::DenseF16Unpadded
+            },
         };
 
         // Publish this device's descriptor-range ceiling before anything can record a binding
@@ -4873,6 +4883,7 @@ impl VulkanBackend {
             moe_pager: Mutex::new(None),
             dense_pager: Mutex::new(None),
             bda_weight_arena: Mutex::new(None),
+            exl3_scratch: Mutex::new(None),
             weight_aliases: std::sync::RwLock::new(crate::pager::WeightAliases::default()),
             moe_paged_layers: Mutex::new(Vec::new()),
             unused_binding: OnceLock::new(),
@@ -6294,6 +6305,60 @@ impl VulkanBackend {
         // to us.
         self.alloc_vram_mapped(buffer, size, &requirements, ty, true, true, false)
             .inspect_err(|_| unsafe { self.shared.device.destroy_buffer(buffer, None) })
+    }
+
+    /// Provision the `W_hat` scratch of the native EXL3 path to at least `bytes`: the one buffer
+    /// every multi-row trellis linear dequantizes into for the f16 GEMM, which reads it by device
+    /// address. `compile` calls this for every graph that has such a linear, so a failure to
+    /// allocate surfaces there, before any recording, and `execute` never allocates or grows it
+    /// ([`Self::exl3_scratch`] only looks it up). A graph that needs more than the buffer holds
+    /// replaces it after the device has finished with the old one. That is safe because no
+    /// recording can name the old buffer: a static execute records and submits inside one call, and
+    /// the record-once replay tapes are single-row decode graphs, which dequantize nothing.
+    ///
+    /// Exclusive use: the scratch is one buffer per backend, so two executes running at once would
+    /// dequantize into it over each other. They cannot: the backend's command pool is externally
+    /// synchronised (see `cmd_pool`), so one backend is never driven from two threads at once, and
+    /// under `infr serve --parallel N` the per-step baton (`StepGate`) is what takes the turns; a
+    /// step records, submits and waits for its whole forward inside its turn. Every `execute` is
+    /// therefore the scratch's only user while it runs. A graph that needs more than the buffer
+    /// holds (a span or partial-layer graph has a smaller maximum than a full one compiled after
+    /// it) grows it in `compile`, and that is safe for the same reason: `compile` and `execute`
+    /// take turns under the baton (the prefill chunk loop in `seam/runner.rs` compiles each
+    /// chunk's graph after taking its turn), so no other sequence is recording against the old
+    /// buffer while it is replaced.
+    ///
+    /// The buffer lives as long as the backend, which is as long as the model it serves (each
+    /// loaded model owns its backend, like its weight arenas), so unloading the model frees it.
+    pub fn provision_exl3_scratch(&self, bytes: usize) -> Result<()> {
+        let mut slot = self.exl3_scratch.lock().unwrap();
+        if slot.as_ref().is_some_and(|b| b.len_bytes() >= bytes) {
+            return Ok(());
+        }
+        if slot.is_some() {
+            Backend::sync(self)?;
+            *slot = None;
+        }
+        *slot = Some(self.alloc_arena_bda(bytes)?.0.into());
+        Ok(())
+    }
+
+    /// The scratch [`Self::provision_exl3_scratch`] made, at least `bytes` long. An execute that
+    /// finds none big enough is a graph that skipped `compile`, and fails loudly rather than
+    /// allocating mid-recording.
+    pub fn exl3_scratch(&self, bytes: usize) -> Result<std::sync::Arc<dyn Buffer>> {
+        self.exl3_scratch
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|b| b.len_bytes() >= bytes)
+            .cloned()
+            .ok_or_else(|| {
+                be(format!(
+                    "vulkan: the EXL3 W_hat scratch ({bytes} bytes needed) was not provisioned; \
+                     `compile` provisions it for every graph with a multi-row trellis linear"
+                ))
+            })
     }
 
     /// Allocate the paged-MoE expert arena as a `bufferDeviceAddress` buffer and return it with its

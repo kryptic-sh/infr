@@ -262,9 +262,11 @@ pub fn open_case_scaled(key: &str, scaled: Option<(&str, f32)>) -> Option<Case> 
     if let Some(m) = dir_model(key) {
         let dir = dir_of(m)?;
         let model = load(&dir);
-        // What a resident run holds is the dense weights the loader makes of the packed ones, not
-        // the file's bytes, so that is what the room checks are given.
-        let bytes = infr_llama::weight_footprint(model.gguf()).total();
+        // What a resident run holds is what the loader makes of the packed weights, not the file's
+        // bytes, so that is what the room checks are given: the native trellis footprint, the
+        // smallest a Vulkan device takes (a run on the dense fallback holds more).
+        let bytes =
+            infr_llama::weight_footprint_for(model.gguf(), infr_core::Exl3Weights::Native).total();
         return Some(Case {
             case: gate::Case::of_model(model).expect("the model's prompts"),
             bytes,

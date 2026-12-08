@@ -6,14 +6,15 @@
 validated, and a matrix dequantizes on the CPU against ExLlamaV3); S7c done (an
 EXL3 model runs on the CPU, scored against ExLlamaV3); S7d-1 done (the tolerance
 harness takes a model directory, and an EXL3 model runs on Vulkan on the dense
-weights); S7d-2 done (the two EXL3 Vulkan kernels, checked against the host,
-unwired); S0, S2c–S2g, S3–S6 and S7d-3 to S7f not started. S7 (EXL3) is lifted
-ahead of the rest: priority queue item 7, after the rope and correctness items
-and `B108` (owner, 2026-12-06 and 2026-12-07); it needs only S1's container.
-This widens `B-SAFETENSORS-EXL3` (owner, 2026-11-26: safetensors first, EXL3
-after, and a plan plus a dependency policy before either) to the other formats
-models now ship in (owner, 2026-12-06: "we will need to add support for other
-formats as well"). Backlog entry `B-MODEL-FORMATS`.
+weights); S7d-2 done (the two EXL3 Vulkan kernels, checked against the host);
+S7d-3 done (an EXL3 model runs on Vulkan on its packed trellis); S0, S2c–S2g,
+S3–S6 and S7d-4 to S7f not started. S7 (EXL3) is lifted ahead of the rest:
+priority queue item 7, after the rope and correctness items and `B108` (owner,
+2026-12-06 and 2026-12-07); it needs only S1's container. This widens
+`B-SAFETENSORS-EXL3` (owner, 2026-11-26: safetensors first, EXL3 after, and a
+plan plus a dependency policy before either) to the other formats models now
+ship in (owner, 2026-12-06: "we will need to add support for other formats as
+well"). Backlog entry `B-MODEL-FORMATS`.
 
 ## Why
 
@@ -545,13 +546,58 @@ lands.
          weight's residency); the hadamard op against `hadamard_block` with
          `suh` signs (S7d-3's graph op test); a window load that reads two words
          per position rather than one span per lane.
-     - **S7d-3, the native path.** The graph shape above, `wload` choosing by
-       backend capability, the fit accounting at the packed size plus the
-       scratch, new tolerance rows. The prefill GEMM that reads the scratch
-       `W_hat` must declare the weight `Weight::F16 { exact: true }`; the
-       dequant is neutral because its f16 is the format's definition.
-     - **S7d-4, follow-ups.** Padded widths on the GPU, the LM head's prefill
-       scratch, and a dedicated prefill GEMM if the hybrid proves slow.
+     - **S7d-3, the native path. Done 2026-12-08.** `Exl3Weights::Native`
+       (Vulkan's mode; `exl3.native` off falls back to the S7d-1 dense F16
+       weights), chosen by capability in `wload`, not by name.
+       - **Graph.** Per projection (`seam::exl3::Rotations::linear`): `Hadamard`
+         (forward, `suh`), `Linear` on the trellis, `Hadamard` (inverse,
+         `svh / 128`). `W = diag(suh) H W_hat H diag(svh)` and `y = x W` give
+         `y = svh * H±(H±(suh * x) W_hat) / 128`, the two `1 / sqrt(128)` folded
+         into the second sign vector (an exact power of two).
+         `the_rotated_linear_is_the_products_of_the_dense_weight` runs the
+         production graph on the CPU backend against `dequant_exl3`'s `x W`;
+         gate and up (and q, k, v) are separate linears. `suh` and `svh / 128`
+         are f32 vectors uploaded after every other weight. `check_rotated` (in
+         the Vulkan adapter's `compile`, which every graph of the backend
+         passes, so no architecture or path escapes it) refuses a graph that
+         reads a trellis outside its rotations, and a weight that is not a dense
+         transformer projection is refused at load by name.
+       - **Execution** (`adapter/exl3_linear.rs`): one row `exl3_mmv`; more rows
+         `exl3_dequant` into a device-address scratch the size of the graph's
+         largest `W_hat`, owned by the backend (freed with it, so with the
+         model), provisioned by `compile`
+         (`VulkanBackend::provision_exl3_scratch`, so a failed allocation
+         surfaces before any recording) and only looked up by `execute`
+         (`VulkanBackend::exl3_scratch`); the one backend is never driven from
+         two threads at once (command pool, and the `StepGate` baton under
+         `-np N`), which is what keeps the scratch's use exclusive; then the f16
+         GEMM (`float_linear`, which declares the weight
+         `Weight::F16 { exact: true }`).
+         `the_native_route_runs_the_kernels_its_row_count_names` asserts the
+         kernels built. The Xe1 and the MX550 both took `native_gemm_fma_f16`
+         for the prefill GEMM (no f16 cooperative matrices).
+       - **LM head: kept dense F16.** Chunking it by output columns takes a
+         tile-range parameter in `exl3_dequant` (a trellis tile index is
+         `kt * tn + nt`) and no GEMM writes a dst column slice; no new kernel
+         was built. Fit (`weight_footprint_for` and the pre-load upload units,
+         both from `weights::upload_units`): trellis plus the f32 signs plus one
+         scratch of the largest `W_hat`; the MX550 loads and runs the model
+         (0.92 GiB at a context of 1024).
+       - **S7d-2 open items closed:** the plain-buffer trellis read stays (a
+         resident weight's sub-range; a trellis past `maxStorageBufferRange` is
+         refused with a message, none of this model's comes near it); nothing is
+         chunked. Still open: the two-word window read, the unmeasured tuning
+         defaults (`docs/backlog.md`, `B-EXL3-VULKAN-NATIVE`).
+       - **Tolerance.** The model's one Float row holds both routes (native on
+         the Xe1 and the MX550, dense on the Xe1), set by the dense route's
+         worst values, which equal the S7d-1 row's; the row's comment gives
+         every figure. Red: the right-rotation's `svh` sign dropped fails the
+         GPU test, the CPU math test and the gate. Performance and the measured
+         dispatch cost are in the backlog entry.
+     - **S7d-4, follow-ups.** Padded widths on the GPU, a column-chunked LM
+       head, a row-batched GEMV, and a dedicated prefill GEMM (the hybrid's
+       prefill is 0.784 of the dense path's at pp512 on the Xe1, 0.953 at
+       d16384; the figures are in `docs/backlog.md`, `B-EXL3-NATIVE-SPEED`).
 
    - **S7e, Metal**, held to the same CPU reference.
    - **S7f, issue #104:** once S7a–S7e have landed, the comment and close "When

@@ -2176,6 +2176,22 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     // ── EXL3 trellis kernels ─────────────────────────────────────────────────
     Param {
+        family: "exl3",
+        name: "native",
+        kind: Kind::Host,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "an EXL3 model on its packed trellis (a trellis GEMV for decode, the trellis dequantized \
+              into a scratch for the f16 GEMM at prefill, rotations as graph ops) instead of the \
+              dense F16 weights dequantized at load; off keeps the 16 / bits times larger dense \
+              weights, which a small card cannot hold",
+        rule: "true on every device: it is what lets a 2 GiB card load a 3 bpw 0.6B model, and it \
+               holds the tolerance rows measured for it (accuracy first)",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.exl3_native),
+        set: |t, _, v| t.exl3_native = v.flag(),
+    },
+    Param {
         family: "exl3_dequant",
         name: "tiles",
         kind: Kind::Variant,

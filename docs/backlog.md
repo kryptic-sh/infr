@@ -11588,6 +11588,37 @@ them.
   B-DECISIONS-2026-11-26 says "resolve before MTP is un-parked for MoE models"),
   the persistent-session conflict (a second `VulkanBackend`) with `mtp_vk`
   (`generate_constrained`), and the `RequestCtx` gap in B151.
+- **Found by the 2026-12-09 read of `mtp/` against llama.cpp** (nothing run):
+  - **The draft starts one position late** (confirmed by reading both sides).
+    `generate_mtp_spec_core` sets `id_last = next_tok; n_past = committed.len()`
+    after pushing the token, so each draft feeds `id_last` at a position past
+    its own; `speculative-simple.cpp` keeps `n_past = inp.size() - 1` and drafts
+    `id_last` at `pos0 = n_past`. In later cycles the head's KV holds the token
+    twice and every draft step is shifted by one; in the first cycle the pair is
+    `(t[p-1], h[p-1])` at `p` where the reference uses `(t[p-1], h[p-2])` at
+    `p-1`, an input the head was not trained on. The reprime branch repeats it.
+    It costs acceptance rate, not identity (the verify still decides every
+    token), and no test compares the head's drafts with the reference's token by
+    token: `mtp_head_trunk_acceptance_rate` prints its rate and gates nothing.
+    Fix it before measuring MTP's speed.
+  - **The head's own embedding is ignored on the host path.**
+    `resolve_own_embed_table` is never called; `draft`, `draft_stochastic` and
+    `catch_up` use the trunk's `token_embd` while `draft_chain` uses
+    `nextn.embed_tokens`, and the reference prefers the head's table. Latent:
+    the shipped 4B file has no such tensor.
+  - **B151's sampling gaps are confirmed:** no penalty or logit bias reaches
+    `run_verify`, `truncated_dist` or `draft_stochastic`, and one RNG feeds the
+    drafts before the accept coins, so a seed gives different text than plain
+    decode.
+  - **Stale docs:** the `mtp/backends.rs` doc and mtp.md's "Limits" say a
+    partial cycle re-prefills from position 0, which holds only under
+    `INFR_NO_MTP_CKPT`; by default `mtp_snapshot_delta` / `mtp_restore_delta`
+    roll back the DeltaNet state. The comments' line citations into
+    `ref/llama.cpp` and the old `seam.rs` are stale, and a leftover doc block
+    and `#[allow]` sit above `run_verify`.
+  - Read clean: the head graph op for op against `qwen35.cpp`'s MTP block, the
+    loader's names, shapes and refusals, `catch_up`'s pairing, head-KV cleanup,
+    the bonus token and the DeltaNet rollback bookkeeping.
 - **Not measured:** the speed MTP would give after either option. mtp.md's only
   figures are the llama.cpp oracle's and the parked rationale's.
 

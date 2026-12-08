@@ -1,8 +1,10 @@
 # Synthetic model fixtures
 
-A plan to give every supported architecture a fake, in-repo, structurally
-complete stand-in GGUF — so the multi-GB real models can be deleted from the HF
-cache without losing coverage, and so CI covers more than two architectures.
+The rules for giving an architecture a fake, in-repo, structurally complete
+stand-in GGUF — so the multi-GB real models can be deleted from the HF cache
+without losing coverage, and so CI covers more than two architectures. The
+architectures that still lack one, and the build order, are in `backlog.md`, §
+B-SYNTHETIC-FIXTURES-LEFT.
 
 ## The proposal, and the one amendment it needs
 
@@ -170,17 +172,14 @@ are same-backend differential tripwires. **None freezes a token sequence.**
 
 These are the concrete build items, not vague gaps:
 
-- **Quantized weights.** `TensorSpec::ggml_type()` returns F32 for everything
-  except an I32 routing table. Real files are mixed — the V4 fixture's own
-  backlog note records the real file's dtype set as
-  `{Q2_K: 129, Q8_0: 660, F32: 492, BF16: 43, Q6_K: 1, I32: 3}`, and that **the
-  43 BF16 tensors are the per-layer `ffn_gate_inp.weight` routers, which no V4
-  test has ever exercised.** Meanwhile `infr-testkit` already synthesizes valid
-  blocks for all 24 weight quants via `synth_weight(dtype, n_elem, seed)` — but
-  the two are entirely disconnected: `infr-llama` does not depend on
-  `infr-testkit` at all. Wiring them needs a `Fill::Quant(DType)` that emits
-  pre-encoded bytes rather than going through `values() -> Vec<f32>`, plus a
-  `DType -> ggml_type` reverse table (only the forward direction exists today).
+- **Quantized weights beyond a few dtypes.** `Fill::Quant(DType)` exists (in
+  `infr-testkit`, a dev-dependency of `infr-llama`) and emits blocks from
+  `synth_weight`, but `TensorSpec::ggml_type()` has a `DType -> ggml_type` arm
+  only for `Q5_0`, `Q8_0`, `Q2K`, `Q3K`, `Q4K`, `Q5K` and `Q6K`, and panics on
+  any other dtype. Real files are mixed: the V4 fixture's own backlog note
+  records the real file's dtype set as
+  `{Q2_K: 129, Q8_0: 660, F32: 492, BF16: 43, Q6_K: 1, I32: 3}`; the 43 BF16
+  tensors are the per-layer `ffn_gate_inp.weight` routers.
 - **Metadata types.** The writer emits U32, F32, Bool, Str, and arrays of
   Str/I32/F32. No U64, I64, F64, or U32-arrays. The reader is fully general, so
   this is a writer-side limit only.
@@ -196,33 +195,6 @@ These are the concrete build items, not vague gaps:
   tensor" test proves only that each name was requested. A generalized harness
   inherits that blindness unless B52's shared expected-dims check lands first.
   **Read B52 before extending the harness.**
-
-## Where the coverage actually is today
-
-Per-architecture, from `crates/infr-llama/src/arch.rs`'s 16 constants:
-
-| arch              | real-model coverage today                     | status                                 |
-| ----------------- | --------------------------------------------- | -------------------------------------- |
-| `qwen3`           | CPU golden + GPU golden + Metal + quant sweep | strongest; keep a real fixture         |
-| `gemma3`          | CPU golden + 2 GPU seam                       | in CI today                            |
-| `gemma4`          | CPU golden (E2B only) + 3 GPU seam            | dense 12B has no CPU golden            |
-| `qwen35`          | CPU golden + GPU seam + 8 MTP tests           | in CI again since plan 11 S4           |
-| `deepseek2`       | CPU golden + config + 4 dequant-parity        | strong                                 |
-| `deepseek`        | config + weak "non-empty output" prefill      | weakest assertion of any arch          |
-| `bitnet`          | config + exact top-1 token + GPU seam         | good                                   |
-| `llama`           | GPU/Metal only — **no CPU test at all**       | dark under plain `cargo test`          |
-| `qwen2`           | one `#[ignore]`d GPU test — **nothing else**  | zero running coverage locally          |
-| `qwen3moe`        | all 5 tests dark (fixture absent)             | **fully dark**                         |
-| `qwen35moe`       | all fixture-backed tests dark                 | **fully dark**                         |
-| `llama4`          | all 3 correctness tests dark                  | **fully dark**                         |
-| `diffusion-gemma` | all 6 tests dark                              | **fully dark**                         |
-| `deepseek32`      | synthetic only — no real GGUF declares it     | converter gap, not a download gap      |
-| `deepseek4`       | synthetic only — smallest real quant ~82.5 GB | ratio-0 scored against llama.cpp in CI |
-| `bitnet-b1.58`    | **nothing, at any tier**                      | never tested; not even a config assert |
-
-Model-level quant coverage is narrower than it looks: of 24 weight quants swept
-at the op level, **13 are never exercised through a model load at all** —
-`Q4_1, Q5_1, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, TQ1_0, Q2_0, MXFP4, NVFP4`.
 
 ## Design rules
 
@@ -252,30 +224,6 @@ at the op level, **13 are never exercised through a model load at all** —
    routing above 256 experts at all (`backlog.md` B70).
 6. **One fixture per architecture, sized to run in the fast job.** The budget is
    the current `cargo test` job's 3m38s, not the goldens job's half hour.
-
-## Staging
-
-1. **Quantized fills.** Add `infr-testkit` as an `infr-llama` dev-dependency (an
-   intra-workspace edge, but still a dependency decision to confirm), add
-   `Fill::Quant(DType)` and the `DType -> ggml_type` reverse table. Nothing else
-   in this plan is worth much without it: an all-F32 fixture cannot exercise the
-   dequant path that most real bugs live in, and it cannot express a BF16
-   router.
-2. **Land B52's shape validation first,** so "consumes every tensor" means what
-   it says.
-3. **Extend the harness to the decode path** — decode loop, sampling, tokenizer,
-   chat template — or state explicitly that synthetic fixtures cover load and
-   prefill only and that decode coverage stays with a small number of real
-   models. This is the biggest open design question in the plan and should be
-   decided before building fixtures, not after.
-4. **Fill in the fully dark archs first**, in this order, because they have no
-   coverage at all today and need no oracle work to improve on nothing:
-   `bitnet-b1.58`, `llama4`, `qwen3moe`, `qwen35moe`, `diffusion-gemma`.
-5. **Then the archs whose real fixtures we would like to delete:** `qwen35moe`
-   and `qwen3moe` are the expensive ones; `deepseek2` (9.7 GB) and
-   `deepseek-moe-16b` (11 GB) are the next largest.
-6. **Adversarial fixtures last** — once the per-arch shapes exist, adding a
-   512-expert or ring-wrapping variant is a dims change, not new machinery.
 
 ## What this can never replace
 

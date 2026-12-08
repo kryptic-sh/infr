@@ -131,6 +131,9 @@ kernels — landed with the UMA slice (`4771cda`).
 Prompt "What is the capital of France? Answer in one short sentence.",
 `INFR_MAX_NEW=40`. Banner:
 `INTEGRATED (cu:2) — prefill chunk 128 rows, forward split every 128 dispatches`.
+The `t/s` figures are from that sweep and have not been re-measured; no device
+page under `docs/perf/devices/` records these models, so they live here. PQ2_0
+(ggml type 142) is not a row because it loads now (below).
 
 | #   | Model                 | Quant      | Loads | Coherent | Notes                                      |
 | --- | --------------------- | ---------- | ----- | -------- | ------------------------------------------ |
@@ -146,23 +149,22 @@ Prompt "What is the capital of France? Answer in one short sentence.",
 | 10  | Ternary-Bonsai-4B     | Q2_0_g64   | yes   | yes      |                                            |
 | 11  | Ternary-Bonsai-8B     | Q2_0_g64   | yes   | yes      |                                            |
 | 12  | Ternary-Bonsai-1.7B   | plain Q2_0 | no    | —        | loader; device-independent known limit     |
-| 13  | Ternary-Bonsai-1.7B   | PQ2_0      | no    | —        | `unsupported: ggml type 142` (not impl)    |
 
 ### Resolved failure classes
 
-- **DiffusionGemma non-coopmat (`feb61b5`) — was an over-strict TEST, not a
-  kernel bug.** The DG prefill last-token top-5 overlap assert tripped on a
-  near-tie (whole-vocab cosine 0.80 nc / 0.811 coopmat — textbook int8<f16<f32
-  laddering). Fix: gate on the distribution (`overlap || cos > 0.78`, keep hard
-  `cos > 0.7`), mirroring the sibling `_denoise` check; tighten `_denoise` floor
-  0.7→0.75 (measured healthy min 0.789). gpu_seam now 25/25 on BOTH tiers.
-- **`--dev` was decorative (`c05b526`).** `let _ = dev;` — the backend hardcoded
-  "first discrete GPU", so `infr bench --dev Vulkan1` silently benched the dGPU.
-  Now real, with a hard error on an unknown device.
-- **Vacuous-green test harness (`0a353c6`).** Seam tests reached the GPU via
-  `gpu_available()` → `VulkanBackend::new().is_ok()`, so a failing device made
-  them SKIP SILENTLY and report "passed" (`INFR_DEV=Vulkan9` → "1 passed" in
-  0.02 s). Now a hard failure when `INFR_DEV` is set explicitly.
+- **DiffusionGemma non-coopmat (`feb61b5`) — an over-strict TEST, not a kernel
+  bug.** The prefill last-token top-5 overlap assert tripped on a near-tie
+  (whole-vocab cosine 0.80 non-coopmat / 0.811 coopmat, the expected
+  int8<f16<f32 laddering). The gate is now on the distribution
+  (`overlap || cos > 0.78`, hard floor `cos > 0.7`), mirroring the sibling
+  `_denoise` check, whose floor went 0.7 to 0.75 (measured healthy minimum
+  0.789). `gpu_seam` passed 25/25 on both tiers after it.
+- **`--dev` was decorative (`c05b526`):** the backend hardcoded "first discrete
+  GPU", so `infr bench --dev Vulkan1` silently benched the dGPU. It is real now,
+  with a hard error on an unknown device.
+- **Vacuous-green test harness (`0a353c6`):** a failing device made the seam
+  tests skip silently and report "passed" (`INFR_DEV=Vulkan9` gave "1 passed" in
+  0.02 s). It is a hard failure now when `INFR_DEV` is set explicitly.
 
 ### Device-independent, not iGPU bugs
 

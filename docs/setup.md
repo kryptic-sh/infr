@@ -58,13 +58,12 @@ path is verified only on developer machines.
   device pages under [perf/devices/](perf/devices/) were measured on; the tuning
   table's Mesa rows name Mesa 26.3.1, and earlier entries were measured on Mesa
   25.3.5. Check the install with `vulkaninfo --summary`.
-- **Unverified:** the tree states no minimum Mesa version for a given feature
-  (the one mention, in [perf/vulkan-review.md](perf/vulkan-review.md), calls
-  Mesa 24.2 "this project's minimum Mesa" without a source), no distribution
-  package names for the Vulkan driver or `vulkaninfo`, and no C compiler or
-  linker requirement for Linux. Cooperative-matrix and int8 features appear in
-  the startup banner (`f16cm / bf16cm / f8cm / i8cm`) when the driver offers
-  them; the kernels fall back otherwise ([perf/playbook.md](perf/playbook.md)).
+- **Unverified:** the tree states no minimum Mesa version for a given feature,
+  no distribution package names for the Vulkan driver or `vulkaninfo`, and no C
+  compiler or linker requirement for Linux. Cooperative-matrix and int8 features
+  appear in the startup banner (`f16cm / bf16cm / f8cm / i8cm`) when the driver
+  offers them; the kernels fall back otherwise
+  ([perf/playbook.md](perf/playbook.md)).
 
 ### macOS
 

@@ -10550,30 +10550,27 @@ the perf pass: compiled-template caching, `ChatStream` / `StopMatcher` cursors
 (not quadratic), mapped host-visible `upload`/`download`, lazy `token_embd`
 dequant.
 
-### B97 — docs still to condense or restructure (2026-11-08, updated 2026-11-10)
+### B97 — docs still to condense or restructure (2026-11-08, updated 2026-12-08)
 
-**Tag:** docs · **Needs:** a decision on the plan layout
+**Tag:** docs · **Blocked on:** the YaRN and native-math branches landing (first
+item only)
 
-The 2026-11-10 cleanup retired the shipped parts of the plan docs: `audit.md`
-was deleted (its deferrals are B98), and the finished plan / status sections of
-`diffusion-gemma.md`, `qwen35.md`, `igpu.md`, `perf/cpu.md`,
-`disk-streaming-plan.md` §5 and the milestone table of the former whole-system
-plan doc were cut, their open items moved to B35/B36 and B99–B101. Still open:
+The 2026-12-08 restructure grouped the docs into `models/`, `backends/`,
+`internals/`, `perf/` and `testing/`, split the old plan doc into
+`architecture.md` and guides, and condensed `perf/vulkan-review.md`, the survey
+in `backends/igpu.md` and `testing/synthetic-models.md`. Still open:
 
-- **`docs/models/mtp.md`** — MTP is parked and the Phase 1–3 build plan is
-  history, but code comments in `crates/infr-llama/src/mtp/` cite "mtp.md Phase
-  1/2/3" by name. Condensing it means rewording those comments in the same
-  change.
-- **Plan layout.** The global working rules put plans in `docs/plan/` with a
-  `00-index.md` and one `NN-name.md` per phase; this repo has free-standing plan
-  docs (`deepseek.md`, `qwen38.md`, `train.md`, `synthetic-models.md`,
-  `disk-streaming-plan.md`). Options: migrate to `docs/plan/` (one index line
-  per campaign, campaign docs moved under it), or keep the current layout and
-  say so in `docs/README.md`. Needs the user's call — it moves files that code
-  comments and every other doc link to.
-- **Code comments not swept:** any comment citing an env var or doc section that
-  has moved. (The `arch.rs` DeepSeek comments and `deny.toml`'s wildcard comment
-  were corrected on 2026-11-12.)
+- **Split `docs/testing/gpu-tolerance.md`.** Deferred until the YaRN and
+  native-math branches land, since both edit it.
+- **The two index maps.** `docs/README.md` and the root `README.md`'s doc map
+  still describe the old layout and need rewriting against the new one.
+- **Reconcile plan 09 with `docs/models/deepseek-v4.md`.** The plan
+  (`docs/plan/09-deepseek-v4-compressed.md`) and the model doc overlap; decide
+  what each keeps.
+- **`docs/models/mtp.md`.** MTP is parked and the Phase 1-3 build plan is
+  history, but code comments in `crates/infr-llama/src/mtp/` and
+  `crates/infr-cli/src/main.rs` cite "mtp.md Phase 1/2/3" by name. Condensing it
+  means rewording those comments in the same change.
 
 ### B98 — the codebase audit's four deferred findings (2026-07-21, moved 2026-11-10)
 
@@ -17431,3 +17428,78 @@ A non-streamed reply now returns a held incomplete UTF-8 tail as U+FFFD
 whitespace stripping around special tokens for Phi-3, jina and modern-bert, but
 not its `mmbert` rule. Nothing maps `mmbert` yet, so it has no effect today;
 port the rule in the slice that maps it. Verified by reading.
+
+### B-VULKAN-REVIEW-OPEN — open Vulkan routing questions only other vendors' hardware can answer (2026-12-08)
+
+**Tag:** vulkan · perf · **Blocked on:** an Intel Arc Alchemist card (the Arc
+items) and an NVIDIA GPU with cooperative matrix (the NVIDIA item)
+
+What is left of the 2026-07-31 multi-vendor review (`docs/perf/vulkan-review.md`
+has the detail). Each was read off the tree on 2026-12-08 and none has been
+measured.
+
+- **`gemm.cm8` on Arc.** Default `false` (`gemm.cm8` in
+  `crates/infr-vulkan/src/tuning/families.rs`), because llama.cpp documents a
+  cooperative-matrix regression on Intel pre-Xe2. The `nc_mmq` vs `_cm8`
+  `native_gemm_warp` prefill gap was never measured in infr, and the regression
+  may be stale on current Mesa. Measure
+  `INFR_TUNE=gemm.cm8=true infr bench <gguf> -p 512 -n 0 -r 3` alternated with
+  the default, plus the GPU-gated parity tests; a win becomes a `table.toml`
+  row. The Xe1 iGPU is not the right part.
+- **A bm=64 `attn_nc_fa` build.** `attn_nc_fa_spv` (`gemm.rs`) has bm=32 and
+  bm=16 builds only. Worth building only if `gemm.cm8` stays opt-in on Arc and
+  attention is a measured share of its prefill.
+- **`nc_mmq` and `nc_fma` on Arc.** Whether both non-coopmat GEMM arms are tuned
+  for Alchemist was never measured (no Arc card here).
+- **Note, not a question: decode int8 dtype set.** The review's question of
+  unifying it across Intel and NVIDIA is moot: `mmv_mw.decode_int8@<dtype>` is a
+  per-format tuning parameter now.
+- **NVIDIA flash tile.** 48 KB of shared memory makes `flash_bm` and
+  `flash_reg_br` pick the half-size tiles. Profile pp512 with `INFR_PROF_OPS=1`:
+  under about 20% of prefill in attention the tile is not the lever; over about
+  40% a register-heavy redesign is worth scoping.
+
+### B-SYNTHETIC-FIXTURES-LEFT — architectures without a synthetic fixture, and the harness work they wait on (2026-12-08)
+
+**Tag:** testing · **Needs:** the decode-path decision (item 3) before any
+fixture is built
+
+The rules are in `docs/testing/synthetic-models.md`. Checked against
+`crates/infr-llama/tests/` on 2026-12-08, an architecture in
+`crates/infr-llama/src/arch.rs`'s `ALL` has a synthetic fixture when a
+`synthetic_*.rs` test builds a GGUF declaring it: `deepseek2`, `deepseek32` and
+`deepseek4` (`synthetic_deepseek2.rs`, `synthetic_deepseek4_llama_cpp.rs`),
+`gemma3` (`synthetic_gemma3_linear_llama_cpp.rs`), `gemma4`
+(`synthetic_gemma4.rs`), `qwen3` (`synthetic_qwen3_yarn_llama_cpp.rs`), `lfm3`
+(`synthetic_lfm3.rs`), `llama` (`synthetic_float_stream.rs`, a float-weight
+stream test, not a logit golden) and `ernie4_5-moe` (`synthetic_moe()` in
+`tests/support/routed.rs`, used by `cpu_emulation.rs` and `gpu_tolerance.rs`).
+Mistral Large 3 rides `deepseek2`'s harness.
+
+**Still without one:** `qwen2` (only a safetensors directory,
+`synthetic_qwen2_dir` in `hf_safetensors.rs`, not a GGUF), `qwen3moe`, `qwen35`,
+`qwen35moe`, `llama4`, `diffusion-gemma`, `bitnet`, `bitnet-b1.58`, `deepseek`
+(the original MoE, not `deepseek2`), `smollm3`, `ernie4_5`. Real-model coverage
+when the checked-in table was written (not re-checked): the `qwen3moe`,
+`qwen35moe`, `llama4` and `diffusion-gemma` tests all need a fixture file that
+is absent on a bare runner, so they skip and report green; `bitnet-b1.58` had no
+test at any tier; `qwen2` had one `#[ignore]`d GPU test. Model-level quant
+coverage of the dtypes outside the seven `Fill::Quant` maps (item 1) was not
+re-counted; the old "13 of 24 never run through a model load" figure is dropped.
+
+The order the plan set, still unbuilt:
+
+1. **Widen `TensorSpec::ggml_type()`'s `Fill::Quant` arm.** It maps only `Q5_0`,
+   `Q8_0`, `Q2K`, `Q3K`, `Q4K`, `Q5K` and `Q6K` (`infr-testkit/src/gguf.rs`) and
+   panics on the rest, so the remaining quants cannot be put in a fixture.
+2. **Land B52's shape validation first**, so "consumes every tensor" means what
+   it says.
+3. **Decide the decode path:** extend the harness to the decode loop, sampling,
+   tokenizer and chat template, or state that synthetic fixtures cover load and
+   prefill only. Decide before building fixtures.
+4. **Fill the fully dark architectures first:** `bitnet-b1.58`, `llama4`,
+   `qwen3moe`, `qwen35moe`, `diffusion-gemma`.
+5. **Then those whose real fixtures are worth deleting:** `qwen35moe` and
+   `qwen3moe`, then `deepseek2` (9.7 GB) and `deepseek-moe-16b` (11 GB).
+6. **Adversarial variants last** (512 experts, a wrapping KV ring): a dims
+   change once the shapes exist; B70 is the case that needs them.

@@ -60,8 +60,8 @@ serde = { version = "1", features = ["derive"] }
 # prints different digits (`1e-25` came out `9.999999999999999e-26`).
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 # The config-file layer (`infr_core::config::file`). Parsed as a `toml::Value` tree rather than a
-# serde-derived struct, because an unknown key must WARN and be skipped (docs/config-plan.md §11
-# [DECIDE-5]) and `deny_unknown_fields` can only fail.
+# serde-derived struct, because an unknown key must WARN and be skipped (docs/config.md, "Unknown keys
+# warn") and `deny_unknown_fields` can only fail.
 toml = "0.8"
 memmap2 = "0.9"
 rayon = "1"
@@ -77,7 +77,7 @@ tokio = { version = "1", features = ["full"] }
 subtle = "2"
 axum = "0.7"
 # `env`: the CLI-presentation knob `INFR_DIFFUSION_VISUAL` is a plain clap flag
-# (docs/config-plan.md §6.10) whose env spelling stays supported — as clap's own fallback for the
+# (see docs/config.md) whose env spelling stays supported — as clap's own fallback for the
 # flag, so it enters through the FLAG layer instead of a `std::env::var` deep in `cmd_run` (R3).
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"

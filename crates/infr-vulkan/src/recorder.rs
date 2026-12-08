@@ -2023,9 +2023,10 @@ impl<'a> Recorder<'a> {
     /// `cmd_push_descriptor_set` call — no host-side descriptor-pool allocation or
     /// `vkUpdateDescriptorSets` syscall, which the pooled path below pays on EVERY dispatch. That
     /// per-dispatch churn measured as a real chunk of the host-side (non-GPU-timestamped) gap at
-    /// small-m shapes (many-op graphs where GPU busy time is small — perf.md class 4). Falls back
-    /// to the pooled alloc_set + update_descriptor_sets + cmd_bind_descriptor_sets sequence when
-    /// the extension is unavailable; `k.ds_layout` was built to match (see `ops.rs`).
+    /// small-m shapes (many-op graphs where GPU busy time is small — class 4 in
+    /// docs/perf/playbook.md's bottleneck taxonomy). Falls back to the pooled alloc_set +
+    /// update_descriptor_sets + cmd_bind_descriptor_sets sequence when the extension is
+    /// unavailable; `k.ds_layout` was built to match (see `ops.rs`).
     fn bind_descriptors(&self, k: ComputeKernel, buffers: &[vk::DescriptorBufferInfo]) {
         let device = &self.be.shared.device;
         unsafe {

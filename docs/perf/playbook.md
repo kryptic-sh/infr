@@ -1,4 +1,4 @@
-# perf.md — the performance optimization playbook
+# The performance optimization playbook
 
 How to make infr faster, written for an agent (or human) picking up the perf
 campaign. The reference target is llama.cpp on the same GPU: every number we

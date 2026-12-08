@@ -243,12 +243,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   i7-1355U laptop under Linux, a release build, peak RSS from the kernel's
   maxrss for the child, command
   `infr run <model> "The capital of France is" --dev cpu --ctx 512 --max-new 4 --temp 0 --no-think`.
-  A native trellis dot that removes this is not written yet. Vulkan and Metal
-  refuse an EXL3 model with "EXL3 on the vulkan backend is not implemented yet"
-  until their kernels land. Scored against ExLlamaV3 on the `3.0bpw` model's
-  last row: top-1 ` Paris` agrees, logit deviation 0.0008, KL 1.2e-5, inside the
-  limits of the tolerance table's ERNIE-4.5-0.3B-PT-F16 `Float` row (borrowed,
-  not derived).
+  A native trellis dot that removes this is not written yet. Metal still refuses
+  an EXL3 model with "EXL3 on the metal backend is not implemented yet" until
+  its kernels land (plan 31 S7e). Scored against ExLlamaV3 on the `3.0bpw`
+  model's last row: top-1 ` Paris` agrees, logit deviation 0.0008, KL 1.2e-5,
+  inside the limits of the tolerance table's ERNIE-4.5-0.3B-PT-F16 `Float` row
+  (borrowed, not derived).
 
 - **`infr_gguf::exl3`, the host dequant of an EXL3 matrix** (plan 31 S7b-2):
   `dequant_exl3_rotated` gives the fp16 rotated weight, bit-exact with

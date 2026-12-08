@@ -443,12 +443,12 @@ pub const TABLE: &[Entry] = &[
     // `Q1_0`, so its `gpu` runs measure what its `gpu-float` runs do. The file declares YaRN rope
     // scaling, which infr applies (`Config::yarn_rope_divisors`, `Config::yarn_score_gain`). The
     // bounds below were measured BEFORE it was, with YaRN unapplied on both sides, infr's GPU
-    // against infr's CPU, so they still need a re-measure with it applied (the backlog's
-    // `B-ROPE-SCALING` item 'Owed'). From `measure_gpu_tolerance` on 2026-12-06 (same setup as the
-    // rows above): the RX 7900 XTX at its defaults set every worst value, KL 3.543e-6, mean
-    // 2.79e-7, cosine 0.999996 and logit deviation 4.54e-4 (`gpu`, prompt 2, prefill), with no
-    // top-1 miss on any run; the integrated RDNA2 GPU measured at most KL 3.2e-7. The first rows
-    // measure less and take the steady bound.
+    // against infr's CPU, and a re-measure with it applied left them standing (the backlog's
+    // `B-ROPE-SCALING`, `docs/testing/gpu-tolerance.md`). From `measure_gpu_tolerance` on
+    // 2026-12-06 (same setup as the rows above): the RX 7900 XTX at its defaults set every worst
+    // value, KL 3.543e-6, mean 2.79e-7, cosine 0.999996 and logit deviation 4.54e-4 (`gpu`,
+    // prompt 2, prefill), with no top-1 miss on any run; the integrated RDNA2 GPU measured at
+    // most KL 3.2e-7. The first rows measure less and take the steady bound.
     row(
         "Bonsai-1.7B-Q1_0.gguf",
         Float,

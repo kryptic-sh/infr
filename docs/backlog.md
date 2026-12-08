@@ -39,49 +39,6 @@ against 227.3 MiB for f16 at d2048, a ratio of 0.533 against Q8_0's 0.531). Fix:
 report the KV types the session actually built (K and V separately, since they
 can differ), whatever chose them. Not started.
 
-### HANDOFF — Windows session → Linux session (2026-12-07)
-
-**Delete this entry once the Linux session has picked it up.** The Windows
-orchestrator session wrapped up so the owner could reboot the same box into
-Linux. Everything below was true at the wrap-up.
-
-- **Where the queue is.** Item 1 (`B-TUNABLE-KERNEL-SHAPES`): `gemm.cm8`
-  shipped; the rest is blocked or moved to `B-KERNEL-SHAPE-BUILDS`. Item 2 (plan
-  23): S1, S2, S3a, S3b, S3c1 and S3c2 are on `main`. **Next: S3d** (the gate
-  wiring) and the per-data-type offsets. Then queue items 3 to 5 (rope scaling)
-  and 6 (EXL3). `B-CI-PINS` shipped (actions pinned, Dependabot for actions,
-  `rust-toolchain.toml`, `rust-version` 1.98).
-- **How work is run (owner, 2026-12-06, also in the global agent rules):** at
-  most one write and one read sub-agent per repo; a fresh coder and a fresh
-  reviewer for every slice, the same pair across that slice's review rounds; no
-  worktrees, work in the main checkout; questions for the owner go to "Owner
-  decisions pending" above instead of blocking. The light gate must include
-  `RUSTDOCFLAGS="-D warnings" cargo doc` on the touched crates: S3c1's full gate
-  caught a public doc linking a private item that its light gate had skipped.
-- **CI owed.** The last push from Windows was not watched to completion (a
-  wrap-up does not wait): check the run for `main`'s tip before pushing the next
-  slice.
-- **Parked work on the remote:** `xtx-win/s6-pq2_0m-kv-parked` and
-  `xtx-win/coopmat-neg-zero-parked`, both described in `B-BONSAI-S6-PARKED` (the
-  gemma4 two-width Vulkan bug narrowed to the rotated Q/K path; the coopmat
-  negative-zero product). Both were bisected on the RX 7900 XTX under the AMD
-  Windows driver; under RADV re-measure before trusting the old figures.
-- **Other sessions.** office-infr (the Xe1 / MX550 box) owns Slice 14A
-  (`intel/nc-fa-min-head-rows`: `attn_nc_fa` honouring
-  `attn_flash.min_head_rows`, which routes short prompts at depth on every GPU
-  without f16 coopmat) and then plan 25 S0. It sends the 14A sha when pushed.
-  The Raphael iGPU A/B for 14A under RADV is done (14A's entry below); the AMD
-  Windows driver run stays owed.
-- **This box under Linux** runs both GPUs on RADV: check `infr devices` for the
-  order before setting `INFR_DEV`; the device indexes may not match the Windows
-  ones (RX 7900 XTX was `Vulkan0`, the Raphael iGPU `Vulkan1`).
-- **Issues closed today:** #94 (wave64 GCN; the Pro VII still unconfirmed),
-  #100, #101 (incremental shader builds, now `B-SHADER-INCREMENTAL`), #109 (KV
-  tiers; plan 15 is the disk store), #124. #104 is to be closed with a summary
-  when EXL3 lands (plan 31, "When it is done").
-- **Comments posted upstream:** transformers PR #50853 (the LFM3 rope
-  discrepancy, `B-LFM3-ROPE-TRANSFORMERS`).
-
 ### Owner decisions pending
 
 The owner's rule (2026-12-06): a question that would block the session is
@@ -424,42 +381,10 @@ and the parse read the same value.
 
 Files this refuses that loaded before: none that is cached here. Prism's qwen3
 Bonsai-1.7B (`Q1_0`) and Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`), YaRN factor 4,
-load again with YaRN applied. Bonsai-1.7B's tolerance row was measured with YaRN
-unapplied on both sides and is owed a re-measure (below).
+load again with YaRN applied; Bonsai-1.7B's tolerance row stands with it applied
+(below).
 
-**Evidence (the owed verification and slice 1):**
-
-- Bonsai-1.7B (`yarn`, factor 4, original context 8192) on a 13-token prompt,
-  run without its YaRN before the refusal: probability cosine 0.99827 and max
-  |Δlogit| 0.689 on the CPU against the fork's CPU, 0.99779 and 0.645 on Vulkan
-  (RX 7900 XTX) against the fork's Vulkan; against the fork run with
-  `--rope-scaling none`, 0.99989 and 0.180 on the CPU, 0.99987 and 0.112 on
-  Vulkan. So the gap was the YaRN, not the format.
-- gemma3 (code, then CPU against llama.cpp on a synthetic file; see the gemma3
-  `linear` slice below): llama.cpp's `llama_model::get_rope_freq_scale` gives
-  non-sliding-window layers `cparams.rope_freq_scale`
-  (`1 / rope.scaling.factor`) and sliding-window layers
-  `rope_freq_scale_train_swa = 1`. Before the slice infr's gemma3 path changed
-  only the base between the two kinds of layer (`Config::swa_rope_theta`).
-
-**YaRN, shipped (2026-12-07):** `yarn.rs` holds the one implementation: the
-per-pair divisors (`yarn_freq_divisors`, DeepSeek's, now with `ext_factor` as a
-parameter and bit-identical to what DeepSeek ran at the full ramp), the
-`Yarn::declared` read of the keys as `load_hparams` / `llama-context.cpp` derive
-them, and the magnitude. The generic archs bind the divisors as the existing
-`rope_freqs` Input (so Vulkan and Metal take them through `freq_factors`, no
-kernel changed) and fold the magnitude `m = attn_factor·(1 + 0.1·ln f)` into the
-attention score scale as `m²` (`Config::yarn_score_gain`); DeepSeek keeps its
-own score scale and query gain. Checked against llama.cpp on CPU with a
-synthetic YaRN qwen3 (`synthetic_qwen3_yarn_llama_cpp`): max |Δlogit| from the
-llama.cpp fixture 1.372e-3 for the full model (the same distance a file with no
-scaling sits at from its llama.cpp run, the f16 q/k/KV rounding); with no
-scaling 1.857, ramp alone (`attn_factor` cancelling the magnitude) 0.633,
-magnitude alone (every divisor 1) 1.610, and each of those three 1.857, 0.633
-and 1.610 from the full model. Disabling the ramp or the gain in the runner
-fails the test (1.610 and 0.633 from the fixture).
-
-**Owed, from the YaRN slice** (no GPU was used for it):
+**Verification of the shipped YaRN:**
 
 - **Bonsai-1.7B against the fork: done 2026-12-07.** The Prism fork at `ba8becb`
   (`ref/llama.cpp-bonsai`, Vulkan build), whose loader reports `yarn`,
@@ -518,30 +443,7 @@ the current reference only for a file declaring them, which B160 says exist
 `Yarn::declared`'s helpers and that test changing; not done, because it flips a
 recorded decision.
 
-**`linear` on gemma3's global layers, shipped (2026-12-07):**
-`Config::rope_linear_factor` reads `rope.scaling.factor` (else
-`rope.scale_linear`) of a gemma3 file whose type is `linear` (an absent type
-included), 1 when it declares none, `none`, a unit or a zero factor. The runner
-binds `Config::linear_rope_divisors` (`rope_dim / 2` copies of the factor) as
-the rope's existing `rope_freqs` Input, the one YaRN and gemma4 use, and gives
-it to the layers `Config::layer_linear_rope` names (not sliding-window) as
-`freq_factors`; no kernel changed, so Vulkan and Metal take it as they take
-gemma4's. `linear` has no magnitude term (`ext_factor` is 0 in
-`llama-context.cpp` unless the file sets one, which is refused, as is a
-`yarn_attn_factor` other than 1, which llama.cpp applies to cos and sin even
-without a ramp) and `gemma3.cpp`'s `f_attention_scale` is unchanged by it.
-Checked on the CPU against llama.cpp on a synthetic gemma3 with six layers,
-window 4 and global layers 2 and 5 (`synthetic_gemma3_linear_llama_cpp`): max
-|Δlogit| from the llama.cpp fixture 2.095e-3; the same file with no scaling is
-1.978 from it, and with every layer global (so every layer scaled) 5.660. With
-the scaling disabled in the runner the test fails at 1.978, with every layer
-scaled at 0.742, and the config test of the per-layer divisors fails on either.
-A file cannot express the inverse selection (a `sliding_window_pattern` array
-must be periodic, `check_swa_pattern_periodic`), so it is held by the match
-itself: with the runner's `layer_ff` condition inverted (scaling the
-sliding-window layers and not the global ones) the match fails at 1.693.
-
-**Owed, from the gemma3 `linear` slice** (no GPU was used for it):
+**Verification of the shipped gemma3 `linear`:**
 
 - **gemma3 4B against llama.cpp: done 2026-12-07.** `unsloth/gemma-3-4b-it-GGUF`
   `Q4_K_M` (blob sha256 `04a43a22…7a7d19`, verified), a 1487-token prompt (the
@@ -572,32 +474,9 @@ sliding-window layers and not the global ones) the match fails at 1.693.
 
 1. **Run-time opt-in YaRN: shipped (2026-12-08), verification owed.**
    `rope.scaling = yarn` with `rope.scale` and `rope.yarn_orig_ctx`
-   (`INFR_ROPE_SCALING`, `INFR_ROPE_SCALE`, `INFR_ROPE_YARN_ORIG_CTX`;
-   `docs/config.md`, `[rope]`) is llama.cpp's
-   `--rope-scaling yarn --rope-scale N --yarn-orig-ctx M` for qwen2, qwen3,
-   qwen3moe and smollm3. `Config::from_gguf_with_rope` sets the fields
-   `Yarn::declared` feeds, so the divisors and the score gain are the one
-   existing path's; on smollm3 the gain is per layer
-   (`Config::yarn_score_gain_for`: 1 on a NoPE layer). Resolution follows
-   `llama-context.cpp`: the original context is the request's, else the file's
-   `rope.scaling.original_context_length`, else the trained context, and
-   `ext_factor` and the corners come from the file's keys as for a declared YaRN
-   (1, 32 and 1 when absent; `rope.scaling.attn_factor` cannot reach it, since a
-   file that sets it without declaring YaRN is refused at load). The draft model
-   of a speculative run loads under the same keys. A file already declaring YaRN
-   or carrying `rope_freqs.weight`, a narrow rope and any other arch are
-   refused. **Policy (option (d), owner, 2026-12-08):** every KV type and path
-   is allowed, as in llama.cpp, with no auto-disabling and no refusal. The score
-   gain (mscale², 1.30x at scale 4) amplifies infr's quantized paths' error, so
-   the tolerance harness makes only its Float and FloatNoCoopmat runs under
-   `INFR_ROPE_*`, report-only until plan 23 S7 (`gate::runs_under_rope`;
-   `B-YARN-REPORT-ONLY`; `docs/testing/gpu-tolerance.md`, "Under YaRN"). With
-   q8_0 KV the two engines are of the same order of magnitude, with or without
-   YaRN (llama.cpp's prefill error grows under YaRN, its decode error does not),
-   and infr's float path is far tighter than llama.cpp's default (figures in
-   `docs/config.md`, `[rope]`). Checked on the CPU: the synthetic qwen3 with no
-   scaling plus the opt-in has bit-identical logits to the same file declaring
-   the YaRN (`run_time_yarn_is_bit_identical_to_the_file_declaring_it`). Owed:
+   (`docs/config.md`, `[rope]`) for qwen2, qwen3, qwen3moe and smollm3. Every KV
+   type and path is allowed (owner, 2026-12-08); the tolerance harness runs only
+   its float runs under it, report-only (`B-YARN-REPORT-ONLY`). Owed:
    - the comparison with llama.cpp at an extended context on the CPU and on
      Vulkan (`cpu_act_quant`'s `llama_cpp_last_row_against_the_reference` takes
      the `INFR_ROPE_*` variables), for qwen3 and for smollm3, whose per-layer
@@ -781,12 +660,13 @@ churn costs against a churn-free budget was not measured within one run.
 `tests/support/llama_fixture.rs` holds `token_text`, `max_abs_diff` and
 `read_oracle_fixture`, which the qwen3 YaRN and gemma3 linear llama.cpp tests
 share. Copies of the same helpers remain, to move onto it: `token_text` in
-`synthetic_gemma4.rs`, `synthetic_lfm3.rs`, `synthetic_deepseek2.rs` and
-`synthetic_deepseek4_llama_cpp.rs`; `max_abs_diff` (or a variant) in
-`synthetic_lfm3.rs`, `synthetic_deepseek2.rs` and
-`synthetic_deepseek4_llama_cpp.rs`; and `synthetic_float_stream.rs`'s `usize`
-variant of the token text. Not compared beyond the names: each needs checking
-that the copy is identical before it moves.
+`synthetic_gemma4.rs` and `synthetic_lfm3.rs` (and the renamed `ml3_token_text`
+in `synthetic_deepseek2.rs` and `dsv4_token_text` in the DeepSeek V4 fixture);
+`max_abs_diff` in `synthetic_gemma4.rs`, `synthetic_lfm3.rs`,
+`synthetic_deepseek2.rs`, `synthetic_deepseek4_llama_cpp.rs` and
+`hf_safetensors.rs`; and `synthetic_float_stream.rs`'s `usize` variant of the
+token text. Not compared beyond the names: each needs checking that the copy is
+identical before it moves.
 
 ### B-FLASH-SCORE-SCALE — what the score-scale input to the flash kernels left (2026-12-07)
 
@@ -813,16 +693,6 @@ score scale as a push constant (`0.0` = their own `1/√hd`), so a YaRN file's
 - **Not measured:** the Raphael iGPU (no f16 coopmat, so it never takes flash)
   and GPUs other than the RX 7900 XTX and RX 9060 XT. A YaRN prefill past depth
   32768 was not run.
-
-**Measured** on the RX 9060 XT under RADV (Mesa 26.3.1, 2026-12-07):
-`attention_prefill_flash_takes_any_score_scale` passed (tree `7772c0f1`; the
-flash run's one failure, the GQA fold test at q=6, is the false failure
-`7fca4085` fixed). `gpu_seam_tolerance_bonsai_q1_0` passed: worst KL 4.68e-6
-(`gpu-ub32`, prompt 2, prefill; `gpu`'s own worst 2.69e-6), no top-1 miss. The
-A/B on Bonsai-1.7B Q1_0, `47a42c3b` against `8915c110`: pp512 +80.4% at d16384,
-+205% at d32768 and +3.7% at d0. Raw figures in
-`docs/perf/devices/rx9060xt-radv.md`, "Flash score-scale input on Bonsai-1.7B
-Q1_0".
 
 ### B-BONSAI-S6-PARKED — the pq2_0m KV cache, parked on a Vulkan two-width bug (2026-12-06)
 
@@ -1168,22 +1038,6 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
      `4×4`/`4×8` register blocking).
 2. **Slice 15 follow-ups (the decode row's fix and its root cause:
    `docs/perf/devices/mx550.md`, "LM head logits in device memory"):**
-   - **RX 7900 XTX and Raphael A/B, done (2026-12-07):** `HostLogits` cost the
-     RX 7900 XTX under RADV `tg128` 652.8 → 617.9 t/s (-5.3%), `tg64@d16384`
-     278.4 → 272.2, `tg64@d32768` 174.7 → 171.8, so `logits.decode_row` (`auto`
-     | `direct`, `crates/infr-vulkan/src/tuning/`) now picks the row's
-     destination and the row `radv-rx7900xtx-logits-direct` sets `direct` for
-     that card under RADV. `infr bench` on Qwen3-0.6B `Q4_K_M`,
-     `--dev Vulkan0 --ctx 33536 -r 1`, release builds of `4e0a17e2` (device row
-     absent) and of this change alternated `A B B A A B` under `agent-lock perf`
-     (`abdda370`, before `HostLogits`, interleaved on `tg128`), mean raw t/s:
-     `tg128` 618.75 → 653.96 (+5.7%; `abdda370` 653.45), `tg64@d16384` 271.98 →
-     277.66 (+2.1%), `tg64@d32768` 171.57 → 174.19 (+1.5%), `pp512` 28400.21 →
-     28480.75 (+0.3%). Raphael (`Vulkan1`, `auto`, unchanged by the row):
-     `tg128` 67.98 → 68.08, `pp512` 553.84 → 553.68. The RX 9060 XT (RADV flat,
-     -0.6 to +0.6%) and the AMD Windows driver (-0.76% at depth 0, -0.25%
-     deeper) have no row: the device row costs them under 1%, which `auto`'s
-     gain elsewhere outweighs. Open: `B-LM-HEAD-VRAM-WRITE-REPLAY` below.
    - **One-shot scopes price the decode row even where it is placed direct.**
      `PlacementPins::logits_direct` is set only on a session's own pins
      (`with_decode_logits_of`); `enter_backend_scope`,
@@ -1252,127 +1106,87 @@ default behind tuning parameters where unmeasured, per `AGENTS.md`).
 
 From the 2026-12-05 `infr-vulkan` capability audit:
 
-1. **Structural cleanups on existing capabilities**:
-   - **Done (2026-12-05):** Decoupled `VK_KHR_shader_bfloat16` and
-     `VK_EXT_shader_float8` `VkDevice` extension + feature enablement
-     (`crates/infr-vulkan/src/lib.rs`) from `coopmat_bf16.is_some()` /
-     `coopmat_f8.is_some()` so scalar/dot `bf16` and `f8` kernels can safely key
-     off `caps.bf16` / `caps.bf16_dot` / `caps.f8`.
-   - **Done (2026-12-05):** Fixed `coopmat_f8`
-     (`crates/infr-vulkan/src/caps.rs::select_coopmat_f8_shape`) to require
-     `CT_E4M3` (matching `native_gemm_f8cm_q8_0.comp`'s `floate4m3_t`) instead
-     of accepting `CT_E5M2`.
-   - **Done (2026-12-05):** Migrated `bf16_coopmat` and `f8_coopmat` from legacy
-     `kernels.vulkan.*` (`INFR_BF16_COOPMAT` / `INFR_F8_COOPMAT`) into
-     `crates/infr-vulkan/src/tuning/families.rs` as `gemm_bf16cm.enabled` and
-     `gemm_f8cm.enabled` (default `false`).
-2. **Next-gen NVIDIA (Ada/Hopper/Blackwell) & AMD (RDNA4+) capability probes +
-   opt-in kernels**:
-   - **Probes done (2026-12-05):** Exposed `Capabilities::bf16_dot`,
-     `Capabilities::coopmat2`, `Capabilities::coopvec`, and
-     `Capabilities::subgroup_rotate` in `infr-core` + `infr-vulkan` (`vkext.rs`,
-     `lib.rs`), enabled each extension + feature struct on `VkDevice` when
-     supported, surfaced `bf16dot:y/n`, `cm2:y/n`, `cvec:y/n`, `sgrot:y/n` in
-     the Vulkan startup banner, and added ABI layout + `enable()` unit tests.
-   - **Done (2026-12-05) — P2 `shaderBFloat16DotProduct` & P4
-     `VK_KHR_shader_subgroup_rotate`:** Added opt-in `gemv.bf16_dot`
-     (`native_bf16_dot{,_res}`, `native_mrow_bf16_dot` via `GL_EXT_bfloat16`)
-     and `gemv.subgroup_rotate` (`native_bf16_sgrot{,_res}`,
-     `native_mrow_bf16_sgrot` via `GL_KHR_shader_subgroup_rotate`), both default
-     `false`, with GPU parity tests in `float_gemv_bw.rs`.
-   - **Done (2026-12-05) — P5 Native FP4 (`E2M1`) coopmat probe & P6 NVIDIA
-     post-Turing `DeviceArch` bucketing:** Added `ShaderOcpMicroscalingFeatures`
-     (`VK_EXT_shader_ocp_microscaling_types` / `shaderFloat4`),
-     `select_coopmat_f4_shape` (`VK_COMPONENT_TYPE_FLOAT4_E2M1_EXT`),
-     `Capabilities::f4_coopmat` + `f4cm:y/n` startup banner, and separated
-     NVIDIA post-Turing GPUs into `NvidiaAmpere` / `NvidiaAda` /
-     `NvidiaBlackwell` in `caps.rs` + `tuning/mod.rs` (keeping MX550 as
-     `NvidiaPreTuring` and RTX 2080 Ti as `NvidiaTuring`).
-   - **Done (2026-12-05) — P1 `VK_NV_cooperative_matrix2` (`gemm_f8cm.coopmat2`)
-     & P3 `VK_NV_cooperative_vector` (`gemv.coopvec`) opt-in kernels (compile-
-     checked & `spirv-val`-validated, ready for NVIDIA Ada/Blackwell testing):**
-     Added `-DUSE_CM2` builds (`native_gemm_f8cm_cm2_q8_0{,_n128}`) using
-     `coopMatPerElementNV` in-fragment descale + direct `coopMatStore` on full
-     interior tiles gated behind `gemm_f8cm.coopmat2` (default `false`,
-     requiring `caps.f8_coopmat() && caps.coopmat2 && gemm_f8cm.enabled`), and
-     added `native_gemv_f16_coopvec.comp` (`native_f16_coopvec{,_res}`) using
-     `coopVecMatMulNV` (`M = 16, K = 32`) for `m = 1` F16 decode GEMV gated
-     behind `gemv.coopvec` (default `false`, requiring
-     `caps.f16 && caps.coopvec`, `in_f % 32 == 0 && out_f % 16 == 0`, and
-     64-byte BDA alignment).
-   - **Remaining opt-in kernel ports**:
-     - **P1 `VK_NV_cooperative_matrix2` follow-ons**: hardware validation of
-       `gemm_f8cm.coopmat2` and of `attn_flash.coopmat2` on NVIDIA
-       Ada/Blackwell. `attn_flash.coopmat2` (2026-12-06, `attn_flash_cm2.comp`:
-       workgroup-scope S/P/O, in-fragment softmax, clamped tensor-layout Q/K/V
-       loads, the usual split partials) is compile-checked and `spirv-val`'d
-       only; run the ignored `attention_prefill_flash_coopmat2_matches_cpu` on a
-       `cm2:y` device, then measure it against `attn_flash_warp` /
-       `attn_flash_sg` at pp512 and at depth 16k/32k. Not covered by the build:
-       other head dims, the BDA / staged / dequant-in-flash paths, and the GQA
-       fold (which it overrides). Coverage gap: the `cm2` routing in
-       `Recorder::attention_prefill_flash` (its precedence over the fold,
-       `sg_rows` and `row_own`, and the 64-row tile pick) is exercised only by
-       that ignored GPU test, which skips on every device here; the unit test
-       covers the gate function `flash_coopmat2_ok`, not the routing.
-     - **Naming nit, not fixed:** `native_gemm_f8cm_q8_0.comp`'s `-DUSE_CM2`
-       per-element callback `descaleElem` lacks the domain prefix `AGENTS.md`
-       asks of GLSL helpers (it would be `gemm_f8cm_descale`); left for a change
-       that touches that shader anyway.
-     - **P3 `VK_NV_cooperative_vector` follow-ons**: RADV does not expose the
-       extension (checked on Mesa 26.1.4 in default and driconf modes, per the
-       former whole-system plan doc's "GPU / driver leads"; re-check with
-       `vulkaninfo` when Mesa moves, not measured since), so AMD cannot run
-       these kernels; hardware validation of `gemv.coopvec` and `moe.coopvec` on
-       NVIDIA Ada/Blackwell. `moe.coopvec` (2026-12-06,
-       `native_gemv_id_f16_coopvec.comp`: the F16 expert-bank id GEMV for decode
-       and small-batch MoE, swapped in by `Recorder::linear_native_id_multi_at`)
-       is compile-checked and `spirv-val`'d only; run the ignored
-       `moe_f16_coopvec_gemv_matches_host` on a device with the extension, then
-       measure against `native_idm_f16`. Not covered: quantized expert banks
-       (coopvec takes f16 / fp8 / int8 matrices, so a Q8_0 or K-quant bank would
-       need a repack or an int8 coopvec path), the paged pager arena, and the
-       single-slot `linear_native_id`. Known gaps in both coopvec kernels
-       (`gemv.coopvec`, `moe.coopvec`), to settle on hardware:
-       - **The mapping, not the primitive, is the likely cost.** Each invocation
-         points `coopVecMatMulNV` at its own 16-row matrix tile with `RowMajor`
-         layout, not one shared matrix in `InferencingOptimal` layout (which
-         needs a `vkConvertCooperativeVectorMatrixNV` repack at load). A slow
-         result should be read as "this mapping is slow" and measured against a
-         shared-matrix, `InferencingOptimal` layout before concluding coopvec
-         does not pay.
-       - **f16 activation range.** `x` is rounded to f16 on the way in, so an
-         activation past 65504 becomes inf; the down projection's input is not
-         normalised, so a large-activation model can hit it where the float path
-         does not. A scaled input (or an F32-input entry, where a device lists
-         one) would close it.
-       - **Unprobed on hardware:** `probe_coopvec_combos`
-         (`vkGetPhysicalDeviceCooperativeVectorPropertiesNV`) and the
-         `caps.coopvec_f16_f32` gate (the F16-input / F32-result entry and
-         `vulkanMemoryModel`) have only run their extension-absent path here.
-     - **P5 Native FP4 (`E2M1`) coopmat kernels — blocked on the shader
-       toolchain (checked 2026-12-06):** an opt-in FP4 coopmat GEMM for MXFP4 /
-       NVFP4 weights (whose nibbles are already E2M1 codes) cannot be written in
-       GLSL yet. `GL_EXT_float_e2m1` (`GL_EXT_ocp_microscaling_types`) adds
-       `floate2m1_t`, but forbids it in buffer and shared memory, has no
-       conversion from wider floats (only constants and the `unpackFloat*xfe2m1`
-       intrinsics), and says nothing about cooperative matrices; glslang
-       (shaderc v2026.3 in Vulkan SDK 1.4.357.0, and upstream `ParseHelper.cpp`
-       on 2026-12-06) rejects `coopmat<floate2m1_t, ...>` with "coopmat invalid
-       basic type" (the coopmat component whitelist stops at `floate4m3_t` /
-       `floate5m2_t`). Only a hand-built SPIR-V type through
-       `GL_EXT_spirv_intrinsics` would get past it, which was declined as
-       unverifiable without hardware. Resume when glslang accepts E2M1 coopmat
-       components. Design notes for then: both operands must be E2M1 (the probe
-       requires it), so activations need per-block (block = 32 for MXFP4, 16 for
-       NVFP4) scales and every K-block's sub-product needs the outer-product
-       rescale `s_act[row] * s_w[col]`, which a plain coopmat cannot apply
-       in-fragment without a known accumulator layout (store to shared and read
-       back per block, or use `coopMatPerElementNV` where coopmat2 exists). The
-       probe also only records `f4_coopmat: bool`, not the tile shape, and FP4
-       hardware tiles likely have K = 32 or 64 (wider than one NVFP4 scale
-       block), so the capability needs to carry the shape before a kernel can be
-       gated on it.
+**Landed (2026-12-05 and 2026-12-06):** the structural cleanups (the `bf16` and
+`f8` extension enablement decoupled from the coopmat shapes,
+`gemm_bf16cm.enabled` and `gemm_f8cm.enabled` in the tuning layer), the
+capability probes (`bf16_dot`, `coopmat2`, `coopvec`, `subgroup_rotate`,
+`f4_coopmat`, the NVIDIA post-Turing `DeviceArch` split) and the opt-in kernels
+`gemv.bf16_dot`, `gemv.subgroup_rotate`, `gemm_f8cm.coopmat2` and
+`gemv.coopvec`, all default off, compile-checked and `spirv-val`-validated.
+
+**Next-gen NVIDIA (Ada/Hopper/Blackwell) & AMD (RDNA4+) opt-in kernels, still
+owed:**
+
+- **Remaining opt-in kernel ports**:
+  - **P1 `VK_NV_cooperative_matrix2` follow-ons**: hardware validation of
+    `gemm_f8cm.coopmat2` and of `attn_flash.coopmat2` on NVIDIA Ada/Blackwell.
+    `attn_flash.coopmat2` (2026-12-06, `attn_flash_cm2.comp`: workgroup-scope
+    S/P/O, in-fragment softmax, clamped tensor-layout Q/K/V loads, the usual
+    split partials) is compile-checked and `spirv-val`'d only; run the ignored
+    `attention_prefill_flash_coopmat2_matches_cpu` on a `cm2:y` device, then
+    measure it against `attn_flash_warp` / `attn_flash_sg` at pp512 and at depth
+    16k/32k. Not covered by the build: other head dims, the BDA / staged /
+    dequant-in-flash paths, and the GQA fold (which it overrides). Coverage gap:
+    the `cm2` routing in `Recorder::attention_prefill_flash` (its precedence
+    over the fold, `sg_rows` and `row_own`, and the 64-row tile pick) is
+    exercised only by that ignored GPU test, which skips on every device here;
+    the unit test covers the gate function `flash_coopmat2_ok`, not the routing.
+  - **Naming nit, not fixed:** `native_gemm_f8cm_q8_0.comp`'s `-DUSE_CM2`
+    per-element callback `descaleElem` lacks the domain prefix `AGENTS.md` asks
+    of GLSL helpers (it would be `gemm_f8cm_descale`); left for a change that
+    touches that shader anyway.
+  - **P3 `VK_NV_cooperative_vector` follow-ons**: RADV does not expose the
+    extension (checked on Mesa 26.1.4 in default and driconf modes, per the
+    former whole-system plan doc's "GPU / driver leads"; re-check with
+    `vulkaninfo` when Mesa moves, not measured since), so AMD cannot run these
+    kernels; hardware validation of `gemv.coopvec` and `moe.coopvec` on NVIDIA
+    Ada/Blackwell. `moe.coopvec` (2026-12-06, `native_gemv_id_f16_coopvec.comp`:
+    the F16 expert-bank id GEMV for decode and small-batch MoE, swapped in by
+    `Recorder::linear_native_id_multi_at`) is compile-checked and `spirv-val`'d
+    only; run the ignored `moe_f16_coopvec_gemv_matches_host` on a device with
+    the extension, then measure against `native_idm_f16`. Not covered: quantized
+    expert banks (coopvec takes f16 / fp8 / int8 matrices, so a Q8_0 or K-quant
+    bank would need a repack or an int8 coopvec path), the paged pager arena,
+    and the single-slot `linear_native_id`. Known gaps in both coopvec kernels
+    (`gemv.coopvec`, `moe.coopvec`), to settle on hardware:
+    - **The mapping, not the primitive, is the likely cost.** Each invocation
+      points `coopVecMatMulNV` at its own 16-row matrix tile with `RowMajor`
+      layout, not one shared matrix in `InferencingOptimal` layout (which needs
+      a `vkConvertCooperativeVectorMatrixNV` repack at load). A slow result
+      should be read as "this mapping is slow" and measured against a
+      shared-matrix, `InferencingOptimal` layout before concluding coopvec does
+      not pay.
+    - **f16 activation range.** `x` is rounded to f16 on the way in, so an
+      activation past 65504 becomes inf; the down projection's input is not
+      normalised, so a large-activation model can hit it where the float path
+      does not. A scaled input (or an F32-input entry, where a device lists one)
+      would close it.
+    - **Unprobed on hardware:** `probe_coopvec_combos`
+      (`vkGetPhysicalDeviceCooperativeVectorPropertiesNV`) and the
+      `caps.coopvec_f16_f32` gate (the F16-input / F32-result entry and
+      `vulkanMemoryModel`) have only run their extension-absent path here.
+  - **P5 Native FP4 (`E2M1`) coopmat kernels — blocked on the shader toolchain
+    (checked 2026-12-06):** an opt-in FP4 coopmat GEMM for MXFP4 / NVFP4 weights
+    (whose nibbles are already E2M1 codes) cannot be written in GLSL yet.
+    `GL_EXT_float_e2m1` (`GL_EXT_ocp_microscaling_types`) adds `floate2m1_t`,
+    but forbids it in buffer and shared memory, has no conversion from wider
+    floats (only constants and the `unpackFloat*xfe2m1` intrinsics), and says
+    nothing about cooperative matrices; glslang (shaderc v2026.3 in Vulkan SDK
+    1.4.357.0, and upstream `ParseHelper.cpp` on 2026-12-06) rejects
+    `coopmat<floate2m1_t, ...>` with "coopmat invalid basic type" (the coopmat
+    component whitelist stops at `floate4m3_t` / `floate5m2_t`). Only a
+    hand-built SPIR-V type through `GL_EXT_spirv_intrinsics` would get past it,
+    which was declined as unverifiable without hardware. Resume when glslang
+    accepts E2M1 coopmat components. Design notes for then: both operands must
+    be E2M1 (the probe requires it), so activations need per-block (block = 32
+    for MXFP4, 16 for NVFP4) scales and every K-block's sub-product needs the
+    outer-product rescale `s_act[row] * s_w[col]`, which a plain coopmat cannot
+    apply in-fragment without a known accumulator layout (store to shared and
+    read back per block, or use `coopMatPerElementNV` where coopmat2 exists).
+    The probe also only records `f4_coopmat: bool`, not the tile shape, and FP4
+    hardware tiles likely have K = 32 or 64 (wider than one NVFP4 scale block),
+    so the capability needs to carry the shape before a kernel can be gated on
+    it.
 
 ### B-CROSS-TIER-DEFAULTS — cross-tier Vulkan tuning wins to test on Intel Xe1 and MX550 (2026-12-05)
 
@@ -1386,63 +1200,18 @@ Raphael iGPU (`Vulkan1`) that need A/B verification on **Intel Xe1 (ANV)** and
 `crates/infr-vulkan/src/tuning/families.rs` and redundant per-device rows
 removed from `crates/infr-vulkan/src/tuning/table.toml`:
 
-- **Promoted to defaults (done 2026-12-05):**
-  - `mmv_mw.decode_int8@q8_0 = true` (won across all 4 hardware classes: RX 7900
-    XTX +10.0%, Raphael iGPU +161.5%, Intel Xe1 +12.3% to +14.4%, NVIDIA MX550
-    +121.2% to +127.1%; redundant Xe1/MX550 rows removed), plus `q5_k` (+19.0%),
-    `q4_1` (+47.3%), and `q3_k` (+14.9%) on RX 7900 XTX.
-  - `mmv_mrow.q4k_packed_meta = true` (bit-identical:
-    `packed_metadata_matches_scalar_exact` passes on RX 7900 XTX, Raphael iGPU,
-    and NVIDIA MX550; on Intel Xe1 `got == want` is 100% bit-identical between
-    packed and scalar; wins on Raphael iGPU (+5.7% to +20.7% AMD Windows, +14.4%
-    to +24.8% RADV) and 3-round ABBAAB wins on Intel Xe1 (`Qwen3-0.6B` `pp2`
-    90.04 → 93.99 t/s +4.39%, `pp4` 156.57 → 168.10 +7.36%, `pp8` 193.55 →
-    200.65 +3.67%, `pp4@4k` 45.47 → 46.27 +1.76%, `Qwen3-1.7B` `pp4` 66.71 →
-    71.13 +6.63%, `0.6B` `tg128` `kq_warp=false` 35.14 → 35.36 +0.63%) and
-    NVIDIA MX550 (`Qwen3-0.6B` `pp2` 298.87 → 314.75 +5.31%, `pp8` 736.55 →
-    774.74 +5.18%, flat on `pp4` 521.93 → 521.62 -0.06%, `pp4@4k` 240.50 →
-    240.61 +0.05%, `tg128` `kq_warp=false` 106.66 → 106.57 -0.08%), and flat on
-    RX 7900 XTX; redundant rows
-    `amd-proprietary-rdna2-integrated-q4k-packed-meta` and
-    `radv-rdna2-integrated-q4k-packed-meta` removed from `table.toml`).
-  - `attn_nc_fa.gqa_heads = 2` (bit-identical via
-    `attention_prefill_nc_fa_gqa_is_bit_identical`, proven across all 3
-    non-coopmat hardware classes tested: Intel Xe1 ANV, AMD Raphael iGPU AMD
-    Windows, and NVIDIA MX550; `attn_nc_fa` is non-coopmat-only; redundant
-    `"attn_nc_fa.gqa_heads" = 2` removed from
-    `intel-xe-lp-anv-integrated-attn-depth-short`,
-    `amd-proprietary-rdna2-integrated-attn-depth-short`, and
-    `nvidia-mx550-attn-depth-short` in `table.toml`).
-  - `mmv_mrow.wide_out_f_max = 65536` and `mmv_mrow.m16_wide_out_f_max = 65536`
-    (promoted from `8192` after proving wins across RX 7900 XTX (`pp8` +19.5%,
-    `pp16` +20.0%), Raphael iGPU (`pp8` +195.3% / +244.8%, `pp16` +59.5%), Intel
-    Xe1 ANV (+21.7% to +101.1%), and MX550 (`pp8` +53.4% to +80.1%); redundant
-    `intel-xe-lp-anv-integrated-mrow-wide-out-f` removed from `table.toml`, and
-    `nvidia-mx550-mrow-wide-out-f` updated to explicitly opt out
-    `mmv_mrow.m16_wide_out_f_max = 8192` for the `gemma-3` `pp16` -16.8% / -7.8%
-    regression). Also added `amd-proprietary-rdna2-integrated-mmq-wide`
-    (`gemm.mmq_wide = "128x64"`: `Ternary-Bonsai-1.7B Q2_0_g64` `pp512` 154.7 →
-    226.0 t/s +46.1%, `Qwen3-1.7B Q4_K_M` `pp512` 211.5 → 211.3 t/s flat).
-- **Verified on Intel Xe1 and MX550 (done 2026-12-05):**
-  - `mmv_mw.decode_int8@q2_0 = true` (landed as default `true` in `bfa5c8f8`,
-    +58% to +150% on RX 7900 XTX): verified on `Ternary-Bonsai-1.7B Q2_0_g64` —
-    Intel Xe1 `tg128` 11.52 → 27.05 t/s (+134.7%), `tg64@4k` 9.28 → 17.24 t/s
-    (+85.9%); NVIDIA MX550 `tg128` 7.81 → 103.66 t/s (+1227.9%);
-    `mmv_mrow_q2_0_matches_host_reference` passes on both (worst rel err
-    `4.79e-7` Xe1 / `4.07e-7` MX550).
-  - `split_k.scale_by_cu = true` (code-verified N/A on non-coopmat / low-CU
-    GPUs): `split_k_plan` is only called in coopmat `native_warp_gemm` (and
-    coopmat `diffusion_gemma_sc_soft_embed`), and
-    `max(split_k.fixed_grid=128, split_k.fill_per_cu=4 * cu)` is a no-op for
-    `cu <= 32`, so it is N/A on Intel Xe1 (`cu=0`, non-coopmat), NVIDIA MX550
-    (`cu=16`, non-coopmat), and Raphael iGPU (`cu=2`, `4*2=8 < 128`).
-  - **Intel Xe1 `packed_metadata_matches_scalar_exact` finding
-    (`mmv_q4k_meta.rs` line 271):** `q4k_packed_meta` `true` vs `false` is 100%
-    bit-identical on both Intel Xe1 and NVIDIA MX550, while on Intel ANV `OUTS4`
-    `m4` (`MR=4`, SIMD16 `subgroupClusteredAdd(acc, 16)`) vs `m8` (`MR=8`,
-    spills to SIMD8 `subgroupAdd` + shared-mem add) differs by 1 ULP in
-    reduction tree order (and likely contributes to the `pp8` perf dip on Intel
-    Xe1).
+- The wins that held on every class were promoted to defaults on 2026-12-05
+  (`mmv_mw.decode_int8` per format, `mmv_mrow.q4k_packed_meta`,
+  `attn_nc_fa.gqa_heads`, `mmv_mrow.wide_out_f_max` and `m16_wide_out_f_max`;
+  the defaults are in `crates/infr-vulkan/src/tuning/families.rs`, the figures
+  in `docs/perf/devices/` and `docs/perf/vulkan-q4k-packed-meta.md`), and
+  `mmv_mw.decode_int8@q2_0` and `split_k.scale_by_cu` were checked on the Xe1
+  and the MX550.
+- **Intel Xe1 finding:** `q4k_packed_meta` `true` against `false` is 100%
+  bit-identical on the Xe1 and the MX550, but on ANV `OUTS4` `m4` (`MR=4`,
+  SIMD16 `subgroupClusteredAdd(acc, 16)`) against `m8` (`MR=8`, spills to SIMD8
+  `subgroupAdd` plus a shared-memory add) differs by 1 ULP in reduction-tree
+  order, which likely contributes to the Xe1's `pp8` dip.
 - **Remaining per-device / pending A/Bs on RX 7900 XTX:**
   - `attn_mrows.min_rows = 4`, `attn_mrows.min_kv = 2048`,
     `attn_flash.min_kv_deep = 1024`: proven +35% to +243% on Intel Xe1
@@ -1474,25 +1243,15 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
   - RX 9060 XT under RADV (the Linux 9060 XT box) and under the AMD Windows
     driver (the Windows 9060 XT box): the knee against the published 32 MiB. Its
     rows are the published figure only.
-  - **RX 7900 XTX under RADV was swept on 2026-12-02** with the rows bypassed:
-    knee at 100.26 MiB, 3399 GB/s in cache against 846 GB/s from memory, 57
-    sizes from 0.06 to 1024 MiB in 0.07 s. Its row is the published 96 MiB, and
-    the AMD Windows driver's sweep read 98.7 to 100.5 MiB, so the three agree
-    within the step the sweep takes.
-  - **The Raphael iGPU under RADV was measured on 2026-12-02.** Moved to
-    `perf/devices/raphael-radv-ddr5-6000-64gb.md` — the sweep `infr tune show`
-    runs when no row, setting or kept figure gives one (it kept the result in
-    `vk-llc-00001002-000013c0-23bbfa96a79da0b7.bin`). The knee rule takes the
-    shallow step of its two-step curve.
   - Intel Xe1 under ANV and the NVIDIA MX550 (office): no rows, so they take the
     sweep. What it finds there is unchecked, and so is whether either shows a
     drop the knee rule (1.5 times the memory rate) sees, and whether the Xe1's
     figure is its own L3 or the CPU's last-level cache it shares.
-- **The Raphael iGPU's curve has two steps.** Moved to
-  `perf/devices/raphael-radv-ddr5-6000-64gb.md`. The knee rule takes the first
-  drop, since the middle level is under 1.5 times memory. Which of the two S2's
-  grouped decode should compare against is for S2's A/B to settle; a row or
-  setting overrides the sweep either way.
+- **RX 7900 XTX under RADV, swept 2026-12-02** with the rows bypassed: knee at
+  100.26 MiB, 3399 GB/s in cache against 846 GB/s from memory, 57 sizes from
+  0.06 to 1024 MiB in 0.07 s. Its row is the published 96 MiB, and the AMD
+  Windows driver's sweep read 98.7 to 100.5 MiB, so the three agree within the
+  step.
 - **Few runs per device.** The run-to-run spread is from five XTX runs (98.67 to
   100.50 MiB) and six Raphael runs, no more (the Raphael figures are in
   `perf/devices/raphael-radv-ddr5-6000-64gb.md`). The XTX knee sits between two
@@ -1565,10 +1324,6 @@ G=4 step at four caches (`DECODE_GQA_G4_AT_LLC`). Because the default is now
 `INFR_TUNE=attn_split.decode_gqa_heads=auto`. The RX 7900 XTX and the Raphael
 iGPU at depth 0 are measured; these are not:
 
-- **RX 9060 XT under RADV (32 MiB): measured 2026-12-07, ladder `2@0;4@4`
-  adopted** (row `radv-rx9060xt-decode-gqa-ladder`;
-  `perf/devices/rx9060xt-radv.md`, "Decode GQA grouping on Mesa 26.3.1"; what
-  that row leaves is B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
 - **Intel Xe1 under ANV and the NVIDIA MX550.** Their former fixed-2 rows were
   removed when `2` became the default; run `auto` against 1 and 2 via
   `INFR_TUNE=attn_split.decode_gqa_heads=auto`, at d0 and the deepest context
@@ -1696,17 +1451,15 @@ long context, replies at depth — so a sweep also carries **16384 and 32768**,
 both decode and short-turn prefill (AGENTS.md, "Performance claims", "Record
 both ends of the context range").
 
-- **All four models taken (2026-12-03)**, with their 16k and 32k cells in
+- **One gap in the 30B MoE's row** (all four models' 16k and 32k cells are in
   `docs/perf/devices/rx7900xtx-radv.md`; the three dense ones exposed
-  `B-SHORT-TURN-DEPTH`, and the 30B MoE turned out behind at every depth and
-  shape (0.49–0.85×). **One gap in the 30B's row:** its placement was not
-  captured — the log was filtered to the comparison rows — so whether it paged
-  at 32k is unrecorded. Re-run it keeping `experts paged N/M`, as the rule asks.
-  `infr compare` on one model runs the coding-agent scenarios (context loads and
-  replies at 8k / 16k / 32k); `infr bench -d 16384` / `-d 32768` fills a single
-  cell. The XTX is the device with the oracle built
-  (`ref/llama.cpp/build-vulkan/bin/llama-bench`), so this is the box to take
-  them on.
+  `B-SHORT-TURN-DEPTH`): its placement was not captured — the log was filtered
+  to the comparison rows — so whether it paged at 32k is unrecorded. Re-run it
+  keeping `experts paged N/M`, as the rule asks. `infr compare` on one model
+  runs the coding-agent scenarios (context loads and replies at 8k / 16k / 32k);
+  `infr bench -d 16384` / `-d 32768` fills a single cell. The XTX is the device
+  with the oracle built (`ref/llama.cpp/build-vulkan/bin/llama-bench`), so this
+  is the box to take them on.
 - **Watch the auto-Q8 cache at 32k.** At that depth a context may not fit in
   f16, so `kv_auto_q8` turns the cache quantized and the row is then measuring a
   different cache from the 4k one — record the KV dtype with the cell (the bench
@@ -1829,19 +1582,20 @@ ported, `317f208c`):**
 
 ### B-TUNABLE-KERNEL-SHAPES — expose remaining hardcoded GPU kernel shapes and dispatch thresholds to the tuning table (2026-12-05)
 
-**Session handoff (2026-12-06, Windows → Linux):**
+**Owed (from the 2026-12-06 Windows → Linux handoff):**
 
-1. Run a fresh **RX 7900 XTX** sweep (3 stacked XTX perf changes since
-   `e22018c0`: `9c47268e` `wide_out_f_max=65536`, `317f208c` `attn_flash_own`
-   `Ps` reuse + CU-aligned `fold_count`, `8bf7adb8` `IQ4_XS`/`IQ4_NL` LDS LUT)
-   and record results (plain signed `%` + raw `t/s`).
-2. Continue `/goal`: close all remaining dense + MoE (`Qwen3-30B-A3B`) gaps on
-   RX 7900 XTX and Raphael iGPU **biggest-gap-first** (e.g. Raphael
-   `Qwen3-30B-A3B` `-41%` to `-23%`, Raphael `Bonsai-1.7B Q2_0`
-   `pp2@8k`/`pp8@8k`/`tg` + test `706a435c` 1-warp `Q2_0` GEMV, XTX
-   `Qwen3-30B-A3B` cold `pp4`/`pp8` `-28%`/`-31%`, XTX `Qwen3-8B` cold
-   `pp2`/`pp8`), running a full sweep and updating `docs/perf/` after every 3
-   perf changes.
+1. A fresh **RX 7900 XTX** sweep after three stacked XTX perf changes since
+   `e22018c0`: `9c47268e` (`wide_out_f_max=65536`), `317f208c` (`attn_flash_own`
+   `Ps` reuse and CU-aligned `fold_count`) and `8bf7adb8` (`IQ4_XS`/`IQ4_NL` LDS
+   LUT). Record plain signed `%` and raw `t/s`. No later XTX sweep was found:
+   `docs/perf/results.md` lists the RADV page at 2026-12-02 and the AMD Windows
+   page at 2026-12-05, and the git log of the device pages shows only
+   reformatting and decode-row and math-bench records since.
+2. The biggest-gap-first targets on the XTX and the Raphael iGPU, with a full
+   sweep and `docs/perf/` update after every 3 perf changes: Raphael
+   `Qwen3-30B-A3B` `-41%` to `-23%`; Raphael `Bonsai-1.7B Q2_0`
+   `pp2@8k`/`pp8@8k`/`tg` (and testing `706a435c` there); XTX `Qwen3-30B-A3B`
+   cold `pp4`/`pp8` `-28%`/`-31%`; XTX `Qwen3-8B` cold `pp2`/`pp8`.
 
 **Kind:** tuning-table coverage audit across `crates/infr-vulkan/` (`build.rs`,
 `src/adapter.rs`, `src/recorder.rs`, `src/lib.rs`, `src/caps.rs`, `shaders/`),
@@ -1870,16 +1624,6 @@ in `B-KERNEL-SHAPE-BUILDS`.
   `flash_reg_br`) has no production caller; only the recorder's GPU tests run
   it. A tuning parameter there would change nothing a user runs. Expose it in
   the same change that routes a production prefill to `attn_flash_reg`.
-
-### B-CI-ARTIFACT-MAJORS — the next release must confirm download-artifact v8 (2026-12-07, updated 2026-12-08)
-
-**Kind:** verification owed at the next tag. `b3f0dd62` moved
-`actions/download-artifact` from v4 to v8.0.2, so `.github/workflows/ci.yml` no
-longer pairs an older download major with upload-artifact v7. The download runs
-only in `publish-github-release`, which runs only on a `v*` tag, so no run has
-exercised it yet. On the next release, check that job's download step found
-every package the `Package` jobs uploaded and that the release page has them
-all, then delete this entry.
 
 ### B-EDITION-2024 — move the workspace to Rust edition 2024 (owner, 2026-12-06)
 
@@ -2035,81 +1779,21 @@ are shape-driven, so a Qwen3-only set covers one corner. Recorded in
 
 ### B-TERNARY-Q2_0-GAP — remaining Bonsai Q2_0 gaps on Raphael iGPU and Intel Xe1 / MX550 (2026-12-02)
 
-**Kind:** performance gap against llama.cpp on the ternary path; major kernels
-landed on `main`, targeted iGPU / short-turn follow-ups remain open. `Q2_0` int8
-`dp4a` decode (`bfa5c8f8`), `Q2_0` int8 coopmat prefill (`8d5a72e7`), `Q2_0`
-wide non-coopmat MMQ (`59698205`), promotion of both `mmv_mrow.wide_out_f_max`
-and `mmv_mrow.m16_wide_out_f_max` from `8192` to `65536` (`9c47268e`, removing
-`intel-xe-lp-anv-integrated-mrow-wide-out-f` while keeping
-`nvidia-mx550-mrow-wide-out-f` solely as an explicit opt-out at
-`mmv_mrow.m16_wide_out_f_max = 8192`), and 1-warp `Q2_0` `dp4a` decode GEMV
-(`706a435c`, surpassing `llama.cpp` on every Intel Xe1 decode cell and lifting
-MX550 `1.7B tg128` 106.7 → 122.4 t/s) have all landed on `main`. The original
-2026-12-02 Bonsai-1.7B `Q2_0_g64` (`prism-ml/Ternary-Bonsai-1.7B-gguf`, 462 MiB)
-baseline rows against llama.cpp `5676dfbe0`'s `llama-bench -ngl 99 -fa auto` are
-in `perf/devices/rx7900xtx-amdwin.md` (RX 7900 XTX) and
-`perf/devices/raphael-amdwin-ddr5-6000-64gb.md` (Raphael iGPU).
+**Kind:** performance gap against llama.cpp on the ternary path; the major
+kernels landed on `main`: `Q2_0` int8 `dp4a` decode (`bfa5c8f8`), int8 coopmat
+prefill (`8d5a72e7`), the wide non-coopmat MMQ with its `FMT_Q2_0` builds
+(`59698205`), `mmv_mrow.wide_out_f_max` and `m16_wide_out_f_max` at `65536`
+(`9c47268e`) and the 1-warp `Q2_0` `dp4a` decode GEMV (`706a435c`). The
+baselines and each slice's before and after figures are in
+`perf/devices/rx7900xtx-amdwin.md`,
+`perf/devices/raphael-amdwin-ddr5-6000-64gb.md`, `perf/devices/xe1-anv.md` and
+`perf/devices/mx550.md`.
 
-**2026-12-05 Intel Xe1 (Mesa ANV 26.3.1, `dcf4d07a`) and NVIDIA MX550 (driver
-620.73.04, `dcf4d07a`) Bonsai `Q2_0_g64` baseline & `INFR_PROF_OPS=1` findings**
-(full tables in `perf/devices/xe1-anv.md` and `perf/devices/mx550.md`, against
-`llama-bench` `d8c5a344f`, with `mmv_mw.decode_int8@q2_0 = true` active):
+**What remains open:**
 
-- **Prefill (`pp512`) is the main gap across all non-coopmat models:** Intel Xe1
-  trails `-44%` to `-54%` across all four resident models (`1.7B` 227 vs 488
-  t/s, `0.46×`, -54%; `4B` 89 vs 182 t/s, `0.49×`, -51%; `8B` 50 vs 109 t/s,
-  `0.46×`, -54%; `2.5-27B` 14.43 vs 25.92 t/s, `0.56×`, -44%, `pp128` 14.46 vs
-  28.38 t/s, `0.51×`, -49%) because `gemm.mmq_lo = true` dispatches the old
-  `64x64 BK=32` `native_gemm_mmq_q2_0` twice per linear plus `add_scaled` (89.3%
-  of GPU time). NVIDIA MX550 `1.7B` `pp512` is 907 vs 1,037 t/s (`0.87×`, -13%,
-  81.7% in `native_gemm_mmq_q2_0`) because `native_gemm_mmq_wide.comp` has no
-  `FMT_Q2_0` build yet.
-- **Short-turn `pp8` collapses below `pp4` on both GPUs:** Intel Xe1 `1.7B`
-  `pp8` drops to 47 vs 148 t/s (`0.32×`, -68%) below `pp4` (72 vs 113 t/s,
-  `0.64×`, -36%); NVIDIA MX550 `1.7B` `pp8` drops to 204 vs 309 t/s (`0.66×`,
-  -34%) below `pp4` (320 vs 296 t/s, `1.08×`, +8%), and `pp8@2048` drops to 160
-  vs 270 t/s (`0.59×`, -41%).
-- **Decode (`tg128`/`tg32`):** `1.7B` trails `-23%` on Intel Xe1 (`tg128` 27 vs
-  35 t/s, `0.77×`; `tg64@d4096` 17 vs 20 t/s, `0.85×`, -15%; `4B` narrows to
-  `tg128` 14 vs 15 t/s, `0.91×`, -9% and `tg64@d4096` 9 vs 10 t/s, `0.93×`, -7%)
-  and `-18%` on NVIDIA MX550 (`tg128` 105 vs 127 t/s, `0.82×`; `tg64@d2048` 83
-  vs 94 t/s, `0.88×`, -12%, where `in_f >= 2048` falls back to 5-barrier `o2`
-  `native_mmv_mrow_q2_0_m4`), while Intel Xe1 already leads `llama.cpp` on `8B`
-  (`tg128` 8 vs 8 t/s, `1.10×`, +10%; `tg64@d4096` 6 vs 6 t/s, `1.04×`, +4%) and
-  `2.5-27B` (`tg32` 2.17 vs 1.84 t/s, `1.18×`, +18%).
-- **2026-12-05 Slice 11 update (`FMT_Q2_0` in `native_gemm_mmq_wide.comp`):**
-  added all 4 `native_gemm_mmq_wide_q2_0_*` (`128x64` / `128x128` × plain /
-  `-DACT_LO`) builds, eliminating Intel Xe1's two-pass `native_gemm_mmq_q2_0` +
-  `add_scaled` path and accelerating NVIDIA MX550 `Q2_0` prefill (3-round ABBAAB
-  `gemm.mmq_wide=off` → `128x64`, full tables in `perf/devices/xe1-anv.md` and
-  `perf/devices/mx550.md`): Intel Xe1 closed most of the Bonsai prefill gap
-  (`1.7B` `pp512` 226.66 → 407.12 t/s +79.6%, `load@8k` 143.34 → 199.21 t/s
-  +39.0%; `4B` `pp512` 89.03 → 162.79 t/s +82.9%; `8B` `pp512` 49.77 → 91.38 t/s
-  +83.6%; `2.5-27B` `pp128` 14.43 → 26.79 t/s +85.7%, `pp512` 14.42 → 26.28 t/s
-  +82.3%), and NVIDIA MX550 pushed `1.7B` prefill ahead of `llama.cpp` (`pp512`
-  911.11 → 1,318.80 t/s +44.7% vs `llama.cpp`'s 1,037; `load@2k` 757.34 →
-  1,032.94 t/s +36.4% vs 914).
-- **2026-12-05 Slice 12 & follow-ups
-  (`mmv_mrow.{wide_out_f_max, m16_wide_out_f_max}`, `9c47268e`, `706a435c`):**
-  closed the `pp8` cliff on both Intel Xe1 and NVIDIA MX550 (and `pp16` on Intel
-  Xe1) by exposing the `MROW_BAND` (`m=5..=8`) and `MROW16_BAND` (`m=9..=16`)
-  wide-output ceilings (with both `mmv_mrow.wide_out_f_max` and
-  `mmv_mrow.m16_wide_out_f_max` subsequently promoted from `8192` to default
-  `65536` in `9c47268e`, removing `intel-xe-lp-anv-integrated-mrow-wide-out-f`
-  while keeping `nvidia-mx550-mrow-wide-out-f` solely as an explicit opt-out at
-  `mmv_mrow.m16_wide_out_f_max = 8192`; `Bonsai-1.7B` Intel Xe1 `pp8` 47.33 →
-  95.20 t/s +101.1%, `pp16` 92.86 → 169.90 t/s +83.0%, `pp8@8k` 25.37 → 34.79
-  t/s +37.1%, `pp16@8k` 49.91 → 66.49 t/s +33.2%; `Bonsai-4B` `pp8` 18.99 →
-  37.31 t/s +96.5%, `pp16` 37.26 → 69.99 t/s +87.9%; NVIDIA MX550 `Bonsai-1.7B`
-  `pp8` 203.26 → 366.06 t/s +80.1%, ahead of `llama.cpp`'s 309 t/s; `pp8@2k`
-  162.85 → 258.76 t/s +58.9%; full tables in `perf/devices/xe1-anv.md` and
-  `perf/devices/mx550.md`). `706a435c` (1-warp `Q2_0` `dp4a` decode GEMV) then
-  closed the `1.7B` decode `o2` fallback gap on Intel Xe1 (surpassing
-  `llama.cpp` on every Intel Xe1 decode cell) and most of NVIDIA MX550
-  (`1.7B tg128` 106.7 → 122.4 t/s).
-- **What remains open:** Raphael iGPU `Bonsai-1.7B` `pp2@8k`/`pp8@8k`/`tg` (plus
-  testing `706a435c` on Raphael; see `B-TUNABLE-KERNEL-SHAPES` handoff item 3),
-  and Intel Xe1 short turns / MX550 `B17 tg128` remaining ~2%
+- Raphael iGPU `Bonsai-1.7B` `pp2@8k`, `pp8@8k` and `tg`, and testing `706a435c`
+  on the Raphael.
+- Intel Xe1 short turns and the MX550 `B17 tg128` remaining ~2%
   (`B-XE1-MX550-BEAT-LLAMA` Slice 17).
 
 ### B-ENV-PREFIX — project environment variables read without `INFR_` (2026-12-07)
@@ -2295,59 +1979,13 @@ verification rows remain open.
 Streaming any model on any hardware is a standing goal, so a model that does not
 fit should stream with the default settings.
 
-- **What happens:** under `INFR_VRAM_LIMIT`, at the model's default context and
-  with no `INFR_CACHE`, a model larger than the limit is refused at load with
-  "this model cannot be served on this device: no usable KV cache fits" (free
-  after weights 0.00 GiB). It neither pages nor streams. Seen alike on `main`
-  (`96e01131`) and with plan 25 S1, under the AMD Windows driver, greedy
-  `infr run --max-new 48`:
-  - RX 7900 XTX: Qwen3-30B-A3B Q4_K_M (17.31 GiB as loaded) at 10g, Qwen3-8B
-    Q6_K (6.28 GiB) at 3g;
-  - Raphael iGPU: Qwen3-30B-A3B Q4_K_M at 8g, Qwen3-8B Q6_K at 3g.
-
-  The runs that loaded changed two settings at once: `INFR_CACHE` (4g for the
-  MoE, 1g for the dense) and `--ctx 4096`. With both, the models paged and
-  streamed at XTX 10g (MoE) and 4g (dense) and Raphael 10g (MoE) and 6g (dense),
-  but only the XTX MoE at 10g was also run, and refused, without them. The other
-  refused configurations (the XTX dense at 3g, the Raphael MoE at 8g, the
-  Raphael dense at 3g and 4g) were refused with both set too, by the context fit
-  or the allocation guard (plan 25, "S1, as built"). So these runs do not show
-  which setting let a model load.
-
-- **Cause (traced on the XTX, 2026-12-02):** the default-context fit ran before
-  placement pinned the automatic MoE host tier. `SeamModel::clamp_default_ctx`
-  prices the whole footprint through `preload_held` → `resident_load_held` →
-  `weight_upload_units`, so every expert bank counted as resident VRAM; the
-  16.35 GiB of Qwen3-30B-A3B's experts left no room for a cache and the fit's
-  refuse rung fired. An explicit `--ctx` bypasses the fit, so placement then
-  sized the host tier and paged the experts.
-- **Fixed (MoE half):** on the refuse rung, `clamp_default_ctx` now retakes the
-  fit with `paged_load_held` — only the always-resident weights at their arena
-  floor, the pager's arena floor (`moe_page_floor`: one full bank of every
-  expert pool) and upload ring, and the upload staging and re-clamp reserve held
-  back — and serves the context placement pages at, instead of refusing, when
-  that fit is usable. Placement's pager budget holds back the same bytes the fit
-  does, so the arena cannot spend the staging and reserve the re-clamp needs.
-  The refusal also names why the q8_0 fit was not priced
-  (`seam::auto_q8_unavailable`) instead of always blaming an explicit
-  `INFR_KV_TYPE_K/V`. Measured on the RX 7900 XTX (AMD Windows driver),
-  `INFR_VRAM_LIMIT=10g`, Qwen3-30B-A3B Q4_K_M, `--max-new 8`: before, the
-  refusal above at the default 40960-token context; after, a paged fit of 73216
-  tokens, then
-  `MoE pager: 48/48 expert layers PAGED … 2.80 GB budget; ctx=40960` — the
-  `ctx=40960` there is the placement's want, and the re-clamp kept it, so the
-  served window is 40960 too (the budget was 3.18 GB before the alignment held
-  back the staging and reserve) — then the reply (prefill 11 tok, decode 8 tok).
-- **Fixed (dense half, 2026-12-02):** a dense model larger than the limit is now
-  streamed at its default context instead of refused. `streamed_preload_fit`
-  prices what a streamed dense load holds (`dense_stream_load_held`: the tensors
-  no streamable group covers at their arena floor, the streaming arenas' slot
-  floor and their upload ring, the staging and the reserve) and the fit adds the
-  layer-major prefill's residual stream (`dense_stream_fit_ctx`); placement's
-  dense streaming budget was aligned to the same terms. Under Mesa RADV 26.3.1
-  with Qwen3-8B Q6_K at `INFR_VRAM_LIMIT=3g` and no `--ctx`, the RX 7900 XTX
-  opened 4144 tokens and the Raphael iGPU 3592, both streaming and decoding. The
-  AMD Windows driver's Raphael rows are still owed.
+- **Fixed (2026-12-02):** under `INFR_VRAM_LIMIT` a model larger than the limit
+  is paged (MoE: `paged_load_held` on the fit's refuse rung) or streamed (dense:
+  `streamed_preload_fit`, `dense_stream_load_held`) at its default context
+  instead of being refused. Measured under RADV with Qwen3-8B Q6_K at
+  `INFR_VRAM_LIMIT=3g`: the RX 7900 XTX opened 4144 tokens and the Raphael iGPU
+  3592, both streaming and decoding. **Owed: the AMD Windows driver's Raphael
+  rows.**
 - **Pager/fit follow-ups: fixed 2026-12-02.** Both were priced wrong and are now
   priced from one source; what they leave is below.
   - _Fixed: the fit admitted a context at a shorter prefill rung than placement
@@ -2839,22 +2477,6 @@ int8-activation kernel was found.
   Linears, fused gate/up and QKV) and `gpu-ub32`'s refusal; turbo KV stores were
   not held to their host quantizer.
 
-### B-QWEN3-UB32-RADV-XTX — Qwen3-0.6B `gpu-float-ub32` prefill crosses its Float row on the RX 7900 XTX under RADV (2026-12-07)
-
-`gpu_seam_tolerance_qwen3` fails on `Vulkan0`, the RX 7900 XTX under RADV (Mesa
-26.3.1, Linux): `gpu-float-ub32`, prompt 2, prefill, KL 8.7249e-5 at position
-155 against the Float row's 8.5e-5 (`gpu-ub32` measures the same). Not a
-regression of this session's commits: the session's starting commit `98ee23ac`
-gives the same value to every printed digit, reference cache off. The row was
-set from the AMD Windows driver's runs; this is the cross-driver crossing plan
-23 exists to settle, on a phase already filed as mixing data types
-(`B-PRECISION-MIXED`: f32 GEMVs beside the cooperative-matrix GEMMs at the
-32-row chunk height). The emulated reference sits closer to the GPU there (KL
-3.54e-5, `B-EMULATION-S3B-GAPS`, S3d's measurement), so the declared roundings
-account for more than half of it. Left as is: no bound widened. Next: the plan
-23 S5 per-op comparison on this phase, or the mixed phase made to compute in one
-data type.
-
 ### B-PRECISION-MIXED — gate configurations whose phases mix data types (2026-12-01)
 
 Plan 23 S1's precision report (`docs/testing/gpu-tolerance.md`, "The precision
@@ -3091,28 +2713,6 @@ turned the whole output row into NaN, where the reference never reads that
 value. B-DEEP-IGPU-FLOAT, the iGPU's deep-prompt NaN, turned out not to be this:
 it is the AMD Windows driver's `tanh`.
 
-- **Fixed: `attn_nc_fa`, every build** (`_hd128`, `_hd256`, `_hd512`, their
-  `_pvfull` twins and the `_g2`/`_g4` GQA builds). A row's P·V sum over a block
-  that comes out non-finite is summed again with 0 in place of the V of its
-  masked keys (`PV_TERM_MASKED`); a finite sum read no non-finite V and is kept.
-  Bit-identical to the kernel before wherever V is finite, and the one-head and
-  GQA builds now agree where a non-finite V sits in a block only one of them
-  walks. `attention_prefill_nc_fa_masked_nonfinite_v` plants the values.
-- **Fixed: the coopmat flash prefill, keys masked for a whole subgroup.** The
-  direct-read arms of `attn_flash`, `attn_flash_warp`, `attn_flash_partial` and
-  `attn_flash_reg` (every tile and `_bda` build) stage a 16-key V tile through
-  shared memory (`attn_flash_vtile.glsl`) with zeros for keys at or past
-  `kv_len` or past the causal end of all 16 rows of the subgroup, so they no
-  longer read V past `kv_len`; a tile wholly past them is skipped. The `-DSTAGE`
-  builds (f16 and dequant) zero the keys past the last row of the whole tile.
-  `attention_prefill_flash_masked_nonfinite_v` plants the values, in f16 caches
-  and in quantized ones (a non-finite block scale).
-- **Fixed: the non-FA P·V, keys masked for a whole tile.** `attn_pv` and
-  `attn_pv_warp` read and summed V up to `kv_len` rounded to 256. They now stage
-  zeros for, and skip the 32-key blocks of, keys at or past `kv_len`, past the
-  causal end of all 64 rows of the tile, or below the window base of all of them
-  (`kv_len`, `pos` and `window` are new push constants).
-  `attention_prefill_nonfa_masked_nonfinite_v` plants the values.
 - **Left open: the coopmat prefill, a key masked for part of a tile.** P is a
   coopmat operand, so a key masked for some rows of a flash subgroup's 16 rows
   and live for others (in the flash `-DSTAGE` builds, of the whole tile; in
@@ -3126,27 +2726,6 @@ it is the AMD Windows driver's `tanh`.
   select in the P·V step, which coopmat does not give: a scalar P·V for the
   diagonal tile (not bit-identical to the coopmat sum), or a recompute of such a
   tile on a non-finite result.
-- **Fixed: the Metal flash prefill** (2026-12-03; verified on the macOS CI
-  runner — `cargo test (macOS / Metal)` ran
-  `attention_prefill_flash_masked_nonfinite_v` green, so the shader compiled on
-  a real device and all six cases passed: finite output within 5e-3 of the CPU
-  backend with `inf`/`NaN` planted at the dead keys, and bit-identical output
-  when finite values sit there). The f16 flash kernels (`attnflash_f16kv`,
-  `attnflash2_f16kv_*` including the C=128 build) and the q8_0 one
-  (`attnflash2_q8kv_*`) multiply every key of their KV block by P, and the keys
-  no query row of the tile can read — past its newest key (the 16-row block, the
-  8-key fragment, the clamped dequant tile) or below its window floor — now
-  stage a V of zero: `flash_v_frag` in `attention.metal`, and the V staging loop
-  of `attnflash2_q8kv_t` in `kv_cache.metal`. A non-finite V there no longer
-  turns a row non-finite, and live keys keep their exact f16 bits through the
-  staging, so live rows are unchanged. `flash_kv_rows_read` still bounds the
-  rows that must exist — it is the K fragment loads (the score stage) that read
-  them, before any mask applies — but they no longer need to be finite V.
-  `attention_prefill_flash_masked_nonfinite_v`
-  (`crates/infr-metal/tests/parity.rs`) plants an inf and a NaN V at those keys
-  for every kernel (f16 caches; a non-finite block scale for q8_0), asserts the
-  output is finite and matches the CPU reference, and asserts the output is
-  bit-identical when the same rows hold different finite values.
 - **Left open: a key the Metal flash kernels mask for PART of a tile.** The
   causal diagonal (live for the later rows of the 8-row tile) still multiplies
   its V by P = 0, exactly the coopmat case above. It is smaller than it reads: a
@@ -3167,12 +2746,6 @@ it is the AMD Windows driver's `tanh`.
   window edge masks inside the block, and (for rows > 1) of keys after a row's
   own causal end: the same `0 × non-finite` exposure, on the decode path. A
   `pw == 0` skip on the V term is the shape of the fix.
-- **Fixed: the rows-batched split-K pass** (`attn_partial_mrows_c256`, opt-in
-  `INFR_MROWS_ATTN=1`). It sums one V stream into four rows' accumulators, so a
-  key one row masks was read for it with p = 0. A row whose sum comes out
-  non-finite is summed again with 0 in place of its masked keys' V, as in
-  `attn_nc_fa`; bit-identical wherever V is finite.
-  `attn_kv_split_mrows_masked_nonfinite_v` plants the values.
 - **Not exposed:** the per-row split-K decode and small-batch kernels walk only
   each row's live keys: `attn_partial.comp` clamps the chunk to
   `[max(base, lo), qpos1)` and `attn_decode.comp` loops over `[j0, j1)` inside

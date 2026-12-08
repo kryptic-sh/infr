@@ -10873,14 +10873,16 @@ runs at d16384 disagree by 23% (reps 10.90 / 10.91 / 10.90 against 8.39 / 8.38 /
 8.39, loads 0.88 and 0.93) and the cause is not known**; a second pair has to
 say which is typical, so the d16384 ratio is 0.27× to 0.35× and not one figure.
 infr's share still falls with depth (about 0.9× at d0, 0.42× to 0.50× at d4096).
-Each infr d16384 cell took about 45 minutes, most of it the CPU depth fill. The
-`samply` profiles at d4096 / d16384 are not taken yet; script and raw lines are
-local to that box (`~/.cache/infr-b108/profile3.sh`,
-`~/infr-logs/b108/baseline-results.txt`). Next: the profile, then the fix
-(crates/infr-cpu only, with a bit-identity test). Note on reading the code at
-`816ad00a`: the f16 prefix widening in `attn_kv::kv_prefix_f32` already runs
-across the pool, so "on one thread" below holds only for the other KV dtypes;
-the per-call conversion of the whole prefix still stands.
+Each infr d16384 cell ran for well over 30 minutes (the second about 77, from
+the process start to its result line); how that time splits between the depth
+fill and the decode is not measured. The `samply` profiles at d4096 / d16384 are
+not taken yet; script and raw lines are local to that box
+(`~/.cache/infr-b108/profile3.sh`, `~/infr-logs/b108/baseline-results.txt`).
+Next: the profile, then the fix (crates/infr-cpu only, with a bit-identity
+test). Note on reading the code at `816ad00a`: the f16 prefix widening in
+`attn_kv::kv_prefix_f32` already runs across the pool, so "on one thread" below
+holds only for the other KV dtypes; the per-call conversion of the whole prefix
+still stands.
 
 In the `Op::Attention` arm of `crates/infr-cpu/src/lib.rs`, the `deq` closure
 builds a fresh `Vec<f32>` of the K cache and another of the V cache —

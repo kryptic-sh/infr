@@ -760,6 +760,7 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Prefix("silu_"),
             Stem::Prefix("softmax"),
             Stem::Exact("hadamard"),
+            Stem::Exact("hadamard_s128"),
             Stem::Exact("layernorm"),
             Stem::Exact("rmsnorm"),
             Stem::Exact("rmsnorm_add"),

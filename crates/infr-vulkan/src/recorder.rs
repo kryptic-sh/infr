@@ -103,6 +103,8 @@ fn gemm_warp_tile_choice(t: &crate::tuning::Tuning, m: usize, n: usize) -> (bool
     (use_wide, small_bm, bm16)
 }
 
+/// The chunk `hadamard.comp`'s narrow build (`HAD_S`) holds: the widest block it serves.
+const HADAMARD_NARROW_BLOCK: usize = 128;
 /// Ceiling on `n_expert` for the GPU MoE top-k router. It is the host's copy of `moe_topk.comp`'s
 /// `ssel_adj` capacity, which that shader sizes from its own chunked-scan headroom; the selection
 /// scan indexes every expert unconditionally, so a model above this would write and read past the
@@ -12890,7 +12892,7 @@ impl<'a> Recorder<'a> {
 
     /// Prism's block Walsh-Hadamard transform over `rows` rows of `n` (`Op::Hadamard`, whose
     /// geometry `infr_core::graph::check_hadamard` has checked); in place allowed (`x` may equal
-    /// `y`). Refuses a block count past the shader's `uint` index rather than truncating it.
+    /// `y`). Refuses an element count past the shader's `uint` index rather than truncating it.
     #[allow(clippy::too_many_arguments)]
     pub fn hadamard(
         &self,
@@ -12902,15 +12904,28 @@ impl<'a> Recorder<'a> {
         block: usize,
         inverse: bool,
     ) -> Result<()> {
-        let Some(blocks) = (rows * n / block).try_into().ok() else {
+        let Some(total) = rows.checked_mul(n).and_then(|t| u32::try_from(t).ok()) else {
             return Err(be(format!(
-                "hadamard: {rows} rows of {n} in blocks of {block} exceed hadamard.comp's u32 \
-                 block index"
+                "hadamard: {rows} rows of {n} elements exceed hadamard.comp's u32 element index"
             )));
         };
-        let k = self
-            .be
-            .kernel("hadamard", crate::gemm::hadamard_spv(), 3, 16);
+        let blocks = total / block as u32;
+        // The build is fixed by the block alone: the narrow one holds a chunk of
+        // `HADAMARD_NARROW_BLOCK` elements, so it serves the blocks that fit it.
+        let (name, spv, chunk) = if block <= HADAMARD_NARROW_BLOCK {
+            (
+                "hadamard_s128",
+                crate::gemm::hadamard_narrow_spv(),
+                HADAMARD_NARROW_BLOCK,
+            )
+        } else {
+            (
+                "hadamard",
+                crate::gemm::hadamard_spv(),
+                infr_core::graph::HADAMARD_MAX_BLOCK as usize,
+            )
+        };
+        let k = self.be.kernel(name, spv, 3, 16);
         let mut pc = Vec::with_capacity(16);
         for w in [n as u32, block as u32, u32::from(inverse), blocks] {
             pc.extend_from_slice(&w.to_ne_bytes());
@@ -12921,7 +12936,7 @@ impl<'a> Recorder<'a> {
             &[Self::vkb(x), Self::vkb(signs), Self::vkb(y)],
             1,
             &pc,
-            blocks,
+            (total as usize).div_ceil(chunk) as u32,
         );
         Ok(())
     }
@@ -14439,9 +14454,10 @@ mod tests {
         const UNITS: usize = 5;
         // `linear_f32_mo` outputs.
         const N_MO: usize = 4 * 10 + 3;
-        // `hadamard`: one workgroup per block, two blocks per row.
+        // `hadamard`: a workgroup per chunk of blocks, three blocks per row, so the last chunk
+        // is ragged.
         const HAD_BLOCK: usize = 64;
-        const HAD_N: usize = 2 * HAD_BLOCK;
+        const HAD_N: usize = 3 * HAD_BLOCK;
         // `deltanet_gates_seq` runs one thread per (row, value head) in 256-wide workgroups.
         const DN_ROWS: usize = 3 * 256 / 4 + 1;
         // Sentinel bytes after every buffer's declared size.
@@ -21394,6 +21410,26 @@ mod tests {
             src.contains("shared float ssel_adj[gl_WorkGroupSize.x * MAX_CHUNKS];"),
             "moe_topk.comp's ssel_adj is no longer sized by the scan's own headroom"
         );
+    }
+
+    /// The host picks `hadamard.comp`'s build by `HADAMARD_NARROW_BLOCK` and
+    /// `HADAMARD_MAX_BLOCK`, and a chunk narrower than the block it is handed would leave output
+    /// unwritten: `build.rs` must compile the two builds with exactly those chunks. It checks
+    /// only `build.rs`'s defines against the host constants, not the shader's thread count or
+    /// `gemm.rs`'s `include_bytes!` names.
+    #[test]
+    fn hadamard_builds_hold_the_host_chunks() {
+        let build = include_str!("../build.rs");
+        for (name, chunk) in [
+            ("hadamard_s128", HADAMARD_NARROW_BLOCK),
+            ("hadamard", infr_core::graph::HADAMARD_MAX_BLOCK as usize),
+        ] {
+            let entry = format!("(\"hadamard\", \"{name}\", &[\"-DHAD_S={chunk}\"])");
+            assert!(
+                build.contains(&entry),
+                "build.rs no longer builds {name} with a {chunk}-element chunk"
+            );
+        }
     }
 
     /// `MOE_TOPK_MAX_GROUPS` is the host's copy of the shader's per-group array size; read it back

@@ -3348,10 +3348,19 @@ pub(crate) fn mul_vec_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
-/// SPIR-V for Prism's block Walsh-Hadamard transform (`Op::Hadamard`).
+/// SPIR-V for Prism's block Walsh-Hadamard transform (`Op::Hadamard`), the build for any block
+/// up to `HADAMARD_MAX_BLOCK`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn hadamard_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hadamard.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
+/// The narrow build of `hadamard.comp` (`HAD_S=128`): one thread per pair of a chunk of
+/// `HADAMARD_NARROW_BLOCK` elements, and shared memory to match.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn hadamard_narrow_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hadamard_s128.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }

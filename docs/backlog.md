@@ -287,17 +287,6 @@ row. What to build, in the order the evidence points:
   in the GEMM. So the rotations cost about twice the dequantization, and the
   GEMM itself is not slower. Plan, in this order:
 
-  1. **(c1) A faster `hadamard.comp`**, bit-identical to today's. It runs one
-     256-thread workgroup per block with a `HADAMARD_MAX_BLOCK`-float (16 KiB)
-     shared array, so for EXL3's 128-wide block three quarters of the threads
-     idle in every butterfly stage and the shared array caps the workgroups in
-     flight. Size the workgroup and the shared array to the block (a
-     specialization constant), or give one workgroup several blocks, and keep
-     the stage and pair order, so every add is the one the CPU makes. Checked by
-     `hadamard_vulkan_is_the_cpu_bits` (`seam_op_parity.rs`), plus a
-     before/after A/B of pp512, pp2048 and tg128 on the Xe1 and the MX550. It
-     helps Prism's Bonsai models too (the same op), and does not touch the
-     `W_hat` GEMM.
   2. **(c2) Fold the rotations into their neighbours**: the forward one into the
      preceding norm's output or the dequant-GEMM's activation load, the inverse
      into the GEMM's epilogue, which removes two dispatches and two activation
@@ -335,6 +324,10 @@ row. What to build, in the order the evidence points:
   above; these are the figures (c) and the dispatch items below have to win
   back. Not measured: d32768, the RX 9060 XT, and the MX550's dense arm (the
   dense model does not fit its 2 GiB).
+
+  Coverage gap: `hadamard.comp`'s padding-workgroup guard is tested on the
+  narrow build only (`hadamard_vulkan_is_the_cpu_bits`); the wide build's would
+  need more than 268M elements.
 
 - **Fuse the gate/up and q/k/v linears of the trellis path.** They are separate
   because each has its own `suh` and `svh`; their forward rotations read the
@@ -1145,11 +1138,14 @@ what the fork has and infr does not, in slices.
     RMSNorm before `attn_*`/`ffn_*`, the gated activation before `ffn_down`)
     would remove them; not tried.
   - **`Op::Hadamard`'s kernels reserve the widest block's shared memory at every
-    block.** `hadamard.comp` and `hadamard_f32` each declare a
-    `HADAMARD_MAX_BLOCK` f32 array (16 KiB), where the Bonsai 2 files' block of
-    512 needs 2 KiB. Sizing the array per block (a specialization constant on
-    Vulkan, a function constant on Metal) would let more workgroups share a
-    compute unit, which may recover part of the decode loss above. Unmeasured.
+    block above 128.** `hadamard.comp` has a narrow build for blocks up to 128
+    (EXL3's) that holds only 128 floats; every wider block, the Bonsai 2 files'
+    512 among them, takes the build that declares a `HADAMARD_MAX_BLOCK` f32
+    array (16 KiB), where 512 needs 2 KiB. `hadamard_f32` (Metal) still declares
+    that array at every block. A build or array sized per block (a
+    specialization constant on Vulkan, a function constant on Metal) would let
+    more workgroups share a compute unit, which may recover part of the decode
+    loss above. Unmeasured.
   - **`gdn_v_grouped` regrouping is one `Op::CopyStrided` per key head per value
     head of a group** (`HadamardOps::forward_grouped`), so `nk·rep` ops per
     DeltaNet layer (48 on a 48-value-head, 16-key-head model). Not measured; a

@@ -36,6 +36,7 @@ gather_rows
 gelu_mul
 gelu_mul_fused
 hadamard
+hadamard_s128
 head_gate
 hyper_mix
 hyper_mix_gates

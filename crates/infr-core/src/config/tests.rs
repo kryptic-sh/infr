@@ -877,6 +877,10 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_PROBE_PIECES",
         "INFR_PROBE_ITERS",
         "INFR_PROBE_CHAIN",
+        "INFR_TUNING_SNAPSHOT_UPDATE",
+        "INFR_LOGITS_TAIL_N",
+        "INFR_MATH_HARD_OUT",
+        "INFR_BW_SCAN_MIB",
         "INFR_TEST_DEEPSEEK",
         "INFR_TEST_DEEPSEEK2",
         "INFR_TEST_DEEPSEEK_V32",
@@ -884,6 +888,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_TEST_LLAMA",
         "INFR_TEST_PAGER_TRACE",
         "INFR_TEST_QWEN2",
+        "INFR_TEST_PLAT_MEMORY_JOB_CHILD",
     ];
 
     let Some(crates) = repo_crates_dir() else {
@@ -948,6 +953,268 @@ fn scan_file_for_env_reads(path: &Path, out: &mut Vec<String>) {
             }
         }
     }
+}
+
+// ── Every environment variable the project reads is `INFR_`-prefixed ────────
+
+/// Names other tools own, read from the environment by the tree. Everything else the project
+/// reads starts with `INFR_` (AGENTS.md, "Environment variables, no exceptions"). Keep this to
+/// names the tree actually reads: `every_allowed_foreign_env_name_is_still_read` fails on an entry
+/// nothing reads.
+const FOREIGN_ENV_NAMES: &[&str] = &[
+    // The user's home, config and cache locations (`infr-plat/src/paths.rs`, `infr-hub`, the UMA
+    // probe) and the Hugging Face cache and token variables `infr-hub` honours.
+    "HOME",
+    "USERPROFILE",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "HF_HUB_CACHE",
+    "HUGGINGFACE_HUB_CACHE",
+    "HF_HOME",
+    "HF_TOKEN",
+    // Read by `infr-cli`: rayon's own pool-size variable, the terminal width, and the PATH it
+    // searches.
+    "RAYON_NUM_THREADS",
+    "COLUMNS",
+    "PATH",
+    // `CI` selects the tolerance gate's cache default (`tests/support/forced.rs`).
+    "CI",
+    // A Windows machine's CPU name, which `math_bench` records beside its numbers.
+    "PROCESSOR_IDENTIFIER",
+    // What cargo and rustc set for build scripts and tests, and the Vulkan SDK's location.
+    "RUSTC",
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "NUM_JOBS",
+    "OUT_DIR",
+    "CARGO_MANIFEST_DIR",
+    "CARGO_PKG_VERSION",
+    "CARGO_TARGET_TMPDIR",
+    "VULKAN_SDK",
+];
+
+/// Every literal name `text` reads from the process environment or, in a build script, hands
+/// to cargo.
+///
+/// A read is `env::var(`, `env::var_os(`, `env!(` or `option_env!(` followed, across any
+/// whitespace including a rustfmt line break, by a string literal or by an upper-case constant
+/// of the same file (`const NAME: &str = "…"`); and a build script's `cargo:rustc-env=NAME` or
+/// `cargo:rerun-if-env-changed=NAME`. Comments are blanked first: a whole-line `//` and a
+/// trailing one (a `//` inside a `"…"` literal on the same line is kept; a raw string or a
+/// `'"'` char literal that breaks the quote count can at worst blank the rest of that line).
+/// `env::vars()` iteration and a child process's `.env("NAME", …)` are not reads of the
+/// project's own environment and are not matched.
+///
+/// What it cannot see is a name that is not a literal: a variable (`env::var(var)`), a closure
+/// over a list of names, or a constant declared in another file. Those are skipped, not
+/// resolved.
+fn env_names_read(text: &str) -> Vec<String> {
+    fn is_name_char(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+    /// `s` without leading whitespace.
+    fn skip_ws(s: &str) -> &str {
+        s.trim_start()
+    }
+    fn name_prefix(s: &str) -> &str {
+        &s[..s.bytes().position(|b| !is_name_char(b)).unwrap_or(s.len())]
+    }
+    // Blank the comments, line by line, keeping the line breaks.
+    let mut code = String::with_capacity(text.len());
+    for line in text.lines() {
+        let bytes = line.as_bytes();
+        let (mut in_str, mut i) = (false, 0);
+        let mut end = line.len();
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' if in_str => i += 1,
+                b'"' => in_str = !in_str,
+                b'\'' if !in_str && bytes[i..].starts_with(b"'\"'") => i += 2,
+                b'/' if !in_str && bytes[i..].starts_with(b"//") => {
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        code.push_str(&line[..end]);
+        code.push('\n');
+    }
+
+    let mut out = Vec::new();
+    for needle in ["env::var(", "env::var_os(", "env!(", "option_env!("] {
+        for (at, _) in code.match_indices(needle) {
+            let arg = skip_ws(&code[at + needle.len()..]);
+            if let Some(lit) = arg.strip_prefix('"') {
+                out.push(lit.split('"').next().unwrap_or("").to_string());
+            } else if arg.starts_with(|c: char| c.is_ascii_uppercase()) {
+                let decl = format!("const {}: &str =", name_prefix(arg));
+                if let Some(decl_at) = code.find(&decl) {
+                    let value = skip_ws(&code[decl_at + decl.len()..]);
+                    if let Some(lit) = value.strip_prefix('"') {
+                        out.push(lit.split('"').next().unwrap_or("").to_string());
+                    }
+                }
+            }
+        }
+    }
+    for needle in ["cargo:rustc-env=", "cargo:rerun-if-env-changed="] {
+        for (at, _) in code.match_indices(needle) {
+            out.push(name_prefix(&code[at + needle.len()..]).to_string());
+        }
+    }
+    // Not an identifier (prose, or this scanner's own needle list): not a name.
+    out.retain(|n| !n.is_empty() && n.bytes().all(is_name_char));
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The names [`env_names_read`] finds that are neither `INFR_`-prefixed nor in
+/// [`FOREIGN_ENV_NAMES`].
+fn unprefixed_env_names(text: &str) -> Vec<String> {
+    let mut names = env_names_read(text);
+    names.retain(|n| !n.starts_with("INFR_") && !FOREIGN_ENV_NAMES.contains(&n.as_str()));
+    names
+}
+
+fn scan_trees_for_unprefixed_env_names(out: &mut Vec<String>) {
+    fn walk(dir: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                walk_file(&path, out);
+            }
+        }
+    }
+    fn walk_file(path: &Path, out: &mut Vec<String>) {
+        // This file names planted variables to prove the scanner, and its own reads are the
+        // tool-owned ones in the allow-list.
+        if path.ends_with("config/tests.rs") {
+            return;
+        }
+        if let Ok(text) = std::fs::read_to_string(path) {
+            out.extend(
+                unprefixed_env_names(&text)
+                    .into_iter()
+                    .map(|n| format!("{} {n}", path.display())),
+            );
+        }
+    }
+    let Some(crates) = repo_crates_dir() else {
+        return; // packaged/vendored build — no `crates/` to scan
+    };
+    for entry in std::fs::read_dir(&crates).expect("read crates/") {
+        let dir = entry.expect("crates/ entry").path();
+        walk(&dir.join("src"), out);
+        walk(&dir.join("tests"), out);
+        walk_file(&dir.join("build.rs"), out);
+    }
+}
+
+/// Every environment variable the project reads or sets for rustc starts with `INFR_`, a test
+/// knob, a probe, a bench and a build script included. Only [`FOREIGN_ENV_NAMES`] are exempt.
+/// This file is not scanned (see `walk_file`).
+#[test]
+fn every_env_name_the_project_owns_starts_with_infr() {
+    let mut offenders = Vec::new();
+    scan_trees_for_unprefixed_env_names(&mut offenders);
+    assert!(
+        offenders.is_empty(),
+        "these sites read an environment variable that does not start with INFR_ — rename it \
+         (AGENTS.md, \"Environment variables, no exceptions\"), or, for a name another tool \
+         owns, add it to FOREIGN_ENV_NAMES: {offenders:#?}"
+    );
+}
+
+/// The scanner's own contract: it flags each read form and ignores what is not a read, so the
+/// guard above cannot pass because it matched nothing.
+#[test]
+fn the_env_prefix_scanner_flags_each_read_form() {
+    let flagged = unprefixed_env_names(
+        r#"
+        let a = std::env::var("PLANTED_A");
+        let b = std::env::var_os("PLANTED_B");
+        let c = env!("PLANTED_C");
+        let d = option_env!("PLANTED_D");
+        const PLANTED_E_VAR: &str = "PLANTED_E";
+        let e = std::env::var(PLANTED_E_VAR);
+        emit!("cargo:rustc-env=PLANTED_F=1");
+        let g = std::env::var(
+            "PLANTED_G",
+        );
+        let h = ("http://example", std::env::var("PLANTED_H"));
+        emit!("cargo:rerun-if-env-changed=PLANTED_I");
+        "#,
+    );
+    assert_eq!(
+        flagged,
+        [
+            "PLANTED_A",
+            "PLANTED_B",
+            "PLANTED_C",
+            "PLANTED_D",
+            "PLANTED_E",
+            "PLANTED_F",
+            "PLANTED_G",
+            "PLANTED_H",
+            "PLANTED_I"
+        ]
+    );
+    let clean = unprefixed_env_names(
+        &r#"
+        // std::env::var("COMMENTED_OUT")
+        let trailing = 1; // std::env::var("COMMENTED_TRAILING")
+        let ok = std::env::var("@OK");
+        let tool = std::env::var_os("HOME");
+        let all = std::env::vars();
+        let dynamic = std::env::var(name);
+        cmd.env("CHILD_ONLY", "1");
+        emit!("cargo:rustc-env=@BUILT=1");
+        "#
+        // The prefix is spelled apart so the knob guards do not read these as real names.
+        .replace('@', "INFR_"),
+    );
+    assert!(clean.is_empty(), "{clean:?}");
+}
+
+/// A [`FOREIGN_ENV_NAMES`] entry nothing reads is a hole in the guard: drop it. This file is
+/// left out of the scan, since its allow-list and its planted samples name them without reading.
+#[test]
+fn every_allowed_foreign_env_name_is_still_read() {
+    let Some(crates) = repo_crates_dir() else {
+        return;
+    };
+    fn collect(path: &Path, out: &mut Vec<String>) {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+                collect(&entry.path(), out);
+            }
+        } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("config/tests.rs")
+        {
+            out.extend(env_names_read(
+                &std::fs::read_to_string(path).unwrap_or_default(),
+            ));
+        }
+    }
+    let mut read = Vec::new();
+    for entry in std::fs::read_dir(&crates).expect("read crates/") {
+        let dir = entry.expect("crates/ entry").path();
+        for sub in ["src", "tests", "build.rs"] {
+            collect(&dir.join(sub), &mut read);
+        }
+    }
+    let unread: Vec<&&str> = FOREIGN_ENV_NAMES
+        .iter()
+        .filter(|n| !read.iter().any(|r| r == **n))
+        .collect();
+    assert!(unread.is_empty(), "no longer read anywhere: {unread:?}");
 }
 
 // ── `--set` path validation ──────────────────────────────────────────────────

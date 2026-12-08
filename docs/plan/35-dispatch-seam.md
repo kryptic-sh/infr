@@ -195,11 +195,10 @@ without it.
   ignored GPU test with a tiny `submit.budget_ms` asserting more than one
   segment.
 - **S5: migrate the pattern A benches, one file per commit.** Drops
-  `decode_gemv_bw`'s integrated skip, renames the `BW_SCAN_MIB` and `N` knobs to
-  `INFR_*`, and deletes the interim helpers. Test: the S6 guard, which S5's
-  check depends on: S5's per-file check is that guard run with the migrated file
-  removed from its allow-list, so it can only run once S6 has landed (S5 and S6
-  land together, guard first).
+  `decode_gemv_bw`'s integrated skip and deletes the interim helpers. Test: the
+  S6 guard, which S5's check depends on: S5's per-file check is that guard run
+  with the migrated file removed from its allow-list, so it can only run once S6
+  has landed (S5 and S6 land together, guard first).
 - **S6: the source-scan guard test.** Delivers a test that fails when a bench
   file builds a raw `Recorder` and submits it outside the runner, with the
   deliberate probes allow-listed. Test: add a raw-recorder bench to a scratch
@@ -232,7 +231,6 @@ the one-way ratchet) should be settled first or alongside.
   test. D6 is already B222 (`what the bounded GPU waits did not verify`); its
   entry already lists the paths without a dropped-work check, so it is not
   duplicated.
-- The benchmark env knobs without `INFR_` are `B-ENV-PREFIX`; S5 renames them.
 
 ## Not determined
 

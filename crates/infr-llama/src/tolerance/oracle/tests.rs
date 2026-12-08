@@ -504,7 +504,7 @@ fn the_fingerprint_covers_every_crate_the_reference_can_run() {
     /// must not take a decision from them: the dtype tables it reads are in `infr-core`
     /// (`infr_core::tensor`), and the two reads that remain are in `docs/backlog.md`.
     const NOT_RUN: &[&str] = &["infr-vulkan", "infr-metal"];
-    let hashed: Vec<&str> = env!("REFCACHE_CODE_CRATES").split(',').collect();
+    let hashed: Vec<&str> = env!("INFR_REFCACHE_CODE_CRATES").split(',').collect();
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut reached = vec!["infr-llama".to_string()];
     let mut next = 0;

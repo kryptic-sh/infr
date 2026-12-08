@@ -1168,7 +1168,7 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
   seam) from what each guards, not a fixed 256 MiB each. The re-clamp keeps
   lowering the chunk when the requested context needs it, and `infr bench`'s
   `+16` stays (its untimed warmup turn runs through the same session).
-  office-infr takes it after Slice 15, before `B-ENV-PREFIX`. Constraints:
+  office-infr takes it after Slice 15. Constraints:
   - Never undercut today's margin on a large heap where it was measured
     necessary: no return of the gemma-4-31B mid-prefill failure the code's docs
     describe, re-checked with `INFR_VRAM_LIMIT`-tight runs.
@@ -1964,34 +1964,6 @@ baselines and each slice's before and after figures are in
   on the Raphael.
 - Intel Xe1 short turns and the MX550 `B17 tg128` remaining ~2%
   (`B-XE1-MX550-BEAT-LLAMA` Slice 17).
-
-### B-ENV-PREFIX — project environment variables read without `INFR_` (2026-12-07)
-
-`AGENTS.md` ("Environment variables, no exceptions") now requires `INFR_` on
-every variable the project reads. Found by grepping `crates/` for `env::var`,
-`env_usize`, `env!` and `option_env!` on `550012a6`; these break it today and
-are to be renamed outright (no alias, a `Breaking` entry where a user could set
-one), with every doc and script that names them:
-
-- `TUNING_SNAPSHOT_UPDATE` (regenerates the tuning snapshots; read in
-  `crates/infr-vulkan/src/tuning/tests.rs`, named in this backlog).
-- `REFCACHE_CODE_FINGERPRINT`, `REFCACHE_CODE_CRATES` (the tolerance reference
-  cache's build-time code fingerprint).
-- `N`, `MATH_HARD_OUT`, `BW_SCAN_MIB` (test and probe knobs). Still unprefixed:
-  `N` in `crates/infr-vulkan/tests/logits_tail.rs`, `MATH_HARD_OUT` in
-  `crates/infr-core/tests/math.rs`, `BW_SCAN_MIB` in
-  `crates/infr-vulkan/tests/bw_scan.rs`. The `PROBE_*` knobs of
-  `dispatch_budget_probe.rs` are already `INFR_PROBE_*`.
-
-The grep covers literal names only; a name built at run time would escape it.
-
-The benchmark seam ([plan 35](plan/35-dispatch-seam.md), S5) renames
-`BW_SCAN_MIB` and `N` with the bench files it migrates. The env-read guards
-(`manifest_matches_the_tree`, `no_infr_env_reads_outside_the_config_layer`) now
-scan `crates/*/tests` as well as `src`, but they match only `INFR_`-prefixed
-literals, so they did not catch these names and will not catch a new unprefixed
-one in a test or bench. That is the remaining gap: nothing enforces the prefix
-itself.
 
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 
@@ -16494,7 +16466,7 @@ B-TOL-REFCACHE-VULKAN-RESIDUE. The directory-model gap is out of reach (every
 gate model, synthetic ones included, is a GGUF file), and the emulated reference
 is report-only. Already recorded and not repeated: B-REFERENCE-CACHE (the canary
 recomputes one greedy run; external feature unification and a local `[patch]`
-escape the fingerprint), B-LLAMA-BUILD-ALWAYS-DIRTY and B-ENV-PREFIX.
+escape the fingerprint), and B-LLAMA-BUILD-ALWAYS-DIRTY.
 
 **Checked and sound (by reading):** key lines compared verbatim on read, token
 lists as length plus SHA-256, weights hashed as a chunked tree with the length;

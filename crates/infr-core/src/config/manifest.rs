@@ -534,6 +534,30 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "test/dev knob: the ignored Vulkan dispatch-budget probe's switch to chain its pieces with barriers (infr-vulkan/tests/dispatch_budget_probe.rs).",
     ),
     (
+        "INFR_TUNING_SNAPSHOT_UPDATE",
+        "test/dev knob: regenerates the checked-in tuning snapshots instead of asserting them (infr-vulkan/src/tuning/tests.rs).",
+    ),
+    (
+        "INFR_REFCACHE_CODE_FINGERPRINT",
+        "build-time, not a runtime knob: infr-llama/build.rs hashes the code the CPU reference runs and hands it to the tolerance reference cache's key through `option_env!` (infr-llama/src/tolerance/oracle.rs).",
+    ),
+    (
+        "INFR_REFCACHE_CODE_CRATES",
+        "build-time, not a runtime knob: the crates infr-llama/build.rs hashed into `INFR_REFCACHE_CODE_FINGERPRINT`, read with `env!` by the oracle's own test (infr-llama/src/tolerance/oracle/tests.rs).",
+    ),
+    (
+        "INFR_LOGITS_TAIL_N",
+        "test/dev knob: the vocabulary size of the ignored Vulkan logits-tail timing (infr-vulkan/tests/logits_tail.rs).",
+    ),
+    (
+        "INFR_MATH_HARD_OUT",
+        "test/dev knob: a file the ignored exhaustive math test appends its nearest-rounding-boundary inputs to (infr-core/tests/math.rs).",
+    ),
+    (
+        "INFR_BW_SCAN_MIB",
+        "test/dev knob: the source size in MiB of the ignored Vulkan bandwidth scan (infr-vulkan/tests/bw_scan.rs).",
+    ),
+    (
         "INFR_DIFFUSION_VISUAL",
         "CLI presentation only, NOT a Config field: it is `infr run --diffusion-visual`, \
          a plain clap flag whose `env =` fallback keeps the old spelling working. The literal that \

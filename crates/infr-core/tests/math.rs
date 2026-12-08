@@ -334,7 +334,7 @@ enum Expect {
 type Tally = (u64, u64, u64, Vec<String>, Vec<(f64, u32)>);
 
 /// Walk every binary32 input on every core, checking `f` against `reference`; print the counts,
-/// the time, and the inputs nearest a rounding boundary (appended to `$MATH_HARD_OUT` as
+/// the time, and the inputs nearest a rounding boundary (appended to `$INFR_MATH_HARD_OUT` as
 /// known-answer candidates when that is set). Fails on any wrong or undecided result.
 fn exhaustive(name: &str, f: Unary, reference: fn(f32) -> Expect) {
     let t0 = Instant::now();
@@ -437,7 +437,7 @@ fn exhaustive(name: &str, f: Unary, reference: fn(f32) -> Expect) {
     for (d, b) in &hardest {
         println!("  hard: {name} {b:08x}  relative distance {d:.3e}");
     }
-    if let Ok(path) = std::env::var("MATH_HARD_OUT") {
+    if let Ok(path) = std::env::var("INFR_MATH_HARD_OUT") {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
             .create(true)

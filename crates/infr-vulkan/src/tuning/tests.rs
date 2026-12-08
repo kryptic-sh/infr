@@ -1054,11 +1054,11 @@ fn fold_count_raises_splits_for_shrunken_grid() {
 
 /// Each fixture's resolved set (rendered as unpadded TOML under the default config) matches its
 /// checked-in snapshot. A table change that moves a value on hardware it does not name fails
-/// here. Regenerate with `TUNING_SNAPSHOT_UPDATE=1` and review the diff.
+/// here. Regenerate with `INFR_TUNING_SNAPSHOT_UPDATE=1` and review the diff.
 #[test]
 fn fixture_snapshots() {
     let dir = tuning_dir().join("snapshots");
-    let update = std::env::var_os("TUNING_SNAPSHOT_UPDATE").is_some();
+    let update = std::env::var_os("INFR_TUNING_SNAPSHOT_UPDATE").is_some();
     let mut failed = Vec::new();
     for (id, _) in fixtures() {
         let got = resolve_fixture(&id, &Config::default())

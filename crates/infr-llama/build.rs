@@ -42,10 +42,10 @@ fn main() {
     // An empty value is "no fingerprint": a build without its sibling sources (a published crate)
     // has nothing to hash, and the cache refuses to run on it.
     let fingerprint = fingerprint().unwrap_or_default();
-    println!("cargo:rustc-env=REFCACHE_CODE_FINGERPRINT={fingerprint}");
+    println!("cargo:rustc-env=INFR_REFCACHE_CODE_FINGERPRINT={fingerprint}");
     // For the test that holds this list to the crates infr-llama actually depends on.
     println!(
-        "cargo:rustc-env=REFCACHE_CODE_CRATES={}",
+        "cargo:rustc-env=INFR_REFCACHE_CODE_CRATES={}",
         REFERENCE_CRATES.join(",")
     );
 }

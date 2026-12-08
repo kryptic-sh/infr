@@ -731,14 +731,14 @@ What still binds:
 ```sh
 python -m venv .venv && .venv/bin/pip install mpmath   # never the system Python
 .venv/bin/python -I scripts/gen_math_kat.py tables
-MATH_HARD_OUT=hard.txt cargo test -p infr-core --release --test math -- --ignored exhaustive
+INFR_MATH_HARD_OUT=hard.txt cargo test -p infr-core --release --test math -- --ignored exhaustive
 .venv/bin/python -I scripts/gen_math_kat.py kat --hard hard.txt
 ```
 
 `tables` must reproduce `tables.rs` byte for byte; a difference means the script
 or mpmath changed and has to be explained before it is committed. `kat` takes
-candidate hard cases from the exhaustive run (`MATH_HARD_OUT`) and from its own
-random scan, and mpmath decides which are hardest. Each expected value is
+candidate hard cases from the exhaustive run (`INFR_MATH_HARD_OUT`) and from its
+own random scan, and mpmath decides which are hardest. Each expected value is
 decided robustly: an exact rational result (only `powf` has them, such as
 `11^7`) is rounded with integer arithmetic, and any other value is re-evaluated
 at rising precision until it lies clearly on one side of every rounding boundary

@@ -90,7 +90,7 @@ fn softcap_matches_host() {
 #[ignore = "requires a Vulkan GPU (perf micro-bench)"]
 fn logits_tail_time() {
     let be = VulkanBackend::new().unwrap();
-    let n: usize = std::env::var("N")
+    let n: usize = std::env::var("INFR_LOGITS_TAIL_N")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(262144);

@@ -127,6 +127,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_gguf::nbytes` panics with a message naming it, and no per-row path takes
   it. `infr_gguf::Gguf` has a new public accessor `exl3_weights()` and a new
   public type `infr_gguf::Exl3Weight`.
+- **Four contributor knobs gained the `INFR_` prefix** that every variable the
+  project reads now carries (a guard in `infr-core`'s config tests enforces it):
+  `TUNING_SNAPSHOT_UPDATE` is `INFR_TUNING_SNAPSHOT_UPDATE` (regenerates the
+  tuning snapshots), `BW_SCAN_MIB` is `INFR_BW_SCAN_MIB` (the `bw_scan` test's
+  source size), `MATH_HARD_OUT` is `INFR_MATH_HARD_OUT` (the exhaustive math
+  test's hard-case file) and `N` is `INFR_LOGITS_TAIL_N` (the `logits_tail`
+  timing's vocabulary size). No alias: the old names are ignored. They only
+  affect `cargo test` runs; the build-time `REFCACHE_CODE_FINGERPRINT` and
+  `REFCACHE_CODE_CRATES`, which `infr-llama/build.rs` sets itself, became
+  `INFR_REFCACHE_CODE_FINGERPRINT` and `INFR_REFCACHE_CODE_CRATES` and are not
+  user-settable.
 
 ### Added
 

@@ -60,7 +60,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// The code fingerprint `build.rs` computed for this build, or `None` when it had no sources to
 /// hash.
 pub fn fingerprint() -> Option<&'static str> {
-    option_env!("REFCACHE_CODE_FINGERPRINT").filter(|f| !f.is_empty())
+    option_env!("INFR_REFCACHE_CODE_FINGERPRINT").filter(|f| !f.is_empty())
 }
 
 /// What a cache does on a lookup.

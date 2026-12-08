@@ -9,7 +9,6 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, CREATE_NO_WINDOW};
 
-const CHILD_MODE: &str = "TEST_INFR_PLAT_MEMORY_JOB_CHILD";
 const LIMIT: usize = 256 << 20;
 const ALLOCATION: usize = 16 << 20;
 
@@ -30,7 +29,7 @@ fn job_limit_tracks_retained_commit() {
 }
 
 fn run_in_child(test: &str, flags: JOB_OBJECT_LIMIT) {
-    if std::env::var(CHILD_MODE).as_deref() == Ok(test) {
+    if std::env::var("INFR_TEST_PLAT_MEMORY_JOB_CHILD").as_deref() == Ok(test) {
         // SAFETY: no attributes or name pointers; the returned owned handle is transferred
         // exactly once to OwnedHandle and kept alive while the job is configured and queried.
         let job = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.unwrap();
@@ -89,7 +88,7 @@ fn run_in_child(test: &str, flags: JOB_OBJECT_LIMIT) {
             "--nocapture",
             "--test-threads=1",
         ])
-        .env(CHILD_MODE, test)
+        .env("INFR_TEST_PLAT_MEMORY_JOB_CHILD", test)
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
         .unwrap();

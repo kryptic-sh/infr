@@ -5,18 +5,18 @@
 //! (`native_mmv_mrow` / `narrow`, 177-189 GB/s in-model) is measured against; the gap between the
 //! two is what a staging rewrite could win, and a small gap means decode is already at the wall.
 //!
-//! The source buffer is `BW_SCAN_MIB` MiB ([`DEFAULT_MIB`] when unset), held once on the host
+//! The source buffer is `INFR_BW_SCAN_MIB` MiB ([`DEFAULT_MIB`] when unset), held once on the host
 //! and once on the device. The published figures were taken at 2048, which is past every cache
 //! level; a smaller buffer still streams, but check the size printed beside a number before
 //! comparing it with those.
 //!
-//! Run: `BW_SCAN_MIB=2048 cargo test -p infr-vulkan --release --test bw_scan -- --ignored
+//! Run: `INFR_BW_SCAN_MIB=2048 cargo test -p infr-vulkan --release --test bw_scan -- --ignored
 //! --nocapture`
 use infr_core::backend::{Backend, BufferUsage};
 use infr_vulkan::VulkanBackend;
 use std::time::Instant;
 
-/// Source size when `BW_SCAN_MIB` is unset: small enough to run beside other work on a shared
+/// Source size when `INFR_BW_SCAN_MIB` is unset: small enough to run beside other work on a shared
 /// machine and on an integrated GPU, whose device memory is host memory.
 const DEFAULT_MIB: usize = 256;
 
@@ -27,12 +27,14 @@ fn bw_scan() {
         eprintln!("skip: no Vulkan device");
         return;
     };
-    let mib = match std::env::var("BW_SCAN_MIB") {
+    let mib = match std::env::var("INFR_BW_SCAN_MIB") {
         Ok(s) => s
             .parse::<usize>()
             .ok()
             .filter(|&m| m > 0)
-            .unwrap_or_else(|| panic!("BW_SCAN_MIB: expected a size in MiB above 0 (got {s:?})")),
+            .unwrap_or_else(|| {
+                panic!("INFR_BW_SCAN_MIB: expected a size in MiB above 0 (got {s:?})")
+            }),
         Err(_) => DEFAULT_MIB,
     };
     let bytes = mib << 20;

@@ -325,7 +325,7 @@ numbers line up on one card. Each test ran 3 times
 (`cargo test -p infr-vulkan --release --locked --test <t> -- <flags>`, with
 `INFR_DEV=Vulkan0`):
 
-1. `BW_SCAN_MIB=2048 … --test bw_scan -- --ignored --nocapture`
+1. `INFR_BW_SCAN_MIB=2048 … --test bw_scan -- --ignored --nocapture`
 2. `--test gemm_bench -- --include-ignored --nocapture --test-threads=1`
 3. `--test decode_gemv_bw -- --ignored --nocapture`
 4. `--test float_gemv_bw -- --ignored --nocapture`

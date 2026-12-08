@@ -10084,7 +10084,7 @@ a hot path
   `bandwidth_probe` needs a separate small-workload/upload-cache design;
   `interconnect_probe` remains blocked by B69. Do not run these unchanged on a
   small Windows iGPU. The selected bounded command is in
-  [windows.md](windows.md#bounded-igpu-benchmarks-2026-10-09).
+  [setup.md](setup.md#bounded-igpu-benchmarks-2026-10-09).
 - **Benchmark hardware coverage remains limited.** The bounded Windows run did
   not exercise discrete profiles, direct cooperative-matrix kernels,
   shared-memory-ineligible K-tile/DeltaNet variants, Linux GPUs or other
@@ -10145,7 +10145,8 @@ Coverage gaps, stated plainly:
   GPU suite was deliberately not run because its dGPU-sized probes can exceed
   the iGPU watchdog; selected parity suites do not cover every tile variant.
   Decode results were mixed, so no decode improvement is established. See
-  [windows.md](windows.md#packed-q4_k-follow-up-2026-10-08) for measurements.
+  [the device page](perf/devices/raphael-amdwin-ddr5-6000-64gb.md#packed-q4_k-follow-up-2026-10-08)
+  for measurements.
 - **Windows memory-budget scope.** `mem::windows_job::probe` queries the
   immediate job; tighter ancestor jobs remain unaccounted for. Nested-job
   budgeting needs a separate design and regression test. Whether host budgeting
@@ -13798,7 +13799,7 @@ The integrated-GPU half is done: `cpu_backend`'s `resident_room` /
 `need_resident_room!` skip a test that would hold a multi-GB model on a
 unified-memory device unless `UNIFIED_RESIDENT_FACTOR` times the GGUF size plus
 the margin `unified_host_margin` gives (`tests/support/hostroom.rs`) is
-available (`docs/windows.md` has the rule).
+available (`docs/setup.md` has the rule).
 
 **The discrete-GPU cause was measured and fixed (2026-11-16).** A resident load
 on `Vulkan0` kept every mapped page the upload read in the process working set

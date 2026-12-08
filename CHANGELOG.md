@@ -5928,7 +5928,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Alternating cached Qwen3-0.6B benchmarks improved prefill on the Windows AMD
   RDNA2 iGPU; decode results were mixed. Bound-buffer, resident-BDA and paged
   reload parity are covered in `nc_gemm_parity`; measurements and scope are in
-  [the Windows guide](docs/windows.md#packed-q4_k-follow-up-2026-10-08).
+  [the Windows iGPU measurements](docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md#packed-q4_k-follow-up-2026-10-08).
 
 - **On Windows, `-t` defaults to one thread per physical core.** It defaulted to
   every logical processor, so with SMT the CPU backend's spin pool put two

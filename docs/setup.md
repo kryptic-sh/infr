@@ -1,17 +1,88 @@
-# Developing infr on Windows
+# Setting up infr on Linux, macOS and Windows
 
-infr builds, tests and runs natively on Windows (x86_64, MSVC toolchain), on the
-same Vulkan backend as Linux. This page gets a fresh machine from nothing to a
-green `cargo test` and a model generating on the GPU, and lists the places where
-Windows genuinely behaves differently.
+infr builds, tests and runs natively on Linux, macOS (Apple Silicon) and Windows
+(x86_64, MSVC toolchain). This page gets a fresh machine from nothing to a green
+`cargo test` and a model generating, and lists the places where the platforms
+genuinely behave differently. Linux and Windows run the Vulkan backend; macOS
+runs the native Metal backend ([backends/metal.md](backends/metal.md)); every
+platform has the CPU reference backend.
 
-Verified on Windows 11 with an AMD RX 7900 XTX and the Ryzen iGPU beside it, on
-the AMD proprietary (Adrenalin) Vulkan driver. CI builds, lints and unit-tests
-on `windows-2025` and runs one end-to-end CPU generation there
+What has been verified where:
+
+- **Windows:** Windows 11 with an AMD RX 7900 XTX and the Ryzen iGPU beside it,
+  on the AMD proprietary (Adrenalin) Vulkan driver.
+- **Linux:** the device pages under [perf/devices/](perf/devices/) record AMD
+  (Mesa RADV) and Intel (Mesa ANV) GPUs on Linux.
+- **macOS:** the `macos-15` CI runner builds the workspace and runs
+  `cargo test -p infr-metal`; [backends/metal.md](backends/metal.md) records
+  measurements from an M3 Pro. A comment in `.github/workflows/ci.yml` says no
+  one on the project has a Metal device, so how those numbers were taken is
+  unverified here.
+
+CI builds, lints and unit-tests on `ubuntu-26.04`, `macos-15` and `windows-2025`
+and runs one end-to-end CPU generation on Windows
 ([testing/ci-matrix.md](testing/ci-matrix.md)); CI has no GPU, so the Vulkan
-path on Windows is verified only on developer machines.
+path is verified only on developer machines.
 
 ## Prerequisites
+
+### All platforms
+
+- **Rust, stable, 1.98 or newer.** `rust-toolchain.toml` selects `stable` with
+  `clippy` and `rustfmt`; the workspace's `rust-version` is 1.98.
+- **`glslc`** (shaderc), which `crates/infr-vulkan/build.rs` runs on every
+  compute shader to produce SPIR-V at build time. There is no prebuilt fallback,
+  so it is a build requirement on every platform, macOS included, because
+  `infr-vulkan` is a dependency of `infr-cli` and `infr-llama` on all of them.
+  Use a current Vulkan SDK or shaderc 2026 or newer: shaderc 2026.1, 2026.3 and
+  2026.4 are known to build every shader, while 2023.8 (Ubuntu 24.04's package)
+  is known not to. The build runs the `glslc` on `PATH`, else `$VULKAN_SDK/Bin`
+  (or `bin`); if a shader fails to compile it stops with one message naming the
+  shader, the `glslc` and its version.
+- **A GPU driver**, at runtime only. `ash` loads Vulkan at runtime, so no Vulkan
+  library is needed to build (comment in `.github/workflows/ci.yml`).
+  `--dev cpu` needs no GPU at all.
+- Optional: Node.js for `npx prettier` (the markdown docs and changelog) and
+  `cargo-nextest` (`cargo install cargo-nextest --locked`), the runner CI uses.
+
+### Linux
+
+- **`glslc`:** CI installs it with `apt-get install glslc` on `ubuntu-26.04`,
+  which carries shaderc 2026.1 (`.github/actions/install-glslc`). Ubuntu 24.04's
+  package is shaderc 2023.8, which cannot compile the shaders. On a distribution
+  whose package is older than 2026, install the LunarG Vulkan SDK instead
+  ([vulkan.lunarg.com/sdk/home](https://vulkan.lunarg.com/sdk/home), the link
+  the build script's error message gives) and set `VULKAN_SDK`, or put a newer
+  `glslc` earlier on `PATH`.
+- **A Vulkan driver:** Mesa RADV (AMD) and Mesa ANV (Intel) are the ones the
+  device pages under [perf/devices/](perf/devices/) were measured on; the tuning
+  table's Mesa rows name Mesa 26.3.1, and earlier entries were measured on Mesa
+  25.3.5. Check the install with `vulkaninfo --summary`.
+- **Unverified:** the tree states no minimum Mesa version for a given feature
+  (the one mention, in [perf/vulkan-review.md](perf/vulkan-review.md), calls
+  Mesa 24.2 "this project's minimum Mesa" without a source), no distribution
+  package names for the Vulkan driver or `vulkaninfo`, and no C compiler or
+  linker requirement for Linux. Cooperative-matrix and int8 features appear in
+  the startup banner (`f16cm / bf16cm / f8cm / i8cm`) when the driver offers
+  them; the kernels fall back otherwise ([perf/playbook.md](perf/playbook.md)).
+
+### macOS
+
+- **`glslc`:** CI installs it with `brew install shaderc`
+  (`.github/actions/install-glslc`). The Vulkan backend is compiled on macOS
+  even though the GPU backend you run there is Metal.
+- **Metal needs no shader compiler at build time:** `infr-metal` embeds its MSL
+  sources with `include_str!` and compiles them at runtime through
+  `newLibraryWithSource:` (`crates/infr-metal/src/shaders.rs`).
+- **An Apple toolchain** is needed for the C/C++ dependencies (`ring`,
+  `esaxx-rs`; [testing/ci-matrix.md](testing/ci-matrix.md)). That Xcode command
+  line tools are the way to get it is not stated in the tree and is unverified.
+- **Apple Silicon:** CI covers `aarch64-apple-darwin` only;
+  `x86_64-apple-darwin` is not built or tested (`docs/testing/ci-matrix.md`,
+  backlog B196). The Metal backend needs a real Metal device. macOS with
+  MoltenVK as a Vulkan driver is unverified.
+
+### Windows
 
 | Tool                            | Why                                                        | Install                                                      |
 | ------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------ |
@@ -31,14 +102,28 @@ at build time and there is no prebuilt fallback. At runtime infr needs nothing
 beyond the GPU driver. The SDK installer sets `VULKAN_SDK` and adds its `Bin` to
 the system `PATH`, but only shells started **after** the install see that; the
 build script falls back to `%VULKAN_SDK%\Bin\glslc.exe` when `glslc` is not on
-`PATH`, so an old shell still builds. Check the install with:
+`PATH`, so an old shell still builds.
 
-```powershell
-glslc --version          # shaderc — 2026.1 or newer is known to work; 2023.8 is known not to
-vulkaninfo --summary     # lists the GPUs the driver exposes to Vulkan
+### Check the install
+
+```bash
+glslc --version          # shaderc: see the known-good and known-bad releases above
+vulkaninfo --summary     # lists the GPUs the driver exposes to Vulkan (Linux, Windows)
 ```
 
 ## Build and run
+
+On Linux and macOS:
+
+```bash
+git clone https://github.com/kryptic-sh/infr
+cd infr
+cargo build --release -p infr-cli
+./target/release/infr devices
+./target/release/infr run unsloth/Qwen3-0.6B-GGUF:Q4_K_M "What is the capital of France?"
+```
+
+On Windows:
 
 ```powershell
 git clone https://github.com/kryptic-sh/infr
@@ -53,15 +138,19 @@ spread across all cores. Later builds recompile shaders only when something
 under `crates/infr-vulkan/shaders/` changes.
 
 Models are cached where `huggingface_hub` and llama.cpp put them:
-`%USERPROFILE%\.cache\huggingface\hub`, unless `HF_HUB_CACHE`, `HF_HOME` or
-`XDG_CACHE_HOME` says otherwise. It is not `%LOCALAPPDATA%` — see the
-`Store::discover` doc comment for why.
+`~/.cache/huggingface/hub` (on Windows `%USERPROFILE%\.cache\huggingface\hub`),
+unless `HF_HUB_CACHE`, `HF_HOME` or `XDG_CACHE_HOME` says otherwise. It is not
+`%LOCALAPPDATA%` — see the `Store::discover` doc comment for why. The lookup
+order is in `infr_hub::Store::discover` (`crates/infr-hub/src/store.rs`).
 
 ## Picking a GPU
 
 `infr devices` lists every Vulkan GPU with the index `--dev` takes. With no
 `--dev` infr binds the first **discrete** GPU; on a desktop with an APU that is
-the add-in card, not the integrated graphics. To use the iGPU:
+the add-in card, not the integrated graphics. On macOS the GPU is `--dev metal`
+(or `INFR_DEV=metal`); the CLI accepts `VulkanN`, `metal` and `cpu`
+(`crates/infr-cli/src/main.rs`). To use the iGPU (Windows shown; on Linux and
+macOS set the variable with `export INFR_DEV=Vulkan1`):
 
 ```powershell
 infr devices
@@ -91,9 +180,9 @@ watchdog — on Windows that is TDR, which resets the GPU after about two second
 of work in one submit. The startup banner says both.
 [backends/igpu.md](backends/igpu.md) has the details.
 
-**AMD proprietary driver:** it advertises cooperative-matrix support on every
-AMD GPU, but only RDNA3 and newer have the hardware, so infr refuses it on older
-parts (an RDNA2 iGPU, for instance) and logs a warning saying so. The
+**AMD proprietary driver (Windows):** it advertises cooperative-matrix support
+on every AMD GPU, but only RDNA3 and newer have the hardware, so infr refuses it
+on older parts (an RDNA2 iGPU, for instance) and logs a warning saying so. The
 non-coopmat kernels run instead; the warning is expected. The same driver
 truncates f32→f16 conversions on RDNA2 unless a shader asks otherwise. infr
 checks this with a known-answer dispatch when it opens a device and, where the
@@ -103,17 +192,21 @@ compute shared memory where Mesa RADV reports 64 KB on the same hardware.
 
 ## Tests
 
-```powershell
+```bash
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo test --workspace            # or: cargo nextest run --workspace
 ```
 
+The same commands run on every platform. On macOS the Metal parity suite is
+`cargo test -p infr-metal --locked -- --include-ignored --nocapture`; its tests
+are `#[ignore]`d and need a real Metal device (`test-macos` in CI).
+
 The model-gated tests find their GGUFs through the same cache lookup as `infr`,
 so they run wherever the model is already downloaded and print `skip:` where it
 is not. The GPU tests are `#[ignore]`d (CI has no GPU) and run on the default
 device; `INFR_DEV` points `infr-vulkan`'s tests and `infr-llama`'s `cpu_backend`
-suite at another:
+suite at another (PowerShell shown; use `export` elsewhere):
 
 ```powershell
 $env:INFR_DEV = "Vulkan1"
@@ -136,6 +229,14 @@ run. `gpu_seam_paged_moe_matches_resident_and_cpu` skips only its resident leg
 and still holds the paged run to the CPU reference. On a discrete GPU every one
 of them runs.
 
+On a small iGPU, do **not** enable the whole ignored suite. `bandwidth_probe`
+retains large allocations, `decode_gemv_bw` skips an integrated device (its
+cache-busting workloads go in one submit of every rep), and `interconnect_probe`
+uses POSIX-only cross-process sharing (backlog B69). Name the binaries to run
+instead.
+
+### Windows memory accounting
+
 On a discrete GPU the mapped pages a resident upload read are released from the
 working set after each weight's upload (`paging.release_uploaded`), so they sit
 on the standby list and count as available; before that they stayed in the
@@ -143,12 +244,6 @@ working set, counted as in use, for as long as the model was loaded. A test with
 a CPU leg still holds the whole file there, because the CPU backend reads its
 weights through the mapping. The process's `Private Bytes` (commit) stays near
 the model's size either way without being resident; see backlog B194.
-
-On a small iGPU, do **not** enable the whole ignored suite. `bandwidth_probe`
-retains large allocations, `decode_gemv_bw` skips an integrated device (its
-cache-busting workloads go in one submit of every rep), and `interconnect_probe`
-uses POSIX-only cross-process sharing (backlog B69). Name the binaries to run
-instead.
 
 ### Bounded iGPU benchmarks (2026-10-09)
 
@@ -187,14 +282,42 @@ device that excludes direct cooperative-matrix GEMMs, non-FA attention, DeltaNet
 variants and the `w128` K-tile. Those paths, discrete-device execution and other
 vendors remain unverified by this Windows run.
 
-For memory-constrained local workspace checks, use
+On Windows, for memory-constrained local workspace checks, use
 `cargo nextest run --workspace --locked --offline --test-threads=1` and
 `cargo test --workspace --locked --offline -- --test-threads=1`.
 Default-parallel nextest exhausted Windows commit capacity during validation;
 serial runs passed the whole workspace without changing assertions or the page
 file.
 
-## Where Windows differs
+## Where the platforms differ
+
+### Everywhere
+
+- **Built for this CPU, on x86_64 Linux and Windows only.** `.cargo/config.toml`
+  sets `target-cpu=native` for `x86_64-unknown-linux-gnu` and
+  `x86_64-pc-windows-msvc`, so the CPU backend uses the machine's AVX2/AVX-512,
+  and deliberately not for `aarch64-apple-darwin` (the comment there says native
+  macOS builds give it up, to keep Linux to Apple cross-lints clean). A binary
+  built for those targets will not run on an older CPU; build on the machine
+  that runs it.
+- **CPU threads.** With no `-t`, infr runs one thread per physical core on
+  Windows only: `infr_plat::cpu::physical_cores` returns `None` off Windows
+  (`crates/infr-plat/src/cpu.rs`, the `not(windows)` `imp`), and
+  `default_thread_count` in `crates/infr-cli/src/main.rs` then leaves rayon's
+  default, every logical processor. Whether one per physical core would also win
+  on Linux is unmeasured (backlog B76). `-t N` or `RAYON_NUM_THREADS` overrides
+  it.
+
+### Linux and macOS
+
+- **Ctrl-C** is `SIGINT` on Unix (`crates/infr-cli/src/main.rs`); the Windows
+  entry below describes the same behaviour through a console handler.
+- **Metal on macOS** replaces Vulkan as the GPU backend, with its own shader
+  path (above) and `--dev metal`.
+- **Unverified:** whether multi-GPU sharing across processes (`p2p.rs`,
+  `tp_sem.rs`, POSIX file descriptors) works on macOS.
+
+### Windows
 
 - **Ctrl-C** goes through a console control handler instead of `SIGINT`, with
   the same effect: the first press stops at the next submit boundary, drains the
@@ -209,16 +332,11 @@ file.
   the details.
 - **Multi-GPU sharing across processes** (`p2p.rs`, `tp_sem.rs`) exports POSIX
   file descriptors and is unavailable on Windows — see backlog B69.
-- **Built for this CPU.** `.cargo/config.toml` sets `target-cpu=native` for
-  x86_64 Windows as it does for Linux, so the CPU backend uses this machine's
-  AVX2/AVX-512; the Ryzen 9 9950X3D figures for Qwen3-0.6B on `--dev cpu` are in
-  `perf/cpu.md`. The binary will not run on an older CPU; build on the machine
-  that runs it.
-- **CPU threads.** With no `-t`, infr runs one thread per physical core rather
-  than per logical processor: the CPU backend's spin pool loses badly when two
-  workers share a core's hyperthreads (about half the decode speed on the
-  9950X3D). `-t N` or `RAYON_NUM_THREADS` overrides it. Other platforms still
-  default to every logical processor (backlog B76).
+- **`target-cpu=native` figures.** The Ryzen 9 9950X3D figures for Qwen3-0.6B on
+  `--dev cpu` are in `perf/cpu.md`.
+- **Physical-core thread default.** The CPU backend's spin pool loses badly when
+  two workers share a core's hyperthreads (about half the decode speed on the
+  9950X3D), which is why Windows takes one thread per physical core.
 - **CPU golden hashes.** Every `cpu_golden_*` case has one hash for every
   platform: the CPU backend's transcendental functions are `infr_core::math`'s
   (correctly rounded), not the C runtime's, so Windows and Linux compute the
@@ -226,82 +344,37 @@ file.
   `INFR_BLESS=1` on both platforms when a golden legitimately moves, and expect
   the same value.
 
-## Small-model iGPU baseline (2026-10-08)
-
-Measured headlessly on `Vulkan1`, the Ryzen RDNA2 iGPU with AMD's proprietary
-Windows driver, using the cached `unsloth/Qwen3-0.6B-GGUF:Q4_K_M` model. The
-infr baseline was `af2355a`, built with Rust 1.98.1; the comparison used
-llama.cpp's `b11491` Windows Vulkan release. These are baseline measurements,
-not an optimization result.
-
-Both tools used `-r 3`, depth zero and f16 KV. infr used `--ctx 2048` and its
-default `ubatch=128`, `submit_cap=128`; llama-bench used `-ub 128 -fa on`. Each
-leg ran infr prefill/decode, then llama-bench prefill/decode, serially on the
-same iGPU. Prefill used `-p 128 -n 0`; decode used `-p 0 -n 64`.
-
-Moved to
-[`perf/devices/raphael-amdwin-ddr5-6000-64gb.md`](perf/devices/raphael-amdwin-ddr5-6000-64gb.md).
-
-A separate `INFR_PROF_OPS=1` prefill run attributed 61.16% of device time to
-`native_gemm_mmq_q4k_streamed`, 14.48% to `native_gemm_mmq_q6k_streamed`, and
-17.67% to `attn_nc_fa_hd128`. The packed-Q4_K follow-up below targets the
-largest measured cost; backlog B77 records remaining coverage gaps.
-
-After matching CI's Rust 1.99 toolchain, workspace formatting, Clippy, tests
-with `INFR_DEV=Vulkan1 --test-threads 1`, the release CLI build, and the
-Apple-target cross-lint passed. The explicitly enabled GPU suites
-`nc_gemm_parity`, `pager_mmq_parity`, and `mmq_wide_bn_determinism` also passed
-on the iGPU. Cached Qwen3-0.6B, Gemma-3-1B, and Qwen3.5-0.8B Q4_K_M models
-answered the capital-of-France smoke prompt correctly. This does not cover the
-entire ignored GPU suite or other GPU vendors.
-
-## Packed Q4_K follow-up (2026-10-08)
-
-The `native_gemm_mmq_q4k.comp` packed-word unpack change in `67c31e9` was
-compared with baseline `7c79a95`, both built with Rust 1.99.0 and the same
-shader compiler. Runs were headless and serial on `Vulkan1`, the AMD RDNA2
-integrated GPU, using the cached Qwen3-0.6B Q4_K_M GGUF pathname. No model was
-downloaded. Profiling was disabled.
-
-Each leg ran prefill then decode, alternating baseline and candidate. Both used
-`--ctx 2048 -u 128 -d 0 -r 3`, f16 KV and the unchanged submit cap. Prefill used
-`-p 128 -n 0`; decode used `-p 0 -n 64`. Values below are the benchmark's
-printed throughput and repetition range, in tok/s.
-
-| Leg         | Prefill | Prefill range | Decode | Decode range |
-| ----------- | ------- | ------------- | ------ | ------------ |
-| Baseline 1  | 354.3   | 353.6–354.8   | 53.7   | 53.6–53.8    |
-| Candidate 1 | 362.3   | 361.9–362.9   | 54.0   | 53.7–54.4    |
-| Baseline 2  | 356.9   | 355.1–357.9   | 54.0   | 53.6–54.2    |
-| Candidate 2 | 362.7   | 361.9–363.6   | 53.4   | 53.3–53.5    |
-
-Prefill improved in both comparisons; decode results were mixed. This is not a
-cross-model or cross-driver performance claim. The optimization changes only
-packed quant reads, not scales, accumulation order, tile sizes or watchdog
-budgets.
-
-`nc_gemm_parity` now compares bound SSBO, offset resident-BDA and paged Q4_K
-weights after actual eviction/reload against every output bit of a host-checked
-dense result. The selected `nc_gemm_parity`, `pager_mmq_parity`,
-`weight_addr_parity` and `mmq_wide_bn_determinism` suites passed serially on the
-iGPU, as did the workspace gate, workspace tests/doctests and warning-denied
-intra-doc-link build. The full ignored GPU suite and other vendors were not run;
-see backlog B77.
-
-The Windows Job Object headroom tests also passed under native AddressSanitizer
-using the installed nightly toolchain and MSVC ASan runtime. Application
-Verifier could not run without elevation; ASan is not equivalent coverage of
-Win32 API contracts.
-
 ## Troubleshooting
 
-- **`cannot run glslc`** — the Vulkan SDK is missing, or neither `PATH` nor
-  `VULKAN_SDK` reaches it. Open a new shell after installing the SDK.
+### All platforms
+
+- **`cannot run glslc`** — `glslc` is missing, or neither `PATH` nor
+  `VULKAN_SDK` reaches it. Install it as in Prerequisites; on Windows open a new
+  shell after installing the SDK.
 - **`glslc failed to compile shaders/...`** — the message names the shader, the
   `glslc` that ran and its version, and what `glslc` printed. A diagnostic
   usually means a shaderc too old for the shaders; install a current Vulkan SDK,
   or put a newer `glslc` earlier on `PATH`. If it printed nothing, the `glslc`
   install itself is broken.
+- **No Vulkan devices** — `vulkaninfo --summary` shows what the driver exposes;
+  if it lists nothing, the driver install is the problem, not infr. (On macOS
+  the GPU is Metal, not Vulkan: use `--dev metal`.)
+
+### Linux
+
+- **`glslc failed to compile` on Ubuntu 24.04** — its `glslc` package is shaderc
+  2023.8, known not to build the shaders. Use a current Vulkan SDK or Ubuntu
+  26.04's package.
+- Other Linux-specific failures are not recorded in the tree.
+
+### macOS
+
+- **`cannot run glslc`** even though only Metal will run — the Vulkan backend is
+  still compiled; `brew install shaderc` (what CI does).
+- Other macOS-specific failures are not recorded in the tree.
+
+### Windows
+
 - **`LNK1104: cannot open file 'target\release\infr.exe'`** or
   `Access is denied. (os error 5)` during a build — an `infr.exe` from that
   target directory is still running (a `serve` left in another window). Stop it
@@ -309,5 +382,3 @@ Win32 API contracts.
 - **`linker stdout: LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts`** — a
   C/C++ dependency is built against the static C runtime. Harmless, and not from
   infr's own code; see backlog.
-- **No Vulkan devices** — `vulkaninfo --summary` shows what the driver exposes;
-  if it lists nothing, the driver install is the problem, not infr.

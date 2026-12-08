@@ -893,7 +893,7 @@ Whole-model, median paired gain of the baseline build: Qwen3-1.7B prefill
 2026-11-19. Medians −0.69% to +1.43% against `1b16e66b`, against an A-against-A
 noise of up to 1.22%.
 
-### `target-cpu=native` (`windows.md`)
+### `target-cpu=native` (`setup.md`)
 
 Ryzen 9 9950X3D; date not stated in the source. Qwen3-0.6B on `--dev cpu`: ~380
 → ~580 tok/s prefill and ~48 → ~61 tok/s decode.

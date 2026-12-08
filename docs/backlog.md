@@ -297,21 +297,44 @@ row. What to build, in the order the evidence points:
      `hadamard_vulkan_is_the_cpu_bits` (`seam_op_parity.rs`), plus a
      before/after A/B of pp512, pp2048 and tg128 on the Xe1 and the MX550. It
      helps Prism's Bonsai models too (the same op), and does not touch the
-     `W_hat` GEMM, which `B-EXL3-NATIVE-XTX-POS0` is diagnosing.
+     `W_hat` GEMM.
   2. **(c2) Fold the rotations into their neighbours**: the forward one into the
      preceding norm's output or the dequant-GEMM's activation load, the inverse
      into the GEMM's epilogue, which removes two dispatches and two activation
-     round trips per linear. This touches the GEMM, so it waits for the XTX
-     diagnosis.
+     round trips per linear. This touches the GEMM, which on an f16-coopmat
+     device must stay on f32 activations (`exl3.prefill_coopmat`, `18d0cdb9`):
+     the coopmat GEMM failed the tolerance row on the RX 7900 XTX at position 0.
   3. **(c3) Dequantize less**: reuse a weight's `W_hat` across a prompt's chunks
      instead of once per linear per chunk. At most the 7.6% above; a scratch per
      weight costs the dense weights back (what the format saves), so a cache
      keyed to the room left, or a larger default chunk for a native model,
      trades the two.
 
-  Not measured: d32768 (skipped for the Xe1's time budget; a d16384 cell already
-  takes minutes per run on the iGPU), the MX550's dense arm (the dense model
-  does not fit its 2 GiB), and the RX 7900 XTX and RX 9060 XT.
+  **RX 7900 XTX** (2026-12-09, after `18d0cdb9`, so native prefill takes the f32
+  fma GEMM; `Vulkan0`, Mesa 26.3.1-arch1.3 RADV NAVI31, the same model,
+  `infr bench <model> <cell> -r 3 --ctx 20480 --json` with `INFR_TUNE` setting
+  each arm, under `gatr perf`, the arms interleaved over two rounds; the best of
+  the two rounds' means, `t/s`). The 1-minute load was 1.29 to 1.67: a desktop
+  program held one CPU core throughout. `native coopmat` is
+  `exl3.prefill_coopmat=true`, the route that fails the tolerance row on this
+  device, shown only for the cost of the fix:
+
+  | Cell            | native (`t/s`) | native coopmat (`t/s`) | dense (`t/s`) | native/dense |
+  | --------------- | -------------- | ---------------------- | ------------- | ------------ |
+  | pp512           | 7856.6         | 10962.4                | 16357.5       | 0.480        |
+  | pp2048          | 9480.7         | 13228.2                | 17108.1       | 0.554        |
+  | pp512 at d4096  | 6452.3         | 8168.7                 | 10958.5       | 0.589        |
+  | pp512 at d16384 | 3914.6         | 4439.4                 | 5138.8        | 0.762        |
+  | tg128           | 125.5          | not run                | 243.7         | 0.515        |
+  | tg128 at d16384 | 99.6           | not run                | 157.8         | 0.631        |
+
+  So on a card with cheap bandwidth the native path loses at decode too (the
+  dispatch count below, by the Xe1's reasoning), and its prefill pays the fma
+  GEMM on top of the rotations: the fix costs 0.72x of the coopmat route at
+  pp512, narrowing to 0.88x at d16384. Native stays the default by the decision
+  above; these are the figures (c) and the dispatch items below have to win
+  back. Not measured: d32768, the RX 9060 XT, and the MX550's dense arm (the
+  dense model does not fit its 2 GiB).
 
 - **Fuse the gate/up and q/k/v linears of the trellis path.** They are separate
   because each has its own `suh` and `svh`; their forward rotations read the
@@ -332,8 +355,9 @@ row. What to build, in the order the evidence points:
   figure is the default one. On the Xe1 the native decode is still 3 to 5
   percent faster (17.19 and 17.05 against 16.32 and 16.53 `t/s`), the device
   being bandwidth-bound; a device with cheap bandwidth and costly dispatches
-  would show the count. **Pending from the orchestrator:** the RX 7900 XTX and
-  RX 9060 XT measurements.
+  would show the count. The RX 7900 XTX is such a device: native decode there is
+  0.52x dense shallow and 0.63x at d16384 (the table under (c)). **Pending:**
+  the RX 9060 XT measurement.
 - **Multi-row decode** (speculative verify, two to eight rows) dequantizes the
   whole weight per linear; a row-batched trellis GEMV (a new kernel) would serve
   it. Open in `B-EXL3-VULKAN-NATIVE`.

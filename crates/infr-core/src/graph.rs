@@ -20,7 +20,7 @@
 //! while a CPU backend runs a plain loop. A future backend may either implement the composites
 //! directly or add a lowering pass that decomposes them into primitives.
 
-use crate::tensor::{TensorDesc, TensorId};
+use crate::tensor::{DType, TensorDesc, TensorId};
 
 /// Attention masking mode. SWA layers (Gemma) mask beyond a sliding window; the rest are causal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1714,6 +1714,41 @@ pub fn hadamard_block(b: &mut [f32]) {
     }
 }
 
+/// Refuse a graph whose norm op reads a weight that is not f32, naming the op, the tensor and its
+/// dtype. The GPU norm kernels (Vulkan's `rmsnorm*`/`layernorm`, Metal's `rmsnorm_*`) bind the
+/// weight as plain floats, so an f16 or bf16 weight is read as twice as many floats: wrong values,
+/// and reads past the end of the buffer. The loader widens every norm weight to f32, so this is
+/// the backstop for a graph builder that does not; a GPU backend runs it when it compiles a graph.
+/// The CPU backend reads a weight in any dtype and does not.
+pub fn check_norm_weights_f32(g: &Graph) -> Result<(), String> {
+    for (index, op) in g.ops.iter().enumerate() {
+        let weights: [Option<TensorId>; 2] = match *op {
+            Op::RmsNorm { weight, .. }
+            | Op::RmsNormAdd { weight, .. }
+            | Op::GatedRmsNorm { weight, .. }
+            | Op::QkNormRope { weight, .. } => [Some(weight), None],
+            Op::LayerNorm { weight, bias, .. } => [Some(weight), Some(bias)],
+            Op::QkNorm { weight, .. } => [weight, None],
+            _ => continue,
+        };
+        for w in weights.into_iter().flatten() {
+            let dtype = g.desc(w).dtype;
+            if dtype != DType::F32 {
+                let name = g.tensors[w.0 as usize]
+                    .label
+                    .as_deref()
+                    .map_or_else(|| format!("tensor {}", w.0), |l| format!("{l:?}"));
+                return Err(format!(
+                    "Op::{} (op {index}) reads the weight {name} as {dtype:?}; the norm kernels \
+                     read f32, so the loader must widen it",
+                    op.kind()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The host-side geometry check every backend runs before an [`Op::Hadamard`]: f32 operands, a
 /// power-of-two `block` of at most [`HADAMARD_MAX_BLOCK`] that divides `n`, `signs` holding `n`
 /// values, and `x` and `dst` holding `rows × n`.
@@ -2209,6 +2244,54 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A GPU norm kernel reads its weight as f32, so `check_norm_weights_f32` refuses a norm op
+    /// over an f16 or bf16 weight, naming the op, the tensor and the dtype, in every op that has
+    /// a weight, and accepts the same graph once the weight is f32.
+    #[test]
+    fn a_norm_over_a_non_f32_weight_is_refused_by_name_and_dtype() {
+        let graph = |dt: DType| {
+            let mut g = Graph::default();
+            let x = g.input(TensorDesc::new(vec![8], DType::F32));
+            let dst = g.internal(TensorDesc::new(vec![8], DType::F32));
+            let w = g.weight(TensorDesc::new(vec![8], dt));
+            g.label(w, "blk.0.attn_norm.weight");
+            g.push(Op::RmsNorm {
+                x,
+                weight: w,
+                dst,
+                rows: 1,
+                dim: 8,
+                eps: 1e-6,
+            });
+            g
+        };
+        assert_eq!(check_norm_weights_f32(&graph(DType::F32)), Ok(()));
+        for dt in [DType::F16, DType::Bf16] {
+            let err = check_norm_weights_f32(&graph(dt)).expect_err("a non-f32 norm weight");
+            assert!(err.contains("RmsNorm"), "{err}");
+            assert!(err.contains("blk.0.attn_norm.weight"), "{err}");
+            assert!(err.contains(&format!("{dt:?}")), "{err}");
+        }
+        let mut g = graph(DType::F32);
+        let x = g.input(TensorDesc::new(vec![8], DType::F32));
+        let dst = g.internal(TensorDesc::new(vec![8], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![8], DType::F32));
+        let bias = g.weight(TensorDesc::new(vec![8], DType::F16));
+        g.push(Op::LayerNorm {
+            x,
+            weight: w,
+            bias,
+            dst,
+            rows: 1,
+            dim: 8,
+            eps: 1e-6,
+        });
+        let err = check_norm_weights_f32(&g).expect_err("an f16 LayerNorm bias");
+        assert!(err.contains("LayerNorm") && err.contains("F16"), "{err}");
+        // A weight with no label is named by its tensor id.
+        assert!(err.contains(&format!("tensor {}", bias.0)), "{err}");
+    }
 
     /// Every tensor handle `op` holds: each `TensorId` and `Option<TensorId>` field, and the
     /// handles inside its `CompSegment` and `HyperGates`. An exhaustive match that names every field

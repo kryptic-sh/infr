@@ -295,7 +295,15 @@ fn upload_mtp_head_bufs(
     let mut push = |t: &MtpTensor| -> Result<()> {
         let tb = g.tensor_bytes_arc(&t.name).map_err(|e| anyhow!("{e}"))?;
         let numel: usize = t.shape.iter().product();
-        let (buf, dt) = bind_weight(&t.name, crate::seam::WBytes::Mmap(tb), t.dtype, numel)?;
+        // The GPU norm kernels read f32 weights, so a norm stored f16 or bf16 is widened here as
+        // the trunk's `wload` does.
+        let (bytes, dtype) = if t.dtype != DType::F32 && crate::seam::is_norm_weight(&t.name) {
+            let wide = crate::seam::widen_to_f32_bytes(t.dtype, &tb)?;
+            (crate::seam::WBytes::Owned(wide), DType::F32)
+        } else {
+            (crate::seam::WBytes::Mmap(tb), t.dtype)
+        };
+        let (buf, dt) = bind_weight(&t.name, bytes, dtype, numel)?;
         bufs.push(buf);
         specs.push((dt, numel));
         Ok(())

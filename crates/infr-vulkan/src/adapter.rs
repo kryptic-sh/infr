@@ -97,6 +97,8 @@ struct DecodeReplay {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn compile(be_: &VulkanBackend, graph: &Graph) -> Result<Box<dyn Plan>> {
+    infr_core::graph::check_norm_weights_f32(graph)
+        .map_err(|e| be(format!("vulkan adapter: {e}")))?;
     // Eligibility (record-once replay vs per-execute static recording) is a pure function of the
     // graph shape and the backend's `kernels.vulkan.no_replay`, so decide it here, once. `execute`
     // builds the replay lazily on first run.

@@ -1218,6 +1218,33 @@ pub fn is_quant(d: infr_core::DType) -> bool {
 mod dequant_tests {
     use super::*;
 
+    /// The loader widens f16 and bf16 norm weights through `dequant_block`, relying on the result
+    /// being the same number. For every one of the 65536 bit patterns: an f16 widens to exactly
+    /// `half`'s own f32 for it (bit for bit), a bf16 is the top half of its f32, and a NaN stays a
+    /// NaN in both.
+    #[test]
+    fn half_widening_to_f32_is_exact_for_every_bit_pattern() {
+        let bytes: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+        let f16 = dequant_block(infr_core::DType::F16, &bytes).unwrap();
+        let bf16 = dequant_block(infr_core::DType::Bf16, &bytes).unwrap();
+        assert_eq!((f16.len(), bf16.len()), (65536, 65536));
+        for bits in 0..=u16::MAX {
+            let (h, b) = (f16[bits as usize], bf16[bits as usize]);
+            let want = half::f16::from_bits(bits).to_f32();
+            if want.is_nan() {
+                assert!(h.is_nan(), "f16 {bits:#06x} is a NaN");
+            } else {
+                assert_eq!(h.to_bits(), want.to_bits(), "f16 {bits:#06x}");
+            }
+            let want = f32::from_bits(u32::from(bits) << 16);
+            if want.is_nan() {
+                assert!(b.is_nan(), "bf16 {bits:#06x} is a NaN");
+            } else {
+                assert_eq!(b.to_bits(), want.to_bits(), "bf16 {bits:#06x}");
+            }
+        }
+    }
+
     // ── factored fn hardening: non-affine dtype must error, not panic ──────────
     // `dequant_factored` is `pub` and used by infr-metal; passing a non-affine dtype
     // (F16 / codebook quant) previously hit `unreachable!()`. It must now return Err.

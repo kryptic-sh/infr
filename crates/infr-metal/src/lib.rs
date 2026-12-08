@@ -482,6 +482,8 @@ impl Backend for MetalBackend {
     }
 
     fn compile(&self, graph: &Graph) -> Result<Box<dyn Plan>> {
+        infr_core::graph::check_norm_weights_f32(graph)
+            .map_err(|e| be(format!("metal backend: {e}")))?;
         // Invalidate any recorded decode-replay tape: it belongs to the PREVIOUSLY compiled
         // plan. Its fingerprint used to hash bound-buffer addresses, which COLLIDED across
         // independent compile+execute calls once the allocator reused a freed buffer's address,

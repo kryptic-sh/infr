@@ -30,6 +30,7 @@ mod wshape;
 
 pub use routing::Routing;
 pub(crate) use runner::generate_dense_backend;
+pub(crate) use runner::{is_norm_weight, widen_to_f32_bytes};
 pub(crate) use sc::DenoiseReq;
 pub use sc::{DenoiseOutcome, EbReduced};
 pub(crate) use weights::SeamKv;

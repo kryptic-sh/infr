@@ -258,6 +258,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Vulkan misread F16/BF16 norm weights from safetensors directories.** A
+  directory (plain HF F16/BF16, and EXL3) stores norm weights narrower than the
+  F32 a GGUF holds, and the Vulkan `rmsnorm` kernels read the weight as plain
+  floats, so a norm of `dim` halves was read as `dim` floats: wrong values and
+  reads past the buffer's end (an EXL3 Qwen3-0.6B printed token 0 with NaN
+  logits). `wload` now widens every norm weight (`attn_norm`, `ffn_norm`,
+  `attn_q_norm`, `attn_k_norm`, the post/sub/pre norms, `output_norm`,
+  DeepSeek's q/kv/compressor/indexer norms, `ssm_norm`, and gemma4's per-layer
+  norms) to F32 at load, exactly, on every backend; the MTP head's norms
+  (`nextn.enorm`, `nextn.hnorm`, `nextn.shared_head_norm`) are widened too. The
+  new `infr_core::graph::check_norm_weights_f32` backs it: the Vulkan and Metal
+  backends refuse to compile a graph whose norm op reads a non-F32 weight (an
+  error naming the op, the weight and its dtype) instead of running it. Metal's
+  norm kernels read f32 weights too, so it had the same defect. The CPU backend
+  reads any dtype and is unchanged.
+
 - **A gemma4 GGUF whose `per_layer_token_embd.weight` is not
   `n_embd_per_layer * n_layer` wide, or has no rows, is refused at load**,
   naming the tensor and both widths. The width was never checked, so a wrong one

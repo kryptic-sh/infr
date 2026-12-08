@@ -89,6 +89,53 @@ fn validate_token_ids(ids: &[u32], vocab: usize) -> AResult<()> {
     Ok(())
 }
 
+/// The tensor name stems (after any `blk.N.` prefix, before `.weight`) of every norm weight the
+/// seam loads and hands to a norm op. An exact list, not a suffix match: a loose
+/// `ends_with("norm.weight")` would also catch tensors that merely contain the word.
+const NORM_WEIGHT_STEMS: &[&str] = &[
+    "attn_norm",
+    "attn_q_norm",
+    "attn_k_norm",
+    "attn_q_a_norm",
+    "attn_kv_a_norm",
+    "attn_sub_norm",
+    "attn_compressor_norm",
+    "indexer_compressor_norm",
+    "indexer.k_norm",
+    "ssm_norm",
+    "nextn.enorm",
+    "nextn.hnorm",
+    "nextn.shared_head_norm",
+    "post_attention_norm",
+    "ffn_norm",
+    "ffn_sub_norm",
+    "post_ffw_norm",
+    "post_ffw_norm_1",
+    "post_ffw_norm_2",
+    "pre_ffw_norm_2",
+    "post_norm",
+    "output_norm",
+    "self_cond_pre_norm",
+    "per_layer_proj_norm",
+];
+
+/// `bytes` of a `dtype` tensor as little-endian f32 bytes. Exact for f16 and bf16, which is what
+/// a norm weight from a safetensors directory is.
+pub(crate) fn widen_to_f32_bytes(dtype: DType, bytes: &[u8]) -> AResult<Vec<u8>> {
+    let f32v = crate::dequant_block(dtype, bytes).map_err(|e| anyhow!("{e}"))?;
+    Ok(f32v.iter().flat_map(|&x| x.to_le_bytes()).collect())
+}
+
+/// Whether `name` is a norm weight in [`NORM_WEIGHT_STEMS`], per-layer (`blk.N.…`) or global.
+pub(crate) fn is_norm_weight(name: &str) -> bool {
+    let stem = name
+        .strip_prefix("blk.")
+        .and_then(|rest| rest.split_once('.'))
+        .map_or(name, |(_, rest)| rest);
+    stem.strip_suffix(".weight")
+        .is_some_and(|s| NORM_WEIGHT_STEMS.contains(&s))
+}
+
 /// Refuse a decode feed (`RequestCtx::with_decode_feed`) the decode loop could not honour, before
 /// any prefill is paid: one under a grammar constraint (which forces the tokens it emits), one
 /// shorter than the `max_new - 1` ids a `max_new`-token decode feeds (its last sampled token is
@@ -1050,11 +1097,14 @@ pub(crate) fn generate_dense_backend_bound(
                     // f16 or bf16 is widened here the same way. So are biases, which Vulkan's
                     // `add_bias.comp` and the q/k row permute below read as f32: llama.cpp's
                     // converter writes every 1-D tensor as F32, but a safetensors directory keeps
-                    // the checkpoint's bf16.
+                    // the checkpoint's bf16. The norm weights are the same case: the GPU norm
+                    // kernels read them as plain f32 (`check_norm_weights_f32` refuses anything
+                    // else), and a directory keeps them f16 or bf16.
                     let f32_wide = i.dtype != DType::F32
                         && (name.ends_with("ssm_conv1d.weight")
                             || name.ends_with("shortconv.conv.weight")
-                            || name.ends_with(".bias"));
+                            || name.ends_with(".bias")
+                            || is_norm_weight(name));
                     if f32_wide
                         || c.deepseek2
                             && (name.ends_with("attn_k_b.weight")
@@ -1062,9 +1112,7 @@ pub(crate) fn generate_dense_backend_bound(
                     {
                         let tb = g.tensor_bytes_arc(name).map_err(|e| anyhow!("{e}"))?;
                         let numel = i.shape.iter().product();
-                        let f32v =
-                            crate::dequant_block(i.dtype, &tb).map_err(|e| anyhow!("{e}"))?;
-                        let bytes: Vec<u8> = f32v.iter().flat_map(|&x| x.to_le_bytes()).collect();
+                        let bytes = widen_to_f32_bytes(i.dtype, &tb)?;
                         let bytes = match qk_perm_heads(name) {
                             Some(heads) => permute_rows(&bytes, heads, row_bytes(name, DType::F32)),
                             None => bytes,
@@ -8473,6 +8521,85 @@ mod tests {
             err < 1e-4,
             "an extending turn misses a fresh prefill by {err}"
         );
+    }
+
+    /// The norm-weight matcher takes the MTP head's norms and every per-layer and global norm, and
+    /// refuses tensors that only resemble one.
+    #[test]
+    fn the_norm_matcher_takes_exactly_the_listed_norm_tensors() {
+        for yes in [
+            "blk.3.nextn.enorm.weight",
+            "blk.3.nextn.hnorm.weight",
+            "blk.3.nextn.shared_head_norm.weight",
+            "blk.12.attn_q_norm.weight",
+            "blk.0.indexer.k_norm.weight",
+            "output_norm.weight",
+        ] {
+            assert!(super::is_norm_weight(yes), "{yes}");
+        }
+        for no in [
+            "blk.0.nextn.eh_proj.weight",
+            "blk.0.ffn_norm.bias",
+            "blk.0.attn_norm_x.weight",
+            "blk.0.ffn_gate_inp.scale",
+            "token_embd.weight",
+        ] {
+            assert!(!super::is_norm_weight(no), "{no}");
+        }
+    }
+
+    /// Every norm weight reaches the backend as f32 whatever the file stores, for f16 and for bf16
+    /// sources alike: the GPU norm kernels read plain floats. Checked on the dtype each weight is
+    /// handed to the binder with, and on the logits against the same model with f32 norms (the
+    /// values are exact in f16 and bf16, so they must not move).
+    #[test]
+    fn norm_weights_reach_the_backend_as_f32_from_f16_and_bf16_files() {
+        let is_norm = |name: &str| name.ends_with("_norm.weight");
+        let with_norms = |bf16: Option<bool>| {
+            let mut m = lfm3_gguf();
+            for t in &mut m.tensors {
+                if let (true, Some(bf16)) = (is_norm(&t.name), bf16) {
+                    // Multiples of 1/8 near 1 are exact in both half formats.
+                    let v: Vec<f32> = (0..t.numel()).map(|i| 1.0 + (i % 5) as f32 / 8.0).collect();
+                    t.fill = if bf16 {
+                        Fill::ExactBf16(v)
+                    } else {
+                        Fill::ExactF16(v)
+                    };
+                } else if is_norm(&t.name) {
+                    let v: Vec<f32> = (0..t.numel()).map(|i| 1.0 + (i % 5) as f32 / 8.0).collect();
+                    t.fill = Fill::Exact(v);
+                }
+            }
+            m
+        };
+        let prompt = [3u32, 1, 4, 1, 5, 9];
+        let run = |tag: &str, bf16: Option<bool>| {
+            let (g, cfg) = open_synthetic(tag, &with_norms(bf16));
+            let be = infr_cpu::CpuBackend::new();
+            let inner = crate::seam::cpu_upload_bind(&be);
+            let seen = std::sync::Mutex::new(Vec::new());
+            let bind = |name: &str, tb, dt, n| {
+                seen.lock().unwrap().push((name.to_string(), dt));
+                inner(name, tb, dt, n)
+            };
+            let logits = fresh_logits(&be, &bind, &g, &cfg, &EngineConfig::default(), &prompt);
+            (logits, seen.into_inner().unwrap())
+        };
+        let (want, _) = run("norm-f32", None);
+        for (tag, bf16) in [("norm-f16", false), ("norm-bf16", true)] {
+            let (got, seen) = run(tag, Some(bf16));
+            let norms: Vec<_> = seen.iter().filter(|(n, _)| is_norm(n)).collect();
+            assert!(!norms.is_empty(), "{tag}: no norm weight was bound");
+            for (name, dt) in &norms {
+                assert_eq!(
+                    *dt,
+                    infr_core::DType::F32,
+                    "{tag}: {name} was bound as {dt:?}"
+                );
+            }
+            assert_eq!(got, want, "{tag}: widened norms moved the logits");
+        }
     }
 
     /// A prefill cancelled between two chunks has advanced qwen35's recurrent state past the

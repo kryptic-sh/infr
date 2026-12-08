@@ -5762,18 +5762,21 @@ guessed):
   ones (`rope_freqs`) and would not suit a permuted weight.
 - **LFM3 VL / audio / omni checkpoints are refused**: their architectures have
   no row, and the converter's `lfm.` strip and media-prefix skip are not done.
-- **For a directory, the engine widens `.bias` and the short-convolution weight,
-  and nothing else**: of what a directory can load today (qwen2, qwen3, lfm3),
-  `wload` widens a bf16/f16 bias and a bf16 `shortconv.conv.weight` to f32, as
-  the converter writes them; norms stay bf16. (`wload` widens more for other
-  files: any non-F32 `ssm_conv1d` or `shortconv.conv` weight, and deepseek2's
-  `attn_k_b` / `attn_v_b`, which it dequantizes.) All of it is checked on CPU
-  only: the qwen2, qwen3 and lfm3 pair tests are bit-identical, and
+- **For a directory, the engine widens `.bias`, the short-convolution weight and
+  every norm weight**: of what a directory can load today (qwen2, qwen3, lfm3),
+  `wload` widens a bf16/f16 bias, a bf16 `shortconv.conv.weight` and every norm
+  weight (`NORM_WEIGHT_STEMS` in `seam/runner.rs`) to f32, as the converter
+  writes them. (`wload` widens more for other files: any non-F32 `ssm_conv1d` or
+  `shortconv.conv` weight, and deepseek2's `attn_k_b` / `attn_v_b`, which it
+  dequantizes.) The widened biases are checked on CPU only: the qwen2, qwen3 and
+  lfm3 pair tests are bit-identical, and
   `bf16_biases_in_a_directory_run_as_their_f32_values` (`hf_safetensors.rs`) and
   `f16_qkv_biases_under_the_qwen2_permute_run_as_their_f32_values`
-  (`seam/runner.rs`) hold the widened biases to their f32 values. No GPU backend
-  has run a directory: not a widened bias, a bf16 norm, LFM3's widened conv
-  weight or bf16 attention gate, nor the upload of a built `rope_freqs`.
+  (`seam/runner.rs`) hold the widened biases to their f32 values.
+  `f16_and_bf16_norms_in_a_directory_run_on_vulkan_as_on_the_cpu` runs F16 and
+  BF16 norms on Vulkan against the CPU. No GPU backend has run a directory
+  otherwise: not a widened bias, LFM3's widened conv weight or bf16 attention
+  gate, nor the upload of a built `rope_freqs`.
 - **A directory warns about less than its GGUF twin.** The CLI warns about
   `general.sampling.*` keys it does not apply (`unapplied_sampling_keys`); a
   directory carries none, and its `generation_config.json`'s
@@ -13594,8 +13597,21 @@ at the arena slot's address. What that slice did not do:
   `weights::tensor_resident_bytes` now counts every dtype at its file bytes
   except `I2S`, but `wload` also widens an f16/bf16 depthwise conv kernel
   (`ssm_conv1d`, `shortconv.conv`) and deepseek2's quantised `attn_k_b`/
-  `attn_v_b` and a bf16/f16 `.bias` from a safetensors directory to f32. Small
-  tensors; the estimate is low by their difference.
+  `attn_v_b`, and a bf16/f16 `.bias` or norm weight from a safetensors
+  directory, to f32. Small tensors; the estimate is low by their difference.
+- **The MTP head's norm widening is unverified at run time.**
+  `upload_mtp_head_bufs` (`mtp/mod.rs`) widens a non-F32 norm to f32 before the
+  binder, as `wload` does, but only the name matcher
+  (`the_norm_matcher_takes_exactly_the_listed_norm_tensors`) is tested; nothing
+  runs that path, so CI would not catch a break there. Checking it needs a
+  qwen35 MTP GGUF with F16 norms, run on a GPU backend. Not done.
+- **The norm guard cannot name the file tensor.**
+  `infr_core::graph::check_norm_weights_f32` reports "tensor 17" for a weight
+  the seam declared, because `wpush` (`seam/runner.rs`) declares weights with no
+  label and `wspecs` carries only `(dtype, numel)`. Either label each weight in
+  `wpush` from a name list kept beside `wspecs`, or carry the name in `wspecs`;
+  the hand-pushed `wspecs` entries for the globals would need names too. Not
+  done: the loader widens every norm, so the guard is a backstop.
 - **The streamed path costs throughput even when every block is resident.**
   Measured and split in `docs/plan/08-streamed-at-resident-speed.md` (step 0).
   Steps 1 and 2 there landed on 2026-11-15: layer-major prefill now runs only

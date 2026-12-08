@@ -423,10 +423,18 @@ fn synthetic_qwen3_dir(tag: &str, rope: serde_json::Value) -> PathBuf {
     synthetic_dir(tag, &synthetic_config("Qwen3ForCausalLM", rope), &[embd])
 }
 
-/// A complete one-layer qwen2 checkout: every weight BF16 except the q/k/v biases, which are
-/// `bias_dtype` ("BF16" or "F32") and scaled by `bias_scale` (0 for all-zero biases). Every value
-/// is a small multiple of 1/32, exact in BF16, so the two bias dtypes hold the same numbers.
-fn synthetic_qwen2_dir(tag: &str, bias_dtype: &'static str, bias_scale: f32) -> PathBuf {
+/// A complete one-layer qwen2 checkout: every projection and the embedding BF16, the q/k/v biases
+/// `bias_dtype` ("BF16" or "F32"), scaled by `bias_scale` (0 for all-zero biases), and the
+/// three norm weights, which are `norm_dtype` ("BF16" or "F16"). Every value is a small multiple
+/// of 1/32, exact in each of those dtypes, so they hold the same numbers. The hidden width is `ne`
+/// (two heads of `ne / 2`), 8 unless a GPU needs the kernels' 32-wide blocks.
+fn synthetic_qwen2_dir(
+    tag: &str,
+    bias_dtype: &'static str,
+    bias_scale: f32,
+    norm_dtype: &'static str,
+    ne: usize,
+) -> PathBuf {
     let mut tensors: Vec<StTensor> = Vec::new();
     let mut add =
         |name: String, shape: Vec<usize>, dtype: &'static str, f: &dyn Fn(usize) -> f32| {
@@ -434,6 +442,7 @@ fn synthetic_qwen2_dir(tag: &str, bias_dtype: &'static str, bias_scale: f32) -> 
             let bytes: Vec<u8> = (0..n)
                 .flat_map(|i| match dtype {
                     "F32" => f(i).to_le_bytes().to_vec(),
+                    "F16" => half::f16::from_f32(f(i)).to_le_bytes().to_vec(),
                     _ => (((f(i).to_bits()) >> 16) as u16).to_le_bytes().to_vec(),
                 })
                 .collect();
@@ -441,14 +450,14 @@ fn synthetic_qwen2_dir(tag: &str, bias_dtype: &'static str, bias_scale: f32) -> 
         };
     let l = "model.layers.0";
     for (seed, (name, shape)) in [
-        ("model.embed_tokens.weight".to_string(), vec![8, 8]),
-        (format!("{l}.self_attn.q_proj.weight"), vec![8, 8]),
-        (format!("{l}.self_attn.k_proj.weight"), vec![8, 8]),
-        (format!("{l}.self_attn.v_proj.weight"), vec![8, 8]),
-        (format!("{l}.self_attn.o_proj.weight"), vec![8, 8]),
-        (format!("{l}.mlp.gate_proj.weight"), vec![16, 8]),
-        (format!("{l}.mlp.up_proj.weight"), vec![16, 8]),
-        (format!("{l}.mlp.down_proj.weight"), vec![8, 16]),
+        ("model.embed_tokens.weight".to_string(), vec![8, ne]),
+        (format!("{l}.self_attn.q_proj.weight"), vec![ne, ne]),
+        (format!("{l}.self_attn.k_proj.weight"), vec![ne, ne]),
+        (format!("{l}.self_attn.v_proj.weight"), vec![ne, ne]),
+        (format!("{l}.self_attn.o_proj.weight"), vec![ne, ne]),
+        (format!("{l}.mlp.gate_proj.weight"), vec![2 * ne, ne]),
+        (format!("{l}.mlp.up_proj.weight"), vec![2 * ne, ne]),
+        (format!("{l}.mlp.down_proj.weight"), vec![ne, 2 * ne]),
     ]
     .into_iter()
     .enumerate()
@@ -461,18 +470,21 @@ fn synthetic_qwen2_dir(tag: &str, bias_dtype: &'static str, bias_scale: f32) -> 
         format!("{l}.input_layernorm.weight"),
         format!("{l}.post_attention_layernorm.weight"),
     ] {
-        add(name, vec![8], "BF16", &|i| 1.0 + (i % 3) as f32 / 4.0);
+        add(name, vec![ne], norm_dtype, &|i| 1.0 + (i % 3) as f32 / 4.0);
     }
     for (k, proj) in ["q_proj", "k_proj", "v_proj"].into_iter().enumerate() {
         let bias = move |i: usize| bias_scale * (((i * 5 + k) % 9) as f32 / 8.0 - 0.5);
         add(
             format!("{l}.self_attn.{proj}.bias"),
-            vec![8],
+            vec![ne],
             bias_dtype,
             &bias,
         );
     }
-    let config = synthetic_config("Qwen2ForCausalLM", serde_json::Value::Null);
+    let mut config = synthetic_config("Qwen2ForCausalLM", serde_json::Value::Null);
+    config["hidden_size"] = ne.into();
+    config["intermediate_size"] = (2 * ne).into();
+    config["head_dim"] = (ne / 2).into();
     synthetic_dir(tag, &config, &tensors)
 }
 
@@ -483,7 +495,7 @@ fn synthetic_qwen2_dir(tag: &str, bias_dtype: &'static str, bias_scale: f32) -> 
 #[test]
 fn bf16_biases_in_a_directory_run_as_their_f32_values() {
     let logits = |tag: &str, dtype: &'static str, scale: f32| {
-        let dir = synthetic_qwen2_dir(tag, dtype, scale);
+        let dir = synthetic_qwen2_dir(tag, dtype, scale, "BF16", 8);
         let model = load(&dir);
         let out = model.prefill_logits_cpu(&[0, 1, 2, 3, 4]).expect("prefill");
         drop(model);
@@ -778,4 +790,60 @@ fn an_exl3_weight_stored_at_the_wrong_width_is_refused() {
         why.contains("is stored as") && why.contains("[128, 384]"),
         "{why}"
     );
+}
+
+/// Max |a - b|, NaN if any difference is NaN: `f32::max` returns its non-NaN operand, so folding
+/// it would score an all-NaN output as an exact match.
+fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len(), "logit vector lengths");
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, |m, d| {
+            if m.is_nan() || d.is_nan() {
+                f32::NAN
+            } else {
+                m.max(d)
+            }
+        })
+}
+
+/// The bound on the GPU's logits against the CPU reference, relative to the largest reference
+/// logit. The weights are half-precision floats and the GPU runs f16 activations, so the two
+/// agree to rounding; a norm weight misread as twice as many f32s is wrong by far more (NaN, in
+/// the failure that motivated this).
+const GPU_LOGIT_REL_TOL: f32 = 1e-3;
+
+/// A directory whose norm weights are F16 or BF16 runs on Vulkan as it does on the CPU. The GPU
+/// norm kernels read f32 weights, so the loader widens them; unwidened, the kernel reads each
+/// 2-byte weight pair as one float and runs off the buffer's end.
+#[test]
+#[ignore = "requires a Vulkan GPU: run with INFR_DEV=Vulkan0 and --run-ignored all"]
+fn f16_and_bf16_norms_in_a_directory_run_on_vulkan_as_on_the_cpu() {
+    for norm_dtype in ["F16", "BF16"] {
+        let dir = synthetic_qwen2_dir(
+            &format!("norm-gpu-{norm_dtype}"),
+            "F32",
+            1.0,
+            norm_dtype,
+            64,
+        );
+        let model = load(&dir);
+        let prompt = [0, 1, 2, 3, 4];
+        let cpu = model.prefill_logits_cpu(&prompt).expect("cpu prefill");
+        let gpu = model
+            .prefill_logits_vulkan(&prompt)
+            .expect("vulkan prefill");
+        drop(model);
+        std::fs::remove_dir_all(&dir).expect("remove temp dir");
+        let scale = cpu.iter().fold(0f32, |m, x| m.max(x.abs()));
+        let dev = max_abs_diff(&cpu, &gpu);
+        eprintln!("{norm_dtype}: max |gpu - cpu| {dev:e} of max |logit| {scale:e}");
+        assert!(scale > 0.0, "the model computes something");
+        assert!(
+            dev <= GPU_LOGIT_REL_TOL * scale,
+            "{norm_dtype}: Vulkan logits are {dev:e} from the CPU reference's (max |logit| \
+             {scale:e}, bound {GPU_LOGIT_REL_TOL} of it)"
+        );
+    }
 }

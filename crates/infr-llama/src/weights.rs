@@ -37,8 +37,8 @@ impl WeightFootprint {
 /// price can exceed the real dense weight by the padding.
 ///
 /// Not priced: `wload` also widens a few tensors to f32 by NAME (an f16/bf16 `ssm_conv1d` or
-/// `shortconv.conv` kernel or `.bias`, deepseek2's quantised `attn_k_b`/`attn_v_b`), and those
-/// still count at their file size here — small tensors; see `docs/backlog.md` B193.
+/// `shortconv.conv` kernel, `.bias` or norm weight, deepseek2's quantised `attn_k_b`/`attn_v_b`),
+/// and those still count at their file size here — small tensors; see `docs/backlog.md` B193.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn tensor_resident_bytes(dtype: infr_core::DType, numel: usize, nbytes: usize) -> u64 {
     if matches!(dtype, infr_core::DType::I2S | infr_core::DType::Exl3) {

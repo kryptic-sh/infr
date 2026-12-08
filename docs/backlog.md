@@ -1750,61 +1750,17 @@ red.
 `amd-proprietary-rdna3-flash-gqa-fold`); Linux RADV A/B and follow-up queue
 still open.
 
-**What was done & verified (landed on `main`):**
+**Constraints the landed change keeps (the work is in `git log`: `a89f1df7`
+ported, `317f208c`):**
 
-- Ported `origin/wip/plan27-s5-gqa-fold` (`a89f1df7`) onto `main`'s
-  `attn_flash_softmax.glsl` (`precise float fs_s`), removed all empty
-  `#ifdef`/`#else` arms, wired `bm16` selection in `flash_bm`, raised split-K up
-  to 32 splits via `AttnSplit::fold_count` (`FLASH_FOLD_MAX_SPLITS = 32`,
-  `FLASH_FOLD_MIN_KV_PER_SPLIT = 256`), and routed folded small-m calls to
-  `attn_flash_own_fold` while keeping unfolded prefill on `attn_flash_sg`.
-- Kept `flash_geom` strictly gated on `flash_row_gate` (`rows * nkv >= 64`) so
-  `rows * nkv < 64` stays on `attn_partial` (avoiding -23% on `8B pp2@32k` and
-  -15% on `30B pp8@16k`).
-- Added built-in device row `amd-proprietary-rdna3-flash-gqa-fold` enabling
-  `attn_flash.gqa_fold = true` on discrete AMD RDNA3 Windows, regenerated all 12
-  tuning snapshots, updated `docs/config.md`, `infr.example.toml`,
-  `docs/perf/vulkan-long-context.md`, `CHANGELOG.md`, and temporarily recorded
-  post-sweep point measurements (`attn_flash_sg`, Step 5 unclamped 32k
-  `Qwen3-30B-A3B` paging, and `gqa_fold`) in
-  `docs/perf/devices/rx7900xtx-amdwin.md`.
-- A/B'd `mmv_mw.moe_float` (`true` vs `false`) on `Qwen3-30B-A3B Q4_K_M`
-  (3-round ABBAAB on RX 7900 XTX `Vulkan0`, AMD Windows `2.0.353`): `tg128@d0`
-  `163.4` → `171.8 t/s` (`+5.1%`), `tg64@d16384` `105.5` → `109.9 t/s`
-  (`+4.2%`), `pp512@d0` `3217.2` → `3213.8 t/s` (`-0.1%`, flat). Kept
-  `mmv_mw.moe_float = true` by default under the accuracy-first rule:
-  `docs/gpu-tolerance.md` shows float MoE dense projections cut forced mean KL
-  in half on `Qwen3-30B-A3B` (`1.5e-4` → `7.8e-5`) and worst unforced KL in half
-  on `ERNIE-4.5-21B-A3B` (`1.8e-2` → `8.7e-3`).
-- A/B'd `attn_split.decode_gqa_heads` (`2` vs `auto`) across `0.6B`/`1.7B`/`8B`
-  at `16k`/`32k` on RX 7900 XTX AMD Windows (3-round ABBAAB): fixed `2`
-  (`amd-proprietary-rdna3-decode-gqa2`) won or tied every cell (`0.6B@16k`
-  `272.0` vs `268.0 t/s`, `1.7B@16k` `223.3` vs `221.6 t/s`, `1.7B@32k` `152.7`
-  vs `151.7 t/s`, `8B@16k` `85.7` vs `85.5 t/s`, `0.6B@32k` & `8B@32k` tied), so
-  `amd-proprietary-rdna3-decode-gqa2` stayed at the time (subsequently removed
-  in `82100dd7` when `attn_split.decode_gqa_heads = 2` became the global
-  default).
-- Landed `317f208c` (`Ps` reuse in `attn_flash_own` and CU-aligned
-  `fold_count`), the Bonsai `Q2_0` kernel suite (`bfa5c8f8`, `8d5a72e7`,
-  `59698205`, `706a435c`, plus sweeps in `ca05bd61`/`d50dfd29`/`c9cf29f3`), and
-  Raphael `mmv_mrow` short-turn tuning (`dcf4d07a`).
-- **Verification passed:**
-  - Independent read-only review: zero blockers, zero nits.
-  - 10/10 ignored GPU flash tests (including
-    `attention_prefill_flash_gqa_fold_matches_cpu` with multi-tile partial-last-
-    tile cases) passed on `Vulkan0` (RX 7900 XTX, AMD Windows `2.0.353`) under
-    `VK_LAYER_KHRONOS_validation` with 0 VUIDs.
-  - `infr tune check --dev Vulkan0` with `attn_flash.gqa_fold=true` passed on
-    `Qwen3-0.6B-Q4_K_M` and `Qwen3-1.7B-Q4_K_M` (0 top-1 misses, 0 greedy token
-    misses).
-  - 3-round ABBAAB A/B on `Vulkan0`: +38% to +262% across all 10 flash-admitted
-    short-turn cells at 16k/32k (`0.6B` / `1.7B` `pp8`/`pp16` @ `16k`/`32k`,
-    `8B` `pp8`/`pp16` @ `32k`, `30B-A3B` `pp16@16k`) with `8B pp32000` flat
-    (`910.9` → `912.0 t/s`, +0.1%).
-  - Full workspace CI gate green: `cargo fmt --all -- --check`,
-    `cargo clippy --workspace --all-targets --locked -- -D warnings`,
-    `cargo nextest run --workspace --locked` (2,080 passed, 0 failed), and
-    `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`.
+- `flash_geom` is gated on `flash_row_gate` (`rows * nkv >= 64`), so
+  `rows * nkv < 64` stays on `attn_partial` (the fold costs -23% on `8B pp2@32k`
+  and -15% on `30B pp8@16k`); unfolded prefill stays on `attn_flash_sg`.
+- `mmv_mw.moe_float = true` stays the default under the accuracy-first rule (it
+  halves forced mean KL on `Qwen3-30B-A3B` and worst unforced KL on
+  `ERNIE-4.5-21B-A3B`, `docs/gpu-tolerance.md`), at a measured +5.1% `tg128@d0`
+  on the RX 7900 XTX.
+- `attn_split.decode_gqa_heads = 2` is the global default (`82100dd7`).
 
 **What is pending:**
 
@@ -6716,10 +6672,11 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
    against a tall prefill chunk on a spilled session (RX 7900 XTX under
    `INFR_VRAM_LIMIT`, quiet window). Change the defaults where the result is
    clear; bring a real trade-off back to the owner.
-6. **`sample_topk` exact ties (B120).** Make the tie-break deterministic and
-   equal to the host sampler's, with a test that plants more than k tied logits,
-   then a decode A/B. A measurable slowdown goes back to the owner before it
-   ships.
+6. **`sample_topk` exact ties.** Built in `83e5dac3` (test
+   `sample_topk_breaks_exact_ties_by_lowest_index`); the decode A/B the owner
+   asked for after it is not recorded, so it is still owed (`sample_topk`, tg128
+   before and after on one device; a measurable slowdown goes back to the
+   owner).
 7. **CPU single-row Q5_0 and `cpu_golden_gemma3`.** Approved with evidence:
    route the single row through `vec_dot_q5_0_32_batch`, show the new output is
    at least as close to the f64 reference as the old and that decode and prefill
@@ -10929,16 +10886,11 @@ error-path leaks are fixed. What is left is all test coverage:
 
 ### B120 — Vulkan findings confirmed by reading and not fixed (2026-11-12)
 
-The 2026-11-12 slice fixed the tall lm_head over-read, the narrow warp GEMM at
-`in_f % 64 == 32` (every BK=64 route, not only `matmul_native_off`), the mmq
-scratch rows, the `store_q8` subgroup pin, the unchecked device features, the
-zero split override, the `tp_record_copies` extents and the unused descriptor
-pool. These were confirmed and left:
+Confirmed by reading and left:
 
-- **`sample_topk` exact ties are resolved by scheduling.** When more than k
-  logits tie exactly at the threshold, Phase B's `atomicAdd` slot claim decides
-  which survive. Needs a decision: a deterministic tie-break has to match the
-  host sampler, and the decode sampler needs a perf check afterwards.
+- **`sample_topk` tie-break: the decode A/B is still owed.** The tie-break
+  shipped in `83e5dac3`, but the owner's condition (tg128 before and after on
+  one device, a measurable slowdown goes back to the owner) has no recorded run.
 - **UMA budget drift.** On a unified-memory device without
   `VK_EXT_memory_budget`, spilled bytes are never added to `device_used` while
   the total counts every heap (`budget_snapshot`). Both GPUs here expose the
@@ -10973,10 +10925,10 @@ Not verified, because no device here can show it:
   fails model load with a clear error and an over-size activation scratch fails
   mid-generation, and nothing in the fit ladder reads the limit. Binding the
   inert KV descriptor with an explicit capped range would remove the KV half.
-- The B122 and mmq-scratch tests (`mmv_mrow_tall_head`, `mmq_scratch_rows`) can
-  only fail through GPU-assisted validation: the over-read changes no output.
-  Without the Khronos validation layer they check the numeric result only and
-  print a warning saying so. They are `#[ignore]`, so CI never runs them.
+- The `mmv_mrow_tall_head` and `mmq_scratch_rows` tests can only fail through
+  GPU-assisted validation: the over-read changes no output. Without the Khronos
+  validation layer they check the numeric result only and print a warning saying
+  so. They are `#[ignore]`, so CI never runs them.
 
 Worth measuring in a quiet window: decode on a 262144-token head with a narrow
 embedding (padding workgroups now exit at once, so it should be faster), and the
@@ -10984,16 +10936,8 @@ KV-store kernel on RADV after the subgroup pin.
 
 ### B125 — Metal: fixed by reading, verified only by CI (2026-11-12)
 
-The 2026-11-12 Metal slice was written on Linux: the code was cross-linted for
-`aarch64-apple-darwin` and first compiled and run by the macOS CI jobs. Fixed:
-the sampler's uniform slot (the runner now writes each draw to slot 0 and to
-`pos & 63`, so the Metal sampler reads a fresh draw whether or not it replays),
-the scratch pool (one buffer per tag, growing by at least doubling, clamped to
-the device maximum), DeltaNet key-head widths the kernel does not fit (host
-path), replay admission (`RmsNormAdd`, the fused / scaled MoE, and
-`no_decode_replay` are refused), the nil-buffer check (`new_shared_buffer`), the
-reply cap on the Metal chat path, and a chain that ran one step reporting it.
-Left:
+The Metal slice was written on Linux, cross-linted for `aarch64-apple-darwin`
+and first compiled and run by the macOS CI jobs. Left:
 
 - **No test samples a llama-family model on Metal** (the B142 gap): it needs a
   model file. `a_step_uniform_reaches_both_sampler_slots` covers the runner side
@@ -11505,15 +11449,7 @@ its backend (`seam::enter_backend_scope`, or a session's own pins). Left:
 A read of every `lower_op` arm outside attention and MoE, with the recorder
 methods each calls and each shader's push block, bindings and indexing, found no
 push-constant layout mismatch, no binding or write-tracking error and no
-undersized scratch. Fixed from it: an F16 `Linear`+`Add` fused onto a float16
-shader on a device without `shaderFloat16` (or under `INFR_NO_F16`); a panic
-under `INFR_MMV_FUSE_QUANT=1` on any decode dtype but Q4_K / Q6_K and under
-`INFR_NO_MMV_M4` on a fused decode (selection now asks the same table the
-recorder dispatches from, `mmv_mrow_variant`); the rmsnorm family and
-`deltanet_norm` on an unsplit grid; and a set of limits that were only
-`debug_assert!`ed and are now errors from `lower_op` (DeltaNet key-head width,
-`QkNormRope` head dim, `Sample` top-k range, Q8_0 `WriteKv` row width, the `Mla`
-cache dtype). Left:
+undersized scratch. Left:
 
 - **Refusals for shapes nothing emits today:** `QkNormRope` with both `x_stride`
   and `freq_factors`; a record-once `Rope` or interleaved `QkNormRope` writing K
@@ -11746,14 +11682,8 @@ shift today and no published file has such a magnitude.
 
 Every graph emitter in `seam/runner.rs` was compared op by op with its llama.cpp
 builder (checkout `57291f2`). DeltaNet, the DeepSeek MLA and V4 ratio-0 paths
-and MoE routing for every MoE arch match. Fixed from it: `rope_freqs.weight` is
-applied for the llama and llama4 archs on every rope path (it was gemma4-only,
-so Llama 3.1+ and Llama 4 rotated a large share of their rotary pairs too fast);
-the strided DeltaNet path (`deltanet_strided.comp` wrote its output at an input
-offset, and the emitter enabled the mode on backends that do not implement it);
-slot `fork` / `seed_from` reading the wrong prefill-chunk height;
-tensor-parallel classifying q/k/v biases as weights. Capped or refused instead
-of implemented:
+and MoE routing for every MoE arch match. Capped or refused instead of
+implemented:
 
 - **Llama 4 is capped at `Config::faithful_ctx_limit()`** (one token short of
   its attention chunk). Past it the reference uses chunked attention
@@ -11770,9 +11700,6 @@ of implemented:
 
 Left, confirmed by reading and not changed:
 
-- **`dsv4_plan.rs` is dead code and diverges from the reference** (no HCA dummy
-  block when none completes; `n_kv` not padded to a multiple of 256). Part of
-  the V4 compressed-tier feature.
 - The runner's prefill chunk height still reads the live `ubatch_rows(ec)` where
   the ring uses the slot's recorded value; they agree on every entry found, and
   `.min(recorded)` would make the bound hold regardless.
@@ -11789,16 +11716,7 @@ Left, confirmed by reading and not changed:
 `linear.rs`, `vkext.rs` and the non-test part of `caps.rs` were read in full for
 the first time, and every in-shader weight decoder was compared with
 `ggml-quants.c` (all match; the i-quant grids and sign tables were compared by
-script). Fixed: the in-graph sampler could evict a value above the threshold
-when keys tied at the k-th place (`sample_topk.comp` now takes the strictly
-greater keys first and breaks ties by lowest index); `attn_partial.comp`'s
-shared array overflowed for a DiffusionGemma canvas past a few thousand keys
-(the chunk is capped at `ATTN_PARTIAL_MAX_CHUNK`, and the rows-batched kernel at
-its own bound); `embed_gather` wrapped its u32 byte offsets before its element
-count on very large tables; `moe_topk.comp`'s group arrays had no host bound;
-the multi-GPU wrappers reported rank 0's capabilities, so an integrated GPU
-behind a discrete one got the discrete prefill chunk; `p2p_import` did not check
-the importer's size requirement. Refused or left:
+script). Refused or left:
 
 - **Expert-parallel refuses gemma4moe (the dual-FFN MoE).** Its dense-branch
   output is written before the MoE cut and read after it as scratch, which each
@@ -11843,17 +11761,7 @@ the importer's size requirement. Refused or left:
 ### B149 — CLI, hub, chat templates and platform crate, 2026-11-12: fixed and left (2026-11-12)
 
 `infr-cli`, `infr-hub`, `infr-chat` (outside `stream.rs` / `tools.rs`) and
-`infr-plat` were read in full (production code; not their tests). Fixed: a
-GGUF's chat template could panic the process (`strftime_now` with an unknown
-specifier) or request an unbounded allocation through a helper's width argument;
-tool-call ids never reached the template; a same-host redirect without a digest
-header skipped sha256 verification; a download was renamed into place without
-being synced, and an existing blob was trusted whatever its size; two concurrent
-pulls of one model failed at the link step; the cache did not work without
-symlinks; a backslash in a repo id escaped the cache on Windows;
-`generation_config.json` was never found for a GGUF in a subdirectory;
-`infr compare` did not pass its config to its children; `infr multi` ignored
-`INFR_CTX`. Left:
+`infr-plat` were read in full (production code; not their tests). Left:
 
 - **A hostile chat template can still exhaust memory.** Widths passed to helpers
   are bounded (`TEMPLATE_WIDTH_MAX`; one `format` call's total padding by
@@ -11904,16 +11812,7 @@ symlinks; a backslash in a repo id escaped the cache on Windows;
 The Metal `.metal` sources and tests were read against their Vulkan and CPU
 counterparts, and the fixes were written on Linux: cross-linted for
 `aarch64-apple-darwin`, with the decision logic in `src/policy.rs` unit-tested
-on any OS, and first compiled and run by the macOS CI jobs. Fixed: `moe_topk`
-used an unclamped winner index when no router logit was finite; the flash
-attention kernels read whole key blocks past the newest key with nothing
-guaranteeing those rows exist (the kernel is now chosen only when they do —
-`policy::select_attention` — and Metal KV caches are padded to
-`policy::KV_ROW_ALIGN` rows through `Backend::kv_row_align`, so an ordinary
-prefill still takes flash); the Q4_0 / Q5_0 KV writers chose the block scale
-differently from the CPU on a tie; `argmax_f32` broke ties by lane; the two-row
-Q4_K / Q6_K GEMV bodies read a weight row past the bank for an odd output width;
-`pcache_blob::encode` wrote blobs its own `decode` rejects. Left:
+on any OS, and first compiled and run by the macOS CI jobs. Left:
 
 - **Vulkan's `quant_kv.comp` still breaks a ±max tie toward `vmax`** for Q4_0
   and Q5_0, where the CPU, Metal and ggml's `quantize_row_q4_0_ref` take the
@@ -17295,9 +17194,9 @@ A read-only pass over sampling in `crates/infr-llama` (`sampling.rs`, the host
 path and the GPU `Op::Sample` / `Op::Argmax` gate in the seam runner, the
 penalties, `logit_bias`, seeding and the RNG, and how server fields map onto
 them), compared with llama.cpp's `common/sampling.cpp` and
-`src/llama-sampler.cpp`. B92 (the gate's cost), B120 and B148 (top-k ties) and
-B195 (temperature before top-p, the penalty window; `B-DECISIONS-2026-11-25`
-items 9 and 10 decided them, still not built) covered parts before; since then
+`src/llama-sampler.cpp`. B92 (the gate's cost), `83e5dac3` (top-k ties) and B195
+(temperature before top-p, the penalty window; `B-DECISIONS-2026-11-25` items 9
+and 10 decided them, still not built) covered parts before; since then
 `logit_bias`, `min_p`, the index tie-break, `math::exp_slice` and
 `token_logprob` landed, and the RNG, the chain's draw accounting and the Metal
 sampler had not been read for these properties. Findings were confirmed by

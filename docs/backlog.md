@@ -1646,6 +1646,123 @@ from the backend's reported working set (fewer chained copies when it is small),
 or skip the cell with a printed reason when it cannot fit; never by widening the
 guard. Not reproduced locally (no Mac here).
 
+### B-SWEEP-9060XT-IGPU-AMDWIN-OWED — the 2026-12-08 sweep of the RX 9060 XT and 7600 iGPU under AMD Windows, figures not yet on the device pages (2026-12-09)
+
+**Kind:** owed work, parked at a wrap-up. The figures below are measured; the
+device pages and `docs/perf/results.md` are not yet updated.
+
+**Provenance.**
+
+- infr release built at `a26f2606` (code identical to `039f68a2`), with an empty
+  `--config`.
+- llama-bench from `ref/llama.cpp` `b3dceab` (2026-12-07), Vulkan.
+- Run under `gatr perf`; agent jobs drained; desktop load not recorded.
+- Shallow cells: `infr compare --sweep -r 3`. Depth rows:
+  `infr compare --ctx 16384 --ctx 32768 --reps 1`.
+- Qwen3-30B-A3B was left out: it needs 18.56 GB and C: had about 27 GB free
+  (orchestrator-agreed).
+- Raw logs are on the windows-9060xt-infr box under
+  `%LOCALAPPDATA%\infr-logs\sweep-1208\`.
+
+**RX 9060 XT (Vulkan0, AMD Windows 26.11.2, driverVersion 2.0.416), 2026-12-08
+21:35–22:29 +08:00, complete.** Values are infr / llama.cpp t/s (ratio).
+
+Shallow:
+
+| model             | pp512                 | tg128             | tg64@d4096        | pp4@d4096         |
+| ----------------- | --------------------- | ----------------- | ----------------- | ----------------- |
+| Qwen3-0.6B Q4_K_M | 23231 / 24252 (0.96x) | 424 / 479 (0.88x) | 263 / 275 (0.96x) | 549 / 600 (0.91x) |
+| Qwen3-1.7B Q4_K_M | 9363 / 10646 (0.88x)  | 220 / 228 (0.97x) | 166 / 167 (0.99x) | 446 / 406 (1.10x) |
+| Qwen3-8B Q6_K     | 1365 / 1804 (0.76x)   | 47 / 48 (0.99x)   | 42 / 43 (0.98x)   | 134 / 149 (0.90x) |
+
+Depth (each cell infr/llama (ratio)):
+
+| cell             | Qwen3-0.6B        | Qwen3-1.7B        | Qwen3-8B         |
+| ---------------- | ----------------- | ----------------- | ---------------- |
+| pp16384          | 7149/8374 (0.85x) | 4872/5690 (0.86x) | 976/1318 (0.74x) |
+| pp32768          | 4126/4896 (0.84x) | 3255/3839 (0.85x) | 783/1031 (0.76x) |
+| tg256@16384      | 120/123 (0.97x)   | 94/96 (0.99x)     | 33/35 (0.96x)    |
+| tg256@32768      | 66/71 (0.93x)     | 58/61 (0.95x)     | 23/27 (0.85x)    |
+| pp2              | 859/555 (1.55x)   | 438/425 (1.03x)   | 93/92 (1.01x)    |
+| pp2@16384        | 122/167 (0.73x)   | 108/148 (0.73x)   | 48/59 (0.80x)    |
+| pp2@32768        | 66/110 (0.60x)    | 62/95 (0.65x)     | 32/48 (0.67x)    |
+| pp4              | 1258/1516 (0.83x) | 820/714 (1.15x)   | 185/177 (1.04x)  |
+| pp4@16384        | 141/322 (0.44x)   | 133/232 (0.58x)   | 64/106 (0.61x)   |
+| pp4@32768        | 75/229 (0.33x)    | 72/179 (0.40x)    | 39/90 (0.43x)    |
+| pp8              | 1559/1470 (1.06x) | 1150/1148 (1.00x) | 340/223 (1.52x)  |
+| pp8@16384        | 455/557 (0.82x)   | 392/415 (0.94x)   | 142/145 (0.98x)  |
+| pp8@32768        | 263/411 (0.64x)   | 240/336 (0.72x)   | 91/135 (0.67x)   |
+| pp16             | 2962/3193 (0.93x) | 1841/1801 (1.02x) | 539/255 (2.11x)  |
+| pp16@16384       | 835/1092 (0.76x)  | 735/727 (1.01x)   | 257/190 (1.36x)  |
+| pp16@32768       | 504/744 (0.68x)   | 466/637 (0.73x)   | 172/181 (0.95x)  |
+| pg2048,256@16384 | 802/849 (0.94x)   | 646/674 (0.96x)   | 211/238 (0.89x)  |
+| pg2048,256@32768 | 453/502 (0.90x)   | 397/435 (0.91x)   | 152/185 (0.82x)  |
+| pg8192,512@16384 | 1039/1127 (0.92x) | 867/929 (0.93x)   | 304/341 (0.89x)  |
+| pg8192,512@32768 | 636/716 (0.89x)   | 567/630 (0.90x)   | 186/265 (0.70x)  |
+
+Unlike the RX 7900 XTX under the same driver family, where infr leads pp512 (+6%
+to +30% on the three dense models in `docs/perf/devices/rx7900xtx-amdwin.md`),
+infr is behind llama.cpp on most cells of this card.
+
+**Ryzen 5 7600 iGPU (Vulkan1, Raphael RDNA2, AMD Windows 26.11.2, driverVersion
+2.0.353), started 2026-12-08 22:29 +08:00, PARTIAL.** The shallow cells are
+complete. The depth run was stopped at the wrap-up partway through Qwen3-0.6B,
+after about 5 hours. The integer t/s at these rates hide the ratio's precision
+on 8B and the deep cells: a ratio from 2 / 3 or 4 / 4 t/s can move by tens of
+percent with the rounding alone, so read those as orders of magnitude.
+
+Shallow (infr / llama.cpp t/s, ratio):
+
+| model             | pp512             | tg128           | tg64@d4096      | pp4@d4096       |
+| ----------------- | ----------------- | --------------- | --------------- | --------------- |
+| Qwen3-0.6B Q4_K_M | 481 / 437 (1.10x) | 43 / 25 (1.70x) | 23 / 16 (1.47x) | 53 / 35 (1.53x) |
+| Qwen3-1.7B Q4_K_M | 201 / 182 (1.10x) | 16 / 11 (1.42x) | 12 / 9 (1.35x)  | 32 / 23 (1.40x) |
+| Qwen3-8B Q6_K     | 40 / 29 (1.39x)   | 2 / 3 (0.90x)   | 2 / 2 (1.18x)   | 6 / 5 (1.44x)   |
+
+Qwen3-0.6B depth, the rows completed before the stop:
+
+- pp16384 56/72 (0.77x)
+- pp32768 28/39 (0.70x)
+- tg256@16384 7/7 (1.08x)
+- tg256@32768 4/4 (0.95x)
+- pp2 98/40 (2.47x)
+- pp2@16384 6/4 (1.28x)
+- pp2@32768 2/2 (0.98x)
+- pp4 150/69 (2.16x)
+- pp4@16384 12/11 (1.08x)
+- pp4@32768 5/5 (1.12x)
+- pp8 225/106 (2.13x)
+
+**Owed.**
+
+- The iGPU depth rows for all three models. 0.6B took over 5 hours for part of
+  its rows, so the 8B 32k cells may need a narrower method; plan the run before
+  starting it.
+- Writing both device pages (`docs/perf/devices/rx9060xt-amdwin.md`,
+  `docs/perf/devices/raphael-amdwin-ddr5-5600-32gb.md`) and their rows in
+  `docs/perf/results.md` from these figures. Both pages say "no sweep" today.
+- Two `INFR_PROF_OPS=1` profiles on the RX 9060 XT under `gatr perf`, which
+  never quote t/s:
+  - (a) Qwen3-8B Q6_K pp512: which GEMM kernel Q6_K prefill takes and its share
+    (`B-RDNA4-Q6K-PREFILL`);
+  - (b) Qwen3-0.6B pp4 at depth 32768: attention against the rest
+    (`B-SHORT-TURN-DEPTH`).
+
+### B-RDNA4-Q6K-PREFILL — Qwen3-8B Q6_K prefill on the RX 9060 XT under AMD Windows is 0.74–0.76× of llama.cpp (2026-12-09)
+
+**Kind:** measured, not diagnosed.
+
+**Figures** (infr / llama.cpp t/s, from `B-SWEEP-9060XT-IGPU-AMDWIN-OWED`):
+pp512 1365/1804 (0.76x), pp16384 976/1318 (0.74x), pp32768 783/1031 (0.76x). The
+Q4_K_M models' prefill on the same card is 0.84–0.96x.
+
+No earlier backlog entry covers GPU Q6_K prefill. The related open RDNA4 entries
+are `B-AMDWIN-Q4K-GEMV` (decode), `B-RADV-RDNA4-FLASH` and
+`B-RDNA4-I8CM-LAYOUT`.
+
+**First step:** profile (a) in `B-SWEEP-9060XT-IGPU-AMDWIN-OWED`, to find which
+GEMM Q6_K prefill takes and its share.
+
 ### B-PERF-DEEP-CELLS — every sweep carries the 16k and 32k context cells (2026-12-02)
 
 **Kind:** measurement owed; the perf columns now require it.
@@ -1715,6 +1832,18 @@ The 2026-12-02/03 deep sweep found a 4/8/16-row suffix prefill at 32k running at
   of the MoE gap (0.60–0.85×, `B184`'s gap under RADV where the experts' int8
   prefill tier stays off) remains open. Its first run's placement was not
   captured, so whether it paged at 32k is unrecorded.
+
+**The RX 9060 XT under AMD Windows 2.0.416 (2026-12-08)** is worse than the
+XTX's 0.47–0.62× at 32k on pp4 (0.33–0.43×) and similar on pp2 (0.60–0.67×).
+Each cell is Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s (ratio), from
+`B-SWEEP-9060XT-IGPU-AMDWIN-OWED`:
+
+- pp2@32768: 66/110 (0.60x), 62/95 (0.65x), 32/48 (0.67x)
+- pp4@32768: 75/229 (0.33x), 72/179 (0.40x), 39/90 (0.43x)
+- pp4@16384: 141/322 (0.44x), 133/232 (0.58x), 64/106 (0.61x)
+
+Profile (b) in that entry (Qwen3-0.6B pp4 at depth 32768, attention against the
+rest) is owed and says whether `attn_partial_bda` is the whole gap here too.
 
 ### B-TOLERANCE-SHORT-SUFFIX-DEPTH — no tolerance row exercises an 8–23-row prefill at depth (2026-12-03)
 

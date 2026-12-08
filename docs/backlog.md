@@ -10482,19 +10482,49 @@ run at `b8b45814` (before the per-call KV widen was removed), `infr` was at
 0.23x at d4096 (13.1 / 13.0 against 56.4 / 59.1) and 0.15x to 0.16x at d16384
 (3.72 / 3.65 against 23.8 / 23.7); not re-measured on that machine or model.
 
-**Where the time is.** The profile that exists is of the build before the widen
-was removed (`816ad00a`); it left the QK dots (`dot_n_scalar`, 21.0% self at
-d4096, 27.4% at d16384) and the attend body (22.3% and 23.8%, an inference: see
-`perf/cpu.md`) as the remaining attention cost. **No profile of the current
-build exists**, so the split after the change is not measured, and whether the
-QK dots and the attend body are bound by memory bandwidth or by compute at depth
-is not established.
+**Where the time is (profile of `807302e1`, 2026-12-09).** samply, decode window
+self time over all threads (the last 4.0 s / 1.0 s of a tg32 run, against runs
+of about 4.1 s / 1.08 s), Ryzen 5 7600, 6 threads, `Qwen3-0.6B` (16 heads, 8 KV
+heads, head_dim 128, 28 layers): at d16384 `dot_n_f16_scalar` (QK) 42.4%,
+`axpy_f16_scalar` (PV) 33.3%, the attend body 11.3%, the pool's `worker_loop`
+3.1%, the weight GEMV 3.9%; at d4096 28.0%, 29.1%, 10.0%, 10.5% and 13.4%.
+Profiles: `~/infr-logs/b108/samply-807-d{4096,16384}.json.gz`, local to the 9060
+XT box.
 
-**A lead, an inference not a measurement.** Decode runs `n_blocks * nh` tasks
-over the pool, one query row each, so a decode step has `n_head` tasks; with six
-threads that may divide unevenly (the head count of the model is not recorded
-here). A split over key ranges with a merge of the partial softmax is the
-candidate for a later slice.
+**Tried and parked: one task per KV head (2026-12-09).** Branch
+`rdna4-linux/b108-gqa-share` (`cc35e2a4`, on `3972a660`): one attention task
+serves every query head of a KV head so each K/V row is read once per group
+(`Dots::dot_mn_f16`, `Dots::axpy_m_f16`, one attend path for every group size,
+op_hashes group-1 cases blessed from the parent). Reviewed clean, full gate
+green, bit-identical. **Measured slower; do not land as is.** ABBA under
+`gatr perf` (`~/.cache/infr-b108/abba2.sh`: A = `3972a660`, B = `cc35e2a4`,
+llama-bench `db11654` between, `-r 3`), avg t/s per run:
+
+| cell        | A 1    | A 2    | B 1    | B 2    | llama.cpp         |
+| ----------- | ------ | ------ | ------ | ------ | ----------------- |
+| tg64 d0     | 122.15 | 122.59 | 121.61 | 122.58 | 131.39 / 131.58   |
+| pp512 d0    | 797.85 | 797.84 | 775.19 | 786.22 | 1041.48 / 1028.03 |
+| tg64 d4096  | 30.35  | 29.61  | 25.47  | 23.81  | 40.26 / 40.14     |
+| pp512 d4096 | 82.05  | 85.15  | 80.61  | 79.83  | 284.56 / 284.13   |
+
+tg64 d0 overlaps; the other three cells have both B runs below both A runs (tg64
+d4096 about −18%, pp512 d4096 about −4%, pp512 d0 about −2%). The run was
+stopped at a wrap-up after A's first tg64 d16384 run (7.80 t/s, `-r 2`); no
+d16384 or d32768 cell was completed. Why it loses is not established: the
+obvious candidate is that decode then runs `n_kv` tasks (8 here) over 6 threads,
+so two threads take two tasks each while four idle, against 16 tasks before; the
+extra KV reads it removes were evidently not the limit at d4096. What is owed:
+profile `cc35e2a4` to confirm the cause; a variant that keeps at least as many
+tasks as threads (split each group's key range, which changes the summation
+order and so goes through the tolerance gate, or share only when `n_kv` is a
+multiple of the thread count); then the full A/B at d0/4096/16384/32768 for tg64
+and pp512.
+
+**Prefill at depth, first measured (2026-12-09, same table).** With the CPU
+bench fixed (`3972a660`), `infr` pp512 at d4096 is 82.05 / 85.15 t/s against
+llama.cpp 284.56 / 284.13: 0.29x, a larger gap than decode's. pp512 at d0 is
+0.77x (797.85 / 797.84 against 1041.48 / 1028.03). Prefill at d16384 and d32768
+is not measured.
 
 **Coverage gaps.**
 
@@ -10504,8 +10534,9 @@ candidate for a later slice.
   compressed segments (`comp_rows`), and the tests of those do not read a prefix
   as long as `KV_WIDEN_CHUNK`. A case that materializes an f16 prefix (an
   emulation-rounded K) past one chunk would close it.
-- Not measured: decode at d32768, and prefill at depth (this entry is decode).
-  The Bonsai model of the 2026-12-06 measurement is not re-measured either.
+- Not measured: decode at d32768, and prefill at d16384 / d32768 (pp512 at d4096
+  is above). The Bonsai model of the 2026-12-06 measurement is not re-measured
+  either.
 
 **Unexplained.** The two llama.cpp runs at d16384 in the baseline before the
 change disagreed by 23% (10.90 and 8.39 t/s, reps 10.90 / 10.91 / 10.90 against

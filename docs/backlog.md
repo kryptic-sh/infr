@@ -195,6 +195,45 @@ scratch for the existing f16 GEMM at prefill, over activations rotated with
   exact in f16, rotations in f32), so it gets rows of its own, measured against
   the same f32 reference.
 
+### B-METAL-SHADER-REVIEW — first read of the Metal KV writers, indexer, norms and DeltaNet (2026-12-09)
+
+**Tag:** review · metal · **Blocked on:** nothing; small fixes
+
+One read-only pass over the Metal code "Review coverage as of 2026-11-12" listed
+as unread: the f16/f32 writers in `kv_cache.metal`, `topk_mask_f32` and
+`lightning_indexer_f16kv` in `attention.metal`, the rest of
+`elementwise_norms.metal` and `deltanet.metal`. Each was compared with the CPU
+reference and the matching Vulkan shader, and its host binding in
+`crates/infr-metal/src/exec.rs` was read; nothing was built or run, and no Metal
+device ran them. No wrong math or precision defect was found. What is left:
+
+- **`Op::WriteKv` writes with no bounds check on Metal** (the missing check is
+  confirmed; whether a caller can reach it is not). The `exec.rs` arm computes
+  `base = pos * rs` and `n = rows * rs` and dispatches the writer without
+  checking `base + n` against the cache, and Metal has no ring wrap
+  (`kv_swa_ring: false`). The Attention arm guards its reads with
+  `cache_cap_rows`; the CPU path panics on the slice. Add the same refusal here,
+  and check whether the runner already guarantees `pos + rows <= cap` on Metal.
+- **Kernels that assume their full threadgroup width.** `deltanet_norm_k*` (128)
+  and `hadamard_f32` (256, the `Op::Hadamard` arm's `TG`) do not check
+  `max_total_threads_per_threadgroup()` the way the DeltaNet scan and
+  `rmsnorm_*` do; a pipeline capped lower would skip elements silently.
+  Inference; unlikely on Apple GPUs, but the check is one line.
+- **Nits:** the writers' `base` and `n` go to the kernel as `u32` (a cache of
+  2^32 elements wraps, as on Vulkan); `topk_mask_f32` fills `kv_len` slots in
+  one thread per row (correct, slow at long context; Vulkan spreads it over 256
+  lanes); the decode, prefill and host causal-conv kernels sum in different
+  orders (last-bit differences only).
+
+Read clean: the f16 KV write rounding and overflow, the writer args structs and
+bindings, the indexer's score (ReLU inside the head sum, scale on the weight),
+its causal bound and tie order against `lightning_indexer.comp`, the top-k
+mask's fill and scatter, every norm's epsilon placement and f32 accumulation,
+the hyper-connection kernels, and the DeltaNet recurrence's gate, decay, beta
+and state-update order and GQA mapping. Not compared: ggml-metal (no reference
+read), `math::softplus` against `deltanet_gates_f32`'s formula, and the Metal
+test code.
+
 ### B-PROF-TESTKIT-REVIEW — first read of `infr-prof`, `infr-prof-rt` and `infr-testkit` (2026-12-08)
 
 **Tag:** review · coverage

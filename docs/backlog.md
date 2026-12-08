@@ -3022,13 +3022,14 @@ back the model's activation reserve (`dense_act_reserve_at` at the session's
 context and chunk, walking the `ubatch_candidates` ladder, `moe_resident_rung`)
 instead of a fixed 2 GiB.
 
-- **The arenas' block tails:** the paged fit and `moe_expert_budget` charge
-  `POST_KV_DEVICE_RESERVE` and the upload staging kept after the load, but not
-  the tails first-fit strands in the weight arena's blocks. The dense resident
-  and streaming budgets do not charge them either; the runner's post-load
-  re-clamp measures them, so a paged MoE session's context can still shrink a
-  little after the load, and an explicit `--ctx` has only the alloc-time VRAM
-  guard behind it.
+- **The arenas' block tails are a proportion, not a measurement:** the paged fit
+  and `moe_expert_budget` charge `POST_KV_DEVICE_RESERVE`, the upload staging
+  kept after the load and, since `14c49034`, the pre-load allowance for arena
+  tails and driver overhead (`PRELOAD_WEIGHT_OVERHEAD_DIV`, 2%, netted out by
+  `net_of_preload_weight_overhead`). Tails first-fit strands beyond that
+  allowance are still found only by the runner's post-load re-clamp, so a paged
+  MoE session's context can still shrink a little after the load, and an
+  explicit `--ctx` has only the alloc-time VRAM guard behind it.
 - **The MoE term of `dense_act_reserve_at`** leaves out the int8 scale pools its
   own comment names, the bucket arrays (`bucket_rows`, `bucket_wts`, `inv_pos`,
   ids, weights) and the expert GEMM's row padding. A few percent of the term,
@@ -3459,24 +3460,6 @@ code has the same hole. Fix: cut only at a `#[cfg(test)]` followed by an inline
 `mod … {` (or skip just the item an attribute covers), then count what the guard
 newly reports.
 
-### B-BRANCHES-IN-FLIGHT — branches in progress and who owns them (2026-11-29)
-
-**Kind:** a record of work not yet on `main`, kept so none is forgotten. The
-Windows orchestrator session does every final merge to `main`; the other
-sessions push their own branches (owner's rule, 2026-11-29). Update this entry
-when a branch lands or is dropped, and delete it when the list is empty.
-
-On GitHub (`origin`):
-
-- office-infr: `nvidia/greedy-chain-from-run` (the tolerance gate predicting
-  decode chaining from a backend that has measured nothing, so it fails on the
-  MX550 once the submit splitter turns chaining off), then `nvidia/budget` (the
-  MX550's memory budget).
-- linux-9060xt-infr: the RADV kernel microbenches (RX 9060 XT and Raphael).
-
-Gaps left by branches that landed: `rdna4-linux/paged-moe-16gb` was not run on
-the 24 GB RX 7900 XTX, only on the 16 GB RX 9060 XT it fixes.
-
 ### B-RDNA4-I8CM-LAYOUT — the int8 coopmat GEMMs on RDNA4: built, off by default, unverified on the AMD Windows driver (2026-11-30)
 
 **Kind:** follow-up of a landed fix. "feat(vulkan): run the int8 coopmat GEMMs
@@ -3720,15 +3703,13 @@ To do, in order:
    it does not assert that it ran the `_m4` build model decode uses. Make it
    name the build the model's `mmv_*` choice would take.
 
-### B-IQ4XS-DECODE-GEMV — IQ4_XS decode has one GEMV build, well below Q4_K's under RADV (2026-11-30)
+### B-IQ4XS-DECODE-GEMV — IQ4_XS decode on RADV RDNA4 has no measurement since it joined the int8 decode set (2026-11-30)
 
-**Kind:** measured, not investigated; the fix is open. In the RADV
-`decode_gemv_bw` run in B-AMDWIN-Q4K-GEMV (RX 9060 XT, Mesa 25.3.5, `main` at
-`5ac0d13f`, 3 runs), IQ4_XS has only its tree build (`native_iq4xs`): no RM, SG,
-`gemv.variant` or int8 column. IQ4_XS is not on the int8 decode set
-(`adapter::mmv_int8_decode_dtypes`, not even under `INFR_MMV_MW=1`), so a
-model's IQ4_XS decode runs a float kernel. Its tree means against Q4_K's tree on
-the same shapes, GB/s of weight bytes:
+**Kind:** measured gap, since partly addressed; the RADV re-measurement is owed.
+In the RADV `decode_gemv_bw` run in B-AMDWIN-Q4K-GEMV (RX 9060 XT, Mesa 25.3.5,
+`main` at `5ac0d13f`, 3 runs), IQ4_XS had only its tree build (`native_iq4xs`)
+and ran a float kernel in model decode. Its tree means against Q4_K's tree on
+the same shapes, GB/s of weight bytes, are the baseline:
 
 | Shape   | IQ4_XS tree   | Q4_K tree | IQ4_XS against Q4_K |
 | ------- | ------------- | --------- | ------------------- |
@@ -3739,14 +3720,24 @@ the same shapes, GB/s of weight bytes:
 | gate+up | 147 (141–153) | 300       | −51%                |
 | down    | 137           | 251       | −45%                |
 
-The gap is largest on the large shapes: on gate+up and down Q4_K's tree is at
-81–97% of the 308.6 GB/s `bw_scan` peak and IQ4_XS's under half of it. Not
-measured: which kernel a model's IQ4_XS decode takes in a profile, and the same
-rows under the AMD Windows driver. Candidates, each measured with the bench: an
-RM2 build for IQ4_XS (bit identical to tree, as RM is for Q4_K and Q6_K); IQ4_XS
-on the int8 decode set, whose `native_mmv_mrow_iq4xs*` builds exist for ordinary
-prefill but have no `_res` build, and which changes the result and so needs the
-tolerance gate.
+On gate+up and down Q4_K's tree was at 81-97% of the 308.6 GB/s `bw_scan` peak
+and IQ4_XS's under half of it.
+
+Since then IQ4_XS joined the int8 decode set: `mmv_mw.decode_int8@iq4_xs` is
+default `true` (`ef20a542`, with `native_mmv_mrow_iq4xs_{m4,o4_m4}_res` builds)
+and `8bf7adb8` staged its codebook in LDS and fused the header reads, on the RX
+7900 XTX under the AMD Windows driver (`docs/perf/devices/rx7900xtx-amdwin.md`).
+`decode_gemv_bw` carries IQ4_XS shapes (`q -iq4x`, `k/v-iq4`, `qkv-iq4`,
+`o  -iq4`, `g+u-iq4`, `dn -iq4`). Still open:
+
+- Re-run the IQ4_XS columns under RADV on the RX 9060 XT, and read a model's
+  IQ4_XS decode profile there, to see whether the int8 path closed the gap above
+  (the earlier RADV Q4_K result was that int8 lost to float RM2 on most shapes,
+  so it is not a given).
+- If it did not, an RM2 build for IQ4_XS (bit identical to tree, as RM is for
+  Q4_K and Q6_K) is the remaining candidate; the int8 path changes the result
+  and was held to the tolerance gate when it landed.
+- The same rows under the AMD Windows driver on the RX 9060 XT.
 
 ### B-RADV-RDNA4-FLASH — RADV's flash prefill dispatch on the RX 9060 XT takes about 40% longer than the AMD Windows driver's on the same kernel source (2026-11-30)
 
@@ -4258,17 +4249,19 @@ parameter, on by default only where it wins.
 
 RDNA4 resolves as `DeviceArch::AmdRdna4` (`caps::device_architecture`, keyed on
 `VK_EXT_shader_float8`). A driver too old to advertise that extension still
-classifies an RDNA4 card as `AmdRdna3`, as upstream does. Three rows in
-`crates/infr-vulkan/src/tuning/table.toml` name `AmdRdna4`:
+classifies an RDNA4 card as `AmdRdna3`, as upstream does. Rows in
+`crates/infr-vulkan/src/tuning/table.toml` that name `AmdRdna4`:
 `amd-proprietary-rdna4-i8cm-kq-off`, which keeps the int8 coopmat K-quant GEMM
-off under the AMD proprietary driver; `radv-rdna4-flash-bm32`, which holds the
-coopmat flash prefill to its 32-row tile under RADV (B-RADV-RDNA4-FLASH); and
-`radv-rdna4-q4k-decode-float`, which takes Q4_K decode off the int8 GEMV under
-RADV (measured on the RX 9060 XT, `CHANGELOG.md`). Otherwise an RDNA4 card gets
-the generic defaults, except that under the AMD proprietary driver (Windows and
-amdgpu-pro) the driver-wide row `amd-proprietary-split-k` still applies: it
-matches on vendor and driver only, was measured on an RX 7900 XTX, and stays as
-plan 20 decides until it is measured on RDNA4.
+off under the AMD proprietary driver; `amd-proprietary-rdna4-wddm-budget-90`,
+which raises the WDDM budget cap there; `radv-rdna4-flash-bm32`, which holds the
+coopmat flash prefill to its 32-row tile under RADV (B-RADV-RDNA4-FLASH);
+`radv-rdna4-flash-sg-rows`; and `radv-rdna4-q4k-decode-float`, which takes Q4_K
+decode off the int8 GEMV under RADV (measured on the RX 9060 XT,
+`CHANGELOG.md`). Otherwise an RDNA4 card gets the generic defaults, except that
+under the AMD proprietary driver (Windows and amdgpu-pro) the driver-wide row
+`amd-proprietary-split-k` still applies: it matches on vendor and driver only,
+was measured on an RX 7900 XTX, and stays as plan 20 decides until it is
+measured on RDNA4.
 
 The int8 coopmat accumulator layout probe found the gfx12 layout on the RX 9060
 XT under Mesa RADV 25.3.5: component `i` of lane `l` holds row `8*(l>>4) + i`,
@@ -4394,38 +4387,20 @@ the pull request's changed files.
 
 `mmv_mrow.q4k_packed_meta` selects the packed-metadata twin of the Q4_K
 four-output int8 decode GEMV (`native_mmv_mrow_q4k_o4`, `_o4_m4`, `_o4_m4_res`).
-Promoted to default `true` across all Vulkan devices on 2026-12-05 (the two AMD
-RDNA2 iGPU rows were removed from `table.toml`; see `B-CROSS-TIER-DEFAULTS` and
-`docs/perf/vulkan-q4k-packed-meta.md`). Figures are in
+It has been default `true` on every Vulkan device since 2026-12-05 (see
+`B-CROSS-TIER-DEFAULTS`). The device figures, the maintainer reproduction on the
+Raphael iGPU under RADV and the discrete-GPU results are in
 `docs/perf/vulkan-q4k-packed-meta.md`.
 
-- **Devices measured / not yet measured.** Intel Xe1 (`intel-rplu-igpu-anv`) and
-  NVIDIA MX550 were measured on 2026-12-05 (bit-identical wins across both, see
-  `B-CROSS-TIER-DEFAULTS` and `docs/perf/vulkan-q4k-packed-meta.md`), promoting
-  `mmv_mrow.q4k_packed_meta` to default `true` across all Vulkan devices. AMD
-  integrated architectures other than RDNA2 (e.g. Ryzen AI parts) remain
-  unmeasured and now inherit the packed default; an opt-out row only needs an
-  alternated A/B (`INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false`) if a device
-  regresses.
-- **The RADV row now has a maintainer reproduction (2026-12-02).** On this box's
-  Raphael iGPU (RADV, Mesa 26.3.1), Qwen3-1.7B Q4_K_M, `infr bench -p 0 -n 64`,
-  three alternated pairs per depth: decode is 34.2–34.3 t/s with the packed
-  header against 28.4 t/s without at depth 0 (+20.6%), and 24.2–24.3 against
-  21.2–21.3 at depth 4096 (+14.4%) — the contributor's direction and size
-  (+24.8% there) hold on a different model and machine. The row was upgraded to
-  `verified = "maintainer"` with this as its source (snapshots moved to `.toml`
-  in `041a6a53`, and the row was later removed when `mmv_mrow.q4k_packed_meta`
-  was promoted to default `true`); the figures and the command are in
-  `docs/perf/vulkan-q4k-packed-meta.md`.
+- **Not yet measured.** AMD integrated architectures other than RDNA2 (e.g.
+  Ryzen AI parts) inherit the packed default unmeasured; an opt-out row only
+  needs an alternated A/B (`INFR_TUNE=mmv_mrow.q4k_packed_meta=true|false`) if a
+  device regresses.
 - **Builds without a twin.** The FUSE_QUANT builds (`mmv_mw.fuse_quant`, off by
   default), the two-output builds and the rows-past-8 `_m16` build read the
   header as before. Q5_K shares the six-bit scale layout (`k4()` serves both)
   and has no twin either. Each would need its own bit-identity check and a
   measurement on a device it reaches.
-- **Discrete GPUs.** RX 7900 XTX gained at most 0.4% and RX 580 was flat (0.0%),
-  while NVIDIA MX550 gained +5.18% to +5.31% on short-turn `pp2`/`pp8` and was
-  flat on `pp4`/`tg128`; all devices (including discrete GPUs) now take the
-  bit-identical packed build by default.
 
 ### B-INTEL-IGPU — the first run on an Intel iGPU: what failed and why (2026-11-27)
 

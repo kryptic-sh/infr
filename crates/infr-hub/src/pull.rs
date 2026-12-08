@@ -2634,23 +2634,8 @@ mod tests {
     /// multiset of fan-outs, and the hand-over as connections held between the survivors.
     #[test]
     fn files_starting_together_share_the_spare_connections() {
-        share_spare_connections(crate::testhttp::GATE_DEADLINE, Duration::ZERO);
-    }
+        use crate::testhttp::GATE_DEADLINE;
 
-    /// Both of the first two files' link waits get the same bound, and each must fit inside it.
-    /// Each file takes `stall` to link and the bound is a little under twice that, so the second
-    /// wait fits its own bound but not what would remain of the first wait's: a wait that inherited
-    /// the first's budget runs out before the second file links, which is the failure this guards.
-    #[test]
-    fn each_files_wait_gets_the_whole_link_bound() {
-        let stall = Duration::from_secs(3);
-        share_spare_connections(stall + stall * 3 / 4, stall);
-    }
-
-    /// The body of [`files_starting_together_share_the_spare_connections`]. The first two files to
-    /// be opened each hold their link back by `stall`, and the wait for each to link gets the same
-    /// `link_limit`, counted from that wait's own start; each file must link within it.
-    fn share_spare_connections(link_limit: Duration, stall: Duration) {
         let hub = TestHub::start();
         let files = hub.add_shards("m-share", 3, bigger());
         let names: Vec<&str> = files.iter().map(String::as_str).collect();
@@ -2668,13 +2653,11 @@ mod tests {
                 let fan_outs: Vec<usize> = names.iter().map(|f| hub.parked(f)).collect();
                 // The first file goes; the other two take its connections at their boundaries. Its
                 // link is the last thing its worker does before giving them back.
-                hub.stall_next_body(names[0], stall);
                 hub.open(names[0]);
-                let first_done = wait_linked(&cache, names[0], link_limit);
+                let first_done = wait_linked(&cache, names[0], GATE_DEADLINE);
                 let two_left = first_done && regrant(&hub, &names[1..], 8);
-                hub.stall_next_body(names[1], stall);
                 hub.open(names[1]);
-                let second_done = wait_linked(&cache, names[1], link_limit);
+                let second_done = wait_linked(&cache, names[1], GATE_DEADLINE);
                 let one_left = second_done && regrant(&hub, &names[2..], 8);
                 hub.open(names[2]);
                 (

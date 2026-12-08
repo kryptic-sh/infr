@@ -382,6 +382,13 @@ act_recycle_mb = 64
 # Coopmat prefill split-K input-width floor (`128..=65536`) and max splits (`1..=32`).
 # "split_k.min_k" = 1024
 # "split_k.max_splits" = 8
+# EXL3 trellis kernels (plan 31 S7d; not wired into model execution yet):
+# 16x16 tiles per exl3_dequant workgroup (2, 4 or 8), 16-column strips per
+# exl3_mmv workgroup (1, 2 or 4), and the most k ranges exl3_mmv splits the
+# input into (1..=16, 1 = no split-K reduce pass). Defaults: 4, 2, 4.
+# "exl3_dequant.tiles" = 4
+# "exl3_mmv.warps" = 2
+# "exl3_mmv.split_k" = 4
 # Batched MoE expert MMQ tile selection (`BM=32` avg-rows cutoff, `BM=64` BN=128
 # max-K cutoff, and `BM=32` BN=128 eligibility).
 # "moe_mmq.bm32_max_avg_rows" = 24

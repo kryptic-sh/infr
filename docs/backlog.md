@@ -178,6 +178,19 @@ scratch for the existing f16 GEMM at prefill, over activations rotated with
   not by the fit's pre-load pricing, which prices them dense but has no way to
   stream an `Exl3` weight. Measure the S7a model's rows there with the native
   path (S7d-3), against the same f32 reference.
+- **Unmeasured kernels.** `exl3_dequant` and `exl3_mmv` pass their host checks
+  on `Vulkan0` and `Vulkan1`, but no timing exists: the defaults of
+  `exl3_dequant.tiles`, `exl3_mmv.warps` and `exl3_mmv.split_k` are guesses, and
+  `exl3_mmv` reads each position's window with two word loads rather than one
+  span per lane. Measure them with the native path (S7d-3), at decode against
+  the dense F16 GEMV and at depth, and record the raw `t/s`. Also open for
+  S7d-3: the trellis is bound as a storage buffer, not read by device address
+  like a weight arena, and a weight past `maxStorageBufferRange` (the LM head)
+  is not chunked by the kernels.
+- **Weight-side precision mark.** `exl3_dequant` is declared neutral, and the
+  GEMM reading its scratch declares `Weight::F16 { exact: true }`. If S7d-3's
+  emulation (plan 23) needs the dequant's f16 store held to its reader, that
+  needs a `WeightF16`-style `Rounds` variant in `infr-core`; decide then.
 - **Tolerance.** The native path rounds differently from the dense one (`W_hat`
   exact in f16, rotations in f32), so it gets rows of its own, measured against
   the same f32 reference.

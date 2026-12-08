@@ -630,6 +630,15 @@ fn main() {
         ("add_bias", "add_bias", &[]),
         ("mul_vec", "mul_vec", &[]),
         ("hadamard", "hadamard", &[]),
+        // EXL3 trellis kernels (plan 31 S7d): `-DTILES` tiles per dequant workgroup and `-DWARPS`
+        // 16-column strips per GEMV workgroup are the `exl3_dequant.tiles` and `exl3_mmv.warps`
+        // builds, one per value they admit.
+        ("exl3_dequant", "exl3_dequant_t2", &["-DTILES=2"]),
+        ("exl3_dequant", "exl3_dequant_t4", &["-DTILES=4"]),
+        ("exl3_dequant", "exl3_dequant_t8", &["-DTILES=8"]),
+        ("exl3_mmv", "exl3_mmv_w1", &["-DWARPS=1"]),
+        ("exl3_mmv", "exl3_mmv_w2", &["-DWARPS=2"]),
+        ("exl3_mmv", "exl3_mmv_w4", &["-DWARPS=4"]),
         ("attn_temp", "attn_temp", &[]),
         ("moe_shared_expert_add", "moe_shared_expert_add", &[]),
         ("add_scaled", "add_scaled", &[]),

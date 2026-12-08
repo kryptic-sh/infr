@@ -6,7 +6,8 @@
 validated, and a matrix dequantizes on the CPU against ExLlamaV3); S7c done (an
 EXL3 model runs on the CPU, scored against ExLlamaV3); S7d-1 done (the tolerance
 harness takes a model directory, and an EXL3 model runs on Vulkan on the dense
-weights); S0, S2c–S2g, S3–S6 and S7d-2 to S7f not started. S7 (EXL3) is lifted
+weights); S7d-2 done (the two EXL3 Vulkan kernels, checked against the host,
+unwired); S0, S2c–S2g, S3–S6 and S7d-3 to S7f not started. S7 (EXL3) is lifted
 ahead of the rest: priority queue item 7, after the rope and correctness items
 and `B108` (owner, 2026-12-06 and 2026-12-07); it needs only S1's container.
 This widens `B-SAFETENSORS-EXL3` (owner, 2026-11-26: safetensors first, EXL3
@@ -484,14 +485,71 @@ lands.
          pre-load pricing, which prices the weights dense and, since an `Exl3`
          weight is not a streamable format, has nothing to stream); its rows
          wait for the native path (S7d-3).
-     - **S7d-2, the kernels, host-checked.** `exl3_dequant.comp` (the trellis
-       tile to exact f16 `W_hat`, bit-exact with `dequant_exl3_rotated`, the
-       codebook add formed in f32, which is exact, and rounded to f16 by an
-       integer round-to-nearest-even of our own), `exl3_mmv.comp`, their
-       recorder methods, tuning rows and op tests against the host.
+     - **S7d-2, the kernels, host-checked. Done 2026-12-08.** Nothing is wired
+       into model execution.
+       - **`exl3_dequant.comp`** (`Recorder::exl3_dequant`) writes the exact
+         fp16 `W_hat` in GGUF order, `[out][in]`, two values to a u32 (the
+         layout an f16 weight has), one 32-lane fragment per tile and four
+         whole-word stores per lane. The codebook add is formed in f32, which is
+         exact, and rounded to f16 by an integer round-to-nearest-even of its
+         own (`exl3.glsl`), not `packHalf2x16`. u32 and f32 only; the bit width
+         is a push constant, not a specialization constant (the pipeline path
+         has only the wave64 one), so one build serves every width.
+       - **`exl3_mmv.comp`** (`Recorder::exl3_mmv`) is one warp per 16-column
+         strip: lane `t` decodes its 8 ring positions of each tile in registers
+         (rows `(t % 4) * 2 + {0, 1, 8, 9}`, columns `t / 4` and `t / 4 + 8`),
+         accumulates in f32 fma, and the four lanes of a column are summed in
+         shared memory in a fixed order. The k tiles are cut into `splits`
+         ranges, each its own workgroups, summed by `splitk_reduce`; one range
+         writes the output directly. It declares
+         `Linear { act: F32, weight: Widened, acc: F32 }` (`F32_LINEAR`), the
+         existing descriptor; it claims no bit match with the host's summation
+         order. `exl3_dequant` is declared neutral: its f16 is the format's own
+         definition, bit-exact with the host, not a rounding the dispatch adds.
+         Its store is visible to the narrow-store scan (`Narrow::Exact` in
+         `precision.rs`'s `NARROW`, which now also reads the `recorder/`
+         submodule files).
+       - **Tuning** (`exl3_dequant.tiles` 2, 4 or 8, default 4; `exl3_mmv.warps`
+         1, 2 or 4, default 2; `exl3_mmv.split_k` 1..=16, default 4), all
+         unmeasured. `Recorder::exl3_mmv_splits` clamps the split count to the
+         input's tiles; it is what S7d-3 sizes the partials with.
+       - **Checks** (`recorder/exl3_tests.rs`, `#[ignore]`d GPU tests, run on
+         `Vulkan0` (Intel RPL-U) and `Vulkan1` (NVIDIA MX550)): every one of the
+         65536 codewords through the shader, bit for bit against the host (tiles
+         cut from a de Bruijn sequence at 8 bits, with an assertion that they
+         reach every index); `exl3_dequant` against `dequant_exl3_rotated` at
+         every width 1 to 8 and every workgroup width, on a 3 x 5 tile weight;
+         `exl3_mmv` against an f64 dot over the host's `W_hat` within
+         `(gamma_n(2^-24) + gamma_n(2^-53)) * sum |w x|` (`n = in_f`: the float
+         sum's bound plus the f64 reference's, each the bound any order of
+         summation meets), for ten shapes covering split-K, an empty last k
+         range and outputs the workgroup width does not divide; both kernels on
+         a 2-D split grid (the split point lowered, the split asserted taken);
+         and the tuning-reading wrappers, shown to pick the build their own
+         parameter names; buffers too small for what a kernel reads or writes
+         are refused. Red (each shown once on Vulkan0): with the dequant's tile
+         column taken from the wrong bit (a TILE_PERM column swap), the codebook
+         and dequant tests fail at the first element; with `exl3_mmv`'s second
+         accumulator reading the wrong activation row, the mmv test fails with
+         an error of 1.2 against a bound of 7e-6; with the rounding's tie
+         handling replaced by round-half-up, the codebook test fails at an fp16
+         ulp; with the flat workgroup index taken from `gl_WorkGroupID.x` alone,
+         the split-grid test fails; with the `exl3_dequant` NARROW entry
+         removed, the narrow-store scan fails; with `exl3_dequant` reading
+         `exl3_mmv.warps`, the wrapper test fails; with the size check disabled,
+         the refusal test fails.
+       - **Not done:** any timing (no tuning row, no bench; the parameters'
+         defaults are guesses); the trellis is a plain storage buffer, not read
+         by device address as a weight arena is, and a weight past the
+         storage-buffer range is not chunked (S7d-3 decides both with the
+         weight's residency); the hadamard op against `hadamard_block` with
+         `suh` signs (S7d-3's graph op test); a window load that reads two words
+         per position rather than one span per lane.
      - **S7d-3, the native path.** The graph shape above, `wload` choosing by
        backend capability, the fit accounting at the packed size plus the
-       scratch, new tolerance rows.
+       scratch, new tolerance rows. The prefill GEMM that reads the scratch
+       `W_hat` must declare the weight `Weight::F16 { exact: true }`; the
+       dequant is neutral because its f16 is the format's definition.
      - **S7d-4, follow-ups.** Padded widths on the GPU, the LM head's prefill
        scratch, and a dedicated prefill GEMM if the hybrid proves slow.
 

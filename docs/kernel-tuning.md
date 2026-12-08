@@ -707,6 +707,22 @@ prefill GEMM split-K and the maximum K split count (`1` disables split-K),
 alongside `split_k.fixed_grid`, `split_k.fill_per_cu`, and
 `split_k.scale_by_cu`.
 
+The EXL3 trellis kernels (`exl3_dequant`, the trellis to the exact fp16 rotated
+weight for the f16 GEMM, and `exl3_mmv`, the decode GEMV over the trellis; plan
+31 S7d) take three parameters. They are not wired into model execution yet, so
+they change nothing a run does until the native path (plan 31 S7d-3) lands; no
+device has measured them, and no row sets them:
+
+- `exl3_dequant.tiles` (`2`, `4` or `8`, default `4`) is the 16x16 trellis tiles
+  per workgroup of `exl3_dequant`, one 32-lane fragment each, so 64, 128 or 256
+  invocations (the `exl3_dequant_t{2,4,8}` builds).
+- `exl3_mmv.warps` (`1`, `2` or `4`, default `2`) is the 16-column output strips
+  per workgroup of `exl3_mmv`, one warp each (the `exl3_mmv_w{1,2,4}` builds).
+- `exl3_mmv.split_k` (`1..=16`, default `4`) is the most k ranges `exl3_mmv`
+  cuts the input into, each its own workgroups, the partial planes summed by
+  `splitk_reduce`; the count is clamped to the input's 16-row tiles, and `1`
+  writes the output directly with no reduce pass.
+
 `moe_mmq.bm32_max_avg_rows`, `moe_mmq.wide_bn_max_k`, and
 `moe_mmq.wide_bn_small_tile` control tile selection for batched MoE expert MMQ
 GEMMs (`native_gemm_mmq_*_xp*`):

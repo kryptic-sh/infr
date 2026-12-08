@@ -19,6 +19,9 @@ use super::gpu_wait::SubmitDesc;
 use super::ops::ComputeKernel;
 use super::{as_vk_buf, be, Backing, VkBuffer, VulkanBackend};
 
+mod exl3;
+#[cfg(test)]
+mod exl3_tests;
 mod work_cut;
 use work_cut::{account_work, WatchStamps};
 

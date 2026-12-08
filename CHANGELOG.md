@@ -130,6 +130,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Tuning parameters `exl3_dequant.tiles`, `exl3_mmv.warps` and
+  `exl3_mmv.split_k`**, for the EXL3 trellis kernels `exl3_dequant` (the trellis
+  to the exact fp16 `W_hat`) and `exl3_mmv` (the decode GEMV over the trellis),
+  settable like any tuning parameter (`INFR_TUNE=exl3_mmv.warps=4`,
+  `--set kernels.vulkan.tune.exl3_mmv.warps=4`, or the config file): `2`, `4` or
+  `8` tiles per dequant workgroup (default `4`), `1`, `2` or `4` strips of 16
+  columns per GEMV workgroup (default `2`), and `1..=16` k ranges (default `4`).
+  The kernels are not wired into model execution yet (plan 31 S7d-3), so the
+  parameters change nothing a run does; every tuning hash and snapshot changes
+  once, as it does when any parameter is added.
+
 - **Tuning parameter `memory.wddm_budget_pct`: the share of each device-local
   heap that a Windows discrete device's memory budget is held at.** It replaces
   the fixed 85% constant (`WDDM_DISCRETE_BUDGET_NUM` / `_DEN`), so the cap is

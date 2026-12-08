@@ -1,0 +1,80 @@
+#version 460
+// EXL3 decode GEMV over the trellis weight: y_hat = x_hat · W_hat for ONE row of an already
+// rotated f32 activation x_hat (`[in_f]`), W_hat decoded in registers, never stored. The two
+// rotations around it are graph ops (`Op::Hadamard`).
+//
+// One warp's 32 lanes own a 16-column strip of the output, and each lane the 8 ring positions
+// `8t..8t+7` of every tile of it (`exl3_dequant.comp` has the fragment order): the rows
+// `(t % 4) * 2 + {0, 1, 8, 9}` of the columns `t / 4` and `t / 4 + 8`. A lane therefore keeps two
+// f32 accumulators, one per column, over the strip's tiles down the input, and the four lanes of a
+// column (`t % 4`) are summed at the end through shared memory in a fixed order.
+// `WARPS` strips per workgroup (-DWARPS=n); the k tiles are cut into `splits` ranges, one
+// workgroup each, whose planes `splitk_reduce` sums (`splits == 1` writes the output itself).
+//
+// Weights are the fp16 `W_hat` of `exl3_dequant.comp`, widened exactly, summed with f32 fma: no
+// bit match with the host's order of summation is claimed (nothing is `precise` but the codebook).
+#extension GL_EXT_control_flow_attributes : require
+#ifndef WARPS
+#error "WARPS must be defined"
+#endif
+layout(local_size_x = 32 * WARPS, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC { uint in_f; uint out_f; uint bits; uint splits; } pc;
+layout(binding = 0) readonly buffer TB { uint trellis[]; };
+layout(binding = 1) readonly buffer XB { float x[]; };
+layout(binding = 2) writeonly buffer YB { float y[]; };
+
+#include "exl3.glsl"
+
+// Two accumulators (columns `t / 4` and `t / 4 + 8`) per lane of each warp.
+shared float exl3_red[WARPS * 64];
+
+void main() {
+    uint strips = pc.out_f >> 4;
+    uint per_split = (strips + uint(WARPS) - 1u) / uint(WARPS);
+    // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split of a wide grid.
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    // A padding workgroup of that split: the whole group leaves before the barrier.
+    if (wg >= per_split * pc.splits) { return; }
+    uint split = wg / per_split;
+    uint warp = gl_LocalInvocationID.x >> 5;
+    uint lane = gl_LocalInvocationID.x & 31u;
+    uint strip = (wg % per_split) * uint(WARPS) + warp;
+    uint tk = pc.in_f >> 4;
+    uint per = (tk + pc.splits - 1u) / pc.splits;
+    uint kt0 = min(split * per, tk);
+    uint kt1 = min(kt0 + per, tk);
+    uint r0 = (lane & 3u) * 2u;
+
+    float acc0 = 0.0;
+    float acc1 = 0.0;
+    // The last warp of the last workgroup may stand past the output; it takes part in the
+    // barrier with nothing to sum.
+    if (strip < strips) {
+        for (uint kt = kt0; kt < kt1; kt++) {
+            uint base = (kt * strips + strip) * 8u * pc.bits;
+            uint xb = kt * 16u + r0;
+            float xr[4] = float[4](x[xb], x[xb + 1u], x[xb + 8u], x[xb + 9u]);
+            [[unroll]] for (uint j = 0u; j < 8u; j++) {
+                float w = unpackHalf2x16(exl3_codebook_f16(exl3_window(base, lane * 8u + j, pc.bits))).x;
+                // Positions 0..3 are the column `t / 4`, 4..7 the column `t / 4 + 8`; within
+                // either, j & 3 picks the row `r0 + {0, 1, 8, 9}`.
+                if (j < 4u) {
+                    acc0 = fma(w, xr[j & 3u], acc0);
+                } else {
+                    acc1 = fma(w, xr[j & 3u], acc1);
+                }
+            }
+        }
+    }
+    exl3_red[warp * 64u + lane * 2u] = acc0;
+    exl3_red[warp * 64u + lane * 2u + 1u] = acc1;
+    barrier();
+    if (lane < 16u && strip < strips) {
+        // Column c of the strip: the four lanes `4 * (c & 7) + {0..3}`, accumulator `c >> 3`.
+        uint c = lane;
+        uint at = warp * 64u + (c & 7u) * 8u + (c >> 3);
+        float s = ((exl3_red[at] + exl3_red[at + 2u]) + exl3_red[at + 4u]) + exl3_red[at + 6u];
+        y[split * pc.out_f + strip * 16u + c] = s;
+    }
+}

@@ -1,0 +1,49 @@
+#version 460
+// EXL3 trellis tiles to the exact fp16 rotated weight `W_hat` (`infr_gguf::exl3::dequant_exl3_rotated`,
+// bit for bit), in the layout the f16 GEMM takes a weight in: GGUF order, one row of `in_f` values
+// per output, so the transpose of ExLlamaV3's `[in, out]`, two fp16 values per u32 (the lower
+// in-feature in the low half). No Hadamard and no scale: those are graph ops.
+//
+// One lane per fragment of a tile (the tensor-core order `TILE_PERM`): lane t holds ring positions
+// 8t..8t+7, the rows `(t % 4) * 2 + {0, 1, 8, 9}` of the columns `t / 4` and `t / 4 + 8`. A pair of
+// positions (j, j + 1) is two adjacent rows of one column, so each lane stores four whole words.
+// A workgroup is `TILES` tiles of 32 lanes (-DTILES=n).
+#ifndef TILES
+#error "TILES must be defined"
+#endif
+layout(local_size_x = 32 * TILES, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC { uint in_f; uint out_f; uint bits; uint n_tiles; } pc;
+layout(binding = 0) readonly buffer TB { uint trellis[]; };
+layout(binding = 1) writeonly buffer DB { uint dst[]; };
+
+#include "exl3.glsl"
+
+// The one store: two fp16 bit patterns rounded by `exl3_f32_to_f16_rne`, packed here by hand. The
+// name is there so `precision.rs`'s narrow-store scan sees an f16 store in a shader that uses
+// neither a 16-bit type nor `packHalf2x16`.
+void f16_pair_store(uint at, uint lo, uint hi) {
+    dst[at] = lo | (hi << 16);
+}
+
+void main() {
+    // Flat workgroup index across `Recorder::dispatch_wide`'s 2-D split of a wide grid.
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint tile = wg * uint(TILES) + (gl_LocalInvocationID.x >> 5);
+    // A ragged last workgroup or a padding workgroup of the split grid; no barrier follows.
+    if (tile >= pc.n_tiles) { return; }
+    uint lane = gl_LocalInvocationID.x & 31u;
+    uint tn = pc.out_f >> 4;
+    uint kt = tile / tn;
+    uint nt = tile % tn;
+    uint base = tile * 8u * pc.bits;
+    uint r0 = (lane & 3u) * 2u;
+    uint c0 = lane >> 2;
+    for (uint p = 0u; p < 4u; p++) {
+        uint lo = exl3_codebook_f16(exl3_window(base, lane * 8u + 2u * p, pc.bits));
+        uint hi = exl3_codebook_f16(exl3_window(base, lane * 8u + 2u * p + 1u, pc.bits));
+        uint row = kt * 16u + r0 + 8u * (p & 1u);
+        uint col = nt * 16u + c0 + 8u * (p >> 1);
+        f16_pair_store((col * pc.in_f + row) >> 1, lo, hi);
+    }
+}

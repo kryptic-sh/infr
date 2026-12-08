@@ -674,6 +674,15 @@ pub(crate) struct Tuning {
     /// `quant_q8.experts_hi`: the routed experts' batched GEMMs on the outlier quantizer
     /// (`quant_q8.comp`'s `-DHI` build) where their weight format has a build that reads it.
     pub quant_q8_experts_hi: bool,
+    /// `exl3_dequant.tiles`: 16x16 trellis tiles per workgroup of `exl3_dequant` (the
+    /// `exl3_dequant_t{2,4,8}` builds).
+    pub exl3_dequant_tiles: usize,
+    /// `exl3_mmv.warps`: 16-column output strips (one warp each) per workgroup of `exl3_mmv` (the
+    /// `exl3_mmv_w{1,2,4}` builds).
+    pub exl3_mmv_warps: usize,
+    /// `exl3_mmv.split_k`: the most k ranges `exl3_mmv` cuts the input into, each its own
+    /// workgroups, summed by `splitk_reduce` (`Recorder::exl3_mmv_splits`).
+    pub exl3_mmv_split_k: usize,
     /// `queue.family`: which queue family inference submits on
     /// (`VulkanBackend::pick_queue_family`).
     pub queue_family: QueueFamily,

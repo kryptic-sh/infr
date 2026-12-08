@@ -79,6 +79,8 @@ pub(crate) static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("e2b_gate", C5b),
     ("e2b_gate_debug", C5b),
     ("embed_gather", C5a),
+    ("exl3_dequant", C5a),
+    ("exl3_mmv", C5b),
     ("gather_i32", C5a),
     ("gather_rows", C5a),
     ("gemm_coopmat_tiled", C4),

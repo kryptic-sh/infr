@@ -2174,6 +2174,49 @@ pub(crate) static PARAMS: &[Param] = &[
         get: |t, _| Value::Bool(t.quant_q8_experts_hi),
         set: |t, _, v| t.quant_q8_experts_hi = v.flag(),
     },
+    // ── EXL3 trellis kernels ─────────────────────────────────────────────────
+    Param {
+        family: "exl3_dequant",
+        name: "tiles",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[2, 4, 8]),
+        axis: Axis::None,
+        doc: "16x16 trellis tiles per workgroup of the EXL3 dequantizer (exl3_dequant, one \
+              32-lane fragment per tile: 2, 4 or 8 tiles are 64, 128 or 256 invocations)",
+        rule: "4: no device has measured it yet, and the middle build is the safe one",
+        default: |_, _| Value::Uint(4),
+        get: |t, _| Value::Uint(t.exl3_dequant_tiles as u64),
+        set: |t, _, v| t.exl3_dequant_tiles = v.usize(),
+    },
+    Param {
+        family: "exl3_mmv",
+        name: "warps",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[1, 2, 4]),
+        axis: Axis::None,
+        doc: "16-column output strips per workgroup of the EXL3 decode GEMV (exl3_mmv, one \
+              32-lane warp per strip: 1, 2 or 4 warps are 16, 32 or 64 columns)",
+        rule: "2: no device has measured it yet, and the middle build is the safe one",
+        default: |_, _| Value::Uint(2),
+        get: |t, _| Value::Uint(t.exl3_mmv_warps as u64),
+        set: |t, _, v| t.exl3_mmv_warps = v.usize(),
+    },
+    Param {
+        family: "exl3_mmv",
+        name: "split_k",
+        kind: Kind::Host,
+        ty: uint(1, 16),
+        axis: Axis::None,
+        doc: "the most k ranges the EXL3 decode GEMV cuts the input into (each range its own \
+              workgroups, the partial planes summed by splitk_reduce); the count is clamped to \
+              the 16-row tiles of the input, and 1 writes the output directly with no reduce \
+              pass",
+        rule: "4: a decode GEMV is one row, so a narrow output alone leaves compute units idle; \
+               not measured on any device yet",
+        default: |_, _| Value::Uint(4),
+        get: |t, _| Value::Uint(t.exl3_mmv_split_k as u64),
+        set: |t, _, v| t.exl3_mmv_split_k = v.usize(),
+    },
 ];
 
 /// The parameter named `family.param`, if there is one.

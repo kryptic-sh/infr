@@ -722,6 +722,33 @@ mod tests {
         assert_eq!(r.decode.ops[&(graph_id(&g), 5)].math.len(), 2);
     }
 
+    /// The recorder's code: `recorder.rs` up to its tests module, then every file of the
+    /// `recorder/` submodules that holds code (not the `_tests` files), so a dispatch added in
+    /// one of them is read by the scans below as one in `recorder.rs` is.
+    fn recorder_sources() -> String {
+        let src = include_str!("recorder.rs");
+        let mut all = src[..src
+            .find("\nmod tests")
+            .expect("recorder.rs has its tests module")]
+            .to_string();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/recorder");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("the recorder submodule directory")
+            .map(|e| e.expect("a submodule entry").path())
+            .filter(|p| {
+                p.extension().is_some_and(|x| x == "rs")
+                    && !p.file_stem().unwrap().to_string_lossy().ends_with("_tests")
+            })
+            .collect();
+        files.sort();
+        assert!(!files.is_empty(), "no recorder submodule read");
+        for f in files {
+            all.push('\n');
+            all.push_str(&std::fs::read_to_string(&f).expect("a readable submodule"));
+        }
+        all
+    }
+
     /// What every shader that writes narrower than f32 stores, and where the recorder declares
     /// it: a kernel of arithmetic whose stores are part of its precision, the kernel names after
     /// which a dispatch rounds, or the recorder methods all of whose dispatches round.
@@ -729,6 +756,9 @@ mod tests {
         Math,
         Kernel(&'static str),
         Methods(&'static [&'static str]),
+        /// Stores f16 that is the format's own definition, bit-exact with the host: the dispatch
+        /// is declared neutral, and the consuming GEMM declares `Weight::F16 { exact: true }`.
+        Exact,
     }
 
     const NARROW: &[(&str, Narrow)] = &[
@@ -738,6 +768,7 @@ mod tests {
         ("dequant_kv_f16", Narrow::Methods(&["dequant_kv_f16"])),
         ("dequant_q8_f16", Narrow::Methods(&["dequant_q8_f16"])),
         ("dequant_turbo_f16", Narrow::Methods(&["dequant_turbo_f16"])),
+        ("exl3_dequant", Narrow::Exact),
         (
             "qk_norm_rope",
             Narrow::Methods(&[
@@ -787,7 +818,8 @@ mod tests {
     ];
 
     /// `src` (a shader with its comments) writes something narrower than f32: a writable buffer
-    /// of a 16- or 8-bit type, a KV store of one, or an f16 pair packed into a word.
+    /// of a 16- or 8-bit type, a KV store of one, or an f16 pair packed into a word
+    /// (`packHalf2x16`, or a call of a shader's own `f16_pair_store`).
     fn writes_narrow(src: &str) -> bool {
         const TYPES: &[&str] = &[
             "float16_t",
@@ -813,8 +845,12 @@ mod tests {
             let packed = code
                 .match_indices("packHalf2x16(")
                 .any(|(at, _)| !code[..at].ends_with("un"));
+            // A shader that rounds to f16 in integer arithmetic and packs the bits itself (no
+            // `packHalf2x16`, and a plain `uint` buffer) stores through `f16_pair_store(`.
+            let own_pack = code.contains("f16_pair_store(");
             buffer
                 || packed
+                || own_pack
                 || ["kv_store_half(", "kv_store_u16(", "kv_store_byte("]
                     .iter()
                     .any(|s| code.contains(s))
@@ -1007,10 +1043,8 @@ mod tests {
             "the shaders that round a decoded KV cache to f16 (left) are not the ones \
              `KV_F16_INLINE` lists (right)"
         );
-        let src = include_str!("recorder.rs");
-        let body = &src[..src
-            .find("\nmod tests")
-            .expect("recorder.rs has its tests module")];
+        let body = recorder_sources();
+        let body = body.as_str();
         // Each method's name and lines.
         let mut methods: Vec<(&str, Vec<&str>)> = Vec::new();
         for line in body.lines() {
@@ -1093,10 +1127,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let src = include_str!("recorder.rs");
-        let body = &src[..src
-            .find("\nmod tests")
-            .expect("recorder.rs has its tests module")];
+        let body = recorder_sources();
+        let body = body.as_str();
         let (mut method, mut armed, mut checked) = ("", Armed::No, 0usize);
         let mut rounding_literal = false;
         let mut methods_seen = Vec::new();
@@ -1145,7 +1177,7 @@ mod tests {
                 continue;
             }
             checked += 1;
-            let at = format!("recorder.rs:{} in {method}", i + 1);
+            let at = format!("recorder sources, line {} in {method}", i + 1);
             if armed == Armed::No {
                 unmarked.push(at.clone());
             }

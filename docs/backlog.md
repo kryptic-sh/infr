@@ -3770,6 +3770,25 @@ the same shapes, GB/s of weight bytes, are the baseline:
 On gate+up and down Q4_K's tree was at 81-97% of the 308.6 GB/s `bw_scan` peak
 and IQ4_XS's under half of it.
 
+**AMD Windows driver (2026-12-08):** RX 9060 XT, AMD Windows 26.11.2 / 2.0.416,
+`main` at f9e1a0d3, `decode_gemv_bw` 3 runs under `gatr perf`. It has only a
+tree build for IQ4_XS. Mean GB/s of weight bytes:
+
+| Shape   | IQ4_XS tree | Q4_K tree | Q4_K int8 (Q4_K decode's build) |
+| ------- | ----------- | --------- | ------------------------------- |
+| q       | 168         | 234       | 262                             |
+| k/v     | 120         | 169       | 194                             |
+| qkv-fus | 178         | 246       | 274                             |
+| o       | 168         | 233       | 263                             |
+| gate+up | 193         | 271       | 299                             |
+| down    | 147         | 105       | 284                             |
+
+So the IQ4_XS tree build is 35–48% below Q4_K's int8 build on this driver.
+`decode_gemv_bw` has no column for IQ4_XS's own int8 decode builds, so what
+model decode gets for IQ4_XS on this driver is still unmeasured. Q4_K's RM2
+build is below its tree on every shape here, so an RM2 build for IQ4_XS is
+unlikely to pay under this driver.
+
 Since then IQ4_XS joined the int8 decode set: `mmv_mw.decode_int8@iq4_xs` is
 default `true` (`ef20a542`, with `native_mmv_mrow_iq4xs_{m4,o4_m4}_res` builds)
 and `8bf7adb8` staged its codebook in LDS and fused the header reads, on the RX
@@ -3784,7 +3803,8 @@ and `8bf7adb8` staged its codebook in LDS and fused the header reads, on the RX
 - If it did not, an RM2 build for IQ4_XS (bit identical to tree, as RM is for
   Q4_K and Q6_K) is the remaining candidate; the int8 path changes the result
   and was held to the tolerance gate when it landed.
-- The same rows under the AMD Windows driver on the RX 9060 XT.
+- IQ4_XS's int8 decode builds in `decode_gemv_bw` (unmeasured), for the figure
+  model decode gets under the AMD Windows driver on the RX 9060 XT.
 
 ### B-RADV-RDNA4-FLASH — RADV's flash prefill dispatch on the RX 9060 XT takes about 40% longer than the AMD Windows driver's on the same kernel source (2026-11-30)
 
@@ -4393,8 +4413,8 @@ run:
   and unconfirmed as load flakes.
 - **Next in the queue:** B233 (`%Z` strftime on Windows), plan 11 G4 remainder
   (G3 is done and G4 is partly done), the `TILE_BKS` per-device tuning
-  candidate, the f32 `slo` staging cost, B-GEMMA3-FLOAT-GREEDY-WIN-IGPU,
-  B-MOE-FLOAT-BITS-WIN-XTX and B-WIN-VRAM-LIMIT.
+  candidate, the f32 `slo` staging cost, B-MOE-FLOAT-BITS-WIN-XTX and
+  B-WIN-VRAM-LIMIT.
 
 ### B-CI-PR-SCOPE — scope pull request CI runs to the jobs a change needs (asked by the owner, 2026-11-28)
 
@@ -4506,7 +4526,7 @@ XTX (`Vulkan0`) and Ryzen integrated GPU (`Vulkan1`), AMD Windows driver
   fails identically on `main` before the change: `Vulkan0`
   `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`
   (B-MOE-FLOAT-BITS-WIN-XTX), `Vulkan1` gemma-3's float greedy check, 95 of 126
-  tokens (B-GEMMA3-FLOAT-GREEDY-WIN-IGPU).
+  tokens (since fixed).
 - Speed, Qwen3-1.7B Q4_K_M, `3def4aec` against `72e8d84f`, 6 rounds alternating
   the two builds, two copies of each binary rotated, `infr bench -r 3`, total
   CPU load under 15%:
@@ -4698,20 +4718,38 @@ ceiling is set.
 
 The probe now runs only on Mesa ANV with unified memory
 (`budget_probe_applies`), the one driver it exists for. That removes the
-trigger, not the cause. Allocating and freeing memory that is never written
-cannot make NaN by itself. The likely mechanism (a guess, not shown) is a buffer
-infr reads before writing it: fresh allocations on that driver come back zeroed,
-and after the probe's frees a later allocation reuses memory that is not. If so,
-other allocation churn could bring the NaN back on that iGPU: a model reload, a
-second backend in one process, or eviction. What is left to do:
+trigger.
 
-- Confirm on the Windows box's iGPU that main with the gate passes again.
-- Find the buffer. Run the probe again (or any allocate and free of similar size
-  before the load) and fill new allocations with a NaN pattern to see which one
-  is read before it is written. Then fix that path to initialise it.
-- The gate's call site in `VulkanBackend` construction is not covered by a test.
-  `the_budget_probe_runs_on_anv_with_unified_memory_only` covers only the
-  predicate.
+**Kind:** not reproduced on a second AMD iGPU; trigger gated off.
+
+On 2026-12-08 the windows-9060xt-infr box's Ryzen 5 7600 iGPU (Raphael RDNA2,
+AMD Windows 26.11.2, driverVersion 2.0.416) passed
+`infr tune check unsloth/ERNIE-4.5-0.3B-PT-GGUF:Q4_K_M --dev Vulkan1` on
+f8e3fa2d (`token_misses 0`) in each of these runs:
+
+- stock;
+- with `INFR_POISON_UNINIT=1`, which fills every `alloc_uninit` buffer with 0xFF
+  (NaN);
+- with the probe forced on in a throwaway build, its `ceiling=None` debug line
+  logged at every backend open;
+- with the forced probe plus the poison.
+
+A control run of the probe build with the switch off also passed.
+
+So on that device and driver neither the probe's allocation churn nor
+NaN-poisoned uninitialised buffers changes the result. `Backend::alloc`
+zero-fills every allocation (`fill_buf(.., 0x00)`, the calloc contract), so the
+"fresh allocations come back zeroed, reused ones not" mechanism this entry
+guessed at cannot act through it. The poison run leaves no log line, so that it
+filled anything is known from the code path, not observed.
+
+**Open:**
+
+- Re-run on the machine where the NaN was first seen: the Ryzen 9 9950X3D
+  machine's iGPU under its Windows driver 2.0.353.
+- The gate's call site in `VulkanBackend` construction still has no test;
+  `the_budget_probe_runs_on_anv_with_unified_memory_only` covers the predicate
+  only.
 
 ### B-ANV-UMA-BUDGET-GUARD — what the budget ceiling left on the Intel iGPU (2026-11-27)
 
@@ -5781,9 +5819,10 @@ it is closer on every case of the accuracy tests on that card. Not looked into;
 it is a reason not to read "closer than the GEMV" as a property of the tile on
 every driver, and something S1 of plan 16 should look at before the tile goes on
 under Float. The figures and the list of what was not run are in
-`docs/testing/gpu-tolerance.md`, same section. Two gate tests fail under this
-driver at the defaults, with or without this change:
-B-GEMMA3-FLOAT-GREEDY-WIN-IGPU and B-MOE-FLOAT-BITS-WIN-XTX.
+`docs/testing/gpu-tolerance.md`, same section. Two gate tests failed under this
+driver at the defaults, with or without this change: gemma-3's float greedy
+check on the integrated GPU and B-MOE-FLOAT-BITS-WIN-XTX. The first has since
+been fixed.
 
 **Why it is off.** It moves only the Q4_0/Q4_K/Q6_K prefill Linears with
 `in_f % 256 == 0` to f32; everything else on that tier stays on the int8 `mmq`
@@ -6120,52 +6159,7 @@ they keep the speed. What is left:
   give the block a finite scale (the NaN element's code is whatever the device's
   float-to-int conversion makes of it). An all-NaN block is covered by
   `two_code_quantizer_matches_the_plain_one_at_f16_range_edges`.
-- **Not run:** Intel ANV with the fix, RADV, GCN. B-GEMMA3-FLOAT-GREEDY-WIN-IGPU
-  (the iGPU's `gpu-float` greedy run, which `infr tune check` still reports
-  outside tolerance on a build based on `main` at `3cadb520` with two codes,
-  fused or two-pass; one code was not run there) is a different symptom and was
-  not looked at.
-
-### B-GEMMA3-FLOAT-GREEDY-WIN-IGPU — gemma-3's float greedy check fails on the integrated GPU under the AMD Windows driver (2026-11-27)
-
-**Kind:** failing gate test at the shipped defaults, on `main`; not diagnosed.
-
-**Reproduced on a second machine (2026-11-29):** the windows-9060xt-infr box's
-Ryzen 5 7600 iGPU (`0x164e`, AMD proprietary 26.11.2, driverVersion 2.0.353)
-fails it with the same figures, 95 of 126 and an 8.311-nat widest miss
-(`Summary [1439.121s] 14 tests run: 13 passed, 1 failed`, `main` at `d82a7611`),
-and again with `INFR_TOL_REFCACHE=verify`, which flagged no stored reference as
-differing, so a stale cached reference is ruled out. The RX 9060 XT on the same
-machine and driver passes all 14 `gpu_seam_tolerance` tests.
-
-`INFR_DEV=Vulkan1 cargo nextest run --release --run-ignored all --test-threads 1 -E 'test(gpu_seam_tolerance_gemma3)'`
-fails on the Ryzen integrated GPU ("AMD Radeon(TM) Graphics") under the AMD
-Windows driver (AMD proprietary 2.0.353, `driverInfo` "25.10.42 (AMD proprietary
-shader compiler)", read with `vulkaninfo --summary`), Windows 11, reference
-cache on: "gpu-float chat prompt greedy: the greedy token differs from the
-reference's at positions [13 to 23, 25 to 28, 30 to 45], each with a reference
-margin over 0.25 nats". The float run's greedy summary is 95 of 126 tokens the
-reference's, widest miss at an 8.311-nat margin. On that chat prompt the Int8
-run's generation ends on an end token after 9 tokens (and its greedy check
-passes, 67 of 67); the float run's goes the full 33 without one. Every
-teacher-forced row of the same test passes: the float runs' worst KL is 1.617e-3
-(prompt 1, prefill, position 13) against a bound of 1.8e-3, which under RADV
-measures 7.1e-4.
-
-Seen twice with the same failure text and figures: on `main` at `2813f6e4`, and
-on the compensated-sum change on top of it with `gemm.kq_fma` at its default
-(off), where none of the changed kernels is built. With
-`INFR_TUNE=gemm.kq_fma=true` the float greedy check fails the same way (95 of
-126), and so does the Int8 run's (60 of 84), beside the Int8 rows that the
-parameter is known to fail (B-KQ-FMA-GEMM-UNVERIFIED).
-
-The same test passes on the RX 7900 XTX under the same driver, the same day (the
-gate at the defaults, 13 of 13 without the routed-expert test). Not known: which
-kernel the production float decode takes on the integrated GPU that the
-teacher-forced decode rows do not, and when it started (no earlier Windows run
-of this test on this device was looked for). The first thing to do is the float
-run's greedy tokens and logits at position 13 of the chat prompt against the
-reference's.
+- **Not run:** Intel ANV with the fix, RADV, GCN.
 
 ### B-MOE-FLOAT-BITS-WIN-XTX — the routed-expert decode switch test fails on the RX 7900 XTX under the AMD Windows driver (2026-11-27)
 

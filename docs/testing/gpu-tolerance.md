@@ -976,8 +976,10 @@ each, over 0.52), which is why the default stays off; with the tier present on
 the RX 7900 XTX the Int8 runs do not take the tile and the test passes. On the
 integrated GPU gemma-3 also fails the greedy check of its `gpu-float` run in
 every run, the default one included, and `main` fails that identically without
-this change; with the parameter on the `gpu` run's greedy check fails too
-(`docs/backlog.md`, B-GEMMA3-FLOAT-GREEDY-WIN-IGPU). The routed-expert test
+this change (since fixed: on 2026-12-08 the default float greedy check passes
+there, 105 of 105, on 5d61ac4a and on f9e1a0d3; the commit that fixed it was not
+identified); with the parameter on the `gpu` run's greedy check fails too (not
+re-run since). The routed-expert test
 (`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`) fails on the RX
 7900 XTX at the defaults, on `main` the same way, and with the parameter on the
 same way again (B-MOE-FLOAT-BITS-WIN-XTX); it passes on the integrated GPU, with

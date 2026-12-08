@@ -68,8 +68,9 @@ reference cache `on`, every small model in `MODELS` on disk (not `ernie-21b-moe`
 or `qwen3-30b-moe`).
 
 - `Summary [1439.121s] 14 tests run: 13 passed (4 slow), 1 failed, 13 skipped`.
-- The failure is `gpu_seam_tolerance_gemma3`, the known
-  B-GEMMA3-FLOAT-GREEDY-WIN-IGPU:
+- The failure is `gpu_seam_tolerance_gemma3` (since fixed: on 2026-12-08 the
+  test passes on this iGPU on 5d61ac4a and on f9e1a0d3, float greedy 105 of 105
+  on both; the commit that fixed it was not identified):
   `95 of 126 are the reference's above a 0.250-nat margin (6 near ties left out; widest miss at a 8.311-nat margin)`.
   It fails identically under `INFR_TOL_REFCACHE=verify`
   (`Summary [ 431.295s] 1 test run: 0 passed, 1 failed`).

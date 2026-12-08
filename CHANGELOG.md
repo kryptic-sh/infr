@@ -152,8 +152,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cost has been measured; a cost that rises continuously overruns without bound,
   so ops must cost the same or step rarely (one `run` per point of a sweep). It
   returns a `BenchReport`: per-segment GPU ns, the GPU and host windows,
-  dispatches, `segments()`, `max_segment_ns()` and `over_budget()`. Warm up
-  before calling: the probe assumes steady clocks.
+  dispatches, `segments()`, `host_per_op()`, `max_segment_ns()` and
+  `over_budget()`. Warm up before calling: the probe assumes steady clocks.
 
 - **`infr_vulkan::Recorder::finish_timed` and `PendingSegment::wait_timed`**
   return the last segment's GPU time in nanoseconds (`Result<Option<u64>>`),

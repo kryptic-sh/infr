@@ -84,6 +84,12 @@ impl BenchReport {
         self.segment_ns.iter().copied().max().unwrap_or(0)
     }
 
+    /// The host window per op, as a [`std::time::Duration`]: `host_ns` over `ops`, which is what a
+    /// bench's GB/s is computed from (`infr_testkit::bench::gbps`).
+    pub fn host_per_op(&self) -> std::time::Duration {
+        std::time::Duration::from_nanos(self.host_ns / self.ops.max(1) as u64)
+    }
+
     /// Whether a segment ran past the budget: its ops cost more than the estimate that cut it
     /// (see the module's guarantee), or one op alone is over budget (it then runs one per
     /// segment, the least that can be done).

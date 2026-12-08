@@ -141,6 +141,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr_vulkan::Recorder::finish_timed` and `PendingSegment::wait_timed`**
+  return the last segment's GPU time in nanoseconds (`Result<Option<u64>>`),
+  from the same timestamps the submit splitter reads; `None` on a queue that
+  writes no timestamps. `finish` and `wait` are unchanged and discard it.
+
 - **Tuning parameters `exl3_dequant.tiles`, `exl3_mmv.warps` and
   `exl3_mmv.split_k`**, for the EXL3 trellis kernels `exl3_dequant` (the trellis
   to the exact fp16 `W_hat`) and `exl3_mmv` (the decode GEMV over the trellis),

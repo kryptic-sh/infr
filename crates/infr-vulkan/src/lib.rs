@@ -10004,6 +10004,44 @@ mod tests {
         );
     }
 
+    /// `finish_timed` and `wait_timed` hand back the closing segment's GPU time on a queue that
+    /// writes timestamps (every device this runs on). The `None` arm (a queue family with no
+    /// timestamp bits) cannot be forced: `segment_ts_period` is fixed at device creation.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn finish_timed_returns_the_segments_gpu_time() {
+        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend::new_with");
+        assert!(
+            be.shared.segment_ts_period.is_some(),
+            "this device's queue writes no timestamps"
+        );
+        let buf = be.alloc(64 << 20, BufferUsage::Activations).unwrap();
+        let wall = std::time::Instant::now();
+        let rec = be.recorder().unwrap();
+        for _ in 0..8 {
+            rec.zero(buf.as_ref(), 16 << 20);
+        }
+        let ns = rec.finish_timed().unwrap();
+        let wall_ns = wall.elapsed().as_nanos() as u64;
+        assert!(
+            ns.is_some_and(|t| t > 0 && t <= wall_ns),
+            "finish_timed gave {ns:?} against {wall_ns} ns of wall time"
+        );
+
+        let wall = std::time::Instant::now();
+        let rec = be.recorder().unwrap();
+        rec.seed_barrier();
+        for _ in 0..8 {
+            rec.zero(buf.as_ref(), 16 << 20);
+        }
+        let ns = rec.finish_nowait().unwrap().wait_timed().unwrap();
+        let wall_ns = wall.elapsed().as_nanos() as u64;
+        assert!(
+            ns.is_some_and(|t| t > 0 && t <= wall_ns),
+            "wait_timed gave {ns:?} against {wall_ns} ns of wall time"
+        );
+    }
+
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn config_submit_dispatches_overrides_the_splitter_cap() {

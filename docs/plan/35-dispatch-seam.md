@@ -1,8 +1,9 @@
 # 35 — One dispatch seam for GPU benchmarks and production
 
 **Status:** Decided 2026-12-09: option (d) on top of (a), on one shared
-`Segmenter` core (see "The decision"). S1 landed as `c89654ad`; S2 has landed
-(`infr_testkit::bench`); S3 is next, S4 to S8 not started.
+`Segmenter` core (see "The decision"). S1 landed as `c89654ad`; S2
+(`infr_testkit::bench`) and S3 (`Recorder::finish_timed`,
+`PendingSegment::wait_timed`) have landed; S4 is next, S5 to S8 not started.
 
 Source: two read-only reviews on `main` at `cbc06bf3`, a survey of every GPU
 benchmark and a review of production dispatch handling. Both were code reads

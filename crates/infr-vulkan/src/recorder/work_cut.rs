@@ -343,6 +343,7 @@ impl<'a> Recorder<'a> {
         // The descriptor pools stay with the recorder (later ranges allocate from them too) and
         // are freed only after every flushed buffer has been waited for.
         self.flushed.borrow_mut().push_back(PendingSegment {
+            drained_gpu_ns: None,
             shared: std::sync::Arc::clone(shared),
             fence: Some(fence),
             cmd: old,

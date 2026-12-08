@@ -13076,6 +13076,17 @@ impl<'a> Recorder<'a> {
 
     /// End recording, submit once, wait, and release transient objects.
     pub fn finish(self) -> Result<()> {
+        self.finish_timed().map(|_| ())
+    }
+
+    /// [`Self::finish`], returning the segment's GPU time in nanoseconds: the interval between
+    /// its opening and closing timestamps, as `account_segment` measures it for the submit
+    /// splitter. `None` when the segment was untimed (the queue family writes no timestamps) or
+    /// the stamps could not be read.
+    ///
+    /// Only the last segment is timed: command buffers the recorder already submitted at a
+    /// `rollover` are not included.
+    pub fn finish_timed(self) -> Result<Option<u64>> {
         if let Err(e) = self.settle() {
             if !self.be.shared.poisoned() {
                 self.free_transient();
@@ -13145,7 +13156,7 @@ impl<'a> Recorder<'a> {
             self.report_timestamps();
         }
         self.free_transient();
-        Ok(())
+        Ok(gpu_ns)
     }
 
     /// Abandon a partially recorded command buffer WITHOUT submitting it, releasing exactly what
@@ -13191,8 +13202,9 @@ impl<'a> Recorder<'a> {
         let earlier_dispatches = self.flushed_dispatches.get();
         if self.stages || self.prof_ops {
             let shared = std::sync::Arc::clone(&self.be.shared);
-            self.finish()?;
+            let drained_gpu_ns = self.finish_timed()?;
             return Ok(PendingSegment {
+                drained_gpu_ns,
                 shared,
                 fence: None,
                 cmd: vk::CommandBuffer::null(),
@@ -13244,6 +13256,7 @@ impl<'a> Recorder<'a> {
                 .submit_failed(e, &format!("a forward segment of {desc}")));
         }
         Ok(PendingSegment {
+            drained_gpu_ns: None,
             shared: std::sync::Arc::clone(&self.be.shared),
             fence: Some(fence),
             cmd: self.cmd.get(),
@@ -13616,6 +13629,9 @@ impl Drop for RecordedCmd {
 /// execution. [`Self::wait`] blocks on the fence and releases everything; `Drop` does the same
 /// (best-effort) so an error path can never free a command buffer the GPU still owns.
 pub struct PendingSegment {
+    /// The GPU time of a segment `finish_nowait` already drained (a profiling recorder degrades
+    /// to the blocking finish), which `wait_timed` then reports; `None` otherwise.
+    drained_gpu_ns: Option<u64>,
     shared: std::sync::Arc<crate::VulkanShared>,
     /// `None` = already drained (the profiling degrade path in `finish_nowait`, or after `wait`).
     fence: Option<vk::Fence>,
@@ -13653,15 +13669,22 @@ impl PendingSegment {
 impl PendingSegment {
     /// Block until the segment's GPU work completes, then release its transient objects.
     pub fn wait(mut self) -> Result<()> {
+        self.drain().map(|_| ())
+    }
+
+    /// [`Self::wait`], returning this segment's own GPU time in nanoseconds (not that of the
+    /// earlier segments its recorder rolled over), as [`Recorder::finish_timed`] does: `None`
+    /// for an untimed segment.
+    pub fn wait_timed(mut self) -> Result<Option<u64>> {
         self.drain()
     }
 
-    fn drain(&mut self) -> Result<()> {
+    fn drain(&mut self) -> Result<Option<u64>> {
         for seg in std::mem::take(&mut self.earlier) {
             seg.wait()?;
         }
         let Some(fence) = self.fence.take() else {
-            return Ok(()); // already drained
+            return Ok(self.drained_gpu_ns.take()); // already drained
         };
         let desc = self.desc;
         self.shared
@@ -13684,7 +13707,7 @@ impl PendingSegment {
                 device.destroy_descriptor_pool(p, None);
             }
         }
-        Ok(())
+        Ok(gpu_ns)
     }
 }
 

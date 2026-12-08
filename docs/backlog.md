@@ -2148,8 +2148,10 @@ RoPE bit-exact tests passed on the native version; see
 
 - **NVFP4 `ldexp` decode paths** (`native_decode.glsl`'s ue4m3 decode,
   `native_gemm_mmq_nvfp4.comp`): the parity tests that exercise them
-  (`moe_id_gemv_new_formats_parity`, `moe_mmq_fp4_parity`, `nc_gemm_parity`) are
-  not confirmed run on the native build.
+  (`moe_id_gemv_new_formats_parity`, `moe_mmq_fp4_parity`, `nc_gemm_parity`)
+  pass on the native build (f9e1a0d3) under RADV: 10 of 10 on the RX 7900 XTX
+  and 10 of 10 on the Raphael iGPU (2026-12-08). Not run under ANV, NVIDIA or
+  AMD's Windows driver.
 - **Loose operations never covered:** `dot` and `mix` (a driver may order and
   contract their multiplies and adds), and the f16 conversions (`packHalf2x16`,
   `unpackHalf2x16`, `float16_t` casts: the rounding direction is the driver's

@@ -825,6 +825,46 @@ fn attention_cases() -> Vec<Case> {
         }));
     }
 
+    // No grouped-query sharing: one query head per kv head, f16 and f32 caches read in place, a
+    // decode row and several prefill rows, at a head size with a sub-8 tail.
+    let (nh1, hd1) = (3usize, 36usize);
+    for (name, dt, rows, pos) in [
+        ("Attention group 1 f16", DType::F16, 9usize, 5usize),
+        ("Attention group 1 f32 decode", DType::F32, 1, 41),
+    ] {
+        let kv_len = pos + rows;
+        let mut c = Case::new(name);
+        let q = c.input_f32(vec![rows, nh1 * hd1], 130);
+        let k = c.input(
+            vec![cap * nh1 * hd1],
+            dt,
+            kv_bytes(dt, cap, nh1 * hd1, kv_len, 131),
+        );
+        let vv = c.input(
+            vec![cap * nh1 * hd1],
+            dt,
+            kv_bytes(dt, cap, nh1 * hd1, kv_len, 132),
+        );
+        let dst = c.output(vec![rows, nh1 * hd1], DType::F32);
+        v.push(c.push(Op::Attention {
+            q,
+            k_cache: k,
+            v_cache: vv,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh1 as u32,
+            n_kv: nh1 as u32,
+            head_dim: hd1 as u32,
+            scale: 1.0 / (hd1 as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        }));
+    }
+
     // DeepSeek V4's compressed segment after the raw keys.
     let (rows, pos, ratio, blocks) = (6usize, 10usize, 4usize, 4usize);
     let kv_len = pos + rows;
@@ -1689,6 +1729,8 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Attention window q4_0 kv", 0x573a8ad55fac6f70),
     ("Attention sinks key_bias", 0x99db266e7d4a5969),
     ("Attention comp segment", 0xd06093c9b9126d06),
+    ("Attention group 1 f16", 0x0106f2eb364b6d06),
+    ("Attention group 1 f32 decode", 0x58bba13900ef171d),
     ("WriteKv F16", 0x9251f37837f52d3f),
     ("WriteKv F16 width 61", 0xdc0f7d67cec92a2d),
     ("WriteKv Q4_0", 0x4f536590c43efedc),

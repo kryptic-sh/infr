@@ -712,8 +712,21 @@ place and widened inside the QK dot and the weighted value sum (bit-identical
 output; held by the tests
 `attention_reads_kv_in_place_bitwise_like_the_widened_copy`,
 `attention_over_one_kv_cache_matches_the_widened_copy_bitwise`,
-`dot_n_f16_matches_dot_on_widened_rows_bitwise` and
-`axpy_f16_matches_axpy_on_widened_row_bitwise`, all in `infr-cpu`).
+`dot_mn_f16_matches_dot_on_widened_rows_bitwise` and
+`axpy_m_f16_matches_axpy_on_widened_row_bitwise`, all in `infr-cpu`).
+
+`Op::Attention` then ran one task per (query block, query head), so under GQA
+(`n_head / n_kv > 1`) each K and V row of a kv head was read from memory and
+widened once per head of its group. One task now serves every head of a kv head
+for its block of query rows: each K row is dotted against all the group's query
+vectors (`Dots::dot_mn_f16`, four heads at a time) and each V row is added into
+all their outputs with each head's own weight (`Dots::axpy_m_f16`). Every head
+keeps its own softmax and its dot, sum and weighted-sum orders, so the output is
+bit-identical (`attention_gqa_group_task_matches_one_task_per_head_bitwise`,
+`dot_mn_f16_matches_dot_on_widened_rows_bitwise`,
+`axpy_m_f16_matches_axpy_on_widened_row_bitwise`). A model without GQA keeps the
+task per head, on the same kernels at one head. No timing of this change is
+recorded here.
 
 Ryzen 5 7600, 6 threads, kernel 7.3.7, `Qwen3-0.6B` `Q4_K_M`, llama.cpp
 `db11654` (`-ngl 0 -dev none -t 6 -p 0 -n 64 -d D -r 3`), `infr`

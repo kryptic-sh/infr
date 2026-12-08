@@ -338,12 +338,17 @@ pub struct CpuBackend {
     /// per-read `std::env::var` calls it replaced. It is not a bridge to be deleted — it is the
     /// documented no-argument constructor.
     cfg: Arc<Config>,
-    /// Query rows one `Op::Attention` task runs for one head: [`ATTN_QUERY_BLOCK`]. A field so a
-    /// test can set 1, the one-pair-per-task decomposition the blocking replaced.
+    /// Query rows one `Op::Attention` task runs for each head it serves:
+    /// [`ATTN_QUERY_BLOCK`]. A field so a test can set 1, the one-pair-per-task decomposition
+    /// the blocking replaced.
     attn_query_block: usize,
     /// Whether `Op::Attention` reads an f16 or f32 KV cache in place when it can. A field so a
     /// test can switch it off and get the prefix materialized to f32, the path it replaced.
     attn_kv_in_place: bool,
+    /// Whether one `Op::Attention` task serves every query head of a GQA group, reading each K/V
+    /// row once for the group. A field so a test can switch it off and get a task per head, the
+    /// decomposition it replaced.
+    attn_gqa_share: bool,
     /// This backend's identity for the per-op hash tap (`debug.cpu_op_hash`, [`op_hash`]): its
     /// backend ordinal and the number of the next graph it records.
     op_hash: op_hash::TapCounter,
@@ -375,6 +380,10 @@ pub struct CpuBackend {
     /// f32, so a test can tell which path a cache took.
     #[cfg(test)]
     kv_sides_in_place: std::sync::atomic::AtomicUsize,
+    /// How many `Op::Attention` tasks served a whole GQA group, so a test can tell the grouped
+    /// path ran.
+    #[cfg(test)]
+    attn_gqa_tasks: std::sync::atomic::AtomicUsize,
     /// How many prefill `Op::MoeFfn` expert GEMM tasks ran cache blocked
     /// ([`Self::moe_blocked_tasks`]).
     moe_blocked_tasks: std::sync::atomic::AtomicUsize,
@@ -432,6 +441,7 @@ impl CpuBackend {
             cfg,
             attn_query_block: ATTN_QUERY_BLOCK,
             attn_kv_in_place: true,
+            attn_gqa_share: true,
             op_hash: op_hash::TapCounter::default(),
             emulation: None,
             combined_gu: false,
@@ -445,6 +455,8 @@ impl CpuBackend {
             decoded_linears: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             kv_sides_in_place: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            attn_gqa_tasks: std::sync::atomic::AtomicUsize::new(0),
             moe_blocked_tasks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             moe_blocked_routes: Mutex::default(),
@@ -1137,7 +1149,7 @@ const DECODE_ROWS_MIN: usize = 16;
 /// or beat the fixed 128 on both Qwen3 and LFM3 (CHANGELOG).
 const DECODE_ROWS_MAX: usize = 128;
 
-/// Query rows one `Op::Attention` task runs for one head; see the dispatch there.
+/// Query rows one `Op::Attention` task runs for each head it serves; see the dispatch there.
 const ATTN_QUERY_BLOCK: usize = 16;
 
 /// A prefill batch kernel on the native-32-block activation ([`Q8x32`]): `kernel(row, q8s, in_f,
@@ -2849,139 +2861,172 @@ impl CpuBackend {
                         AttnMask::Canvas { lo } => (0usize, Some(lo)),
                     };
                     let mut out = rc.for_overwrite(rows * nh * hd);
-                    // Each (ti, h) pair writes exactly one hd-sized output slice with no
-                    // cross-iteration deps → embarrassingly parallel.
-                    let attend = |ti: usize, h: usize, ob_slice: &mut [f32]| {
-                        // The weighted V rows accumulate into this slice from zero.
-                        ob_slice.fill(0.0);
-                        let kvh = h / group;
-                        let qb = (ti * nh + h) * hd;
-                        let abs = pos as usize + ti; // absolute position of this query
-                        let (lo, hi) = match canvas_lo {
-                            // bidirectional: every row attends the same fixed [lo, kv_len).
-                            Some(clo) => (clo, kv_len),
-                            // causal (± SWA): [lo, abs] — SWA clips lo to abs-window+1.
-                            None => {
-                                let lo = if window > 0 && abs + 1 > window {
-                                    abs + 1 - window
-                                } else {
-                                    0
-                                };
-                                (lo, abs + 1)
-                            }
-                        };
-                        let n_keys = hi - lo;
-                        // The compressed keys that can carry weight, scored after the raw ones in
-                        // the same buffer so one max, one denominator and one weighted sum cover
-                        // both (the reference's concatenated `[raw | compressed]` attention). A
-                        // key the bias sets to `-inf` is not scored at all: its exponential is
-                        // exactly 0, so leaving it out of the max, the denominator and the sum
-                        // changes none of them — llama.cpp's flash attention skips it the same
-                        // way.
-                        let kept_j: &[u32] = cs.as_ref().map_or(&[], |(seg, _, _)| &seg.keys[ti]);
-                        let n_comp = kept_j.len();
-                        let mut sc = vec![0f32; n_keys + n_comp];
-                        let (sc_raw, sc_comp) = sc.split_at_mut(n_keys);
-                        let mut mx = f32::NEG_INFINITY;
-                        let qrow = &qs[qb..qb + hd];
-                        // Key j's cache row, j % cap_rows on a ring, walked without a division
-                        // per key.
-                        let ring_rows = |lo: usize| {
-                            let mut jr = if cap_rows > 0 { lo % cap_rows } else { lo };
-                            std::iter::from_fn(move || {
-                                let r = jr;
-                                jr += 1;
-                                if jr == cap_rows {
-                                    jr = 0;
+                    // One call is one query row of the `g` consecutive heads `h0..h0 + g` that
+                    // read kv head `kvh`: one head, or the whole GQA group, whose heads read the
+                    // same K and V rows, so each row is fetched once for all of them. Every
+                    // head's arithmetic is its own, in the order a lone head's runs, so the
+                    // output is the same. Writes the heads' `g * hd` outputs to `ob`.
+                    let attend =
+                        |ti: usize,
+                         kvh: usize,
+                         h0: usize,
+                         g: usize,
+                         ob: &mut [f32],
+                         scratch: &mut attn_kv::AttnScratch| {
+                            // The weighted V rows accumulate into these slices from zero.
+                            ob.fill(0.0);
+                            let qb = (ti * nh + h0) * hd;
+                            let abs = pos as usize + ti; // absolute position of this query
+                            let (lo, hi) = match canvas_lo {
+                                // bidirectional: every row attends the same fixed [lo, kv_len).
+                                Some(clo) => (clo, kv_len),
+                                // causal (± SWA): [lo, abs] — SWA clips lo to abs-window+1.
+                                None => {
+                                    let lo = if window > 0 && abs + 1 > window {
+                                        abs + 1 - window
+                                    } else {
+                                        0
+                                    };
+                                    (lo, abs + 1)
                                 }
-                                Some(r)
-                            })
-                        };
-                        // Raw q·k dots, several keys at a time (`dot_n` overlaps their FMA
-                        // chains; each value is bit-identical to a lone `dot`).
-                        const KEYS: usize = 4;
-                        let krow = |jr: usize| (jr * nkv + kvh) * hd;
-                        let mut key_rows = ring_rows(lo);
-                        let (quads, tail) = sc_raw.as_chunks_mut::<KEYS>();
-                        for quad in quads {
-                            let jr: [usize; KEYS] =
-                                std::array::from_fn(|_| key_rows.next().unwrap());
-                            *quad = ks.dot_n(dots, qrow, jr.map(krow), hd);
-                        }
-                        for (scj, jr) in tail.iter_mut().zip(key_rows) {
-                            *scj = ks.dot(dots, qrow, krow(jr), hd);
-                        }
-                        for (jj, scj) in sc_raw.iter_mut().enumerate() {
-                            let j = lo + jj;
-                            *scj *= scale;
-                            // The top-k mask joins the score BEFORE the max, at key POSITION `j`
-                            // (not the ring row) — same rule as `Op::Mla::key_bias`.
-                            if let Some(kbias) = &kbias {
-                                *scj += kbias[ti * kv_len + j];
+                            };
+                            let n_keys = hi - lo;
+                            // The compressed keys that can carry weight, scored after the raw
+                            // ones in the same buffer so one max, one denominator and one
+                            // weighted sum cover both (the reference's concatenated
+                            // `[raw | compressed]` attention). A key the bias sets to `-inf` is
+                            // not scored at all: its exponential is exactly 0, so leaving it out
+                            // of the max, the denominator and the sum changes none of them —
+                            // llama.cpp's flash attention skips it the same way. The keys are
+                            // per query row, so every head of the group shares them.
+                            let kept_j: &[u32] =
+                                cs.as_ref().map_or(&[], |(seg, _, _)| &seg.keys[ti]);
+                            let n_comp = kept_j.len();
+                            // Head `h`'s scores are `sc[h * stride..][..stride]`.
+                            let stride = n_keys + n_comp;
+                            let attn_kv::AttnScratch { sc, denom, ps } = scratch;
+                            sc.clear();
+                            sc.resize(g * stride, 0.0);
+                            denom.clear();
+                            denom.resize(g, 0.0);
+                            ps.clear();
+                            ps.resize(g, 0.0);
+                            let qrows = &qs[qb..qb + g * hd];
+                            // Key j's cache row, j % cap_rows on a ring, walked without a division
+                            // per key.
+                            let ring_rows = |lo: usize| {
+                                let mut jr = if cap_rows > 0 { lo % cap_rows } else { lo };
+                                std::iter::from_fn(move || {
+                                    let r = jr;
+                                    jr += 1;
+                                    if jr == cap_rows {
+                                        jr = 0;
+                                    }
+                                    Some(r)
+                                })
+                            };
+                            let krow = |jr: usize| (jr * nkv + kvh) * hd;
+                            let mut scores = attn_kv::HeadScores {
+                                dots,
+                                q: qrows,
+                                hd,
+                                sc: &mut sc[..],
+                                stride,
+                            };
+                            ks.score_heads(&mut scores, ring_rows(lo).map(krow), n_keys, 0);
+                            if let Some((seg, _, _)) = &cs {
+                                let at = kept_j.iter().map(|&j| seg.offset(j, kvh, hd, nkv));
+                                attn_kv::KvRows::F32(&seg.rows).score_heads(
+                                    &mut scores,
+                                    at,
+                                    n_comp,
+                                    n_keys,
+                                );
                             }
-                            mx = mx.max(*scj);
-                        }
-                        // Compressed block `j` is the cache's row `j`: no ring, the cache holds
-                        // every block. Only the rows some query keeps were converted, at their
-                        // `slot`.
-                        let crow = |j: u32| {
-                            let seg = &cs.as_ref().expect("n_comp > 0 implies comp").0;
-                            seg.row(j, kvh, hd, nkv)
-                        };
-                        let (cquads, ctail) = sc_comp.as_chunks_mut::<KEYS>();
-                        let (kquads, ktail) = kept_j.as_chunks::<KEYS>();
-                        for (quad, js) in cquads.iter_mut().zip(kquads) {
-                            *quad = dots.dot_n(qrow, js.map(crow));
-                        }
-                        for (scj, &j) in ctail.iter_mut().zip(ktail) {
-                            *scj = dots.dot(qrow, crow(j));
-                        }
-                        let cbias = cs.as_ref().and_then(|(_, b, c)| b.map(|b| (b, c.len)));
-                        for (scj, &j) in sc_comp.iter_mut().zip(kept_j) {
-                            *scj *= scale;
-                            if let Some((b, len)) = cbias {
-                                *scj += b[ti * len as usize + j as usize];
+                            // Each head's scores become their exponentials in place, and its
+                            // denominator is the sum of those.
+                            for (h, l_out) in denom.iter_mut().enumerate() {
+                                let sch = &mut sc[h * stride..(h + 1) * stride];
+                                let (sc_raw, sc_comp) = sch.split_at_mut(n_keys);
+                                let mut mx = f32::NEG_INFINITY;
+                                for (jj, scj) in sc_raw.iter_mut().enumerate() {
+                                    let j = lo + jj;
+                                    *scj *= scale;
+                                    // The top-k mask joins the score BEFORE the max, at key
+                                    // POSITION `j` (not the ring row) — same rule as
+                                    // `Op::Mla::key_bias`.
+                                    if let Some(kbias) = &kbias {
+                                        *scj += kbias[ti * kv_len + j];
+                                    }
+                                    mx = mx.max(*scj);
+                                }
+                                let cbias = cs.as_ref().and_then(|(_, b, c)| b.map(|b| (b, c.len)));
+                                for (scj, &j) in sc_comp.iter_mut().zip(kept_j) {
+                                    *scj *= scale;
+                                    if let Some((b, len)) = cbias {
+                                        *scj += b[ti * len as usize + j as usize];
+                                    }
+                                    mx = mx.max(*scj);
+                                }
+                                // The sink joins the max first (so a dominating sink can't
+                                // overflow the exps), then the denominator —
+                                // `ggml_compute_forward_soft_max_f32`'s two `if (sk)` lines, in
+                                // that order.
+                                let sink = sk.as_ref().map(|w| w[h0 + h]);
+                                if let Some(sv) = sink {
+                                    mx = mx.max(sv);
+                                }
+                                // The denominator sums the exponentials in key order and the
+                                // weights below divide the same values, so every exp is taken
+                                // once.
+                                math::exp_sub_slice(sch, mx);
+                                let mut l = 0f32;
+                                for &s in sch.iter() {
+                                    l += s;
+                                }
+                                if let Some(sv) = sink {
+                                    l += math::exp(sv - mx);
+                                }
+                                *l_out = l;
                             }
-                            mx = mx.max(*scj);
-                        }
-                        // The sink joins the max first (so a dominating sink can't overflow the
-                        // exps), then the denominator — `ggml_compute_forward_soft_max_f32`'s two
-                        // `if (sk)` lines, in that order.
-                        let sink = sk.as_ref().map(|w| w[h]);
-                        if let Some(sv) = sink {
-                            mx = mx.max(sv);
-                        }
-                        // Each score becomes its exponential in place: the denominator sums
-                        // them in key order and the weights below divide the same values, so
-                        // every exp is taken once.
-                        math::exp_sub_slice(&mut sc, mx);
-                        let mut l = 0f32;
-                        for &s in sc.iter() {
-                            l += s;
-                        }
-                        if let Some(sv) = sink {
-                            l += math::exp(sv - mx);
-                        }
-                        let (e_raw, e_comp) = sc.split_at(n_keys);
-                        for (&e, jr) in e_raw.iter().zip(ring_rows(lo)) {
-                            let p = e / l;
-                            // Independent lanes — vectorizes to FMA.
-                            vs.axpy(dots, ob_slice, (jr * nkv + kvh) * hd, hd, p);
-                        }
-                        // A compressed key's value row is its key row.
-                        for (&e, &j) in e_comp.iter().zip(kept_j) {
-                            let p = e / l;
-                            dots.axpy(ob_slice, crow(j), p);
-                        }
-                    };
-                    // One task is one head over a block of consecutive query rows, so the block
-                    // re-reads that head's K/V rows from its core's own cache; with one
-                    // (row, head) pair per task every query fetched the whole prefix again
-                    // from the shared L3. Blocks run latest first: under a causal mask a later
-                    // row attends more keys, and the big tasks are best not left for the tail.
-                    // Each pair's arithmetic is unchanged, so the output is too.
+                            let weights = |ps: &mut [f32], col: usize| {
+                                for (h, p) in ps.iter_mut().enumerate() {
+                                    *p = sc[h * stride + col] / denom[h];
+                                }
+                            };
+                            for (jj, jr) in ring_rows(lo).take(n_keys).enumerate() {
+                                weights(ps, jj);
+                                vs.axpy_heads(dots, ob, krow(jr), hd, ps);
+                            }
+                            if let Some((seg, _, _)) = &cs {
+                                let comp_v = attn_kv::KvRows::F32(&seg.rows);
+                                for (ci, &j) in kept_j.iter().enumerate() {
+                                    weights(ps, n_keys + ci);
+                                    comp_v.axpy_heads(
+                                        dots,
+                                        ob,
+                                        seg.offset(j, kvh, hd, nkv),
+                                        hd,
+                                        ps,
+                                    );
+                                }
+                            }
+                        };
+                    // One task is one head, or the whole group of a kv head, over a block of
+                    // consecutive query rows, so the block re-reads that kv head's K/V rows from
+                    // its core's own cache; with one (row, head) pair per task every query
+                    // fetched the whole prefix again from the shared L3. A group's task reads
+                    // each K/V row once for all its heads, where a task per head read it once
+                    // per head. Blocks run latest first: under a causal mask a later row
+                    // attends more keys, and the big tasks are best not left for the tail. Each
+                    // pair's arithmetic is unchanged, so the output is too.
                     let qblk = self.attn_query_block;
                     let n_blocks = rows.div_ceil(qblk);
+                    let (units, per_unit) = if self.attn_gqa_share && group > 1 {
+                        (nkv, group)
+                    } else {
+                        (nh, 1)
+                    };
                     assert_eq!(out.len(), rows * nh * hd);
                     let outp = pool::SendPtr::new(out.as_mut_ptr());
                     if attn.needs_rows() {
@@ -3006,22 +3051,34 @@ impl CpuBackend {
                                 self.refuse(format!("cpu backend: emulation: op {op_idx}: {m}"))
                             })?;
                     } else {
-                        self.pool().run(n_blocks * nh, &|task| {
-                            let blk = n_blocks - 1 - task / nh;
-                            let h = task % nh;
+                        #[cfg(test)]
+                        if per_unit > 1 {
+                            self.attn_gqa_tasks
+                                .fetch_add(n_blocks * units, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        self.pool().run(n_blocks * units, &|task| {
+                            let blk = n_blocks - 1 - task / units;
+                            let unit = task % units;
+                            let h0 = unit * per_unit;
                             let t1 = ((blk + 1) * qblk).min(rows);
+                            let mut scratch = attn_kv::AttnScratch::default();
                             for ti in blk * qblk..t1 {
-                                assert!(ti < rows && h < nh, "attention task outside the output");
-                                // SAFETY: `(ti, h)` with `ti < rows` and `h < nh` (both asserted) is
-                                // in bounds of `out` (asserted length), and each pair belongs to exactly one task,
-                                // so no two tasks touch the same slice; `out` outlives the `run`.
-                                let ob_slice = unsafe {
+                                assert!(
+                                    ti < rows && h0 + per_unit <= nh,
+                                    "attention task outside the output"
+                                );
+                                // SAFETY: the heads `h0..h0 + per_unit` of row `ti` (`ti < rows`
+                                // and `h0 + per_unit <= nh`, both asserted) are in bounds of `out`
+                                // (asserted length), and each (row, head) pair belongs to exactly
+                                // one task, so no two tasks touch the same slice; `out` outlives
+                                // the `run`.
+                                let ob = unsafe {
                                     std::slice::from_raw_parts_mut(
-                                        outp.get().add((ti * nh + h) * hd),
-                                        hd,
+                                        outp.get().add((ti * nh + h0) * hd),
+                                        per_unit * hd,
                                     )
                                 };
-                                attend(ti, h, ob_slice);
+                                attend(ti, h0 / group, h0, per_unit, ob, &mut scratch);
                             }
                         });
                     }
@@ -6529,6 +6586,84 @@ mod tests {
                 sides(&in_place) - before.1,
                 readable(dts.0) + readable(dts.1),
                 "{shape:?} {heads:?} {dts:?}: sides read in place"
+            );
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert_eq!(
+                    g.to_bits(),
+                    w.to_bits(),
+                    "{shape:?} {heads:?} {dts:?} ring {ring:?} window {window} element {i}: \
+                     {g} vs {w}"
+                );
+            }
+        }
+    }
+
+    /// One task per GQA group gives the bits of one task per head, the decomposition it
+    /// replaced: groups of 2, 3, 4, 6 and 8 (and 1, which keeps the per-head task), decode and
+    /// prefill rows, head sizes with and without a sub-8 tail, a sliding-window ring, f16, f32
+    /// and Q8_0 (materialized) sides, and one cache serving as K and V.
+    #[test]
+    fn attention_gqa_group_task_matches_one_task_per_head_bitwise() {
+        use DType::{F16, F32, Q8_0};
+        // (rows, pos), (n_head, n_kv, head_dim), (K dtype, V dtype), ring rows, window, K == V
+        #[allow(clippy::type_complexity)]
+        let cases: Vec<(
+            (usize, usize),
+            (usize, usize, usize),
+            (DType, DType),
+            Option<usize>,
+            usize,
+            KvShare,
+        )> = vec![
+            ((1, 36), (4, 4, 64), (F16, F16), None, 0, KvShare::Apart),
+            ((1, 36), (4, 2, 64), (F16, F16), None, 0, KvShare::Apart),
+            ((1, 37), (6, 2, 128), (F16, F16), None, 0, KvShare::Apart),
+            ((1, 38), (8, 2, 64), (F16, F16), None, 0, KvShare::Apart),
+            ((1, 35), (12, 2, 64), (F16, F16), None, 0, KvShare::Apart),
+            ((1, 36), (16, 2, 128), (F16, F16), None, 0, KvShare::Apart),
+            ((1, 36), (8, 1, 36), (F16, F16), None, 0, KvShare::Apart),
+            ((1, 36), (4, 2, 40), (F16, F16), None, 0, KvShare::Apart),
+            ((1, 0), (4, 2, 64), (F16, F16), None, 0, KvShare::Apart),
+            ((1, 36), (4, 2, 64), (F32, F32), None, 0, KvShare::Apart),
+            ((1, 36), (6, 2, 64), (F16, F32), None, 0, KvShare::Apart),
+            ((1, 36), (6, 2, 64), (F32, F16), None, 0, KvShare::Apart),
+            ((1, 36), (4, 2, 64), (Q8_0, F16), None, 0, KvShare::Apart),
+            ((1, 36), (4, 2, 64), (F16, Q8_0), None, 0, KvShare::Apart),
+            ((1, 36), (4, 2, 64), (Q8_0, Q8_0), None, 0, KvShare::Apart),
+            ((9, 0), (4, 2, 64), (F16, F16), None, 0, KvShare::Apart),
+            ((13, 5), (8, 2, 128), (F16, F16), None, 0, KvShare::Apart),
+            ((5, 11), (6, 2, 36), (F16, F32), None, 0, KvShare::Apart),
+            ((1, 39), (4, 2, 64), (F16, F16), Some(12), 5, KvShare::Apart),
+            ((3, 36), (6, 2, 64), (F16, F16), Some(12), 5, KvShare::Apart),
+            ((1, 36), (4, 2, 64), (F16, F16), None, 0, KvShare::OneTensor),
+            ((1, 36), (4, 2, 64), (F32, F32), None, 0, KvShare::OneTensor),
+            ((1, 36), (4, 2, 64), (F16, F16), None, 0, KvShare::OneBuffer),
+        ];
+        let grouped = CpuBackend::new();
+        let mut per_head = CpuBackend::new();
+        per_head.attn_gqa_share = false;
+        let tasks = |be: &CpuBackend| be.attn_gqa_tasks.load(std::sync::atomic::Ordering::Relaxed);
+        for (shape, heads, dts, ring, window, share) in cases {
+            let before = (tasks(&per_head), tasks(&grouped));
+            let want = run_attention_kv(&per_head, shape, heads, dts, ring, window, share);
+            let nonzero = want.iter().filter(|v| **v != 0.0).count();
+            assert!(
+                want.iter().all(|v| v.is_finite()) && nonzero > want.len() / 2,
+                "{shape:?} {heads:?} {dts:?}: vacuous output ({nonzero} non-zero)"
+            );
+            let got = run_attention_kv(&grouped, shape, heads, dts, ring, window, share);
+            // Without this both runs could take one task per head and still agree.
+            let (nh, nkv) = (heads.0, heads.1);
+            let n_blocks = shape.0.div_ceil(ATTN_QUERY_BLOCK);
+            assert_eq!(
+                tasks(&per_head),
+                before.0,
+                "{shape:?} {heads:?}: switched off"
+            );
+            assert_eq!(
+                tasks(&grouped) - before.1,
+                if nh > nkv { n_blocks * nkv } else { 0 },
+                "{shape:?} {heads:?} {dts:?}: group tasks run"
             );
             for (i, (g, w)) in got.iter().zip(&want).enumerate() {
                 assert_eq!(

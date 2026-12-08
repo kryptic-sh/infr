@@ -318,11 +318,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **CPU attention reads an f16 or f32 KV cache in place.** `Op::Attention` used
   to widen the whole valid prefix of an f16 K and V cache to fresh f32 buffers
   on every call (and copy an f32 one); it now widens f16 rows inside the QK dot
-  and the weighted value sum (the new `Dots::dot_n_f16` and `Dots::axpy_f16`,
-  with the existing `Dots::dot_f16`) and borrows an f32 cache as it is. The
-  output is bit-identical. Rounded K or V (the GPU emulation), the emulated
-  score paths, other cache dtypes (Q8_0, Turbo, bf16, the low-bit quants) and
-  DeepSeek's compressed rows keep the materialized f32 path.
+  and the weighted value sum (the new `Dots::dot_mn_f16` and `Dots::axpy_m_f16`)
+  and borrows an f32 cache as it is. The output is bit-identical. Rounded K or V
+  (the GPU emulation), the emulated score paths, other cache dtypes (Q8_0,
+  Turbo, bf16, the low-bit quants) and DeepSeek's compressed rows keep the
+  materialized f32 path.
+- **CPU attention reads each K/V row once per GQA group.** `Op::Attention` ran
+  one task per query head, so with `n_head / n_kv > 1` every K and V row of a kv
+  head was read and widened once per head of its group. One task now serves
+  every head of a kv head (the same two kernels share the f16 widening across
+  the group's heads), so a decode step has `n_kv` tasks per query block instead
+  of `n_head`. The output is bit-identical; a model without GQA keeps the task
+  per head, on the same kernels at one head.
 - **The Vulkan shaders use the GLSL built-ins again, `math.glsl` is gone.** On
   the owner's decision of 2026-12-08, every call of `math_round_even`,
   `math_rsqrt` and `math_exp2` is the hardware operation: `roundEven` for the

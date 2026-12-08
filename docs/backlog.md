@@ -195,6 +195,71 @@ scratch for the existing f16 GEMM at prefill, over activations rotated with
   exact in f16, rotations in f32), so it gets rows of its own, measured against
   the same f32 reference.
 
+### B-EXL3-UB32-COOPMAT-NEAR-TIE — EXL3 Qwen3's `gpu-ub32` prefill fails one top-k cosine cell on RDNA4 under AMD Windows, a near tie (2026-12-08)
+
+**Kind:** known failing gate cell on one device class, diagnosed; to be resolved
+by plan 23's S7 (the shadow gate, scoring the f16-operand tier against the
+emulated reference), not by the bound. Widening the bound is out (`AGENTS.md`).
+
+**Symptom.** `gpu_seam_tolerance_exl3_qwen3` (model turboderp/Qwen3-0.6B-exl3,
+revision 3.0bpw) fails on the RX 9060 XT (RDNA4, AMD Windows 26.11.2 /
+driverVersion 2.0.416), the same way in 3 of 3 runs on `cac702d7`, which
+contains the EXL3-on-Vulkan slice `cbc06bf3`:
+
+> `gpu-ub32 prompt 2 prefill: top-k cosine 0.999958 at position 40 under 0.999970`
+
+The Ryzen 5 7600 iGPU (same AMD Software 26.11.2 package, driverVersion 2.0.353)
+passes it, and `gpu_seam_tolerance_qwen3` passes on both devices. The EXL3
+`gpu-ub32` run is the Float class; EXL3 has no Int8 run.
+
+**Diagnosis** (`measure_gpu_tolerance`,
+`INFR_TOL_ONLY=gpu-ub32 INFR_TOL_PROMPTS=2 INFR_TOL_ROWS=1`, `a26f2606`,
+Vulkan0):
+
+- **Per-position prefill KL against the reference, positions 35–45:**
+  35:2.510e-6 36:3.465e-6 37:7.700e-7 38:2.776e-6 39:1.105e-6 40:3.060e-5!0.015
+  41:1.737e-7 42:3.247e-6 43:9.800e-6 44:8.739e-6 45:2.199e-6.
+  - Position 40 is isolated; the next worst in the prompt are 154 (2.141e-5) and
+    30 (1.812e-5).
+  - `!0.015` is the harness marking a top-1 that differs from the reference's,
+    where the reference's own top-1 margin is 0.015 nats: a near tie.
+  - The top-2 swap drags the top-k cosine down while KL stays small.
+- **CPU production path:** cpu production against the reference keeps the
+  reference's top-1 there (rank_max 0, 177 of 177). The GPU against cpu
+  production still flips it (rank_max 1, 176 of 177; kl_max 1.2015e-5, cos_min
+  0.999985).
+- **`INFR_NO_COOPMAT=1`:** the only kernel change is the prefill GEMM,
+  `native_gemm_warp_f16_sk` (with `gemm_proj` and `splitk_reduce`) replaced by
+  `native_gemm_fma_f16`. The cell then passes: kl_max 2.8251e-5, cos_min
+  0.999980, rank_max 0, top1 177 of 177, position 40 KL 6.767e-6 with no flip.
+  So the coopmat warp GEMM's f16 operands tip the near tie; the FMA kernel does
+  not.
+- **The report-only "f32 reference against emulated reference" line** for that
+  cell: prefill KL worst f32 3.059689e-5 against emulated 2.074980e-5. It prints
+  no cosine, so it does not say directly which way the emulated reference
+  resolves the tie.
+- **GGUF control:** qwen3-0.6b (GGUF Q4_K_M) `gpu-float-ub32`, prompt 2, on
+  Vulkan0.
+  - Stock: prefill kl_max 3.7071e-5, cos_min 0.999978, rank_max 0, 177 of 177;
+    position 40 KL 1.344e-6. The 35–45 KL range is 2.072e-7 to 5.962e-6, with no
+    tie.
+  - With `INFR_NO_COOPMAT=1`: kl_max 1.1830e-5, cos_min 0.999993.
+  - Its reference comes from different quantized weights, so the 0.015-nat tie
+    is a property of the EXL3 model's reference. The GGUF path's prefill
+    distance at ub32 is the same size as EXL3's.
+  - Note: qwen3-0.6b's `gpu-ub32` is its Int8 run. Its no-coopmat figure is
+    coarse (int8 class) as expected, not a regression.
+
+**What is left:**
+
+- Resolve through plan 23 S7's shadow gate (scoring the f16-operand tier against
+  the emulated reference), not by widening the bound or by an ad hoc tie-aware
+  cosine, which would change every row outside that plan.
+- Plan 31's S7d-3 changes the EXL3 prefill route, so re-run
+  `gpu_seam_tolerance_exl3_qwen3` on Vulkan0 at the S7d-3 sha when it lands.
+- Not checked: other RDNA4 drivers (RADV), and whether the RX 7900 XTX (RDNA3)
+  lands on the reference's side of the tie by its own rounding.
+
 ### B-IMAGE-GENERATION — image generation, diffusion pipelines first (owner, 2026-12-06)
 
 **The plan is `docs/plan/30-image-generation.md`.** llama.cpp generates no
@@ -4720,10 +4785,11 @@ The probe now runs only on Mesa ANV with unified memory
 (`budget_probe_applies`), the one driver it exists for. That removes the
 trigger.
 
-**Kind:** not reproduced on a second AMD iGPU; trigger gated off.
+**Kind:** not reproduced on a second Raphael iGPU under the same driverVersion
+number (2.0.353); trigger gated off.
 
 On 2026-12-08 the windows-9060xt-infr box's Ryzen 5 7600 iGPU (Raphael RDNA2,
-AMD Windows 26.11.2, driverVersion 2.0.416) passed
+AMD Windows 26.11.2, driverVersion 2.0.353) passed
 `infr tune check unsloth/ERNIE-4.5-0.3B-PT-GGUF:Q4_K_M --dev Vulkan1` on
 f8e3fa2d (`token_misses 0`) in each of these runs:
 
@@ -4736,17 +4802,20 @@ f8e3fa2d (`token_misses 0`) in each of these runs:
 
 A control run of the probe build with the switch off also passed.
 
-So on that device and driver neither the probe's allocation churn nor
-NaN-poisoned uninitialised buffers changes the result. `Backend::alloc`
-zero-fills every allocation (`fill_buf(.., 0x00)`, the calloc contract), so the
-"fresh allocations come back zeroed, reused ones not" mechanism this entry
-guessed at cannot act through it. The poison run leaves no log line, so that it
-filled anything is known from the code path, not observed.
+So on that device, under the same driverVersion number as the 9950X3D, neither
+the probe's allocation churn nor NaN-poisoned uninitialised buffers changes the
+result. `Backend::alloc` zero-fills every allocation (`fill_buf(.., 0x00)`, the
+calloc contract), so the "fresh allocations come back zeroed, reused ones not"
+mechanism this entry guessed at cannot act through it. The poison run leaves no
+log line, so that it filled anything is known from the code path, not observed.
 
 **Open:**
 
 - Re-run on the machine where the NaN was first seen: the Ryzen 9 9950X3D
-  machine's iGPU under its Windows driver 2.0.353.
+  machine's iGPU. Its Vulkan driverVersion number (2.0.353) is the 7600's, but
+  the package recorded for it (AMD Software 25.10.42, in
+  `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md`) differs from the 7600's
+  (26.11.2), so compare both the chip and the package.
 - The gate's call site in `VulkanBackend` construction still has no test;
   `the_budget_probe_runs_on_anv_with_unified_memory_only` covers the predicate
   only.

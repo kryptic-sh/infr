@@ -105,6 +105,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr_gguf::exl3`, the host dequant of an EXL3 matrix** (plan 31 S7b-2):
+  `dequant_exl3_rotated` gives the fp16 rotated weight, bit-exact with
+  ExLlamaV3's `reconstruct`, and `dequant_exl3` the full `[in, out]` f32 weight
+  with the 128-block Hadamards and the `suh` / `svh` scales applied, for integer
+  bit widths 1 to 8 and the 3inst codebook. `codebook_3inst`, `TILE_PERM` and
+  `tile_words` expose the pieces. A model still does not run:
+  `SeamModel::load_with` keeps refusing EXL3, and the per-row `dequant_block`
+  still refuses the dtype. `infr_core::graph::hadamard_block`, the butterfly
+  `Op::Hadamard` defines (it panics on a length that is not a power of two), is
+  now public (the CPU backend's own copy moved there).
+  `scripts/exl3_dump_tensors.py` dumps the oracle tensors.
+
 - **`infr_cpu::emulation::Emulation::cpu_production_int8`, `ActSim::CPU_Q8` and
   `ActSim::CPU_Q8_32`** (plan 23 S4): the production CPU's own activation
   quantizers (the 256-element one with its outlier split, the 32-element one) as

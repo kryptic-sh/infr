@@ -1688,6 +1688,32 @@ impl Op {
     }
 }
 
+/// The unnormalized Walsh-Hadamard butterfly of one power-of-two block, in place, in the stage
+/// and pair order [`Op::Hadamard`] fixes for every backend: the host form of `H±`, shared by the
+/// CPU backend and the host EXL3 dequant.
+///
+/// # Panics
+///
+/// If the length of `b` is not a power of two: the butterfly would skip a ragged tail and return
+/// a wrong transform rather than an error.
+pub fn hadamard_block(b: &mut [f32]) {
+    assert!(
+        b.len().is_power_of_two(),
+        "hadamard_block: length {} is not a power of two",
+        b.len()
+    );
+    let mut len = 1;
+    while len < b.len() {
+        for pair in b.chunks_exact_mut(2 * len) {
+            let (lo, hi) = pair.split_at_mut(len);
+            for (a, c) in lo.iter_mut().zip(hi) {
+                (*a, *c) = (*a + *c, *a - *c);
+            }
+        }
+        len *= 2;
+    }
+}
+
 /// The host-side geometry check every backend runs before an [`Op::Hadamard`]: f32 operands, a
 /// power-of-two `block` of at most [`HADAMARD_MAX_BLOCK`] that divides `n`, `signs` holding `n`
 /// values, and `x` and `dst` holding `rows × n`.
@@ -3474,6 +3500,13 @@ mod tests {
 
         // A clone with an already-filled cache carries the same set (byte-identical semantics).
         assert_eq!(g.clone().in_place_inputs(), &want);
+    }
+
+    /// The host butterfly panics on a length it cannot transform whole.
+    #[test]
+    #[should_panic(expected = "is not a power of two")]
+    fn the_hadamard_butterfly_refuses_a_ragged_length() {
+        hadamard_block(&mut [1.0; 6]);
     }
 
     /// `check_hadamard` takes a good geometry, in place too, and refuses each bad one by name.

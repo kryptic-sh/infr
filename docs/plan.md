@@ -459,6 +459,11 @@ Treat these checkouts as the source of truth over any summary in these docs.
   logits), `<stem>-tokens.bin` (u32 ids) and `<stem>.json` (provenance), the
   files `llama_cpp_last_row_against_the_reference` reads. Dumps are not tracked;
   plan 31 S7a records what is needed to regenerate and check one.
+  `scripts/exl3_dump_tensors.py` dumps single reconstructed tensors (layer
+  linears and a few head column blocks) from the same environment, for plan 31
+  S7b-2's dequant test: run it the same way, then point `INFR_EXL3_TENSOR_DUMP`
+  at its output directory. It records whether ExLlamaV3's CUDA reconstruct and
+  `tests/testlib/trellis.py` agree bit for bit.
 - **`~/Projects/mxaddict/llama.cpp-dg`** (a path on the author's machine) — the
   DiffusionGemma fork, which never merged upstream. Its `llama-diffusion-cli` is
   the oracle for `arch=diffusion-gemma`, resolved via

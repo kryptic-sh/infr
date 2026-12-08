@@ -1312,21 +1312,6 @@ pub(crate) fn dequant_prefix_q8_0(bytes: &[u8], need: usize) -> Vec<f32> {
     out
 }
 
-/// The unnormalized Walsh-Hadamard butterfly of one power-of-two block, in place, in the stage
-/// and pair order `Op::Hadamard` fixes for every backend.
-fn hadamard_block(b: &mut [f32]) {
-    let mut len = 1;
-    while len < b.len() {
-        for pair in b.chunks_exact_mut(2 * len) {
-            let (lo, hi) = pair.split_at_mut(len);
-            for (a, c) in lo.iter_mut().zip(hi) {
-                (*a, *c) = (*a + *c, *a - *c);
-            }
-        }
-        len *= 2;
-    }
-}
-
 /// Refuse a stream count the fixed-size per-token scratch every backend uses cannot hold. See
 /// `infr_core::graph::HYPER_CONNECT_MAX_MULT`; `what` names the op for the panic message.
 fn hyper_check_hc(hc: usize, what: &str) {
@@ -3172,7 +3157,8 @@ impl CpuBackend {
                         if !inverse {
                             orow.iter_mut().zip(&sv[..n]).for_each(|(o, s)| *o *= s);
                         }
-                        orow.chunks_exact_mut(block).for_each(hadamard_block);
+                        orow.chunks_exact_mut(block)
+                            .for_each(infr_core::graph::hadamard_block);
                         if inverse {
                             orow.iter_mut().zip(&sv[..n]).for_each(|(o, s)| *o *= s);
                         }

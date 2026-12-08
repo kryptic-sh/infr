@@ -11,6 +11,7 @@
 //!   `~/Projects/llama.cpp/conversion/diffusion_gemma.py` (tensor names / keys)
 
 pub mod dequant;
+pub mod exl3;
 mod hf;
 pub use hf::layout as hf_layout;
 pub use hf::Exl3Weight;

@@ -56,8 +56,8 @@ pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> 
         }
         d if is_codebook_quant(d) => dequant_codebook(d, bytes),
         infr_core::DType::Exl3 => bail!(
-            "EXL3 trellis tiles have no per-row dequant, and EXL3 execution is not implemented \
-             yet (plan 31 S7b-2 and S7c)"
+            "EXL3 trellis tiles have no per-row dequant (`infr_gguf::exl3` decodes a whole \
+             matrix), and EXL3 execution is not implemented yet (plan 31 S7c)"
         ),
         other => bail!("unsupported dtype {other:?} (host dequant wants F16/F32/BF16/quant)"),
     })

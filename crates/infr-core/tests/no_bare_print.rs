@@ -49,6 +49,8 @@ const HARNESS_FILES: &[&str] = &[
     // The EXL3 model-backed test's skip lines: only a `#[test]` reaches them, and no subscriber
     // is installed to show a `tracing` line.
     "infr-gguf/src/hf/exl3_tests.rs",
+    // The EXL3 dequant tests' skip line and the measured error of the oracle comparison.
+    "infr-gguf/src/exl3/tests.rs",
     // The shared TEST harness: every caller of `SweepReport::assert_ok` is a `#[test]`.
     "infr-testkit/src/lib.rs",
     // Its settle, whose every caller is a GPU `#[test]`: the line names the figure it waited on.

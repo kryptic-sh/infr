@@ -330,6 +330,12 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          model-backed EXL3 tests read, skipped when unset (infr-gguf/src/hf/exl3_tests.rs).",
     ),
     (
+        "INFR_EXL3_TENSOR_DUMP",
+        "test/dev fixture: the directory scripts/exl3_dump_tensors.py wrote ExLlamaV3's \
+         reconstructed tensors into, which the EXL3 dequant test compares against, skipped when \
+         unset (infr-gguf/src/exl3/tests.rs).",
+    ),
+    (
         "INFR_UMA_PROBE_MIB",
         "test/dev knob: the ignored UMA placement probe's bytes per arm \
          (infr-vulkan/src/uma_probe.rs).",

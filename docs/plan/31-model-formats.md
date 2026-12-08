@@ -2,14 +2,15 @@
 
 **Status:** S1 done (unquantised safetensors directories for `qwen3`); S2a done
 (`qwen2`, and `infr pull` for directories); S2b done (tensor transforms,
-`lfm3`); S7a done (the EXL3 oracle); S7b-1 done (EXL3 directories are read and
-validated); S0, S2c–S2g, S3–S6 and S7b-2–S7f not started. S7 (EXL3) is lifted
-ahead of the rest: priority queue item 7, after the rope and correctness items
-and `B108` (owner, 2026-12-06 and 2026-12-07); it needs only S1's container.
-This widens `B-SAFETENSORS-EXL3` (owner, 2026-11-26: safetensors first, EXL3
-after, and a plan plus a dependency policy before either) to the other formats
-models now ship in (owner, 2026-12-06: "we will need to add support for other
-formats as well"). Backlog entry `B-MODEL-FORMATS`.
+`lfm3`); S7a done (the EXL3 oracle); S7b done (EXL3 directories are read and
+validated, and a matrix dequantizes on the CPU against ExLlamaV3); S0, S2c–S2g,
+S3–S6 and S7c–S7f not started. S7 (EXL3) is lifted ahead of the rest: priority
+queue item 7, after the rope and correctness items and `B108` (owner, 2026-12-06
+and 2026-12-07); it needs only S1's container. This widens `B-SAFETENSORS-EXL3`
+(owner, 2026-11-26: safetensors first, EXL3 after, and a plan plus a dependency
+policy before either) to the other formats models now ship in (owner,
+2026-12-06: "we will need to add support for other formats as well"). Backlog
+entry `B-MODEL-FORMATS`.
 
 ## Why
 
@@ -275,7 +276,7 @@ lands.
        `EXL3_GR_MIX_TILED`), but says nothing for this model as a whole, so a
        dump from another GPU may differ in the last bits and is compared within
        the tolerance, never by hash.
-   - **S7b, reading the format**, in two slices.
+   - **S7b, reading the format**, in two slices. **Done 2026-12-08.**
      - **S7b-1, read and refuse. Done 2026-12-08.** An EXL3 directory opens and
        is validated, strictly, on the S1 container (`infr-gguf`'s `hf/exl3.rs`).
        `config.json`'s `quantization_config` must have `quant_method` `exl3`,
@@ -298,15 +299,31 @@ lands.
        "EXL3 execution is not implemented yet". Tests: synthetic directories for
        every refusal, and the S7a model's header (`INFR_EXL3_DUMP_MODEL`, 197
        linears at `K` 3 and 6, no markers). Not done: any decode.
-     - **S7b-2, the dequant and its oracle.** A CPU dequantization transcribed
-       from ExLlamaV3's reference (`tests/testlib/trellis.py` is a NumPy
-       reference with no CUDA: the ring bitstream, the 3inst codebook, the tile
-       order, the two Hadamards and the scales; `reconstruct.cu`, `exl3_dq.cuh`
-       and `codebook.cuh` agree with it), keeping its MIT notice where it lands.
-       The rotated weight is held bit-exact, the full weight within a stated
-       tolerance, on single tensors dumped from ExLlamaV3 by a script under
-       `scripts/` (untracked dump, like S7a's), plus synthetic pack and unpack
-       round trips.
+     - **S7b-2, the dequant and its oracle. Done 2026-12-08.** `infr_gguf::exl3`
+       (`crates/infr-gguf/src/exl3.rs`) decodes a whole EXL3 matrix on the CPU,
+       transcribed from ExLlamaV3's `tests/testlib/trellis.py` (MIT notice in
+       the file header): `codebook_3inst` (`decode`), `TILE_PERM` (`tile_perm`),
+       `dequant_exl3_rotated` (`dequant_rotated`, fp16 `W_hat`; the private
+       `unpack_tile`, the ring bitstream, is its `unpack` step) and
+       `dequant_exl3` (`dequant`, the full f32 `W` in `[in, out]` order, `suh`
+       on the rows). Integer `K` 1 to 8 and 3inst only. The Hadamard is
+       `infr_core::graph::hadamard_block`, the butterfly `Op::Hadamard` fixes,
+       moved there from `infr-cpu` so both share it; the two `1/sqrt(128)`
+       factors are one exact `1/128`. `dequant_block` and `dequant_factored`
+       still refuse `Exl3` (a row has no meaning), and `SeamModel::load_with`
+       still refuses an EXL3 run. Verified: synthetic tests in CI (an
+       independent bit-by-bit pack and unpack round trip for every `K`,
+       hand-built `K=1` and `K=3` tiles with the tail-biting wrap, the codebook
+       against `decode`'s values, the butterfly against the Sylvester
+       definition, the placement and the full weight against a dense f64
+       `dequant`); and, with `INFR_EXL3_TENSOR_DUMP` set, tensors dumped from
+       ExLlamaV3 by `scripts/exl3_dump_tensors.py` on the MX550 (layer-0
+       `q_proj` and `down_proj` at `K=3`, three 128-column blocks of the `K=6`
+       head): the rotated weight is bit-exact with both ExLlamaV3's CUDA
+       `reconstruct` and `dequant_rotated` (which agree with each other), and
+       the full weight is within a bound derived from the operations (the
+       reference rounds to fp16 after each of its four steps, ours does not),
+       stated in `full_weight_bound`'s doc comment.
    - **S7c, CPU end to end.** The EXL3 linear on the CPU backend (the Hadamard
      rotation through `Op::Hadamard`, then the trellis decode and dot), and the
      S7a model's logits scored against the oracle's dump with

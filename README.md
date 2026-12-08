@@ -417,12 +417,23 @@ setup step by step: [`docs/setup.md`](docs/setup.md).
 
 ## Documentation
 
-Deeper design docs, backend architecture, and performance material live in
-[`docs/`](docs/README.md) — start with that index. Highlights:
-[`docs/perf/`](docs/perf/README.md) (all performance: results, benchmarking,
-optimization playbook, kernel coverage), [`docs/config.md`](docs/config.md) (the
-configuration reference), [`docs/backends/metal.md`](docs/backends/metal.md) and
-[`docs/backends/igpu.md`](docs/backends/igpu.md) (backends).
+The full index is [`docs/README.md`](docs/README.md). By area:
+
+- **Getting started:** [`docs/setup.md`](docs/setup.md) (build and run),
+  [`docs/config.md`](docs/config.md) (configuration),
+  [`docs/kernel-tuning.md`](docs/kernel-tuning.md) (Vulkan kernel tuning) and
+  [`docs/architecture.md`](docs/architecture.md) (system design).
+- **Models:** [`docs/models/`](docs/models/), including the recipe for
+  [adding an architecture](docs/models/adding-an-architecture.md).
+- **Backends:** [`docs/backends/`](docs/backends/) (Metal and integrated GPUs).
+- **Performance:** [`docs/perf/`](docs/perf/README.md) (results, benchmarking,
+  the playbook, per-device pages).
+- **Testing:** [`docs/testing/`](docs/testing/) (GPU tolerance, fixtures,
+  reference implementations, CI).
+- **Internals:** [`docs/internals/`](docs/internals/) (disk streaming, CPU
+  activations, math, the platform seam).
+- **Plans and backlog:** [`docs/plan/`](docs/plan/00-index.md) and
+  [`docs/backlog.md`](docs/backlog.md).
 
 ## Acknowledgments
 

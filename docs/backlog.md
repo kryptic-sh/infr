@@ -10562,8 +10562,6 @@ in `backends/igpu.md` and `testing/synthetic-models.md`. Still open:
 
 - **Split `docs/testing/gpu-tolerance.md`.** Deferred until the YaRN and
   native-math branches land, since both edit it.
-- **The two index maps.** `docs/README.md` and the root `README.md`'s doc map
-  still describe the old layout and need rewriting against the new one.
 - **Reconcile plan 09 with `docs/models/deepseek-v4.md`.** The plan
   (`docs/plan/09-deepseek-v4-compressed.md`) and the model doc overlap; decide
   what each keeps.
@@ -17503,3 +17501,19 @@ The order the plan set, still unbuilt:
    `qwen3moe`, then `deepseek2` (9.7 GB) and `deepseek-moe-16b` (11 GB).
 6. **Adversarial variants last** (512 experts, a wrapping KV ring): a dims
    change once the shapes exist; B70 is the case that needs them.
+
+### B-MACOS-DEFAULT-BACKEND — on macOS the default backend is Vulkan, not Metal (2026-12-08)
+
+**Tag:** cli · **Needs:** a Mac to verify on (none here)
+
+`resolve_backend` in `crates/infr-cli/src/main.rs` ends in
+`Backend::Vulkan(None)` on every OS when neither `--dev` nor `INFR_DEV` (or
+`[device] dev`) is set. `parse_dev_spec` maps only the literal `metal` to
+`Backend::Metal`. A Mac user therefore gets Vulkan by default and must pass
+`--dev metal`; whether Vulkan runs there at all (MoltenVK) is unverified.
+`docs/setup.md` and `docs/README.md` now say so.
+
+**Fix to consider:** default to `Backend::Metal` under
+`cfg(target_os = "macos")` when neither is set, with a test of
+`resolve_backend`'s default. Unverified on Mac hardware: CI's `macos-15` job
+runs the Metal tests but has no GPU path through the CLI default.

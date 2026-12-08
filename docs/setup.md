@@ -3,9 +3,10 @@
 infr builds, tests and runs natively on Linux, macOS (Apple Silicon) and Windows
 (x86_64, MSVC toolchain). This page gets a fresh machine from nothing to a green
 `cargo test` and a model generating, and lists the places where the platforms
-genuinely behave differently. Linux and Windows run the Vulkan backend; macOS
-runs the native Metal backend ([backends/metal.md](backends/metal.md)); every
-platform has the CPU reference backend.
+genuinely behave differently. The default backend is Vulkan on every OS; macOS
+has the native Metal backend ([backends/metal.md](backends/metal.md)), selected
+with `--dev metal`, `INFR_DEV=metal` or `[device] dev = "metal"`; every platform
+has the CPU reference backend.
 
 What has been verified where:
 
@@ -68,8 +69,9 @@ path is verified only on developer machines.
 ### macOS
 
 - **`glslc`:** CI installs it with `brew install shaderc`
-  (`.github/actions/install-glslc`). The Vulkan backend is compiled on macOS
-  even though the GPU backend you run there is Metal.
+  (`.github/actions/install-glslc`). The Vulkan backend is compiled on macOS and
+  is still the default there; to run Metal, select it as above. Whether Vulkan
+  works on a Mac without that (MoltenVK) is unverified.
 - **Metal needs no shader compiler at build time:** `infr-metal` embeds its MSL
   sources with `include_str!` and compiles them at runtime through
   `newLibraryWithSource:` (`crates/infr-metal/src/shaders.rs`).
@@ -146,10 +148,10 @@ order is in `infr_hub::Store::discover` (`crates/infr-hub/src/store.rs`).
 
 `infr devices` lists every Vulkan GPU with the index `--dev` takes. With no
 `--dev` infr binds the first **discrete** GPU; on a desktop with an APU that is
-the add-in card, not the integrated graphics. On macOS the GPU is `--dev metal`
-(or `INFR_DEV=metal`); the CLI accepts `VulkanN`, `metal` and `cpu`
-(`crates/infr-cli/src/main.rs`). To use the iGPU (Windows shown; on Linux and
-macOS set the variable with `export INFR_DEV=Vulkan1`):
+the add-in card, not the integrated graphics. On macOS the Metal GPU is selected
+with `--dev metal` (or `INFR_DEV=metal`); the CLI accepts `VulkanN`, `metal` and
+`cpu` (`crates/infr-cli/src/main.rs`). To use the iGPU (Windows shown; on Linux
+and macOS set the variable with `export INFR_DEV=Vulkan1`):
 
 ```powershell
 infr devices
@@ -311,8 +313,8 @@ file.
 
 - **Ctrl-C** is `SIGINT` on Unix (`crates/infr-cli/src/main.rs`); the Windows
   entry below describes the same behaviour through a console handler.
-- **Metal on macOS** replaces Vulkan as the GPU backend, with its own shader
-  path (above) and `--dev metal`.
+- **Metal on macOS** is the GPU backend when selected with `--dev metal` (it is
+  not the default), with its own shader path (above).
 - **Unverified:** whether multi-GPU sharing across processes (`p2p.rs`,
   `tp_sem.rs`, POSIX file descriptors) works on macOS.
 
@@ -357,7 +359,7 @@ file.
   install itself is broken.
 - **No Vulkan devices** — `vulkaninfo --summary` shows what the driver exposes;
   if it lists nothing, the driver install is the problem, not infr. (On macOS
-  the GPU is Metal, not Vulkan: use `--dev metal`.)
+  the GPU backend is Metal: pass `--dev metal`.)
 
 ### Linux
 
@@ -368,8 +370,8 @@ file.
 
 ### macOS
 
-- **`cannot run glslc`** even though only Metal will run — the Vulkan backend is
-  still compiled; `brew install shaderc` (what CI does).
+- **`cannot run glslc`** even though you plan to run Metal — the Vulkan backend
+  is still compiled; `brew install shaderc` (what CI does).
 - Other macOS-specific failures are not recorded in the tree.
 
 ### Windows

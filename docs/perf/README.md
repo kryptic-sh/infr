@@ -41,11 +41,15 @@ headline.
   iGPU and the RX 9060 XT under RADV: read bandwidth and decode GEMV time per
   placement, upload throughput, Resizable BAR, and what each would need as a
   selectable path (plan 25, S0).
-- **[devices/rx9060xt-amdwin.md](devices/rx9060xt-amdwin.md)** and
+- **[devices/](devices/)** — one page per machine's GPU; every page is in the
+  table under "Device pages" below and in the Devices table of
+  [results.md](results.md). Two of them go beyond the sweep:
+  **[devices/rx9060xt-amdwin.md](devices/rx9060xt-amdwin.md)** and
   **[devices/raphael-amdwin-ddr5-5600-32gb.md](devices/raphael-amdwin-ddr5-5600-32gb.md)**
-  — the RX 9060 XT (RDNA4) and a Raphael iGPU on the AMD proprietary Windows
-  driver: `infr tune show`, the tolerance gate, kernel microbenchmarks and
-  long-context prefill profiles.
+  (the RX 9060 XT and a Raphael iGPU on the AMD proprietary Windows driver) add
+  `infr tune show`, the tolerance gate, kernel microbenchmarks and long-context
+  prefill profiles. `rdna4-amdwin/` holds the raw `infr tune show` JSON for that
+  card.
 - **[cpu.md](cpu.md)** — the CPU backend's perf notes: the two-regime model
   (decode DRAM-bound, prefill cache-bound) and the native int8-quant landing
   history. Open items are in `backlog.md` § B101.

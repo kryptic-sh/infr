@@ -61,14 +61,15 @@ fn f16_row(n: usize, seed: u64) -> (Vec<u8>, Vec<f32>) {
     (bytes, wide)
 }
 
-/// `dot_n_f16` (every tier this build has) gives `dot` on the widened rows bit for bit, for
-/// lengths with a sub-8 tail and the empty vector.
+/// `dot_mn_f16` (every tier this build has) gives each query's `dot` on each widened row bit
+/// for bit, for lengths with a sub-8 tail and the empty vector.
 #[test]
-fn dot_n_f16_matches_dot_on_widened_rows_bitwise() {
+fn dot_mn_f16_matches_dot_on_widened_rows_bitwise() {
     for n in [0usize, 1, 7, 8, 9, 64, 128, 133] {
-        let a = det_x(n, 5 + n as u64);
+        let a_s: Vec<Vec<f32>> = (0..3).map(|m| det_x(n, 7 * m + n as u64)).collect();
         let rows: Vec<(Vec<u8>, Vec<f32>)> =
             (0..4).map(|k| f16_row(n, 100 * k + n as u64)).collect();
+        let qs = [&a_s[0][..], &a_s[1][..], &a_s[2][..]];
         let bytes = [
             &rows[0].0[..],
             &rows[1].0[..],
@@ -79,61 +80,78 @@ fn dot_n_f16_matches_dot_on_widened_rows_bitwise() {
         #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
         let fma = crate::simd::fma::<false>().then(|| {
             // SAFETY: the CPU has AVX2, FMA and F16C, as just checked.
-            ("fma", unsafe { dot_n_f16_fma(&a, bytes) })
+            ("fma", unsafe { dot_mn_f16_fma(qs, bytes) })
         });
         #[cfg(not(all(target_arch = "x86_64", not(target_feature = "fma"))))]
         let fma = None;
         let tiers = [
-            ("dots", Dots::resolve::<false>().dot_n_f16(&a, bytes)),
-            ("scalar", dot_n_f16_scalar(&a, bytes)),
+            ("dots", Dots::resolve::<false>().dot_mn_f16(qs, bytes)),
+            ("scalar", dot_mn_f16_scalar(qs, bytes)),
         ]
         .into_iter()
         .chain(fma);
         for (tier, got) in tiers {
-            for (k, (bs, wide)) in rows.iter().enumerate() {
-                let want = dot_scalar(&a, wide);
-                assert_eq!(got[k].to_bits(), want.to_bits(), "{tier} n={n} k={k}");
-                let one = dot_f16_scalar(bs, &a);
-                assert_eq!(one.to_bits(), want.to_bits(), "dot_f16 n={n} k={k}");
+            for (m, a) in a_s.iter().enumerate() {
+                for (k, (_, wide)) in rows.iter().enumerate() {
+                    let want = dot_scalar(a, wide);
+                    assert_eq!(
+                        got[m][k].to_bits(),
+                        want.to_bits(),
+                        "{tier} n={n} m={m} k={k}"
+                    );
+                }
             }
         }
     }
 }
 
-/// `axpy_f16` (every tier this build has) gives `axpy` on the widened row bit for bit.
+/// `axpy_m_f16` (every tier this build has) gives `axpy` of the widened row into each
+/// accumulator, with that accumulator's weight, bit for bit.
 #[test]
-fn axpy_f16_matches_axpy_on_widened_row_bitwise() {
+fn axpy_m_f16_matches_axpy_on_widened_row_bitwise() {
     for n in [0usize, 1, 7, 8, 9, 64, 128, 133] {
         let (bytes, wide) = f16_row(n, 3 + n as u64);
-        let base = det_x(n, 9 + n as u64);
-        let s = 0.37f32;
-        let mut want = base.clone();
-        axpy_scalar(&mut want, &wide, s);
-        let run = |f: &dyn Fn(&mut [f32])| {
-            let mut o = base.clone();
-            f(&mut o);
+        let bases: Vec<Vec<f32>> = (0..3).map(|m| det_x(n, 9 + m + n as u64)).collect();
+        let ss = [0.37f32, -1.25, 0.0009];
+        let want: Vec<Vec<f32>> = bases
+            .iter()
+            .zip(ss)
+            .map(|(b, s)| {
+                let mut o = b.clone();
+                axpy_scalar(&mut o, &wide, s);
+                o
+            })
+            .collect();
+        let run = |f: &dyn Fn([&mut [f32]; 3])| {
+            let mut o = bases.clone();
+            let [o0, o1, o2] = &mut o[..] else {
+                unreachable!()
+            };
+            f([o0, o1, o2]);
             o
         };
         // The FMA compilation exists only on a build without FMA, on a CPU that has it.
         #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
         let fma = crate::simd::fma::<false>().then(|| {
             // SAFETY: the CPU has AVX2, FMA and F16C, as just checked.
-            ("fma", run(&|o| unsafe { axpy_f16_fma(o, &bytes, s) }))
+            ("fma", run(&|os| unsafe { axpy_m_f16_fma(os, &bytes, ss) }))
         });
         #[cfg(not(all(target_arch = "x86_64", not(target_feature = "fma"))))]
         let fma = None;
         let runs = [
             (
                 "dots",
-                run(&|o| Dots::resolve::<false>().axpy_f16(o, &bytes, s)),
+                run(&|os| Dots::resolve::<false>().axpy_m_f16(os, &bytes, ss)),
             ),
-            ("scalar", run(&|o| axpy_f16_scalar(o, &bytes, s))),
+            ("scalar", run(&|os| axpy_m_f16_scalar(os, &bytes, ss))),
         ]
         .into_iter()
         .chain(fma);
         for (tier, got) in runs {
-            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
-                assert_eq!(g.to_bits(), w.to_bits(), "{tier} n={n} element {i}");
+            for (m, (g, w)) in got.iter().zip(&want).enumerate() {
+                for (i, (g, w)) in g.iter().zip(w).enumerate() {
+                    assert_eq!(g.to_bits(), w.to_bits(), "{tier} n={n} m={m} element {i}");
+                }
             }
         }
     }

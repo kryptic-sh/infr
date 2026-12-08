@@ -989,6 +989,84 @@ fn attention_reads_kv_in_place_bitwise_like_the_widened_copy() {
     }
 }
 
+/// One task per GQA group gives the bits of one task per head, the decomposition it
+/// replaced: groups of 2, 3, 4, 6 and 8 (and 1, which keeps the per-head task), decode and
+/// prefill rows, head sizes with and without a sub-8 tail, a sliding-window ring, f16, f32
+/// and Q8_0 (materialized) sides, and one cache serving as K and V.
+#[test]
+fn attention_gqa_group_task_matches_one_task_per_head_bitwise() {
+    use DType::{F16, F32, Q8_0};
+    // (rows, pos), (n_head, n_kv, head_dim), (K dtype, V dtype), ring rows, window, K == V
+    #[allow(clippy::type_complexity)]
+    let cases: Vec<(
+        (usize, usize),
+        (usize, usize, usize),
+        (DType, DType),
+        Option<usize>,
+        usize,
+        KvShare,
+    )> = vec![
+        ((1, 36), (4, 4, 64), (F16, F16), None, 0, KvShare::Apart),
+        ((1, 36), (4, 2, 64), (F16, F16), None, 0, KvShare::Apart),
+        ((1, 37), (6, 2, 128), (F16, F16), None, 0, KvShare::Apart),
+        ((1, 38), (8, 2, 64), (F16, F16), None, 0, KvShare::Apart),
+        ((1, 35), (12, 2, 64), (F16, F16), None, 0, KvShare::Apart),
+        ((1, 36), (16, 2, 128), (F16, F16), None, 0, KvShare::Apart),
+        ((1, 36), (8, 1, 36), (F16, F16), None, 0, KvShare::Apart),
+        ((1, 36), (4, 2, 40), (F16, F16), None, 0, KvShare::Apart),
+        ((1, 0), (4, 2, 64), (F16, F16), None, 0, KvShare::Apart),
+        ((1, 36), (4, 2, 64), (F32, F32), None, 0, KvShare::Apart),
+        ((1, 36), (6, 2, 64), (F16, F32), None, 0, KvShare::Apart),
+        ((1, 36), (6, 2, 64), (F32, F16), None, 0, KvShare::Apart),
+        ((1, 36), (4, 2, 64), (Q8_0, F16), None, 0, KvShare::Apart),
+        ((1, 36), (4, 2, 64), (F16, Q8_0), None, 0, KvShare::Apart),
+        ((1, 36), (4, 2, 64), (Q8_0, Q8_0), None, 0, KvShare::Apart),
+        ((9, 0), (4, 2, 64), (F16, F16), None, 0, KvShare::Apart),
+        ((13, 5), (8, 2, 128), (F16, F16), None, 0, KvShare::Apart),
+        ((5, 11), (6, 2, 36), (F16, F32), None, 0, KvShare::Apart),
+        ((1, 39), (4, 2, 64), (F16, F16), Some(12), 5, KvShare::Apart),
+        ((3, 36), (6, 2, 64), (F16, F16), Some(12), 5, KvShare::Apart),
+        ((1, 36), (4, 2, 64), (F16, F16), None, 0, KvShare::OneTensor),
+        ((1, 36), (4, 2, 64), (F32, F32), None, 0, KvShare::OneTensor),
+        ((1, 36), (4, 2, 64), (F16, F16), None, 0, KvShare::OneBuffer),
+    ];
+    let grouped = CpuBackend::new();
+    let mut per_head = CpuBackend::new();
+    per_head.attn_gqa_share = false;
+    let tasks = |be: &CpuBackend| be.attn_gqa_tasks.load(std::sync::atomic::Ordering::Relaxed);
+    for (shape, heads, dts, ring, window, share) in cases {
+        let before = (tasks(&per_head), tasks(&grouped));
+        let want = run_attention_kv(&per_head, shape, heads, dts, ring, window, share);
+        let nonzero = want.iter().filter(|v| **v != 0.0).count();
+        assert!(
+            want.iter().all(|v| v.is_finite()) && nonzero > want.len() / 2,
+            "{shape:?} {heads:?} {dts:?}: vacuous output ({nonzero} non-zero)"
+        );
+        let got = run_attention_kv(&grouped, shape, heads, dts, ring, window, share);
+        // Without this both runs could take one task per head and still agree.
+        let (nh, nkv) = (heads.0, heads.1);
+        let n_blocks = shape.0.div_ceil(ATTN_QUERY_BLOCK);
+        assert_eq!(
+            tasks(&per_head),
+            before.0,
+            "{shape:?} {heads:?}: switched off"
+        );
+        assert_eq!(
+            tasks(&grouped) - before.1,
+            if nh > nkv { n_blocks * nkv } else { 0 },
+            "{shape:?} {heads:?} {dts:?}: group tasks run"
+        );
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "{shape:?} {heads:?} {dts:?} ring {ring:?} window {window} element {i}: \
+                 {g} vs {w}"
+            );
+        }
+    }
+}
+
 /// One cache serving as K and V, as one tensor or as two tensors on one owned buffer, gives
 /// the widened path's bits. One tensor reads in place under one guard; two tensors on one
 /// owned buffer are materialized, since holding both guards would deadlock.

@@ -69,6 +69,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **CPU attention reads each K/V row once per GQA group.** `Op::Attention` ran
+  one task per query head, so with `n_head / n_kv > 1` every K and V row of a kv
+  head was read and widened once per head of its group. One task now serves
+  every head of a kv head (new kernels, `Dots::dot_mn_f16` and
+  `Dots::axpy_m_f16` in place of `Dots::dot_n_f16` and `Dots::axpy_f16`, share
+  the f16 widening across the group's heads), so a decode step has `n_kv` tasks
+  per query block instead of `n_head`. The output is bit-identical; a model
+  without GQA keeps the task per head, on the same kernels at one head.
 - **The crates.io metadata is complete, and the packaging metadata comes from
   Cargo.** `[workspace.package]` sets `authors` (`mxaddict`) and `homepage`
   (`https://www.kryptic.sh/projects/infr/`), which every crate now inherits, so

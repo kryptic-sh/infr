@@ -84,39 +84,148 @@ impl<'a> KvRows<'a> {
             Self::F16(_) => unreachable!("KvRows::f32: the emulation path materializes its rows"),
         }
     }
+}
 
-    /// `q` against the `hd`-wide rows starting at each element offset of `at`.
+/// The buffers one `Op::Attention` task reuses across its query rows: every head's scores, the
+/// heads' softmax denominators and their weights for one key.
+#[derive(Default)]
+pub(crate) struct AttnScratch {
+    pub(crate) sc: Vec<f32>,
+    pub(crate) denom: Vec<f32>,
+    pub(crate) ps: Vec<f32>,
+}
+
+/// Where [`KvRows::score_heads`] writes the scores of the heads of one kv head: head `h`'s row of
+/// `stride` scores starts at `sc[h * stride]`.
+pub(crate) struct HeadScores<'a> {
+    pub(crate) dots: Dots,
+    /// The heads' `hd`-wide query rows, one after the other.
+    pub(crate) q: &'a [f32],
+    pub(crate) hd: usize,
+    pub(crate) sc: &'a mut [f32],
+    pub(crate) stride: usize,
+}
+
+impl HeadScores<'_> {
+    /// The heads of `q` against the `K` rows at element offsets `rows`, into column `col` on.
+    /// Heads go four at a time, so each row is read once per four.
+    fn rows<const K: usize>(&mut self, kv: KvRows<'_>, rows: [usize; K], col: usize) {
+        let heads = self.q.len() / self.hd;
+        let mut h = 0;
+        while h < heads {
+            let m = (heads - h).min(4);
+            match m {
+                4 => self.batch::<4, K>(kv, rows, col, h),
+                3 => self.batch::<3, K>(kv, rows, col, h),
+                2 => self.batch::<2, K>(kv, rows, col, h),
+                _ => self.batch::<1, K>(kv, rows, col, h),
+            }
+            h += m;
+        }
+    }
+
+    /// The `M` heads from `h` on against the `K` rows.
     #[inline(always)]
-    pub(crate) fn dot_n<const N: usize>(
+    fn batch<const M: usize, const K: usize>(
+        &mut self,
+        kv: KvRows<'_>,
+        rows: [usize; K],
+        col: usize,
+        h: usize,
+    ) {
+        let hd = self.hd;
+        let qs: [&[f32]; M] = std::array::from_fn(|m| &self.q[(h + m) * hd..(h + m + 1) * hd]);
+        let scores = match kv {
+            KvRows::F32(v) => self.dots.dot_mn(qs, rows.map(|i| &v[i..i + hd])),
+            KvRows::F16(b) => self
+                .dots
+                .dot_mn_f16(qs, rows.map(|i| &b[2 * i..2 * (i + hd)])),
+        };
+        for (m, row) in scores.iter().enumerate() {
+            self.sc[(h + m) * self.stride + col..][..K].copy_from_slice(row);
+        }
+    }
+}
+
+impl KvRows<'_> {
+    /// Every head's score against each of the `n` rows `at` yields (element offsets), the
+    /// `i`-th row's into column `first + i` of the head's score row. Each score is
+    /// bit-identical to [`Dots::dot`] of that pair. Rows go `N` at a time, `N` being how many
+    /// rows keep the core's FMA chains busy for this many heads.
+    pub(crate) fn score_heads(
         self,
-        dots: Dots,
-        q: &[f32],
-        at: [usize; N],
-        hd: usize,
-    ) -> [f32; N] {
-        match self {
-            Self::F32(v) => dots.dot_n(q, at.map(|i| &v[i..i + hd])),
-            Self::F16(b) => dots.dot_n_f16(q, at.map(|i| &b[2 * i..2 * (i + hd)])),
+        out: &mut HeadScores<'_>,
+        mut at: impl Iterator<Item = usize>,
+        n: usize,
+        first: usize,
+    ) {
+        if out.q.len() <= 2 * out.hd {
+            self.score_rows_n::<4>(out, &mut at, n, first)
+        } else {
+            self.score_rows_n::<2>(out, &mut at, n, first)
         }
     }
 
-    /// `q` against the `hd`-wide row at element offset `at`.
-    #[inline(always)]
-    pub(crate) fn dot(self, dots: Dots, q: &[f32], at: usize, hd: usize) -> f32 {
-        match self {
-            Self::F32(v) => dots.dot(q, &v[at..at + hd]),
-            Self::F16(b) => dots.dot_f16(&b[2 * at..2 * (at + hd)], q),
+    fn score_rows_n<const N: usize>(
+        self,
+        out: &mut HeadScores<'_>,
+        at: &mut impl Iterator<Item = usize>,
+        n: usize,
+        first: usize,
+    ) {
+        let mut i = 0;
+        while n - i >= N {
+            out.rows::<N>(
+                self,
+                std::array::from_fn(|_| at.next().expect("n rows")),
+                first + i,
+            );
+            i += N;
+        }
+        while i < n {
+            out.rows(self, [at.next().expect("n rows")], first + i);
+            i += 1;
         }
     }
 
-    /// `o += p * row`, the `hd`-wide row at element offset `at`.
+    /// `o[h] += ps[h] * row` for every head `h`: `o` holds the heads' `hd`-wide accumulators one
+    /// after the other and the row is the `hd` values at element offset `at`. Each head's result
+    /// is bit-identical to [`Dots::axpy`] with its weight; the row is read, and for f16 widened,
+    /// once per four heads.
     #[inline(always)]
-    pub(crate) fn axpy(self, dots: Dots, o: &mut [f32], at: usize, hd: usize, p: f32) {
+    pub(crate) fn axpy_heads(self, dots: Dots, o: &mut [f32], at: usize, hd: usize, ps: &[f32]) {
         match self {
-            Self::F32(v) => dots.axpy(o, &v[at..at + hd], p),
-            Self::F16(b) => dots.axpy_f16(o, &b[2 * at..2 * (at + hd)], p),
+            Self::F32(v) => {
+                for (oh, &p) in o.chunks_exact_mut(hd).zip(ps) {
+                    dots.axpy(oh, &v[at..at + hd], p);
+                }
+            }
+            Self::F16(b) => {
+                let row = &b[2 * at..2 * (at + hd)];
+                let heads = o.len() / hd;
+                let mut h = 0;
+                while h < heads {
+                    let m = (heads - h).min(4);
+                    let (part, ps) = (&mut o[h * hd..(h + m) * hd], &ps[h..h + m]);
+                    match m {
+                        4 => axpy_f16_batch::<4>(dots, part, row, hd, ps),
+                        3 => axpy_f16_batch::<3>(dots, part, row, hd, ps),
+                        2 => axpy_f16_batch::<2>(dots, part, row, hd, ps),
+                        _ => axpy_f16_batch::<1>(dots, part, row, hd, ps),
+                    }
+                    h += m;
+                }
+            }
         }
     }
+}
+
+/// `M` heads' accumulators (`part`, `hd` wide each) plus their weights times one f16 row.
+#[inline(always)]
+fn axpy_f16_batch<const M: usize>(dots: Dots, part: &mut [f32], row: &[u8], hd: usize, ps: &[f32]) {
+    let mut accs = part.chunks_exact_mut(hd);
+    let os: [&mut [f32]; M] = std::array::from_fn(|_| accs.next().expect("M heads"));
+    dots.axpy_m_f16(os, row, ps.try_into().expect("M weights"));
 }
 
 /// What one `Op::Attention` reads of its compressed segment.
@@ -132,11 +241,10 @@ pub(crate) struct CompRows {
 }
 
 impl CompRows {
-    /// Compressed row `j`'s values for kv head `kvh`.
+    /// The element offset in [`CompRows::rows`] of compressed row `j`'s values for kv head `kvh`.
     #[inline]
-    pub(crate) fn row(&self, j: u32, kvh: usize, head_dim: usize, n_kv: usize) -> &[f32] {
-        let at = (self.slot[j as usize] as usize * n_kv + kvh) * head_dim;
-        &self.rows[at..at + head_dim]
+    pub(crate) fn offset(&self, j: u32, kvh: usize, head_dim: usize, n_kv: usize) -> usize {
+        (self.slot[j as usize] as usize * n_kv + kvh) * head_dim
     }
 }
 

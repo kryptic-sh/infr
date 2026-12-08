@@ -195,7 +195,7 @@ pub(super) struct IndexerW {
     pub(super) attn_q_b: TensorId,
 }
 
-/// DeepSeek V4's attention-mixer weights. See `docs/models/deepseek.md` § Stage 4.
+/// DeepSeek V4's attention-mixer weights. See `docs/models/deepseek-v4.md` § Stage 4.
 ///
 /// V4 is NOT MLA: there is no `kv_lora_rank`, no `wk_b`/`wv_b`, and one MQA KV head serves every
 /// query head. What it keeps from deepseek2 is the Q-LoRA triple; everything after it is its own.

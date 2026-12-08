@@ -380,8 +380,8 @@ its expert banks read once per prompt instead of once per chunk, with residency
 hints from the producer: a layer's chunks insert what they pin at the hot end
 (`WeightReuse::Again`), and its last chunk demotes the layer's weights so the
 next layer evicts them first (`WeightReuse::Done`, `Pager::demote`). Measured
-and what is left: `docs/models/deepseek.md` § "Layer-major prefill on the CPU",
-`backlog.md` § B-CPU-EXPERT-PAGING.
+and what is left: `docs/models/deepseek-v4.md` § "Layer-major prefill on the
+CPU", `backlog.md` § B-CPU-EXPERT-PAGING.
 
 **Prefetch:**
 

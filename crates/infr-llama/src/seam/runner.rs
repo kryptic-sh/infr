@@ -942,7 +942,7 @@ pub(crate) fn generate_dense_backend_bound(
                 "arch=deepseek4 (DeepSeek V4) layer {l} has compress_ratio {}: the compressed \
                  tiers run on the CPU backend only so far, and this is the {} backend. Select the \
                  CPU backend with `--dev cpu`, `INFR_DEV=cpu`, or `dev = \"cpu\"` under \
-                 `[device]` in the config file. See docs/models/deepseek.md § Stage 4.",
+                 `[device]` in the config file. See docs/models/deepseek-v4.md § Stage 4.",
                 c.layer_compress_ratio(l),
                 be.name()
             ));
@@ -1186,7 +1186,7 @@ pub(crate) fn generate_dense_backend_bound(
                 let is_mla = c.deepseek2;
                 // DeepSeek V4: neither MLA nor plain attention — single-head MQA KV, a low-rank grouped
                 // output projection, attention sinks, hyper-connections and up to two compressor blocks
-                // per layer. `false` for every other arch. See docs/models/deepseek.md § Stage 4.
+                // per layer. `false` for every other arch. See docs/models/deepseek-v4.md § Stage 4.
                 let is_dsv4 = c.deepseek4;
                 wload(&[&p("attn_norm.weight")])?;
                 if is_mla {
@@ -2127,7 +2127,7 @@ pub(crate) fn generate_dense_backend_bound(
     // What is left below is the shape facts the emit assumes, refused by name rather than run into
     // plausible wrong numbers. Placed after the weight upload on purpose, exactly as the deepseek32
     // slice was: a `deepseek4` GGUF still gets every tensor it declares validated end to end. See
-    // docs/models/deepseek.md § Stage 4.
+    // docs/models/deepseek-v4.md § Stage 4.
     if c.deepseek4 {
         // The lightning indexer of a ratio-4 layer ropes the same `rope_dim` tail of its heads as
         // every other head of the layer (`build_lid_top_k`'s `n_rot()`), so its key must be at
@@ -2889,7 +2889,7 @@ pub(crate) fn generate_dense_backend_bound(
         } else {
             None
         };
-        // DeepSeek V4 scratch (docs/models/deepseek.md § Stage 4), all f32 and all `.max(1)`-guarded so a
+        // DeepSeek V4 scratch (docs/models/deepseek-v4.md § Stage 4), all f32 and all `.max(1)`-guarded so a
         // non-V4 model (`hc_mult`/`o_lora_rank`/… all 0) still gets valid, harmlessly-tiny
         // allocations — the same convention as the E2B/qwen35 scratch above.
         //
@@ -3311,7 +3311,7 @@ pub(crate) fn generate_dense_backend_bound(
         // stack carries. Every stream starts as a copy of `hidden`; the model head collapses them
         // back into `hidden` after the last layer.
         //
-        // **This replication is an ASSUMPTION, not a transcription** — `docs/models/deepseek.md` § Stage 4
+        // **This replication is an ASSUMPTION, not a transcription** — `docs/models/deepseek-v4.md` § Stage 4
         // was written from `llama-kv-cache-dsv4.cpp` and `deepseek4.cpp`'s attention/HC/MoE blocks,
         // and neither it nor `docs/backlog.md` § B-DSV4-WIRING records how the reference seeds the
         // widened stream. Replicating the input across streams is what the hyper-connections
@@ -3635,7 +3635,7 @@ pub(crate) fn generate_dense_backend_bound(
                 });
             } else if let MixerW::Dsv4(mw) = &lw.mixer {
                 // ── DeepSeek V4 attention ─────────────────────────────────────────────────────
-                // `docs/models/deepseek.md` § Stage 4. A ratio-0 layer is pure sliding window; a ratio-128
+                // `docs/models/deepseek-v4.md` § Stage 4. A ratio-0 layer is pure sliding window; a ratio-128
                 // (HCA) layer adds its compressor between the raw cache write and the attention,
                 // and attends its compressed cache beside the raw window; a ratio-4 (CSA) layer
                 // adds two compressors and the lightning indexer, and attends the CSA rows the

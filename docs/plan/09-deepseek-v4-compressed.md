@@ -7,7 +7,7 @@ llama.cpp at `5676dfbe0` (`src/models/deepseek4.cpp`,
 Statements marked **[I]** were inferred, not read; **[U]** are unknown. Nothing
 here has been built or run yet, except slices S0 to S7 (marked below) and the
 struck-through performance items of section 5. Cite functions, not lines: both
-reference files have grown since the notes in `docs/models/deepseek.md` were
+reference files have grown since the notes in `docs/models/deepseek-v4.md` were
 written.
 
 ## 0. The reference moved past our records
@@ -15,15 +15,16 @@ written.
 Fixed in slice S0 (done 2026-11-16); kept as the record of what moved:
 
 1. `dsv4_build_comp_plan` now ends with `n_kv = max(PAD(n_kv, 256), 256)`, so
-   the compressed branch runs on every ubatch. `docs/models/deepseek.md`
+   the compressed branch runs on every ubatch. `docs/models/deepseek-v4.md`
    boundary condition 2 no longer holds. An all-masked compressed half adds
    nothing (every padded column is `-inf`-masked, and the LID top-k count
    `min(width, top_k)` keeps every visible row either way), so infr may still
    skip the segment when every `n_visible` is 0. `dsv4_plan.rs` carries only the
    unpadded width, `n_visible_max`.
 2. HCA gets a dummy commit too (the `!pad_blocks && state_write_idxs.empty()`
-   branch writes one dummy block to row `kv_size-1`). `docs/models/deepseek.md`
-   condition 4 and the `DSV4_HCA_RATIO` doc in `dsv4_plan.rs` say otherwise.
+   branch writes one dummy block to row `kv_size-1`).
+   `docs/models/deepseek-v4.md` condition 4 and the `DSV4_HCA_RATIO` doc in
+   `dsv4_plan.rs` say otherwise.
 3. `llama_kv_cache_dsv4::init_batch` now uses `split_equal`, so for one sequence
    `n_seq_tokens = n_tokens` and CSA pads its commits up to `ceil(n_tokens/4)`
    BLOCKS, which is at most one dummy, not `ceil(n_tokens/4)` dummies: the
@@ -708,14 +709,14 @@ CPU attention attends only the compressed keys the top-k keeps and converts only
 their rows, and the indexer scores a decode row across the pool and selects
 partially, bit-identical output; one CSA layer at V4-Flash's geometry and 64k
 context went from about 57 ms to about 1.1 ms per decode token (op-level,
-synthetic; `docs/models/deepseek.md` § "The CSA tier's CPU cost"). What is left
-of it is `docs/backlog.md` § B-DSV4-CPU-PERF, first the attention reading the
-kept rows once per head; ~~then batched prefill~~ — done on the CPU (2026-11-16,
-below); ~~a span-carried hyper-connection stream so layer-major and streamed
-prefill serve V4~~ — done on the CPU (2026-11-17, § "Layer-major prefill"
-below); paged MoE with hash routing and the clamp, then B184; the sinks and
-compressed attention tiers on Vulkan, gathering the CSA top-k at long context
-instead of masking; the indexer's cost per CSA layer; `CompressPool` and
+synthetic; `docs/models/deepseek-v4.md` § "The CSA tier's CPU cost"). What is
+left of it is `docs/backlog.md` § B-DSV4-CPU-PERF, first the attention reading
+the kept rows once per head; ~~then batched prefill~~ — done on the CPU
+(2026-11-16, below); ~~a span-carried hyper-connection stream so layer-major and
+streamed prefill serve V4~~ — done on the CPU (2026-11-17, § "Layer-major
+prefill" below); paged MoE with hash routing and the clamp, then B184; the sinks
+and compressed attention tiers on Vulkan, gathering the CSA top-k at long
+context instead of masking; the indexer's cost per CSA layer; `CompressPool` and
 hyper-connection kernels (B-DSV4-POOL, B-DSV4-HC); decode replay, measured
 first.
 
@@ -744,7 +745,8 @@ same graph cannot be read although it is already in the cache. The indexer's
 eligible keys are per row by the same rule (`block_ratio`), and its graph-wide
 `top_k = min(n_visible_max, index_topk)` fills a short row with ineligible
 indices that the segment masks, so every row keeps what one position per graph
-keeps (`docs/models/deepseek.md` § "Batched prefill" has the argument per op).
+keeps (`docs/models/deepseek-v4.md` § "Batched prefill" has the argument per
+op).
 
 **Verified, bit for bit** (`seam/dsv4_emit/tests/prefill.rs`): the four oracle
 layouts and the canonical two-stream file, at 70 to 520 tokens, chunk heights 3,
@@ -787,11 +789,11 @@ Persist-before-compress is still invisible to the oracle: a prompt in one chunk
 never reads a ring row it persisted, so only graphs that start mid-prompt show
 it, which the chunked tests have.
 
-**Measured** (`docs/models/deepseek.md` § "Batched prefill" has the tables): the
-synthetic file prefills 512 tokens in 27.9 / 27.5 ms batched against 1589.1 /
-1620.2 ms one position per graph, nearly all per-graph fixed cost; one V4-Flash
-routed-expert layer with Q2_K banks in RAM costs 0.63 / 0.62 ms per row in a
-1024-row chunk, the default height, against 5.73 / 5.70 ms for one row at a
+**Measured** (`docs/models/deepseek-v4.md` § "Batched prefill" has the tables):
+the synthetic file prefills 512 tokens in 27.9 / 27.5 ms batched against 1589.1
+/ 1620.2 ms one position per graph, nearly all per-graph fixed cost; one
+V4-Flash routed-expert layer with Q2_K banks in RAM costs 0.63 / 0.62 ms per row
+in a 1024-row chunk, the default height, against 5.73 / 5.70 ms for one row at a
 time.
 
 **Review follow-up (same day).** The chunk height is bounded so a CSA layer's
@@ -833,8 +835,9 @@ every layout, segmented and not, with the session lifecycle and the llama.cpp
 oracle cases; the real file read each expert once (pager trace), prefilling a
 1443-token prompt in two default chunks in 195 to 207 s against more than 235 s
 chunk-major; in 32-row chunks it was slower, so the default needs chunks of 256
-rows or more. `docs/models/deepseek.md` § "Layer-major prefill on the CPU" has
-the details and the numbers; `backlog.md` § B-CPU-EXPERT-PAGING what is left.
+rows or more. `docs/models/deepseek-v4.md` § "Layer-major prefill on the CPU"
+has the details and the numbers; `backlog.md` § B-CPU-EXPERT-PAGING what is
+left.
 
 `deepseek2` / V3: an `Op::Mla` split-K decode arm and a prefill tier
 (B-DSHW-MLA-SCALAR-TIER has the gaps); B108 on CPU at depth. Do not reopen

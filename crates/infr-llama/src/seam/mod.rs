@@ -1205,7 +1205,7 @@ pub(crate) fn layer_major_this_prompt(
 /// length (its later chunks may shrink below the minimum and still run layer-major), while a turn
 /// that extends a session from deep in its context may get a first chunk below the minimum and
 /// prefill chunk-major (`layer_major_gate_follows_the_first_chunk` pins where). Measured on V4-Flash with a 12 GB
-/// arena (`docs/models/deepseek.md` § "Layer-major prefill on the CPU"): at the default 1024-row chunk a
+/// arena (`docs/models/deepseek-v4.md` § "Layer-major prefill on the CPU"): at the default 1024-row chunk a
 /// 1443-token prompt prefilled in 206.8 s layer-major, where chunk-major had spent 209.5 s on its
 /// first chunk alone; in 32-row chunks a 69-token prompt was SLOWER layer-major (98.96 and 114.89
 /// s against 91.59 s). A small chunk routes to a small part of each bank, so chunk-major re-reads

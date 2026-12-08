@@ -53,7 +53,8 @@ different:
 / 26B-A4B MoE on the one string), `qwen35`, `qwen35moe`, `diffusion-gemma`,
 `bitnet`, `bitnet-b1.58`, `smollm3`, `ernie4_5`, `ernie4_5-moe`, `lfm3`, and the
 DeepSeek line — `deepseek`, `deepseek2`, `deepseek32`, `deepseek4` (status per
-stage in [`docs/models/deepseek.md`](models/deepseek.md): `deepseek4` runs every
+stage in [`docs/models/deepseek.md`](models/deepseek.md) and, for V4,
+[`docs/models/deepseek-v4.md`](models/deepseek-v4.md): `deepseek4` runs every
 layer tier on the CPU backend only; the shipped V4-Flash file runs there from
 disk at 1.28 s a token with a 12 GB cache, unchecked by any oracle).
 

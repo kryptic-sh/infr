@@ -76,7 +76,8 @@ system prompt) is read from the GGUF's own `tokenizer.chat_template`.
 | DeepSeek V4       | `deepseek4`       | every tier runs on CPU; synthetic files match llama.cpp; V4-Flash Q2_K_S runs from disk on CPU: 1.28 s/token with a 12 GB cache on this NVMe, unchecked by an oracle |
 
 DeepSeek status and what each stage is verified against:
-[`docs/models/deepseek.md`](docs/models/deepseek.md).
+[`docs/models/deepseek.md`](docs/models/deepseek.md) (V1–V3.2) and
+[`docs/models/deepseek-v4.md`](docs/models/deepseek-v4.md) (V4).
 
 Fine-tunes on any of these backbones run unchanged. **Ornith-1.0**
 (DeepReinforce.AI agentic-coding) validated 2026-07-09 — the 9B rides `qwen35`
@@ -357,7 +358,8 @@ is indexed at [`docs/perf/`](docs/perf/README.md).
   26B-A4B MoE), Qwen3.5/3.6 (dense + MoE), LFM3, DiffusionGemma (block
   text-diffusion, CPU + GPU), BitNet b1.58 (`bitnet` and Microsoft's
   `bitnet-b1.58`, ternary weights, CPU + GPU), and DeepSeek V1–V4 (see
-  [`docs/models/deepseek.md`](docs/models/deepseek.md)) — all through the
+  [`docs/models/deepseek.md`](docs/models/deepseek.md),
+  [`docs/models/deepseek-v4.md`](docs/models/deepseek-v4.md)) — all through the
   unified runner with a CPU reference.
 - **GPU:** AMD / NVIDIA / Intel via Vulkan (cooperative-matrix matmul; older
   wave64-only AMD GCN cards such as Polaris and Vega run the same kernels on

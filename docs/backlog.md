@@ -8374,7 +8374,7 @@ integrated device: its single-submit loop reset the iGPU when pointed at it.
 
 **Tag:** CR-2026-08-09 deepseek · **Blocked on:** nothing
 
-**Slice A (ratio 0) is DONE and generates** — see `docs/models/deepseek.md` §
+**Slice A (ratio 0) is DONE and generates** — see `docs/models/deepseek-v4.md` §
 Stage 4, "Slice A". What is left:
 
 **Slice B — ratios 4 and 128.** Both compressed tiers are DONE on the CPU (plan
@@ -8382,9 +8382,9 @@ Stage 4, "Slice A". What is left:
 tier's lightning indexer, the persistent caches and rings
 (`seam::dsv4_comp_bufs`, `SeamKv::cbufs`), the `wpush` handles and the no-rewind
 predicate (`Config::has_unrewindable_state`), matched to llama.cpp's logits on
-the synthetic all-HCA, all-CSA and every-tier files (`docs/models/deepseek.md` §
-"The HCA tier" and "The CSA tier", plan 09 § "S5 and S6" and § S7 for the
-numbers and the breaks). What is left:
+the synthetic all-HCA, all-CSA and every-tier files
+(`docs/models/deepseek-v4.md` § "The HCA tier" and "The CSA tier", plan 09 § "S5
+and S6" and § S7 for the numbers and the breaks). What is left:
 
 - **The shipped V4-Flash file's numbers.** It runs on the CPU since 2026-11-16
   and generated coherent text for two prompts (§ B-DSV4-REAL), but no oracle has
@@ -8470,9 +8470,9 @@ numbers and the breaks). What is left:
   gate does not consult on the CPU, whose `Op::MoeFfn` takes any dtype at any
   row count.
 - **A partial layer span carries the widened stream since 2026-11-17**
-  (`DecodeHandles::hc_resid`, `docs/models/deepseek.md` § "Layer-major prefill
-  on the CPU"), so layer-major prefill serves V4 on the CPU. Not run on any GPU
-  backend: V4's batched prefill is the CPU's only.
+  (`DecodeHandles::hc_resid`, `docs/models/deepseek-v4.md` § "Layer-major
+  prefill on the CPU"), so layer-major prefill serves V4 on the CPU. Not run on
+  any GPU backend: V4's batched prefill is the CPU's only.
 - **Metal has never been executed** (no Apple hardware). The V4 emit is
   backend-generic, so Metal will take it as soon as its own gaps close — but its
   DEVICE MoE path asserts `MoeGating::Softmax` and V4's gating is mandatory
@@ -8599,9 +8599,10 @@ and parity-tested on CPU + Vulkan (and typechecked on Metal). What is left:
   job).
 - **`n_iter` is not exercised above 40, and `eps` only at 1e-6 / 1e-2.** The
   real V4 values come from `{arch}.hyper_connection.sinkhorn_iterations` and
-  `.epsilon`, neither of which has been recorded from a real GGUF (see § "Open
-  questions" 1 in `docs/models/deepseek.md`). Blocked on the real model
-  (`ggml-org/DeepSeek-V4-Flash-0731-GGUF`), which is not cached here.
+  `.epsilon`, neither of which has been recorded from a real GGUF (the op is
+  described in `docs/models/deepseek-v4.md` § "Sinkhorn hyper-connections").
+  Blocked on the real model (`ggml-org/DeepSeek-V4-Flash-0731-GGUF`), which is
+  not cached here.
 - **The four eps sites are not all pinned at production eps.** At `eps = 1e-6`
   the over-dst site moves the answer by ~3e-7, below the 1e-5 tolerance the
   backend comparisons run at; only the synthetic `eps = 1e-2` case pins it for
@@ -8619,9 +8620,10 @@ compressed keys whose top-k bias is finite and converts only the cache rows some
 query keeps (`infr-cpu`'s `attn_kv::comp_rows`), and `Op::LightningIndexer`
 scores one row's keys across the pool and keeps its top-k by a partial selection
 (`infr-cpu`'s `indexer` module). Output is bit-identical
-(`docs/models/deepseek.md` § "The CSA tier's CPU cost"). What remains, measured
-with `crates/infr-llama/tests/dsv4_cpu_bench.rs` (one decode row at V4-Flash's
-geometry over random f16 caches, 32 threads, a quiet Ryzen 9 9950X3D):
+(`docs/models/deepseek-v4.md` § "The CSA tier's CPU cost"). What remains,
+measured with `crates/infr-llama/tests/dsv4_cpu_bench.rs` (one decode row at
+V4-Flash's geometry over random f16 caches, 32 threads, a quiet Ryzen 9
+9950X3D):
 
 - **The attention re-reads the kept rows once per head.** The layer costs at 64k
   context, and the split between the indexer and the attention, are in
@@ -8698,7 +8700,7 @@ fused, with the permutes folded into the indexing. What is left:
   layout and the two-contiguous-halves read order for the overlapping
   compressors — is the other half and does not exist (see § B-DSV4-WIRING).
 - **An all-`-inf` window returns `0.0`, deviating from ggml's `NaN`.** The
-  reasoning is on `Op::CompressPool`'s doc and in `docs/models/deepseek.md` §
+  reasoning is on `Op::CompressPool`'s doc and in `docs/models/deepseek-v4.md` §
   "The compressed-KV state machine"; the ggml behaviour was read off
   `ggml_vec_soft_max_f32` in `ggml-cpu/vec.cpp`, not assumed. What is NOT
   established is whether a real V4 forward pass ever PRODUCES such a window —
@@ -8728,7 +8730,7 @@ Hash routing now EMITS and generates on CPU + Vulkan: `Op::GatherI32`
 (`gather_i32.comp`, and the CPU interpreter arm) reads the token's row of
 `blk.N.ffn_gate_tid2eid` into the `[batch, n_expert_used]` selection
 `Op::MoeFfn::expert_ids` consumes, and `generate_dense_backend` no longer
-refuses a hash-routed layer. See `docs/models/deepseek.md` § Stage 4, "Slice
+refuses a hash-routed layer. See `docs/models/deepseek-v4.md` § Stage 4, "Slice
 A2". What is left:
 
 - **`Op::GatherI32` is REFUSED on Metal**, by name, in `run_op`. Implementing it
@@ -8906,7 +8908,7 @@ only its routed experts (`CpuBackend::moe_banks`). Left:
   over-prices it (conservative). The 1 GiB activation reserve is a reserve, not
   a measurement per model.
 - **A V4 prompt of several chunks now prefills layer-major and reads each routed
-  expert once (2026-11-17); what that left.** `docs/models/deepseek.md` §
+  expert once (2026-11-17); what that left.** `docs/models/deepseek-v4.md` §
   "Layer-major prefill on the CPU" has the design, the tests and the runs. On
   the real file a 1443-token prompt in two default chunks (1024 + 418) read 23
   292 expert blocks (64.1 GB), each exactly once by the pager trace, and
@@ -14054,9 +14056,9 @@ What it left:
   infinity and its codes to 0, so the block contributes NaN. Neither NaN nor
   infinity has a defined result there, so the identity tests do not feed them.
 - **Not reviewed:** `Op::MoeFfn`'s row-count behaviour beyond what the V4
-  fixtures pin (its int8 switch is documented in `docs/models/deepseek.md`), and
-  the paged-weights route into `Op::Linear`, which reads the same bytes through
-  another path.
+  fixtures pin (its int8 switch is documented in `docs/models/deepseek-v4.md`),
+  and the paged-weights route into `Op::Linear`, which reads the same bytes
+  through another path.
 
 ### B201 — Q5_0 `Op::Linear` at one row: int8 activations chosen over f32 (decided 2026-11-17)
 

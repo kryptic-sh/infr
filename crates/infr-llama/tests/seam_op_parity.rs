@@ -2986,7 +2986,7 @@ fn mla_key_bias_removes_the_masked_keys() {
     }
 }
 
-// ── DeepSeek V4 attention primitives (docs/models/deepseek.md § Stage 4) ─────────────────────────────
+// ── DeepSeek V4 attention primitives (docs/models/deepseek-v4.md § Stage 4) ─────────────────────────────
 //
 // Four op-level capabilities, each with a reference written from the DEFINITION (llama.cpp's
 // `deepseek4.cpp` / `ggml`), in f64, deliberately NOT transcribed from the interpreter arms under
@@ -6512,7 +6512,7 @@ fn hyper_connect_comb_is_doubly_stochastic() {
     }
 }
 
-/// Each detail `docs/models/deepseek.md` warns about, shown to CHANGE the answer. If the CPU arm had
+/// Each detail `docs/models/deepseek-v4.md` warns about, shown to CHANGE the answer. If the CPU arm had
 /// implemented any of these variants, `hyper_connect_mix_parity` would be comparing against the
 /// wrong reference and would still pass — so this test is what makes that one mean something.
 ///
@@ -6975,7 +6975,7 @@ fn hyper_connect_refuses_hc_above_the_bound() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-// DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE (`docs/models/deepseek.md` § Stage 4, 8-10).
+// DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE (`docs/models/deepseek-v4.md` § Stage 4, 8-10).
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 /// Hand-written f64 reference for one clamped gated-FFN element, written from the DEFINITION in
@@ -7673,7 +7673,7 @@ fn gather_i32_hash_selection_parity() {
     }
 }
 
-// ── DeepSeek V4 compressor pooling (`Op::CompressPool`, docs/models/deepseek.md § "The compressed-KV
+// ── DeepSeek V4 compressor pooling (`Op::CompressPool`, docs/models/deepseek-v4.md § "The compressed-KV
 // state machine"). The four ggml nodes both compressor variants share, fused into one op. ──
 
 /// One `Op::CompressPool` case.

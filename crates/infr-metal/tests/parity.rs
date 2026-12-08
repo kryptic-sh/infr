@@ -5540,7 +5540,7 @@ fn lightning_indexer_parity() {
     }
 }
 
-// ── DeepSeek V4 attention primitives (docs/models/deepseek.md § Stage 4) ─────────────────────────────
+// ── DeepSeek V4 attention primitives (docs/models/deepseek-v4.md § Stage 4) ─────────────────────────────
 //
 // Metal-vs-CPU for the three ops slice 2 of stage 4 extended. The op-level references live with
 // the Vulkan probes (`infr-llama/tests/seam_op_parity.rs`); here the CPU interpreter — which those
@@ -6176,7 +6176,7 @@ fn hyper_connect_post_parity() {
     }
 }
 
-// ── DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE (docs/models/deepseek.md § Stage 4). ──
+// ── DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE (docs/models/deepseek-v4.md § Stage 4). ──
 // CPU is the oracle, as everywhere in this file; the arithmetic itself is pinned against a
 // from-definition reference in infr-llama's `seam_op_parity.rs` (`swiglu_clamp_*`, `moe_hash_*`).
 

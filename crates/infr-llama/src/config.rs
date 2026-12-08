@@ -273,7 +273,7 @@ pub struct Config {
     /// gate those two drive is wrong for it. What V4 shares with the family is the MoE block, the
     /// shared expert, the Q-LoRA projection, the norms and the generic rope/embedding plumbing;
     /// everything else is new and lives on the `deepseek4`-only fields below. See
-    /// docs/models/deepseek.md § Stage 4.
+    /// docs/models/deepseek-v4.md § Stage 4.
     ///
     /// **Every V4 layer is sliding-window** — `deepseek4.cpp::load_arch_hparams` ends with
     /// `set_swa_pattern(0)`, which marks every layer SWA rather than interleaving. [`Config::

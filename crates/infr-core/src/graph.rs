@@ -554,7 +554,7 @@ pub enum Op {
     /// `pre`/`post` gate arithmetic that reference leaves as elementwise views.
     ///
     /// V4 widens the residual stream to `hc` parallel copies and wraps every sublayer
-    /// `pre → sublayer → post` (`docs/models/deepseek.md` § "Sinkhorn hyper-connections"). ONE matmul over
+    /// `pre → sublayer → post` (`docs/models/deepseek-v4.md` § "Sinkhorn hyper-connections"). ONE matmul over
     /// the RMS-normed flattened streams produces `mixes` `[rows, (2 + hc)*hc]`; this op turns that
     /// into the three coefficient sets the wrap needs. Per token `t`:
     ///

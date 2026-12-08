@@ -71,10 +71,16 @@ at that index. It holds:
   `INFR_MTP=1` is ignored; the doc says why and keeps the design record.
 - [models/deepseek.md](models/deepseek.md) — the DeepSeek family port plan (V1 →
   V2/V3 → V3.2 → V4), staged around the fact that only the first two stages have
-  a model small enough to develop against. V2/V3 (`deepseek2`, which is also
-  what published V3.2 files declare) and the V3.2 indexer path (`deepseek32`,
-  synthetic fixtures only) generate; V4 (`deepseek4`) loads, but its
-  compressed-KV tiers are unbuilt.
+  a model small enough to develop against. Stages 0-3: V2/V3 (`deepseek2`, which
+  is also what published V3.2 files declare) and the V3.2 indexer path
+  (`deepseek32`, synthetic fixtures only) generate. Stage 4 is
+  [models/deepseek-v4.md](models/deepseek-v4.md).
+- [models/deepseek-v4.md](models/deepseek-v4.md) — Stage 4 of the DeepSeek plan,
+  `deepseek4` (V4-Flash / V4-Pro): the per-slice account of the ratio-0, HCA and
+  CSA tiers (all generate on the CPU backend), hash routing, batched and
+  layer-major prefill, the compressed-KV state machine, and the V4-only open
+  questions. The tier design and oracle numbers are also in
+  [plan/09](plan/09-deepseek-v4-compressed.md).
 
 - [models/adding-an-architecture.md](models/adding-an-architecture.md) — the
   step-by-step recipe for adding a model architecture: dump, diff against a

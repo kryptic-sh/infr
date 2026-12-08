@@ -1,6 +1,6 @@
 //! llama.cpp as an external oracle for the synthetic `deepseek4` (V4) model, with no download: the
-//! real V4-Flash file does not load in llama.cpp on a 64 GB machine (`docs/plan/09-deepseek-v4-
-//! compressed.md` § 4), but llama.cpp runs the fixture `dsv4_fixture` builds in seconds.
+//! real V4-Flash file does not load in llama.cpp on a 64 GB machine (`docs/plan/09-deepseek-v4-compressed.md`
+//! section 4), but llama.cpp runs the fixture `dsv4_fixture` builds in seconds.
 //!
 //! Each [`OracleCase`] is one synthetic file. `tests/fixtures/synthetic_dsv4_<case>_llama_cpp.txt`
 //! holds the logits llama.cpp computed for it at every length in its [`OracleCase::prompt_lens`],
@@ -1320,7 +1320,7 @@ fn llama_selections(log: &str, top_k: usize) -> Vec<SelectionRow> {
 
 /// The relative gap between a row's last kept and first dropped score under which the row is a
 /// near-tie. The f16 rounding of an indexer key moves a score by about 2^-11 relative, and the
-/// reference rounds Hadamard-rotated keys where infr rounds unrotated ones (docs/models/deepseek.md §
+/// reference rounds Hadamard-rotated keys where infr rounds unrotated ones (docs/models/deepseek-v4.md §
 /// "The CSA tier"), so under this gap the two engines may keep different blocks without either
 /// being wrong.
 const SELECTION_MARGIN: f64 = 1e-3;

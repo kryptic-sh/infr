@@ -1873,6 +1873,12 @@ in `env::var("INFR_…")` or `env::var_os("INFR_…")`:
 
 The grep covers literal names only; a name built at run time would escape it.
 
+The benchmark seam ([plan 35](plan/35-dispatch-seam.md), S5) renames `PROBE_*`
+(`dispatch_budget_probe`), `BW_SCAN_MIB` and `N` with the bench files it
+migrates. Not checked: whether the env-read guard
+(`no_infr_env_reads_outside_the_config_layer`) scans test files at all; if it
+does not, nothing stops a new unprefixed name in a bench.
+
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 
 **Kind:** decision input for plan 25 (S3, S4, S5) and coverage gaps of its S0
@@ -15564,6 +15570,194 @@ how it sits with the work bound, which times and cuts one queue's submits. The
 measurement that decides it: a streamed model that does not fit, uploads on one
 queue against two, tokens per second and the pager's upload time.
 
+### B-DECODE-REPLAY-FROZEN-CAP — a recorded decode replay keeps its segmentation after the dispatch cap ratchets (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** defect · **Severity:** medium
+
+A decode replay (`record_decode_replay`) fixes its segmentation at record time,
+and replay never calls `observe_forward`. When the cap later ratchets down
+(`next_submit_cap`), the already recorded replay keeps the old cut points.
+
+- **Evidence:** verified by reading; not run.
+- **Proposed test (not written):** record a replay, feed `observe_forward` a
+  slow sample, assert the next replay is re-segmented or the recording is
+  dropped. Expected to fail today.
+- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
+  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+  it.
+
+### B-CHAINED-DECODE-UNBOUNDED — chained decode has no time bound before the splitter arms, and one recorded step has none ever (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** risk · **Severity:** medium
+
+On a device with dispatch cap 0 (discrete), `max_decode_chain` returns
+`usize::MAX`, and the default chain of 8 steps goes into one `replay_n` submit.
+A step of about 150 ms (slow discrete card, big model, host-spilled KV) makes
+that 1.2 s or more. Once the cap arms (non-zero), `RecordedCmd::max_chain` in
+`recorder.rs` reads the live `submit_dispatch_cap` and gives
+`(cap / dispatches).max(1)`, and `execute_chain` re-checks it, so the chain
+collapses to one step. What stays unbounded: (a) the chain while the cap is
+still 0, before any forward has armed it; (b) a single recorded step, whose
+segmentation is frozen at record time (`B-DECODE-REPLAY-FROZEN-CAP`).
+
+- **Evidence:** inferred. The main session spot-checked `max_decode_chain`
+  returning `usize::MAX` at cap 0, and confirmed on the tree that `max_chain`
+  reads the live cap; the 150 ms step is a hypothetical, not a measurement.
+- **Proposed test (not written):** a mock cap-0 backend with a measured step
+  time; `execute_chain` declines when n times the step exceeds the danger
+  threshold (`SUBMIT_DANGER_NS`). Expected to fail today.
+- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
+  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+  it.
+
+### B-WORKMODEL-PRIOR-NEVER-RAISES — the lower-only `calibrate` leaves a too-optimistic prior uncorrected on discrete GPUs (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** decision · **Severity:** medium
+
+See B226 first: it records that only a timed dispatch raises a rate, and the doc
+of `WorkModel::calibrate` in `work.rs` states the lower-only design as
+deliberate. What this entry adds is the consequence on a device with dispatch
+cap 0 (discrete): the work bound is the only guard there, and the ratchet arms
+only after the first forward past 1 s, so a kernel estimated under the timing
+threshold (budget/32) whose true time is far above its estimate is never timed
+and its rate never rises. Whether to keep the design or let `calibrate` raise
+rates is a decision, not a defect.
+
+- **Evidence:** verified by reading; the main session spot-checked the
+  `calibrate` early return. The consequence is inferred, not measured.
+- **Proposed test (not written):** only if the design is changed: a pure
+  `WorkModel` unit test, a kernel estimated under the timing threshold whose
+  true time is 10x the estimate; after `calibrate`, assert the rate rises or the
+  kernel gets timed. This contradicts the documented design, so it is the test
+  for the changed design, and it would fail against today's.
+- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
+  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+  it.
+
+### B-UNTAGGED-DISPATCH-UNBOUNDED — what B226 leaves for untagged dispatches on a cap-0 device, and a test (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** risk · **Severity:** medium
+
+See B226 first: it already covers the kernels with no work estimate (MoE
+experts, DeltaNet, coopmat flash prefill, a batched MoE layer as one op, 151 ms
+estimated against 270 to 288 ms measured). B226 lists every other attention
+kernel as untagged; this entry only names `attention_prefill_nonfa` explicitly.
+It adds: a whole `MoeFfn` or deltanet op being one indivisible unit for
+`segment_cut`, and the test below. On discrete (cap 0) nothing else bounds such
+an op.
+
+- **Evidence:** verified by reading, for the parts beyond B226; not run.
+- **Proposed test (not written):** a forced-slow-prior prefill of an
+  `Op::MoeFfn` graph, asserting a cut inside the op or work cuts greater than 0.
+  Expected to fail today.
+- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
+  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+  it.
+
+### B-DISPATCH-BASE-TWIN-PANIC — `dispatch_base_pipeline` panics when the `DISPATCH_BASE` twin cannot be built (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** defect · **Severity:** low
+
+`ops.rs::dispatch_base_pipeline` panics instead of returning an error. That it
+is a thread panic rather than an `Err` in the serve loop is inferred, not
+traced.
+
+- **Evidence:** the panic verified by reading; the serve-loop consequence
+  inferred.
+- **Proposed test (not written):** force the twin build to fail and assert the
+  forward returns an `Err`.
+- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
+  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+  it.
+
+### B-WATCHDOG-CEILING-NO-MARGIN — `floor_submit_ceiling_ns(false)` is `WATCHDOG_NS` with no margin (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** risk · **Severity:** low to medium
+
+On devices not flagged reset-prone the submit ceiling equals the 2 s
+`WATCHDOG_NS`. The doc of `floor_submit_ceiling_ns` makes the zero margin
+deliberate, and the ceiling only feeds `max_prior_gain`. Only the 2.06 s
+integrated-GPU figure is backed in `infr-core/src/backend.rs`; the AMD Windows
+TDR value is unverified here.
+
+- **Evidence:** documented; the severity is a judgement.
+- **Proposed test (not written):** a unit test that the ceiling for a
+  non-reset-prone device is below `WATCHDOG_NS`; expected to fail today, and
+  whether that margin is wanted is the owner's call.
+- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
+  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+  it.
+
+### B-SUBMIT-CAP-RATCHET-ONE-WAY — the dispatch-cap ratchet is one-way and arms on one sample (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** decision (performance trade-off) ·
+**Severity:** low
+
+`observe_forward`'s in-code rationale is that the cap ratchets down by design
+and arms on a single sample, with a warning. The trade-off: a fast integrated
+GPU stays at cap 128 for good, and one noisy forward permanently arms a discrete
+card, which also collapses `max_decode_chain` to 1 and loses chained decode, a
+performance cliff. Whether to add recovery is the owner's call.
+
+- **Evidence:** inferred from reading `observe_forward` and `next_submit_cap`;
+  not measured.
+- **Proposed test (not written):** only for a changed design: drive
+  `observe_forward` with one slow sample followed by many fast ones and assert
+  the cap recovers. It contradicts today's design.
+- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
+  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+  it.
+
+### B-INDIRECT-STALE-WORK-TAG — an indirect dispatch discards a stale work tag with only a `debug_assert` (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** defect · **Severity:** low
+
+In a release build a stale tag on an indirect dispatch is dropped by `.take()`
+with only a `debug_assert` to flag it. That the dispatch is then uncounted by
+the work model is inferred from the `.take()`.
+
+- **Evidence:** the `debug_assert` and `.take()` verified by reading; the effect
+  inferred.
+- **Proposed test (not written):** a release-profile test that records a tagged
+  indirect dispatch and asserts the tag is cleared or an error returned.
+- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
+  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+  it.
+
+### B-METAL-CMDBUF-ERROR-UNCHECKED — Metal never checks a command buffer's status after `wait_until_completed` (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** risk · **Severity:** unknown
+
+`integrated: false` for Metal rests on an unverified claim that macOS has no
+compute timeout. Minimum fix: read the command buffer's status and error after
+the wait. B222 records the same gap from the other side ("Metal's waits were not
+reviewed").
+
+- **Evidence:** unverified: neither the missing check nor the timeout claim was
+  run; the severity is unknown.
+- **Proposed test (not written):** a Metal test with a command buffer forced to
+  error, asserting the error is surfaced; needs a Mac.
+- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
+  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+  it.
+
+### B-MANIFEST-DEFAULTS-STALE — `manifest.rs` KEYS rows disagree with the documented defaults (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** docs · **Severity:** low
+
+The `KEYS` rows show `INFR_GPU_WAIT_TIMEOUT_MS` as 30000, while `docs/config.md`
+and `DEFAULT_GPU_WAIT_TIMEOUT_MS` say 120000; `INFR_SUBMIT_DISPATCHES` shows 64
+while the tuned default is 128, 64 or 0 by device. What that column means was
+not checked, so it may be intended.
+
+- **Evidence:** verified that the values differ; what the column means is not
+  checked.
+- **Proposed test (not written):** a test comparing each `KEYS` default with its
+  constant or `docs/config.md`, if the column is meant to be a default.
+- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
+  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+  it.
+
 ### B222 — what the bounded GPU waits did not verify (2026-11-18)
 
 **Tag:** vulkan · tests · **Kind:** coverage gaps
@@ -15640,7 +15834,13 @@ queue against two, tokens per second and the pager's upload time.
   with the error (500, or the stream's error frame) and so does every later one
   on that model, as a lost device already did; the server keeps running, so
   other models it hosts stay usable and an operator restarts it. `/health` does
-  not report the poisoned backend.
+  not report the poisoned backend. **To do:** make `/health` reflect the poison,
+  with a test that poisons the backend through the `cfg(test)` GPU-wait timeout
+  and asserts `/health` is not 200 (expected to fail today; not written).
+  `health_handler` is deliberately unauthenticated and bodyless today (its doc
+  says why), so the change must keep it disclosing nothing. Verified by reading
+  (the main session spot-checked `health_handler`); not run. See
+  [plan 35](plan/35-dispatch-seam.md).
 - **Teardown after a timeout leaks the device** (`VulkanShared::drop` skips
   every destroy once poisoned). Process exit was checked on Windows (the
   reproduction exits and `infr devices` lists both GPUs afterwards); a

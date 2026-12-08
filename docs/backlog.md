@@ -10793,10 +10793,15 @@ it to UTF-8 in Rust.
 found in the test suites now propagates NaN (an `f32::max` fold scores an
 all-NaN output as error 0). The sites were found by grepping for `f32::max` /
 `f64::max`, `fold(0…max`, `x = x.max(` and `if e > m`; a gate written another
-way is not covered. `infr-llama` does not depend on `infr-testkit`, so
-`seam_op_parity.rs`, `synthetic_deepseek2.rs`, `cpu_backend.rs` and the qwen35
-reset test in `seam/runner.rs` carry local copies. The Metal sites compile for
-the Apple target but were not run.
+way is not covered. `infr-testkit` is a `[dev-dependencies]` entry of
+`infr-llama`, yet its tests still carry local NaN-aware maxima:
+`seam_op_parity.rs` keeps `nan_max` / `nan_max64` under a stale comment (about
+line 155) saying `infr-llama` does not depend on `infr-testkit`;
+`synthetic_deepseek2.rs` has its own `max_abs_diff`; `cpu_backend.rs` has an
+inline NaN-propagating fold (about line 3058); and the qwen35 reset test in
+`seam/runner.rs` has an inline `diff` closure. Follow-up: fix that comment and
+switch these to the testkit's `nan_max`. The Metal sites compile for the Apple
+target but were not run.
 
 ### B140 — tests that CI reports as passed without running them (2026-11-11)
 
@@ -10813,10 +10818,9 @@ the Apple target but were not run.
   and sampling integration therefore never executes anywhere — no one on the
   project has a Metal device. `docs/testing/ci-matrix.md` was corrected on this
   point.
-- **CPU goldens on Windows** are never asserted in CI: `cpu-goldens` is
-  Ubuntu-only. Since `infr_core::math` (plan 11, S2) every case has one hash for
-  every platform, identical natively on Windows and under WSL on the dev box; a
-  Windows leg for the goldens is plan 11's S3.
+- **CPU goldens on Windows and macOS** now run in CI (two models, after the
+  `test` matrix suite); each case has one hash for every platform, identical
+  natively on Windows and under WSL (`docs/plan/11-cpu-bit-identical.md`, S2).
 - **Tests that skip on an integrated GPU, and pass.** The qwen35 snapshot tests
   in `seam/runner.rs` (`with_q35_vulkan`) skip where `max_decode_chain` is 1,
   because no chain runs and no snapshot is taken. They print the reason on
@@ -11460,9 +11464,10 @@ day before) turned on `cargo::unused_dependencies`, and its clippy found
 `needless_range_loop` and `duplicate_attributes` sites, fixed the same day.
 These manifest warnings are left, since they do not fail `-D warnings`:
 
-- `bytemuck` and `infr-prof` in `infr-core` are reported only by
-  `cargo clippy -p infr-core`, not by a `--workspace` run, so their use
-  presumably hangs on a feature another crate turns on (not checked).
+- `infr-prof` in `infr-core` (an optional dependency, used only behind the
+  `profile` feature) was reported only by `cargo clippy -p infr-core`, not by a
+  `--workspace` run, so its use presumably hangs on a feature another crate
+  turns on (not rechecked; `bytemuck` is no longer a dependency of `infr-core`).
 
 ### B154 — the 2026-11-13 Windows run: what executed, what did not (2026-11-13)
 
@@ -11591,15 +11596,6 @@ what is inference is said.
   generation plus knowing that the tape region still holds it — the tape cursor
   starts at zero for every `execute_static` call and resets at every
   `sync_stream`, so a window outlives neither. Not measured on its own.
-- **`INFR_SUBMIT_DISPATCHES=0` does not stop the submit splitter arming, though
-  its warning says it does.** The `ARMED` warning in `infr-vulkan`'s `lib.rs`
-  tells the user to set it to 0 to disable splitting, but a cap of 0 is the
-  never-split state the arming check starts from (`cur == 0` and a forward past
-  `SUBMIT_DANGER_NS` arms it), so 0 changes nothing. Seen on 2026-11-13: a paged
-  Qwen3-30B-A3B bench with the variable at 0 still reported `submit split/16`.
-  Either the warning or the knob is wrong; no way to keep a dGPU from splitting
-  exists today. Matters for measurements: whether the host's recording is on the
-  critical path depends on it.
 - **`GpuPager::ensure_resident` (test-only) does not roll back a failed
   upload.** `Pager::touch` admits the block before `vk.upload` and
   `copy_into_slot` run, and an error from either leaves it resident (and now

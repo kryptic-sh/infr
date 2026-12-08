@@ -710,25 +710,24 @@ per-model table at 448eb90a, and the current `t(...)` form is present since
 - The GPU output and the CPU reference are bit-identical across
   60130101..cbc06bf3, native math (f9e1a0d3) included, and the bound is
   unchanged.
-- The first bad commit is in 11b8a547..14aa555d (22 commits, 2026-11-27 and
-  2026-11-28). Candidates that change GPU math on this path: 3fe01993
-  "fix(vulkan): compensate the fp32 K-quant GEMM's sums", 754ec2b1 "fix(vulkan):
-  keep precise to the K-quant tile's Kahan step", 8e0a650a "fix(vulkan): compute
-  RoPE angles without the built-ins", 3def4aec "fix(vulkan): write the RoPE
-  angle limit as a float literal", and 100302da "perf(vulkan): bind the CPU's
-  RoPE frequency table". The bisect stopped at 3def4aec, for low-compute mode;
-  about three more runs remain. Next, in normal mode: first check which
-  candidates touch a kernel this row dispatches; then resume at 3def4aec,
-  compare the row's KL and reference lines at the last good and first bad
-  commit, and read what that commit changed.
-- **Hypothesis, not verified:** the likely candidates are the RoPE-angle commits
-  (8e0a650a, 3def4aec, 100302da), which change math on every path. The
-  compensated K-quant sums (3fe01993, 754ec2b1) can move this row only if they
-  touch a kernel it dispatches: the diagnosis above says `gemm.kq_fma` is never
-  dispatched in `gpu-float-ub32` on the XTX, which takes the f16 coopmat tile. A
-  commit that changes the row's rounding moves it from one draw (3.09e-5 at
-  position 56) to another (8.72e-5 at 155), consistent with the diagnosis above;
-  the finished bisect confirms or refutes it.
+- **The first bad commit is 8e0a650a** "fix(vulkan): compute RoPE angles without
+  the built-ins" (bisect finished 2026-12-09). The row passes at 754ec2b1, the
+  commit before it, with the good draw (3.093270e-5 at position 56), and fails
+  at 8e0a650a with the bad one (8.724865e-5 at 155). The K-quant compensation
+  commits (3fe01993, 754ec2b1) are cleared. 8e0a650a makes every RoPE angle
+  bit-identical to the CPU's, so it moves the GPU closer to the reference in
+  that op; the row's worst position moves because the f16 coopmat tile's operand
+  rounding then falls differently, not because the RoPE is worse.
+- **The f32 path passes on main** (`INFR_NO_COOPMAT=1`, XTX, at `3059bdf1`): KL
+  worst 7.243988e-6 at position 159 (mean 9.05e-7), top-k cos 0.999995, logit
+  dev 5.23e-4, against 8.724865e-5 with the coopmat tile. The coopmat cell at
+  3def4aec agrees 150 of 150 on top-1 above a 0.25-nat margin (27 near ties left
+  out). So the miss is the f16-operand class's spread, as the diagnosis above
+  says, now shown on main and tied to one commit; the same mechanism tips
+  B-EXL3-UB32-COOPMAT-NEAR-TIE on the 9060 XT.
+- **Resolution unchanged:** plan 23's S7 shadow gate (the f16-operand tier
+  judged against the emulated reference). The row is not widened, and 8e0a650a
+  is not reverted: it fixed a real RoPE error on Mesa ANV.
 - Passing on `cbc06bf3`, same row: the RX 9060 XT (RADV) at 4.118115e-5 at
   position 155, and the Ryzen 5 7600 iGPU (RADV) at 7.243988e-6 at position 159.
 

@@ -195,11 +195,11 @@ without it.
   ignored GPU test with a tiny `submit.budget_ms` asserting more than one
   segment.
 - **S5: migrate the pattern A benches, one file per commit.** Drops
-  `decode_gemv_bw`'s integrated skip, renames the `PROBE_*`, `BW_SCAN_MIB` and
-  `N` knobs to `INFR_*`, and deletes the interim helpers. Test: the S6 guard,
-  which S5's check depends on: S5's per-file check is that guard run with the
-  migrated file removed from its allow-list, so it can only run once S6 has
-  landed (S5 and S6 land together, guard first).
+  `decode_gemv_bw`'s integrated skip, renames the `BW_SCAN_MIB` and `N` knobs to
+  `INFR_*`, and deletes the interim helpers. Test: the S6 guard, which S5's
+  check depends on: S5's per-file check is that guard run with the migrated file
+  removed from its allow-list, so it can only run once S6 has landed (S5 and S6
+  land together, guard first).
 - **S6: the source-scan guard test.** Delivers a test that fails when a bench
   file builds a raw `Recorder` and submits it outside the runner, with the
   deliberate probes allow-listed. Test: add a raw-recorder bench to a scratch

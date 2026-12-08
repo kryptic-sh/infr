@@ -197,29 +197,10 @@ scratch for the existing f16 GEMM at prefill, over activations rotated with
 
 ### B-PROF-TESTKIT-REVIEW — first read of `infr-prof`, `infr-prof-rt` and `infr-testkit` (2026-12-08)
 
-**Tag:** review · tests · **Blocked on:** a decision on the test knobs below
+**Tag:** review · coverage
 
 One read-only pass over the three crates no earlier review covered; nothing was
-built or run. Marked "confirmed" where the site was re-read before recording.
-
-- **The env-read guards do not scan `tests/`, and widening them is red.**
-  `manifest_matches_the_tree` and `no_infr_env_reads_outside_the_config_layer`
-  (`infr-core`'s `config/tests.rs`) read only `crates/*/src` and `build.rs`.
-  Scanning `crates/*/tests` as well (confirmed by running it) fails both on
-  these unregistered names: `INFR_ACC_LLAMA`, `INFR_ACC_MODEL`, `INFR_AQ_*`
-  (`DETAIL`, `MODELS`, `ROWS`, `SCHEMES`, `SEQ`, `SEQS`, `SIM32`, `UBATCH`),
-  `INFR_BLESS`, `INFR_DSV4_GGUF_DIR`, `INFR_DSV4_MOE_BENCH`, `INFR_L4_N`,
-  `INFR_L4_NOBOS`, `INFR_L4_PROMPT`, `INFR_LLAMA_DEBUG`, `INFR_LLAMA_DUMP`,
-  `INFR_LLAMA_DUMP_GEN`, `INFR_LLAMA_DUMP_MODEL`, `INFR_METAL_MOE_REPS`,
-  `INFR_METAL_MOE_ROWS`, `INFR_OP_HASH_BLESS`, `INFR_PRECISION_MODELS`,
-  `INFR_TEST_DEEPSEEK`, `INFR_TEST_DEEPSEEK2`, `INFR_TEST_DEEPSEEK_V32`,
-  `INFR_TEST_DIFFUSION_GEMMA`, `INFR_TEST_LLAMA`, `INFR_TEST_PAGER_TRACE`,
-  `INFR_TEST_QWEN2` and `INFR_TOL_*` (`DEPTH`, `HEAD`, `MODELS`, `NO_REPLAY`,
-  `ONLY`, `OWN_ROUTING`, `PROMPTS`, `REFCACHE`, `ROWS`, `SPLIT`, `SUBMIT`,
-  `UBATCH`). Each needs a decision: `NOT_MIGRATED` with a reason plus
-  `FIXTURE_KEYS` (a test or probe knob), or a rename or removal. The
-  `INFR_TOL_*` ones are the tolerance gate's documented knobs
-  (`docs/testing/gpu-tolerance.md`), so they may belong in the manifest.
+built or run.
 
 Read clean: the profiler's nesting and self-time accounting and its threading,
 `nan_max`/`nan_max64` and `CaseReport::ok` (NaN and zero oracles fail),
@@ -1996,15 +1977,21 @@ one), with every doc and script that names them:
   `crates/infr-vulkan/src/tuning/tests.rs`, named in this backlog).
 - `REFCACHE_CODE_FINGERPRINT`, `REFCACHE_CODE_CRATES` (the tolerance reference
   cache's build-time code fingerprint).
-- `PROBE_CHAIN`, `N`, `MATH_HARD_OUT`, `BW_SCAN_MIB` (test and probe knobs).
+- `N`, `MATH_HARD_OUT`, `BW_SCAN_MIB` (test and probe knobs). Still unprefixed:
+  `N` in `crates/infr-vulkan/tests/logits_tail.rs`, `MATH_HARD_OUT` in
+  `crates/infr-core/tests/math.rs`, `BW_SCAN_MIB` in
+  `crates/infr-vulkan/tests/bw_scan.rs`. The `PROBE_*` knobs of
+  `dispatch_budget_probe.rs` are already `INFR_PROBE_*`.
 
 The grep covers literal names only; a name built at run time would escape it.
 
-The benchmark seam ([plan 35](plan/35-dispatch-seam.md), S5) renames `PROBE_*`
-(`dispatch_budget_probe`), `BW_SCAN_MIB` and `N` with the bench files it
-migrates. Not checked: whether the env-read guard
-(`no_infr_env_reads_outside_the_config_layer`) scans test files at all; if it
-does not, nothing stops a new unprefixed name in a bench.
+The benchmark seam ([plan 35](plan/35-dispatch-seam.md), S5) renames
+`BW_SCAN_MIB` and `N` with the bench files it migrates. The env-read guards
+(`manifest_matches_the_tree`, `no_infr_env_reads_outside_the_config_layer`) now
+scan `crates/*/tests` as well as `src`, but they match only `INFR_`-prefixed
+literals, so they did not catch these names and will not catch a new unprefixed
+one in a test or bench. That is the remaining gap: nothing enforces the prefix
+itself.
 
 ### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
 

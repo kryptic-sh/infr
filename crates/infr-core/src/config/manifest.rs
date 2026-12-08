@@ -5,7 +5,7 @@
 //! `3010e45`, once the migration landed):
 //!
 //! ```bash
-//! grep -rhoE '"INFR_[A-Z_0-9]*"' crates/*/src crates/*/build.rs | tr -d '"' | sort -u \
+//! grep -rhoE '"INFR_[A-Z_0-9]*"' crates/*/src crates/*/tests crates/*/build.rs | tr -d '"' | sort -u \
 //!   | grep -vE '_TEST_|^INFR_(TP|EP|CPU|METAL)$'
 //! ```
 //!
@@ -23,9 +23,9 @@
 //!   and assert the layer noticed. This is what stops a knob being silently dropped mid-campaign.
 //! - `config::tests::presence_inverted_knobs_have_the_right_polarity` — the `""`/`"0"`/
 //!   `"1"` truth table for every `presence-inv` entry.
-//! - `config::tests::manifest_matches_the_tree` — a new `INFR_*` literal in `crates/*/src`
-//!   with no entry here fails the build's tests, so a feature branch cannot re-introduce an
-//!   ungoverned knob.
+//! - `config::tests::manifest_matches_the_tree` — a new `INFR_*` literal in `crates/*/src` or
+//!   `crates/*/tests` with no entry here fails the build's tests, so a feature branch cannot
+//!   re-introduce an ungoverned knob.
 //!
 //! A slice flips its knobs' `pending` → `migrated` as it moves their read sites.
 
@@ -317,7 +317,7 @@ knobs! {
     "INFR_ROPE_YARN_ORIG_CTX"  => "rope.yarn_orig_ctx",  Int,   Error, "8192", migrated;
 }
 
-/// `INFR_*` keys that exist in `crates/*/src` (or a `build.rs`) and deliberately do NOT become
+/// `INFR_*` keys that exist in `crates/*/src`, `crates/*/tests` (or a `build.rs`) and deliberately do NOT become
 /// configuration. Listed here so the drift test can tell "excluded on purpose" from
 /// "someone added a knob and forgot the manifest".
 pub const NOT_MIGRATED: &[(&str, &str)] = &[
@@ -372,6 +372,166 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "INFR_MATH_BENCH_CPU_REPS",
         "test/dev knob: the ignored CPU math benchmark's timed reps per arm \
          (infr-core/tests/math_bench.rs).",
+    ),
+    (
+        "INFR_ACC_MODEL",
+        "int8 prefill accuracy measurement: the GGUF it scores (infr-llama/tests/int8_prefill_accuracy.rs).",
+    ),
+    (
+        "INFR_ACC_LLAMA",
+        "int8 prefill accuracy measurement: the llama.cpp logits dumps to score against, as `vulkan=<dump>,cpu=<dump>` (infr-llama/tests/int8_prefill_accuracy.rs).",
+    ),
+    (
+        "INFR_AQ_MODELS",
+        "CPU activation-quantization measurement: which cached models it scores (infr-llama/tests/cpu_act_quant.rs).",
+    ),
+    (
+        "INFR_AQ_SCHEMES",
+        "CPU activation-quantization measurement: the activation schemes it simulates (infr-llama/tests/cpu_act_quant.rs).",
+    ),
+    (
+        "INFR_AQ_SIM32",
+        "CPU activation-quantization measurement: the scheme that simulates weights production feeds 32-element activation blocks (infr-llama/tests/cpu_act_quant.rs).",
+    ),
+    (
+        "INFR_AQ_UBATCH",
+        "CPU activation-quantization measurement: the prefill chunk height (infr-llama/tests/cpu_act_quant.rs).",
+    ),
+    (
+        "INFR_AQ_DETAIL",
+        "CPU activation-quantization measurement: prints per-position KL lines (infr-llama/tests/cpu_act_quant.rs).",
+    ),
+    (
+        "INFR_AQ_SEQ",
+        "CPU activation-quantization measurement: which prompt, or `bench`, it scores (infr-llama/tests/cpu_act_quant.rs).",
+    ),
+    (
+        "INFR_AQ_SEQS",
+        "CPU activation-quantization measurement: which sequences it scores (infr-llama/tests/cpu_act_quant.rs).",
+    ),
+    (
+        "INFR_AQ_ROWS",
+        "CPU activation-quantization measurement: the row counts it scores (infr-llama/tests/cpu_act_quant.rs).",
+    ),
+    (
+        "INFR_BLESS",
+        "test/dev knob: makes the CPU golden tests print their hashes and text instead of asserting them (infr-llama/tests/cpu_backend.rs).",
+    ),
+    (
+        "INFR_DSV4_GGUF_DIR",
+        "test/dev knob: the directory the ignored DeepSeek-V4 test writes its oracle GGUFs into (infr-llama/tests/synthetic_deepseek4_llama_cpp.rs).",
+    ),
+    (
+        "INFR_DSV4_MOE_BENCH",
+        "test/dev knob: turns on the ignored DeepSeek-V4 CPU expert-layer bench (infr-llama/tests/dsv4_cpu_bench.rs).",
+    ),
+    (
+        "INFR_L4_N",
+        "test/dev knob: tokens the ignored Llama 4 Scout CPU test generates (infr-llama/tests/cpu_backend.rs).",
+    ),
+    (
+        "INFR_L4_NOBOS",
+        "test/dev knob: drops the BOS token from the ignored Llama 4 Scout CPU test's prompt (infr-llama/tests/cpu_backend.rs).",
+    ),
+    (
+        "INFR_L4_PROMPT",
+        "test/dev knob: the prompt of the ignored Llama 4 Scout CPU test (infr-llama/tests/cpu_backend.rs).",
+    ),
+    (
+        "INFR_LLAMA_DEBUG",
+        "test/dev fixture: the llama-debug binary the llama.cpp fixture regenerators run; unset, they only compare (infr-llama/tests/synthetic_*.rs).",
+    ),
+    (
+        "INFR_LLAMA_DUMP",
+        "test/dev fixture: a llama.cpp logits dump the ignored oracle tests score against (infr-llama/tests/cpu_backend.rs, cpu_act_quant.rs).",
+    ),
+    (
+        "INFR_LLAMA_DUMP_MODEL",
+        "test/dev fixture: the GGUF `INFR_LLAMA_DUMP` was made from (infr-llama/tests/cpu_backend.rs, cpu_act_quant.rs).",
+    ),
+    (
+        "INFR_LLAMA_DUMP_GEN",
+        "test/dev knob: tokens the llama.cpp dump test generates greedily beyond the prompt (infr-llama/tests/cpu_backend.rs).",
+    ),
+    (
+        "INFR_METAL_MOE_ROWS",
+        "test/dev knob: the row count of the ignored Metal MoE layer wall probe (infr-metal/tests/moe_bw.rs).",
+    ),
+    (
+        "INFR_METAL_MOE_REPS",
+        "test/dev knob: the ignored Metal MoE layer wall probe's timed reps (infr-metal/tests/moe_bw.rs).",
+    ),
+    (
+        "INFR_OP_HASH_BLESS",
+        "test/dev knob: makes the CPU op-hash test print its hashes instead of asserting them (infr-cpu/tests/op_hashes.rs).",
+    ),
+    (
+        "INFR_PRECISION_MODELS",
+        "tolerance gate: the models `measure_precision` scores (infr-llama/tests/gpu_tolerance.rs).",
+    ),
+    (
+        "INFR_TOL_MODELS",
+        "tolerance gate: the models `measure_gpu_tolerance` scores (infr-llama/tests/gpu_tolerance.rs).",
+    ),
+    (
+        "INFR_TOL_ONLY",
+        "tolerance gate: restricts the measurement to the named configurations (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_TOL_PROMPTS",
+        "tolerance gate: restricts the measurement to the listed prompts (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_TOL_SUBMIT",
+        "tolerance gate: the submit splitter's cap for the measured run (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_TOL_UBATCH",
+        "tolerance gate: the prefill chunk height of the measured run (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_TOL_HEAD",
+        "tolerance gate: which prefill rows get the harness's head, `last` or `off` (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_TOL_NO_REPLAY",
+        "tolerance gate: runs the Vulkan decode on the per-token static path instead of a replay (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_TOL_ROWS",
+        "tolerance gate: prints per-row comparison lines (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_TOL_SPLIT",
+        "tolerance gate: ends the prompt after this many tokens, keeping the reference's sequence (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_TOL_DEPTH",
+        "tolerance gate: measures the deep case at this depth (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_TOL_OWN_ROUTING",
+        "tolerance gate: leaves the Vulkan run on its own MoE routers instead of the reference's (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_TOL_REFCACHE",
+        "tolerance gate: the CPU-reference cache mode, `on`, `off`, `verify`, `refresh` or `clear` (infr-llama/tests/support/forced.rs).",
+    ),
+    (
+        "INFR_PROBE_ROWS",
+        "test/dev knob: the ignored Vulkan dispatch-budget probe's rows in the heavy op (infr-vulkan/tests/dispatch_budget_probe.rs).",
+    ),
+    (
+        "INFR_PROBE_PIECES",
+        "test/dev knob: the ignored Vulkan dispatch-budget probe's dispatch count for those rows (infr-vulkan/tests/dispatch_budget_probe.rs).",
+    ),
+    (
+        "INFR_PROBE_ITERS",
+        "test/dev knob: the ignored Vulkan dispatch-budget probe's timed iterations (infr-vulkan/tests/dispatch_budget_probe.rs).",
+    ),
+    (
+        "INFR_PROBE_CHAIN",
+        "test/dev knob: the ignored Vulkan dispatch-budget probe's switch to chain its pieces with barriers (infr-vulkan/tests/dispatch_budget_probe.rs).",
     ),
     (
         "INFR_DIFFUSION_VISUAL",

@@ -4,23 +4,24 @@
 //! and reports its wall time; an iteration the backend reports as failed fails the test, so a
 //! point past the device's limit is a red run, not a line in a passing one.
 //!
-//! The heavy op is a Q4_K `Op::Linear` of `PROBE_ROWS` rows over a 2048 x 22016 weight (SmolLM3-3B's
-//! fused gate/up shape). With the int8 kernels off (`INFR_NO_I8DOT=1`) on a device without matrix
-//! units it lowers to the per-row GEMV, whose time grows linearly with the rows: the duration knob.
-//! `PROBE_PIECES=K` records the same rows as K ops of `PROBE_ROWS / K` rows each (K dispatches,
-//! one submit), to tell a limit on one dispatch from a limit on one submit.
+//! The heavy op is a Q4_K `Op::Linear` of `INFR_PROBE_ROWS` rows over a 2048 x 22016 weight
+//! (SmolLM3-3B's fused gate/up shape). With the int8 kernels off (`INFR_NO_I8DOT=1`) on a device
+//! without matrix units it lowers to the per-row GEMV, whose time grows linearly with the rows: the
+//! duration knob. `INFR_PROBE_PIECES=K` records the same rows as K ops of `INFR_PROBE_ROWS / K`
+//! rows each (K dispatches, one submit), to tell a limit on one dispatch from a limit on one
+//! submit.
 //!
-//! Knobs: `PROBE_ROWS` (default 64), `PROBE_PIECES` (1), `PROBE_ITERS` (10), and `PROBE_CHAIN`
-//! (set: every piece writes the same output, so a barrier separates each from the next). The rest
-//! of the configuration comes from the environment as usual: `INFR_SUBMIT_DISPATCHES=0` keeps every
-//! iteration one submit (the splitter's kill switch, under which the work bound cuts nothing
-//! either), `INFR_TUNE=submit.budget_ms=0` keeps the work bound from cutting the probed dispatch
-//! while the dispatch-count splitter stays on, and with neither the probe shows what the work
-//! bound does with it.
+//! Knobs: `INFR_PROBE_ROWS` (default 64), `INFR_PROBE_PIECES` (1), `INFR_PROBE_ITERS` (10), and
+//! `INFR_PROBE_CHAIN` (set: every piece writes the same output, so a barrier separates each from
+//! the next). The rest of the configuration comes from the environment as usual:
+//! `INFR_SUBMIT_DISPATCHES=0` keeps every iteration one submit (the splitter's kill switch, under
+//! which the work bound cuts nothing either), `INFR_TUNE=submit.budget_ms=0` keeps the work bound
+//! from cutting the probed dispatch while the dispatch-count splitter stays on, and with neither
+//! the probe shows what the work bound does with it.
 //!
 //! Run: `INFR_DEV=Vulkan1 INFR_NO_I8DOT=1 INFR_SUBMIT_DISPATCHES=0 INFR_TUNE=submit.budget_ms=0
-//! PROBE_ROWS=640 cargo test -p infr-vulkan --release --test dispatch_budget_probe -- --ignored
-//! --nocapture`
+//! INFR_PROBE_ROWS=640 cargo test -p infr-vulkan --release --test dispatch_budget_probe --
+//! --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::VulkanBackend;
@@ -30,9 +31,9 @@ const DT: DType = DType::Q4K;
 const IN_F: usize = 2048;
 const OUT_F: usize = 22016;
 
-fn knob(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
+/// `value` (the variable `name`, read by the caller) as a count, else `default`.
+fn knob(name: &str, value: Option<String>, default: usize) -> usize {
+    value
         .map(|v| {
             v.parse()
                 .unwrap_or_else(|_| panic!("{name}: not a count: {v}"))
@@ -43,14 +44,23 @@ fn knob(name: &str, default: usize) -> usize {
 #[test]
 #[ignore = "measurement probe: requires a Vulkan GPU and can trip the GPU watchdog"]
 fn probe_heavy_dispatch_duration() {
-    let rows = knob("PROBE_ROWS", 64);
-    let pieces = knob("PROBE_PIECES", 1).max(1);
-    let iters = knob("PROBE_ITERS", 10);
+    let rows = knob("INFR_PROBE_ROWS", std::env::var("INFR_PROBE_ROWS").ok(), 64);
+    let pieces = knob(
+        "INFR_PROBE_PIECES",
+        std::env::var("INFR_PROBE_PIECES").ok(),
+        1,
+    )
+    .max(1);
+    let iters = knob(
+        "INFR_PROBE_ITERS",
+        std::env::var("INFR_PROBE_ITERS").ok(),
+        10,
+    );
     assert!(
         rows.is_multiple_of(pieces),
-        "PROBE_ROWS must divide by PROBE_PIECES"
+        "INFR_PROBE_ROWS must divide by INFR_PROBE_PIECES"
     );
-    assert!(iters > 0, "PROBE_ITERS=0 measures nothing");
+    assert!(iters > 0, "INFR_PROBE_ITERS=0 measures nothing");
     let cfg = infr_testkit::env_config();
     let be = VulkanBackend::new_with(Arc::new(cfg)).expect("Vulkan device");
     let part = rows / pieces;
@@ -58,7 +68,7 @@ fn probe_heavy_dispatch_duration() {
     let mut g = Graph::new();
     let wi = g.weight(TensorDesc::new(vec![OUT_F, IN_F], DT));
     let xi = g.input(TensorDesc::new(vec![part, IN_F], DType::F32));
-    let chain = std::env::var_os("PROBE_CHAIN").is_some();
+    let chain = std::env::var_os("INFR_PROBE_CHAIN").is_some();
     let mut outs = Vec::new();
     for i in 0..pieces {
         // Chained: every piece writes the same output, so the recorder orders each after the

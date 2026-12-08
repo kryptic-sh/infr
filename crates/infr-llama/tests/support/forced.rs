@@ -146,8 +146,6 @@ pub const MODELS: &[(&str, &str, &str)] = &[
 pub struct DirModel {
     /// The key a test opens it by.
     pub key: &'static str,
-    /// The variable naming the directory.
-    pub dir_env: &'static str,
     /// The name the tolerance table knows it by: stable across machines, which the directory's
     /// own name is not.
     pub table: &'static str,
@@ -161,7 +159,6 @@ pub struct DirModel {
 /// Its directory is the one `INFR_EXL3_DUMP_MODEL` names, as for the EXL3 oracle tests.
 pub const DIR_MODELS: &[DirModel] = &[DirModel {
     key: "exl3-qwen3-0.6b-3.0bpw",
-    dir_env: "INFR_EXL3_DUMP_MODEL",
     table: "exl3-qwen3-0.6b-3.0bpw",
     weights_file: "model.safetensors",
     weights_sha256: "9c0159c61063a9a2fa632f7e028eb0f1ce6fa75606859fe5d7f6bb773a56a730",
@@ -172,15 +169,15 @@ fn dir_model(key: &str) -> Option<&'static DirModel> {
     DIR_MODELS.iter().find(|m| m.key == key)
 }
 
-/// The directory of `m` its variable names, with its weights file held to [`DirModel`]'s hash;
-/// `None` when the variable is unset or names no directory.
+/// The directory of `m` that `INFR_EXL3_DUMP_MODEL` names, with its weights file held to
+/// [`DirModel`]'s hash; `None` when the variable is unset or names no directory.
 ///
 /// # Panics
 ///
 /// When the directory's weights are not the ones the rows were measured on.
 fn dir_of(m: &DirModel) -> Option<std::path::PathBuf> {
     use sha2::{Digest, Sha256};
-    let dir = std::path::PathBuf::from(std::env::var_os(m.dir_env)?);
+    let dir = std::path::PathBuf::from(std::env::var_os("INFR_EXL3_DUMP_MODEL")?);
     if !dir.is_dir() {
         return None;
     }
@@ -659,8 +656,8 @@ fn dense_float_ub32(c: &mut EngineConfig) {
 /// reference alone (no CPU production run), once the host has the memory for it
 /// ([`deep_host_verdict`]).
 pub fn measure(key: &str) {
-    let env_usize = |k: &str| std::env::var(k).ok().map(|v| v.parse::<usize>().expect(k));
-    let depth = env_usize("INFR_TOL_DEPTH");
+    let count = |k: &str, v: Option<String>| v.map(|v| v.parse::<usize>().expect(k));
+    let depth = count("INFR_TOL_DEPTH", std::env::var("INFR_TOL_DEPTH").ok());
     let opened = match depth {
         Some(d) => open_deep_case(key, d),
         None => open_case(key),
@@ -688,8 +685,8 @@ pub fn measure(key: &str) {
     let no_replay = std::env::var_os("INFR_TOL_NO_REPLAY").is_some();
     // Diagnosis knobs: the submit-splitter cap, the prefill chunk height, which prefill rows get
     // the harness's head, and which prompts run.
-    let submit = env_usize("INFR_TOL_SUBMIT");
-    let ubatch = env_usize("INFR_TOL_UBATCH");
+    let submit = count("INFR_TOL_SUBMIT", std::env::var("INFR_TOL_SUBMIT").ok());
+    let ubatch = count("INFR_TOL_UBATCH", std::env::var("INFR_TOL_UBATCH").ok());
     let head = match std::env::var("INFR_TOL_HEAD").as_deref() {
         Ok("last") => PrefillHead::LastOfChunk,
         Ok("off") => PrefillHead::Off,
@@ -700,7 +697,7 @@ pub fn measure(key: &str) {
             .map(|i| i.parse().expect("prompt index"))
             .collect()
     });
-    let split = env_usize("INFR_TOL_SPLIT");
+    let split = count("INFR_TOL_SPLIT", std::env::var("INFR_TOL_SPLIT").ok());
     let rows = std::env::var_os("INFR_TOL_ROWS").is_some();
     let own_routing = std::env::var_os("INFR_TOL_OWN_ROUTING").is_some();
     let model = &case.model;

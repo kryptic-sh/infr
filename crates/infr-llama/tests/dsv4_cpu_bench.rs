@@ -343,10 +343,6 @@ const MOE_FF: usize = 2048;
 /// fallback; an integrated GPU's default is lower).
 const MOE_ROWS: [usize; 6] = [1, 16, 64, 256, 512, 1024];
 
-/// Set to run [`dsv4_cpu_moe_prefill_bench`]; without it the bench returns at once, so a run of
-/// every ignored test (the GPU gate's `--run-ignored all`) does not allocate its banks.
-const MOE_BENCH_ENV: &str = "INFR_DSV4_MOE_BENCH";
-
 /// A Q2_K bank of `elems` values: every block's scale and code bytes from a multiplicative hash of
 /// `salt`, its `d` and `dmin` fixed, so every value is finite.
 fn q2k_bank(elems: usize, salt: u64) -> Vec<u8> {
@@ -379,14 +375,15 @@ fn q2k_bank(elems: usize, salt: u64) -> Vec<u8> {
 /// repetitions, which no prefill of distinct tokens enjoys: the ratio it prints is conservative.
 ///
 /// Three real-size banks: about 2.1 GB resident, plus one bank's bytes while each is generated.
-/// Runs only with [`MOE_BENCH_ENV`] set.
+/// Runs only with `INFR_DSV4_MOE_BENCH` set: without it the bench returns at once, so a run of
+/// every ignored test (the GPU gate's `--run-ignored all`) does not allocate its banks.
 #[test]
 #[ignore = "perf measurement; run in release with --nocapture and INFR_DSV4_MOE_BENCH=1 on a quiet \
             machine"]
 fn dsv4_cpu_moe_prefill_bench() {
     use infr_core::graph::{Activation, MoeGating};
-    if std::env::var_os(MOE_BENCH_ENV).is_none() {
-        eprintln!("{MOE_BENCH_ENV} is not set: skipping the expert-layer bench");
+    if std::env::var_os("INFR_DSV4_MOE_BENCH").is_none() {
+        eprintln!("INFR_DSV4_MOE_BENCH is not set: skipping the expert-layer bench");
         return;
     }
     let be = infr_cpu::CpuBackend::new();

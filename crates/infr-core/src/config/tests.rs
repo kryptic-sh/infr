@@ -697,7 +697,8 @@ fn manifest_paths_are_real_config_paths() {
 
 // ── The manifest matches the tree ───────────────────────────────────────────
 
-/// Every `INFR_*` literal in `crates/*/src` and `crates/*/build.rs` is accounted for.
+/// Every `INFR_*` literal in `crates/*/src`, `crates/*/tests` and `crates/*/build.rs` is accounted
+/// for.
 ///
 /// Re-runs `manifest.rs`'s module-doc derivation command in Rust (no shell, so it works under
 /// `cargo test` anywhere the repo is checked out) and cross-checks it against `KEYS` ∪
@@ -713,6 +714,7 @@ fn manifest_matches_the_tree() {
     for entry in std::fs::read_dir(&crates).expect("read crates/") {
         let dir = entry.expect("crates/ entry").path();
         scan_for_keys(&dir.join("src"), &mut found);
+        scan_for_keys(&dir.join("tests"), &mut found);
         scan_file_for_keys(&dir.join("build.rs"), &mut found);
     }
     found.sort_unstable();
@@ -805,8 +807,8 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
 /// regression: a knob that has crept back onto ambient state, invisible to the config file, to
 /// `--set`, and to any test that wants to drive it as a value.
 ///
-/// This is the shell grep `env::var(_os)?("INFR_` over `crates/*/src` + `crates/*/build.rs`, in
-/// Rust, minus comments. The allowed hits are exactly the permanent exclusions below:
+/// This is the shell grep `env::var(_os)?("INFR_` over `crates/*/src`, `crates/*/tests` and
+/// `crates/*/build.rs`, in Rust, minus comments. The allowed hits are exactly the permanent exclusions below:
 ///
 /// * `INFR_TEST_GGUF` / `INFR_TEST_MODEL` / `INFR_LLAMA_DIFFUSION_CLI` — test/dev fixtures that
 ///   point at files on disk, deliberately left on the environment; `INFR_TEST_REQUIRE_MODELS`,
@@ -819,7 +821,8 @@ fn scan_file_for_keys(path: &Path, out: &mut Vec<String>) {
 /// because rayon's global pool has no other input.
 #[test]
 fn no_infr_env_reads_outside_the_config_layer() {
-    /// Keys any file may still read directly.
+    /// Keys any file may still read directly. `INFR_TEST_*` names are listed here and nowhere else:
+    /// `manifest_matches_the_tree` skips every name containing `_TEST_`.
     const FIXTURE_KEYS: &[&str] = &[
         "INFR_TEST_GGUF",
         "INFR_TEST_MODEL",
@@ -834,6 +837,53 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_UMA_PROBE_DIR",
         "INFR_MATH_BENCH_CPU_ELEMENTS",
         "INFR_MATH_BENCH_CPU_REPS",
+        "INFR_ACC_MODEL",
+        "INFR_ACC_LLAMA",
+        "INFR_AQ_MODELS",
+        "INFR_AQ_SCHEMES",
+        "INFR_AQ_SIM32",
+        "INFR_AQ_UBATCH",
+        "INFR_AQ_DETAIL",
+        "INFR_AQ_SEQ",
+        "INFR_AQ_SEQS",
+        "INFR_AQ_ROWS",
+        "INFR_BLESS",
+        "INFR_DSV4_GGUF_DIR",
+        "INFR_DSV4_MOE_BENCH",
+        "INFR_L4_N",
+        "INFR_L4_NOBOS",
+        "INFR_L4_PROMPT",
+        "INFR_LLAMA_DEBUG",
+        "INFR_LLAMA_DUMP",
+        "INFR_LLAMA_DUMP_MODEL",
+        "INFR_LLAMA_DUMP_GEN",
+        "INFR_METAL_MOE_ROWS",
+        "INFR_METAL_MOE_REPS",
+        "INFR_OP_HASH_BLESS",
+        "INFR_PRECISION_MODELS",
+        "INFR_TOL_MODELS",
+        "INFR_TOL_ONLY",
+        "INFR_TOL_PROMPTS",
+        "INFR_TOL_SUBMIT",
+        "INFR_TOL_UBATCH",
+        "INFR_TOL_HEAD",
+        "INFR_TOL_NO_REPLAY",
+        "INFR_TOL_ROWS",
+        "INFR_TOL_SPLIT",
+        "INFR_TOL_DEPTH",
+        "INFR_TOL_OWN_ROUTING",
+        "INFR_TOL_REFCACHE",
+        "INFR_PROBE_ROWS",
+        "INFR_PROBE_PIECES",
+        "INFR_PROBE_ITERS",
+        "INFR_PROBE_CHAIN",
+        "INFR_TEST_DEEPSEEK",
+        "INFR_TEST_DEEPSEEK2",
+        "INFR_TEST_DEEPSEEK_V32",
+        "INFR_TEST_DIFFUSION_GEMMA",
+        "INFR_TEST_LLAMA",
+        "INFR_TEST_PAGER_TRACE",
+        "INFR_TEST_QWEN2",
     ];
 
     let Some(crates) = repo_crates_dir() else {
@@ -843,6 +893,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
     for entry in std::fs::read_dir(&crates).expect("read crates/") {
         let dir = entry.expect("crates/ entry").path();
         scan_for_env_reads(&dir.join("src"), &mut offenders);
+        scan_for_env_reads(&dir.join("tests"), &mut offenders);
         scan_file_for_env_reads(&dir.join("build.rs"), &mut offenders);
     }
     offenders.retain(|hit| {

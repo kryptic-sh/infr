@@ -160,9 +160,9 @@ gemm_warp = false     # the file speaks the POSITIVE field names
 **The `INFR_*` variables feed the same resolved value the file and the flags
 do.** The Vulkan kernel numbers (split counts, thresholds, rows per workgroup,
 subgroup pins) are tuning parameters, set through `INFR_TUNE` or
-`[kernels.vulkan.tune]`; see [`docs/config.md`](docs/config.md). Knobs without a
-dedicated flag are reachable with `--set <config.path>=<value>`, which takes the
-same paths as the file:
+`[kernels.vulkan.tune]`; see [`docs/kernel-tuning.md`](docs/kernel-tuning.md).
+Knobs without a dedicated flag are reachable with `--set <config.path>=<value>`,
+which takes the same paths as the file:
 
 ```bash
 infr bench "$M" -p 512 -n 0 --set kernels.vulkan.tune.attn_flash.splits=2

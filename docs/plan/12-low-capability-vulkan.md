@@ -484,9 +484,9 @@ What ran, all on 2026-11-22 with the final binary unless said:
 - **The wording overpromised**: the budget is where cutting starts. A submit is
   closed at the next op boundary, so it can hold about twice the budget, and a
   dispatch has at most one range per workgroup along the cut dimension. The
-  tuning parameter's description, the changelog and `docs/config.md` say so. Not
-  every prefill GEMM is tagged either (B226 names the ones that are not), and a
-  batched MoE layer is one op whose expert GEMMs carry no estimate:
+  tuning parameter's description, the changelog and `docs/kernel-tuning.md` say
+  so. Not every prefill GEMM is tagged either (B226 names the ones that are
+  not), and a batched MoE layer is one op whose expert GEMMs carry no estimate:
   Qwen3-30B-A3B at `-u 1024` on the XTX is estimated at 151 ms a forward and
   runs 270 to 288 ms.
 - **Tests outside the gate, and a silent skip.** The gate's filter was not

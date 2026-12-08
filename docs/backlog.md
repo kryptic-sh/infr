@@ -16004,8 +16004,8 @@ performance on RADV"; it does nothing else about the cost.
 **Decided (owner, 2026-11-22): no display detection.** The compute-only queue is
 the default, and a user who wants the last of the throughput at the desktop's
 expense sets `queue.family = graphics` (the model runs faster, the desktop may
-lag while it does). `docs/config.md` states that trade-off. Detecting whether a
-GPU drives a display, and switching queues on it, was **considered and
+lag while it does). `docs/kernel-tuning.md` states that trade-off. Detecting
+whether a GPU drives a display, and switching queues on it, was **considered and
 declined**: the setting already gives the choice to the one person who knows
 which they want, and detection would be per-platform code (Vulkan has no direct
 query; `VK_KHR_display`, DRM connector status and DXGI outputs were the
@@ -16392,10 +16392,10 @@ line hard-codes 85%).
   `BudgetCeiling::WddmPhysical`, the `budget_ceiling` field, `vram_info_from`
   and `vram()`), every `tuning/snapshots/*.toml` (one new line each, and each
   `hash =` line, since `TuningReport::hash` covers every parameter),
-  `docs/config.md` (the parameter), `infr.example.toml` (a commented line),
-  `CHANGELOG.md` (`Added`: the parameter, default unchanged at 85%; and that
-  every tuning hash, snapshot and the `tune:` banner change once, as the 0.5.0
-  `mmv_mw` entry said).
+  `docs/kernel-tuning.md` (the parameter), `infr.example.toml` (a commented
+  line), `CHANGELOG.md` (`Added`: the parameter, default unchanged at 85%; and
+  that every tuning hash, snapshot and the `tune:` banner change once, as the
+  0.5.0 `mmv_mw` entry said).
 - **Owner's call:** the default (85 for all, recommended, against 100 with an
   `AMD_PROPRIETARY` discrete row at 85); and whether a memory budget belongs in
   the tuning layer rather than a config key beside `kernels.vulkan.vram_limit`

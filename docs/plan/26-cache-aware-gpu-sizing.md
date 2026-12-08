@@ -203,8 +203,8 @@ step from run to run.
   `crates/infr-vulkan/src/tuning/ladder.rs` (`Schedule`, `Ty::Schedule`). It is
   a string parameter, so a row, the tuning file, config, `INFR_TUNE` and `--set`
   carry it; it parses to one canonical spelling and the tuning hash covers that
-  spelling. `docs/config.md` ("Ladder values") and plan 10 §3.7 document the
-  mechanism; `attn_nc_fa.gqa_heads` is the named next adopter.
+  spelling. `docs/kernel-tuning.md` ("Ladder values") and plan 10 §3.7 document
+  the mechanism; `attn_nc_fa.gqa_heads` is the named next adopter.
 - **The rule.** `auto` is the built-in ladder `1@0;2@1;4@4` over the layer's K
   and V bytes together (`kv_len · nkv · hd · element size · 2`; 2 bytes f16, 1 a
   Q8 cache) against `device.llc_bytes`: 1 while the K/V fits the cache, 2 from

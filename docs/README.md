@@ -15,6 +15,9 @@ the `infr` inference engine. The top-level project overview lives in the root
   (defaults < config file < `INFR_*` env < CLI flags) and their precedence, the
   TOML file format and lookup order, `--set`, and a per-section walkthrough of
   what is tunable. Start here before reaching for an `INFR_*` variable.
+- [kernel-tuning.md](kernel-tuning.md) — the Vulkan kernel tuning parameters:
+  how `family.param` values resolve (generic default, table rows, tuning file,
+  config, `INFR_TUNE`, `--set`), ladder values, `queue.family` and `infr tune`.
 
 ## Performance
 

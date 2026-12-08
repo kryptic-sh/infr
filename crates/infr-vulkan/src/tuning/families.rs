@@ -1843,7 +1843,7 @@ pub(crate) static PARAMS: &[Param] = &[
               workgroups to fill the compute units, the slices summed by splitk_reduce_kahan; \
               off, every shape runs one slice",
         rule: "true on every device: the split fills a device whose tiles alone leave compute \
-               units idle. One slice measured faster on the NVIDIA MX550 (docs/config.md), \
+               units idle. One slice measured faster on the NVIDIA MX550 (docs/kernel-tuning.md), \
                which gets no row since gemm.kq_fma itself has none there",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.gemm_kq_fma_split_k),

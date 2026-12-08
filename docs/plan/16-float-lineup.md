@@ -176,7 +176,7 @@ Each ships alone through coder then reviewer.
 2. **Multi-GPU: Float if any device needs it.** When one device of a set lacks a
    native int8 dot, the whole model runs Float on every device. It logs a
    warning naming the device that forced it and what it costs the others, and it
-   is documented in `docs/config.md` and the multi-GPU docs.
+   is documented in `docs/kernel-tuning.md` and the multi-GPU docs.
 3. **`gemv.kq_fma` and `gemm.kq_fma` are retired** when `linear.lineup` lands,
    and a removed key is a load error naming `linear.lineup`. A `Breaking`
    changelog entry.

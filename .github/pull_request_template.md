@@ -23,7 +23,7 @@ after it: an unticked box means work still owed.
       under `Breaking`
 - [ ] Docs follow the change: `docs/config.md` and `infr.example.toml` for a
       config key, the README for a server route or request field, the tuning
-      docs for a tuning parameter
+      docs (`docs/kernel-tuning.md`) for a tuning parameter
 - [ ] A fix has a test that fails without it, and I saw it fail
 - [ ] A performance change shows its output is unchanged, or within the
       tolerance rows on every model and configuration it touches, and states

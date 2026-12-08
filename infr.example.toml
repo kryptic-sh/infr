@@ -171,7 +171,7 @@ act_recycle_mb = 64
 # Which queue family inference submits on: auto (a compute-only family when the
 # device has a usable one, so a long forward does not stall the desktop),
 # compute (the same, warning when it has to fall back), or graphics (always the
-# universal family; a little faster on some devices, see docs/config.md).
+# universal family; a little faster on some devices, see docs/kernel-tuning.md).
 # "queue.family" = "auto"
 # Where the LM head writes a session's decode logits row: auto (a device-local
 # buffer copied to the host once per row the host reads, unless the host buffer

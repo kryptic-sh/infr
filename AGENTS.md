@@ -76,12 +76,12 @@ on every command. Run GPU commands one at a time.
 - Commit and push each completed slice to `main`.
 - Keep the docs up to date in the same commit as the change, whether it lands on
   `main` directly or through a pull request. Every doc that describes what
-  changed is updated: `README.md`, `docs/config.md`, `infr.example.toml`, the
-  tuning docs, `docs/perf/`, `docs/testing/gpu-tolerance.md`, the plans under
-  `docs/plan/`, and code doc comments. A doc that no longer matches the code is
-  a defect, the same as a failing test; grep the docs for the names a change
-  touches before committing. The list in "Changelog and docs, in the same pull
-  request" below applies to direct commits too.
+  changed is updated: `README.md`, `docs/config.md`, `infr.example.toml`,
+  `docs/kernel-tuning.md`, `docs/perf/`, `docs/testing/gpu-tolerance.md`, the
+  plans under `docs/plan/`, and code doc comments. A doc that no longer matches
+  the code is a defect, the same as a failing test; grep the docs for the names
+  a change touches before committing. The list in "Changelog and docs, in the
+  same pull request" below applies to direct commits too.
 - Run what CI runs before pushing: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo nextest run --workspace --locked`, and
@@ -173,10 +173,11 @@ on every command. Run GPU commands one at a time.
 - Make kernel shapes and tiers tunable per hardware. Every new GPU kernel
   variant, tile geometry, split-K / chunking policy, or dispatch threshold must
   be exposed through `crates/infr-vulkan/src/tuning/` (`families.rs` +
-  `table.toml` + `.toml` fixture snapshots + `docs/config.md` and
-  `infr.example.toml`) rather than hardcoded to one device class. Keep safe
-  defaults for untested GPUs and enable hardware-specific shapes via device or
-  class rows in `table.toml` once verified and measured on that hardware.
+  `table.toml` + `.toml` fixture snapshots + `docs/config.md`,
+  `docs/kernel-tuning.md` and `infr.example.toml`) rather than hardcoded to one
+  device class. Keep safe defaults for untested GPUs and enable
+  hardware-specific shapes via device or class rows in `table.toml` once
+  verified and measured on that hardware.
 - Promote cross-tier tuning wins to defaults. When a tuning parameter is
   measured as a win on both slow GPUs (such as integrated GPUs or entry-level
   discrete cards) and fast discrete GPUs (such as the RX 7900 XTX), it scales
@@ -313,7 +314,7 @@ missed in a pull request we then had to correct by hand:
   struct field, a changed signature.
 - A new config key updates `docs/config.md` and `infr.example.toml`; a new
   server route or request field updates the README's server section; a new
-  tuning parameter updates the tuning docs.
+  tuning parameter updates `docs/kernel-tuning.md`.
 - Markdown goes through `npx prettier --write`.
 
 **Tests**

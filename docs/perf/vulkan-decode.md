@@ -12,9 +12,9 @@ numbers per device are in [`devices/`](devices/).
 `attn_decode.comp` ran one workgroup per query head and chunk, so each query
 head of a KV group loaded that group's K and V rows again: four loads of every
 row on Qwen3-8B (32 query heads over 8 KV heads), two on Qwen3-1.7B (16 over 8).
-The tuning parameter `attn_split.decode_gqa_heads` (`docs/config.md`) has one
-workgroup take 2 or 4 heads of a KV head, loading each row once for all of them,
-with each head's arithmetic unchanged: the output is bit-identical
+The tuning parameter `attn_split.decode_gqa_heads` (`docs/kernel-tuning.md`) has
+one workgroup take 2 or 4 heads of a KV head, loading each row once for all of
+them, with each head's arithmetic unchanged: the output is bit-identical
 (`attn_decode_gqa_heads_are_bit_identical`). llama.cpp's Vulkan flash attention
 does the same at decode: it makes the query rows of a workgroup the `gqa_ratio`
 heads of one KV head (`ggml_vk_flash_attn`, `flash_attn_decode_phase_1.comp`).
@@ -221,9 +221,9 @@ when S2 landed; later promoted to default `2` on 2026-12-05 with the four
 fixed-2 rows removed) takes one query head a workgroup while a layer's K and V
 together fit `device.llc_bytes`, two from one cache's worth, and four from four.
 A fixed 1/2/4 still forces, and a row, config, `INFR_TUNE` or `--set` may carry
-its own ladder (`1@0;2@1;4@4`; see `docs/config.md`, "Ladder values"). The
-grouped builds are bit-identical to one head, so this measures only the build
-choice.
+its own ladder (`1@0;2@1;4@4`; see `docs/kernel-tuning.md`, "Ladder values").
+The grouped builds are bit-identical to one head, so this measures only the
+build choice.
 
 **Setup.** infr release at `plan26s2` (2026-12-02), AMD Windows driver, under
 `agent-lock perf`, Qwen3-8B and Qwen3-1.7B Q6_K from the HF cache, f16 KV, the

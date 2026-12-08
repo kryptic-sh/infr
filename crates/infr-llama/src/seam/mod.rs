@@ -762,11 +762,48 @@ pub(crate) fn generate_dense_cpu_mode(
     req: Option<&crate::sampling::RequestCtx>,
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
+    generate_dense_cpu_session(
+        res,
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        prompt,
+        max_new,
+        constraint,
+        req,
+        on_token,
+        &mut None,
+        prompt.len() + max_new + 1,
+    )
+}
+
+/// [`generate_dense_cpu_mode`] with a caller-held [`SeamKv`], the CPU twin of
+/// [`generate_dense_vulkan_session`]: hold `state` (and a `want_ctx` capacity every call fits)
+/// across calls and each one prefills only the suffix that differs from the tokens the KV holds.
+/// `infr bench --ngl 0` warms a depth this way and times what follows it.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_dense_cpu_session(
+    res: &mut CpuResident,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    max_new: usize,
+    constraint: Option<&mut crate::grammar::Constraint>,
+    req: Option<&crate::sampling::RequestCtx>,
+    on_token: impl FnMut(u32),
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+) -> AResult<(Vec<u32>, GenStats)> {
     // Thin CPU wrapper over the backend-generic runner: a CpuBackend + a weight binder that maps
     // each tensor straight from the GGUF mmap (no alloc, no memcpy) — or, when `paging.dram` asks
     // for a host weight cache, registers the big ones to be read from the file on demand. Once
     // the resident holds bound weights the binder is never called.
-    let mut state = None;
     let out = {
         let bind = cpu_bind_with(
             &res.be,
@@ -785,8 +822,8 @@ pub(crate) fn generate_dense_cpu_mode(
             prompt,
             max_new,
             on_token,
-            &mut state,
-            prompt.len() + max_new + 1,
+            state,
+            want_ctx,
             constraint,
             None, // verify
             None, // verify_ids
@@ -802,7 +839,7 @@ pub(crate) fn generate_dense_cpu_mode(
     // when the generation failed after that; they are kept. One that failed earlier (a weight that
     // would not bind, a refused KV allocation) left `state` empty, so nothing is kept, and
     // `SeamModel::with_cpu` drops a resident that never got bound weights.
-    match (&res.bound, &state) {
+    match (&res.bound, &*state) {
         (None, _) => res.bound = state.as_ref().map(SeamKv::bound),
         (Some(b), Some(kv)) => debug_assert!(
             kv.shares(b),

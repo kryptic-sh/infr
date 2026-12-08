@@ -3861,31 +3861,10 @@ fn cmd_bench_cpu(
     let model = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
     let workload = workload.load(&model)?;
     let measure_tg = pg.is_none() && n_gen > 0;
-    let rep = || -> anyhow::Result<f64> {
-        Ok(if let Some((p, g)) = pg {
-            // pg: prefill p + decode g, throughput (p+g)/total
-            let s = model.bench(&workload, p, g)?;
-            (p + g) as f64 / (s.prompt_secs + s.decode_secs)
-        } else if measure_tg {
-            // tg@depth: decode at `depth` context
-            let s = model.bench(&workload, depth.max(1), n_gen)?;
-            n_gen as f64 / s.decode_secs
-        } else {
-            let s = model.bench(&workload, n_prompt, 0)?; // pp: prefill only
-            n_prompt as f64 / s.prompt_secs
-        })
-    };
-    // One untimed warmup that IS a timed rep, as llama-bench's warmup run: it builds the model's
-    // CPU resident (backend, bound weights, their caches and any paged arena) that every timed rep
-    // then reuses — each rep still builds its own spin pool — and faults in from the mapping every
-    // weight the reps read. Its decode feeds the reps' ids (the workload's feed, or under greedy
-    // sampling the same sampled tokens), so a MoE model's decode routes through the same experts;
-    // a one-token warmup left the first tg rep paying for the experts it had not touched.
-    rep()?;
-    let mut samples = Vec::with_capacity(reps);
-    for _ in 0..reps {
-        samples.push(rep()?);
-    }
+    // Each rep warms the KV to `depth` untimed and times only what follows; `bench_cpu` runs one
+    // discarded warm rep first, which builds the model's CPU resident (backend, bound weights,
+    // their caches and any paged arena) that every timed rep then reuses, as llama-bench's warmup.
+    let samples = model.bench_cpu(&workload, n_prompt, n_gen, depth, pg, reps)?;
     let label = if let Some((p, g)) = pg {
         format!("pg{p}+{g}")
     } else if measure_tg {

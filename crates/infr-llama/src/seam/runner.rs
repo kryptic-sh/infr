@@ -11218,6 +11218,76 @@ mod tests {
         })
     }
 
+    /// `infr bench --ngl 0` times its metric ON TOP of the requested depth: the timed call reuses
+    /// the `depth` rows the untimed warm left in the KV and prefills only what it measures, for a
+    /// prefill and for a `--pg` turn alike. Read from the call's own stats, not from the label:
+    /// before, the depth was never filled, so the timed call reused nothing and prefilled
+    /// from position 0.
+    #[test]
+    fn cpu_bench_times_prefill_and_pg_on_top_of_the_depth() {
+        use crate::BenchWorkload;
+        let tmp = llama_cpu_gguf("cpu-bench-depth", Q35_VOCAB);
+        let model = load_cpu(&tmp, |_| {});
+        let w = BenchWorkload::LlamaBench;
+        let (depth, n_prompt) = (5, 4);
+
+        let pp = model
+            .bench_cpu_reps(&w, n_prompt, 0, depth, None, 2)
+            .unwrap();
+        assert_eq!(pp.len(), 2);
+        for (_, s) in &pp {
+            assert_eq!(
+                s.n_cached, depth,
+                "the timed prefill did not reuse the depth warm"
+            );
+            // `n_prompt` rows are timed; the extra one is the frontier token the prompt ends on,
+            // which a prefill-only call never feeds.
+            assert_eq!(
+                s.n_prompt,
+                n_prompt + 1,
+                "the timed prefill held other rows"
+            );
+            assert_eq!(s.n_gen, 0);
+        }
+
+        let (p, g) = (3, 2);
+        let pg = model
+            .bench_cpu_reps(&w, 0, 0, depth, Some((p, g)), 2)
+            .unwrap();
+        for (_, s) in &pg {
+            assert_eq!(
+                s.n_cached, depth,
+                "the timed turn did not reuse the depth warm"
+            );
+            assert_eq!(
+                s.n_prompt, p,
+                "the timed turn prefilled other rows than its p"
+            );
+            assert_eq!(s.n_gen, g);
+        }
+
+        let tg = model.bench_cpu_reps(&w, 0, 3, depth, None, 1).unwrap();
+        assert_eq!(tg[0].1.n_cached, depth);
+        assert_eq!(tg[0].1.n_gen, 3);
+        // The 1-token suffix is the frontier the decode starts from.
+        assert_eq!(tg[0].1.n_prompt, 1);
+
+        // A text workload fills the depth from its own ids the same way.
+        let text = BenchWorkload::Text {
+            label: "text".into(),
+            ids: (0..16).map(|i| (i * 5 % Q35_VOCAB) as u32).collect(),
+        };
+        let tp = model
+            .bench_cpu_reps(&text, n_prompt, 0, depth, None, 1)
+            .unwrap();
+        assert_eq!(tp[0].1.n_cached, depth);
+        assert_eq!(tp[0].1.n_prompt, n_prompt + 1);
+
+        // No depth: nothing to reuse, and the prefill is the whole prompt.
+        let flat = model.bench_cpu_reps(&w, n_prompt, 0, 0, None, 1).unwrap();
+        assert_eq!(flat[0].1.n_cached, 0);
+    }
+
     /// A model's CPU generations share one backend and one set of bound weights: the second
     /// generation runs on the resident the first left (the slot is empty while it runs, and no
     /// new resident was opened), binds nothing, and produces exactly the first one's tokens (which

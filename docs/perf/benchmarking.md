@@ -11,6 +11,7 @@ M='unsloth/Qwen3-30B-A3B-GGUF:Q4_K_M'   # MoE perf target
 # Prefill (pp = n_prompt/time) and decode (tg = n_gen/time):
 infr bench "$M" -p 2048 -n 0 -r 3       # prefill 2048 tokens
 infr bench "$M" -p 8000 -n 0 -r 2       # prefill at depth
+infr bench "$M" -p 512 -n 0 -d 4096 -r 2  # prefill 512 on top of a 4096-token KV (-d warms, untimed; --ngl 0 too)
 infr bench "$M" -p 0 -n 64 -r 3         # decode 64 tokens
 infr bench "$M" -p 0 -n 64 -d 2048      # decode at context depth 2048 (-d warms, untimed)
 infr bench "$M" -p 0 -n 64 --workload text   # decode after real text, the model's own tokens

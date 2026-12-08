@@ -437,6 +437,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr bench --ngl 0` fills `-d` for prefill and `--pg`.** Before, only the
+  decode figure took the depth: `-p 512 -d 4096` and `--pg p,g -d D` timed the
+  prompt from an empty KV cache while the result line still said `@ dD`, so
+  every CPU `pp@d` and `pg@d` figure was a depth-0 one. Each rep now resets the
+  KV, warms it to the depth untimed and times only the prefill or turn on top of
+  it, as the GPU benches do. Two smaller shifts come with it. The CPU pp figure
+  at depth 0 now times all `n_prompt` rows: it used to time `n_prompt - 1` rows
+  (the prompt's last token is only fed by the decode that follows) and divide by
+  `n_prompt`, so it moves by about `n_prompt / (n_prompt - 1)` on the time per
+  row, and `pp2` used to time one row. The decode figure at a depth above 0
+  follows the GPU benches' `depth + 1` frontier: the first decode step attends
+  `depth + 1` rows instead of `depth` and the fed ids shift by one, which is
+  negligible at depth and identical at depth 0.
 - **The `INFR_PROF_*` reports survive a non-finite device time.** A bad
   timestamp delta fed to `infr_prof_rt::gpu_add` as NaN made every row's `gpu%`
   in the per-op device report read as a huge number and put a bare `NaN` in the

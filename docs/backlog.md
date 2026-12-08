@@ -1028,15 +1028,17 @@ map, so a `TL1` file is refused as an unsupported type).
   | tg64@d4096  |   13.1 / 13.0 |   56.4 / 59.1 |   58.5 / 60.2 |
   | tg64@d16384 |   3.72 / 3.65 |   23.8 / 23.7 |   24.8 / 24.1 |
 
-  infr's prefill at depth was **not** measured: `infr bench --ngl 0` ignores
-  `-d` for prefill (`B-BENCH-CPU-DEPTH`), so its `pp@dN` figures are depth-0
-  runs and were discarded (llama.cpp's were up 280.2 / 311.1 and fork 309.6 /
-  294.9 at pp512@d4096, up 201.1 / 197.4 and fork 202.2 / 195.4 at pp512@d16384,
-  up 100.0 / 100.8 and fork 119.8 / 126.8 at pp4@d4096, up 32.4 / 33.3 and fork
-  43.8 / 42.7 at pp4@d16384). **Fix `B-BENCH-CPU-DEPTH` first**, then take the
-  prefill-at-depth and 32768 cells. The `tg64@d32768` run was stopped after 44
-  minutes in infr's first rep (the tg arm prefills the depth as its prompt, and
-  CPU prefill at depth is unmeasured).
+  infr's prefill at depth was **not** measured in this run: the
+  `infr bench --ngl 0` of the time ignored `-d` for prefill, so its `pp@dN`
+  figures were depth-0 runs and were discarded (llama.cpp's were up 280.2 /
+  311.1 and fork 309.6 / 294.9 at pp512@d4096, up 201.1 / 197.4 and fork 202.2 /
+  195.4 at pp512@d16384, up 100.0 / 100.8 and fork 119.8 / 126.8 at pp4@d4096,
+  up 32.4 / 33.3 and fork 43.8 / 42.7 at pp4@d16384). The CPU bench now fills
+  `-d` for prefill and `--pg`, so the prefill-at-depth and 32768 cells can be
+  taken; any CPU `pp@dN` or `pg@dN` figure recorded before that change was taken
+  at depth 0. The `tg64@d32768` run was stopped after 44 minutes in infr's first
+  rep (the old tg arm prefilled the depth as its timed prompt; it now warms the
+  depth untimed, once per rep).
 
 - **`PTQ1_0` (plan 28 S4, 2026-12-06) has a scalar kernel only:**
   `vec_dot_ptq1_0_batch` (the `Q8x32` activation, as the fork pairs it with
@@ -3310,19 +3312,6 @@ Linux laptop each time. Fix: print the line only for a file that exists, or
 watch the crate directory. Running a built test binary directly
 (`target/release/build/infr-llama/<hash>/out/<test>-<hash>`, from the
 `Executable` lines of `cargo test --no-run`) avoids the rebuild meanwhile.
-
-### B-BENCH-CPU-DEPTH — `infr bench --ngl 0` ignores `-d` for pp and `--pg` (2026-12-01)
-
-**Kind:** defect, not fixed (found while measuring the bench workloads, not this
-change's to fix). `cmd_bench_cpu` (`crates/infr-cli/src/main.rs`) calls
-`SeamModel::bench` with `n_prompt` alone for prefill and with `p` alone for
-`--pg`, so no depth is filled, while the result line still says `@ dD`: on
-Qwen3-1.7B, `--ngl 0 -p 512 -d 1000000 --workload text` reported a pp512 at
-d1000000 from a 52715-token text. Only the tg arm takes the depth (as its
-prompt, `depth.max(1)`). Fix: warm the depth untimed and time the suffix, as
-`bench_vulkan`'s `one_rep` does (the CPU resident would need a held KV across
-the two calls, which `generate_dense_cpu_mode` does not keep today), with a test
-that a pp at depth times only the suffix.
 
 ### B-BENCH-FED-DECODE-CHAIN — the `llama-bench` workload decodes unchained on a GPU (2026-12-01)
 

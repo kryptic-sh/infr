@@ -442,7 +442,7 @@ configuration reference), [`docs/metal.md`](docs/metal.md) and
   **[MLX LM](https://github.com/ml-explore/mlx-lm)** (MIT) — reference for MLX
   quantized model formats.
 - **[ExLlamaV3](https://github.com/turboderp-org/exllamav3)** (MIT) — reference
-  for the EXL3 quantization format.
+  for the EXL3 quantization format; its logits are the oracle for EXL3 models.
 - **[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)**
   (MIT) — reference for FLUX GGUF layouts.
 

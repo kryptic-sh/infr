@@ -2,13 +2,13 @@
 
 **Status:** S1 done (unquantised safetensors directories for `qwen3`); S2a done
 (`qwen2`, and `infr pull` for directories); S2b done (tensor transforms,
-`lfm3`); S0, S2c–S2g and S3–S7 not started. S7 (EXL3) is lifted ahead of the
-rest: priority queue item 7, after the rope and correctness items and `B108`
-(owner, 2026-12-06 and 2026-12-07); it needs only S1's container. This widens
-`B-SAFETENSORS-EXL3` (owner, 2026-11-26: safetensors first, EXL3 after, and a
-plan plus a dependency policy before either) to the other formats models now
-ship in (owner, 2026-12-06: "we will need to add support for other formats as
-well"). Backlog entry `B-MODEL-FORMATS`.
+`lfm3`); S7a done (the EXL3 oracle); S0, S2c–S2g, S3–S6 and S7b–S7f not started.
+S7 (EXL3) is lifted ahead of the rest: priority queue item 7, after the rope and
+correctness items and `B108` (owner, 2026-12-06 and 2026-12-07); it needs only
+S1's container. This widens `B-SAFETENSORS-EXL3` (owner, 2026-11-26: safetensors
+first, EXL3 after, and a plan plus a dependency policy before either) to the
+other formats models now ship in (owner, 2026-12-06: "we will need to add
+support for other formats as well"). Backlog entry `B-MODEL-FORMATS`.
 
 ## Why
 
@@ -241,13 +241,39 @@ lands.
 8. **S7: EXL3** (built ahead of S2c–S6; see the status), against ExLlamaV3,
    reviewing the contributor's fork work (`exl3_dot.comp`, `exl3_hadamard.comp`)
    rather than starting over. In sub-slices, each landing on its own:
-   - **S7a, the oracle.** Clone `ref/exllamav3`
-     (https://github.com/turboderp-org/exllamav3, MIT, checked 2026-12-07; add
-     it to the README's Acknowledgments) and run it as the reference on the RX
-     9060 XT box in the order "Decisions owed" gives (Windows ROCm, then WSL or
-     Linux). The output is a script under `ref/` that dumps a small official
-     EXL3 model's last-row logits for a given prompt, as llama.cpp's
-     `llama-debug --save-logits` does for GGUF, and one checked dump.
+   - **S7a, the oracle. Done 2026-12-08.** `ref/exllamav3` is cloned (MIT,
+     checked 2026-12-07; in the README's Acknowledgments), and ExLlamaV3 1.7.1
+     runs as the reference from `ref/.venv-exl3` on CUDA, on the MX550 laptop
+     (Turing, 2 GiB). The recipe and pinned versions are in `docs/plan.md`,
+     "Reference implementations". `scripts/exl3_dump_logits.py` dumps an EXL3
+     model's last-row logits for a prompt, as llama.cpp's
+     `llama-debug --save-logits` does for GGUF, with a provenance JSON. The dump
+     is not tracked: regenerate it and check it against what is recorded here.
+     - Model: `turboderp/Qwen3-0.6B-exl3`, branch `3.0bpw`, hub commit
+       `d46a12a64d5a0a9a546d862855c8f390b16b7436`; `model.safetensors` sha256
+       `9c0159c61063a9a2fa632f7e028eb0f1ce6fa75606859fe5d7f6bb773a56a730` (about
+       595 MB; a `qwen3`, which the S1 container already reads).
+     - Runtime: ExLlamaV3 wheel sha256
+       `675c3ec31657bffc8f4c7bb90cd53181c9c945d0570788844adea713de297de3`, torch
+       2.10.0+cu128, no KV cache (`attn_mode` `flash_attn_nc`).
+     - Prompt: `The capital of France is`, no BOS, token ids
+       `[785, 6722, 315, 9625, 374]`.
+     - Dump: 151936 f32 logits (the config's `vocab_size`), all finite, top-5
+       ` Paris` (16.19), ` the`, ` `, ` in`, ` located`. `.bin` sha256
+       `3e5846a4c3c50167c97b5eb8b6afc66e5b747dbc925c7466ba51d250ff0f66e7`;
+       `-tokens.bin` sha256
+       `5d2eb20a2c858ea86a32b984887767141c5b02b7530bdcc42b0fa31d31cee0d0`.
+     - Determinism: those hashes are from the MX550 (compute capability 7.5,
+       driver 620.85.02, CUDA 12.8). Two runs there were bit-identical, and a
+       rebuilt environment reproduced the same hash. ExLlamaV3's
+       `doc/env_vars.md` (section `EXL3_MOE_FUSED_DET`, which defaults to the
+       deterministic path) names MoE prefill (float atomics) as the only source
+       of run-to-run nondeterminism on the GPU prefill path, and this model is
+       dense. The same file names specific kernels as bit-identical across GPU
+       architectures (the Qwen3.8 gated-residual mix, section
+       `EXL3_GR_MIX_TILED`), but says nothing for this model as a whole, so a
+       dump from another GPU may differ in the last bits and is compared within
+       the tolerance, never by hash.
    - **S7b, reading the format.** The quantization config in `config.json` and
      the per-tensor EXL3 layout (the trellis codes, the Hadamard sign vectors,
      the codebook parameters), parsed strictly on the S1 container: an unknown
@@ -259,7 +285,15 @@ lands.
      rotation through `Op::Hadamard`, then the trellis decode and dot), and the
      S7a model's logits scored against the oracle's dump with
      `llama_cpp_last_row_against_the_reference`'s method. This is the CPU
-     reference every GPU path is then held to.
+     reference every GPU path is then held to. The test reads the dump from the
+     path in `INFR_EXL3_DUMP` (`<stem>.bin`, with `<stem>-tokens.bin` beside it,
+     as `INFR_LLAMA_DUMP` does) and the model directory from
+     `INFR_EXL3_DUMP_MODEL` (as `INFR_LLAMA_DUMP_MODEL` names the GGUF); both
+     are added to `NOT_MIGRATED` and the env-read guard's `FIXTURE_KEYS` with
+     the test, not before. It skips with a clear message when either is absent,
+     like the other model-backed tests, and the message names the files and says
+     that another machine regenerates the dump on a CUDA or Linux-ROCm host with
+     `scripts/exl3_dump_logits.py`.
    - **S7d, Vulkan.** Review the contributor's `exl3_dot.comp` and
      `exl3_hadamard.comp` against S7c, port what holds, and add tolerance rows
      for the S7a model on every device we have. Kernel shapes are tuning
@@ -285,17 +319,10 @@ it as done (owner, 2026-12-06).
   `unsafe`, and licences (`deny.toml`). The plan assumes no new crate for
   safetensors, since its header is JSON and `serde_json` is already here.
 - **Python references:** decided (owner, 2026-12-06): transformers and MLX run
-  as oracles from `ref/.venv`. ExLlamaV3 needs CUDA or ROCm; S7 first tries its
-  ROCm build natively on Windows with AMD's Windows ROCm PyTorch wheels (owner,
-  2026-12-06), checked with a small official EXL3 model, then WSL or the Linux
-  RX 9060 XT box, or it stays source-only (see `docs/plan.md`, "Reference
-  implementations").
-- **Where S7's test models come from.** Our sources rule lists the model's own
-  publisher, `ggml-org`, `unsloth`, `lmstudio-community` and `mlx-community`.
-  None of the listed sources publishes EXL3: a Hugging Face search for "exl3" on
-  2026-12-07 found no model from any of them, and 88 from the format's author,
-  `turboderp`. S7a needs the owner to allow one source for them: `turboderp`'s
-  own quants (the format author, safetensors only, no code from the repo run) is
-  the obvious candidate.
+  as oracles from `ref/.venv`; ExLlamaV3 has `ref/.venv-exl3`. It needs CUDA or
+  ROCm, and upstream does not support ROCm on Windows, so the Windows ROCm route
+  is closed. The oracle runs on CUDA (the MX550 laptop, done in S7a) or on Linux
+  ROCm (the RX 9060 XT box) if a second device is wanted (see `docs/plan.md`,
+  "Reference implementations").
 - **Order:** S3 (FP8) is what Qwen3.8's official FP8 releases need, and S5 is
   what the Bonsai Image packs need; both can come before S2's later archs.

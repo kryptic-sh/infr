@@ -419,15 +419,46 @@ Treat these checkouts as the source of truth over any summary in these docs.
   diffusers 0.43.0, safetensors 0.8.0, accelerate 1.16.0, mlx / mlx-cpu 0.32.5
   (CPU device). Run its scripts with `python -I`, and record the versions beside
   any result taken from it.
-- **ExLlamaV3 as an oracle** needs a GPU build: CUDA, or ROCm through upstream's
-  own HIP support (`setup.py`, `exllamav3_ext/rocm/`). ExLlamaV3 builds on
-  Windows. PyTorch's own index serves ROCm wheels for Linux only, but AMD
-  publishes Windows ROCm PyTorch wheels (`repo.radeon.com/rocm/windows/`; ROCm
-  7.2.1 ships `torch-2.9.1+rocm7.2.1` for Python 3.12 only), so the first try is
-  a native build on the RX 7900 XTX in its own Python 3.12 environment. Whether
-  upstream's Windows and HIP build paths work together is unverified. The
-  fallbacks are WSL with ROCm, launched from the host under `gatr`, and the
-  Linux RX 9060 XT box. Until then it is source-only here (plan 31 S7).
+- **ExLlamaV3 as an oracle** needs a GPU build: CUDA (Turing, `sm_75`, and
+  newer, Linux and Windows) or ROCm (Linux only). Upstream does not support ROCm
+  on Windows, so the oracle runs on an NVIDIA card (checked on the MX550 laptop,
+  2 GiB, Linux) or on Linux with ROCm (the RX 9060 XT box). It has its own
+  environment, **`ref/.venv-exl3`**, apart from the CPU-only `ref/.venv` above:
+  it pins torch to the CUDA build its wheel was made for. Recipe, as run on
+  2026-12-08 (Python 3.14.10; installed from PyPI, PyTorch's index and
+  ExLlamaV3's own GitHub release, never from `ref/exllamav3`'s source):
+  `python -m venv ref/.venv-exl3`;
+  `ref/.venv-exl3/bin/python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cu128`;
+  download the release wheel
+  `exllamav3-1.7.1+cu128.torch2.10.0-cp314-cp314-linux_x86_64.whl` from
+  `https://github.com/turboderp-org/exllamav3/releases/download/v1.7.1/`, check
+  its `sha256sum` against
+  `675c3ec31657bffc8f4c7bb90cd53181c9c945d0570788844adea713de297de3`, and
+  `pip install` that file. Where those came from: the wheel name and the sha256
+  are the release asset's `digest` field in GitHub's API
+  (`gh api repos/turboderp-org/exllamav3/releases/tags/v1.7.1`), and the
+  downloaded file hashed to the same value; the tag `v1.7.1` is commit
+  `0ae901ba08387d3b5d4237af0bd2d798ad75d22c` per
+  `git ls-remote https://github.com/turboderp-org/exllamav3 refs/tags/v1.7.1`.
+  Only torch and the wheel are pinned; the wheel's own dependencies resolved
+  unpinned from PyPI. `pip freeze` of the result (NVIDIA CUDA libraries omitted,
+  torch's own): annotated-types 0.8.0, anyio 4.16.0, click 8.5.1, cuda-bindings
+  12.9.4, cuda-pathfinder 1.6.0, exllamav3 1.7.1+cu128.torch2.10.0, filelock
+  4.2.4, fsspec 2026.9.0, h11 0.16.0, hf-xet 1.8.0, httpcore2 2.18.1, httpx2
+  2.18.1, huggingface_hub 2.6.0, idna 3.21, Jinja2 3.1.6, llguidance 1.9.1,
+  marisa-trie 1.4.2, markdown-it-py 4.3.0, MarkupSafe 3.0.3, mdurl 0.1.2, mpmath
+  1.3.0, networkx 3.7, ninja 1.13.2, numpy 2.5.5, packaging 26.4, pillow 13.0.0,
+  pydantic 2.14.4, pydantic_core 2.50.5, Pygments 2.21.0, PyYAML 6.0.4, rich
+  15.0.0, safetensors 0.8.0, setuptools 78.1.0, sympy 1.14.0, tokenizers 0.23.3,
+  torch 2.10.0+cu128, tqdm 4.70.1, triton 3.6.0, truststore 0.10.5,
+  typing-inspection 0.4.5, typing_extensions 4.16.0. Driver 620.85.02 serves
+  CUDA 12.8. Another Python version or a ROCm wheel needs the matching release
+  asset (`+rocm10.0.torch2.13.0` for Linux ROCm) and a torch to match.
+  `scripts/exl3_dump_logits.py` is the oracle: run it with `python -I` under
+  `gatr job`, one GPU job at a time. It writes `<stem>.bin` (last-row f32
+  logits), `<stem>-tokens.bin` (u32 ids) and `<stem>.json` (provenance), the
+  files `llama_cpp_last_row_against_the_reference` reads. Dumps are not tracked;
+  plan 31 S7a records what is needed to regenerate and check one.
 - **`~/Projects/mxaddict/llama.cpp-dg`** (a path on the author's machine) — the
   DiffusionGemma fork, which never merged upstream. Its `llama-diffusion-cli` is
   the oracle for `arch=diffusion-gemma`, resolved via

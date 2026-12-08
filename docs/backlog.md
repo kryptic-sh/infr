@@ -101,11 +101,6 @@ or overrule.
 - **Stuck-grammar status codes.** Picked: keep what shipped in `c7a2b623` — 500
   when a grammar gets stuck mid-generation, 400 at compile for a schema that
   accepts nothing, `finish_reason: "length"` when the token budget runs out.
-- **EXL3 test models.** Picked: allow turboderp's own Hugging Face repos as a
-  model source for EXL3 only, since turboderp wrote the format and none of the
-  approved sources publish EXL3 quants (plan 31's "Decisions owed"). The
-  AGENTS.md source list gains that one exception in the S7a slice. Unblocks plan
-  31 S7a onward.
 - **Mesa `fma` report — declined (owner, 2026-12-08).** RADV 26.3.1 runs GLSL
   `fma()` unfused when its product has another use (spec-allowed; NIR's
   `ffma_weak` split in `nir_opt_algebraic.py`, then `~fadd(fneg(a), a) → 0`).
@@ -5817,7 +5812,9 @@ guessed):
   exist). The contributor's fork has work on it (`exl3_dot.comp`,
   `exl3_hadamard.comp`, a branch `exl3-phase0-perplexity`), none of it reviewed
   here. Its reference has to be ExLlamaV3 itself, since llama.cpp does not read
-  the format, and under the accuracy rule that comparison is designed first.
+  the format, so the comparison is against ExLlamaV3's own logits (plan 31 S7a
+  built that oracle). What is left: reviewing the fork's work and the rest of
+  plan 31's S7.
 - **Loading models from safetensors is wanted** ("a given"), but not as an
   ad-hoc addition: it needs a plan under `docs/plan/` first. What the plan has
   to settle: which sources (a Hugging Face model directory with `config.json`

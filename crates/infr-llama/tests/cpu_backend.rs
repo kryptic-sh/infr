@@ -2914,11 +2914,11 @@ fn unified_qwen35_session_no_rewind() {
     );
 }
 
-// ─── MTP (multi-token prediction) speculative decoding — Phase 1 (issue #33) ────────────────
+// ─── MTP (multi-token prediction) speculative decoding (issue #33) ──────────────────────────
 //
-// See docs/models/mtp.md. Phase 1 only parses `{arch}.nextn_predict_layers` into `Config` (splitting the
-// GGUF's `block_count` into trunk + head) and loads/shape-checks the head's own tensors — no MTP
-// forward yet, so these tests validate LOADING + the `h`-tap primitive Phase 2 needs, not drafting.
+// See docs/models/mtp.md. These tests cover how `Config` parses `{arch}.nextn_predict_layers` into `Config` (splitting the
+// GGUF's `block_count` into trunk + head), how the head's own tensors load and shape-check, and the
+// `h`-tap primitive the head needs — LOADING, not drafting.
 
 fn qwen35_4b_mtp() -> Option<PathBuf> {
     find_gguf("unsloth--Qwen3.5-4B-MTP-GGUF", "Qwen3.5-4B-UD-Q4_K_XL.gguf")
@@ -3007,7 +3007,7 @@ fn qwen35_trunk_unaffected() {
     );
 }
 
-/// The h-tap (`SeamModel::prefill_logits_and_h_cpu`, issue #33's Phase 2 primitive): the captured
+/// The h-tap (`SeamModel::prefill_logits_and_h_cpu`, issue #33's primitive for the head): the captured
 /// `h` row must be EXACTLY the lm_head's input for the SAME forward's logits row — i.e.
 /// `lm_head(h) == logits` for qwen35 (a plain tied/untied GEMV, no softcap — `Config::final_softcap`
 /// is 0 for every qwen35 model, unlike gemma). Host-recomputes the GEMV from the same dequantized
@@ -3084,13 +3084,13 @@ fn h_tap_matches_lm_head() {
     );
 }
 
-// ─── MTP Phase 2: the head forward + the draft loop (issue #33) ─────────────────────────────
+// ─── MTP: the head forward + the draft loop (issue #33) ─────────────────────────────────────
 //
-// See docs/models/mtp.md. Phase 2 builds the head's own 1-layer forward + the catch_up/draft driver
+// See docs/models/mtp.md. The head has its own 1-layer forward + the catch_up/draft driver
 // primitives (`crate::mtp`) — these tests drive the ACTUAL 4B MTP GGUF's head, not just load it.
 
 /// Prime a fresh [`infr_llama::mtp::MtpHeadSession`] over `prompt_tokens`: prefill the TRUNK on the
-/// CPU backend (capturing `h` for every prompt row via the Phase-1 VERIFY tap), then `catch_up` the
+/// CPU backend (capturing `h` for every prompt row via the VERIFY h-tap), then `catch_up` the
 /// head over the whole prompt in one call. Returns the session plus `(last_token, pending_h)` —
 /// `draft`'s starting point (`docs/models/mtp.md`'s `process()`/`pending_h` handoff).
 fn prime_head<'a>(
@@ -3418,13 +3418,13 @@ fn mtp_head_trunk_acceptance_rate() {
     );
 }
 
-// ─── MTP Phase 3: the self-speculative generation loop (issue #33) ──────────────────────────────
+// ─── MTP: the self-speculative generation loop (issue #33) ──────────────────────────────────────
 //
-// See docs/models/mtp.md. Phase 3 wires the head into a full generation loop (`crate::mtp::
+// See docs/models/mtp.md. The generation loop wires the head into a full generation loop (`crate::mtp::
 // generate_mtp_spec_vulkan`) on the production Vulkan seam — these tests drive THAT loop, not the
-// head primitives directly (Phase 2's tests above already cover those in isolation).
+// head primitives directly (the head tests above already cover those in isolation).
 
-/// **The Phase 3 hard bar**: self-speculative MTP decoding must be output-IDENTICAL to plain
+/// **The hard bar**: self-speculative MTP decoding must be output-IDENTICAL to plain
 /// target-only greedy decoding on the SAME (real, production) Vulkan seam — the spec ≡
 /// target-greedy invariant `docs/models/mtp.md`'s own oracle run holds ("byte-identical output"). No
 /// tolerance, no golden hash — a real string equality on a real generation. If this fails, the
@@ -4727,10 +4727,10 @@ fn gemma4_12b() -> Option<PathBuf> {
 
 // ─── DiffusionGemma (block text-diffusion MoE on a Gemma-4 backbone) ───────────────
 //
-// Phase 1 scope only: Config + weight loading + a CAUSAL PROMPT PREFILL through the unified
-// runner (dual FFN — dense GeGLU ∥ 128-expert MoE with a fused gate_up_exps + per-expert down
-// scale, encoder-scalar per-layer output, heterogeneous per-layer attn dims). No canvas/denoise —
-// see docs/models/diffusion-gemma.md. 26B-A4B Q4_K_M is large (16 GB); a CPU prefill of ~16 tokens takes
+// Config + weight loading + a CAUSAL PROMPT PREFILL through the unified runner (dual FFN —
+// dense GeGLU ∥ 128-expert MoE with a fused gate_up_exps + per-expert down scale,
+// encoder-scalar per-layer output, heterogeneous per-layer attn dims), then the canvas denoise
+// tests further down — see docs/models/diffusion-gemma.md. 26B-A4B Q4_K_M is large (16 GB); a CPU prefill of ~16 tokens takes
 // on the order of a minute.
 
 fn diffusion_gemma_model() -> Option<PathBuf> {

@@ -10185,8 +10185,7 @@ dequant.
 
 ### B97 — docs still to condense or restructure (2026-11-08, updated 2026-12-08)
 
-**Tag:** docs · **Blocked on:** the YaRN and native-math branches landing (first
-item only)
+**Tag:** docs · **Blocked on:** the YaRN and native-math branches landing
 
 The 2026-12-08 restructure grouped the docs into `models/`, `backends/`,
 `internals/`, `perf/` and `testing/`, split the old plan doc into
@@ -10195,10 +10194,6 @@ in `backends/igpu.md` and `testing/synthetic-models.md`. Still open:
 
 - **Split `docs/testing/gpu-tolerance.md`.** Deferred until the YaRN and
   native-math branches land, since both edit it.
-- **`docs/models/mtp.md`.** MTP is parked and the Phase 1-3 build plan is
-  history, but code comments in `crates/infr-llama/src/mtp/` and
-  `crates/infr-cli/src/main.rs` cite "mtp.md Phase 1/2/3" by name. Condensing it
-  means rewording those comments in the same change.
 
 ### B98 — the codebase audit's four deferred findings (2026-07-21, moved 2026-11-10)
 
@@ -11572,6 +11567,38 @@ reading `mtp/`:
   (harmless today: the state is a local dropped on the error).
 - Not read: `build_mtp_graph`, `build_mtp_draft_chain_graph`,
   `upload_mtp_head_bufs`, `load_mtp_head`.
+
+### B-MTP-UNPARK — what it takes to turn MTP back on (2026-12-08)
+
+`mtp_enabled()` in `crates/infr-llama/src/mtp/mod.rs` returns `false`, so
+`INFR_MTP=1` is ignored and the `Qwen3.5-*-MTP` files run the ordinary decode
+path. The cause and the design are in
+[`models/mtp.md`](models/mtp.md#mtp-is-parked-2026-07-31); this entry is the way
+back. B151 holds the first bugs a re-enable hits (the dropped `RequestCtx`, the
+unmatched sampling and RNG order), and B-MTP-UNPARK is the gate in front of
+them.
+
+- **Blocked on:** `mtp_spec_matches_target_only_greedy` in
+  `crates/infr-llama/tests/cpu_backend.rs`, which is `#[ignore]`d and
+  deliberately not weakened. The int8-activation decode kernels carry per-token
+  rounding noise, and the verify batch and the decode chain it must match run at
+  different positions and KV state, so a close-margin greedy argmax flips. It is
+  not a bit-identity bug (`mmv_row1_bit_identical` passes) and not an accuracy
+  cliff (all 13 `gpu_seam_matches_cpu_*` pass).
+- **Option 1, an accuracy mitigation (the one named so far):** re-verify in f32
+  when the top-2 logit margin is tight. mtp.md says this, not faster kernels, is
+  what re-enabling needs.
+- **Option 2, change the contract:** accept that MTP is no longer
+  token-identical to plain greedy and drop the identity test. mtp.md's stance is
+  against it: the assertion is correct and stays, and the guarantee is what made
+  MTP a pure speedup rather than a quality trade.
+- **Also before unparking:** the MoE verify tier mismatch under
+  `mmv_mw.moe_float` (the "MTP verify on a MoE model" bullet of
+  B-DECISIONS-2026-11-26 says "resolve before MTP is un-parked for MoE models"),
+  the persistent-session conflict (a second `VulkanBackend`) with `mtp_vk`
+  (`generate_constrained`), and the `RequestCtx` gap in B151.
+- **Not measured:** the speed MTP would give after either option. mtp.md's only
+  figures are the llama.cpp oracle's and the parked rationale's.
 
 ### B152 — smaller findings from the 2026-11-12 CPU and seam reads (2026-11-12)
 

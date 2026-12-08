@@ -9,7 +9,7 @@ use super::{
     generate_mtp_spec_core, BindWeightFn, MtpHeadSession, MtpHeadWeights, MtpTiming, DEFAULT_N_MAX,
 };
 
-/// The MTP self-speculative generation loop (issue #33, Phase 3 — see `docs/models/mtp.md`'s driver
+/// The MTP self-speculative generation loop (issue #33 — see `docs/models/mtp.md`'s driver
 /// section and `crate::seam::model::SeamModel::generate_metal_spec`, whose two-model draft/verify/
 /// commit shape this mirrors for a SINGLE self-speculating trunk on the Vulkan production
 /// backend). **Greedy only** (temp 0) — the commit/accept invariant below only holds at temp 0;
@@ -29,7 +29,7 @@ use super::{
 /// 1. **Prime** (once): a single batched VERIFY forward over the WHOLE prompt captures `h` for
 ///    EVERY prompt row in one shot (no chunked-prefill h gap for the prompt sizes this phase
 ///    validates — a genuinely huge prompt would need the lazy-priming fallback `docs/models/mtp.md`
-///    sanctions instead: "MTP attention over a partial-history KV degrades gracefully"). `catch_up`
+///    sanctions instead: MTP attention over a partial-history KV degrades gracefully). `catch_up`
 ///    primes the head over the whole prompt — mirrors `mtp_head_forward_finite`'s `prime_head` test
 ///    helper exactly (`shifted_h[0]` zero, `pending_h` = the last row).
 /// 2. **Cycle**: `draft` up to `n_max` tokens off `(id_last, pending_h)`; one batched VERIFY over
@@ -68,7 +68,7 @@ use super::{
 ///
 /// ## Perf instrumentation (`INFR_PROF_STAGES=1`)
 /// Prints one line per cycle (`drafted`/`accepted` counts, `draft`/`verify`/`catchup` wall time,
-/// and the `build`/`exec` split `MtpHeadSession` accumulates internally — Phase 2's doc already
+/// and the `build`/`exec` split `MtpHeadSession` accumulates internally — `MtpHeadSession::forward`'s doc
 /// flags the head graph as rebuilding + recompiling from scratch every `forward` call, since
 /// `Op::Attention::kv_len`/`Op::WriteKv::pos` are baked into the graph rather than bound inputs;
 /// this is the number that quantifies that cost) plus a final aggregate-`alpha` summary. Phase 4

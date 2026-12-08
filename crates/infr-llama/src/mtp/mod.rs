@@ -1,15 +1,13 @@
 //! MTP (multi-token prediction) head weights + forward for qwen35 (issue #33 — see `docs/models/mtp.md`).
 //!
-//! Phase 1 scope: locate + shape-check the tensors the head's 1-layer graph needs (`load_mtp_head`
-//! below) — no ops, no forward.
-//!
-//! Phase 2 scope (this module's second half): the head's 1-layer forward as its own backend-generic
+//! The first half locates + shape-checks the tensors the head's 1-layer graph needs
+//! (`load_mtp_head` below). The second half holds the head's 1-layer forward as its own backend-generic
 //! `Graph` (`build_mtp_graph`, ported op-for-op from `seam.rs`'s qwen35 full-attention-layer
 //! emission — see that function's doc for the exact line citations) plus the two engine-level driver
 //! primitives `docs/models/mtp.md` specifies (`catch_up`/`draft`, porting `common/speculative.cpp`'s
-//! `common_speculative_impl_draft_mtp`). NO target-loop integration yet (Phase 3) — `MtpHeadSession`
-//! is a standalone session over the head's OWN 1-layer KV, driven by tokens/h-rows the CALLER
-//! supplies (from the trunk's `h_out` tap — Phase 1).
+//! `common_speculative_impl_draft_mtp`). `MtpHeadSession` is a session over the head's OWN
+//! 1-layer KV, driven by tokens/h-rows the CALLER supplies (from the trunk's `h_out` tap); the
+//! generation loop that drives it is further down.
 //!
 //! The head layer sits at GGUF index `blk.{n_layer}` (`Config::n_layer` is already the TRUNK
 //! count — see `Config::n_layer_nextn`'s doc), one index past the trunk's last layer, and carries
@@ -27,7 +25,7 @@ mod backends;
 pub use backends::*;
 
 /// One resolved-and-shape-checked tensor: its GGUF metadata (name/shape/dtype/offset), kept around
-/// so Phase 2's `wload` can re-derive the bytes from `.name` without this module re-reading the
+/// so the head's `wload` can re-derive the bytes from `.name` without this module re-reading the
 /// file or holding a second copy of the mmap slice.
 pub type MtpTensor = TensorInfo;
 
@@ -173,7 +171,7 @@ fn optional(g: &Gguf, name: &str, want: &[usize]) -> Result<Option<MtpTensor>> {
 }
 
 /// Locate + shape-check the qwen35 MTP head's tensors (see the module doc). Requires
-/// `cfg.n_layer_nextn == 1` (Phase 1's only supported case — `Config::from_gguf` already rejects
+/// `cfg.n_layer_nextn == 1` (the only supported case — `Config::from_gguf` already rejects
 /// anything else) and `cfg.qwen35`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
@@ -221,7 +219,7 @@ pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
     })
 }
 
-// ─── Phase 2: the head forward + the draft primitives (issue #33 — see `docs/models/mtp.md`) ──────────
+// ─── The head forward + the draft primitives (issue #33 — see `docs/models/mtp.md`) ───────────────────
 
 /// A weight binder in the shape `seam.rs`'s (module-private) `BindWeight` uses: turns a
 /// native-dtype GGUF tensor into a backend buffer + the effective dtype it now holds. Named here
@@ -482,8 +480,7 @@ fn build_mtp_graph(
 
     let mut g = Graph::new();
     let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
-    let f16d = |n: usize| TensorDesc::new(vec![n], DType::F16); // KV dtype: fixed f16 (see this
-                                                                // fn's doc on the Phase-3 TODO)
+    let f16d = |n: usize| TensorDesc::new(vec![n], DType::F16); // KV dtype: fixed f16 (the head's KV buffers are f16)
     let i32d = |n: usize| TensorDesc::new(vec![n], DType::I32);
 
     let e_raw = g.input(f32d(rows * ne));
@@ -1358,7 +1355,7 @@ fn build_mtp_draft_chain_graph(
 /// `docs/models/mtp.md`'s IR), and both change on essentially every `catch_up`/`draft` call (`draft`
 /// advances `kv_len` by one every step). A shape-keyed cache would almost always miss, so
 /// `forward` rebuilds + recompiles a fresh graph every call instead — exactly the trunk's default
-/// per-token rebuild path for callers that don't opt into `decode_replay`. Phase 3 can revisit if
+/// per-token rebuild path for callers that don't opt into `decode_replay`. A bound-input design can revisit if
 /// head-forward dispatch overhead matters on the hot serving path (e.g. a `kv_len`/`pos` INPUT
 /// binding instead of an inline constant, mirroring `Capabilities::decode_replay`).
 pub struct MtpHeadSession<'a> {
@@ -1385,7 +1382,7 @@ pub struct MtpHeadSession<'a> {
     /// The embedding table's effective dtype as uploaded (mirrors `wspecs`'s per-weight dtype) —
     /// meaningless when `embed_buf` is `None`.
     embed_dtype: DType,
-    /// Phase 3 perf instrumentation (issue #33, `INFR_PROF_STAGES=1` — see
+    /// Perf instrumentation (issue #33, `INFR_PROF_STAGES=1` — see
     /// `generate_mtp_spec_vulkan`'s doc on the per-call rebuild cost this is meant to quantify):
     /// cumulative seconds spent building+compiling a fresh [`Graph`] per [`forward`](Self::forward)
     /// call vs executing it, reset by [`take_timing`](Self::take_timing).
@@ -2066,7 +2063,7 @@ fn top1_softmax(logits: &[f32]) -> (u32, f32) {
     (amax as u32, 1.0 / z)
 }
 
-// ─── Phase 3: the MTP self-speculative generation loop + run/serve wiring (issue #33) ───────────
+// ─── The MTP self-speculative generation loop + run/serve wiring (issue #33) ───────────────────
 
 /// llama.cpp's oracle run used `--spec-draft-n-max 6` (`docs/models/mtp.md`) — the max candidates drafted
 /// per cycle before a batched verify.

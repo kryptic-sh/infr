@@ -63,10 +63,9 @@ impl DenseSeamChat {
         }
     }
 
-    /// MTP mode is opt-in (`INFR_MTP=1`) and Vulkan-only this phase (the invariant test + the
-    /// oracle comparison in `docs/models/mtp.md` are both pinned on Vulkan — CPU/Metal MTP is
-    /// unimplemented, not merely untested; `DenseSeamChat` IS always Vulkan, so no backend gate
-    /// is needed here beyond the GGUF check). Memoized after the first call (`mtp_checked`) so a
+    /// MTP mode is opt-in (`INFR_MTP=1`) and, in this session, runs on Vulkan (`DenseSeamChat` IS always
+    /// Vulkan, so no backend gate is needed here beyond the GGUF check; the CPU and Metal sessions
+    /// have their own gates, see `docs/models/mtp.md`). Memoized after the first call (`mtp_checked`) so a
     /// non-MTP GGUF doesn't re-parse its `Config` every turn.
     fn wants_mtp(&mut self) -> Result<bool> {
         if self.mtp_head.is_some() {

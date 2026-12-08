@@ -11,11 +11,13 @@ families). llama.cpp reports ~1.5-2× generation speedup.
 > **Status: PARKED — built, then disabled.** `mtp_enabled()` in
 > `crates/infr-llama/src/mtp/mod.rs` returns `false`, so `INFR_MTP=1` is ignored
 > with a warning; why is in [MTP is parked](#mtp-is-parked-2026-07-31). The
-> single-head path itself was wired for CPU + Vulkan
-> (`crates/infr-llama/src/mtp/`, `chat/{cpu,vulkan}.rs`), with temp-aware
-> stochastic spec-accept, token-identical to the target-only greedy path. Tests:
-> `mtp_*` in `crates/infr-llama/tests/cpu_backend.rs`. The Phase 1–3 build plan
-> below is kept as the design record (history, not a TODO).
+> single-head path is wired for CPU, Vulkan and Metal
+> (`crates/infr-llama/src/mtp/`, `chat/{cpu,metal,vulkan}.rs`), with temp-aware
+> stochastic spec-accept. On CPU and Vulkan it was token-identical to the
+> target-only greedy path before it was parked; Metal has the path, but its
+> identity was not recorded. Tests: `mtp_*` in
+> `crates/infr-llama/tests/cpu_backend.rs`. How the Metal path measured is in
+> [`backends/metal.md`](../backends/metal.md#mtp-multi-token-prediction-infr_mtp1).
 
 ## The head, exactly (qwen35: ONE MTP layer, `n_layer_nextn = 1`)
 
@@ -64,36 +66,85 @@ Two hooks around the ordinary target decode:
    `--spec-draft-n-max 6`).
 
 Verification is the ordinary spec verify (one batched target forward over the
-draft, longest accepted prefix) — infr already has this (`spec_accept`, the
-multi-row verify path). The next `process()` call over the verify batch
-naturally re-syncs the MTP KV to whatever was accepted (draft-region KV rows are
-simply overwritten at the same positions).
+draft, longest accepted prefix): `spec_accept`, on the multi-row verify path.
+The next `process()` call over the verify batch naturally re-syncs the MTP KV to
+whatever was accepted (draft-region KV rows are simply overwritten at the same
+positions).
 
-## infr build plan
+## How infr runs it
 
-- **Phase 1 — tap + weights**: parse `{arch}.nextn_predict_layers` + the
-  `blk.{n_layer}.nextn.*`/extra-layer tensors into Config/weights (qwen35 only,
-  `n_layer_nextn==1` enforced like the reference); add an opt-in per-call output
-  of the post-`output_norm` hidden rows from `generate_dense_backend` (the
-  `logits_out`-style hook, one op earlier — rows × ne f32). Validate: tensors
-  load; `lm_head(h_row) == logits_row` consistency on the same forward.
-- **Phase 2 — head forward + draft loop**: the MTP layer as a 1-layer graph
-  through the unified runner machinery (own 1-layer KV bufs; reuse the qwen35
-  attention emission verbatim), the catch-up + pending_h + draft loop
-  (p_min/n_max) as an engine-level driver. CPU + Vulkan. Validate: drafted
-  tokens/probs vs the llama.cpp oracle on fixed prompts (greedy), CPU==Vulkan.
-- **Phase 3 — spec integration + surfaces**: wire into the existing verify
-  machinery for run/serve (spec ≡ target-only greedy invariant, the bar the
-  existing spec tests pin), INFR toggles, bench acceptance-rate + tok/s vs
-  non-spec, docs + this file's status.
+Parts, all under `crates/infr-llama/src/`:
 
-Later: gemma4 mem-shared mode (no separate KV, one graph), a qwen35moe MTP head
-(the arch itself has since landed; the MTP head for it has not), chained-head
-models (step35).
+- **Config and weights.** `Config::from_gguf` splits the GGUF's `block_count`
+  into the trunk (`n_layer = block_count − nextn_predict_layers`) and
+  `n_layer_nextn`. Only a single head is accepted (the reference caps qwen35 at
+  one); `deepseek32` also splits its NextN block but skips it.
+  `mtp::load_mtp_head` locates and shape-checks the head's tensors (qwen35 only;
+  a `prism.hadamard` model is refused) and falls back to the main
+  `token_embd`/`output`/`output_norm` for the three optional tensors.
+- **The `h` tap.** The unified runner can output the LM-head input rows (post-
+  `output_norm`, one op earlier than `logits`): the sampled frontier row on
+  decode, and every row of a verify batch (`verify_dense_*_with_h`). The batched
+  chunked-prefill path does not tap `h` ([Not built](#not-built)).
+- **The head.** `build_mtp_graph` emits the forward above as a 1-layer graph
+  reusing the qwen35 full-attention emission, over the head's own KV.
+  `MtpHeadSession::{catch_up, draft}` are the driver's two hooks; `draft_chain`
+  fuses the greedy draft loop into one graph submission (and the verify step
+  alone decides which tokens commit, so the head's numerics only ever move the
+  acceptance rate); `draft_stochastic` serves temperature sampling.
+  `DEFAULT_N_MAX` is 6 and `DEFAULT_P_MIN` is 0.0 (the oracle run's values), so
+  `n_max` alone bounds a draft.
+- **The loop.** `generate_mtp_spec_core` is backend-generic, with
+  `generate_mtp_spec_{vulkan,metal,cpu}*` wrappers in `mtp/backends.rs`; the CPU
+  one is the exact f32 acceptance oracle. It primes with one batched verify over
+  the whole prompt (capturing `h` for every row), then each cycle drafts, runs
+  one batched verify over `committed ++ drafted`, and `spec_accept` takes the
+  longest accepted prefix plus the target's correction token. Rejected rows are
+  overwritten by the next cycle's suffix.
+- **The gate.** `mtp::should_use_mtp` is the one opt-in decision the three chat
+  backends share: `INFR_MTP=1` (exactly `1`), `mtp_enabled()`, and a GGUF whose
+  `cfg.n_layer_nextn > 0`. `infr bench` has an `mtp` arm and `infr compare` an
+  `mtp128` column, both behind `mtp_enabled()`.
 
-## Oracle commands (llama.cpp master, Vulkan build at
+Limits when it ran:
 
-`ref/llama.cpp/build/bin`)
+- **No cross-turn reuse.** Every call builds a fresh trunk and head session and
+  re-prefills the whole rendered prompt. MTP's win is decode throughput; a
+  persistent MTP session would need `MtpHeadSession` to stop borrowing the
+  backend and embedding table it is built from.
+- **qwen35 cannot rewind.** DeltaNet's recurrent state is append-only, so a
+  cycle whose committed stream does not exactly extend the trunk's cached tokens
+  (any partial or zero-accept cycle) re-prefills the whole conversation from
+  position 0. That predates MTP and would bite any qwen35 speculative scheme; on
+  Metal it is what makes MTP net-negative, see
+  [`backends/metal.md`](../backends/metal.md#mtp-multi-token-prediction-infr_mtp1).
+- **The head graph is rebuilt per `forward`**, because `Op::Attention::kv_len`
+  and `Op::WriteKv::pos` are baked into the graph. `INFR_PROF_STAGES=1` prints
+  the per-cycle `draft`/`verify`/`catchup` time and the build/exec split;
+  `MtpTiming` carries the same sums to `bench` and `compare`.
+- **Roughly 9 ms per cycle** was the measured cost of `n_max = 6` separate
+  submit, wait and readback round trips on Qwen3.5-9B (about 0.9 ms a step of
+  pure overhead); `draft_chain` exists to remove it.
+
+## Validation
+
+What was checked: `lm_head(h_row) == logits_row` for the `h` tap; drafted tokens
+and probabilities against the llama.cpp oracle on fixed prompts (greedy), with
+CPU == Vulkan; and acceptance rate and tok/s against non-speculative decode in
+`infr bench`.
+
+## Not built
+
+- gemma4 mem-shared mode (no separate KV, one graph), a qwen35moe MTP head (the
+  arch has landed; its head has not) and chained-head models (step35).
+- `h` for the batched chunked-prefill path. Priming a long prompt through it
+  needs `logits_rows == pf_m` on demand; the alternative is lazy priming, since
+  MTP attention over a partial-history KV degrades gracefully.
+- A persistent MTP session across turns (above).
+
+## Oracle commands
+
+llama.cpp master, built at `ref/llama.cpp/build/bin`:
 
 ```bash
 llama-cli -m Qwen3.5-4B-MTP-UD-Q4_K_XL.gguf -ngl 99 --spec-type draft-mtp \
@@ -117,10 +168,9 @@ reference, and it's the bar infr's implementation must meet.
 ## Confirmed GGUF facts (Qwen3.5-4B-MTP UD-Q4_K_XL dump)
 
 - `qwen35.block_count = 33` **INCLUDES the MTP layer** (32 trunk + 1 head at
-  `blk.32`); `qwen35.nextn_predict_layers = 1`. **infr's Config today would
-  treat blk.32 as a DeltaNet layer** ((32+1)%4 ≠ 0) and fail on missing ssm
-  tensors — Phase 1 must set trunk
-  `n_layer = block_count − nextn_predict_layers` and stash the head layer.
+  `blk.32`); `qwen35.nextn_predict_layers = 1`. Without the trunk split,
+  `blk.32` would be read as a DeltaNet layer ((32+1)%4 ≠ 0) and fail on missing
+  ssm tensors; `Config` sets `n_layer = block_count − nextn_predict_layers`.
 - blk.32 = full qwen35 attention layer (interleaved q+gate `attn_q [2560,8192]`,
   4 kv × hd 256, q/k norms, `attn_output [4096,2560]`, post_attention_norm,
   SwiGLU ffn 9216) + `nextn.eh_proj [5120,2560] Q8_0`,

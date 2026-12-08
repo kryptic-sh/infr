@@ -484,11 +484,11 @@ pub(super) struct DecodeHandles {
     // `None` for headless builds (`logits_rows == 0` — the batched-prefill chunks, whose logits
     // nothing consumes); `Some` everywhere else.
     logits: Option<TensorId>,
-    // MTP Phase 1 (issue #33, docs/models/mtp.md): the LM-head INPUT — the same rows `logits` was
+    // MTP h-tap (issue #33, docs/models/mtp.md): the LM-head INPUT — the same rows `logits` was
     // computed from, one op earlier (post-`output_norm`, pre-`w_lm`). `Some` only when `build`
     // was called with `h_tap: true`; `None` for every ordinary caller (no extra op, no extra
-    // download). This is the primitive Phase 2's MTP head needs (`h_p` in `docs/models/mtp.md`'s forward
-    // pseudocode) — Phase 1 only exposes the tap, no head graph reads it yet.
+    // download). This is the primitive the MTP head needs (`h_p` in `docs/models/mtp.md`'s forward
+    // pseudocode).
     h_out: Option<TensorId>,
     // GPU embed gather (`use_ids` on `build`): the I32 token-id Input the driver binds instead
     // of uploading embedded f32 rows into `hidden` (which is then an Internal fed by the
@@ -755,12 +755,12 @@ pub(crate) fn generate_dense_backend_bound(
     // MoE-incompatible — see its guard below) this rides the existing rows==1 per-token loop, so
     // it works for MoE/diffusion-gemma models too.
     mut logits_out: Option<&mut Vec<f32>>,
-    // MTP Phase 1 (issue #33, docs/models/mtp.md): captures the LM-head INPUT rows (post-`output_norm`,
+    // MTP h-tap (issue #33, docs/models/mtp.md): captures the LM-head INPUT rows (post-`output_norm`,
     // pre-`w_lm` — `DecodeHandles::h_out`'s doc) for the SAME row(s) `logits_out`/`verify` came
     // from: `[ne]` for the per-token decode loop's frontier row, `[m * ne]` for speculative
     // VERIFY's `m` rows. `None` everywhere else (no extra op, no extra download — see `h_tap`'s
-    // doc on `build`). This is Phase 2's MTP driver primitive (`h_p` in `docs/models/mtp.md`); Phase 1
-    // only exposes it for validation (`lm_head(h_row) == logits_row`).
+    // doc on `build`). This is the MTP driver's primitive (`h_p` in `docs/models/mtp.md`); it is also
+    // checked against the logits (`lm_head(h_row) == logits_row`).
     mut h_out: Option<&mut Vec<f32>>,
     // Phase-2 DiffusionGemma canvas denoise (see `DenoiseReq`'s doc). `None` everywhere else.
     denoise_req: Option<DenoiseReq>,
@@ -2067,7 +2067,7 @@ pub(crate) fn generate_dense_backend_bound(
     // weightless canvas-embed post-norm (always, when `Some`) INSIDE the graph. Baked into the
     // cached plan (the `(cc,p,sc_on)` key — see `DenoiseCache`) rather than a runtime gate, so the
     // compiled graph never branches at execute time.
-    // `h_tap` (MTP Phase 1, issue #33): also expose the LM-head input as a second graph Output
+    // `h_tap` (MTP, issue #33): also expose the LM-head input as a second graph Output
     // (`DecodeHandles::h_out`) — see that field's doc. `false` for every existing call site;
     // `true` only from the decode loop / speculative-VERIFY call sites below when the caller
     // passed `h_out: Some(_)` to `generate_dense_backend`.
@@ -5391,7 +5391,7 @@ pub(crate) fn generate_dense_backend_bound(
             } else {
                 hn
             };
-            // MTP Phase 1 (issue #33): `lm_in` IS the tap target — exactly the rows `logits` is about
+            // MTP h-tap (issue #33): `lm_in` IS the tap target — exactly the rows `logits` is about
             // to be computed from, one op earlier (the reference's `res->t_h_nextn`, captured right
             // after `output_norm` in `qwen35.cpp`). A plain Copy into a fresh Output, so this never
             // disturbs `lm_in`'s existing consumer (the `Op::Linear` below).
@@ -5974,7 +5974,7 @@ pub(crate) fn generate_dense_backend_bound(
             .map_err(|e| anyhow!("{e}"))?;
         be.upload(vf_pos_buf.as_ref(), bytemuck::cast_slice(&vf_positions))
             .map_err(|e| anyhow!("{e}"))?;
-        // MTP Phase 1 (issue #33): VERIFY already runs the LM head on every one of the `m` rows —
+        // MTP h-tap (issue #33): VERIFY already runs the LM head on every one of the `m` rows —
         // exactly the rows the MTP catch-up driver needs `h` for (docs/models/mtp.md's `process()`).
         // `h_tap` piggybacks on the SAME graph/execute, just an extra Output + download.
         let want_h = h_out.is_some();
@@ -6483,10 +6483,10 @@ pub(crate) fn generate_dense_backend_bound(
                     // output_norm, last-row Copy, vocab-wide Linear, Softcap) is skipped per chunk. On
                     // a 262k-vocab model that drops a vocab×n_embd GEMV + a [chunk, n_embd] RmsNorm
                     // per chunk.
-                    // MTP h-tap gap (Phase 2 TODO, docs/models/mtp.md): the chunked BATCHED-PREFILL path
+                    // MTP h-tap gap (docs/models/mtp.md, "Not built"): the chunked BATCHED-PREFILL path
                     // never taps `h`. The MTP catch-up driver needs `h` for EVERY prefill row; wiring
-                    // that requires this path to carry `logits_rows == pf_m` on demand, which Phase 2
-                    // will add alongside the actual head forward.
+                    // that requires this path to carry `logits_rows == pf_m` on demand. The MTP
+                    // loop primes through one batched VERIFY instead, which does tap `h`.
                     // The teacher-forced harness's head (see `prefill_logits`), on the span that
                     // ends the stack: a partial span has no finished residual to run it on.
                     let head_rows = match &prefill_logits {
@@ -6690,7 +6690,7 @@ pub(crate) fn generate_dense_backend_bound(
         && (mirror_admits || replay_mirror_bypassed())
         // Not a mirror of a backend refusal, so the test bypass above does not lift it.
         && replay_plan_covers_every_step(c)
-        // MTP h-tap (Phase 1, issue #33): the replay tape binds a FIXED set of tensors once: an
+        // MTP h-tap (issue #33): the replay tape binds a FIXED set of tensors once: an
         // h-tap request changes the graph shape (an extra Output + Copy) per-call based on
         // whether THIS position is the one being sampled, which the static replay tape can't
         // express. Force the ordinary per-token rebuild path below when a caller wants the tap —
@@ -7037,7 +7037,7 @@ pub(crate) fn generate_dense_backend_bound(
         // step can emit several deterministically-forced tokens at once — they're queued onto
         // `cur` and the following iterations just feed them (no sampling) until the frontier.
         let at_frontier = pos + 1 == cur.len();
-        // MTP Phase 1 h-tap (issue #33): only the frontier row is ever sampled/downloaded as
+        // MTP h-tap (issue #33): only the frontier row is ever sampled/downloaded as
         // logits — same row `h_out` (when requested) captures. `dyn_replay` already excludes
         // `h_out.is_some()` (see its doc), so this is always the rebuild (`else`) branch below.
         let want_h = h_out.is_some() && is_decode && at_frontier;
@@ -7141,7 +7141,7 @@ pub(crate) fn generate_dense_backend_bound(
             if let Some(out) = logits_out.take() {
                 *out = logits.clone();
             }
-            // MTP Phase 1 h-tap (see `want_h` above): same row, one op earlier than `logits`.
+            // MTP h-tap (see `want_h` above): same row, one op earlier than `logits`.
             if let (Some(out), Some(hb)) = (h_out.take(), &h_tap_buf) {
                 let mut hrow = vec![0f32; ne];
                 be.download(hb.as_ref(), bytemuck::cast_slice_mut(&mut hrow))

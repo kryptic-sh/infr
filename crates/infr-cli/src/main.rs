@@ -3422,8 +3422,8 @@ fn cmd_bench(
 /// [`infr_llama::mtp::generate_mtp_spec_vulkan_timed`] on a synthetic text prompt sized to match
 /// `-p`/`-d` (the same "repeat a fixed sentence to ~N tokens" convention used below —
 /// the MTP driver takes a rendered PROMPT, not raw token ids, unlike `bench_vulkan`'s dummy-id
-/// arm), once per rep (no persistent MTP session yet — `docs/models/mtp.md`'s Phase 3 doc on
-/// `generate_mtp_spec_vulkan`'s per-call fresh trunk+head — so each rep re-pays the full weight
+/// arm), once per rep (no persistent MTP session yet — `docs/models/mtp.md`'s "No cross-turn reuse"
+/// limit: `generate_mtp_spec_vulkan`'s per-call fresh trunk+head — so each rep re-pays the full weight
 /// upload; keep `-r` small for this arm), and aggregates the per-cycle draft/verify/catchup wall
 /// time into phase shares + the accept rate (alpha) via [`infr_llama::mtp::MtpTiming`].
 struct MtpBenchStats {

@@ -193,8 +193,7 @@ pub struct Config {
     /// above is already the TRUNK count (`block_count - n_layer_nextn`) — every existing field/
     /// helper on this `Config` keeps working unmodified. `0` for every model without an MTP head
     /// (which is every arch except qwen35 today). The MTP head layer itself sits at GGUF index
-    /// `blk.{n_layer}` — Phase 1 only parses this; the head weights load separately (see
-    /// `crate::mtp`) and Phase 2 emits its forward.
+    /// `blk.{n_layer}`; the head weights load separately (see `crate::mtp`).
     pub n_layer_nextn: usize,
     /// qwen35moe (Qwen3.6 MoE) shared-expert FFN inner width (`expert_shared_feed_forward_length`)
     /// — a Qwen2-MoE-style DENSE SwiGLU branch run on the same per-layer input as the routed MoE

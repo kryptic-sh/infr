@@ -9,7 +9,7 @@ use super::{
     generate_mtp_spec_core, BindWeightFn, MtpHeadSession, MtpHeadWeights, MtpTiming, DEFAULT_N_MAX,
 };
 
-/// The MTP self-speculative generation loop (issue #33 — see `docs/models/mtp.md`'s driver
+/// The MTP self-speculative generation loop (issue #33 — see `docs/models/mtp.md`'s "The driver"
 /// section and `crate::seam::model::SeamModel::generate_metal_spec`, whose two-model draft/verify/
 /// commit shape this mirrors for a SINGLE self-speculating trunk on the Vulkan production
 /// backend). **Greedy only** (temp 0) — the commit/accept invariant below only holds at temp 0;
@@ -48,23 +48,30 @@ use super::{
 /// after it), spliced in as a virtual row so the SAME accept/catch-up code handles cycle 1
 /// identically to every later cycle.
 ///
-/// ## KV-overwrite / no-rewind semantics this relies on (see `seam.rs`)
+/// ## KV-overwrite / no-rewind semantics this relies on (see `seam/runner.rs`)
 /// The trunk session's VERIFY branch always extends `cached` by the WHOLE fed suffix, accepted or
 /// not (`cached.extend_from_slice(&prompt[start..])`) — a rejected draft's rows simply get
 /// OVERWRITTEN by the next cycle's differing suffix, exactly like the macOS dense/attention spec
 /// driver (`SeamModel::generate_metal_spec`'s own doc: "Rollback is the session prefix-diff:
 /// rejected rows just get overwritten by the next round's suffix prefill"). qwen35's gated-
 /// DeltaNet layers can't rewind that way (an append-only recurrent summary, not a per-position
-/// cache — `docs/models/qwen35.md`): the SAME `generate_dense_backend` prefix-diff logic that reuses
-/// dense KV rows falls back to a FULL reprefill from position 0 whenever a cycle's committed
-/// stream doesn't EXACTLY extend the trunk's cached tokens (`seam.rs`'s `start`
-/// computation, the `c.qwen35` branch) — i.e. every partial/zero-accept cycle pays a full
-/// re-prefill of the WHOLE conversation so far. This is an EXISTING limitation of qwen35's KV
-/// reuse (predates MTP; it would bite ANY qwen35 speculative scheme, draft-model or MTP), not
-/// something this phase introduces — see `INFR_PROF_STAGES=1`'s per-cycle report for its measured
-/// cost, and the accompanying report for whether it's the dominant cost. The head's OWN KV has no
-/// such issue: `MtpHeadSession`'s attention layer is an ordinary per-position cache (`docs/models/mtp.md`),
-/// so `catch_up` only ever (re)writes the newly-committed rows, never the whole history.
+/// cache — `docs/models/qwen35.md`), so the loop checkpoints the recurrent state instead
+/// (`spec.mtp_ckpt`, on by default; `INFR_NO_MTP_CKPT` turns it off). `mtp_snapshot_delta` copies
+/// the DeltaNet state at each clean committed boundary (after the prime and after every
+/// fully-accepted cycle), and `mtp_restore_delta` rolls back to it after a partial-accept cycle, so
+/// the next verify re-prefills only the committed suffix since that boundary. The boundary only
+/// advances on a full accept, so that suffix could grow without limit at a low accept rate;
+/// the re-prime pass (`spec.mtp_reprime`, off with `INFR_NO_MTP_REPRIME`) bounds it by
+/// re-prefilling the suffix
+/// as its own pass once the next verify would exceed `MTP_REPRIME_MAX_M` rows. Only with the
+/// checkpoint off does the `c.has_unrewindable_state()` branch of
+/// `generate_dense_backend_bound`'s prefix-diff
+/// (`start` computation) fall back to a FULL reprefill from position 0 whenever a cycle's committed
+/// stream doesn't EXACTLY extend the trunk's cached tokens. Either way the committed tokens are
+/// identical. See `INFR_PROF_STAGES=1`'s per-cycle report for the measured cost. The head's OWN
+/// KV has no such issue: `MtpHeadSession`'s attention layer is an ordinary per-position cache
+/// (`docs/models/mtp.md`), so `catch_up` only ever (re)writes the newly-committed rows, never the
+/// whole history.
 ///
 /// ## Perf instrumentation (`INFR_PROF_STAGES=1`)
 /// Prints one line per cycle (`drafted`/`accepted` counts, `draft`/`verify`/`catchup` wall time,

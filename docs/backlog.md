@@ -11769,12 +11769,6 @@ them.
     `run_verify`, `truncated_dist` or `draft_stochastic`, and one RNG feeds the
     drafts before the accept coins, so a seed gives different text than plain
     decode.
-  - **Stale docs:** the `mtp/backends.rs` doc and mtp.md's "Limits" say a
-    partial cycle re-prefills from position 0, which holds only under
-    `INFR_NO_MTP_CKPT`; by default `mtp_snapshot_delta` / `mtp_restore_delta`
-    roll back the DeltaNet state. The comments' line citations into
-    `ref/llama.cpp` and the old `seam.rs` are stale, and a leftover doc block
-    and `#[allow]` sit above `run_verify`.
   - Read clean: the head graph op for op against `qwen35.cpp`'s MTP block, the
     loader's names, shapes and refusals, `catch_up`'s pairing, head-KV cleanup,
     the bonus token and the DeltaNet rollback bookkeeping.

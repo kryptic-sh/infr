@@ -112,10 +112,18 @@ Limits when it ran:
   re-prefills the whole rendered prompt. MTP's win is decode throughput; a
   persistent MTP session would need `MtpHeadSession` to stop borrowing the
   backend and embedding table it is built from.
-- **qwen35 cannot rewind.** DeltaNet's recurrent state is append-only, so a
-  cycle whose committed stream does not exactly extend the trunk's cached tokens
-  (any partial or zero-accept cycle) re-prefills the whole conversation from
-  position 0. That predates MTP and would bite any qwen35 speculative scheme; on
+- **qwen35 cannot rewind.** DeltaNet's recurrent state is append-only, so the
+  trunk's KV cannot be truncated after a rejected draft. By default the loop
+  snapshots the DeltaNet state at each clean committed boundary
+  (`mtp_snapshot_delta`) and restores it after a partial or zero-accept cycle
+  (`mtp_restore_delta`), so the next verify re-prefills only the committed
+  suffix since that boundary. The boundary advances only on a full accept; the
+  re-prime pass (`spec.mtp_reprime`, off with `INFR_NO_MTP_REPRIME`) bounds the
+  window by re-prefilling the suffix on its own once the next verify would pass
+  `MTP_REPRIME_MAX_M` rows. Only with the checkpoint off (`INFR_NO_MTP_CKPT`,
+  `spec.mtp_ckpt`) does a cycle whose committed stream does not exactly extend
+  the trunk's cached tokens re-prefill the whole conversation from position 0.
+  The restriction predates MTP and would bite any qwen35 speculative scheme; on
   Metal it is what makes MTP net-negative, see
   [`backends/metal.md`](../backends/metal.md#mtp-multi-token-prediction-infr_mtp1).
 - **The head graph is rebuilt per `forward`**, because `Op::Attention::kv_len`

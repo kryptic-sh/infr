@@ -2,8 +2,10 @@
 //!
 //! The first half locates + shape-checks the tensors the head's 1-layer graph needs
 //! (`load_mtp_head` below). The second half holds the head's 1-layer forward as its own backend-generic
-//! `Graph` (`build_mtp_graph`, ported op-for-op from `seam.rs`'s qwen35 full-attention-layer
-//! emission — see that function's doc for the exact line citations) plus the two engine-level driver
+//! `Graph` (`build_mtp_graph`, ported op-for-op from `seam/runner.rs`'s
+//! `generate_dense_backend_bound`
+//! qwen35 full-attention-layer emission — see that function's doc for the ops ported) plus the
+//! two engine-level driver
 //! primitives `docs/models/mtp.md` specifies (`catch_up`/`draft`, porting `common/speculative.cpp`'s
 //! `common_speculative_impl_draft_mtp`). `MtpHeadSession` is a session over the head's OWN
 //! 1-layer KV, driven by tokens/h-rows the CALLER supplies (from the trunk's `h_out` tap); the
@@ -221,7 +223,7 @@ pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
 
 // ─── The head forward + the draft primitives (issue #33 — see `docs/models/mtp.md`) ───────────────────
 
-/// A weight binder in the shape `seam.rs`'s (module-private) `BindWeight` uses: turns a
+/// A weight binder in the shape `seam`'s (module-private) `BindWeight` uses: turns a
 /// native-dtype GGUF tensor into a backend buffer + the effective dtype it now holds. Named here
 /// (rather than inlined at each call site) purely to keep clippy's `type_complexity` lint quiet —
 /// see [`upload_mtp_head_bufs`] / [`MtpHeadSession::build`].
@@ -234,14 +236,15 @@ type BindWeightFn<'a> =
 type WBufs = (Vec<Box<dyn Buffer>>, Vec<(DType, usize)>);
 
 /// Resolve a fallback tensor from the MAIN model (the reference's `layer.nextn.X ? layer.nextn.X :
-/// model.Y` — `qwen35.cpp:624-638`) when the head's own `nextn.*` tensor is absent.
+/// model.Y` — `qwen35.cpp`'s `graph_mtp`) when the head's own `nextn.*` tensor is absent.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn main_output_norm(g: &Gguf, ne: usize) -> Result<MtpTensor> {
     require(g, "output_norm.weight", &[ne])
 }
 
-/// The tied/untied lm_head fallback (`qwen35.cpp:636`'s `layer.nextn.shared_head_head ? ... :
-/// model.output`), mirroring `seam.rs`'s own tied-weight rule (`wload(&["output.weight"])`
+/// The tied/untied lm_head fallback (`qwen35.cpp`'s `graph_mtp`: `layer.nextn.shared_head_head
+/// ? ... :
+/// model.output`), mirroring `seam`'s own tied-weight rule (`wload(&["output.weight"])`
 /// vs the `token_embd.weight` fallback right above it in that file).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn main_lm_head(g: &Gguf, ne: usize, vocab: usize) -> Result<MtpTensor> {
@@ -274,7 +277,7 @@ pub fn resolve_own_embed_table(g: &Gguf, head: &MtpHeadWeights) -> Result<Option
 
 /// Upload the head's 16 graph weights (attention-layer set + NextN bridge, in `wpush` order —
 /// MUST match [`build_mtp_graph`]'s `wpush` calls 1:1) through the caller's `bind_weight` — the
-/// SAME binder shape `seam.rs`'s `BindWeight` uses (zero-copy mmap on CPU, padded upload on
+/// SAME binder shape `seam`'s `BindWeight` uses (zero-copy mmap on CPU, padded upload on
 /// Vulkan — see `MtpHeadSession::new_cpu`/`new_vulkan`), so the head's tensors land in memory
 /// exactly like the trunk's do. Falls back to the main model's `output_norm`/tied lm_head for the
 /// two optional NextN tensors that are absent (`docs/models/mtp.md`'s confirmed dump — `shared_head_norm`
@@ -415,14 +418,15 @@ struct MtpHandles {
 /// logits = lm_head @ h_mtp
 /// ```
 /// The attention-layer ops (interleaved q+gate split, qk-norm+RoPE, sigmoid out-gate, SwiGLU FFN)
-/// are ported op-for-op from `seam.rs`'s qwen35 `c.attn_out_gate` branch (that file's
-/// `generate_dense_backend::build` closure, roughly lines 2269-2707: the per-layer attn-input norm,
+/// are ported op-for-op from `seam/runner.rs`'s qwen35 `c.attn_out_gate` branch
+/// (`generate_dense_backend_bound`'s
+/// `build` closure: the per-layer attn-input norm,
 /// the interleaved qg projection + per-head `CopyStrided` split, k/v projections, `QkNormRope`,
 /// `WriteKv`, `Attention`, the post-attention `GatedAct(Sigmoid)` gate, the o-projection, the
 /// residual add, the ffn-norm + dense SwiGLU FFN, and the final residual add) — see
-/// `qwen35.cpp:556-622` for the reference this ports.
+/// `qwen35.cpp`'s `graph_mtp` for the reference this ports.
 ///
-/// The `eh_proj` "concat" (`qwen35.cpp:548`'s `ggml_concat(e_norm, h_norm, dim=0)`): with infr's
+/// The `eh_proj` "concat" (`graph_mtp`'s `ggml_concat(e_norm, h_norm, dim=0)`): with infr's
 /// `Op::Linear` weight convention (`[out, in]` row-major — a weight's `in`-dim is the CONTIGUOUS
 /// per-row axis), `eh_proj`'s GGUF shape `[2ne, ne]` (in=2ne, out=ne) means row `j`'s `2ne`
 /// contiguous elements are `[a_j (ne, dot e) | b_j (ne, dot h)]` — i.e. `ggml_concat(dim=0)` is a
@@ -565,7 +569,7 @@ fn build_mtp_graph(
     let hn2 = g.internal(f32d(rows * ne));
     let layer_out = g.internal(f32d(rows * ne));
 
-    // e = rmsnorm(embed(t), enorm); h = rmsnorm(h_target, hnorm) — qwen35.cpp:542-546.
+    // e = rmsnorm(embed(t), enorm); h = rmsnorm(h_target, hnorm) — `graph_mtp`'s `e_norm`/`h_norm`.
     g.push(Op::RmsNorm {
         x: e_raw,
         weight: w_enorm,
@@ -582,7 +586,8 @@ fn build_mtp_graph(
         dim: ne as u32,
         eps,
     });
-    // concat = [e_norm | h_norm] per row (this fn's doc on the eh_proj layout) — qwen35.cpp:548.
+    // concat = [e_norm | h_norm] per row (this fn's doc on the eh_proj layout) —
+    // `graph_mtp`'s `concat`.
     g.push(Op::CopyStrided {
         src: e_norm,
         src_off: 0,
@@ -603,7 +608,8 @@ fn build_mtp_graph(
         rows: rows as u32,
         n: ne as u32,
     });
-    // resid = eh_proj @ concat — qwen35.cpp:551 (`inpSA` in the reference).
+    // resid = eh_proj @ concat — `graph_mtp`'s `build_lora_mm(layer.nextn.eh_proj, concat)`
+    // (`inpSA` in the reference).
     g.push(Op::Linear {
         x: concat,
         weight: w_eh_proj,
@@ -614,8 +620,8 @@ fn build_mtp_graph(
         w_off: 0,
     });
 
-    // ── one qwen35 full-attention layer on `resid` (own 1-layer KV) — seam.rs's
-    //    `c.attn_out_gate` branch, qwen35.cpp:556-619 ──
+    // ── one qwen35 full-attention layer on `resid` (own 1-layer KV) — `seam/runner.rs`'s
+    //    `c.attn_out_gate` branch, `graph_mtp`'s attention block ──
     g.push(Op::RmsNorm {
         x: resid,
         weight: w_attn_norm,
@@ -624,7 +630,8 @@ fn build_mtp_graph(
         dim: ne as u32,
         eps,
     });
-    // interleaved q+gate projection + per-head split (seam.rs:2464-2493, qwen35.cpp:559-576).
+    // interleaved q+gate projection + per-head split (`seam/runner.rs`'s `c.attn_out_gate`
+    // branch, `graph_mtp`'s q+gate split).
     g.push(Op::Linear {
         x: hn,
         weight: w_q,
@@ -675,7 +682,7 @@ fn build_mtp_graph(
         w_off: 0,
     });
     // K: fused QkNorm+RoPE (own KV write immediately follows, matching the trunk's fused-write
-    // adjacency convention — seam.rs:2587-2636).
+    // adjacency convention — `seam/runner.rs`'s `QkNormRope` emission).
     g.push(Op::QkNormRope {
         x: k,
         weight: w_kn,
@@ -735,7 +742,8 @@ fn build_mtp_graph(
         key_bias: None,
         comp: None,
     });
-    // sigmoid out-gate BEFORE the o-projection — seam.rs:2686-2698, qwen35.cpp:602.
+    // sigmoid out-gate BEFORE the o-projection — `seam/runner.rs`'s `c.attn_out_gate`
+    // branch, `graph_mtp`'s attention block.
     g.push(Op::GatedAct {
         gate: gate_a,
         up: attn,
@@ -758,14 +766,16 @@ fn build_mtp_graph(
         out_f: ne as u32,
         w_off: 0,
     });
-    // attn residual — qwen35.cpp:606 (`cur = add(cur, inpSA)`; `inpSA` IS `resid` here).
+    // attn residual — `graph_mtp`'s attention residual (`cur = add(cur, inpSA)`; `inpSA` IS
+    // `resid` here).
     g.push(Op::Add {
         a: resid,
         b: sub,
         dst: resid,
         n: (rows * ne) as u32,
     });
-    // ffn — qwen35.cpp:610-619 (SwiGLU; qwen35 names the pre-FFN norm `post_attention_norm`, not
+    // ffn — `graph_mtp`'s FFN block (SwiGLU; qwen35 names the pre-FFN norm
+    // `post_attention_norm`, not
     // `ffn_norm` — see `Config::qwen35`'s doc / `w_ffn_norm` bound to `post_attention_norm.weight`
     // in `upload_mtp_head_bufs`).
     g.push(Op::RmsNorm {
@@ -816,7 +826,7 @@ fn build_mtp_graph(
         out_f: ne as u32,
         w_off: 0,
     });
-    // ffn residual — qwen35.cpp:621.
+    // ffn residual — `graph_mtp`'s FFN residual.
     g.push(Op::Add {
         a: resid,
         b: sub,
@@ -824,7 +834,8 @@ fn build_mtp_graph(
         n: (rows * ne) as u32,
     });
 
-    // h_mtp = rmsnorm(layer_out, shared_head_norm) — qwen35.cpp:624-631 (`res->t_h_nextn`, ALSO
+    // h_mtp = rmsnorm(layer_out, shared_head_norm) — `graph_mtp`'s `head_norm_w`
+    // (`res->t_h_nextn`, ALSO
     // fed back as the next draft step's `h_target` when self-chaining — see `draft`'s doc).
     g.push(Op::RmsNorm {
         x: layer_out,
@@ -834,7 +845,7 @@ fn build_mtp_graph(
         dim: ne as u32,
         eps,
     });
-    // logits = lm_head @ h_mtp — qwen35.cpp:633-642. Skipped on the KV-only catch-up path
+    // logits = lm_head @ h_mtp — `graph_mtp`'s lm_head. Skipped on the KV-only catch-up path
     // (`logits == None`, AUDIT #2): the vocab-wide GEMM + readback is dead work there.
     if let Some(logits) = logits {
         g.push(Op::Linear {
@@ -1039,7 +1050,8 @@ fn build_mtp_draft_chain_graph(
         });
         let h_in_s = prev_h;
 
-        // e = rmsnorm(embed(t), enorm); h = rmsnorm(h_target, hnorm) — qwen35.cpp:542-546.
+        // e = rmsnorm(embed(t), enorm); h = rmsnorm(h_target, hnorm) — `graph_mtp`'s
+        // `e_norm`/`h_norm`.
         g.push(Op::RmsNorm {
             x: e_raw_s,
             weight: w_enorm,
@@ -1056,7 +1068,8 @@ fn build_mtp_draft_chain_graph(
             dim: ne as u32,
             eps,
         });
-        // concat = [e_norm | h_norm] — qwen35.cpp:548 (see `build_mtp_graph`'s doc on this layout).
+        // concat = [e_norm | h_norm] — `graph_mtp`'s `concat` (see `build_mtp_graph`'s
+        // doc on this layout).
         g.push(Op::CopyStrided {
             src: e_norm,
             src_off: 0,
@@ -1077,7 +1090,7 @@ fn build_mtp_draft_chain_graph(
             rows: 1,
             n: ne as u32,
         });
-        // resid = eh_proj @ concat — qwen35.cpp:551.
+        // resid = eh_proj @ concat — `graph_mtp`'s `eh_proj` matmul.
         g.push(Op::Linear {
             x: concat,
             weight: w_eh_proj,
@@ -1088,7 +1101,8 @@ fn build_mtp_draft_chain_graph(
             w_off: 0,
         });
 
-        // ── one qwen35 full-attention layer on `resid` (own 1-layer KV) — qwen35.cpp:556-619 ──
+        // ── one qwen35 full-attention layer on `resid` (own 1-layer KV) — `graph_mtp`'s
+        // attention block ──
         g.push(Op::RmsNorm {
             x: resid,
             weight: w_attn_norm,
@@ -1346,13 +1360,15 @@ fn build_mtp_draft_chain_graph(
 }
 
 /// A live MTP head: the head's OWN uploaded weights + its OWN 1-layer KV (independent of the
-/// trunk's — `docs/models/mtp.md`'s driver section), driven by `forward`/`catch_up`/`draft`. Borrows the
-/// backend and the host embedding table for its lifetime (mirrors `seam.rs`'s session
+/// trunk's — `docs/models/mtp.md`'s "The driver" section), driven by
+/// `forward`/`catch_up`/`draft`. Borrows the
+/// backend and the host embedding table for its lifetime (mirrors `seam`'s session
 /// structs) — construct via [`new_cpu`](Self::new_cpu) / [`new_vulkan`](Self::new_vulkan).
 ///
-/// Not cached like `DenoiseCache` (`seam.rs`): `Op::Attention::kv_len` and `Op::WriteKv::pos`
+/// Not cached like `DenoiseCache` (`seam/sc.rs`): `Op::Attention::kv_len` and `Op::WriteKv::pos`
 /// are BAKED into the graph at build time (there's no dynamic-`kv_len` binding in this IR — see
-/// `docs/models/mtp.md`'s IR), and both change on essentially every `catch_up`/`draft` call (`draft`
+/// `docs/models/mtp.md`'s "How infr runs it"), and both change on essentially every
+/// `catch_up`/`draft` call (`draft`
 /// advances `kv_len` by one every step). A shape-keyed cache would almost always miss, so
 /// `forward` rebuilds + recompiles a fresh graph every call instead — exactly the trunk's default
 /// per-token rebuild path for callers that don't opt into `decode_replay`. A bound-input design can revisit if
@@ -1460,7 +1476,7 @@ impl<'a> MtpHeadSession<'a> {
     }
 
     /// Construct over the Metal backend (raw native-dtype upload — mirrors
-    /// `seam.rs`'s `generate_dense_metal_session` weight closure).
+    /// `SeamModel::generate_metal_session`'s weight closure).
     #[cfg(target_os = "macos")]
     pub fn new_metal(
         mtl: &'a infr_metal::MetalBackend,
@@ -1537,11 +1553,12 @@ impl<'a> MtpHeadSession<'a> {
     }
 
     /// One head forward over `rows = tokens.len()` `(token, h_target)` pairs at absolute KV
-    /// positions `start_pos..start_pos+rows` (`docs/models/mtp.md`'s forward pseudocode — see
+    /// positions `start_pos..start_pos+rows` (`docs/models/mtp.md`'s "The head, exactly"
+    /// forward pseudocode — see
     /// `build_mtp_graph`'s doc for the op-level port). Returns `(logits [rows*vocab], h_mtp
     /// [rows*ne])`. `WriteKv` OVERWRITES any existing rows at these positions (a re-draft's next
     /// `catch_up`/`draft` at the same positions is expected to do exactly this — `docs/models/mtp.md`'s
-    /// driver section, last paragraph).
+    /// "The driver" section, last paragraph).
     pub fn forward(
         &mut self,
         tokens: &[u32],
@@ -1934,16 +1951,17 @@ impl<'a> MtpHeadSession<'a> {
     }
 }
 
-/// llama.cpp's default `--spec-draft-p-min` (`common/common.h:329`'s
+/// llama.cpp's default `--spec-draft-p-min` (`common/common.h`'s
 /// `common_params_speculative_draft::p_min = 0.0f`) — i.e. `n_max` alone bounds a draft run unless
 /// the caller raises it. Matches `docs/models/mtp.md`'s captured oracle run (no `--spec-draft-p-min` flag
 /// was passed for the 2.0x number).
 pub const DEFAULT_P_MIN: f32 = 0.0;
 
-/// The MTP catch-up hook (`docs/models/mtp.md`'s `process()`, `speculative.cpp:1354-1470`'s single-head
+/// The MTP catch-up hook (`docs/models/mtp.md`'s `process()`, `speculative.cpp`'s
+/// `draft_mtp::process` single-head
 /// branch): re-syncs the head's own KV to the target's committed rows after EVERY target
 /// prefill/decode ubatch. `tokens[i]` pairs with `h_rows[i]` — the CALLER does the "shift `h` right
-/// by one + splice in the previous call's `pending_h`" (`speculative.cpp:1396-1417`'s `h_tgt`
+/// by one + splice in the previous call's `pending_h`" (`draft_mtp::process`'s `h_tgt`
 /// memcpy + `set_h`), so this primitive stays a plain "forward these `R` `(token, h)` pairs at
 /// `start_pos`, discard the logits" call with no special-casing of the first row. The head's own KV
 /// rows `start_pos..start_pos+tokens.len()` are (over)written — see `forward`'s doc on the
@@ -1961,15 +1979,17 @@ pub fn catch_up(
     Ok(())
 }
 
-/// The MTP draft loop (`docs/models/mtp.md`'s `draft()`, `speculative.cpp:1472-1621`'s single-head, non-
+/// The MTP draft loop (`docs/models/mtp.md`'s `draft()`, `speculative.cpp`'s `draft_mtp::draft`
+/// single-head, non-
 /// chained, non-mem-shared branch): self-chaining greedy decode over the head's OWN KV, ONE row per
 /// step. Starts at `(id_last, pending_h)` at absolute position `n_past` (the reference's
 /// `dp.n_past`/`dp.id_last` — the first UNCOMMITTED position and the last committed token); each
 /// accepted step re-feeds `(sampled_id, h_mtp)` — the head's OWN hidden output, NOT the target's —
-/// at the next position (`speculative.cpp:1542`'s `h_row = llama_get_embeddings_nextn_ith(ctx_dft,
+/// at the next position (`draft_mtp::draft`'s `h_row = llama_get_embeddings_nextn_ith(ctx_dft,
 /// ...)`), so the head's KV grows by exactly the rows drafted. Stops at the first row whose top-1
-/// probability is `< p_min` (`speculative.cpp:1556`) or once `n_max` tokens are drafted
-/// (`speculative.cpp:1570`) — plain greedy argmax either way (temp=0 throughout `docs/models/mtp.md`'s
+/// probability is `< p_min` (`draft_mtp::draft`'s `p_min` check) or once `n_max` tokens are drafted
+/// (`draft_mtp::draft`'s `n_max` bound) — plain greedy argmax either way (temp=0 throughout
+/// `docs/models/mtp.md`'s
 /// validated oracle run; the reference's draft sampler is `top_k=10` but only ever reads
 /// `data[0]`). Returns `(token, top1_prob)` pairs so a caller can inspect confidence without a
 /// second pass; re-drafting from the same `n_past` OVERWRITES the head's KV at those positions
@@ -2069,14 +2089,6 @@ fn top1_softmax(logits: &[f32]) -> (u32, f32) {
 /// per cycle before a batched verify.
 pub const DEFAULT_N_MAX: usize = 6;
 
-/// One batched VERIFY forward (`seam.rs`'s VERIFY branch) over `tokens`' un-cached suffix,
-/// on a persistent Vulkan session, ALSO capturing `h` for every returned row — the primitive
-/// [`generate_mtp_spec_vulkan`] needs every cycle (`crate::seam::model::SeamModel`'s own
-/// `verify_dense_*_with_h` helpers all use a FRESH one-shot session; this one threads `state`
-/// across calls so the trunk's KV/DeltaNet state persists cycle to cycle — the whole point of
-/// self-speculative decoding). Returns `(argmax ids [m], h [m*n_embd])`, `m = tokens.len() -
-/// (tokens already cached in `state`)`.
-#[allow(clippy::too_many_arguments)]
 /// One TARGET-trunk verify forward over `tokens`, returning (per-row greedy argmax ids `[m]`,
 /// all-row hidden states `[m*n_embd]`) — the hidden rows are the extra tap the MTP head
 /// consumes. Backend-generic: the trunk graph is `generate_dense_backend` (which already takes
@@ -2089,6 +2101,7 @@ pub const DEFAULT_N_MAX: usize = 6;
 /// empty) and THIS function does the exact host argmax per row — either way the caller sees the
 /// same `[m]` id vector, bit-identical (both paths argmax the same f32 logits with strict-`>`
 /// lowest-index tie-break).
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn run_verify(
     be: &dyn Backend,
@@ -2402,7 +2415,8 @@ fn generate_mtp_spec_core(
     // the trunk's DeltaNet recurrent state at each clean committed boundary so a partial-accept
     // cycle rolls back to it and re-prefills only the short accepted suffix, instead of qwen35's
     // default full re-prefill-from-zero on the divergent feed (its append-only recurrent state
-    // can't rewind by cache truncation — see `SeamKv::mtp_snapshot_delta` and the `c.qwen35` branch
+    // can't rewind by cache truncation — see `SeamKv::mtp_snapshot_delta` and the
+    // `c.has_unrewindable_state()` branch
     // in `generate_dense_backend`'s `start` computation). Token-identical either way (a pure decode
     // speedup): restoring an exact state snapshot + re-prefilling the same committed tokens yields
     // the same recurrence as prefilling them from zero.

@@ -542,10 +542,38 @@ code, so it may be specific to the XTX, or to RADV.
 It is not RADV-wide: on the RX 9060 XT under RADV, at `8478dd8e` (with the KV
 row alignment fix) and `INFR_TOL_REFCACHE=verify`, the same row passes with its
 worst KL 4.118e-5 at the same position 155 (mean 3.57e-6), about half the XTX's
-figure. Still to do, on the XTX once it is free: rerun with `verify` to rule out
-a stale reference, then compare the dispatched prefill kernels and tuning rows
-against the 9060 XT's to find what the XTX does differently. The bound stays as
-it is: find the cause, don't widen the row.
+figure. The bound stays as it is: find the cause, don't widen the row.
+
+**Diagnosis (XTX, 2026-12-08): not a split-K defect, the row is fitted to one
+draw of a noisy position.** All figures are `measure_gpu_tolerance`,
+`gpu-float-ub32`, prompt 2, prefill `kl_max` on Vulkan0 at `781e2119`:
+
+- The split-K GEMM gets more accurate with more splits, as shorter f32 chains
+  should: `matmul_native_splitk` against an f64 host reference (m=32, k=n=1024,
+  f16 weights) has relative RMS error 3.2e-6 at 1 split down to 4.1e-7 at 8.
+  Partials, reduce and accumulator are all f32 (`native_gemm_warp.comp`,
+  `splitk_reduce.comp`); Q4_K/Q6_K at 2, 4 and 8 splits agree with 1 split to
+  about 3e-6.
+- Every plan that only changes the f32 summation order is an independent draw:
+  `split_k.max_splits` 1, 2, 3, 4, 5, 6, 7, 12, 16, 32 give 2.5e-5 to 4.2e-5,
+  `split_k.fixed_grid` 9 to 96 give 2.6e-5 to 6.5e-5, and the default 8 gives
+  8.7249e-5. The compensated reduce wired for this tile gives 7.08e-5 at 8
+  splits (2.28e-5 at 4) while moving the sums by about 1e-7, so it does not
+  remove the spread.
+- `INFR_FORCE_WAVE64=1` gives 7.24e-6 (mean 9.0e-7 against 3.97e-6) because
+  RDNA3 cooperative matrices need a 32-wide subgroup: wave64 drops to the scalar
+  f32 `native_q4k`/`native_q6k` GEMMs. The default coopmat tile rounds
+  activations and dequantized weights to f16 before the multiply, and that
+  rounding is the dominant error in every arm above.
+
+So the row's 8.5e-5 was calibrated from one XTX measurement, while the F16
+operand class's real spread at position 155 runs from 2.3e-5 to 8.7e-5 with the
+summation order. Lowering `max_splits` only picks a better draw and costs pp512.
+The resolution is plan 23's: S7's shadow gate judges the GPU against the
+emulated reference (f16 operands simulated), where this noise belongs to the
+class, and S9 replaces the hand-set rows. Until then the row stays failing on
+the XTX and is not widened. Not tested: why `gemm.kq_fma` (the f32-operand
+K-quant tile) is never dispatched in `gpu-float-ub32` on the XTX.
 
 ### B-FIT-RESIDENT-CLAMPS-CTX — a resident placement clamps the context below the request where streaming would hold it (2026-12-07)
 

@@ -1606,41 +1606,6 @@ from the backend's reported working set (fewer chained copies when it is small),
 or skip the cell with a printed reason when it cannot fit; never by widening the
 guard. Not reproduced locally (no Mac here).
 
-### B-HUB-POOL-FLAKE — the spare-connection takeover test fails intermittently on Windows (2026-12-02)
-
-**Kind:** intermittent on Windows, in CI and locally.
-
-**Reproduced locally (2026-12-06):** failed once on the Windows box (Ryzen 9
-9950X3D) after 48.7 s in a full `cargo nextest run --workspace --locked` on
-`6b8ecfbb` plus uncommitted infr-vulkan changes (nothing in `infr-hub`), with
-other builds and a CPU measurement on the machine; the same suite passed
-2116/2116 on the immediate rerun. So it is load-sensitive, not CI-specific.
-
-`infr_hub::pull::tests::files_starting_together_share_the_spare_connections`
-(`crates/infr-hub/src/pull.rs`) has panicked twice on `windows-2025` CI on
-docs-only commits (nothing in `infr-hub` changed in either commit):
-
-- **2026-11-30 (`5ac0d13f`):** failed after 24.5 s on the `one_left` assert at
-  `crates/infr-hub/src/pull.rs:2340` ("the last file never took every
-  connection"); passed on rerun.
-- **2026-12-02 (`1f6bfec0`, CI run 46895801780):** failed after 25.1 s on the
-  `two_left` assert directly inside
-  `files_starting_together_share_the_spare_connections` at
-  `crates/infr-hub/src/pull.rs:2336:9` ("the two survivors never took the
-  finished file's connections"); the same test passed on the four earlier
-  Windows runs of the day (`a38dcb82`, `78dd7608`, `bb051f48`, `d4653849`).
-
-The test waits for each file to link and then for the survivors to be regranted
-connections within `testhttp::GATE_DEADLINE`, so both failures look like either
-a slow-runner timing bound or a race in the connection-reuse bookkeeping rather
-than a deterministic break.
-
-To chase: run the test in a loop on a Windows box
-(`cargo nextest run -p infr-hub files_starting_together --run-ignored all -E 'test(files_starting_together)' --no-capture`),
-check whether `regrant` timed out on `testhttp::GATE_DEADLINE` or saw the wrong
-count, and instrument what the finished file's pool holds when the survivors ask
-for a connection.
-
 ### B-PERF-DEEP-CELLS — every sweep carries the 16k and 32k context cells (2026-12-02)
 
 **Kind:** measurement owed; the perf columns now require it.
@@ -4771,10 +4736,10 @@ run:
 
 ### B-HANDOFF-2026-11-28 — where the Windows session of 2026-11-28 stopped
 
-- **`infr-hub` `pull::tests` timing flakes:** tracked under `B-HUB-POOL-FLAKE`
-  (four tests — one is "three bodies never parked together" — also failed once
-  with the Intel patch applied while the machine was loaded, and passed on the
-  branch tip without it; unconfirmed as load flakes and not reproduced).
+- **`infr-hub` `pull::tests` timing flakes:** four tests (one is "three bodies
+  never parked together") failed once with the Intel patch applied while the
+  machine was loaded, and passed on the branch tip without it. Not reproduced,
+  and unconfirmed as load flakes.
 - **PRs:** #120's `nc_fa` unroll cap comes as its own PR, to be measured here on
   the iGPU and on the XTX with `INFR_NO_COOPMAT=1` (B-GQA-DECODE-PARKED).
 - **Next in the queue:** B233 (`%Z` strftime on Windows), plan 11 G4 remainder

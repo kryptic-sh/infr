@@ -125,6 +125,9 @@ struct State {
     /// every change to them.
     holds: Mutex<HashMap<String, Hold>>,
     gate: Condvar,
+    /// Per file, an extra pause owed by the next body of it to leave its gate (see
+    /// [`TestHub::stall_next_body`]).
+    stalls: Mutex<HashMap<String, Duration>>,
 }
 
 /// One held file's gate.
@@ -470,6 +473,18 @@ impl TestHub {
             .wait_timeout_while(holds, limit, |h| total(h) < n)
             .unwrap();
         total(&holds) >= n
+    }
+
+    /// Keep the next body of `name` that leaves its gate (or has no gate) in the counted window for
+    /// `extra` longer, so a file takes at least that long to finish however the scheduler runs. One
+    /// body only: the file's other bodies go at their own pace, so its finish time moves by `extra`
+    /// rather than by `extra` times its chunk count.
+    pub(crate) fn stall_next_body(&self, name: &str, extra: Duration) {
+        self.state
+            .stalls
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), extra);
     }
 
     /// Bodies of the held file `name` parked right now.
@@ -847,6 +862,10 @@ fn serve(state: &State, stream: TcpStream) {
     state.peak.fetch_max(now, Ordering::SeqCst);
     std::thread::sleep(BODY_DELAY);
     park(state, &file);
+    let stall = state.stalls.lock().unwrap().remove(&file);
+    if let Some(extra) = stall {
+        std::thread::sleep(extra);
+    }
     state.in_flight.fetch_sub(1, Ordering::SeqCst);
     state.per_file.lock().unwrap().entry(file).or_default().0 -= 1;
     let _ = out.write_all(slice);

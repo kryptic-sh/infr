@@ -2431,8 +2431,11 @@ mod tests {
         }
     }
 
-    /// Wait for `file` to be linked into `cache`'s snapshot, and say whether it was by `deadline`.
-    fn wait_linked(cache: &TempRepo, file: &str, deadline: Instant) -> bool {
+    /// Wait for `file` to be linked into `cache`'s snapshot, and say whether it was within `limit`
+    /// of now. A limit, not a deadline: each wait is meant to get the whole bound, so a test that
+    /// strings several together cannot have a later one inherit what an earlier one left.
+    fn wait_linked(cache: &TempRepo, file: &str, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
         let link = cache.snapshot().join(file);
         while !link.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
@@ -2471,19 +2474,12 @@ mod tests {
         // still parked would leave the pull, and with it the scope's join, waiting.
         let (started, linked, start_peak, grew, pulled) = std::thread::scope(|s| {
             let pull = s.spawn(|| pull_one(&hub, &cache, &files, 3));
-            // The large file's first chunks stay parked from here to the first release, so this
-            // phase shares ONE deadline: no body may be held past the client's read timeout.
-            let deadline = Instant::now() + GATE_DEADLINE;
             // The small file's body is parked, so its worker still holds its permit: the large one
             // has to have started on its two connections with no third to take.
             let started = hub.wait_parked(&large, 2, GATE_DEADLINE);
             hub.open(&small);
             // Linked is the last thing the small file's worker does before giving its permit back.
-            let link = cache.snapshot().join(&small);
-            while !link.exists() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let linked = link.exists();
+            let linked = wait_linked(&cache, &small, GATE_DEADLINE);
             // Every large-file chunk is still parked, so no worker of it has reached a boundary
             // yet and this is still the fan-out it STARTED with — read as late as possible, to
             // give a third starting worker every chance to have arrived.
@@ -2590,18 +2586,16 @@ mod tests {
 
         let (busy, started, start_peak, linked, grew, pulled) = std::thread::scope(|s| {
             let pull = s.spawn(|| pull_one(&hub, &cache, &files, 3));
-            let deadline = Instant::now() + GATE_DEADLINE;
-            let left = || deadline.saturating_duration_since(Instant::now());
             // Three workers, three small files: every connection busy.
-            let busy = smalls.iter().all(|f| hub.wait_parked(f, 1, left()));
+            let busy = smalls.iter().all(|f| hub.wait_parked(f, 1, GATE_DEADLINE));
             // One small file goes; its worker picks up the last file with nothing spare.
             hub.open(smalls[0]);
-            let started = hub.wait_parked(&last, 1, left());
+            let started = hub.wait_parked(&last, 1, GATE_DEADLINE);
             let start_peak = hub.peak_for(&last);
             // The other two go, and their workers find the queue empty.
             hub.open(smalls[1]);
             hub.open(smalls[2]);
-            let linked = smalls.iter().all(|f| wait_linked(&cache, f, deadline));
+            let linked = smalls.iter().all(|f| wait_linked(&cache, f, GATE_DEADLINE));
             let grew = regrant(&hub, &[&last], 3);
             hub.open(&last);
             (
@@ -2640,6 +2634,23 @@ mod tests {
     /// multiset of fan-outs, and the hand-over as connections held between the survivors.
     #[test]
     fn files_starting_together_share_the_spare_connections() {
+        share_spare_connections(crate::testhttp::GATE_DEADLINE, Duration::ZERO);
+    }
+
+    /// Both of the first two files' link waits get the same bound, and each must fit inside it.
+    /// Each file takes `stall` to link and the bound is a little under twice that, so the second
+    /// wait fits its own bound but not what would remain of the first wait's: a wait that inherited
+    /// the first's budget runs out before the second file links, which is the failure this guards.
+    #[test]
+    fn each_files_wait_gets_the_whole_link_bound() {
+        let stall = Duration::from_secs(3);
+        share_spare_connections(stall + stall * 3 / 4, stall);
+    }
+
+    /// The body of [`files_starting_together_share_the_spare_connections`]. The first two files to
+    /// be opened each hold their link back by `stall`, and the wait for each to link gets the same
+    /// `link_limit`, counted from that wait's own start; each file must link within it.
+    fn share_spare_connections(link_limit: Duration, stall: Duration) {
         let hub = TestHub::start();
         let files = hub.add_shards("m-share", 3, bigger());
         let names: Vec<&str> = files.iter().map(String::as_str).collect();
@@ -2648,27 +2659,43 @@ mod tests {
             hub.hold(f);
         }
 
-        let (started, mut fan_outs, two_left, one_left, pulled) = std::thread::scope(|s| {
-            let pull = s.spawn(|| pull_one(&hub, &cache, &files, 8));
-            let started = hub.wait_parked_total(&names, 8, crate::testhttp::GATE_DEADLINE);
-            // Nothing can reach a chunk boundary while parked: this is the split they started on.
-            let fan_outs: Vec<usize> = names.iter().map(|f| hub.parked(f)).collect();
-            // The first file goes; the other two take its connections at their boundaries. Its
-            // link is the last thing its worker does before giving them back.
-            hub.open(names[0]);
-            let deadline = Instant::now() + crate::testhttp::GATE_DEADLINE;
-            let first_done = wait_linked(&cache, names[0], deadline);
-            let two_left = first_done && regrant(&hub, &names[1..], 8);
-            hub.open(names[1]);
-            let second_done = wait_linked(&cache, names[1], deadline);
-            let one_left = second_done && regrant(&hub, &names[2..], 8);
-            hub.open(names[2]);
-            (started, fan_outs, two_left, one_left, pull.join().unwrap())
-        });
+        let (started, mut fan_outs, first_done, two_left, second_done, one_left, pulled) =
+            std::thread::scope(|s| {
+                let pull = s.spawn(|| pull_one(&hub, &cache, &files, 8));
+                let started = hub.wait_parked_total(&names, 8, crate::testhttp::GATE_DEADLINE);
+                // Nothing can reach a chunk boundary while parked: this is the split they started
+                // on.
+                let fan_outs: Vec<usize> = names.iter().map(|f| hub.parked(f)).collect();
+                // The first file goes; the other two take its connections at their boundaries. Its
+                // link is the last thing its worker does before giving them back.
+                hub.stall_next_body(names[0], stall);
+                hub.open(names[0]);
+                let first_done = wait_linked(&cache, names[0], link_limit);
+                let two_left = first_done && regrant(&hub, &names[1..], 8);
+                hub.stall_next_body(names[1], stall);
+                hub.open(names[1]);
+                let second_done = wait_linked(&cache, names[1], link_limit);
+                let one_left = second_done && regrant(&hub, &names[2..], 8);
+                hub.open(names[2]);
+                (
+                    started,
+                    fan_outs,
+                    first_done,
+                    two_left,
+                    second_done,
+                    one_left,
+                    pull.join().unwrap(),
+                )
+            });
         pulled.unwrap();
         assert!(started, "the three files never had eight chunks in flight");
         fan_outs.sort_unstable();
         assert_eq!(fan_outs, [2, 3, 3], "the spare five were not shared");
+        assert!(first_done, "the first file never linked within the bound");
+        assert!(
+            second_done,
+            "the second file never linked within its own bound"
+        );
         assert!(
             two_left,
             "the two survivors never took the finished file's connections"

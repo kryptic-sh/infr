@@ -85,29 +85,6 @@ on plan 23 S7/S9), the PQ2_0 block-size slice,
     pages.
 - **Backlog pruning.** The owner wants it pruned by section, then discussed.
 
-### B-BENCH-BANNER-KV-TYPE — `infr bench` reports `kv f16` for an explicit Q8 KV (2026-12-07)
-
-`placement_note` in `crates/infr-cli/src/main.rs` prints `kv q8_0` only when
-`BenchPlacement::kv_q8` is set, and `seam/model.rs` fills that from
-`crate::seam::kv_auto_q8()`, which records only the placement ladder's auto-Q8
-pin. A run with `--set kv.type_k=q8_0 --set kv.type_v=q8_0` therefore prints
-`kv f16`, so the banner cannot attribute a figure to the KV format it actually
-ran with. Found by windows-9060xt during the math built-ins A/B, which had to
-prove the Q8 cell ran Q8 from `INFR_PROF_VRAM=1` checkpoints instead (121.1 MiB
-against 227.3 MiB for f16 at d2048, a ratio of 0.533 against Q8_0's 0.531). Fix:
-report the KV types the session actually built (K and V separately, since they
-can differ), whatever chose them. Not started.
-
-### B-BENCH-JSON-STDOUT-TEST — nothing tests that `infr bench --json` stdout parses as clean JSON (2026-12-09)
-
-**Tag:** cli · tests · **Blocked on:** nothing
-
-`AGENTS.md` requires `stdout` to carry only program output (with banners, logs
-and diagnostics on `stderr`), but nothing currently tests that
-`infr bench --json` writes pure, parseable JSON to `stdout` with no stray
-diagnostic lines. Add a test that runs `infr bench --json` and parses its entire
-`stdout` as JSON. Not started.
-
 ### Owner decisions pending
 
 The owner's rule (2026-12-06): a question that would block the session is
@@ -6919,8 +6896,7 @@ To fix, none done yet:
    is priced by nothing (about 128 MiB for Qwen3-14B at 32768 tokens; not
    checked whether `ACT_RESERVE_PAD` absorbs it); the multi-GPU backends' names
    fail `kv_ladder_fmts`'s backend check, so a named KV format silently
-   allocates f16 there; `infr bench` prints `kv f16` for an explicit q8_0, f32
-   or turbo cache (`BenchPlacement.kv_q8` is only the auto-q8 pin).
+   allocates f16 there.
 
 **Second part done 2026-11-26: #111, #115, our rope follow-up and our MoE
 outlier-quantizer commits.** No wrong-result defect found. The pair nobody had
@@ -17624,50 +17600,6 @@ fingerprint; the fingerprint's length-prefixed inputs, including
 list; writes through a temp file, fsync and rename with length and checksum
 checks; `verify` recomputing every lookup and comparing every stored field
 without swallowing errors; and `CI` turning the cache off.
-
-### B-TOL-REFCACHE-HF-SIDE-FILES — a Hugging Face directory's `config.json` is not in the key (2026-12-07)
-
-`Gguf::open` reads a directory as a Hugging Face checkout: its model settings
-(`rms_norm_eps`, rope theta and scaling, head counts, `tie_word_embeddings`)
-come from `config.json`, and only the `.safetensors` files become shards.
-`weights_lines` (`crates/infr-llama/src/tolerance/oracle.rs`) hashes the shards
-only, and the engine-config lines do not cover these settings. If upstream fixes
-`rope_theta` in `config.json`, or flips `tie_word_embeddings` (which makes
-`open_dir` drop `output.weight`), and the weights stay byte-identical, the key
-is the same and the old reference is served; the canary's limits are
-B-REFERENCE-CACHE's. Not reachable today: `forced::MODELS` and the synthetic
-models (`TempGguf` files) are all GGUF (verified). It becomes reachable once
-directory models join the gate (plans 29 to 31, inferred). Fix: hash the files
-in `hf::layout::SIDE_FILES` and `NAMED_TEMPLATES_DIR` that `open_dir` read into
-the key; `config.json` is the one whose content the token ids do not already
-carry. Separately, `reference_case` reloads a model from its first shard's path,
-which for a directory model is a `.safetensors` file; `Gguf::open` would take
-the GGUF parse path on it and fail (inferred from the dispatch, not run).
-
-### B-TOL-REFCACHE-SMALL-NITS — docs and coverage around the reference cache (2026-12-07)
-
-- **`docs/testing/gpu-tolerance.md` says** only the `gpu_seam_tolerance_*` cases
-  that call `forced::gate` go through the cache. `gpu_deep_tolerance_*` does
-  too, through `forced::gate_deep` and `gate::check_cached`, as the same doc's
-  "At depth" section says. "The reference cache" section also leaves out the
-  emulated entries' own canary (documented only under "The precision report")
-  and its "What it logs" list leaves out `RefCache::read`'s "failed its checksum
-  and was deleted" line.
-- **The docs say the fingerprint covers "flags and features";** only
-  `infr-llama`'s own `CARGO_FEATURE_*` are hashed. No hashed crate has a feature
-  that changes the math today, so nothing escapes now; a future feature on a
-  dependency such as `infr-cpu` would.
-- **`this_build_has_a_fingerprint`** checks only that the fingerprint is 64 hex
-  characters. Nothing shows that editing a hashed file changes it, so a walk
-  that silently skipped a directory would still pass.
-- **`RefCache::read`** turns any read error (a permission error, an I/O error)
-  into a silent miss, and a malformed entry or a key mismatch too. Safe, since
-  the reference is recomputed, but unlogged. A decode error is propagated.
-- **`remove_generation_if_bare`** can race a writer: it sees only the marker,
-  another process renames an entry in, the marker is deleted and the directory
-  is not, leaving a generation without a marker that neither cleanup nor `clear`
-  removes. It leaks disk only; the directory name fixes the fingerprint, so no
-  stale reference is served. Inferred; no test covers it.
 
 ### Coverage of the reference-cache review
 

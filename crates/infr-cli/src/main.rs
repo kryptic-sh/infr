@@ -3591,9 +3591,15 @@ fn bench_json_line(
                     p.experts_paged
                 ),
             };
+            let kv_k = infr_core::decode_spec::block_spec(p.kv_k).name;
+            let kv_v = infr_core::decode_spec::block_spec(p.kv_v).name;
             format!(
-                ", \"ubatch\": {}, \"ubatch_pinned\": {}, \"kv_q8\": {}, \"submit_cap\": {}{experts}",
-                p.ubatch, p.ubatch_pinned, p.kv_q8, p.submit_cap
+                ", \"ubatch\": {}, \"ubatch_pinned\": {}, \"kv_k\": {}, \"kv_v\": {}, \"submit_cap\": {}{experts}",
+                p.ubatch,
+                p.ubatch_pinned,
+                serde_json::Value::from(kv_k),
+                serde_json::Value::from(kv_v),
+                p.submit_cap
             )
         }
         None => String::new(),
@@ -3631,10 +3637,11 @@ fn spread_note(samples: &[f64], avg: f64) -> String {
     )
 }
 
-/// The `ubatch=N kv=f16 submit=unlimited` fragment `infr bench` appends so a throughput number can
-/// be attributed later — see [`infr_llama::BenchPlacement`] for why these and not others — plus,
-/// for an MoE model, `experts paged N/M`: a run that pages its experts is several times slower and
-/// used to be indistinguishable from a resident one (backlog B-PP-SLOW-RUNS).
+/// The `[ubatch N, kv <fmt>, submit unlimited]` (or `kv <k>/<v>` when K and V differ) fragment
+/// `infr bench` appends so a throughput number can be attributed later — see
+/// [`infr_llama::BenchPlacement`] for why these and not others — plus, for an MoE model,
+/// `experts paged N/M`: a run that pages its experts is several times slower and used to be
+/// indistinguishable from a resident one (backlog B-PP-SLOW-RUNS).
 /// Empty for the CPU/Metal arms, which have no Vulkan placement to report.
 fn placement_note(p: Option<&infr_llama::BenchPlacement>) -> String {
     let Some(p) = p else {
@@ -3644,11 +3651,17 @@ fn placement_note(p: Option<&infr_llama::BenchPlacement>) -> String {
         0 => String::new(),
         n => format!(", experts paged {}/{n}", p.experts_paged),
     };
+    let kv_k = infr_core::decode_spec::block_spec(p.kv_k).name;
+    let kv_v = infr_core::decode_spec::block_spec(p.kv_v).name;
+    let kv = if kv_k == kv_v {
+        kv_k.to_string()
+    } else {
+        format!("{kv_k}/{kv_v}")
+    };
     format!(
-        " [ubatch {}{}, kv {}, submit {}{experts}]",
+        " [ubatch {}{}, kv {kv}, submit {}{experts}]",
         p.ubatch,
         if p.ubatch_pinned { " pinned" } else { "" },
-        if p.kv_q8 { "q8_0" } else { "f16" },
         if p.submit_cap == 0 {
             "unlimited".to_string()
         } else {
@@ -6610,7 +6623,8 @@ mod tests {
         let place = infr_llama::BenchPlacement {
             ubatch: 256,
             ubatch_pinned: true,
-            kv_q8: true,
+            kv_k: infr_core::DType::Q8_0,
+            kv_v: infr_core::DType::F16,
             submit_cap: 112,
             experts_paged: 48,
             expert_layers: 48,
@@ -6662,7 +6676,9 @@ mod tests {
                 .unwrap();
         assert_eq!(v[0]["ubatch"].as_u64(), Some(256));
         assert_eq!(v[0]["ubatch_pinned"].as_bool(), Some(true));
-        assert_eq!(v[0]["kv_q8"].as_bool(), Some(true));
+        assert_eq!(v[0]["kv_k"].as_str(), Some("q8_0"));
+        assert_eq!(v[0]["kv_v"].as_str(), Some("f16"));
+        assert!(v[0]["kv_q8"].is_null());
         assert_eq!(v[0]["submit_cap"].as_u64(), Some(112));
         // The expert placement rides the same block: a paged run must not read as a resident one.
         assert_eq!(v[0]["experts_paged"].as_u64(), Some(48));
@@ -6744,7 +6760,8 @@ mod tests {
         let base = infr_llama::BenchPlacement {
             ubatch: 1024,
             ubatch_pinned: false,
-            kv_q8: false,
+            kv_k: infr_core::DType::F16,
+            kv_v: infr_core::DType::F16,
             submit_cap: 0,
             experts_paged: 0,
             expert_layers: 0,
@@ -6754,7 +6771,8 @@ mod tests {
         let split = infr_llama::BenchPlacement {
             ubatch: 256,
             ubatch_pinned: true,
-            kv_q8: true,
+            kv_k: infr_core::DType::Q8_0,
+            kv_v: infr_core::DType::Q8_0,
             submit_cap: 112,
             experts_paged: 48,
             expert_layers: 48,
@@ -6762,6 +6780,27 @@ mod tests {
         assert_eq!(
             placement_note(Some(&split)),
             " [ubatch 256 pinned, kv q8_0, submit split/112, experts paged 48/48]"
+        );
+        // Mixed K/V prints `k/v` so an asymmetric cache (e.g. explicit `--set kv.type_k=q8_0
+        // --set kv.type_v=f16`) stays distinguishable from a symmetric one.
+        let mixed = infr_llama::BenchPlacement {
+            kv_k: infr_core::DType::Q8_0,
+            kv_v: infr_core::DType::F16,
+            ..base
+        };
+        assert_eq!(
+            placement_note(Some(&mixed)),
+            " [ubatch 1024, kv q8_0/f16, submit unlimited]"
+        );
+        // Non-f16/q8_0 formats use their canonical lowercase names too.
+        let turbo = infr_llama::BenchPlacement {
+            kv_k: infr_core::DType::Turbo3,
+            kv_v: infr_core::DType::F32,
+            ..base
+        };
+        assert_eq!(
+            placement_note(Some(&turbo)),
+            " [ubatch 1024, kv turbo3/f32, submit unlimited]"
         );
         // The fast path still labels itself, so an all-resident MoE run is distinguishable too.
         let resident = infr_llama::BenchPlacement {

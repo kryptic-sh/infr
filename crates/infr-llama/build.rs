@@ -9,7 +9,10 @@
 // paths bit-identical. The reads that remain are in `docs/backlog.md`.
 
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+#[path = "src/tolerance/oracle/fingerprint.rs"]
+mod fingerprint;
 
 /// The workspace crates whose code the CPU reference runs, by directory name.
 const REFERENCE_CRATES: &[&str] = &[
@@ -57,97 +60,38 @@ fn fingerprint() -> Option<String> {
     let crates = manifest.parent()?;
     let root = crates.parent()?;
     let mut h = Sha256::new();
-    // Every field is written with its length first, so no two different inputs hash the same
-    // byte stream.
-    let mut field = |tag: &str, bytes: &[u8]| {
-        for part in [tag.as_bytes(), bytes] {
-            h.update((part.len() as u64).to_le_bytes());
-            h.update(part);
-        }
-    };
-    for name in ["Cargo.toml", "Cargo.lock"] {
-        let path = root.join(name);
+    fingerprint::hash_workspace_sources(&mut h, root, crates, REFERENCE_CRATES, |path| {
         println!("cargo:rerun-if-changed={}", path.display());
-        field(name, &std::fs::read(&path).ok()?);
-    }
-    for krate in REFERENCE_CRATES {
-        let dir = crates.join(krate);
-        for name in ["Cargo.toml", "build.rs"] {
-            let path = dir.join(name);
-            println!("cargo:rerun-if-changed={}", path.display());
-            if let Ok(bytes) = std::fs::read(&path) {
-                field(&format!("{krate}/{name}"), &bytes);
-            } else if name == "Cargo.toml" {
-                return None;
-            }
-        }
-        let src = dir.join("src");
-        println!("cargo:rerun-if-changed={}", src.display());
-        let mut files = Vec::new();
-        walk(&src, &mut files).ok()?;
-        if files.is_empty() {
-            return None;
-        }
-        files.sort();
-        for (file, linked_dir) in files {
-            let rel = file.strip_prefix(&dir).ok()?;
-            // `/` on every platform, so one tree hashes the same wherever it is checked out.
-            let rel: Vec<_> = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect();
-            let rel = format!("{krate}/{}", rel.join("/"));
-            match linked_dir {
-                Some(target) => field(&format!("{rel} -> dir"), target.as_bytes()),
-                None => field(&rel, &std::fs::read(&file).ok()?),
-            }
-        }
-    }
+    })?;
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let version = std::process::Command::new(rustc).arg("-vV").output().ok()?;
     if !version.status.success() {
         return None;
     }
-    field("rustc -vV", &version.stdout);
+    fingerprint::write_field(&mut h, "rustc -vV", &version.stdout);
     for var in BUILD_ENV {
-        field(var, std::env::var(var).unwrap_or_default().as_bytes());
+        fingerprint::write_field(
+            &mut h,
+            var,
+            std::env::var(var).unwrap_or_default().as_bytes(),
+        );
     }
     let mut cfgs: Vec<(String, String)> = std::env::vars()
         .filter(|(k, _)| k.starts_with("CARGO_CFG_"))
         .collect();
     cfgs.sort();
     for (k, v) in &cfgs {
-        field(k, v.as_bytes());
+        fingerprint::write_field(&mut h, k, v.as_bytes());
     }
     let mut features: Vec<String> = std::env::vars()
         .filter_map(|(k, _)| k.strip_prefix("CARGO_FEATURE_").map(str::to_string))
         .collect();
     features.sort();
-    field("features", features.join(",").as_bytes());
+    fingerprint::write_field(&mut h, "features", features.join(",").as_bytes());
     Some(
         h.finalize()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>(),
     )
-}
-
-/// Every file under `dir`, recursively, each with `None`; and every symlink to a directory with
-/// the text of its target, which is not followed: a link loop would never end, and a tree that
-/// links a directory in is hashed by where the link points, not by what is there today. A
-/// symlink to a file is read as the file.
-fn walk(dir: &Path, out: &mut Vec<(PathBuf, Option<String>)>) -> std::io::Result<()> {
-    for e in std::fs::read_dir(dir)? {
-        let path = e?.path();
-        let is_link = std::fs::symlink_metadata(&path)?.file_type().is_symlink();
-        if is_link && path.is_dir() {
-            let target = std::fs::read_link(&path)?;
-            out.push((path, Some(target.to_string_lossy().into_owned())));
-        } else if path.is_dir() {
-            walk(&path, out)?;
-        } else {
-            out.push((path, None));
-        }
-    }
-    Ok(())
 }

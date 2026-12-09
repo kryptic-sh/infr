@@ -407,7 +407,178 @@ fn an_empty_fingerprint_opens_nothing() {
 #[test]
 fn this_build_has_a_fingerprint() {
     let fp = fingerprint().expect("build.rs wrote no fingerprint");
-    assert_eq!(fp.len(), 64, "{fp}");
+    assert!(is_hex(fp, 64), "{fp}");
+}
+
+/// The fingerprint walk `build.rs` runs covers the workspace manifest, lockfile, every reference
+/// crate's manifest/build script, nested `src/` files, and directory symlinks without looping —
+/// editing or adding any of them changes the digest.
+#[test]
+fn the_fingerprint_walk_covers_nested_sources_manifests_and_symlinks() {
+    let hash_tree = |root: &Path, crates: &Path, list: &[&str]| -> Option<String> {
+        let mut h = Sha256::new();
+        super::fingerprint::hash_workspace_sources(&mut h, root, crates, list, |_| {})?;
+        Some(hex(&h.finalize()))
+    };
+
+    // Real workspace tree: succeeds and hashes deterministically.
+    let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let ws_root = crates_dir.parent().unwrap();
+    let real_crates: Vec<&str> = env!("INFR_REFCACHE_CODE_CRATES").split(',').collect();
+    let real_h1 = hash_tree(ws_root, crates_dir, &real_crates).expect("real workspace hashes");
+    let real_h2 = hash_tree(ws_root, crates_dir, &real_crates).expect("stable");
+    assert!(is_hex(&real_h1, 64), "{real_h1}");
+    assert_eq!(real_h1, real_h2);
+
+    // Synthetic workspace: verify every walked input changes the digest.
+    let root = tmp_root("fp-walk");
+    let crates = root.join("crates");
+    let krate = crates.join("demo");
+    let nested = krate.join("src").join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+    std::fs::write(krate.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+    std::fs::write(krate.join("build.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(krate.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+    std::fs::write(nested.join("deep.rs"), "pub fn b() {}\n").unwrap();
+
+    let base = hash_tree(&root, &crates, &["demo"]).expect("base hash");
+    assert!(is_hex(&base, 64), "{base}");
+
+    for rel in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/demo/Cargo.toml",
+        "crates/demo/build.rs",
+        "crates/demo/src/lib.rs",
+        "crates/demo/src/sub/deep.rs",
+    ] {
+        let p = root.join(rel);
+        let orig = std::fs::read(&p).unwrap();
+        let mut edited = orig.clone();
+        edited.extend_from_slice(b"// edit\n");
+        std::fs::write(&p, edited).unwrap();
+        let changed = hash_tree(&root, &crates, &["demo"]).expect("edited hash");
+        std::fs::write(&p, orig).unwrap();
+        assert_ne!(changed, base, "editing {rel} did not change the hash");
+    }
+
+    // Adding a file in a nested subdirectory changes the hash too.
+    let extra = nested.join("added.rs");
+    std::fs::write(&extra, "pub fn c() {}\n").unwrap();
+    assert_ne!(
+        hash_tree(&root, &crates, &["demo"]).expect("added hash"),
+        base,
+        "adding a nested file did not change the hash"
+    );
+    std::fs::remove_file(&extra).unwrap();
+
+    // A symlink to a directory (even a cycle pointing back to `..`) terminates and hashes its
+    // target text rather than looping.
+    #[cfg(unix)]
+    {
+        let link = nested.join("loop_dir");
+        std::os::unix::fs::symlink("..", &link).unwrap();
+        let with_loop = hash_tree(&root, &crates, &["demo"]).expect("symlink loop terminates");
+        assert_ne!(with_loop, base);
+        std::fs::remove_file(&link).unwrap();
+    }
+
+    // Empty `src/` or missing `Cargo.toml` refuses to produce a fingerprint.
+    std::fs::remove_dir_all(krate.join("src")).unwrap();
+    std::fs::create_dir(krate.join("src")).unwrap();
+    assert!(hash_tree(&root, &crates, &["demo"]).is_none());
+    std::fs::write(krate.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+    assert!(hash_tree(&root, &crates, &["demo"]).is_some());
+    std::fs::remove_file(krate.join("Cargo.toml")).unwrap();
+    assert!(hash_tree(&root, &crates, &["demo"]).is_none());
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Non-`NotFound` I/O errors, malformed entries, and key mismatches in `RefCache::read` are
+/// logged and safely treated as misses (while a plain `NotFound` miss logs nothing).
+#[test]
+fn read_logs_io_errors_malformed_entries_and_key_mismatches() {
+    let root = tmp_root("read-logs");
+    let logs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = logs.clone();
+    let c = RefCache::open_with(&root, FP, Mode::On, Limits::DEFAULT, move |line| {
+        sink.lock().unwrap().push(line.to_string());
+    })
+    .expect("open");
+
+    // 1. Plain NotFound miss: silent.
+    assert!(c.read(b"absent").unwrap().is_none());
+    assert!(logs.lock().unwrap().is_empty());
+
+    // 2. Non-NotFound read error (a directory at the entry path fails `fs::read` on every OS).
+    std::fs::create_dir(c.entry_path(b"is-dir")).unwrap();
+    assert!(c.read(b"is-dir").unwrap().is_none());
+    {
+        let mut lines = logs.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("could not be read"), "{lines:?}");
+        lines.clear();
+    }
+
+    // 3. Malformed entry.
+    std::fs::write(c.entry_path(b"malformed"), b"short").unwrap();
+    assert!(c.read(b"malformed").unwrap().is_none());
+    {
+        let mut lines = logs.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("is malformed"), "{lines:?}");
+        lines.clear();
+    }
+
+    // 4. Key mismatch (valid envelope stored under another key's file name).
+    c.write(b"real-key", &run(1)).unwrap();
+    std::fs::copy(c.entry_path(b"real-key"), c.entry_path(b"wrong-key")).unwrap();
+    assert!(c.read(b"wrong-key").unwrap().is_none());
+    {
+        let mut lines = logs.lock().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("had a key mismatch"), "{lines:?}");
+        lines.clear();
+    }
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// If a concurrent writer lands a new entry between `remove_generation_if_bare` deleting the
+/// marker and removing the directory, `remove_dir` fails and the marker is restored so the
+/// generation remains owned and removable by later `cleanup`/`clear` passes.
+#[test]
+fn remove_generation_if_bare_restores_marker_on_concurrent_write() {
+    let root = tmp_root("bare-race");
+    let c = open(&root, "raced-gen");
+    // Strip the stamp so only `gen.mark` remains, making the generation appear bare.
+    std::fs::remove_file(c.generation.join(STAMP_NAME)).unwrap();
+    let gens = generations(&root);
+    assert_eq!(gens.len(), 1);
+
+    let removed = remove_generation_if_bare_with(&gens[0], None, || {
+        // Simulate a concurrent writer renaming an entry in after `gen.mark` was deleted.
+        c.write(b"concurrent", &run(2)).unwrap();
+    });
+    assert_eq!(removed, 0);
+    assert!(c.generation.exists(), "non-empty generation stays");
+    assert!(c.entry_path(b"concurrent").exists(), "raced entry stays");
+    assert!(
+        c.generation.join(MARKER_NAME).exists(),
+        "marker must be restored when remove_dir fails"
+    );
+
+    // Because the marker was restored, `RefCache::clear` still recognizes and removes it cleanly.
+    assert!(RefCache::clear(&root) >= 2);
+    assert!(
+        !c.generation.exists(),
+        "restored marker lets clear remove the generation: {:?}",
+        tree(&root)
+    );
+    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Rule 2 deletes nothing within the grace period, even under an age limit shorter than it.

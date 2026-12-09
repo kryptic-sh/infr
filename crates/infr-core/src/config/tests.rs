@@ -992,6 +992,7 @@ const FOREIGN_ENV_NAMES: &[&str] = &[
     "CARGO_MANIFEST_DIR",
     "CARGO_PKG_VERSION",
     "CARGO_TARGET_TMPDIR",
+    "CARGO_BIN_EXE_infr",
     "VULKAN_SDK",
 ];
 

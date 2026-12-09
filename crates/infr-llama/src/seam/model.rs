@@ -33,8 +33,13 @@ pub struct BenchPlacement {
     pub ubatch: usize,
     /// The height came from the user (`-u` / `INFR_UBATCH`), not from the placement ladder.
     pub ubatch_pinned: bool,
-    /// The placement ladder chose a q8_0 KV cache to keep the session resident.
-    pub kv_q8: bool,
+    /// Element dtype the session actually built for its K cache (`f16`, `q8_0`, `turbo3`, ...),
+    /// whether chosen explicitly (`kv.type_k`), by the placement ladder's auto-q8 pin, or by the
+    /// live-room re-clamp.
+    pub kv_k: DType,
+    /// Element dtype the session actually built for its V cache (`f16`, `q8_0`, `turbo3`, ...),
+    /// independent of [`kv_k`](Self::kv_k).
+    pub kv_v: DType,
     /// Dispatches per submit; `0` = unlimited, one command buffer per forward (every healthy
     /// discrete GPU). Anything else means the submit splitter armed during this run.
     pub submit_cap: usize,
@@ -2368,25 +2373,45 @@ impl SeamModel {
         for _ in 0..reps.max(1) {
             samples.push(one_rep(&mut state)?);
         }
-        // Read the placement AFTER the reps: the pins are set by the binder on the first load, and
-        // the submit cap can only have moved during the runs. These read the scope entered above
-        // (or the caller's), the one this session's placement wrote.
-        let expert_layers = crate::seam::moe_expert_layers(&self.gguf, &self.cfg);
+        // Read the placement AFTER the reps: the session's `SeamKv` holds the exact (K, V) dtypes
+        // allocated (covering explicit `kv.type_*`, the placement ladder's auto-q8 pin, and any
+        // live-room re-clamp), and the submit cap can only have moved during the runs.
         // The live paged set is the ground truth for the expert placement: a layer leaves it when
         // a safe point promotes it (plan 14 Q), so a resumed paged run reports what it actually
         // still pages rather than "every expert layer pages".
         let experts_paged = vk.paged_moe_layers().len();
         Ok((
             samples,
-            BenchPlacement {
-                ubatch: crate::seam::ubatch_rows(&self.ecfg),
-                ubatch_pinned: self.ecfg.device.ubatch_specified,
-                kv_q8: crate::seam::kv_auto_q8(),
-                submit_cap: vk.submit_cap_now(),
+            self.build_bench_placement(
+                state.as_ref(),
+                crate::seam::kv_auto_q8(),
+                vk.submit_cap_now(),
                 experts_paged,
-                expert_layers,
-            },
+            ),
         ))
+    }
+
+    /// Build a [`BenchPlacement`] from the live session's KV state (falling back to the resolved
+    /// Vulkan KV ladder pair if no session was opened), the backend's submit cap, and its live
+    /// paged MoE layer count. Factored out of [`bench_vulkan`](Self::bench_vulkan) so unit tests
+    /// can exercise KV format attribution without a Vulkan device.
+    fn build_bench_placement(
+        &self,
+        state: Option<&crate::seam::SeamKv>,
+        auto_q8: bool,
+        submit_cap: usize,
+        experts_paged: usize,
+    ) -> BenchPlacement {
+        let (kv_k, kv_v) = state.map_or_else(|| self.kv_fit_fmts(auto_q8), |s| (s.k_fmt, s.v_fmt));
+        BenchPlacement {
+            ubatch: crate::seam::ubatch_rows(&self.ecfg),
+            ubatch_pinned: self.ecfg.device.ubatch_specified,
+            kv_k,
+            kv_v,
+            submit_cap,
+            experts_paged,
+            expert_layers: crate::seam::moe_expert_layers(&self.gguf, &self.cfg),
+        }
     }
 
     /// Open a persistent Metal seam session (the Apple-GPU twin of
@@ -3763,6 +3788,156 @@ mod explicit_ctx_q8_tests {
         assert_eq!(
             explicit_ctx_rung(5000, 1, true, 5000, true, probe),
             Serve(5000)
+        );
+    }
+}
+
+#[cfg(test)]
+mod bench_placement_tests {
+    use super::*;
+
+    fn tiny_llama_gguf(tag: &str) -> infr_testkit::gguf::TempGguf {
+        use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+        const NE: usize = 64;
+        const NFF: usize = 128;
+        const N_HEAD: usize = 2;
+        const N_KV: usize = 2;
+        const HD: usize = NE / N_HEAD;
+        const VOCAB: usize = 32;
+        let k = |key: &str| format!("llama.{key}");
+        let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+        let meta = vec![
+            (
+                "general.architecture".to_string(),
+                Meta::Str("llama".to_string()),
+            ),
+            u("block_count", 1),
+            u("context_length", 128),
+            u("embedding_length", NE),
+            u("feed_forward_length", NFF),
+            u("attention.head_count", N_HEAD),
+            u("attention.head_count_kv", N_KV),
+            u("rope.dimension_count", HD),
+            (k("rope.freq_base"), Meta::F32(1.0e4)),
+            (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-5)),
+            (
+                "tokenizer.ggml.model".to_string(),
+                Meta::Str("gpt2".to_string()),
+            ),
+            (
+                "tokenizer.ggml.tokens".to_string(),
+                Meta::StrArr(
+                    (0..VOCAB)
+                        .map(|i| char::from(b'!' + i as u8).to_string())
+                        .collect(),
+                ),
+            ),
+            (
+                "tokenizer.ggml.merges".to_string(),
+                Meta::StrArr(Vec::new()),
+            ),
+            ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(0)),
+            (
+                "tokenizer.ggml.add_bos_token".to_string(),
+                Meta::Bool(false),
+            ),
+        ];
+        let tensors = vec![
+            TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(1.0)),
+            TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
+            TensorSpec::new("output.weight", vec![NE, VOCAB], Fill::Rand(0.5)),
+            TensorSpec::new("blk.0.attn_norm.weight", vec![NE], Fill::Gain),
+            TensorSpec::new("blk.0.ffn_norm.weight", vec![NE], Fill::Gain),
+            TensorSpec::new(
+                "blk.0.attn_q.weight",
+                vec![NE, N_HEAD * HD],
+                Fill::Rand(0.3),
+            ),
+            TensorSpec::new("blk.0.attn_k.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+            TensorSpec::new("blk.0.attn_v.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+            TensorSpec::new(
+                "blk.0.attn_output.weight",
+                vec![N_HEAD * HD, NE],
+                Fill::Rand(0.2),
+            ),
+            TensorSpec::new("blk.0.ffn_gate.weight", vec![NE, NFF], Fill::Rand(0.2)),
+            TensorSpec::new("blk.0.ffn_up.weight", vec![NE, NFF], Fill::Rand(0.2)),
+            TensorSpec::new("blk.0.ffn_down.weight", vec![NFF, NE], Fill::Rand(0.1)),
+        ];
+        TempGguf::write(tag, &SyntheticModel { meta, tensors })
+    }
+
+    /// B-BENCH-BANNER-KV-TYPE: `BenchPlacement` must report the K and V cache formats the session
+    /// actually built — including explicit `kv.type_k`/`kv.type_v` without an auto-q8 pin, a
+    /// placement-ladder auto-q8 pin, and a live session whose formats were updated (e.g. by
+    /// live-room re-clamp).
+    #[test]
+    fn bench_placement_reports_explicit_and_live_kv_formats() {
+        let gguf = tiny_llama_gguf("bench-placement-kv");
+
+        // 1. Explicit mixed K/V (q8_0 / f16) with auto_q8 = false must report q8_0 and f16, not f16/f16.
+        let mut mixed_cfg = crate::EngineConfig::default();
+        mixed_cfg.kv.type_k = Some(DType::Q8_0);
+        mixed_cfg.kv.type_k_specified = true;
+        mixed_cfg.kv.type_v = Some(DType::F16);
+        mixed_cfg.kv.type_v_specified = true;
+        let mixed = SeamModel::load_with(gguf.path(), None, std::sync::Arc::new(mixed_cfg))
+            .expect("load mixed");
+        let mut live_state: Option<crate::seam::SeamKv> = None;
+        mixed
+            .with_cpu(|res| {
+                crate::seam::generate_dense_cpu_session(
+                    res,
+                    &mixed.gguf,
+                    &mixed.cfg,
+                    &mixed.ecfg,
+                    mixed.embd(),
+                    mixed.per_layer_embd.as_ref(),
+                    &[1, 2, 3],
+                    1,
+                    None,
+                    None,
+                    |_| {},
+                    &mut live_state,
+                    32,
+                )
+            })
+            .expect("cpu session");
+        let live_kv = live_state.as_ref().expect("session populated");
+        assert_eq!((live_kv.k_fmt, live_kv.v_fmt), (DType::Q8_0, DType::F16));
+        let place_live = mixed.build_bench_placement(Some(live_kv), false, 0, 0);
+        assert_eq!(
+            (place_live.kv_k, place_live.kv_v),
+            (DType::Q8_0, DType::F16)
+        );
+        let place_fallback = mixed.build_bench_placement(None, false, 0, 0);
+        assert_eq!(
+            (place_fallback.kv_k, place_fallback.kv_v),
+            (DType::Q8_0, DType::F16)
+        );
+
+        // 2. Unset config: auto_q8 false -> f16/f16, auto_q8 true -> q8_0/q8_0, and a live session's
+        //    actual dtypes (e.g. live-room re-clamp to q8_0) take precedence over auto_q8 = false.
+        let default_model = SeamModel::load_with(
+            gguf.path(),
+            None,
+            std::sync::Arc::new(crate::EngineConfig::default()),
+        )
+        .expect("load default");
+        let place_f16 = default_model.build_bench_placement(None, false, 0, 0);
+        assert_eq!((place_f16.kv_k, place_f16.kv_v), (DType::F16, DType::F16));
+        let place_auto = default_model.build_bench_placement(None, true, 0, 0);
+        assert_eq!(
+            (place_auto.kv_k, place_auto.kv_v),
+            (DType::Q8_0, DType::Q8_0)
+        );
+        let mut reclamped = live_state.expect("live kv");
+        reclamped.k_fmt = DType::Q8_0;
+        reclamped.v_fmt = DType::Q8_0;
+        let place_reclamped = default_model.build_bench_placement(Some(&reclamped), false, 0, 0);
+        assert_eq!(
+            (place_reclamped.kv_k, place_reclamped.kv_v),
+            (DType::Q8_0, DType::Q8_0)
         );
     }
 }

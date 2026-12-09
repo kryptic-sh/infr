@@ -13,7 +13,8 @@
 //!
 //! - **The key is everything the run depends on.** The code fingerprint `build.rs` hashes over
 //!   the sources, manifests and lockfile of every crate the reference runs and the compiler,
-//!   target, profile, `CARGO_CFG_*` values, features and flags names the generation directory;
+//!   target, profile, `CARGO_CFG_*` values, `infr-llama`'s own `CARGO_FEATURE_*` flags and
+//!   compiler flags names the generation directory;
 //!   its marker holds the fingerprint whole and an open with any other is refused. Within it,
 //!   each entry's key is stored verbatim and compared on read
 //!   ([`infr_core::kernel_cache::unseal`]): a content hash of every model shard's bytes; the
@@ -232,11 +233,21 @@ impl RefCache {
         ))
     }
 
-    /// The entry stored under `key`, if one is there and whole. A damaged one is deleted.
+    /// The entry stored under `key`, if one is there and whole. A damaged one is deleted; non-
+    /// `NotFound` I/O errors, malformed entries, and key mismatches are logged and treated as
+    /// misses so the caller safely recomputes the reference.
     fn read(&self, key: &[u8]) -> Result<Option<ForcedLogits>> {
         let path = self.entry_path(key);
-        let Ok(data) = std::fs::read(&path) else {
-            return Ok(None);
+        let data = match std::fs::read(&path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                (self.log)(&format!(
+                    "refcache: {} could not be read ({e}), treating as miss",
+                    path.display()
+                ));
+                return Ok(None);
+            }
         };
         match unseal(&data, ENTRY_MAGIC, key) {
             Ok(payload) => {
@@ -263,7 +274,20 @@ impl RefCache {
                 }
                 Ok(None)
             }
-            Err(Rejected::Malformed | Rejected::Key) => Ok(None),
+            Err(Rejected::Malformed) => {
+                (self.log)(&format!(
+                    "refcache: {} is malformed, treating as miss",
+                    path.display()
+                ));
+                Ok(None)
+            }
+            Err(Rejected::Key) => {
+                (self.log)(&format!(
+                    "refcache: {} had a key mismatch, treating as miss",
+                    path.display()
+                ));
+                Ok(None)
+            }
         }
     }
 
@@ -1156,6 +1180,14 @@ fn remove_owned<'a>(
 /// Remove `gen`'s marker and directory once nothing else is left in it, the marker only when
 /// older than `grace` (`None`: whatever its age); the count of files removed.
 fn remove_generation_if_bare(gen: &Generation, grace: Option<(SystemTime, Duration)>) -> usize {
+    remove_generation_if_bare_with(gen, grace, || {})
+}
+
+fn remove_generation_if_bare_with(
+    gen: &Generation,
+    grace: Option<(SystemTime, Duration)>,
+    before_rmdir: impl FnOnce(),
+) -> usize {
     let left: Vec<PathBuf> = std::fs::read_dir(&gen.dir)
         .into_iter()
         .flatten()
@@ -1172,10 +1204,27 @@ fn remove_generation_if_bare(gen: &Generation, grace: Option<(SystemTime, Durati
     if grace.is_some_and(|(now, g)| !older_than(&m, now, g)) {
         return 0;
     }
-    let removed = usize::from(std::fs::remove_file(&marker).is_ok());
-    // Only an empty directory goes: `remove_dir` refuses any other.
-    let _ = std::fs::remove_dir(&gen.dir);
-    removed
+    let Ok(marker_bytes) = std::fs::read(&marker) else {
+        return 0;
+    };
+    if std::fs::remove_file(&marker).is_err() {
+        return 0;
+    }
+    before_rmdir();
+    // Only an empty directory goes: `remove_dir` refuses any other. If a concurrent writer landed
+    // a file here between the directory scan and `remove_dir`, restore the marker so the
+    // generation stays identifiable to later `cleanup` and `clear` passes instead of becoming an
+    // unowned orphan on disk.
+    match std::fs::remove_dir(&gen.dir) {
+        Ok(()) => 1,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 1,
+        Err(_) => {
+            if !marker.exists() {
+                let _ = write_sealed(&marker, &marker_bytes);
+            }
+            0
+        }
+    }
 }
 
 fn older_than(f: &Owned, now: SystemTime, age: Duration) -> bool {
@@ -1243,5 +1292,7 @@ pub(crate) fn cleanup(root: &Path, fingerprint: &str, limits: Limits, now: Syste
     removed
 }
 
+#[cfg(test)]
+mod fingerprint;
 #[cfg(test)]
 mod tests;

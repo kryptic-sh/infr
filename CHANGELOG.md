@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_llama::BenchPlacement::kv_q8` is replaced by `kv_k: DType` and
+  `kv_v: DType`, and `infr bench --json` emits `"kv_k"` and `"kv_v"` strings
+  instead of `"kv_q8"`.** `BenchPlacement` now carries the actual K and V cache
+  element dtypes the Vulkan session built (covering explicit `kv.type_k` /
+  `kv.type_v`, the placement ladder's auto-Q8 pin, and live-room re-clamps) with
+  no alias kept for `kv_q8`.
 - **`infr_gguf::hf_layout::index_files(&Value)` is replaced by
   `hf_layout::read_index_files(reader, max_bytes)`.** The old helper took a
   pre-parsed `serde_json::Value` tree; callers now stream directly from an
@@ -524,6 +530,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr bench` now reports the actual K and V cache formats built by the
+  session.** `placement_note` prints `kv <fmt>` when K and V match (`kv f16`,
+  `kv q8_0`, `kv turbo3`, …) and `kv <k>/<v>` when they differ (`kv q8_0/f16`),
+  and `--json` emits `"kv_k"` and `"kv_v"`, reflecting explicit
+  `--set kv.type_k=...` / `kv.type_v=...` settings as well as placement-ladder
+  auto-Q8 pins and live-room re-clamps (previously explicit Q8 KV printed
+  `kv f16`). Added a headless subprocess test verifying `infr bench --json`
+  writes pure parseable JSON to `stdout`.
+- **Reference-cache (`infr_llama::tolerance::oracle`) read logging, cleanup
+  race, and fingerprint walk coverage.** `RefCache::read` now logs
+  non-`NotFound` I/O errors, malformed entries, and key mismatches instead of
+  turning them into silent misses; `remove_generation_if_bare` restores
+  `gen.mark` if `remove_dir` fails after a concurrent writer lands an entry so
+  the generation is not orphaned on disk; and `build.rs`'s source-tree walk is
+  shared with unit tests that verify editing or adding nested files changes the
+  fingerprint.
 - **The safetensors directory loader now streams `model.safetensors.index.json`
   under `hf_layout::MAX_INDEX_BYTES` (64 MiB) without building a
   `serde_json::Value` tree.** `infr_gguf::hf::weight_files` used to read the

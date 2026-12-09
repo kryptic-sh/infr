@@ -1,0 +1,89 @@
+//! Shared workspace-source walk and hashing for the reference cache's build-time code fingerprint.
+//!
+//! Included by both `crates/infr-llama/build.rs` (which combines this with compiler/env/cfg
+//! metadata) and `tolerance::oracle::tests` (which exercises the exact same walk against real and
+//! synthetic trees so a walk regression cannot silently skip a directory).
+
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+/// Length-prefixed field written into `h`, so no two different `(tag, bytes)` streams collide.
+pub(crate) fn write_field(h: &mut Sha256, tag: &str, bytes: &[u8]) {
+    for part in [tag.as_bytes(), bytes] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+}
+
+/// Hash the workspace manifest and lockfile under `root`, plus `Cargo.toml`, optional `build.rs`,
+/// and every file or directory symlink under `src/` for each crate in `reference_crates` under
+/// `crates`. `on_path` is called for each watched path (which `build.rs` uses for
+/// `cargo:rerun-if-changed=`). Returns `None` if a required file or source tree is missing or
+/// empty.
+pub(crate) fn hash_workspace_sources(
+    h: &mut Sha256,
+    root: &Path,
+    crates: &Path,
+    reference_crates: &[&str],
+    mut on_path: impl FnMut(&Path),
+) -> Option<()> {
+    for name in ["Cargo.toml", "Cargo.lock"] {
+        let path = root.join(name);
+        on_path(&path);
+        write_field(h, name, &std::fs::read(&path).ok()?);
+    }
+    for krate in reference_crates {
+        let dir = crates.join(krate);
+        for name in ["Cargo.toml", "build.rs"] {
+            let path = dir.join(name);
+            on_path(&path);
+            if let Ok(bytes) = std::fs::read(&path) {
+                write_field(h, &format!("{krate}/{name}"), &bytes);
+            } else if name == "Cargo.toml" {
+                return None;
+            }
+        }
+        let src = dir.join("src");
+        on_path(&src);
+        let mut files = Vec::new();
+        walk(&src, &mut files).ok()?;
+        if files.is_empty() {
+            return None;
+        }
+        files.sort();
+        for (file, linked_dir) in files {
+            let rel = file.strip_prefix(&dir).ok()?;
+            // `/` on every platform, so one tree hashes the same wherever it is checked out.
+            let rel: Vec<_> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect();
+            let rel = format!("{krate}/{}", rel.join("/"));
+            match linked_dir {
+                Some(target) => write_field(h, &format!("{rel} -> dir"), target.as_bytes()),
+                None => write_field(h, &rel, &std::fs::read(&file).ok()?),
+            }
+        }
+    }
+    Some(())
+}
+
+/// Every file under `dir`, recursively, each with `None`; and every symlink to a directory with
+/// the text of its target, which is not followed: a link loop would never end, and a tree that
+/// links a directory in is hashed by where the link points, not by what is there today. A
+/// symlink to a file is read as the file.
+fn walk(dir: &Path, out: &mut Vec<(PathBuf, Option<String>)>) -> std::io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let path = e?.path();
+        let is_link = std::fs::symlink_metadata(&path)?.file_type().is_symlink();
+        if is_link && path.is_dir() {
+            let target = std::fs::read_link(&path)?;
+            out.push((path, Some(target.to_string_lossy().into_owned())));
+        } else if path.is_dir() {
+            walk(&path, out)?;
+        } else {
+            out.push((path, None));
+        }
+    }
+    Ok(())
+}

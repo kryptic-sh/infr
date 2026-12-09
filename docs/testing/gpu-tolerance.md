@@ -2096,18 +2096,19 @@ one commit, so the gate keeps it on disk and computes it once per build rather
 than once per run ([plan 17](../plan/17-reference-cache.md)). The cache is
 `infr_llama::tolerance::oracle`; the gate reads it through `gate::check_cached`,
 whose reference is built by `Reference::cached`. Only the `gpu_seam_tolerance_*`
-cases that call `forced::gate` go through it.
+cases that call `forced::gate` and the `gpu_deep_tolerance_*` cases that call
+`forced::gate_deep` go through it.
 
 `INFR_TOL_REFCACHE` picks what it does, read by the test support only (the
 library takes an opened cache and reads no environment):
 
-| Value     | What a lookup does                                                                                                                                                                                                                            |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `on`      | The default. Serve a stored entry, compute and store a missing one. The shortest prompt among a case's served greedy runs is recomputed and compared bit for bit (the canary); a case with none served recomputes the first other run served. |
-| `verify`  | Always compute; fail on a stored entry that differs bit for bit, naming it; store a missing one.                                                                                                                                              |
-| `refresh` | Always compute and store; never read.                                                                                                                                                                                                         |
-| `off`     | No cache: the reference is computed, as before the cache existed.                                                                                                                                                                             |
-| `clear`   | Remove everything the cache owns, then run as `off`.                                                                                                                                                                                          |
+| Value     | What a lookup does                                                                                                                                                                                                                                                                                                                                                                       |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on`      | The default. Serve a stored entry, compute and store a missing one. The shortest prompt among a case's served greedy runs is recomputed and compared bit for bit (the canary); a case with none served recomputes the first other run served. Emulated entries carry a separate canary of their own: the first served emulated run of a case is recomputed and compared bit for bit too. |
+| `verify`  | Always compute; fail on a stored entry that differs bit for bit, naming it; store a missing one.                                                                                                                                                                                                                                                                                         |
+| `refresh` | Always compute and store; never read.                                                                                                                                                                                                                                                                                                                                                    |
+| `off`     | No cache: the reference is computed, as before the cache existed.                                                                                                                                                                                                                                                                                                                        |
+| `clear`   | Remove everything the cache owns, then run as `off`.                                                                                                                                                                                                                                                                                                                                     |
 
 It is off whenever `CI` is set. It lives under the user cache directory,
 `$XDG_CACHE_HOME/infr/tolerance-reference`
@@ -2126,41 +2127,42 @@ hashes over the sources and manifests of every crate the CPU reference runs
 `infr-prof`, `infr-prof-rt`; a test fails when infr-llama gains a workspace
 dependency that is in neither this list nor the list of crates the reference
 does not run), the workspace manifest and lockfile, the compiler version, the
-target, profile, opt level, debug info, flags and features, and every
-`CARGO_CFG_*` value (debug assertions, overflow checks, the panic strategy,
-target features). It names the generation directory, whose marker holds it
-whole: an open whose fingerprint differs from the marker's is refused. Within a
-generation, each entry's key is stored in the entry verbatim and compared on
-read: a SHA-256 over every shard of the model file and, for a Hugging Face
-directory, a line for each file beside the shards that the loader reads
-(`config.json`, the tokenizer files, the chat templates, the shard index and
-`quantization_config.json`; name, length and SHA-256, or `absent`); the prompt's
-length and a SHA-256 of its ids (written out, a deep prompt's ids would pass the
-envelope's key limit), the step count, the prefill head, the tokens forced along
-(or greedy, likewise as a length and digest), a digest of any forced routing;
-every path of the engine configuration as text; the architecture and OS; and for
-an emulated reference (plan 23 S3d) a digest of its table and its graph shape,
-in place of the plain reference's backend line. `infr-vulkan` and `infr-metal`
-are not hashed, so a shader edit keeps the cache warm; an edit to any hashed
-crate starts a new generation cold. The reference takes no decision from the GPU
-backends: the dtype tables it reads (`NATIVE_DENSE_DTYPES` and
-`EMBED_GATHER_DTYPES`, which pick the on-device embedding gather or the host
-embed) are in `infr-core`, which is hashed, and the `embed_gather_host_parity`
-test of `infr-cpu` holds the gather and the host embed bit-identical for every
-dtype in the second. The reads of `infr-vulkan` that remain are in the backlog.
-A build with no fingerprint (no sibling sources) refuses to open the cache. The
-reference case is the model file loaded again under the shipped defaults
-(`forced::reference_case`), as `infr tune check` loads its own, so the key does
-not split by device or mode. The one setting that reaches it is the rope: a run
-with `INFR_ROPE_SCALING`, `INFR_ROPE_SCALE` and `INFR_ROPE_YARN_ORIG_CTX` loads
-the model under test and the reference with the same `rope.*` settings (it is
-model math, not GPU configuration; `forced::env_rope`), so a run-time YaRN
-(`docs/config.md`, `[rope]`) is scored against a reference with the same YaRN.
-The `rope.*` paths are among the engine configuration paths of the key, so a
-scaled reference is never served to an unscaled run, nor the reverse; with the
-variables unset the load is the shipped defaults, as before (the key's text now
-names the `rope.*` paths at their defaults, so the entries stored before this
-change miss once).
+target, profile, opt level, debug info, flags, `infr-llama`'s own
+`CARGO_FEATURE_*` flags (not dependency crates' features, none of which change
+the reference math today), and every `CARGO_CFG_*` value (debug assertions,
+overflow checks, the panic strategy, target features). It names the generation
+directory, whose marker holds it whole: an open whose fingerprint differs from
+the marker's is refused. Within a generation, each entry's key is stored in the
+entry verbatim and compared on read: a SHA-256 over every shard of the model
+file and, for a Hugging Face directory, a line for each file beside the shards
+that the loader reads (`config.json`, the tokenizer files, the chat templates,
+the shard index and `quantization_config.json`; name, length and SHA-256, or
+`absent`); the prompt's length and a SHA-256 of its ids (written out, a deep
+prompt's ids would pass the envelope's key limit), the step count, the prefill
+head, the tokens forced along (or greedy, likewise as a length and digest), a
+digest of any forced routing; every path of the engine configuration as text;
+the architecture and OS; and for an emulated reference (plan 23 S3d) a digest of
+its table and its graph shape, in place of the plain reference's backend line.
+`infr-vulkan` and `infr-metal` are not hashed, so a shader edit keeps the cache
+warm; an edit to any hashed crate starts a new generation cold. The reference
+takes no decision from the GPU backends: the dtype tables it reads
+(`NATIVE_DENSE_DTYPES` and `EMBED_GATHER_DTYPES`, which pick the on-device
+embedding gather or the host embed) are in `infr-core`, which is hashed, and the
+`embed_gather_host_parity` test of `infr-cpu` holds the gather and the host
+embed bit-identical for every dtype in the second. The reads of `infr-vulkan`
+that remain are in the backlog. A build with no fingerprint (no sibling sources)
+refuses to open the cache. The reference case is the model file loaded again
+under the shipped defaults (`forced::reference_case`), as `infr tune check`
+loads its own, so the key does not split by device or mode. The one setting that
+reaches it is the rope: a run with `INFR_ROPE_SCALING`, `INFR_ROPE_SCALE` and
+`INFR_ROPE_YARN_ORIG_CTX` loads the model under test and the reference with the
+same `rope.*` settings (it is model math, not GPU configuration;
+`forced::env_rope`), so a run-time YaRN (`docs/config.md`, `[rope]`) is scored
+against a reference with the same YaRN. The `rope.*` paths are among the engine
+configuration paths of the key, so a scaled reference is never served to an
+unscaled run, nor the reverse; with the variables unset the load is the shipped
+defaults, as before (the key's text now names the `rope.*` paths at their
+defaults, so the entries stored before this change miss once).
 
 **When it cannot open.** A cache directory that is read-only or full, or a
 cleanup lock that cannot be made, does not fail the gate: one line,
@@ -2172,10 +2174,14 @@ and the gate runs as `off`. A build with no fingerprint does the same when
 **What it logs**, on stderr: one line per lookup, `refcache hit`, `stored` (a
 miss, computed and written), `miss, not stored (<error>):` (computed, the write
 failed) or `verified`, with the entry's file name and the query;
-`refcache canary` when a served entry was recomputed and matched. Each case also
-logs three timing lines with the others,
-`time <key>: the CPU reference's weights hashed <s>` (the SHA-256 of the model
-file for the key, zero without a cache),
+`refcache canary` when a served entry was recomputed and matched;
+`refcache: <path> failed its checksum and was deleted` when a stored entry is
+damaged; and `refcache: <path> could not be read (<error>), treating as miss`,
+`refcache: <path> is malformed, treating as miss` or
+`refcache: <path> had a key mismatch, treating as miss` when a stored entry
+cannot be used and falls back to recomputing. Each case also logs three timing
+lines with the others, `time <key>: the CPU reference's weights hashed <s>` (the
+SHA-256 of the model file for the key, zero without a cache),
 `time <key>: the CPU reference computed <s>` and
 `time <key>: the CPU reference read from the cache <s>`, so a report can say
 which reference it used and what it cost.

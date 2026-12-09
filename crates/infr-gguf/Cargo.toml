@@ -23,6 +23,7 @@ half.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 infr-plat = { workspace = true, features = ["test-support"] }

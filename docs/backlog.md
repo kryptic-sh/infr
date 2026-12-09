@@ -17464,25 +17464,6 @@ the owner's call.
 Both are comment-only fixes, left for the next change to `caps.rs` that goes
 through review.
 
-### B-LOADER-INDEX-PARSE-MEMORY — the loader still parses a shard index whole (2026-12-07)
-
-The hub's `hf_dir::weight_files` now streams the index under
-`hf_layout::MAX_INDEX_BYTES` and keeps only the shard names. The loader's
-`infr_gguf::hf::weight_files` still reads the index through `read_json` (cap
-`MAX_JSON_BYTES`, 256 MiB) into a `serde_json::Value` and
-`hf_layout::index_files`, so a hostile index in a local directory costs a large
-multiple of its size. The loader needs the tensor names per shard
-(`check_shard_names`), so its fix is a typed visitor building that map from the
-stream under the same cap, removing the public `index_files(&Value)` (a
-`Breaking` entry). That needs `serde` as a direct dependency of `infr-gguf`
-(already a workspace dependency, used by `infr-hub`), which the owner approved
-(2026-12-07); add it with `cargo add`. A duplicate tensor key is then refused by
-the loader only (`Value` kept the last entry silently).
-
-`MAX_INDEX_BYTES` (64 MiB) is estimated from model shapes (about 100 bytes per
-tensor entry), not measured against real Hub indexes; reading the largest ones
-(DeepSeek V3.x, Kimi K2, Qwen3 235B) from the tree API would confirm the margin.
-
 ### Coverage of this review
 
 - **Driver gates** (`crates/infr-vulkan`): vendor, driver and device-id gates,

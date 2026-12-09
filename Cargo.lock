@@ -1214,6 +1214,7 @@ dependencies = [
  "infr-prof",
  "infr-prof-rt",
  "memmap2",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

@@ -5,6 +5,7 @@ use super::*;
 use crate::safetensors::tests::file;
 use infr_core::{loader::MetaValue, tensor::DType, WeightSource};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 /// One tensor to write: HF name, dtype name, shape, and a fill byte so every tensor's bytes differ.
 struct T(&'static str, &'static str, &'static [usize], u8);
@@ -760,4 +761,177 @@ fn a_built_tensor_never_shadows_a_name_or_misstates_its_size() {
     let g = Gguf::open(d.path()).unwrap();
     let g = g.with_built(built("extra.weight", 8)).unwrap();
     assert_eq!(g.tensor_bytes("extra.weight").unwrap(), &[0u8; 8]);
+}
+
+#[test]
+fn a_sharded_index_streams_tensor_sets_and_ignores_extra_keys() {
+    let body = br#"{"metadata": {"total_size": 7, "nested": [1, {"y": null}]},
+        "weight_map": {
+            "a": "m-1.safetensors",
+            "b": "m-2.safetensors",
+            "c": "m-1.safetensors"
+        },
+        "extra": 5}"#;
+    let files = layout::read_index_files(&body[..], MAX_INDEX_BYTES).unwrap();
+    let want: BTreeMap<String, BTreeSet<String>> = BTreeMap::from([
+        (
+            "m-1.safetensors".to_string(),
+            BTreeSet::from(["a".to_string(), "c".to_string()]),
+        ),
+        (
+            "m-2.safetensors".to_string(),
+            BTreeSet::from(["b".to_string()]),
+        ),
+    ]);
+    assert_eq!(files, want);
+}
+
+#[test]
+fn duplicate_tensor_keys_in_weight_map_are_refused() {
+    let same_shard = br#"{"weight_map": {"a": "m-1.safetensors", "a": "m-1.safetensors"}}"#;
+    let e = layout::read_index_files(&same_shard[..], MAX_INDEX_BYTES)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains(r#"duplicate tensor "a""#), "{e}");
+
+    let diff_shard = br#"{"weight_map": {"a": "m-1.safetensors", "a": "m-2.safetensors"}}"#;
+    let e = layout::read_index_files(&diff_shard[..], MAX_INDEX_BYTES)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains(r#"duplicate tensor "a""#), "{e}");
+
+    // And through `Gguf::open` on a real sharded directory: the duplicate key is refused before
+    // any shard is opened.
+    let d = sharded();
+    std::fs::write(
+        d.path().join(INDEX),
+        r#"{"weight_map": {
+            "model.embed_tokens.weight": "model-00001-of-00002.safetensors",
+            "model.embed_tokens.weight": "model-00002-of-00002.safetensors"
+        }}"#,
+    )
+    .unwrap();
+    let e = open_err(&d);
+    assert!(
+        e.contains(r#"duplicate tensor "model.embed_tokens.weight""#),
+        "{e}"
+    );
+}
+
+#[test]
+fn malformed_and_hostile_shard_indexes_are_refused() {
+    let parse = |s: &str| {
+        layout::read_index_files(s.as_bytes(), MAX_INDEX_BYTES)
+            .unwrap_err()
+            .to_string()
+    };
+
+    assert!(parse(r#"{"metadata": {}}"#).contains("no weight_map object"));
+    assert!(parse(r#"{"weight_map": {}}"#).contains("weight_map is empty"));
+    assert!(parse(
+        r#"{"weight_map": {"a": "m-1.safetensors"}, "weight_map": {"b": "m-2.safetensors"}}"#
+    )
+    .contains("duplicate weight_map key"));
+
+    for non_obj in ["[]", r#""str""#, "42", "null", "true"] {
+        let e = parse(non_obj);
+        assert!(e.contains(INDEX), "{non_obj}: {e}");
+    }
+    for bad_map in [r#"{"weight_map": []}"#, r#"{"weight_map": null}"#] {
+        let e = parse(bad_map);
+        assert!(e.contains("weight_map object"), "{bad_map}: {e}");
+    }
+
+    for value in ["3", "true", "null", "1.5", "[1]", r#"{"x": 1}"#] {
+        let e = parse(&format!(r#"{{"weight_map": {{"w": {value}}}}}"#));
+        assert!(
+            e.contains(r#"weight_map["w"] is not a file name"#),
+            "{value}: {e}"
+        );
+    }
+
+    let unsafe_name = parse(r#"{"weight_map": {"w": "../evil.safetensors"}}"#);
+    assert!(
+        unsafe_name.contains("is not a .safetensors file name"),
+        "{unsafe_name}"
+    );
+    assert_eq!(unsafe_name.matches(INDEX).count(), 1, "{unsafe_name}");
+
+    // A deeply nested non-string value is refused at the first `[` without hitting serde_json's
+    // recursion limit or building a tree.
+    let deep = "[".repeat(1_000_000);
+    let e = parse(&format!(r#"{{"weight_map": {{"w": {deep}"#));
+    assert!(e.contains(r#"weight_map["w"] is not a file name"#), "{e}");
+
+    // Trailing whitespace is allowed; trailing non-whitespace garbage is refused.
+    let ok = r#"{"weight_map": {"a": "m-1.safetensors"}}"#;
+    assert!(layout::read_index_files(format!("{ok}\n  \t").as_bytes(), MAX_INDEX_BYTES).is_ok());
+    let e = parse(&format!("{ok} garbage"));
+    assert!(e.contains("trailing characters"), "{e}");
+}
+
+#[test]
+fn a_shard_index_past_its_byte_cap_is_refused() {
+    let body = br#"{"weight_map": {"a": "m-1.safetensors"}}"#;
+    let cap = body.len() as u64;
+    assert!(layout::read_index_files(&body[..], cap).is_ok());
+
+    let e = layout::read_index_files(&body[..], cap - 1)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains(&format!("{}-byte cap for a shard index", cap - 1)),
+        "{e}"
+    );
+
+    // Trailing whitespace pushing total bytes past `cap` is still refused.
+    let padded = format!("{} ", std::str::from_utf8(body).unwrap());
+    let e = layout::read_index_files(padded.as_bytes(), cap)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains(&format!("{cap}-byte cap for a shard index")),
+        "{e}"
+    );
+
+    // An unbounded stream stops at `cap + 1` rather than buffering forever.
+    let mut endless = std::io::repeat(b' ');
+    let e = layout::read_index_files(&mut endless, 1 << 20)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("cap for a shard index"), "{e}");
+
+    // An on-disk index larger than `MAX_INDEX_BYTES` is refused before streaming.
+    let d = dir_with(config(false));
+    let file = std::fs::File::create(d.path().join(INDEX)).unwrap();
+    file.set_len(MAX_INDEX_BYTES + 1).unwrap();
+    drop(file);
+    let e = open_err(&d);
+    assert!(
+        e.contains(&format!("{MAX_INDEX_BYTES}-byte cap for a shard index")),
+        "{e}"
+    );
+}
+
+#[test]
+fn an_unreadable_or_dangling_shard_index_does_not_fall_back_to_single_file() {
+    // A directory at `model.safetensors.index.json` fails instead of falling back to
+    // `model.safetensors`.
+    let d = single(false);
+    let index = d.path().join(INDEX);
+    std::fs::create_dir(&index).unwrap();
+    let e = open_err(&d);
+    assert!(e.contains(INDEX), "{e}");
+    std::fs::remove_dir(&index).unwrap();
+
+    // A dangling symlink reports `NotFound` from `File::open` while `symlink_metadata` sees the
+    // link itself: it must error rather than falling back to `model.safetensors`.
+    let target = d.path().join("gone-blob");
+    std::fs::write(&target, b"{}").unwrap();
+    let kind = infr_plat::link::link_blob(&target, &index).unwrap();
+    if kind == infr_plat::link::LinkKind::Symlink {
+        std::fs::remove_file(&target).unwrap();
+        let e = open_err(&d);
+        assert!(e.contains(INDEX), "{e}");
+    }
 }

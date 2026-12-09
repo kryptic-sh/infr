@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_gguf::hf_layout::index_files(&Value)` is replaced by
+  `hf_layout::read_index_files(reader, max_bytes)`.** The old helper took a
+  pre-parsed `serde_json::Value` tree; callers now stream directly from an
+  `io::Read` under a byte cap (normally `hf_layout::MAX_INDEX_BYTES`, 64 MiB),
+  with no alias kept for `index_files`.
 - **`infr_core::Capabilities` has a new public field, `exl3`**, an
   `infr_core::Exl3Weights` (new, exported from the crate root: `Refused`, the
   default, `DenseF16`, `DenseF16Unpadded`, `DenseF32`, `Native`) saying how a
@@ -519,6 +524,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The safetensors directory loader now streams `model.safetensors.index.json`
+  under `hf_layout::MAX_INDEX_BYTES` (64 MiB) without building a
+  `serde_json::Value` tree.** `infr_gguf::hf::weight_files` used to read the
+  index through `read_json` (up to the 256 MiB side-file cap) into a `Value`,
+  multiplying memory on a hostile index and silently keeping the last entry on
+  duplicate keys. It now streams via `hf_layout::read_index_files` (skipping
+  unknown top-level keys without allocating a value tree), refuses duplicate
+  `weight_map` or tensor keys (pointing to the same or a different shard) and
+  trailing bytes, and falls back to `model.safetensors` only when the index is
+  genuinely absent (propagating permission errors, directories, and dangling
+  symlinks).
+
 - **`infr-hub` download safety and error-path fixes.**
   - A fresh ranged-eligible download with neither an LFS sha256 nor a strong
     `If-Range` validator (`ETag` or `Last-Modified`; weak `W/...` ETags are
@@ -805,8 +822,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   MiB side-file cap, into a `serde_json::Value`. It is now streamed, keeping
   only the shard file names, and capped at `hf_layout::MAX_INDEX_BYTES` (64
   MiB), for the download and for reading a cached snapshot; an index over it is
-  refused (a snapshot already cached with one reads as not cached). The loader's
-  own read of a local directory's index is unchanged.
+  refused (a snapshot already cached with one reads as not cached).
 - **`infr pull` refuses a bad repo id before contacting the Hub.** An id such as
   `a/b/c` or one with `..` in it used to be sent to `huggingface.co/api/models/`
   with `HF_TOKEN` and came back as an HTTP error; it is now refused as an

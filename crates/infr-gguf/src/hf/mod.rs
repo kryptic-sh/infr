@@ -29,20 +29,21 @@ use infr_core::{
     error::{Error, Result},
     loader::{Metadata, TensorInfo},
 };
-use layout::{INDEX, MAX_JSON_BYTES, SINGLE};
+use layout::{INDEX, MAX_INDEX_BYTES, MAX_JSON_BYTES, SINGLE};
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::{collections::BTreeSet, path::Path};
 
 /// The files of a Hugging Face model directory that [`Gguf::open`] reads, for a caller that
 /// fetches or checks such a directory (`infr-hub`'s pull) without opening it.
 pub mod layout {
     pub use super::check_shard_file_name;
     use infr_core::error::{Error, Result};
-    use serde_json::Value;
-    use std::collections::{BTreeMap, BTreeSet};
+    use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+    use serde::Deserialize;
+    use std::collections::hash_map::Entry;
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    use std::fmt;
+    use std::io::{self, BufReader};
 
     /// The single-file weights name.
     pub const SINGLE: &str = "model.safetensors";
@@ -87,38 +88,215 @@ pub mod layout {
     /// megabytes for the biggest vocabularies; this stops a hostile directory from making us read
     /// a multi-gigabyte "config" into memory.
     pub const MAX_JSON_BYTES: u64 = 256 << 20;
-    /// Upper bound on a shard index's size, for a reader that parses it without keeping the
-    /// tensor names. A real index is about a hundred bytes per tensor, so the biggest checkpoints
-    /// (hundreds of billions of parameters, tens of thousands of tensors) come to a few megabytes
-    /// up to some tens (estimated from model shapes, not read off the Hub); this leaves a wide
-    /// margin over that and is far below [`MAX_JSON_BYTES`], which only `tokenizer.json` needs.
+    /// Upper bound on a shard index's size, streamed directly without building a
+    /// `serde_json::Value` tree. A real index is about a hundred bytes per tensor, so the biggest
+    /// checkpoints (hundreds of billions of parameters, tens of thousands of tensors) come to a
+    /// few megabytes up to some tens (estimated from model shapes, not read off the Hub); this
+    /// leaves a wide margin over that and is far below [`MAX_JSON_BYTES`], which only
+    /// `tokenizer.json` needs.
     pub const MAX_INDEX_BYTES: u64 = 64 << 20;
 
-    /// The weight files a parsed shard index names, each with the tensors it assigns that file.
-    /// Every name is checked to be a plain `.safetensors` file name in the directory: the index
-    /// is downloaded input, and a name with a separator or `..` would reach outside it.
-    pub fn index_files(index: &Value) -> Result<BTreeMap<String, BTreeSet<String>>> {
-        let map = index
-            .get("weight_map")
-            .and_then(Value::as_object)
-            .ok_or_else(|| Error::Loader(format!("{INDEX}: no weight_map object")))?;
-        let mut by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (tensor, file) in map {
-            let file = file.as_str().ok_or_else(|| {
-                Error::Loader(format!(
-                    "{INDEX}: weight_map[{tensor:?}] is not a file name"
-                ))
-            })?;
-            check_shard_file_name(file)?;
-            by_file
-                .entry(file.to_string())
-                .or_default()
-                .insert(tensor.clone());
+    /// Read the weight files a shard index names from `reader`, each with the tensors assigned to
+    /// it, without buffering the whole file or building a `serde_json::Value` tree.
+    ///
+    /// Reading stops one byte past `max_bytes`, so a growing file or stream cannot exceed the cap
+    /// (pass [`MAX_INDEX_BYTES`] for the standard 64 MiB limit). Unknown top-level keys (such as
+    /// `"metadata"`) are skipped without allocating a value tree; a missing, empty, or duplicate
+    /// `"weight_map"`, a duplicate tensor key in `"weight_map"`, a non-string or unsafe shard file
+    /// name (see [`check_shard_file_name`]), and trailing non-whitespace bytes after the root
+    /// object are all refused.
+    pub fn read_index_files<R: io::Read>(
+        reader: R,
+        max_bytes: u64,
+    ) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        let mut limited = reader.take(max_bytes.saturating_add(1));
+        let parsed = {
+            let mut de = serde_json::Deserializer::from_reader(BufReader::new(&mut limited));
+            ShardIndex::deserialize(&mut de).and_then(|index| de.end().map(|()| index))
+        };
+        if limited.limit() == 0 {
+            return Err(Error::Loader(format!(
+                "{INDEX}: exceeds the {max_bytes}-byte cap for a shard index"
+            )));
         }
-        if by_file.is_empty() {
-            return Err(Error::Loader(format!("{INDEX}: weight_map is empty")));
+        match parsed {
+            Ok(ShardIndex(by_file)) if by_file.is_empty() => {
+                Err(Error::Loader(format!("{INDEX}: weight_map is empty")))
+            }
+            Ok(ShardIndex(by_file)) => Ok(by_file),
+            Err(e) => {
+                // `check_shard_file_name`'s own message already starts with `"{INDEX}: "`.
+                let msg = e.to_string();
+                let msg = msg.strip_prefix(&format!("{INDEX}: ")).unwrap_or(&msg);
+                Err(Error::Loader(format!("{INDEX}: {msg}")))
+            }
         }
-        Ok(by_file)
+    }
+
+    /// Top-level shard index object, `{"weight_map": {tensor: file, ...}}`.
+    struct ShardIndex(BTreeMap<String, BTreeSet<String>>);
+
+    enum TopKey {
+        WeightMap,
+        Other,
+    }
+
+    impl<'de> Deserialize<'de> for TopKey {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            struct KeyVisitor;
+            impl Visitor<'_> for KeyVisitor {
+                type Value = TopKey;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a top-level index key")
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<TopKey, E> {
+                    Ok(if v == "weight_map" {
+                        TopKey::WeightMap
+                    } else {
+                        TopKey::Other
+                    })
+                }
+            }
+            d.deserialize_str(KeyVisitor)
+        }
+    }
+
+    impl<'de> Deserialize<'de> for ShardIndex {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            struct Top;
+            impl<'de> Visitor<'de> for Top {
+                type Value = ShardIndex;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("an object with a weight_map")
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> std::result::Result<ShardIndex, A::Error> {
+                    let mut by_file = None;
+                    while let Some(key) = map.next_key::<TopKey>()? {
+                        match key {
+                            TopKey::WeightMap => {
+                                if by_file.is_some() {
+                                    return Err(de::Error::custom("duplicate weight_map key"));
+                                }
+                                by_file = Some(map.next_value::<WeightMap>()?.0);
+                            }
+                            TopKey::Other => {
+                                map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    by_file
+                        .map(ShardIndex)
+                        .ok_or_else(|| de::Error::custom("no weight_map object"))
+                }
+            }
+            d.deserialize_map(Top)
+        }
+    }
+
+    /// The `weight_map` object, grouped by shard file name while rejecting duplicate tensor keys
+    /// across all shards without cloning tensor names.
+    struct WeightMap(BTreeMap<String, BTreeSet<String>>);
+
+    impl<'de> Deserialize<'de> for WeightMap {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            struct Entries;
+            impl<'de> Visitor<'de> for Entries {
+                type Value = WeightMap;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a weight_map object")
+                }
+                fn visit_map<A: MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> std::result::Result<WeightMap, A::Error> {
+                    let mut shard_ids: HashMap<String, usize> = HashMap::new();
+                    let mut seen: HashMap<String, usize> = HashMap::new();
+                    while let Some(tensor) = map.next_key::<String>()? {
+                        let file = map.next_value_seed(FileName(&tensor))?;
+                        let next_id = shard_ids.len();
+                        let shard_id = *shard_ids.entry(file).or_insert(next_id);
+                        match seen.entry(tensor) {
+                            Entry::Occupied(e) => {
+                                return Err(de::Error::custom(format!(
+                                    "duplicate tensor {:?} in weight_map",
+                                    e.key()
+                                )));
+                            }
+                            Entry::Vacant(e) => {
+                                e.insert(shard_id);
+                            }
+                        }
+                    }
+                    let mut sets: Vec<BTreeSet<String>> =
+                        (0..shard_ids.len()).map(|_| BTreeSet::new()).collect();
+                    for (tensor, shard_id) in seen {
+                        sets[shard_id].insert(tensor);
+                    }
+                    let mut by_file = BTreeMap::new();
+                    for (file, shard_id) in shard_ids {
+                        by_file.insert(file, std::mem::take(&mut sets[shard_id]));
+                    }
+                    Ok(WeightMap(by_file))
+                }
+            }
+            d.deserialize_map(Entries)
+        }
+    }
+
+    /// The shard file name a `weight_map` entry holds, as a seed that knows which tensor it is
+    /// for. Only a string is accepted: any other value, however large or deeply nested, is refused
+    /// where it starts without being read.
+    struct FileName<'a>(&'a str);
+
+    impl FileName<'_> {
+        fn refuse<E: de::Error>(&self) -> E {
+            de::Error::custom(format!("weight_map[{:?}] is not a file name", self.0))
+        }
+    }
+
+    impl<'de> de::DeserializeSeed<'de> for FileName<'_> {
+        type Value = String;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<String, D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for FileName<'_> {
+        type Value = String;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a shard file name")
+        }
+        fn visit_str<E: de::Error>(self, file: &str) -> std::result::Result<String, E> {
+            match check_shard_file_name(file) {
+                Ok(()) => Ok(file.to_string()),
+                Err(Error::Loader(m)) => Err(E::custom(m)),
+                Err(e) => Err(E::custom(e)),
+            }
+        }
+        fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<String, E> {
+            Err(self.refuse())
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<String, E> {
+            Err(self.refuse())
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<String, E> {
+            Err(self.refuse())
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<String, E> {
+            Err(self.refuse())
+        }
+        fn visit_unit<E: de::Error>(self) -> std::result::Result<String, E> {
+            Err(self.refuse())
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, _: A) -> std::result::Result<String, A::Error> {
+            Err(self.refuse())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, _: A) -> std::result::Result<String, A::Error> {
+            Err(self.refuse())
+        }
     }
 }
 
@@ -247,10 +425,34 @@ pub(crate) fn open_dir(dir: &Path) -> Result<Gguf> {
 type WeightFile = (String, Option<BTreeSet<String>>);
 
 /// The weight files of `dir`, in load order.
+///
+/// Only a genuinely absent shard index falls back to `model.safetensors`: any other open error (a
+/// permission error, a directory at that path, or a dangling symlink whose `File::open` reports
+/// `NotFound` while the link itself exists) is propagated with its real cause.
 fn weight_files(dir: &Path) -> Result<Vec<WeightFile>> {
-    if let Some(index) = read_json(dir, INDEX)? {
-        let by_file: BTreeMap<String, BTreeSet<String>> = layout::index_files(&index)?;
-        return Ok(by_file.into_iter().map(|(f, t)| (f, Some(t))).collect());
+    let index = dir.join(INDEX);
+    match std::fs::File::open(&index) {
+        Ok(file) => {
+            let size = file
+                .metadata()
+                .map_err(|e| Error::Loader(format!("{}: {e}", index.display())))?
+                .len();
+            if size > MAX_INDEX_BYTES {
+                return Err(Error::Loader(format!(
+                    "{}: {size} bytes exceeds the {MAX_INDEX_BYTES}-byte cap for a shard index",
+                    index.display()
+                )));
+            }
+            let by_file = layout::read_index_files(file, MAX_INDEX_BYTES)?;
+            return Ok(by_file.into_iter().map(|(f, t)| (f, Some(t))).collect());
+        }
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(&index)
+                    .is_err_and(|m| m.kind() == std::io::ErrorKind::NotFound) => {}
+        Err(e) => {
+            return Err(Error::Loader(format!("{}: {e}", index.display())));
+        }
     }
     if dir.join(SINGLE).is_file() {
         return Ok(vec![(SINGLE.to_string(), None)]);

@@ -8106,6 +8106,20 @@ fn nc_prefill_gemm(
                     }
                     return Ok(());
                 }
+                // Each pass reads codes the two-code quantizer wrote where `lo`, so it declares
+                // that quantizer: a plain declaration there is a dispatch inconsistent with its
+                // inputs in the precision report. Only the 64x64 `mmq` tile runs two-pass: the
+                // wide tile is fused whenever `lo`, and every format with a dp4a K-quant GEMM has
+                // an `mmq` `_lo` build, which takes it off the dp4a arm above.
+                debug_assert!(
+                    !lo || !(kq || wide),
+                    "the two-pass arm is the 64x64 mmq tile"
+                );
+                let quant = if lo {
+                    crate::precision::Q8_TWO_CODE
+                } else {
+                    crate::precision::Q8_PLAIN
+                };
                 let gemm = |q: &dyn Buffer, d: &dyn Buffer, s: &dyn Buffer, o: &dyn Buffer| {
                     if kq {
                         rec.matmul_dp4a_kq(dt, q, d, s, w_addr, w_off, o, m, in_f, out_f);
@@ -8124,7 +8138,9 @@ fn nc_prefill_gemm(
                             out_f,
                         );
                     } else {
-                        rec.matmul_mmq_at(dt, q, d, s, w_addr, w_off, o, m, in_f, out_f);
+                        rec.matmul_mmq_quant_at(
+                            dt, quant, q, d, s, w_addr, w_off, o, m, in_f, out_f,
+                        );
                     }
                 };
                 gemm(q, d, s, out);

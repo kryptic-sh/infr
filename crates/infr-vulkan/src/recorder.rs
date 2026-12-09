@@ -4179,6 +4179,29 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
+        self.matmul_mmq_quant_at(
+            dtype, Q8_PLAIN, qa, dact, sact, arena_addr, w_base, c, m, k, n,
+        );
+    }
+
+    /// [`Self::matmul_mmq_at`] on codes the quantizer `quant` wrote, which its tag declares: the
+    /// plain quantizer's, or one code of the two-code activations, which `gemm.mmq_lo`'s two-pass
+    /// arm reads one pass at a time.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn matmul_mmq_quant_at(
+        &self,
+        dtype: infr_core::DType,
+        quant: infr_core::precision::Int8Quant,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        sact: &dyn Buffer,
+        arena_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
         assert_native_k("matmul_mmq_at", k);
         let (name, spv) = crate::gemm::native_gemm_mmq_dense_spv(dtype)
             .expect("matmul_mmq_at: dtype gated by native_gemm_mmq_dense_spv");
@@ -4200,7 +4223,7 @@ impl<'a> Recorder<'a> {
             bufs.push(Self::vkb(sact));
         }
         bufs.extend_from_slice(&[Self::vkb(qa), Self::vkb(c)]);
-        self.math(om::int8(Q8_PLAIN));
+        self.math(om::int8(quant));
         self.dispatch_wide(kern, &bufs, 1, &push, groups);
     }
 

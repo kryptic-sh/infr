@@ -40,10 +40,16 @@
 //! [`Int8Order`] (read from each shader by [`int8_order_of`]): how the kernel forms each block's
 //! term ([`Term`]: which multiplies round, which are fused, whether a two-scale block's halves are
 //! added to the accumulator one by one) and how it spreads the blocks over lanes ([`Lanes`]:
-//! sequential, or strided lanes summed by RADV's subgroup tree). A compiler may still contract a
-//! multiply into an fma the source does not write, so the floor holds the class, not the bits;
-//! `measure_reduction_orders` says whether a device's kernel adds in the modelled order, on inputs
-//! whose leaves are exact.
+//! sequential, or strided lanes summed by RADV's subgroup tree). That is one driver's choice:
+//! Vulkan lets a driver contract `a·b + c` into an fma or not, GLSL lets one round an `fma()` the
+//! source writes as two operations, and RADV reassociates Q4_K's minimum term where NVIDIA's
+//! driver keeps it as written. So each case also evaluates the other forms of its term that the
+//! harness enumerates ([`Form`], listed by [`candidates`]: each multiply-add contracted or not,
+//! Q4_K's minimum term taken after or as written, the scaled dot's product reassociated; not
+//! every reassociation GLSL allows, nor the lanes' tree, `B-S5-XDEV`) and checks that each keeps
+//! its RMS within `RMS_MULTIPLE` times the adopted floor's ([`super::moe::conforming_floors`]),
+//! as S5h's cases do. `measure_reduction_orders` says which of those forms a device's kernel
+//! takes, on inputs whose leaves are exact.
 //!
 //! **What runs where.** Every case is device-independent by its pinned tuning parameters and says
 //! which kernel it must dispatch. A family whose tier the device lacks (the GEMVs and the dp4a
@@ -57,6 +63,7 @@
 //! altered as the fault would alter what the GEMM reads, and score the output against the
 //! unaltered reference; neither edits a shader.
 
+use super::moe::{conforming_floors, forms_note, order_figures, Floors, FUSED, WRITTEN};
 use super::{adjacent_tree, check_dispatch, run_linear, Lcg, LinearRun, Run, LONG_K, N, X_DECADES};
 use crate::precision::Q8_PLAIN;
 use crate::precision_table::{row_of, TABLE};
@@ -372,22 +379,19 @@ fn bound_k(leaves: usize) -> usize {
 // ─── the kernels' shapes ──────────────────────────────────────────────────────────────────────
 
 /// How a kernel forms a block's term and adds it to its accumulator, transcribed from the shader
-/// (each multiply and add rounded as written, an explicit `fma` rounded once). `I` is the integer
-/// dot of the block (the sum of both halves' for a one-scale format), `s` its scale, `m` and `sA`
-/// the minimum and the stored sum.
+/// (each multiply and add rounded as written, an explicit `fma` rounded once), with one exception
+/// that RADV's measured order forces. `I` is the integer dot of the block (the sum of both halves'
+/// for a one-scale format), `s` its scale, `m` and `sA` the minimum and the stored sum. The floor
+/// is this form ([`Term::form`]); [`candidates`] lists the others a conforming driver may take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Term {
     /// `acc = (acc + s·dA·I) − m·sA`. The source writes `acc += s·dA·I − m·sA`
     /// (`native_mmv_mrow`'s `f0 * da * float(dp) - f1 * sa`, `native_gemm_mmq_*`'s
     /// `dval * dl * float(qsum) - mm * sval`), but RADV adds the scaled dot to the accumulator
     /// first and takes the minimum term off after, an association the source does not mark
-    /// `precise`, as `measure_reduction_orders`' Q4_K classes show against
-    /// [`Term::ScaledMinusMinAsWritten`]. With no minimum (`m = 0`) the two forms are one.
+    /// `precise`, as `measure_reduction_orders`' Q4_K classes show. With no minimum (`m = 0`) the
+    /// two forms are one.
     ScaledThenMinusMin,
-    /// `acc += s·dA·I − m·sA`, as the GEMV and `mmq` sources write it. No kernel is modelled with
-    /// it: the measurement scores it beside [`Term::ScaledThenMinusMin`], so a match there says
-    /// which association the device took.
-    ScaledMinusMinAsWritten,
     /// `acc += dA·(s₀·I₀ + s₁·I₁)` (`native_mmv_mrow`'s Q6_K arm).
     HalvesThenScale,
     /// `acc += dA·s₀·I₀; acc += dA·s₁·I₁` (`native_gemm_mmq_q6_k`'s loop over the halves).
@@ -400,24 +404,311 @@ pub(super) enum Term {
 }
 
 impl Term {
+    /// The form the floor takes this term in.
+    pub(super) fn form(self) -> Form {
+        match self {
+            Term::ScaledThenMinusMin => Form::MinAfter,
+            Term::HalvesThenScale => Form::Halves {
+                inner: HalfFused::Neither,
+                outer_fused: false,
+            },
+            Term::HalvesEachAdded => Form::EachAdded {
+                fused: [false; 2],
+                dot_first: false,
+            },
+            Term::FmaScaledThenMin => Form::FmaMin {
+                dot_split: false,
+                min_split: false,
+            },
+            Term::FmaHalves => Form::FmaHalves {
+                inner_split: false,
+                outer_split: false,
+            },
+        }
+    }
+}
+
+/// Which product of `s₀·I₀ + s₁·I₁` a driver fuses into the add.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HalfFused {
+    Neither,
+    First,
+    Second,
+}
+
+/// One evaluation of a block's term a conforming driver may take: how each multiply-add the
+/// shader writes rounds, and the reassociations listed. Vulkan lets a driver contract `a·b + c`
+/// into an fma or not, and GLSL lets one round an `fma()` outside a `precise` expression as a
+/// multiply and an add, or reassociate an expression that is not `precise`; the forms enumerate
+/// the contractions, Q4_K's minimum term taken after the scaled dot, and the scaled dot's
+/// product taken as `s·(dA·I)`, not every reassociation (`B-S5-XDEV`). With `x = s·dA`
+/// (rounded), `M = m·sA` and the halves' `Iₕ`:
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Form {
+    /// `acc + (x·I − M)`, every product rounded: as the one-scale sources write it.
+    Written,
+    /// `acc + fma(x, I, −M)`.
+    WrittenDotFused,
+    /// `acc + fma(−m, sA, x·I)`.
+    WrittenMinFused,
+    /// `(acc + x·I) − M`: the minimum taken after, nothing fused ([`Term::ScaledThenMinusMin`]).
+    MinAfter,
+    /// `fma(x, I, acc) − M`; with no minimum, the written form's add contracted.
+    MinAfterDotFused,
+    /// `fma(−m, sA, acc + x·I)`.
+    MinAfterMinFused,
+    /// `fma(−m, sA, fma(x, I, acc))`.
+    MinAfterBothFused,
+    /// `acc + (s·(dA·I) − M)`: the written form with the scaled dot's product reassociated.
+    WrittenDotFirst,
+    /// `(acc + s·(dA·I)) − M`; with no minimum, `acc + s·(dA·I)`.
+    MinAfterDotFirst,
+    /// `acc + dA·(s₀·I₀ + s₁·I₁)`, with `inner` fused into the halves' add and, where
+    /// `outer_fused`, `fma(dA, ·, acc)`.
+    Halves { inner: HalfFused, outer_fused: bool },
+    /// `acc + (dA·sₕ)·Iₕ` for each half, or `fma(dA·sₕ, Iₕ, acc)` for a half `fused` names; or,
+    /// where `dot_first`, `acc + sₕ·(dA·Iₕ)` for each.
+    EachAdded { fused: [bool; 2], dot_first: bool },
+    /// `t = fma(I·dA, s, acc); acc = fma(sA, −m, t)`, either fma split into a multiply and an add.
+    FmaMin { dot_split: bool, min_split: bool },
+    /// `fma(fma(I₀, s₀, I₁·s₁), dA, acc)`, either fma split.
+    FmaHalves {
+        inner_split: bool,
+        outer_split: bool,
+    },
+}
+
+/// `a·b + c` rounded once, or as a multiply then an add where `split`.
+fn fma_or_split(a: f32, b: f32, c: f32, split: bool) -> f32 {
+    if split {
+        a * b + c
+    } else {
+        a.mul_add(b, c)
+    }
+}
+
+impl Form {
+    /// `acc` plus the block term `t`, as this form rounds it.
     pub(super) fn add(self, acc: f32, t: &BlockTerm) -> f32 {
         let (i0, i1) = (t.i[0] as f32, t.i[1] as f32);
         let i = (t.i[0] + t.i[1]) as f32;
+        let x = t.s[0] * t.da;
+        let mn = t.m * t.sa;
         match self {
-            Term::ScaledThenMinusMin => (acc + t.s[0] * t.da * i) - t.m * t.sa,
-            Term::ScaledMinusMinAsWritten => acc + (t.s[0] * t.da * i - t.m * t.sa),
-            Term::HalvesThenScale => acc + t.da * (t.s[0] * i0 + t.s[1] * i1),
-            Term::HalvesEachAdded => {
-                let acc = acc + t.da * t.s[0] * i0;
-                acc + t.da * t.s[1] * i1
+            Form::Written => acc + (x * i - mn),
+            Form::WrittenDotFused => acc + x.mul_add(i, -mn),
+            Form::WrittenMinFused => acc + (-t.m).mul_add(t.sa, x * i),
+            Form::MinAfter => (acc + x * i) - mn,
+            Form::MinAfterDotFused => x.mul_add(i, acc) - mn,
+            Form::MinAfterMinFused => (-t.m).mul_add(t.sa, acc + x * i),
+            Form::MinAfterBothFused => (-t.m).mul_add(t.sa, x.mul_add(i, acc)),
+            Form::WrittenDotFirst => acc + (t.s[0] * (t.da * i) - mn),
+            Form::MinAfterDotFirst => (acc + t.s[0] * (t.da * i)) - mn,
+            Form::Halves { inner, outer_fused } => {
+                let halves = match inner {
+                    HalfFused::Neither => t.s[0] * i0 + t.s[1] * i1,
+                    HalfFused::First => t.s[0].mul_add(i0, t.s[1] * i1),
+                    HalfFused::Second => t.s[1].mul_add(i1, t.s[0] * i0),
+                };
+                if outer_fused {
+                    t.da.mul_add(halves, acc)
+                } else {
+                    acc + t.da * halves
+                }
             }
-            Term::FmaScaledThenMin => {
-                let acc = (i * t.da).mul_add(t.s[0], acc);
-                t.sa.mul_add(-t.m, acc)
+            Form::EachAdded { fused, dot_first } => [0, 1].into_iter().fold(acc, |acc, h| {
+                let ih = t.i[h] as f32;
+                if dot_first {
+                    acc + t.s[h] * (t.da * ih)
+                } else if fused[h] {
+                    (t.da * t.s[h]).mul_add(ih, acc)
+                } else {
+                    acc + (t.da * t.s[h]) * ih
+                }
+            }),
+            Form::FmaMin {
+                dot_split,
+                min_split,
+            } => {
+                let acc = fma_or_split(i * t.da, t.s[0], acc, dot_split);
+                fma_or_split(t.sa, -t.m, acc, min_split)
             }
-            Term::FmaHalves => i0.mul_add(t.s[0], i1 * t.s[1]).mul_add(t.da, acc),
+            Form::FmaHalves {
+                inner_split,
+                outer_split,
+            } => {
+                let dot = fma_or_split(i0, t.s[0], i1 * t.s[1], inner_split);
+                fma_or_split(dot, t.da, acc, outer_split)
+            }
         }
     }
+}
+
+/// The forms of Q4_K's one-scale term with its minimum, the adopted [`Form::MinAfter`] first.
+const MIN_FORMS: [(&str, Form); 9] = [
+    ("min after", Form::MinAfter),
+    (WRITTEN, Form::Written),
+    ("as written, dot fused", Form::WrittenDotFused),
+    ("as written, min fused", Form::WrittenMinFused),
+    ("min after, dot fused", Form::MinAfterDotFused),
+    ("min after, min fused", Form::MinAfterMinFused),
+    ("min after, both fused", Form::MinAfterBothFused),
+    (
+        "as written, dot product reassociated",
+        Form::WrittenDotFirst,
+    ),
+    (
+        "min after, dot product reassociated",
+        Form::MinAfterDotFirst,
+    ),
+];
+
+/// A symmetric format's one-scale term (`m = 0`): as written, its add contracted, or its product
+/// reassociated.
+const SCALED_FORMS: [(&str, Form); 3] = [
+    (WRITTEN, Form::MinAfter),
+    (FUSED, Form::MinAfterDotFused),
+    ("dot product reassociated", Form::MinAfterDotFirst),
+];
+
+const HALVES_FORMS: [(&str, Form); 6] = [
+    (
+        WRITTEN,
+        Form::Halves {
+            inner: HalfFused::Neither,
+            outer_fused: false,
+        },
+    ),
+    (
+        "first half fused",
+        Form::Halves {
+            inner: HalfFused::First,
+            outer_fused: false,
+        },
+    ),
+    (
+        "second half fused",
+        Form::Halves {
+            inner: HalfFused::Second,
+            outer_fused: false,
+        },
+    ),
+    (
+        "outer fused",
+        Form::Halves {
+            inner: HalfFused::Neither,
+            outer_fused: true,
+        },
+    ),
+    (
+        "outer and first half fused",
+        Form::Halves {
+            inner: HalfFused::First,
+            outer_fused: true,
+        },
+    ),
+    (
+        "outer and second half fused",
+        Form::Halves {
+            inner: HalfFused::Second,
+            outer_fused: true,
+        },
+    ),
+];
+
+const fn each_added(fused: [bool; 2], dot_first: bool) -> Form {
+    Form::EachAdded { fused, dot_first }
+}
+
+const EACH_ADDED_FORMS: [(&str, Form); 5] = [
+    (WRITTEN, each_added([false; 2], false)),
+    (FUSED, each_added([true; 2], false)),
+    ("first half fused", each_added([true, false], false)),
+    ("second half fused", each_added([false, true], false)),
+    ("dot product reassociated", each_added([false; 2], true)),
+];
+
+const FMA_MIN_FORMS: [(&str, Form); 4] = [
+    (
+        WRITTEN,
+        Form::FmaMin {
+            dot_split: false,
+            min_split: false,
+        },
+    ),
+    (
+        "dot fma split",
+        Form::FmaMin {
+            dot_split: true,
+            min_split: false,
+        },
+    ),
+    (
+        "min fma split",
+        Form::FmaMin {
+            dot_split: false,
+            min_split: true,
+        },
+    ),
+    (
+        "both fmas split",
+        Form::FmaMin {
+            dot_split: true,
+            min_split: true,
+        },
+    ),
+];
+
+/// A symmetric format's fma term: its second fma adds zero, so only the first can round apart.
+const FMA_SCALED_FORMS: [(&str, Form); 2] = [FMA_MIN_FORMS[0], FMA_MIN_FORMS[1]];
+
+const FMA_HALVES_FORMS: [(&str, Form); 4] = [
+    (
+        WRITTEN,
+        Form::FmaHalves {
+            inner_split: false,
+            outer_split: false,
+        },
+    ),
+    (
+        "inner fma split",
+        Form::FmaHalves {
+            inner_split: true,
+            outer_split: false,
+        },
+    ),
+    (
+        "outer fma split",
+        Form::FmaHalves {
+            inner_split: false,
+            outer_split: true,
+        },
+    ),
+    (
+        "both fmas split",
+        Form::FmaHalves {
+            inner_split: true,
+            outer_split: true,
+        },
+    ),
+];
+
+/// The enumerated forms of `term` over a format with a minimum (`min`) or not ([`Form`] says
+/// which reassociations are among them), by name, the adopted one ([`Term::form`]) first. The
+/// lanes are not varied: a subgroup add's order is the driver's too, and the floor keeps RADV's
+/// ([`Lanes`], `B-S5E-LEFT`).
+pub(super) fn candidates(term: Term, min: bool) -> &'static [(&'static str, Form)] {
+    let forms: &[(&str, Form)] = match (term, min) {
+        (Term::ScaledThenMinusMin, true) => &MIN_FORMS,
+        (Term::ScaledThenMinusMin, false) => &SCALED_FORMS,
+        (Term::HalvesThenScale, _) => &HALVES_FORMS,
+        (Term::HalvesEachAdded, _) => &EACH_ADDED_FORMS,
+        (Term::FmaScaledThenMin, true) => &FMA_MIN_FORMS,
+        (Term::FmaScaledThenMin, false) => &FMA_SCALED_FORMS,
+        (Term::FmaHalves, _) => &FMA_HALVES_FORMS,
+    };
+    debug_assert_eq!(forms[0].1, term.form(), "{term:?}: the adopted form leads");
+    forms
 }
 
 /// How a kernel spreads an output's blocks over its threads.
@@ -481,10 +772,15 @@ pub(super) fn int8_order_of(stem: &str) -> Int8Order {
 
 /// The f32 value of one output from its block terms in `order`.
 fn int8_dot_in_order(order: Int8Order, terms: &[BlockTerm]) -> f32 {
+    int8_dot_in_form(order.lanes, order.term.form(), terms)
+}
+
+/// The f32 value of one output from its block terms over `lanes`, each term added in `form`.
+fn int8_dot_in_form(lanes: Lanes, form: Form, terms: &[BlockTerm]) -> f32 {
     let lane = |blocks: &mut dyn Iterator<Item = &BlockTerm>| {
-        blocks.fold(0.0f32, |acc, t| order.term.add(acc, t))
+        blocks.fold(0.0f32, |acc, t| form.add(acc, t))
     };
-    match order.lanes {
+    match lanes {
         Lanes::Sequential => lane(&mut terms.iter()),
         Lanes::Strided(n) => adjacent_tree(
             (0..n)
@@ -495,12 +791,27 @@ fn int8_dot_in_order(order: Int8Order, terms: &[BlockTerm]) -> f32 {
 }
 
 /// A case's reference and floor: each output's exact value and leaf magnitude, the host f32 value
-/// in `order`, and the bound's `k`.
+/// in `order`, the host values in every enumerated form of its term ([`candidates`], the adopted
+/// one first), and the bound's `k`.
 pub(super) struct Evaluated {
     pub(super) want: Vec<f64>,
     pub(super) mag: Vec<f64>,
     pub(super) host: Vec<f32>,
+    pub(super) floors: Floors,
     pub(super) bound_k: usize,
+}
+
+impl Evaluated {
+    /// The RMS ratio the host values `host` score against this reference and bound.
+    pub(super) fn rms_of(&self, host: &[f32]) -> f64 {
+        bound::score(host, &self.want, &self.mag, self.bound_k, &|_| 0.0).rms_ratio
+    }
+
+    /// Whether every enumerated form keeps its RMS within `RMS_MULTIPLE` times the adopted
+    /// floor's, and the ratios ([`conforming_floors`]).
+    pub(super) fn conforming(&self) -> (String, Option<String>) {
+        conforming_floors(&self.floors, self.floors[0].0, &|h| self.rms_of(h))
+    }
 }
 
 /// [`Evaluated`] for activations `x` (`m × k`) against the decoded weight `w` (`n` rows of `k`)
@@ -516,10 +827,15 @@ pub(super) fn evaluate(
     let (rows, min) = quantize_rows(prec, x, k)?;
     let nb = k / BLOCK;
     assert_eq!(w.len(), n * nb, "{n} weight rows of {nb} blocks");
+    let forms = candidates(order.term, has_min(dtype));
     let mut e = Evaluated {
         want: Vec::with_capacity(m * n),
         mag: Vec::with_capacity(m * n),
         host: Vec::with_capacity(m * n),
+        floors: forms
+            .iter()
+            .map(|&(name, _)| (name, Vec::with_capacity(m * n)))
+            .collect(),
         bound_k: bound_k(leaves(dtype, k)),
     };
     for q in &rows {
@@ -528,7 +844,12 @@ pub(super) fn evaluate(
             let (want, mag) = exact_and_mag(&terms, halves(dtype));
             e.want.push(want);
             e.mag.push(mag);
-            e.host.push(int8_dot_in_order(order, &terms));
+            let adopted = int8_dot_in_order(order, &terms);
+            e.host.push(adopted);
+            e.floors[0].1.push(adopted);
+            for ((_, host), &(_, form)) in e.floors[1..].iter_mut().zip(&forms[1..]) {
+                host.push(int8_dot_in_form(order.lanes, form, &terms));
+            }
         }
     }
     Ok(e)
@@ -772,15 +1093,20 @@ fn unreachable_reason(id: &str, probe: &Run) -> Option<&'static str> {
     }
 }
 
+/// What [`score_run`] found: the score against the adopted floor, the floor's order, and the
+/// enumerated forms' check ([`Evaluated::conforming`]): its note and its failure, if any.
+struct Scored {
+    score: Score,
+    order: Int8Order,
+    others: String,
+    fail: Option<String>,
+}
+
 /// A run's output against the reference its tag's descriptor defines, unjudged: the dispatch, the
-/// bound and the RMS against the case's floor. `x` is the activations the reference is of, which a
-/// planted fault keeps while the run took altered ones.
-fn score_run(
-    case: &Int8Case,
-    run: &Run,
-    x: &[f32],
-    w: &[WBlock],
-) -> Result<(Score, Int8Order), String> {
+/// bound and the RMS against the case's floor, and every enumerated form's RMS against the floor's.
+/// `x` is the activations the reference is of, which a planted fault keeps while the run took
+/// altered ones.
+fn score_run(case: &Int8Case, run: &Run, x: &[f32], w: &[WBlock]) -> Result<Scored, String> {
     let (prec, row) = check_dispatch(&run.tags, case.stem)?;
     if !row.narrow.is_empty() {
         return Err(format!(
@@ -790,9 +1116,15 @@ fn score_run(
     }
     let order = int8_order_of(case.stem);
     let e = evaluate(&prec, order, case.dtype, x, w, (case.m, case.k, case.n))?;
-    let floor = bound::score(&e.host, &e.want, &e.mag, e.bound_k, &|_| 0.0).rms_ratio;
-    let score = bound::score(&run.got, &e.want, &e.mag, e.bound_k, &|_| 0.0).with_floor(floor);
-    Ok((score, order))
+    let score =
+        bound::score(&run.got, &e.want, &e.mag, e.bound_k, &|_| 0.0).with_floor(e.rms_of(&e.host));
+    let (others, fail) = e.conforming();
+    Ok(Scored {
+        score,
+        order,
+        others,
+        fail,
+    })
 }
 
 /// Run every case of the family `id` on this device and hold each to its bound. A family the
@@ -821,10 +1153,15 @@ fn run_int8_family(id: &'static str) {
             panic!("{id}: no device opened for `{}`", case.label());
         };
         match score_run(case, &r, &x, &w) {
-            Ok((score, order)) => {
-                let verdict = score.verdict();
+            Ok(Scored {
+                score,
+                order,
+                others,
+                fail,
+            }) => {
+                let verdict = score.verdict().and_then(|()| fail.map_or(Ok(()), Err));
                 say!(
-                    "{id} {:<24} {:<40} {} {score}; floor order {order:?}",
+                    "{id} {:<24} {:<40} {} {score}; floor order {order:?}; {others}",
                     case.label(),
                     case.stem,
                     if verdict.is_ok() { "PASS" } else { "FAIL" }
@@ -909,8 +1246,9 @@ fn planted_fault(what: &str, alter: impl Fn(&[f32], &Quantized) -> Vec<f32>) -> 
         say!("SKIPPED the planted {what} on {}: {why}", r.device);
         return Some(());
     }
-    let (caught, _) =
-        score_run(&PLANTED, &r, &x, &w).unwrap_or_else(|why| panic!("the planted {what}: {why}"));
+    let caught = score_run(&PLANTED, &r, &x, &w)
+        .unwrap_or_else(|why| panic!("the planted {what}: {why}"))
+        .score;
     say!("planted {what}, against the unaltered reference: {caught}");
     let err = caught
         .verdict()
@@ -919,7 +1257,7 @@ fn planted_fault(what: &str, alter: impl Fn(&[f32], &Quantized) -> Vec<f32>) -> 
         err.contains("its bound"),
         "caught by the bound itself: {err}"
     );
-    let (clean, _) = score_run(&PLANTED, &r, &altered, &w).unwrap();
+    let clean = score_run(&PLANTED, &r, &altered, &w).unwrap().score;
     say!("planted {what}, against the reference of what it ran on: {clean}");
     clean
         .verdict()
@@ -965,6 +1303,63 @@ fn a_planted_swapped_block_order_exceeds_the_bound() {
     if ran.is_none() {
         say!("SKIPPED the planted swapped block order: no Vulkan device");
     }
+}
+
+// ─── the two-pass mmq arm's tag ───────────────────────────────────────────────────────────────
+
+/// Pinned for the dense `mmq` tile on two codes per activation (`gemm.mmq_lo`, which the Intel Xe1
+/// rows turn on): a format with no `-DACT_LO` build takes it as the plain GEMM run once per code.
+const MMQ_TWO_PASS_TUNE: &[(&str, &str)] = &[
+    ("gemm.dp4a_kq", "false"),
+    ("gemm.mmq_lo", "true"),
+    ("gemm.mmq_wide", "off"),
+    ("gemm.kq_fma", "false"),
+];
+
+/// The two-pass arm of `gemm.mmq_lo` (the plain `mmq` GEMM run on each code of `quant_q8_lo`'s
+/// output, the second pass added scaled) declares the two-code quantizer it reads, so the precision
+/// report finds the dispatch consistent with its inputs. Q4_0 has no `-DACT_LO` build, so it takes
+/// the arm.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn the_two_pass_mmq_declares_the_two_code_quantizer() {
+    let case = Int8Case {
+        family: "int8_mmq",
+        dtype: DType::Q4_0,
+        m: 64,
+        k: 512,
+        n: N,
+        no_coopmat: true,
+        tune: MMQ_TWO_PASS_TUNE,
+        stem: "native_gemm_mmq_q4_0",
+    };
+    assert!(
+        crate::gemm::native_gemm_mmq_lo_spv(case.dtype).is_none(),
+        "{:?} has a fused two-code build, so it does not take the two-pass arm",
+        case.dtype
+    );
+    let (x, w_bytes, _) = case.inputs();
+    // `run_linear` asserts the run left no inconsistent dispatch.
+    let Some(r) = run_linear(&case.linear(), &x, &w_bytes) else {
+        say!("SKIPPED the two-pass mmq tag: no Vulkan device");
+        return;
+    };
+    if let Some(why) = unreachable_reason(case.family, &r) {
+        say!("SKIPPED the two-pass mmq tag on {}: {why}", r.device);
+        return;
+    }
+    let (prec, _) = check_dispatch(&r.tags, case.stem)
+        .unwrap_or_else(|why| panic!("the two-pass mmq run: {why}"));
+    assert!(
+        r.tags.iter().any(|t| t.kernel == "quant_q8_lo"),
+        "the run did not quantize to two codes: {:?}",
+        r.tags.iter().map(|t| t.kernel).collect::<Vec<_>>()
+    );
+    assert_eq!(prec, crate::precision::int8(crate::precision::Q8_TWO_CODE));
+    say!(
+        "the two-pass mmq on {} declares {prec:?}, consistent with its quantizer",
+        r.device
+    );
 }
 
 // ─── the order model against the GPU ──────────────────────────────────────────────────────────
@@ -1258,7 +1653,7 @@ fn int8_order_classes() -> [(&'static str, Int8Case, &'static [usize]); 10] {
 
 /// For a class whose kernel reassociates the minimum term ([`Term::ScaledThenMinusMin`] on a format
 /// with a minimum), on activations `x` and weight rows `w` under the descriptor `prec`: on how
-/// many outputs the written form ([`Term::ScaledMinusMinAsWritten`]) gives another sum, or an
+/// many outputs the written form ([`Form::Written`]) gives another sum, or an
 /// error where it gives the same sum on every output, which would leave a match with the modelled
 /// form saying nothing of which the kernel takes. `None` for every other class. It depends on the
 /// inputs alone, so the measurement and
@@ -1273,10 +1668,6 @@ fn written_form_differs(
     if !(has_min(case.dtype) && order.term == Term::ScaledThenMinusMin) {
         return Ok(None);
     }
-    let written = Int8Order {
-        term: Term::ScaledMinusMinAsWritten,
-        ..order
-    };
     let (rows, min) = quantize_rows(prec, x, case.k)?;
     let mut differ = 0;
     for q in &rows {
@@ -1284,7 +1675,7 @@ fn written_form_differs(
             let terms = block_terms(q, wr, Some(min))?;
             let (modelled, as_written) = (
                 int8_dot_in_order(order, &terms),
-                int8_dot_in_order(written, &terms),
+                int8_dot_in_form(order.lanes, Form::Written, &terms),
             );
             differ += usize::from(modelled.to_bits() != as_written.to_bits());
         }
@@ -1301,9 +1692,12 @@ fn written_form_differs(
 
 /// MEASUREMENT, not a gate: `measure_reduction_orders`' int8 classes. For each, whether the GPU's
 /// output equals the host's [`int8_dot_in_order`] in the class's modelled order bit for bit, on
-/// [`exact_int8_inputs`], where every leaf is exact and only the accumulation rounds. What it
-/// asserts: the inputs made most sums round, and every class ran or was printed as skipped with
-/// why.
+/// [`exact_int8_inputs`], where every leaf is exact and only the accumulation rounds, and which of
+/// the term's enumerated forms ([`candidates`]) it equals. On these inputs no product rounds, so a
+/// form that differs from another only in what it fuses or how it associates a product gives the
+/// same sum: the forms it matches say how the device associates the term's adds, not whether it
+/// contracts. What it asserts: the inputs made most sums round, and every class ran or was
+/// printed as skipped with why.
 pub(super) fn measure_int8_orders() {
     let classes = int8_order_classes();
     let (mut ran, mut skipped) = (0, 0);
@@ -1348,6 +1742,9 @@ pub(super) fn measure_int8_orders() {
             }
             ran += 1;
             let n = case.m * case.n;
+            let forms = evaluate(&prec, order, case.dtype, &x, &w, (case.m, k, case.n)).unwrap();
+            let figures = order_figures(&r.got, &forms.floors);
+            let forms_note = forms_note(&figures);
             let verdict = if differ == 0 {
                 "matches bit for bit".to_string()
             } else {
@@ -1361,8 +1758,8 @@ pub(super) fn measure_int8_orders() {
                 format!("; the written form gives another sum on {differ} of {n}")
             });
             say!(
-                "order {class} (`{}` k={k}) on {}: {verdict}; {rounded} of {n} sums round\
-                 {written_note}",
+                "order {class} (`{}` k={k}) on {}: {verdict}; {forms_note}; {rounded} of {n} sums \
+                 round{written_note}",
                 case.stem,
                 r.device
             );
@@ -1546,8 +1943,8 @@ fn the_activations_are_a_fixed_point_of_the_plain_quantizer() {
     assert!(checked > 1000, "{checked} blocks checked");
 }
 
-/// Every term model sums small-integer leaves exactly, and the lane layouts differ from one
-/// another where rounding shows.
+/// Every enumerated form of every term ([`candidates`]) sums small-integer leaves exactly, and
+/// the lane layouts differ from one another where rounding shows.
 #[test]
 fn the_int8_orders_are_sums_and_differ_where_rounding_shows() {
     let terms = |big: f32| -> Vec<BlockTerm> {
@@ -1580,15 +1977,13 @@ fn the_int8_orders_are_sums_and_differ_where_rounding_shows() {
                     f64::from(t.s[0]) * f64::from(t.i[0]) + f64::from(t.s[1]) * f64::from(t.i[1])
                 })
                 .sum();
-            let order = Int8Order { lanes: l, term };
-            assert_eq!(f64::from(int8_dot_in_order(order, &t)), want, "{order:?}");
+            for &(name, form) in candidates(term, false) {
+                let got = int8_dot_in_form(l, form, &t);
+                assert_eq!(f64::from(got), want, "{l:?} {term:?} {name}");
+            }
         }
         // The one-scale terms read one scale for the whole block.
-        for term in [
-            Term::ScaledThenMinusMin,
-            Term::ScaledMinusMinAsWritten,
-            Term::FmaScaledThenMin,
-        ] {
+        for term in [Term::ScaledThenMinusMin, Term::FmaScaledThenMin] {
             let t: Vec<BlockTerm> = terms(1.0)
                 .iter()
                 .map(|&t| BlockTerm {
@@ -1603,8 +1998,10 @@ fn the_int8_orders_are_sums_and_differ_where_rounding_shows() {
                         - f64::from(t.m) * f64::from(t.sa)
                 })
                 .sum();
-            let order = Int8Order { lanes: l, term };
-            assert_eq!(f64::from(int8_dot_in_order(order, &t)), want, "{order:?}");
+            for &(name, form) in candidates(term, true) {
+                let got = int8_dot_in_form(l, form, &t);
+                assert_eq!(f64::from(got), want, "{l:?} {term:?} {name}");
+            }
         }
     }
     let hard = terms(3.0e7);
@@ -1678,6 +2075,48 @@ fn the_host_models_pass_the_bound_and_the_planted_faults_on_the_host_do_not() {
         say!("host {what}: {s}");
         assert!(s.worst_ratio > 1.0, "{what}: {s}");
     }
+}
+
+/// Every int8 case's enumerated forms ([`candidates`]) keep their host RMS within `RMS_MULTIPLE`
+/// times the adopted floor's on the case's own inputs ([`Evaluated::conforming`], which the GPU
+/// families also apply). Each form's moved outputs are printed, and the forms must move outputs
+/// somewhere, so the ratios measure something. Red if an enumerated form, which a conforming
+/// driver may take (the MX550's driver keeps Q4_K's minimum term as written), would fail the RMS
+/// against the floor while correct.
+#[test]
+fn every_enumerated_int8_form_stays_within_the_multiple_of_the_floor() {
+    let prec = crate::precision::int8(Q8_PLAIN);
+    let (mut checked, mut moved) = (0, 0);
+    for id in CASE_IDS {
+        for case in cases_of(id) {
+            let (x, _, w) = case.inputs();
+            let order = int8_order_of(case.stem);
+            let e = evaluate(&prec, order, case.dtype, &x, &w, (case.m, case.k, case.n)).unwrap();
+            let figures = order_figures(&e.host, &e.floors[1..]);
+            moved += figures.iter().filter(|&&(_, d, _)| d > 0).count();
+            let figures: Vec<String> = figures
+                .iter()
+                .map(|(form, d, n)| format!("{form} {d}/{n}"))
+                .collect();
+            let (note, fail) = e.conforming();
+            say!(
+                "{id} {:<24} {:<40} {note}; outputs moved off the floor: {}",
+                case.label(),
+                case.stem,
+                figures.join(", ")
+            );
+            assert!(
+                fail.is_none(),
+                "{} `{}`: {}",
+                case.label(),
+                case.stem,
+                fail.unwrap()
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no int8 case was checked");
+    assert!(moved > 0, "no enumerated form moved any output");
 }
 
 /// [`bound_k`] for a case is the leaf count less one plus [`INT8_LEAF_MULTIPLIES`]: a leaf per

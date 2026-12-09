@@ -519,6 +519,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr tune check`'s precision report no longer lists a false inconsistent
+  dispatch on devices with `gemm.mmq_lo` on** (the Intel Xe1 rows). For every
+  format with a dense `mmq` build and no two-code (`_lo`) one (Q4_0, Q2_K, Q3_K,
+  Q2_0 where the wide tile is not taken, the IQ formats, MXFP4 and NVFP4), the
+  two-pass `mmq` prefill arm declared the plain int8 quantizer while reading the
+  two-code quantizer's codes, so the report (text and `--json`) showed an
+  inconsistent-dispatch line for those Linears. It now declares the two-code
+  quantizer. Output values were unaffected: only the declaration was wrong.
+
 - **Native EXL3 prefill on a GPU with f16 cooperative matrices is held to the
   reference.** Its multi-row linears ran the f16 coopmat GEMM, which rounds the
   activations to f16 after the rotation spreads Qwen3's massive first-token

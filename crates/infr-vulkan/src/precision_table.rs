@@ -745,9 +745,23 @@ pub(crate) static TABLE: &[Row] = &[
         case: None,
         reason: Some("no per-kernel case yet: Q5_K and the two-code (_lo) builds (B-S5E-LEFT)"),
     },
+    // Every format with a dense `mmq` build and no two-code (`_lo`) one (Q4_0, Q2_K, Q3_K, the IQ
+    // formats, MXFP4, NVFP4, and Q2_0 off the wide tile) runs its plain GEMM once per code under
+    // `gemm.mmq_lo` (the adapter's two-pass arm), declaring the two-code quantizer it reads. Q4_0's
+    // row has a case, which holds the plain quantizer (B-S5E-LEFT); the other row below allows
+    // both.
     Row {
         stems: &[
             Stem::Exact("native_gemm_mmq_q4_0"),
+        ],
+        unit: Some(ComputeUnit::Dp4a),
+        allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE)],
+        narrow: &[],
+        case: Some("int8_mmq"),
+        reason: None,
+    },
+    Row {
+        stems: &[
             Stem::Exact("native_gemm_mmq_q4k_streamed"),
             Stem::Exact("native_gemm_mmq_q6k_streamed"),
             Stem::Exact("native_gemm_mmq_q8_0"),

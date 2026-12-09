@@ -155,7 +155,10 @@ pub(super) fn differ(got: &[f32], host: &[f32]) -> (usize, usize) {
 pub(super) type Floors = Vec<(&'static str, Vec<f32>)>;
 
 /// The order figures of `got` against every model in `floors`.
-pub(super) fn order_figures(got: &[f32], floors: &Floors) -> Vec<(&'static str, usize, usize)> {
+pub(super) fn order_figures(
+    got: &[f32],
+    floors: &[(&'static str, Vec<f32>)],
+) -> Vec<(&'static str, usize, usize)> {
     floors
         .iter()
         .map(|(name, host)| {
@@ -163,6 +166,25 @@ pub(super) fn order_figures(got: &[f32], floors: &Floors) -> Vec<(&'static str, 
             (*name, d, n)
         })
         .collect()
+}
+
+/// Summary of which models in `figures` (from [`order_figures`]) matched bit for bit, or the
+/// closest model when none did.
+pub(super) fn forms_note(figures: &[(&str, usize, usize)]) -> String {
+    let matched: Vec<&str> = figures
+        .iter()
+        .filter(|&&(_, d, _)| d == 0)
+        .map(|&(name, ..)| name)
+        .collect();
+    if matched.is_empty() {
+        let (name, d, n) = figures
+            .iter()
+            .min_by_key(|&&(_, d, _)| d)
+            .expect("at least one form");
+        format!("matches none of its forms (closest: {name}, {d} of {n} differ)")
+    } else {
+        format!("matches the form(s) {}", matched.join(" / "))
+    }
 }
 
 /// Whether every model in `floors` keeps its RMS within `RMS_MULTIPLE` times the adopted one's

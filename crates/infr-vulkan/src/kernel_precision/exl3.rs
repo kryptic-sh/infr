@@ -406,7 +406,7 @@ fn judge_one_order(got: &[f32], w: &Want) -> Judged {
         rms: true,
         fail: None,
         note: "one conforming order".into(),
-        order: order_figures(got, &vec![(WRITTEN, w.host.clone())]),
+        order: order_figures(got, &[(WRITTEN, w.host.clone())]),
     }
 }
 

@@ -98,8 +98,27 @@ const CASE_IDS: [&str; 3] = ["float_gemv", "float_gemm_fma", "float_gemm_coopmat
 /// `gemv.kq_fma`: on, the one-row f32 and bf16 Linears take their fp32 decode kernels
 /// (`linear_f32_mo`, `linear_bf16`). `linear_f32_mo`'s threads per output are tunable per device
 /// (`gemv_f32.mo_tpo_log2`), and its order model ([`Order::LaneTree`], 64 lanes) assumes 6, so the
-/// case pins it.
-const KQ_FMA: &[(&str, &str)] = &[("gemv.kq_fma", "true"), ("gemv_f32.mo_tpo_log2", "6")];
+/// case pins it. The opt-in GEMV variants (`gemv.bf16_dot` and `gemv.subgroup_rotate` for bf16,
+/// `gemv.coopvec` for one-row f16) take their Linear ahead of the default decode kernels, so both
+/// sets pin them off.
+const KQ_FMA: &[(&str, &str)] = &[
+    ("gemv.kq_fma", "true"),
+    ("gemv_f32.mo_tpo_log2", "6"),
+    ("gemv.bf16_dot", "false"),
+    ("gemv.subgroup_rotate", "false"),
+    ("gemv.coopvec", "false"),
+];
+
+/// `gemv.kq_fma` off, which every case that does not pin [`KQ_FMA`] pins: the one-row f32 and
+/// bf16 Linears then take `linear_f32r_v4` and `native_bf16` on every device. The parameter's
+/// default and tuning rows differ by device, so an unpinned case's route would depend on the
+/// device it runs on.
+const NO_KQ_FMA: &[(&str, &str)] = &[
+    ("gemv.kq_fma", "false"),
+    ("gemv.bf16_dot", "false"),
+    ("gemv.subgroup_rotate", "false"),
+    ("gemv.coopvec", "false"),
+];
 
 /// One Linear to run.
 #[derive(Clone, Copy, Debug)]
@@ -111,7 +130,7 @@ struct Case {
     k: usize,
     /// Run with cooperative matrices masked off, so a coopmat device takes the fma tier.
     no_coopmat: bool,
-    /// Tuning parameters pinned for the run.
+    /// Tuning parameters pinned for the run: [`NO_KQ_FMA`] unless the case pins [`KQ_FMA`].
     tune: &'static [(&'static str, &'static str)],
 }
 
@@ -122,7 +141,7 @@ impl Case {
             m,
             k,
             no_coopmat: false,
-            tune: &[],
+            tune: NO_KQ_FMA,
         }
     }
 
@@ -137,6 +156,11 @@ impl Case {
         Self { tune, ..self }
     }
 
+    /// Whether the case pins `gemv.kq_fma` on.
+    fn kq_fma(&self) -> bool {
+        self.tune.contains(&("gemv.kq_fma", "true"))
+    }
+
     fn label(&self) -> String {
         format!(
             "{:?} m={} k={}{}{}",
@@ -144,7 +168,7 @@ impl Case {
             self.m,
             self.k,
             if self.no_coopmat { " no-coopmat" } else { "" },
-            if self.tune.is_empty() { "" } else { " kq_fma" }
+            if self.kq_fma() { " kq_fma" } else { "" }
         )
     }
 }
@@ -183,12 +207,13 @@ fn cases(coopmat: bool) -> Vec<Case> {
 
 /// The kernel a case dispatches on a device that runs cooperative matrices (`coopmat`, after the
 /// case's own masking) or not: the one tagged kernel of its Linear. Read off the adapter's routing
-/// (`float_linear`, `nc_gemm_choice`, the multi-row bands) and confirmed on the RX 7900 XTX and
-/// the Raphael iGPU; a device that routes differently fails the case, and is told which kernel it
-/// ran.
+/// (`float_linear`, `nc_gemm_choice`, the multi-row bands, `Recorder::linear_f32_kernel` and
+/// `Recorder::linear_native_routed_at` for one row, which `gemv.kq_fma` steers and every case
+/// pins) and confirmed on the RX 7900 XTX and the Raphael iGPU; a device that routes differently
+/// fails the case, and is told which kernel it ran.
 fn expected_stem(case: &Case, coopmat: bool) -> &'static str {
     let coopmat = coopmat && !case.no_coopmat;
-    let kq = !case.tune.is_empty();
+    let kq = case.kq_fma();
     match (case.dtype, case.m, case.k) {
         (DType::F32, 1, _) if kq => "linear_f32_mo",
         (DType::F32, 1, _) => "linear_f32r_v4",

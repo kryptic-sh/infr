@@ -43,7 +43,13 @@
 //! RMS of `err / (u · mag)` is also held to [`bound::RMS_MULTIPLE`] times a floor: the same RMS of
 //! a host f32 evaluation in the kernel's own shape ([`workgroup_sum`]: each thread's strided terms
 //! in order, its subgroup's lanes by [`super::adjacent_tree`], the subgroups' partials in order;
-//! `measure_elementwise_orders` measures that order on the device). `mag` is the output's own
+//! `measure_elementwise_orders` measures that order on the device). That floor is one driver's
+//! arithmetic: a driver may contract `ss + v·v` or an output's final multiply-add into an fma, and
+//! adds `rmsnorm_wide`'s `dot(v, v)` in an order GLSL leaves to it (RADV's is not the in-order
+//! one). So each RMS-judged norm also checks that the other forms the harness enumerates
+//! ([`norm_forms`]: those contractions and `dot` orders, not every reassociation GLSL allows nor
+//! the lanes' tree, `B-S5-XDEV`) keep their host RMS within `RMS_MULTIPLE` times the adopted
+//! floor's ([`super::moe::conforming_floors`]), as S5h's cases do. `mag` is the output's own
 //! magnitude for the multiplicative ops, and the magnitude of its terms where it cancels
 //! (layernorm's `x − mean`, an add). The host's `1/sqrt` is not the GPU's, so the floor holds the
 //! class, not the bits. Where the output passes through `exp` (the gated norm's SiLU, every
@@ -99,6 +105,7 @@
 //! 23 S10's evidence. It gates nothing.
 
 use super::attention::{EXP_ULPS_BASE, EXP_ULPS_PER_ARG};
+use super::moe::{conforming_floors, forms_note, order_figures, Floors, FUSED, WRITTEN};
 use super::{adjacent_tree, slack, Lcg};
 use crate::ops::ROPE_SINCOS_ABS;
 use crate::precision_table::{row_of, Row, TABLE};
@@ -296,6 +303,12 @@ fn workgroup_sum(terms: &[f32], threads: usize) -> f32 {
     for (i, &t) in terms.iter().enumerate() {
         acc[i % threads] += t;
     }
+    lanes_then_subgroups(acc)
+}
+
+/// The threads' partial sums `acc` added as [`workgroup_sum`] adds them: each subgroup's lanes by
+/// [`adjacent_tree`], then the subgroups' partials in order.
+fn lanes_then_subgroups(acc: Vec<f32>) -> f32 {
     acc.chunks(SUBGROUP)
         .map(|lanes| adjacent_tree(lanes.to_vec()))
         .fold(0.0, |a, p| a + p)
@@ -305,12 +318,15 @@ fn workgroup_sum(terms: &[f32], threads: usize) -> f32 {
 
 /// What one case produced: the kernel's output, the reference with its bound for each output,
 /// each output's `mag`, the host f32 evaluation in the kernel's shape where the kernel's RMS is
-/// judged (the floor), and the host's row sums where the outputs are a normalised row's.
+/// judged (the floor), the host evaluations in every enumerated form of the kernel's arithmetic
+/// where it has others (the floor's first, [`conforming_floors`]), and the host's row sums where
+/// the outputs are a normalised row's.
 struct Outcome {
     got: Vec<f32>,
     want: Vec<Bounded>,
     mag: Vec<f64>,
     floor: Option<Vec<f32>>,
+    conforming: Option<Floors>,
     row_sums: Option<RowSums>,
 }
 
@@ -506,8 +522,15 @@ pub(super) fn caught_by(s: &Score) -> &'static str {
 }
 
 /// What a case scored: its score, whether its RMS is judged, its row sums where it normalises,
-/// and the device's name.
-type Scored = (Score, bool, Option<RowSumScore>, String);
+/// the enumerated forms' check where it has them (its note and its failure, if any), and the
+/// device's name.
+struct Scored {
+    score: Score,
+    rms: bool,
+    sums: Option<RowSumScore>,
+    others: Option<(String, Option<String>)>,
+    device: String,
+}
 
 /// Run `case` on a fresh backend, check the kernels it dispatched, and score it.
 fn run_case(case: &Case) -> Option<Result<Scored, String>> {
@@ -525,7 +548,18 @@ fn run_case(case: &Case) -> Option<Result<Scored, String>> {
     }
     let s = score(row, &out.got, &out.want, &out.mag, out.floor.as_deref());
     let sums = out.row_sums.as_ref().map(|r| row_sum_score(&out.got, r));
-    Some(Ok((s, out.floor.is_some(), sums, device)))
+    let others = out.conforming.as_ref().map(|floors| {
+        conforming_floors(floors, floors[0].0, &|h| {
+            score(row, h, &out.want, &out.mag, None).rms_ratio
+        })
+    });
+    Some(Ok(Scored {
+        score: s,
+        rms: out.floor.is_some(),
+        sums,
+        others,
+        device,
+    }))
 }
 
 /// Run every case of the family `id` and hold each to its bound.
@@ -547,14 +581,24 @@ fn run_elementwise_family(id: &str) {
         };
         ran += 1;
         match result {
-            Ok((s, rms, sums, dev)) => {
-                let v = verdict(&s, rms).and(sums.map_or(Ok(()), |r| r.verdict()));
+            Ok(Scored {
+                score: s,
+                rms,
+                sums,
+                others,
+                device: dev,
+            }) => {
+                let (note, fail) = others.unzip();
+                let v = verdict(&s, rms)
+                    .and(sums.map_or(Ok(()), |r| r.verdict()))
+                    .and(fail.flatten().map_or(Ok(()), Err));
                 say!(
-                    "{id} {:<44} {stem:<18} {} {}{}",
+                    "{id} {:<44} {stem:<18} {} {}{}{}",
                     case.label,
                     if v.is_ok() { "PASS" } else { "FAIL" },
                     shown(&s, rms),
-                    sums.map(|r| format!("; {r}")).unwrap_or_default()
+                    sums.map(|r| format!("; {r}")).unwrap_or_default(),
+                    note.map(|n| format!("; {n}")).unwrap_or_default()
                 );
                 worst = worst.max(s.worst_ratio);
                 if rms {
@@ -948,11 +992,176 @@ fn rms_scale(row: &[f32], eps: f32) -> Bounded {
         .rsqrt()
 }
 
-/// `rmsnorm_wide`'s `dot(v, v)` over one `vec4`, in the order RADV adds it: the last
-/// component's square first (`measure_elementwise_orders` matches it bit for bit on exact squares;
-/// left to right differs).
-fn dot_self(v: &[f32]) -> f32 {
-    v.iter().rev().map(|t| t * t).fold(0.0, |a, t| a + t)
+/// The order a `dot(v, v)` adds its four squares in: GLSL leaves it to the driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DotOrder {
+    /// `((v₀² + v₁²) + v₂²) + v₃²`.
+    InOrder,
+    /// `((v₃² + v₂²) + v₁²) + v₀²`, the last component's square first.
+    Reversed,
+    /// `(v₀² + v₁²) + (v₂² + v₃²)`.
+    Pairwise,
+    /// `(v₀² + v₂²) + (v₁² + v₃²)`.
+    CrossPairs,
+}
+
+/// How a norm's threads add their squares into their partial sums (`ss`), one conforming form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Squares {
+    /// `ss + v·v`, the product rounded: as `rmsnorm.comp` and `layernorm.comp` write it.
+    Written,
+    /// `fma(v, v, ss)`, the product contracted into the add.
+    Fused,
+    /// `rmsnorm_wide`'s `ss + dot(v, v)` over a `vec4`, its squares added in `order`, each
+    /// rounded, or (`fused`) each after the first of a chain contracted into its add:
+    /// `fma(v_b, v_b, v_a²)`.
+    Dot { order: DotOrder, fused: bool },
+    /// `ss + dot(v, v)` reassociated so the chain starts from `ss`: each square of `order` (in
+    /// order or reversed) added to it in turn, rounded or (`fused`) contracted.
+    DotFromSs { order: DotOrder, fused: bool },
+}
+
+impl Squares {
+    /// The elements one thread step takes.
+    fn width(self) -> usize {
+        match self {
+            Squares::Dot { .. } | Squares::DotFromSs { .. } => 4,
+            _ => 1,
+        }
+    }
+
+    /// `ss` plus the squares of `v` (one element, or one `vec4`), as this form adds them.
+    fn add(self, ss: f32, v: &[f32]) -> f32 {
+        match self {
+            Squares::Written => ss + v[0] * v[0],
+            Squares::Fused => v[0].mul_add(v[0], ss),
+            Squares::Dot { order, fused } => ss + dot4(v, order, fused),
+            Squares::DotFromSs { order, fused } => {
+                let idx: [usize; 4] = match order {
+                    DotOrder::InOrder => [0, 1, 2, 3],
+                    DotOrder::Reversed => [3, 2, 1, 0],
+                    other => panic!("a chain from ss takes its squares in a line, not {other:?}"),
+                };
+                idx.iter().fold(ss, |a, &i| {
+                    if fused {
+                        v[i].mul_add(v[i], a)
+                    } else {
+                        a + v[i] * v[i]
+                    }
+                })
+            }
+        }
+    }
+}
+
+/// `dot(v, v)` over four components in `order`, each square rounded and added, or (`fused`) each
+/// pair's or chain's later squares contracted into their adds.
+fn dot4(v: &[f32], order: DotOrder, fused: bool) -> f32 {
+    let chain = |idx: [usize; 4]| {
+        let first = v[idx[0]] * v[idx[0]];
+        idx[1..].iter().fold(first, |a, &i| {
+            if fused {
+                v[i].mul_add(v[i], a)
+            } else {
+                a + v[i] * v[i]
+            }
+        })
+    };
+    let pair = |a: usize, b: usize| {
+        let first = v[a] * v[a];
+        if fused {
+            v[b].mul_add(v[b], first)
+        } else {
+            first + v[b] * v[b]
+        }
+    };
+    match order {
+        DotOrder::InOrder => chain([0, 1, 2, 3]),
+        DotOrder::Reversed => chain([3, 2, 1, 0]),
+        DotOrder::Pairwise => pair(0, 1) + pair(2, 3),
+        DotOrder::CrossPairs => pair(0, 2) + pair(1, 3),
+    }
+}
+
+/// One conforming f32 evaluation of a norm: how its threads add their squares, and whether its
+/// output's final add (`rmsnorm_add`'s `dst + x·scale·w`, `layernorm`'s `… · w + b`) is
+/// contracted into an fma. The adopted form of each kind leads [`norm_forms`]' list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NormForm {
+    squares: Squares,
+    out_fused: bool,
+}
+
+const fn norm_form(squares: Squares, out_fused: bool) -> NormForm {
+    NormForm { squares, out_fused }
+}
+
+/// The forms of a norm whose output takes no add: its squares written or fused.
+const PLAIN_NORM_FORMS: [(&str, NormForm); 2] = [
+    (WRITTEN, norm_form(Squares::Written, false)),
+    (FUSED, norm_form(Squares::Fused, false)),
+];
+
+/// The forms of a norm whose output ends in an add: either of its multiply-adds contracted.
+const ADDING_NORM_FORMS: [(&str, NormForm); 4] = [
+    (WRITTEN, norm_form(Squares::Written, false)),
+    ("squares fused", norm_form(Squares::Fused, false)),
+    ("output fused", norm_form(Squares::Written, true)),
+    ("both fused", norm_form(Squares::Fused, true)),
+];
+
+const fn dot_form(order: DotOrder, fused: bool) -> NormForm {
+    norm_form(Squares::Dot { order, fused }, false)
+}
+
+const fn dot_from_ss(order: DotOrder, fused: bool) -> NormForm {
+    norm_form(Squares::DotFromSs { order, fused }, false)
+}
+
+/// `rmsnorm_wide`'s forms: every [`DotOrder`] of its `dot(v, v)`, each rounded or fused, and the
+/// in-order and reversed chains started from `ss`, RADV's first (`measure_elementwise_orders`
+/// matches it bit for bit on exact squares).
+const WIDE_NORM_FORMS: [(&str, NormForm); 12] = [
+    ("reversed", dot_form(DotOrder::Reversed, false)),
+    ("in order", dot_form(DotOrder::InOrder, false)),
+    ("pairwise", dot_form(DotOrder::Pairwise, false)),
+    ("cross pairs", dot_form(DotOrder::CrossPairs, false)),
+    ("reversed, fused", dot_form(DotOrder::Reversed, true)),
+    ("in order, fused", dot_form(DotOrder::InOrder, true)),
+    ("pairwise, fused", dot_form(DotOrder::Pairwise, true)),
+    ("cross pairs, fused", dot_form(DotOrder::CrossPairs, true)),
+    ("reversed from ss", dot_from_ss(DotOrder::Reversed, false)),
+    ("in order from ss", dot_from_ss(DotOrder::InOrder, false)),
+    (
+        "reversed from ss, fused",
+        dot_from_ss(DotOrder::Reversed, true),
+    ),
+    (
+        "in order from ss, fused",
+        dot_from_ss(DotOrder::InOrder, true),
+    ),
+];
+
+/// The enumerated forms of `kind`'s f32 evaluation, by name, the adopted one (the floor) first.
+/// The lanes' and subgroups' order is not varied: the floor keeps RADV's ([`workgroup_sum`]).
+fn norm_forms(kind: NormKind) -> &'static [(&'static str, NormForm)] {
+    match kind {
+        NormKind::RmsWide => &WIDE_NORM_FORMS,
+        NormKind::RmsAdd | NormKind::Layer => &ADDING_NORM_FORMS,
+        NormKind::Rms | NormKind::RmsNoWeight | NormKind::RmsGate | NormKind::RmsF16 => {
+            &PLAIN_NORM_FORMS
+        }
+    }
+}
+
+/// The sum of squares of one row as a workgroup of `threads` threads adds them in `squares`'
+/// form: [`workgroup_sum`]'s shape, each thread's steps through `Squares::add`.
+fn square_sum(row: &[f32], threads: usize, squares: Squares) -> f32 {
+    let mut acc = vec![0f32; threads];
+    for (i, v) in row.chunks(squares.width()).enumerate() {
+        acc[i % threads] = squares.add(acc[i % threads], v);
+    }
+    lanes_then_subgroups(acc)
 }
 
 /// SiLU as the shaders write it: `g / (1 + exp(-g))`.
@@ -986,7 +1195,8 @@ fn spec_exp_low(x: f32) -> f32 {
 }
 
 /// The reference of a norm case at `eps`, each output's `mag`, and the host evaluation in the
-/// kernel's shape with `exp32` for the gate's `exp` (the floor, where the case judges its RMS).
+/// kernel's adopted form with `exp32` for the gate's `exp` (the floor, where the case judges its
+/// RMS).
 fn norm_reference(
     c: &NormCase,
     inp: &NormInputs,
@@ -994,12 +1204,7 @@ fn norm_reference(
     exp32: fn(f32) -> f32,
 ) -> (Vec<Bounded>, Vec<f64>, Vec<f32>) {
     let dim = c.dim;
-    let (mut want, mut mag, mut floor) = (Vec::new(), Vec::new(), Vec::new());
-    let threads = if c.kind == NormKind::RmsWide {
-        1024
-    } else {
-        256
-    };
+    let (mut want, mut mag) = (Vec::new(), Vec::new());
     for (r, row) in inp.x.chunks(dim).enumerate() {
         let at = |i: usize| r * dim + i;
         if c.kind == NormKind::Layer {
@@ -1008,46 +1213,24 @@ fn norm_reference(
             let d: Vec<Bounded> = row.iter().map(|&x| Bounded::exact(x).sub(mean)).collect();
             let var = Bounded::sum(d.iter().map(|&d| d.mul(d))).div(Bounded::exact(dim as f32));
             let scale = var.add(Bounded::exact(eps)).rsqrt();
-            // The host floor: two workgroup sums, as `layernorm.comp`'s `wg_sum`.
-            let mean32 = workgroup_sum(row, threads) / dim as f32;
-            let d32: Vec<f32> = row.iter().map(|&x| x - mean32).collect();
-            let sq: Vec<f32> = d32.iter().map(|d| d * d).collect();
-            let scale32 = 1.0 / (workgroup_sum(&sq, threads) / dim as f32 + eps).sqrt();
             for i in 0..dim {
                 let (w, b) = (Bounded::exact(inp.w[i]), Bounded::exact(inp.b[i]));
                 want.push(d[i].mul(scale).mul(w).add(b));
                 mag.push(
                     (f64::from(row[i].abs()) + mean.v.abs()) * scale.v * w.v.abs() + b.v.abs(),
                 );
-                floor.push(d32[i] * scale32 * inp.w[i] + inp.b[i]);
             }
             continue;
         }
         let scale = rms_scale(row, eps);
-        let terms: Vec<f32> = if c.kind == NormKind::RmsWide {
-            row.chunks(4).map(dot_self).collect()
-        } else {
-            row.iter().map(|x| x * x).collect()
-        };
-        let scale32 = 1.0 / (workgroup_sum(&terms, threads) / dim as f32 + eps).sqrt();
         for (i, &x) in row.iter().enumerate() {
             let xs = Bounded::exact(x).mul(scale);
             let w = Bounded::exact(inp.w[i]);
-            let x32 = x * scale32;
-            let (out, host) = match c.kind {
-                NormKind::Rms | NormKind::RmsWide | NormKind::RmsF16 => (xs.mul(w), x32 * inp.w[i]),
-                NormKind::RmsNoWeight => (xs, x32),
-                NormKind::RmsAdd => {
-                    let d0 = inp.d0[at(i)];
-                    (Bounded::exact(d0).add(xs.mul(w)), d0 + x32 * inp.w[i])
-                }
-                NormKind::RmsGate => {
-                    let z = inp.z[at(i)];
-                    (
-                        xs.mul(w).mul(silu(Bounded::exact(z))),
-                        x32 * inp.w[i] * silu_f32(z, exp32),
-                    )
-                }
+            let out = match c.kind {
+                NormKind::Rms | NormKind::RmsWide | NormKind::RmsF16 => xs.mul(w),
+                NormKind::RmsNoWeight => xs,
+                NormKind::RmsAdd => Bounded::exact(inp.d0[at(i)]).add(xs.mul(w)),
+                NormKind::RmsGate => xs.mul(w).mul(silu(Bounded::exact(inp.z[at(i)]))),
                 NormKind::Layer => unreachable!("taken above"),
             };
             mag.push(match c.kind {
@@ -1055,10 +1238,69 @@ fn norm_reference(
                 _ => out.v.abs(),
             });
             want.push(out);
-            floor.push(host);
         }
     }
+    let floor = norm_host(c, inp, eps, exp32, norm_forms(c.kind)[0].1);
     (want, mag, floor)
+}
+
+/// The host f32 evaluation of a norm case at `eps` in `form`, with `exp32` for the gate's `exp`:
+/// the kernel's shape, each workgroup sum in [`workgroup_sum`]'s order.
+fn norm_host(
+    c: &NormCase,
+    inp: &NormInputs,
+    eps: f32,
+    exp32: fn(f32) -> f32,
+    form: NormForm,
+) -> Vec<f32> {
+    let dim = c.dim;
+    let threads = if c.kind == NormKind::RmsWide {
+        1024
+    } else {
+        256
+    };
+    // `a·b + c`, as the form rounds the output's final add.
+    let out_add = |a: f32, b: f32, c: f32| {
+        if form.out_fused {
+            a.mul_add(b, c)
+        } else {
+            a * b + c
+        }
+    };
+    let mut host = Vec::with_capacity(inp.x.len());
+    for (r, row) in inp.x.chunks(dim).enumerate() {
+        let at = |i: usize| r * dim + i;
+        if c.kind == NormKind::Layer {
+            // Two workgroup sums, as `layernorm.comp`'s `wg_sum`.
+            let mean32 = workgroup_sum(row, threads) / dim as f32;
+            let d32: Vec<f32> = row.iter().map(|&x| x - mean32).collect();
+            let ss = square_sum(&d32, threads, form.squares);
+            let scale32 = 1.0 / (ss / dim as f32 + eps).sqrt();
+            host.extend((0..dim).map(|i| out_add(d32[i] * scale32, inp.w[i], inp.b[i])));
+            continue;
+        }
+        let ss = square_sum(row, threads, form.squares);
+        let scale32 = 1.0 / (ss / dim as f32 + eps).sqrt();
+        host.extend(row.iter().enumerate().map(|(i, &x)| {
+            let x32 = x * scale32;
+            match c.kind {
+                NormKind::Rms | NormKind::RmsWide | NormKind::RmsF16 => x32 * inp.w[i],
+                NormKind::RmsNoWeight => x32,
+                NormKind::RmsAdd => out_add(x32, inp.w[i], inp.d0[at(i)]),
+                NormKind::RmsGate => x32 * inp.w[i] * silu_f32(inp.z[at(i)], exp32),
+                NormKind::Layer => unreachable!("taken above"),
+            }
+        }));
+    }
+    host
+}
+
+/// The host evaluations of a norm case in every form of [`norm_forms`], the adopted one first.
+fn norm_floors(c: &NormCase, inp: &NormInputs, eps: f32) -> Floors {
+    norm_forms(c.kind)
+        .iter()
+        .map(|&(name, form)| (name, norm_host(c, inp, eps, host_exp, form)))
+        .collect()
 }
 
 /// The norm cases: kind, rows and width.
@@ -1097,6 +1339,7 @@ fn norm_cases() -> Vec<Case> {
                         want,
                         mag,
                         floor: kind.judges_rms().then_some(floor),
+                        conforming: kind.judges_rms().then(|| norm_floors(&c, &inp, NORM_EPS)),
                         row_sums: None,
                     }
                 }),
@@ -1265,6 +1508,7 @@ fn activation_cases() -> Vec<Case> {
                     mag: own_mag(&want),
                     want,
                     floor: None,
+                    conforming: None,
                     row_sums: None,
                 }
             }),
@@ -1456,6 +1700,7 @@ fn rope_cases() -> Vec<Case> {
                         mag: own_mag(&want),
                         want,
                         floor: None,
+                        conforming: None,
                         row_sums: None,
                     }
                 }),
@@ -1531,6 +1776,7 @@ fn softcap_cases() -> Vec<Case> {
                 mag: own_mag(&want),
                 want,
                 floor: None,
+                conforming: None,
                 row_sums: None,
             }
         }),
@@ -1656,6 +1902,7 @@ fn softmax_cases() -> Vec<Case> {
                     mag: own_mag(&want),
                     want,
                     floor: None,
+                    conforming: None,
                     row_sums: Some(sums),
                 }
             }),
@@ -1741,6 +1988,7 @@ fn argmax_cases() -> Vec<Case> {
                         mag: vec![0.0; rows],
                         want,
                         floor: None,
+                        conforming: None,
                         row_sums: None,
                     }
                 }),
@@ -1775,6 +2023,7 @@ fn argmax_cases() -> Vec<Case> {
                 mag: vec![0.0; 2],
                 want,
                 floor: None,
+                conforming: None,
                 row_sums: None,
             }
         }),
@@ -1969,6 +2218,7 @@ fn plumb_outcome(be: &VulkanBackend, kind: Plumb) -> Outcome {
         mag: own_mag(&want),
         want,
         floor: None,
+        conforming: None,
         row_sums: None,
     }
 }
@@ -2517,28 +2767,30 @@ fn order_inputs(rows: usize, dim: usize) -> Vec<f32> {
 }
 
 /// One row-sum class [`measure_elementwise_orders`] measures: its name, the edited kernel's name
-/// and SPIR-V, its threads per row, the elements each thread takes per step, whether the terms are
-/// their squares (by [`dot_self`]) or the elements, and the widths it runs at.
+/// and SPIR-V, its threads per row, the norm's forms whose sums of squares it compares (the
+/// adopted one first, [`norm_forms`]) or `None` where the terms are the elements, and the widths
+/// it runs at.
 struct OrderClass<'a> {
     class: &'static str,
     name: &'static str,
     spv: &'a [u32],
     threads: usize,
-    chunk: usize,
-    squared: bool,
+    squares: Option<&'static [(&'static str, NormForm)]>,
     dims: &'static [usize],
 }
 
 /// MEASUREMENT, not a gate (called by `measure_reduction_orders`): whether the norms' and the
 /// softmax's row sums add in the order their floors model ([`workgroup_sum`]: strided threads,
 /// [`adjacent_tree`] over 32-lane subgroups, the subgroups' partials in order), bit for bit, on
-/// this device. Edited copies of the kernels write the row's sum where the output was: `rmsnorm`
-/// and `rmsnorm_wide` with the scale replaced by the sum of squares (observed at element 0, whose
-/// `x` and `w` are 1), the softmax with its terms replaced by the raw logits and every output by
-/// the row sum. The inputs keep every term exact ([`order_inputs`]), so only the adds round. The
-/// wide build's terms are its `dot(v, v)` of four squares, modelled by [`dot_self`] (an fma of an
-/// exact square rounds as an add of it). What it asserts: most sums round, so a match says
-/// something.
+/// this device, and which of a norm's enumerated forms ([`norm_forms`]) its sum equals. Edited
+/// copies of the kernels write the row's sum where the output was: `rmsnorm` and `rmsnorm_wide`
+/// with the scale replaced by the sum of squares (observed at element 0, whose `x` and `w` are
+/// 1), the softmax with its terms replaced by the raw logits and every output by the row sum. The
+/// inputs keep every term exact ([`order_inputs`]), so only the adds round: a form that differs
+/// from another only in what it fuses gives the same sum (an fma of an exact square rounds as an
+/// add of it), so the forms a sum matches say in what order the device adds the squares
+/// (`rmsnorm_wide`'s `dot(v, v)`), not whether it contracts. What it asserts: most sums round, so
+/// a match says something.
 pub(super) fn measure_elementwise_orders() {
     let Some(be) = backend(&[]) else {
         say!("SKIPPED the elementwise orders: no Vulkan device");
@@ -2556,24 +2808,29 @@ pub(super) fn measure_elementwise_orders() {
             (SOFTMAX_OUT_LINE, "y[base + i] = inv;"),
         ],
     );
-    let class = |class, name, spv, threads, chunk, squared, dims| OrderClass {
+    let class = |class, name, spv, threads, squares, dims| OrderClass {
         class,
         name,
         spv,
         threads,
-        chunk,
-        squared,
+        squares,
         dims,
     };
     let classes = [
-        class("norm", "rmsnorm_order", &norm, 256, 1, true, &[300, 4096]),
+        class(
+            "norm",
+            "rmsnorm_order",
+            &norm,
+            256,
+            Some(norm_forms(NormKind::Rms)),
+            &[300, 4096],
+        ),
         class(
             "norm, wide",
             "rmsnorm_wide_order",
             &wide,
             1024,
-            4,
-            true,
+            Some(norm_forms(NormKind::RmsWide)),
             &[4096],
         ),
         class(
@@ -2581,8 +2838,7 @@ pub(super) fn measure_elementwise_orders() {
             "softmax_order",
             &softmax,
             SOFTMAX_THREADS,
-            1,
-            false,
+            None,
             &[1000, 32_768],
         ),
     ];
@@ -2591,41 +2847,62 @@ pub(super) fn measure_elementwise_orders() {
         name,
         spv,
         threads,
-        chunk,
-        squared,
+        squares,
         dims,
     } in classes
     {
         for &dim in dims {
             let x = order_inputs(ORDER_ROWS, dim);
-            let got = if squared {
-                run_norm_spv(&be, name, spv, &x, &vec![1.0; dim], ORDER_ROWS, 0.0)
-            } else {
-                run_softmax_spv(&be, name, spv, &x, dim, 1.0)
+            let got = match squares {
+                Some(_) => run_norm_spv(&be, name, spv, &x, &vec![1.0; dim], ORDER_ROWS, 0.0),
+                None => run_softmax_spv(&be, name, spv, &x, dim, 1.0),
             };
-            let (mut differ, mut rounded) = (0, 0);
-            for (row, out) in x.chunks(dim).zip(got.chunks(dim)) {
-                let terms: Vec<f32> = if squared {
-                    row.chunks(chunk).map(dot_self).collect()
-                } else {
-                    row.to_vec()
-                };
-                let host = workgroup_sum(&terms, threads);
-                let exact: f64 = row
+            let sums: Vec<f32> = got.chunks(dim).map(|out| out[0]).collect();
+            // Each form's row sums, the adopted one first.
+            let floors: Floors = match squares {
+                Some(forms) => forms
                     .iter()
-                    .map(|&t| f64::from(if squared { t * t } else { t }))
-                    .sum();
-                differ += usize::from(out[0].to_bits() != host.to_bits());
-                rounded += usize::from(f64::from(host) != exact);
-            }
+                    .map(|&(form, f)| {
+                        let host = x
+                            .chunks(dim)
+                            .map(|row| square_sum(row, threads, f.squares))
+                            .collect();
+                        (form, host)
+                    })
+                    .collect(),
+                None => vec![(
+                    WRITTEN,
+                    x.chunks(dim)
+                        .map(|row| workgroup_sum(row, threads))
+                        .collect(),
+                )],
+            };
+            let rounded = x
+                .chunks(dim)
+                .zip(&floors[0].1)
+                .filter(|(row, &host)| {
+                    let exact: f64 = row
+                        .iter()
+                        .map(|&t| f64::from(if squares.is_some() { t * t } else { t }))
+                        .sum();
+                    f64::from(host) != exact
+                })
+                .count();
+            let figures = order_figures(&sums, &floors);
+            let differ = figures[0].1;
             let verdict = if differ == 0 {
                 "matches bit for bit".to_string()
             } else {
                 format!("{differ} of {ORDER_ROWS} row sums differ")
             };
+            let forms_note = if squares.is_none() {
+                String::new()
+            } else {
+                format!("; {}", forms_note(&figures))
+            };
             say!(
-                "order {class} (`{name}` dim={dim}) on {device}: {verdict}; {rounded} of \
-                 {ORDER_ROWS} sums round"
+                "order {class} (`{name}` dim={dim}) on {device}: {verdict}{forms_note}; {rounded} \
+                 of {ORDER_ROWS} sums round"
             );
             assert!(
                 rounded > ORDER_ROWS / 2,
@@ -3023,6 +3300,45 @@ fn the_argmax_reference_resolves_ties_as_the_shader_does() {
 fn host_rms(stem: &str, host: &[f32], want: &[Bounded], mag: &[f64]) -> f64 {
     let row = row_of(TABLE, stem).expect("a row");
     score(row, host, want, mag, None).rms_ratio
+}
+
+/// Every RMS-judged norm case's enumerated forms ([`norm_forms`]) keep their host RMS within
+/// `RMS_MULTIPLE` times the adopted floor's on the case's own inputs
+/// ([`super::moe::conforming_floors`], which `norm_matches_its_emulation` also applies). Each
+/// form's moved outputs are printed: a form can equal the floor on a shape (`rmsnorm_nw` at 128
+/// wide gives each of its 256 threads at most one square, which an fma of it onto zero rounds as
+/// the product does), so the test asserts only that the forms move outputs somewhere. Red if an
+/// enumerated form, which a conforming driver may take, would fail the RMS against the floor
+/// while correct.
+#[test]
+fn every_enumerated_norm_form_stays_within_the_multiple_of_the_floor() {
+    let (mut checked, mut moved) = (0, 0);
+    for (kind, rows, dim) in NORM_SHAPES {
+        if !kind.judges_rms() {
+            continue;
+        }
+        let c = NormCase { kind, rows, dim };
+        let inp = norm_inputs(&c, 0x0e5);
+        let (want, mag, floor) = norm_reference(&c, &inp, NORM_EPS, host_exp);
+        let floors = norm_floors(&c, &inp, NORM_EPS);
+        let figures = order_figures(&floor, &floors[1..]);
+        moved += figures.iter().filter(|&&(_, d, _)| d > 0).count();
+        let (note, fail) = conforming_floors(&floors, floors[0].0, &|h| {
+            host_rms(kind.stems()[0], h, &want, &mag)
+        });
+        let figures: Vec<String> = figures
+            .iter()
+            .map(|(form, d, n)| format!("{form} {d}/{n}"))
+            .collect();
+        say!(
+            "{kind:?} {rows}x{dim}: {note}; outputs moved off the floor: {}",
+            figures.join(", ")
+        );
+        assert!(fail.is_none(), "{kind:?} {rows}x{dim}: {}", fail.unwrap());
+        checked += 1;
+    }
+    assert!(checked > 0, "no norm case judges its RMS");
+    assert!(moved > 0, "no enumerated form moved any output");
 }
 
 /// The RMS check is kept only where the output's error is the reduction's. For each norm and

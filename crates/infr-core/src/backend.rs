@@ -726,8 +726,9 @@ pub trait Backend: Send + Sync {
     }
     /// Bytes a new device-local allocation may still take RIGHT NOW, as this backend's own
     /// allocation guard sees it — the live answer to "what is left?", including everything a
-    /// pre-load estimate cannot know: allocator block tails, retained upload staging, the driver's
-    /// own pipeline/descriptor/command-buffer memory, and other processes on the same device.
+    /// pre-load estimate cannot know: allocator block tails, the driver's own
+    /// pipeline/descriptor/command-buffer memory, and other processes on the same device (the
+    /// weight-upload staging ring is already freed before the post-load room is read).
     ///
     /// `None` (the default) means this backend has no such budget to report, and every caller must
     /// keep whatever estimate it already had. A `Some` is a MEASUREMENT and outranks any estimate

@@ -2424,10 +2424,11 @@ pub(crate) fn dense_resident_rung(
 }
 
 /// Streaming budget: what is left of the allocator's ceiling for the dense weight-streaming arenas
-/// once the always-resident weights, the upload staging, the post-load re-clamp's reserve
-/// ([`POST_KV_DEVICE_RESERVE`]), the KV cache and the activation reserve are paid for, the
-/// layer-major prefill's residual stream is held back, and the pre-load weight/driver overhead
-/// allowance ([`net_of_preload_weight_overhead`]) is netted out of the remaining arena grant. Same
+/// once the always-resident weights, the upload staging past the reserve
+/// ([`staging_past_reserve`]), the post-load re-clamp's reserve ([`POST_KV_DEVICE_RESERVE`]), the
+/// KV cache and the activation reserve are paid for, the layer-major prefill's residual stream is
+/// held back, and the pre-load weight/driver overhead allowance
+/// ([`net_of_preload_weight_overhead`]) is netted out of the remaining arena grant. Same
 /// ceiling and the same terms as the streamed fit ([`dense_stream_fit_ctx`] beside
 /// [`dense_stream_load_held`]'s weights) — every byte this over-states is a slot the arena
 /// allocates and the guard then refuses, and every byte it under-states is context the fit admits
@@ -2488,11 +2489,11 @@ pub(crate) fn stream_layer_major_bytes(
 
 /// The EXACT largest context a session whose dense weights STREAM fits: the bytes the fit holds
 /// back (`held_weights`: what [`dense_stream_load_held`] prices as weights, plus the upload staging
-/// and [`POST_KV_DEVICE_RESERVE`]), the layer-major prefill's residual stream
-/// ([`stream_layer_major_bytes`] — a streamed session prefills layer-major unless
-/// `paging.layer_major = false`, and those buffers are allocated AFTER the arenas out of the same
-/// VRAM), the KV cache ([`kv_bytes_estimate_fmt`]) and the per-chunk activation reserve
-/// ([`dense_act_reserve_at`]) must all fit [`VramInfo::alloc_room`].
+/// past the reserve ([`staging_past_reserve`]) and [`POST_KV_DEVICE_RESERVE`]), the layer-major
+/// prefill's residual stream ([`stream_layer_major_bytes`] — a streamed session prefills
+/// layer-major unless `paging.layer_major = false`, and those buffers are allocated AFTER the
+/// arenas out of the same VRAM), the KV cache ([`kv_bytes_estimate_fmt`]) and the per-chunk
+/// activation reserve ([`dense_act_reserve_at`]) must all fit [`VramInfo::alloc_room`].
 ///
 /// The twin of [`kv_fit_ctx_for`] for a streamed dense load, on the same terms placement's
 /// streaming budget ([`dense_stream_budget_at`]) holds back. A context is accepted when it fits at
@@ -2606,11 +2607,11 @@ pub(crate) fn pin_streamed_fit_rung(
 }
 
 /// [`dense_stream_budget_at`] for a session whose KV cache spills whole (`kv.overflow`): the
-/// cache takes none of the room, which holds the weight upload's staging (`staging`, live when
-/// the cache is allocated) and the streamed session's spill reserve ([`kv_spill_reserve`])
-/// instead, with [`net_of_preload_weight_overhead`] netted out of the arena grant so what the
-/// arenas leave is the reserve and the cache's buffers land in system RAM ([`kv_spill_split`] of
-/// a room at the reserve).
+/// cache takes none of the room, which holds the part of the weight upload's staging the reserve
+/// does not cover (`staging`, [`staging_past_reserve`]) and the streamed session's spill reserve
+/// ([`kv_spill_reserve`]) instead, with [`net_of_preload_weight_overhead`] netted out of the arena
+/// grant so what the arenas leave is the reserve and the cache's buffers land in system RAM
+/// ([`kv_spill_split`] of a room at the reserve).
 pub(crate) fn dense_stream_spill_budget_at(
     cfg: &Config,
     ec: &EngineConfig,
@@ -2777,8 +2778,9 @@ pub(crate) fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
 
 /// Bytes left for the MoE expert banks after the bytes a paged placement holds back beside them:
 /// the resident weights at the arena floor plus pre-load overhead ([`moe_resident_load_held`],
-/// not their raw footprint), the upload staging, the reserve the post-load re-clamp holds for the
-/// driver's own later allocations ([`POST_KV_DEVICE_RESERVE`]), this model's KV cache (`kv`) and
+/// not their raw footprint), the upload staging past the reserve ([`staging_past_reserve`]), the
+/// reserve the post-load re-clamp holds for the driver's own later allocations
+/// ([`POST_KV_DEVICE_RESERVE`]), this model's KV cache (`kv`) and
 /// its activation reserve (`act`, [`dense_act_reserve_at`] at the session's context and chunk,
 /// the same reserve the dense placement charges, its expert scratch included), against the
 /// allocator's ceiling like every other budget here, with [`net_of_preload_weight_overhead`]
@@ -3074,7 +3076,8 @@ const CTX_FIT_SEARCH_CAP: usize = 1 << 22;
 /// `weights` — the arithmetic half of [`SeamModel::kv_fit_ctx_fmt`], split out so it is testable
 /// without a GPU (`kv_fit_*` in `seam_helper_tests`). `weights` is everything the device holds
 /// beside the cache and the reserve: `SeamModel::preload_held` passes the weights as the arena
-/// commits them, the upload staging and [`POST_KV_DEVICE_RESERVE`].
+/// commits them, the upload staging past the reserve ([`staging_past_reserve`]) and
+/// [`POST_KV_DEVICE_RESERVE`].
 ///
 /// Two things make it exact where the old estimator was not:
 ///
@@ -3131,8 +3134,9 @@ pub(crate) fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
 
 /// The default-context fit for a model whose expert banks page: the device holds `held` — the
 /// resident half at its arena floor, the pager's arena floor and upload ring, the upload staging
-/// and the re-clamp's reserve ([`paged_load_held`]) — and the pager's grant is priced at the
-/// session's chunk ([`paged_fit_candidates`]), so the context this admits is one the grant hosts.
+/// past the reserve and the re-clamp's reserve ([`paged_load_held`]) — and the pager's grant is
+/// priced at the session's chunk ([`paged_fit_candidates`]), so the context this admits is one the
+/// grant hosts.
 pub(crate) fn paged_fit_ctx(
     cfg: &Config,
     ec: &EngineConfig,
@@ -3185,11 +3189,12 @@ fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
 /// Split out because the two callers know the weight bytes with very different confidence. Before
 /// the load, [`kv_fit_ctx_for`] can only subtract an ESTIMATE of them (`SeamModel::preload_held`:
 /// the arena's commitment at the least ([`weight_arena_floor`]) plus the pre-load allowance for
-/// first-fit tails and driver memory ([`with_preload_weight_overhead`]), the upload staging and
-/// [`POST_KV_DEVICE_RESERVE`]). After the load, the runner asks the device what is left
-/// (`Backend::device_alloc_room`) and passes that here — a budget with the real tails, the
-/// retained staging and the driver's own memory already netted out, because they have been
-/// allocated. Same arithmetic either way; only the confidence in the input differs.
+/// first-fit tails and driver memory ([`with_preload_weight_overhead`]), the upload staging past
+/// the reserve ([`staging_past_reserve`]) and [`POST_KV_DEVICE_RESERVE`]). After the load, the
+/// runner asks the device what is left (`Backend::device_alloc_room`) and passes that here — a
+/// budget with the real tails and the driver's own memory already netted out, because they have
+/// been allocated, and the upload staging already freed. Same arithmetic either way; only the
+/// confidence in the input differs.
 pub(crate) fn kv_fit_ctx_in_budget(
     cfg: &Config,
     ec: &EngineConfig,
@@ -3344,10 +3349,10 @@ pub(crate) fn net_of_preload_weight_overhead(budget: u64) -> u64 {
 /// What a dense model's resident weight load takes from the device's room besides the KV cache and
 /// what is allocated after it, priced before the load: `(weights, staging)`, the weights as the
 /// resident arena commits them at the least ([`weight_arena_floor`]) plus the pre-load
-/// arena-tail and driver-memory allowance ([`with_preload_weight_overhead`]), and the upload
-/// staging still live when the post-load re-clamp reads the room. The weights half of what the
-/// fit before the load (`SeamModel::preload_held`) and the spill rung of dense placement hold
-/// back.
+/// arena-tail and driver-memory allowance ([`with_preload_weight_overhead`]), and the part of the
+/// upload staging ring the post-load reserve does not already cover ([`staging_past_reserve`]:
+/// the ring is freed before the re-clamp reads the room). The weights half of what the fit before
+/// the load (`SeamModel::preload_held`) and the spill rung of dense placement hold back.
 pub(crate) fn resident_load_held(
     vk: &infr_vulkan::VulkanBackend,
     g: &Gguf,
@@ -3364,7 +3369,7 @@ pub(crate) fn resident_load_held(
     );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost)),
-        cost.staging,
+        staging_past_reserve(cost.staging),
     )
 }
 
@@ -3518,10 +3523,10 @@ fn moe_pool_slots(
 /// The resident weights a paged MoE load keeps and its upload staging: every tensor the binder
 /// does not page ([`moe_bank_pages`]) as the arena commits them at the least
 /// ([`weight_arena_floor`]) plus the pre-load arena-tail and driver-memory allowance
-/// ([`with_preload_weight_overhead`]), and the staging ring the uploads copy through
-/// ([`infr_vulkan::VulkanBackend::weight_load_cost`]). Shared by the paged fit
-/// ([`paged_load_held`]) and placement's pager budget ([`moe_expert_budget`]), so the two hold
-/// back one set of bytes.
+/// ([`with_preload_weight_overhead`]), and the part of the staging ring the uploads copy through
+/// ([`infr_vulkan::VulkanBackend::weight_load_cost`]) that the post-load reserve does not cover
+/// ([`staging_past_reserve`]). Shared by the paged fit ([`paged_load_held`]) and placement's pager
+/// budget ([`moe_expert_budget`]), so the two hold back one set of bytes.
 fn moe_resident_load_held(
     vk: &infr_vulkan::VulkanBackend,
     g: &Gguf,
@@ -3539,7 +3544,7 @@ fn moe_resident_load_held(
     );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost)),
-        cost.staging,
+        staging_past_reserve(cost.staging),
     )
 }
 
@@ -3575,7 +3580,8 @@ pub(crate) fn pager_ring_over(arena: u64, ring: Option<infr_core::SizeSpec>, max
 /// [`resident_load_held`] for a model whose expert banks page instead of staying resident: the
 /// weights that DO stay in device memory (every tensor the binder does not page, at the arena
 /// floor plus pre-load overhead, plus the pager's arena floor [`moe_page_floor`] and upload ring
-/// [`pager_ring_over`] with pre-load overhead) and the upload staging. `None` when no expert bank
+/// [`pager_ring_over`] with pre-load overhead) and the upload staging past the reserve
+/// ([`staging_past_reserve`]). `None` when no expert bank
 /// can page. The fit that uses this prices the experts as streamed through their host tier, which
 /// is what placement does when the banks do not fit — so a default context too large for the
 /// whole footprint is still servable, where pricing every expert resident refused it.
@@ -3598,8 +3604,9 @@ pub(crate) fn paged_load_held(
 /// The resident half of a streamed dense load and its upload staging: every tensor no streamable
 /// group covers ([`dense_stream_groups`]) as the arena commits them at the least
 /// ([`weight_arena_floor`]) plus the pre-load arena-tail and driver-memory allowance
-/// ([`with_preload_weight_overhead`]), and the staging ring the uploads copy through
-/// ([`infr_vulkan::VulkanBackend::weight_load_cost`]). Shared by the streamed fit
+/// ([`with_preload_weight_overhead`]), and the part of the staging ring the uploads copy through
+/// ([`infr_vulkan::VulkanBackend::weight_load_cost`]) that the post-load reserve does not cover
+/// ([`staging_past_reserve`]). Shared by the streamed fit
 /// ([`dense_stream_load_held`]) and placement's streaming budget, so the two hold back one set of
 /// bytes — the same alignment [`moe_resident_load_held`] gives the paged fit and the pager budget.
 fn dense_stream_resident_held(
@@ -3624,7 +3631,7 @@ fn dense_stream_resident_held(
     );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost)),
-        cost.staging,
+        staging_past_reserve(cost.staging),
     )
 }
 
@@ -3632,7 +3639,8 @@ fn dense_stream_resident_held(
 /// resident: the weights that DO stay in device memory (every tensor no streamable group covers,
 /// at the arena floor plus pre-load overhead, plus the streaming arenas' slot floor
 /// [`dense_stream_floor`] and their upload ring [`pager_ring_over`] with pre-load overhead,
-/// widened to the largest slot as `DensePagerSession::new` sizes it) and the upload staging.
+/// widened to the largest slot as `DensePagerSession::new` sizes it) and the upload staging past
+/// the reserve ([`staging_past_reserve`]).
 /// `None` when the model has no streamable group. The fit that uses this prices the streamed
 /// layers through their arena, which is what placement does when the resident footprint does not
 /// fit — so a default context too large for it is still servable. The twin of
@@ -3776,6 +3784,18 @@ pub(crate) fn moe_kv_estimate(
 /// pipelines is what left the guard nothing to cushion with and turned a 2 MiB overshoot into a
 /// failed request.
 pub(crate) const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
+
+/// The part of the weight upload's staging ring (`staging`, from
+/// [`infr_vulkan::VulkanBackend::weight_load_cost`]) a fit holds back beside
+/// [`POST_KV_DEVICE_RESERVE`]: what the ring exceeds the reserve by, else nothing. The cold init
+/// ends the weight-load scope, which frees the ring, before the re-clamp reads the room and
+/// before the KV cache, the activations or anything the reserve covers is allocated, so the ring
+/// and those bytes are never held together: a load that leaves room for the reserve beside the
+/// weights had room for the ring while it uploaded them. Every budget that holds this back holds
+/// the reserve too, directly or inside [`kv_spill_reserve`].
+pub(crate) fn staging_past_reserve(staging: u64) -> u64 {
+    staging.saturating_sub(POST_KV_DEVICE_RESERVE)
+}
 
 /// The device memory a spilled cache leaves free for what the run allocates after it, term by
 /// term ([`kv_spill_reserve_terms`]).
@@ -4092,18 +4112,19 @@ pub(crate) struct LiveCtx {
 }
 
 /// Re-decide the session's context against what the device says is LEFT, now that the weights are
-/// resident — the runner's cold init calls this between the weight upload and the KV allocation.
+/// resident — the runner's cold init calls this between the weight upload and the KV allocation,
+/// after it has ended the weight-load scope, so the upload staging ring is freed and not counted.
 ///
 /// **Why this exists at all.** Every pre-load estimate of "will this fit?" has to model the weight
 /// bytes. The fit before the load prices the arena's block rounding as a lower bound
 /// ([`weight_arena_floor`]), a proportional allowance for first-fit tails and driver memory
-/// ([`with_preload_weight_overhead`]), and the upload staging, but the true tails and driver
-/// memory vary by model and driver (the arena's tails alone were measured at **+2.20%** of the
-/// footprint on gemma-4-31B UD-Q5_K_XL (481 MiB), +2.43% on gemma-3-12b and +1.16% on Qwen3-14B
-/// Q4_K_M). At THIS point none of that has to be modelled: the weights, the tails, the staging
-/// and the driver's memory so far are all allocated, so the live budget query prices them
-/// exactly. What remains predicted is the activation reserve ([`dense_act_reserve_at`]) and
-/// [`POST_KV_DEVICE_RESERVE`].
+/// ([`with_preload_weight_overhead`]), and the upload staging past the reserve
+/// ([`staging_past_reserve`]), but the true tails and driver memory vary by model and driver (the
+/// arena's tails alone were measured at **+2.20%** of the footprint on gemma-4-31B UD-Q5_K_XL
+/// (481 MiB), +2.43% on gemma-3-12b and +1.16% on Qwen3-14B Q4_K_M). At THIS point none of that
+/// has to be modelled: the weights, the tails and the driver's memory so far are all allocated,
+/// and the staging freed, so the live budget query prices them exactly. What remains predicted is
+/// the activation reserve ([`dense_act_reserve_at`]) and [`POST_KV_DEVICE_RESERVE`].
 ///
 /// **Only ever shrinks**, only a context the SESSION chose, and never below the minimum
 /// ([`post_load_ctx`] has the rule): a window that would fall below it is served in q8_0 when the
@@ -4824,10 +4845,10 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 // pair is the one the runner will allocate) and the activation reserve at the
                 // session's chunk height (`moe_kv_and_act_at`).
                 let (kv_bytes, act) = moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), align);
-                // What a paged load keeps resident beside its expert banks and its upload staging,
-                // priced exactly as the default-context fit prices it (`paged_load_held` →
-                // `moe_resident_load_held`): the resident weights at the arena floor they commit
-                // (not their raw footprint) and the staging ring.
+                // What a paged load keeps resident beside its expert banks and its upload staging
+                // past the reserve, priced exactly as the default-context fit prices it
+                // (`paged_load_held` → `moe_resident_load_held`): the resident weights at the
+                // arena floor they commit (not their raw footprint) and `staging_past_reserve`.
                 let (resident, staging) = moe_resident_load_held(vk, g, cfg, ec);
                 // A first load that lands within ~150 ms of another process exiting can read that
                 // process's VRAM as still in use — `available` is `heapBudget - heapUsage`, so a
@@ -4889,10 +4910,11 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 // dense sweeps below and the context-fit math: the last 256 MiB of "free" VRAM is
                 // the guard's headroom and can never be handed out, so an expert budget sized
                 // against the raw figure hands the pager 256 MiB of arena the allocator refuses.
-                // `moe_expert_budget` also holds back the staging, the post-load re-clamp's
-                // reserve and the activation reserve at this context and chunk, which neither `fp`
-                // nor `kv_bytes` counts: the pager then cannot consume the room the fit left for
-                // the cache, so the context the clamp accepted is the one the re-clamp keeps.
+                // `moe_expert_budget` also holds back the staging past the reserve, the post-load
+                // re-clamp's reserve and the activation reserve at this context and chunk, which
+                // neither `fp` nor `kv_bytes` counts: the pager then cannot consume the room the
+                // fit left for the cache, so the context the clamp accepted is the one the
+                // re-clamp keeps.
                 //
                 // Mixed oversize (an MoE model whose DENSE part alone doesn't fit) is out of
                 // scope for dense layer streaming — `None`, and we fail with a clear message
@@ -4901,11 +4923,11 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 let Some(mut budget) = moe_expert_budget(&vram, resident, staging, kv_bytes, act)
                 else {
                     return Err(anyhow!(
-                        "this MoE model's resident weights ({:.2} GB) + upload staging ({:.2} GB) \
-                         + driver reserve + KV cache ({:.2} GB) exceed the allocatable VRAM \
-                         ({:.2} GB, free minus the guard headroom) — dense layer streaming does \
-                         not cover MoE models' dense parts; reduce ctx or run on the CPU backend \
-                         (INFR_DEV=cpu)",
+                        "this MoE model's resident weights ({:.2} GB) + upload staging beyond the \
+                         reserve ({:.2} GB) + driver reserve + KV cache ({:.2} GB) exceed the \
+                         allocatable VRAM ({:.2} GB, free minus the guard headroom) — dense layer \
+                         streaming does not cover MoE models' dense parts; reduce ctx or run on \
+                         the CPU backend (INFR_DEV=cpu)",
                         resident as f64 / 1e9,
                         staging as f64 / 1e9,
                         kv_bytes as f64 / 1e9,
@@ -5202,7 +5224,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // device memory is left, the rest in system RAM (`kv_spill_split`): reading the spilled
         // rows costs PCIe in proportion to the depth reached, where streaming re-reads every
         // streamed weight each token. The weights are priced at the least the arena commits for
-        // them plus the pre-load tail/driver allowance and the upload staging
+        // them plus the pre-load tail/driver allowance and the upload staging past the reserve
         // (`resident_load_held`), as the fit before the load prices them; because the real tails
         // and driver memory vary by model and driver, a session this keeps resident can still be
         // refused by the re-clamp's measured check.
@@ -5258,11 +5280,11 @@ pub(crate) fn vulkan_moe_binder<'a>(
         let holds_floor = |b: u64| {
             b.saturating_sub(pager_ring_bytes(b, ec.paging.ring, max_slot)) >= stream_floor
         };
-        // The weights that stay resident beside the streamed ones and the upload staging, priced
-        // exactly as the streamed fit prices them (`dense_stream_resident_held`) — at the arena
-        // floor, not the bare footprint, which first-fit's block rounding leaves short. Shared so
-        // a budget and the fit hold back one set of bytes; the bare footprint was short by the
-        // arena's block rounding (Qwen3-1.7B, RX 7900 XTX: about 52 MB).
+        // The weights that stay resident beside the streamed ones and the upload staging past the
+        // reserve, priced exactly as the streamed fit prices them (`dense_stream_resident_held`) —
+        // at the arena floor, not the bare footprint, which first-fit's block rounding leaves
+        // short. Shared so a budget and the fit hold back one set of bytes; the bare footprint was
+        // short by the arena's block rounding (Qwen3-1.7B, RX 7900 XTX: about 52 MB).
         let (resident_weights, staging) = dense_stream_resident_held(vk, g, cfg, ec, &groups);
         // Set when the streaming budget below is the one a wholly spilled cache leaves.
         let mut stream_spills = false;
@@ -5285,10 +5307,11 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 let q8 = kv_auto_q8();
                 // The same terms as the streamed fit (`dense_stream_fit_ctx` beside
                 // `dense_stream_load_held`), on the same ceiling (`VramInfo::alloc_room`): the
-                // resident half at its arena floor, the upload staging, the re-clamp's reserve,
-                // the KV cache, the activation reserve and the layer-major residual stream. Every
-                // byte this over-states is an arena slot the allocator then refuses, and every
-                // byte it under-states is context the fit admits and the re-clamp then cuts.
+                // resident half at its arena floor, the upload staging past the reserve, the
+                // re-clamp's reserve, the KV cache, the activation reserve and the layer-major
+                // residual stream. Every byte this over-states is an arena slot the allocator then
+                // refuses, and every byte it under-states is context the fit admits and the
+                // re-clamp then cuts.
                 let budget_at = |ub: usize| {
                     let (k, v) = kv_fmts(q8);
                     dense_stream_budget_at(
@@ -10621,6 +10644,20 @@ mod seam_helper_tests {
                 "net budget {x} overdrew itself when overhead was added back"
             );
         }
+    }
+
+    /// The weight-upload staging ring is freed before the post-load re-clamp reads the room, so a
+    /// pre-load fit that already holds [`POST_KV_DEVICE_RESERVE`] holds back only the part of the
+    /// ring that exceeds that reserve (`staging_past_reserve`).
+    #[test]
+    fn staging_past_reserve_charges_only_the_excess_above_the_post_kv_reserve() {
+        let reserve = super::POST_KV_DEVICE_RESERVE;
+        assert_eq!(super::staging_past_reserve(0), 0);
+        assert_eq!(super::staging_past_reserve(128 << 20), 0);
+        assert_eq!(super::staging_past_reserve(reserve - 1), 0);
+        assert_eq!(super::staging_past_reserve(reserve), 0);
+        assert_eq!(super::staging_past_reserve(reserve + 1), 1);
+        assert_eq!(super::staging_past_reserve(reserve + (64 << 20)), 64 << 20);
     }
 
     /// A near-ceiling MoE model like Qwen3-30B-A3B Q4_K_M (17.3 GiB weights) at 32k context on a

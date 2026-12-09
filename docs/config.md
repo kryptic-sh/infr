@@ -429,20 +429,21 @@ RAM: sharing memory across drivers is refused.
 
 `vram` on Vulkan also logs one `vram checkpoint '…' on <device>` line at backend
 open, after the weight load and context fit (logged by the session's cold init
-before it allocates its KV cache; the fit allocates nothing, so this is also the
-device right after the weights), after the session init (the KV cache and step
-buffers allocated, the weight-upload staging freed), after the first forward and
-at the end of the run. Each line gives the heaps the VRAM guard counts
-(device-local on a discrete card, every heap on unified memory), the driver's
-`VK_EXT_memory_budget` budget and usage over them (or says the extension is
-absent), the backend's own `device_used` tally, `usage - device_used`, the open
-gpu-allocator pool blocks and how much of them is sub-allocated (unknown once
-the pool's ledger has lost track), and the live and peak activation bytes.
-`device_used` charges a device-only buffer by its own size, never its pool block
-whole, so `usage - device_used` is the driver's own memory plus everything on
-those heaps the tally leaves out: the free space of the open blocks,
-non-device-only allocations (upload staging, readback), unified-memory spill
-buffers, `kv.overflow` host KV buffers on unified memory and P2P allocations.
+before it allocates its KV cache; the weight-upload staging is freed before the
+fit, and the fit allocates nothing, so this is also the device right after the
+weights), after the session init (the KV cache and step buffers allocated),
+after the first forward and at the end of the run. Each line gives the heaps the
+VRAM guard counts (device-local on a discrete card, every heap on unified
+memory), the driver's `VK_EXT_memory_budget` budget and usage over them (or says
+the extension is absent), the backend's own `device_used` tally,
+`usage - device_used`, the open gpu-allocator pool blocks and how much of them
+is sub-allocated (unknown once the pool's ledger has lost track), and the live
+and peak activation bytes. `device_used` charges a device-only buffer by its own
+size, never its pool block whole, so `usage - device_used` is the driver's own
+memory plus everything on those heaps the tally leaves out: the free space of
+the open blocks, non-device-only allocations (upload staging, readback),
+unified-memory spill buffers, `kv.overflow` host KV buffers on unified memory
+and P2P allocations.
 
 Each checkpoint then breaks the backend's live memory down by Vulkan memory
 type, in further lines with the same prefix: one per memory type holding any,

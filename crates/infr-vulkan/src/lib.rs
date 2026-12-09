@@ -965,6 +965,12 @@ impl VulkanShared {
         let Some(mut ring) = self.staging_ring.lock().unwrap().take() else {
             return;
         };
+        // A poisoned device may still have work in flight; leak the ring rather than freeing its
+        // Vulkan objects or sleeping in `wait_for_reclaim`.
+        if self.poisoned() {
+            std::mem::forget(ring);
+            return;
+        }
         let pending: Vec<vk::Fence> = (0..RING_SLOTS)
             .filter(|&i| ring.busy[i])
             .map(|i| ring.fences[i])
@@ -977,10 +983,33 @@ impl VulkanShared {
                     format!("{} weight-upload staging copies", pending.len())
                 })
                 .is_ok();
-        if !drained {
+        if self.poisoned() || !drained {
             std::mem::forget(ring);
             return;
         }
+        // Bytes of the staging ring that sit on heaps `vram_info` counts (every heap on unified
+        // memory, device-local heaps on a discrete card). Sample the uncapped driver availability
+        // BEFORE freeing `ring.bufs` so we can wait for drivers whose kernel BO reclaim runs
+        // asynchronously after `vkFreeMemory` (e.g. `i915` on Intel UMA).
+        let uma = self.caps.unified_memory;
+        let counted_ring_bytes: u64 = if self.has_mem_budget {
+            ring.bufs
+                .iter()
+                .filter(|b| {
+                    uma || match &b.backing {
+                        Backing::Pooled(a) => a
+                            .memory_properties()
+                            .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL),
+                        Backing::Vram { spilled, .. } => !spilled,
+                        Backing::BdaSub(_) | Backing::External { .. } => false,
+                    }
+                })
+                .map(|b| b.mem_size)
+                .sum()
+        } else {
+            0
+        };
+        let before = (counted_ring_bytes > 0).then(|| uncapped_vram_avail(self));
         unsafe {
             let pool = *self.cmd_pool.lock().unwrap();
             self.device.free_command_buffers(pool, &ring.cmds);
@@ -988,7 +1017,16 @@ impl VulkanShared {
                 self.device.destroy_fence(f, None);
             }
         }
-        // `ring.bufs` drop here → the staging slots are freed.
+        // Drop `ring` explicitly before waiting so `ring.bufs` run `vkFreeMemory`.
+        drop(ring);
+        if let Some(before) = before {
+            wait_for_reclaim(
+                before,
+                counted_ring_bytes,
+                || uncapped_vram_avail(self),
+                std::thread::sleep,
+            );
+        }
     }
 
     /// Wait for every staging-ring copy still in flight, keeping the ring for the rest of the load.
@@ -1433,6 +1471,41 @@ pub fn prof_vram_checkpoint(buf: &dyn Buffer, at: &'static str) {
     if let Some(vk_buf) = buf.as_any().downcast_ref::<VkBuffer>() {
         vram_checkpoint(&vk_buf.shared, at, false);
     }
+}
+
+/// Log the `prof.vram` lines for a session whose one-time init has finished, for the Vulkan device
+/// that owns `buf`: the live `post-load vram in use` figure, from which the VRAM-audit residual
+/// math (in use minus the weights and KV estimate) starts, and the `after the session init`
+/// checkpoint. Nothing for a buffer of another backend or a multi-device wrapper's buffer, as
+/// [`prof_vram_checkpoint`]. The caller checks `prof.vram` first.
+#[doc(hidden)]
+pub fn prof_vram_session_init(buf: &dyn Buffer) {
+    let Some(vk_buf) = buf.as_any().downcast_ref::<VkBuffer>() else {
+        return;
+    };
+    let v = vram_info(&vk_buf.shared, false);
+    tracing::info!(
+        "post-load vram in use: {:.2} GiB of {:.2} GiB{} ({})",
+        v.total.saturating_sub(v.available) as f64 / (1u64 << 30) as f64,
+        v.total as f64 / (1u64 << 30) as f64,
+        v.limit_note(),
+        if v.live { "live" } else { "tracked" },
+    );
+    vram_checkpoint(&vk_buf.shared, "after the session init", false);
+}
+
+/// The bytes of the weight-upload staging ring alive on the Vulkan device that owns `buf` (`0`
+/// when none is), or `None` for a buffer of another backend or a multi-device wrapper's buffer.
+/// For `infr-llama`'s tests that the session's context fit reads the room after the ring is
+/// freed; hidden because it is a test hook, not an API.
+#[doc(hidden)]
+pub fn staging_ring_bytes(buf: &dyn Buffer) -> Option<u64> {
+    let vk_buf = buf.as_any().downcast_ref::<VkBuffer>()?;
+    let ring = vk_buf.shared.staging_ring.lock().unwrap();
+    Some(
+        ring.as_ref()
+            .map_or(0, |r| r.bufs.iter().map(|b| b.mem_size).sum()),
+    )
 }
 
 /// Refuse a host-accessed allocation in memory with `flags` that [`host_mappable`] rejects.
@@ -2643,8 +2716,8 @@ fn vram_info_from(
 }
 
 /// Device memory info for a backend's shared state — the body of [`VulkanBackend::vram`],
-/// factored out so scopes that only hold the `Arc<VulkanShared>` (e.g. [`WeightProgress`]'s
-/// post-load log) can read it too.
+/// factored out so scopes that only hold the `Arc<VulkanShared>` (e.g. [`prof_vram_session_init`]
+/// and [`VulkanShared::drain_staging_ring`]) can read it too.
 ///
 /// WHICH HEAPS COUNT — the whole point of this function, and the difference between refusing a
 /// model the box could run and TDR-ing one it could not:
@@ -2679,6 +2752,11 @@ fn vram_info_from(
 /// `held` applies the device's budget ceiling ([`VulkanShared::budget_ceiling`]), as every
 /// admission and sizing decision does; without it the snapshot is the driver's reading as it is.
 fn vram_info(s: &VulkanShared, held: bool) -> VramInfo {
+    vram_info_with_limit(s, held, s.vram_limit)
+}
+
+/// [`vram_info`] with an explicit `vram_limit` override (`None` ignores `s.vram_limit`).
+fn vram_info_with_limit(s: &VulkanShared, held: bool, vram_limit: Option<SizeSpec>) -> VramInfo {
     let (mp, reading) = memory_reading(s);
     let uma = s.caps.unified_memory;
 
@@ -2696,17 +2774,59 @@ fn vram_info(s: &VulkanShared, held: bool) -> VramInfo {
         })
         .collect();
     let ceiling = s.budget_ceiling.get().and_then(Option::as_ref);
-    vram_info_from(&heaps, s.has_mem_budget, uma, held, ceiling, s.vram_limit)
+    vram_info_from(&heaps, s.has_mem_budget, uma, held, ceiling, vram_limit)
+}
+
+/// Raw live driver availability (`budget - usage`) on counted heaps with neither the backend's
+/// budget ceiling (`held = false`) nor `vram_limit` (`None`) applied.
+///
+/// Both clamps must stay off here: a tight `INFR_VRAM_LIMIT` saturating `available` at `0` would
+/// hide a post-free reclaim, and on Mesa ANV (`BudgetCeiling::AnvTracked`), raw `heapBudget` sits
+/// above `ceiling` while the staging ring is live — clamping `before` down to `ceiling` makes the
+/// transient `-128 MiB` dip on `drop(ring)` look like an immediate fake rise equal to
+/// `raw_budget - ceiling`, exiting [`wait_for_reclaim`] before `i915` reclaims the freed pages.
+fn uncapped_vram_avail(s: &VulkanShared) -> u64 {
+    vram_info_with_limit(s, false, None).available
+}
+
+/// Polling cadence and cap for [`wait_for_reclaim`]: 2 ms per step, 100 ms cap.
+const RECLAIM_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2);
+const RECLAIM_POLL_MAX_STEPS: usize = 50;
+
+/// Wait until the driver's live `VK_EXT_memory_budget` availability reflects at least
+/// three-quarters of `counted_ring_bytes` freed since `before`, polling every
+/// [`RECLAIM_POLL_INTERVAL`] up to [`RECLAIM_POLL_MAX_STEPS`] times.
+///
+/// Drivers that update `VK_EXT_memory_budget` synchronously on `vkFreeMemory` (such as NVIDIA)
+/// satisfy the check on the first read and return with zero sleeps. Drivers whose kernel BO
+/// reclaim runs asynchronously on a workqueue (Intel Xe1 under Mesa ANV / `i915` UMA drops both
+/// `heapUsage` and `heapBudget` at +0 ms and returns the freed `shmem` pages to `MemAvailable`
+/// ~2 ms later) settle before the post-load context fit reads the room.
+fn wait_for_reclaim(
+    before: u64,
+    counted_ring_bytes: u64,
+    mut read_avail: impl FnMut() -> u64,
+    mut sleep: impl FnMut(std::time::Duration),
+) {
+    let target = counted_ring_bytes * 3 / 4;
+    if target == 0 {
+        return;
+    }
+    for step in 0..=RECLAIM_POLL_MAX_STEPS {
+        if read_avail().saturating_sub(before) >= target {
+            return;
+        }
+        if step < RECLAIM_POLL_MAX_STEPS {
+            sleep(RECLAIM_POLL_INTERVAL);
+        }
+    }
 }
 
 /// RAII scope for a weight-load progress bar (see [`VulkanBackend::weight_progress`]). While alive,
-/// `BufferUsage::Weights` allocations advance the bar; on drop it finishes and clears it.
+/// `BufferUsage::Weights` allocations advance the bar and staged uploads go through the staging
+/// ring; on drop the ring is drained and freed, and the bar finishes and clears.
 pub struct WeightProgress {
     shared: Arc<VulkanShared>,
-    /// `prof.vram` (`INFR_PROF_VRAM`), copied off the backend's `Config` when the scope opens —
-    /// `Drop` holds only the shared state, so the flag rides along rather than being looked up
-    /// (R4 — no global, no second config).
-    vram_log: bool,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -2717,23 +2837,6 @@ impl Drop for WeightProgress {
         self.shared.drain_staging_ring();
         if let Some(pb) = self.shared.weight_pb.lock().unwrap().take() {
             pb.finish_and_clear();
-        }
-        // Post-load memory-hygiene visibility (`prof.vram`): the LIVE in-use figure once the
-        // session init is done. The seam opens this scope for its whole one-time init, so the
-        // drop follows the weights AND the KV cache and step buffers, not the last weight upload
-        // alone; the staging ring was drained and freed just above, so what remains is weights +
-        // the session's buffers. The VRAM-audit residual math (in-use minus weights+KV estimate)
-        // starts from this figure.
-        if self.vram_log {
-            let v = vram_info(&self.shared, false);
-            tracing::info!(
-                "post-load vram in use: {:.2} GiB of {:.2} GiB{} ({})",
-                v.total.saturating_sub(v.available) as f64 / (1u64 << 30) as f64,
-                v.total as f64 / (1u64 << 30) as f64,
-                v.limit_note(),
-                if v.live { "live" } else { "tracked" },
-            );
-            vram_checkpoint(&self.shared, "after the session init", false);
         }
     }
 }
@@ -5564,7 +5667,6 @@ impl VulkanBackend {
         *self.shared.weight_pb.lock().unwrap() = Some(pb);
         WeightProgress {
             shared: self.shared.clone(),
-            vram_log: self.cfg.prof.vram,
         }
     }
 
@@ -7534,8 +7636,8 @@ impl Backend for VulkanBackend {
 
     /// The dyn-`Backend` spelling of [`alloc_room`](Self::alloc_room) — always `Some` here, because
     /// this backend has a real allocation guard to report. What makes it worth reaching for through
-    /// the trait: read AFTER the weights are resident it prices the arena's block tails, the
-    /// retained upload staging and the driver's own memory as FACT, where every pre-load estimate
+    /// the trait: read AFTER the weights are resident and their upload staging is freed, it prices
+    /// the arena's block tails and the driver's own memory as FACT, where every pre-load estimate
     /// of the same bytes is a model (measured on gemma-4-31B UD-Q5_K_XL: the weight footprint alone
     /// is 2.2% under what the arena commits, and 187 MiB of driver-side memory exists that no
     /// footprint has a term for).
@@ -10722,6 +10824,78 @@ mod tests {
             wddm_discrete_heap_ceilings(&[(1_000_000_007, true)], 90),
             vec![900_000_006]
         );
+    }
+
+    /// `wait_for_reclaim` returns immediately with zero sleeps when availability rises right away,
+    /// polls until at least 3/4 of the freed bytes appear when kernel BO reclaim is delayed, is a
+    /// no-op for zero freed bytes, and stops at `RECLAIM_POLL_MAX_STEPS` without hanging if the
+    /// memory never returns.
+    #[test]
+    fn wait_for_reclaim_handles_immediate_delayed_zero_and_timeout() {
+        let before: u64 = 1000 << 20;
+        let ring: u64 = 128 << 20;
+        let target: u64 = ring * 3 / 4; // 96 MiB
+
+        // 1. Immediate reclaim: 0 sleeps, 1 read.
+        let (mut reads, mut sleeps) = (0usize, 0usize);
+        wait_for_reclaim(
+            before,
+            ring,
+            || {
+                reads += 1;
+                before + ring
+            },
+            |_| sleeps += 1,
+        );
+        assert_eq!((reads, sleeps), (1, 0), "immediate reclaim must not sleep");
+
+        // 2. Delayed reclaim: stops as soon as delta >= 3/4 of ring.
+        let sequence = [
+            before,              // +0 ms: dip still hides freed bytes
+            before + target - 1, // +2 ms: still 1 byte short
+            before + target,     // +4 ms: hits 3/4 threshold -> stop
+            before + ring,       // must not be read
+        ];
+        let (mut idx, mut slept) = (0usize, Vec::new());
+        wait_for_reclaim(
+            before,
+            ring,
+            || {
+                let v = sequence[idx];
+                idx += 1;
+                v
+            },
+            |d| slept.push(d),
+        );
+        assert_eq!(idx, 3, "must stop on the first reading >= 3/4");
+        assert_eq!(slept, vec![RECLAIM_POLL_INTERVAL; 2]);
+
+        // 3. Zero counted bytes: no reads, no sleeps.
+        let (mut reads, mut sleeps) = (0usize, 0usize);
+        wait_for_reclaim(
+            before,
+            0,
+            || {
+                reads += 1;
+                before
+            },
+            |_| sleeps += 1,
+        );
+        assert_eq!((reads, sleeps), (0, 0), "zero bytes is a no-op");
+
+        // 4. Timeout cap: stops at RECLAIM_POLL_MAX_STEPS sleeps without hanging.
+        let (mut reads, mut sleeps) = (0usize, 0usize);
+        wait_for_reclaim(
+            before,
+            ring,
+            || {
+                reads += 1;
+                before
+            },
+            |_| sleeps += 1,
+        );
+        assert_eq!(sleeps, RECLAIM_POLL_MAX_STEPS);
+        assert_eq!(reads, RECLAIM_POLL_MAX_STEPS + 1);
     }
 
     /// Windows WDDM discrete heap ceilings cap device-local heaps at the given percentage (85, the

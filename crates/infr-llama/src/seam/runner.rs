@@ -962,8 +962,10 @@ pub(crate) fn generate_dense_backend_bound(
         // Weight-load progress: opened HERE — the single weight-upload funnel every runner path
         // (CPU/Vulkan/Metal × one-shot/session/bench/serve) goes through — so no entry point can
         // load without it. The ticking lives in each backend's `alloc` (Weights/HostWeights);
-        // backends without a display return a no-op scope. Guard drops when the init block ends.
-        let _weight_pb = prebound.is_none().then(|| {
+        // backends without a display return a no-op scope. Closed right after the last weight
+        // upload, before the context fit: on Vulkan closing it drains and frees the upload
+        // staging ring, which the fit must not count as held.
+        let weight_pb = prebound.is_none().then(|| {
             let fp = crate::weights::weight_footprint_for(g, be.capabilities().exl3);
             let extra = crate::weights::exl3_extra_bytes(g, be.capabilities().exl3);
             be.weight_progress(Some(fp.dense + fp.expert + extra))
@@ -1613,11 +1615,32 @@ pub(crate) fn generate_dense_backend_bound(
             }
             Some((wbufs, wspecs, layer_has_epb))
         };
+        // The weight-upload staging ring's bytes on this session's device, for the test that
+        // the fit reads the room with the ring freed.
+        #[cfg(test)]
+        let ring_bytes = || {
+            fresh
+                .as_ref()
+                .map(|f| &f.0)
+                .or(prebound.map(|p| &p.weights.wbufs))
+                .and_then(|w| w.first())
+                .and_then(|b| infr_vulkan::staging_ring_bytes(b.as_ref()))
+        };
+        #[cfg(test)]
+        let ring_at_load_end = ring_bytes();
+        // Every weight is uploaded: end the load scope, which on Vulkan waits for the staging
+        // ring's last copies and frees the ring. Nothing below uploads through it (the KV cache
+        // is filled on the device, and the step buffers are host-mapped), and a paged or streamed
+        // model's pager has its own upload ring, which the weights already hold.
+        drop(weight_pb);
+        #[cfg(test)]
+        let staging_ring = ring_at_load_end.zip(ring_bytes());
 
         // ── re-decide the context against what the device says is LEFT ───────────────────────
         // Every weight this session will hold is resident by now — including the arena block tails
-        // past the floor the pre-load fit priced, and the driver's own memory — so the budget
-        // query here is a MEASUREMENT where the clamp that sized `want_ctx` could only estimate.
+        // past the floor the pre-load fit priced, and the driver's own memory — and the upload
+        // staging is freed, so the budget query here is a MEASUREMENT of the room the session's
+        // own buffers get, where the clamp that sized `want_ctx` could only estimate.
         // Shrinks only, and never a context the user pinned. See `reclamp_ctx_to_live_room`. It
         // may also switch an f16 cache that would leave less than a usable window to q8_0, which
         // nothing has been sized in yet: both formats ring alike, so `kv_ring` above still holds.
@@ -1691,10 +1714,10 @@ pub(crate) fn generate_dense_backend_bound(
             },
         )?;
         // `prof.vram`: the device as the context fit left it, before this session's KV cache. On a
-        // fresh load the fit follows the last weight upload and allocates nothing, so this is also
-        // the device right after the weight load. Reached through a weight buffer, as the seam
-        // holds the backend only as `&dyn Backend`; a backend other than single-device Vulkan logs
-        // nothing.
+        // fresh load the fit follows the last weight upload and the freeing of its staging ring,
+        // and allocates nothing, so this is also the device right after the weight load. Reached
+        // through a weight buffer, as the seam holds the backend only as `&dyn Backend`; a backend
+        // other than single-device Vulkan logs nothing.
         if ec.prof.vram {
             let weights = fresh.as_ref().map(|f| &f.0);
             let any = weights
@@ -1839,6 +1862,13 @@ pub(crate) fn generate_dense_backend_bound(
         // Its device buffer, where it has one, is priced in the activation reserve
         // (`dense_act_reserve_at`'s `logits_row_bytes` term).
         let logits = super::logits::HostLogits::session_row(be, c.vocab * 4)?;
+        // `prof.vram`: the device once a fresh load's session init is done — its weights, KV
+        // cache and step buffers allocated. Through a weight buffer, as the checkpoint above.
+        if ec.prof.vram && prebound.is_none() {
+            if let Some(buf) = weights.wbufs.first() {
+                infr_vulkan::prof_vram_session_init(buf.as_ref());
+            }
+        }
         *state = Some(SeamKv {
             weights,
             stable: std::sync::Arc::clone(&stable),
@@ -1856,6 +1886,8 @@ pub(crate) fn generate_dense_backend_bound(
             kv_committed,
             #[cfg(test)]
             room_after_weights: room,
+            #[cfg(test)]
+            staging_ring,
             kv_ring,
             ubatch,
             cached: Vec::new(),
@@ -1890,6 +1922,8 @@ pub(crate) fn generate_dense_backend_bound(
             kv_committed: _,
         #[cfg(test)]
             room_after_weights: _,
+        #[cfg(test)]
+            staging_ring: _,
         cached,
         written_end,
         denoise_cache,

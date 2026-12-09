@@ -555,10 +555,11 @@ mod tests {
         },
         /// The session ran: it opened with `opened` tokens and its slot holds `ctx`, `excess` being
         /// what the cache and activation reserve of the tokens it lost would have cost. `unused`
-        /// is the other direction: what the fit before the load priced the weights and their
-        /// upload staging at, less what the load took from the room — room the window was not
-        /// given (negative when the load took more than was priced). `staging` is the ring's
-        /// size as the backend reports it (`VulkanBackend::weight_load_cost`).
+        /// is the other direction: what the fit before the load priced the weights and the part
+        /// of their upload staging the reserve does not cover at, less what the load took from
+        /// the room once its staging was freed — room the window was not given (negative when
+        /// the load took more than was priced). `staging` is the ring's size as the backend
+        /// reports it (`VulkanBackend::weight_load_cost`).
         Ran {
             opened: usize,
             ctx: usize,
@@ -613,6 +614,43 @@ mod tests {
         }
     }
 
+    /// The cold init's context fit reads the room after the weight load has freed its upload
+    /// staging ring: the ring holds memory after the last weight upload and none once the
+    /// re-clamp reads the room, so the fit does not hold back memory that is about to be freed.
+    /// On the MX550 that held-back ring was part of why Qwen3-1.7B was refused at every context.
+    /// Skips, saying so, on a device whose load writes its weights without the ring.
+    #[test]
+    #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+    fn the_context_fit_reads_the_room_with_the_upload_staging_freed() {
+        let Some(path) = qwen3_06b() else {
+            eprintln!("skip: Qwen3-0.6B is not in the HF cache");
+            return;
+        };
+        if reader().is_none() {
+            return;
+        }
+        let model = load(&path, u64::MAX, Some(MIN_SESSION_CTX));
+        let mut sess = model.vulkan_session_default().expect("the session opens");
+        model
+            .generate_vulkan_session(&mut sess, "The capital of France is", 1, None, |_| {})
+            .expect("the generation runs");
+        let (_, kv) = slot(&sess);
+        let (at_load_end, at_fit) = kv
+            .staging_ring
+            .expect("a single-device Vulkan session records its staging ring");
+        if at_load_end == 0 {
+            eprintln!(
+                "skip: {} wrote the weights without the staging ring",
+                sess.be.capabilities().name
+            );
+            return;
+        }
+        assert_eq!(
+            at_fit, 0,
+            "the fit read the room with the {at_load_end}-byte upload staging ring still allocated"
+        );
+    }
+
     /// The context the default session opens with is the one it runs with, to within
     /// [`AGREEMENT_SLACK`], across rooms from where nothing fits to where the clamp barely binds,
     /// on both cached models — the rooms where the fit before the load, when it priced neither the
@@ -624,10 +662,9 @@ mod tests {
     /// weights load, and no run keeps less than [`MIN_SESSION_CTX`].
     ///
     /// The other direction is bounded too: the room the fit priced and the load did not take may
-    /// not exceed the staging ring's size as the backend reports it, the most the fit can
-    /// over-price on a device that charges the ring nothing (the integrated GPU charges about
-    /// 12.4 MB less than its size, the RX 7900 XTX all of it; see docs/backlog.md
-    /// B-PRELOAD-CLAMP). A fit that counted the ring twice is past it.
+    /// not exceed the staging ring's size as the backend reports it. The load frees the ring
+    /// before the re-clamp reads the room, so a fit that still held the ring back beside the
+    /// reserve is past it.
     ///
     /// A room that fails while the device's memory in use moved across its run (another process
     /// on the GPU: observed once on the RX 7900 XTX, 77 MB taken during one run and kept) is run
@@ -865,18 +902,19 @@ mod tests {
         retry_if_moved("the q8_0 window", run).unwrap_or_else(|e| panic!("{e}"));
     }
 
-    /// The runner's refusal after the weights load (B12), and the window that used to reach it.
-    /// The largest explicit f16 window the fit accepts before the load is now one the load leaves
-    /// room for, so it runs as asked: the fit prices what the weights commit, the upload staging
-    /// and the driver's reserve. What still reaches the refusal is a window the fit rejects and
-    /// placement still takes resident, because placement prices the weights at their bare
-    /// footprint: with the cache format set to f16, so neither q8_0 rung can take it, such a window
-    /// loads and is refused between the weight upload and the KV allocation, with the sizes — not
-    /// by the allocation guard on one layer's buffer (docs/backlog.md B-PRELOAD-CLAMP). Both
-    /// windows are the largest at [`SETTLE_SLACK`] less room than the sessions get: each session
-    /// reads the room again, and at the exact edge the desktop sharing the device moving a few
-    /// MiB between the readings was observed to send the fit's window to q8_0 and placement's to
-    /// streaming.
+    /// The runner's refusal after the weights load (B12), beside the largest window the pre-load
+    /// fit accepts. Part 1: the largest explicit f16 window the fit accepts before the load
+    /// (`fits`) runs as asked in f16 — the fit prices what the weights commit, the upload staging
+    /// past the reserve and the driver's reserve. Part 2: an explicit f16 window (`over`) whose KV
+    /// cache alone fits the whole device's `alloc_room` with 128 MiB + [`SETTLE_SLACK`] to spare
+    /// (so `refuse_explicit_ctx` accepts it before the load) but exceeds the room left once the
+    /// weights load — with `paging.cache` pinned to 64 MiB so placement completes the load instead
+    /// of refusing on the streaming floor before the weights upload — is refused cleanly between
+    /// the weight upload and the KV allocation by `refuse_unallocatable_kv(..., "after the
+    /// weights", ...)` with the sizes, not by the allocation guard on one layer's buffer
+    /// (docs/backlog.md B-PRELOAD-CLAMP). Both windows are sized against a probe with
+    /// [`SETTLE_SLACK`] less room than the sessions get, so the desktop sharing the device moving
+    /// a few MiB between the readings cannot push either one past its edge.
     #[test]
     #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
     fn explicit_ctx_short_of_the_room_after_the_weights_is_refused() {
@@ -899,16 +937,35 @@ mod tests {
             let fits = probe
                 .kv_fit_ctx_fmt(&vk, false)
                 .expect("an attention model");
-            let placed = crate::seam::kv_fit_ctx_for(
-                &probe.cfg,
-                &probe.ecfg,
-                crate::weights::weight_footprint(&probe.gguf).total(),
-                &vk.vram(),
-                KvAlign::of(&vk),
-                DType::F16,
-                DType::F16,
-            )
-            .expect("an attention model");
+            // Largest f16 window whose KV cache alone fits `vk.alloc_room() - 128 MiB`:
+            // `refuse_explicit_ctx` checks the cache alone against the device's room, so it
+            // accepts `over` with 128 MiB + `SETTLE_SLACK` to spare; once the weights and the
+            // 64 MiB streaming cache load (~324 MiB total, well above 144 MiB),
+            // `refuse_unallocatable_kv` refuses it right after the weights.
+            let target_kv = vk.alloc_room().saturating_sub(128 * MIB);
+            let ring = crate::seam::kv_ring_wanted(&probe.cfg, &probe.ecfg);
+            let min_ub = crate::seam::ubatch_candidates(&probe.ecfg)
+                .into_iter()
+                .min()
+                .unwrap_or(128);
+            let align = KvAlign::of(&vk);
+            let kv_of = |ctx: usize| -> u64 {
+                kv_bytes_estimate_fmt(&probe.cfg, ctx, ring, min_ub, align, DType::F16, DType::F16)
+            };
+            let (mut lo, mut hi) = (fits, fits.max(1));
+            while kv_of(hi) <= target_kv {
+                lo = hi;
+                hi *= 2;
+            }
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if kv_of(mid) <= target_kv {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let over = lo;
             // The sessions measure their room with one model loaded, their own, as the windows
             // were measured with the probe's: on a unified-memory device a second model's host
             // memory would come out of the room.
@@ -916,8 +973,8 @@ mod tests {
             // What the probe backend freed lands before the session's own backend measures the
             // room.
             settled_use(reader);
-            ensure(fits < placed, || {
-                format!("the fit ({fits}) must be below what the bare footprint leaves ({placed})")
+            ensure(fits < over, || {
+                format!("the fit ({fits}) must be below the cache-only window ({over})")
             })?;
 
             let model = load(&path, limit, Some(fits));
@@ -937,22 +994,23 @@ mod tests {
             ensure((kv.k_fmt, kv.v_fmt) == (DType::F16, DType::F16), || {
                 format!("served in {:?}/{:?}, not f16", kv.k_fmt, kv.v_fmt)
             })?;
-            // Its model too, so the second session measures with one model loaded, as `placed`
+            // Its model too, so the second session measures with one model loaded, as `over`
             // was measured.
             drop((sess, model));
             // What the first session freed lands before the second one's placement measures the
             // room.
             settled_use(reader);
 
-            let f16 = limited_cfg_with(limit, Some(placed), |c| {
+            let f16 = limited_cfg_with(limit, Some(over), |c| {
                 c.kv.type_k = Some(DType::F16);
                 c.kv.type_k_specified = true;
                 c.kv.type_v = Some(DType::F16);
                 c.kv.type_v_specified = true;
+                c.paging.cache = Some(SizeSpec::Bytes(64 * MIB));
             });
             let model = SeamModel::load_with(&path, None, f16).expect("model load");
-            let mut sess = model.vulkan_session(placed).map_err(|e| {
-                format!("the refusal before the load counts the cache alone, yet {placed}: {e}")
+            let mut sess = model.vulkan_session(over).map_err(|e| {
+                format!("the refusal before the load counts the cache alone, yet {over}: {e}")
             })?;
             let Err(err) = model.generate_vulkan_session(
                 &mut sess,
@@ -962,13 +1020,13 @@ mod tests {
                 |_| {},
             ) else {
                 return Err(format!(
-                    "the window {placed} ran: it must not once the weights' own memory is counted"
+                    "the window {over} ran: it must not once the weights' own memory is counted"
                 ));
             };
-            eprintln!("fit {fits}; asked {placed} in f16: {err}");
+            eprintln!("fit {fits}; asked {over} in f16: {err}");
             let msg = err.to_string();
             ensure(
-                msg.contains(&format!("context {placed} cannot be served"))
+                msg.contains(&format!("context {over} cannot be served"))
                     && msg.contains("after the weights"),
                 || format!("the refusal after the load, not another failure: {msg}"),
             )
@@ -1648,7 +1706,8 @@ mod tests {
     /// off one limited backend: the probe's room plus `need` less the room the backend reports.
     /// The probe loads `path` under `kv.overflow` with the chunk pinned and `want` tokens (and
     /// `kv` as the cache format, when given); `need` is handed the model, the backend, the weights
-    /// at the least the arena commits for them and the upload staging (`resident_load_held`). The
+    /// at the least the arena commits for them and the upload staging past the reserve
+    /// (`resident_load_held`). The
     /// probe's room is held to what the device has free, since a limit past it caps nothing and the
     /// backend would hold less than the room the sum assumes.
     fn room_for_need(
@@ -1676,8 +1735,7 @@ mod tests {
     /// spill reserve at `want` tokens, the second slot's logits row and one and a half f16 caches
     /// of `want` tokens: one cache fits whole beside the weights, with about half a cache to
     /// spare, and two do not. Priced as placement prices it after the load, so without the upload
-    /// staging, which the load frees before the caches are placed (the pre-load fit,
-    /// `kv_fit_ctx_fmt`, still counts it). See [`room_for_need`].
+    /// staging, which the load frees before the caches are placed. See [`room_for_need`].
     fn two_slot_spill_room(
         path: &std::path::Path,
         reader: &infr_vulkan::VulkanBackend,
@@ -1714,9 +1772,7 @@ mod tests {
     /// the room left after both is at least that reserve, and both slots then run the spill prompt
     /// at once, taking turns on the GPU. One reserve serves every slot because the slots take
     /// turns step by step (`sampling::StepGate`), and a step's activations are released with it.
-    /// The room is derived, not a fixed constant, and the premise is read off the placement, not
-    /// off the pre-load fit: that fit prices the upload staging, which is freed before placement,
-    /// so it understates the room the caches are placed in.
+    /// The room is derived, not a fixed constant, and the premise is read off the placement itself.
     #[test]
     #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
     fn overflow_spills_a_second_slot_past_the_reserve() {
@@ -1795,8 +1851,9 @@ mod tests {
 
     /// The room above what is in use, in MiB, at which placement's spill rung would keep the model
     /// at `path` resident with `want` tokens spilled, priced as the rung prices it: the weights at
-    /// the least the arena commits for them and the upload staging (`resident_load_held`), and the
-    /// spill reserve at the spilled chunk. Read off one limited backend: what its room holds less
+    /// the least the arena commits for them and the upload staging past the reserve
+    /// (`resident_load_held`), and the spill reserve at the spilled chunk. Read off one limited
+    /// backend: what its room holds less
     /// what the rung needs. The probe's room is held to what the device has free, since a limit
     /// past it caps nothing and the backend would hold less than the room the sum assumes.
     fn spill_resident_room(
@@ -2105,7 +2162,7 @@ mod tests {
     ///
     /// The paged fit is priced exactly as `paged_load_held` prices it: the resident tensors the
     /// binder does not page (`moe_bank_pages`, the arena floor's units), the pager's arena floor
-    /// and upload ring, the upload staging and the post-load reserve.
+    /// and upload ring, the upload staging past the reserve and the post-load reserve.
     ///
     /// GPU-free: the arithmetic only, from the model's real geometry.
     #[test]
@@ -2163,6 +2220,8 @@ mod tests {
             )
             .expect("an attention model")
         };
+        // The upload staging a fit holds back beside the reserve (`staging_past_reserve`).
+        let staging = crate::seam::staging_past_reserve(cost.staging);
         // The resident fit: every tensor, as the arena commits them plus pre-load overhead, plus
         // staging and reserve.
         let resident_units =
@@ -2170,7 +2229,7 @@ mod tests {
         let resident = fit(crate::seam::with_preload_weight_overhead(
             crate::seam::weight_arena_floor(&resident_units, cost),
         )
-        .saturating_add(cost.staging)
+        .saturating_add(staging)
         .saturating_add(reserve));
         // The paged fit: exactly `paged_load_held`'s bytes, at the session's chunk only — the one
         // the paged placement prices (`SeamModel::paged_preload_fit`).
@@ -2191,7 +2250,7 @@ mod tests {
             crate::seam::weight_arena_floor(&paged_units, cost),
         )
         .saturating_add(crate::seam::with_preload_weight_overhead(pager_min))
-        .saturating_add(cost.staging)
+        .saturating_add(staging)
         .saturating_add(reserve);
         let paged = crate::seam::paged_fit_ctx(
             &cfg,
@@ -2229,8 +2288,8 @@ mod tests {
     ///
     /// The streamed fit is priced exactly as `dense_stream_load_held` prices it: the tensors no
     /// streamable group covers (`dense_stream_groups`, at their arena floor), the arenas' slot
-    /// floor and upload ring (widened to the largest slot), the upload staging and the post-load
-    /// reserve. GPU-free: the arithmetic only, from the model's real geometry.
+    /// floor and upload ring (widened to the largest slot), the upload staging past the reserve
+    /// and the post-load reserve. GPU-free: the arithmetic only, from the model's real geometry.
     #[test]
     fn a_streamed_dense_tier_leaves_a_usable_default_context() {
         let Some(path) = qwen3_8b() else {
@@ -2261,7 +2320,8 @@ mod tests {
             block_min: 64 << 20,
             staging: (4 * 32) << 20,
         };
-        let staging = cost.staging;
+        // The upload staging a fit holds back beside the reserve (`staging_past_reserve`).
+        let staging = crate::seam::staging_past_reserve(cost.staging);
         let reserve = crate::seam::POST_KV_DEVICE_RESERVE;
         let vram = infr_vulkan::VramInfo {
             total: STREAMED_ROOM,

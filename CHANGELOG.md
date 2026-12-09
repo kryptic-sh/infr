@@ -573,6 +573,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A model refused on a small Vulkan card for want of room now fits**: the
+  session's post-load context fit counted the weight upload's staging ring as
+  held, though the ring is freed once the weights are uploaded. The weight-load
+  scope now closes, frees the ring, and waits (up to 100 ms in 2 ms polls; 0 ms
+  on drivers that reclaim synchronously) for asynchronous kernel BO reclaim
+  (such as `i915` on Intel UMA, ~2 ms) before the fit reads the device's room;
+  fits and budgets priced before the load no longer hold the ring back beside
+  the post-load reserve, which it never coexists with. On an NVIDIA MX550 (2
+  GiB, post-`gpu-allocator 0.28.0`), Qwen3-1.7B Q4_K_M was refused at every
+  context and now runs at 2,048 tokens in F16 KV (zero post-load re-clamp);
+  Qwen3-0.6B's default context goes from 5,120 to 8,192 tokens (zero post-load
+  re-clamp) and its `-p 4096` prefill stays at `ubatch 1024` (1,280.8 t/s vs
+  555–616 t/s at `ubatch 128`); gemma-3-1b reaches its trained 32,768. The
+  `prof.vram` `post-load vram in use` line and `after the session init`
+  checkpoint still come at the end of the session's init.
 - **Mistyped tokenizer/EOG metadata and overflowing narrow metadata integers are
   now refused by name.** Wrong-typed `tokenizer.ggml.*` keys (`model`, `tokens`,
   `merges`, `scores`, `token_type`, `pre`, `add_space_prefix`,
@@ -715,7 +730,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   two-code quantizer's codes, so the report (text and `--json`) showed an
   inconsistent-dispatch line for those Linears. It now declares the two-code
   quantizer. Output values were unaffected: only the declaration was wrong.
-
 - **Native EXL3 prefill on a GPU with f16 cooperative matrices is held to the
   reference.** Its multi-row linears ran the f16 coopmat GEMM, which rounds the
   activations to f16 after the rotation spreads Qwen3's massive first-token

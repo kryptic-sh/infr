@@ -386,6 +386,12 @@ pub(crate) struct SeamKv {
     /// compare it with what the fit before the load expected.
     #[cfg(test)]
     pub(super) room_after_weights: Option<u64>,
+    /// The bytes of the weight-upload staging ring alive on this slot's device after the cold
+    /// init's last weight upload, and when its re-clamp read the room
+    /// (`infr_vulkan::staging_ring_bytes`). `None` off single-device Vulkan, and on a fork. Kept
+    /// for the test that the fit reads the room with the ring already freed.
+    #[cfg(test)]
+    pub(super) staging_ring: Option<(u64, u64)>,
     /// Whether this session's SWA layers were allocated as window-sized RINGS (see
     /// `crate::seam::kv_rows_at`): fork must size its buffers identically, and seed must respect
     /// that a wrapped ring no longer retains the early prefix rows a seed would copy.
@@ -818,6 +824,8 @@ impl SeamKv {
             kv_committed: None,
             #[cfg(test)]
             room_after_weights: None,
+            #[cfg(test)]
+            staging_ring: None,
             kv_ring: self.kv_ring,
             ubatch: self.ubatch,
             cached: Vec::new(),

@@ -169,7 +169,9 @@ struct PreloadHeld {
     /// The weights as the resident arena commits them, plus the pre-load arena-tail and driver
     /// memory allowance (`with_preload_weight_overhead`).
     weights: u64,
-    /// The upload staging still allocated when the post-load re-clamp reads the room.
+    /// The part of the upload staging ring the reserve does not cover
+    /// (`crate::seam::staging_past_reserve`): the ring is freed before the post-load re-clamp
+    /// reads the room, so it is held only while the weights upload, never beside the reserve.
     staging: u64,
     /// What the re-clamp holds back for the driver's own later allocations.
     reserve: u64,
@@ -992,8 +994,8 @@ impl SeamModel {
                      fits at q8_0 KV     : {q8}\n  \
                      KV cache needed     : {:.2} GiB at {want} tokens in {k_fmt:?}/{v_fmt:?}\n  \
                      free after weights  : {:.2} GiB ({:.2} GiB allocatable{}{} - {:.2} GiB \
-                     {weights_label} - {:.2} GiB upload staging - {:.2} GiB held for the \
-                     driver's own later allocations){retake_note}\n\
+                     {weights_label} - {:.2} GiB upload staging beyond the reserve - {:.2} GiB \
+                     held for the driver's own later allocations){retake_note}\n\
                      Try a smaller window (--ctx N / INFR_CTX=N), an explicitly quantized cache \
                      (INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0), INFR_KV_OVERFLOW=1 to place the \
                      cache in system RAM, or a smaller quant of the model.",
@@ -1186,10 +1188,11 @@ impl SeamModel {
     /// (`crate::seam::reclamp_ctx_to_live_room`) will measure it: the weights as the resident
     /// arena commits them at the least ([`crate::seam::weight_arena_floor`]) plus the pre-load
     /// allowance for first-fit arena tails and driver memory
-    /// ([`crate::seam::with_preload_weight_overhead`]), the upload staging still live when the
-    /// re-clamp reads the room, and the reserve the re-clamp holds back for the driver's later
-    /// allocations. So the context sized here is one the re-clamp keeps without systematically
-    /// over-committing near-ceiling loads.
+    /// ([`crate::seam::with_preload_weight_overhead`]), the part of the upload staging the reserve
+    /// does not cover (the ring is freed before the re-clamp reads the room,
+    /// [`crate::seam::staging_past_reserve`]), and the reserve the re-clamp holds back for the
+    /// driver's later allocations. So the context sized here is one the re-clamp keeps without
+    /// systematically over-committing near-ceiling loads.
     ///
     /// An MoE model is priced the same way, experts included: the fit assumes its experts
     /// resident, and the binder uploads resident expert banks into the same arena through the same
@@ -1207,7 +1210,8 @@ impl SeamModel {
     /// The fit a default context gets when the whole footprint leaves no usable cache on this
     /// device but the model's expert banks can page: the device holds only what stays resident
     /// (every non-expert weight, plus the pager's arena floor and upload ring), the upload staging
-    /// and the re-clamp's reserve, and the experts stream through their host tier — which is what
+    /// past the reserve and the re-clamp's reserve, and the experts stream through their host tier
+    /// — which is what
     /// placement does at any context when the banks do not fit. `None` when no expert bank can
     /// page, so a dense model, a dense half that does not fit, or a model with no probe still
     /// refuses.
@@ -1240,7 +1244,8 @@ impl SeamModel {
     /// The fit a default context gets when the whole footprint leaves no usable cache on this
     /// device but the model's dense layers can stream: the device holds only what stays resident
     /// (every tensor no streamable group covers, at its arena floor, plus the streaming arenas'
-    /// slot floor and upload ring), the upload staging and the re-clamp's reserve, and the
+    /// slot floor and upload ring), the upload staging past the reserve and the re-clamp's
+    /// reserve, and the
     /// per-layer weights stream through those arenas — which is what placement does at any context
     /// when the resident footprint does not fit. Priced by [`crate::seam::dense_stream_fit_ctx`],
     /// which adds the layer-major prefill's residual stream the streamed session holds beside the

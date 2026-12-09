@@ -65,20 +65,15 @@ Mesa ANV, the NVIDIA MX550 on the proprietary driver, and the i7-1355U) is
 stopping after step 1, by the owner's call. Give it no further work unless the
 owner asks. Work owed on that hardware stays in the backlog:
 `B-MX550-BONSAI2-UB32-DECODE` (diagnosed 2026-12-09: no kernel defect, blocked
-on plan 23 S7/S9), the PQ2_0 block-size slice,
-`B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD`, and the Xe1/MX550 verification in
-`B-S5-XDEV`. This machine has the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU
-(`Vulkan1`) under RADV.
+on plan 23 S7/S9), the PQ2_0 block-size slice, `B-MX550-PAGER-RING-NON-REBAR`,
+and the Xe1/MX550 verification in `B-S5-XDEV`. This machine has the RX 7900 XTX
+(`Vulkan0`) and the Raphael iGPU (`Vulkan1`) under RADV.
 
 **Still open from handoff:**
 
-- **Two parked branches on GitHub with no other pointer:**
-  - `park/reserves-s2a` (`7e5070b3`): fits the context after the upload staging
-    ring drains. Its commit says it waits for the reserve pricing or the
-    gpu-allocator upgrade that makes the pool block small. The upgrade has since
-    shipped ("gpu-allocator 0.28.0 … shared blocks start small" in
-    `CHANGELOG.md`), so rebase it, re-measure the post-fit margin and land it,
-    or delete it with the reason. See `B-PRELOAD-CLAMP`.
+- **One parked branch on GitHub with no other pointer** (`park/reserves-s2a`
+  landed on `main`, retiring `B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD` and
+  `B-MX550-FIT-SLACK`):
   - `rdna4-linux/math-microbench-records` (`dd741edf`): docs-only, dated records
     of the removed `math.glsl` microbenchmark on the RX 9060 XT and the Ryzen 5
     7600 iGPU. Land it as history, or delete it. That machine owns those device
@@ -474,35 +469,32 @@ row. What to build, in the order the evidence points:
   cross-run figures (not a controlled A/B): EXL3 runs at about 0.2 to 0.4 times
   GGUF Q4_K_M on Qwen3-0.6B.
 
-### B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD — the pre-load fit opens a context the MX550 then refuses (2026-12-09)
+### B-MX550-PAGER-RING-NON-REBAR — dense streaming's 256 MiB upload ring falls back to uncounted host RAM on MX550's 246 MiB BAR (2026-12-09)
 
-**Tag:** vulkan · memory · tests · **Blocked on:** nothing; needs a diagnosis
+**Tag:** vulkan · memory · paging · tests · **Blocked on:** nothing; diagnosed
 
-`auto_ctx_before_the_load_is_the_ctx_after_it`
-(`crates/infr-llama/src/seam/model/vram_limit_tests.rs`) fails on the MX550
-(Vulkan1, NVIDIA 620.85.02) on `c53d59ec` and on `c208e6ec`, the same rows with
-the same figures, so it predates S7d-3. In seven rows of its sweep the pre-load
-fit opens a context and the post-load re-clamp refuses the session:
+On a non-ReBAR discrete card whose BAR heap is smaller than dense streaming's
+upload ring (NVIDIA MX550, driver 620.85.02: 246 MiB `heap 2`),
+`DensePagerSession`'s 256.0 MiB `CpuToGpu` upload ring cannot fit the BAR and
+`gpu-allocator` falls back to `memory type 3` (`HOST_VISIBLE | HOST_COHERENT`,
+`heap 1`, uncounted system RAM). Meanwhile `crates/infr-llama/src/seam/mod.rs`'s
+streaming budget still subtracts `ring_bytes` (256 MiB) from the counted VRAM
+budget. Before S2a, NVIDIA's 384 MiB charge on the unfreed weight-upload staging
+ring masked those 256 MiB of unspent VRAM; with S2a freeing the ring before
+`reclamp_ctx_to_live_room`, the post-load room sits ~256 MiB above
+`kv_spill_reserve`, so `kv.overflow` places 3–4 KV buffers in VRAM instead of
+spilling all 56 (`vram_bytes == 0`).
 
-- Qwen3-0.6B (weights 396 361 728 bytes) at 1150, 1200 and 1300 MiB: opened with
-  1204, 1024 and 1024 tokens; after the load the device reports 0.15, 0.20 and
-  0.29 GiB allocatable against a 1024-token floor of 0.60 to 0.65 GiB.
-- Qwen3.5-0.8B (weights 545 259 520 bytes) at 1300, 1350, 1400 and 1500 MiB:
-  opened with 1536, 4096, 6144 and 14336 tokens; after the load 0.15 to 0.35 GiB
-  allocatable against a floor of 0.54 GiB.
-
-Each floor is the KV cache, the activations at the chunk and the 0.25 GiB held
-for the driver's later allocations. The pre-load fit and the post-load reading
-disagree by 0.34 to 0.45 GiB, so either the pre-load fit leaves out something
-the load holds on this driver or the driver charges the load more than its
-bytes. The test passed on the Xe1 (Vulkan0) on S7d-3's tree (`b8b9d145` before
-its last rebase). Read alongside B-FIT-RESIDENT-CLAMPS-CTX (the MX550 shows that
-boundary too). The XTX failure of
-`a_paged_default_context_just_above_the_minimum_generates` turned out to be a
-test-derivation defect (fixed), not this entry's pricing cause, so it is not
-evidence for it. Not checked: what the load holds beyond the weights on this
-driver (`INFR_PROF_VRAM=1` checkpoints would say). Command:
-`INFR_DEV=Vulkan1 cargo nextest run -p infr-llama --release --run-ignored only -E 'test(=seam::model::vram_limit_tests::tests::auto_ctx_before_the_load_is_the_ctx_after_it)'`.
+Verified with `INFR_PROF_VRAM=1` on `Vulkan1` (MX550): the 256.0 MiB pager ring
+sits in `memory type 3` (`heap 1`, uncounted), leaving VRAM headroom for
+`3 of 56 KV buffers` (240.0 MiB) in
+`overflow_streams_weights_beside_a_wholly_spilled_cache` and
+`4 of 56 KV buffers` (248.0 MiB) in
+`a_streamed_spill_is_priced_before_an_automatic_host_tier`
+(`crates/infr-llama/src/seam/model/vram_limit_tests.rs`). Fix: price a pager's
+`CpuToGpu` upload ring against VRAM only when it actually lands on a counted
+heap (e.g. compare `ring_bytes` against the BAR / `DEVICE_LOCAL | HOST_VISIBLE`
+heap size, or check whether the ring's memory type is counted).
 
 ### B-MX550-BONSAI2-UB32-DECODE — Bonsai-2 Q2_0's `gpu-ub32` decode is past its row on the MX550 (2026-12-09)
 
@@ -1624,6 +1616,67 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
   overhead live (its reported use minus the backend's tally) after the weight
   load and after the warmup, and reserve that plus a stated growth margin; keep
   a conservative fallback without a live budget.
+
+- **S2a ported onto `main` (2026-12-09): the post-load fit no longer counts the
+  upload staging ring.** The runner's cold init ends the weight-load scope
+  (which drains and frees the ring, then waits in `drain_staging_ring` for
+  asynchronous kernel BO reclaim) before `reclamp_ctx_to_live_room`, and every
+  pre-load fit and budget holds back only `staging_past_reserve` (the ring past
+  `POST_KV_DEVICE_RESERVE`, `0` today) instead of the ring beside the reserve.
+  Live post-`gpu-allocator 0.28.0` measurements (2026-12-09):
+  - **NVIDIA MX550 (`Vulkan1`, driver 620.85.02, `Qwen3-0.6B` Q4_K_M,
+    `INFR_PROF_VRAM=1`):** at
+    `'after the weight load and context fit, before the KV cache'`,
+    `driver budget` rose 1,800.6 to 1,928.6 MiB (+128.0 MiB), `driver usage`
+    fell 645.8 to 389.8 MiB (-256.0 MiB), `usage - by_type` fell 136.1 to 8.1
+    MiB, and `open pool blocks` sat at 4.0 MiB (8.0 MiB at
+    `after the session init` / `after the first forward` / end of run,
+    `usage - by_type` 8.1–8.5 MiB). `Qwen3-0.6B` default context rose 5,120 to
+    8,192 tokens (zero post-load re-clamp); `Qwen3-1.7B` went from refused at
+    every context to 2,048 tokens in F16 KV (zero post-load re-clamp);
+    `Qwen3-0.6B -p 4096 -n 0` stayed at `ubatch 1024` (1,280.8 t/s) instead of
+    dropping to `ubatch 128` (555–616 t/s slow mode). `VK_EXT_memory_budget`
+    updated synchronously at +0 ms (+384 MiB immediately, 0 ms wait).
+  - **Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV, `i915` UMA):** dropping the
+    `4 × 32 MiB` staging ring updates `heapUsage` (-128 MiB) immediately, while
+    `i915`'s async BO-free workqueue takes ~2 ms to return the `shmem` pages to
+    Linux `MemAvailable`, so `heapBudget` transiently dips -128 MiB at +0 ms
+    (net 0 MiB reclaimed) before rebounding +114–128 MiB at +2 ms.
+    `VulkanShared::drain_staging_ring` now polls raw driver availability
+    (`vram_limit = None`, `held = false`) every 2 ms up to 100 ms until at least
+    3/4 of the counted ring bytes reappear (0 sleeps on synchronous drivers).
+  - **GPU `vram_limit_tests` verification (2026-12-09):** **19/19 PASS** on
+    Intel Xe1 (`Vulkan0`: `auto_ctx_before_the_load_is_the_ctx_after_it`
+    `excess = 0` on all 24 rooms, `unused = +14.2 / +17.2 MiB`;
+    `clamped_kv_opens_no_pooled_block` `+0` on every room;
+    `explicit_ctx_short_of_the_room_after_the_weights_is_refused` PASS) and
+    **17/19 PASS** on NVIDIA MX550 (`Vulkan1`: `auto_ctx` `excess = 0` on all 24
+    rooms, `unused = +7.3 / +9.3 MiB`;
+    `overflow_spills_the_minimum_when_nothing_fits` PASS exact to the byte;
+    `explicit_ctx_short_of_the_room_after_the_weights_is_refused` PASS). The 2
+    streamed-spill failures on MX550 exposed a separate pre-existing non-ReBAR
+    BAR accounting gap — tracked in `B-MX550-PAGER-RING-NON-REBAR`.
+
+  What S2b has to weigh from it:
+  - **The ring no longer pads the post-KV margin.** Before S2a the re-clamp read
+    the room with the ring held, so on every device that counts the ring the run
+    had `POST_KV_DEVICE_RESERVE` plus the ring's 128 MiB once the ring was
+    freed. Now it has the reserve alone. The 181 MiB of growth the reserve was
+    sized on fits under 256 MiB, but the gemma-4-31B `INFR_VRAM_LIMIT`-tight
+    re-check on the RX 7900 XTX is owed before the reserve is resized.
+  - **The 256 MiB post-fit pool-block caveat is gone.** `gpu-allocator 0.28.0`
+    (`aad0c0d6`, 4 MiB first blocks) landed on `main`, and live MX550
+    `INFR_PROF_VRAM=1` confirms `open pool blocks` stay at 4.0 MiB at the fit
+    and 8.0 MiB through session init and forward (`usage - by_type` 8.1–8.5
+    MiB), instead of opening a 256 MiB block behind the re-clamp's back.
+  - **Test mirrors outside the seam still add the whole ring:**
+    `MOE_UPLOAD_STAGING` in `crates/infr-llama/tests/cpu_backend.rs`
+    (`resident_run_need`), `OpenedRoom::staging` in
+    `crates/infr-llama/tests/support/hostroom.rs` and the resident floor in
+    `tests/support/placement_room.rs`, described in
+    `docs/testing/gpu-tolerance.md`. They now overstate a run's need by the
+    ring, so they skip or pick rooms conservatively; not changed in S2a (outside
+    its file set).
 
 #### Profiled Next Optimization Slices (Ready to Pick Up Cold)
 
@@ -4307,30 +4360,6 @@ and clamps to 2048 tokens. Qwen3-0.6B Q4_K_M, 0.38 GB, reaches a 5120-token
 context. Not split into this entry's blocks, the backend's open cost and the
 weights' own arena padding; the runs only read the totals.
 
-### B-MX550-FIT-SLACK — the pre-load fit leaves 34 MiB of a small card's room unused (2026-11-30)
-
-**Kind:** finding, not fixed and not traced; a test fails on it, which this
-slice left failing rather than skipping. On the MX550,
-`seam::model::vram_limit_tests::tests::overflow_spills_the_minimum_when_nothing_fits`
-fails with `1308 MiB of room: not a partial spill`. `half_minimum_room` stepped
-the room up from 700 MiB to 1308 MiB before the pre-load fit
-(`SeamModel::kv_fit_ctx_fmt`, q8_0) held half the minimum session context (662
-tokens). At that room the session's own reading after the weights was 419495936
-bytes, the whole 1024-token q8_0 cache committed 62390272 and left 357105664,
-above the spill reserve of 345505792; so the cache went wholly to device memory
-and nothing spilled. The fit therefore priced about 34 MiB more than the load
-took (it admitted 662 tokens where the room held the cache of 1024 and the
-reserve). The test assumes the fit and the load agree to within half the
-minimum, which they do on the RX 7900 XTX. Not known: which term the fit
-over-prices on this device (the arena floor `weight_arena_floor`, the upload
-staging, or the backend's own allocations, B-NV-BACKEND-OPEN-COST). Look at
-`SeamModel::preload_held` against the session's `room_after_weights` on the
-MX550.
-
-- **2026-12-07:** still failing on driver 620.85.02, at 1,316 MiB of room (the
-  whole 1,024-token q8_0 cache stayed in VRAM, `host_bytes: 0`), and failing the
-  same way on `dc046105`, before Slice 15's logits change.
-
 ### B-MOE-RESERVE-GAPS — what the MoE expert budget still does not charge (2026-12-01)
 
 **Kind:** coverage gaps, left by the change that made `moe_expert_budget` hold
@@ -4340,8 +4369,8 @@ instead of a fixed 2 GiB.
 
 - **The arenas' block tails are a proportion, not a measurement:** the paged fit
   and `moe_expert_budget` charge `POST_KV_DEVICE_RESERVE`, the upload staging
-  kept after the load and, since `14c49034`, the pre-load allowance for arena
-  tails and driver overhead (`PRELOAD_WEIGHT_OVERHEAD_DIV`, 2%, netted out by
+  past the reserve and, since `14c49034`, the pre-load allowance for arena tails
+  and driver overhead (`PRELOAD_WEIGHT_OVERHEAD_DIV`, 2%, netted out by
   `net_of_preload_weight_overhead`). Tails first-fit strands beyond that
   allowance are still found only by the runner's post-load re-clamp, so a paged
   MoE session's context can still shrink a little after the load, and an
@@ -4351,9 +4380,9 @@ instead of a fixed 2 GiB.
   ids, weights) and the expert GEMM's row padding. A few percent of the term,
   inside `ACT_RESERVE_PAD`.
 - **`moe_expert_budget`'s `None` arm** tests the resident weights, the upload
-  staging, `POST_KV_DEVICE_RESERVE` and the cache without the activation
-  reserve, so a session those fit and the reserve does not gets a budget of 0
-  and pages at the floor slot count instead of the clear error.
+  staging past the reserve, `POST_KV_DEVICE_RESERVE` and the cache without the
+  activation reserve, so a session those fit and the reserve does not gets a
+  budget of 0 and pages at the floor slot count instead of the clear error.
 - **The binder's pin path has no unit test.** `moe_resident_rung` is tested on
   its own; the pin and the re-read through it live in the Vulkan MoE binder,
   which needs a device, and the MX550 runs fit at the first rung.
@@ -8129,49 +8158,39 @@ the guard's check runs under that lock, before the allocation it admits. Left:
 
 ### B-PRELOAD-CLAMP — what the pre-load fit still cannot price (2026-11-24)
 
-**Tag:** vram fit · **Blocked on:** a decision (the staging term)
+**Tag:** vram fit · **Blocked on:** nothing (staging term resolved 2026-12-09 in
+S2a; remaining items are inherent or low-priority)
 
 On Vulkan the fit before the load (`SeamModel::preload_held`) holds back what
 the post-load re-clamp (`seam::reclamp_ctx_to_live_room`) will measure: the
 weights as the resident arena commits them at the least
 (`seam::weight_arena_floor` over `seam::weight_upload_units`, the arena's
-geometry from `VulkanBackend::weight_load_cost`), the upload staging ring still
-allocated when the re-clamp reads the room, and `POST_KV_DEVICE_RESERVE`. The
+geometry from `VulkanBackend::weight_load_cost`) plus the pre-load tail/driver
+allowance (`seam::with_preload_weight_overhead`), the upload staging past the
+reserve (`seam::staging_past_reserve`, `0` today since the ring is freed and
+reclaimed before the re-clamp reads the room), and `POST_KV_DEVICE_RESERVE`. The
 re-clamp never keeps less than `min(MIN_SESSION_CTX, window)`: below it, it
 retries q8_0 where the auto-q8 policy allows, spills at it under `kv.overflow`,
 and otherwise refuses (`seam::post_load_ctx`). Left:
 
-- **The staging ring is priced at its size, and the integrated GPU charges less
-  of it.** Measured there without a limit: the weight load took 517 881 856
-  bytes for Qwen3-0.6B Q4_K_M and 665 952 256 for Qwen3.5-0.8B Q4_K_M, which is
-  the arena floor (396 061 696 and 544 133 120) plus 121 820 160 and 121
-  819 136. The arena opens exactly the blocks the floor counts on both models
-  and both GPUs (`arena_commits_its_floor_for_a_model`, which counts blocks;
-  their sizes follow from the placement rule, not a device read), so the rest is
-  the ring, charged about 12.4 MB below its 134 217 728 bytes. Why was not
-  found; the same device also charged a fresh 64 MiB weight block at 54 411 264
-  in a throwaway probe after the backend had freed memory, which suggests the
-  budget reuses freed pages, unverified. Since the re-clamp only shrinks, every
-  room where the clamp binds serves that much less context there than before:
-  108 tokens on Qwen3-0.6B and 780 to 816 on Qwen3.5-0.8B in
-  `auto_ctx_before_the_load_is_the_ctx_after_it`'s sweep. The RX 7900 XTX
-  charges the ring in full: its load took 300 032 (Qwen3-0.6B) and 299 008
-  (Qwen3.5-0.8B) bytes MORE than the floor and the ring, which the re-clamp
-  takes back as 0 to 24 tokens. Options: (a) keep it (safe, the loss above); (b)
-  allocate the ring when the backend opens, so both readings include it (128 MiB
-  held by sessions that never load, and an infr-vulkan change); (c) let the
-  re-clamp raise an auto-sized window back toward the window the pre-load clamp
-  cut from (the runner would need that bound, and placement and the chunk pin
-  were decided at the smaller window).
-- **Releasing the staging ring before the post-load check would return nothing
-  measurable.** The ring is drained when the weight-load scope ends, after the
-  KV allocation, so the re-clamp sees it allocated. Draining it first would help
-  only on a device that gives freed memory back to its budget at once. Measured
-  2026-11-24 with a throwaway probe (one weight block, one staged upload to
-  create the ring, then the drain): the ring took 134 463 488 bytes of
-  `alloc_room` on both the integrated GPU and the RX 7900 XTX, and the drain
-  returned 0 on both, read straight after it. Whether the room comes back later
-  was not measured.
+- **The staging ring term and post-load release (resolved 2026-12-09 in S2a).**
+  Before S2a, the staging ring stayed live until after KV allocation, so the
+  pre-load fit held back the full 128 MiB ring beside `POST_KV_DEVICE_RESERVE`
+  (costing 108–816 tokens on integrated GPUs where the driver charged ~12.4 MB
+  less than the ring's size, and refusing models on the 2 GiB MX550). The
+  2026-11-24 throwaway probe had read `alloc_room` straight after the drain
+  (`+0 ms`) and seen `0` returned; live 2026-12-09 measurements explained why.
+  On NVIDIA MX550 (driver 620.85.02), freeing the `4 × 32 MiB` ring updates
+  `VK_EXT_memory_budget` synchronously at `+0 ms` (+384 MiB immediately). On
+  Intel Xe1 (Mesa 26.3.1 ANV, `i915` UMA), ANV subtracts 128 MiB from
+  `heapUsage` at `+0 ms`, while `i915`'s async BO-free workqueue takes ~2 ms to
+  return the `shmem` pages to `MemAvailable`, so `heapBudget` drops -128 MiB at
+  `+0 ms` (net `0` returned) and rebounds +114–128 MiB at `+2 ms`. The runner
+  now closes the weight-load scope before `reclamp_ctx_to_live_room`,
+  `VulkanShared::drain_staging_ring` polls raw driver availability
+  (`vram_limit = None`, `held = false`) every 2 ms (up to 100 ms; 0 sleeps on
+  synchronous drivers) until at least 3/4 of the counted ring bytes reappear,
+  and pre-load fits hold back only `staging_past_reserve`.
 - **Not priced, and not knowable before the load:** tails first-fit strands past
   the floor (none on the two cached models; gemma-4-31B's 2.20% tails were
   measured before the floor existed, and how much of them it covers was not),

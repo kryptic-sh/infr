@@ -77,7 +77,7 @@ const FORMATS: [DType; 4] = [DType::Q4_0, DType::Q8_0, DType::Q4K, DType::Q6K];
 /// activation scale times the weight scale, then that times the integer dot (`native_mmv_mrow`,
 /// `native_gemm_mmq_*`); or the integer dot times the activation scale, then the sum of a block's
 /// two scaled halves times its activation scale (Q6_K). The fma kernels round fewer.
-const INT8_LEAF_MULTIPLIES: usize = 2;
+pub(super) const INT8_LEAF_MULTIPLIES: usize = 2;
 
 // ─── the weight ───────────────────────────────────────────────────────────────────────────────
 
@@ -85,19 +85,19 @@ const INT8_LEAF_MULTIPLIES: usize = 2;
 /// dot, the scale of each 16-element half (the same twice for a format with one scale per block),
 /// and the minimum it takes off against the activation block's sum (zero for a symmetric format).
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct WBlock {
-    q: [i8; BLOCK],
-    s: [f32; 2],
-    m: f32,
+pub(super) struct WBlock {
+    pub(super) q: [i8; BLOCK],
+    pub(super) s: [f32; 2],
+    pub(super) m: f32,
 }
 
 /// Whether a 32-element block of `dtype` carries a scale per 16-element half.
-fn halves(dtype: DType) -> bool {
+pub(super) fn halves(dtype: DType) -> bool {
     dtype == DType::Q6K
 }
 
 /// Whether a block of `dtype` carries a minimum.
-fn has_min(dtype: DType) -> bool {
+pub(super) fn has_min(dtype: DType) -> bool {
     dtype == DType::Q4K
 }
 
@@ -122,7 +122,7 @@ fn q4k_scale_min(sc: &[u8], j: usize) -> (u8, u8) {
 /// `bytes`, whole blocks of `dtype`, as the 32-element blocks an int8 kernel reads: from the GGUF
 /// layouts (llama.cpp's `dequantize_row_*`), element by element, not from the shaders' word-wide
 /// unpacking. [`the_weight_decomposition_is_the_host_dequant`] holds it to the host dequant.
-fn decode(dtype: DType, bytes: &[u8]) -> Vec<WBlock> {
+pub(super) fn decode(dtype: DType, bytes: &[u8]) -> Vec<WBlock> {
     let (epb, bpb) = infr_gguf::block_layout(dtype);
     assert!(
         bytes.len().is_multiple_of(bpb),
@@ -213,7 +213,7 @@ fn scale_offsets(dtype: DType) -> &'static [usize] {
 
 /// A valid weight of `elems` elements of `dtype`: [`infr_testkit::synth_weight`]'s, its f16 scales
 /// spread over [`W_SCALE_DECADES`] block by block.
-fn weight_bytes(dtype: DType, elems: usize, seed: u32) -> Vec<u8> {
+pub(super) fn weight_bytes(dtype: DType, elems: usize, seed: u32) -> Vec<u8> {
     let mut w = infr_testkit::synth_weight(dtype, elems, seed);
     let (_, bpb) = infr_gguf::block_layout(dtype);
     let mut rng = Lcg(u64::from(seed) ^ 0x5ca1e);
@@ -233,7 +233,7 @@ const WEIGHT_TAIL: usize = 16;
 
 /// The weight tensor's bytes as uploaded: `prefix` (the weights ahead of the case's, `w_off`
 /// elements) then `rows`, zero-padded to whole words plus [`WEIGHT_TAIL`].
-fn tensor_bytes(prefix: &[u8], rows: &[u8]) -> Vec<u8> {
+pub(super) fn tensor_bytes(prefix: &[u8], rows: &[u8]) -> Vec<u8> {
     let mut v = [prefix, rows].concat();
     v.resize(v.len().next_multiple_of(4) + WEIGHT_TAIL, 0);
     v
@@ -297,12 +297,12 @@ fn quantize_rows(
 /// One block of one output as the kernel's arithmetic sees it: the activation scale and stored
 /// sum, the weight's half scales and minimum, and the exact integer dot of each half.
 #[derive(Clone, Copy, Debug)]
-struct BlockTerm {
-    da: f32,
-    sa: f32,
-    s: [f32; 2],
-    m: f32,
-    i: [i32; 2],
+pub(super) struct BlockTerm {
+    pub(super) da: f32,
+    pub(super) sa: f32,
+    pub(super) s: [f32; 2],
+    pub(super) m: f32,
+    pub(super) i: [i32; 2],
 }
 
 /// The terms of one output: activation row `q` against the weight row `w`, the minimum taken
@@ -376,7 +376,7 @@ fn bound_k(leaves: usize) -> usize {
 /// dot of the block (the sum of both halves' for a one-scale format), `s` its scale, `m` and `sA`
 /// the minimum and the stored sum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Term {
+pub(super) enum Term {
     /// `acc = (acc + s·dA·I) − m·sA`. The source writes `acc += s·dA·I − m·sA`
     /// (`native_mmv_mrow`'s `f0 * da * float(dp) - f1 * sa`, `native_gemm_mmq_*`'s
     /// `dval * dl * float(qsum) - mm * sval`), but RADV adds the scaled dot to the accumulator
@@ -400,7 +400,7 @@ enum Term {
 }
 
 impl Term {
-    fn add(self, acc: f32, t: &BlockTerm) -> f32 {
+    pub(super) fn add(self, acc: f32, t: &BlockTerm) -> f32 {
         let (i0, i1) = (t.i[0] as f32, t.i[1] as f32);
         let i = (t.i[0] + t.i[1]) as f32;
         match self {
@@ -422,7 +422,7 @@ impl Term {
 
 /// How a kernel spreads an output's blocks over its threads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lanes {
+pub(super) enum Lanes {
     /// One thread adds every block in order (the tiled GEMMs: each thread owns its outputs).
     Sequential,
     /// `n` lanes, lane `l` adding blocks `l, l + n, ..` in order from zero, then the lanes summed
@@ -436,14 +436,14 @@ enum Lanes {
 /// The reduction order of an int8 kernel: how each block's term is formed and added, and over how
 /// many lanes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Int8Order {
-    lanes: Lanes,
-    term: Term,
+pub(super) struct Int8Order {
+    pub(super) lanes: Lanes,
+    pub(super) term: Term,
 }
 
 /// The order of the int8 kernel `stem`, from its shader. A stem with no entry panics, so a case for
 /// a new kernel cannot run with a guessed class.
-fn int8_order_of(stem: &str) -> Int8Order {
+pub(super) fn int8_order_of(stem: &str) -> Int8Order {
     let order = |lanes, term| Int8Order { lanes, term };
     let (seq, o4, two) = (Lanes::Sequential, Lanes::Strided(16), Lanes::Strided(64));
     match stem {
@@ -496,16 +496,16 @@ fn int8_dot_in_order(order: Int8Order, terms: &[BlockTerm]) -> f32 {
 
 /// A case's reference and floor: each output's exact value and leaf magnitude, the host f32 value
 /// in `order`, and the bound's `k`.
-struct Evaluated {
-    want: Vec<f64>,
-    mag: Vec<f64>,
-    host: Vec<f32>,
-    bound_k: usize,
+pub(super) struct Evaluated {
+    pub(super) want: Vec<f64>,
+    pub(super) mag: Vec<f64>,
+    pub(super) host: Vec<f32>,
+    pub(super) bound_k: usize,
 }
 
 /// [`Evaluated`] for activations `x` (`m × k`) against the decoded weight `w` (`n` rows of `k`)
 /// of `dtype`, under the dispatch's descriptor `prec`.
-fn evaluate(
+pub(super) fn evaluate(
     prec: &Precision,
     order: Int8Order,
     dtype: DType,
@@ -540,7 +540,7 @@ fn evaluate(
 /// build below [`MMV_O4_MAX_IN_F`] inputs and the two-output one from there on every device (the
 /// integrated default takes the four-output build at every width), Q4_K's packed-header twin, the
 /// separate quantizer and no fp32 K-quant GEMV ahead of the int8 tier.
-const MMV_TUNE: &[(&str, &str)] = &[
+pub(super) const MMV_TUNE: &[(&str, &str)] = &[
     ("mmv_mw.decode_int8", "true"),
     ("mmv_mrow.prefill_int8", "true"),
     ("mmv_mw.min_elems", "0"),
@@ -559,7 +559,7 @@ const MMV_TUNE: &[(&str, &str)] = &[
 const MMV_O4_MAX_IN_F: usize = 2048;
 
 /// Output columns of the GEMV cases: odd, so the last workgroup of either build has a tail.
-const MMV_N: usize = 129;
+pub(super) const MMV_N: usize = 129;
 
 /// Pinned for the dense `mmq` family: the 64×64 tile for every row count, one code per activation.
 const MMQ_TUNE: &[(&str, &str)] = &[
@@ -641,7 +641,7 @@ impl Int8Case {
 
 /// The GEMV stem a case of `dtype` over `k` inputs and `m` rows dispatches under [`MMV_TUNE`]:
 /// the four-output build below [`MMV_O4_MAX_IN_F`], the row-capped `_m4` build up to 4 rows.
-fn mmv_stem(dtype: DType, k: usize, m: usize) -> &'static str {
+pub(super) fn mmv_stem(dtype: DType, k: usize, m: usize) -> &'static str {
     match (dtype, k < MMV_O4_MAX_IN_F, m <= 4) {
         (DType::Q4_0, true, true) => "native_mmv_mrow_q4_0_o4_m4",
         (DType::Q4_0, true, false) => "native_mmv_mrow_q4_0_o4",

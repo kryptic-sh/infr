@@ -124,13 +124,13 @@ pub(super) const CASE_IDS: [&str; 7] = [
 // ─── the spec's allowances ────────────────────────────────────────────────────────────────────
 
 /// A correctly rounded `+`, `-` or `*`: half an ulp of the result.
-const ROUNDED_ULPS: f64 = 0.5;
+pub(super) const ROUNDED_ULPS: f64 = 0.5;
 
 /// The Vulkan spec's precision of `x / y` (for `|y|` in `[2^-126, 2^126]`).
-const DIV_ULPS: f64 = 2.5;
+pub(super) const DIV_ULPS: f64 = 2.5;
 
 /// The Vulkan spec's precision of `inversesqrt`.
-const RSQRT_ULPS: f64 = 2.0;
+pub(super) const RSQRT_ULPS: f64 = 2.0;
 
 /// The Vulkan spec's precision of `sin` and `cos` on `[-π, π]`, absolute. Outside that range the
 /// spec gives none.
@@ -144,7 +144,7 @@ const SUBGROUP: usize = 32;
 
 /// The spacing of f32 at `x`: the ulp the spec's allowances are counted in. Below f32's least
 /// normal it is the subnormal spacing; no case's values reach there.
-fn ulp32(x: f64) -> f64 {
+pub(super) fn ulp32(x: f64) -> f64 {
     let x = x.abs();
     if x < f64::from(f32::MIN_POSITIVE) {
         return f64::from(f32::MIN_POSITIVE) * f64::from(f32::EPSILON);
@@ -156,14 +156,14 @@ fn ulp32(x: f64) -> f64 {
 /// A step of a kernel's formula: its value over the exact operands, in f64, and how far the
 /// kernel's f32 result of it may lie from that value under the spec's allowances.
 #[derive(Clone, Copy, Debug)]
-struct Bounded {
-    v: f64,
-    e: f64,
+pub(super) struct Bounded {
+    pub(super) v: f64,
+    pub(super) e: f64,
 }
 
 impl Bounded {
     /// An f32 operand or constant, exact.
-    fn exact(x: f32) -> Self {
+    pub(super) fn exact(x: f32) -> Self {
         Self {
             v: f64::from(x),
             e: 0.0,
@@ -171,37 +171,37 @@ impl Bounded {
     }
 
     /// The largest magnitude the kernel's result may have.
-    fn hi(self) -> f64 {
+    pub(super) fn hi(self) -> f64 {
         self.v.abs() + self.e
     }
 
     /// The step of value `v` whose inputs move it by up to `e`, rounded within `ulps` of its
     /// result.
-    fn step(v: f64, e: f64, ulps: f64) -> Self {
+    pub(super) fn step(v: f64, e: f64, ulps: f64) -> Self {
         Self {
             v,
             e: e + ulps * ulp32(v.abs() + e),
         }
     }
 
-    fn neg(self) -> Self {
+    pub(super) fn neg(self) -> Self {
         Self { v: -self.v, ..self }
     }
 
-    fn add(self, o: Self) -> Self {
+    pub(super) fn add(self, o: Self) -> Self {
         Self::step(self.v + o.v, self.e + o.e, ROUNDED_ULPS)
     }
 
-    fn sub(self, o: Self) -> Self {
+    pub(super) fn sub(self, o: Self) -> Self {
         self.add(o.neg())
     }
 
-    fn mul(self, o: Self) -> Self {
+    pub(super) fn mul(self, o: Self) -> Self {
         let e = self.v.abs() * o.e + o.v.abs() * self.e + self.e * o.e;
         Self::step(self.v * o.v, e, ROUNDED_ULPS)
     }
 
-    fn div(self, o: Self) -> Self {
+    pub(super) fn div(self, o: Self) -> Self {
         let lo = o.v.abs() - o.e;
         assert!(lo > 0.0, "a divisor that may be zero: {o:?}");
         let v = self.v / o.v;
@@ -209,7 +209,7 @@ impl Bounded {
     }
 
     /// `exp`, within `3 + 2·|x|` ulp of the exponential of the argument it is given.
-    fn exp(self) -> Self {
+    pub(super) fn exp(self) -> Self {
         let v = self.v.exp();
         let top = (self.v + self.e).exp();
         let ulps = EXP_ULPS_BASE + EXP_ULPS_PER_ARG * self.hi();
@@ -220,7 +220,7 @@ impl Bounded {
     }
 
     /// `inversesqrt`, within [`RSQRT_ULPS`] of the reciprocal square root of its argument.
-    fn rsqrt(self) -> Self {
+    pub(super) fn rsqrt(self) -> Self {
         let lo = self.v - self.e;
         assert!(
             lo > 0.0,
@@ -264,7 +264,7 @@ impl Bounded {
     }
 
     /// The sum of `terms` in any order: their own errors, and `2·γ(n)·Σ(|t| + e)` for the adds.
-    fn sum(terms: impl IntoIterator<Item = Self>) -> Self {
+    pub(super) fn sum(terms: impl IntoIterator<Item = Self>) -> Self {
         let (mut v, mut e, mut abs, mut n) = (0.0, 0.0, 0.0, 0usize);
         for t in terms {
             v += t.v;
@@ -412,7 +412,7 @@ struct Case {
 }
 
 /// A backend with `tune` pinned, or `None` where no device opens.
-fn backend(tune: &[(&str, &str)]) -> Option<VulkanBackend> {
+pub(super) fn backend(tune: &[(&str, &str)]) -> Option<VulkanBackend> {
     let mut cfg = infr_testkit::env_config();
     for (key, value) in tune {
         cfg.kernels.vulkan.tune.pin(key, value);
@@ -421,7 +421,7 @@ fn backend(tune: &[(&str, &str)]) -> Option<VulkanBackend> {
 }
 
 /// The device's name, architecture bucket and driver, for the report.
-fn device_of(be: &VulkanBackend) -> String {
+pub(super) fn device_of(be: &VulkanBackend) -> String {
     let facts = &be.tuning_report().device;
     format!(
         "{} ({}, {})",
@@ -468,7 +468,7 @@ fn score(row: &Row, got: &[f32], want: &[Bounded], mag: &[f64], floor: Option<&[
 }
 
 /// [`Score::verdict`] where `rms` holds, and the worst-case bound alone otherwise.
-fn verdict(s: &Score, rms: bool) -> Result<(), String> {
+pub(super) fn verdict(s: &Score, rms: bool) -> Result<(), String> {
     if rms {
         return s.verdict();
     }
@@ -485,7 +485,7 @@ fn verdict(s: &Score, rms: bool) -> Result<(), String> {
 }
 
 /// A score as the report prints it: the RMS only where it is judged.
-fn shown(s: &Score, rms: bool) -> String {
+pub(super) fn shown(s: &Score, rms: bool) -> String {
     if rms {
         s.to_string()
     } else {
@@ -497,7 +497,7 @@ fn shown(s: &Score, rms: bool) -> String {
 }
 
 /// Which check a failing score fails first.
-fn caught_by(s: &Score) -> &'static str {
+pub(super) fn caught_by(s: &Score) -> &'static str {
     if s.worst_ratio > 1.0 {
         "the worst-case bound"
     } else {
@@ -679,7 +679,7 @@ fn bytes(v: &[f32]) -> Vec<u8> {
 }
 
 /// A uniform value in `[lo, hi)`.
-fn uniform(rng: &mut Lcg, lo: f32, hi: f32) -> f32 {
+pub(super) fn uniform(rng: &mut Lcg, lo: f32, hi: f32) -> f32 {
     let u = (rng.bits() & 0xFF_FFFF) as f32 / (1u64 << 24) as f32;
     lo + (hi - lo) * u
 }
@@ -956,7 +956,7 @@ fn dot_self(v: &[f32]) -> f32 {
 }
 
 /// SiLU as the shaders write it: `g / (1 + exp(-g))`.
-fn silu(g: Bounded) -> Bounded {
+pub(super) fn silu(g: Bounded) -> Bounded {
     g.div(Bounded::exact(1.0).add(g.neg().exp()))
 }
 
@@ -965,7 +965,7 @@ fn silu_f32(g: f32, exp32: fn(f32) -> f32) -> f32 {
 }
 
 /// The host's own `exp`, which the floors take.
-fn host_exp(x: f32) -> f32 {
+pub(super) fn host_exp(x: f32) -> f32 {
     x.exp()
 }
 
@@ -977,7 +977,7 @@ fn spec_exp(x: f32, sign: f64) -> f32 {
     (v + sign * ulps * ulp32(v)) as f32
 }
 
-fn spec_exp_high(x: f32) -> f32 {
+pub(super) fn spec_exp_high(x: f32) -> f32 {
     spec_exp(x, 1.0)
 }
 
@@ -2172,7 +2172,7 @@ fn source_of(stem: &str) -> (&'static [&'static str], String) {
 
 /// `stem`'s shader with each `(from, to)` edit made where `from` occurs exactly once, compiled
 /// with the build's arguments for the stem.
-fn edited(stem: &str, edits: &[(&str, &str)]) -> Vec<u32> {
+pub(super) fn edited(stem: &str, edits: &[(&str, &str)]) -> Vec<u32> {
     let (args, mut text) = source_of(stem);
     for (from, to) in edits {
         assert_eq!(

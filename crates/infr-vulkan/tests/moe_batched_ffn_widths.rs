@@ -43,10 +43,12 @@ const SMALL_M: usize = 8;
 /// past each.
 const ROWS: &[usize] = &[SMALL_M, SMALL_M + 1, SMALL_M + 2, 31, 32, 33, 64, 65];
 
-/// The bound on `max |got - want|` as a fraction of the reference's RMS. The batched arm rounds
-/// both GEMMs' activations to int8 per 32-element block (the reference does not), which costs a
-/// few percent of the RMS here; the small-m arm keeps them f32 and lands within float noise. A
-/// column left unwritten is NaN or garbage the size of the RMS itself.
+/// The bound on `max |got - want|` as a fraction of the reference's RMS for the batched arm: a
+/// guard against columns left unwritten (NaN, or garbage the size of the RMS itself), not a
+/// precision bound. The arm rounds both GEMMs' activations to int8 per 32-element block, which
+/// the f32 reference does not, so its output sits a few percent of the RMS off; the precision of
+/// each stage is held by the per-kernel harness instead (`kernel_precision`'s `moe_router`,
+/// `moe_quant`, `moe_mmq` and `moe_accumulate` families, plan 23 S5h).
 const MAX_REL: f64 = 0.15;
 
 /// The bound for a shape the expert GEMMs' column tile does not divide: the small-m arm must have

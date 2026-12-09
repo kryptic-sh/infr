@@ -765,23 +765,62 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Prefix("native_gemm_mmq_nvfp4"),
             Stem::Prefix("native_gemm_mmq_q2"),
             Stem::Prefix("native_gemm_mmq_q3"),
-            Stem::Prefix("native_gemm_mmq_q4_0_"),
+            Stem::Prefix("native_gemm_mmq_q4_0_xpg"),
             Stem::Prefix("native_gemm_mmq_q4_1"),
             Stem::Prefix("native_gemm_mmq_q4k_lo"),
-            Stem::Prefix("native_gemm_mmq_q4k_xp"),
+            Stem::Prefix("native_gemm_mmq_q4k_xpg"),
             Stem::Prefix("native_gemm_mmq_q5"),
             Stem::Prefix("native_gemm_mmq_q6k_lo"),
-            Stem::Prefix("native_gemm_mmq_q6k_xp"),
-            Stem::Prefix("native_gemm_mmq_q8_0_"),
+            Stem::Prefix("native_gemm_mmq_q6k_xpg"),
+            Stem::Prefix("native_gemm_mmq_q8_0_xpg"),
+            Stem::Exact("native_gemm_mmq_q8_0_lo"),
             Stem::Prefix("native_gemm_mmq_wide"),
             Stem::Exact("native_gemm_mmq_q4k"),
             Stem::Exact("native_gemm_mmq_q6k"),
         ],
         unit: Some(ComputeUnit::Dp4a),
-        allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE), int8(Q8_OUTLIER)],
+        allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE)],
         narrow: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the other formats, and the expert (_xp), two-code (_lo), wide and bound-weight builds (B-S5E-LEFT); the allowed set is the union over the family: the two-code (_lo) and outlier (_hi) builds are not split out yet"),
+        reason: Some("no per-kernel case yet: the other formats, the paged expert (_xpg) builds and the two-code (_lo), wide and bound-weight builds (B-S5E-LEFT, B-S5H-LEFT); the allowed set is the union over the family: the two-code (_lo) builds are not split out yet"),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("native_gemm_mmq_q4_0_xp"),
+            Stem::Exact("native_gemm_mmq_q4_0_xp32"),
+            Stem::Exact("native_gemm_mmq_q4k_xp"),
+            Stem::Exact("native_gemm_mmq_q4k_xp128"),
+            Stem::Exact("native_gemm_mmq_q4k_xp32"),
+            Stem::Exact("native_gemm_mmq_q4k_xp32w"),
+            Stem::Exact("native_gemm_mmq_q6k_xp"),
+            Stem::Exact("native_gemm_mmq_q6k_xp128"),
+            Stem::Exact("native_gemm_mmq_q6k_xp32"),
+            Stem::Exact("native_gemm_mmq_q6k_xp32w"),
+            Stem::Exact("native_gemm_mmq_q8_0_xp"),
+            Stem::Exact("native_gemm_mmq_q8_0_xp32"),
+        ],
+        unit: Some(ComputeUnit::Dp4a),
+        allowed: &[int8(Q8_PLAIN)],
+        narrow: &[],
+        case: Some("moe_mmq"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("native_gemm_mmq_q4k_xp128_hi"),
+            Stem::Exact("native_gemm_mmq_q4k_xp32_hi"),
+            Stem::Exact("native_gemm_mmq_q4k_xp32w_hi"),
+            Stem::Exact("native_gemm_mmq_q4k_xp_hi"),
+            Stem::Exact("native_gemm_mmq_q6k_xp128_hi"),
+            Stem::Exact("native_gemm_mmq_q6k_xp32_hi"),
+            Stem::Exact("native_gemm_mmq_q6k_xp32w_hi"),
+            Stem::Exact("native_gemm_mmq_q6k_xp_hi"),
+        ],
+        unit: Some(ComputeUnit::Dp4a),
+        allowed: &[int8(Q8_OUTLIER)],
+        narrow: &[],
+        case: Some("moe_mmq"),
+        reason: None,
     },
     Row {
         stems: &[
@@ -928,13 +967,27 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Prefix("quant_q8"),
+            Stem::Exact("quant_q8"),
+            Stem::Exact("quant_q8_gather"),
+            Stem::Exact("quant_q8_gather_hi"),
+            Stem::Exact("quant_q8_hi"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Int8, Store::F16],
+        case: Some("moe_quant"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("quant_q8_lo"),
+            Stem::Prefix("quant_q8_row"),
         ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Int8, Store::F16],
         case: None,
-        reason: Some("no per-kernel case yet: the int8 activation quantizers; S5e's cases feed them their own fixed points, so they round nothing there. Their own tests (quant_q8_*) hold them to the host; a case of their own needs non-fixed-point inputs (B-S5E-LEFT)"),
+        reason: Some("no per-kernel case yet: the two-code and row-scale int8 activation quantizers; their own tests (quant_q8_*) hold them to the host (B-S5E-LEFT)"),
     },
     Row {
         stems: &[
@@ -1033,7 +1086,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the scaled adds (MoE accumulate), the Hadamard transforms and the head gate (B-S5G-LEFT)"),
+        reason: Some("no per-kernel case yet: the scaled adds, the Hadamard transforms and the head gate (B-S5G-LEFT, B-S5H-LEFT)"),
     },
     Row {
         stems: &[
@@ -1177,13 +1230,39 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Prefix("moe_"),
+            Stem::Exact("moe_topk"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        case: Some("moe_router"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("moe_accumulate"),
+            Stem::Exact("moe_accumulate_scaled"),
+            Stem::Exact("moe_scatter_reduce"),
+            Stem::Exact("moe_weight_scale"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        case: Some("moe_accumulate"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Prefix("moe_bucket_"),
+            Stem::Exact("moe_ep_band_remap"),
+            Stem::Exact("moe_sample"),
+            Stem::Exact("moe_shared_expert_add"),
         ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
         case: None,
-        reason: pending!("S5h"),
+        reason: Some("no per-kernel case yet: the batched arm's bucket sort, the expert-parallel band remap, diffusion-gemma's expert sampler and the shared expert's gated add (B-S5H-LEFT)"),
     },
     Row {
         stems: &[
@@ -1192,8 +1271,8 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
-        case: None,
-        reason: pending!("S5h"),
+        case: Some("exl3_dequant"),
+        reason: None,
     },
     Row {
         stems: &[
@@ -1203,7 +1282,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_LINEAR],
         narrow: &[],
         case: None,
-        reason: pending!("S5h"),
+        reason: Some("no per-kernel case yet: the EXL3 trellis GEMV, waiting on the change that folds the rotations into it (B-S5H-LEFT)"),
     },
     Row {
         stems: &[
@@ -1213,14 +1292,32 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         case: None,
-        reason: pending!("S5h", "multiplies on cooperative matrices but declares no Precision at its dispatch; the allowed set stays empty until S5h decides it"),
+        reason: Some("no per-kernel case yet: the chunked DeltaNet's preparation, which multiplies on cooperative matrices but declares no Precision at its dispatch, so the allowed set stays empty (B-S5H-LEFT, B-PRECISION-UNDECLARED)"),
     },
     Row {
         stems: &[
             Stem::Prefix("conv1d_"),
-            Stem::Prefix("deltanet_gates"),
             Stem::Prefix("shortconv"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        case: Some("conv"),
+        reason: None,
+    },
+    Row {
+        stems: &[
             Stem::Exact("deltanet"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        case: Some("deltanet"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Prefix("deltanet_gates"),
             Stem::Exact("deltanet_chunked"),
             Stem::Exact("deltanet_norm"),
             Stem::Exact("deltanet_scan"),
@@ -1231,7 +1328,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         case: None,
-        reason: pending!("S5h"),
+        reason: Some("no per-kernel case yet: the chunked and sequence-split DeltaNet kernels and the strided build (B-S5H-LEFT)"),
     },
     Row {
         stems: &[

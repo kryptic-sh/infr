@@ -31,6 +31,8 @@ mod pcache;
 pub mod pipeline;
 mod pool;
 mod precision;
+#[cfg(test)]
+mod precision_table;
 mod recorder;
 mod recycle;
 mod spirv;

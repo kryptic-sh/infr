@@ -4648,6 +4648,18 @@ fn main() {
         format!("pub(crate) const SHADER_SET_FINGERPRINT: u64 = {h:#x};\n"),
     )
     .expect("write shader_fingerprint.rs");
+    // Every output stem this build was asked to write, for the kernel-to-precision table's
+    // coverage test (`precision_table.rs`, test-only). Read from `builds`, not from a scan of
+    // OUT_DIR, which this script never clears: a removed kernel's stale `.spv` would stay in it.
+    let mut stems: Vec<&str> = builds.iter().map(|(_, dst, _)| dst.as_str()).collect();
+    stems.sort_unstable();
+    stems.dedup();
+    let mut list = String::from("pub(crate) const BUILT_STEMS: &[&str] = &[\n");
+    for stem in stems {
+        list += &format!("    {stem:?},\n");
+    }
+    list += "];\n";
+    std::fs::write(format!("{out}/built_stems.rs"), list).expect("write built_stems.rs");
     // Generated dense-GEMM kernel-name → SPIR-V lookup for the prefill GEMM family (native_gemm /
     // native_gemm_warp). `Recorder::matmul_native_{off,f16a,splitk}` compute the kernel name for the
     // tile they want, then load its SPIR-V here — a runtime `&str` → compile-time `include_bytes!`

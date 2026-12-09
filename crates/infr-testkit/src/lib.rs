@@ -37,6 +37,7 @@
 //! and a backend gets coverage the moment it implements the seam.
 
 pub mod bench;
+pub mod bound;
 pub mod gguf;
 pub mod gpu_env;
 pub mod llama_cpp;

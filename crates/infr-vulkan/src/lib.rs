@@ -19,6 +19,8 @@ mod gemm;
 mod gemv_variant_tests;
 mod gpu_wait;
 #[cfg(test)]
+mod kernel_precision;
+#[cfg(test)]
 mod kq_gemm_tests;
 pub mod linear;
 mod llc;

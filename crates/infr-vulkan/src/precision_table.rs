@@ -358,13 +358,23 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Prefix("gemm_proj"),
+            Stem::Exact("gemm_proj"),
+        ],
+        unit: Some(ComputeUnit::Coopmat),
+        allowed: F16_EXACT,
+        narrow: &[],
+        case: Some("float_gemm_coopmat"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("gemm_proj_warp"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
         narrow: &[],
         case: None,
-        reason: pending!("S5d"),
+        reason: pending!("S5d", "no S5d case reaches it"),
     },
     Row {
         stems: &[
@@ -428,12 +438,19 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
         narrow: &[],
-        case: None,
-        reason: pending!("S5d"),
+        case: Some("float_gemm_coopmat"),
+        reason: None,
+    },
+    Row {
+        stems: &[Stem::Prefix("native_gemm_warp_bf16_")],
+        unit: Some(ComputeUnit::Coopmat),
+        allowed: F16_STAGED,
+        narrow: &[],
+        case: Some("float_gemm_coopmat"),
+        reason: None,
     },
     Row {
         stems: &[
-            Stem::Prefix("native_gemm_warp_bf16_"),
             Stem::Prefix("native_gemm_warp_iq4nl"),
             Stem::Prefix("native_gemm_warp_iq4xs"),
             Stem::Prefix("native_gemm_warp_q2k"),
@@ -455,13 +472,22 @@ pub(crate) static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Prefix("native_gemm_fma_"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_LINEAR],
+        narrow: &[],
+        case: Some("float_gemm_fma"),
+        reason: None,
+    },
+    Row {
+        stems: &[
             Stem::Prefix("native_gemm_kq_"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],
         narrow: &[],
         case: None,
-        reason: pending!("S5d"),
+        reason: pending!("S5d", "the fp32 K-quant GEMM is over a quantized weight, not a float one; its mirrors in nc_gemm_parity.rs, kq_fma_gemv.rs and adapter.rs (KQ_FMA_BOUND) remain"),
     },
     Row {
         stems: &[
@@ -507,7 +533,27 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
-            Stem::Prefix("linear_"),
+            Stem::Exact("linear_f16"),
+            Stem::Exact("linear_f32r_mrow4_v4"),
+            Stem::Exact("linear_f32r_mrow8_v4"),
+            Stem::Exact("linear_f32r_v4"),
+            Stem::Exact("linear_f32_mo"),
+            Stem::Exact("linear_bf16"),
+            Stem::Exact("native_bf16"),
+            Stem::Exact("native_mrow_bf16"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_LINEAR],
+        narrow: &[],
+        case: Some("float_gemv"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("linear_f16_noext"),
+            Stem::Exact("linear_f32r"),
+            Stem::Exact("linear_f32r_mrow8"),
+            Stem::Exact("linear_res"),
             Stem::Prefix("native_bf16_sgrot"),
             Stem::Prefix("native_gemv_"),
             Stem::Prefix("native_id_"),
@@ -570,11 +616,9 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Prefix("native_q8_"),
             Stem::Prefix("native_tq1_"),
             Stem::Prefix("native_tq2_"),
-            Stem::Exact("native_bf16"),
             Stem::Exact("native_bf16_res"),
             Stem::Exact("native_idm_f16"),
             Stem::Exact("native_idm_f16_paged"),
-            Stem::Exact("native_mrow_bf16"),
             Stem::Exact("native_mrow_bf16_sgrot"),
             Stem::Exact("native_mrow_iq4nl"),
             Stem::Exact("native_mrow_iq4xs"),
@@ -588,7 +632,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_LINEAR],
         narrow: &[],
         case: None,
-        reason: pending!("S5d"),
+        reason: pending!("S5d", "the dequantizing GEMVs over quantized weights, and the float GEMV variants no S5d case reaches (a tuning knob or a device capability selects them), have no case"),
     },
     Row {
         stems: &[
@@ -1061,7 +1105,7 @@ fn rule_violations(table: &[Row]) -> Vec<String> {
 }
 
 /// The row of `table` that covers `kernel`, or why there is not exactly one.
-fn row_of<'a>(table: &'a [Row], kernel: &str) -> Result<&'a Row, String> {
+pub(crate) fn row_of<'a>(table: &'a [Row], kernel: &str) -> Result<&'a Row, String> {
     let mut hits = table.iter().filter(|r| r.matches(kernel));
     match (hits.next(), hits.next()) {
         (Some(row), None) => Ok(row),

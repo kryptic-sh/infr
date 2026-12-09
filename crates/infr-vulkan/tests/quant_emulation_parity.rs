@@ -46,6 +46,7 @@ use half::f16;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_core::emulate::{self, Quantized, BLOCK, LO_DIV};
 use infr_core::precision::{Int8Block, Int8Quant, Int8Variant, QRound, ScaleType};
+use infr_testkit::bound::{gamma, F32_UNIT as U};
 use infr_vulkan::VulkanBackend;
 
 const PLAIN: Int8Quant = Int8Quant {
@@ -220,17 +221,6 @@ fn f32s(bytes: &[u8]) -> Vec<f32> {
         .iter()
         .map(|&c| f32::from_le_bytes(c))
         .collect()
-}
-
-/// f32's unit roundoff, 2^-24.
-const U: f64 = f32::EPSILON as f64 / 2.0;
-
-/// `γ(k) = k·u / (1 − k·u)`: an f32 sum of `k + 1` terms, added in any order, lies within
-/// `γ(k)·Σ|term|` of the exact sum (Higham, *Accuracy and Stability of Numerical Algorithms*,
-/// §4.2).
-fn gamma(k: usize) -> f64 {
-    let ku = k as f64 * U;
-    ku / (1.0 - ku)
 }
 
 /// How far apart two f32 sums of block `b`'s `d·code` terms, each added in its own order, can

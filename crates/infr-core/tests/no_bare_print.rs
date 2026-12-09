@@ -51,6 +51,9 @@ const HARNESS_FILES: &[&str] = &[
     "infr-gguf/src/hf/exl3_tests.rs",
     // The EXL3 dequant tests' skip line and the measured error of the oracle comparison.
     "infr-gguf/src/exl3/tests.rs",
+    // The per-kernel GPU precision harness (a `cfg(test)` module): its report lines, shown by
+    // `--no-capture`, which only a `#[test]` reaches.
+    "infr-vulkan/src/kernel_precision.rs",
     // The shared TEST harness: every caller of `SweepReport::assert_ok` is a `#[test]`.
     "infr-testkit/src/lib.rs",
     // Its settle, whose every caller is a GPU `#[test]`: the line names the figure it waited on.

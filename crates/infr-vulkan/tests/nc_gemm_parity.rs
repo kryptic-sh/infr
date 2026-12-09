@@ -9,12 +9,15 @@
 //!
 //! Each config dispatches the SAME GEMM three times in one submission — bitwise-identical
 //! outputs required (the mmq barrier-race lesson: goldens can't catch intra-dispatch races; see
-//! `mmq_wide_bn_determinism.rs`, the template) — and checks the first output against a host
+//! `mmq_wide_bn_determinism.rs`, the template). The mmq output is checked against a host
 //! reference: `infr_gguf::dequant::dequant_block` weights × the GPU's own downloaded int8
-//! activation codes for mmq (the exact-reference trick from `moe_mmq_fp4_parity.rs`), plain f32
-//! dot for fma (whose weights are bit-exact on both sides). Min-carrying mmq dtypes
-//! (Q4_K/Q5_K/Q4_1/Q5_1 via the f16 `sact` Σx term, Q2_K via its self-computed one) keep the
-//! coarser tolerance the other mmq parity tests carry; symmetric dtypes decompose exactly.
+//! activation codes (the exact-reference trick from `moe_mmq_fp4_parity.rs`). Min-carrying mmq
+//! dtypes (Q4_K/Q5_K/Q4_1/Q5_1 via the f16 `sact` Σx term, Q2_K via its self-computed one) keep
+//! the coarser tolerance the other mmq parity tests carry; symmetric dtypes decompose exactly.
+//! The fma GEMMs' accuracy is not checked here: it is `kernel_precision`'s (case
+//! `float_gemm_fma`, in src/kernel_precision.rs), against a bound derived from the kernel's sum.
+//! This file keeps their determinism and that an element offset into the weight (`w_base`) gives
+//! the plain route's output bit for bit.
 //!
 //! Run: `cargo test -p infr-vulkan --release --test nc_gemm_parity -- --ignored --nocapture`
 use infr_core::backend::{Backend, Buffer, BufferUsage};
@@ -364,50 +367,41 @@ fn run_mmq(be: &VulkanBackend, dt: DType) {
     println!("{label}: OK");
 }
 
-fn run_fma(be: &VulkanBackend, dt: DType, w_base: usize) {
+/// One fma-warp float GEMM, the weight starting `w_base` elements into its buffer. Three identical
+/// dispatches must agree bit for bit, and the padded row range must cover the whole write. Returns
+/// the output, so a caller can hold the element-offset route to the plain one. How near the output
+/// is to the exact sum is `kernel_precision`'s (src/kernel_precision.rs, case `float_gemm_fma`),
+/// which holds `native_gemm_fma_*` to a bound derived from the kernel's own sum.
+fn run_fma(be: &VulkanBackend, dt: DType, w_base: usize) -> Vec<f32> {
     let label = format!("{dt:?} fma-warp (w_base={w_base})");
     let mut rng = Rng(0xfab ^ dt as u64);
-    // Weight values built directly in the storage format — bit-exact on both sides.
-    let n_w = w_base + N * K;
-    let (bytes, w_host): (Vec<u8>, Vec<f32>) = match dt {
-        DType::F16 => {
-            let mut by = Vec::with_capacity(n_w * 2);
-            let mut ho = Vec::with_capacity(n_w);
-            for _ in 0..n_w {
+    // The weight in the storage format, the same `N * K` elements whatever `w_base` is, behind
+    // `w_base` elements of filler the GEMM must not read.
+    let elem_bytes = if dt == DType::F32 { 4 } else { 2 };
+    let mut bytes = vec![0xa5u8; w_base * elem_bytes];
+    for _ in 0..N * K {
+        match dt {
+            DType::F16 => {
                 // sign | exp 11..14 of 31 (2^-4..2^-1) | mantissa
                 let bits: u16 = (((rng.byte() & 1) as u16) << 15)
                     | ((11 + (rng.byte() & 3) as u16) << 10)
                     | ((rng.byte() as u16) << 2 | (rng.byte() & 3) as u16);
-                by.extend_from_slice(&bits.to_le_bytes());
-                ho.push(half::f16::from_bits(bits).to_f32());
+                bytes.extend_from_slice(&bits.to_le_bytes());
             }
-            (by, ho)
-        }
-        DType::Bf16 => {
-            let mut by = Vec::with_capacity(n_w * 2);
-            let mut ho = Vec::with_capacity(n_w);
-            for _ in 0..n_w {
+            DType::Bf16 => {
                 // sign | exp 0x7B..0x7E (2^-4..2^-1) | mantissa(7)
                 let bits: u16 = (((rng.byte() & 1) as u16) << 15)
                     | (((0x7B + (rng.byte() & 3) as u16) & 0xFF) << 7)
                     | (rng.byte() & 0x7F) as u16;
-                by.extend_from_slice(&bits.to_le_bytes());
-                ho.push(f32::from_bits((bits as u32) << 16));
+                bytes.extend_from_slice(&bits.to_le_bytes());
             }
-            (by, ho)
-        }
-        DType::F32 => {
-            let mut by = Vec::with_capacity(n_w * 4);
-            let mut ho = Vec::with_capacity(n_w);
-            for _ in 0..n_w {
+            DType::F32 => {
                 let v = ((rng.byte() as f32) - 127.5) * 0.004;
-                by.extend_from_slice(&v.to_le_bytes());
-                ho.push(v);
+                bytes.extend_from_slice(&v.to_le_bytes());
             }
-            (by, ho)
+            other => panic!("no fma build for {other:?}"),
         }
-        other => panic!("no fma build for {other:?}"),
-    };
+    }
     let w = be.alloc(bytes.len(), BufferUsage::Weights).unwrap();
     be.upload(w.as_ref(), &bytes).unwrap();
 
@@ -429,20 +423,8 @@ fn run_fma(be: &VulkanBackend, dt: DType, w_base: usize) {
     rec.finish().unwrap();
 
     assert_deterministic(be, &outs, mpad, &label);
-
-    let mut want = vec![0f32; M * N];
-    for r in 0..M {
-        for o in 0..N {
-            want[r * N + o] = w_host[w_base + o * K..w_base + (o + 1) * K]
-                .iter()
-                .zip(&x[r * K..(r + 1) * K])
-                .map(|(a, b)| a * b)
-                .sum();
-        }
-    }
-    let got = download_rows(be, outs[0].as_ref(), mpad);
-    assert_parity(&got, &want, 1e-3, &label);
     println!("{label}: OK");
+    download_rows(be, outs[0].as_ref(), mpad)
 }
 
 #[test]
@@ -465,11 +447,17 @@ fn nc_fma_gemm_parity_and_determinism() {
         eprintln!("skip: no Vulkan device");
         return;
     };
-    run_fma(&be, DType::F16, 0);
-    run_fma(&be, DType::Bf16, 0);
-    run_fma(&be, DType::F32, 0);
-    // Non-zero element base (a bf16 fused-QKV slice / streamed-slot offset rides `w_base`).
-    run_fma(&be, DType::Bf16, K);
+    for dt in [DType::F16, DType::Bf16, DType::F32] {
+        let plain = run_fma(&be, dt, 0);
+        // A non-zero element base (a bf16 fused-QKV slice / streamed-slot offset rides `w_base`)
+        // reads the same weights from further in: the output is the plain route's, bit for bit.
+        let offset = run_fma(&be, dt, K);
+        assert_eq!(
+            plain.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            offset.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "{dt:?}: an element offset into the weight changed the output"
+        );
+    }
 }
 
 /// One fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`) config: `splits` picks the split-K

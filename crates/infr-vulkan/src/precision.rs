@@ -177,6 +177,15 @@ impl PrecisionLog {
         }
     }
 
+    /// Every distinct dispatch tag filed so far, in a fixed order, for the per-kernel harness that
+    /// holds each one to the precision table.
+    #[cfg(test)]
+    pub(crate) fn tags(&self) -> Vec<DispatchTag> {
+        let mut tags: Vec<DispatchTag> = self.state.lock().unwrap().tags.iter().copied().collect();
+        tags.sort_by_key(|t| (t.phase, t.graph, t.index, t.part, t.kernel));
+        tags
+    }
+
     /// The report of everything filed so far.
     pub(crate) fn report(&self) -> PrecisionReport {
         let s = self.state.lock().unwrap();

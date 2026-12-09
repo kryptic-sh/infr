@@ -2975,52 +2975,57 @@ The RMS error, in units of `u·Σ|t|`, over that floor:
 | `native_gemm_warp_bf16_n128` m=130 k=512  | 1.3726 | 5.6773  | 4.14      | +0.003      |
 | `native_gemm_warp_bf16_n128` m=64 k=4096  | 1.4116 | 16.3961 | 11.61     | −0.186      |
 
-The floor here is the sequential placeholder; the f32 fma GEMM sits at 0.98 to
-1.00 of the same floor, and the f32 GEMVs at 0.97 to 1.09 of their own lane-tree
-floors. Every case stays far inside the worst-case bound (worst 0.053 of it).
-The mean is near zero except bf16 at k=4096, so it reads as extra noise in the
-unit's accumulate rather than a one-sided bias, with a possible bias in the long
-bf16 case. This is the unit behind the XTX's other tolerance misses today:
-native EXL3's prefill (fixed by routing it to the fma GEMM, `18d0cdb9`) and
+This is the unit behind the XTX's other tolerance misses today: native EXL3's
+prefill (fixed by routing it to the fma GEMM, `18d0cdb9`) and
 `B-TOL-QWEN3-UB32-XTX`. Owner's decision (2026-12-09): model the accumulate
-rounding in the emulation (plan 23 S5d2), not a wider bound. Not measured: the
-RX 9060 XT (RDNA4) and any non-AMD coopmat device.
+rounding in the emulation, not a wider bound.
 
-**The rounding, partly characterised (2026-12-09, S5d2's first probe).**
-Exact-product inputs through `gemm_proj` (f16 weights, m=64, n=128) on
-`Vulkan0`; the probe source is kept outside the repository at
-`~/.cache/infr-coopmat-diag/zz_coopmat_diag.rs.txt` on the XTX machine. Match
-counts are bit-exact outputs out of 8192 at k=32 (all-positive, mixed-sign):
+**Fitted and emulated (plan 23 S5d2, 2026-12-09).** The rule is
+`coopmat_rdna3_step` in `kernel_precision.rs` (its doc states it), summed by
+`coopmat_rdna3_dot` with the split-K form: K pairs as (2i, 2i+1); each step
+aligns the two products and the accumulator at an exponent from the products'
+operand-exponent sums (not their values) and the accumulator's, truncates to 26
+bits below it, puts a fixed offset on each negative addend, and rounds once to
+nearest even; bf16 weights are rounded to f16 first. Measured matches on
+`Vulkan0` with the scratch probe (kept outside the repository at
+`~/.cache/infr-coopmat-diag/zz_coopmat_diag.rs.txt` on the XTX machine):
+2048/2048 for `gemm_proj` (f16, k = 32, 64, 512), `native_gemm_bf16` (k = 32)
+and `native_gemm_warp_bf16_n128` (k = 64, 512, 4096), and 1024/1024 for
+`native_gemm_warp_f16_sk` at k = 4096, whose 512-long ranges each run the rule
+from zero before the f32 reduce. The harness's own transcription matches bit for
+bit too (`measure_reduction_orders`, 8192 of 8192 outputs on each coopmat stem),
+and with it as the floor every coopmat case above sits at 1.00 times its floor
+with the RMS unchanged. A CPU test pins the hand-worked cases.
 
-| Model                                                        | Positive     | Mixed        |
-| ------------------------------------------------------------ | ------------ | ------------ |
-| round to nearest per add (sequential, reverse or tree order) | 2310 to 2986 | 1421 to 1958 |
-| truncation per add                                           | 1 to 166     | 265 to 605   |
-| exact sum of each 16-wide step, then one rounding            | 3212 to 3716 | 1958 to 2460 |
-| a reduced-precision internal add of 26 to 32 bits            | no better    | no better    |
+**Still untested**, which is why the entry stays:
 
-What fits, and is exact: products are exact in f32; K elements pair as (2i,
-2i+1) and a pair is summed first. For a pair, take E as the larger of the two
-products' exponent sums (exponent(x) + exponent(w), without the mantissa carry)
-and the quantum Q = 2^(E−24): each addend's magnitude is truncated to a multiple
-of Q, a negative addend enters as −(m + Q) (one's complement without the +1, so
-each negative addend lands one quantum toward −∞), and the sum is rounded to
-nearest-even at 24 bits. One pair with a zero accumulator matches 8192 of 8192
-outputs across all four sign patterns. A partner at any K position other than
-the pair's behaves as a separate, later addend.
-
-Not yet fitted: how a pair sum joins the accumulator and later pairs. With an
-accumulator the alignment is finer, about 2^(E−26) with E including the
-accumulator's leading bit, a negative accumulator contributing +2u and a
-negative addend −1u, and the order matters. A single-stage model (pairs plus the
-accumulator aligned at 26 bits, truncate, round to nearest) matches 995/1024 and
-984/1024 on all-positive and all-negative k=32 data but only 33 to 46 percent of
-mixed-sign data; two-stage variants do worse. k=16 did not fit the chain model
-(688/1024), so it may take another path. Not measured: bf16, the
-`native_gemm_warp` tile, k=64 and above, and negative-zero products. Next: fit
-the accumulator step on sign-controlled single-product probes with a nonzero
-accumulator, then the order of the eight pair sums within a K=16 step (chain or
-tree).
+- Other devices. The model applies on every `AmdRdna3` device
+  (`CoopmatUnit::of`), but has run only on the XTX under RADV: not on AMD's
+  proprietary driver, not on an RDNA3 iGPU, and not on the RX 9060 XT (RDNA4,
+  `AmdRdna4`, which is held to the sequential placeholder and prints that its
+  unit is unmodelled). The Raphael iGPU has no cooperative matrices, so it skips
+  these cases. No non-AMD coopmat device has run them, so the "unmodelled" path
+  has not printed on hardware.
+- Other tiles: `gemm_proj_warp`, `gemm_coopmat_*`, `gemm_warp`, the bf16-operand
+  `native_gemm_warp_bf16cm` tiles and the staged K-quant `native_gemm_*` tiles
+  have no case, and their accumulate is assumed to be the same unit's.
+- Ranges: the fits used operands with exponents from −22 to 10 and the harness's
+  `[1e-2, 1e2)` with 4096 and 2048 outliers; f16 overflow, an f32-subnormal
+  accumulator and operands near f16's range ends were not probed
+  (`coopmat_rdna3_dot` asserts its accumulator stays a normal f32 or zero).
+- Whether the rule depends on the driver's lowering (RADV, Mesa 26.3.1) rather
+  than the hardware alone.
+- Zero products, in part. The fitted inputs held many (a `+0` operand times
+  either sign, so negative-zero products too, and whole pairs of zeros), but no
+  `−0` operand, so the sign rule for one is inferred. Whether a zero product's
+  operand exponent (a zero read at −14) counts toward the alignment exponent is
+  unknown: it would show only for a zero beside a large partner with a small
+  accumulator, and no input measured so far is known to separate the two rules
+  (in `exact_inputs` such a zero gives −14 + 12 + 2 = 0, under the 2 every
+  nonzero product sets, and the harness's zero blocks come after the accumulator
+  is already large). A pair of zero products that re-rounded the accumulator
+  would land on the same value as leaving it alone, so the measurement cannot
+  say which the unit does (`coopmat_rdna3_step`'s doc).
 
 ### B-S5D-LEFT — what plan 23 S5d leaves (2026-12-09)
 

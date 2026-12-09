@@ -25,8 +25,11 @@
 //! **The floor** is the RMS of a host f32 sum over the same operands, taken in the reduction
 //! order of the kernel's [`Order`] class (read from its shader: [`order_of`]), because the floor
 //! depends on the order: a sequential sum of these inputs sits several times above a lane-parallel
-//! tree. The coopmat tiles are filed as sequential, which is not what their matrix unit does;
-//! modelling its accumulate is a later slice, and until then those cases fail.
+//! tree. A coopmat tile's floor is its matrix unit's accumulate where the harness models that
+//! unit: RDNA3's WMMA ([`Order::CoopmatRdna3`], [`coopmat_rdna3_dot`]), fitted bit for bit on the
+//! RX 7900 XTX, which rounds coarser than an f32 add. On any other coopmat device the floor is the
+//! sequential placeholder and each case's line says the unit is unmodelled there
+//! ([`CoopmatUnit`]); the same [`bound::RMS_MULTIPLE`] applies either way.
 //!
 //! **When a floor looks off** (a case's RMS far from its floor), run `measure_reduction_orders` on
 //! that device: it prints, per reduction order class, whether the GPU adds in the order the floor
@@ -354,17 +357,53 @@ enum Order {
     /// lane, as at k = 512 (every case of them is there), and as a floor, not bit for bit: the
     /// order test runs `native_bf16` alone. A case of theirs at k >= 1024 needs a class of its own.
     Dot8,
+    /// RDNA3's WMMA accumulate over f16 operands, [`coopmat_rdna3_dot`]: K cut into `splits`
+    /// ranges as the split-K tile cuts it (1 for a tile without split-K), each accumulated from
+    /// zero, then the partials added in f32 first to last. It needs the operands, not the
+    /// products, so it is summed by [`dot_in_order`].
+    CoopmatRdna3 { splits: usize },
 }
 
-/// The order of the kernel `stem`, from its shader. A stem with no entry panics, so a case for a
-/// new kernel cannot run with a guessed class.
-fn order_of(stem: &str) -> Order {
+/// The cooperative-matrix unit of the device that ran a case, which decides the floor of a coopmat
+/// tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CoopmatUnit {
+    /// RDNA3's WMMA (the device's architecture bucket is `AmdRdna3`): its accumulate is
+    /// [`coopmat_rdna3_dot`]. Fitted on the RX 7900 XTX under RADV only. Keyed on the
+    /// architecture, not the driver, on the assumption that the rounding is the WMMA
+    /// instruction's and any driver issues it; that is untested off RADV
+    /// (`B-XTX-COOPMAT-ACCUM-NOISE`).
+    Rdna3,
+    /// Any other unit, or no unit: unmodelled, so a coopmat tile's floor is the sequential
+    /// placeholder.
+    Unmodelled,
+}
+
+impl CoopmatUnit {
+    /// The unit of a device whose architecture bucket is named `arch` (`DeviceFacts::arch`).
+    fn of(arch: &str) -> Self {
+        if arch == crate::tuning::arch_name(crate::caps::DeviceArch::AmdRdna3) {
+            CoopmatUnit::Rdna3
+        } else {
+            CoopmatUnit::Unmodelled
+        }
+    }
+}
+
+/// The order of the kernel `stem`, from its shader, on a device with the coopmat unit `unit`;
+/// `splits` is the split-K count the device takes for the case (`split_k_splits`), read only by
+/// the split-K tile. A stem with no entry panics, so a case for a new kernel cannot run with a
+/// guessed class.
+fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
     let lane_tree = |lanes, vec, split2| Order::LaneTree { lanes, vec, split2 };
+    let coopmat = |splits| match unit {
+        CoopmatUnit::Rdna3 => Order::CoopmatRdna3 { splits },
+        CoopmatUnit::Unmodelled => Order::Sequential,
+    };
     match stem {
         "native_gemm_fma_f32" | "native_gemm_fma_f16" | "native_gemm_fma_bf16" => Order::Sequential,
-        // The coopmat tiles accumulate on a matrix unit; filed as sequential until its rounding
-        // is modelled.
-        "gemm_proj" | "native_gemm_warp_f16_sk" | "native_gemm_warp_bf16_n128" => Order::Sequential,
+        "gemm_proj" | "native_gemm_warp_bf16_n128" => coopmat(1),
+        "native_gemm_warp_f16_sk" => coopmat(splits),
         "linear_f16" => lane_tree(64, 1, false),
         "linear_f32r_v4" | "linear_f32r_mrow4_v4" | "linear_f32r_mrow8_v4" => {
             lane_tree(64, 4, false)
@@ -460,13 +499,150 @@ fn sum_in_order(order: Order, terms: &[f32]) -> f32 {
                 .collect();
             adjacent_tree(lanes)
         }
+        Order::CoopmatRdna3 { .. } => {
+            panic!("the coopmat accumulate reads the operands, not the products: use dot_in_order")
+        }
     }
 }
 
+/// The f32 dot product of `x` and `w` in `order`: the products rounded to f32 and summed by
+/// [`sum_in_order`], or the coopmat unit's accumulate over the operands.
+fn dot_in_order(order: Order, x: &[f32], w: &[f32]) -> f32 {
+    match order {
+        Order::CoopmatRdna3 { splits } => coopmat_rdna3_dot(x, w, splits),
+        other => {
+            let terms: Vec<f32> = x.iter().zip(w).map(|(a, b)| a * b).collect();
+            sum_in_order(other, &terms)
+        }
+    }
+}
+
+/// How far above a product's operand-exponent sum ([`coopmat_rdna3_exponent`]) RDNA3's WMMA puts
+/// the alignment exponent `E`: a product of two mantissas in `[1, 2)` is under 4, so `E` is at or
+/// above every product's leading bit.
+const RDNA3_PRODUCT_HEADROOM: i32 = 2;
+
+/// The bits RDNA3's WMMA keeps below its alignment exponent `E`: every addend of a step is
+/// truncated to a multiple of `2^(E - RDNA3_ALIGN_BITS)`.
+const RDNA3_ALIGN_BITS: i32 = 26;
+
+/// The K the split-K tile stages at a time, to which each split's K range is rounded up: the `BK`
+/// of `native_gemm_warp_f16_sk` as built, which
+/// [`the_split_k_tile_bk_is_the_built_kernels`] reads back from its preprocessed source.
+const SPLIT_K_TILE_BK: usize = 64;
+
+/// The exponent of a normal f32 `v`, `floor(log2 |v|)`.
+fn exponent_of(v: f32) -> i32 {
+    assert!(v.is_normal(), "{v} has no normal exponent");
+    ((v.to_bits() >> 23) & 0xff) as i32 - 127
+}
+
+/// The exponent RDNA3's WMMA reads off a nonzero f16 operand: its own, with a subnormal taken at
+/// f16's least normal exponent.
+fn coopmat_rdna3_exponent(v: f16) -> i32 {
+    exponent_of(v.to_f32().abs().max(f16::MIN_POSITIVE.to_f32()))
+}
+
+/// One step of RDNA3's WMMA accumulate: the accumulator `acc` and the products of the operand
+/// pairs `(x, w)` at K = 2i and 2i + 1. The rule as fitted (`B-XTX-COOPMAT-ACCUM-NOISE` has what
+/// it was fitted on and what it was not):
+///
+/// - `E` is the largest of each nonzero product's operand-exponent sum plus
+///   [`RDNA3_PRODUCT_HEADROOM`] and, when `acc` is not zero, `acc`'s own exponent; the quantum is
+///   `Q = 2^(E - RDNA3_ALIGN_BITS)`, and `m(v)` is `|v|` truncated to a multiple of `Q`.
+/// - A product enters as `m(p)` when positive and `-(m(p) + Q)` when negative; a zero product
+///   whose operands' signs differ (a negative zero) enters as `-Q`.
+/// - The accumulator enters as `m(acc)` when positive and `-m(acc) + 2Q` when negative.
+/// - The exact sum of those terms is rounded to f32, to nearest even. Where both products are
+///   zero the accumulator is unchanged.
+///
+/// The zero-product parts are the least determined. Zero products were in the fitted inputs (a
+/// `+0` operand times either sign), but no `-0` operand was, so its sign is inferred. Whether a
+/// zero product's operand-exponent sum (a zero read at -14) counts toward `E` is unknown too: it
+/// would only show for a zero beside a large partner with a small accumulator, and no input
+/// measured so far is known to separate the two (in [`exact_inputs`] such a zero gives
+/// `-14 + 12 + 2 = 0`, under the `E` of 2 every nonzero product sets, and the harness's zero
+/// blocks come after the accumulator is already large). A pair of zero products that re-rounded
+/// the accumulator at its own exponent would land on the same value (a positive one truncates
+/// nothing; a negative one moves `2Q`, a quarter of its ulp), so "unchanged" is one of the rules
+/// the measurement cannot tell apart, not a measured fact.
+///
+/// Every term is a multiple of `Q` under `2^(E + 1) + 2Q`, so their sum has under 30 significant
+/// bits and is exact in f64; the one rounding is the cast to f32.
+fn coopmat_rdna3_step(acc: f32, pair: [(f16, f16); 2]) -> f32 {
+    let products = pair.map(|(x, w)| x.to_f32() * w.to_f32());
+    let Some(mut e) = pair
+        .iter()
+        .zip(products)
+        .filter(|&(_, p)| p != 0.0)
+        .map(|(&(x, w), _)| {
+            coopmat_rdna3_exponent(x) + coopmat_rdna3_exponent(w) + RDNA3_PRODUCT_HEADROOM
+        })
+        .max()
+    else {
+        return acc;
+    };
+    if acc != 0.0 {
+        e = e.max(exponent_of(acc));
+    }
+    let q = 2f64.powi(e - RDNA3_ALIGN_BITS);
+    let m = |v: f32| (f64::from(v).abs() / q).trunc() * q;
+    let mut sum = 0.0f64;
+    for p in products {
+        sum += if p > 0.0 {
+            m(p)
+        } else if p < 0.0 {
+            -(m(p) + q)
+        } else if p.is_sign_negative() {
+            -q
+        } else {
+            0.0
+        };
+    }
+    if acc > 0.0 {
+        sum += m(acc);
+    } else if acc < 0.0 {
+        sum += -m(acc) + 2.0 * q;
+    }
+    sum as f32
+}
+
+/// RDNA3's WMMA dot product of `x` and `w` (equal lengths, a multiple of `SPLIT_K_TILE_BK` when
+/// `splits > 1`), the floor of a coopmat tile on that unit. The operands are rounded to f16 first,
+/// as the unit reads them (a bf16 weight is converted to f16 before it). K is cut as the split-K
+/// tile cuts it (`kchunk` in `native_gemm_warp.comp`); each range runs [`coopmat_rdna3_step`] over
+/// its pairs from a zero accumulator, and the partials are added in f32 first to last, as
+/// `splitk_reduce.comp` adds its planes. `splits = 1` is a tile without split-K.
+fn coopmat_rdna3_dot(x: &[f32], w: &[f32], splits: usize) -> f32 {
+    assert_eq!(x.len(), w.len());
+    assert!(
+        x.len().is_multiple_of(2),
+        "the unit takes K in pairs; got {}",
+        x.len()
+    );
+    assert!(splits >= 1, "a dot product has at least one K range");
+    assert!(
+        splits == 1 || x.len().is_multiple_of(SPLIT_K_TILE_BK),
+        "the split-K tile takes K in multiples of {SPLIT_K_TILE_BK}; got {}",
+        x.len()
+    );
+    let chunk = (x.len() / splits).div_ceil(SPLIT_K_TILE_BK) * SPLIT_K_TILE_BK;
+    let partial = |x: &[f32], w: &[f32]| {
+        let (xp, wp) = (x.as_chunks::<2>().0, w.as_chunks::<2>().0);
+        xp.iter().zip(wp).fold(0.0f32, |acc, (x, w)| {
+            let pair = [0, 1].map(|i| (f16::from_f32(x[i]), f16::from_f32(w[i])));
+            coopmat_rdna3_step(acc, pair)
+        })
+    };
+    x.chunks(chunk)
+        .zip(w.chunks(chunk))
+        .fold(0.0f32, |total, (x, w)| total + partial(x, w))
+}
+
 /// The case's noise floor: the RMS ratio, against `want` and `mag`, of a host f32 sum in `order`
-/// over the operands `prec` rounds, each product rounded to f32 before it is added. The kernel's
-/// rounding is another draw from the same distribution, so the check allows it a multiple of it
-/// ([`bound::RMS_MULTIPLE`]).
+/// over the operands `prec` rounds ([`dot_in_order`]: each product rounded to f32 before it is
+/// added, or the coopmat unit's own accumulate). The kernel's rounding is another draw from the
+/// same distribution, so the check allows it a multiple of it ([`bound::RMS_MULTIPLE`]).
 fn host_floor(
     order: Order,
     prec: &Precision,
@@ -480,16 +656,13 @@ fn host_floor(
     let x: Vec<f32> = x.iter().map(|&v| emulate::round(ra, v)).collect();
     let w: Vec<f32> = w.iter().map(|&v| emulate::round(rw, v)).collect();
     let mut got = Vec::with_capacity(m * N);
-    let mut terms = vec![0.0f32; k];
     for r in 0..m {
         for o in 0..N {
-            for (t, (a, b)) in terms
-                .iter_mut()
-                .zip(x[r * k..(r + 1) * k].iter().zip(&w[o * k..(o + 1) * k]))
-            {
-                *t = a * b;
-            }
-            got.push(sum_in_order(order, &terms));
+            got.push(dot_in_order(
+                order,
+                &x[r * k..(r + 1) * k],
+                &w[o * k..(o + 1) * k],
+            ));
         }
     }
     Ok(bound::score(&got, want, mag, k, &|_| 0.0).rms_ratio)
@@ -568,6 +741,11 @@ struct Run {
     tags: Vec<DispatchTag>,
     /// Whether the device ran cooperative matrices for this run.
     coopmat: bool,
+    /// The device's coopmat unit, as far as a floor models it.
+    unit: CoopmatUnit,
+    /// The split-K count the device takes for the case's shape (`split_k_splits`).
+    splits: usize,
+    /// The device's name, architecture bucket and driver, for the report.
     device: String,
 }
 
@@ -610,41 +788,43 @@ fn run(case: &Case, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
         phase.inconsistent.is_empty(),
         "inconsistent dispatches: {phase}"
     );
+    let facts = &be.tuning_report().device;
     Some(Run {
         got,
         tags: be.precision_log().tags(),
         coopmat: be.caps().f16_coopmat(),
-        device: be.caps().name.clone(),
+        unit: CoopmatUnit::of(facts.arch),
+        splits: be.split_k_splits(m, k, N),
+        device: format!(
+            "{} ({}, {})",
+            facts.name,
+            facts.arch,
+            facts.driver.as_deref().unwrap_or("no driver id")
+        ),
     })
 }
 
 /// A run's output against the reference its tag's descriptor defines: the dispatch, the bound and
-/// the RMS against the case's floor, unjudged. `got` is the output to score, which a planted fault
-/// replaces.
+/// the RMS against the case's floor, unjudged, with the order the floor was taken in. `got` is the
+/// output to score, which a planted fault replaces.
 fn score_run(
     case: &Case,
     run: &Run,
     got: &[f32],
     inp: &Inputs,
     expect: &str,
-) -> Result<Score, String> {
+) -> Result<(Score, Order), String> {
     let (prec, row) = check_dispatch(&run.tags, expect)?;
     let (want, mag) = reference(&prec, &inp.x, &inp.w, (case.m, case.k))?;
-    let floor = host_floor(
-        order_of(expect),
-        &prec,
-        &inp.x,
-        &inp.w,
-        (case.m, case.k),
-        &want,
-        &mag,
-    )?;
-    Ok(bound::score(got, &want, &mag, case.k, &|v| slack(row, v)).with_floor(floor))
+    let order = order_of(expect, run.unit, run.splits);
+    let floor = host_floor(order, &prec, &inp.x, &inp.w, (case.m, case.k), &want, &mag)?;
+    let score = bound::score(got, &want, &mag, case.k, &|v| slack(row, v)).with_floor(floor);
+    Ok((score, order))
 }
 
 /// [`score_run`], and its verdict.
 fn judge(case: &Case, run: &Run, got: &[f32], inp: &Inputs, expect: &str) -> Result<Score, String> {
-    let score = score_run(case, run, got, inp, expect)?;
+    let (score, _) = score_run(case, run, got, inp, expect)?;
     score.verdict()?;
     Ok(score)
 }
@@ -684,10 +864,18 @@ fn run_family(id: &str) {
         };
         ran += 1;
         match score_run(&case, &r, &r.got, &inp, expect) {
-            Ok(score) => {
+            Ok((score, order)) => {
                 let verdict = score.verdict();
+                // A coopmat tile whose unit has no model is held to the sequential placeholder,
+                // which says nothing of that unit: the line says so rather than pass quietly.
+                let floor = match (id, r.unit) {
+                    ("float_gemm_coopmat", CoopmatUnit::Unmodelled) => {
+                        "Sequential placeholder, this coopmat unit is unmodelled".to_string()
+                    }
+                    _ => format!("{order:?}"),
+                };
                 say!(
-                    "{id} {:<28} {expect:<28} {} {score}",
+                    "{id} {:<28} {expect:<28} {} {score}; floor order {floor}",
                     case.label(),
                     if verdict.is_ok() { "PASS" } else { "FAIL" }
                 );
@@ -850,61 +1038,110 @@ fn exact_inputs(dtype: DType, m: usize, k: usize) -> Inputs {
     Inputs { x, w, w_bytes }
 }
 
-/// Run `case` on [`exact_inputs`], check it dispatched `expect`, and count the outputs that differ
-/// bit for bit from the host sum in `model`'s order, and the outputs where that sum is not the
-/// exact one (so the inputs did make the order matter), with the device's name. `None` where no
-/// device opens; `Some(Err(why))` where the case did not dispatch `expect` there.
+/// How a host order model compares with one GPU run, bit for bit.
+struct Disagreement {
+    /// Outputs where the model and the GPU differ.
+    differ: usize,
+    /// Outputs where the model's sum is not the exact one, so the inputs made the order matter.
+    rounded: usize,
+    /// Outputs compared.
+    n: usize,
+    /// The device's name, architecture bucket and driver, as [`Run::device`] has them.
+    device: String,
+    /// The device's coopmat unit, as [`Run::unit`] has it.
+    unit: CoopmatUnit,
+}
+
+/// Run `case` on [`exact_inputs`], check it dispatched `expect`, and compare its outputs with the
+/// host sum in the order `model` gives for the run. `None` where no device opens;
+/// `Some(Err(why))` where the case did not dispatch `expect` there.
 fn order_disagreements(
     case: Case,
     expect: &str,
-    model: Order,
-) -> Option<Result<(usize, usize, usize, String), String>> {
+    model: &dyn Fn(&Run) -> Order,
+) -> Option<Result<Disagreement, String>> {
     let inp = exact_inputs(case.dtype, case.m, case.k);
     let r = run(&case, &inp.x, &inp.w_bytes)?;
     if let Err(why) = check_dispatch(&r.tags, expect) {
         return Some(Err(why));
     }
+    let model = model(&r);
     let k = case.k;
     let (mut differ, mut rounded) = (0, 0);
     for row in 0..case.m {
         for o in 0..N {
-            let terms: Vec<f32> = (0..k)
-                .map(|i| inp.x[row * k + i] * inp.w[o * k + i])
-                .collect();
-            let exact: f64 = terms.iter().map(|&t| f64::from(t)).sum();
-            let host = sum_in_order(model, &terms);
+            let (x, w) = (&inp.x[row * k..(row + 1) * k], &inp.w[o * k..(o + 1) * k]);
+            let exact: f64 = x.iter().zip(w).map(|(&a, &b)| f64::from(a * b)).sum();
+            let host = dot_in_order(model, x, w);
             rounded += usize::from(f64::from(host) != exact);
             differ += usize::from(host.to_bits() != r.got[row * N + o].to_bits());
         }
     }
-    Some(Ok((differ, rounded, case.m * N, r.device)))
+    Some(Ok(Disagreement {
+        differ,
+        rounded,
+        n: case.m * N,
+        device: r.device,
+        unit: r.unit,
+    }))
 }
 
+/// The K lengths an order class is measured at, where its kernel takes both.
+const ORDER_KS: &[usize] = &[512, LONG_K];
+
 /// One kernel per reduction order class, with the case that dispatches it on any device that has
-/// it: `(class, stem, case)`.
-fn order_classes() -> [(&'static str, &'static str, Case); 5] {
+/// it and the K lengths it is measured at (a coopmat stem's own: another K routes to another
+/// tile): `(class, stem, case, ks)`.
+fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 8] {
     [
         (
             "sequential",
             "native_gemm_fma_f32",
             Case::new(DType::F32, 64, 512).without_coopmat(),
+            ORDER_KS,
         ),
         (
             "lane tree 64x1",
             "linear_f16",
             Case::new(DType::F16, 1, 512),
+            ORDER_KS,
         ),
         (
             "lane tree 64x4",
             "linear_f32r_v4",
             Case::new(DType::F32, 1, 512),
+            ORDER_KS,
         ),
         (
             "lane tree 64x4, split",
             "linear_f32_mo",
             Case::new(DType::F32, 1, 512).tuned(KQ_FMA),
+            ORDER_KS,
         ),
-        ("dot8", "native_bf16", Case::new(DType::Bf16, 1, 512)),
+        (
+            "dot8",
+            "native_bf16",
+            Case::new(DType::Bf16, 1, 512),
+            ORDER_KS,
+        ),
+        (
+            "coopmat rdna3",
+            "gemm_proj",
+            Case::new(DType::F16, 64, 512),
+            &[512],
+        ),
+        (
+            "coopmat rdna3",
+            "native_gemm_warp_bf16_n128",
+            Case::new(DType::Bf16, 64, 512),
+            ORDER_KS,
+        ),
+        (
+            "coopmat rdna3, split-K",
+            "native_gemm_warp_f16_sk",
+            Case::new(DType::F16, 64, LONG_K),
+            &[LONG_K],
+        ),
     ]
 }
 
@@ -921,6 +1158,10 @@ fn order_classes() -> [(&'static str, &'static str, Case); 5] {
 /// device's kernel adds in another order than the floor models, and the floor of that class is
 /// the thing to fix (a new `Order`), not the bound.
 ///
+/// The coopmat classes run RDNA3's WMMA model ([`Order::CoopmatRdna3`]) on whatever coopmat unit
+/// the device has, so on another unit they say whether that model carries over; a device without
+/// cooperative matrices dispatches another kernel and prints them as skipped.
+///
 /// What it asserts: the inputs made most sums round (so a match says something), and every class
 /// either ran or was printed as skipped with why.
 #[test]
@@ -928,11 +1169,12 @@ fn order_classes() -> [(&'static str, &'static str, Case); 5] {
 fn measure_reduction_orders() {
     let classes = order_classes();
     let (mut ran, mut skipped) = (0, 0);
-    for (class, expect, case) in classes {
-        for k in [512, LONG_K] {
+    for (class, expect, case, ks) in classes {
+        for &k in ks {
             let case = Case { k, ..case };
-            let model = order_of(expect);
-            match order_disagreements(case, expect, model) {
+            // The unit only steers the coopmat stems, whose model this measures everywhere.
+            let model = |r: &Run| order_of(expect, CoopmatUnit::Rdna3, r.splits);
+            match order_disagreements(case, expect, &model) {
                 None => {
                     skipped += 1;
                     say!("SKIPPED order {class} (`{expect}` k={k}): no Vulkan device");
@@ -941,7 +1183,13 @@ fn measure_reduction_orders() {
                     skipped += 1;
                     say!("SKIPPED order {class} (`{expect}` k={k}): {why}");
                 }
-                Some(Ok((differ, rounded, n, device))) => {
+                Some(Ok(Disagreement {
+                    differ,
+                    rounded,
+                    n,
+                    device,
+                    ..
+                })) => {
                     ran += 1;
                     let verdict = if differ == 0 {
                         "matches bit for bit".to_string()
@@ -959,9 +1207,10 @@ fn measure_reduction_orders() {
             }
         }
     }
+    let measured: usize = classes.iter().map(|c| c.3.len()).sum();
     assert_eq!(
         ran + skipped,
-        classes.len() * 2,
+        measured,
         "every class ran or was listed as skipped"
     );
 }
@@ -979,15 +1228,15 @@ const MIN_ORDER_DISAGREEMENT_PERCENT: usize = 80;
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
-    let Some(measured) = order_disagreements(
-        Case::new(DType::F16, 1, 512),
-        "linear_f16",
-        Order::Sequential,
-    ) else {
+    let Some(measured) = order_disagreements(Case::new(DType::F16, 1, 512), "linear_f16", &|_| {
+        Order::Sequential
+    }) else {
         say!("SKIPPED the wrong order model: no Vulkan device");
         return;
     };
-    let (differ, _, n, device) = match measured {
+    let Disagreement {
+        differ, n, device, ..
+    } = match measured {
         Ok(m) => m,
         Err(why) => {
             say!("SKIPPED the wrong order model: this device does not run `linear_f16` ({why})");
@@ -998,6 +1247,53 @@ fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
     assert!(
         differ * 100 >= n * MIN_ORDER_DISAGREEMENT_PERCENT,
         "{differ} of {n}"
+    );
+}
+
+/// The share of outputs, in percent, on which modelling `gemm_proj` as a plain f32 sum must
+/// disagree with an RDNA3 GPU: the host-side share of the same inputs is
+/// `plain_f32_and_the_rdna3_coopmat_accumulate_disagree_on_most_exact_inputs`.
+const MIN_COOPMAT_RNE_DISAGREEMENT_PERCENT: usize = 90;
+
+/// The planted round-to-nearest model: on a device whose coopmat unit is RDNA3's WMMA, `gemm_proj`
+/// modelled as a plain f32 sum (each product rounded, added in order to nearest even) disagrees
+/// with the GPU on most outputs of [`exact_inputs`], where [`Order::CoopmatRdna3`] matches. It
+/// shows the floor's model is the unit's, not an f32 accumulate that happens to land near it.
+/// Elsewhere it prints SKIPPED: another unit has no model to tell apart.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_planted_round_to_nearest_model_disagrees_with_the_rdna3_coopmat_unit() {
+    let Some(measured) = order_disagreements(Case::new(DType::F16, 64, 512), "gemm_proj", &|_| {
+        Order::Sequential
+    }) else {
+        say!("SKIPPED the planted round-to-nearest model: no Vulkan device");
+        return;
+    };
+    let d = match measured {
+        Ok(d) => d,
+        Err(why) => {
+            say!("SKIPPED the planted round-to-nearest model: this device does not run `gemm_proj` ({why})");
+            return;
+        }
+    };
+    if d.unit != CoopmatUnit::Rdna3 {
+        say!(
+            "SKIPPED the planted round-to-nearest model on {}: its coopmat unit is unmodelled",
+            d.device
+        );
+        return;
+    }
+    say!(
+        "gemm_proj modelled as a plain f32 sum on {}: {} of {} outputs differ",
+        d.device,
+        d.differ,
+        d.n
+    );
+    assert!(
+        d.differ * 100 >= d.n * MIN_COOPMAT_RNE_DISAGREEMENT_PERCENT,
+        "{} of {}",
+        d.differ,
+        d.n
     );
 }
 
@@ -1027,6 +1323,33 @@ fn the_sequential_and_lane_tree_sums_of_the_exact_inputs_disagree_on_most_output
     assert!(
         differ * 100 >= N * MIN_ORDER_DISAGREEMENT_PERCENT,
         "{differ} of {N}"
+    );
+}
+
+/// The margin of [`a_planted_round_to_nearest_model_disagrees_with_the_rdna3_coopmat_unit`], on
+/// the host: a plain f32 sum and RDNA3's WMMA accumulate of its inputs differ bit for bit on most
+/// outputs, so a GPU that accumulates as the unit does disagrees with the plain model on as many.
+#[test]
+fn plain_f32_and_the_rdna3_coopmat_accumulate_disagree_on_most_exact_inputs() {
+    let (m, k) = (64, 512);
+    let inp = exact_inputs(DType::F16, m, k);
+    let mut differ = 0;
+    for r in 0..m {
+        for o in 0..N {
+            let (x, w) = (&inp.x[r * k..(r + 1) * k], &inp.w[o * k..(o + 1) * k]);
+            let plain = dot_in_order(Order::Sequential, x, w);
+            let unit = dot_in_order(Order::CoopmatRdna3 { splits: 1 }, x, w);
+            differ += usize::from(plain.to_bits() != unit.to_bits());
+        }
+    }
+    say!(
+        "plain f32 and the RDNA3 coopmat accumulate differ on {differ} of {} outputs",
+        m * N
+    );
+    assert!(
+        differ * 100 >= m * N * MIN_COOPMAT_RNE_DISAGREEMENT_PERCENT,
+        "{differ} of {}",
+        m * N
     );
 }
 
@@ -1275,12 +1598,18 @@ fn an_f16_accumulation_fails_the_check_on_the_same_inputs() {
 }
 
 /// Every kernel a case expects has a reduction order, and the orders sum exactly where the sum is
-/// exact (small integers) and differ from one another where rounding shows.
+/// exact (small integers) and differ from one another where rounding shows. RDNA3's coopmat
+/// accumulate is held to the exact sum of non-negative integers only: it puts a fixed offset on
+/// each negative addend, so it sums signed ones inexactly by design, and its operands are f16, so
+/// the hard case's `1e7` is out of its range. How it differs from a plain f32 sum is
+/// `plain_f32_and_the_rdna3_coopmat_accumulate_disagree_on_most_exact_inputs`.
 #[test]
 fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
     for coopmat in [false, true] {
         for case in cases(coopmat) {
-            order_of(expected_stem(&case, coopmat));
+            for unit in [CoopmatUnit::Rdna3, CoopmatUnit::Unmodelled] {
+                order_of(expected_stem(&case, coopmat), unit, 1);
+            }
         }
     }
     let orders = [
@@ -1308,6 +1637,16 @@ fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
         for order in orders {
             assert_eq!(sum_in_order(order, &ints), exact, "{order:?} k={k}");
         }
+        let naturals: Vec<f32> = (0..k).map(|i| (i % 7) as f32).collect();
+        let ones = vec![1.0f32; k];
+        for splits in [1, 8] {
+            let order = Order::CoopmatRdna3 { splits };
+            assert_eq!(
+                dot_in_order(order, &naturals, &ones),
+                naturals.iter().sum::<f32>(),
+                "{order:?} k={k}"
+            );
+        }
         // A big term in the first lane and small ones after it: the orders round differently.
         let mut hard: Vec<f32> = (0..k).map(|i| 1.0 + (i % 13) as f32 * 1e-3).collect();
         hard[0] = 1.0e7;
@@ -1320,4 +1659,111 @@ fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
             "k={k}: every order summed the hard case alike"
         );
     }
+}
+
+/// RDNA3's WMMA accumulate on hand-worked pairs, each value derived from the rule in
+/// [`coopmat_rdna3_step`]'s doc. With `p0 = ±1` (exponent sum 0) and `p1 = ±1.5·2^-24` (sum
+/// -24), `E = 2` and `Q = 2^-24`, so `m(p1) = 2^-24`: a positive pair truncates `p1`, and each
+/// negative product lands one more `Q` down. Each case also says whether a plain f32 sum of the
+/// same products (in order, to nearest even) lands elsewhere, so the cases show which parts of the
+/// rule tell the unit from an f32 accumulate.
+#[test]
+fn the_rdna3_coopmat_accumulate_follows_its_rule_on_hand_worked_pairs() {
+    let u = 2f32.powi(-24);
+    let check = |x: &[f32], w: &[f32], want: f32, plain_differs: bool| {
+        let got = coopmat_rdna3_dot(x, w, 1);
+        assert_eq!(
+            got.to_bits(),
+            want.to_bits(),
+            "{x:?} · {w:?}: {got} != {want}"
+        );
+        let plain = dot_in_order(Order::Sequential, x, w);
+        assert_eq!(
+            plain.to_bits() != want.to_bits(),
+            plain_differs,
+            "{x:?} · {w:?}: the plain f32 sum is {plain}, the unit's {want}"
+        );
+    };
+    let p1 = (2f32.powi(-12), 1.5 * 2f32.powi(-12));
+    // (+, +): 1 + m(p1) = 1 + 2^-24, a tie that rounds to even, 1. (f32: 1 + 2^-23.)
+    check(&[1.0, p1.0], &[1.0, p1.1], 1.0, true);
+    // (+, -): 1 - (m(p1) + Q) = 1 - 2^-23, exact.
+    check(&[1.0, p1.0], &[1.0, -p1.1], 1.0 - 2.0 * u, false);
+    // (-, +): -(1 + Q) + m(p1) = -1, exact. (f32: -(1 - 2^-23).)
+    check(&[1.0, p1.0], &[-1.0, p1.1], -1.0, true);
+    // (-, -): -(1 + Q) - (m(p1) + Q) = -(1 + 3·2^-24), a tie that rounds to even, -(1 + 2^-22).
+    // (f32: -(1 + 1.5·2^-24) rounds to -(1 + 2^-23).)
+    check(&[1.0, p1.0], &[-1.0, -p1.1], -(1.0 + 4.0 * u), true);
+    // A negative zero product (+0 · -1) enters as -Q: 1 - 2^-24, exact. (f32: 1.)
+    check(&[1.0, 0.0], &[1.0, -1.0], 1.0 - u, true);
+    // A positive zero product enters as nothing.
+    check(&[1.0, 0.0], &[1.0, 1.0], 1.0, false);
+    // A negative accumulator. The first pair, -1.5 and +0: -(1.5 + 2^-24), a tie that rounds to
+    // even, -1.5. The second, p = 1.5·2^-25 (exponent sum -25) and +0: E = max(-23, exponent of
+    // -1.5 = 0) = 0, so Q = 2^-26 and m(p) = 3Q; the accumulator enters as -1.5 + 2Q, so the sum is
+    // -1.5 + 5·2^-26, which rounds up to -(1.5 - 2^-23). (f32, or a +Q offset: -1.5.)
+    check(
+        &[-1.5, 0.0, 2f32.powi(-12), 0.0],
+        &[1.0, 1.0, 1.5 * 2f32.powi(-13), 1.0],
+        -(1.5 - 2f32.powi(-23)),
+        true,
+    );
+    // A pair of zero products leaves the accumulator as it was, even a negative one.
+    check(&[-1.5, 0.0, 0.0, 0.0], &[1.0, 1.0, 1.0, -1.0], -1.5, false);
+    // A subnormal f16 operand is read at f16's least normal exponent; a normal one at its own.
+    assert_eq!(coopmat_rdna3_exponent(f16::from_bits(1)), -14);
+    assert_eq!(coopmat_rdna3_exponent(f16::MIN_POSITIVE), -14);
+    assert_eq!(coopmat_rdna3_exponent(f16::from_f32(-1.5)), 0);
+}
+
+/// The split-K form is each K range's accumulate from zero, the partials then added in f32 in
+/// order. Two splits of 128 are the two 64-long halves; two splits of 192 are 128 and 64, since a
+/// range is rounded up to the tile's K (`SPLIT_K_TILE_BK`), not 96 and 96.
+#[test]
+fn the_rdna3_coopmat_split_k_sums_its_ranges_partials_in_order() {
+    let inp = inputs(DType::F16, 1, 192, false);
+    let split_at = |x: &[f32], w: &[f32], at: usize| {
+        (coopmat_rdna3_dot(&x[..at], &w[..at], 1) + coopmat_rdna3_dot(&x[at..], &w[at..], 1))
+            .to_bits()
+    };
+    let (x, w) = (&inp.x[..128], &inp.w[..128]);
+    assert_eq!(coopmat_rdna3_dot(x, w, 2).to_bits(), split_at(x, w, 64));
+    assert_ne!(
+        coopmat_rdna3_dot(x, w, 1).to_bits(),
+        split_at(x, w, 64),
+        "one range accumulates otherwise than two, on these inputs"
+    );
+    let (x, w) = (&inp.x[..192], &inp.w[..192]);
+    assert_eq!(coopmat_rdna3_dot(x, w, 2).to_bits(), split_at(x, w, 128));
+    assert_ne!(
+        split_at(x, w, 128),
+        split_at(x, w, 96),
+        "a split at 96 sums otherwise, on these inputs"
+    );
+}
+
+/// [`SPLIT_K_TILE_BK`] is the `BK` the split-K stem is compiled with: its source preprocessed with
+/// the arguments `build.rs` builds it with, so the defines that pick the tile are the build's.
+#[test]
+fn the_split_k_tile_bk_is_the_built_kernels() {
+    const STEM: &str = "native_gemm_warp_f16_sk";
+    let args = crate::precision_table::BUILT_ARGS
+        .iter()
+        .find(|(s, _)| *s == STEM)
+        .unwrap_or_else(|| panic!("no built stem {STEM}"))
+        .1;
+    let text = crate::shader_scan::preprocess(args);
+    let code = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let decls: Vec<&str> = code
+        .match_indices("const uint BK =")
+        .map(|(at, decl)| {
+            let value = &code[at + decl.len()..];
+            value[..value.find(';').expect("a declaration ends")].trim()
+        })
+        .collect();
+    assert_eq!(
+        decls,
+        [format!("{SPLIT_K_TILE_BK}u")],
+        "`{STEM}` declares BK as {decls:?}"
+    );
 }

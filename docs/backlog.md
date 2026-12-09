@@ -2958,6 +2958,52 @@ way. Not investigated.
   Linears, fused gate/up and QKV) and `gpu-ub32`'s refusal; turbo KV stores were
   not held to their host quantizer.
 
+### B-XTX-COOPMAT-ACCUM-NOISE — the RX 7900 XTX's coopmat GEMMs accumulate 4 to 12 times noisier than f32 (2026-12-09)
+
+Plan 23 S5d's per-kernel harness (`kernel_precision.rs`, `float_gemm_coopmat`),
+on `Vulkan0` (RX 7900 XTX, RADV, Mesa 26.3.1), measured the f16-operand
+cooperative-matrix GEMMs against a host f32 sum of the same rounded products.
+The RMS error, in units of `u·Σ|t|`, over that floor:
+
+| Case                                      | Floor  | RMS     | RMS/floor | Signed mean |
+| ----------------------------------------- | ------ | ------- | --------- | ----------- |
+| `gemm_proj` F16 m=4 k=512                 | 2.6812 | 10.8188 | 4.04      | +0.210      |
+| `gemm_proj` F16 m=64 k=512                | 1.4184 | 5.7315  | 4.04      | −0.022      |
+| `gemm_proj` F16 m=130 k=512               | 1.4259 | 5.7151  | 4.01      | −0.039      |
+| `native_gemm_warp_f16_sk` F16 m=64 k=4096 | 1.4351 | 2.1415  | 1.49      | −0.010      |
+| `native_gemm_warp_bf16_n128` m=64 k=512   | 1.3857 | 5.9143  | 4.27      | −0.026      |
+| `native_gemm_warp_bf16_n128` m=130 k=512  | 1.3726 | 5.6773  | 4.14      | +0.003      |
+| `native_gemm_warp_bf16_n128` m=64 k=4096  | 1.4116 | 16.3961 | 11.61     | −0.186      |
+
+The floor here is the sequential placeholder; the f32 fma GEMM sits at 0.98 to
+1.00 of the same floor, and the f32 GEMVs at 0.97 to 1.09 of their own lane-tree
+floors. Every case stays far inside the worst-case bound (worst 0.053 of it).
+The mean is near zero except bf16 at k=4096, so it reads as extra noise in the
+unit's accumulate rather than a one-sided bias, with a possible bias in the long
+bf16 case. This is the unit behind the XTX's other tolerance misses today:
+native EXL3's prefill (fixed by routing it to the fma GEMM, `18d0cdb9`) and
+`B-TOL-QWEN3-UB32-XTX`. Owner's decision (2026-12-09): model the accumulate
+rounding in the emulation (plan 23 S5d2), not a wider bound. Not measured: the
+RX 9060 XT (RDNA4) and any non-AMD coopmat device.
+
+### B-S5D-LEFT — what plan 23 S5d leaves (2026-12-09)
+
+- The K-quant GEMM and the dequantizing GEMVs have no per-kernel case yet:
+  `KQ_FMA_BOUND` in `adapter.rs` (the in-crate `kq_fma_*` tests), the
+  `nc_kq_fma_*` tests in `nc_gemm_parity.rs`, the K-quant tests in
+  `kq_fma_gemv.rs`, and the `native_gemm_kq_` row keep their hand-set bounds.
+- Float GEMV variants no case reaches: `linear_res`, `linear_f16_noext`,
+  `linear_f32r`, `linear_f32r_mrow8`; and `matmul_*`, `gemm_coopmat_*` and
+  `gemm_warp`, which no recorder dispatch declares (`B-PRECISION-UNDECLARED`).
+- A case checks that exactly one dispatch carrying math has the expected stem,
+  but not that the output buffer it reads came from that dispatch; a
+  `prec: None` dispatch (a split-K reduce) is not tied to the output.
+- The `Dot8` order model (`DOT8_CHUNK_ORDER`, `adjacent_tree`) is RADV Mesa
+  26.3.1's measured order; `measure_reduction_orders` re-checks it on another
+  device, and has only run on the XTX and the Raphael iGPU.
+- The all-zero-block case (`Σ|t| = 0`) is never produced by the cases (the zero
+  blocks are 32 wide), so that path is untested.
+
 ### B-PRECISION-UNDECLARED — dispatches whose precision tag does not say what they compute (2026-12-09)
 
 Found building plan 23 S5a's kernel table (`precision_table.rs`) and confirmed

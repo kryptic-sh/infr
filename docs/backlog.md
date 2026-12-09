@@ -2743,6 +2743,17 @@ int8-activation kernel was found.
   attention paths over the mainline and turbo KV formats, MLA, and a real
   routed-expert model (none is in the gate's model list).
 
+### B-COOPMAT-F16-RTZ-NO-ENTRY — a cited backlog id with no entry (2026-12-09)
+
+Plan 23 (its gaps paragraph under S3) and `B-EMULATION-S3B-GAPS` both cite
+`B-COOPMAT-F16-RTZ` for the RX 7900 XTX's cooperative-matrix GEMMs pulling a
+negative activation times a zero weight one f32 step toward −∞, but no entry of
+that name exists in this file. `git log -S` finds no commit that ever added it,
+so it was never written. Owed: an entry with the measurement behind the claim
+(device, kernel, input, the observed step), or the two citations reworded to
+what is actually known. Plan 23 S5d's coopmat RMS check will measure it either
+way. Not investigated.
+
 ### B-EMULATION-S3B-GAPS — what plan 23 S3b's emulated reference leaves (2026-12-06)
 
 **Kind:** deferred work and coverage gaps of plan 23 S3b (`infr_cpu::emulation`,

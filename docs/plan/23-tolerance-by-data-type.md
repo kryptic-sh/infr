@@ -231,6 +231,77 @@ key gains the profile).
   codes and scales to equality. A device whose multiplies and adds round
   differently from the host's would break that, and those tests would say so.
 
+### S5, the per-op GPU gate, in sub-slices (planned 2026-12-09)
+
+**The table.** `crates/infr-vulkan/src/precision_table.rs`, test-only, is a
+second, independent statement of what each kernel computes in; production keeps
+declaring at the dispatch site (`Recorder::math`, `rounds`). A row is a family
+of build output stems (the names `built_kernel_names()` returns and
+`DispatchTag::kernel` carries): `Exact`, `Prefix` or a set. Each row has the
+kernel's compute unit (`Coopmat`, `Int8Coopmat`, `Fma`, `Dp4a`, `Scalar`, none),
+the set of `Precision` descriptors it may run under, the narrow stores it makes,
+and exactly one of a harness case or a reason (a reason that is a gap names its
+backlog id).
+
+**The per-kernel bound.** The GPU kernel runs on its own inputs, and the
+reference is f64 over the operands rounded as the dispatch tag's descriptor says
+(`infr_core::emulate`). An int8 case uploads the host quantizer's codes, so the
+GEMM is held apart from the quantizer, which `quant_emulation_parity` already
+holds to equality. Each output is held to `2·γ(k)·Σ|t_i|` (Higham's γ, the rule
+`quant_emulation_parity` uses, any summation order against any other), plus one
+ulp of the emulated value where the kernel stores narrow, plus the Vulkan spec's
+ulp for a transcendental. A second check, the RMS of the error in units of
+`u·Σ|t_i|`, must stay at or under 1, because the worst-case bound is loose by
+about √k and would not see a dropped rounding or a bias. Cases keep k at 512 or
+under, with one long case.
+
+**The source guards.** The shader scan classifies each stem's compute unit from
+its source and defines (cooperative-matrix calls, `dotPacked4x8`), and the row
+must agree. A row whose descriptor says f32 activations on a coopmat kernel
+fails. Each row stores the precision-bearing tokens of its stems (the narrow
+types, casts to them, `precise`, `exact_div`, literal tile widths), and a test
+recomputes them from the preprocessed source and fails with the diff. The tokens
+are stored as a list, not a hash, so a change reads as a diff and nothing in the
+repository is a digest.
+
+| #   | Sub-slice                                                                                                                                                                                                                                       | Needs                                | Verified by                                                                                                                              |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| S5a | The table's types and `precision_table.rs` with a reason on every stem; `every_built_kernel_has_a_row` over the built `.spv` stems, failing on an unmatched stem, a row matching nothing, and a row with both or neither of a case and a reason | CPU                                  | each of the three planted faults goes red; the stem count is asserted non-trivial                                                        |
+| S5b | The shader scan that derives each stem's compute unit, the rule tying it to the allowed descriptors, and the check of a dispatch tag against its row                                                                                            | CPU                                  | an f32 row on a coopmat stem fails; a coopmat shader whose row says `Fma` fails; a synthetic tag (coopmat kernel, f32 activations) fails |
+| S5c | The stored precision tokens per stem and the check that recomputes them                                                                                                                                                                         | CPU                                  | an edited copy of a shader (`float` to `float16_t` on the accumulator) fails with the token diff                                         |
+| S5d | The harness (`tests/kernel_precision.rs`), the bound and the RMS check; the float GEMM and GEMV families and the f16-operand coopmat tile. Replaces the mirrors in `kq_fma_gemv.rs`, `nc_gemm_parity.rs` and `KQ_FMA_BOUND`                     | GPU: RX 7900 XTX first (f16 coopmat) | an f16 store planted in a copy of an f32 kernel and a dropped K slice exceed the bound; every case asserts the dispatched stem           |
+| S5e | int8: mmq, i8cm, mmv, dp4a. Replaces the int8 parity mirrors                                                                                                                                                                                    | GPU                                  | a wrong activation scale and a swapped block order exceed the bound                                                                      |
+| S5f | Attention: decode partial and combine, flash, nc_fa, MLA. Replaces `host_attention` and `mla_ref`; the online-softmax rescale's bound is derived here                                                                                           | GPU                                  | a dropped f16 P rounding, a wrong KV tile and a missing Q scale exceed the bound                                                         |
+| S5g | Norms, activations, rope, softcap, argmax and plumbing, with the spec's ulp. Replaces `layernorm_ref`, `softmax_ref` and `logits_tail.rs`'s bound                                                                                               | GPU                                  | `rsqrt` replaced by `1/sqrt` in a copy exceeds the spec ulp                                                                              |
+| S5h | MoE routing and accumulate, EXL3 and the recurrent ops. Replaces `moe_ref` and the MoE width mirror                                                                                                                                             | GPU                                  | as above; no reason in the table is a gap without a backlog id                                                                           |
+| S5i | The router question (below) and its tests; S5 marked done                                                                                                                                                                                       | CPU and one GPU run                  | an int8-expert phase with an f32 router is not mixed; an f32 dense Linear in an int8 phase still is; a router declared int8 conflicts    |
+
+Every GPU sub-slice checks its families on the RX 7900 XTX (f16 coopmat), the
+Raphael iGPU (no coopmat, so the fma tier), and the Xe-LP and MX550 (the other
+two vendors, on the second machine). A coopmat case on a device without
+cooperative matrices skips with its reason printed and listed, never passes
+silently. A migrated test deletes its host reference and its bound in the same
+change; a test whose subject is not precision (a pager, bit identity, thread
+counts) keeps its own check.
+
+**The router question, recommended answer (decided in S5i).** The router is an
+f32 part by declaration: `mixed` is judged over the parts that carry the phase's
+activations (dense Linears and expert GEMMs), and a part is exempt only where
+its row marks it the router, its kernel allows only f32 activations with f32
+weights, and its `OpRole` is the router's. That keeps "mixing data types inside
+one phase is a defect" and puts the one deliberate exception in the table, not
+in a flag. The alternative, counting the router and naming it per model in the
+known-defects list, makes every routed model a permanent entry.
+
+**Known risks.** At large k, γ(k) nears half an f16 ulp, which is why the RMS
+check exists and why cases keep k small. The XTX's coopmat GEMMs pull a negative
+activation times a zero weight one f32 step toward −∞ (the bias under S3,
+above), so their RMS ratio may read above 1; the coopmat rows carry that as a
+measured, stated bias note rather than a looser constant for everyone. The flash
+kernels' online rescale is not a plain sum, so S5f derives its bound before
+using it. A refactor that renames a type alias moves many stems' tokens at once,
+which the diff message makes reviewable.
+
 ## Slices, in order
 
 | #   | Slice                                                                                                                                                                                                                                                                                                                                                                                                 | Verified by                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -239,7 +310,7 @@ key gains the profile).
 | S2  | Per-op precision descriptor in `infr_core::precision` (activation rounding, weight operand, accumulator, stores, attention inputs, KV format) and the op index in the dispatch tag. **Done.**                                                                                                                                                                                                         | a planted mis-tag goes red; the `untagged` lint covers the descriptor                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | S3  | CPU emulation per op in reference mode, in four slices (S3a to S3d, above): f16 / bf16 operands, the exact GPU int8 quantizer, f16 Q, KV rounding before quantizing, attention S/P; replaces the thread-local `ActSim`                                                                                                                                                                                | per slice, above                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | S4  | CPU proving ground in CI: CPU production int8 against the reference emulating it, on a synthetic quantized model. **Done** 2026-12-08: `Emulation::cpu_production_int8`, `ActSim::CPU_Q8` and `CPU_Q8_32`, and the tests from `production_int8_is_the_same_bits_at_every_thread_count_and_simd_tier` on in `crates/infr-llama/tests/cpu_emulation.rs`; figures in `docs/internals/cpu-activations.md` | Q4_K and Q6_K production from the emulated reference 4.9e-4 to 1.2e-3 against 3.0 to 1.9e3 from f32 (2.5e3 times or more), within a bound of 1.1e-2 to 1.6e-2 (a measured per-op figure times the Linear count); four different quantizers run in the reference mode as proxies for a production bug (not edits to production) are 4.4 to 10 from the emulation, over its bound by 265 to 630, and inside a stand-in for a table row by the gate's own logit deviation; production bit-identical over 4 thread counts and every host SIMD tier |
-| S5  | Per-op GPU gate: a kernel → descriptor table, each GPU kernel held near-ulp to its emulation on its own inputs, and a test that every kernel has a case; replaces the ad hoc host mirrors                                                                                                                                                                                                             | a kernel declared F32 that runs coopmat fails; a shader precision change without a descriptor change fails                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| S5  | Per-op GPU gate: a kernel → descriptor table, each GPU kernel held near-ulp to its emulation on its own inputs, and a test that every kernel has a case; replaces the ad hoc host mirrors (in nine sub-slices, S5a to S5i, above)                                                                                                                                                                     | a kernel declared F32 that runs coopmat fails; a shader precision change without a descriptor change fails                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | S6  | Offset report per model, prompt (short and 16K), phase and data type, written to a generated file with its inputs recorded, and checked against per-data-type budgets                                                                                                                                                                                                                                 | a test that the file matches its inputs; an offset over budget fails                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | S7  | Shadow whole-model gate: GPU against the emulated reference, bound = emulated noise floor × a fixed multiple, beside today's rows on every device; every failure filed as a ranked defect; it also gates YaRN's float runs, which are report-only until then (`docs/backlog.md`, B-YARN-REPORT-ONLY)                                                                                                  | runs on the RX 7900 XTX, the Raphael iGPU (both drivers), the RX 9060 XT, the Xe1 and the MX550                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | S8  | Known-defects list                                                                                                                                                                                                                                                                                                                                                                                    | its staleness test                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |

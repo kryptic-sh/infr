@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Meta {
     U32(u32),
+    /// A UINT64 — e.g. testing out-of-range values above `u32::MAX`.
+    U64(u64),
     /// An array of UINT32s — e.g. a per-layer `head_count_kv`.
     U32Arr(Vec<u32>),
     /// An INT32 — what `gguf-py`'s `add_int32` writes, e.g. `general.sampling.top_k`.
@@ -54,6 +56,10 @@ impl Meta {
             Meta::U32(v) => {
                 push_u32(b, 4);
                 push_u32(b, *v);
+            }
+            Meta::U64(v) => {
+                push_u32(b, 10);
+                push_u64(b, *v);
             }
             Meta::U32Arr(a) => {
                 push_u32(b, 9);

@@ -557,7 +557,7 @@ impl SeamModel {
         let g = Gguf::open(gguf_path).map_err(|e| anyhow!("open gguf: {e}"))?;
         let mut cfg = Config::from_gguf_with_rope(&g, &ecfg.rope)?;
         let tokenizer = crate::tokenizer::load_tokenizer(&g, tokenizer_path)?;
-        add_chat_eos(&mut cfg, &tokenizer, infr_core::WeightSource::metadata(&g));
+        add_chat_eos(&mut cfg, &tokenizer, infr_core::WeightSource::metadata(&g))?;
         // `token_embd.weight` is NOT dequantized here — see the field's doc. `Config::from_gguf`
         // above already read its shape, so a model missing the tensor still fails at load, not on
         // the lazy path below.
@@ -2810,6 +2810,7 @@ impl SeamModel {
     /// Qwen, … — answers coherently). Errors if the GGUF has no `tokenizer.chat_template` or it fails
     /// to render — infr only supports models that ship one (no fabricated-ChatML fallback).
     pub fn render_chat(&self, user: &str) -> Result<String> {
+        let _ = crate::meta_u32(&self.gguf, "tokenizer.ggml.bos_token_id")?;
         render_chat_user(&self.gguf, &self.tokenizer, self.cfg.eos, user, &self.ecfg)
             .ok_or_else(no_template_err)
     }
@@ -2819,6 +2820,7 @@ impl SeamModel {
     /// shared [`crate::chat::Chat`] can drive a history-based REPL. Same template + error contract as
     /// [`render_chat`](Self::render_chat), generalized past a single user turn.
     pub fn render_chat_messages(&self, messages: &[(&str, &str)]) -> Result<String> {
+        let _ = crate::meta_u32(&self.gguf, "tokenizer.ggml.bos_token_id")?;
         render_chat_jinja(
             &self.gguf,
             &self.tokenizer,
@@ -3796,8 +3798,8 @@ mod explicit_ctx_q8_tests {
 mod bench_placement_tests {
     use super::*;
 
-    fn tiny_llama_gguf(tag: &str) -> infr_testkit::gguf::TempGguf {
-        use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+    fn tiny_llama_model() -> infr_testkit::gguf::SyntheticModel {
+        use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
         const NE: usize = 64;
         const NFF: usize = 128;
         const N_HEAD: usize = 2;
@@ -3864,7 +3866,11 @@ mod bench_placement_tests {
             TensorSpec::new("blk.0.ffn_up.weight", vec![NE, NFF], Fill::Rand(0.2)),
             TensorSpec::new("blk.0.ffn_down.weight", vec![NFF, NE], Fill::Rand(0.1)),
         ];
-        TempGguf::write(tag, &SyntheticModel { meta, tensors })
+        SyntheticModel { meta, tensors }
+    }
+
+    fn tiny_llama_gguf(tag: &str) -> infr_testkit::gguf::TempGguf {
+        infr_testkit::gguf::TempGguf::write(tag, &tiny_llama_model())
     }
 
     /// B-BENCH-BANNER-KV-TYPE: `BenchPlacement` must report the K and V cache formats the session
@@ -3939,5 +3945,57 @@ mod bench_placement_tests {
             (place_reclamped.kv_k, place_reclamped.kv_v),
             (DType::Q8_0, DType::Q8_0)
         );
+    }
+
+    /// `SeamModel::render_chat` and `render_chat_messages` refuse a mistyped or overflowing
+    /// `tokenizer.ggml.bos_token_id` naming the key instead of silently dropping or wrapping it.
+    #[test]
+    fn seam_render_chat_refuses_bad_bos_token_id() {
+        use infr_testkit::gguf::{Meta, TempGguf};
+        let ecfg = std::sync::Arc::new(crate::EngineConfig::default());
+        let write_with_bos = |tag: &str, bos: Meta| {
+            let mut m = tiny_llama_model();
+            m.meta.push((
+                "tokenizer.chat_template".into(),
+                Meta::Str("{{ bos_token }}{{ messages[0].content }}".into()),
+            ));
+            m.meta.push(("tokenizer.ggml.bos_token_id".into(), bos));
+            TempGguf::write(tag, &m)
+        };
+
+        let ok_gguf = write_with_bos("seam-bos-ok", Meta::U32(1));
+        let ok = SeamModel::load_with(ok_gguf.path(), None, ecfg.clone()).expect("load seam model");
+        assert_eq!(ok.render_chat("hi").unwrap(), "\"hi");
+        assert_eq!(ok.render_chat_messages(&[("user", "hi")]).unwrap(), "\"hi");
+
+        let over = u64::from(u32::MAX) + 1;
+        let over_gguf = write_with_bos("seam-bos-over", Meta::U64(over));
+        let over_m =
+            SeamModel::load_with(over_gguf.path(), None, ecfg.clone()).expect("load seam model");
+        for err in [
+            over_m.render_chat("hi").unwrap_err(),
+            over_m.render_chat_messages(&[("user", "hi")]).unwrap_err(),
+        ] {
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("tokenizer.ggml.bos_token_id")
+                    && msg.contains(&over.to_string())
+                    && msg.contains("u32::MAX"),
+                "{msg}"
+            );
+        }
+
+        let bad_gguf = write_with_bos("seam-bos-str", Meta::Str("0".into()));
+        let bad_m = SeamModel::load_with(bad_gguf.path(), None, ecfg).expect("load seam model");
+        for err in [
+            bad_m.render_chat("hi").unwrap_err(),
+            bad_m.render_chat_messages(&[("user", "hi")]).unwrap_err(),
+        ] {
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("tokenizer.ggml.bos_token_id") && msg.contains("not a non-negative"),
+                "{msg}"
+            );
+        }
     }
 }

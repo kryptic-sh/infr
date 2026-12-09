@@ -21,24 +21,56 @@ use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
 use tokenizers::pre_tokenizers::PreTokenizerWrapper;
 use tokenizers::{AddedToken, DecoderWrapper, SplitDelimiterBehavior, Tokenizer};
 
+/// Read `tokenizer.ggml.tokens` as a string list, rejecting a non-array value or any non-string
+/// entry instead of dropping or blanking mistyped pieces.
+fn parse_tokens(md: &Metadata) -> Result<Vec<String>> {
+    let toks = crate::md_arr(md, "tokenizer.ggml.tokens")?
+        .context("gguf missing tokenizer.ggml.tokens")?;
+    if u32::try_from(toks.len()).is_err() {
+        bail!(
+            "tokenizer.ggml.tokens has {} entries, exceeds u32::MAX ({})",
+            toks.len(),
+            u32::MAX
+        );
+    }
+    let mut out = Vec::with_capacity(toks.len());
+    for (i, t) in toks.iter().enumerate() {
+        let Some(s) = t.as_str() else {
+            bail!(
+                "tokenizer.ggml.tokens[{i}] is {}, not a string",
+                crate::meta_value_kind(t)
+            );
+        };
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
 /// The `tokenizer.ggml.merges` line grammar: each entry is `"left right"`, ONE space, and the
 /// right half may itself contain spaces (SPM pieces are `▁`-prefixed, but a byte-level BPE piece
-/// can be a literal space) — hence `splitn(2, ' ')`, not `split`. Entries that are not strings, or
-/// that have no space at all, are dropped rather than erroring: a merge we cannot read is one the
-/// BPE simply never applies, which degrades tokenization instead of refusing to load the model.
+/// can be a literal space) — hence `splitn(2, ' ')`, not `split`. Non-string entries fail as
+/// mistyped metadata; string entries that have no space at all are dropped rather than erroring: a
+/// merge line we cannot split is one the BPE simply never applies.
 ///
 /// Single-sources the grammar for both tokenizer families. `build_tokenizer` (gpt2 BPE) and
 /// `build_spm_tokenizer` (gemma4's explicit merges) each spelled this expression out; a fix to one
 /// copy — the `splitn` bound in particular — silently did not reach the other, and the two families
 /// would then disagree about what a merge line means while both claiming to read the same key.
-fn parse_merges(arr: &[MetaValue]) -> Vec<(String, String)> {
-    arr.iter()
-        .filter_map(|m| {
-            let s = m.as_str()?;
-            let mut it = s.splitn(2, ' ');
-            Some((it.next()?.to_string(), it.next()?.to_string()))
-        })
-        .collect()
+fn parse_merges(arr: &[MetaValue]) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, m) in arr.iter().enumerate() {
+        let Some(s) = m.as_str() else {
+            bail!(
+                "tokenizer.ggml.merges[{i}] is {}, not a string",
+                crate::meta_value_kind(m)
+            );
+        };
+        let mut it = s.splitn(2, ' ');
+        if let (Some(l), Some(r)) = (it.next(), it.next()) {
+            out.push((l.to_string(), r.to_string()));
+        }
+    }
+    Ok(out)
 }
 
 /// Register `tokenizer.ggml.token_type` 2 (UNKNOWN), 3 (CONTROL) and 4 (USER_DEFINED) tokens on
@@ -58,23 +90,20 @@ fn parse_merges(arr: &[MetaValue]) -> Vec<(String, String)> {
 /// [`build_tokenizer`] and [`build_spm_tokenizer`]. The two copies were already drifting in their
 /// comments about which type meant what, and any new token_type the GGUF spec grows would have had
 /// to be added twice — with the SPM family (which loads llama/gemma) the easy one to miss.
-fn register_token_types(md: &Metadata, toks: &[MetaValue], tok: &mut Tokenizer) {
-    let Some(types) = md
-        .get("tokenizer.ggml.token_type")
-        .and_then(MetaValue::as_arr)
-    else {
-        return;
+fn register_token_types(md: &Metadata, toks: &[String], tok: &mut Tokenizer) -> Result<()> {
+    let Some(types) = crate::md_u64_arr(md, "tokenizer.ggml.token_type")? else {
+        return Ok(());
     };
-    let strip = SpecialStrip::of(md);
+    let strip = SpecialStrip::of(md)?;
     let mut specials = Vec::new();
     let mut added = Vec::new();
     for (i, ty) in types.iter().enumerate() {
-        let Some(s) = toks.get(i).and_then(MetaValue::as_str) else {
+        let Some(s) = toks.get(i) else {
             continue;
         };
         let (lstrip, rstrip) = strip.around(s);
         let token = |special| {
-            AddedToken::from(s.to_string(), special)
+            AddedToken::from(s.clone(), special)
                 .lstrip(lstrip)
                 .rstrip(rstrip)
         };
@@ -93,6 +122,7 @@ fn register_token_types(md: &Metadata, toks: &[MetaValue], tok: &mut Tokenizer) 
     if !specials.is_empty() {
         tok.add_special_tokens(&specials);
     }
+    Ok(())
 }
 
 /// Which whitespace next to a special token is dropped when the token is split out of the input:
@@ -112,22 +142,26 @@ enum SpecialStrip {
 }
 
 impl SpecialStrip {
-    fn of(md: &Metadata) -> Self {
-        let name = md.str("general.name").unwrap_or("").to_lowercase();
-        let pre = md.str("tokenizer.ggml.pre").unwrap_or("");
-        let arch = md.str("general.architecture").unwrap_or("");
+    fn of(md: &Metadata) -> Result<Self> {
+        let name = crate::md_str(md, "general.name")?
+            .unwrap_or("")
+            .to_lowercase();
+        let pre = crate::md_str(md, "tokenizer.ggml.pre")?.unwrap_or("");
+        let arch = crate::md_str(md, "general.architecture")?.unwrap_or("");
         let any = |s: &str, subs: &[&str]| subs.iter().any(|sub| s.contains(sub));
-        if any(pre, &["jina-v2-de", "jina-v2-es", "jina-v2-code"])
-            || any(arch, &["nomic-bert-moe", "jina-bert-v3"])
-        {
-            Self::LeftOf("<mask>")
-        } else if any(&name, &["phi-3", "phi3"]) {
-            Self::RightExcept(&["<unk>", "<s>", "<|endoftext|>"])
-        } else if any(&name, &["modern-bert"]) {
-            Self::LeftOf("[MASK]")
-        } else {
-            Self::None
-        }
+        Ok(
+            if any(pre, &["jina-v2-de", "jina-v2-es", "jina-v2-code"])
+                || any(arch, &["nomic-bert-moe", "jina-bert-v3"])
+            {
+                Self::LeftOf("<mask>")
+            } else if any(&name, &["phi-3", "phi3"]) {
+                Self::RightExcept(&["<unk>", "<s>", "<|endoftext|>"])
+            } else if any(&name, &["modern-bert"]) {
+                Self::LeftOf("[MASK]")
+            } else {
+                Self::None
+            },
+        )
     }
 
     /// `(lstrip, rstrip)` for the special token `text`.
@@ -349,32 +383,28 @@ const BPE_PRE_TYPES: &[(&str, PreSplit, bool)] = &[
 /// [`build_tokenizer`] over the metadata alone, so a test can describe a vocabulary without
 /// writing a GGUF file.
 pub(crate) fn tokenizer_from_metadata(md: &Metadata) -> Result<Tokenizer> {
-    let model = md.str("tokenizer.ggml.model").unwrap_or("");
+    let model = crate::md_str(md, "tokenizer.ggml.model")?.unwrap_or("");
     match model {
         "gpt2" => {}
         // SentencePiece (llama/gemma3/gemma4): a byte-fallback BPE with a Metaspace (▁) word-boundary
         // scheme. gemma4 ships explicit merges; llama/gemma3 reconstruct them from the token scores.
-        "llama" | "gemma4" => return build_spm_tokenizer(md),
+        "llama" | "gemma4" => return build_spm_tokenizer(md, model),
         other => bail!(
             "can't derive a tokenizer from tokenizer.ggml.model={other:?} \
              (only gpt2 BPE, llama SPM or gemma4 SPM); pass a tokenizer.json sidecar instead"
         ),
     }
-    let toks = md
-        .get("tokenizer.ggml.tokens")
-        .and_then(MetaValue::as_arr)
-        .context("gguf missing tokenizer.ggml.tokens")?;
-    let vocab: std::collections::HashMap<String, u32> = toks
+    let token_strs = parse_tokens(md)?;
+    let vocab: std::collections::HashMap<String, u32> = token_strs
         .iter()
         .enumerate()
-        .filter_map(|(i, t)| t.as_str().map(|s| (s.to_string(), i as u32)))
+        .map(|(i, s)| (s.clone(), i as u32))
         .collect();
     let merges = parse_merges(
-        md.get("tokenizer.ggml.merges")
-            .and_then(MetaValue::as_arr)
+        crate::md_arr(md, "tokenizer.ggml.merges")?
             .context("gguf missing tokenizer.ggml.merges")?,
-    );
-    let pre = md.str("tokenizer.ggml.pre").unwrap_or("default");
+    )?;
+    let pre = crate::md_str(md, "tokenizer.ggml.pre")?.unwrap_or("default");
     // llama.cpp refuses a pre-type it does not know, and splits its `default` with a regex list of
     // its own. Either way the GPT-2 regex is a guess that can give different ids from the
     // reference, so say so instead of tokenizing differently in silence.
@@ -395,10 +425,7 @@ pub(crate) fn tokenizer_from_metadata(md: &Metadata) -> Result<Tokenizer> {
         .build()
         .map_err(|e| anyhow!("build bpe: {e}"))?;
     let mut tok = Tokenizer::new(bpe);
-    let add_prefix = matches!(
-        md.get("tokenizer.ggml.add_space_prefix"),
-        Some(MetaValue::Bool(true))
-    );
+    let add_prefix = crate::md_bool(md, "tokenizer.ggml.add_space_prefix")?.unwrap_or(false);
     match split {
         PreSplit::Gpt2 => {
             tok.with_pre_tokenizer(Some(ByteLevel::new(add_prefix, true, true)));
@@ -411,7 +438,7 @@ pub(crate) fn tokenizer_from_metadata(md: &Metadata) -> Result<Tokenizer> {
     tok.with_decoder(Some(ByteLevelDecoder::default()));
     // Control (type 3, e.g. <|im_end|>) as SPECIAL, user-defined (type 4, e.g. <think>) as normal
     // added tokens — see [`register_token_types`].
-    register_token_types(md, toks, &mut tok);
+    register_token_types(md, &token_strs, &mut tok)?;
     Ok(tok)
 }
 
@@ -489,15 +516,8 @@ fn build_multi_split_seq(patterns: &[&str]) -> Result<PreSequence> {
 /// register through [`register_token_types`]. The Metaspace replacement (▁) maps spaces;
 /// `add_space_prefix` controls the leading dummy space.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn build_spm_tokenizer(md: &Metadata) -> Result<Tokenizer> {
-    let toks = md
-        .get("tokenizer.ggml.tokens")
-        .and_then(MetaValue::as_arr)
-        .context("gguf missing tokenizer.ggml.tokens")?;
-    let token_strs: Vec<String> = toks
-        .iter()
-        .map(|t| t.as_str().unwrap_or("").to_string())
-        .collect();
+fn build_spm_tokenizer(md: &Metadata, model: &str) -> Result<Tokenizer> {
+    let token_strs = parse_tokens(md)?;
     let vocab: std::collections::HashMap<String, u32> = token_strs
         .iter()
         .enumerate()
@@ -510,20 +530,28 @@ fn build_spm_tokenizer(md: &Metadata) -> Result<Tokenizer> {
     // split into two existing pieces is a candidate merge, globally ordered by the merged piece's
     // score (descending = earliest), ties broken by piece ids; greedy BPE over these reproduces SPM.
     let merges: Vec<(String, String)> =
-        if let Some(arr) = md.get("tokenizer.ggml.merges").and_then(MetaValue::as_arr) {
-            parse_merges(arr)
+        if let Some(arr) = crate::md_arr(md, "tokenizer.ggml.merges")? {
+            parse_merges(arr)?
         } else {
-            let scores = md
-                .get("tokenizer.ggml.scores")
-                .and_then(MetaValue::as_arr)
+            let scores_arr = crate::md_arr(md, "tokenizer.ggml.scores")?
                 .context("gguf needs tokenizer.ggml.merges or .scores for the SPM tokenizer")?;
+            let mut scores = Vec::with_capacity(scores_arr.len());
+            for (i, v) in scores_arr.iter().enumerate() {
+                let Some(x) = v.as_f64() else {
+                    bail!(
+                        "tokenizer.ggml.scores[{i}] is {}, not a number",
+                        crate::meta_value_kind(v)
+                    );
+                };
+                scores.push(x);
+            }
             // (score, id_l, id_r, l, r) per candidate — global sort by score desc, then (id_l, id_r).
             let mut cand: Vec<(f64, u32, u32, &str, &str)> = Vec::new();
             for (i, piece) in token_strs.iter().enumerate() {
                 if piece.len() < 2 {
                     continue;
                 }
-                let score = scores.get(i).and_then(MetaValue::as_f64).unwrap_or(0.0);
+                let score = scores.get(i).copied().unwrap_or(0.0);
                 for (b, _) in piece.char_indices().skip(1) {
                     let (l, r) = piece.split_at(b);
                     if let (Some(&il), Some(&ir)) = (vocab.get(l), vocab.get(r)) {
@@ -536,9 +564,7 @@ fn build_spm_tokenizer(md: &Metadata) -> Result<Tokenizer> {
                 .map(|(_, _, _, l, r)| (l.to_string(), r.to_string()))
                 .collect()
         };
-    let unk = md
-        .get("tokenizer.ggml.unknown_token_id")
-        .and_then(MetaValue::as_u64)
+    let unk = crate::md_u32(md, "tokenizer.ggml.unknown_token_id")?
         .and_then(|i| token_strs.get(i as usize).cloned())
         .unwrap_or_else(|| "<unk>".to_string());
     let bpe = BPE::builder()
@@ -556,18 +582,15 @@ fn build_spm_tokenizer(md: &Metadata) -> Result<Tokenizer> {
     // `add_space_prefix` follows `llama_vocab::impl::load`: an absent key means true for an SPM
     // vocab (`model == "llama"`, so Llama-2, Mistral v0.x, Phi-3) and false for gemma4, which
     // llama.cpp loads as BPE; gemma3/gemma4 GGUFs set it false explicitly.
-    let add_prefix = match md.get("tokenizer.ggml.add_space_prefix") {
-        Some(MetaValue::Bool(b)) => *b,
-        _ => md.str("tokenizer.ggml.model") == Some("llama"),
-    };
+    let add_prefix =
+        crate::md_bool(md, "tokenizer.ggml.add_space_prefix")?.unwrap_or(model == "llama");
     // `tokenizer.ggml.metaspace.prepend_scheme`, as `llama_vocab::impl::load` reads it. llama.cpp
     // refuses an unknown value; this warns and takes the path of an absent key.
-    let model = md.str("tokenizer.ggml.model");
-    let first = match md.str("tokenizer.ggml.metaspace.prepend_scheme") {
+    let first = match crate::md_str(md, "tokenizer.ggml.metaspace.prepend_scheme")? {
         Some("first") => true,
         Some("never") | None => false,
         Some("always") => {
-            if model == Some("gemma4") {
+            if model == "gemma4" {
                 tracing::warn!(
                     "tokenizer.ggml.metaspace.prepend_scheme = \"always\" splits gemma4 words at \
                      every ▁ in llama.cpp, which is not ported here; token ids may differ"
@@ -589,7 +612,7 @@ fn build_spm_tokenizer(md: &Metadata) -> Result<Tokenizer> {
         // starting with ▁, as llama.cpp does. The SPM arm (`llama`) still honours
         // `add_space_prefix`; the BPE arm (`gemma4`) prefixes whatever
         // `add_space_prefix` says.
-        let scheme = if add_prefix || model != Some("llama") {
+        let scheme = if add_prefix || model != "llama" {
             PrependScheme::First
         } else {
             PrependScheme::Never
@@ -624,7 +647,7 @@ fn build_spm_tokenizer(md: &Metadata) -> Result<Tokenizer> {
     ])));
     // CONTROL tokens (type 3, e.g. <bos>/<start_of_turn>/<end_of_turn>) encode atomically as
     // special; USER_DEFINED (type 4) as normal added tokens — see [`register_token_types`].
-    register_token_types(md, toks, &mut tok);
+    register_token_types(md, &token_strs, &mut tok)?;
     Ok(tok)
 }
 
@@ -1672,5 +1695,198 @@ mod tokenizer_tests {
         // template tokenizer: <|im_end|> matched as the special id; user tokenizer: NOT.
         assert!(tok.encode(s, false).unwrap().get_ids().contains(&im_end));
         assert!(!user.encode(s, false).unwrap().get_ids().contains(&im_end));
+    }
+
+    /// Wrong-typed or out-of-range `tokenizer.ggml.*` metadata keys fail loudly naming the key
+    /// instead of silently falling back to defaults or dropping elements.
+    #[test]
+    fn mistyped_tokenizer_metadata_is_refused() {
+        let gpt2_base = || {
+            vocab_md(
+                "gpt2",
+                &["a", "b", "ab"],
+                vec![("tokenizer.ggml.merges", str_arr(&["a b"]))],
+            )
+        };
+        let spm_base = || {
+            vocab_md(
+                "llama",
+                &["<unk>", "▁", "a", "▁a"],
+                vec![(
+                    "tokenizer.ggml.scores",
+                    MetaValue::Arr([0.0, -1.0, -1.0, -2.0].map(MetaValue::F64).to_vec()),
+                )],
+            )
+        };
+        tokenizer_from_metadata(&gpt2_base()).expect("gpt2 base builds");
+        tokenizer_from_metadata(&spm_base()).expect("spm base builds");
+
+        let expect_err = |mut md: Metadata, key: &str, val: MetaValue, want: &[&str]| {
+            md.kv.insert(key.into(), val);
+            let Err(err) = tokenizer_from_metadata(&md) else {
+                panic!("mistyped {key} must fail");
+            };
+            let msg = format!("{err:#}");
+            for needle in want {
+                assert!(
+                    msg.contains(needle),
+                    "error for {key} missing {needle:?}: {msg}"
+                );
+            }
+        };
+
+        // `tokenizer.ggml.model` wrong type.
+        expect_err(
+            gpt2_base(),
+            "tokenizer.ggml.model",
+            MetaValue::U64(1),
+            &["tokenizer.ggml.model", "not a string"],
+        );
+
+        // `tokenizer.ggml.tokens` non-array and non-string element (both gpt2 and SPM).
+        for base in [gpt2_base(), spm_base()] {
+            expect_err(
+                base.clone(),
+                "tokenizer.ggml.tokens",
+                MetaValue::Str("a".into()),
+                &["tokenizer.ggml.tokens", "not an array"],
+            );
+            expect_err(
+                base,
+                "tokenizer.ggml.tokens",
+                MetaValue::Arr(vec![MetaValue::Str("a".into()), MetaValue::U64(42)]),
+                &["tokenizer.ggml.tokens[1]", "not a string"],
+            );
+        }
+
+        // `tokenizer.ggml.merges` non-array and non-string element (both gpt2 and SPM).
+        for base in [gpt2_base(), spm_base()] {
+            expect_err(
+                base.clone(),
+                "tokenizer.ggml.merges",
+                MetaValue::Str("a b".into()),
+                &["tokenizer.ggml.merges", "not an array"],
+            );
+            expect_err(
+                base,
+                "tokenizer.ggml.merges",
+                MetaValue::Arr(vec![MetaValue::U64(1)]),
+                &["tokenizer.ggml.merges[0]", "not a string"],
+            );
+        }
+
+        // `tokenizer.ggml.scores` non-array and non-numeric element (SPM).
+        expect_err(
+            spm_base(),
+            "tokenizer.ggml.scores",
+            MetaValue::F64(-1.0),
+            &["tokenizer.ggml.scores", "not an array"],
+        );
+        expect_err(
+            spm_base(),
+            "tokenizer.ggml.scores",
+            MetaValue::Arr(vec![MetaValue::F64(0.0), MetaValue::Str("-1.0".into())]),
+            &["tokenizer.ggml.scores[1]", "not a number"],
+        );
+
+        // `tokenizer.ggml.add_space_prefix` wrong type (both gpt2 and SPM).
+        for base in [gpt2_base(), spm_base()] {
+            expect_err(
+                base,
+                "tokenizer.ggml.add_space_prefix",
+                MetaValue::U64(1),
+                &["tokenizer.ggml.add_space_prefix", "not a boolean"],
+            );
+        }
+
+        // `tokenizer.ggml.unknown_token_id` wrong type, negative, and > u32::MAX (SPM).
+        expect_err(
+            spm_base(),
+            "tokenizer.ggml.unknown_token_id",
+            MetaValue::Str("0".into()),
+            &["tokenizer.ggml.unknown_token_id", "not a non-negative"],
+        );
+        expect_err(
+            spm_base(),
+            "tokenizer.ggml.unknown_token_id",
+            MetaValue::I64(-1),
+            &["tokenizer.ggml.unknown_token_id", "negative"],
+        );
+        let over = u64::from(u32::MAX) + 1;
+        let over_s = over.to_string();
+        expect_err(
+            spm_base(),
+            "tokenizer.ggml.unknown_token_id",
+            MetaValue::U64(over),
+            &["tokenizer.ggml.unknown_token_id", &over_s, "u32::MAX"],
+        );
+        // Valid `unknown_token_id` still builds cleanly.
+        let mut ok_unk = spm_base();
+        ok_unk
+            .kv
+            .insert("tokenizer.ggml.unknown_token_id".into(), MetaValue::U64(0));
+        tokenizer_from_metadata(&ok_unk).expect("valid unknown_token_id builds");
+
+        // `tokenizer.ggml.token_type` non-array, non-integer element, negative element.
+        for base in [gpt2_base(), spm_base()] {
+            expect_err(
+                base.clone(),
+                "tokenizer.ggml.token_type",
+                MetaValue::U64(1),
+                &["tokenizer.ggml.token_type", "not an array"],
+            );
+            expect_err(
+                base.clone(),
+                "tokenizer.ggml.token_type",
+                MetaValue::Arr(vec![MetaValue::Str("3".into())]),
+                &["tokenizer.ggml.token_type[0]", "not a non-negative"],
+            );
+            expect_err(
+                base,
+                "tokenizer.ggml.token_type",
+                MetaValue::Arr(vec![MetaValue::I64(-1)]),
+                &["tokenizer.ggml.token_type[0]", "negative"],
+            );
+        }
+
+        // `tokenizer.ggml.pre`, `general.name`, and `general.architecture` wrong types
+        // (gpt2 direct `pre` read and SPM/gpt2 `SpecialStrip::of` when `token_type` is present).
+        expect_err(
+            gpt2_base(),
+            "tokenizer.ggml.pre",
+            MetaValue::U64(2),
+            &["tokenizer.ggml.pre", "not a string"],
+        );
+        let mut spm_typed = spm_base();
+        spm_typed.kv.insert(
+            "tokenizer.ggml.token_type".into(),
+            MetaValue::Arr(vec![MetaValue::U64(2), MetaValue::U64(1)]),
+        );
+        expect_err(
+            spm_typed.clone(),
+            "tokenizer.ggml.pre",
+            MetaValue::Bool(true),
+            &["tokenizer.ggml.pre", "not a string"],
+        );
+        expect_err(
+            spm_typed.clone(),
+            "general.name",
+            MetaValue::U64(3),
+            &["general.name", "not a string"],
+        );
+        expect_err(
+            spm_typed,
+            "general.architecture",
+            MetaValue::Bool(false),
+            &["general.architecture", "not a string"],
+        );
+
+        // `tokenizer.ggml.metaspace.prepend_scheme` wrong type (SPM).
+        expect_err(
+            spm_base(),
+            "tokenizer.ggml.metaspace.prepend_scheme",
+            MetaValue::Bool(true),
+            &["tokenizer.ggml.metaspace.prepend_scheme", "not a string"],
+        );
     }
 }

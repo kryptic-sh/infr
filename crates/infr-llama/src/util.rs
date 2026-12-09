@@ -454,12 +454,17 @@ const UNTYPED_EOG_TOKEN_TEXTS: &[&str] = &["<|im_end|>", "<|endoftext|>", "<|eot
 /// the GGUF `eos`: the GGUF's own `eot` / `eom` ids, and the [`EOG_TOKEN_TEXTS`] entries the
 /// vocabulary has as control tokens.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn add_chat_eos(cfg: &mut Config, tokenizer: &Tokenizer, md: &infr_core::Metadata) {
-    for id in eog_ids(tokenizer, md, cfg.vocab) {
+pub(crate) fn add_chat_eos(
+    cfg: &mut Config,
+    tokenizer: &Tokenizer,
+    md: &infr_core::Metadata,
+) -> Result<()> {
+    for id in eog_ids(tokenizer, md, cfg.vocab)? {
         if !cfg.eos_ids.contains(&id) {
             cfg.eos_ids.push(id);
         }
     }
+    Ok(())
 }
 
 /// The ids [`add_chat_eos`] adds, before de-duplication against the GGUF `eos`. `vocab` is the
@@ -480,10 +485,8 @@ pub(crate) fn add_chat_eos(cfg: &mut Config, tokenizer: &Tokenizer, md: &infr_co
 /// `<|calls|>` (o200k_harmony, solar-open), and `</s>` is not a stop in one that stops on
 /// `<|tool_response>` (gemma4). Unlike llama.cpp they only ever drop a text-list match, never an id
 /// the GGUF declares in its `eos` / `eot` / `eom` keys.
-fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) -> Vec<u32> {
-    let types = md
-        .get("tokenizer.ggml.token_type")
-        .and_then(infr_core::MetaValue::as_arr);
+fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) -> Result<Vec<u32>> {
+    let types = md_u64_arr(md, "tokenizer.ggml.token_type")?;
     let names = if types.is_some() {
         EOG_TOKEN_TEXTS
     } else {
@@ -510,11 +513,11 @@ fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) -> Vec
         .map(|&(_, id)| id)
         .collect();
     for key in ["tokenizer.ggml.eot_token_id", "tokenizer.ggml.eom_token_id"] {
-        if let Some(id) = md.u64(key).filter(|&id| (id as usize) < vocab) {
-            ids.push(id as u32);
+        if let Some(id) = md_u32(md, key)?.filter(|&id| (id as usize) < vocab) {
+            ids.push(id);
         }
     }
-    ids
+    Ok(ids)
 }
 
 /// Short human-readable kind name of a GGUF metadata value, for type-mismatch errors (never
@@ -531,8 +534,8 @@ pub(crate) fn meta_value_kind(v: &infr_core::MetaValue) -> &'static str {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_u64(g: &Gguf, key: &str) -> Result<Option<u64>> {
-    let Some(v) = g.metadata().get(key) else {
+pub(crate) fn md_u64(md: &infr_core::Metadata, key: &str) -> Result<Option<u64>> {
+    let Some(v) = md.get(key) else {
         return Ok(None);
     };
     match v {
@@ -549,6 +552,41 @@ pub(crate) fn meta_u64(g: &Gguf, key: &str) -> Result<Option<u64>> {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn meta_u64(g: &Gguf, key: &str) -> Result<Option<u64>> {
+    md_u64(g.metadata(), key)
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn md_u32(md: &infr_core::Metadata, key: &str) -> Result<Option<u32>> {
+    let Some(n) = md_u64(md, key)? else {
+        return Ok(None);
+    };
+    u32::try_from(n)
+        .map(Some)
+        .map_err(|_| anyhow!("{key} is {n}, exceeds u32::MAX ({})", u32::MAX))
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn meta_u32(g: &Gguf, key: &str) -> Result<Option<u32>> {
+    md_u32(g.metadata(), key)
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn md_u8(md: &infr_core::Metadata, key: &str) -> Result<Option<u8>> {
+    let Some(n) = md_u64(md, key)? else {
+        return Ok(None);
+    };
+    u8::try_from(n)
+        .map(Some)
+        .map_err(|_| anyhow!("{key} is {n}, exceeds u8::MAX ({})", u8::MAX))
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn meta_u8(g: &Gguf, key: &str) -> Result<Option<u8>> {
+    md_u8(g.metadata(), key)
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn meta_f64(g: &Gguf, key: &str) -> Result<Option<f64>> {
     let Some(v) = g.metadata().get(key) else {
         return Ok(None);
@@ -562,14 +600,73 @@ pub(crate) fn meta_f64(g: &Gguf, key: &str) -> Result<Option<f64>> {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_bool(g: &Gguf, key: &str) -> Result<Option<bool>> {
-    let Some(v) = g.metadata().get(key) else {
+pub(crate) fn md_bool(md: &infr_core::Metadata, key: &str) -> Result<Option<bool>> {
+    let Some(v) = md.get(key) else {
         return Ok(None);
     };
     match v {
         infr_core::MetaValue::Bool(b) => Ok(Some(*b)),
         other => anyhow::bail!("{key} is {}, not a boolean", meta_value_kind(other)),
     }
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn meta_bool(g: &Gguf, key: &str) -> Result<Option<bool>> {
+    md_bool(g.metadata(), key)
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn md_str<'a>(md: &'a infr_core::Metadata, key: &str) -> Result<Option<&'a str>> {
+    let Some(v) = md.get(key) else {
+        return Ok(None);
+    };
+    match v {
+        infr_core::MetaValue::Str(s) => Ok(Some(s.as_str())),
+        other => anyhow::bail!("{key} is {}, not a string", meta_value_kind(other)),
+    }
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn md_arr<'a>(
+    md: &'a infr_core::Metadata,
+    key: &str,
+) -> Result<Option<&'a [infr_core::MetaValue]>> {
+    let Some(v) = md.get(key) else {
+        return Ok(None);
+    };
+    match v {
+        infr_core::MetaValue::Arr(a) => Ok(Some(a.as_slice())),
+        other => anyhow::bail!("{key} is {}, not an array", meta_value_kind(other)),
+    }
+}
+
+/// Read `key` as an array of non-negative integers, validating every element so a mistyped array
+/// or negative entry fails with `key` (and index) rather than silently falling back. Returns
+/// `Ok(None)` when `key` is absent.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn md_u64_arr<'a>(
+    md: &'a infr_core::Metadata,
+    key: &str,
+) -> Result<Option<&'a [infr_core::MetaValue]>> {
+    let Some(arr) = md_arr(md, key)? else {
+        return Ok(None);
+    };
+    for (i, v) in arr.iter().enumerate() {
+        match v {
+            infr_core::MetaValue::U64(_) => {}
+            infr_core::MetaValue::I64(n) if *n >= 0 => {}
+            infr_core::MetaValue::I64(n) => {
+                anyhow::bail!("{key}[{i}] is negative ({n}), expected a non-negative integer");
+            }
+            other => {
+                anyhow::bail!(
+                    "{key}[{i}] is {}, not a non-negative integer",
+                    meta_value_kind(other)
+                );
+            }
+        }
+    }
+    Ok(Some(arr))
 }
 
 /// llama.cpp's `get_key_or_arr` for a per-layer float array: a numeric scalar broadcast to
@@ -647,7 +744,10 @@ mod eog_tests {
     fn eog_ids_follow_the_reference_rules() {
         // Gemma-3 / Phi-3 / Llama-3.1 terminators — none of them in the old three-name list.
         let tok = vocab(&["a", "<end_of_turn>", "<|end|>", "<|eom_id|>", "b"]);
-        assert_eq!(sorted(eog_ids(&tok, &typed(5, &[1, 2, 3]), 5)), [1, 2, 3]);
+        assert_eq!(
+            sorted(eog_ids(&tok, &typed(5, &[1, 2, 3]), 5).unwrap()),
+            [1, 2, 3]
+        );
 
         // `eot` / `eom` keys name ids whatever their type; one past the MODEL's vocabulary is
         // ignored even when the tokenizer has a token there.
@@ -657,23 +757,26 @@ mod eog_tests {
             .insert("tokenizer.ggml.eot_token_id".into(), MetaValue::U64(2));
         md.kv
             .insert("tokenizer.ggml.eom_token_id".into(), MetaValue::U64(3));
-        assert_eq!(sorted(eog_ids(&tok, &md, 5)), [2, 3]);
+        assert_eq!(sorted(eog_ids(&tok, &md, 5).unwrap()), [2, 3]);
         md.kv
             .insert("tokenizer.ggml.eom_token_id".into(), MetaValue::U64(4));
-        assert_eq!(eog_ids(&tok, &md, 4), [2]);
+        assert_eq!(eog_ids(&tok, &md, 4).unwrap(), [2]);
 
         // o200k_harmony: `<|end|>` closes a message, `<|return|>` / `<|call|>` end generation.
         let tok = vocab(&["<|end|>", "<|return|>", "<|call|>"]);
-        assert_eq!(sorted(eog_ids(&tok, &typed(3, &[0, 1, 2]), 3)), [1, 2]);
+        assert_eq!(
+            sorted(eog_ids(&tok, &typed(3, &[0, 1, 2]), 3).unwrap()),
+            [1, 2]
+        );
         // gemma4: `<|tool_response>` stops, `</s>` does not.
         let tok = vocab(&["</s>", "<|tool_response>", "<turn|>"]);
         let md = typed(3, &[0, 1, 2]);
-        assert_eq!(sorted(eog_ids(&tok, &md, 3)), [1, 2]);
+        assert_eq!(sorted(eog_ids(&tok, &md, 3).unwrap()), [1, 2]);
         // …but an exception never drops an id the GGUF declares.
         let mut md = md;
         md.kv
             .insert("tokenizer.ggml.eot_token_id".into(), MetaValue::U64(0));
-        assert_eq!(sorted(eog_ids(&tok, &md, 3)), [0, 1, 2]);
+        assert_eq!(sorted(eog_ids(&tok, &md, 3).unwrap()), [0, 1, 2]);
     }
 
     /// A text-list match stops generation only when the GGUF types it as a control token. Qwen's
@@ -682,11 +785,112 @@ mod eog_tests {
     #[test]
     fn a_normal_token_on_the_list_is_not_a_stop() {
         let tok = vocab(&["a", "</s>", "<|im_end|>"]);
-        assert_eq!(eog_ids(&tok, &typed(3, &[2]), 3), [2]);
+        assert_eq!(eog_ids(&tok, &typed(3, &[2]), 3).unwrap(), [2]);
         // No `token_type` at all: the stop names a file like that always had, nothing more.
-        assert_eq!(eog_ids(&tok, &Metadata::default(), 3), [2]);
+        assert_eq!(eog_ids(&tok, &Metadata::default(), 3).unwrap(), [2]);
         let tok = vocab(&["a", "<end_of_turn>"]);
-        assert!(eog_ids(&tok, &Metadata::default(), 2).is_empty());
+        assert!(eog_ids(&tok, &Metadata::default(), 2).unwrap().is_empty());
+    }
+
+    /// Wrong-typed or out-of-range EOG metadata keys (`token_type`, `eot_token_id`,
+    /// `eom_token_id`) return an error naming the key rather than silently falling back to the
+    /// untyped stop list or dropping the id.
+    #[test]
+    fn mistyped_or_overflowing_eog_metadata_is_refused() {
+        let tok = vocab(&["a", "<|im_end|>", "<end_of_turn>"]);
+
+        // `token_type` not an array.
+        let mut md = Metadata::default();
+        md.kv.insert(
+            "tokenizer.ggml.token_type".into(),
+            MetaValue::Str("control".into()),
+        );
+        let msg = eog_ids(&tok, &md, 3).unwrap_err().to_string();
+        assert!(
+            msg.contains("tokenizer.ggml.token_type") && msg.contains("not an array"),
+            "{msg}"
+        );
+
+        // `token_type` containing a non-integer element.
+        let mut md = Metadata::default();
+        md.kv.insert(
+            "tokenizer.ggml.token_type".into(),
+            MetaValue::Arr(vec![
+                MetaValue::U64(1),
+                MetaValue::Str("3".into()),
+                MetaValue::U64(3),
+            ]),
+        );
+        let msg = eog_ids(&tok, &md, 3).unwrap_err().to_string();
+        assert!(
+            msg.contains("tokenizer.ggml.token_type[1]") && msg.contains("not a non-negative"),
+            "{msg}"
+        );
+
+        // `token_type` containing a negative integer element.
+        let mut md = Metadata::default();
+        md.kv.insert(
+            "tokenizer.ggml.token_type".into(),
+            MetaValue::Arr(vec![MetaValue::I64(-1), MetaValue::U64(3)]),
+        );
+        let msg = eog_ids(&tok, &md, 3).unwrap_err().to_string();
+        assert!(
+            msg.contains("tokenizer.ggml.token_type[0]") && msg.contains("negative"),
+            "{msg}"
+        );
+
+        // `eot_token_id` and `eom_token_id`: wrong type, negative, and > u32::MAX.
+        for key in ["tokenizer.ggml.eot_token_id", "tokenizer.ggml.eom_token_id"] {
+            let mut md = Metadata::default();
+            md.kv.insert(key.into(), MetaValue::Str("1".into()));
+            let msg = eog_ids(&tok, &md, 3).unwrap_err().to_string();
+            assert!(msg.contains(key) && msg.contains("not a"), "{msg}");
+
+            let mut md = Metadata::default();
+            md.kv.insert(key.into(), MetaValue::I64(-2));
+            let msg = eog_ids(&tok, &md, 3).unwrap_err().to_string();
+            assert!(msg.contains(key) && msg.contains("negative"), "{msg}");
+
+            let over = u64::from(u32::MAX) + 1;
+            let mut md = Metadata::default();
+            md.kv.insert(key.into(), MetaValue::U64(over));
+            let msg = eog_ids(&tok, &md, 3).unwrap_err().to_string();
+            assert!(
+                msg.contains(key) && msg.contains(&over.to_string()) && msg.contains("u32::MAX"),
+                "{msg}"
+            );
+        }
+    }
+
+    /// `md_u32` and `md_u8` accept values up to their type's maximum and reject overflow with the
+    /// key name and offending value.
+    #[test]
+    fn narrowed_meta_integer_helpers_enforce_bounds() {
+        let mut md = Metadata::default();
+        assert_eq!(md_u32(&md, "k32").unwrap(), None);
+        assert_eq!(md_u8(&md, "k8").unwrap(), None);
+
+        md.kv
+            .insert("k32".into(), MetaValue::U64(u64::from(u32::MAX)));
+        assert_eq!(md_u32(&md, "k32").unwrap(), Some(u32::MAX));
+        let over32 = u64::from(u32::MAX) + 1;
+        md.kv.insert("k32".into(), MetaValue::U64(over32));
+        let msg = md_u32(&md, "k32").unwrap_err().to_string();
+        assert!(
+            msg.contains("k32") && msg.contains(&over32.to_string()) && msg.contains("u32::MAX"),
+            "{msg}"
+        );
+
+        md.kv
+            .insert("k8".into(), MetaValue::U64(u64::from(u8::MAX)));
+        assert_eq!(md_u8(&md, "k8").unwrap(), Some(u8::MAX));
+        let over8 = u64::from(u8::MAX) + 1;
+        md.kv.insert("k8".into(), MetaValue::U64(over8));
+        let msg = md_u8(&md, "k8").unwrap_err().to_string();
+        assert!(
+            msg.contains("k8") && msg.contains(&over8.to_string()) && msg.contains("u8::MAX"),
+            "{msg}"
+        );
     }
 }
 

@@ -351,6 +351,10 @@ pub struct OaiRenderer {
     /// Validated `tokenizer.ggml.bos_token_id`, if present in the GGUF. Checked at open time so
     /// [`Self::with_bos`] stays infallible and keeps its public signature.
     bos_id: Option<u32>,
+    /// Whether [`Self::with_bos`] prepends the BOS token, validated from
+    /// `tokenizer.ggml.add_bos_token` (or `tokenizer.ggml.model == "llama"` when absent) at open
+    /// time so mistyped metadata fails on open instead of silently defaulting.
+    add_bos: bool,
     /// Forced tool-call and `response_format` constraints, sharing one tokenizer environment
     /// across requests.
     tools: crate::grammar::ToolConstrainer,
@@ -377,8 +381,22 @@ impl OaiRenderer {
         let gguf = infr_gguf::Gguf::open(path).map_err(|e| anyhow::anyhow!("open gguf: {e}"))?;
         let tokenizer = crate::tokenizer::load_tokenizer(&gguf, tokenizer_path)?;
         // Raw metadata (NOT Config::from_gguf — that parser is dense-only and rejects qwen35).
-        let eos = crate::meta_u64(&gguf, "tokenizer.ggml.eos_token_id")?.unwrap_or(2) as u32;
-        let bos_id = crate::meta_u64(&gguf, "tokenizer.ggml.bos_token_id")?.map(|id| id as u32);
+        let eos = crate::meta_u32(&gguf, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);
+        let bos_id = crate::meta_u32(&gguf, "tokenizer.ggml.bos_token_id")?;
+        // A GGUF normally states this; without the key the fallback is "on" for SentencePiece
+        // (`llama`) and "off" for everything else, which leaves the prompt alone rather than
+        // prepending a token it may not know. That matches llama.cpp's `llama_vocab::load`
+        // defaults for `llama`, plain `gpt2` BPE (Qwen, SmolLM), `t5` and `rwkv`, but not for:
+        // `gpt2` with the `llama-bpe` pre-tokenizer group (Llama-3, Falcon3, LFM2, ...),
+        // `tekken` or `chameleon`, and `bert`, where llama.cpp adds a BOS and this does not; and
+        // the `gemma4` pre-tokenizer, where llama.cpp adds one even when the key says false.
+        let add_bos = match crate::meta_bool(&gguf, "tokenizer.ggml.add_bos_token")? {
+            Some(b) => b,
+            None => {
+                use infr_core::WeightSource;
+                crate::md_str(gguf.metadata(), "tokenizer.ggml.model")? == Some("llama")
+            }
+        };
         let byte_level = decodes_byte_level(&tokenizer);
         Ok(Self {
             gguf,
@@ -386,6 +404,7 @@ impl OaiRenderer {
             byte_level,
             eos,
             bos_id,
+            add_bos,
             tools: crate::grammar::ToolConstrainer::default(),
             ecfg,
         })
@@ -400,21 +419,8 @@ impl OaiRenderer {
     /// `prompt` with the model's BOS token in front when the GGUF asks for one and the prompt does
     /// not already start with it — for raw text completion, where no chat template supplies it.
     pub fn with_bos(&self, prompt: &str) -> String {
-        use infr_core::loader::MetaValue;
-        use infr_core::WeightSource;
-        let md = self.gguf.metadata();
-        // A GGUF normally states this; without the key the fallback is "on" for SentencePiece
-        // (`llama`) and "off" for everything else, which leaves the prompt alone rather than
-        // prepending a token it may not know. That matches llama.cpp's `llama_vocab::load`
-        // defaults for `llama`, plain `gpt2` BPE (Qwen, SmolLM), `t5` and `rwkv`, but not for:
-        // `gpt2` with the `llama-bpe` pre-tokenizer group (Llama-3, Falcon3, LFM2, ...),
-        // `tekken` or `chameleon`, and `bert`, where llama.cpp adds a BOS and this does not; and
-        // the `gemma4` pre-tokenizer, where llama.cpp adds one even when the key says false.
-        let add = match md.get("tokenizer.ggml.add_bos_token") {
-            Some(MetaValue::Bool(b)) => *b,
-            _ => md.str("tokenizer.ggml.model") == Some("llama"),
-        };
-        let bos = add
+        let bos = self
+            .add_bos
             .then_some(self.bos_id)
             .flatten()
             .and_then(|id| self.tokenizer.id_to_token(id));
@@ -982,7 +988,7 @@ mod tests {
             "oai-tok-bad-eos",
             &build(Meta::U32(0), Meta::Str("1".into())),
         );
-        let Err(err) = OaiRenderer::open_with_tokenizer(bad_eos.path(), None, ecfg) else {
+        let Err(err) = OaiRenderer::open_with_tokenizer(bad_eos.path(), None, ecfg.clone()) else {
             panic!("mistyped eos_token_id must be refused");
         };
         let msg = format!("{err:#}");
@@ -990,5 +996,84 @@ mod tests {
             msg.contains("tokenizer.ggml.eos_token_id") && msg.contains("not a"),
             "unexpected error for mistyped eos_token_id: {msg}"
         );
+
+        // Values above u32::MAX must be refused instead of silently wrapping.
+        let over = u64::from(u32::MAX) + 1;
+        let over_bos = TempGguf::write("oai-tok-over-bos", &build(Meta::U64(over), Meta::U32(1)));
+        let Err(err) = OaiRenderer::open_with_tokenizer(over_bos.path(), None, ecfg.clone()) else {
+            panic!("bos_token_id > u32::MAX must be refused");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.bos_token_id")
+                && msg.contains(&over.to_string())
+                && msg.contains("u32::MAX"),
+            "unexpected error for overflowing bos_token_id: {msg}"
+        );
+
+        let over_eos = TempGguf::write("oai-tok-over-eos", &build(Meta::U32(0), Meta::U64(over)));
+        let Err(err) = OaiRenderer::open_with_tokenizer(over_eos.path(), None, ecfg) else {
+            panic!("eos_token_id > u32::MAX must be refused");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.eos_token_id")
+                && msg.contains(&over.to_string())
+                && msg.contains("u32::MAX"),
+            "unexpected error for overflowing eos_token_id: {msg}"
+        );
+    }
+
+    /// `OaiRenderer::open_with_tokenizer` refuses a mistyped `tokenizer.ggml.add_bos_token`
+    /// naming the key, while an absent key keeps the `llama` => true / `gpt2` => false default.
+    #[test]
+    fn oai_renderer_refuses_mistyped_add_bos_token() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        let ecfg = std::sync::Arc::new(crate::EngineConfig::default());
+        let build = |model: &str, add_bos: Option<Meta>| {
+            let mut meta = vec![
+                ("tokenizer.ggml.model".into(), Meta::Str(model.into())),
+                (
+                    "tokenizer.ggml.tokens".into(),
+                    Meta::StrArr(vec!["<bos>".into(), "<eos>".into(), "hello".into()]),
+                ),
+                ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                ("tokenizer.ggml.bos_token_id".into(), Meta::U32(0)),
+                ("tokenizer.ggml.eos_token_id".into(), Meta::U32(1)),
+            ];
+            if let Some(v) = add_bos {
+                meta.push(("tokenizer.ggml.add_bos_token".into(), v));
+            }
+            SyntheticModel {
+                meta,
+                tensors: Vec::new(),
+            }
+        };
+
+        for (tag, bad) in [
+            ("oai-addbos-u32", Meta::U32(1)),
+            ("oai-addbos-str", Meta::Str("true".into())),
+        ] {
+            let tmp = TempGguf::write(tag, &build("gpt2", Some(bad)));
+            let Err(err) = OaiRenderer::open_with_tokenizer(tmp.path(), None, ecfg.clone()) else {
+                panic!("{tag}: mistyped add_bos_token must be refused");
+            };
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("tokenizer.ggml.add_bos_token") && msg.contains("not a boolean"),
+                "{tag}: unexpected error: {msg}"
+            );
+        }
+
+        // Absent `add_bos_token` defaults to false for gpt2 and true for llama.
+        let gpt2_default = TempGguf::write("oai-addbos-gpt2-def", &build("gpt2", None));
+        let r = OaiRenderer::open_with_tokenizer(gpt2_default.path(), None, ecfg.clone())
+            .expect("gpt2 without add_bos_token opens");
+        assert_eq!(r.with_bos("hello"), "hello");
+
+        let llama_default = TempGguf::write("oai-addbos-llama-def", &build("llama", None));
+        let r = OaiRenderer::open_with_tokenizer(llama_default.path(), None, ecfg)
+            .expect("llama without add_bos_token opens");
+        assert_eq!(r.with_bos("hello"), "<bos>hello");
     }
 }

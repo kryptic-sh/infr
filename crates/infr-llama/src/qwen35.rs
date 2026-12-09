@@ -122,7 +122,8 @@ pub fn render_chat_messages(
 ) -> Result<String> {
     let g = Gguf::open(path).map_err(|e| anyhow!("open gguf: {e}"))?;
     let tok = crate::build_tokenizer(&g)?;
-    let eos = crate::meta_u64(&g, "tokenizer.ggml.eos_token_id")?.unwrap_or(2) as u32;
+    let eos = crate::meta_u32(&g, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);
+    let _ = crate::meta_u32(&g, "tokenizer.ggml.bos_token_id")?;
     infr_chat::render_chat_jinja(&g, &tok, eos, messages, true, ecfg).ok_or_else(|| {
         anyhow!(
             "model GGUF has no usable chat template (no `tokenizer.chat_template`, or it failed to \
@@ -185,5 +186,81 @@ mod tests {
         assert_eq!(c.head_v_dim(), 128);
         let n_attn = (0..c.n_layer).filter(|&i| c.is_attn_layer(i)).count();
         assert_eq!(n_attn, 6, "expected 6 full-attention layers");
+    }
+
+    /// `render_chat_messages` refuses mistyped or overflowing `eos_token_id` and `bos_token_id`
+    /// naming the key and offending value/type instead of silently truncating or defaulting.
+    #[test]
+    fn render_chat_messages_refuses_overflowing_eos_token_id() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        let ecfg = crate::EngineConfig::default();
+        let build = |eos: Meta, bos: Option<Meta>| {
+            let mut meta = vec![
+                ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+                (
+                    "tokenizer.ggml.tokens".into(),
+                    Meta::StrArr(vec!["<bos>".into(), "<eos>".into(), "hi".into()]),
+                ),
+                ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                ("tokenizer.ggml.eos_token_id".into(), eos),
+                (
+                    "tokenizer.chat_template".into(),
+                    Meta::Str(
+                        "{{ bos_token }}{% for m in messages %}{{ m.role }}: {{ m.content }}{{ eos_token }}{% endfor %}"
+                            .into(),
+                    ),
+                ),
+            ];
+            if let Some(b) = bos {
+                meta.push(("tokenizer.ggml.bos_token_id".into(), b));
+            }
+            SyntheticModel {
+                meta,
+                tensors: Vec::new(),
+            }
+        };
+
+        let ok = TempGguf::write("qwen35-eos-ok", &build(Meta::U32(1), Some(Meta::U32(0))));
+        let rendered = render_chat_messages(ok.path(), &[("user", "hi")], &ecfg)
+            .expect("valid eos/bos ids render");
+        assert_eq!(rendered, "<bos>user: hi<eos>");
+
+        let over = u64::from(u32::MAX) + 1;
+        let bad_eos = TempGguf::write("qwen35-eos-over", &build(Meta::U64(over), None));
+        let err = render_chat_messages(bad_eos.path(), &[("user", "hi")], &ecfg)
+            .expect_err("eos_token_id > u32::MAX must be refused");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.eos_token_id")
+                && msg.contains(&over.to_string())
+                && msg.contains("u32::MAX"),
+            "unexpected error: {msg}"
+        );
+
+        let bad_bos_over = TempGguf::write(
+            "qwen35-bos-over",
+            &build(Meta::U32(1), Some(Meta::U64(over))),
+        );
+        let err = render_chat_messages(bad_bos_over.path(), &[("user", "hi")], &ecfg)
+            .expect_err("bos_token_id > u32::MAX must be refused");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.bos_token_id")
+                && msg.contains(&over.to_string())
+                && msg.contains("u32::MAX"),
+            "unexpected error: {msg}"
+        );
+
+        let bad_bos_str = TempGguf::write(
+            "qwen35-bos-str",
+            &build(Meta::U32(1), Some(Meta::Str("0".into()))),
+        );
+        let err = render_chat_messages(bad_bos_str.path(), &[("user", "hi")], &ecfg)
+            .expect_err("mistyped bos_token_id must be refused");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.bos_token_id") && msg.contains("not a non-negative"),
+            "unexpected error: {msg}"
+        );
     }
 }

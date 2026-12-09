@@ -1,6 +1,9 @@
 //! Model hyper-parameters parsed from GGUF metadata. Mechanically split out of `lib.rs`.
 use crate::yarn::{yarn_freq_divisors, Yarn, YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR};
-use crate::{meta_bool, meta_f32_per_layer, meta_f64, meta_u64, meta_value_kind, MoeConfig};
+use crate::{
+    md_arr, meta_bool, meta_f32_per_layer, meta_f64, meta_u32, meta_u64, meta_u8, meta_value_kind,
+    MoeConfig,
+};
 use anyhow::{bail, Context, Result};
 use infr_core::config::RopeCfg;
 use infr_core::loader::MetaValue;
@@ -1231,7 +1234,7 @@ impl Config {
             // softmax — defaulting it would silently re-route.
             let gf = if deepseek32 || deepseek4 {
                 let key = mk("expert_gating_func");
-                let gf = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))? as u8;
+                let gf = meta_u8(g, &key)?.with_context(|| format!("{key} missing"))?;
                 // An explicit 0 is "no gating function": the reference keeps it, and
                 // `build_moe_ffn` (`llama-graph.cpp`) aborts on it at the first MoE layer, so
                 // llama.cpp cannot run the file. (deepseek4 refuses every value but
@@ -1241,7 +1244,7 @@ impl Config {
                 }
                 gf
             } else {
-                meta_u64(g, &mk("expert_gating_func"))?.unwrap_or(0) as u8
+                meta_u8(g, &mk("expert_gating_func"))?.unwrap_or(0)
             };
             let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
             // `yarn_log_multiplier` is the input to deepseek2's MLA score mscale. V4's three
@@ -1407,12 +1410,12 @@ impl Config {
             (0, 0)
         };
         let n_expert_groups = if deepseek2 {
-            meta_u64(g, &mk("expert_group_count"))?.unwrap_or(0) as usize
+            meta_u32(g, &mk("expert_group_count"))?.unwrap_or(0)
         } else {
             0
         };
         let n_expert_groups_used = if deepseek2 {
-            meta_u64(g, &mk("expert_group_used_count"))?.unwrap_or(0) as usize
+            meta_u32(g, &mk("expert_group_used_count"))?.unwrap_or(0)
         } else {
             0
         };
@@ -1769,10 +1772,7 @@ impl Config {
                     || -> Result<bool> {
                         let n_vocab = match meta_u64(g, &mk("vocab_size"))? {
                             Some(v) => Some(v),
-                            None => g
-                                .metadata()
-                                .get("tokenizer.ggml.tokens")
-                                .and_then(MetaValue::as_arr)
+                            None => md_arr(g.metadata(), "tokenizer.ggml.tokens")?
                                 .map(|tokens| tokens.len() as u64),
                         };
                         Ok(GLM47_LITE_N_LAYER.contains(&n_layer)
@@ -1825,8 +1825,8 @@ impl Config {
                 gating,
                 norm_w,
                 weight_before,
-                n_expert_groups: n_expert_groups as u32,
-                n_expert_groups_used: n_expert_groups_used as u32,
+                n_expert_groups,
+                n_expert_groups_used,
             })
         } else {
             None
@@ -2029,7 +2029,7 @@ impl Config {
         } else {
             n_layer
         };
-        let eos = meta_u64(g, "tokenizer.ggml.eos_token_id")?.unwrap_or(2) as u32;
+        let eos = meta_u32(g, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);
         // vocab = token_embd rows (GGUF shape `[n_embd, vocab]`) — read from the tensor header, no load.
         let vocab = g
             .tensors()
@@ -2191,7 +2191,7 @@ impl Config {
             0
         };
         let mask_token_id = if diffusion_gemma {
-            meta_u64(g, "tokenizer.ggml.mask_token_id")?.unwrap_or(4) as u32
+            meta_u32(g, "tokenizer.ggml.mask_token_id")?.unwrap_or(4)
         } else {
             0
         };
@@ -2339,8 +2339,8 @@ impl Config {
             head_k_mla,
             v_head_dim,
             expert_gating_func,
-            n_expert_groups,
-            n_expert_groups_used,
+            n_expert_groups: n_expert_groups as usize,
+            n_expert_groups_used: n_expert_groups_used as usize,
             rope_yarn_log_mul,
             rope_scaling_yarn,
             rope_scaling_factor,
@@ -6132,6 +6132,13 @@ mod tests {
             Meta::Str("154880".into()),
             "not a",
         );
+        check(
+            "mistyped-ds2-glm47-tokens",
+            ds2(),
+            "tokenizer.ggml.tokens",
+            Meta::Str("not-an-array".into()),
+            "not an array",
+        );
 
         // lfm3
         let lfm3 = || {
@@ -6170,6 +6177,111 @@ mod tests {
             "lfm3.attention.causal",
             Meta::U32(0),
             "not a",
+        );
+    }
+
+    /// Narrowing integer metadata (`eos_token_id`, `mask_token_id`, `expert_gating_func`,
+    /// `expert_group_count`, `expert_group_used_count`) rejects values above `u32::MAX` /
+    /// `u8::MAX` with an error naming the key and value instead of silently wrapping.
+    #[test]
+    fn narrowing_metadata_integers_refuse_overflow() {
+        let expect_err =
+            |tag: &str, mut model: SyntheticModel, key: &str, val: Meta, want: &[&str]| {
+                model.meta.retain(|(k, _)| k != key);
+                model.meta.push((key.to_string(), val));
+                let Err(err) = config_from_fixture(tag, &model) else {
+                    panic!("{tag}: overflowing {key} must be refused");
+                };
+                let msg = format!("{err:#}");
+                for needle in want {
+                    assert!(
+                        msg.contains(needle),
+                        "{tag}: error for {key} missing {needle:?}: {msg}"
+                    );
+                }
+            };
+
+        let over32 = u64::from(u32::MAX) + 1;
+        let over32_s = over32.to_string();
+
+        // `tokenizer.ggml.eos_token_id` > u32::MAX.
+        let qwen3 = arch_fixture(
+            "qwen3",
+            &[
+                ("block_count", 2),
+                ("embedding_length", 8),
+                ("attention.head_count", 2),
+                ("feed_forward_length", 16),
+            ],
+        );
+        expect_err(
+            "overflow-eos",
+            qwen3,
+            "tokenizer.ggml.eos_token_id",
+            Meta::U64(over32),
+            &["tokenizer.ggml.eos_token_id", &over32_s, "u32::MAX"],
+        );
+
+        // `tokenizer.ggml.mask_token_id` > u32::MAX on diffusion-gemma.
+        let dg = gemma4_kv_fixture("diffusion-gemma", Meta::U32Arr(vec![2, 1, 2, 1]));
+        expect_err(
+            "overflow-mask",
+            dg,
+            "tokenizer.ggml.mask_token_id",
+            Meta::U64(over32),
+            &["tokenizer.ggml.mask_token_id", &over32_s, "u32::MAX"],
+        );
+
+        // `deepseek2.expert_gating_func` > u8::MAX: 257 used to wrap to 1 (Softmax) and succeed,
+        // and 256 wrapped to 0 (absent).
+        let ds2 = || deepseek2_fixture(DEEPSEEK2_BASE_KEYS);
+        expect_err(
+            "overflow-ds2-gating-257",
+            ds2(),
+            "deepseek2.expert_gating_func",
+            Meta::U32(257),
+            &["deepseek2.expert_gating_func", "257", "u8::MAX"],
+        );
+        expect_err(
+            "overflow-ds2-gating-256",
+            ds2(),
+            "deepseek2.expert_gating_func",
+            Meta::U32(256),
+            &["deepseek2.expert_gating_func", "256", "u8::MAX"],
+        );
+
+        // `deepseek32.expert_gating_func` > u8::MAX (258 used to wrap to 2 = Sigmoid).
+        let mut ds32_keys = DEEPSEEK2_BASE_KEYS.to_vec();
+        ds32_keys.extend([
+            ("attention.q_lora_rank", 4),
+            ("attention.indexer.head_count", 2),
+            ("attention.indexer.key_length", 4),
+            ("attention.indexer.top_k", 2),
+            ("expert_gating_func", 2),
+        ]);
+        let ds32 = arch_fixture("deepseek32", &ds32_keys);
+        expect_err(
+            "overflow-ds32-gating-258",
+            ds32,
+            "deepseek32.expert_gating_func",
+            Meta::U32(258),
+            &["deepseek32.expert_gating_func", "258", "u8::MAX"],
+        );
+
+        // `deepseek2.expert_group_count` and `expert_group_used_count` > u32::MAX.
+        expect_err(
+            "overflow-ds2-groups",
+            ds2(),
+            "deepseek2.expert_group_count",
+            Meta::U64(over32),
+            &["deepseek2.expert_group_count", &over32_s, "u32::MAX"],
+        );
+        expect_err(
+            "overflow-ds2-groups-used",
+            ds2(),
+            "deepseek2.expert_group_used_count",
+            Meta::U64(over32),
+            &["deepseek2.expert_group_used_count", &over32_s, "u32::MAX"],
         );
     }
 }

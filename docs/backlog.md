@@ -17726,25 +17726,17 @@ Follow-up questions left open from the GGUF parser hardening slice:
   `Gguf::open` down the single-file path where llama.cpp throws; decide whether
   to enforce the expected integer type on `split.*` keys at parse or open time.
 
-### B-META-WRONG-TYPE-LEFTOVERS — remaining metadata wrong-type and array-length checks (2026-12-09)
+### B-META-WRONG-TYPE-LEFTOVERS — remaining metadata array-length and type checks (2026-12-09)
 
-Follow-up items left out of the `B-META-WRONG-TYPE-SILENT` fix slice:
+Remaining follow-up items from `B-META-WRONG-TYPE-SILENT` (tokenizer/chat/EOG
+wrong-type strictness and `u32`/`u8` narrowing overflow checks are fixed):
 
-- **Tokenizer & chat metadata:** tokenizer `scores`, `tokens`,
-  `add_space_prefix` and `unknown_token_id`, `chat/mod.rs`'s `add_bos_token`,
-  and the EOG types in `util.rs` still fall back silently on a wrong type
-  (`arch.rs` stays documented as deliberately lenient).
 - **Per-layer array length parity:** `llama.cpp` requires per-layer arrays to
   match `block_count` exactly, whereas `infr` takes a prefix of `swiglu_clamp_*`
   and `compress_ratios` and checks no length for `feed_forward_length`.
 - **Real `diffusion-gemma` `diffusion.eb_*` types:** verify on a real GGUF
   whether `diffusion.eb_*` keys are numeric or strings (if strings, parse them
   explicitly).
-- **Silent narrowing casts on `meta_u64` results:** pre-existing `u64 as u32`
-  casts on `bos_token_id` / `eos_token_id` / `mask_token_id` (in `chat/mod.rs`,
-  `config.rs`, and `qwen35.rs`) and `u64 as u8` on `expert_gating_func` (in
-  `config.rs`) wrap values above `u32::MAX` / `u8::MAX` instead of rejecting
-  them via `try_from`.
 
 ## Sampling review 2026-12-07
 

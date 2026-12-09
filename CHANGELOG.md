@@ -548,6 +548,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Mistyped tokenizer/EOG metadata and overflowing narrow metadata integers are
+  now refused by name.** Wrong-typed `tokenizer.ggml.*` keys (`model`, `tokens`,
+  `merges`, `scores`, `token_type`, `pre`, `add_space_prefix`,
+  `unknown_token_id`, `metaspace.prepend_scheme`), `general.name` and
+  `general.architecture` in tokenizer special-strip detection, `OaiRenderer`'s
+  `tokenizer.ggml.add_bos_token` (validated in `open_with_tokenizer`, keeping
+  `with_bos` infallible), `bos_token_id` in `SeamModel` / `qwen35` chat
+  rendering, and EOG stop metadata (`token_type`, `eot_token_id`,
+  `eom_token_id`) now return an error naming the key and offending type instead
+  of silently falling back to defaults or dropping elements. Narrowed metadata
+  reads (`bos_token_id`, `eos_token_id`, `mask_token_id`, `unknown_token_id`,
+  `eot_token_id`, `eom_token_id`, `expert_group_count`,
+  `expert_group_used_count`, and `expert_gating_func`) now use checked
+  `u32`/`u8` conversions and reject values above `u32::MAX` / `u8::MAX` instead
+  of wrapping silently, and `infr-chat`'s template renderer guards
+  `tokenizer.ggml.bos_token_id` with `u32::try_from` so out-of-range values
+  never wrap to token `0`.
+
 - **Chat output and tool-call parsing (`infr-chat`, `infr-llama::chat`,
   `infr-llama::grammar`, `infr-cli`).**
   - `parse_hermes_tool_calls` now accepts `"parameters"` when `"arguments"` is

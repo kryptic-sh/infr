@@ -535,7 +535,8 @@ fn render_core(
         .metadata()
         .get("tokenizer.ggml.bos_token_id")
         .and_then(MetaValue::as_u64)
-        .and_then(|id| tokenizer.id_to_token(id as u32))
+        .and_then(|id| u32::try_from(id).ok())
+        .and_then(|id| tokenizer.id_to_token(id))
         .unwrap_or_default();
     let eos_s = tokenizer.id_to_token(eos).unwrap_or_default();
     // Thinking is ON by default for every model whose template supports it — the key is simply
@@ -999,5 +1000,76 @@ mod template_tests {
             minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, "not a raise"),
         );
         assert_eq!(TemplateError::Render(unmarked).raised(), None);
+    }
+
+    /// A `tokenizer.ggml.bos_token_id` above `u32::MAX` (such as `u32::MAX as u64 + 1`) must not
+    /// silently truncate via `as u32` to token id `0` and inject token 0 as `bos_token`.
+    #[test]
+    fn overflowing_bos_token_id_does_not_wrap_to_token_zero() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use tokenizers::models::bpe::BPE;
+
+        struct TempFile(std::path::PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let write_gguf = |bos_id: u64| -> TempFile {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let mut b = Vec::new();
+            let push_str = |b: &mut Vec<u8>, s: &str| {
+                b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+                b.extend_from_slice(s.as_bytes());
+            };
+            b.extend_from_slice(&0x4655_4747u32.to_le_bytes()); // "GGUF"
+            b.extend_from_slice(&3u32.to_le_bytes()); // version 3
+            b.extend_from_slice(&0u64.to_le_bytes()); // n_tensors
+            b.extend_from_slice(&2u64.to_le_bytes()); // n_kv
+                                                      // KV 1: tokenizer.chat_template (STRING = 8)
+            push_str(&mut b, "tokenizer.chat_template");
+            b.extend_from_slice(&8u32.to_le_bytes());
+            push_str(&mut b, "{{ bos_token }}{{ messages[0].content }}");
+            // KV 2: tokenizer.ggml.bos_token_id (UINT64 = 10)
+            push_str(&mut b, "tokenizer.ggml.bos_token_id");
+            b.extend_from_slice(&10u32.to_le_bytes());
+            b.extend_from_slice(&bos_id.to_le_bytes());
+
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "infr-chat-bos-wrap-{}-{n}.gguf",
+                std::process::id()
+            ));
+            std::fs::write(&path, b).expect("write temp gguf");
+            TempFile(path)
+        };
+
+        let vocab = [("<bos>".to_string(), 0u32), ("hi".to_string(), 1u32)]
+            .into_iter()
+            .collect();
+        let tok = Tokenizer::new(
+            BPE::builder()
+                .vocab_and_merges(vocab, vec![])
+                .build()
+                .unwrap(),
+        );
+        let cfg = Config::default();
+
+        // Sanity check: id 0 resolves to `<bos>`.
+        let ok_file = write_gguf(0);
+        let ok_gguf = Gguf::open(&ok_file.0).expect("open valid gguf");
+        assert_eq!(
+            render_chat_jinja(&ok_gguf, &tok, 1, &[("user", "hi")], true, &cfg).as_deref(),
+            Some("<bos>hi")
+        );
+
+        // `u32::MAX as u64 + 1` wraps to 0 under `as u32`, which must NOT produce `<bos>`.
+        let over_file = write_gguf(u64::from(u32::MAX) + 1);
+        let over_gguf = Gguf::open(&over_file.0).expect("open overflowing gguf");
+        assert_eq!(
+            render_chat_jinja(&over_gguf, &tok, 1, &[("user", "hi")], true, &cfg).as_deref(),
+            Some("hi")
+        );
     }
 }

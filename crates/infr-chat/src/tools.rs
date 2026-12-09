@@ -201,21 +201,6 @@ fn remove_spans_traced<O: Trace>(
     out
 }
 
-/// `src` with every occurrence of `needle` removed, as `str::replace(needle, "")` does.
-fn remove_all<O: Trace>(src: Traced<O>, needle: &str) -> Traced<O> {
-    if !src.text.contains(needle) {
-        return src;
-    }
-    let mut out = Traced::<O>::default();
-    let mut from = 0;
-    for (at, _) in src.text.match_indices(needle) {
-        out.push_from(&src.text, &src.origin, from..at);
-        from = at + needle.len();
-    }
-    out.push_from(&src.text, &src.origin, from..src.text.len());
-    out
-}
-
 /// Where the bytes a parser keeps came from in its input. The parsers are written once, generic
 /// over this: [`Origins`] records it, for a caller that must tell which of the model's tokens
 /// survived into the content left around parsed calls; `()` records nothing, so a caller that
@@ -573,11 +558,24 @@ fn parse_value(s: &[u8], mut i: usize, depth: usize) -> Option<(Value, usize)> {
     }
 }
 
+/// Normalise a parsed tool-call arguments value into a JSON object, wrapping any non-object value
+/// (array, number, bare string) in `{"value": ...}` so every [`ToolCall::arguments`] is an object.
+fn ensure_object(val: Value) -> Value {
+    match val {
+        Value::Object(_) => val,
+        other => {
+            let mut m = serde_json::Map::new();
+            m.insert("value".to_owned(), other);
+            Value::Object(m)
+        }
+    }
+}
+
 /// Find all `<|tool_call>…<tool_call|>` blocks, parse them, and return:
-/// - `clean`: the input text with every block that parsed removed, and the channel markers. A
-///   block that does not parse (or has no closing marker) stays in `clean` verbatim, as in
-///   [`parse_hermes_tool_calls`]. Whitespace is kept, except that where a removed block had
-///   whitespace on both sides only one gap survives (see [`parse_hermes_tool_calls`]).
+/// - `clean`: the input text with every block that parsed removed. A block that does not parse (or
+///   has no closing marker) stays in `clean` verbatim, as in [`parse_hermes_tool_calls`].
+///   Whitespace is kept, except that where a removed block had whitespace on both sides only one
+///   gap survives (see [`parse_hermes_tool_calls`]).
 /// - the parsed [`ToolCall`] list.
 ///
 /// A `<|"|>`-delimited string argument is taken raw (see `parse_value`), and a block whose
@@ -625,14 +623,7 @@ fn parse_tool_calls_traced<O: Trace>(text: &str, origin: &O) -> (Traced<O>, Vec<
         let Some((val, _)) = parse_value(argstr.as_bytes(), 0, 0) else {
             continue;
         };
-        let arguments = match val {
-            Value::Object(_) => val,
-            other => {
-                let mut m = serde_json::Map::new();
-                m.insert("value".to_owned(), other);
-                Value::Object(m)
-            }
-        };
+        let arguments = ensure_object(val);
         calls.push(ToolCall {
             name,
             arguments,
@@ -641,12 +632,7 @@ fn parse_tool_calls_traced<O: Trace>(text: &str, origin: &O) -> (Traced<O>, Vec<
         spans.push((open_abs, close_abs));
     }
 
-    let clean = MARKERS
-        .iter()
-        .fold(remove_spans_traced(text, origin, spans), |out, m| {
-            remove_all(out, m)
-        });
-    (clean, calls)
+    (remove_spans_traced(text, origin, spans), calls)
 }
 
 // ---------------------------------------------------------------------------
@@ -660,8 +646,9 @@ pub(crate) const HERMES_CLOSE: &str = "</tool_call>";
 /// (the format Qwen3 and most OSS function-calling models emit, and what the GGUF chat templates
 /// render). Returns `(clean, calls)`: `clean` is the text with every block that parsed removed;
 /// `calls` the parsed invocations. The body is real JSON, so it's parsed with serde (no hand-rolled
-/// scanner); `arguments` is accepted as either an object or a JSON string and normalised to a
-/// `Value`.
+/// scanner); `arguments` (or `parameters` when `arguments` is absent) is accepted as either an
+/// object or an embedded JSON string and normalised to a JSON object (non-object values wrap in
+/// `{"value": ...}`, matching [`parse_tool_calls`]).
 ///
 /// A block that does not become a call stays in `clean` verbatim — one whose body parses as
 /// neither dialect, and an unterminated `<tool_call>` (the turn hit the token budget mid-call).
@@ -707,8 +694,8 @@ fn parse_hermes_tool_calls_traced<O: Trace>(
 }
 
 /// Parse one `<tool_call>` body into a [`ToolCall`]. Two body dialects exist in the wild:
-/// - Hermes/Qwen3 JSON: `{"name":..,"arguments":..}` (`arguments` tolerated as a nested object
-///   or an embedded JSON string);
+/// - Hermes/Qwen3 JSON: `{"name":..,"arguments":..}` (accepting `"parameters"` when `"arguments"`
+///   is absent; tolerated as a nested object or an embedded JSON string, normalised to an object);
 /// - the XML-parameter format Qwen3.5/3.6-class templates mandate (llama.cpp's "qwen3-coder"
 ///   handler): `<function=NAME><parameter=KEY>VALUE</parameter>…</function>` — the model follows
 ///   its template, so a JSON-only parser silently DROPPED these calls (empty serve replies with
@@ -716,11 +703,12 @@ fn parse_hermes_tool_calls_traced<O: Trace>(
 fn parse_hermes_body(body: &str, tools: &ToolSchemas) -> Option<ToolCall> {
     if let Ok(v) = serde_json::from_str::<Value>(body) {
         let name = v.get("name")?.as_str()?.to_owned();
-        let arguments = match v.get("arguments") {
+        let raw_args = match v.get("arguments").or_else(|| v.get("parameters")) {
             Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::String(s.clone())),
             Some(other) => other.clone(),
             None => Value::Object(serde_json::Map::new()),
         };
+        let arguments = ensure_object(raw_args);
         return Some(ToolCall {
             name,
             arguments,
@@ -859,7 +847,9 @@ pub(crate) fn parse_bare_json_call(text: &str, tools: &ToolSchemas) -> Option<To
     }
     let arguments = match v.get("parameters").or_else(|| v.get("arguments")) {
         Some(Value::Object(m)) => Value::Object(m.clone()),
-        Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::String(s.clone())),
+        Some(Value::String(s)) => {
+            ensure_object(serde_json::from_str(s).unwrap_or(Value::String(s.clone())))
+        }
         None => Value::Object(serde_json::Map::new()),
         Some(_) => return None,
     };
@@ -880,8 +870,8 @@ const THINK_OPEN: &str = "<think>";
 const THINK_CLOSE: &str = "</think>";
 
 /// Format-aware reasoning split: channel-marker output (E2B/gpt-oss `<|channel>thought…<channel|>`)
-/// goes through [`split_channels`], everything else through [`split_think`]. THE one entry point
-/// for "what part of this reply was reasoning" — history stripping and batch consumers use this.
+/// goes through [`split_channels`], everything else through [`split_think`]. Batch helper; live
+/// streaming (`infr run` display, `infr serve` deltas) and REPL history use [`crate::ChatStream`].
 pub fn split_reasoning(text: &str, thinking: bool) -> (String, String) {
     if MARKERS.iter().any(|m| text.contains(m)) {
         split_channels(text)
@@ -894,9 +884,9 @@ pub fn split_reasoning(text: &str, thinking: bool) -> (String, String) {
 /// emit — stripping EVERY reasoning span, not just the first (a constrained/looped turn can emit
 /// several). Handles the prefilled-`<think>` case where the open marker was added by the template
 /// (output then starts mid-reasoning and only the close marker appears) and an unterminated open
-/// (truncated turn — the tail is reasoning). No marker ⇒ all content, empty reasoning. This is
-/// THE reasoning grammar: `infr run`'s display, `infr serve`'s deltas and the chat history
-/// stripper all resolve reasoning-vs-content through this module.
+/// (truncated turn — the tail is reasoning). No marker ⇒ all content, empty reasoning. Batch
+/// `<think>` helper; live streaming (`infr run` display, `infr serve` deltas) and REPL history use
+/// [`crate::ChatStream`].
 ///
 /// `thinking` is whether thinking was on for the request, as for [`crate::ChatStream::new`]: off,
 /// only a `<think>` the text opens with (after whitespace) is reasoning, the one block up to its
@@ -1226,6 +1216,56 @@ mod tests {
     }
 
     #[test]
+    fn hermes_accepts_parameters_key() {
+        // Object form under `parameters`.
+        let text = r#"<tool_call>{"name":"get_weather","parameters":{"city":"Paris"}}</tool_call>"#;
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert_eq!(clean, "");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "get_weather");
+        assert_eq!(calls[0].arguments, json!({"city": "Paris"}));
+
+        // Stringified JSON form under `parameters`.
+        let text =
+            r#"<tool_call>{"name":"get_weather","parameters":"{\"city\":\"Paris\"}"}</tool_call>"#;
+        let (_, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].arguments, json!({"city": "Paris"}));
+
+        // When both keys are present, `arguments` wins.
+        let text = r#"<tool_call>{"name":"get_weather","arguments":{"city":"Lyon"},"parameters":{"city":"Paris"}}</tool_call>"#;
+        let (_, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].arguments, json!({"city": "Lyon"}));
+    }
+
+    #[test]
+    fn hermes_wraps_non_object_arguments_in_value_object() {
+        for (raw, want) in [
+            (
+                r#"<tool_call>{"name":"f","arguments":[1,2]}</tool_call>"#,
+                json!({"value": [1, 2]}),
+            ),
+            (
+                r#"<tool_call>{"name":"f","arguments":42}</tool_call>"#,
+                json!({"value": 42}),
+            ),
+            (
+                r#"<tool_call>{"name":"f","arguments":"raw text"}</tool_call>"#,
+                json!({"value": "raw text"}),
+            ),
+            (
+                r#"<tool_call>{"name":"f","parameters":[true]}</tool_call>"#,
+                json!({"value": [true]}),
+            ),
+        ] {
+            let (_, calls) = parse_hermes_tool_calls(raw, &no_tools());
+            assert_eq!(calls.len(), 1, "{raw}");
+            assert_eq!(calls[0].arguments, want, "{raw}");
+        }
+    }
+
+    #[test]
     fn hermes_multiple_calls_and_surrounding_text() {
         let text = "ok <tool_call>{\"name\":\"a\",\"arguments\":{}}</tool_call> then <tool_call>{\"name\":\"b\",\"arguments\":{\"x\":1}}</tool_call>";
         let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
@@ -1357,6 +1397,14 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "get_weather");
         assert_eq!(calls[0].arguments["city"], serde_json::json!("Paris"));
+
+        // Stringified non-object arguments wrap in `{"value": ...}`, keeping `arguments` an object.
+        let text = r#"{"name": "ls", "arguments": "[1,2]"}"#;
+        let (clean, calls) = parse_any_tool_calls(text, &declared());
+        assert!(clean.is_empty());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "ls");
+        assert_eq!(calls[0].arguments, json!({"value": [1, 2]}));
     }
 
     #[test]
@@ -1703,8 +1751,19 @@ mod tests {
         assert_eq!(calls[0].arguments, json!({"a,b}c": "v"}));
     }
 
+    /// Quoted channel markers beside a parsed call stay in `clean` verbatim (channel stripping
+    /// belongs to the channel-format splitter, not the tool-call parser).
+    #[test]
+    fn parse_tool_calls_keeps_quoted_channel_markers() {
+        let text = "<|tool_call>call:f{}<tool_call|> mentioning <|channel> and <channel|> here";
+        let (clean, calls) = parse_tool_calls(text);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(clean, " mentioning <|channel> and <channel|> here");
+    }
+
     /// The traced parse gives the same clean text as the plain one, and each kept byte's origin
-    /// in the reply: a gap the cut rewrote is the parser's own, and markers leave no trace.
+    /// in the reply: a gap the cut rewrote is the parser's own, and quoted channel markers survive
+    /// with their original byte offsets.
     #[test]
     fn traced_parse_maps_kept_bytes_to_the_reply() {
         let reply = "A <tool_call>{\"name\": \"f\"}</tool_call>\tB<|channel>C";
@@ -1714,10 +1773,11 @@ mod tests {
             (clean.text.clone(), calls),
             parse_any_tool_calls(reply, &declared())
         );
-        assert_eq!(clean.text, "A BC");
+        assert_eq!(clean.text, "A B<|channel>C");
         let b = reply.find('B').unwrap();
-        let c = reply.find('C').unwrap();
-        assert_eq!(clean.origin, [Some(0), None, Some(b), Some(c)]);
+        let mut expected = vec![Some(0), None];
+        expected.extend((b..reply.len()).map(Some));
+        assert_eq!(clean.origin, expected);
         for (i, o) in clean.origin.iter().enumerate() {
             if let Some(o) = o {
                 assert_eq!(clean.text.as_bytes()[i], reply.as_bytes()[*o]);

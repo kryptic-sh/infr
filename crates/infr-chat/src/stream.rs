@@ -313,31 +313,30 @@ impl ChatStream {
     /// Llama-3 bare-JSON call. Returns `None` when tools aren't allowed or no opener is present, so
     /// the content region runs to the buffer end. Matching `finish()`'s dialect set here is what
     /// stops non-Hermes calls from leaking as `Delta::Content` while also firing as `Delta::ToolCall`.
+    ///
+    /// When the region opens with `{` (after optional whitespace), openers inside that leading JSON
+    /// object are ignored — matching [`ThinkGate`], which gates the same leading object:
+    /// - while streaming, a still-open leading `{` (or a closed object that parses as a bare-JSON
+    ///   call) is held from `{` until it settles;
+    /// - once a leading object closes and is not a bare-JSON call (or on `final_flush`, is followed
+    ///   by trailing text so it cannot be a whole-region bare-JSON call), marked openers are
+    ///   searched only from after the object's closing `}`;
+    /// - on `final_flush`, a leading `{` that never closed is not a call and every byte after it
+    ///   lies inside that unclosed object, so no opener inside it starts a held stretch.
     fn tool_open_at(&mut self, cs: usize, final_flush: bool) -> Option<usize> {
-        self.tools.as_ref()?;
+        let tools = self.tools.as_ref()?;
         const TL: &str = "<tool_call>";
         const PIPE: &str = "<|tool_call>";
-        let hermes = self.cur_tool.find_from(&self.raw, TL, cs);
-        let pipe = self.cur_pipe.find_from(&self.raw, PIPE, cs);
-        let bare = self.bare_json_open(cs, final_flush);
-        [hermes, pipe, bare].into_iter().flatten().min()
-    }
-
-    /// Position of a bare-JSON (`{…}`) tool-call opener in the content region starting at `cs`, or
-    /// `None`. Scoped to the leading `{` of the region (skipping only whitespace) so ordinary prose
-    /// that merely *contains* a brace is never suppressed. During streaming a leading `{` is held
-    /// back until its first object closes ([`BareJson`]): one that is not a call streams as content
-    /// from then on, instead of the whole reply arriving as one chunk at `finish`. On the final
-    /// flush it's confirmed a real call via [`crate::tools::parse_bare_json_call`] so a leading
-    /// brace that isn't a call still streams as content instead of being dropped. A call must name
-    /// one of the declared tools, so a JSON answer with a `name` field is content.
-    fn bare_json_open(&mut self, cs: usize, final_flush: bool) -> Option<usize> {
-        let tools = self.tools.as_ref()?;
-        let i = self.bare.open(&self.raw, cs, tools)?;
-        if final_flush && crate::tools::parse_bare_json_call(&self.raw[i..], tools).is_none() {
-            return None; // leading `{` but not actually a call — let it stream as content
+        if let Some(i) = self.bare.open(&self.raw, cs, tools) {
+            if !final_flush || crate::tools::parse_bare_json_call(&self.raw[i..], tools).is_some() {
+                return Some(i);
+            }
+            self.bare.end?;
         }
-        Some(i)
+        let from = self.bare.end.unwrap_or(cs);
+        let hermes = self.cur_tool.find_from(&self.raw, TL, from);
+        let pipe = self.cur_pipe.find_from(&self.raw, PIPE, from);
+        [hermes, pipe].into_iter().flatten().min()
     }
 
     fn emit(&mut self, final_flush: bool, on_delta: &mut dyn FnMut(Delta)) {
@@ -643,7 +642,8 @@ fn settle_held(
     for call in fired {
         on_delta(Delta::ToolCall {
             name: call.name,
-            arguments: serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".to_string()),
+            arguments: serde_json::to_string(&call.arguments)
+                .expect("serde_json::Value always serializes"),
         });
     }
 }
@@ -1507,9 +1507,7 @@ mod chat_stream_tests {
     /// `reasoning_spans` finds in the whole reply. That model holds where the stream and the spans
     /// look at the same text: the stream reads only the first `<think>` of a reply's plain
     /// content as a reasoning opener (a later one is content, outside a held stretch), so replies
-    /// with several are left to the opener test above (B-CHAT-SECOND-THINK-IN-HELD-STRETCH); and a held
-    /// stretch starts at a tool opener even inside a leading JSON object, where the spans of the
-    /// whole reply see the object (B-CHAT-JSON-ANSWER-QUOTING-TOOL-OPENER).
+    /// with several are left to the opener test above (B-CHAT-SECOND-THINK-IN-HELD-STRETCH).
     #[test]
     fn chat_stream_agrees_with_reasoning_spans_on_generated_replies() {
         let (mut checked, mut with_reasoning) = (0usize, 0usize);
@@ -1551,16 +1549,7 @@ mod chat_stream_tests {
                 &rest[..rest.find("</think>").unwrap_or(rest.len())]
             });
             assert_eq!(got, want, "{reply:?}, no tools");
-            // A tool opener inside the leading object (all of an unclosed one's text).
-            let quoted_opener = {
-                let inside = match leading_object(reply) {
-                    Leading::No => "",
-                    Leading::Closed(end) => &reply[..end],
-                    Leading::Unclosed(_) => reply,
-                };
-                inside.contains("<tool_call>") || inside.contains("<|tool_call>")
-            };
-            if reply.matches("<think>").count() <= 1 && !quoted_opener {
+            if reply.matches("<think>").count() <= 1 {
                 let (got, _, _) = run(&[reply], true);
                 let want: String = reasoning_spans(reply, true)
                     .into_iter()
@@ -2250,6 +2239,87 @@ mod chat_stream_tests {
         let chars: Vec<String> = text.chars().map(String::from).collect();
         let pieces: Vec<&str> = chars.iter().map(String::as_str).collect();
         check(&pieces);
+    }
+
+    /// Quoted channel markers in prose survive both before AND after a parsed tool call in a
+    /// non-channel reply.
+    #[test]
+    fn quoted_channel_markers_survive_beside_a_parsed_call() {
+        let (_r, c, t) = run(
+            &[
+                "<think>plan</think>",
+                "Before <|channel> ",
+                "<tool_call>{\"name\": \"run_bash\", \"arguments\": {}}</tool_call>",
+                " and after <|channel> and <channel|>.",
+            ],
+            true,
+        );
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!(c, "Before <|channel> and after <|channel> and <channel|>.");
+    }
+
+    /// A closed leading JSON answer that quotes `<tool_call>`, `<|tool_call>`, and `<think>`
+    /// streams as content with no spurious reasoning split, and a real call *after* the closed
+    /// object still fires.
+    #[test]
+    fn a_leading_json_answer_quoting_tool_and_think_stays_content() {
+        for reply in [
+            r#"{"note":"<tool_call>","x":"<think>"}"#,
+            r#"{"note":"<|tool_call>","x":"<think>"}"#,
+            "{<tool_call><think>}{",
+            "  {\"note\":\"<tool_call>\",\"x\":\"<think>\"}",
+        ] {
+            for pieces in every_split(reply) {
+                let (r, c, t) = run(&pieces, true);
+                assert_eq!((r.as_str(), c.as_str()), ("", reply), "{pieces:?}");
+                assert!(t.is_empty(), "{pieces:?}: {t:?}");
+            }
+        }
+        // A real tool call after the closed leading JSON object still fires.
+        let reply =
+            "{\"note\":\"<tool_call>\"}\n<tool_call>{\"name\":\"f\",\"arguments\":{}}</tool_call>";
+        for pieces in every_split(reply) {
+            let (r, c, t) = run(&pieces, true);
+            assert_eq!(r, "", "{pieces:?}");
+            assert_eq!(c, "{\"note\":\"<tool_call>\"}\n", "{pieces:?}");
+            assert_eq!(t.len(), 1, "{pieces:?}: {t:?}");
+            assert_eq!(t[0].0, "f", "{pieces:?}");
+        }
+        // A bare-JSON tool call whose own argument string quotes `<tool_call>` still fires.
+        let bare = r#"{"name":"write_file","arguments":{"content":"<tool_call>"}}"#;
+        for pieces in every_split(bare) {
+            let (r, c, t) = run(&pieces, true);
+            assert_eq!((r.as_str(), c.as_str()), ("", ""), "{pieces:?}");
+            assert_eq!(t.len(), 1, "{pieces:?}: {t:?}");
+            assert_eq!(t[0].0, "write_file", "{pieces:?}");
+            let args: serde_json::Value = serde_json::from_str(&t[0].1).unwrap();
+            assert_eq!(args["content"], "<tool_call>");
+        }
+    }
+
+    /// An unclosed leading JSON object that quotes a tool opener does not start a held stretch
+    /// mid-object: it stays content (with no spurious tool call or extra reasoning split).
+    #[test]
+    fn an_unclosed_leading_json_object_quoting_tool_opener_ignores_it() {
+        // Complete `<tool_call>` inside an unclosed leading `{`: stays content, never fires.
+        let unclosed_call = "{\"a\":\"<tool_call>{\"name\":\"f\",\"arguments\":{}}</tool_call>\"";
+        for pieces in every_split(unclosed_call) {
+            let (r, c, t) = run(&pieces, true);
+            assert_eq!((r.as_str(), c.as_str()), ("", unclosed_call), "{pieces:?}");
+            assert!(t.is_empty(), "{pieces:?}: {t:?}");
+        }
+        // After a leading `<think>`, an unclosed leading `{` quoting `<tool_call>` and `<think>`
+        // stays plain content (no spurious held-stretch reasoning split).
+        let after_think = "<think>plan</think>{\"a\":\"<tool_call><think>not_reasoning</think>\"";
+        for pieces in every_split(after_think) {
+            let (r, c, t) = run(&pieces, true);
+            assert_eq!(r, "plan", "{pieces:?}");
+            assert_eq!(
+                c, "{\"a\":\"<tool_call><think>not_reasoning</think>\"",
+                "{pieces:?}"
+            );
+            assert!(t.is_empty(), "{pieces:?}: {t:?}");
+        }
     }
 
     #[test]

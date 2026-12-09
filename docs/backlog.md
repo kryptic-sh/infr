@@ -17640,30 +17640,6 @@ thinking on they differ. Decision needed: one rule for both, which is either
 tests for reasoning between calls flip) or "later blocks in plain content are
 reasoning too" (`emit_with` would need a reasoning region per block). Not tried.
 
-### B-CHAT-JSON-ANSWER-QUOTING-TOOL-OPENER — a leading JSON object that quotes `<tool_call>` is held from inside it (2026-12-07)
-
-`ThinkGate` gates the reply's whole leading JSON object, but `tool_open_at`
-takes the earliest tool opener in the content region, so an opener quoted inside
-that object starts a held stretch mid-object; `reasoning_spans` then sees a
-block with no closer and splits a `<think>` after it as reasoning. Seen on the
-generated reply `{<tool_call><think>}{` (the stream's reasoning was `}{`, the
-object-level reading has none), found by the generated-reply test
-`chat_stream_agrees_with_reasoning_spans_on_generated_replies`, which leaves
-that class out. It predates the gate (an unclosed block quoted in prose splits
-the same way); a JSON answer that mentions both `<tool_call>` and `<think>` is
-the case. Fix: have `tool_open_at` ignore openers inside a leading object that
-closes (it is the whole of a bare-JSON call or an answer). The same holds for an
-object that never closes (`{"a":<tool_call>…` with no `}`): every later opener
-is inside it. Not tried; the effect on a JSON answer's streaming is unchecked.
-
-### B-CHAT-HERMES-PARAMETERS-KEY — a Hermes call with `parameters` loses its arguments (2026-12-07)
-
-`parse_hermes_body` reads only `arguments` and turns a missing key into `{}`, so
-`<tool_call>{"name":"get_weather","parameters":{"city":"Paris"}}</tool_call>`
-fires with no arguments, silently. `parse_bare_json_call` accepts either key.
-Fix: accept `parameters` as well; one test. How often models write it inside
-`<tool_call>` is not known. Verified by reading.
-
 ### B-CHAT-XML-PARAM-TRUNCATION — an unclosed XML parameter fires the call without it (2026-12-07)
 
 `parse_xml_function_body` stops at a parameter with no `</parameter>` and still
@@ -17677,19 +17653,6 @@ does not parse completely is not a call (it is shown as content); end a value at
 `\n</parameter>\n` as llama.cpp does, which shrinks the literal case. Whether
 real models always close with `</function>` is unverified, so requiring it is a
 risk to check against real output first. Verified by reading.
-
-### B-CHAT-SPLIT-REASONING-CHANNEL-ANYWHERE — `infr run` history uses a different split from the stream (2026-12-07)
-
-`tools::split_reasoning`, which `strip_think` in `infr-llama`'s `chat/mod.rs`
-uses for the `infr run` REPL history, switches to `split_channels` when a
-channel marker appears anywhere in the reply; `ChatStream` needs it at the head
-(pinned by `a_quoted_channel_marker_does_not_switch_formats`). A Qwen3 answer
-that mentions `<|channel>` displays correctly (through `ThinkRender`'s
-`ChatStream`) but is stored in history as `""`, so the next turn renders an
-empty assistant message. The `stream.rs` module doc says the history stripper
-consumes "this module"; it uses `split_reasoning` instead. Fix: have history
-take the content `ChatStream` produced, so there is one splitter. Only the REPL
-is affected (the server uses `ChatStream`). Verified by reading.
 
 ### B-GRAMMAR-STUCK-LEFTOVERS — what the stuck-grammar outcome left open (2026-12-07)
 
@@ -17721,24 +17684,6 @@ block: grammar-valid, out of distribution. Fix options: `render_no_think`, as
 JSON mode does, which drops reasoning before a forced call; or llama.cpp's way,
 which `prepare`'s own doc mentions: let the model reason first and constrain
 only after the reasoning closes. Quality impact inferred, not measured.
-
-### B-CHAT-SMALL-NITS — tool-call edge cases and stale docs (2026-12-07)
-
-- **Channel markers are stripped from prose in a held stretch beside a parsed
-  call** (`parse_tool_calls_traced`, after the first opener); prose streamed
-  before the opener keeps them, as does prose with no call
-  (`traced_parse_maps_kept_bytes_to_the_reply`,
-  `a_quoted_channel_marker_does_not_switch_formats`).
-- **Non-object arguments:** Hermes `arguments` that are an array, a number or a
-  non-JSON string go out as non-object JSON, while the pipe dialect wraps the
-  same in `{"value":…}`; the `unwrap_or_else(|_| "{}")` in `settle_held` and
-  `ConstrainedReply::finish` cannot fire.
-- **Stale docs:** `grammar.rs`'s module doc says the server falls back to
-  unconstrained generation and ends in a `TODO` (a forced tool fails instead);
-  `lib.rs`'s doc names `split_channels` / `parse_tool_calls` as the entry
-  points, not `parse_any_tool_calls`.
-
-Verified by reading each site.
 
 ## GGUF parser review 2026-12-07
 

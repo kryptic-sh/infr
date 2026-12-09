@@ -7,8 +7,9 @@
 //!   (jinja, via minijinja) into a prompt string. Return `None` when the GGUF has no template (or it
 //!   fails to render); callers fail loud rather than fabricate a default — infr only supports
 //!   models that ship a chat template.
-//! - [`split_channels`] / [`parse_tool_calls`] — parse model output (reasoning vs answer,
-//!   `<|tool_call>` blocks).
+//! - [`ChatStream`] / [`parse_any_tool_calls`] — split model output into reasoning, content, and
+//!   tool calls across every supported dialect (Hermes JSON, XML parameters, Gemma pipe-marker,
+//!   and Llama-3 bare JSON).
 
 mod generation;
 mod logprob;

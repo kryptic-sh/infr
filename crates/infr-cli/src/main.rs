@@ -3123,7 +3123,7 @@ impl ConstrainedReply {
                     on_delta(infr_engine::Delta::ToolCall {
                         name: call.name,
                         arguments: serde_json::to_string(&call.arguments)
-                            .unwrap_or_else(|_| "{}".to_string()),
+                            .expect("serde_json::Value always serializes"),
                     });
                 }
                 return true;

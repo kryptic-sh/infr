@@ -210,15 +210,25 @@ pub(crate) fn cfg_ctx(cfg: &crate::EngineConfig, n_ctx_train: usize) -> Option<u
 }
 
 /// Store only the ANSWER, dropping the model's reasoning (Qwen3 excludes prior-turn thinking;
-/// keeping it degrades the model). Delegates to `infr-chat`'s `split_reasoning`, which follows the
-/// same reasoning rule as `ChatStream` (what `infr run` displays and `infr serve` streams), so
-/// what history keeps matches what was shown as "content". `thinking` is whether thinking was on
-/// for the turn (`thinking_enabled` of the engine config the prompt was rendered with): off, a
-/// quoted `<think>` after the answer started stays in history. Unterminated reasoning (truncated
-/// turn) → empty.
+/// keeping it degrades the model). Feeds `reply` through [`infr_chat::ChatStream`] (the single
+/// splitter `infr run` displays and `infr serve` streams), so what history keeps matches what was
+/// shown as content — including channel-format replies at the head without stripping a Qwen3
+/// answer that quotes `<|channel>` mid-sentence. `thinking` is whether thinking was on for the
+/// turn (`thinking_enabled` of the engine config the prompt was rendered with): off, a quoted
+/// `<think>` after the answer started stays in history. Unterminated reasoning (truncated turn) →
+/// empty.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn strip_think(reply: &str, thinking: bool) -> String {
-    infr_chat::split_reasoning(reply, thinking).1
+    let mut stream = infr_chat::ChatStream::new(None, thinking);
+    let mut content = String::new();
+    let mut on_delta = |d: infr_chat::Delta| {
+        if let infr_chat::Delta::Content(text) = d {
+            content.push_str(&text);
+        }
+    };
+    stream.push(reply, &mut on_delta);
+    stream.finish(&mut on_delta);
+    content.trim().to_owned()
 }
 
 /// The SINGLE arch-agnostic chat: owns the conversation history + `<think>`-stripping, drives any
@@ -236,7 +246,7 @@ impl<'a> Chat<'a> {
     /// Wrap a per-backend [`ChatModel`] in the shared multi-turn chat. `thinking` is whether
     /// thinking is on for its turns, the value its prompts are rendered with
     /// ([`infr_chat::thinking_enabled`] of the model's config); history keeps a reply's answer by
-    /// that rule ([`infr_chat::split_reasoning`]).
+    /// that rule ([`infr_chat::ChatStream`]).
     pub fn new(model: Box<dyn ChatModel + 'a>, thinking: bool) -> Self {
         Self {
             model,
@@ -898,11 +908,12 @@ mod tests {
 
     #[test]
     fn strip_think_variants() {
-        // Reasoning spans stripped (ALL of them), content concatenated and trimmed.
+        // Matches `ChatStream` (what `ThinkRender` displays): the first `<think>` block is
+        // reasoning, and content is concatenated and trimmed.
         assert_eq!(strip_think("<think>a</think>b", true), "b");
         assert_eq!(
             strip_think("<think>a</think>x<think>c</think>y", true),
-            "xy"
+            "x<think>c</think>y"
         );
         // Unterminated think → nothing.
         assert_eq!(strip_think("<think>a", true), "");
@@ -913,6 +924,19 @@ mod tests {
         let quoted = "Wrap it in <think>plan</think> tags.";
         assert_eq!(strip_think(quoted, false), quoted);
         assert_eq!(strip_think(quoted, true), "Wrap it in  tags.");
+        // A quoted `<|channel>` mid-answer does not switch formats, while a true leading
+        // channel-format reply still strips the thought block and keeps only the answer.
+        for thinking in [true, false] {
+            assert_eq!(
+                strip_think("<think>reason</think>Mentioning <|channel> here", thinking),
+                "Mentioning <|channel> here"
+            );
+            assert_eq!(
+                strip_think("<|channel>thought\nreasoning\n<channel|>answer", thinking),
+                "answer"
+            );
+            assert_eq!(strip_think("<|channel>thought\nunterminated", thinking), "");
+        }
     }
 
     /// `OaiRenderer::open_with_tokenizer` refuses a mistyped `bos_token_id` or `eos_token_id`

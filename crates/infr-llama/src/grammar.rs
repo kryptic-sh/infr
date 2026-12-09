@@ -9,16 +9,14 @@
 //! rather than `from_tokenizer`, so it's immune to the `tokenizers` crate-version skew between infr
 //! (0.20) and toktrie (0.21).
 //!
-//! KNOWN ISSUE — the GGUF→`tokenizers`→serialized-JSON tokenizer bridge is NOT canonical in toktrie's
-//! sense, so llguidance's token-level `compute_mask` returns a SUPERSET that the byte-forcing parser
-//! then rejects ("forced bytes: got '{'"). Mitigations applied: (1) `NonCanonicalEnv` forces the
-//! canonical flag false; (2) the decode loop validate-before-commits each pick ([`Constraint::try_accept`])
-//! and re-picks on rejection instead of erroring. These stop the crash, but on the live model the mask
-//! is still inconsistent enough that the forced JSON can mask out entirely (empty body) — so the server
-//! treats an empty/unparseable constrained call as a miss and FALLS BACK to unconstrained generation.
-//! Net today: ≥1.7B models get reliable tool calls via the (unconstrained) auto path; the constrained
-//! reliability tier for tiny models needs the principled fix — driving the grammar at BYTE level
-//! (`Matcher::compute_ff_bytes`, the non-canonical-safe path) instead of token level. TODO.
+//! The GGUF→`tokenizers`→serialized-JSON tokenizer bridge is not canonical in toktrie's sense, so
+//! `NonCanonicalEnv` reports `tokenize_is_canonical() == false` (disabling token-healing) and the
+//! decode loop validates each sampled token before committing ([`Constraint::try_accept`]),
+//! re-picking on a superset rejection. If the grammar reaches a non-accepting state that allows no
+//! token (`StepEnd::Stuck`), generation ends with [`crate::GenStats::grammar_stuck`] and the server
+//! fails the forced-tool or `response_format` request rather than falling back to unconstrained
+//! generation. Backends without constraint support fail with [`ConstraintUnsupported`], and
+//! grammars llguidance cannot compile fail with [`GrammarRejected`].
 
 use anyhow::{anyhow, Result};
 

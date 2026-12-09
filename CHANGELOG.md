@@ -530,6 +530,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Chat output and tool-call parsing (`infr-chat`, `infr-llama::chat`,
+  `infr-llama::grammar`, `infr-cli`).**
+  - `parse_hermes_tool_calls` now accepts `"parameters"` when `"arguments"` is
+    absent (with `"arguments"` taking precedence if both are present), matching
+    the bare-JSON dialect; both Hermes and bare-JSON stringified non-object
+    arguments now wrap in `{"value": ...}`, matching the pipe-marker dialect.
+  - `infr_llama::chat::Chat`'s history stripper now feeds replies through
+    `infr_chat::ChatStream` instead of `infr_chat::split_reasoning`, sharing one
+    splitter with `infr run` and `infr serve` so a reply quoting `<|channel>`
+    mid-answer is kept in history while a leading `<|channel>thought` reply
+    still strips its reasoning.
+  - `ChatStream::tool_open_at` now ignores tool-call openers quoted inside a
+    leading JSON object (closed or unclosed), matching `ThinkGate` so a JSON
+    answer mentioning `<tool_call>` and `<think>` streams as content without a
+    spurious reasoning split while bare-JSON calls and tool calls after a closed
+    object still fire.
+  - `parse_tool_calls` / `parse_any_tool_calls` no longer strip channel markers
+    from prose beside a parsed call (matching prose streamed before the opener
+    and prose with no call); removed the unreachable fallbacks in `settle_held`
+    and `ConstrainedReply::finish`, and updated stale crate/module docs in
+    `infr-chat` and `infr-llama::grammar`.
 - **`infr-server` request validation, queue-inclusive deadlines, and `/metrics`
   help text.**
   - `GenParams::from_request` (shared by `/v1/chat/completions` and

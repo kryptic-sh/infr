@@ -4622,7 +4622,10 @@ fn main() {
             }
         })
         .collect();
-    if let Err(msg) = compile_shaders(&glslc_path(), &out, &builds) {
+    let glslc = glslc_path();
+    // The compiler the kernel-to-precision test preprocesses with (`glslc -E`), test-only.
+    println!("cargo:rustc-env=INFR_TEST_GLSLC={}", glslc.display());
+    if let Err(msg) = compile_shaders(&glslc, &out, &builds) {
         // `cargo::error` prints each line once as `error: infr-vulkan@…: <line>` and fails the
         // build when the script returns. Exiting non-zero instead would make cargo also dump the
         // script's stdout, printing the whole message a second time.
@@ -4657,6 +4660,15 @@ fn main() {
     let mut list = String::from("pub(crate) const BUILT_STEMS: &[&str] = &[\n");
     for stem in stems {
         list += &format!("    {stem:?},\n");
+    }
+    list += "];\n";
+    // Each stem with the arguments it is compiled with, for the shader scan of the same test
+    // module.
+    let mut sources: Vec<&(String, String, Vec<String>)> = builds.iter().collect();
+    sources.sort_by(|a, b| a.1.cmp(&b.1));
+    list += "pub(crate) const BUILT_ARGS: &[(&str, &[&str])] = &[\n";
+    for (src, dst, defines) in sources {
+        list += &format!("    ({dst:?}, &{:?}),\n", glslc_args(&out, src, defines));
     }
     list += "];\n";
     std::fs::write(format!("{out}/built_stems.rs"), list).expect("write built_stems.rs");
@@ -4794,6 +4806,17 @@ fn gen_grids(out: &str) {
     std::fs::write(format!("{out}/native_grids.glsl"), s).expect("write native_grids.glsl");
 }
 
+/// The arguments `glslc` compiles one build with, less its output path: the fixed flags, the
+/// include directory, the build's defines and its source. The kernel-to-precision test replays
+/// them under `-E` (see `BUILT_ARGS`), so it preprocesses what is compiled.
+fn glslc_args(out: &str, src_stem: &str, defines: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = GLSLC_FLAGS.iter().map(|f| f.to_string()).collect();
+    args.push(format!("-I{out}"));
+    args.extend(defines.iter().cloned());
+    args.push(format!("shaders/{src_stem}.comp"));
+    args
+}
+
 /// The `glslc` flags every shader compiles with.
 const GLSLC_FLAGS: [&str; 3] = ["-fshader-stage=comp", "--target-env=vulkan1.3", "-O"];
 
@@ -4887,10 +4910,7 @@ fn compile_parallel(glslc: &Path, out: &str, builds: &[&Build]) -> Result<(), St
                     };
                     let src = format!("shaders/{src_stem}.comp");
                     let run = Command::new(glslc)
-                        .args(GLSLC_FLAGS)
-                        .arg(format!("-I{out}"))
-                        .args(defines)
-                        .arg(&src)
+                        .args(glslc_args(out, src_stem, defines))
                         .arg("-o")
                         .arg(format!("{out}/{dst_stem}.spv"))
                         .output();

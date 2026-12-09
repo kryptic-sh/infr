@@ -825,6 +825,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
     /// `manifest_matches_the_tree` skips every name containing `_TEST_`.
     const FIXTURE_KEYS: &[&str] = &[
         "INFR_TEST_GGUF",
+        "INFR_TEST_GLSLC",
         "INFR_TEST_MODEL",
         "INFR_TEST_REQUIRE_MODELS",
         "INFR_LLAMA_DIFFUSION_CLI",

@@ -17,7 +17,7 @@
 //!
 //! A broad [`Stem::Prefix`] (`add`, `mla`, `native_q4k`) absorbs any new kernel that shares it, so
 //! the new kernel inherits that row's unit and descriptors without anyone looking at it. Nothing
-//! here catches a wrong unit on such a kernel; the shader scan of plan 23 S5b does.
+//! here catches a wrong unit on such a kernel; [`every_rows_compute_unit_is_the_scans`] does.
 
 use crate::precision::{
     attn_f32, attn_flash, int8, ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_SPLIT_F16, F32_LINEAR, FP8,
@@ -931,6 +931,7 @@ pub(crate) static TABLE: &[Row] = &[
 // beside `shader_fingerprint.rs`), so a stale `.spv` left in `OUT_DIR` by a removed kernel
 // cannot stand in for one.
 include!(concat!(env!("OUT_DIR"), "/built_stems.rs"));
+// `BUILT_ARGS`, from the same file, lists each stem with the `glslc` arguments it is built with.
 
 /// Every way `table` fails to describe `stems`, each as one message that lists what is wrong.
 /// Empty when the table is complete and consistent.
@@ -1012,6 +1013,139 @@ fn check(table: &[Row], stems: &[&str]) -> Vec<String> {
         }
     }
     problems
+}
+
+/// Whether `unit` is one of the matrix or dot-product units, whose dispatches must declare the
+/// precision they ran in.
+fn is_matrix_unit(unit: ComputeUnit) -> bool {
+    !matches!(unit, ComputeUnit::Fma | ComputeUnit::Scalar)
+}
+
+/// Whether a kernel of `unit` can run a dispatch declared `prec`, or why not. The unit decides
+/// what the operands can be: a cooperative-matrix tile takes f16 or bf16 operands (an f32
+/// activation would be rounded to f16 on its way in, which an `Act::F32` descriptor denies), an
+/// integer unit takes int8 activations, and plain multiply-adds run f32 arithmetic. A kernel with
+/// no unit or only [`ComputeUnit::Scalar`] arithmetic declares nothing.
+fn unit_admits(unit: Option<ComputeUnit>, prec: &Precision) -> Result<(), String> {
+    use infr_core::precision::Math;
+    let math = prec.math();
+    let ok = match unit {
+        None | Some(ComputeUnit::Scalar) => false,
+        Some(ComputeUnit::Coopmat | ComputeUnit::CoopVec) => {
+            matches!(math, Math::F16Operand | Math::Bf16Operand)
+        }
+        Some(ComputeUnit::Bf16Dot) => matches!(math, Math::Bf16Operand),
+        Some(ComputeUnit::Int8Coopmat | ComputeUnit::Dp4a) => matches!(math, Math::Int8(_)),
+        Some(ComputeUnit::Fp8Coopmat) => matches!(math, Math::Fp8),
+        Some(ComputeUnit::Fma) => matches!(math, Math::F32),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("a {unit:?} kernel cannot run {prec:?} ({math:?})"))
+    }
+}
+
+/// Every row whose allowed descriptors its own compute unit cannot run.
+fn rule_violations(table: &[Row]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, row) in table.iter().enumerate() {
+        for p in row.allowed {
+            if let Err(why) = unit_admits(row.unit, p) {
+                out.push(format!("{}: {why}", row.name(i)));
+            }
+        }
+    }
+    out
+}
+
+/// The row of `table` that covers `kernel`, or why there is not exactly one.
+fn row_of<'a>(table: &'a [Row], kernel: &str) -> Result<&'a Row, String> {
+    let mut hits = table.iter().filter(|r| r.matches(kernel));
+    match (hits.next(), hits.next()) {
+        (Some(row), None) => Ok(row),
+        (None, _) => Err(format!("no row covers the kernel `{kernel}`")),
+        (Some(_), Some(_)) => Err(format!("more than one row covers the kernel `{kernel}`")),
+    }
+}
+
+/// `tag` against `table`: its kernel's row must list the descriptor the dispatch declared, and the
+/// row's compute unit must be able to run it. A tag that carries no descriptor passes only on a
+/// kernel with no matrix unit: it declared no matrix or attention arithmetic, and says what it
+/// rounded instead.
+fn check_tag_in(table: &[Row], tag: &infr_core::precision::DispatchTag) -> Result<(), String> {
+    let row = row_of(table, tag.kernel)?;
+    let Some(prec) = tag.prec else {
+        return match row.unit {
+            Some(unit) if is_matrix_unit(unit) => Err(format!(
+                "`{}` ran on {unit:?} and declared no precision",
+                tag.kernel
+            )),
+            _ => Ok(()),
+        };
+    };
+    if !row.allowed.contains(&prec) {
+        return Err(format!(
+            "`{}` declared {prec:?}, which its row does not allow",
+            tag.kernel
+        ));
+    }
+    unit_admits(row.unit, &prec).map_err(|why| format!("`{}`: {why}", tag.kernel))
+}
+
+/// [`check_tag_in`] over [`TABLE`]; the per-op GPU harness (S5d) holds every tag a run recorded
+/// to it.
+pub(crate) fn check_tag(tag: &infr_core::precision::DispatchTag) -> Result<(), String> {
+    check_tag_in(TABLE, tag)
+}
+
+/// What the scan finds in a kernel of `unit`: the scan names the units it can tell apart, and
+/// finds none in a kernel of [`ComputeUnit::Fma`], [`ComputeUnit::Scalar`] or no unit.
+fn scan_of(unit: Option<ComputeUnit>) -> Vec<ComputeUnit> {
+    match unit {
+        None | Some(ComputeUnit::Fma | ComputeUnit::Scalar) => Vec::new(),
+        Some(u) => vec![u],
+    }
+}
+
+/// Every stem whose source, as scanned, uses units its row does not name, or cooperative matrices
+/// of an f16 or bf16 element type its row's descriptors do not match. The scan has the element
+/// type of `coopmat<T, ...>` only: a [`ComputeUnit::CoopVec`] or [`ComputeUnit::Bf16Dot`] row is
+/// held to its unit, not to an operand type.
+fn scan_disagreements(table: &[Row], scans: &[(&str, crate::shader_scan::Scan)]) -> Vec<String> {
+    use infr_core::precision::Math;
+    let mut out = Vec::new();
+    for (stem, scan) in scans {
+        let row = match row_of(table, stem) {
+            Ok(row) => row,
+            Err(why) => {
+                out.push(why);
+                continue;
+            }
+        };
+        if scan.units != scan_of(row.unit) {
+            out.push(format!(
+                "{stem}: the source uses {:?}, its row says {:?}",
+                scan.units, row.unit
+            ));
+        }
+        if row.unit == Some(ComputeUnit::Coopmat) {
+            for p in row.allowed {
+                let needs = match p.math() {
+                    Math::F16Operand => "float16_t",
+                    Math::Bf16Operand => "bfloat16_t",
+                    _ => continue,
+                };
+                if !scan.half_types.contains(&needs) {
+                    out.push(format!(
+                        "{stem}: its row allows {needs} operands, its matrices are {:?}",
+                        scan.half_types
+                    ));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1183,5 +1317,185 @@ mod tests {
     fn every_built_kernel_has_a_row() {
         let problems = check(TABLE, BUILT_STEMS);
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The descriptor an f16-operand cooperative-matrix GEMM declares, and an f32 one.
+    const F16_TILE: Precision = Precision::Linear {
+        act: Act::F16,
+        weight: Weight::F16 { exact: false },
+        acc: Acc::F32,
+    };
+
+    fn tagged(kernel: &'static str, prec: Option<Precision>) -> infr_core::precision::DispatchTag {
+        use infr_core::precision::{DispatchTag, OpRole, Part, Phase};
+        DispatchTag {
+            phase: Phase::Prefill,
+            role: OpRole::Linear,
+            op: "linear",
+            graph: 0,
+            index: 0,
+            part: Part::Whole,
+            prec,
+            rounds: None,
+            kv: None,
+            kernel,
+        }
+    }
+
+    fn one_row(unit: Option<ComputeUnit>, allowed: &'static [Precision]) -> Vec<Row> {
+        vec![Row {
+            unit,
+            allowed,
+            ..row(&[Stem::Exact("k")])
+        }]
+    }
+
+    #[test]
+    fn every_rows_allowed_descriptors_fit_its_unit() {
+        let problems = rule_violations(TABLE);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        assert!(
+            TABLE.iter().any(|r| !r.allowed.is_empty()),
+            "no row allows anything: the rule checked nothing"
+        );
+    }
+
+    #[test]
+    fn an_f32_descriptor_on_a_coopmat_row_is_a_violation() {
+        let table = one_row(Some(ComputeUnit::Coopmat), &[F32_LINEAR]);
+        let problems = rule_violations(&table);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("Coopmat"), "{problems:?}");
+        assert!(rule_violations(&one_row(Some(ComputeUnit::Coopmat), &[F16_TILE])).is_empty());
+    }
+
+    #[test]
+    fn each_unit_admits_its_own_operands_only() {
+        let cases: [(ComputeUnit, Precision, bool); 8] = [
+            (ComputeUnit::Fma, F32_LINEAR, true),
+            (ComputeUnit::Fma, F16_TILE, false),
+            (ComputeUnit::Coopmat, F16_TILE, true),
+            (ComputeUnit::Coopmat, ATTN_F32, false),
+            (ComputeUnit::Coopmat, ATTN_FLASH, true),
+            (ComputeUnit::Dp4a, F32_LINEAR, false),
+            (ComputeUnit::Fp8Coopmat, FP8, true),
+            (ComputeUnit::Int8Coopmat, FP8, false),
+        ];
+        for (unit, prec, ok) in cases {
+            assert_eq!(
+                unit_admits(Some(unit), &prec).is_ok(),
+                ok,
+                "{unit:?} with {prec:?}"
+            );
+        }
+        assert!(unit_admits(Some(ComputeUnit::Scalar), &F32_LINEAR).is_err());
+        assert!(unit_admits(None, &F32_LINEAR).is_err());
+    }
+
+    #[test]
+    fn a_synthetic_f32_tag_on_a_coopmat_kernel_fails() {
+        // The row lists the f32 descriptor, so only the unit can refuse it.
+        let table = one_row(Some(ComputeUnit::Coopmat), &[F32_LINEAR]);
+        let err = check_tag_in(&table, &tagged("k", Some(F32_LINEAR))).unwrap_err();
+        assert!(err.contains("cannot run"), "{err}");
+    }
+
+    #[test]
+    fn a_tag_the_row_does_not_list_fails() {
+        let table = one_row(Some(ComputeUnit::Coopmat), &[F16_TILE]);
+        let err = check_tag_in(&table, &tagged("k", Some(F32_LINEAR))).unwrap_err();
+        assert!(err.contains("does not allow"), "{err}");
+        assert!(check_tag_in(&table, &tagged("k", Some(F16_TILE))).is_ok());
+        assert!(check_tag_in(&table, &tagged("other", None)).is_err());
+    }
+
+    /// The real table: a coopmat GEMM tile refuses an f32 tag and takes an f16 one.
+    #[test]
+    fn a_real_coopmat_kernel_refuses_an_f32_tag() {
+        let kernel = "native_gemm_warp_bf16";
+        let row = row_of(TABLE, kernel).unwrap();
+        assert_eq!(row.unit, Some(ComputeUnit::Coopmat));
+        assert!(check_tag(&tagged(kernel, Some(F32_LINEAR))).is_err());
+        assert!(check_tag(&tagged(kernel, Some(row.allowed[0]))).is_ok());
+    }
+
+    /// Every built stem's source, preprocessed by `glslc -E` under the flags it is built with,
+    /// uses the compute unit its row names.
+    #[test]
+    fn every_rows_compute_unit_is_the_scans() {
+        assert_eq!(
+            BUILT_ARGS.len(),
+            BUILT_STEMS.len(),
+            "a stem is built twice, or the argument list lost one"
+        );
+        let started = std::time::Instant::now();
+        let scans = crate::shader_scan::scan_all(BUILT_ARGS);
+        eprintln!(
+            "scanned {} stems with glslc -E in {:.2?}",
+            scans.len(),
+            started.elapsed()
+        );
+        assert_eq!(scans.len(), BUILT_STEMS.len(), "a stem was not scanned");
+        let problems = scan_disagreements(TABLE, &scans);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        let with_unit = scans.iter().filter(|(_, s)| !s.units.is_empty()).count();
+        assert!(
+            with_unit >= 20,
+            "only {with_unit} stems use a unit: the scan reads nothing"
+        );
+    }
+
+    /// A scan of real stems under their own defines: the preprocessor honours `-DBF16CM`.
+    #[test]
+    fn the_scan_follows_the_stems_defines() {
+        let args = |stem: &str| {
+            BUILT_ARGS
+                .iter()
+                .find(|(s, _)| *s == stem)
+                .unwrap_or_else(|| panic!("no built stem {stem}"))
+                .1
+        };
+        let bf16 = crate::shader_scan::scan_args(args("native_gemm_warp_bf16cm"));
+        assert_eq!(bf16.half_types, ["bfloat16_t"]);
+        let f16 = crate::shader_scan::scan_args(args("native_gemm_warp_bf16"));
+        assert_eq!(f16.half_types, ["float16_t"]);
+    }
+
+    fn scanned(code: &str) -> Vec<(&'static str, crate::shader_scan::Scan)> {
+        vec![("k", crate::shader_scan::scan_text(code))]
+    }
+
+    #[test]
+    fn a_coopmat_source_against_an_fma_row_is_a_disagreement() {
+        let src = "coopmat<float16_t, S, 16, 16, U> a; c = coopMatMulAdd(a, b, c);";
+        let fma = one_row(Some(ComputeUnit::Fma), &[]);
+        let problems = scan_disagreements(&fma, &scanned(src));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("Coopmat"), "{problems:?}");
+        let coopmat = one_row(Some(ComputeUnit::Coopmat), &[F16_TILE]);
+        assert!(scan_disagreements(&coopmat, &scanned(src)).is_empty());
+        // A row that names a unit the source does not use fails the other way.
+        let plain = scanned("float x = a * b;");
+        let problems = scan_disagreements(&coopmat, &plain);
+        assert!(problems[0].contains("uses []"), "{problems:?}");
+    }
+
+    #[test]
+    fn a_bf16_descriptor_on_an_f16_coopmat_source_is_a_disagreement() {
+        let src = "coopmat<float16_t, S, 16, 16, U> a; c = coopMatMulAdd(a, b, c);";
+        let bf16 = one_row(Some(ComputeUnit::Coopmat), BF16_OPERAND);
+        let problems = scan_disagreements(&bf16, &scanned(src));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("bfloat16_t"), "{problems:?}");
+    }
+
+    #[test]
+    fn a_tag_with_no_precision_fails_on_a_matrix_unit() {
+        let coopmat = one_row(Some(ComputeUnit::Coopmat), &[F16_TILE]);
+        let err = check_tag_in(&coopmat, &tagged("k", None)).unwrap_err();
+        assert!(err.contains("declared no precision"), "{err}");
+        for unit in [None, Some(ComputeUnit::Scalar), Some(ComputeUnit::Fma)] {
+            assert!(check_tag_in(&one_row(unit, &[]), &tagged("k", None)).is_ok());
+        }
     }
 }

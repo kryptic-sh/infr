@@ -35,6 +35,8 @@ mod precision;
 mod precision_table;
 mod recorder;
 mod recycle;
+#[cfg(test)]
+mod shader_scan;
 mod spirv;
 pub mod tp;
 pub mod tp_allreduce;

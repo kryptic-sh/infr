@@ -78,17 +78,25 @@ fn resolve_url(origin: &str, repo: &str, filename: &str) -> String {
 
 fn pull_repo_latest(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
     let store = Store::discover()?;
+    pull_repo_latest_from(HF_ORIGIN, &store, repo, sel, cfg)
+}
+
+fn pull_repo_latest_from(
+    origin: &str,
+    store: &Store,
+    repo: &str,
+    sel: Option<&str>,
+    cfg: &Config,
+) -> Result<PathBuf> {
     // Ask HF for the current commit + concrete gguf filename. If the API is unreachable (offline),
-    // serve whatever is cached rather than failing.
-    let (commit, pick, siblings) = match repo_info(HF_ORIGIN, repo, sel) {
+    // serve the cached copy matching `sel` (default quant or safetensors directory when `sel` is
+    // `None`) rather than failing.
+    let (commit, pick, siblings) = match repo_info(origin, repo, sel) {
         Ok(x) => x,
         Err(e) => {
-            return match store.resolve_repo_noted(repo, sel) {
-                Some((p, notice)) => {
+            return match store.resolve_repo(repo, sel) {
+                Some(p) => {
                     info!("hf:{repo}: update check failed ({e}); using cached copy");
-                    if let Some(msg) = notice {
-                        info!("{msg}");
-                    }
                     Ok(p)
                 }
                 None => Err(e),
@@ -111,7 +119,7 @@ fn pull_repo_latest(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathB
                 info!("Updating hf:{repo} (safetensors directory) → {commit}");
             }
             return crate::hf_dir::populate(
-                HF_ORIGIN,
+                origin,
                 &repo_dir,
                 repo,
                 &commit,
@@ -134,7 +142,7 @@ fn pull_repo_latest(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathB
     // Run either way: an up-to-date snapshot still gets companions a pull from before they existed
     // did not fetch, and a `refs/main` a crash kept from being written.
     populate_snapshot(
-        HF_ORIGIN,
+        origin,
         &repo_dir,
         repo,
         &commit,
@@ -729,17 +737,24 @@ fn is_sha256(s: &str) -> bool {
 
 fn pull_repo(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
     let store = Store::discover()?;
+    pull_repo_from(HF_ORIGIN, &store, repo, sel, cfg)
+}
+
+fn pull_repo_from(
+    origin: &str,
+    store: &Store,
+    repo: &str,
+    sel: Option<&str>,
+    cfg: &Config,
+) -> Result<PathBuf> {
     // Already cached (any matching snapshot)?
-    if let Some((p, notice)) = store.resolve_repo_noted(repo, sel) {
+    if let Some(p) = store.resolve_repo(repo, sel) {
         debug!("hf:{repo} ({}) already cached", sel.unwrap_or("default"));
-        if let Some(msg) = notice {
-            info!("{msg}");
-        }
         return Ok(p);
     }
 
     // Resolve the repo's main commit + the concrete gguf filename for `sel` via the HF model API.
-    let (commit, pick, siblings) = repo_info(HF_ORIGIN, repo, sel)?;
+    let (commit, pick, siblings) = repo_info(origin, repo, sel)?;
     let repo_dir = store.repo_dir(repo)?;
     let filename = match pick {
         Pick::Gguf(f) => {
@@ -749,7 +764,7 @@ fn pull_repo(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
         Pick::Dir => {
             info!("Pulling hf:{repo} (safetensors directory)");
             return crate::hf_dir::populate(
-                HF_ORIGIN,
+                origin,
                 &repo_dir,
                 repo,
                 &commit,
@@ -759,13 +774,18 @@ fn pull_repo(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
             );
         }
     };
-    info!("Pulling hf:{repo}:{filename}");
 
     // A sharded GGUF (`-NNNNN-of-MMMMM`) needs its WHOLE set downloaded/linked — a lone shard 1 fails
     // at load. A non-sharded file is a singleton set.
     let shards = crate::store::shard_set(&filename);
+    let snap = repo_dir.join("snapshots").join(&commit);
+    if shards.iter().all(|f| snap.join(f).exists()) {
+        debug!("hf:{repo}:{filename} already cached ({commit})");
+    } else {
+        info!("Pulling hf:{repo}:{filename}");
+    }
     populate_snapshot(
-        HF_ORIGIN,
+        origin,
         &repo_dir,
         repo,
         &commit,
@@ -832,16 +852,14 @@ fn repo_info(origin: &str, repo: &str, sel: Option<&str>) -> Result<(String, Pic
 
 /// Log which file a bare `repo` fell back to, where the download path commits to pulling it.
 fn log_download_fallback(repo: &str, sel: Option<&str>, file: &str) {
-    if let Some(msg) =
-        crate::store::fallback_notice(repo, sel, file, crate::store::FallbackSource::Download)
-    {
+    if let Some(msg) = crate::store::fallback_notice(repo, sel, file) {
         info!("{msg}");
     }
 }
 
 /// What to pull from a repo listing `names`, for selector `sel`; see [`repo_info`].
 fn pick(repo: &str, names: &[String], sel: Option<&str>) -> Result<Pick> {
-    if let Some(file) = crate::store::pick_gguf(names, sel) {
+    if let Some(file) = crate::store::pick_gguf(names, sel, true) {
         // Reject a traversing `rfilename` at the boundary where it enters the system, before it
         // is ever joined onto a local path (`shard_set` derives more names from it, all sharing
         // its directory).
@@ -2984,5 +3002,131 @@ mod tests {
         // No peak assertion here: the client drops a too-short reply on reading its headers, while
         // the hub is still counting that body through `BODY_DELAY`, so the stream that replaces it
         // reads as a third body in flight although no permit was ever exceeded.
+    }
+
+    /// A bare `org/repo` ref always means `DEFAULT_QUANT` (`Q4_K_M`): when `Q8_0` is already cached
+    /// and the remote repo offers both `Q8_0` and `Q4_K_M`, a bare pull fetches `Q4_K_M` instead of
+    /// silently returning the cached `Q8_0`, and a subsequent bare pull hits the local cache with
+    /// zero HTTP requests.
+    #[test]
+    fn bare_ref_fetches_default_quant_even_when_another_quant_is_cached() {
+        let hub = TestHub::start();
+        let commit = "1111111111111111111111111111111111111111";
+        hub.add_file("model-Q8_0.gguf", b"q8-weights-bytes".to_vec());
+        hub.add_file("model-Q4_K_M.gguf", b"q4km-weights-bytes".to_vec());
+        hub.model_info(
+            "org/repo",
+            commit,
+            &["model-Q8_0.gguf", "model-Q4_K_M.gguf"],
+        );
+
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let store = Store {
+            hub: tmp.path().to_path_buf(),
+        };
+        let cfg = Config::default();
+
+        // Pull Q8_0 explicitly first so it sits in the local cache.
+        let q8 = pull_repo_from(&hub.origin(), &store, "org/repo", Some("Q8_0"), &cfg).unwrap();
+        assert!(q8.ends_with("model-Q8_0.gguf"), "{q8:?}");
+        assert_eq!(fs::read(&q8).unwrap(), b"q8-weights-bytes");
+        assert_eq!(
+            store.resolve_repo("org/repo", None),
+            None,
+            "cache must not fall back to Q8_0 for a bare ref"
+        );
+
+        // Now pull with no selector: must fetch Q4_K_M from the hub rather than returning Q8_0.
+        let q4 = pull_repo_from(&hub.origin(), &store, "org/repo", None, &cfg).unwrap();
+        assert!(q4.ends_with("model-Q4_K_M.gguf"), "{q4:?}");
+        assert_eq!(fs::read(&q4).unwrap(), b"q4km-weights-bytes");
+        assert_eq!(hub.served_bodies("model-Q4_K_M.gguf").len(), 1);
+
+        // Once Q4_K_M is cached, another bare pull is a pure local cache hit.
+        let reqs_before = hub.requests_served();
+        let cached = pull_repo_from(&hub.origin(), &store, "org/repo", None, &cfg).unwrap();
+        assert_eq!(cached, q4);
+        assert_eq!(
+            hub.requests_served(),
+            reqs_before,
+            "cached Q4_K_M must not hit the hub again"
+        );
+    }
+
+    /// When a remote repo genuinely ships no `Q4_K_M` (e.g. a single-quant `Q8_0` repo), the
+    /// download fallback picks `Q8_0`; a second bare pull still checks the hub (because the cache
+    /// cannot know upstream has no `Q4_K_M`), but `populate_snapshot` reuses the cached blob with
+    /// zero GET requests.
+    #[test]
+    fn bare_ref_fallback_on_single_quant_repo_reuses_cached_blob() {
+        let hub = TestHub::start();
+        let commit = "2222222222222222222222222222222222222222";
+        hub.add_file("model-Q8_0.gguf", b"only-q8-bytes".to_vec());
+        hub.model_info("org/only-q8", commit, &["model-Q8_0.gguf"]);
+
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let store = Store {
+            hub: tmp.path().to_path_buf(),
+        };
+        let cfg = Config::default();
+
+        let first = pull_repo_from(&hub.origin(), &store, "org/only-q8", None, &cfg).unwrap();
+        assert!(first.ends_with("model-Q8_0.gguf"), "{first:?}");
+        assert_eq!(fs::read(&first).unwrap(), b"only-q8-bytes");
+        assert_eq!(hub.served_bodies("model-Q8_0.gguf").len(), 1);
+
+        let reqs_before = hub.requests_served();
+        let second = pull_repo_from(&hub.origin(), &store, "org/only-q8", None, &cfg).unwrap();
+        assert_eq!(second, first);
+        assert!(
+            hub.requests_served() > reqs_before,
+            "bare pull with only a non-default quant cached must still check the hub"
+        );
+        assert_eq!(
+            hub.served_bodies("model-Q8_0.gguf").len(),
+            1,
+            "cached fallback blob must be reused without re-downloading"
+        );
+    }
+
+    /// When the Hub API is unreachable during `pull_latest`, a bare ref only succeeds offline if
+    /// `DEFAULT_QUANT` (or a safetensors directory) is cached — it never silently serves a
+    /// different cached quant.
+    #[test]
+    fn offline_pull_latest_bare_ref_does_not_fall_back_to_other_cached_quant() {
+        let online = TestHub::start();
+        let commit = "3333333333333333333333333333333333333333";
+        online.add_file("model-Q8_0.gguf", b"q8-offline".to_vec());
+        online.add_file("model-Q4_K_M.gguf", b"q4-offline".to_vec());
+        online.model_info(
+            "org/repo",
+            commit,
+            &["model-Q8_0.gguf", "model-Q4_K_M.gguf"],
+        );
+
+        // Empty hub with no registered model_info: API requests return HTTP 404 (offline failure).
+        let offline = TestHub::start();
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let store = Store {
+            hub: tmp.path().to_path_buf(),
+        };
+        let cfg = Config::default();
+
+        // Cache only Q8_0 first.
+        let q8 = pull_repo_from(&online.origin(), &store, "org/repo", Some("Q8_0"), &cfg).unwrap();
+        // Offline bare ref must fail rather than serving Q8_0; explicit Q8_0 succeeds.
+        assert!(pull_repo_latest_from(&offline.origin(), &store, "org/repo", None, &cfg).is_err());
+        assert_eq!(
+            pull_repo_latest_from(&offline.origin(), &store, "org/repo", Some("Q8_0"), &cfg)
+                .unwrap(),
+            q8
+        );
+
+        // Once Q4_K_M is cached, the offline bare ref succeeds and returns Q4_K_M.
+        let q4 = pull_repo_from(&online.origin(), &store, "org/repo", None, &cfg).unwrap();
+        assert_eq!(
+            pull_repo_latest_from(&offline.origin(), &store, "org/repo", None, &cfg).unwrap(),
+            q4
+        );
     }
 }

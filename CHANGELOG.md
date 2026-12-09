@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **A bare Hugging Face model reference (`org/repo`, without `:quant`) now
+  resolves only the default quant (`Q4_K_M`) in the local cache and fetches it
+  when absent**, matching `llama-cli -hf` instead of silently running another
+  cached quant (`Q8_0`, `Q5_K_M`, etc.). Cached safetensors model directories
+  (with no model GGUF) still resolve for bare refs, and remote repositories that
+  ship no `Q4_K_M` still fall back on download with a log notice naming the
+  chosen file (reusing the cached blob when already on disk).
 - **`infr_server::GenParams` and `infr_server::ChatRequest` have a new public
   field, `repeat_last_n`** (`Option<usize>` on `GenParams`,
   `Option<serde_json::Value>` on `ChatRequest`). Code that builds either struct
@@ -774,15 +781,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **A quant selector no longer picks an `mmproj` projector as the weights.**
   `org/repo:F16` or `:Q8_0` returned an `mmproj-…-f16.gguf` when it listed
-  first; quant selectors (and the bare-repo fallback) now skip every `mmproj`
-  file, while an explicit `org/repo:mmproj-….gguf` filename still selects it. A
-  quant-style selector naming the projector (`org/repo:mmproj`) now finds
-  nothing: to get a projector, name its file. `mmproj` is also recognised as a
-  token anywhere in the name (`name.mmproj-Q8_0.gguf`, `model-mmproj-f16.gguf`),
-  not only as a prefix. The pick no longer depends on the order the cache
-  directory or the Hub API lists files in: `infr_hub`'s `pick_gguf` sorts the
-  names first. A bare `infr run org/repo` that falls back to a cached quant
-  other than the default now logs which file it chose and why.
+  first; quant selectors (and the bare-repo download fallback) now skip every
+  `mmproj` file, while an explicit `org/repo:mmproj-….gguf` filename still
+  selects it. A quant-style selector naming the projector (`org/repo:mmproj`)
+  now finds nothing: to get a projector, name its file. `mmproj` is also
+  recognised as a token anywhere in the name (`name.mmproj-Q8_0.gguf`,
+  `model-mmproj-f16.gguf`), not only as a prefix. The pick no longer depends on
+  the order the cache directory or the Hub API lists files in: `infr_hub`'s
+  `pick_gguf` sorts the names first. A bare `infr run org/repo` that falls back
+  on download when the remote repo ships no `Q4_K_M` now logs which file it
+  chose and why.
 - **A `min_p` above 1 no longer panics the sampler.** With `top_k` 0 and `top_p`
   1, `infr_llama::sampling::RequestSampling { min_p: 1.5, .. }` (or infinity)
   left no candidates and the draw indexed an empty list; the top token is now

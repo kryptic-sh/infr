@@ -7509,11 +7509,7 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
    route the single row through `vec_dot_q5_0_32_batch`, show the new output is
    at least as close to the f64 reference as the old and that decode and prefill
    rows agree bit for bit, then re-bless. Otherwise back to the owner.
-8. **A bare model reference always means the default quant** (`store.rs`
-   `fallback_quant`): `infr run org/repo` fetches the default quant when it is
-   not cached, as `llama-cli -hf` does, rather than running whichever quant is
-   cached. Decision stands; not built: the cache fallback still runs the cached
-   quant, now with a log line naming it (`fallback_notice`).
+8. (done)
 9. **Sampler order: match llama.cpp.** Top-p on the raw probabilities,
    temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
    `sample_topk.comp` and the Metal sampler together; a test at logits

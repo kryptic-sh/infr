@@ -35,10 +35,7 @@ pub fn ensure(r: &ModelRef, cfg: &Config) -> Result<PathBuf> {
         return Ok(p.clone());
     }
     let store = Store::discover()?;
-    if let Some((p, notice)) = store.resolve_noted(r)? {
-        if let Some(msg) = notice {
-            tracing::info!("{msg}");
-        }
+    if let Some(p) = store.resolve(r)? {
         return Ok(p);
     }
     pull(r, cfg)

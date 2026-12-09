@@ -601,18 +601,16 @@ lands.
        prefill is 0.784 of the dense path's at pp512 on the Xe1, 0.953 at
        d16384; the figures are in `docs/backlog.md`, `B-EXL3-NATIVE-SPEED`).
 
-   - **S7e, Metal**, held to the same CPU reference.
-   - **S7f, issue #104:** once S7a–S7e have landed, the comment and close "When
-     it is done" describes.
-
-The diffusers directory and the stable-diffusion.cpp layout belong to plan 30.
-They build on S1's container.
+   - **S7e, Metal**, held to the same CPU reference. The diffusers directory and
+     the stable-diffusion.cpp layout belong to plan 30. They build on S1's
+     container.
 
 ## When it is done
 
-Issue #104 asked for EXL3 support. Once the formats in this plan are supported,
-EXL3 included, post a comment on #104 summarising what infr now loads and close
-it as done (owner, 2026-12-06).
+Issue #104 (EXL3 and safetensors) was closed as done on 2026-12-09, by the
+owner's call: a working CPU reference and a native Vulkan path count as done.
+EXL3 work continues from here as ordinary slices: S7d-4's speed items, Metal
+(S7e), and the plan's other formats.
 
 ## Decisions owed
 

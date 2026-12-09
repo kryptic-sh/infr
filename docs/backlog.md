@@ -3094,7 +3094,7 @@ way. Not investigated.
   Linears, fused gate/up and QKV) and `gpu-ub32`'s refusal; turbo KV stores were
   not held to their host quantizer.
 
-### B-S5-XDEV — the per-kernel harness fails correct hardware off RADV; fix parked on `wip/plan23-s5-xdev` (2026-12-09)
+### B-S5-XDEV — the per-kernel harness fails correct hardware off RADV; fix parked on `wip/plan23-s5-xdev-r2` (2026-12-09)
 
 office-infr ran every `kernel_precision` test and `measure_reduction_orders` on
 its Intel Xe1 iGPU (Mesa ANV) and NVIDIA MX550 (proprietary 620.85.02) on

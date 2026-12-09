@@ -7518,12 +7518,7 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
    temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
    `sample_topk.comp` and the Metal sampler together; a test at logits
    `[2, 0, 0]`, temperature 0.6, top_p 0.9; decode speed check.
-10. **Penalties, split by the API that defines each.** `repeat_penalty` follows
-    llama.cpp: seeded from the prompt, windowed to `repeat_last_n`, and
-    `repeat_last_n` accepted as a request field. `presence_penalty` and
-    `frequency_penalty` keep the OpenAI definition. Fix
-    `RequestSampling::default`'s doc.
-11. **`/status` and `infr tune show` under `INFR_VRAM_LIMIT`.** Additive: keep
+10. **`/status` and `infr tune show` under `INFR_VRAM_LIMIT`.** Additive: keep
     total and free as the budget in force, add the configured limit and the
     device's real total; `infr tune show` gains a memory line with the same
     figures.
@@ -14705,15 +14700,6 @@ shader bodies.
   **Needs a decision:** keep the HF order and document the difference, or
   switch, which changes four implementations together and re-pins the GPU parity
   and `reference_full_sort` tests.
-- **Penalties differ from llama.cpp.** `Penalties::resolve` starts empty and
-  `observe` sees generated tokens only, where llama.cpp's server feeds every
-  prompt token to the sampler first; presence and frequency count over the whole
-  generation, where llama.cpp windows one count to `penalty_last_n` for all
-  three. `RequestSampling::default`'s doc says a request setting only
-  `repeat_penalty` "gets llama.cpp's behavior", which is false, and
-  `repeat_last_n` is not a request field. **Needs a decision:** match llama.cpp,
-  or keep the OpenAI reading for presence/frequency and seed only the repeat
-  window from the prompt. Fix the doc either way.
 - **What is left of `logit_bias`, `min_p`, `logprobs` and `n`.** `infr serve`
   now applies `logit_bias` (in `Penalties::apply`, ahead of the penalties) and
   `min_p` (in `truncated_softmax`) on the dense seam decode loop, answers
@@ -17767,13 +17753,12 @@ path and the GPU `Op::Sample` / `Op::Argmax` gate in the seam runner, the
 penalties, `logit_bias`, seeding and the RNG, and how server fields map onto
 them), compared with llama.cpp's `common/sampling.cpp` and
 `src/llama-sampler.cpp`. B92 (the gate's cost), `83e5dac3` (top-k ties) and B195
-(temperature before top-p, the penalty window; `B-DECISIONS-2026-11-25` items 9
-and 10 decided them, still not built) covered parts before; since then
-`logit_bias`, `min_p`, the index tie-break, `math::exp_slice` and
-`token_logprob` landed, and the RNG, the chain's draw accounting and the Metal
-sampler had not been read for these properties. Findings were confirmed by
-reading the code around each site; the seeding arithmetic was recomputed.
-Nothing was built or run.
+(temperature before top-p; `B-DECISIONS-2026-11-25` item 9 decided it, still not
+built) covered parts before; since then `logit_bias`, `min_p`, the index
+tie-break, `math::exp_slice` and `token_logprob` landed, and the RNG, the
+chain's draw accounting and the Metal sampler had not been read for these
+properties. Findings were confirmed by reading the code around each site; the
+seeding arithmetic was recomputed. Nothing was built or run.
 
 **Checked and sound (by reading):** temp at or below 0 and top_k 1 take `argmax`
 (strict `>`, lowest index wins, NaN skipped), as llama.cpp's greedy does, with

@@ -2131,6 +2131,11 @@ pub(crate) fn generate_dense_backend_bound(
     // logits row, so they force the host sampling path below (exactly like a grammar constraint
     // does).
     let mut penalties = crate::sampling::Penalties::resolve(req);
+    if let Some(p) = penalties.as_mut() {
+        // Seed `repeat_penalty` from the FULL prompt slice (including any cached prefix `start`
+        // skipped), matching llama.cpp; OpenAI presence/frequency counts stay empty until decode.
+        p.seed_prompt(prompt);
+    }
     let penalize = penalties.is_some();
     // `infr bench`'s llama-bench workload: the ids each decode step feeds, in place of the
     // sampled ones (`RequestCtx::with_decode_feed`). A grammar forces the tokens it emits, which a
@@ -12275,5 +12280,131 @@ mod tests {
                 "{name}: a forked slot allocates the estimate again"
             );
         });
+    }
+
+    /// End-to-end CPU seam test for prompt-seeded `repeat_penalty` vs generated-only OpenAI
+    /// `presence_penalty` / `frequency_penalty`, including when prefix cache hits reuse the
+    /// earlier part of the prompt.
+    #[test]
+    fn runner_seeds_repeat_penalty_from_full_prompt_including_cached_prefix() {
+        let (g, cfg) = open_synthetic("repeat-penalty-prompt", &llama_gguf("llama", None));
+        let ec = EngineConfig::default();
+        let cpu = infr_cpu::CpuBackend::new();
+        let bind = crate::seam::cpu_upload_bind(&cpu);
+        let embd = std::sync::OnceLock::new();
+        let prompt = [1u32, 3, 3, 3];
+        // Biases place token 1 (~50) clearly above token 2 (~35) and every other token (~0).
+        // With `repeat_penalty = 2.0`: token 1 drops to ~25 < ~35, so greedy flips from 1 to 2.
+        let bias = vec![(1, 50.0), (2, 35.0)];
+        let run = |slot: &mut Option<SeamKv>,
+                   sampling: crate::sampling::RequestSampling,
+                   max_new: usize| {
+            let ctx = crate::sampling::RequestCtx::new(sampling);
+            let mut out = Vec::new();
+            super::generate_dense_backend(
+                &cpu,
+                &bind,
+                &g,
+                &cfg,
+                &ec,
+                TokenEmbd::new(&embd, &g),
+                None,
+                &prompt,
+                max_new,
+                |t| out.push(t),
+                slot,
+                64,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&ctx),
+            )
+            .expect("synthetic generation");
+            out
+        };
+
+        // 1. Cold prefill with `repeat_penalty = 2.0, repeat_last_n = 4`: token 1 is in the
+        //    prompt window, so step 0 penalizes it (~25 < ~35) and emits token 2.
+        let mut slot = None;
+        let repeat_4 = crate::sampling::RequestSampling {
+            repeat_penalty: 2.0,
+            repeat_last_n: 4,
+            logit_bias: bias.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            run(&mut slot, repeat_4.clone(), 1),
+            vec![2],
+            "cold prefill must seed repeat_penalty from the prompt"
+        );
+        // Confirm the slot now holds the prompt in its prefix cache (so the next run reuses
+        // `prompt[..3]` and only prefills the trailing token `3`, NOT token `1`).
+        assert!(
+            slot.as_ref()
+                .is_some_and(|kv| kv.cached.starts_with(&prompt)),
+            "slot should cache the prompt for the prefix-reuse check"
+        );
+
+        // 2. Prefix-cache hit on the same slot: token 1 sits strictly inside the cached prefix
+        //    (`0 < start = 3`), yet `repeat_penalty` must still see the full prompt and emit 2.
+        assert_eq!(
+            run(&mut slot, repeat_4, 1),
+            vec![2],
+            "prefix-cache hit must still seed repeat_penalty from the full prompt"
+        );
+
+        // 3. Window shorter than the distance back to token 1 (`repeat_last_n = 2` covers only
+        //    trailing `[3, 3]`): token 1 is outside the window -> emits 1.
+        assert_eq!(
+            run(
+                &mut slot,
+                crate::sampling::RequestSampling {
+                    repeat_penalty: 2.0,
+                    repeat_last_n: 2,
+                    logit_bias: bias.clone(),
+                    ..Default::default()
+                },
+                1,
+            ),
+            vec![1],
+            "prompt token outside repeat_last_n must not be penalized"
+        );
+
+        // 4. `repeat_last_n = 0` disables `repeat_penalty` -> emits 1.
+        assert_eq!(
+            run(
+                &mut slot,
+                crate::sampling::RequestSampling {
+                    repeat_penalty: 2.0,
+                    repeat_last_n: 0,
+                    logit_bias: bias.clone(),
+                    ..Default::default()
+                },
+                1,
+            ),
+            vec![1],
+            "repeat_last_n = 0 must disable repeat_penalty"
+        );
+
+        // 5. OpenAI `presence_penalty` + `frequency_penalty` (with `repeat_penalty = 1.0`):
+        //    token 1 in the prompt is NOT penalized on step 0 (~50 > ~35 -> emits 1), then IS
+        //    penalized on step 1 (~50 - (12 + 12) = ~26 < ~35 -> emits 2).
+        assert_eq!(
+            run(
+                &mut slot,
+                crate::sampling::RequestSampling {
+                    presence_penalty: 12.0,
+                    frequency_penalty: 12.0,
+                    logit_bias: bias,
+                    ..Default::default()
+                },
+                2,
+            ),
+            vec![1, 2],
+            "presence/frequency penalties must ignore prompt tokens and penalize generated ones"
+        );
     }
 }

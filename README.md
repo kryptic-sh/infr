@@ -209,8 +209,12 @@ a per-request OpenAI `temperature`/`top_p` still overrides them. See
 [Configuration](#configuration).
 
 Per-request sampling fields: `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
-`presence_penalty`, `frequency_penalty`, `repeat_penalty`, `logit_bias`, `stop`
-and `max_tokens` / `max_completion_tokens`. `n` above 1 is not supported and
+`presence_penalty`, `frequency_penalty`, `repeat_penalty`, `repeat_last_n`,
+`logit_bias`, `stop` and `max_tokens` / `max_completion_tokens`. Penalties split
+by the API that defines each: `repeat_penalty` follows llama.cpp (seeded from
+the prompt and windowed to the last `repeat_last_n` tokens, default `64`, `0` to
+disable), while `presence_penalty` and `frequency_penalty` follow OpenAI
+(counting generated tokens only, unwindowed). `n` above 1 is not supported and
 answers `400`. So does a conversation the model's chat template refuses with
 `raise_exception` (roles that do not alternate, a system message it forbids): it
 answers `400` naming `messages`, with the template's message. A message

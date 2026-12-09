@@ -47,6 +47,8 @@ pub(crate) struct CompletionRequest {
     frequency_penalty: Option<f32>,
     #[serde(default)]
     repeat_penalty: Option<f32>,
+    #[serde(default)]
+    repeat_last_n: Option<serde_json::Value>,
     /// llama.cpp/vLLM extension, as on the chat route (0 = off).
     #[serde(default)]
     min_p: Option<f32>,
@@ -111,6 +113,7 @@ impl CompletionRequest {
             presence_penalty: self.presence_penalty,
             frequency_penalty: self.frequency_penalty,
             repeat_penalty: self.repeat_penalty,
+            repeat_last_n: self.repeat_last_n.clone(),
             min_p: self.min_p,
             logit_bias: self.logit_bias.clone(),
             n: None,
@@ -850,6 +853,9 @@ mod tests {
             (r#"{"prompt":"a","logit_bias":{"1":-150}}"#, "logit_bias"),
             (r#"{"prompt":"a","logit_bias":{"2000":-1}}"#, "logit_bias"),
             (r#"{"prompt":"a","repeat_penalty":1e-40}"#, "repeat_penalty"),
+            (r#"{"prompt":"a","repeat_last_n":-1}"#, "repeat_last_n"),
+            (r#"{"prompt":"a","repeat_last_n":1.5}"#, "repeat_last_n"),
+            (r#"{"prompt":"a","repeat_last_n":"64"}"#, "repeat_last_n"),
         ] {
             let (st, out) = post(body).await;
             assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
@@ -1137,6 +1143,25 @@ mod tests {
             let body = format!(r#"{{"prompt":"a","repeat_penalty":{good}}}"#);
             let (st, out) = post(&body).await;
             assert_eq!(st, StatusCode::OK, "{body}: {out}");
+        }
+    }
+
+    /// Valid `repeat_last_n` values (`0`, `64`, `256`) pass through to `GenParams` on
+    /// `/v1/completions` (invalid values are covered in `bad_requests_are_openai_400s`).
+    #[tokio::test]
+    async fn repeat_last_n_passes_through_on_completions() {
+        let g = Arc::new(RawGen::default());
+        for (raw, want) in [
+            ("null", None),
+            ("0", Some(0)),
+            ("64", Some(64)),
+            ("256", Some(256)),
+        ] {
+            let body = format!(r#"{{"prompt":"a","repeat_last_n":{raw}}}"#);
+            let (st, out) = post_to(router_for(g.clone()), &body).await;
+            assert_eq!(st, StatusCode::OK, "{body}: {out}");
+            let seen = g.seen.lock().unwrap().clone().expect("complete ran");
+            assert_eq!(seen.repeat_last_n, want, "{body}");
         }
     }
 

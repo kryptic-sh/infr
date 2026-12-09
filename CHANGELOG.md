@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_server::GenParams` and `infr_server::ChatRequest` have a new public
+  field, `repeat_last_n`** (`Option<usize>` on `GenParams`,
+  `Option<serde_json::Value>` on `ChatRequest`). Code that builds either struct
+  field by field needs the field (`..Default::default()` covers `GenParams`).
 - **`infr_llama::BenchPlacement::kv_q8` is replaced by `kv_k: DType` and
   `kv_v: DType`, and `infr bench --json` emits `"kv_k"` and `"kv_v"` strings
   instead of `"kv_q8"`.** `BenchPlacement` now carries the actual K and V cache
@@ -152,6 +156,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   user-settable.
 
 ### Added
+
+- **`repeat_last_n` request field on `/v1/chat/completions` and
+  `/v1/completions`**: non-negative integer (`0..=i32::MAX`, default `64`, `0`
+  to disable `repeat_penalty`) controlling the window size for `repeat_penalty`.
+  Invalid values (negative, non-integer, out of range) answer
+  `400 invalid_request_error` naming `repeat_last_n`.
 
 - **`exl3.prefill_coopmat` tuning key**
   (`--set kernels.vulkan.tune.exl3.prefill_coopmat=V`,
@@ -371,6 +381,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   never held.
 
 ### Changed
+
+- **`repeat_penalty` is now seeded from the prompt and windowed to
+  `repeat_last_n`, while `presence_penalty` and `frequency_penalty` keep OpenAI
+  generated-token semantics.** Before decoding starts, the seam runner now seeds
+  `repeat_penalty`'s sliding window with the trailing `repeat_last_n` tokens of
+  the full prompt (including cached prefixes), matching llama.cpp's server,
+  while `presence_penalty` and `frequency_penalty` continue to count generated
+  tokens only without windowing.
 
 - **`Op::Hadamard` is faster on Vulkan, with the same bits.** `hadamard.comp`
   now has two builds, picked from the block width: blocks up to 128 (EXL3's, and

@@ -430,9 +430,14 @@ pub struct ChatRequest {
     pub presence_penalty: Option<f32>,
     #[serde(default)]
     pub frequency_penalty: Option<f32>,
-    /// llama.cpp extension (1.0 = off).
+    /// llama.cpp extension (1.0 = off): prompt-seeded over the last `repeat_last_n` tokens.
     #[serde(default)]
     pub repeat_penalty: Option<f32>,
+    /// llama.cpp extension: how many recent tokens (prompt-seeded) `repeat_penalty` looks back
+    /// over (`0` disables `repeat_penalty`; default 64). A raw value, as `n` and `top_logprobs`,
+    /// so a non-integer or out-of-range value is a `400` naming `repeat_last_n`.
+    #[serde(default)]
+    pub repeat_last_n: Option<serde_json::Value>,
     /// llama.cpp/vLLM extension (0 = off): drop tokens less likely than `min_p` times the top one.
     #[serde(default)]
     pub min_p: Option<f32>,
@@ -659,6 +664,7 @@ pub struct GenParams {
     pub presence_penalty: Option<f32>,
     pub frequency_penalty: Option<f32>,
     pub repeat_penalty: Option<f32>,
+    pub repeat_last_n: Option<usize>,
     pub min_p: Option<f32>,
     /// `(token id, bias)` pairs in ascending id order. Ids are checked against the model's
     /// vocabulary by [`check_vocab`](Self::check_vocab), which needs the routed generator.
@@ -715,6 +721,9 @@ impl ParamError {
 
 /// OpenAI's upper bound for `top_logprobs`.
 const MAX_TOP_LOGPROBS: usize = 20;
+
+/// Upper bound for `repeat_last_n`, matching llama.cpp's signed 32-bit window size.
+const MAX_REPEAT_LAST_N: usize = i32::MAX as usize;
 
 impl GenParams {
     /// Validate + normalise the request's sampling fields. Out-of-range values are a 400, NEVER a
@@ -835,6 +844,23 @@ impl GenParams {
             }
         }
 
+        let repeat_last_n = match whole_number("repeat_last_n", req.repeat_last_n.as_ref())? {
+            None => None,
+            Some(k) if k < 0 => {
+                return Err(ParamError {
+                    param: "repeat_last_n",
+                    message: format!("repeat_last_n must be >= 0, got {k}"),
+                })
+            }
+            Some(k) if k > MAX_REPEAT_LAST_N as i64 => {
+                return Err(ParamError {
+                    param: "repeat_last_n",
+                    message: format!("repeat_last_n must be at most {MAX_REPEAT_LAST_N}, got {k}"),
+                })
+            }
+            Some(k) => Some(k as usize),
+        };
+
         let logit_bias = parse_logit_bias(req.logit_bias.as_ref())?;
 
         Ok(Self {
@@ -852,6 +878,7 @@ impl GenParams {
             presence_penalty: rng("presence_penalty", req.presence_penalty, -2.0, 2.0)?,
             frequency_penalty: rng("frequency_penalty", req.frequency_penalty, -2.0, 2.0)?,
             repeat_penalty: req.repeat_penalty,
+            repeat_last_n,
             min_p: rng("min_p", req.min_p, 0.0, 1.0)?,
             logit_bias,
             logprobs,
@@ -879,10 +906,10 @@ impl GenParams {
     }
 }
 
-/// An integer count field (`n`, `top_logprobs`): absent or `null` is `None`, and a whole number
-/// is that integer — `1.0` reads as `1`, as OpenAI's own validation reads it. Anything else is a
-/// 400 naming `param`, where typing the field as an integer made it a body-parse failure that
-/// named nothing.
+/// An integer count field (`n`, `top_logprobs`, `repeat_last_n`): absent or `null` is `None`,
+/// and a whole number is that integer — `1.0` reads as `1`, as OpenAI's own validation reads it.
+/// Anything else is a 400 naming `param`, where typing the field as an integer made it a
+/// body-parse failure that named nothing.
 fn whole_number(
     param: &'static str,
     v: Option<&serde_json::Value>,
@@ -4295,7 +4322,7 @@ mod tests {
         let p = GenParams::from_request(&req(
             r#"{"model":"m","messages":[],"temperature":0.0,"top_p":0.9,"top_k":40,"seed":42,
                 "presence_penalty":0.5,"frequency_penalty":-0.25,"repeat_penalty":1.1,
-                "stop":["\n\n","END"]}"#,
+                "repeat_last_n":128,"stop":["\n\n","END"]}"#,
         ))
         .unwrap();
         assert_eq!(p.temperature, Some(0.0));
@@ -4305,6 +4332,7 @@ mod tests {
         assert_eq!(p.presence_penalty, Some(0.5));
         assert_eq!(p.frequency_penalty, Some(-0.25));
         assert_eq!(p.repeat_penalty, Some(1.1));
+        assert_eq!(p.repeat_last_n, Some(128));
         assert_eq!(p.stop, vec!["\n\n".to_string(), "END".to_string()]);
     }
 
@@ -4449,6 +4477,26 @@ mod tests {
                 r#"{"model":"m","messages":[],"repeat_penalty":1e-40}"#,
                 "repeat_penalty",
             ),
+            (
+                r#"{"model":"m","messages":[],"repeat_last_n":-1}"#,
+                "repeat_last_n",
+            ),
+            (
+                r#"{"model":"m","messages":[],"repeat_last_n":1.5}"#,
+                "repeat_last_n",
+            ),
+            (
+                r#"{"model":"m","messages":[],"repeat_last_n":"64"}"#,
+                "repeat_last_n",
+            ),
+            (
+                r#"{"model":"m","messages":[],"repeat_last_n":2147483648}"#,
+                "repeat_last_n",
+            ),
+            (
+                r#"{"model":"m","messages":[],"repeat_last_n":18446744073709551615}"#,
+                "repeat_last_n",
+            ),
             (r#"{"model":"m","messages":[],"stop":[1,2]}"#, "stop"),
             (
                 r#"{"model":"m","messages":[],"stop":["a","b","c","d","e"]}"#,
@@ -4586,6 +4634,71 @@ mod tests {
             );
             let resp = post_chat(router_for(g.clone()), &body).await;
             assert_eq!(resp.status(), StatusCode::OK, "{body}");
+        }
+    }
+
+    /// Valid `repeat_last_n` values (`0`, `64`, `256`) reach the generator on
+    /// `/v1/chat/completions`, and invalid values (`-1`, `1.5`, `"64"`) answer `400` naming
+    /// `repeat_last_n`.
+    #[tokio::test]
+    async fn repeat_last_n_reaches_chat_generator_or_is_a_400() {
+        #[derive(Default)]
+        struct RepeatProbe(std::sync::Mutex<Vec<Option<usize>>>);
+        impl ChatGenerator for RepeatProbe {
+            fn status(&self) -> GeneratorStatus {
+                cpu_status()
+            }
+            fn vocab_size(&self) -> usize {
+                TEST_VOCAB
+            }
+            fn chat(
+                &self,
+                _messages: &[ChatMessage],
+                _tools: Option<&serde_json::Value>,
+                _tool_choice: Option<&str>,
+                params: &GenParams,
+                _cancel: &Arc<AtomicBool>,
+                on_delta: &mut dyn FnMut(Delta),
+            ) -> anyhow::Result<ChatOutcome> {
+                self.0.lock().unwrap().push(params.repeat_last_n);
+                on_delta(Delta::Content("ok".into()));
+                Ok(ChatOutcome {
+                    finish: Finish::Stop,
+                    prompt_tokens: 1,
+                    completion_tokens: 1,
+                    cached_tokens: 0,
+                })
+            }
+        }
+
+        let probe = Arc::new(RepeatProbe::default());
+        let router = router_for(probe.clone());
+        for (raw, want) in [
+            ("null", None),
+            ("0", Some(0)),
+            ("64", Some(64)),
+            ("256", Some(256)),
+        ] {
+            let body = format!(
+                r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}}],"repeat_last_n":{raw}}}"#
+            );
+            let resp = post_chat(router.clone(), &body).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{body}");
+            assert_eq!(
+                probe.0.lock().unwrap().last().copied(),
+                Some(want),
+                "{body}"
+            );
+        }
+        for bad in ["-1", "1.5", r#""64""#] {
+            let body = format!(
+                r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}}],"repeat_last_n":{bad}}}"#
+            );
+            let resp = post_chat(router.clone(), &body).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+            let v = body_json(resp).await;
+            assert_eq!(v["error"]["type"], "invalid_request_error", "{body}");
+            assert_eq!(v["error"]["param"], "repeat_last_n", "{body}");
         }
     }
 

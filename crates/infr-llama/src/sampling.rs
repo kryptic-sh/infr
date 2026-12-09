@@ -88,13 +88,19 @@ pub struct RequestSampling {
     pub top_p: Option<f32>,
     /// Per-request RNG seed. `None` = the usual `INFR_SEED`/wall-clock seed.
     pub seed: Option<u64>,
-    /// OpenAI `presence_penalty` (-2..2): flat subtraction for any token already generated.
+    /// OpenAI `presence_penalty` (-2..2): flat subtraction for any token already generated
+    /// (generated tokens only, never prompt tokens).
     pub presence_penalty: f32,
-    /// OpenAI `frequency_penalty` (-2..2): subtraction scaled by the token's generated count.
+    /// OpenAI `frequency_penalty` (-2..2): subtraction scaled by the token's generated count
+    /// (generated tokens only, never prompt tokens).
     pub frequency_penalty: f32,
     /// llama.cpp `repeat_penalty` (1.0 = off): divides positive logits / multiplies negative ones
-    /// for tokens seen in the last [`repeat_last_n`](Self::repeat_last_n) generated tokens.
+    /// for distinct tokens in the last [`repeat_last_n`](Self::repeat_last_n) tokens, seeded from
+    /// the prompt before decoding.
     pub repeat_penalty: f32,
+    /// Window size for [`repeat_penalty`](Self::repeat_penalty) (`0` disables `repeat_penalty`;
+    /// default `64`, matching llama.cpp). Does not window `presence_penalty` or
+    /// `frequency_penalty`.
     pub repeat_last_n: usize,
     /// llama.cpp `min_p` (see [`Sampler::min_p`]). `None` = inherit the process default (off).
     pub min_p: Option<f32>,
@@ -108,9 +114,11 @@ pub struct RequestSampling {
 }
 
 impl Default for RequestSampling {
-    /// Neutral: every field inherits the env/CLI default, no penalty applied. `repeat_last_n`
-    /// mirrors llama.cpp's default window (64) so a request that sets only `repeat_penalty` gets
-    /// llama.cpp's behavior.
+    /// Neutral: every field inherits the env/CLI default, with no penalty applied.
+    ///
+    /// Penalties split by the API that defines each: `repeat_penalty` follows llama.cpp (seeded
+    /// from the prompt and windowed to `repeat_last_n`, default 64), while `presence_penalty` and
+    /// `frequency_penalty` follow OpenAI (counting generated tokens only, unwindowed).
     fn default() -> Self {
         Self {
             temp: None,
@@ -550,8 +558,8 @@ pub(crate) fn legal_xorshift_state(seed: u64) -> u64 {
 /// only when a penalty is actually non-neutral — [`resolve`](Self::resolve) returns `None`
 /// otherwise, which is what keeps `infr run`/bench/tests on the untouched GPU-sampled hot path.
 ///
-/// Cost per token is O(distinct generated tokens), NOT O(vocab): the counts map is walked to patch
-/// just the logits of tokens that have actually been produced.
+/// Cost per token is O(distinct generated tokens + repeat window), NOT O(vocab): the counts map
+/// and recent window are walked to patch only the logits of tokens that have appeared.
 pub(crate) struct Penalties {
     /// The request's `logit_bias`, applied before the penalties.
     bias: Vec<(u32, f32)>,
@@ -559,9 +567,10 @@ pub(crate) struct Penalties {
     frequency: f32,
     repeat: f32,
     last_n: usize,
-    /// token id -> times generated so far (presence/frequency).
+    /// token id -> times generated so far (OpenAI `presence_penalty` / `frequency_penalty`).
     counts: std::collections::HashMap<u32, u32>,
-    /// The last `last_n` generated ids, in order (llama.cpp's `repeat_penalty` window).
+    /// The last `last_n` ids in order (llama.cpp's `repeat_penalty` window, seeded from the
+    /// prompt and extended with each generated token).
     recent: std::collections::VecDeque<u32>,
 }
 
@@ -582,10 +591,27 @@ impl Penalties {
         })
     }
 
-    /// Patch `logits` in place: the request's `logit_bias` first, then the penalties for the tokens
-    /// generated so far. Order matches llama.cpp's chain, whose `logit_bias` sampler runs ahead of
-    /// `penalties`, and within the penalties repeat (multiplicative, sign-aware) then
-    /// presence/frequency (additive).
+    /// Seed the `repeat_penalty` window with the trailing `last_n` tokens of `prompt`, matching
+    /// llama.cpp's server (which feeds the prompt into the penalties sampler before decoding).
+    ///
+    /// Leaves `counts` untouched: `presence_penalty` and `frequency_penalty` follow the OpenAI
+    /// definition and count generated tokens only.
+    pub(crate) fn seed_prompt(&mut self, prompt: &[u32]) {
+        if self.repeat == 1.0 || self.last_n == 0 || prompt.is_empty() {
+            return;
+        }
+        let start = prompt.len().saturating_sub(self.last_n);
+        self.recent.extend(&prompt[start..]);
+        while self.recent.len() > self.last_n {
+            self.recent.pop_front();
+        }
+    }
+
+    /// Patch `logits` in place: the request's `logit_bias` first, then `repeat_penalty` over the
+    /// prompt-seeded `repeat_last_n` window, then OpenAI `presence_penalty` and
+    /// `frequency_penalty` over the tokens generated so far. Order matches llama.cpp's chain,
+    /// whose `logit_bias` sampler runs ahead of `penalties`, and within the penalties repeat
+    /// (multiplicative, sign-aware) then presence/frequency (additive).
     ///
     /// Every logits access is CHECKED (`get_mut`), and an id at or past `logits.len()` is skipped.
     /// The row is full-vocab on the trunk decode path, so today no id can be out of range — but the
@@ -657,8 +683,10 @@ impl Penalties {
 
     /// Record a token the loop just committed.
     pub(crate) fn observe(&mut self, t: u32) {
-        *self.counts.entry(t).or_insert(0) += 1;
-        if self.last_n > 0 {
+        if self.presence != 0.0 || self.frequency != 0.0 {
+            *self.counts.entry(t).or_insert(0) += 1;
+        }
+        if self.repeat != 1.0 && self.last_n > 0 {
             self.recent.push_back(t);
             while self.recent.len() > self.last_n {
                 self.recent.pop_front();
@@ -1456,6 +1484,78 @@ mod tests {
         // id 5 penalized ONCE: 8/2 = 4  (the per-occurrence bug would give 8 / 2^3 = 1).
         assert_eq!(logits[5], 4.0, "distinct id must be penalized exactly once");
         assert_eq!(logits[7], 2.0, "id seen once: 4/2 = 2");
+    }
+
+    /// `repeat_penalty` is seeded from the prompt, windowed to the trailing `repeat_last_n`
+    /// prompt tokens, and rolls out as generated tokens are observed.
+    #[test]
+    fn repeat_penalty_seeds_from_prompt_window_and_rolls_out() {
+        let ctx = RequestCtx::new(RequestSampling {
+            repeat_penalty: 2.0,
+            repeat_last_n: 3,
+            ..Default::default()
+        });
+        let mut p = Penalties::resolve(Some(&ctx)).expect("penalty active");
+        // Prompt has 5 tokens; window of 3 keeps only [2, 3, 4] (drops 0 and 1).
+        p.seed_prompt(&[0, 1, 2, 3, 4]);
+
+        // Step 0 (before any token is generated): 2, 3, 4 penalized; 0, 1, 5 untouched.
+        let mut logits = vec![4.0, 4.0, 4.0, -4.0, 4.0, 4.0];
+        p.apply(&mut logits);
+        assert_eq!(logits, [4.0, 4.0, 2.0, -8.0, 2.0, 4.0]);
+
+        // Generating token 5 rolls token 2 out of the 3-token window -> window is [3, 4, 5].
+        p.observe(5);
+        let mut logits = vec![4.0; 6];
+        p.apply(&mut logits);
+        assert_eq!(logits, [4.0, 4.0, 4.0, 2.0, 2.0, 2.0]);
+
+        // Generating two more tokens rolls 3 and 4 out -> window is [5, 0, 1].
+        p.observe(0);
+        p.observe(1);
+        let mut logits = vec![4.0; 6];
+        p.apply(&mut logits);
+        assert_eq!(logits, [2.0, 2.0, 4.0, 4.0, 4.0, 2.0]);
+    }
+
+    /// Prompt seeding affects only `repeat_penalty`; OpenAI `presence_penalty` and
+    /// `frequency_penalty` count generated tokens only, and stay unwindowed.
+    #[test]
+    fn presence_and_frequency_ignore_prompt_and_count_generated_tokens_only() {
+        let ctx = RequestCtx::new(RequestSampling {
+            presence_penalty: 1.0,
+            frequency_penalty: 0.5,
+            repeat_penalty: 2.0,
+            repeat_last_n: 2,
+            ..Default::default()
+        });
+        let mut p = Penalties::resolve(Some(&ctx)).expect("penalty active");
+        // Prompt repeats token 1 and ends with token 2; window of 2 holds [1, 2].
+        p.seed_prompt(&[0, 1, 1, 2]);
+
+        // Step 0: only `repeat_penalty` fires on prompt window [1, 2]; presence/frequency do not.
+        let mut logits = vec![8.0; 4];
+        p.apply(&mut logits);
+        assert_eq!(logits, [8.0, 4.0, 4.0, 8.0]);
+
+        // Generate token 1, then two other tokens so token 1 rolls out of the 2-token repeat
+        // window while staying in the unwindowed OpenAI presence/frequency counts.
+        p.observe(1);
+        let mut logits = vec![8.0; 4];
+        p.apply(&mut logits);
+        // Token 1: repeat (8/2 = 4) then presence+frequency (-(1.0 + 0.5*1) = -1.5) -> 2.5.
+        // Token 2: still in prompt repeat window [2, 1], not generated -> 8/2 = 4.0.
+        assert_eq!(logits, [8.0, 2.5, 4.0, 8.0]);
+
+        p.observe(3);
+        p.observe(3);
+        // Repeat window is now [3, 3]; generated counts are {1: 1, 3: 2}.
+        let mut logits = vec![8.0; 4];
+        p.apply(&mut logits);
+        // Token 1: out of repeat window, presence+frequency (1.0 + 0.5) -> 6.5.
+        // Token 2: out of repeat window, never generated -> 8.0.
+        // Token 3: repeat (8/2 = 4) then presence+frequency (-(1.0 + 0.5*2) = -2.0) -> 2.0.
+        assert_eq!(logits, [8.0, 6.5, 8.0, 2.0]);
     }
 
     /// A generated id at or past the end of the logits row must be SKIPPED, not indexed. The trunk

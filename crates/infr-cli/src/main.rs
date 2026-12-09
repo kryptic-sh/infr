@@ -2331,18 +2331,19 @@ impl GenBackend for ParallelGenerator {
 /// field stays `None`/neutral, so the decode loop keeps inheriting the CLI's `INFR_TEMP` /
 /// `INFR_TOP_K` / `INFR_TOP_P` defaults for it — only an EXPLICIT field overrides.
 fn request_sampling(p: &infr_server::GenParams) -> infr_llama::sampling::RequestSampling {
+    let defaults = infr_llama::sampling::RequestSampling::default();
     infr_llama::sampling::RequestSampling {
         temp: p.temperature,
         top_k: p.top_k,
         top_p: p.top_p,
         seed: p.seed,
-        presence_penalty: p.presence_penalty.unwrap_or(0.0),
-        frequency_penalty: p.frequency_penalty.unwrap_or(0.0),
-        repeat_penalty: p.repeat_penalty.unwrap_or(1.0),
+        presence_penalty: p.presence_penalty.unwrap_or(defaults.presence_penalty),
+        frequency_penalty: p.frequency_penalty.unwrap_or(defaults.frequency_penalty),
+        repeat_penalty: p.repeat_penalty.unwrap_or(defaults.repeat_penalty),
+        repeat_last_n: p.repeat_last_n.unwrap_or(defaults.repeat_last_n),
         min_p: p.min_p,
         logit_bias: p.logit_bias.clone(),
         logprobs: p.logprobs.then_some(p.top_logprobs),
-        ..Default::default()
     }
 }
 
@@ -5790,6 +5791,31 @@ mod tests {
         let s = request_sampling(&infr_server::GenParams::default());
         assert_eq!(s.min_p, None);
         assert!(!s.patches_logits());
+    }
+
+    /// `request_sampling` forwards `repeat_last_n` when set and keeps `RequestSampling::default`'s
+    /// window (`64`) when absent; `repeat_last_n = 0` disables `repeat_penalty`.
+    #[test]
+    fn request_sampling_forwards_repeat_last_n_and_defaults_to_64() {
+        let def = request_sampling(&infr_server::GenParams::default());
+        assert_eq!(def.repeat_last_n, 64);
+
+        let custom = request_sampling(&infr_server::GenParams {
+            repeat_penalty: Some(1.2),
+            repeat_last_n: Some(256),
+            ..Default::default()
+        });
+        assert_eq!(custom.repeat_penalty, 1.2);
+        assert_eq!(custom.repeat_last_n, 256);
+        assert!(custom.penalties_active());
+
+        let disabled = request_sampling(&infr_server::GenParams {
+            repeat_penalty: Some(1.2),
+            repeat_last_n: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(disabled.repeat_last_n, 0);
+        assert!(!disabled.penalties_active());
     }
 
     /// A backend's refusal of a sampling field reaches the server as its `ParamError`, which it

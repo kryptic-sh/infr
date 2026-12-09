@@ -10051,6 +10051,105 @@ mod seam_helper_tests {
         );
     }
 
+    /// A room sized so the LADDER fit ([`super::kv_fit_ctx_for`], which accepts a window at any
+    /// rung of [`super::ubatch_candidates`]) admits a target window holds fewer tokens when the
+    /// PAGED fit prices it, wherever the session's chunk is above the ladder's shortest rung: the
+    /// paged fit prices only that chunk. That is a discrete-class chunk (1024 rows), where a room
+    /// bisected with the ladder fit overstates what the engine's pre-load fit
+    /// (`SeamModel::paged_preload_fit`) admits. At an integrated-class chunk (already the
+    /// shortest rung) the ladder is that one chunk and the two fits agree.
+    #[test]
+    fn the_paged_fit_and_a_ladder_fit_disagree_only_above_the_shortest_rung() {
+        let cfg = Config {
+            n_layer: 4,
+            n_head: 32,
+            n_kv: 4,
+            head_dim: 192,
+            n_embd: 2048,
+            n_ff: 4096,
+            moe: Some(test_moe(8, 2, 512)),
+            ..Default::default()
+        };
+        let ec = EngineConfig::default();
+        let align = super::KvAlign::NONE;
+        let held = 1u64 << 30;
+        let target = 2 * super::MIN_SESSION_CTX;
+        // The room at which the ladder fit first admits the target, and the paged fit there, under
+        // pins for a backend reporting `caps`.
+        let rooms = |caps: infr_core::backend::Capabilities| {
+            let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::for_caps(&caps)));
+            let vram_with = |room: u64| infr_vulkan::VramInfo {
+                total: room,
+                available: room,
+                live: false,
+                uma: false,
+                limited_from: None,
+            };
+            let ladder = |room: u64| {
+                super::kv_fit_ctx_for(
+                    &cfg,
+                    &ec,
+                    held,
+                    &vram_with(room),
+                    align,
+                    DType::F16,
+                    DType::F16,
+                )
+                .expect("an attention model")
+            };
+            let paged = |room: u64| {
+                super::paged_fit_ctx(
+                    &cfg,
+                    &ec,
+                    held,
+                    &vram_with(room),
+                    align,
+                    DType::F16,
+                    DType::F16,
+                )
+                .expect("an attention model")
+            };
+            // The fit is monotone in the room, so bisect it.
+            let (mut lo, mut hi) = (held, 64u64 << 30);
+            assert!(
+                ladder(lo) < target && ladder(hi) >= target,
+                "the ladder fit never reaches {target} tokens: {} .. {}",
+                ladder(lo),
+                ladder(hi)
+            );
+            while hi - lo > (1 << 20) {
+                let mid = lo + (hi - lo) / 2;
+                if ladder(mid) >= target {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            (super::ubatch_rows(&ec), ladder(hi), paged(hi))
+        };
+
+        let (rows, ladder, paged) = rooms(infr_core::backend::Capabilities::default());
+        assert_eq!(rows, 1024, "a discrete GPU's chunk");
+        assert!(
+            paged < target && ladder >= target,
+            "at {rows} rows the ladder fit admits {ladder} tokens and the paged fit {paged}, \
+             which must be fewer than {target}"
+        );
+
+        let igpu = infr_core::backend::Capabilities {
+            integrated: true,
+            compute_units: 2,
+            ..Default::default()
+        };
+        let (rows, ladder, paged) = rooms(igpu);
+        assert_eq!(
+            rows,
+            *super::DENSE_UBATCH_LADDER.last().expect("a ladder"),
+            "an integrated GPU's chunk is the shortest rung"
+        );
+        assert_eq!(ladder, paged, "at {rows} rows the two fits price one chunk");
+    }
+
     /// The streamed fit's rung is the chunk its grant prices. With a room that holds a window at
     /// the shortest rung but not at the session's chunk, the fit must report that rung
     /// ([`super::dense_stream_fit_rung`], pinned by `streamed_preload_fit`) — pricing the chunk

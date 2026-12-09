@@ -362,27 +362,6 @@ row. What to build, in the order the evidence points:
   whole weight per linear; a row-batched trellis GEMV (a new kernel) would serve
   it. Open in `B-EXL3-VULKAN-NATIVE`.
 
-### B-XTX-PAGED-JUST-ABOVE-MIN — a VRAM-limit test fails on the RX 7900 XTX (2026-12-09)
-
-**Tag:** vulkan · memory · tests · **Blocked on:** nothing; needs a diagnosis
-
-`a_paged_default_context_just_above_the_minimum_generates`
-(`crates/infr-llama/src/seam/model/vram_limit_tests.rs`) fails on the XTX
-(Vulkan0, RADV) on `3059bdf1`, and on `cac702d7`'s own base, so it predates that
-fix. The other 22 `vram_limit` tests pass there. The test derives an
-`INFR_VRAM_LIMIT` meant to leave just over the minimum session context for a
-paged MoE model, but the default session is refused: "fits at F16/F16 KV: 320
-tokens" against the 2048 it asks for, with "free after weights 0.28 GiB (2.38
-GiB allocatable - 1.72 GiB resident weights - 0.12 GiB upload staging - 0.25 GiB
-held for the driver)". So the room the test derives and what the engine's
-pre-load fit leaves disagree on this device by more than the margin. The same
-shape was fixed for the two-slot spill test in `cac702d7` (the pre-load fit
-prices the upload staging ring, which the load frees). Not checked: whether it
-passes on the 9060 XT or the iGPUs, and whether the test or the engine's pricing
-is the one to change; read `cac702d7`'s derivation first. Command:
-`INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --lib --run-ignored all --test-threads 1 -E 'test(a_paged_default_context_just_above_the_minimum_generates)'`.
-Possibly the same pre-load pricing as B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD.
-
 ### B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD — the pre-load fit opens a context the MX550 then refuses (2026-12-09)
 
 **Tag:** vulkan · memory · tests · **Blocked on:** nothing; needs a diagnosis
@@ -406,9 +385,11 @@ disagree by 0.34 to 0.45 GiB, so either the pre-load fit leaves out something
 the load holds on this driver or the driver charges the load more than its
 bytes. The test passed on the Xe1 (Vulkan0) on S7d-3's tree (`b8b9d145` before
 its last rebase). Read alongside B-FIT-RESIDENT-CLAMPS-CTX (the MX550 shows that
-boundary too) and B-XTX-PAGED-JUST-ABOVE-MIN (a similar disagreement on the XTX,
-which may be the same pricing). Not checked: what the load holds beyond the
-weights on this driver (`INFR_PROF_VRAM=1` checkpoints would say). Command:
+boundary too). The XTX failure of
+`a_paged_default_context_just_above_the_minimum_generates` turned out to be a
+test-derivation defect (fixed), not this entry's pricing cause, so it is not
+evidence for it. Not checked: what the load holds beyond the weights on this
+driver (`INFR_PROF_VRAM=1` checkpoints would say). Command:
 `INFR_DEV=Vulkan1 cargo nextest run -p infr-llama --release --run-ignored only -E 'test(=seam::model::vram_limit_tests::tests::auto_ctx_before_the_load_is_the_ctx_after_it)'`.
 
 ### B-METAL-SHADER-REVIEW — first read of the Metal KV writers, indexer, norms and DeltaNet (2026-12-09)

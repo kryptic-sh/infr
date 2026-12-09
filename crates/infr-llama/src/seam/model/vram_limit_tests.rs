@@ -2566,8 +2566,9 @@ mod tests {
 
     /// A default context whose PAGED fit lands just above [`MIN_SESSION_CTX`] is accepted by the
     /// pre-load clamp, and the post-load re-clamp keeps it: the room is chosen from the same
-    /// arithmetic `paged_load_held` prices, and the generation — where the re-clamp runs, after
-    /// the weights are resident — must reach its end.
+    /// arithmetic the engine's pre-load fit prices (`paged_load_held` for the held bytes,
+    /// `paged_fit_ctx` at the session's chunk for the fit), and the generation — where the
+    /// re-clamp runs, after the weights are resident — must reach its end.
     ///
     /// The re-clamp only shrinks, so this end-to-end run cannot separate the fit from the
     /// re-clamp's measurement on its own: on Qwen3-30B-A3B the arena floor's conservative estimate
@@ -2599,23 +2600,29 @@ mod tests {
         // inside the band the staging-and-reserve overstatement used to cost.
         let target = 2 * MIN_SESSION_CTX;
         let align = crate::seam::KvAlign::of(reader);
+        // Under the pins the engine's session runs with (`vulkan_session_default_on`): the
+        // device's own chunk, any MoE chunk cap and its decode-logits pricing. Without them
+        // `ubatch_rows` reads the process-wide 1024-row fallback on every device.
+        let pins = std::sync::Arc::new(
+            crate::seam::PlacementPins::for_model(&reader.capabilities(), &cfg)
+                .with_decode_logits_of(reader),
+        );
+        let scope = crate::seam::PlacementScope::enter(pins);
+        let (k_fmt, v_fmt) = crate::seam::kv_fit_fmts(&cfg, &ec, false);
+        // Priced as `SeamModel::paged_preload_fit` prices it: `paged_fit_ctx`, at the session's
+        // chunk alone. The ladder fit (`kv_fit_ctx_for`) accepts a window at any shorter rung too,
+        // so a room bisected with it can hold fewer tokens than it says where the default chunk is
+        // tall (1024 rows on a discrete GPU).
+        let vram_of = |room: u64| infr_vulkan::VramInfo {
+            total: room,
+            available: room,
+            live: false,
+            uma: false,
+            limited_from: None,
+        };
         let fit = |room: u64| {
-            crate::seam::kv_fit_ctx_for(
-                &cfg,
-                &ec,
-                held,
-                &infr_vulkan::VramInfo {
-                    total: room,
-                    available: room,
-                    live: false,
-                    uma: false,
-                    limited_from: None,
-                },
-                align,
-                DType::F16,
-                DType::F16,
-            )
-            .expect("an attention model")
+            crate::seam::paged_fit_ctx(&cfg, &ec, held, &vram_of(room), align, k_fmt, v_fmt)
+                .expect("an attention model")
         };
         let (mut lo, mut hi) = (1u64 << 30, 64u64 << 30);
         assert!(
@@ -2633,6 +2640,16 @@ mod tests {
             }
         }
         let room = hi;
+        // The bisection stops within one MiB of the smallest room that fits `target`, so the fit
+        // there exceeds `target` by no more than one more MiB of room buys.
+        let slack = fit(room + MIB) - fit(room);
+        let engine_fit = fit(room);
+        assert!(
+            (target..=target + slack).contains(&engine_fit),
+            "the bisected room of {room} bytes makes the engine's paged pre-load fit {engine_fit} \
+             tokens, not within {slack} of the {target} the test sizes it for"
+        );
+        drop(scope);
         if let Err(why) = device_holds(reader, room) {
             eprintln!("skip: {why}");
             return;
@@ -2646,6 +2663,9 @@ mod tests {
             let clamped = default.max_ctx;
             ensure(clamped >= MIN_SESSION_CTX, || {
                 format!("the clamp accepted only {clamped} tokens")
+            })?;
+            ensure(clamped <= target + slack, || {
+                format!("the clamp opened {clamped} tokens, not just above the minimum ({target})")
             })?;
             model
                 .generate_vulkan_session(&mut default, "Say hi.", 8, None, |_| {})

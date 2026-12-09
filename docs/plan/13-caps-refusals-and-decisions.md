@@ -237,12 +237,35 @@ the split too, as does its Q6_K twin `matmul_mmq_q6k`, which only tests call.
   (`infr_plat::fileio::reopen_for_reads`, `ReOpenFile` on Windows). The CLI's
   watches still open the model a second time (`WeightWatch::open_model`); that
   is backlog B30.
-- **B103:** a `dist` artifact check counting VEX against legacy-SSE
-  instructions, proven able to fail with a `target-cpu=native` build.
-- **B-HWDET-VENDOR-RULES:** `INFR_COOPMAT_FORCE` next to `INFR_NO_COOPMAT`.
-- **B115, B110, B112, B1, B88, B152** as decided above.
-- `tokenizers` without its C++ default feature, only if the vocabulary fixtures
-  hold their pass counts.
+- **B103:** a `dist` artifact check counting VEX/EVEX against legacy-SSE move
+  instructions (`.github/scripts/check-x86-baseline.sh`, run via `llvm-tools`'s
+  `llvm-objdump` on all three `x86_64-*` `dist` legs before packaging; fails on
+  zero legacy-SSE moves or a VEX/EVEX ratio above 25%) — done 2026-12-10. Proven
+  locally with a standalone `rustc -O` binary: baseline passed
+  (`legacy=3233 vex=0`, `0.00%`), static `-C target-cpu=native` failed the ratio
+  guard (`legacy=2182 vex=1771`, `81.16%`), and dynamic `-C target-cpu=native`
+  failed the zero-legacy guard (`legacy=0 vex=1771`). What it left is backlog
+  B103 (whether to raise the x86_64 floor and measuring macOS x86_64 `mul_add`).
+- **B-HWDET-VENDOR-RULES:** `INFR_COOPMAT_FORCE` next to `INFR_NO_COOPMAT` — not
+  started.
+- **B115:** malformed `INFR_*` numbers are hard errors — done 2026-12-08
+  (`61950fd7`).
+- **B110:** mmproj excluded from quant picks with deterministic selection — done
+  2026-12-07 (`52f99949`); bare-ref cache lookup was later tightened to require
+  the default `Q4_K_M` quant (`0e50751b`, 2026-12-10, matching `llama-cli -hf`).
+- **B112:** foreign sidecar tokenizer falls back to the GGUF's own with a
+  warning — done 2026-12-07 (`c0975df1`).
+- **B1:** `dn_chunk_scan` superseded by `deltanet.prefill_mode` — closed
+  2026-12-07 (`c0975df1`).
+- **B88:** control-token parity with llama.cpp documented in the README server
+  section — done 2026-12-07 (`c0975df1`).
+- **B152 (CPU Q5_0 decode/prefill mismatch):** one-row Q5_0 `Linear` runs on the
+  int8 kernel and the gemma3 golden is re-blessed — done 2026-11-17 (`2fcb3d2b`;
+  unrelated low-priority items remain in backlog B152).
+- **`tokenizers` without its C++ default feature:** `esaxx_fast` (C++ unigram
+  trainer) and `progressbar` dropped (`15c82e28`, 2026-12-07), leaving only
+  `onig` (C regex engine); dropping `onig` as well remains open, only if the
+  vocabulary fixtures hold their pass counts.
 
 ## What this phase cannot verify here
 

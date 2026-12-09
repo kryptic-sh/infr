@@ -7532,10 +7532,7 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
    asked for after it is not recorded, so it is still owed (`sample_topk`, tg128
    before and after on one device; a measurable slowdown goes back to the
    owner).
-7. **CPU single-row Q5_0 and `cpu_golden_gemma3`.** Approved with evidence:
-   route the single row through `vec_dot_q5_0_32_batch`, show the new output is
-   at least as close to the f64 reference as the old and that decode and prefill
-   rows agree bit for bit, then re-bless. Otherwise back to the owner.
+7. (done: shipped in `2fcb3d2b`; see B201)
 8. (done)
 9. **Sampler order: match llama.cpp.** Top-p on the raw probabilities,
    temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
@@ -11489,9 +11486,9 @@ What that leaves unverified:
 - **Stage 1's `gpu_seam_matches_cpu_deepseek` is still not written** — recorded
   in `models/deepseek.md` § Stage 1, repeated here so it is not only in a plan.
 
-### B103 — the released binaries' CPU baseline: stated now, still unchecked (2026-11-11)
+### B103 — the released binaries' CPU baseline: checked in CI; floor decision and macOS x86_64 FMA open (2026-11-11)
 
-**Tag:** release / CI · **Kind:** fragile, not currently broken
+**Tag:** release / CI · **Kind:** open decision
 
 `.cargo/config.toml` sets `-C target-cpu=native` for `x86_64-unknown-linux-gnu`
 and `x86_64-pc-windows-msvc`, and until 2026-11-12 the `dist` job in
@@ -11509,22 +11506,26 @@ The reason is in the job log, not the repo:
 default, and an environment `RUSTFLAGS` replaces `[target.*] rustflags`
 wholesale. So:
 
-- **The baseline is now stated, not inherited** (2026-11-12): the `dist` job
-  passes `-D warnings` as `rustflags` to the toolchain action and as `RUSTFLAGS`
-  on both build steps, with a comment saying the releases are baseline builds.
-  Still missing: an artifact check that would catch a release built for the
-  runner's CPU (a VEX / legacy-SSE ratio, or a `zmm` count outside the kernel
-  modules), and a decision on whether the floor should be raised (for example
+- **The baseline is stated and checked on every `x86_64-*` `dist` artifact**
+  (stated 2026-11-12; check shipped 2026-12-10): the `dist` job passes
+  `-D warnings` as `rustflags` to the toolchain action and as `RUSTFLAGS` on
+  both build steps, and `Check x86_64 baseline CPU` runs
+  `.github/scripts/check-x86-baseline.sh` (using `llvm-tools`'s `llvm-objdump`)
+  on `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, and
+  `x86_64-apple-darwin` before packaging, failing if legacy-SSE moves are zero
+  or VEX/EVEX moves exceed 25% of legacy-SSE moves (proven locally to pass on a
+  baseline `rustc -O` build and fail on `-C target-cpu=native`). Still open: a
+  decision on whether the baseline floor should be raised (for example
   `x86-64-v2`).
 - **Every CI job that uses that action tests the baseline build, not the
   `native` one developers run.** The comment in `.cargo/config.toml` says the
   CPU backend leans on host-CPU autovectorisation; that code path as compiled
   locally is therefore never what CI's `cargo test` or the CPU goldens execute.
   `docs/testing/ci-matrix.md` now says so.
-- **Not checked:** the macOS x86_64 asset, which has no rustflags table at all
-  and so compiles every `f32::mul_add` in the CPU backend without FMA; whether
-  that is a libm call per element there was reported by the review and not
-  measured.
+- **Not measured (macOS x86_64 FMA):** the macOS x86_64 asset, which has no
+  rustflags table at all and so compiles every `f32::mul_add` in the CPU backend
+  without FMA; whether that is a libm call per element there was reported by the
+  review and not measured.
 
 ### B104 — tokenizer: where infr still differs from llama.cpp (2026-11-12)
 
@@ -12767,11 +12768,6 @@ them.
 
 ### B152 — smaller findings from the 2026-11-12 CPU and seam reads (2026-11-12)
 
-- **Dense Q5_0 on the CPU computes decode and prefill differently** (`m == 1`
-  takes an f32 dot, `m > 1` the int8 `vec_dot_q5_0_32_batch`). Every other
-  32-block format uses one kernel for both. The fix is one arm, and it moves the
-  `cpu_golden_gemma3` hash: needs the owner's go-ahead to re-bless (same item as
-  B125's Q5_0 bullet).
 - **Suspected:** in `vulkan_moe_binder` a paged MoE layer whose expert bank does
   not arrive as `WBytes::Mmap` falls through to a full resident upload after the
   pager already budgeted for it. Not established whether any architecture hands

@@ -735,7 +735,7 @@ jobs:
       # to the runner's CPU, and an environment `RUSTFLAGS` replaces that table
       # wholesale. It used to be this action's default that happened to set
       # one; it is set here and on the build steps so the baseline is stated,
-      # not inherited.
+      # not inherited, and verified by `Check x86_64 baseline CPU` below.
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
@@ -744,6 +744,9 @@ jobs:
           rustflags: ${{ env.DIST_RUSTFLAGS }}
       - run: rustup update --no-self-update stable
       - run: rustup target add ${{ matrix.target }}
+      - name: Install llvm-tools
+        if: startsWith(matrix.target, 'x86_64-')
+        run: rustup component add llvm-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: dist-${{ matrix.target }}
@@ -778,6 +781,20 @@ jobs:
         if: matrix.target != 'aarch64-unknown-linux-gnu'
         shell: bash
         run: ./target/${{ matrix.target }}/release/infr --version
+      # Guard the baseline-CPU build on every x86_64 release artifact: a global
+      # `-C target-cpu=native` build on an AVX2/AVX-512 runner replaces legacy-SSE
+      # moves with VEX/EVEX across the binary and would SIGILL on older CPUs.
+      - name: Check x86_64 baseline CPU
+        if: startsWith(matrix.target, 'x86_64-')
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          BIN="./target/${TARGET}/release/infr"
+          case "$TARGET" in
+            *-windows-*) BIN="${BIN}.exe" ;;
+          esac
+          bash .github/scripts/check-x86-baseline.sh "$BIN"
       # Branch refs can contain `/`; tags never do.
       - name: Package (Linux / macOS)
         if: env.DIST_ARCHIVE == 'tar.gz'

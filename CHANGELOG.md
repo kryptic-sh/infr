@@ -170,6 +170,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **CI `dist` baseline-CPU check for all `x86_64-*` release artifacts**
+  (`.github/scripts/check-x86-baseline.sh`, run before packaging on
+  `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, and
+  `x86_64-apple-darwin`): streams `llvm-tools`'s `llvm-objdump` over the built
+  binary and fails the release job if legacy-SSE move instructions are absent or
+  VEX/EVEX moves exceed 25% of legacy-SSE moves, catching accidental
+  `-C target-cpu=native` release builds.
 - **`GET /status` and `infr tune show` report `INFR_VRAM_LIMIT` and real device
   totals.** `GET /status` keeps `total_bytes` and `available_bytes` as the
   budget in force and adds `device_total_bytes` (the device's real total) and

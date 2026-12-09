@@ -116,8 +116,12 @@ because the toolchain action's `RUSTFLAGS` replaces `.cargo/config.toml`'s
   `[target.*] rustflags` wholesale. So CI builds, tests and packages a
   baseline-CPU binary, and `target-cpu=native` is a local-build setting only. A
   new job's `setup-rust-toolchain` step must keep `rustflags: -D warnings`, or
-  that job silently builds with `target-cpu=native`. The release archives rely
-  on this without saying so — `backlog.md` B103.
+  that job silently builds with `target-cpu=native`. In `dist`, every `x86_64-*`
+  leg verifies the compiled binary before packaging via
+  `Check x86_64 baseline CPU` (`.github/scripts/check-x86-baseline.sh`), which
+  streams `llvm-tools`'s `llvm-objdump` over the binary and fails if legacy-SSE
+  move count is zero or VEX/EVEX moves exceed 25% of legacy-SSE moves
+  (`backlog.md` B103).
 - **The Windows leg builds `x86_64-pc-windows-msvc`.** The nine pure-Rust crates
   (`infr-plat`, `infr-prof`, `infr-prof-rt`, `infr-core`, `infr-gguf`,
   `infr-cpu`, `infr-vulkan`, `infr-metal`, `infr-testkit`) cross-lint directly

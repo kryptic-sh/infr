@@ -68,7 +68,8 @@ whenever the state below changes.
 Mesa ANV, the NVIDIA MX550 on the proprietary driver, and the i7-1355U) is
 stopping after step 2, by the owner's call. Give it no further work unless the
 owner asks. Work owed on that hardware stays in the backlog:
-`B-MX550-BONSAI2-UB32-DECODE`, the PQ2_0 block-size slice,
+`B-MX550-BONSAI2-UB32-DECODE` (diagnosed 2026-12-09: no kernel defect, blocked
+on plan 23 S7/S9), the PQ2_0 block-size slice,
 `B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD`, and the Xe1/MX550 verification in
 `B-S5-XDEV`. This machine has the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU
 (`Vulkan1`) under RADV.
@@ -527,8 +528,8 @@ driver (`INFR_PROF_VRAM=1` checkpoints would say). Command:
 
 ### B-MX550-BONSAI2-UB32-DECODE — Bonsai-2 Q2_0's `gpu-ub32` decode is past its row on the MX550 (2026-12-09)
 
-**Tag:** vulkan · accuracy · tolerance · **Blocked on:** nothing; needs a
-diagnosis
+**Tag:** vulkan · accuracy · tolerance · **Blocked on:** plan 23 S7/S9 (emulated
+reference for qwen35 / DeltaNet); diagnosed
 
 `gpu_seam_tolerance_bonsai2` (`Ternary-Bonsai-2-2B-Q2_0.gguf`, prism-ml) fails
 on the MX550 (Vulkan1, NVIDIA 620.85.02) in one configuration, `gpu-ub32` prompt
@@ -538,13 +539,75 @@ whole gate passes on the Xe1 (Vulkan0, Mesa ANV), as do the PQ2_0 and PTQ1_0
 gates on both devices. It fails with the same figures to every digit on
 `17cf6224` and on `3c7658c2` (the faster `hadamard.comp`), so it predates that
 change, which is bit-identical. The rows were set from the RX 7900 XTX and the
-Raphael iGPU under AMD's Windows driver only (the comment on the Bonsai-2-2B
-rows in `tolerance/table.rs`), so no NVIDIA run is in their measured set. Not
-widened. Not checked: which kernel on the ub32 decode path differs on this
-driver (an `INFR_PROF_OP_SHAPES=1` run lists the decode kernels to bisect),
-whether position 183 is a near tie the scorer should have excused, and the other
-prompts' worst values here (`measure_gpu_tolerance` would print them). Command:
+Raphael iGPU under AMD's Windows driver only (`9dd0e102`, the comment on the
+Bonsai-2-2B rows in `tolerance/table.rs`): those two AMD devices ran with
+`mmv_mw.q2_warp=off` (the default on AMD), and neither NVIDIA nor `cpuprod` was
+in the measured set. Command:
 `INFR_DEV=Vulkan1 INFR_TOL_REFCACHE=on INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 -E 'test(=gpu_seam_tolerance_bonsai2)'`.
+
+**Diagnosis (MX550 & Xe1, 2026-12-09): not a kernel defect and not a top-1 near
+tie (`top1 = 32/32`, `rank_max = 0`).** Position 183 of prompt 2 is an isolated
+Int8 quantization cliff whose legitimate Int8 spread across summation orders and
+chunk boundaries reaches `1.0371e-2` on `cpuprod` itself, above the `5.9000e-3`
+/ `3.4000e-4` row; `mmv_q2_warp_and_mrow_parity` also passes on `Vulkan1` at
+`80c15354` (worst `|Δ|/L1 = 4.85e-8`, host and m1-bit-exact across all modes).
+All figures below are from `measure_gpu_tolerance` on a release build of
+`80c15354` with `INFR_TOL_REFCACHE=on` on NVIDIA GeForce MX550 (`Vulkan1`,
+driver 620.85.02) and Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV):
+
+- **All prompts on MX550 `gpu-ub32`**
+  (`INFR_TOL_MODELS=bonsai2-2b INFR_TOL_ONLY=gpu-ub32`):
+  - Prompt 0 (12 tokens): first `1.0026e-4`, prefill `9.4221e-5`, decode
+    `8.7802e-5` (mean `2.3047e-5`).
+  - Prompt 1 (34 tokens): first `1.6769e-4`, prefill `2.8661e-3`, decode
+    `1.8974e-4` (mean `8.1021e-5`).
+  - Prompt 2 (180 tokens): first `1.1724e-4`, prefill `8.0551e-4` (mean
+    `1.1195e-4`), decode `9.2740e-3` at position 183 (mean `3.6126e-4`,
+    `cos_min 0.996907`, `dev_max 7.7553e-3`, `top1 32/32`, `rank_max 0`).
+    Per-position KL (`INFR_TOL_ROWS=1`) shows position 183 is isolated: pos 182
+    `4.014e-6`, pos 183 `9.274e-3`, pos 184 `6.139e-11`.
+- **CPU production (`cpuprod-ref`, prompt 2 decode):** `kl_max = 1.0371e-2` at
+  the same position 183, `kl_mean = 4.1675e-4`, `cos_min = 0.996510`,
+  `dev_max = 7.5432e-3`, `top1 = 32/32` — larger than MX550 `gpu-ub32` itself.
+  MX550 `gpu-ub32` agrees closely with `cpuprod` (`gpu-ub32-cpuprod` decode
+  `kl_max = 7.7915e-4` at pos 188, `kl_mean = 1.7762e-4`, `cos_min = 0.999553`).
+- **Kernel and summation-order bisection (prompt 2 decode, same `80c15354`
+  binary):**
+  - MX550 `gpu-ub32` default (`native_gemm_mmq_q2_0` +
+    `native_mmv_q2_warp_k16_nr1`): `9.2740e-3` at pos 183 (mean `3.6126e-4`; vs
+    `cpuprod` `7.7915e-4`).
+  - MX550 `gpu-ub32` `mmv_mw.q2_warp=k16_nr2` (same 16-lane reduction order):
+    identical `9.2740e-3` at pos 183 (mean `3.6126e-4`).
+  - MX550 `gpu-ub32` `mmv_mw.q2_warp=nr2` (same `native_mmv_q2_warp.comp`
+    shader, 32-lane `subgroupAdd` instead of 16-lane `subgroupClusteredAdd`):
+    `3.3874e-4` at pos 188 (mean `7.6006e-5`; vs `cpuprod` `1.0994e-2` at pos
+    183).
+  - MX550 `gpu-ub32` `mmv_mw.q2_warp=off` (`native_mmv_mrow_q2_0_m4`):
+    `6.1093e-4` at pos 181 (mean `9.9100e-5`; vs `cpuprod` `9.4402e-3` at pos
+    183).
+  - MX550 `gpu-ub32` `gemm.mmq_lo=true` (two-code prefill): prefill `1.7056e-7`,
+    decode `4.5345e-4` at pos 181 (mean `7.3483e-5`; vs `cpuprod` `7.4828e-3` at
+    pos 183).
+  - MX550 `gpu` (`submit.ubatch_rows = 1024`, unchunked — prompt 2's 179 tokens
+    in one pass; `native_gemm_mmq_wide_q2_0_128x64` + `k16_nr1`): `4.1289e-3` at
+    pos 183 (mean `1.8987e-4`; unchanged at `4.1289e-3` with
+    `gemm.mmq_wide=off`, so chunking rather than the wide tile shifts the draw).
+  - Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV, `gemm.mmq_lo=true`,
+    `mmv_mw.q2_warp=nr2`): `gpu` (`submit.ubatch_rows = 256`, unchunked — one
+    pass) `4.2353e-4` at pos 181 (mean `7.1273e-5`, vs `cpuprod` `1.0373e-2` at
+    pos 183); `gpu-ub32` `4.6388e-3` at pos 183 (mean `2.1254e-4`, vs `cpuprod`
+    `1.3113e-3` at pos 181).
+
+**Resolution:** Same as `B-TOL-QWEN3-UB32-XTX` — do not widen the row and do not
+revert `nvidia-mx550-mmv-q2-warp` (`k16_nr1`) to pick a luckier summation-order
+draw. Resolved by plan 23 S7/S9 once `qwen35`/DeltaNet runs against the emulated
+reference (today `gpu_seam_tolerance_bonsai2` prints
+`"the emulated GPU run filed no Linear at Prefill op 4"`, from a `GraphShape` /
+`gated_rmsnorm` mismatch on `qwen35` — Vulkan sets
+`Capabilities::gated_rmsnorm = true` and emits `Op::GatedRmsNorm`, while CPU
+sets `gated_rmsnorm = false` and emits `Op::QkNorm` + `Op::GatedAct`, and
+`GraphShape` does not pin `gated_rmsnorm` — so no emulated reference runs for
+`bonsai2-2b`).
 
 ### B-METAL-SHADER-REVIEW — first read of the Metal KV writers, indexer, norms and DeltaNet (2026-12-09)
 

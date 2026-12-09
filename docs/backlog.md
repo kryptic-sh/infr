@@ -2986,6 +2986,42 @@ native EXL3's prefill (fixed by routing it to the fma GEMM, `18d0cdb9`) and
 rounding in the emulation (plan 23 S5d2), not a wider bound. Not measured: the
 RX 9060 XT (RDNA4) and any non-AMD coopmat device.
 
+**The rounding, partly characterised (2026-12-09, S5d2's first probe).**
+Exact-product inputs through `gemm_proj` (f16 weights, m=64, n=128) on
+`Vulkan0`; the probe source is kept outside the repository at
+`~/.cache/infr-coopmat-diag/zz_coopmat_diag.rs.txt` on the XTX machine. Match
+counts are bit-exact outputs out of 8192 at k=32 (all-positive, mixed-sign):
+
+| Model                                                        | Positive     | Mixed        |
+| ------------------------------------------------------------ | ------------ | ------------ |
+| round to nearest per add (sequential, reverse or tree order) | 2310 to 2986 | 1421 to 1958 |
+| truncation per add                                           | 1 to 166     | 265 to 605   |
+| exact sum of each 16-wide step, then one rounding            | 3212 to 3716 | 1958 to 2460 |
+| a reduced-precision internal add of 26 to 32 bits            | no better    | no better    |
+
+What fits, and is exact: products are exact in f32; K elements pair as (2i,
+2i+1) and a pair is summed first. For a pair, take E as the larger of the two
+products' exponent sums (exponent(x) + exponent(w), without the mantissa carry)
+and the quantum Q = 2^(E−24): each addend's magnitude is truncated to a multiple
+of Q, a negative addend enters as −(m + Q) (one's complement without the +1, so
+each negative addend lands one quantum toward −∞), and the sum is rounded to
+nearest-even at 24 bits. One pair with a zero accumulator matches 8192 of 8192
+outputs across all four sign patterns. A partner at any K position other than
+the pair's behaves as a separate, later addend.
+
+Not yet fitted: how a pair sum joins the accumulator and later pairs. With an
+accumulator the alignment is finer, about 2^(E−26) with E including the
+accumulator's leading bit, a negative accumulator contributing +2u and a
+negative addend −1u, and the order matters. A single-stage model (pairs plus the
+accumulator aligned at 26 bits, truncate, round to nearest) matches 995/1024 and
+984/1024 on all-positive and all-negative k=32 data but only 33 to 46 percent of
+mixed-sign data; two-stage variants do worse. k=16 did not fit the chain model
+(688/1024), so it may take another path. Not measured: bf16, the
+`native_gemm_warp` tile, k=64 and above, and negative-zero products. Next: fit
+the accumulator step on sign-controlled single-product probes with a nonzero
+accumulator, then the order of the eight pair sums within a K=16 step (chain or
+tree).
+
 ### B-S5D-LEFT — what plan 23 S5d leaves (2026-12-09)
 
 - The K-quant GEMM and the dequantizing GEMVs have no per-kernel case yet:

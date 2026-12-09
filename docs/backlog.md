@@ -385,6 +385,27 @@ evidence for it. Not checked: what the load holds beyond the weights on this
 driver (`INFR_PROF_VRAM=1` checkpoints would say). Command:
 `INFR_DEV=Vulkan1 cargo nextest run -p infr-llama --release --run-ignored only -E 'test(=seam::model::vram_limit_tests::tests::auto_ctx_before_the_load_is_the_ctx_after_it)'`.
 
+### B-MX550-BONSAI2-UB32-DECODE — Bonsai-2 Q2_0's `gpu-ub32` decode is past its row on the MX550 (2026-12-09)
+
+**Tag:** vulkan · accuracy · tolerance · **Blocked on:** nothing; needs a
+diagnosis
+
+`gpu_seam_tolerance_bonsai2` (`Ternary-Bonsai-2-2B-Q2_0.gguf`, prism-ml) fails
+on the MX550 (Vulkan1, NVIDIA 620.85.02) in one configuration, `gpu-ub32` prompt
+2 decode: KL 9.2740e-3 at position 183 against 5.9000e-3, and mean KL 3.6126e-4
+against 3.4000e-4. Every other configuration and prompt passes there, and the
+whole gate passes on the Xe1 (Vulkan0, Mesa ANV), as do the PQ2_0 and PTQ1_0
+gates on both devices. It fails with the same figures to every digit on
+`17cf6224` and on `3c7658c2` (the faster `hadamard.comp`), so it predates that
+change, which is bit-identical. The rows were set from the RX 7900 XTX and the
+Raphael iGPU under AMD's Windows driver only (the comment on the Bonsai-2-2B
+rows in `tolerance/table.rs`), so no NVIDIA run is in their measured set. Not
+widened. Not checked: which kernel on the ub32 decode path differs on this
+driver (an `INFR_PROF_OP_SHAPES=1` run lists the decode kernels to bisect),
+whether position 183 is a near tie the scorer should have excused, and the other
+prompts' worst values here (`measure_gpu_tolerance` would print them). Command:
+`INFR_DEV=Vulkan1 INFR_TOL_REFCACHE=on INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 -E 'test(=gpu_seam_tolerance_bonsai2)'`.
+
 ### B-METAL-SHADER-REVIEW — first read of the Metal KV writers, indexer, norms and DeltaNet (2026-12-09)
 
 **Tag:** review · metal · **Blocked on:** nothing; small fixes

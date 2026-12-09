@@ -31,6 +31,7 @@ deltanet_seq
 deltanet_strided
 dg_eb_sample
 e2b_gate
+exl3_reduce_had
 gather_i32
 gather_rows
 gelu_mul
@@ -909,6 +910,9 @@ exl3_dequant_t8
   1 const EXL3_XOR=0x3B603B60u
   1 qual precise
 
+exl3_mmv_had_w1
+exl3_mmv_had_w2
+exl3_mmv_had_w4
 exl3_mmv_w1
 exl3_mmv_w2
 exl3_mmv_w4

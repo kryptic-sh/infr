@@ -643,6 +643,12 @@ fn main() {
         ("exl3_mmv", "exl3_mmv_w1", &["-DWARPS=1"]),
         ("exl3_mmv", "exl3_mmv_w2", &["-DWARPS=2"]),
         ("exl3_mmv", "exl3_mmv_w4", &["-DWARPS=4"]),
+        // Decode with the rotations folded in: `-DFWD_HAD` rotates the activation in the GEMV,
+        // and `exl3_reduce_had` reduces the split-K planes and rotates the output back.
+        ("exl3_mmv", "exl3_mmv_had_w1", &["-DWARPS=1", "-DFWD_HAD"]),
+        ("exl3_mmv", "exl3_mmv_had_w2", &["-DWARPS=2", "-DFWD_HAD"]),
+        ("exl3_mmv", "exl3_mmv_had_w4", &["-DWARPS=4", "-DFWD_HAD"]),
+        ("exl3_reduce_had", "exl3_reduce_had", &[]),
         ("attn_temp", "attn_temp", &[]),
         ("moe_shared_expert_add", "moe_shared_expert_add", &[]),
         ("add_scaled", "add_scaled", &[]),

@@ -165,12 +165,11 @@ LM head stays a dense F16 weight. What it leaves:
   slower: the dequantization of every projection's `W_hat` into the scratch runs
   before the fma GEMM (the figures are in item (c) of `B-EXL3-NATIVE-SPEED`).
   MX550 (native alone, the dense weights do not fit): pp512 780.24 and 775.17,
-  tg128 49.29 and 49.29, tg128 at d1024 46.04 and at d2048 43.42 (`-u 128`). A
-  fused rotation (the forward `Hadamard` into the GEMV's input read, the inverse
-  into its epilogue) is the follow-up if a device with cheap bandwidth shows the
-  dispatches; unmeasured on an RX 7900 XTX. `-d 4096` on the MX550 is refused by
-  the VRAM guard in `infr bench` while `infr run` holds 0.92 GiB at a context of
-  1024; the gap is not investigated.
+  tg128 49.29 and 49.29, tg128 at d1024 46.04 and at d2048 43.42 (`-u 128`). The
+  rotations are folded into the GEMV and its reduce since
+  (`B-EXL3-NATIVE-SPEED`); these figures predate that. `-d 4096` on the MX550 is
+  refused by the VRAM guard in `infr bench` while `infr run` holds 0.92 GiB at a
+  context of 1024; the gap is not investigated.
 - **The LM head is dense.** Its trellis (117 MB for this model) would need a
   `W_hat` scratch as large as the dense head (311 MB) at every multi-row
   dispatch, and chunking by output columns takes `exl3_dequant` a tile-range
@@ -334,24 +333,36 @@ row. What to build, in the order the evidence points:
   because each has its own `suh` and `svh`; their forward rotations read the
   same input, so one input rotation per distinct `suh` is still needed, but the
   trellis GEMVs of a group can be one dispatch over a concatenated output.
-- **Cut the dispatches per linear.** Fold the forward `Hadamard` into the GEMV's
-  activation read (a block of 128 is one workgroup's shared-memory butterfly)
-  and the inverse into its epilogue (a block of 128 outputs), and skip the
-  `splitk_reduce` pass where `exl3_mmv.split_k` is 1.
+- **Cut the dispatches per linear (part done).** The one-row projection is two
+  dispatches now: the forward `Hadamard` is folded into `exl3_mmv`'s activation
+  read (`exl3_mmv_had_w*`) and the `splitk_reduce` and inverse `Hadamard` are
+  one kernel (`exl3_reduce_had`), bit for bit the four it replaced
+  (`the_rotated_gemv_is_the_four_dispatches_bit_for_bit`). The `splitk_reduce`
+  pass was already skipped at `exl3_mmv.split_k` 1 and the fused reduce is the
+  inverse rotation alone there, so that skip is moot on the fused path. What is
+  left: the gate/up and q/k/v fusion, in the item above.
 - **Dispatch count, an estimate from the graph shape, not a measurement.** Each
-  projection is `Hadamard`, `Linear` (`exl3_mmv`), `splitk_reduce` while
-  `exl3_mmv.split_k` is above 1, `Hadamard`: four dispatches. A dense layer has
-  seven projections, q, k, v, o, gate, up, down; counted as the runner emits
-  them, 5 to 7 GEMVs (gate and up fuse into one with `combined_gu`, q, k and v
-  into one or stay three), so up to 7 x 4 = 28 native dispatches against 5 to 7
-  dense per layer, before the norms, RoPE, attention and the activation that
-  both paths share. `exl3_mmv.split_k` is 4 by default, so the four-dispatch
-  figure is the default one. On the Xe1 the native decode is still 3 to 5
-  percent faster (17.19 and 17.05 against 16.32 and 16.53 `t/s`), the device
-  being bandwidth-bound; a device with cheap bandwidth and costly dispatches
-  would show the count. The RX 7900 XTX is such a device: native decode there is
-  0.52x dense shallow and 0.63x at d16384 (the table under (c)). **Pending:**
-  the RX 9060 XT measurement.
+  projection is `exl3_mmv_had` and `exl3_reduce_had`: two dispatches. A dense
+  layer has seven projections, q, k, v, o, gate, up, down; counted as the runner
+  emits them, 5 to 7 GEMVs (gate and up fuse into one with `combined_gu`, q, k
+  and v into one or stay three), so up to 7 x 2 = 14 native dispatches against 5
+  to 7 dense per layer, before the norms, RoPE, attention and the activation
+  that both paths share (up to 28 with four per projection, which the default
+  `exl3_mmv.split_k` of 4 gave). On the Xe1 the native decode was 3 to 5 percent
+  faster than dense before the fold (17.19 and 17.05 against 16.32 and 16.53
+  `t/s`), the device being bandwidth-bound; a device with cheap bandwidth and
+  costly dispatches shows the count, and the RX 7900 XTX is such a device:
+  native decode there was 0.52x dense shallow and 0.63x at d16384 (the table
+  under (c)). **Pending:** the RX 7900 XTX measurement after the fold, and the
+  RX 9060 XT one.
+- **Open from the rotation fold.** Each `exl3_mmv_had` workgroup rotates the
+  128-blocks of its k range itself, so every workgroup of a split repeats the
+  same rotation (the price of no extra dispatch and no intermediate write); a
+  range that is not a whole number of 128-blocks rotates the blocks it overlaps
+  and reads only its own tiles, so any `exl3_mmv.split_k` stays bit-identical.
+  The blocks per shared-memory pass (`EXL3_HAD_CHUNK` in `exl3_mmv.comp`) is a
+  fixed constant, not tuned. Whether a device wants fewer, larger workgroups per
+  split, or the fold switched off, is unmeasured; there is no switch.
 - **Multi-row decode** (speculative verify, two to eight rows) dequantizes the
   whole weight per linear; a row-batched trellis GEMV (a new kernel) would serve
   it. Open in `B-EXL3-VULKAN-NATIVE`.

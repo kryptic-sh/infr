@@ -2226,8 +2226,9 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Set(&[1, 2, 4]),
         axis: Axis::None,
-        doc: "16-column output strips per workgroup of the EXL3 decode GEMV (exl3_mmv, one \
-              32-lane warp per strip: 1, 2 or 4 warps are 16, 32 or 64 columns)",
+        doc: "16-column output strips per workgroup of the EXL3 decode GEMV (one 32-lane warp \
+              per strip: 1, 2 or 4 warps are 16, 32 or 64 columns): the exl3_mmv_had_w* build \
+              on a fused projection, the exl3_mmv_w* build where the rotations cannot fold in",
         rule: "2: no device has measured it yet, and the middle build is the safe one",
         default: |_, _| Value::Uint(2),
         get: |t, _| Value::Uint(t.exl3_mmv_warps as u64),
@@ -2240,9 +2241,10 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: uint(1, 16),
         axis: Axis::None,
         doc: "the most k ranges the EXL3 decode GEMV cuts the input into (each range its own \
-              workgroups, the partial planes summed by splitk_reduce); the count is clamped to \
-              the 16-row tiles of the input, and 1 writes the output directly with no reduce \
-              pass",
+              workgroups); the count is clamped to the 16-row tiles of the input. A fused \
+              projection's exl3_reduce_had sums the partial planes (one plane is the inverse \
+              rotation alone); where the rotations cannot fold in, splitk_reduce sums them and \
+              1 writes the output directly with no reduce pass",
         rule: "4: a decode GEMV is one row, so a narrow output alone leaves compute units idle; \
                not measured on any device yet",
         default: |_, _| Value::Uint(4),

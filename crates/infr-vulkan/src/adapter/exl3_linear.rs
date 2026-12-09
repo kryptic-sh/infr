@@ -39,6 +39,127 @@ pub(super) fn check_rotated(graph: &Graph) -> Result<()> {
     Ok(())
 }
 
+/// A decode projection whose two rotations the GEMV folds in: the tensors the fused kernels read
+/// and write in place of the `Hadamard`, `Linear`, `Hadamard` triple's intermediate ones.
+#[derive(Clone, Copy)]
+pub(super) struct RotatedGemv {
+    /// The un-rotated activation (the forward `Hadamard`'s `x`).
+    pub x: TensorId,
+    /// The forward rotation's signs.
+    pub suh: TensorId,
+    /// The inverse rotation's signs, with the normalization folded in.
+    pub svh: TensorId,
+    /// What the inverse `Hadamard` writes.
+    pub dst: TensorId,
+}
+
+/// What an op is to the fused decode projection of a trellis `Linear`.
+pub(super) enum Fold {
+    /// One of the two `Hadamard` ops: the fused `Linear` does its work.
+    Skip,
+    /// The `Linear` itself, which runs the whole triple.
+    Linear(RotatedGemv),
+}
+
+/// The width of the block the fused kernels rotate (`infr_gguf::exl3::HADAMARD_BLOCK`).
+const ROTATION_BLOCK: u32 = infr_gguf::exl3::HADAMARD_BLOCK as u32;
+
+/// Whether the op at `op_idx` is part of a decode projection the fused kernels take: a trellis
+/// `Linear` of one row (`m == 1`) between its rotations, each of one row and one 128-wide block
+/// that passes the host geometry check, and the rotated tensors `x_hat` and `y_hat` internal and
+/// read by nothing else, since the fused kernels write neither. A triple that fails any of these
+/// is left to the op-by-op path, which keeps every tensor it always did.
+pub(super) fn fold_of(graph: &Graph, op_idx: usize) -> Option<Fold> {
+    match graph.ops.get(op_idx)? {
+        Op::Linear { .. } => rotated_gemv(graph, op_idx).map(Fold::Linear),
+        Op::Hadamard { inverse: false, .. } => rotated_gemv(graph, op_idx + 1).map(|_| Fold::Skip),
+        Op::Hadamard { inverse: true, .. } => {
+            rotated_gemv(graph, op_idx.checked_sub(1)?).map(|_| Fold::Skip)
+        }
+        _ => None,
+    }
+}
+
+fn rotated_gemv(graph: &Graph, linear: usize) -> Option<RotatedGemv> {
+    let Op::Linear {
+        x: x_hat,
+        weight,
+        dst: y_hat,
+        m: 1,
+        in_f,
+        out_f,
+        w_off: 0,
+    } = graph.ops.get(linear)?
+    else {
+        return None;
+    };
+    if graph.desc(*weight).dtype != infr_core::DType::Exl3 || x_hat == y_hat {
+        return None;
+    }
+    let Op::Hadamard {
+        x,
+        signs: suh,
+        dst: fwd_dst,
+        rows: 1,
+        n: n_in,
+        block: ROTATION_BLOCK,
+        inverse: false,
+    } = graph.ops.get(linear.checked_sub(1)?)?
+    else {
+        return None;
+    };
+    let Op::Hadamard {
+        x: inv_x,
+        signs: svh,
+        dst,
+        rows: 1,
+        n: n_out,
+        block: ROTATION_BLOCK,
+        inverse: true,
+    } = graph.ops.get(linear + 1)?
+    else {
+        return None;
+    };
+    // The fused GEMV reads `x` while it writes the planes (`y_hat`'s buffer at one plane), so the
+    // forward input may not be the GEMV's output.
+    if x == y_hat || fwd_dst != x_hat || inv_x != y_hat || n_in != in_f || n_out != out_f {
+        return None;
+    }
+    for at in [linear - 1, linear + 1] {
+        infr_core::graph::check_hadamard(graph, &graph.ops[at]).ok()?;
+    }
+    // `x_hat` and `y_hat` are written by the unfused path alone: nothing after the triple may read
+    // either before the op that writes it next, and neither is a tensor the caller reads back.
+    for t in [x_hat, y_hat] {
+        if graph.tensors[t.0 as usize].kind != TensorKind::Internal {
+            return None;
+        }
+        for op in &graph.ops[linear + 2..] {
+            let (reads, writes) = op.io();
+            if reads.contains(t) {
+                return None;
+            }
+            if writes.contains(t) {
+                break;
+            }
+        }
+    }
+    Some(RotatedGemv {
+        x: *x,
+        suh: *suh,
+        svh: *svh,
+        dst: *dst,
+    })
+}
+
+/// The buffers of a [`RotatedGemv`].
+pub(super) struct RotatedBufs<'a> {
+    pub x: &'a dyn Buffer,
+    pub suh: &'a dyn Buffer,
+    pub svh: &'a dyn Buffer,
+    pub dst: &'a dyn Buffer,
+}
+
 /// The packed bit width of a trellis weight `[in_f, out_f]` held in `weight`: the format stores
 /// `bits` bits per weight, so the buffer's bytes name it.
 fn trellis_bits(weight: &dyn Buffer, in_f: usize, out_f: usize) -> Result<usize> {
@@ -107,6 +228,7 @@ pub(super) fn exl3_linear(
     transient: &mut Vec<Box<dyn Buffer>>,
     memo_prev: Option<(TensorId, usize, usize, &'static str)>,
     mmv_memo: &mut Option<(TensorId, usize, usize, &'static str)>,
+    rotated: Option<RotatedBufs<'_>>,
 ) -> Result<()> {
     if w_off != 0 {
         return Err(be(
@@ -132,6 +254,13 @@ pub(super) fn exl3_linear(
             None
         };
         let part = partials.map_or(y, |k| pool[&k].as_ref());
+        // The fused kernels write the planes whatever their number, so one plane lands in `y`,
+        // the rotated output no other op reads (`rotated_gemv`).
+        if let Some(r) = rotated {
+            return rec.exl3_mmv_rotated(
+                weight, r.x, r.suh, part, r.svh, r.dst, in_f, out_f, bits, splits,
+            );
+        }
         return rec.exl3_mmv(weight, xb, part, y, in_f, out_f, bits, splits);
     }
     // The scratch is a device-address buffer (the f16 GEMM reads its weight by address), sized for

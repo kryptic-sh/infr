@@ -1,0 +1,41 @@
+#version 460
+// The close of an EXL3 decode projection: the split-K reduce and the inverse rotation in one
+// dispatch. dst = svh ⊙ H±·(Σ_s part[s]) per 128-block of the `n` outputs: the planes `exl3_mmv`
+// wrote are summed in `splitk_reduce.comp`'s order (the plain build: `acc = 0; acc += plane s`
+// for s ascending; one plane is read as it is, as `hadamard.comp` reads the GEMV's output when
+// there is nothing to reduce), then the butterfly runs in shared memory in `hadamard.comp`'s
+// order (`hadamard.glsl`) and the scale `svh` (already folded with 1/block) is applied last. So
+// the result is bit for bit the `splitk_reduce` + inverse `hadamard` pair's.
+//
+// One workgroup per 128-block, one invocation per element. `dst` may be a plane of `part` (the
+// workgroup reads its block before it writes any of it).
+#include "hadamard.glsl"
+#define EXL3_HAD_BLOCK 128u
+layout(local_size_x = EXL3_HAD_BLOCK, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC { uint n; uint splits; uint plane; } pc;
+layout(binding = 0) readonly buffer PB { float part[]; };
+layout(binding = 1) readonly buffer SB { float svh[]; };
+layout(binding = 2) buffer DB { float dst[]; };
+
+shared float exl3_had_s[EXL3_HAD_BLOCK];
+
+void main() {
+    // Flat block index across `Recorder::dispatch_wide`'s 2-D split of a wide grid.
+    uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    // A padding workgroup of that split: the whole group leaves before any barrier.
+    if (wg >= pc.n / EXL3_HAD_BLOCK) { return; }
+    uint tid = gl_LocalInvocationID.x;
+    uint at = wg * EXL3_HAD_BLOCK + tid;
+    float acc;
+    if (pc.splits == 1u) {
+        acc = part[at];
+    } else {
+        acc = 0.0;
+        for (uint s = 0u; s < pc.splits; s++) { acc += part[s * pc.plane + at]; }
+    }
+    exl3_had_s[tid] = acc;
+    barrier();
+    HAD_STAGES(exl3_had_s, EXL3_HAD_BLOCK / 2u, EXL3_HAD_BLOCK, tid, EXL3_HAD_BLOCK)
+    dst[at] = exl3_had_s[tid] * svh[at];
+}

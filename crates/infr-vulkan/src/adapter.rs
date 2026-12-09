@@ -1856,9 +1856,18 @@ fn lower_op(
                         "vulkan adapter: a streamed Linear weight is an EXL3 trellis",
                     ));
                 }
+                let rotated = match exl3_linear::fold_of(graph, op_idx) {
+                    Some(exl3_linear::Fold::Linear(f)) => Some(exl3_linear::RotatedBufs {
+                        x: r(f.x)?,
+                        suh: r(f.suh)?,
+                        svh: r(f.svh)?,
+                        dst: r(f.dst)?,
+                    }),
+                    _ => None,
+                };
                 return exl3_linear::exl3_linear(
                     be_, graph, w, w_off, x, xb, y, dst, m, in_f, out_f, rec, pool, transient,
-                    memo_prev, mmv_memo,
+                    memo_prev, mmv_memo, rotated,
                 );
             }
             // Dense layer streaming: the weight lives in a `bufferDeviceAddress` arena pool (see
@@ -2119,6 +2128,13 @@ fn lower_op(
             block,
             inverse,
         } => {
+            // The rotation of an EXL3 decode projection the fused GEMV applies itself.
+            if matches!(
+                exl3_linear::fold_of(graph, op_idx),
+                Some(exl3_linear::Fold::Skip)
+            ) {
+                return Ok(());
+            }
             infr_core::graph::check_hadamard(graph, op).map_err(|e| be(format!("vulkan {e}")))?;
             rec.hadamard(
                 r(*x)?,

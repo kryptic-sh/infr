@@ -1024,6 +1024,7 @@ pub(crate) static TABLE: &[Row] = &[
         stems: &[
             Stem::Exact("add_scaled"),
             Stem::Exact("add_scaled_id"),
+            Stem::Exact("exl3_reduce_had"),
             Stem::Exact("hadamard"),
             Stem::Exact("hadamard_s128"),
             Stem::Prefix("head_"),

@@ -684,11 +684,13 @@ pub(crate) struct Tuning {
     /// `exl3_dequant.tiles`: 16x16 trellis tiles per workgroup of `exl3_dequant` (the
     /// `exl3_dequant_t{2,4,8}` builds).
     pub exl3_dequant_tiles: usize,
-    /// `exl3_mmv.warps`: 16-column output strips (one warp each) per workgroup of `exl3_mmv` (the
-    /// `exl3_mmv_w{1,2,4}` builds).
+    /// `exl3_mmv.warps`: 16-column output strips (one warp each) per workgroup of the decode GEMV:
+    /// the `exl3_mmv_had_w{1,2,4}` builds of a fused projection, the `exl3_mmv_w{1,2,4}` builds
+    /// of one that cannot fuse.
     pub exl3_mmv_warps: usize,
-    /// `exl3_mmv.split_k`: the most k ranges `exl3_mmv` cuts the input into, each its own
-    /// workgroups, summed by `splitk_reduce` (`Recorder::exl3_mmv_splits`).
+    /// `exl3_mmv.split_k`: the most k ranges the decode GEMV cuts the input into, each its own
+    /// workgroups (`Recorder::exl3_mmv_splits`); a fused projection's `exl3_reduce_had` sums
+    /// their planes, an unfused one's `splitk_reduce` does (none at 1).
     pub exl3_mmv_split_k: usize,
     /// `queue.family`: which queue family inference submits on
     /// (`VulkanBackend::pick_queue_family`).

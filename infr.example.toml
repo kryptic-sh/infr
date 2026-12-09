@@ -392,7 +392,7 @@ act_recycle_mb = 64
 # "exl3.prefill_coopmat" = false
 # EXL3 trellis kernels (plan 31 S7d): 16x16 tiles per exl3_dequant workgroup
 # (2, 4 or 8), 16-column strips per exl3_mmv workgroup (1, 2 or 4), and the most
-# k ranges exl3_mmv splits the input into (1..=16, 1 = no split-K reduce pass).
+# k ranges exl3_mmv splits the input into (1..=16, 1 = one plane, no summing).
 # Defaults: 4, 2, 4.
 # "exl3_dequant.tiles" = 4
 # "exl3_mmv.warps" = 2

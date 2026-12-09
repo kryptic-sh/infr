@@ -45,6 +45,16 @@ fn exl3_mmv_spv(warps: usize) -> Option<(&'static str, &'static [u32])> {
     })
 }
 
+/// The `exl3_mmv` build with the forward rotation folded in, of `warps` strips per workgroup.
+fn exl3_mmv_had_spv(warps: usize) -> Option<(&'static str, &'static [u32])> {
+    Some(match warps {
+        1 => build_spv!("exl3_mmv_had_w1"),
+        2 => build_spv!("exl3_mmv_had_w2"),
+        4 => build_spv!("exl3_mmv_had_w4"),
+        _ => return None,
+    })
+}
+
 /// The geometry both kernels need: a 16-multiple on each side, a width the format packs, and every
 /// index the shaders form in `u32` in range. Returns the tile grid `(in / 16, out / 16)`.
 fn check_exl3(what: &str, in_f: usize, out_f: usize, bits: usize) -> Result<(usize, usize)> {
@@ -84,6 +94,32 @@ fn need_bytes(what: &str, name: &str, buf: &dyn Buffer, bytes: usize) -> Result<
     }
     Ok(())
 }
+
+/// What both GEMV entry points check before recording: the geometry, a k range count the input has
+/// tiles for, and that the trellis and `x` hold what the kernel reads. Returns the tile grid.
+fn check_mmv_args(
+    what: &str,
+    trellis: &dyn Buffer,
+    x: &dyn Buffer,
+    in_f: usize,
+    out_f: usize,
+    bits: usize,
+    splits: usize,
+) -> Result<(usize, usize)> {
+    let (tk, tn) = check_exl3(what, in_f, out_f, bits)?;
+    if splits == 0 || splits > tk {
+        return Err(be(format!(
+            "{what}: {splits} k ranges over {tk} tiles of the input"
+        )));
+    }
+    need_bytes(what, "the trellis", trellis, tk * tn * 8 * bits * 4)?;
+    need_bytes(what, "x", x, in_f * 4)?;
+    Ok((tk, tn))
+}
+
+/// The width of one rotation block (`infr_gguf::exl3::HADAMARD_BLOCK`), which the fused kernels
+/// hard-code.
+const EXL3_HAD_BLOCK: usize = infr_gguf::exl3::HADAMARD_BLOCK;
 
 impl Recorder<'_> {
     /// Expand the trellis `trellis` (`[in_f / 16, out_f / 16]` tiles at `bits` bits) into the
@@ -216,19 +252,12 @@ impl Recorder<'_> {
         splits: usize,
         warps: usize,
     ) -> Result<()> {
-        let (tk, tn) = check_exl3("exl3_mmv", in_f, out_f, bits)?;
-        if splits == 0 || splits > tk {
-            return Err(be(format!(
-                "exl3_mmv: {splits} k ranges over {tk} tiles of the input"
-            )));
-        }
+        let (_, tn) = check_mmv_args("exl3_mmv", trellis, x, in_f, out_f, bits, splits)?;
         let Some((name, spv)) = exl3_mmv_spv(warps) else {
             return Err(be(format!(
                 "exl3_mmv: {warps} warps per workgroup is not one of {EXL3_MMV_WARPS:?}"
             )));
         };
-        need_bytes("exl3_mmv", "the trellis", trellis, tk * tn * 8 * bits * 4)?;
-        need_bytes("exl3_mmv", "x", x, in_f * 4)?;
         need_bytes("exl3_mmv", "y", y, out_f * 4)?;
         if splits > 1 {
             need_bytes("exl3_mmv", "partials", partials, splits * out_f * 4)?;
@@ -268,6 +297,117 @@ impl Recorder<'_> {
                 out_f.div_ceil(SPLITK_REDUCE_WG) as u32,
             );
         }
+        Ok(())
+    }
+
+    /// [`Self::exl3_mmv`] with both rotations around it folded in, two dispatches for a decode
+    /// projection: `dst = svh ⊙ H±·(x_hat · W_hat)` with `x_hat = H±·(suh ⊙ x)`, `x` the
+    /// un-rotated activation, bit for bit the `Hadamard`, [`Self::exl3_mmv`], `splitk_reduce`
+    /// (while `splits > 1`) and inverse `Hadamard` run one after another. `exl3_mmv_had` rotates
+    /// the 128-blocks of `x` each k range reads in shared memory (any `splits` the input has
+    /// tiles for: a range that is not a whole number of blocks rotates the whole blocks it
+    /// overlaps), and `exl3_reduce_had` sums the planes in `partials` (at least
+    /// `splits * out_f * 4` bytes, written whatever `splits` is) and rotates each 128-block of
+    /// the sum back. `suh` holds `in_f` values and `svh` (with the `1 / 128` folded in) `out_f`;
+    /// `dst` may be `partials`. Takes `exl3_mmv.warps` strips per workgroup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn exl3_mmv_rotated(
+        &self,
+        trellis: &dyn Buffer,
+        x: &dyn Buffer,
+        suh: &dyn Buffer,
+        partials: &dyn Buffer,
+        svh: &dyn Buffer,
+        dst: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+        splits: usize,
+    ) -> Result<()> {
+        self.exl3_mmv_rotated_warps(
+            trellis,
+            x,
+            suh,
+            partials,
+            svh,
+            dst,
+            in_f,
+            out_f,
+            bits,
+            splits,
+            self.tuning().exl3_mmv_warps,
+        )
+    }
+
+    /// [`Self::exl3_mmv_rotated`] at an explicit `warps` (1, 2 or 4) strips per workgroup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn exl3_mmv_rotated_warps(
+        &self,
+        trellis: &dyn Buffer,
+        x: &dyn Buffer,
+        suh: &dyn Buffer,
+        partials: &dyn Buffer,
+        svh: &dyn Buffer,
+        dst: &dyn Buffer,
+        in_f: usize,
+        out_f: usize,
+        bits: usize,
+        splits: usize,
+        warps: usize,
+    ) -> Result<()> {
+        const WHAT: &str = "exl3_mmv_rotated";
+        let (_, tn) = check_mmv_args(WHAT, trellis, x, in_f, out_f, bits, splits)?;
+        if !in_f.is_multiple_of(EXL3_HAD_BLOCK) || !out_f.is_multiple_of(EXL3_HAD_BLOCK) {
+            return Err(be(format!(
+                "{WHAT}: [{in_f}, {out_f}] is not a multiple of the {EXL3_HAD_BLOCK}-wide rotation \
+                 block on each side"
+            )));
+        }
+        let Some((name, spv)) = exl3_mmv_had_spv(warps) else {
+            return Err(be(format!(
+                "{WHAT}: {warps} warps per workgroup is not one of {EXL3_MMV_WARPS:?}"
+            )));
+        };
+        need_bytes(WHAT, "suh", suh, in_f * 4)?;
+        need_bytes(WHAT, "partials", partials, splits * out_f * 4)?;
+        need_bytes(WHAT, "svh", svh, out_f * 4)?;
+        need_bytes(WHAT, "dst", dst, out_f * 4)?;
+        let groups = tn.div_ceil(warps) * splits;
+        let Ok(groups) = u32::try_from(groups) else {
+            return Err(be(format!("{WHAT}: {groups} workgroups exceed u32")));
+        };
+        let k = self.be.kernel(name, spv, 4, 16);
+        let mut pc = Vec::with_capacity(16);
+        for w in [in_f, out_f, bits, splits] {
+            pc.extend_from_slice(&(w as u32).to_ne_bytes());
+        }
+        self.math(om::F32_LINEAR);
+        self.dispatch_wide(
+            k,
+            &[
+                Self::vkb(trellis),
+                Self::vkb(x),
+                Self::vkb(suh),
+                Self::vkb(partials),
+            ],
+            1,
+            &pc,
+            groups,
+        );
+        let (name, spv) = build_spv!("exl3_reduce_had");
+        let rk = self.be.kernel(name, spv, 3, 12);
+        let mut rp = Vec::with_capacity(12);
+        for w in [out_f, splits, out_f] {
+            rp.extend_from_slice(&(w as u32).to_ne_bytes());
+        }
+        self.neutral();
+        self.dispatch_wide(
+            rk,
+            &[Self::vkb(partials), Self::vkb(svh), Self::vkb(dst)],
+            1,
+            &rp,
+            (out_f / EXL3_HAD_BLOCK) as u32,
+        );
         Ok(())
     }
 }

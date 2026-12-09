@@ -3,6 +3,13 @@
 // rotated f32 activation x_hat (`[in_f]`), W_hat decoded in registers, never stored. The two
 // rotations around it are graph ops (`Op::Hadamard`).
 //
+// -DFWD_HAD (the `exl3_mmv_had_w*` builds) takes the activation un-rotated and applies the
+// forward rotation itself, `x_hat = H±·(suh ⊙ x)` per 128-block, in the order `hadamard.comp`
+// does (`hadamard.glsl`), so x_hat is bit for bit what the `Hadamard` op writes. A workgroup
+// rotates, in shared memory, the 128-blocks its k range overlaps (a range that does not start or
+// end on a block rotates the whole block and reads only its own tiles), `EXL3_HAD_CHUNK` blocks at
+// a time. Binding 2 is then `suh` and the output moves to binding 3.
+//
 // One warp's 32 lanes own a 16-column strip of the output, and each lane the 8 ring positions
 // `8t..8t+7` of every tile of it (`exl3_dequant.comp` has the fragment order): the rows
 // `(t % 4) * 2 + {0, 1, 8, 9}` of the columns `t / 4` and `t / 4 + 8`. A lane therefore keeps two
@@ -22,12 +29,50 @@ layout(local_size_x = 32 * WARPS, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC { uint in_f; uint out_f; uint bits; uint splits; } pc;
 layout(binding = 0) readonly buffer TB { uint trellis[]; };
 layout(binding = 1) readonly buffer XB { float x[]; };
+#ifdef FWD_HAD
+layout(binding = 2) readonly buffer SB { float suh[]; };
+layout(binding = 3) writeonly buffer YB { float y[]; };
+#include "hadamard.glsl"
+// `HADAMARD_BLOCK` of `infr_gguf::exl3`, and how many of them one shared-memory pass rotates.
+#define EXL3_HAD_BLOCK 128u
+#define EXL3_HAD_CHUNK 8u
+shared float exl3_xs[EXL3_HAD_CHUNK * EXL3_HAD_BLOCK];
+#else
 layout(binding = 2) writeonly buffer YB { float y[]; };
+#endif
 
 #include "exl3.glsl"
 
 // Two accumulators (columns `t / 4` and `t / 4 + 8`) per lane of each warp.
 shared float exl3_red[WARPS * 64];
+
+// The activation element `i` of the tile loop: the input itself, or the rotated copy in shared
+// memory whose first element is input element `xoff`.
+#ifdef FWD_HAD
+#define EXL3_X(i) exl3_xs[(i) - xoff]
+#else
+#define EXL3_X(i) x[i]
+#endif
+
+// Accumulate tiles `kta..ktb` of strip `strip` into the lane's two columns, in tile order.
+void exl3_accumulate(uint kta, uint ktb, uint xoff, uint strip, uint strips, uint lane, uint r0,
+                     inout float acc0, inout float acc1) {
+    for (uint kt = kta; kt < ktb; kt++) {
+        uint base = (kt * strips + strip) * 8u * pc.bits;
+        uint xb = kt * 16u + r0;
+        float xr[4] = float[4](EXL3_X(xb), EXL3_X(xb + 1u), EXL3_X(xb + 8u), EXL3_X(xb + 9u));
+        [[unroll]] for (uint j = 0u; j < 8u; j++) {
+            float w = unpackHalf2x16(exl3_codebook_f16(exl3_window(base, lane * 8u + j, pc.bits))).x;
+            // Positions 0..3 are the column `t / 4`, 4..7 the column `t / 4 + 8`; within
+            // either, j & 3 picks the row `r0 + {0, 1, 8, 9}`.
+            if (j < 4u) {
+                acc0 = fma(w, xr[j & 3u], acc0);
+            } else {
+                acc1 = fma(w, xr[j & 3u], acc1);
+            }
+        }
+    }
+}
 
 void main() {
     uint strips = pc.out_f >> 4;
@@ -48,25 +93,34 @@ void main() {
 
     float acc0 = 0.0;
     float acc1 = 0.0;
+#ifdef FWD_HAD
+    // Every invocation reaches the barriers of each pass, the ones of a warp past the output too.
+    uint tid = gl_LocalInvocationID.x;
+    uint nb0 = kt0 / 8u;
+    uint nb1 = (kt1 + 7u) / 8u;
+    for (uint cb = nb0; cb < nb1; cb += EXL3_HAD_CHUNK) {
+        uint nb = min(EXL3_HAD_CHUNK, nb1 - cb);
+        uint xoff = cb * EXL3_HAD_BLOCK;
+        for (uint i = tid; i < nb * EXL3_HAD_BLOCK; i += 32u * uint(WARPS)) {
+            exl3_xs[i] = x[xoff + i] * suh[xoff + i];
+        }
+        barrier();
+        HAD_STAGES(exl3_xs, nb * (EXL3_HAD_BLOCK / 2u), EXL3_HAD_BLOCK, tid, 32u * uint(WARPS))
+        // The last warp of the last workgroup may stand past the output; it takes part in the
+        // barriers with nothing to sum.
+        if (strip < strips) {
+            exl3_accumulate(max(kt0, xoff / 16u), min(kt1, (xoff + nb * EXL3_HAD_BLOCK) / 16u),
+                            xoff, strip, strips, lane, r0, acc0, acc1);
+        }
+        barrier();
+    }
+#else
     // The last warp of the last workgroup may stand past the output; it takes part in the
     // barrier with nothing to sum.
     if (strip < strips) {
-        for (uint kt = kt0; kt < kt1; kt++) {
-            uint base = (kt * strips + strip) * 8u * pc.bits;
-            uint xb = kt * 16u + r0;
-            float xr[4] = float[4](x[xb], x[xb + 1u], x[xb + 8u], x[xb + 9u]);
-            [[unroll]] for (uint j = 0u; j < 8u; j++) {
-                float w = unpackHalf2x16(exl3_codebook_f16(exl3_window(base, lane * 8u + j, pc.bits))).x;
-                // Positions 0..3 are the column `t / 4`, 4..7 the column `t / 4 + 8`; within
-                // either, j & 3 picks the row `r0 + {0, 1, 8, 9}`.
-                if (j < 4u) {
-                    acc0 = fma(w, xr[j & 3u], acc0);
-                } else {
-                    acc1 = fma(w, xr[j & 3u], acc1);
-                }
-            }
-        }
+        exl3_accumulate(kt0, kt1, 0u, strip, strips, lane, r0, acc0, acc1);
     }
+#endif
     exl3_red[warp * 64u + lane * 2u] = acc0;
     exl3_red[warp * 64u + lane * 2u + 1u] = acc1;
     barrier();

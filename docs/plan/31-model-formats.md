@@ -562,16 +562,18 @@ lands.
          passes, so no architecture or path escapes it) refuses a graph that
          reads a trellis outside its rotations, and a weight that is not a dense
          transformer projection is refused at load by name.
-       - **Execution** (`adapter/exl3_linear.rs`): one row `exl3_mmv`; more rows
-         `exl3_dequant` into a device-address scratch the size of the graph's
-         largest `W_hat`, owned by the backend (freed with it, so with the
-         model), provisioned by `compile`
-         (`VulkanBackend::provision_exl3_scratch`, so a failed allocation
-         surfaces before any recording) and only looked up by `execute`
-         (`VulkanBackend::exl3_scratch`); the one backend is never driven from
-         two threads at once (command pool, and the `StepGate` baton under
-         `-np N`), which is what keeps the scratch's use exclusive; then the f16
-         GEMM (`float_linear`, which declares the weight
+       - **Execution** (`adapter/exl3_linear.rs`): one row `exl3_mmv_had` and
+         `exl3_reduce_had` (the rotations folded in; the four-dispatch
+         `Hadamard`, `exl3_mmv`, `splitk_reduce`, `Hadamard` stays where another
+         op reads the rotated tensors); more rows `exl3_dequant` into a
+         device-address scratch the size of the graph's largest `W_hat`, owned
+         by the backend (freed with it, so with the model), provisioned by
+         `compile` (`VulkanBackend::provision_exl3_scratch`, so a failed
+         allocation surfaces before any recording) and only looked up by
+         `execute` (`VulkanBackend::exl3_scratch`); the one backend is never
+         driven from two threads at once (command pool, and the `StepGate` baton
+         under `-np N`), which is what keeps the scratch's use exclusive; then
+         the f16 GEMM (`float_linear`, which declares the weight
          `Weight::F16 { exact: true }`).
          `the_native_route_runs_the_kernels_its_row_count_names` asserts the
          kernels built. The Xe1 and the MX550 both took `native_gemm_fma_f16`

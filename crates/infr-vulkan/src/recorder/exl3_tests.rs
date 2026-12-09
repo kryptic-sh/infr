@@ -787,4 +787,376 @@ mod tests {
             "{on:?}"
         );
     }
+
+    /// `values` as an uploaded f32 buffer.
+    fn up_f32(be: &VulkanBackend, values: &[f32]) -> Box<dyn Buffer> {
+        let b = be.alloc(values.len() * 4, BufferUsage::Staging).unwrap();
+        be.upload(b.as_ref(), bytemuck::cast_slice(values)).unwrap();
+        b
+    }
+
+    /// The decode projection `x · W` of a random trellis, both ways on this device: the four
+    /// dispatches of the graph ops (`Hadamard`, `exl3_mmv` with its `splitk_reduce`, `Hadamard`)
+    /// and the two of `exl3_mmv_rotated`. Returns the two outputs' bits and the kernels each ran.
+    fn rotated_both_ways(
+        be: &VulkanBackend,
+        rng: &mut Rng,
+        c: Mmv,
+        warps: usize,
+    ) -> (Vec<u32>, Vec<u32>, Vec<&'static str>, Vec<&'static str>) {
+        let Mmv {
+            in_f,
+            out_f,
+            bits,
+            splits,
+        } = c;
+        let trellis = up_words(
+            be,
+            &random_trellis(rng, (in_f / TILE) * (out_f / TILE), bits),
+        );
+        let x = up_f32(be, &(0..in_f).map(|_| rng.unit()).collect::<Vec<_>>());
+        // Random signs, not only +-1: a dropped or doubled multiply changes the bits either way.
+        let suh = up_f32(be, &(0..in_f).map(|_| rng.unit()).collect::<Vec<_>>());
+        let svh = up_f32(
+            be,
+            &(0..out_f).map(|_| rng.unit() / 128.0).collect::<Vec<_>>(),
+        );
+        let (xr, yr) = (nan_buffer(be, in_f * 4), nan_buffer(be, out_f * 4));
+        let (partials, dst) = (
+            nan_buffer(be, splits * out_f * 4),
+            nan_buffer(be, out_f * 4),
+        );
+        let names = |g: &TestGrids| g.iter().map(|(n, _)| *n).collect::<Vec<_>>();
+
+        let ((), _, unfused) = with_split(None, || {
+            let rec = be.recorder().unwrap();
+            rec.hadamard(x.as_ref(), suh.as_ref(), xr.as_ref(), 1, in_f, 128, false)
+                .unwrap();
+            let (t, p, y) = (trellis.as_ref(), partials.as_ref(), yr.as_ref());
+            rec.exl3_mmv_warps(t, xr.as_ref(), p, y, in_f, out_f, bits, splits, warps)
+                .unwrap();
+            rec.hadamard(y, svh.as_ref(), dst.as_ref(), 1, out_f, 128, true)
+                .unwrap();
+            rec.finish().unwrap();
+        });
+        let want = download_words(be, dst.as_ref(), out_f);
+
+        // A fresh output, so a kernel that wrote nothing shows as NaN rather than the old result.
+        let fused_dst = nan_buffer(be, out_f * 4);
+        let fused_partials = nan_buffer(be, splits * out_f * 4);
+        let ((), _, fused) = with_split(None, || {
+            let rec = be.recorder().unwrap();
+            rec.exl3_mmv_rotated_warps(
+                trellis.as_ref(),
+                x.as_ref(),
+                suh.as_ref(),
+                fused_partials.as_ref(),
+                svh.as_ref(),
+                fused_dst.as_ref(),
+                in_f,
+                out_f,
+                bits,
+                splits,
+                warps,
+            )
+            .unwrap();
+            rec.finish().unwrap();
+        });
+        let got = download_words(be, fused_dst.as_ref(), out_f);
+        (got, want, names(&fused), names(&unfused))
+    }
+
+    /// The fused decode projection is the four unfused dispatches bit for bit, at one k range and
+    /// several, over ranges that are and are not whole 128-blocks, at the real shapes of
+    /// Qwen3-0.6B (hidden 1024, ffn 3072), on every GEMV build; and it takes the fused kernels.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn the_rotated_gemv_is_the_four_dispatches_bit_for_bit() {
+        let be = backend();
+        let mut rng = Rng(0x5EED_0123_4567_89AB);
+        let shapes = [
+            // One block each side, one range and a range per tile.
+            (128, 128, 3, 1),
+            (128, 128, 3, 8),
+            // Ranges of 3, 5 and 7 tiles: none a whole block, the last one short.
+            (256, 128, 4, 7),
+            (384, 256, 2, 5),
+            (384, 256, 5, 3),
+            // Qwen3-0.6B's shapes: q/k/v/gate/up read the hidden size, o and down write it.
+            (1024, 1024, 3, 1),
+            (1024, 1024, 3, 4),
+            (1024, 3072, 3, 4),
+            (3072, 1024, 3, 4),
+            (3072, 1024, 3, 1),
+            // More ranges than whole blocks, so a block is split between ranges.
+            (1024, 1024, 3, 64),
+        ];
+        for (in_f, out_f, bits, splits) in shapes {
+            let c = Mmv {
+                in_f,
+                out_f,
+                bits,
+                splits,
+            };
+            for warps in [1, 2, 4] {
+                let (got, want, fused, unfused) = rotated_both_ways(&be, &mut rng, c, warps);
+                let at = format!("[{in_f}, {out_f}] {bits} bits, {splits} ranges, {warps} warps");
+                assert_eq!(
+                    fused,
+                    [format!("exl3_mmv_had_w{warps}").as_str(), "exl3_reduce_had"],
+                    "{at}"
+                );
+                let reduce = if splits > 1 {
+                    vec!["splitk_reduce"]
+                } else {
+                    vec![]
+                };
+                let mut four = vec![
+                    "hadamard_s128",
+                    ["exl3_mmv_w1", "exl3_mmv_w2", "exl3_mmv_w4"][warps.trailing_zeros() as usize],
+                ];
+                four.extend(reduce);
+                four.push("hadamard_s128");
+                assert_eq!(unfused, four, "{at}");
+                let bad = got.iter().zip(&want).position(|(g, w)| g != w);
+                assert!(
+                    bad.is_none(),
+                    "{at}: first differing output {:?}: fused {:#010x}, unfused {:#010x}",
+                    bad,
+                    bad.map_or(0, |i| got[i]),
+                    bad.map_or(0, |i| want[i])
+                );
+            }
+        }
+    }
+
+    /// How `rotated_graph` differs from the plain one-row projection the adapter fuses.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Shape {
+        /// `Hadamard`, trellis `Linear`, `Hadamard`, one row: fused.
+        Plain,
+        /// An op after the projection reads the rotated input `x_hat`.
+        XHatRead,
+        /// An op after the projection reads the rotated output `y_hat`.
+        YHatRead,
+        /// `x_hat` is a graph input, not an internal tensor.
+        XHatInput,
+        /// `y_hat` is a graph input, not an internal tensor.
+        YHatInput,
+        /// A later op writes `x_hat` again and another reads that new value: still fused.
+        XHatRewritten,
+        /// The same for `y_hat`.
+        YHatRewritten,
+        /// Both, together: still fused.
+        BothRewritten,
+        /// The forward rotation reads the Linear's own output tensor.
+        InputIsYHat,
+        /// Two rows.
+        TwoRows,
+        /// A 256-wide rotation block.
+        Block256,
+    }
+
+    /// The tensors of a `rotated_graph` the test binds: `x`, `suh`, the trellis, `svh`, and
+    /// `x_hat` and `y_hat` where they are graph inputs.
+    struct RotatedIds {
+        x: infr_core::TensorId,
+        suh: infr_core::TensorId,
+        trellis: infr_core::TensorId,
+        svh: infr_core::TensorId,
+        x_hat: Option<infr_core::TensorId>,
+        y_hat: Option<infr_core::TensorId>,
+    }
+
+    /// A projection graph of `shape`: `Hadamard`, trellis `Linear`, `Hadamard`. Returns it, its
+    /// bound tensors and its output.
+    fn rotated_graph(
+        in_f: u32,
+        out_f: u32,
+        shape: Shape,
+    ) -> (infr_core::Graph, RotatedIds, infr_core::TensorId) {
+        use infr_core::{DType, Graph, Op, TensorDesc};
+        let rows = if shape == Shape::TwoRows { 2 } else { 1 };
+        let block = if shape == Shape::Block256 { 256 } else { 128 };
+        let f32d = |n: u32| TensorDesc::new(vec![n as usize], DType::F32);
+        let mut g = Graph::new();
+        let (x, y) = (g.input(f32d(rows * in_f)), g.output(f32d(rows * out_f)));
+        let xr = if shape == Shape::XHatInput {
+            g.input(f32d(rows * in_f))
+        } else {
+            g.internal(f32d(rows * in_f))
+        };
+        let yr = if shape == Shape::YHatInput {
+            g.input(f32d(rows * out_f))
+        } else {
+            g.internal(f32d(rows * out_f))
+        };
+        let (si, so) = (g.weight(f32d(in_f)), g.weight(f32d(out_f)));
+        let w = g.weight(TensorDesc::new(vec![(in_f * out_f) as usize], DType::Exl3));
+        let had = |x, signs, dst, n, inverse| Op::Hadamard {
+            x,
+            signs,
+            dst,
+            rows,
+            n,
+            block,
+            inverse,
+        };
+        let fwd_src = if shape == Shape::InputIsYHat { yr } else { x };
+        g.push(had(fwd_src, si, xr, in_f, false));
+        g.push(Op::Linear {
+            x: xr,
+            weight: w,
+            dst: yr,
+            m: rows,
+            in_f,
+            out_f,
+            w_off: 0,
+        });
+        g.push(had(yr, so, y, out_f, true));
+        let reads = match shape {
+            Shape::XHatRead => Some((xr, in_f)),
+            Shape::YHatRead => Some((yr, out_f)),
+            _ => None,
+        };
+        if let Some((t, n)) = reads {
+            let spy = g.internal(f32d(n));
+            g.push(Op::Scale {
+                x: t,
+                dst: spy,
+                s: 1.0,
+                n,
+            });
+        }
+        // A rewrite: another tensor's value lands in the rotated one, and the next op reads it.
+        let rewrites = [
+            (Shape::XHatRewritten, x, xr, in_f),
+            (Shape::YHatRewritten, y, yr, out_f),
+        ];
+        for (when, src, t, n) in rewrites {
+            if shape == when || shape == Shape::BothRewritten {
+                let spy = g.internal(f32d(n));
+                g.push(Op::Scale {
+                    x: src,
+                    dst: t,
+                    s: 1.0,
+                    n,
+                });
+                g.push(Op::Scale {
+                    x: t,
+                    dst: spy,
+                    s: 1.0,
+                    n,
+                });
+            }
+        }
+        let x_hat = (shape == Shape::XHatInput).then_some(xr);
+        let y_hat = (shape == Shape::YHatInput).then_some(yr);
+        let ids = RotatedIds {
+            x,
+            suh: si,
+            trellis: w,
+            svh: so,
+            x_hat,
+            y_hat,
+        };
+        (g, ids, y)
+    }
+
+    /// Through the adapter, at the default tuning: a one-row projection graph runs the fused
+    /// kernels and no `hadamard`, and every change to the graph that `fold_of` refuses (a later
+    /// read of `x_hat` or of `y_hat`, either not internal, the forward input being the Linear's
+    /// output, two rows, a block that is not 128) takes the four-dispatch kernels instead, with
+    /// the same bits wherever the graph computes the same product.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn the_adapter_fuses_a_decode_projection_unless_fold_of_refuses_it() {
+        let mut rng = Rng(0xFACE_FEED_0BAD_CAFE);
+        for (in_f, out_f) in [(1024u32, 1024u32), (1024, 3072), (3072, 1024)] {
+            let trellis =
+                words_to_bytes(&random_trellis(&mut rng, (in_f * out_f) as usize / 256, 3));
+            let f32s = |rng: &mut Rng, n: u32, scale: f32| {
+                infr_testkit::f32_bytes(&(0..n).map(|_| rng.unit() * scale).collect::<Vec<_>>())
+            };
+            let x = f32s(&mut rng, 2 * in_f, 1.0);
+            let suh = f32s(&mut rng, in_f, 1.0);
+            let svh = f32s(&mut rng, out_f, 1.0 / 128.0);
+            let run = |shape: Shape| {
+                let be = backend();
+                let (g, ids, y) = rotated_graph(in_f, out_f, shape);
+                let rows = if shape == Shape::TwoRows { 2 } else { 1 };
+                let mut bound = vec![
+                    (ids.x, x[..(rows * in_f * 4) as usize].to_vec()),
+                    (ids.suh, suh.clone()),
+                    (ids.trellis, trellis.clone()),
+                    (ids.svh, svh.clone()),
+                ];
+                bound.extend(ids.x_hat.map(|t| (t, vec![0u8; (in_f * 4) as usize])));
+                bound.extend(ids.y_hat.map(|t| (t, vec![0u8; (out_f * 4) as usize])));
+                let out = infr_testkit::run_graph(&be, &g, &bound, y, (rows * out_f) as usize);
+                let kernels: Vec<String> = be
+                    .built_kernel_names()
+                    .iter()
+                    .map(|k| k.to_string())
+                    .collect();
+                (out, kernels)
+            };
+            let has = |ks: &[String], stem: &str| ks.iter().any(|k| k.starts_with(stem));
+            let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+            let (fused, kernels) = run(Shape::Plain);
+            assert!(has(&kernels, "exl3_mmv_had_w"), "{kernels:?}");
+            assert!(has(&kernels, "exl3_reduce_had"), "{kernels:?}");
+            assert!(!has(&kernels, "hadamard"), "{kernels:?}");
+            // Written again before anything reads it: the scan stops at the write, so these fuse.
+            for shape in [
+                Shape::XHatRewritten,
+                Shape::YHatRewritten,
+                Shape::BothRewritten,
+            ] {
+                let (out, kernels) = run(shape);
+                let at = format!("[{in_f}, {out_f}] {shape:?}: {kernels:?}");
+                assert!(has(&kernels, "exl3_mmv_had_w"), "{at}");
+                assert!(has(&kernels, "exl3_reduce_had"), "{at}");
+                assert!(!has(&kernels, "hadamard"), "{at}");
+                assert!(
+                    bits(&out) == bits(&fused),
+                    "{at}: differs from the plain graph"
+                );
+            }
+            for shape in [
+                Shape::XHatRead,
+                Shape::YHatRead,
+                Shape::XHatInput,
+                Shape::YHatInput,
+                Shape::InputIsYHat,
+                Shape::TwoRows,
+                Shape::Block256,
+            ] {
+                // The forward rotation reads the Linear's output, so the two widths are one.
+                if shape == Shape::InputIsYHat && in_f != out_f {
+                    continue;
+                }
+                let (out, kernels) = run(shape);
+                let at = format!("[{in_f}, {out_f}] {shape:?}: {kernels:?}");
+                assert!(!has(&kernels, "exl3_mmv_had_w"), "{at}");
+                assert!(!has(&kernels, "exl3_reduce_had"), "{at}");
+                assert!(has(&kernels, "hadamard"), "{at}");
+                let route = if shape == Shape::TwoRows {
+                    "exl3_dequant"
+                } else {
+                    "exl3_mmv_w"
+                };
+                assert!(has(&kernels, route), "{at}");
+                if matches!(
+                    shape,
+                    Shape::XHatRead | Shape::YHatRead | Shape::XHatInput | Shape::YHatInput
+                ) {
+                    assert!(
+                        bits(&out) == bits(&fused),
+                        "{at}: differs from the fused graph"
+                    );
+                }
+            }
+        }
+    }
 }

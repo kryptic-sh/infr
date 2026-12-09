@@ -758,11 +758,16 @@ no row sets them:
   per workgroup of `exl3_dequant`, one 32-lane fragment each, so 64, 128 or 256
   invocations (the `exl3_dequant_t{2,4,8}` builds).
 - `exl3_mmv.warps` (`1`, `2` or `4`, default `2`) is the 16-column output strips
-  per workgroup of `exl3_mmv`, one warp each (the `exl3_mmv_w{1,2,4}` builds).
+  per workgroup of the decode GEMV, one warp each: the `exl3_mmv_had_w{1,2,4}`
+  builds of a fused projection (a one-row `Linear` between its two rotations,
+  which the GEMV and `exl3_reduce_had` fold in), the `exl3_mmv_w{1,2,4}` builds
+  of one that cannot fuse (another op reads a rotated tensor).
 - `exl3_mmv.split_k` (`1..=16`, default `4`) is the most k ranges `exl3_mmv`
-  cuts the input into, each its own workgroups, the partial planes summed by
-  `splitk_reduce`; the count is clamped to the input's 16-row tiles, and `1`
-  writes the output directly with no reduce pass.
+  cuts the input into, each its own workgroups; the count is clamped to the
+  input's 16-row tiles. A fused projection's `exl3_reduce_had` sums the partial
+  planes (with `1` it is the inverse rotation alone); where the rotations cannot
+  fold in, `splitk_reduce` sums them and `1` writes the output directly with no
+  reduce pass.
 
 `moe_mmq.bm32_max_avg_rows`, `moe_mmq.wide_bn_max_k`, and
 `moe_mmq.wide_bn_small_tile` control tile selection for batched MoE expert MMQ

@@ -1,17 +1,19 @@
 #version 460
-// Prism's block Walsh-Hadamard transform (`Op::Hadamard`): a workgroup takes a `HAD_S`-element
-// chunk of the `rows * n` input, which holds `HAD_S / block` whole blocks, in shared memory.
-// Forward: dst = H±·(signs ⊙ x); inverse: dst = signs ⊙ H±·x. The butterfly runs the stages and
-// pairs in the order the op's doc fixes, so the result is the CPU backend's bit for bit. A pair
-// (i, i + len) with len < block never leaves its block and blocks are aligned in the chunk, so
-// the stages run over the chunk as a whole. Each workgroup reads its chunk before any of it is
-// written, so `dst` may be `x`.
+// Prism's block Walsh-Hadamard transform (`Op::Hadamard`): a workgroup takes a chunk of the
+// `rows * n` input, whole blocks, in shared memory. Forward: dst = H±·(signs ⊙ x); inverse:
+// dst = signs ⊙ H±·x. The butterfly runs the stages and pairs in the order the op's doc fixes, so
+// the result is the CPU backend's bit for bit. A pair (i, i + len) with len < block never leaves
+// its block and blocks are aligned in the chunk, so the stages run over the chunk as a whole.
+// Each workgroup reads its chunk before any of it is written, so `dst` may be `x`.
 //
-// Two builds, picked by the host from the block: `HAD_S=128` (one thread per pair, for blocks up
-// to 128) and `HAD_S=4096`, `infr_core::graph::HADAMARD_MAX_BLOCK` (the host refuses a wider
-// block).
+// Two builds, picked by the host from the block. `HAD_S=128` (one thread per pair, for blocks up
+// to 128) takes a chunk of `HAD_S` elements, several blocks of a small one, which is what keeps
+// its workgroups full. `HAD_S=4096`, `infr_core::graph::HADAMARD_MAX_BLOCK` (the host refuses a
+// wider block), with `HAD_ONE_BLOCK` takes exactly one block per workgroup: a wide block already
+// fills a workgroup, and a row's few blocks run as parallel workgroups, not one after another in
+// one.
 #ifndef HAD_S
-#error "HAD_S (the chunk, in elements, one workgroup transforms) must be defined"
+#error "HAD_S (the shared array, in elements: the most one workgroup transforms) must be defined"
 #endif
 #define HAD_THREADS (HAD_S / 2 < 256 ? HAD_S / 2 : 256)
 layout(local_size_x = HAD_THREADS, local_size_y = 1, local_size_z = 1) in;
@@ -21,19 +23,28 @@ layout(binding = 0) readonly buffer XB { float x[]; };
 layout(binding = 1) readonly buffer SB { float signs[]; };
 layout(binding = 2) buffer DB { float dst[]; };
 
+#include "hadamard.glsl"
+
 shared float hadamard_s[HAD_S];
 
 void main() {
     // Flat chunk index across `Recorder::dispatch_wide`'s 2-D split of a wide grid.
     uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+#ifdef HAD_ONE_BLOCK
+    // A padding workgroup of that split: the whole group leaves before any barrier.
+    if (wg >= pc.blocks) { return; }
+    uint base = wg * pc.block;
+    uint count = pc.block;
+#else
     uint total = pc.blocks * pc.block;
-    // A padding workgroup of that split: the whole group leaves before any barrier. Compared as a
-    // chunk count, since `wg * HAD_S` can wrap for a padding workgroup near 2^32 elements.
+    // The same guard, as a chunk count, since `wg * HAD_S` can wrap for a padding workgroup near
+    // 2^32 elements.
     uint chunks = total / uint(HAD_S) + (total % uint(HAD_S) != 0u ? 1u : 0u);
     if (wg >= chunks) { return; }
     uint base = wg * uint(HAD_S);
     // The last chunk may hold fewer than HAD_S elements; a whole number of blocks.
     uint count = min(uint(HAD_S), total - base);
+#endif
     uint tid = gl_LocalInvocationID.x;
     for (uint i = tid; i < count; i += HAD_THREADS) {
         float v = x[base + i];
@@ -41,17 +52,7 @@ void main() {
         hadamard_s[i] = pc.inverse != 0u ? v : v * signs[(base + i) % pc.n];
     }
     barrier();
-    uint pairs = count / 2u;
-    for (uint len = 1u; len < pc.block; len *= 2u) {
-        for (uint t = tid; t < pairs; t += HAD_THREADS) {
-            uint i = (t / len) * 2u * len + t % len;
-            float a = hadamard_s[i];
-            float b = hadamard_s[i + len];
-            hadamard_s[i] = a + b;
-            hadamard_s[i + len] = a - b;
-        }
-        barrier();
-    }
+    HAD_STAGES(hadamard_s, count / 2u, pc.block, tid, HAD_THREADS)
     for (uint i = tid; i < count; i += HAD_THREADS) {
         float v = hadamard_s[i];
         dst[base + i] = pc.inverse != 0u ? v * signs[(base + i) % pc.n] : v;

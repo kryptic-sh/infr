@@ -365,10 +365,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   now has two builds, picked from the block width: blocks up to 128 (EXL3's, and
   the small Prism ones) run one thread per butterfly pair over a chunk of whole
   blocks in a small shared array, and the wider ones, up to
-  `HADAMARD_MAX_BLOCK`, keep the full-width build but also pack several blocks
-  into a workgroup. Every element still goes through the same adds and
-  subtractions in the same order as the CPU backend. There is no tuning
-  parameter: the build follows from the block alone.
+  `HADAMARD_MAX_BLOCK`, keep the full-width build and take one block per
+  workgroup. Every element still goes through the same adds and subtractions in
+  the same order as the CPU backend. There is no tuning parameter: the build
+  follows from the block alone.
 
 - **CPU attention reads an f16 or f32 KV cache in place.** `Op::Attention` used
   to widen the whole valid prefix of an f16 K and V cache to fresh f32 buffers

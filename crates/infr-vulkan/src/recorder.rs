@@ -12910,8 +12910,9 @@ impl<'a> Recorder<'a> {
             )));
         };
         let blocks = total / block as u32;
-        // The build is fixed by the block alone: the narrow one holds a chunk of
-        // `HADAMARD_NARROW_BLOCK` elements, so it serves the blocks that fit it.
+        // The build is fixed by the block alone: the narrow one takes chunks of
+        // `HADAMARD_NARROW_BLOCK` elements, so it serves the blocks that fit it, several to a
+        // workgroup; the wide one takes a workgroup per block.
         let (name, spv, chunk) = if block <= HADAMARD_NARROW_BLOCK {
             (
                 "hadamard_s128",
@@ -12919,11 +12920,7 @@ impl<'a> Recorder<'a> {
                 HADAMARD_NARROW_BLOCK,
             )
         } else {
-            (
-                "hadamard",
-                crate::gemm::hadamard_spv(),
-                infr_core::graph::HADAMARD_MAX_BLOCK as usize,
-            )
+            ("hadamard", crate::gemm::hadamard_spv(), block)
         };
         let k = self.be.kernel(name, spv, 3, 16);
         let mut pc = Vec::with_capacity(16);
@@ -21405,21 +21402,26 @@ mod tests {
     }
 
     /// The host picks `hadamard.comp`'s build by `HADAMARD_NARROW_BLOCK` and
-    /// `HADAMARD_MAX_BLOCK`, and a chunk narrower than the block it is handed would leave output
-    /// unwritten: `build.rs` must compile the two builds with exactly those chunks. It checks
-    /// only `build.rs`'s defines against the host constants, not the shader's thread count or
-    /// `gemm.rs`'s `include_bytes!` names.
+    /// `HADAMARD_MAX_BLOCK`, and a shared array narrower than the block it is handed would leave
+    /// output unwritten: `build.rs` must compile the two builds with exactly those arrays, the
+    /// wide one taking a block per workgroup (the host dispatches a workgroup per block for it).
+    /// It checks only `build.rs`'s defines against the host constants, not the shader's thread
+    /// count or `gemm.rs`'s `include_bytes!` names.
     #[test]
     fn hadamard_builds_hold_the_host_chunks() {
         let build = include_str!("../build.rs");
-        for (name, chunk) in [
-            ("hadamard_s128", HADAMARD_NARROW_BLOCK),
-            ("hadamard", infr_core::graph::HADAMARD_MAX_BLOCK as usize),
+        for (name, chunk, one_block) in [
+            ("hadamard_s128", HADAMARD_NARROW_BLOCK, ""),
+            (
+                "hadamard",
+                infr_core::graph::HADAMARD_MAX_BLOCK as usize,
+                ", \"-DHAD_ONE_BLOCK\"",
+            ),
         ] {
-            let entry = format!("(\"hadamard\", \"{name}\", &[\"-DHAD_S={chunk}\"])");
+            let entry = format!("(\"hadamard\", \"{name}\", &[\"-DHAD_S={chunk}\"{one_block}])");
             assert!(
                 build.contains(&entry),
-                "build.rs no longer builds {name} with a {chunk}-element chunk"
+                "build.rs no longer builds {name} with a {chunk}-element shared array{one_block}"
             );
         }
     }

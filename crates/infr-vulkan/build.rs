@@ -629,10 +629,11 @@ fn main() {
         ("add", "add", &[]),
         ("add_bias", "add_bias", &[]),
         ("mul_vec", "mul_vec", &[]),
-        // Prism's block Walsh-Hadamard transform (Op::Hadamard): `-DHAD_S` is the chunk one
-        // workgroup holds in shared memory; the narrow build serves blocks up to its width.
+        // Prism's block Walsh-Hadamard transform (Op::Hadamard): `-DHAD_S` is the shared array of
+        // one workgroup; the narrow build serves blocks up to its width, several to a workgroup,
+        // and the wide one takes one block per workgroup (`-DHAD_ONE_BLOCK`).
         ("hadamard", "hadamard_s128", &["-DHAD_S=128"]),
-        ("hadamard", "hadamard", &["-DHAD_S=4096"]),
+        ("hadamard", "hadamard", &["-DHAD_S=4096", "-DHAD_ONE_BLOCK"]),
         // EXL3 trellis kernels (plan 31 S7d): `-DTILES` tiles per dequant workgroup and `-DWARPS`
         // 16-column strips per GEMV workgroup are the `exl3_dequant.tiles` and `exl3_mmv.warps`
         // builds, one per value they admit.

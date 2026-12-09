@@ -9212,11 +9212,10 @@ fn hadamard_matches_the_dense_transform_on_cpu() {
 }
 
 /// On Vulkan, `Op::Hadamard` is the CPU's bits: both run the butterfly in the order the op fixes.
-/// One shape fills the shader's whole shared array (`HADAMARD_MAX_BLOCK`), the smaller blocks
-/// share a workgroup's chunk in both of the shader's builds (the narrow one serves blocks up to
-/// 128) with a ragged last chunk, and the shape with the most chunks has more of them
-/// than one row of a dispatch grid holds, so the shader's guard against the padding workgroups is
-/// reached.
+/// One shape fills the shader's whole shared array (`HADAMARD_MAX_BLOCK`); the narrow build (blocks
+/// up to 128) packs several small blocks into a workgroup's chunk, with a ragged last chunk; the
+/// wide build takes one block per workgroup, and a shape of each has more workgroups than one row
+/// of a dispatch grid holds, so each build's guard against the padding workgroups is reached.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn hadamard_vulkan_is_the_cpu_bits() {
@@ -9230,8 +9229,10 @@ fn hadamard_vulkan_is_the_cpu_bits() {
         (2, 2 * max, max),
         (1, 3 * 64, 64),
         (2_200_000, 4, 2),
-        // The wide build holding several blocks per workgroup, with a ragged last chunk.
+        // The wide build, several blocks to a row (a workgroup each), and a grid of more of them
+        // than a row holds.
         (7, 3 * 256, 256),
+        (70_001, 256, 256),
         // The narrow build's widest block (EXL3's), alone in a chunk and with a ragged last one.
         (3, 2 * 128, 128),
         (5, 3 * 128, 128),

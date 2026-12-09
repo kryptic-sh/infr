@@ -2972,6 +2972,44 @@ way. Not investigated.
   Linears, fused gate/up and QKV) and `gpu-ub32`'s refusal; turbo KV stores were
   not held to their host quantizer.
 
+### B-S5-XDEV — the per-kernel harness fails correct hardware off RADV; fix parked on `wip/plan23-s5-xdev` (2026-12-09)
+
+office-infr ran every `kernel_precision` test and `measure_reduction_orders` on
+its Intel Xe1 iGPU (Mesa ANV) and NVIDIA MX550 (proprietary 620.85.02) on
+2026-12-09. Each failure below also failed there on `fba8f9a0`, before its own
+commits:
+
+1. **Routing.** `float_gemv_matches_its_emulation` fails on both devices on
+   routing alone. Every numeric case passes (worst 0.0032 of the bound), but the
+   cases expect RADV's routes: F32 m=1 dispatched `linear_f32_mo` against an
+   expected `linear_f32r_v4`, and Bf16 m=1 dispatched `linear_bf16` against
+   `native_bf16`. Fix: pin the tuning that selects the route, or derive the
+   expected stem from the recorder's own predicate.
+2. **Xe1 int8.** `int8_i8cm_matches_its_emulation` fails on the Xe1 alone with
+   "inconsistent dispatches … `native_gemm_mmq_q4_0`: declared Linear { act:
+   Int8 { … B32 … } }". The device has no int8 cooperative matrices, so the case
+   falls back to mmq, and the declared precision does not match. Not yet known:
+   whether this is a production tagging bug or a case that should skip. To
+   reproduce on the XTX, turn its int8 coopmat tier off through tuning.
+3. **MX550 orders.** The MX550's driver sums the int8 Q4_K minimum term as
+   written, `acc + (P − M)`, where RADV reassociates to `(acc + P) − M`; the
+   model differs on 48 to 71 of 129 GEMV outputs and about 4580 of 8192 mmq
+   outputs. Its `rmsnorm_wide` `dot(v,v)` order also differs on 11 of 64 rows.
+   The cases still passed there. The fix: give S5e's int8 families and S5g's
+   norm family the full candidate set of conforming orders, with S5h's
+   `conforming_floors` check.
+
+**State.** The coder was stopped mid-slice for a reboot. Its partial work is
+parked on the pushed branch `wip/plan23-s5-xdev` (`262de5fe`): edits to
+`adapter.rs`, `recorder.rs`, `precision_table.rs`, `kernel_precision.rs` and
+`kernel_precision/int8.rs`. It is unreviewed and not gated. The production edits
+(`adapter.rs`, `recorder.rs`) suggest defect 2 was being treated as a tagging
+bug, but that is not confirmed. Left to do: finish all three fixes, review,
+gate, then office-infr verifies on the Xe1 and MX550. Its queue already lists
+this as its top interrupt. CI's verdict on `main` was still owed at the wrap-up:
+S5h's last commit (`0ea2c2c3`) and this entry went out together, so check the
+run for this entry's commit.
+
 ### B-ACCURACY-HACKS-AFTER-PLAN-23 — remove the old accuracy workarounds once each kernel has its own bound (2026-12-09)
 
 Before plan 23, kernels were judged against a pure f32 reference, and several

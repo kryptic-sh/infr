@@ -2525,6 +2525,88 @@ fn synthetic_deepseek4_mandatory_keys_are_required() {
     }
 }
 
+/// Mistyped DeepSeek V4 metadata keys must be refused naming the key and stating the type mismatch
+/// rather than falling back to defaults (e.g. disabling SwiGLU clamping, dropping the shared
+/// expert, or treating `expert_weights_norm = 1` as `false`).
+#[test]
+fn synthetic_deepseek4_mistyped_keys_are_refused() {
+    let set_meta = |mut m: SyntheticModel, key: &str, val: Meta| -> SyntheticModel {
+        if let Some((_, existing)) = m.meta.iter_mut().find(|(k, _)| k == key) {
+            *existing = val;
+        } else {
+            m.meta.push((key.to_string(), val));
+            m.meta.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        m
+    };
+    let n_layer = dsv4_dims().n_layer();
+    let cases: Vec<(&str, &str, Meta)> = vec![
+        (
+            "clamp-exp-str-arr",
+            "swiglu_clamp_exp",
+            Meta::StrArr(vec!["bad".into(); n_layer]),
+        ),
+        (
+            "clamp-exp-bool-arr",
+            "swiglu_clamp_exp",
+            Meta::BoolArr(vec![true; n_layer]),
+        ),
+        ("clamp-exp-str", "swiglu_clamp_exp", Meta::Str("7.0".into())),
+        (
+            "clamp-shexp-str",
+            "swiglu_clamp_shexp",
+            Meta::Str("7.0".into()),
+        ),
+        (
+            "clamp-shexp-str-arr",
+            "swiglu_clamp_shexp",
+            Meta::StrArr(vec!["bad".into(); n_layer]),
+        ),
+        ("weights-norm-u32", "expert_weights_norm", Meta::U32(1)),
+        (
+            "rms-eps-str",
+            "attention.layer_norm_rms_epsilon",
+            Meta::Str("1e-5".into()),
+        ),
+        (
+            "exp-ff-str",
+            "expert_feed_forward_length",
+            Meta::Str("32".into()),
+        ),
+        (
+            "shared-count-str",
+            "expert_shared_count",
+            Meta::Str("1".into()),
+        ),
+        (
+            "weights-scale-str",
+            "expert_weights_scale",
+            Meta::Str("2.5".into()),
+        ),
+        (
+            "hc-count-str",
+            "hyper_connection.count",
+            Meta::Str("4".into()),
+        ),
+        (
+            "hc-eps-str",
+            "hyper_connection.epsilon",
+            Meta::Str("1e-5".into()),
+        ),
+    ];
+    for (tag, key, val) in cases {
+        let full = format!("deepseek4.{key}");
+        let err = config_err(
+            &format!("ds4-mistyped-{tag}"),
+            &set_meta(deepseek4_model(), &full, val),
+        );
+        assert!(
+            err.contains(&full) && err.contains("not a"),
+            "mistyped {full} ({tag}) must be refused naming the key and type mismatch, got: {err}"
+        );
+    }
+}
+
 /// `deepseek4` with `rope.scaling.*` keys — the canonical fixture plus the keys, rather than the
 /// keys in the fixture itself, so every other V4 test keeps reading a file without them.
 fn dsv4_model_with_scaling(keys: Vec<(&str, Meta)>) -> SyntheticModel {

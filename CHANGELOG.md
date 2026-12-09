@@ -519,6 +519,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Mistyped model metadata keys are refused by name instead of falling back to
+  defaults.** A GGUF metadata key carrying the wrong type (or a negative integer
+  where a non-negative integer is required) used to fall through to `None` and
+  silently take its default — disabling SwiGLU clamping, dropping shared
+  experts, treating a non-boolean `expert_weights_norm` or `attention.causal` as
+  default, or skipping unapplied-rope checks. `infr-llama`'s metadata readers
+  now return an error naming the key and the type found (without dumping large
+  arrays) across all model config, YaRN, and renderer token-id reads, while
+  missing optional keys continue to use their defaults.
+
 - **GGUF parser hardening against crafted headers and metadata.** Up-front
   `with_capacity` reservations for the KV map, tensor directory, and metadata
   arrays are now capped at `1024` entries instead of scaling with the remaining

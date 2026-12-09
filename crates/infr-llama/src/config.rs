@@ -1,6 +1,6 @@
 //! Model hyper-parameters parsed from GGUF metadata. Mechanically split out of `lib.rs`.
 use crate::yarn::{yarn_freq_divisors, Yarn, YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR};
-use crate::{meta_f64, meta_u64, MoeConfig};
+use crate::{meta_bool, meta_f32_per_layer, meta_f64, meta_u64, meta_value_kind, MoeConfig};
 use anyhow::{bail, Context, Result};
 use infr_core::config::RopeCfg;
 use infr_core::loader::MetaValue;
@@ -1163,7 +1163,7 @@ impl Config {
         // Gates the `FfnW::DiffusionMoe` FFN build via `dual_moe()`; every other gemma4-shared field
         // (attention, softcap, `layer_output_scale`) is unchanged.
         let gemma4_moe =
-            arch == crate::arch::GEMMA4 && meta_u64(g, &format!("{arch}.expert_count")).is_some();
+            arch == crate::arch::GEMMA4 && meta_u64(g, &format!("{arch}.expert_count"))?.is_some();
         // qwen35moe (Qwen3.6 MoE) runs the identical DeltaNet/full-attention skeleton as dense
         // qwen35 — `qwen35` gates every shared field below; `qwen35_moe` alone gates the FFN
         // shape (routed-expert bank + shared expert vs plain dense).
@@ -1185,7 +1185,7 @@ impl Config {
                     // that, rather than letting the generic deepseek2 message below describe a
                     // derivation this arch never had.
                     for key in ["attention.key_length_mla", "attention.value_length_mla"] {
-                        if meta_u64(g, &mk(key)).unwrap_or(0) == 0 {
+                        if meta_u64(g, &mk(key))?.unwrap_or(0) == 0 {
                             bail!(
                                 "deepseek32 architecture requires MLA: {} is missing or zero",
                                 mk(key)
@@ -1197,12 +1197,12 @@ impl Config {
                 // variant carrying a direct `wq`, so a file without the key is not a lite model,
                 // it is a broken one.
                 let qlr = if deepseek32 {
-                    meta_u64(g, &mk("attention.q_lora_rank"))
+                    meta_u64(g, &mk("attention.q_lora_rank"))?
                         .context("deepseek32.attention.q_lora_rank")? as usize
                 } else {
-                    meta_u64(g, &mk("attention.q_lora_rank")).unwrap_or(0) as usize
+                    meta_u64(g, &mk("attention.q_lora_rank"))?.unwrap_or(0) as usize
                 };
-                let kvlr = meta_u64(g, &mk("attention.kv_lora_rank"))
+                let kvlr = meta_u64(g, &mk("attention.kv_lora_rank"))?
                     .context("deepseek2.attention.kv_lora_rank")?
                     as usize;
                 // No default for either MLA length: `head_k_mla`/`v_head_dim` below are derived
@@ -1211,14 +1211,14 @@ impl Config {
                 // `is_mla() == false` (`llama_hparams::is_mla`), the unabsorbed `wkv_b` path,
                 // which infr does not implement; refuse the file instead.
                 let key_mla = mk("attention.key_length_mla");
-                let Some(klen) = meta_u64(g, &key_mla) else {
+                let Some(klen) = meta_u64(g, &key_mla)? else {
                     bail!("{key_mla} missing: deepseek2 MLA head dims cannot be derived");
                 };
                 let value_mla = mk("attention.value_length_mla");
-                let Some(vlen) = meta_u64(g, &value_mla) else {
+                let Some(vlen) = meta_u64(g, &value_mla)? else {
                     bail!("{value_mla} missing: deepseek2 MLA head dims cannot be derived");
                 };
-                let qkr = meta_u64(g, &mk("rope.dimension_count")).unwrap_or(64) as usize;
+                let qkr = meta_u64(g, &mk("rope.dimension_count"))?.unwrap_or(64) as usize;
                 (qlr, kvlr, klen as usize, vlen as usize, qkr)
             } else {
                 (0, 0, 0, 0, 0)
@@ -1231,7 +1231,7 @@ impl Config {
             // softmax — defaulting it would silently re-route.
             let gf = if deepseek32 || deepseek4 {
                 let key = mk("expert_gating_func");
-                let gf = meta_u64(g, &key).with_context(|| format!("{key} missing"))? as u8;
+                let gf = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))? as u8;
                 // An explicit 0 is "no gating function": the reference keeps it, and
                 // `build_moe_ffn` (`llama-graph.cpp`) aborts on it at the first MoE layer, so
                 // llama.cpp cannot run the file. (deepseek4 refuses every value but
@@ -1241,21 +1241,14 @@ impl Config {
                 }
                 gf
             } else {
-                meta_u64(g, &mk("expert_gating_func")).unwrap_or(0) as u8
+                meta_u64(g, &mk("expert_gating_func"))?.unwrap_or(0) as u8
             };
-            let norm = g
-                .metadata()
-                .get(&mk("expert_weights_norm"))
-                .and_then(|v| match v {
-                    MetaValue::Bool(b) => Some(*b),
-                    _ => None,
-                })
-                .unwrap_or(false);
+            let norm = meta_bool(g, &mk("expert_weights_norm"))?.unwrap_or(false);
             // `yarn_log_multiplier` is the input to deepseek2's MLA score mscale. V4's three
             // attention call sites all use a plain `1/√head_dim` — none of stage 2's mscale² games
             // — so the key stays unread there rather than feeding an arithmetic V4 does not have.
             let mut ylm = if deepseek2 {
-                meta_f64(g, &mk("rope.scaling.yarn_log_multiplier")).unwrap_or(0.0) as f32
+                meta_f64(g, &mk("rope.scaling.yarn_log_multiplier"))?.unwrap_or(0.0) as f32
             } else {
                 0.0
             };
@@ -1267,8 +1260,8 @@ impl Config {
             (0, false, 0.0)
         };
         // The model's trained context length (its default max context). Default 8192 if absent.
-        let n_ctx_train = meta_u64(g, &mk("context_length")).unwrap_or(8192) as usize;
-        let yarn_file = Yarn::declared(g, &arch, n_ctx_train);
+        let n_ctx_train = meta_u64(g, &mk("context_length"))?.unwrap_or(8192) as usize;
+        let yarn_file = Yarn::declared(g, &arch, n_ctx_train)?;
         // DeepSeek V2+ YaRN: `rope.scaling.type` (string; `"yarn"` enables the full frequency
         // ramp), `rope.scaling.factor` (the interpolate factor; llama.cpp defaults it to 1.0 when
         // the GGUF omits it), and `rope.scaling.original_context_length` (the corr_dim ramp's
@@ -1287,21 +1280,27 @@ impl Config {
             rope_yarn_beta_fast,
             rope_yarn_beta_slow,
         ) = if deepseek2 {
-            let yarn = g
-                .metadata()
-                .get(&mk("rope.scaling.type"))
-                .and_then(MetaValue::as_str)
-                .is_some_and(|s| s == "yarn");
+            let type_key = mk("rope.scaling.type");
+            let yarn = match g.metadata().get(&type_key) {
+                None => false,
+                Some(v) => {
+                    let Some(s) = v.as_str() else {
+                        bail!("{type_key} is {}, not a string", meta_value_kind(v));
+                    };
+                    s == "yarn"
+                }
+            };
             // `load_hparams` takes the factor from `rope.scaling.factor`, else the older
             // `rope.scale_linear`, and reads an absent or zero one as no scaling.
-            let factor = meta_f64(g, &mk("rope.scaling.factor"))
-                .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
-                .filter(|&f| f != 0.0)
-                .unwrap_or(1.0) as f32;
-            let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))
-                .or_else(|| meta_u64(g, &mk("context_length")))
-                .unwrap_or(8192) as usize;
-            let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor")).unwrap_or(1.0) as f32;
+            let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
+                Some(f) => Some(f),
+                None => meta_f64(g, &mk("rope.scale_linear"))?,
+            }
+            .filter(|&f| f != 0.0)
+            .unwrap_or(1.0) as f32;
+            let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
+                .map_or(n_ctx_train, |n| n as usize);
+            let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor"))?.unwrap_or(1.0) as f32;
             (
                 yarn,
                 factor,
@@ -1320,14 +1319,20 @@ impl Config {
             // reference knows and V4 does not use, so it is refused here rather than given a
             // meaning no file has been checked against.
             let type_key = mk("rope.scaling.type");
-            let ty = g
-                .metadata()
-                .get(&type_key)
-                .and_then(MetaValue::as_str)
-                .unwrap_or("linear");
-            let factor = meta_f64(g, &mk("rope.scaling.factor"))
-                .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
-                .unwrap_or(0.0) as f32;
+            let ty = match g.metadata().get(&type_key) {
+                None => "linear",
+                Some(v) => {
+                    let Some(s) = v.as_str() else {
+                        bail!("{type_key} is {}, not a string", meta_value_kind(v));
+                    };
+                    s
+                }
+            };
+            let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
+                Some(f) => Some(f),
+                None => meta_f64(g, &mk("rope.scale_linear"))?,
+            }
+            .unwrap_or(0.0) as f32;
             let factor = if factor == 0.0 { 1.0 } else { factor };
             let (yarn, factor) = match ty {
                 "yarn" => (true, factor),
@@ -1335,9 +1340,8 @@ impl Config {
                 "none" => (false, 1.0),
                 other => bail!("{type_key} = {other:?}: deepseek4 supports none, linear and yarn"),
             };
-            let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))
-                .or_else(|| meta_u64(g, &mk("context_length")))
-                .unwrap_or(8192) as usize;
+            let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
+                .map_or(n_ctx_train, |n| n as usize);
             // `rope.scaling.attn_factor` is not read: `deepseek4.cpp` passes its own
             // `dsv4_rope_attn_factor` to every rope instead of `cparams.yarn_attn_factor`, the
             // only place that key lands. Nor are the beta keys, as for deepseek2.
@@ -1356,7 +1360,7 @@ impl Config {
         };
         // Only the generic archs read it; DeepSeek ramps in full.
         let rope_yarn_ext_factor = yarn_file.map_or(0.0, |y| y.ext_factor);
-        let rope_linear_factor = gemma3_linear_factor(g, &arch);
+        let rope_linear_factor = gemma3_linear_factor(g, &arch)?;
         if deepseek2 {
             let m = mla_rope_mscale(
                 deepseek32,
@@ -1403,12 +1407,12 @@ impl Config {
             (0, 0)
         };
         let n_expert_groups = if deepseek2 {
-            meta_u64(g, &mk("expert_group_count")).unwrap_or(0) as usize
+            meta_u64(g, &mk("expert_group_count"))?.unwrap_or(0) as usize
         } else {
             0
         };
         let n_expert_groups_used = if deepseek2 {
-            meta_u64(g, &mk("expert_group_used_count")).unwrap_or(0) as usize
+            meta_u64(g, &mk("expert_group_used_count"))?.unwrap_or(0) as usize
         } else {
             0
         };
@@ -1421,7 +1425,7 @@ impl Config {
         let (indexer_n_head, indexer_head_size, indexer_top_k) = if deepseek32 || deepseek4 {
             let ix = |k: &str| -> Result<usize> {
                 let key = mk(k);
-                let v = meta_u64(g, &key).with_context(|| format!("{key} missing"))?;
+                let v = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))?;
                 positive_model_dimension(&key, v)
             };
             (
@@ -1436,7 +1440,7 @@ impl Config {
         // `hparams.f_norm_eps = 1e-6` for it — a SEPARATE epsilon from `f_norm_rms_eps` (`rms_eps`
         // below), which stays whatever the GGUF declares.
         let norm_eps = if deepseek32 { 1e-6 } else { 0.0 };
-        let n_layer_all = meta_u64(g, &mk("block_count")).context("block_count")? as usize;
+        let n_layer_all = meta_u64(g, &mk("block_count"))?.context("block_count")? as usize;
         // MTP/NextN (Qwen3.5/3.6, issue #33 — see docs/models/mtp.md): `{arch}.nextn_predict_layers`
         // extra decoder block(s) appended AFTER the trunk — `block_count` INCLUDES them. Ported
         // from the reference loader's `hparams.n_layer_nextn`
@@ -1445,7 +1449,7 @@ impl Config {
         // MTP head — without this split, `n_layer` below would include it and the trunk layer
         // loop (`seam.rs`'s `wload`) would misclassify `blk.32` as a gated-DeltaNet layer
         // (`(32+1) % full_attn_interval != 0`) and fail on missing `ssm_*` tensors.
-        let n_layer_nextn = meta_u64(g, &mk("nextn_predict_layers")).unwrap_or(0) as usize;
+        let n_layer_nextn = meta_u64(g, &mk("nextn_predict_layers"))?.unwrap_or(0) as usize;
         // The bail exists because a NextN block that is NOT split off the trunk gets fed to the
         // per-layer loop as if it were an ordinary block, and then either fails on missing tensors
         // or (worse) misreads the ones it finds. It is not "MTP is unimplemented": qwen35 splits
@@ -1487,7 +1491,7 @@ impl Config {
         // turns into a division by zero there and into "every layer recurrent" here.
         let full_attn_interval = if qwen35 {
             let key = mk("full_attention_interval");
-            match meta_u64(g, &key) {
+            match meta_u64(g, &key)? {
                 Some(value) => positive_model_dimension(&key, value)?,
                 None => 4,
             }
@@ -1511,12 +1515,12 @@ impl Config {
         // file rather than an older revision to default around: V4 shipped with all of them.
         let req_u64 = |k: &str| -> Result<u64> {
             let key = mk(k);
-            meta_u64(g, &key).with_context(|| format!("{key} missing"))
+            meta_u64(g, &key)?.with_context(|| format!("{key} missing"))
         };
         let req_dim = |k: &str| -> Result<usize> { positive_model_dimension(&mk(k), req_u64(k)?) };
         let req_f32 = |k: &str| -> Result<f32> {
             let key = mk(k);
-            meta_f64(g, &key)
+            meta_f64(g, &key)?
                 .map(|v| v as f32)
                 .with_context(|| format!("{key} missing"))
         };
@@ -1583,32 +1587,15 @@ impl Config {
         // `get_key_or_arr(.., n_layer)` in the reference: ONE scalar broadcast to every layer, or a
         // per-layer array. `swiglu_clamp_shexp` is the same key with `required = 0` and falls back
         // to the routed clamp when absent, which is what a GGUF declaring only `_exp` means.
-        let clamp_arr = |k: &str| -> Option<Vec<f32>> {
-            let v = g.metadata().get(&mk(k))?;
-            match v {
-                MetaValue::Arr(a) => Some(
-                    a.iter()
-                        .map(|e| e.as_f64().unwrap_or(0.0) as f32)
-                        .take(n_layer)
-                        .collect(),
-                ),
-                other => other.as_f64().map(|f| vec![f as f32; n_layer]),
-            }
-        };
+        let clamp_arr =
+            |k: &str| -> Result<Option<Vec<f32>>> { meta_f32_per_layer(g, &mk(k), n_layer) };
         let (swiglu_clamp_exp, swiglu_clamp_shexp) = if deepseek4 {
             let key = mk("swiglu_clamp_exp");
-            let exp = clamp_arr("swiglu_clamp_exp").with_context(|| format!("{key} missing"))?;
-            if exp.len() < n_layer {
-                bail!("{key} has {} entries for {n_layer} layers", exp.len());
-            }
-            let shexp = clamp_arr("swiglu_clamp_shexp").unwrap_or_else(|| exp.clone());
-            if shexp.len() < n_layer {
-                bail!(
-                    "{} has {} entries for {n_layer} layers",
-                    mk("swiglu_clamp_shexp"),
-                    shexp.len()
-                );
-            }
+            let exp = clamp_arr("swiglu_clamp_exp")?.with_context(|| format!("{key} missing"))?;
+            let shexp = match clamp_arr("swiglu_clamp_shexp")? {
+                Some(v) => v,
+                None => exp.clone(),
+            };
             (exp, shexp)
         } else {
             (Vec::new(), Vec::new())
@@ -1663,45 +1650,65 @@ impl Config {
         // wq_a/q_a_norm/wq_b path the model actually has.
         let is_lite =
             deepseek2 && !deepseek32 && g.tensors().iter().any(|t| t.name == "blk.0.attn_q.weight");
-        let n_embd = meta_u64(g, &mk("embedding_length")).context("embedding_length")? as usize;
+        let n_embd = meta_u64(g, &mk("embedding_length"))?.context("embedding_length")? as usize;
         let n_head = positive_model_dimension(
             &mk("attention.head_count"),
-            meta_u64(g, &mk("attention.head_count")).context("head_count")?,
+            meta_u64(g, &mk("attention.head_count"))?.context("head_count")?,
         )?;
-        let n_ff_layers: Vec<usize> = if let Some(arr) = g
-            .metadata()
-            .get(&mk("feed_forward_length"))
-            .and_then(MetaValue::as_arr)
-        {
-            arr.iter()
-                .filter_map(MetaValue::as_u64)
-                .map(|v| v as usize)
-                .collect()
-        } else if let Some(ff) = meta_u64(g, &mk("feed_forward_length")) {
-            vec![ff as usize; n_layer]
-        } else if qwen35_moe {
-            // qwen35moe (Qwen3.6 MoE, routed-expert FFN on every layer) carries NO top-level
-            // `feed_forward_length` — there's no dense `ffn_*` tensor anywhere in the GGUF, only
-            // the routed bank (`ffn_*_exps`, sized by `expert_feed_forward_length` — parsed into
-            // `MoeConfig` below) and the optional Qwen2-MoE-style shared expert (`ffn_*_shexp`,
-            // sized by `expert_shared_feed_forward_length` — see `shexp_ff`). `n_ff`/`n_ff_layers`
-            // only size the shared dense-FFN-SHAPED scratch (`gbuf`/`ubuf`/`actbuf` in
-            // `seam::runner`), which the shared-expert branch reuses at ITS width; 0 (no scratch
-            // needed) if the model has no shared expert either.
-            let shexp = meta_u64(g, &mk("expert_shared_feed_forward_length")).unwrap_or(0) as usize;
-            vec![shexp; n_layer]
-        } else if deepseek4 {
-            // V4 has no dense FFN on any layer — no dense lead, every layer routed — so its GGUF
-            // need not carry `feed_forward_length` at all, and `load_arch_hparams` never reads one.
-            // As for qwen35moe above, `n_ff`/`n_ff_layers` only size the dense-FFN-SHAPED scratch
-            // the shared-expert branch reuses at ITS width, which for DeepSeek is
-            // `expert_feed_forward_length * expert_shared_count` (see `shexp_ff` below). Both keys
-            // were required in the deepseek4 block above, so neither fallback here can fire.
-            let n_ff_exp = meta_u64(g, &mk("expert_feed_forward_length")).unwrap_or(0) as usize;
-            let n_shared = meta_u64(g, &mk("expert_shared_count")).unwrap_or(0) as usize;
-            vec![n_ff_exp * n_shared; n_layer]
-        } else {
-            bail!("{arch}.feed_forward_length missing (and not an array)");
+        let ff_key = mk("feed_forward_length");
+        let n_ff_layers: Vec<usize> = match g.metadata().get(&ff_key) {
+            Some(MetaValue::Arr(arr)) => {
+                let mut widths = Vec::with_capacity(arr.len());
+                for (i, v) in arr.iter().enumerate() {
+                    let w = match v {
+                        MetaValue::U64(n) => *n,
+                        MetaValue::I64(n) if *n >= 0 => *n as u64,
+                        MetaValue::I64(n) => {
+                            bail!(
+                                "{ff_key}[{i}] is negative ({n}), expected a non-negative integer"
+                            )
+                        }
+                        other => bail!(
+                            "{ff_key}[{i}] is {}, not a non-negative integer",
+                            meta_value_kind(other)
+                        ),
+                    };
+                    widths.push(w as usize);
+                }
+                widths
+            }
+            Some(_) => {
+                let ff = meta_u64(g, &ff_key)?.expect("key present");
+                vec![ff as usize; n_layer]
+            }
+            None if qwen35_moe => {
+                // qwen35moe (Qwen3.6 MoE, routed-expert FFN on every layer) carries NO top-level
+                // `feed_forward_length` — there's no dense `ffn_*` tensor anywhere in the GGUF, only
+                // the routed bank (`ffn_*_exps`, sized by `expert_feed_forward_length` — parsed into
+                // `MoeConfig` below) and the optional Qwen2-MoE-style shared expert (`ffn_*_shexp`,
+                // sized by `expert_shared_feed_forward_length` — see `shexp_ff`). `n_ff`/`n_ff_layers`
+                // only size the shared dense-FFN-SHAPED scratch (`gbuf`/`ubuf`/`actbuf` in
+                // `seam::runner`), which the shared-expert branch reuses at ITS width; 0 (no scratch
+                // needed) if the model has no shared expert either.
+                let shexp =
+                    meta_u64(g, &mk("expert_shared_feed_forward_length"))?.unwrap_or(0) as usize;
+                vec![shexp; n_layer]
+            }
+            None if deepseek4 => {
+                // V4 has no dense FFN on any layer — no dense lead, every layer routed — so its GGUF
+                // need not carry `feed_forward_length` at all, and `load_arch_hparams` never reads one.
+                // As for qwen35moe above, `n_ff`/`n_ff_layers` only size the dense-FFN-SHAPED scratch
+                // the shared-expert branch reuses at ITS width, which for DeepSeek is
+                // `expert_feed_forward_length * expert_shared_count` (see `shexp_ff` below). Both keys
+                // were required in the deepseek4 block above, so neither fallback here can fire.
+                let n_ff_exp =
+                    meta_u64(g, &mk("expert_feed_forward_length"))?.unwrap_or(0) as usize;
+                let n_shared = meta_u64(g, &mk("expert_shared_count"))?.unwrap_or(0) as usize;
+                vec![n_ff_exp * n_shared; n_layer]
+            }
+            None => {
+                bail!("{ff_key} missing (and not an array)");
+            }
         };
         let n_ff = n_ff_layers.iter().copied().max().unwrap_or(0);
         // diffusion-gemma's MoE shape (128 experts / 8 used, softmax gating, no extra routed-weight
@@ -1721,13 +1728,13 @@ impl Config {
             || deepseek4
             || ernie4_5_moe
         {
-            let n_expert = meta_u64(g, &mk("expert_count")).context("expert_count")? as usize;
+            let n_expert = meta_u64(g, &mk("expert_count"))?.context("expert_count")? as usize;
             let n_used =
-                meta_u64(g, &mk("expert_used_count")).context("expert_used_count")? as usize;
+                meta_u64(g, &mk("expert_used_count"))?.context("expert_used_count")? as usize;
             let n_ff_exp = if ernie4_5_moe {
                 ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
             } else {
-                meta_u64(g, &mk("expert_feed_forward_length"))
+                meta_u64(g, &mk("expert_feed_forward_length"))?
                     .map(|v| v as usize)
                     .unwrap_or(n_ff / n_used.max(1))
             };
@@ -1742,40 +1749,48 @@ impl Config {
             // llama4's and DeepSeek's scale both reach llama.cpp's `build_moe_ffn`, which applies
             // it only when it is neither 0 nor 1, so an absent or zero key means "unscaled".
             // Multiplying by the raw 0 instead silently zeroes every routed expert.
-            let routed_weights_scale = || {
-                meta_f64(g, &mk("expert_weights_scale"))
+            let routed_weights_scale = || -> Result<f32> {
+                Ok(meta_f64(g, &mk("expert_weights_scale"))?
                     .filter(|&s| s != 0.0)
-                    .unwrap_or(1.0) as f32
+                    .unwrap_or(1.0) as f32)
             };
             let (gating, norm_w, weight_before, scale) = if llama4 {
                 (
                     infr_core::graph::MoeGating::Sigmoid,
                     false,
                     true,
-                    routed_weights_scale(),
+                    routed_weights_scale()?,
                 )
             } else if deepseek2 || deepseek4 {
                 // For the GLM 4.7 Lite test below, `deepseek2.cpp::load_arch_hparams` sizes the
                 // vocabulary from `{arch}.vocab_size`, else the token list (not the embedding rows
                 // `vocab` is read from).
-                let glm47_lite = || {
-                    let n_vocab = meta_u64(g, &mk("vocab_size")).or_else(|| {
-                        g.metadata()
-                            .get("tokenizer.ggml.tokens")
-                            .and_then(MetaValue::as_arr)
-                            .map(|tokens| tokens.len() as u64)
-                    });
-                    GLM47_LITE_N_LAYER.contains(&n_layer) && n_vocab == Some(GLM47_LITE_N_VOCAB)
-                };
+                let glm47_lite =
+                    || -> Result<bool> {
+                        let n_vocab = match meta_u64(g, &mk("vocab_size"))? {
+                            Some(v) => Some(v),
+                            None => g
+                                .metadata()
+                                .get("tokenizer.ggml.tokens")
+                                .and_then(MetaValue::as_arr)
+                                .map(|tokens| tokens.len() as u64),
+                        };
+                        Ok(GLM47_LITE_N_LAYER.contains(&n_layer)
+                            && n_vocab == Some(GLM47_LITE_N_VOCAB))
+                    };
                 let gating = match expert_gating_func {
                     // 0 = the key is absent. `deepseek2.cpp::load_arch_hparams` fills it in for
                     // the GGUFs written before `expert_gating_func` existed: sigmoid for GLM 4.7
                     // Lite's shape, softmax (the old V2/V2.5 files) otherwise. `deepseek32` and
                     // `deepseek4` require the key, so their 0 is never filled in this way.
-                    0 if deepseek2 && !deepseek32 && glm47_lite() => {
-                        infr_core::graph::MoeGating::Sigmoid
+                    0 => {
+                        if deepseek2 && !deepseek32 && glm47_lite()? {
+                            infr_core::graph::MoeGating::Sigmoid
+                        } else {
+                            infr_core::graph::MoeGating::Softmax
+                        }
                     }
-                    0 | 1 => infr_core::graph::MoeGating::Softmax,
+                    1 => infr_core::graph::MoeGating::Softmax,
                     2 => infr_core::graph::MoeGating::Sigmoid,
                     4 => infr_core::graph::MoeGating::SqrtSoftplus,
                     // 3 is softmax-over-SELECTED-weights, a different function from 1 — there is
@@ -1787,14 +1802,14 @@ impl Config {
                     gating,
                     expert_weights_norm,
                     false, // weight-before-FFN: always false for deepseek2
-                    routed_weights_scale(),
+                    routed_weights_scale()?,
                 )
             } else if deepseek {
                 (
                     infr_core::graph::MoeGating::Softmax,
                     false,
                     false,
-                    routed_weights_scale(),
+                    routed_weights_scale()?,
                 )
             } else {
                 // qwen3moe, qwen35moe, gemma4 MoE, diffusion-gemma and ernie4_5-moe (whose builder
@@ -1820,7 +1835,7 @@ impl Config {
             key_length_mla
         } else {
             let key = mk("attention.key_length");
-            match meta_u64(g, &key) {
+            match meta_u64(g, &key)? {
                 Some(value) => positive_model_dimension(&key, value)?,
                 // The reference's default (`llama_model::load_hparams`), which truncates: fewer
                 // embedding columns than heads leaves no head dimension at all.
@@ -1836,25 +1851,13 @@ impl Config {
         let rope_dim = if deepseek2 {
             qk_rope_dim
         } else {
-            meta_u64(g, &mk("rope.dimension_count")).unwrap_or(head_dim as u64) as usize
+            meta_u64(g, &mk("rope.dimension_count"))?.unwrap_or(head_dim as u64) as usize
         };
-        let rope_theta = g
-            .metadata()
-            .get(&mk("rope.freq_base"))
-            .and_then(|v| match v {
-                MetaValue::F64(f) => Some(*f as f32),
-                MetaValue::U64(u) => Some(*u as f32),
-                _ => None,
-            })
+        let rope_theta = meta_f64(g, &mk("rope.freq_base"))?
+            .map(|f| f as f32)
             // qwen35's GGUF sets this explicitly (1e7); the fallback only matters if it's absent.
             .unwrap_or(if qwen35 { 1e7 } else { 10000.0 });
-        let rms_eps = g
-            .metadata()
-            .get(&mk("attention.layer_norm_rms_epsilon"))
-            .and_then(|v| match v {
-                MetaValue::F64(f) => Some(*f as f32),
-                _ => None,
-            });
+        let rms_eps = meta_f64(g, &mk("attention.layer_norm_rms_epsilon"))?.map(|f| f as f32);
         // `lfm3.cpp::load_arch_hparams` reads the epsilon with a plain `get_key`: required there.
         if lfm3 && rms_eps.is_none() {
             bail!("{} missing", mk("attention.layer_norm_rms_epsilon"));
@@ -1867,7 +1870,7 @@ impl Config {
         let swa_window = if deepseek4 || lfm3 {
             req_dim("attention.sliding_window")?
         } else if gemma {
-            meta_u64(g, &mk("attention.sliding_window")).unwrap_or(0) as usize
+            meta_u64(g, &mk("attention.sliding_window"))?.unwrap_or(0) as usize
         } else {
             0
         };
@@ -1896,7 +1899,7 @@ impl Config {
             )?;
             pattern
         } else {
-            meta_u64(g, &mk("attention.sliding_window_pattern")).unwrap_or(6) as usize
+            meta_u64(g, &mk("attention.sliding_window_pattern"))?.unwrap_or(6) as usize
         };
         // gemma3's SWA layers rope at a SMALLER base than its full layers, which is what this
         // field is for. deepseek4's sliding-window layers do not: a ratio-0 layer ropes at the
@@ -1904,17 +1907,12 @@ impl Config {
         // — so V4 keeps them equal rather than picking up gemma's 10000 fallback.
         let swa_rope_theta = if lfm3 {
             // Required, as `lfm3.cpp` reads it with a plain `get_key`.
-            meta_f64(g, &mk("rope.freq_base_swa"))
+            meta_f64(g, &mk("rope.freq_base_swa"))?
                 .with_context(|| format!("{} missing", mk("rope.freq_base_swa")))?
                 as f32
         } else if swa_window > 0 && !deepseek4 {
-            g.metadata()
-                .get(&mk("rope.freq_base_swa"))
-                .and_then(|v| match v {
-                    MetaValue::F64(f) => Some(*f as f32),
-                    MetaValue::U64(u) => Some(*u as f32),
-                    _ => None,
-                })
+            meta_f64(g, &mk("rope.freq_base_swa"))?
+                .map(|f| f as f32)
                 .unwrap_or(10000.0)
         } else {
             rope_theta
@@ -1959,16 +1957,16 @@ impl Config {
         };
         let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) = if gemma4 {
             let hd_full =
-                meta_u64(g, &mk("attention.key_length")).unwrap_or(head_dim as u64) as usize;
+                meta_u64(g, &mk("attention.key_length"))?.unwrap_or(head_dim as u64) as usize;
             let swa_key = mk("attention.key_length_swa");
-            let hd_swa = match meta_u64(g, &swa_key) {
+            let hd_swa = match meta_u64(g, &swa_key)? {
                 Some(value) => positive_model_dimension(&swa_key, value)?,
                 None => hd_full,
             };
             let rd_full =
-                meta_u64(g, &mk("rope.dimension_count")).unwrap_or(hd_full as u64) as usize;
+                meta_u64(g, &mk("rope.dimension_count"))?.unwrap_or(hd_full as u64) as usize;
             let rd_swa =
-                meta_u64(g, &mk("rope.dimension_count_swa")).unwrap_or(hd_swa as u64) as usize;
+                meta_u64(g, &mk("rope.dimension_count_swa"))?.unwrap_or(hd_swa as u64) as usize;
             (hd_full, rd_full, hd_swa, rd_swa)
         } else {
             (head_dim, rope_dim, head_dim, rope_dim)
@@ -2009,21 +2007,18 @@ impl Config {
             }
         }
         let final_softcap = if gemma4 {
-            g.metadata()
-                .get(&mk("final_logit_softcapping"))
-                .and_then(MetaValue::as_f64)
-                .unwrap_or(0.0) as f32
+            meta_f64(g, &mk("final_logit_softcapping"))?.unwrap_or(0.0) as f32
         } else {
             0.0
         };
         let n_embd_per_layer = if gemma4 {
-            meta_u64(g, &mk("embedding_length_per_layer_input")).unwrap_or(0) as usize
+            meta_u64(g, &mk("embedding_length_per_layer_input"))?.unwrap_or(0) as usize
         } else {
             0
         };
         let n_layer_kv_from_start = if gemma4 {
             let key = mk("attention.shared_kv_layers");
-            let shared = meta_u64(g, &key).unwrap_or(0) as usize;
+            let shared = meta_u64(g, &key)?.unwrap_or(0) as usize;
             let own = n_layer.saturating_sub(shared);
             // `kv_src_layer` points an SWA shared layer at the own-KV layer BEFORE the last one,
             // so any sharing needs at least that many own-KV layers or the index underflows.
@@ -2034,7 +2029,7 @@ impl Config {
         } else {
             n_layer
         };
-        let eos = meta_u64(g, "tokenizer.ggml.eos_token_id").unwrap_or(2) as u32;
+        let eos = meta_u64(g, "tokenizer.ggml.eos_token_id")?.unwrap_or(2) as u32;
         // vocab = token_embd rows (GGUF shape `[n_embd, vocab]`) — read from the tensor header, no load.
         let vocab = g
             .tensors()
@@ -2050,12 +2045,12 @@ impl Config {
                 // Positive: the conv state keeps `ssm_d_conv - 1` past steps.
                 positive_model_dimension(
                     &mk("ssm.conv_kernel"),
-                    meta_u64(g, &mk("ssm.conv_kernel")).context("qwen35 ssm.conv_kernel")?,
+                    meta_u64(g, &mk("ssm.conv_kernel"))?.context("qwen35 ssm.conv_kernel")?,
                 )?,
-                meta_u64(g, &mk("ssm.state_size")).context("qwen35 ssm.state_size")? as usize,
-                meta_u64(g, &mk("ssm.inner_size")).context("qwen35 ssm.inner_size")? as usize,
-                meta_u64(g, &mk("ssm.group_count")).context("qwen35 ssm.group_count")? as usize,
-                meta_u64(g, &mk("ssm.time_step_rank")).context("qwen35 ssm.time_step_rank")?
+                meta_u64(g, &mk("ssm.state_size"))?.context("qwen35 ssm.state_size")? as usize,
+                meta_u64(g, &mk("ssm.inner_size"))?.context("qwen35 ssm.inner_size")? as usize,
+                meta_u64(g, &mk("ssm.group_count"))?.context("qwen35 ssm.group_count")? as usize,
+                meta_u64(g, &mk("ssm.time_step_rank"))?.context("qwen35 ssm.time_step_rank")?
                     as usize,
             )
         } else {
@@ -2079,7 +2074,7 @@ impl Config {
             // A file declaring `attention.causal = false` is the non-causal "d1" variant, whose
             // full-attention layers read the prompt both ways with no cache at all — a different
             // model from the causal one this port runs.
-            if let Some(MetaValue::Bool(false)) = g.metadata().get(&mk("attention.causal")) {
+            if meta_bool(g, &mk("attention.causal"))? == Some(false) {
                 bail!(
                     "{} = false (the non-causal LFM3 variant) is not supported",
                     mk("attention.causal")
@@ -2129,7 +2124,7 @@ impl Config {
         // DeepSeek: first N layers are dense FFN, the rest are MoE.
         // ernie4_5-moe reads the same key, optional (`ernie4-5.cpp::load_arch_hparams`).
         let n_layer_dense_lead = if deepseek || deepseek2 || ernie4_5_moe {
-            meta_u64(g, &mk("leading_dense_block_count")).unwrap_or(0) as usize
+            meta_u64(g, &mk("leading_dense_block_count"))?.unwrap_or(0) as usize
         } else {
             0
         };
@@ -2141,11 +2136,11 @@ impl Config {
         // ernie4_5-moe reads `expert_shared_feed_forward_length` as qwen35moe does (optional, 0 = no
         // shared expert) and sums the branch in with no gate.
         let shexp_ff = if qwen35_moe || ernie4_5_moe {
-            meta_u64(g, &mk("expert_shared_feed_forward_length")).unwrap_or(0) as usize
+            meta_u64(g, &mk("expert_shared_feed_forward_length"))?.unwrap_or(0) as usize
         } else if llama4 {
             moe.map(|m| m.n_ff_exp).unwrap_or(0)
         } else if deepseek || deepseek2 || deepseek4 {
-            let n_shared = meta_u64(g, &mk("expert_shared_count")).unwrap_or(0) as usize;
+            let n_shared = meta_u64(g, &mk("expert_shared_count"))?.unwrap_or(0) as usize;
             moe.map(|m| m.n_ff_exp * n_shared).unwrap_or(0)
         } else {
             0
@@ -2161,8 +2156,8 @@ impl Config {
         // implements neither, so the context is capped where they start to matter — see
         // `Config::faithful_ctx_limit`.
         let (moe_interleave_step, no_rope_step, kq_l2norm) = if llama4 {
-            let step = meta_u64(g, &mk("interleave_moe_layer_step")).unwrap_or(1) as usize;
-            let no_rope = match meta_u64(g, &mk("attention.sliding_window")) {
+            let step = meta_u64(g, &mk("interleave_moe_layer_step"))?.unwrap_or(1) as usize;
+            let no_rope = match meta_u64(g, &mk("attention.sliding_window"))? {
                 Some(0) => 0, // all-rope (swa_type NONE)
                 _ => 4,       // chunked branch → default no_rope_layer_step
             };
@@ -2174,7 +2169,7 @@ impl Config {
         } else if ernie4_5_moe {
             // Required, and asserted positive by the graph builder (`ernie4-5-moe.cpp`).
             let key = mk("interleave_moe_layer_step");
-            let step = meta_u64(g, &key).with_context(|| format!("{key} missing"))? as usize;
+            let step = meta_u64(g, &key)?.with_context(|| format!("{key} missing"))? as usize;
             if step == 0 {
                 bail!("{key} must be positive");
             }
@@ -2186,8 +2181,8 @@ impl Config {
         // `tokenizer.ggml.*`), not namespaced under `{arch}.*` like everything else above —
         // matches the reference loader (`diffusion-gemma.cpp: load_arch_hparams`) verbatim.
         let canvas_length = if diffusion_gemma {
-            let cl =
-                meta_u64(g, "diffusion.canvas_length").context("diffusion.canvas_length")? as usize;
+            let cl = meta_u64(g, "diffusion.canvas_length")?.context("diffusion.canvas_length")?
+                as usize;
             if cl == 0 {
                 bail!("DiffusionGemma requires a positive diffusion.canvas_length");
             }
@@ -2196,7 +2191,7 @@ impl Config {
             0
         };
         let mask_token_id = if diffusion_gemma {
-            meta_u64(g, "tokenizer.ggml.mask_token_id").unwrap_or(4) as u32
+            meta_u64(g, "tokenizer.ggml.mask_token_id")?.unwrap_or(4) as u32
         } else {
             0
         };
@@ -2211,12 +2206,12 @@ impl Config {
             eb_confidence_threshold,
         ) = if diffusion_gemma {
             (
-                meta_u64(g, "diffusion.eb_max_steps").unwrap_or(48) as usize,
-                meta_f64(g, "diffusion.eb_t_min").unwrap_or(0.4) as f32,
-                meta_f64(g, "diffusion.eb_t_max").unwrap_or(0.8) as f32,
-                meta_f64(g, "diffusion.eb_entropy_bound").unwrap_or(0.1) as f32,
-                meta_u64(g, "diffusion.eb_stability_threshold").unwrap_or(1) as usize,
-                meta_f64(g, "diffusion.eb_confidence_threshold").unwrap_or(0.005) as f32,
+                meta_u64(g, "diffusion.eb_max_steps")?.unwrap_or(48) as usize,
+                meta_f64(g, "diffusion.eb_t_min")?.unwrap_or(0.4) as f32,
+                meta_f64(g, "diffusion.eb_t_max")?.unwrap_or(0.8) as f32,
+                meta_f64(g, "diffusion.eb_entropy_bound")?.unwrap_or(0.1) as f32,
+                meta_u64(g, "diffusion.eb_stability_threshold")?.unwrap_or(1) as usize,
+                meta_f64(g, "diffusion.eb_confidence_threshold")?.unwrap_or(0.005) as f32,
             )
         } else {
             (0, 0.0, 0.0, 0.0, 0, 0.0)
@@ -2229,11 +2224,11 @@ impl Config {
         // only the deepseek2 string is checked.
         let (attn_temp_scale, attn_temp_floor_scale) = if deepseek2 && !deepseek32 {
             let scale_key = mk("attention.temperature_scale");
-            match meta_f64(g, &scale_key) {
+            match meta_f64(g, &scale_key)? {
                 Some(scale) if scale != 0.0 => {
                     let len_key = mk("attention.temperature_length");
                     // `llm_graph_input_attn_temp::set_input` asserts a nonzero floor scale.
-                    let len = meta_u64(g, &len_key).unwrap_or(0);
+                    let len = meta_u64(g, &len_key)?.unwrap_or(0);
                     if len == 0 {
                         bail!(
                             "{scale_key} = {scale} needs a positive {len_key} (the position the \
@@ -2881,23 +2876,30 @@ struct RopeReads {
 /// (llama.cpp's `load_hparams`: an absent type is `linear`, the factor is `rope.scaling.factor`
 /// else `rope.scale_linear`, and an absent or zero one is no scaling). Any other type is left to
 /// [`refuse_unapplied_rope`]. Other archs read `1.0`: their `linear` stays refused.
-fn gemma3_linear_factor(g: &Gguf, arch: &str) -> f32 {
+fn gemma3_linear_factor(g: &Gguf, arch: &str) -> Result<f32> {
     if arch != crate::arch::GEMMA3 {
-        return 1.0;
+        return Ok(1.0);
     }
     let mk = |k: &str| format!("{arch}.{k}");
-    let ty = g
-        .metadata()
-        .get(&mk("rope.scaling.type"))
-        .and_then(MetaValue::as_str)
-        .unwrap_or("linear");
+    let type_key = mk("rope.scaling.type");
+    let ty = match g.metadata().get(&type_key) {
+        None => "linear",
+        Some(v) => {
+            let Some(s) = v.as_str() else {
+                bail!("{type_key} is {}, not a string", meta_value_kind(v));
+            };
+            s
+        }
+    };
     if ty != "linear" {
-        return 1.0;
+        return Ok(1.0);
     }
-    meta_f64(g, &mk("rope.scaling.factor"))
-        .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
-        .filter(|&f| f != 0.0)
-        .map_or(1.0, |f| f as f32)
+    Ok(match meta_f64(g, &mk("rope.scaling.factor"))? {
+        Some(f) => Some(f),
+        None => meta_f64(g, &mk("rope.scale_linear"))?,
+    }
+    .filter(|&f| f != 0.0)
+    .map_or(1.0, |f| f as f32))
 }
 
 /// Refuse a file whose rope differs from plain RoPE in a way llama.cpp applies and infr does not
@@ -2953,7 +2955,10 @@ fn refuse_unapplied_rope(
     let mk = |k: &str| format!("{arch}.{k}");
     let type_key = mk("rope.scaling.type");
     if let Some(v) = g.metadata().get(&type_key).filter(|v| v.as_str().is_none()) {
-        bail!("{type_key} is {v:?}, not a string: llama.cpp refuses a mistyped key");
+        bail!(
+            "{type_key} is {}, not a string: llama.cpp refuses a mistyped key",
+            meta_value_kind(v)
+        );
     }
     if let Some(t) = g.tensors().iter().find(|t| {
         t.name.starts_with("rope_factors_long") || t.name.starts_with("rope_factors_short")
@@ -2980,9 +2985,11 @@ fn refuse_unapplied_rope(
                  (backlog B-ROPE-SCALING)"
             );
         }
-        let factor = meta_f64(g, &mk("rope.scaling.factor"))
-            .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
-            .filter(|&f| ty != "none" && f != 0.0 && f != 1.0);
+        let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
+            Some(f) => Some(f),
+            None => meta_f64(g, &mk("rope.scale_linear"))?,
+        }
+        .filter(|&f| ty != "none" && f != 0.0 && f != 1.0);
         let applied = (deepseek2 && ty == "yarn") || yarn || linear;
         if let Some(factor) = factor.filter(|_| !applied) {
             bail!(
@@ -2993,7 +3000,7 @@ fn refuse_unapplied_rope(
         }
     }
     let ext_key = mk("rope.scaling.yarn_ext_factor");
-    if let Some(v) = meta_f64(g, &ext_key).filter(|&v| linear && v > 0.0) {
+    if let Some(v) = meta_f64(g, &ext_key)?.filter(|&v| linear && v > 0.0) {
         bail!(
             "{ext_key} = {v} on a {arch} model with `linear` scaling: llama.cpp then ramps the \
              angles and scales their magnitude as YaRN does, which infr applies only to a \
@@ -3001,7 +3008,7 @@ fn refuse_unapplied_rope(
         );
     }
     let yarn_attn_key = mk("rope.scaling.yarn_attn_factor");
-    if let Some(v) = meta_f64(g, &yarn_attn_key).filter(|&v| linear && v != 1.0) {
+    if let Some(v) = meta_f64(g, &yarn_attn_key)?.filter(|&v| linear && v != 1.0) {
         bail!(
             "{yarn_attn_key} = {v} on a {arch} model with `linear` scaling: llama.cpp scales \
              every rope's cos and sin by it even without a ramp, which infr applies only to a \
@@ -3017,7 +3024,7 @@ fn refuse_unapplied_rope(
     }
     let attn_key = mk("rope.scaling.attn_factor");
     if let Some(v) =
-        meta_f64(g, &attn_key).filter(|&v| v != 1.0 && !deepseek2 && !deepseek4 && !yarn)
+        meta_f64(g, &attn_key)?.filter(|&v| v != 1.0 && !deepseek2 && !deepseek4 && !yarn)
     {
         bail!(
             "{attn_key} = {v}: llama.cpp scales every rope's cos and sin by it, which infr does \
@@ -3025,7 +3032,7 @@ fn refuse_unapplied_rope(
         );
     }
     let swa_key = mk("rope.dimension_count_swa");
-    if let Some(v) = meta_u64(g, &swa_key).filter(|&v| !gemma4 && v != rope_dim as u64) {
+    if let Some(v) = meta_u64(g, &swa_key)?.filter(|&v| !gemma4 && v != rope_dim as u64) {
         bail!(
             "{swa_key} = {v} differs from the rope dimension {rope_dim}: llama.cpp ropes the \
              sliding-window layers over it, and infr reads it only for gemma4 (backlog \
@@ -3037,7 +3044,7 @@ fn refuse_unapplied_rope(
         crate::arch::GEMMA3 | crate::arch::GEMMA4 | crate::arch::LFM3 | crate::arch::LLAMA4
     );
     let base_key = mk("rope.freq_base_swa");
-    if let Some(v) = meta_f64(g, &base_key)
+    if let Some(v) = meta_f64(g, &base_key)?
         .filter(|&v| reference_reads_swa_base && !swa_base && v as f32 != rope_theta)
     {
         bail!(
@@ -5660,7 +5667,7 @@ mod tests {
             model.meta.extend(meta);
             let tmp = TempGguf::write(tag, &model);
             let gguf = Gguf::open(tmp.path()).expect("open GGUF fixture");
-            let declared = Yarn::declared(&gguf, "qwen3", 40960);
+            let declared = Yarn::declared(&gguf, "qwen3", 40960).expect("declared yarn");
             (
                 Config::from_gguf_with_rope(&gguf, &RopeCfg::default()).expect("loads"),
                 declared,
@@ -5882,5 +5889,287 @@ mod tests {
         };
         assert!(v4.yarn_rope_divisors().is_none());
         assert!((0..v4.n_layer).all(|l| v4.yarn_score_gain_for(l) == 1.0));
+    }
+
+    /// A metadata key carrying the wrong type (or a negative integer where a non-negative integer
+    /// is required) is refused naming the key and the mismatch, rather than falling back to its
+    /// default across every architecture family.
+    #[test]
+    fn a_mistyped_metadata_key_is_refused_by_name() {
+        let replace = |mut m: SyntheticModel, key: &str, val: Meta| -> SyntheticModel {
+            if let Some((_, existing)) = m.meta.iter_mut().find(|(k, _)| k == key) {
+                *existing = val;
+            } else {
+                m.meta.push((key.to_string(), val));
+            }
+            m
+        };
+        let check = |tag: &str, base: SyntheticModel, key: &str, val: Meta, needle: &str| {
+            let err = refusal(config_from_fixture(tag, &replace(base, key, val)));
+            assert!(
+                err.contains(key) && err.contains(needle),
+                "{tag}: expected {key:?} and {needle:?}, got {err:?}"
+            );
+        };
+
+        // qwen3
+        let qwen3 = || {
+            arch_fixture(
+                "qwen3",
+                &[
+                    ("block_count", 1),
+                    ("embedding_length", 8),
+                    ("attention.head_count", 2),
+                    ("feed_forward_length", 16),
+                ],
+            )
+        };
+        config_from_fixture("mistyped-qwen3-base", &qwen3()).expect("qwen3 base loads");
+        check(
+            "mistyped-qwen3-ctx-neg",
+            qwen3(),
+            "qwen3.context_length",
+            Meta::I32(-1),
+            "negative",
+        );
+        check(
+            "mistyped-qwen3-ctx-str",
+            qwen3(),
+            "qwen3.context_length",
+            Meta::Str("8192".into()),
+            "not a",
+        );
+        check(
+            "mistyped-qwen3-keylen",
+            qwen3(),
+            "qwen3.attention.key_length",
+            Meta::Str("4".into()),
+            "not a",
+        );
+        check(
+            "mistyped-qwen3-ropedim",
+            qwen3(),
+            "qwen3.rope.dimension_count",
+            Meta::F32(4.0),
+            "not a",
+        );
+        check(
+            "mistyped-qwen3-freqbase",
+            qwen3(),
+            "qwen3.rope.freq_base",
+            Meta::Str("10000".into()),
+            "not a",
+        );
+        check(
+            "mistyped-qwen3-rmseps",
+            qwen3(),
+            "qwen3.attention.layer_norm_rms_epsilon",
+            Meta::Str("1e-5".into()),
+            "not a",
+        );
+        check(
+            "mistyped-qwen3-ffarr",
+            qwen3(),
+            "qwen3.feed_forward_length",
+            Meta::StrArr(vec!["16".into()]),
+            "not a",
+        );
+        check(
+            "mistyped-qwen3-ropefactor",
+            qwen3(),
+            "qwen3.rope.scaling.factor",
+            Meta::Str("2.0".into()),
+            "not a",
+        );
+        check(
+            "mistyped-qwen3-eos",
+            qwen3(),
+            "tokenizer.ggml.eos_token_id",
+            Meta::Str("2".into()),
+            "not a",
+        );
+        check(
+            "mistyped-qwen3-yarn-beta",
+            replace(qwen3(), "qwen3.rope.scaling.type", Meta::Str("yarn".into())),
+            "qwen3.rope.scaling.yarn_beta_fast",
+            Meta::Str("32".into()),
+            "not a",
+        );
+
+        // gemma3
+        let gemma3 = || {
+            arch_fixture(
+                "gemma3",
+                &[
+                    ("block_count", 2),
+                    ("embedding_length", 8),
+                    ("attention.head_count", 2),
+                    ("feed_forward_length", 16),
+                    ("attention.sliding_window", 128),
+                ],
+            )
+        };
+        config_from_fixture("mistyped-gemma3-base", &gemma3()).expect("gemma3 base loads");
+        check(
+            "mistyped-gemma3-swa",
+            gemma3(),
+            "gemma3.attention.sliding_window",
+            Meta::Str("128".into()),
+            "not a",
+        );
+        check(
+            "mistyped-gemma3-swapat",
+            gemma3(),
+            "gemma3.attention.sliding_window_pattern",
+            Meta::Str("6".into()),
+            "not a",
+        );
+        check(
+            "mistyped-gemma3-swafreq",
+            gemma3(),
+            "gemma3.rope.freq_base_swa",
+            Meta::Str("10000".into()),
+            "not a",
+        );
+        check(
+            "mistyped-gemma3-linear",
+            gemma3(),
+            "gemma3.rope.scaling.factor",
+            Meta::Str("2.0".into()),
+            "not a",
+        );
+
+        // qwen35
+        let qwen35 = || qwen35_kv_fixture(Meta::U32(2));
+        config_from_fixture("mistyped-qwen35-base", &qwen35()).expect("qwen35 base loads");
+        check(
+            "mistyped-qwen35-interval",
+            qwen35(),
+            "qwen35.full_attention_interval",
+            Meta::Str("4".into()),
+            "not a",
+        );
+        check(
+            "mistyped-qwen35-nextn-neg",
+            qwen35(),
+            "qwen35.nextn_predict_layers",
+            Meta::I32(-1),
+            "negative",
+        );
+
+        // llama4
+        let llama4 = || {
+            arch_fixture(
+                "llama4",
+                &[
+                    ("block_count", 1),
+                    ("embedding_length", 8),
+                    ("attention.head_count", 2),
+                    ("feed_forward_length", 16),
+                    ("expert_count", 4),
+                    ("expert_used_count", 1),
+                ],
+            )
+        };
+        config_from_fixture("mistyped-llama4-base", &llama4()).expect("llama4 base loads");
+        check(
+            "mistyped-llama4-step",
+            llama4(),
+            "llama4.interleave_moe_layer_step",
+            Meta::Str("1".into()),
+            "not a",
+        );
+        check(
+            "mistyped-llama4-swa",
+            llama4(),
+            "llama4.attention.sliding_window",
+            Meta::Str("8192".into()),
+            "not a",
+        );
+        check(
+            "mistyped-llama4-scale",
+            llama4(),
+            "llama4.expert_weights_scale",
+            Meta::Str("1.0".into()),
+            "not a",
+        );
+
+        // deepseek2
+        let ds2 = || deepseek2_fixture(DEEPSEEK2_BASE_KEYS);
+        config_from_fixture("mistyped-ds2-base", &ds2()).expect("deepseek2 base loads");
+        check(
+            "mistyped-ds2-groups",
+            ds2(),
+            "deepseek2.expert_group_count",
+            Meta::Str("4".into()),
+            "not a",
+        );
+        check(
+            "mistyped-ds2-gating",
+            ds2(),
+            "deepseek2.expert_gating_func",
+            Meta::Str("2".into()),
+            "not a",
+        );
+        check(
+            "mistyped-ds2-norm",
+            ds2(),
+            "deepseek2.expert_weights_norm",
+            Meta::U32(1),
+            "not a",
+        );
+        check(
+            "mistyped-ds2-temp",
+            ds2(),
+            "deepseek2.attention.temperature_scale",
+            Meta::Str("0.1".into()),
+            "not a",
+        );
+        check(
+            "mistyped-ds2-vocab",
+            ds2(),
+            "deepseek2.vocab_size",
+            Meta::Str("154880".into()),
+            "not a",
+        );
+
+        // lfm3
+        let lfm3 = || {
+            let mut m = arch_fixture(
+                "lfm3",
+                &[
+                    ("block_count", 4),
+                    ("embedding_length", 32),
+                    ("attention.head_count", 4),
+                    ("feed_forward_length", 16),
+                    ("attention.sliding_window", 4),
+                    ("shortconv.l_cache", 4),
+                ],
+            );
+            m.meta.extend([
+                (
+                    "lfm3.attention.head_count_kv".into(),
+                    Meta::U32Arr(vec![0, 2, 0, 2]),
+                ),
+                (
+                    "lfm3.attention.layer_norm_rms_epsilon".into(),
+                    Meta::F32(1e-5),
+                ),
+                ("lfm3.rope.freq_base_swa".into(), Meta::F32(1e4)),
+                (
+                    "lfm3.attention.sliding_window_pattern".into(),
+                    Meta::BoolArr(vec![false, true, false, true]),
+                ),
+            ]);
+            m
+        };
+        config_from_fixture("mistyped-lfm3-base", &lfm3()).expect("lfm3 base loads");
+        check(
+            "mistyped-lfm3-causal",
+            lfm3(),
+            "lfm3.attention.causal",
+            Meta::U32(0),
+            "not a",
+        );
     }
 }

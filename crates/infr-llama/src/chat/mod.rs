@@ -338,6 +338,9 @@ pub struct OaiRenderer {
     /// how a token's text maps back to bytes in [`token_bytes`].
     byte_level: bool,
     eos: u32,
+    /// Validated `tokenizer.ggml.bos_token_id`, if present in the GGUF. Checked at open time so
+    /// [`Self::with_bos`] stays infallible and keeps its public signature.
+    bos_id: Option<u32>,
     /// Forced tool-call and `response_format` constraints, sharing one tokenizer environment
     /// across requests.
     tools: crate::grammar::ToolConstrainer,
@@ -364,17 +367,15 @@ impl OaiRenderer {
         let gguf = infr_gguf::Gguf::open(path).map_err(|e| anyhow::anyhow!("open gguf: {e}"))?;
         let tokenizer = crate::tokenizer::load_tokenizer(&gguf, tokenizer_path)?;
         // Raw metadata (NOT Config::from_gguf — that parser is dense-only and rejects qwen35).
-        use infr_core::WeightSource;
-        let eos = gguf
-            .metadata()
-            .u64("tokenizer.ggml.eos_token_id")
-            .unwrap_or(2) as u32;
+        let eos = crate::meta_u64(&gguf, "tokenizer.ggml.eos_token_id")?.unwrap_or(2) as u32;
+        let bos_id = crate::meta_u64(&gguf, "tokenizer.ggml.bos_token_id")?.map(|id| id as u32);
         let byte_level = decodes_byte_level(&tokenizer);
         Ok(Self {
             gguf,
             tokenizer,
             byte_level,
             eos,
+            bos_id,
             tools: crate::grammar::ToolConstrainer::default(),
             ecfg,
         })
@@ -404,9 +405,9 @@ impl OaiRenderer {
             _ => md.str("tokenizer.ggml.model") == Some("llama"),
         };
         let bos = add
-            .then(|| md.u64("tokenizer.ggml.bos_token_id"))
+            .then_some(self.bos_id)
             .flatten()
-            .and_then(|id| self.tokenizer.id_to_token(id as u32));
+            .and_then(|id| self.tokenizer.id_to_token(id));
         match bos {
             Some(b) if !prompt.starts_with(&b) => format!("{b}{prompt}"),
             _ => prompt.to_string(),
@@ -912,5 +913,58 @@ mod tests {
         let quoted = "Wrap it in <think>plan</think> tags.";
         assert_eq!(strip_think(quoted, false), quoted);
         assert_eq!(strip_think(quoted, true), "Wrap it in  tags.");
+    }
+
+    /// `OaiRenderer::open_with_tokenizer` refuses a mistyped `bos_token_id` or `eos_token_id`
+    /// naming the key, while a valid GGUF opens cleanly and applies its BOS token.
+    #[test]
+    fn oai_renderer_refuses_mistyped_token_ids() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        let ecfg = std::sync::Arc::new(crate::EngineConfig::default());
+        let build = |bos: Meta, eos: Meta| SyntheticModel {
+            meta: vec![
+                ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+                (
+                    "tokenizer.ggml.tokens".into(),
+                    Meta::StrArr(vec!["<bos>".into(), "<eos>".into(), "hello".into()]),
+                ),
+                ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(true)),
+                ("tokenizer.ggml.bos_token_id".into(), bos),
+                ("tokenizer.ggml.eos_token_id".into(), eos),
+            ],
+            tensors: Vec::new(),
+        };
+
+        let ok_tmp = TempGguf::write("oai-tok-ok", &build(Meta::U32(0), Meta::U32(1)));
+        let renderer = OaiRenderer::open_with_tokenizer(ok_tmp.path(), None, ecfg.clone())
+            .expect("valid GGUF opens cleanly");
+        assert_eq!(renderer.with_bos("hello"), "<bos>hello");
+
+        let bad_bos = TempGguf::write(
+            "oai-tok-bad-bos",
+            &build(Meta::Str("0".into()), Meta::U32(1)),
+        );
+        let Err(err) = OaiRenderer::open_with_tokenizer(bad_bos.path(), None, ecfg.clone()) else {
+            panic!("mistyped bos_token_id must be refused");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.bos_token_id") && msg.contains("not a"),
+            "unexpected error for mistyped bos_token_id: {msg}"
+        );
+
+        let bad_eos = TempGguf::write(
+            "oai-tok-bad-eos",
+            &build(Meta::U32(0), Meta::Str("1".into())),
+        );
+        let Err(err) = OaiRenderer::open_with_tokenizer(bad_eos.path(), None, ecfg) else {
+            panic!("mistyped eos_token_id must be refused");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("tokenizer.ggml.eos_token_id") && msg.contains("not a"),
+            "unexpected error for mistyped eos_token_id: {msg}"
+        );
     }
 }

@@ -54,29 +54,22 @@ impl Cfg {
         if arch != crate::arch::QWEN35 {
             bail!("not a qwen35 model (arch={arch:?})");
         }
-        let u = |k: &str| g.metadata().u64(&format!("qwen35.{k}"));
-        let req = |k: &str| u(k).ok_or_else(|| anyhow!("missing qwen35.{k}"));
-        let f = |k: &str| -> Option<f32> {
-            g.metadata()
-                .get(&format!("qwen35.{k}"))
-                .and_then(|v| match v {
-                    infr_core::MetaValue::F64(x) => Some(*x as f32),
-                    infr_core::MetaValue::U64(x) => Some(*x as f32),
-                    infr_core::MetaValue::I64(x) => Some(*x as f32),
-                    _ => None,
-                })
+        let u = |k: &str| crate::meta_u64(g, &format!("qwen35.{k}"));
+        let req = |k: &str| -> Result<u64> { u(k)?.ok_or_else(|| anyhow!("missing qwen35.{k}")) };
+        let f = |k: &str| -> Result<Option<f32>> {
+            Ok(crate::meta_f64(g, &format!("qwen35.{k}"))?.map(|x| x as f32))
         };
         Ok(Cfg {
             n_layer: req("block_count")? as usize,
             n_embd: req("embedding_length")? as usize,
             vocab: 0, // filled from token_embd shape
-            eps: f("attention.layer_norm_rms_epsilon").unwrap_or(1e-6),
+            eps: f("attention.layer_norm_rms_epsilon")?.unwrap_or(1e-6),
             n_head: req("attention.head_count")? as usize,
             n_kv: req("attention.head_count_kv")? as usize,
             head_dim: req("attention.key_length")? as usize,
-            rope_dim: u("rope.dimension_count").unwrap_or(64) as usize,
-            rope_theta: f("rope.freq_base").unwrap_or(1e7),
-            full_attn_interval: u("full_attention_interval").unwrap_or(4) as usize,
+            rope_dim: u("rope.dimension_count")?.unwrap_or(64) as usize,
+            rope_theta: f("rope.freq_base")?.unwrap_or(1e7),
+            full_attn_interval: u("full_attention_interval")?.unwrap_or(4) as usize,
             d_conv: req("ssm.conv_kernel")? as usize,
             d_state: req("ssm.state_size")? as usize,
             d_inner: req("ssm.inner_size")? as usize,
@@ -129,7 +122,7 @@ pub fn render_chat_messages(
 ) -> Result<String> {
     let g = Gguf::open(path).map_err(|e| anyhow!("open gguf: {e}"))?;
     let tok = crate::build_tokenizer(&g)?;
-    let eos = g.metadata().u64("tokenizer.ggml.eos_token_id").unwrap_or(2) as u32;
+    let eos = crate::meta_u64(&g, "tokenizer.ggml.eos_token_id")?.unwrap_or(2) as u32;
     infr_chat::render_chat_jinja(&g, &tok, eos, messages, true, ecfg).ok_or_else(|| {
         anyhow!(
             "model GGUF has no usable chat template (no `tokenizer.chat_template`, or it failed to \

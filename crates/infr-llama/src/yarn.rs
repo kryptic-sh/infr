@@ -13,7 +13,8 @@
 //! DeepSeek's MLA reads the same divisors and its own magnitude (`Config::mla_rope_magnitude`);
 //! the arithmetic below is the one both use.
 
-use crate::{meta_f64, meta_u64};
+use crate::{meta_f64, meta_u64, meta_value_kind};
+use anyhow::{bail, Result};
 use infr_core::WeightSource;
 use infr_gguf::Gguf;
 
@@ -75,49 +76,59 @@ impl Yarn {
     ///
     /// `rope.scaling.yarn_attn_factor` is not read: with a non-zero `ext_factor`,
     /// `llama_model::get_yarn_attn_factor` returns its own value instead of that key's.
-    pub(crate) fn declared(g: &Gguf, arch: &str, n_ctx_train: usize) -> Option<Yarn> {
+    pub(crate) fn declared(g: &Gguf, arch: &str, n_ctx_train: usize) -> Result<Option<Yarn>> {
         if !GENERIC_ARCHS.contains(&arch) {
-            return None;
+            return Ok(None);
         }
         let mk = |k: &str| format!("{arch}.{k}");
-        let ty = g.metadata().get(&mk("rope.scaling.type"))?.as_str()?;
+        let type_key = mk("rope.scaling.type");
+        let Some(ty_val) = g.metadata().get(&type_key) else {
+            return Ok(None);
+        };
+        let Some(ty) = ty_val.as_str() else {
+            bail!("{type_key} is {}, not a string", meta_value_kind(ty_val));
+        };
         if ty != "yarn" {
-            return None;
+            return Ok(None);
         }
-        let factor = meta_f64(g, &mk("rope.scaling.factor"))
-            .or_else(|| meta_f64(g, &mk("rope.scale_linear")))
-            .filter(|&f| f != 0.0)
-            .unwrap_or(1.0) as f32;
-        let yarn = Self::with_file_knobs(g, arch, factor, n_ctx_train);
+        let factor = match meta_f64(g, &mk("rope.scaling.factor"))? {
+            Some(f) => Some(f),
+            None => meta_f64(g, &mk("rope.scale_linear"))?,
+        }
+        .filter(|&f| f != 0.0)
+        .unwrap_or(1.0) as f32;
+        let yarn = Self::with_file_knobs(g, arch, factor, n_ctx_train)?;
         if yarn.ext_factor == 0.0 || (factor == 1.0 && yarn.attn_factor == 1.0) {
-            return None;
+            return Ok(None);
         }
-        Some(yarn)
+        Ok(Some(yarn))
     }
 
     /// A YaRN of `factor` with every other knob read from the file as `load_hparams` reads it:
     /// the original context (`rope.scaling.original_context_length`, else `n_ctx_train`), the
     /// extrapolation mix, `rope.scaling.attn_factor` and the two ramp corners. Whether the file
     /// declares YaRN does not matter here; the callers decide that.
-    fn with_file_knobs(g: &Gguf, arch: &str, factor: f32, n_ctx_train: usize) -> Yarn {
+    fn with_file_knobs(g: &Gguf, arch: &str, factor: f32, n_ctx_train: usize) -> Result<Yarn> {
         let mk = |k: &str| format!("{arch}.{k}");
         // A negative `ext_factor` is llama.cpp's "not set", which a `"yarn"` type resolves to 1.
-        let ext_factor = meta_f64(g, &mk("rope.scaling.yarn_ext_factor"))
+        let ext_factor = meta_f64(g, &mk("rope.scaling.yarn_ext_factor"))?
             .filter(|&e| e >= 0.0)
             .map_or(YARN_EXT_FACTOR, |e| e as f32);
-        let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor")).map_or(1.0, |a| a as f32);
-        let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))
+        let attn_factor = meta_f64(g, &mk("rope.scaling.attn_factor"))?.map_or(1.0, |a| a as f32);
+        let orig_ctx = meta_u64(g, &mk("rope.scaling.original_context_length"))?
             .filter(|&n| n != 0)
             .map_or(n_ctx_train, |n| n as usize);
-        let beta = |key: &str, default: f32| meta_f64(g, &mk(key)).map_or(default, |b| b as f32);
-        Yarn {
+        let beta = |key: &str, default: f32| -> Result<f32> {
+            Ok(meta_f64(g, &mk(key))?.map_or(default, |b| b as f32))
+        };
+        Ok(Yarn {
             factor,
             orig_ctx,
             attn_factor,
             ext_factor,
-            beta_fast: beta("rope.scaling.yarn_beta_fast", YARN_BETA_FAST),
-            beta_slow: beta("rope.scaling.yarn_beta_slow", YARN_BETA_SLOW),
-        }
+            beta_fast: beta("rope.scaling.yarn_beta_fast", YARN_BETA_FAST)?,
+            beta_slow: beta("rope.scaling.yarn_beta_slow", YARN_BETA_SLOW)?,
+        })
     }
 
     /// The YaRN `--rope-scaling yarn --rope-scale <factor> --yarn-orig-ctx <orig_ctx>` gives a
@@ -145,7 +156,8 @@ impl Yarn {
                 OPT_IN_ARCHS.join(", ")
             ));
         }
-        let mut yarn = Self::with_file_knobs(g, arch, factor, n_ctx_train);
+        let mut yarn =
+            Self::with_file_knobs(g, arch, factor, n_ctx_train).map_err(|e| e.to_string())?;
         if let Some(n) = orig_ctx {
             yarn.orig_ctx = n;
         }

@@ -517,16 +517,94 @@ fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) -> Vec
     ids
 }
 
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_u64(g: &Gguf, key: &str) -> Option<u64> {
-    g.metadata().u64(key)
+/// Short human-readable kind name of a GGUF metadata value, for type-mismatch errors (never
+/// dumping the contents of an array or string).
+pub(crate) fn meta_value_kind(v: &infr_core::MetaValue) -> &'static str {
+    match v {
+        infr_core::MetaValue::Bool(_) => "a boolean",
+        infr_core::MetaValue::U64(_) => "an unsigned integer",
+        infr_core::MetaValue::I64(_) => "a signed integer",
+        infr_core::MetaValue::F64(_) => "a float",
+        infr_core::MetaValue::Str(_) => "a string",
+        infr_core::MetaValue::Arr(_) => "an array",
+    }
 }
 
-/// Float metadata lookup (diffusion-gemma's `eb_*` sampler params are stored as GGUF strings —
-/// same KV store, no typed float accessor on `Metadata` — so parse through `as_f64`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_f64(g: &Gguf, key: &str) -> Option<f64> {
-    g.metadata().get(key).and_then(|v| v.as_f64())
+pub(crate) fn meta_u64(g: &Gguf, key: &str) -> Result<Option<u64>> {
+    let Some(v) = g.metadata().get(key) else {
+        return Ok(None);
+    };
+    match v {
+        infr_core::MetaValue::U64(n) => Ok(Some(*n)),
+        infr_core::MetaValue::I64(n) if *n >= 0 => Ok(Some(*n as u64)),
+        infr_core::MetaValue::I64(n) => {
+            anyhow::bail!("{key} is negative ({n}), expected a non-negative integer")
+        }
+        other => anyhow::bail!(
+            "{key} is {}, not a non-negative integer",
+            meta_value_kind(other)
+        ),
+    }
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn meta_f64(g: &Gguf, key: &str) -> Result<Option<f64>> {
+    let Some(v) = g.metadata().get(key) else {
+        return Ok(None);
+    };
+    match v {
+        infr_core::MetaValue::F64(x) => Ok(Some(*x)),
+        infr_core::MetaValue::U64(n) => Ok(Some(*n as f64)),
+        infr_core::MetaValue::I64(n) => Ok(Some(*n as f64)),
+        other => anyhow::bail!("{key} is {}, not a number", meta_value_kind(other)),
+    }
+}
+
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn meta_bool(g: &Gguf, key: &str) -> Result<Option<bool>> {
+    let Some(v) = g.metadata().get(key) else {
+        return Ok(None);
+    };
+    match v {
+        infr_core::MetaValue::Bool(b) => Ok(Some(*b)),
+        other => anyhow::bail!("{key} is {}, not a boolean", meta_value_kind(other)),
+    }
+}
+
+/// llama.cpp's `get_key_or_arr` for a per-layer float array: a numeric scalar broadcast to
+/// `n_layer` entries, or an array of at least `n_layer` numeric entries (taking the first
+/// `n_layer`). Absent returns `Ok(None)`; a wrong type on the value or any read element is an
+/// error naming `key`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn meta_f32_per_layer(g: &Gguf, key: &str, n_layer: usize) -> Result<Option<Vec<f32>>> {
+    let Some(v) = g.metadata().get(key) else {
+        return Ok(None);
+    };
+    match v {
+        infr_core::MetaValue::Arr(a) => {
+            let mut out = Vec::with_capacity(a.len().min(n_layer));
+            for (i, e) in a.iter().take(n_layer).enumerate() {
+                let Some(x) = e.as_f64() else {
+                    anyhow::bail!("{key}[{i}] is {}, not a number", meta_value_kind(e));
+                };
+                out.push(x as f32);
+            }
+            if a.len() < n_layer {
+                anyhow::bail!("{key} has {} entries for {n_layer} layers", a.len());
+            }
+            Ok(Some(out))
+        }
+        other => {
+            let Some(x) = other.as_f64() else {
+                anyhow::bail!(
+                    "{key} is {}, not a number or numeric array",
+                    meta_value_kind(other)
+                );
+            };
+            Ok(Some(vec![x as f32; n_layer]))
+        }
+    }
 }
 
 #[cfg(test)]

@@ -6899,18 +6899,6 @@ Findings go through the normal coder then reviewer flow.
 than the one the runner allocates. Found while fixing that part's findings and
 not fixed:
 
-- **Other model dimensions still fall back silently on a wrong-typed value:**
-  `meta_u64` returns `None` for a float or string, and keys such as
-  `attention.key_length`, `rope.dimension_count` and `context_length` then take
-  their defaults without a word. Only the KV head count readers refuse a wrong
-  type now. Two more sites of the same kind (2026-12-07 GGUF review): DeepSeek
-  V4's `clamp_arr` in `infr-llama/src/config.rs` maps a non-numeric
-  `swiglu_clamp_exp` array to `0.0` for every layer (a GGUF array has one
-  element type), which is `swiglu_clamp`'s disabled state, so the whole model
-  runs unclamped (llama.cpp throws on a wrong element type), and a non-numeric
-  scalar `swiglu_clamp_shexp` silently falls back to the `_exp` values; and
-  `expert_weights_norm` becomes `false` when it is not a bool. The full list of
-  remaining sites and the fix design are in B-META-WRONG-TYPE-SILENT.
 - **LFM3's `head_count_kv` refuses a negative entry as `holds I64(-1)`**
   (`lfm3_layer_kinds`), where the other readers say "must be positive"; it is
   refused either way. Its zeros are layer markers, so "positive" would misstate
@@ -17931,9 +17919,8 @@ masked to their table sizes; F32/F16/BF16 decodes go through `as_chunks`; no
 mapped bytes are cast to typed slices unchecked; the safetensors header is
 capped, its data region must be covered exactly, sizes are checked against shape
 and dtype; the `hf/` loader refuses path traversal and pickle files; and the
-per-layer table readers in `infr-llama` refuse a short or wrong-typed array,
-except `clamp_arr` (it refuses a short one but maps a wrong-typed one to `0.0`;
-see the extended bullet).
+per-layer table readers in `infr-llama` (including `clamp_arr` via
+`meta_f32_per_layer`) refuse a short or wrong-typed array.
 
 **Prism block sizes, checked 2026-12-07 by the orchestrator** against
 `ref/llama.cpp-bonsai` at `ba8becb` (`ggml/include/ggml.h`,
@@ -17958,126 +17945,25 @@ Follow-up questions left open from the GGUF parser hardening slice:
   `Gguf::open` down the single-file path where llama.cpp throws; decide whether
   to enforce the expected integer type on `split.*` keys at parse or open time.
 
-### B-META-WRONG-TYPE-SILENT — wrong-typed model metadata falls back to defaults (2026-12-07)
+### B-META-WRONG-TYPE-LEFTOVERS — remaining metadata wrong-type and array-length checks (2026-12-09)
 
-The cause is shared: `meta_u64` and `meta_f64` in
-`crates/infr-llama/src/util.rs` return `None` for a wrong type, which callers
-cannot tell from absence, and several readers match `MetaValue` with
-`_ => None`. llama.cpp's typed `get_key` / `get_key_or_arr`
-(`src/llama-model-loader.cpp`) throw instead. Sites that silently default on a
-wrong type (absence defaults are fine), all in `config.rs` unless named, from a
-read on 2026-12-07:
+Follow-up items left out of the `B-META-WRONG-TYPE-SILENT` fix slice:
 
-- **DeepSeek V4:** `swiglu_clamp_exp` / `_shexp` (non-numeric array entries
-  become 0.0, the disabled clamp; a non-numeric scalar `_shexp` falls back to
-  `_exp`), `expert_weights_norm` (anything not a bool is false); its presence
-  check only tests `get().is_none()`, so `attention.layer_norm_rms_epsilon`,
-  `expert_feed_forward_length`, `expert_shared_count` (0, dropping the shared
-  expert) and `expert_weights_scale` pass with the wrong type and default.
-  `req_u64` / `req_dim` / `req_f32` refuse a wrong type but call it "missing".
-- **Every architecture:** `context_length`, `nextn_predict_layers`,
-  `feed_forward_length` (an array drops wrong-typed entries with no length
-  check; a scalar of the wrong type falls to the expert-derived width on
-  qwen35moe and deepseek4), `attention.key_length`, `rope.dimension_count`,
-  `rope.freq_base` (`F64`/`U64` only, so an `I64` falls back),
-  `attention.layer_norm_rms_epsilon` (`F64` only), `tokenizer.ggml.eos_token_id`
-  (also `qwen35.rs` and `chat/mod.rs`), the MoE `expert_feed_forward_length` /
-  `expert_weights_scale`, the generic YaRN keys in `yarn.rs`, and
-  `refuse_unapplied_rope`, which a wrong-typed factor, `attn_factor`,
-  `yarn_ext_factor`, `yarn_attn_factor`, `dimension_count_swa` or
-  `freq_base_swa` skips entirely.
-- **DeepSeek 2 / 3.2:** `attention.q_lora_rank`, `rope.dimension_count`,
-  `expert_gating_func`, `rope.scaling.yarn_log_multiplier` and the YaRN keys,
-  `expert_group_count` / `expert_group_used_count` (a wrong type turns
-  group-limited routing off), `vocab_size` (GLM 4.7 Lite detection),
-  `leading_dense_block_count`, `expert_shared_count`,
-  `attention.temperature_scale`.
-- **Qwen3.5:** `full_attention_interval`, `expert_shared_feed_forward_length`.
-- **Gemma 3 / 4 / diffusion-gemma:** `expert_count` (Gemma 4 MoE detection),
-  `attention.sliding_window` (a wrong type turns SWA off), a scalar
-  `sliding_window_pattern`, `rope.freq_base_swa`, Gemma 4's `key_length`,
-  `key_length_swa` (falls back to the full head width) and
-  `dimension_count(_swa)`, `final_logit_softcapping` (softcap off),
-  `embedding_length_per_layer_input`, `attention.shared_kv_layers`, Gemma 3's
-  linear rope factor, diffusion-gemma's `mask_token_id` and `diffusion.eb_*`.
-- **Llama 4:** `interleave_moe_layer_step`, `attention.sliding_window`.
-- **LFM3:** `attention.causal` (a non-bool such as `U32 0` is causal).
-- **Already strict, the style to copy:** the KV-heads readers,
-  `lfm3_layer_kinds`, `check_swa_pattern_periodic`, `check_recurrent_layers`,
-  `rope_sections_from`, `ernie4_5_moe_expert_ff`, `compress_ratios`,
-  `hadamard.rs`, the rope-type check.
-
-**Fix design (2026-12-07, read only, not built).** Change the helpers in place,
-no aliases: `meta_u64 -> Result<Option<u64>>` (`U64` and non-negative `I64`; a
-negative value, which also defaults silently today, is refused),
-`meta_f64 -> Result<Option<f64>>` (`F64`, `U64`, `I64`), and new `meta_bool`
-(`Bool` only) and `meta_f32_per_layer(key, n_layer)` (llama.cpp's
-`get_key_or_arr`: a numeric scalar broadcast, each array entry numeric;
-`clamp_arr` becomes a call to it). Errors name the key and the kind found
-("{key} is {kind}, not an integer"), never the value of a large array. Changing
-the return types makes the compiler list every `meta_u64` / `meta_f64` caller
-(most of the sites, in `config.rs` and `yarn.rs`); reads through
-`Metadata::u64`, `.get().and_then(as_u64 / as_f64)` or a direct `MetaValue`
-match do not change type and are found by this list and a grep instead:
-`chat/mod.rs`'s `tokenizer.ggml.eos_token_id` read in `open_with_tokenizer` and
-its `bos_token_id` read in the public `OaiRenderer::with_bos` (which returns
-`String` and has callers in `infr-cli`; to keep "no public API changes" true,
-read and validate the bos id in `open_with_tokenizer`, which already returns
-`Result`, and store it on the renderer, rather than changing `with_bos`'s
-signature), `qwen35.rs`'s test-only `Cfg::from_gguf` closures (its `req` also
-says "missing"), and `config.rs`'s direct matches; call sites become
-`x?.unwrap_or(d)`, and fallback chains `a?.or(b?)`, so a wrong-typed first key
-is refused rather than skipped. The `_ => None` matches move onto the helpers;
-closures and functions that return `Option` or `bool` today get `Result`
-signatures: `gemma3_linear_factor`, `Yarn::declared`, `clamp_arr`, `glm47_lite`
-(`vocab_size`), `yarn.rs`'s `beta`, and `qwen35` `Cfg`'s closures if in scope;
-`has_mtp_head` stays lenient (a hint; `from_gguf` refuses such a file anyway).
-The helpers stay `pub(crate)`, so no public API changes. The "Other model
-dimensions still fall back silently" bullet's keys are folded in: same defect,
-same lines.
-
-- **Tests that fail without it** (synthetic GGUFs via `infr_testkit::gguf`):
-  `synthetic_deepseek4_mistyped_keys_are_refused` in
-  `crates/infr-llama/tests/synthetic_deepseek2.rs` (`swiglu_clamp_exp` as a
-  string array, a bool array and a string; `_shexp` as a string and a string
-  array; `expert_weights_norm = U32(1)`; the epsilon, expert width, shared count
-  and weights scale mistyped), each refused with a message naming the key and
-  saying "not a"; today every case loads, says "missing", or (a mistyped
-  `expert_shared_count`, which becomes 0) may hit a different refusal, and none
-  says "not a". `a_mistyped_metadata_key_is_refused_by_name` in `config.rs`'s
-  tests across qwen3 (including `context_length = I32(-1)`, "negative"), gemma3,
-  qwen35, llama4, deepseek2 and lfm3; the coder checks each reaches its own read
-  (the key in the message covers it). Absence still meaning the default is held
-  by the existing V4 config test (`synthetic_deepseek4_config_gates`),
-  `deepseek2_absent_gating_follows_the_reference_rule` and
-  `synthetic_deepseek4_mandatory_keys_are_required`.
-- **Files:** `util.rs` (the helpers; drop the comment claiming `eb_*` are
-  strings parsed through `as_f64`, which never parses a string), `config.rs`,
-  `yarn.rs`, `chat/mod.rs` (the two token-id reads), `qwen35.rs` (its
-  `render_chat_messages` eos read either way; whether the test-only `Cfg`
-  changes too is open), the two test files, the backlog bullet and the GGUF
-  review's `clamp_arr` note, `docs/models/deepseek.md` if it mentions the
-  fallback. `CHANGELOG.md` `Fixed`: a model whose metadata key holds the wrong
-  type is refused naming the key, instead of using its default.
-- **Owner's calls:** float keys keep accepting integers (llama.cpp requires
-  FLOAT32; recommended to keep, the value is unambiguous); integer keys accept
-  any width and a non-negative signed value, where llama.cpp's `validate_type`
-  refuses UINT32 against INT32 (exact parity is impossible here, since the
-  parser folds integer widths); check the real diffusion-gemma GGUF's `eb_*`
-  types before landing (if they are strings, parse them: their values would be
-  ignored today; unchecked); per-layer array length (llama.cpp requires exactly
-  the layer count; infr takes a prefix of `swiglu_clamp_*` and `compress_ratios`
-  and checks none for `feed_forward_length`) is a separate decision. Sequencing:
-  touches `config.rs` throughout, so nothing else in `config.rs` runs beside it;
-  independent of the GGUF reader slice.
-- **Out of this slice, same pattern:** the tokenizer's scores, tokens,
+- **Tokenizer & chat metadata:** tokenizer `scores`, `tokens`,
   `add_space_prefix` and `unknown_token_id`, `chat/mod.rs`'s `add_bos_token`,
-  the EOG types in `util.rs`, and `arch.rs` (documented as deliberately
-  lenient). A separate entry when this lands.
-
-Verified by reading each listed site (the reviewer re-checked most of them); the
-claim that no other site is missed rests on a grep, and the `eb_*` types are
-unchecked.
+  and the EOG types in `util.rs` still fall back silently on a wrong type
+  (`arch.rs` stays documented as deliberately lenient).
+- **Per-layer array length parity:** `llama.cpp` requires per-layer arrays to
+  match `block_count` exactly, whereas `infr` takes a prefix of `swiglu_clamp_*`
+  and `compress_ratios` and checks no length for `feed_forward_length`.
+- **Real `diffusion-gemma` `diffusion.eb_*` types:** verify on a real GGUF
+  whether `diffusion.eb_*` keys are numeric or strings (if strings, parse them
+  explicitly).
+- **Silent narrowing casts on `meta_u64` results:** pre-existing `u64 as u32`
+  casts on `bos_token_id` / `eos_token_id` / `mask_token_id` (in `chat/mod.rs`,
+  `config.rs`, and `qwen35.rs`) and `u64 as u8` on `expert_gating_func` (in
+  `config.rs`) wrap values above `u32::MAX` / `u8::MAX` instead of rejecting
+  them via `try_from`.
 
 ## Sampling review 2026-12-07
 

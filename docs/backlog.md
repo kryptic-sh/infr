@@ -2833,12 +2833,13 @@ way. Not investigated.
   declare `MinSum::None`; nothing would catch it declaring wrongly until plan 23
   S5's per-kernel tests. Held to the GPU (`int8_min_sum_parity`, RX 7900 XTX
   only) for `native_mmv_mrow_*` and `native_gemm_i8cm_*` with the plain
-  quantizer; not run: the outlier and two-code quantizers' `hres` / `slo` terms
-  in `Quantized::min_sum` (CPU known answers only), the fused-quant GEMV,
-  `native_mmv`, `native_mmv_mw`, `native_gemm_dp4a_kq`, `native_gemm_mmq_wide`,
-  the expert MMQ and id GEMVs, and a real routed-expert model (the MoE arm's
-  correction is covered by the CPU unit test on a Q4_1 synthetic FFN, paged
-  expert banks not at all).
+  quantizer, and by plan 23 S5e's Q4_K cases for those,
+  `native_gemm_mmq_q4k_streamed` and `native_gemm_dp4a_q4k` (XTX and Raphael
+  iGPU); not run: the outlier and two-code quantizers' `hres` / `slo` terms in
+  `Quantized::min_sum` (CPU known answers only), the fused-quant GEMV,
+  `native_mmv`, `native_mmv_mw`, `native_gemm_mmq_wide`, the expert MMQ and id
+  GEMVs, and a real routed-expert model (the MoE arm's correction is covered by
+  the CPU unit test on a Q4_1 synthetic FFN, paged expert banks not at all).
 - **The min term does not show over a whole model.** On Qwen3-0.6B Q4_K_M
   (`gpu_emulated_reference`, three prompts) it moved the emulated reference's
   logit rms from the GPU by -0.8% to +6%, either way
@@ -3090,6 +3091,76 @@ with the RMS unchanged. A CPU test pins the hand-worked cases.
   device, and has only run on the XTX and the Raphael iGPU.
 - The all-zero-block case (`Σ|t| = 0`) is never produced by the cases (the zero
   blocks are 32 wide), so that path is untested.
+
+### B-S5E-LEFT — what plan 23 S5e leaves (2026-12-09)
+
+S5e's int8 cases (`kernel_precision/int8.rs`) cover Q4_0, Q8_0, Q4_K and Q6_K
+through the plain quantizer. The rows in `precision_table.rs` that still carry a
+`reason` name what has no case:
+
+- Formats: the GEMV's Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q2_0, Q2_K, Q3_K and
+  Q5_K arms; `mmq`'s other formats; the dp4a GEMM's Q5_K; the int8 coopmat
+  GEMM's Q2_0, Q2_K, Q3_K, Q4_1, Q5_K and IQ4 builds. Their decomposition
+  mirrors stay (`kq_gemm_tests.rs`, `mmv_mrow_legacy_formats.rs`,
+  `mmv_mw_parity.rs`).
+- Builds: the GEMV's 16-row (`_m16`), residual (`_res`), fused-quantizer
+  (`_fuseq`) and non-packed Q4_K four-output builds, the expert GEMVs
+  (`native_mmv_id_*`), `native_mmv_mw_*` and `native_mmv_q*`; `mmq`'s expert
+  (`_xp`), two-code (`_lo`), wide and bound-weight (`native_gemm_mmq_q4k`,
+  `native_gemm_mmq_q6k`) builds; the dp4a `_lo` builds; the RDNA4 (`_gfx12`)
+  int8 coopmat builds (a device taking them prints the family as skipped, and
+  `i8cm_kq_matches_its_decomposition` keeps their decomposition for every
+  format), the Q8_0 int8 coopmat kernel (`native_gemm_i8cm_q8_0`, `_streamed`)
+  and its row-scale build (`_rowscale`, which needs a case through the row-scale
+  quantizer).
+- The fp8 path: the E4M3 coopmat GEMM (`native_gemm_f8cm_*`), its row quantizer
+  (`quant_f8_row`) and the Q8_0-to-E4M3 weight repack (`repack_q8_to_f8`).
+  Covering them takes an E4M3 emulation of the activations and the repacked
+  weights, and an RDNA4 device (the GEMM is opt-in there, `gemm_f8cm.enabled`).
+- Quantizers: `quantize_rows` refuses every descriptor but the plain 32-block
+  f16 one, so the two-code (`Q8_TWO_CODE`), outlier (`Q8_OUTLIER`), row-scale
+  and fused (`mmv_mw.fuse_quant`) quantizers have no case; their parity tests
+  (`two_code_gemms_match_the_exact_dot`,
+  `expert_gemm_hi_matches_its_decomposition`, `quant_q8_*`) keep their own
+  bounds. The `quant_q8` row itself has no case: S5e's activations are its fixed
+  points, so it rounds nothing there, and a case of its own needs inputs that
+  are not.
+- The accuracy workarounds `B-ACCURACY-HACKS-AFTER-PLAN-23` lists for S5e were
+  not judged. `quant_q8.experts_hi` and `gemm.mmq_lo` need cases for the outlier
+  and two-code quantizers first. `exact_div.glsl` needs a case whose activations
+  are not the quantizer's fixed points. The Xe1 `gemv.kq_fma` and int8-off rows
+  need the Xe1 machine.
+- Devices: run only on the RX 7900 XTX and the Raphael iGPU, both under RADV
+  (Mesa 26.3.1); the int8 coopmat family only on the XTX. Owed: Xe-LP and the
+  MX550, where the int8 tier failed before (the Xe1 rows above). The GEMV's lane
+  model holds for 32- or 64-wide subgroups only: the four-output build's 8-wide
+  path (`part4`, when `gl_SubgroupSize < 16`) and the two-output build's sum of
+  per-subgroup partials on subgroups narrower than 32 add in other orders, which
+  no class models.
+- The minimum term's association is RADV's: the GEMV and `mmq` kernels write
+  `acc += P − M` but add `P` first and take `M` off after
+  (`Term::ScaledThenMinusMin`; the Q4_K classes of `measure_reduction_orders`
+  match it bit for bit on both devices and the written form on about half the
+  outputs). Another compiler may keep the written form; the floor would then be
+  off by the same 1.2 to 1.4 times the Q4_K `mmq` tile showed before the model
+  changed, still inside `RMS_MULTIPLE`.
+- **Finding, not verified on a GPU:** the stored activation block sum `sA`
+  (`sact`) is an f16, and a block whose sum is past 65504 in magnitude stores
+  infinity, as `quant_q8.comp`'s own comment says (its `-DLO` notes) and the
+  host quantizer `emulate::quantize` does (S5e's first measurement inputs hit
+  it: two codes of 127 at a scale of 8192). The shaders that bind it (a grep for
+  `sact`), for the formats with a minimum term (Q4_K, Q5_K, Q4_1 and Q5_1):
+  `native_mmv_mrow`, `native_mmv_mw`, `native_mmv`, `native_mmv_id_q4_k`, the
+  `mmq` builds of those formats and `native_gemm_mmq_wide`,
+  `native_gemm_dp4a_kq` and `native_gemm_i8cm_kq` (through `kq_stage.glsl`).
+  Q2_K's minimums take exact integer sums instead. The term is `m·sA`, so the
+  output is infinite, or NaN where two infinities meet, and a zero minimum does
+  not protect it: `0 · inf` is NaN. The symmetric formats' kernels take no
+  minimum term and never read it, and the fused-quantizer GEMV
+  (`native_mmv_mrow`'s `fuse_quant`) keeps `sa` in f32. Real activations reach
+  it only with a block sum past 65504, a mean magnitude near 2047 over the 32
+  elements. To confirm: a GPU case with one such block through
+  `native_gemm_mmq_q4k_streamed`, with a zero and a nonzero minimum.
 
 ### B-PRECISION-UNDECLARED — dispatches whose precision tag does not say what they compute (2026-12-09)
 

@@ -1,5 +1,6 @@
-//! Host-reference parity for the LEGACY 32-block int8 dp4a GEMV arms — Q8_0, Q4_0, Q5_0, Q4_1,
-//! Q5_1, IQ4_NL (`native_mmv_mrow.comp`'s `FMT_Q8_0`/`FMT_Q4_0`/… `wdec`s).
+//! Host-reference parity for the LEGACY 32-block int8 dp4a GEMV arms — Q5_0, Q4_1, Q5_1, IQ4_NL
+//! (`native_mmv_mrow.comp`'s `FMT_Q5_0`/`FMT_Q4_1`/… `wdec`s). Q8_0 and Q4_0 are held to their
+//! bound by `kernel_precision`'s `int8_mmv` cases (plan 23 S5e), at both block parities.
 //!
 //! Same technique as `mmv_mw_parity`'s Q2_K/Q3_K/Q5_K host references, and for the same reason: the
 //! shader unpacks these blocks WORD-parallel (aligned/funnel-shifted u32 loads, nibble masks, SWAR
@@ -10,12 +11,12 @@
 //! back) so only the weight-side math is under test.
 //!
 //! These are the traps this file exists to catch:
-//!   * **Alignment.** Q8_0's 34-byte, Q5_0's 22-byte and Q4_0/IQ4_NL's 18-byte block strides are
+//!   * **Alignment.** Q5_0's 22-byte and IQ4_NL's 18-byte block strides are
 //!     all `% 4 == 2`, so every odd block sits at a 2-mod-4 byte offset and a plain `nw[byte >> 2]`
 //!     word load would silently misread HALF the blocks (Q4_1's 20 B and Q5_1's 24 B are aligned —
 //!     a per-format property, not a family one). Odd `out_f` shapes below put both parities on
 //!     every dtype.
-//!   * **SWAR rebias.** `q − 8` (Q4_0) / `q − 16` (Q5_0) done as one 32-bit subtract would borrow
+//!   * **SWAR rebias.** `q − 16` (Q5_0) done as one 32-bit subtract would borrow
 //!     across byte lanes; the shader uses the `(q + K) ^ 0x80808080` identity instead.
 //!   * **Min folding.** Q4_1/Q5_1's `w = q·d + m` has NO zero-point — the min rides the ones-dot Σa
 //!     (`sact`), with `f1 = −m` through the shared `f0·dp − f1·sact` arm.
@@ -58,18 +59,6 @@ fn wcode(dt: DType, w: &[u8], gelem: usize) -> ([i32; 32], f32, f32) {
     let d = f16v(w[bd], w[bd + 1]);
     let mut m = 0.0f32;
     match dt {
-        DType::Q8_0 => {
-            for (j, qj) in q.iter_mut().enumerate() {
-                *qj = w[bd + 2 + j] as i8 as i32;
-            }
-        }
-        DType::Q4_0 => {
-            for j in 0..16 {
-                let b = w[bd + 2 + j];
-                q[j] = (b & 0xF) as i32 - 8;
-                q[16 + j] = (b >> 4) as i32 - 8;
-            }
-        }
         DType::Iq4Nl => {
             for j in 0..16 {
                 let b = w[bd + 2 + j];
@@ -133,16 +122,9 @@ fn mmv_mrow_legacy_formats_match_host_reference() {
     let be = VulkanBackend::new().unwrap();
     // in_f < 2048 takes the -DOUTS4 layout, >= 2048 the 2-output one; odd out_f exercises the tail
     // guard AND puts the last row's blocks at the opposite 4-byte parity for the odd-stride
-    // formats (Q8_0/Q5_0/Q4_0/IQ4_NL).
+    // formats (Q5_0/IQ4_NL).
     let shapes = [(1536usize, 66usize), (2048, 2048), (6144, 2049)];
-    let dtypes = [
-        DType::Q8_0,
-        DType::Q4_0,
-        DType::Q5_0,
-        DType::Q4_1,
-        DType::Q5_1,
-        DType::Iq4Nl,
-    ];
+    let dtypes = [DType::Q5_0, DType::Q4_1, DType::Q5_1, DType::Iq4Nl];
     let read = |b: &dyn infr_core::backend::Buffer, n: usize| -> Vec<u8> {
         let mut out = vec![0u8; n];
         be.download(b, &mut out).unwrap();

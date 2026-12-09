@@ -3722,9 +3722,11 @@ What it says:
   1.64e-3. The short prompt never reaches the dp4a K-quant GEMM.
 - **No kernel is wrong.** The kernels' decompositions hold
   (`dp4a_kq_matches_its_decomposition` and the test below, at 1e-7 of the term
-  sum), and the distance is the size the 32-element int8 rounding itself gives:
-  the CPU reference with every quantized `Op::Linear` dotting its activation
-  after a round trip through `quant_q8`'s scheme (`cpu_act_quant`'s
+  sum, when this was measured; the dp4a GEMM's Q4_K and Q6_K builds are now held
+  to their own bound by `kernel_precision`'s `int8_dp4a` cases, plan 23 S5e),
+  and the distance is the size the 32-element int8 rounding itself gives: the
+  CPU reference with every quantized `Op::Linear` dotting its activation after a
+  round trip through `quant_q8`'s scheme (`cpu_act_quant`'s
   `per_position_against_the_reference`,
   `INFR_AQ_SCHEMES=32:0:0:127 INFR_AQ_SIM32=32:0:0:127`, its own four prompts)
   measures a mean KL from position 2 on of 3.1e-2, 6.9e-3, 5.4e-3 and 1.2e-2.

@@ -38,6 +38,10 @@
 //!
 //! **Planted faults** keep the checker honest ([`a_planted_f16_store_exceeds_the_bound`],
 //! [`a_planted_dropped_k_slice_exceeds_the_bound`]); neither edits a shader.
+//!
+//! **The int8 kernels** (S5e: the dp4a GEMVs, the dense `mmq` GEMM, the dp4a K-quant GEMM and the
+//! int8 cooperative-matrix GEMM) are the families of [`int8`], which share this module's runner,
+//! dispatch check and lane trees and say how their bound and floor differ.
 
 /// Print a line of the harness's report. Only a `#[test]` reaches this module and no `tracing`
 /// subscriber is installed under one, so a `tracing` line would never show; `cargo nextest ...
@@ -59,6 +63,8 @@ use infr_core::precision::{Act, DispatchTag, Phase, Precision, Round, Weight};
 use infr_core::tensor::{DType, TensorDesc};
 use infr_testkit::bound::{self, Score};
 use std::sync::Arc;
+
+mod int8;
 
 /// Output columns of every case: a multiple of 64 and 128, so the GEMM tiers take it.
 const N: usize = 128;
@@ -741,6 +747,11 @@ struct Run {
     tags: Vec<DispatchTag>,
     /// Whether the device ran cooperative matrices for this run.
     coopmat: bool,
+    /// Whether the device has an accelerated packed int8 dot.
+    i8_dot: bool,
+    /// Whether the run could dispatch the int8 cooperative-matrix K-quant GEMM: its tuning
+    /// parameter on and the accumulator-layout probe recognising the device's layout.
+    i8cm_kq: bool,
     /// The device's coopmat unit, as far as a floor models it.
     unit: CoopmatUnit,
     /// The split-K count the device takes for the case's shape (`split_k_splits`).
@@ -752,34 +763,73 @@ struct Run {
 /// Run `case` once on `x` and the weight bytes, on a fresh backend with recording on, or `None`
 /// where no device opens.
 fn run(case: &Case, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
+    run_linear(
+        &LinearRun {
+            dtype: case.dtype,
+            m: case.m,
+            k: case.k,
+            n: N,
+            w_off: 0,
+            no_coopmat: case.no_coopmat,
+            tune: case.tune,
+        },
+        x,
+        w_bytes,
+    )
+}
+
+/// One `Op::Linear` for [`run_linear`]: `m` rows over the `n × k` weight of `dtype` that starts at
+/// element `w_off` of its tensor, with cooperative matrices masked off where `no_coopmat` and the
+/// tuning parameters `tune` pinned.
+#[derive(Clone, Copy, Debug)]
+struct LinearRun {
+    dtype: DType,
+    m: usize,
+    k: usize,
+    n: usize,
+    w_off: usize,
+    no_coopmat: bool,
+    tune: &'static [(&'static str, &'static str)],
+}
+
+/// Run `op` once on `x` and the weight tensor's bytes (the `w_off` elements ahead of the weight
+/// included), on a fresh backend with recording on, or `None` where no device opens. A weight with
+/// no offset is the `[n, k]` tensor; one with an offset is a flat tensor of `w_off + n·k` elements,
+/// as a slice of a larger weight is.
+fn run_linear(op: &LinearRun, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
     let mut cfg = infr_testkit::env_config();
-    cfg.kernels.vulkan.coopmat &= !case.no_coopmat;
-    for (key, value) in case.tune {
+    cfg.kernels.vulkan.coopmat &= !op.no_coopmat;
+    for (key, value) in op.tune {
         cfg.kernels.vulkan.tune.pin(key, value);
     }
     let be = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))?;
     be.record_precision();
     be.op_phase(Phase::Decode);
-    let (m, k) = (case.m, case.k);
+    let (m, k, n) = (op.m, op.k, op.n);
     let mut g = Graph::new();
     let xid = g.input(TensorDesc::new(vec![m, k], DType::F32));
-    let wid = g.weight(TensorDesc::new(vec![N, k], case.dtype));
-    let dst = g.output(TensorDesc::new(vec![m, N], DType::F32));
+    let w_shape = if op.w_off == 0 {
+        vec![n, k]
+    } else {
+        vec![op.w_off + n * k]
+    };
+    let wid = g.weight(TensorDesc::new(w_shape, op.dtype));
+    let dst = g.output(TensorDesc::new(vec![m, n], DType::F32));
     g.push(Op::Linear {
         x: xid,
         weight: wid,
         dst,
         m: m as u32,
         in_f: k as u32,
-        out_f: N as u32,
-        w_off: 0,
+        out_f: n as u32,
+        w_off: op.w_off as u32,
     });
     let got = infr_testkit::run_graph(
         &be,
         &g,
         &[(xid, infr_testkit::f32_bytes(x)), (wid, w_bytes.to_vec())],
         dst,
-        m * N,
+        m * n,
     );
     let report = be.precision();
     let phase = report.phase(Phase::Decode);
@@ -793,8 +843,10 @@ fn run(case: &Case, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
         got,
         tags: be.precision_log().tags(),
         coopmat: be.caps().f16_coopmat(),
+        i8_dot: be.caps().i8_dot,
+        i8cm_kq: be.i8cm_kq_ready(),
         unit: CoopmatUnit::of(facts.arch),
-        splits: be.split_k_splits(m, k, N),
+        splits: be.split_k_splits(m, k, n),
         device: format!(
             "{} ({}, {})",
             facts.name,
@@ -1162,6 +1214,11 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 8] 
 /// the device has, so on another unit they say whether that model carries over; a device without
 /// cooperative matrices dispatches another kernel and prints them as skipped.
 ///
+/// It then measures the int8 kernels' classes ([`int8::measure_int8_orders`]: the GEMV's 16- and
+/// 64-lane trees, the sequential `mmq` term, and the fma terms of the dp4a and int8 coopmat GEMMs)
+/// the same way, on inputs whose every per-block term is exact in f32, so only how the kernel
+/// accumulates the blocks can round.
+///
 /// What it asserts: the inputs made most sums round (so a match says something), and every class
 /// either ran or was printed as skipped with why.
 #[test]
@@ -1213,6 +1270,7 @@ fn measure_reduction_orders() {
         measured,
         "every class ran or was listed as skipped"
     );
+    int8::measure_int8_orders();
 }
 
 /// The share of outputs, in percent, on which modelling `linear_f16` as sequential must disagree
@@ -1384,15 +1442,16 @@ fn the_table_and_the_harness_name_the_same_cases() {
         }
     }
     // Every case id a row names is one the harness runs, and each of the harness's has a row.
+    let ids = || CASE_IDS.iter().chain(&int8::CASE_IDS);
     for row in TABLE {
         if let Some(id) = row.case {
             assert!(
-                CASE_IDS.contains(&id),
+                ids().any(|&known| known == id),
                 "a row names the unknown case `{id}`"
             );
         }
     }
-    for id in CASE_IDS {
+    for &id in ids() {
         assert!(
             TABLE.iter().any(|r| r.case == Some(id)),
             "no row names the case `{id}`"

@@ -5,6 +5,12 @@
 //! int8 cooperative-matrix GEMM (`native_gemm_i8cm_q8_0.comp`), whose decomposition is the same
 //! with a zero min.
 //!
+//! Q4_0, Q8_0, Q4_K and Q6_K through the int8 coopmat GEMM's RDNA3 builds, and Q4_K and Q6_K
+//! through the packed-int8-dot one, are held to their bound by `kernel_precision`'s int8 cases
+//! (plan 23 S5e); here those formats keep only what those cases do not check: the two tiles
+//! agreeing bit for bit, and no store past the last real row. A device taking the RDNA4
+//! (`_gfx12`) builds, which those cases skip, keeps the decomposition for every format.
+//!
 //! The reference is the kernels' own decomposition evaluated in f64 on the host, from the GPU's
 //! downloaded int8 activation codes and their f16 scales: per 32-element block,
 //! `dA · Σ qa·(w − min) + sA · min`, with `w` from the production host dequant and `min` the same
@@ -258,12 +264,26 @@ mod tests {
                 }
             }
             eprintln!("{dt:?} {what}: worst error / term sum = {worst:e}");
-            assert!(
-                got[M * N..].iter().all(|v| v.is_nan()),
-                "{dt:?} {what}: wrote rows past m"
-            );
+            assert_rows_past_m_untouched(dt, what, got);
         }
     }
+
+    /// The rows of `got` (an `MPAD x N` output) past `M` still hold their sentinel.
+    fn assert_rows_past_m_untouched(dt: DType, what: &str, got: &[f32]) {
+        assert!(
+            got[M * N..].iter().all(|v| v.is_nan()),
+            "{dt:?} {what}: wrote rows past m"
+        );
+    }
+
+    /// The formats `kernel_precision`'s `int8_i8cm` cases hold the int8 coopmat K-quant GEMM to
+    /// its bound on, in its RDNA3 builds only.
+    const I8CM_KQ_HELD_BY_KERNEL_PRECISION: [DType; 4] =
+        [DType::Q4_0, DType::Q8_0, DType::Q4K, DType::Q6K];
+
+    /// The formats `kernel_precision`'s `int8_dp4a` cases hold the packed-int8-dot K-quant GEMM to
+    /// its bound on.
+    const DP4A_KQ_HELD_BY_KERNEL_PRECISION: [DType; 2] = [DType::Q4K, DType::Q6K];
 
     impl Fixture {
         /// The GPU's int8 codes, f16 scales and f16 sums, downloaded.
@@ -335,9 +355,9 @@ mod tests {
         (want, mag)
     }
 
-    /// Run every K-quant at both tiles; each output checked against the decomposition, both tiles
-    /// bitwise equal (the k order is the same, so the tile choice can never move a result), rows past
-    /// `M` untouched.
+    /// Run every K-quant at both tiles: both tiles bitwise equal (the k order is the same, so the
+    /// tile choice can never move a result), rows past `M` untouched, and each output of a format
+    /// `kernel_precision` does not hold checked against the decomposition.
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 cooperative matrix"]
     fn i8cm_kq_matches_its_decomposition() {
@@ -387,7 +407,13 @@ mod tests {
                 })
                 .collect();
             for (out, tile) in outs.iter().zip(["large tile", "medium tile"]) {
-                fx.assert_matches_decomposition(dt, tile, out, &w_host, &mins);
+                // `kernel_precision` expects the RDNA3 builds and skips the `_gfx12` ones, so a
+                // device taking those keeps the decomposition here.
+                if I8CM_KQ_HELD_BY_KERNEL_PRECISION.contains(&dt) && !fx.be.int8_coopmat_gfx12() {
+                    assert_rows_past_m_untouched(dt, tile, out);
+                } else {
+                    fx.assert_matches_decomposition(dt, tile, out, &w_host, &mins);
+                }
             }
             let ndiff = outs[0][..M * N]
                 .iter()
@@ -514,9 +540,10 @@ mod tests {
         );
     }
 
-    /// The packed-int8-dot GEMM for every K-quant, against the same decomposition. It needs only
-    /// int8 dot, so it runs on any device that has that; the shape takes a partial last token tile
-    /// and more than one weight-row tile.
+    /// The packed-int8-dot GEMM for every K-quant: rows past `M` untouched, and each format
+    /// `kernel_precision` does not hold against the same decomposition. It needs only int8 dot, so
+    /// it runs on any device that has that; the shape takes a partial last token tile and more than
+    /// one weight-row tile.
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
     fn dp4a_kq_matches_its_decomposition() {
@@ -547,7 +574,11 @@ mod tests {
                     N,
                 )
             });
-            fx.assert_matches_decomposition(dt, "dp4a", &got, &w_host, &mins);
+            if DP4A_KQ_HELD_BY_KERNEL_PRECISION.contains(&dt) {
+                assert_rows_past_m_untouched(dt, "dp4a", &got);
+            } else {
+                fx.assert_matches_decomposition(dt, "dp4a", &got, &w_host, &mins);
+            }
         }
     }
 

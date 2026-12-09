@@ -118,9 +118,13 @@ because the toolchain action's `RUSTFLAGS` replaces `.cargo/config.toml`'s
   new job's `setup-rust-toolchain` step must keep `rustflags: -D warnings`, or
   that job silently builds with `target-cpu=native`. The release archives rely
   on this without saying so — `backlog.md` B103.
-- **The Windows leg builds `msvc`,** while a local cross-lint from Linux must
-  use `x86_64-pc-windows-gnu` (`msvc` wants `lib.exe`). Different ABI, so a
-  local cross-lint is a fast pre-check and not a substitute for the runner.
+- **The Windows leg builds `x86_64-pc-windows-msvc`.** The nine pure-Rust crates
+  (`infr-plat`, `infr-prof`, `infr-prof-rt`, `infr-core`, `infr-gguf`,
+  `infr-cpu`, `infr-vulkan`, `infr-metal`, `infr-testkit`) cross-lint directly
+  on `x86_64-pc-windows-msvc` from Linux (`AGENTS.md`), while the remaining
+  workspace crates pull C/C++ dependencies (`ring`, `onig_sys`) that need
+  `lib.exe` on `msvc` and stay covered by the native Windows CI leg. A local
+  cross-lint is therefore a fast pre-check and not a substitute for the runner.
 - **`dist`'s only matrix value is `target`, and its name is the static
   `Package`.** GitHub names each leg `Package (<target>)` from that. A name
   built from `${{ matrix.target }}` shows up unexpanded on pull requests, where

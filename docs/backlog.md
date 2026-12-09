@@ -70,25 +70,8 @@ on plan 23 S7/S9), the PQ2_0 block-size slice,
 `B-S5-XDEV`. This machine has the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU
 (`Vulkan1`) under RADV.
 
-**Not yet carried over from the last session's private notes.** Write these into
-the repo:
+**Still open from handoff:**
 
-- **`AGENTS.md`, local-gate gaps.** CI uses the latest stable Rust; run
-  `rustup check`. Apple and Windows `cfg` arms clippy from Linux through
-  `--target`. Poll CI with `gh run view`, not `gh run watch`.
-- **`AGENTS.md`, a maintainer section on outside PRs.** A fresh reviewer, and
-  anything should-fix counts as a blocker. With no blockers: ACK, merge, fix the
-  nits ourselves, thank the contributor. Otherwise post the blockers and nits
-  together.
-- **`AGENTS.md`: stdout is program output.** Nothing tests that
-  `infr bench --json` stdout parses.
-- **`docs/perf/playbook.md` contradicts `AGENTS.md`.** Its golden re-bless by
-  reading text, and its "two coding agents" rule.
-- **`B-EXL3-NATIVE-SPEED`.** Add a fused trellis GEMM for prefill, and native
-  EXL3 on the CPU (today it is dense f16 at load). Rough figures: EXL3 runs at
-  about 0.2 to 0.4 times GGUF Q4_K_M on Qwen3-0.6B, from cross-run numbers.
-- **The undecided bespoke-crate ranking:** tokenizer, then the allocator (plan
-  36), then llguidance, then Metal bindings.
 - **Two parked branches on GitHub with no other pointer:**
   - `park/reserves-s2a` (`7e5070b3`): fits the context after the upload staging
     ring drains. Its commit says it waits for the reserve pricing or the
@@ -115,12 +98,27 @@ against 227.3 MiB for f16 at d2048, a ratio of 0.533 against Q8_0's 0.531). Fix:
 report the KV types the session actually built (K and V separately, since they
 can differ), whatever chose them. Not started.
 
+### B-BENCH-JSON-STDOUT-TEST — nothing tests that `infr bench --json` stdout parses as clean JSON (2026-12-09)
+
+**Tag:** cli · tests · **Blocked on:** nothing
+
+`AGENTS.md` requires `stdout` to carry only program output (with banners, logs
+and diagnostics on `stderr`), but nothing currently tests that
+`infr bench --json` writes pure, parseable JSON to `stdout` with no stray
+diagnostic lines. Add a test that runs `infr bench --json` and parses its entire
+`stdout` as JSON. Not started.
+
 ### Owner decisions pending
 
 The owner's rule (2026-12-06): a question that would block the session is
 recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry it concerns and the line here is deleted.
+
+- **Bespoke-crate ranking (undecided, 2026-12-09).** Proposed priority order for
+  replacing external dependencies with bespoke crates: tokenizer, then the
+  allocator (`docs/plan/36-heapr.md`), then `llguidance`, then Metal bindings.
+  Waiting on owner confirmation.
 
 **Provisional picks to come back to (2026-12-08).** The owner asked the
 orchestrator to decide these on its recommendation and to list them here for a
@@ -491,6 +489,13 @@ row. What to build, in the order the evidence points:
 - **Multi-row decode** (speculative verify, two to eight rows) dequantizes the
   whole weight per linear; a row-batched trellis GEMV (a new kernel) would serve
   it. Open in `B-EXL3-VULKAN-NATIVE`.
+- **Fused trellis GEMM for prefill.** Prefill currently runs `exl3_dequant` into
+  the `W_hat` scratch buffer followed by a separate F16 GEMM (`(c)` above).
+  Fusing trellis dequantization into the prefill GEMM would avoid the separate
+  `exl3_dequant` dispatch and `W_hat` scratch round trip. For native EXL3 on the
+  CPU (today dequantized to dense F16 at load), see `B-EXL3-CPU-NATIVE`. Rough
+  cross-run figures (not a controlled A/B): EXL3 runs at about 0.2 to 0.4 times
+  GGUF Q4_K_M on Qwen3-0.6B.
 
 ### B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD — the pre-load fit opens a context the MX550 then refuses (2026-12-09)
 

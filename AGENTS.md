@@ -87,10 +87,21 @@ on every command. Run GPU commands one at a time.
   `cargo nextest run --workspace --locked`, and
   `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`. The
   docs job fails on a public item's doc linking to a private one.
+- CI updates to the latest stable Rust (`rustup update --no-self-update stable`)
+  before running checks; run `rustup check` locally so your clippy pass is not
+  behind CI's lints.
+- Apple (`aarch64-apple-darwin`, covering the pure-Rust crates including
+  `infr-metal` — matching `.github/workflows/ci.yml`'s `metal-check` job) and
+  Windows (`x86_64-pc-windows-msvc`) `cfg` arms can be clippy-checked from Linux
+  via
+  `cargo clippy -p infr-plat -p infr-prof -p infr-prof-rt -p infr-core -p infr-gguf -p infr-cpu -p infr-vulkan -p infr-metal -p infr-testkit --all-targets --locked --target <triple> -- -D warnings`.
+  This catches `cfg`-gated drift before pushing; crates pulling C/C++
+  dependencies (`ring`, `onig_sys`) stay covered by the native CI matrix legs.
 - Watch CI for the pushed commit, inspect its jobs, and resolve failures before
-  considering the slice complete. A successful push alone is not verification. A
-  push cancels the run before it, so let a run finish before pushing the next
-  slice when its verdict is still owed.
+  considering the slice complete. Poll CI with `gh run view`, not `gh run watch`
+  (which blocks and burns API quota on repeated polling). A successful push
+  alone is not verification. A push cancels the run before it, so let a run
+  finish before pushing the next slice when its verdict is still owed.
 - macOS CI blocks a release, not a slice. On a push to `main`, a macOS job that
   fails or never gets a runner does not hold the slice back unless the change is
   macOS- or Metal-specific; do not wait for it or rerun it. On a `v*` tag every
@@ -357,6 +368,9 @@ missed in a pull request we then had to correct by hand:
   mapping and cancellation the original has.
 - Comments say why. Measurements and history go in the pull request's
   description and the changelog, never in code or shader comments.
+- `stdout` is strictly program output — generated text and machine-readable
+  output such as `infr bench --json` and `infr tune show`. Logs, progress,
+  banners and diagnostics go to `stderr`, never `stdout`.
 
 **Performance claims**
 
@@ -390,3 +404,12 @@ missed in a pull request we then had to correct by hand:
   tiers. Once 3–5 perf changes have landed on a device, run a fresh full
   hardware sweep (`infr compare --sweep` plus the 16k/32k deep cells) and update
   the device's table in `docs/perf/devices/` and `docs/perf/results.md`.
+
+## Reviewing outside pull requests
+
+- Review every outside pull request with a fresh independent reviewer.
+- Anything marked should-fix counts as a blocker.
+- With no blockers: ACK, merge, fix any nits ourselves, and thank the
+  contributor.
+- Otherwise: post the blockers and nits together in one review so the
+  contributor sees everything at once.

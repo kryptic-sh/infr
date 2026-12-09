@@ -38,12 +38,13 @@ The rules that follow from it:
 2. **Perf/bench slices are strictly serial — never two at once.** Including the
    A and B of an A/B variant comparison. (This is the loop's "do not do two
    slices at once", made explicit.)
-3. **Coding/edit agents may parallelize (max 2); device work may not.** You may
-   fan out subagents that only read or edit source. But the moment a task
-   compiles, tests, benches, profiles, or runs a model it must be the ONLY one
-   doing so. Delegated **perf agents run ONE at a time**; delegated coding
-   agents **at most two**, and neither may bench/run a model concurrently with
-   the other.
+3. **At most one write-capable sub-agent and one read-only sub-agent per repo at
+   a time; device work is strictly serial.** Writers share the working tree and
+   race if two run concurrently, so never run two coding/edit agents at once. A
+   read-only sub-agent (research or review) may run alongside one writer,
+   provided neither races on a device: the moment a task compiles, tests,
+   benches, profiles, or runs a model it must be the ONLY one doing so.
+   Delegated **perf/GPU work runs strictly ONE at a time**.
 4. **Never background a device job.** No background `cargo test` / `cargo bench`
    / `infr run` — run it in the foreground with a generous `timeout` so it
    cannot outlive its turn or overlap the next task. (Backgrounding non-device
@@ -59,9 +60,10 @@ The rules that follow from it:
    (`infr compare --sweep` serializes internally, but a multi-model sweep still
    heats the chip; re-probe a flagged row SOLO on an idle device before calling
    a regression — see "Archiving sweeps".)
-7. **Validate correctness first, then bench** — parity + goldens before any
-   timing (also step 5 of the loop). A correctness run is device work too:
-   serialize it like everything else.
+7. **Validate correctness first, then bench** — tolerance / bit-identity checks
+   (and CPU exact-token goldens for CPU changes) before any timing (also step 5
+   of the loop). A correctness run is device work too: serialize it like
+   everything else.
 
 ## The loop
 
@@ -82,7 +84,8 @@ slices at once.
    times.
 4. **Fix one lever** — the smallest change that addresses the measured
    bottleneck.
-5. **Validate correctness FIRST** — parity suites + goldens (below). Only then
+5. **Validate correctness FIRST** — tolerance / bit-identity checks and parity
+   suites (plus CPU exact-token goldens for CPU changes; see below). Only then
    benchmark.
 6. **Benchmark serially** — one GPU job at a time, the changed config _and_ the
    configs that share the touched code path (a gate change for one model can
@@ -504,19 +507,24 @@ Work the classes in that order: they're roughly sorted by effort-per-percent.
 
 ## Correctness is non-negotiable
 
-Perf work is only real if the output is unchanged.
+Perf work is only real if the output stays within its accuracy bounds.
 
-- **Parity first, bench second.** The CPU backend is the oracle:
-  `cargo test -p infr-llama --release --test cpu_backend` (goldens for every
-  model family) plus the infr-vulkan op-parity suites (`-- --ignored` for the
-  GPU-gated ones).
-- **Never re-bless a golden without proof.** If a hash changes, first capture a
-  real generation (`infr run …`) before and after and verify the text; only then
-  re-bless, and say so in the commit. Prefer designs that are bit-identical by
-  construction: fixed-order reductions instead of atomics, same rounding points,
-  same accumulation order. Almost every slice in this campaign (QKV fusion,
-  split-K, A_GLOBAL, batched MoE) was engineered to be bit-identical — the
-  goldens never moved.
+- **Accuracy first, bench second.** The CPU backend is the oracle:
+  `cargo test -p infr-llama --release --test cpu_backend` (exact-token goldens
+  for bit-identical CPU parity), the `infr-vulkan` op-parity suites
+  (`-- --ignored` for the GPU-gated ones), and the GPU tolerance gate
+  (`docs/testing/gpu-tolerance.md`).
+- **GPU tests use tolerance testing or same-device bit identity, never hash
+  goldens.** Do not add a GPU test that pins a stored hash, digest, or
+  byte-exact golden value, and never add or re-bless a GPU golden file — GPUs
+  and drivers legitimately differ in the last bits. Output that reads well in
+  `infr run` is not evidence: hold GPU changes either to same-device bit
+  identity (comparing old and new kernels on the same device and input) or to
+  the CPU reference within the tolerance harness's rows, without ever widening a
+  bound to fit. Prefer designs that are bit-identical by construction:
+  fixed-order reductions instead of atomics, same rounding points, same
+  accumulation order. CPU exact-token goldens remain for bit-identical CPU
+  parity (`docs/plan/11-cpu-bit-identical.md`).
 - **Determinism.** Any parallel reduction you introduce must have a fixed
   summation order. Atomics that affect _values_ (not just placement) are out.
 - **Zero-init discipline.** `Backend::alloc` is calloc-style; `alloc_uninit`
@@ -534,11 +542,14 @@ Perf work is only real if the output is unchanged.
 
 - Full-workspace clippy
   (`cargo clippy --workspace --all-targets --locked -- -D warnings`) and
-  `cargo fmt --all` before every commit — per-crate clippy has missed CI
-  failures.
-- infr-metal is macOS-gated: Linux builds pass silently when you change a shared
-  type (`Op` fields, trait signatures). Patch its sources _and tests_ blind, and
-  let macOS CI verify.
+  `cargo fmt --all -- --check` in the full gate before every push — per-crate
+  clippy has missed CI failures (write sub-agents format only the files they
+  touched rather than running `cargo fmt --all` repo-wide).
+- `infr-metal` is macOS-gated: Linux native builds pass silently when you change
+  a shared type (`Op` fields, trait signatures). Patch its sources _and tests_,
+  and cross-clippy the pure-Rust crates (including `infr-metal`) from Linux via
+  `--target aarch64-apple-darwin` (matching `.github/workflows/ci.yml`'s
+  `metal-check` job) before pushing rather than relying solely on macOS CI.
 - Deleting a shader: delete its build.rs entry, its `_spv` accessor, and its
   recorder method together, then make sure a _clean_ build passes (stale `.spv`
   files in the target dir can mask a missing entry locally).

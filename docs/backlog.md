@@ -92,6 +92,17 @@ the repo:
   about 0.2 to 0.4 times GGUF Q4_K_M on Qwen3-0.6B, from cross-run numbers.
 - **The undecided bespoke-crate ranking:** tokenizer, then the allocator (plan
   36), then llguidance, then Metal bindings.
+- **Two parked branches on GitHub with no other pointer:**
+  - `park/reserves-s2a` (`7e5070b3`): fits the context after the upload staging
+    ring drains. Its commit says it waits for the reserve pricing or the
+    gpu-allocator upgrade that makes the pool block small. The upgrade has since
+    shipped ("gpu-allocator 0.28.0 … shared blocks start small" in
+    `CHANGELOG.md`), so rebase it, re-measure the post-fit margin and land it,
+    or delete it with the reason. See `B-PRELOAD-CLAMP`.
+  - `rdna4-linux/math-microbench-records` (`dd741edf`): docs-only, dated records
+    of the removed `math.glsl` microbenchmark on the RX 9060 XT and the Ryzen 5
+    7600 iGPU. Land it as history, or delete it. That machine owns those device
+    pages.
 - **Backlog pruning.** The owner wants it pruned by section, then discussed.
 
 ### B-BENCH-BANNER-KV-TYPE — `infr bench` reports `kv f16` for an explicit Q8 KV (2026-12-07)

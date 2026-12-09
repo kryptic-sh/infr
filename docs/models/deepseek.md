@@ -721,9 +721,11 @@ Traps, each of which produces silent wrongness:
   `RmsNormAdd` and nothing mean-centred, so it needed a new op rather than a
   config flag. **Done**: `Op::LayerNorm` landed on CPU, Vulkan
   (`layernorm.comp`) and Metal (`layernorm_f32`), with `layernorm_parity` in
-  `seam_op_parity.rs` checking it against a from-definition f64 reference. The
-  arithmetic follows `ggml_compute_forward_norm_f32`: the BIASED variance
-  estimator, `eps` INSIDE the sqrt, then `* weight` then `+ bias`. The
+  `seam_op_parity.rs` checking the CPU kernel against a from-definition f64
+  reference, and the per-kernel harness's `norm` family (`infr-vulkan`'s
+  `kernel_precision`) holding `layernorm.comp` to its own f64 reference and
+  bound. The arithmetic follows `ggml_compute_forward_norm_f32`: the BIASED
+  variance estimator, `eps` INSIDE the sqrt, then `* weight` then `+ bias`. The
   `deepseek32` indexer emit is its only caller.
 - The indexer keeps a **second, independent KV cache**: one
   `index_head_dim`-wide row per token per layer, on top of the 576-wide MLA

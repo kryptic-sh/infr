@@ -1,4 +1,5 @@
-//! Parity and timing for the final-logit tail kernels (softcap, two-stage argmax).
+//! Timing for the final-logit tail kernels (softcap, two-stage argmax). Their accuracy is the
+//! per-kernel harness's (`kernel_precision`'s `softcap` and `argmax` families, plan 23 S5g).
 //! Run: cargo test -p infr-vulkan --release --test logits_tail -- --ignored --nocapture
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::VulkanBackend;
@@ -19,71 +20,6 @@ fn upload(be: &VulkanBackend, v: &[f32]) -> Box<dyn Buffer> {
     let b = be.alloc(v.len() * 4, BufferUsage::Activations).unwrap();
     be.upload(b.as_ref(), bytemuck::cast_slice(v)).unwrap();
     b
-}
-
-fn host_argmax(row: &[f32]) -> u32 {
-    let mut bi = 0;
-    for (i, &v) in row.iter().enumerate() {
-        if v > row[bi] {
-            bi = i;
-        }
-    }
-    bi as u32
-}
-
-#[test]
-#[ignore = "requires a Vulkan GPU"]
-fn argmax_matches_host_with_ties() {
-    let be = VulkanBackend::new().unwrap();
-    for n in [1000usize, 1024, 4096, 151936, 262144, 262145] {
-        for rows in [1usize, 3] {
-            let mut v = logits(n * rows, 7 + n as u64);
-            for r in 0..rows {
-                // duplicate the maximum at a lower and a higher index
-                let row = &mut v[r * n..(r + 1) * n];
-                let m = row.iter().cloned().fold(f32::MIN, f32::max) + 1.0;
-                row[n / 3 + r] = m;
-                row[n - 1 - r] = m;
-                row[(n / 3 + r) / 2] = m;
-            }
-            let x = upload(&be, &v);
-            let part = be.alloc(512 * 4, BufferUsage::Activations).unwrap();
-            let out = be.alloc(rows * 4, BufferUsage::Activations).unwrap();
-            let rec = be.recorder().unwrap();
-            rec.argmax(x.as_ref(), part.as_ref(), out.as_ref(), n, rows);
-            rec.finish().unwrap();
-            let mut got = vec![0u32; rows];
-            be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut got))
-                .unwrap();
-            for r in 0..rows {
-                assert_eq!(got[r], host_argmax(&v[r * n..(r + 1) * n]), "n {n} row {r}");
-            }
-        }
-    }
-}
-
-#[test]
-#[ignore = "requires a Vulkan GPU"]
-fn softcap_matches_host() {
-    let be = VulkanBackend::new().unwrap();
-    for n in [1000usize, 262144, 262145] {
-        let v = logits(n, 3);
-        let x = upload(&be, &v);
-        let y = be.alloc(n * 4, BufferUsage::Activations).unwrap();
-        let rec = be.recorder().unwrap();
-        rec.softcap(x.as_ref(), y.as_ref(), 30.0, n);
-        rec.finish().unwrap();
-        let mut got = vec![0f32; n];
-        be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut got))
-            .unwrap();
-        for i in 0..n {
-            let want = 30.0 * (v[i] / 30.0).tanh();
-            assert!(
-                (got[i] - want).abs() <= 1e-4 * want.abs().max(1.0),
-                "n {n} i {i}"
-            );
-        }
-    }
 }
 
 #[test]

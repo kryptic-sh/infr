@@ -1849,14 +1849,13 @@ INFR_DEV=Vulkan0 cargo nextest run --release --run-ignored all --test-threads 1 
     | binary(pager_mmq_parity) | binary(first_forward_split)
     | binary(work_split_parity) | binary(dense_float_stream_parity)
     | binary(attn_decode_parity) | binary(attn_split_host)
-    | binary(kq_fma_gemv) | binary(nc_gemm_parity) | binary(logits_tail)
-    | test(linear_f32)))
+    | binary(kq_fma_gemv) | binary(nc_gemm_parity) | test(linear_f32)))
   | test(gpu_seam) | test(gpu_synthetic) | test(gpu_prefill) | test(lfm3)
   | test(qwen35) | test(gemma) | test(paged) | test(deepseek) | test(dsv4)
   | test(mtp_head_cpu_vulkan_parity)
   | test(vram_limit_tests))
   & not test(qwen3_14b) & not binary(gemm_bench)
-  & not (test(/_bw$/) | test(logits_tail_time))
+  & not test(/_bw$/)
   & not test(gpu_deep_tolerance)'
 ```
 
@@ -1867,11 +1866,14 @@ tokens deep per configuration.
 The second line of `infr-vulkan` binaries came with the kernels of PRs 105 to
 107 (2026-11-22): the float decode GEMVs' streamed parity, decode split-K
 attention against its general build and against a host reference, the fp32
-K-quant GEMVs with the tuning parameter that selects them, the logits tail, and
-`small_m_bench`'s two f32 GEMV parity tests by name. The last line keeps the
-micro-benches that share those binaries out. `binary(nc_gemm_parity)` was added
-on 2026-11-27: the prefill GEMM tiles' parity tests, among them the two that
-hold the fp32 K-quant tile's summation
+K-quant GEMVs with the tuning parameter that selects them, and `small_m_bench`'s
+two f32 GEMV parity tests by name. The last line keeps the micro-benches that
+share those binaries out. The logits tail's binary (`logits_tail`) left the
+filter on 2026-12-09: its two checks moved to the per-kernel harness (the
+`softcap` and `argmax` families of `kernel_precision`, which `kind(lib)`
+selects), and what is left of it is its timing bench. `binary(nc_gemm_parity)`
+was added on 2026-11-27: the prefill GEMM tiles' parity tests, among them the
+two that hold the fp32 K-quant tile's summation
 (`nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
 `nc_kq_fma_splitk_is_as_accurate_as_the_gemv`), were selected by nothing in the
 filter before. A test that opens its backend through `infr_testkit::gpu_or_skip`

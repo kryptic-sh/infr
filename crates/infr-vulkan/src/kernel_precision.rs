@@ -46,6 +46,11 @@
 //! **The attention kernels** (S5f: the decode split and its combine, the flash kernels and their
 //! combine, `attn_nc_fa`, MLA and `attn.comp`) are the families of [`attention`], whose
 //! bound is derived per kernel from the softmax's steps rather than one dot product's `γ(k)`.
+//!
+//! **The norms, activations, rope, softcap, the row softmax, argmax and the plumbing ops** (S5g)
+//! are the families of [`elementwise`]. They declare no precision and file no dispatch tag, so a
+//! case checks the kernels it dispatched from the recorded grids, and its bound comes from the
+//! Vulkan spec's precision for each operation its shader writes.
 
 /// Print a line of the harness's report. Only a `#[test]` reaches this module and no `tracing`
 /// subscriber is installed under one, so a `tracing` line would never show; `cargo nextest ...
@@ -69,6 +74,7 @@ use infr_testkit::bound::{self, Score};
 use std::sync::Arc;
 
 pub(crate) mod attention;
+mod elementwise;
 mod int8;
 
 /// Output columns of every case: a multiple of 64 and 128, so the GEMM tiers take it.
@@ -1222,7 +1228,8 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 8] 
 /// It then measures the int8 kernels' classes ([`int8::measure_int8_orders`]: the GEMV's 16- and
 /// 64-lane trees, the sequential `mmq` term, and the fma terms of the dp4a and int8 coopmat GEMMs)
 /// the same way, on inputs whose every per-block term is exact in f32, so only how the kernel
-/// accumulates the blocks can round.
+/// accumulates the blocks can round. Last come the norms' and the softmax's row sums
+/// ([`elementwise::measure_elementwise_orders`]), through copies that write each row's sum out.
 ///
 /// What it asserts: the inputs made most sums round (so a match says something), and every class
 /// either ran or was printed as skipped with why.
@@ -1277,6 +1284,7 @@ fn measure_reduction_orders() {
     );
     int8::measure_int8_orders();
     attention::measure_attention_orders();
+    elementwise::measure_elementwise_orders();
 }
 
 /// The share of outputs, in percent, on which modelling `linear_f16` as sequential must disagree
@@ -1453,6 +1461,7 @@ fn the_table_and_the_harness_name_the_same_cases() {
             .iter()
             .chain(&int8::CASE_IDS)
             .chain(&attention::CASE_IDS)
+            .chain(&elementwise::CASE_IDS)
     };
     for row in TABLE {
         if let Some(id) = row.case {

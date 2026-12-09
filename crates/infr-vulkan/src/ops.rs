@@ -53,6 +53,12 @@ pub(crate) const WAVE64_SPEC_ID: u32 = 1000;
 /// The subgroup width the wave64 path pins every pipeline to.
 const WAVE64_WIDTH: u32 = 64;
 
+/// What `rope_angle.glsl`'s `rope_sincos` may be off by, absolute, from the sine and cosine of
+/// its f32 angle over the rope domain: [`tests::rope_angle_matches_f64`] derives it and holds the
+/// kernel to it, and the per-kernel harness's rope family bounds the rotary kernels with it.
+#[cfg(test)]
+pub(crate) const ROPE_SINCOS_ABS: f64 = 1.0 / 4_194_304.0;
+
 /// How a pipeline's subgroup is pinned: `requiredSubgroupSize`, and whether it is created with
 /// `REQUIRE_FULL_SUBGROUPS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -576,7 +582,7 @@ impl VulkanBackend {
 
     /// Eagerly run a kernel: bind `inputs` (read) then one output buffer (read_write), push
     /// `push` bytes, dispatch `groups` workgroups in x. Host-visible buffers → memcpy I/O.
-    fn run_kernel(
+    pub(crate) fn run_kernel(
         &self,
         k: ComputeKernel,
         inputs: &[&[f32]],
@@ -1021,9 +1027,10 @@ pub(crate) mod tests {
     /// `rope_freq_table_is_the_cpu_table_built_once`). `exact_div` also takes the special values
     /// (zero, infinity, subnormal and overflowing operands). The trig bound follows from the
     /// reduction: `r` is within about 2^-24 ABSOLUTE of `x - k*pi/2` over the domain, however
-    /// small `r` is, and the polynomials and the final rounding add about another 2^-24, so 2^-22
-    /// absolute has room; below pi/4 there is no reduction and the bound is 2 ulp of the result.
-    /// The GLSL built-ins miss it on drivers that use the 2^-11 the spec allows.
+    /// small `r` is, and the polynomials and the final rounding add about another 2^-24, so
+    /// [`super::ROPE_SINCOS_ABS`] absolute has room; below pi/4 there is no reduction and the
+    /// bound is 2 ulp of the result. The GLSL built-ins miss it on drivers that use the 2^-11 the
+    /// spec allows.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn rope_angle_matches_f64() {
@@ -1190,7 +1197,7 @@ pub(crate) mod tests {
                     err <= 2.0 * ulp(w)
                 } else {
                     worst_abs = worst_abs.max(err);
-                    err <= 2f64.powi(-22)
+                    err <= super::ROPE_SINCOS_ABS
                 };
                 if !ok && bad.len() < 8 {
                     bad.push((x, g, w));

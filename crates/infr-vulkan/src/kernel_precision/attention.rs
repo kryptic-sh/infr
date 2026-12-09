@@ -110,10 +110,10 @@ pub(super) const CASE_IDS: [&str; 5] = [
 ];
 
 /// Ulps the Vulkan spec allows `exp(x)` at `x = 0`: its precision is `3 + 2·|x|` ulp.
-const EXP_ULPS_BASE: f64 = 3.0;
+pub(super) const EXP_ULPS_BASE: f64 = 3.0;
 
 /// Ulps the Vulkan spec adds to `exp(x)` per unit of `|x|`.
-const EXP_ULPS_PER_ARG: f64 = 2.0;
+pub(super) const EXP_ULPS_PER_ARG: f64 = 2.0;
 
 /// Ulps of a score the scale may move it: a kernel computing its own `1/√hd` takes `inversesqrt`
 /// or `sqrt` and a reciprocal (2 and 2.5 ulp in the Vulkan spec, rounded up to the next whole

@@ -166,6 +166,40 @@ pub(crate) fn preprocess(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// The SPIR-V words of a built stem's shader compiled from `source` in place of its own file:
+/// `args` are the arguments `build.rs` compiles the stem with, its source path last, and the
+/// source is read from stdin with the shader directory on the include path, so its `#include`s
+/// resolve as the original's do. For a test that runs an edited copy of a kernel.
+pub(crate) fn compile_source(args: &[&str], source: &str) -> Vec<u32> {
+    use std::io::Write;
+    let (_, flags) = args
+        .split_last()
+        .expect("a stem's arguments end with its source");
+    let mut child = Command::new(env!("INFR_TEST_GLSLC"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(flags)
+        .arg("-Ishaders")
+        .args(["-", "-o", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("glslc ({}) did not start: {e}", env!("INFR_TEST_GLSLC")));
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(source.as_bytes())
+        .expect("write the source to glslc");
+    let out = child.wait_with_output().expect("glslc ran");
+    assert!(
+        out.status.success(),
+        "glslc {flags:?} on an edited source failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    crate::gemm::spv_words(&out.stdout)
+}
+
 /// The scan of one stem's preprocessed source.
 pub(crate) fn scan_args(args: &[&str]) -> Scan {
     scan_text(&preprocess(args))

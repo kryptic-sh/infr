@@ -1857,7 +1857,9 @@ fn moe_groups_bias_parity() {
 /// `eps` is added to the variance BEFORE the square root. Those two are what llama.cpp's
 /// `ggml_compute_forward_norm_f32` pins down and where a plausible-looking variant is a silent
 /// precision bug, so the reference states them explicitly; the accumulation runs in f64 so it is
-/// an accuracy oracle for the f32 kernels too, not just a shape check.
+/// an accuracy oracle for the CPU kernel too, not just a shape check. The Vulkan kernel is held to
+/// its own f64 reference and bound by `infr-vulkan`'s per-kernel harness (`kernel_precision`'s
+/// `norm` family, plan 23 S5g), on these same two rows.
 fn layernorm_ref(x: &[f32], w: &[f32], b: &[f32], rows: usize, dim: usize, eps: f32) -> Vec<f32> {
     let mut out = vec![0f32; rows * dim];
     for r in 0..rows {
@@ -1902,9 +1904,9 @@ fn layernorm_rows(rows: usize, dim: usize) -> Vec<f32> {
 }
 
 /// `Op::LayerNorm` (deepseek32's `indexer_k_norm`, the DeepSeek family's only non-RMS norm):
-/// CPU backend vs the hand-written reference above, plus a CPU-vs-Vulkan cross-check when a GPU
-/// is present. `dim = 300` is a multiple of neither 256 (the Vulkan workgroup) nor 32 (the Metal
-/// simdgroup), so both reductions run a partial tail iteration.
+/// CPU backend vs the hand-written reference above. `dim = 300` is a multiple of neither 256 (the
+/// Vulkan workgroup) nor 32 (the Metal simdgroup), so the GPU reductions would run a partial tail
+/// iteration; the Vulkan kernel's check is the per-kernel harness's (`layernorm_ref`'s doc).
 #[test]
 fn layernorm_parity() {
     let cpu = infr_cpu::CpuBackend::new();
@@ -1944,19 +1946,6 @@ fn layernorm_parity() {
         let e = maxerr(&c[lo..hi], &reference[lo..hi]);
         println!("  row {r} cpu-vs-ref max_err={e:e}");
         assert!(e < 1e-4, "LayerNorm row {r} diverges: max_err={e:e}");
-    }
-
-    if let Some(vk) = gpu() {
-        let v = run(&vk, &g, &ins, &ws, dst, rows * dim);
-        let e = maxerr(&c, &v);
-        println!("LayerNorm cpu-vs-vulkan max_err={e:e}");
-        assert!(e < 1e-4, "LayerNorm diverges on Vulkan: max_err={e:e}");
-        let e = maxerr(&v, &reference);
-        println!("LayerNorm vulkan-vs-ref max_err={e:e}");
-        assert!(
-            e < 1e-4,
-            "LayerNorm Vulkan diverges from reference: max_err={e:e}"
-        );
     }
 }
 

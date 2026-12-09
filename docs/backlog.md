@@ -2980,10 +2980,10 @@ without it, and record why there. A kernel whose output really is narrower than
 its row declares is reclassified in `precision_table.rs`, not given a wider
 bound.
 
-Each workaround is judged as soon as the sub-slice covering its kernel lands,
-rather than all after S9. The inventory (a read-only sweep of the shaders,
-`families.rs`, `table.toml` and the history, 2026-12-09; the tolerance TABLE was
-not read row by row):
+Plan 23 S10 carries this work. Each workaround is judged as soon as the
+sub-slice covering its kernel lands, rather than all after S9. The inventory (a
+read-only sweep of the shaders, `families.rs`, `table.toml` and the history,
+2026-12-09; the tolerance TABLE was not read row by row):
 
 | Workaround                                                                                                                 | What it does                                                                                                        | Added for                                                                              | Speed cost known                                                      | Judged by                                                        |
 | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------- |

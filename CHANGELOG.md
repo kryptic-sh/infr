@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_vulkan::VramInfo` gains a public field
+  `configured_limit: Option<u64>`** (alongside
+  `VramInfo::device_total(&self) -> u64`) and **`infr_server::DeviceMemory`
+  gains two public fields, `device_total_bytes: u64` and
+  `limit_bytes: Option<u64>`.** Code that builds either struct field by field
+  needs the new fields.
 - **A bare Hugging Face model reference (`org/repo`, without `:quant`) now
   resolves only the default quant (`Q4_K_M`) in the local cache and fetches it
   when absent**, matching `llama-cli -hf` instead of silently running another
@@ -164,6 +170,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`GET /status` and `infr tune show` report `INFR_VRAM_LIMIT` and real device
+  totals.** `GET /status` keeps `total_bytes` and `available_bytes` as the
+  budget in force and adds `device_total_bytes` (the device's real total) and
+  `limit_bytes` (the configured `INFR_VRAM_LIMIT` / `kernels.vulkan.vram_limit`
+  in bytes, or `null` when unset). `infr tune show` inserts a `memory:` line
+  right after `device:` (and adds a `"memory"` object under `--json` with the
+  same fields as `/status`).
+- **One-line startup warning when `kv.overflow` (`INFR_KV_OVERFLOW`) is set on a
+  discrete Vulkan driver without `VK_EXT_memory_budget`**
+  (`infr_vulkan::kv_overflow_no_budget_warning`), explaining that the flag has
+  no effect because live VRAM headroom cannot be measured and KV spill stays
+  off.
 - **`repeat_last_n` request field on `/v1/chat/completions` and
   `/v1/completions`**: non-negative integer (`0..=i32::MAX`, default `64`, `0`
   to disable `repeat_penalty`) controlling the window size for `repeat_penalty`.

@@ -105,8 +105,8 @@ inline_decode = false
 # spilled only at the 1024-token minimum. A spilled cache leaves free what the
 # rest of the run is priced to need. Nothing spills on a unified-memory GPU,
 # where host RAM is the same memory, nor on a driver without
-# VK_EXT_memory_budget. Note the grammar of the env twin: INFR_KV_OVERFLOW="" and
-# ="0" are OFF.
+# VK_EXT_memory_budget (startup logs a warning on a discrete GPU without it).
+# Note the grammar of the env twin: INFR_KV_OVERFLOW="" and ="0" are OFF.
 overflow = false
 # Diagnostic cap on the KV cache's VRAM, in MiB, to force a spill on a model
 # that fits. Default: unset = no cap.

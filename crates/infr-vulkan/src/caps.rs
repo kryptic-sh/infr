@@ -422,11 +422,14 @@ pub(crate) fn device_architecture(p: &DeviceProbe) -> DeviceArch {
 /// v2 is preferred over it because `activeComputeUnitCount` excludes harvested CUs and the v1 product
 /// counts the physical array.
 ///
-/// UNVALIDATED per vendor: only the AMD steps run on hardware here (an RX 7900 XTX and a Raphael
-/// iGPU, both advertising v1 and v2; observed under the AMD Windows driver, and the 7900 XTX
-/// under RADV per the 2026-08-11 audit — no record says which driver the iGPU was read on there). The NVIDIA and Intel steps have never executed —
-/// there is no such part on this machine — and their correctness rests on the transcription and the
-/// tests below, nothing more.
+/// Hardware coverage per vendor: the AMD steps run on an RX 7900 XTX and a Raphael iGPU (both
+/// advertising v1 and v2; observed under the AMD Windows driver, and the 7900 XTX under RADV per
+/// the 2026-08-11 audit — no record says which driver the iGPU was read on there); the NVIDIA step
+/// runs on an MX550 (`fixtures.toml` `mx550-nvidia`, `compute_units = 16`); and the Intel step
+/// runs on a Raptor Lake-U / Xe-LP integrated `0xa721` part, where it returns 0 because
+/// [`intel_shader_core_count`] does not list `0xa721` (it carries only discrete Arc and Panther
+/// Lake Xe3 LPG `0xB080` entries). Positive Intel table hits are unvalidated on hardware and rest
+/// on the transcription and the tests below.
 pub(crate) fn shader_core_count(p: &DeviceProbe) -> u32 {
     if p.has_nv_sm_builtins && p.sm_count > 0 {
         return p.sm_count;
@@ -456,8 +459,10 @@ pub(crate) fn shader_core_count(p: &DeviceProbe) -> u32 {
 /// here is upstream's; none was inferred, and an id upstream does not list returns 0 (unknown)
 /// rather than a nearby part's number. The comments are the SKU names upstream records.
 ///
-/// UNVALIDATED: no Intel GPU exists on this machine, so not one of these ids has ever been matched
-/// by this code against a real device. The test below checks the transcription, not the hardware.
+/// UNVALIDATED for positive hits: the Intel GPU tested here is a Raptor Lake-U / Xe-LP integrated
+/// `0xa721` part, which falls through to 0 because this table does not list `0xa721` (it carries
+/// only discrete Arc and Panther Lake Xe3 LPG `0xB080` entries). None of the listed ids has been
+/// matched against a real device; the test below checks the transcription, not the hardware.
 fn intel_shader_core_count(device_id: u32) -> u32 {
     match device_id {
         0x56A6 => 6,  // A310

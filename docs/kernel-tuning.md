@@ -9,12 +9,15 @@ a size threshold, rows per workgroup, a pinned subgroup width — is a **tuning
 parameter**, named `family.param` (and `family.param@qualifier` where it varies
 by quant format, e.g. `mmv_mw.decode_int8@q4_k`). `infr tune list` names every
 one, with its range, its default rule and its value on your device;
-`infr tune show` prints the device, the key the table matched it by, the matched
-table rows, and each value with the level it came from:
+`infr tune show` prints the device, its memory budget (including any configured
+`INFR_VRAM_LIMIT` / `kernels.vulkan.vram_limit` alongside the device's real
+total), the key the table matched it by, the matched table rows, and each value
+with the level it came from:
 
 ```
 $ infr tune show --dev Vulkan0
 device:  AMD Radeon RX 7900 XTX (AmdRdna3, AMD_PROPRIETARY)
+memory:  23.40 GiB available / 24.00 GiB total
 match:   vendor=amd arch=AmdRdna3 driver=AMD_PROPRIETARY integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x800161
 hash:    0d6200b5
 rows:
@@ -28,7 +31,9 @@ device.llc_bytes             100663296  device row amd-proprietary-rx7900xtx-llc
 ...
 ```
 
-`--json` prints the same as a document. The `hash` is also in the device banner
+`--json` prints the same as a document (with a `"memory"` object carrying
+`total_bytes`, `available_bytes`, `device_total_bytes`, `limit_bytes`, `live`
+and `unified`, matching `GET /status`). The `hash` is also in the device banner
 (`tune:0d6200b5`), so a log says whether two runs tuned alike. It covers every
 value the facts, the rows and the settings decide, and leaves out a measured
 figure at its default (`device.llc_bytes`, below), so the same card, driver and

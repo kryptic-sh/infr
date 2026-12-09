@@ -8792,6 +8792,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         }
     }
 
@@ -9365,6 +9366,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         };
         let tiny = Config {
             n_layer: 2,
@@ -9778,6 +9780,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         };
         let slack = 2 * 256 * 1024 * 1024;
         let vram = card(need(short) + slack);
@@ -9854,6 +9857,7 @@ mod seam_helper_tests {
                 live: true,
                 uma: false,
                 limited_from: None,
+                configured_limit: None,
             };
             let fit =
                 super::kv_fit_ctx_for(&cfg, &ec, weights, &vram, align, DType::F16, DType::F16)
@@ -9893,6 +9897,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         };
         // The bytes a paged MoE placement commits beside its arenas, as `paged_load_held` prices
         // them; the resident arena floor is stated rather than estimated, so the room below is
@@ -9968,6 +9973,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         };
         let ub = super::ubatch_rows(&ec);
         let short = *super::ubatch_candidates(&ec).last().expect("a ladder");
@@ -10084,6 +10090,7 @@ mod seam_helper_tests {
                 live: false,
                 uma: false,
                 limited_from: None,
+                configured_limit: None,
             };
             let ladder = |room: u64| {
                 super::kv_fit_ctx_for(
@@ -10174,6 +10181,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         };
         let ub = super::ubatch_rows(&ec);
         let short = *super::ubatch_candidates(&ec).last().expect("a ladder");
@@ -10295,6 +10303,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         };
         let ub = super::ubatch_rows(&ec);
         assert_eq!(ub, 1024, "the default chunk");
@@ -10485,6 +10494,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         };
         // The resident half and the stream arenas, as `dense_stream_resident_held` and
         // `dense_stream_load_held` price them; stated rather than estimated, so the room the fit
@@ -10653,6 +10663,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         };
         let want_ctx = 32784usize;
         // 1. At 32k context, placement must NOT keep all experts resident (must page instead).

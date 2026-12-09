@@ -2149,6 +2149,7 @@ mod tests {
             live: false,
             uma: false,
             limited_from: Some(PAGED_ROOM),
+            configured_limit: Some(PAGED_ROOM),
         };
         let fit = |held: u64| {
             crate::seam::kv_fit_ctx_for(
@@ -2268,6 +2269,7 @@ mod tests {
             live: false,
             uma: false,
             limited_from: Some(STREAMED_ROOM),
+            configured_limit: Some(STREAMED_ROOM),
         };
         let fit = |held: u64| {
             crate::seam::kv_fit_ctx_for(
@@ -2619,6 +2621,7 @@ mod tests {
             live: false,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         };
         let fit = |room: u64| {
             crate::seam::paged_fit_ctx(&cfg, &ec, held, &vram_of(room), align, k_fmt, v_fmt)

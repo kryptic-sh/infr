@@ -202,7 +202,9 @@ schema declares a `string` stays the literal text instead of being read as JSON.
 `infr_requests_running`, `infr_slots_busy`,
 `infr_device_memory_available_bytes`, …). `GET /status` returns the same picture
 as JSON — each model's backend, device, context per slot, slots and device
-memory. Both sit behind the API key when one is set.
+memory (`total_bytes` and `available_bytes` for the budget in force, plus
+`device_total_bytes` and `limit_bytes` for `INFR_VRAM_LIMIT`, `null` when
+unset). Both sit behind the API key when one is set.
 
 `--temp` / `--top-k` / `--top-p` set the SERVER defaults (`--temp 0` = greedy);
 a per-request OpenAI `temperature`/`top_p` still overrides them. See

@@ -7491,9 +7491,7 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
    models still have no tolerance table row; with the defaults decided, rows can
    be set from the shipped configuration's figures
    (`docs/testing/gpu-tolerance.md`, "On by default"), not done.
-3. **`kv.overflow` without `VK_EXT_memory_budget`.** Stays off there
-   (`kv_spill_armed`). Add a one-line load warning that the flag has no effect
-   on this driver and why.
+3. (done)
 4. (done: shipped in 0.5.0)
 5. **Spill ordering and the spilled session's chunk.** Measure decode and
    prefill for spill-before-stream against stream-before-spill, and a short
@@ -7514,10 +7512,7 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
    temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
    `sample_topk.comp` and the Metal sampler together; a test at logits
    `[2, 0, 0]`, temperature 0.6, top_p 0.9; decode speed check.
-10. **`/status` and `infr tune show` under `INFR_VRAM_LIMIT`.** Additive: keep
-    total and free as the budget in force, add the configured limit and the
-    device's real total; `infr tune show` gains a memory line with the same
-    figures.
+10. (done)
 
 ### B3 — the VNNI kernels' bounds assertions run on the dev box, not in CI
 
@@ -8219,11 +8214,6 @@ and otherwise refuses (`seam::post_load_ctx`). Left:
   the multi-device wrappers (they never call the pre-load fit, read in code),
   and `infr serve --parallel N`, whose per-slot window is now divided from the
   priced fit (not run).
-
-Also from the VRAM limit slice, not done: `infr serve`'s `/status` reports the
-limited `VramInfo` totals without saying they are limited
-(`infr_server::DeviceMemory` has no field for it); `infr tune show` prints no
-memory figure, so only its startup log line names the limit.
 
 ### B14 — verification gaps from the 2026-08-02 decode-attention and KV-fit slices
 
@@ -17410,17 +17400,6 @@ neither path. Low priority: no device here reaches it, and
 against the spec). `listing_facts` queries no features, so a fix means either a
 features query there or deriving `dot_accelerated` from the probed feature bit;
 the owner's call.
-
-### B-CAPS-STALE-HARDWARE-COMMENTS — two `caps.rs` comments say code never ran here (2026-12-07)
-
-- The `shader_core_count` doc says "The NVIDIA and Intel steps have never
-  executed". The NVIDIA step runs on the MX550 (`fixtures.toml` `mx550-nvidia`,
-  `compute_units = 16`), and the Intel step runs on `0xa721` and returns 0.
-- The `intel_shader_core_count` doc says "no Intel GPU exists on this machine".
-  One does; what is true is that the table has no iGPU ids.
-
-Both are comment-only fixes, left for the next change to `caps.rs` that goes
-through review.
 
 ### Coverage of this review
 

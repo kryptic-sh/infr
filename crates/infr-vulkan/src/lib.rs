@@ -574,13 +574,21 @@ pub struct VramInfo {
     /// snapshot below it; `None` when nothing was capped. [`VramInfo::limit_note`] labels the
     /// figures where this crate prints them (the allocation guard's refusal, the `prof.vram`
     /// post-load line) and where `infr-llama` prints them (the `ctx clamp` warning and the "no
-    /// usable KV cache fits" refusal); the startup log and `infr devices` name the limit
-    /// themselves. `infr serve`'s `/status` passes the capped figures on unlabelled
-    /// (docs/backlog.md B-PRELOAD-CLAMP lists it).
+    /// usable KV cache fits" refusal); the startup log, `infr devices`, `infr tune show` and
+    /// `infr serve`'s `/status` report the configured limit and the device's real total directly.
     pub limited_from: Option<u64>,
+    /// The configured `kernels.vulkan.vram_limit` (`INFR_VRAM_LIMIT`) resolved to bytes against
+    /// the device's real total whenever a limit is set, even if it is at or above that total and
+    /// therefore did not cap `total`; `None` when no limit is configured.
+    pub configured_limit: Option<u64>,
 }
 
 impl VramInfo {
+    /// The device's real total memory in bytes, before any `kernels.vulkan.vram_limit` cap.
+    pub fn device_total(&self) -> u64 {
+        self.limited_from.unwrap_or(self.total)
+    }
+
     /// Bytes a new device-local allocation may still take before `VulkanBackend::check_vram_budget`
     /// REFUSES it: this snapshot's free figure minus the guard's own `GUARD_HEADROOM`.
     ///
@@ -600,17 +608,29 @@ impl VramInfo {
 
     /// This snapshot as a device with `limit` bytes would report it: `total` becomes the limit and
     /// `available` the limit less what is already in use, so the bytes in use are unchanged and
-    /// the free figure only ever drops. A limit at or above `total`, or none, returns the snapshot
-    /// unchanged.
+    /// the free figure only ever drops. A limit at or above `total` leaves `total`, `available`
+    /// and `limited_from` unchanged while still recording `configured_limit`; `None` returns the
+    /// snapshot unchanged with `configured_limit: None`.
     fn capped(self, limit: Option<SizeSpec>) -> VramInfo {
-        let Some(cap) = vram_cap(limit, self.total) else {
-            return self;
+        let Some(spec) = limit else {
+            return VramInfo {
+                configured_limit: None,
+                ..self
+            };
         };
+        let configured = spec.resolve(self.total);
+        if configured >= self.total {
+            return VramInfo {
+                configured_limit: Some(configured),
+                ..self
+            };
+        }
         let used = self.total.saturating_sub(self.available);
         VramInfo {
-            total: cap,
-            available: cap.saturating_sub(used),
+            total: configured,
+            available: configured.saturating_sub(used),
             limited_from: Some(self.total),
+            configured_limit: Some(configured),
             ..self
         }
     }
@@ -1526,6 +1546,23 @@ fn kv_overflow_enabled(cfg: &infr_core::config::Config) -> bool {
 /// context ladder read.
 pub fn kv_spill_armed(overflow: bool, unified_memory: bool, live_budget: bool) -> bool {
     overflow && !unified_memory && live_budget
+}
+
+/// One-line startup warning when `kv.overflow` (`INFR_KV_OVERFLOW`) is set on a discrete device
+/// whose driver does not report `VK_EXT_memory_budget`, so [`kv_spill_armed`] keeps KV spill off.
+///
+/// Returns `None` in every other combination (flag off, live budget available, or unified memory
+/// where host RAM is already the same memory pool).
+pub fn kv_overflow_no_budget_warning(
+    overflow: bool,
+    unified_memory: bool,
+    live_budget: bool,
+) -> Option<&'static str> {
+    (overflow && !unified_memory && !live_budget).then_some(
+        "[infr] GPU: kv.overflow (INFR_KV_OVERFLOW) has no effect on this driver: \
+         VK_EXT_memory_budget is unavailable, so live VRAM headroom cannot be measured and KV \
+         spill stays off",
+    )
 }
 
 /// Nouns for this backend's KV placement banner (see [`spill_report_line`], which owns the
@@ -2587,6 +2624,7 @@ fn vram_info_from(
                 live,
                 uma,
                 limited_from: None,
+                configured_limit: None,
             }
             .capped(vram_limit);
             info.available = info.available.min(held_avail);
@@ -2598,6 +2636,7 @@ fn vram_info_from(
             live,
             uma,
             limited_from: None,
+            configured_limit: None,
         }
         .capped(vram_limit),
     }
@@ -5028,6 +5067,13 @@ impl VulkanBackend {
                     fmt_bytes(v.total),
                 ),
             }
+        }
+        if let Some(msg) = kv_overflow_no_budget_warning(
+            kv_overflow_enabled(&backend.cfg),
+            backend.shared.caps.unified_memory,
+            backend.shared.has_mem_budget,
+        ) {
+            tracing::warn!("{msg}");
         }
 
         // Before any other kernel is built: every f16 kernel compiled from here on is patched or not
@@ -9812,7 +9858,9 @@ mod tests {
     /// `kernels.vulkan.vram_limit` as a snapshot sees it: below the device's figure it becomes the
     /// total, the bytes in use stay what they were, and the free figure shrinks by what the limit
     /// took (to nothing when the limit is below what is in use); a percentage is of the device's
-    /// figure; at or above that figure, or unset, nothing changes. Pure, so no GPU.
+    /// figure; at or above that figure, `total`, `available` and `limited_from` are unchanged while
+    /// `configured_limit` records the resolved limit; unset leaves `configured_limit` as `None`.
+    /// Pure, so no GPU.
     #[test]
     fn vram_limit_caps_a_snapshot_and_never_raises_it() {
         const GIB: u64 = 1 << 30;
@@ -9822,36 +9870,122 @@ mod tests {
             live: true,
             uma: false,
             limited_from: None,
+            configured_limit: None,
         };
         let capped = |limit: SizeSpec| snap.capped(Some(limit));
 
         let six = capped(SizeSpec::Bytes(6 * GIB));
         assert_eq!(
-            (six.total, six.available, six.limited_from),
-            (6 * GIB, 2 * GIB, Some(24 * GIB)),
+            (
+                six.total,
+                six.available,
+                six.limited_from,
+                six.configured_limit
+            ),
+            (6 * GIB, 2 * GIB, Some(24 * GIB), Some(6 * GIB)),
             "the 4 GiB in use stay in use under the limit"
         );
+        assert_eq!(six.device_total(), 24 * GIB);
         assert_eq!(six.alloc_room(), 2 * GIB - GUARD_HEADROOM);
         assert_eq!((six.live, six.uma), (snap.live, snap.uma));
 
         let half = capped(SizeSpec::Percent(0.5));
-        assert_eq!((half.total, half.available), (12 * GIB, 8 * GIB));
+        assert_eq!(
+            (
+                half.total,
+                half.available,
+                half.limited_from,
+                half.configured_limit,
+                half.device_total()
+            ),
+            (12 * GIB, 8 * GIB, Some(24 * GIB), Some(12 * GIB), 24 * GIB)
+        );
 
         let under_use = capped(SizeSpec::Bytes(3 * GIB));
-        assert_eq!((under_use.total, under_use.available), (3 * GIB, 0));
+        assert_eq!(
+            (
+                under_use.total,
+                under_use.available,
+                under_use.limited_from,
+                under_use.configured_limit,
+                under_use.device_total()
+            ),
+            (3 * GIB, 0, Some(24 * GIB), Some(3 * GIB), 24 * GIB)
+        );
 
-        for no_op in [
-            Some(SizeSpec::Bytes(24 * GIB)),
-            Some(SizeSpec::Bytes(64 * GIB)),
-            Some(SizeSpec::Percent(1.5)),
-            None,
+        let unset = snap.capped(None);
+        assert_eq!(
+            (
+                unset.total,
+                unset.available,
+                unset.limited_from,
+                unset.configured_limit,
+                unset.device_total()
+            ),
+            (snap.total, snap.available, None, None, snap.total),
+            "None must leave the snapshot unlimited"
+        );
+
+        for (spec, expected_configured) in [
+            (SizeSpec::Bytes(24 * GIB), 24 * GIB),
+            (SizeSpec::Bytes(64 * GIB), 64 * GIB),
+            (SizeSpec::Percent(1.5), 36 * GIB),
         ] {
-            let same = snap.capped(no_op);
+            let same = snap.capped(Some(spec));
             assert_eq!(
-                (same.total, same.available, same.limited_from),
-                (snap.total, snap.available, None),
-                "{no_op:?} must change nothing"
+                (
+                    same.total,
+                    same.available,
+                    same.limited_from,
+                    same.configured_limit,
+                    same.device_total()
+                ),
+                (
+                    snap.total,
+                    snap.available,
+                    None,
+                    Some(expected_configured),
+                    snap.total
+                ),
+                "{spec:?} must not cap total/available but must record configured_limit"
             );
+        }
+    }
+
+    /// All 8 `(overflow, unified_memory, live_budget)` combinations for [`kv_spill_armed`] and
+    /// [`kv_overflow_no_budget_warning`]: spill arms only when overflow is on for a discrete device
+    /// with a live budget, and the no-budget load warning fires only when overflow is on for a
+    /// discrete device without a live budget.
+    #[test]
+    fn kv_overflow_spill_and_no_budget_warning_cover_all_combinations() {
+        let cases = [
+            // (overflow, unified, live, expect_armed, expect_warn)
+            (false, false, false, false, false),
+            (false, false, true, false, false),
+            (false, true, false, false, false),
+            (false, true, true, false, false),
+            (true, false, false, false, true),
+            (true, false, true, true, false),
+            (true, true, false, false, false),
+            (true, true, true, false, false),
+        ];
+        for (overflow, unified, live, expect_armed, expect_warn) in cases {
+            assert_eq!(
+                kv_spill_armed(overflow, unified, live),
+                expect_armed,
+                "kv_spill_armed({overflow}, {unified}, {live})"
+            );
+            let warn = kv_overflow_no_budget_warning(overflow, unified, live);
+            assert_eq!(
+                warn.is_some(),
+                expect_warn,
+                "kv_overflow_no_budget_warning({overflow}, {unified}, {live})"
+            );
+            if let Some(msg) = warn {
+                assert!(msg.contains("kv.overflow"), "{msg}");
+                assert!(msg.contains("VK_EXT_memory_budget"), "{msg}");
+                assert!(!msg.contains('\n'), "warning must be a single line: {msg}");
+            }
         }
     }
 

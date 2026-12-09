@@ -33,10 +33,19 @@ pub struct GeneratorStatus {
 /// A device memory snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct DeviceMemory {
+    /// Total bytes in the memory budget in force (the configured limit when `INFR_VRAM_LIMIT` /
+    /// `kernels.vulkan.vram_limit` lowers it below the device's real total, otherwise
+    /// `device_total_bytes`).
     pub total_bytes: u64,
-    /// What this process could still allocate there, by the driver's own budget, which accounts
-    /// for other processes' use.
+    /// What this process could still allocate within the budget in force, by the driver's own
+    /// budget, which accounts for other processes' use.
     pub available_bytes: u64,
+    /// The device's real total memory in bytes, before any `INFR_VRAM_LIMIT` cap.
+    pub device_total_bytes: u64,
+    /// The configured `INFR_VRAM_LIMIT` (`kernels.vulkan.vram_limit`) resolved to bytes against
+    /// `device_total_bytes`, or `None` (JSON `null`) when no limit is configured. Present even
+    /// when it is at or above `device_total_bytes` and therefore does not cap `total_bytes`.
+    pub limit_bytes: Option<u64>,
     /// `false` when the driver has no live budget to report, so `available_bytes` is only the
     /// heap size and does not move as memory is used.
     pub live: bool,
@@ -103,10 +112,11 @@ pub(crate) async fn status_handler(State(state): State<AppState>, headers: Heade
 
 #[cfg(test)]
 mod tests {
+    use super::{DeviceMemory, GeneratorStatus};
     use crate::{build_router, AppState, ChatGenerator, Config};
     use axum::{body::Body, http::Request, http::StatusCode};
     use http_body_util::BodyExt;
-    use std::sync::Arc;
+    use std::sync::{atomic::AtomicBool, Arc};
     use tower::ServiceExt;
 
     async fn get_status(state: AppState, auth: Option<&str>) -> (StatusCode, serde_json::Value) {
@@ -121,6 +131,38 @@ mod tests {
         let status = resp.status();
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    struct MemoryStatusGen {
+        device: &'static str,
+        memory: DeviceMemory,
+    }
+
+    impl ChatGenerator for MemoryStatusGen {
+        fn status(&self) -> GeneratorStatus {
+            GeneratorStatus {
+                backend: "vulkan",
+                device: Some(self.device.to_string()),
+                ctx_per_slot: Some(4096),
+                memory: Some(self.memory),
+            }
+        }
+
+        fn vocab_size(&self) -> usize {
+            16
+        }
+
+        fn chat(
+            &self,
+            _messages: &[infr_engine::ChatMessage],
+            _tools: Option<&serde_json::Value>,
+            _tool_choice: Option<&str>,
+            _params: &crate::GenParams,
+            _cancel: &Arc<AtomicBool>,
+            _on_delta: &mut dyn FnMut(infr_engine::Delta),
+        ) -> anyhow::Result<crate::ChatOutcome> {
+            unreachable!("status-only test fixture")
+        }
     }
 
     /// Each model carries its own generator's report and its live slot occupancy.
@@ -145,11 +187,94 @@ mod tests {
         assert_eq!(models[0]["device"], "dev-alpha");
         assert_eq!(models[0]["backend"], "vulkan");
         assert_eq!(models[0]["ctx_per_slot"], 4096);
+        assert_eq!(models[0]["memory"]["total_bytes"], 8u64 << 30);
         assert_eq!(models[0]["memory"]["available_bytes"], 6u64 << 30);
+        assert_eq!(models[0]["memory"]["device_total_bytes"], 8u64 << 30);
+        assert!(models[0]["memory"]["limit_bytes"].is_null());
+        assert_eq!(models[0]["memory"]["live"], true);
+        assert_eq!(models[0]["memory"]["unified"], false);
         assert_eq!(models[0]["slots"]["total"], 2);
         assert_eq!(models[0]["slots"]["busy"], 0);
         assert_eq!(models[1]["device"], "dev-beta");
         assert_eq!(models[1]["slots"]["busy"], 1);
+    }
+
+    /// `/status` keeps `total_bytes` and `available_bytes` as the budget in force and exposes
+    /// `device_total_bytes` and `limit_bytes` (`null` when unset, numeric when set — both when
+    /// capping and when non-binding).
+    #[tokio::test]
+    async fn status_reports_device_total_and_configured_limit() {
+        const GIB: u64 = 1 << 30;
+        let unlimited: Arc<dyn ChatGenerator> = Arc::new(MemoryStatusGen {
+            device: "dev-unlimited",
+            memory: DeviceMemory {
+                total_bytes: 24 * GIB,
+                available_bytes: 20 * GIB,
+                device_total_bytes: 24 * GIB,
+                limit_bytes: None,
+                live: true,
+                unified: false,
+            },
+        });
+        let capped: Arc<dyn ChatGenerator> = Arc::new(MemoryStatusGen {
+            device: "dev-capped",
+            memory: DeviceMemory {
+                total_bytes: 6 * GIB,
+                available_bytes: 2 * GIB,
+                device_total_bytes: 24 * GIB,
+                limit_bytes: Some(6 * GIB),
+                live: true,
+                unified: false,
+            },
+        });
+        let non_binding: Arc<dyn ChatGenerator> = Arc::new(MemoryStatusGen {
+            device: "dev-high-limit",
+            memory: DeviceMemory {
+                total_bytes: 16 * GIB,
+                available_bytes: 16 * GIB,
+                device_total_bytes: 16 * GIB,
+                limit_bytes: Some(32 * GIB),
+                live: false,
+                unified: true,
+            },
+        });
+        let state = AppState::multi(
+            vec![
+                ("unlimited".into(), unlimited, 1),
+                ("capped".into(), capped, 1),
+                ("high-limit".into(), non_binding, 1),
+            ],
+            Arc::new(Config::default()),
+        );
+
+        let (code, v) = get_status(state, None).await;
+        assert_eq!(code, StatusCode::OK);
+        let models = v["models"].as_array().unwrap();
+        assert_eq!(models.len(), 3);
+
+        let m0 = &models[0]["memory"];
+        assert_eq!(m0["total_bytes"], 24 * GIB);
+        assert_eq!(m0["available_bytes"], 20 * GIB);
+        assert_eq!(m0["device_total_bytes"], 24 * GIB);
+        assert!(m0["limit_bytes"].is_null());
+        assert_eq!(m0["live"], true);
+        assert_eq!(m0["unified"], false);
+
+        let m1 = &models[1]["memory"];
+        assert_eq!(m1["total_bytes"], 6 * GIB);
+        assert_eq!(m1["available_bytes"], 2 * GIB);
+        assert_eq!(m1["device_total_bytes"], 24 * GIB);
+        assert_eq!(m1["limit_bytes"], 6 * GIB);
+        assert_eq!(m1["live"], true);
+        assert_eq!(m1["unified"], false);
+
+        let m2 = &models[2]["memory"];
+        assert_eq!(m2["total_bytes"], 16 * GIB);
+        assert_eq!(m2["available_bytes"], 16 * GIB);
+        assert_eq!(m2["device_total_bytes"], 16 * GIB);
+        assert_eq!(m2["limit_bytes"], 32 * GIB);
+        assert_eq!(m2["live"], false);
+        assert_eq!(m2["unified"], true);
     }
 
     #[tokio::test]

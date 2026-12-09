@@ -1203,12 +1203,16 @@ fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
             // Settles `device.llc_bytes`, measuring it if nothing gives it yet: this is where a
             // user looks for the figure.
             let report = &be.tuning_report_measured();
+            let vram = be.vram();
             if *json {
                 // print-ok: program OUTPUT — the `infr tune show --json` document.
-                println!("{}", serde_json::to_string_pretty(&tune_json(report))?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&tune_json(report, &vram))?
+                );
             } else {
                 // print-ok: program OUTPUT — the `infr tune show` listing users pipe and paste.
-                print!("{}", report.show());
+                print!("{}", format_tune_show(report, &vram));
             }
             Ok(())
         }
@@ -1255,8 +1259,78 @@ fn tune_backend(cfg: &Arc<Config>) -> anyhow::Result<infr_vulkan::VulkanBackend>
     infr_vulkan::VulkanBackend::new_with(Arc::clone(cfg)).map_err(|e| anyhow!("{e}"))
 }
 
+/// Human-readable byte size for `infr tune show`'s memory line (matches `infr-vulkan`'s
+/// `fmt_bytes`).
+fn fmt_mem_bytes(b: u64) -> String {
+    const KIB: u64 = 1 << 10;
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    match b {
+        b if b >= GIB => format!("{:.2} GiB", b as f64 / GIB as f64),
+        b if b >= MIB => format!("{:.1} MiB", b as f64 / MIB as f64),
+        b if b >= KIB => format!("{:.1} KiB", b as f64 / KIB as f64),
+        b => format!("{b} B"),
+    }
+}
+
+/// The `memory:` header line of `infr tune show`, aligned to the 9-column header (`device:  `,
+/// `memory:  `, `match:   `, `hash:    `, `rows:`).
+fn format_tune_memory(vram: &infr_vulkan::VramInfo) -> String {
+    let mut tags: Vec<&'static str> = Vec::new();
+    if !vram.live {
+        tags.push("static");
+    }
+    if vram.uma {
+        tags.push("unified");
+    }
+    let limit_clause = vram.configured_limit.map(|lim| {
+        let real = vram.device_total();
+        if vram.limited_from.is_some() {
+            format!(
+                "limit {}, capping {} device",
+                fmt_mem_bytes(lim),
+                fmt_mem_bytes(real)
+            )
+        } else {
+            format!(
+                "limit {} >= {} device, no effect",
+                fmt_mem_bytes(lim),
+                fmt_mem_bytes(real)
+            )
+        }
+    });
+    let detail = match (tags.is_empty(), limit_clause) {
+        (true, None) => String::new(),
+        (false, None) => format!(" ({})", tags.join(", ")),
+        (true, Some(lim)) => format!(" ({lim})"),
+        (false, Some(lim)) => format!(" ({}; {lim})", tags.join(", ")),
+    };
+    format!(
+        "memory:  {} available / {} total{detail}",
+        fmt_mem_bytes(vram.available),
+        fmt_mem_bytes(vram.total)
+    )
+}
+
+/// `infr tune show`'s text output: inserts the live `memory:` line right after `device:` so the
+/// offline `TuningReport::show()` fixture snapshots stay untouched.
+fn format_tune_show(
+    report: &infr_vulkan::tuning::TuningReport,
+    vram: &infr_vulkan::VramInfo,
+) -> String {
+    let shown = report.show();
+    let mem_line = format_tune_memory(vram);
+    match shown.split_once('\n') {
+        Some((first, rest)) => format!("{first}\n{mem_line}\n{rest}"),
+        None => format!("{shown}\n{mem_line}\n"),
+    }
+}
+
 /// `infr tune show --json`'s document.
-fn tune_json(r: &infr_vulkan::tuning::TuningReport) -> serde_json::Value {
+fn tune_json(
+    r: &infr_vulkan::tuning::TuningReport,
+    vram: &infr_vulkan::VramInfo,
+) -> serde_json::Value {
     let d = &r.device;
     serde_json::json!({
         "device": {
@@ -1275,6 +1349,14 @@ fn tune_json(r: &infr_vulkan::tuning::TuningReport) -> serde_json::Value {
             "max_shared_memory": d.max_shared_memory,
             "matrix_units": d.matrix_units,
             "dot_accelerated": d.dot_accelerated,
+        },
+        "memory": {
+            "total_bytes": vram.total,
+            "available_bytes": vram.available,
+            "device_total_bytes": vram.device_total(),
+            "limit_bytes": vram.configured_limit,
+            "live": vram.live,
+            "unified": vram.uma,
         },
         "match": r.match_key(),
         "hash": r.hash(),
@@ -2453,6 +2535,8 @@ impl infr_server::ChatGenerator for ParallelGenerator {
             memory: Some(infr_server::DeviceMemory {
                 total_bytes: vram.total,
                 available_bytes: vram.available,
+                device_total_bytes: vram.device_total(),
+                limit_bytes: vram.configured_limit,
                 live: vram.live,
                 unified: vram.uma,
             }),
@@ -8492,5 +8576,183 @@ mod tests {
         for e in &entries {
             assert_eq!(e["top_logprobs"], serde_json::json!([]), "{e}");
         }
+    }
+
+    fn sample_tuning_report() -> infr_vulkan::tuning::TuningReport {
+        infr_vulkan::tuning::TuningReport {
+            device: infr_vulkan::tuning::DeviceFacts {
+                name: "Test GPU".to_string(),
+                vendor_id: 0x1002,
+                device_id: 0x744c,
+                driver: Some("MESA_RADV".to_string()),
+                driver_version: 0x010203,
+                arch: "AmdRdna3",
+                integrated: false,
+                compute_units: 96,
+                subgroup_min: 32,
+                subgroup_max: 64,
+                wave64: false,
+                max_shared_memory: 65536,
+                matrix_units: true,
+                dot_accelerated: true,
+            },
+            rows: vec![],
+            params: vec![],
+            rows_off: false,
+        }
+    }
+
+    /// `infr tune show` inserts a `memory:` line immediately after `device:` (aligned with the
+    /// 9-column header) for unlimited, capped, and non-binding limits, as well as `!live` and
+    /// `uma` snapshots.
+    #[test]
+    fn tune_show_formats_memory_line_for_all_limit_states() {
+        const GIB: u64 = 1 << 30;
+        let report = sample_tuning_report();
+
+        let unlimited = infr_vulkan::VramInfo {
+            total: 24 * GIB,
+            available: 20 * GIB,
+            live: true,
+            uma: false,
+            limited_from: None,
+            configured_limit: None,
+        };
+        let text = format_tune_show(&report, &unlimited);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with("device:  "), "{lines:?}");
+        assert_eq!(lines[1], "memory:  20.00 GiB available / 24.00 GiB total");
+        assert!(lines[2].starts_with("match:   "), "{lines:?}");
+
+        let capped = infr_vulkan::VramInfo {
+            total: 6 * GIB,
+            available: 2 * GIB,
+            live: true,
+            uma: false,
+            limited_from: Some(24 * GIB),
+            configured_limit: Some(6 * GIB),
+        };
+        let text = format_tune_show(&report, &capped);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1],
+            "memory:  2.00 GiB available / 6.00 GiB total (limit 6.00 GiB, capping 24.00 GiB device)"
+        );
+
+        let non_binding = infr_vulkan::VramInfo {
+            total: 24 * GIB,
+            available: 20 * GIB,
+            live: true,
+            uma: false,
+            limited_from: None,
+            configured_limit: Some(32 * GIB),
+        };
+        let text = format_tune_show(&report, &non_binding);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1],
+            "memory:  20.00 GiB available / 24.00 GiB total (limit 32.00 GiB >= 24.00 GiB device, no effect)"
+        );
+
+        let static_uma_capped = infr_vulkan::VramInfo {
+            total: 8 * GIB,
+            available: 8 * GIB,
+            live: false,
+            uma: true,
+            limited_from: Some(32 * GIB),
+            configured_limit: Some(8 * GIB),
+        };
+        let text = format_tune_show(&report, &static_uma_capped);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1],
+            "memory:  8.00 GiB available / 8.00 GiB total (static, unified; limit 8.00 GiB, capping 32.00 GiB device)"
+        );
+
+        let static_only = infr_vulkan::VramInfo {
+            total: 16 * GIB,
+            available: 16 * GIB,
+            live: false,
+            uma: false,
+            limited_from: None,
+            configured_limit: None,
+        };
+        let text = format_tune_show(&report, &static_only);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1],
+            "memory:  16.00 GiB available / 16.00 GiB total (static)"
+        );
+    }
+
+    /// `infr tune show --json` carries a `"memory"` object with the exact same fields as
+    /// `GET /status`'s `DeviceMemory`.
+    #[test]
+    fn tune_json_reports_memory_for_all_limit_states() {
+        const GIB: u64 = 1 << 30;
+        let report = sample_tuning_report();
+
+        let unlimited = infr_vulkan::VramInfo {
+            total: 24 * GIB,
+            available: 20 * GIB,
+            live: true,
+            uma: false,
+            limited_from: None,
+            configured_limit: None,
+        };
+        let j = tune_json(&report, &unlimited);
+        assert_eq!(
+            j["memory"],
+            serde_json::json!({
+                "total_bytes": 24 * GIB,
+                "available_bytes": 20 * GIB,
+                "device_total_bytes": 24 * GIB,
+                "limit_bytes": serde_json::Value::Null,
+                "live": true,
+                "unified": false,
+            })
+        );
+
+        let capped = infr_vulkan::VramInfo {
+            total: 6 * GIB,
+            available: 2 * GIB,
+            live: true,
+            uma: false,
+            limited_from: Some(24 * GIB),
+            configured_limit: Some(6 * GIB),
+        };
+        let j = tune_json(&report, &capped);
+        assert_eq!(
+            j["memory"],
+            serde_json::json!({
+                "total_bytes": 6 * GIB,
+                "available_bytes": 2 * GIB,
+                "device_total_bytes": 24 * GIB,
+                "limit_bytes": 6 * GIB,
+                "live": true,
+                "unified": false,
+            })
+        );
+
+        let non_binding = infr_vulkan::VramInfo {
+            total: 16 * GIB,
+            available: 16 * GIB,
+            live: false,
+            uma: true,
+            limited_from: None,
+            configured_limit: Some(32 * GIB),
+        };
+        let j = tune_json(&report, &non_binding);
+        assert_eq!(
+            j["memory"],
+            serde_json::json!({
+                "total_bytes": 16 * GIB,
+                "available_bytes": 16 * GIB,
+                "device_total_bytes": 16 * GIB,
+                "limit_bytes": 32 * GIB,
+                "live": false,
+                "unified": true,
+            })
+        );
     }
 }

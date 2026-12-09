@@ -248,7 +248,9 @@ shortest prefill chunk unless `INFR_UBATCH` pins one. `overflow_vram_mb` caps
 the cache's device memory, to force a spill on a model that fits. `overflow`
 does nothing on a unified-memory GPU, which counts system RAM in the same
 budget, nor on a driver without `VK_EXT_memory_budget`, where the free memory
-measured after the load does not see what infr has allocated.
+measured after the load does not see what infr has allocated (on a discrete GPU
+without `VK_EXT_memory_budget`, startup logs a one-line warning that the flag
+has no effect and why).
 
 **`[paging]`** — the MoE expert cache and dense layer streaming: `cache` sizes
 the paged VRAM budget (and forces paging even when the weights would have fit),
@@ -362,8 +364,11 @@ device-local heaps on a discrete GPU, every heap on an integrated one).
 `infr devices` prints the limit under each device it lowers, a run's startup log
 says what it budgets against beside the device's own figure, and the guard's
 refusal, the `ctx clamp` warning and the "no usable KV cache fits" refusal label
-their figures as limited. `infr serve`'s `/status` reports the limited figures
-without saying so.
+their figures as limited. `infr serve`'s `/status` keeps `total_bytes` and
+`available_bytes` as the budget in force and adds `device_total_bytes` (the
+device's real total) and `limit_bytes` (the configured limit in bytes, or `null`
+when unset); `infr tune show` prints a `memory:` line (and a `"memory"` object
+under `--json`) with the same figures.
 
 **`kernels.vulkan.act_recycle_mb`** (`INFR_ACT_RECYCLE_MB`, a MiB count, default
 64; `0` turns it off) is how much device memory the Vulkan backend keeps back,

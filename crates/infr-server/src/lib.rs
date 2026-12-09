@@ -3732,6 +3732,8 @@ mod tests {
                 memory: Some(DeviceMemory {
                     total_bytes: 8 << 30,
                     available_bytes: 6 << 30,
+                    device_total_bytes: 8 << 30,
+                    limit_bytes: None,
                     live: true,
                     unified: false,
                 }),

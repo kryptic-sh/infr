@@ -26,6 +26,74 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-HANDOFF — where the work stands, for the next session or model (2026-12-09)
+
+Read this first when picking up the project. Replace it, don't append to it,
+whenever the state below changes.
+
+**Order of work, agreed with the owner:**
+
+1. Land the plan 23 S5 cross-device harness fixes (`B-S5-XDEV`): parked,
+   reviewed once, on `wip/plan23-s5-xdev-r2` (`ce3a1748`). Rebase it on `main`,
+   run review round 2 and the full gate, then land it. Delete both
+   `wip/plan23-s5-xdev*` branches afterwards.
+2. Put the EXL3 decode fold (`9a96868c`) behind a tuning switch
+   (`B-EXL3-NATIVE-SPEED`, "Decision for the owner"). `AGENTS.md` decides it:
+   keep a correct kernel, off where it loses. It measured 4 to 7% slower decode
+   on the Xe1 and the MX550. Measure the RX 7900 XTX and the Raphael iGPU here,
+   then set the default and the per-device rows from those numbers.
+3. Cut v0.6.0. Below 1.0, the `Breaking` entries under `[Unreleased]` make it a
+   minor bump. Wait for a green `main` first. Start nothing new before the cut.
+4. Right after the release, take `B-DEEP-DECODE-DIVERGES` first. It is the most
+   serious open accuracy defect, it reproduces on the RX 7900 XTX here, and it
+   shipped in v0.5.0, so it does not block the cut. If it's real, release v0.6.1
+   with the fix.
+5. Then plan 23: S5i, then S6 to S9, then S10.
+
+**Decided by the owner, not yet in the code:**
+
+- **Plan 23 S5i, the router question: exempt by declaration**, as plan 23
+  recommends. A part is exempt from the "mixed data types in a phase" check only
+  when all three hold: its precision-table row marks it the router, its kernel
+  takes only f32 activations with f32 weights, and its `OpRole` is the router's.
+- **The router's f32 is not an accuracy hack.** llama.cpp's quantizer never
+  quantizes `ffn_gate_inp.weight` (`llama-quant.cpp`), so every GGUF ships an
+  f32 router. The hack is `mmv_mw.moe_float` (see
+  `B-ACCURACY-HACKS-AFTER-PLAN-23`).
+- **Remove the old accuracy hacks after plan 23** (S10): double computing, Kahan
+  sums, f32/f64 promotion and slow-path routing. Removal is the default, judged
+  per item.
+
+**Coordination.** The second machine ("office-infr": the Intel Xe1 iGPU under
+Mesa ANV, the NVIDIA MX550 on the proprietary driver, and the i7-1355U) is
+stopping after step 2, by the owner's call. Give it no further work unless the
+owner asks. Work owed on that hardware stays in the backlog:
+`B-MX550-BONSAI2-UB32-DECODE`, the PQ2_0 block-size slice,
+`B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD`, and the Xe1/MX550 verification in
+`B-S5-XDEV`. This machine has the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU
+(`Vulkan1`) under RADV.
+
+**Not yet carried over from the last session's private notes.** Write these into
+the repo:
+
+- **`AGENTS.md`, local-gate gaps.** CI uses the latest stable Rust; run
+  `rustup check`. Apple and Windows `cfg` arms clippy from Linux through
+  `--target`. Poll CI with `gh run view`, not `gh run watch`.
+- **`AGENTS.md`, a maintainer section on outside PRs.** A fresh reviewer, and
+  anything should-fix counts as a blocker. With no blockers: ACK, merge, fix the
+  nits ourselves, thank the contributor. Otherwise post the blockers and nits
+  together.
+- **`AGENTS.md`: stdout is program output.** Nothing tests that
+  `infr bench --json` stdout parses.
+- **`docs/perf/playbook.md` contradicts `AGENTS.md`.** Its golden re-bless by
+  reading text, and its "two coding agents" rule.
+- **`B-EXL3-NATIVE-SPEED`.** Add a fused trellis GEMM for prefill, and native
+  EXL3 on the CPU (today it is dense f16 at load). Rough figures: EXL3 runs at
+  about 0.2 to 0.4 times GGUF Q4_K_M on Qwen3-0.6B, from cross-run numbers.
+- **The undecided bespoke-crate ranking:** tokenizer, then the allocator (plan
+  36), then llguidance, then Metal bindings.
+- **Backlog pruning.** The owner wants it pruned by section, then discussed.
+
 ### B-BENCH-BANNER-KV-TYPE — `infr bench` reports `kv f16` for an explicit Q8 KV (2026-12-07)
 
 `placement_note` in `crates/infr-cli/src/main.rs` prints `kv q8_0` only when
@@ -3054,7 +3122,8 @@ commits:
    `conforming_floors` check.
 
 **State.** The coder was stopped mid-slice for a reboot. Its partial work is
-parked on the pushed branch `wip/plan23-s5-xdev` (`262de5fe`): edits to
+superseded by the reviewed `wip/plan23-s5-xdev-r2` (`ce3a1748`; see
+`B-HANDOFF`); first parked on `wip/plan23-s5-xdev` (`262de5fe`): edits to
 `adapter.rs`, `recorder.rs`, `precision_table.rs`, `kernel_precision.rs` and
 `kernel_precision/int8.rs`. It is unreviewed and not gated. The production edits
 (`adapter.rs`, `recorder.rs`) suggest defect 2 was being treated as a tagging

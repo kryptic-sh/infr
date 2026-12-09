@@ -359,13 +359,22 @@ mod tests {
     /// Known answer: [`SCORES`] in blocks of [`FLASH`]'s `kv_tile`. The first block's probabilities round
     /// against its own max (1), not the row's (3), and its sum and output are rescaled by
     /// `exp(1 - 3)` when the second block moves the max.
+    ///
+    /// The answer written out: both blocks' weights are `e^-1, 1` (P `0.367919921875, 1`), so the
+    /// row is `(e^-2·(P_0 + 2) + 3·P_0 + 5) / ((1 + e^-1)(1 + e^-2))`. `infr-vulkan`'s
+    /// `the_reference_rounds_p_against_each_blocks_running_max` asserts the same literal, so a
+    /// drift on either side goes red.
     #[test]
     fn a_two_block_online_row_matches_the_hand_worked_answer() {
+        const TWO_BLOCK_ROW: f64 = 4.136648720443889;
+        const ONE_BLOCK_ROW: f64 = 4.1366892933128945;
         let want = online(2);
+        assert!((want - TWO_BLOCK_ROW).abs() < 1e-12, "{want}");
         let got = f64::from(one_row(FLASH, &SCORES, &VALUES));
         assert!((got - want).abs() < 1e-6, "{got} against {want}");
         // One block is the row's softmax at once: a different answer, so the blocks matter.
         let whole = online(4);
+        assert!((whole - ONE_BLOCK_ROW).abs() < 1e-12, "{whole}");
         assert!((want - whole).abs() > 1e-5, "{want} against {whole}");
         let got4 = f64::from(one_row(
             AttnEmu {

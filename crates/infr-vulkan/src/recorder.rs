@@ -15522,7 +15522,8 @@ mod tests {
         }
     }
 
-    /// `Recorder::attention` against `ops::tests::host_attention` at a ragged last workgroup and,
+    /// `Recorder::attention` against the per-kernel harness's reference for `attn.comp`
+    /// (`kernel_precision::attention::check_online_attention`) at a ragged last workgroup and,
     /// with the split point lowered, through `dispatch_wide`'s 2-D split with a padding workgroup.
     /// The output starts NaN, so a (token, head) pair the grid leaves out fails the bound; the
     /// recorded grid is pinned to one thread per pair in `ATTENTION_WG`-wide workgroups, so a grid
@@ -15530,11 +15531,9 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_recorder_matches_host() {
-        use crate::ops::tests::host_attention;
+        use crate::kernel_precision::attention::check_online_attention;
         const HD: usize = 16;
         const NKV: usize = 4;
-        // An f32 online softmax against the host's two-pass one over at most 13 keys.
-        const TOL: f32 = 1e-4;
         let be = be_with(|_| {});
         // (tokens, heads, split point): 156 pairs in three workgroups, the last ragged; then 660
         // pairs in 11 workgroups, split at three into a 3 x 4 grid with one padding workgroup.
@@ -15562,15 +15561,8 @@ mod tests {
             });
             assert_eq!(n_split > 0, split.is_some(), "{t}x{nh}: split taken");
             let got = download_f32(&be, o.as_ref(), t * nh * HD);
-            let want = host_attention(&q, &k, &v, t, nh, NKV, HD);
-            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
-                assert!(
-                    (g - w).abs() <= TOL,
-                    "{t}x{nh}: element {i} (token {}, head {}): {g} vs {w}",
-                    i / (nh * HD),
-                    i / HD % nh,
-                );
-            }
+            check_online_attention(&q, &k, &v, (t, nh, NKV, HD), &got)
+                .unwrap_or_else(|why| panic!("{t}x{nh}: {why}"));
             let groups = (t * nh).div_ceil(ATTENTION_WG) as u32;
             assert_eq!(grids, [("attention", wide_grid(groups, split))], "{t}x{nh}");
         }

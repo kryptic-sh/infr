@@ -773,54 +773,6 @@ pub(crate) mod tests {
         want
     }
 
-    /// Host causal GQA attention with a standard softmax: q `[t, nh, hd]`, k/v `[t, nkv, hd]` →
-    /// `[t, nh, hd]`, as `attn.comp` computes it with an online one.
-    pub(crate) fn host_attention(
-        q: &[f32],
-        k: &[f32],
-        v: &[f32],
-        t: usize,
-        nh: usize,
-        nkv: usize,
-        hd: usize,
-    ) -> Vec<f32> {
-        let scale = 1.0 / (hd as f32).sqrt();
-        let group = nh / nkv;
-        let mut want = vec![0f32; t * nh * hd];
-        for ti in 0..t {
-            for h in 0..nh {
-                let kvh = h / group;
-                let qv = &q[(ti * nh + h) * hd..(ti * nh + h) * hd + hd];
-                let mut scores = vec![0f32; ti + 1];
-                let mut mx = f32::NEG_INFINITY;
-                for j in 0..=ti {
-                    let kv = &k[(j * nkv + kvh) * hd..(j * nkv + kvh) * hd + hd];
-                    let mut d = 0f32;
-                    for x in 0..hd {
-                        d += qv[x] * kv[x];
-                    }
-                    d *= scale;
-                    scores[j] = d;
-                    mx = mx.max(d);
-                }
-                let mut sum = 0f32;
-                for s in scores.iter_mut() {
-                    *s = (*s - mx).exp();
-                    sum += *s;
-                }
-                let ob = (ti * nh + h) * hd;
-                for j in 0..=ti {
-                    let p = scores[j] / sum;
-                    let vv = &v[(j * nkv + kvh) * hd..(j * nkv + kvh) * hd + hd];
-                    for x in 0..hd {
-                        want[ob + x] += p * vv[x];
-                    }
-                }
-            }
-        }
-        want
-    }
-
     #[test]
     fn wave64_pins_every_pipeline_to_64_and_full_only_where_allowed() {
         let wg = |x| Some([x, 1, 1]);
@@ -1363,11 +1315,14 @@ pub(crate) mod tests {
         let (got, grids) = crate::recorder::capture_test_grids(|| {
             be.attention(&q, &k, &v, t, nh, nkv, hd).unwrap()
         });
-        let want = host_attention(&q, &k, &v, t, nh, nkv, hd);
-        assert_eq!(got.len(), want.len());
-        for (g, w) in got.iter().zip(want.iter()) {
-            assert!((g - w).abs() < 1e-4, "{g} vs {w}");
-        }
+        crate::kernel_precision::attention::check_online_attention(
+            &q,
+            &k,
+            &v,
+            (t, nh, nkv, hd),
+            &got,
+        )
+        .unwrap_or_else(|why| panic!("attn.comp against its emulation: {why}"));
         // One thread per (token, head) pair: the grid is the pairs in `ATTENTION_WG`-wide groups.
         let groups = (t * nh).div_ceil(crate::recorder::ATTENTION_WG) as u32;
         assert_eq!(grids, [("attention", [groups, 1, 1])]);

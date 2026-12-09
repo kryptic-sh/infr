@@ -42,6 +42,10 @@
 //! **The int8 kernels** (S5e: the dp4a GEMVs, the dense `mmq` GEMM, the dp4a K-quant GEMM and the
 //! int8 cooperative-matrix GEMM) are the families of [`int8`], which share this module's runner,
 //! dispatch check and lane trees and say how their bound and floor differ.
+//!
+//! **The attention kernels** (S5f: the decode split and its combine, the flash kernels and their
+//! combine, `attn_nc_fa`, MLA and `attn.comp`) are the families of [`attention`], whose
+//! bound is derived per kernel from the softmax's steps rather than one dot product's `γ(k)`.
 
 /// Print a line of the harness's report. Only a `#[test]` reaches this module and no `tracing`
 /// subscriber is installed under one, so a `tracing` line would never show; `cargo nextest ...
@@ -64,6 +68,7 @@ use infr_core::tensor::{DType, TensorDesc};
 use infr_testkit::bound::{self, Score};
 use std::sync::Arc;
 
+pub(crate) mod attention;
 mod int8;
 
 /// Output columns of every case: a multiple of 64 and 128, so the GEMM tiers take it.
@@ -1271,6 +1276,7 @@ fn measure_reduction_orders() {
         "every class ran or was listed as skipped"
     );
     int8::measure_int8_orders();
+    attention::measure_attention_orders();
 }
 
 /// The share of outputs, in percent, on which modelling `linear_f16` as sequential must disagree
@@ -1442,7 +1448,12 @@ fn the_table_and_the_harness_name_the_same_cases() {
         }
     }
     // Every case id a row names is one the harness runs, and each of the harness's has a row.
-    let ids = || CASE_IDS.iter().chain(&int8::CASE_IDS);
+    let ids = || {
+        CASE_IDS
+            .iter()
+            .chain(&int8::CASE_IDS)
+            .chain(&attention::CASE_IDS)
+    };
     for row in TABLE {
         if let Some(id) = row.case {
             assert!(

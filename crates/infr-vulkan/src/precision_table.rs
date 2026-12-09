@@ -161,7 +161,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_SPLIT_F16],
         narrow: &[Store::F16],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the three-pass attention (f16 scores, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -172,7 +172,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[ATTN_SPLIT_F16],
         narrow: &[],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the three-pass attention (f16 scores, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -182,12 +182,31 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the three-pass attention's softmax and its f16 P store (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
-            Stem::Prefix("attn_combine"),
+            Stem::Exact("attn_combine"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        case: Some("attn_decode"),
+        reason: None,
+    },
+    Row {
+        stems: &[
             Stem::Exact("attn_flash_combine"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        case: Some("attn_flash"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("attn_combine_live"),
             Stem::Exact("attn_pv_reduce"),
             Stem::Exact("attn_temp"),
         ],
@@ -195,7 +214,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the replay combine (_live), the three-pass attention's P·V reduce and the attention temperature scale (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -205,7 +224,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the replay prologue, which only computes the live chunk grid (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -216,11 +235,22 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: FLASH_INLINE,
         narrow: &[],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: dequant-in-flash over Q4/Q5 block caches (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
-            Stem::Prefix("attn_flash_own"),
+            Stem::Exact("attn_flash_own"),
+            Stem::Exact("attn_flash_warp"),
+        ],
+        unit: Some(ComputeUnit::Coopmat),
+        allowed: &[ATTN_FLASH],
+        narrow: &[],
+        case: Some("attn_flash"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Prefix("attn_flash_own_"),
             Stem::Prefix("attn_flash_partial_bm32"),
             Stem::Prefix("attn_flash_partial_stage"),
             Stem::Prefix("attn_flash_reg"),
@@ -231,14 +261,13 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Exact("attn_flash_partial"),
             Stem::Exact("attn_flash_partial_bda"),
             Stem::Exact("attn_flash_sg"),
-            Stem::Exact("attn_flash_warp"),
             Stem::Exact("attn_flash_warp_bda"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[ATTN_FLASH],
         narrow: &[],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the other flash builds (bm16/bm32 tiles, the GQA fold, the fused, register-O, subgroup-row, cm2, staged and BDA builds) (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -248,15 +277,41 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: ATTN_INLINE,
         narrow: &[],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the inline-decode builds over Q4/Q5 block caches (B-S5F-LEFT)"),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("attn_kv"),
+            Stem::Exact("attn_partial"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[ATTN_F32],
+        narrow: &[],
+        case: Some("attn_decode"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("attn_nc_fa_hd128_g2"),
+            Stem::Exact("attn_nc_fa_hd256_g2"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[ATTN_F32],
+        narrow: &[],
+        case: Some("attn_nc_fa"),
+        reason: None,
     },
     Row {
         stems: &[
             Stem::Prefix("attn_decode"),
             Stem::Prefix("attn_dsplit_"),
             Stem::Prefix("attn_ktile_"),
-            Stem::Prefix("attn_kv"),
-            Stem::Prefix("attn_nc_"),
+            Stem::Prefix("attn_kv_"),
+            Stem::Prefix("attn_nc_fa_hd128_g4"),
+            Stem::Prefix("attn_nc_fa_hd128_pvfull"),
+            Stem::Prefix("attn_nc_fa_hd256_g4"),
+            Stem::Prefix("attn_nc_fa_hd256_pvfull"),
+            Stem::Prefix("attn_nc_fa_hd512"),
             Stem::Prefix("attn_partial_dyn"),
             Stem::Prefix("attn_partial_dynac"),
             Stem::Prefix("attn_partial_kq8"),
@@ -264,25 +319,48 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Prefix("attn_partial_nohd"),
             Stem::Prefix("attn_partial_q8"),
             Stem::Prefix("attn_partial_vq8"),
-            Stem::Exact("attn_partial"),
+            Stem::Exact("attn_nc_fa_hd128"),
+            Stem::Exact("attn_nc_fa_hd256"),
             Stem::Exact("attn_partial_bda"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32],
         narrow: &[],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, rows-batched, head-dim-general, sinks, bias and compressed-segment builds, attn_decode, the dsplit and ktile probes, and the other attn_nc_fa builds (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
-            Stem::Prefix("mla"),
+            Stem::Exact("mla"),
+            Stem::Exact("mla_sg"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[ATTN_F32_Q],
+        narrow: &[],
+        case: Some("attn_mla"),
+        reason: None,
+    },
+    Row {
+        stems: &[
             Stem::Exact("attention"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32_Q],
         narrow: &[],
+        case: Some("attn_online"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Prefix("mla_bias"),
+            Stem::Prefix("mla_ff"),
+            Stem::Prefix("mla_sg_"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[ATTN_F32_Q],
+        narrow: &[],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the YaRN frequency-factor (_ff) and key-bias (_bias) latent attention builds (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -292,7 +370,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         case: None,
-        reason: pending!("S5f", "lightning_indexer is declared neutral at its dispatch although it computes dot-product scores; whether it carries a Precision is open"),
+        reason: Some("no per-kernel case yet (B-S5F-LEFT); lightning_indexer is declared neutral at its dispatch although it computes dot-product scores; whether it carries a Precision is open"),
     },
     Row {
         stems: &[
@@ -302,7 +380,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the compressed-segment pooling (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -312,7 +390,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the KV dequantize prepasses into f16 (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -324,7 +402,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::Int8],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the KV quantizers (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -334,7 +412,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::F16],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the f16 KV and activation stores (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -344,7 +422,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[Store::Bf16],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the bf16 KV store (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -354,7 +432,7 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[],
         narrow: &[],
         case: None,
-        reason: pending!("S5f"),
+        reason: Some("no per-kernel case yet: the f32 KV store, a copy (B-S5F-LEFT)"),
     },
     Row {
         stems: &[

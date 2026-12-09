@@ -135,19 +135,37 @@ pub fn score(
     k: usize,
     slack: &dyn Fn(f64) -> f64,
 ) -> Score {
+    let factor = BOUND_FACTOR * gamma(k);
+    let slack: Vec<f64> = want.iter().map(|&w| slack(w)).collect();
+    let bound: Vec<f64> = mag
+        .iter()
+        .zip(&slack)
+        .map(|(&m, &s)| factor * m + s)
+        .collect();
+    score_each(got, want, mag, &bound, &slack)
+}
+
+/// [`score`] for an output whose bound is not a single dot product's: each output `i` is held to
+/// `bound[i]`, and its RMS error is taken in units of `u · mag[i]` after `slack[i]` (the part of
+/// the bound that is not accumulation error, such as a narrow store's ulp) comes off it.
+pub fn score_each(got: &[f32], want: &[f64], mag: &[f64], bound: &[f64], slack: &[f64]) -> Score {
     assert!(
-        got.len() == want.len() && got.len() == mag.len(),
-        "{} outputs, {} references, {} magnitudes",
+        got.len() == want.len()
+            && got.len() == mag.len()
+            && got.len() == bound.len()
+            && got.len() == slack.len(),
+        "{} outputs, {} references, {} magnitudes, {} bounds, {} slacks",
         got.len(),
         want.len(),
-        mag.len()
+        mag.len(),
+        bound.len(),
+        slack.len()
     );
-    let factor = BOUND_FACTOR * gamma(k);
     let (mut worst_ratio, mut worst_index) = (0.0f64, 0usize);
     let (mut sq, mut signed, mut counted) = (0.0f64, 0.0f64, 0usize);
     for (i, ((&g, &w), &m)) in got.iter().zip(want).zip(mag).enumerate() {
         let err = (f64::from(g) - w).abs();
-        let bound = factor * m + slack(w);
+        let bound = bound[i];
         let ratio = if err.is_nan() {
             f64::INFINITY
         } else if bound > 0.0 {
@@ -162,7 +180,7 @@ pub fn score(
         }
         if m > 0.0 {
             // What a narrow store of the output may add is not error: take it off first.
-            let allowed = slack(w);
+            let allowed = slack[i];
             let unit = if err.is_nan() {
                 f64::INFINITY
             } else {
@@ -291,5 +309,34 @@ mod tests {
         let mag = [1.0];
         assert!(score(&got, &want, &mag, 16, &|_| 0.0).verdict().is_err());
         assert!(score(&got, &want, &mag, 16, &|_| 0.5).worst_ratio <= 1.0);
+    }
+
+    #[test]
+    fn score_each_holds_each_output_to_its_own_bound() {
+        // Both outputs 0.5 off: the first against a bound of 1 passes, the second against 0.25
+        // is twice its bound, and the worst is reported at it.
+        let want = vec![10.0f64, 20.0];
+        let got = [10.5f32, 20.5];
+        let mag = [1.0, 1.0];
+        let s = score_each(&got, &want, &mag, &[1.0, 0.25], &[0.0, 0.0]);
+        assert_eq!(s.worst_index, 1, "{s}");
+        assert!((s.worst_ratio - 2.0).abs() < 1e-12, "{s}");
+        let s = score_each(&got, &want, &mag, &[0.25, 1.0], &[0.0, 0.0]);
+        assert_eq!(s.worst_index, 0, "{s}");
+        // A slack comes off only its own output's RMS term.
+        let off = score_each(&got, &want, &mag, &[1.0, 1.0], &[0.5, 0.0]);
+        let both = score_each(&got, &want, &mag, &[1.0, 1.0], &[0.0, 0.0]);
+        let half = 0.5 / F32_UNIT;
+        assert!((both.rms_ratio - half).abs() < 1e-6 * half, "{both}");
+        assert!(
+            (off.rms_ratio - half / 2f64.sqrt()).abs() < 1e-6 * half,
+            "{off}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "bounds")]
+    fn score_each_refuses_vectors_of_different_lengths() {
+        score_each(&[1.0], &[1.0], &[1.0], &[], &[0.0]);
     }
 }

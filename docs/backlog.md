@@ -361,8 +361,57 @@ row. What to build, in the order the evidence points:
   range that is not a whole number of 128-blocks rotates the blocks it overlaps
   and reads only its own tiles, so any `exl3_mmv.split_k` stays bit-identical.
   The blocks per shared-memory pass (`EXL3_HAD_CHUNK` in `exl3_mmv.comp`) is a
-  fixed constant, not tuned. Whether a device wants fewer, larger workgroups per
-  split, or the fold switched off, is unmeasured; there is no switch.
+  fixed constant, not tuned.
+- **The fold loses on the two devices measured; it needs a switch (action
+  item).** Measured with `gatr perf`, three builds interleaved (before, fix,
+  fold, fold, fix, before) over two blocks, `-r 2` each, so four runs per arm
+  per cell; 1-minute load 0.97 at the start, 0.20 at the end. Before is
+  `17cf6224` (ahead of the faster Hadamard), fix is `47f6a28d` (the faster
+  Hadamard and the wide-block fix), fold is `9a96868c` (plus the decode fold).
+  Models: Qwen3-0.6B EXL3 3.0 bpw and Ternary-Bonsai-2-2B PQ2_0 (prism-ml).
+  Means, with [min to max], `t/s`:
+
+  | Device                                | Cell                 | before                 | fix                    | fold                   | ratio             |
+  | ------------------------------------- | -------------------- | ---------------------- | ---------------------- | ---------------------- | ----------------- |
+  | Xe1 (Vulkan0, RPL-U, Mesa 26.3.1 ANV) | EXL3 pp512           | 292.65 [287.09-297.92] | 322.84 [321.16-326.13] | 324.27 [321.54-326.93] | fix/before 1.103  |
+  | Xe1                                   | EXL3 tg128           | 16.90 [16.84-16.92]    | 16.99 [16.93-17.14]    | 15.81 [15.74-15.89]    | fold/fix 0.931    |
+  | Xe1                                   | EXL3 tg128 at d4096  | 12.51 [12.28-12.69]    | 12.47 [12.36-12.70]    | 11.74 [11.29-11.95]    | fold/fix 0.941    |
+  | Xe1                                   | Bonsai-2 PQ2_0 tg128 | 7.74 [7.21-8.46]       | 7.66 [7.51-7.89]       | 7.72 [7.50-8.28]       | too noisy to read |
+  | MX550 (Vulkan1, NVIDIA 620.85.02)     | EXL3 pp512           | 777.07 [774.26-782.11] | 831.76 [827.76-835.81] | 831.21 [829.57-833.22] | fix/before 1.070  |
+  | MX550                                 | EXL3 tg128           | 48.75 [48.54-49.00]    | 48.55 [48.40-48.73]    | 46.50 [46.40-46.67]    | fold/fix 0.958    |
+  | MX550                                 | Bonsai-2 PQ2_0 tg128 | 7.11 [7.11-7.12]       | 7.11 [7.11-7.12]       | 7.11 [7.11-7.11]       | 1.000             |
+
+  The Xe1's Bonsai-2 ranges overlap and span about 1 `t/s`, so it shows nothing.
+  The faster Hadamard's first version (`3c7658c2`) had cost Bonsai-2 decode
+  (same protocol, `t/s`, means [min to max]: Xe1 8.75 [8.75-8.75] to 8.65
+  [8.65-8.65], 0.989; MX550 7.07 [7.05-7.12] to 7.03 [7.02-7.04], 0.994; the
+  ranges do not overlap). The decode profile (`INFR_PROF_OPS`,
+  `INFR_SEAM_NO_REPLAY`) showed `hadamard` going from about 8.5 us to about 24
+  us per dispatch on the Xe1, which is what the wide-block fix addresses; it is
+  gone on the MX550 (1.000 above). Xe1 Bonsai-2 decode differs by about 1 `t/s`
+  across sessions (8.75 and 8.71 in other runs against 7.7 in this table), so
+  compare only within one run. The MX550's EXL3 tg128 at d2048 failed in every
+  arm; the cause is not diagnosed.
+
+  **Decision for the owner (asked on 2026-12-09).** The fold is on by default on
+  main, though AGENTS.md puts a correct kernel that does not win ("keep a
+  correct kernel ... lands behind its tuning parameter, off by default where it
+  does not win") behind a parameter, off where it loses. No code can be written
+  under the current stop, so whether to add the switch now (off on the Xe1 and
+  MX550) or to revert the fold is the owner's call. The switch design: a tuning
+  switch (for example `exl3_mmv.fuse_had`, read by `fold_of` in
+  `adapter/exl3_linear.rs`), off on the Xe1 and the MX550, where it was measured
+  to lose, and on where a dispatch-bound device (the RX 7900 XTX) measures a
+  win; it goes through `tuning/` (`families.rs`, `table.toml`, the snapshots,
+  `docs/config.md`, `docs/kernel-tuning.md`, `infr.example.toml`). Until then
+  main carries a measured 4 to 7 percent native EXL3 decode loss on those two
+  devices. The loss is likely the repeated rotation (not isolated: no arm varies
+  `exl3_mmv.split_k`, and a `split_k` 1 arm, would separate it), so a switch is
+  not the only cure: a separate rotation dispatch kept for `exl3_mmv.split_k`
+  above 1 with the inverse still folded, or fewer, larger workgroups per split,
+  are the alternatives to measure. Unmeasured: the RX 7900 XTX and the RX 9060
+  XT.
+
 - **Multi-row decode** (speculative verify, two to eight rows) dequantizes the
   whole weight per linear; a row-batched trellis GEMV (a new kernel) would serve
   it. Open in `B-EXL3-VULKAN-NATIVE`.
@@ -1305,10 +1354,15 @@ other sessions.
   the dense and MoE `mmq` (`MOE_MMQ_DTYPES`), `i8cm` and the wide mmq. Each has
   a 64-element block baked in (`kq_stage.glsl`, `native_gemm_mmq_q2_0.comp`,
   `native_mmv_q2_warp.comp`, the mrow mmv's `FMT_Q2_0` arm) and would take the
-  same block-size parameter. Not measured: no `PQ2_0` throughput on either GPU
-  yet, against the fork or against the `Q2_0` file. On a non-coopmat device (the
-  Raphael iGPU) its prefill takes no tiled GEMM: `nc_gemm_choice` offers none,
-  so it runs `Recorder::linear_native_at`'s GEMVs.
+  same block-size parameter. Measured (Ternary-Bonsai-2-2B PQ2_0, the fold
+  binary `9a96868c`, `-r 2`, one session, `t/s`): Intel Xe1 pp512 16.34, pp2048
+  16.31, tg128 8.71; MX550 pp512 9.96, pp2048 9.89, tg128 7.06. Prefill is flat
+  across lengths and under twice the decode rate (the Xe1's against the same
+  run's 8.71, not the 7.7 of the A/B table), as the GEMV prefill this entry
+  describes would give. Not measured: against the fork or against the `Q2_0`
+  file. On a non-coopmat device (the Raphael iGPU) its prefill takes no tiled
+  GEMM: `nc_gemm_choice` offers none, so it runs `Recorder::linear_native_at`'s
+  GEMVs.
 - **`PTQ1_0` (plan 28 S4, 2026-12-06) has the kernels `TQ1_0` has and no more:**
   the dense GEMV (`native_ptq1_0`), coopmat GEMM, the expert GEMVs and the
   embedding gather, all `native_decode.glsl`'s `TQ1_0` decode at

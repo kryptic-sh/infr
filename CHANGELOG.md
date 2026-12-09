@@ -368,23 +368,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `HADAMARD_MAX_BLOCK`, keep the full-width build and take one block per
   workgroup. Every element still goes through the same adds and subtractions in
   the same order as the CPU backend. There is no tuning parameter: the build
-  follows from the block alone.
+  follows from the block alone. Native EXL3 prefill is about 1.10 times faster
+  at pp512 on the Intel Xe1 and 1.07 times on the MX550, EXL3 decode is
+  unchanged on the Xe1 and the MX550, and Bonsai 2 decode is unchanged on the
+  MX550.
 
-- **Native EXL3 decode takes two dispatches per projection, not four.** A
-  one-row trellis `Linear` between its rotations used to run `hadamard`,
-  `exl3_mmv`, `splitk_reduce` (while `exl3_mmv.split_k` is above 1) and
-  `hadamard`. The forward rotation is now applied inside the GEMV's activation
-  read (the new `exl3_mmv_had_w{1,2,4}` builds, which rotate in shared memory
-  the 128-blocks each k range reads) and the reduce and the inverse rotation are
-  one kernel (the new `exl3_reduce_had`), so the projection is those two
-  dispatches whatever `exl3_mmv.split_k` is. The output is bit for bit what the
-  four dispatches wrote: the butterfly is the one `Op::Hadamard` fixes
-  (`hadamard.glsl`, now shared with `hadamard.comp`) and the planes are summed
-  in `splitk_reduce`'s order. The adapter fuses a triple only when nothing else
-  reads the rotated tensors and keeps the four dispatches otherwise; prefill is
-  unchanged. There is no new setting: `exl3_mmv.warps` also picks the
-  `exl3_mmv_had_w*` build, and `exl3_mmv.split_k` sets the planes
-  `exl3_reduce_had` sums.
+- **Native EXL3 decode takes two dispatches per projection, not four (slower on
+  the Xe1 and the MX550).** A one-row trellis `Linear` between its rotations
+  used to run `hadamard`, `exl3_mmv`, `splitk_reduce` (while `exl3_mmv.split_k`
+  is above 1) and `hadamard`. The forward rotation is now applied inside the
+  GEMV's activation read (the new `exl3_mmv_had_w{1,2,4}` builds, which rotate
+  in shared memory the 128-blocks each k range reads) and the reduce and the
+  inverse rotation are one kernel (the new `exl3_reduce_had`), so the projection
+  is those two dispatches whatever `exl3_mmv.split_k` is. The output is bit for
+  bit what the four dispatches wrote: the butterfly is the one `Op::Hadamard`
+  fixes (`hadamard.glsl`, now shared with `hadamard.comp`) and the planes are
+  summed in `splitk_reduce`'s order. The adapter fuses a triple only when
+  nothing else reads the rotated tensors and keeps the four dispatches
+  otherwise; prefill is unchanged. There is no new setting: `exl3_mmv.warps`
+  also picks the `exl3_mmv_had_w*` build, and `exl3_mmv.split_k` sets the planes
+  `exl3_reduce_had` sums. **On the two devices measured, the Intel Xe1 and the
+  MX550, native EXL3 decode is slower with it, not faster:** tg128 is 0.93 times
+  what it was on the Xe1 (0.94 times at a depth of 4096) and 0.96 times on the
+  MX550. Both are bandwidth-bound, and the likely cause is that every split-K
+  workgroup repeats its block rotations, which probably costs more there than
+  the two dispatches it saves (not isolated: no run varies `exl3_mmv.split_k`).
+  It is aimed at dispatch-bound devices such as the RX 7900 XTX, where it is not
+  yet measured; whether to add a switch that turns it off where it loses, or to
+  revert it, is an open decision in `B-EXL3-NATIVE-SPEED`.
 
 - **CPU attention reads an f16 or f32 KV cache in place.** `Op::Attention` used
   to widen the whole valid prefix of an f16 K and V cache to fresh f32 buffers

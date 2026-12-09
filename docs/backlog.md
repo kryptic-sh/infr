@@ -35,8 +35,8 @@ whenever the state below changes.
 
 1. Land the plan 23 S5 cross-device harness fixes (`B-S5-XDEV`): parked,
    reviewed once, on `wip/plan23-s5-xdev-r2` (`ce3a1748`). Rebase it on `main`,
-   run review round 2 and the full gate, then land it. Delete both
-   `wip/plan23-s5-xdev*` branches afterwards.
+   run review round 2 and the full gate, then land it. Delete the branch
+   afterwards.
 2. Put the EXL3 decode fold (`9a96868c`) behind a tuning switch
    (`B-EXL3-NATIVE-SPEED`, "Decision for the owner"). `AGENTS.md` decides it:
    keep a correct kernel, off where it loses. It measured 4 to 7% slower decode
@@ -3123,15 +3123,14 @@ commits:
 
 **State.** The coder was stopped mid-slice for a reboot. Its partial work is
 superseded by the reviewed `wip/plan23-s5-xdev-r2` (`ce3a1748`; see
-`B-HANDOFF`); first parked on `wip/plan23-s5-xdev` (`262de5fe`): edits to
-`adapter.rs`, `recorder.rs`, `precision_table.rs`, `kernel_precision.rs` and
-`kernel_precision/int8.rs`. It is unreviewed and not gated. The production edits
-(`adapter.rs`, `recorder.rs`) suggest defect 2 was being treated as a tagging
-bug, but that is not confirmed. Left to do: finish all three fixes, review,
-gate, then office-infr verifies on the Xe1 and MX550. Its queue already lists
-this as its top interrupt. CI's verdict on `main` was still owed at the wrap-up:
-S5h's last commit (`0ea2c2c3`) and this entry went out together, so check the
-run for this entry's commit.
+`B-HANDOFF`): edits to `adapter.rs`, `recorder.rs`, `precision_table.rs`,
+`kernel_precision.rs` and `kernel_precision/int8.rs`. It is unreviewed and not
+gated. The production edits (`adapter.rs`, `recorder.rs`) suggest defect 2 was
+being treated as a tagging bug, but that is not confirmed. Left to do: finish
+all three fixes, review, gate, then office-infr verifies on the Xe1 and MX550.
+Its queue already lists this as its top interrupt. CI's verdict on `main` was
+still owed at the wrap-up: S5h's last commit (`0ea2c2c3`) and this entry went
+out together, so check the run for this entry's commit.
 
 ### B-ACCURACY-HACKS-AFTER-PLAN-23 — remove the old accuracy workarounds once each kernel has its own bound (2026-12-09)
 

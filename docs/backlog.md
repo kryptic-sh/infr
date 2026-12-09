@@ -11090,10 +11090,10 @@ these gaps:
   split by model; only the slot, context and memory gauges carry a `model`
   label.
 - **Prompt tokens mean "prefilled".** `infr_prompt_tokens_total` sums
-  `ChatOutcome::prompt_tokens`, which on the Vulkan seam is the uncached suffix
-  (`GenStats::n_prompt`), so a request that reuses a cached prefix adds only its
-  new tokens. Seen live on the iGPU: a repeat of a 10-token prompt added 1. A
-  separate counter for the whole prompt would need the generator to report it.
+  `ChatOutcome::prompt_tokens.saturating_sub(cached_tokens)` on every backend,
+  so a request that reuses a cached prefix adds only its newly prefilled suffix.
+  There is no separate `/metrics` counter yet for total or cached prompt tokens
+  (both are already present on `ChatOutcome`).
 - **A failed request's partial tokens are not counted** in the lifetime counters
   (they have no authoritative `ChatOutcome`); the periodic log line does count
   them, live.
@@ -17485,42 +17485,20 @@ schema llguidance cannot compile comes back as `GrammarRejected`, a `400`, and
 is compiled on its own large stack, so it is refused rather than crashing the
 process.
 
-### B-SERVE-DEADLINE-EXCLUDES-QUEUE — the request deadline starts after the queue wait (2026-12-07)
+### B-SERVE-HANGUP-ACCOUNTING — client hang-ups have no distinct outcome in logs or metrics (2026-12-09)
 
-`run_unary` and `run_streamed` arm the deadline only after a slot is acquired,
-so queue time is unbounded and uncounted. `docs/config.md`'s
-`request_timeout_secs` and the `ServeCfg` doc call it a "per-request wall-clock
-deadline"; the server module doc is accurate ("hold on a slot"). With a 60 s
-deadline and one slot behind a long job, a request can take ten minutes plus 60
-s. Fix the docs, or bound the queue wait too. Verified by reading.
+A client disconnect is not recorded as its own outcome in `infr-server`:
 
-### B-SERVE-SMALL-NITS — hang-up accounting, docs and input checks (2026-12-07)
+- A hung-up non-streaming request drops the `run_unary` handler future, so no
+  `request done` / `request failed` line is logged and neither `fold_completion`
+  nor `fold_failure` runs.
+- A hung-up stream is folded as `ok` with `finish=stop` after prefill, as a
+  failure (`result="error"`) during prefill, or as `ok` with `finish=length`
+  during a forced tool call after prefill.
 
-- **A hang-up is never its own outcome:** a hung-up non-streaming request drops
-  the handler future, so `run_unary` writes no `request done` line and neither
-  `fold_completion` nor `fold_failure` runs. A stream hung up after prefill is
-  folded as `ok` with `finish=stop`; one hung up during prefill is folded as a
-  failure, and one hung up during a forced tool call after prefill is folded as
-  `ok` with `finish=length`.
-- **Stale metric help** (`metrics.rs`): `infr_requests_total` says "Chat
-  requests" but also counts `/v1/completions`; `infr_prompt_tokens_total` says
-  the Vulkan seam counts only the suffix, but `ReqTally::finish` now subtracts
-  `cached_tokens` for every backend. B80's "Prompt tokens mean prefilled" bullet
-  is stale for the same reason.
-- **Empty or odd messages:** `"messages": []` or an unknown `role` is never
-  checked (verified by grep). What an empty conversation returns depends on the
-  template (inferred, not rendered): likely `200` with unprompted text, a `400`
-  from a template that rejects an empty list with `raise_exception`, or a `500`
-  from one that indexes it. OpenAI answers `400`.
-- **`parse_oai_tool_calls`** drops a replayed tool call with no `function.name`
-  without a word while keeping the `tool` message that answers it, so the next
-  turn renders a result with no call.
-- **`completions_handler`** calls `auth_gate` although the router already layers
-  `require_auth` on the route: redundant, harmless.
-- **The `run_streamed` comment** on the unbounded SSE channel says "a few
-  thousand short strings, worst case"; at the `max_tokens_cap` with one small
-  JSON chunk per piece, a client that stays connected but stops reading can
-  queue tens of MB per request (estimated, not measured).
+Needs an owner decision on whether client hang-ups should fold into a distinct
+`/metrics` label (e.g., `infr_requests_total{result="cancelled"}`) and how
+non-streaming drop paths should log and account for them.
 
 ### B-SERVE-PREFIX-CACHE-PARTITION-GAPS — what the per-key prefix cache leaves open (2026-12-07)
 
@@ -17871,29 +17849,6 @@ neither panic nor return a NaN id.
 **Not read:** MTP sampling (`seam/model.rs`), `moe_sample.comp`,
 `dg_eb_sample.comp`, `argmax_prob.comp`, `/v1/completions` beyond its field
 list.
-
-### B-SERVE-REPEAT-PENALTY-BOUND — the server's `repeat_penalty` has no upper bound (2026-12-08)
-
-The request check in `crates/infr-server/src/lib.rs` ("repeat_penalty must be >
-0") refuses a value that is not finite or is `<= 0`, and accepts every other
-`f32`: any positive finite number, up to `f32::MAX` and down to the subnormals.
-The other sampling fields (`temperature`, `top_p`, `min_p`, the two penalties)
-have a range.
-
-llama.cpp (`ref/llama.cpp` at the tree read 2026-12-08) checks it in
-`common/sampling.cpp` and throws "penalty_repeat must be finite and greater than
-0" when the value is not finite, is `<= 0`, or when `1.0f/penalty_repeat` is not
-finite (a subnormal). It has no upper bound either; its server schema
-(`tools/server/server-schema.cpp`) sets no hard limit on `repeat_penalty`. So
-the one gap against llama.cpp is a subnormal value, whose reciprocal is
-infinite. Not read: what the GPU repeat-penalty kernel does with such a value.
-
-Left out of the sampling range-check slice by the orchestrator's decision (that
-slice covers the config's `SamplingCfg`, which has no `repeat_penalty`). Needs a
-decision on the bound (reject a subnormal as llama.cpp does, or add a finite
-upper limit), then a change in the server's request validation and a test.
-
-Verified by reading each site.
 
 ## Tokenization review 2026-12-07
 

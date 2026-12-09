@@ -55,9 +55,10 @@ for `i == 0` only) and the same `Config`.
   waits for a slot permit (`acquire_slot`, FIFO, counted by `QueuedGuard`), then
   generates on a blocking thread holding the permit inside a `Slot`
   (`run_unary`, `run_streamed`). A client that hangs up while queued drops the
-  future and its place. `serve.request_timeout_secs` is armed only after the
-  slot is taken: **the queue wait has no bound today**. A streamed request waits
-  for its slot before the `200` is sent.
+  future and its place. `serve.request_timeout_secs` is armed on request
+  arrival, bounding both preparation/slot queue wait (returning `504` on expiry)
+  and generation under one wall-clock deadline; when `0` (the default), neither
+  is bounded. A streamed request waits for its slot before the `200` is sent.
 - `/health` is an unconditional `200`. `/v1/models` lists every entry's id.
   `/status` and `/metrics` report per model the backend, device, context per
   slot, slots and device memory (`GeneratorStatus`, `metrics.rs`).
@@ -589,7 +590,7 @@ precedent in `[kernels.vulkan.tune]` (`infr_core::config::tune`); whether
 | `serve.max_resident`          | unset (the byte budget decides)             | at most this many resident models per device                        |
 | `serve.min_resident_secs`     | set by M4's thrash measurement              | minimum residency                                                   |
 | `serve.switch_hold_secs`      | set by M4's thrash measurement              | the batching hold                                                   |
-| `serve.queue_timeout_secs`    | `0` (no bound, as today)                    | longest wait for a model or a slot                                  |
+| `serve.queue_timeout_secs`    | `0` (falls back to `request_timeout_secs`)  | optional tighter bound on waiting for a model or a slot             |
 
 On the command line `infr serve A B C` declares models by their file stems, as
 `infr multi` names them today. A single model behaves exactly as now: pinned,
@@ -689,9 +690,11 @@ are what must read the share once M3 exists.
    D slices the host tier under a demoted model is that copy while the model is
    resident. Recommend none for parked models, until T0 measures a cold reload
    against a warm one.
-5. **Queue deadline.** A new `serve.queue_timeout_secs`, or
-   `serve.request_timeout_secs` counted from arrival. The second changes what an
-   existing key means. Recommend the new key, off by default.
+5. **Queue deadline.** `serve.request_timeout_secs` is already armed on arrival
+   and bounds queue wait plus generation together (returning `504` if it expires
+   while queued). Decide whether to rely on that alone or also add a separate
+   tighter `serve.queue_timeout_secs` specifically for model-load and slot wait
+   (off by default).
 6. **Streaming while a model loads.** Hold the `200` (today's semantics: an
    error stays a status code) or send it with keep-alive comments (no client
    read timeout, but a failed load becomes an error frame). Recommend holding,

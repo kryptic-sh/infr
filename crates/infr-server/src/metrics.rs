@@ -92,8 +92,9 @@ fn render(state: &AppState) -> String {
         &mut out,
         "infr_requests_total",
         "counter",
-        "Chat requests finished, by result. A request cut short by the deadline is ok: it returns \
-         its partial completion.",
+        "Generation requests finished across /v1/chat/completions and /v1/completions, by result. \
+         A request cut short during generation by the deadline is ok: it returns its partial \
+         completion (one that times out while queued is error).",
     );
     sample(
         &mut out,
@@ -111,8 +112,8 @@ fn render(state: &AppState) -> String {
     let counters = [
         (
             "infr_prompt_tokens_total",
-            "Prompt tokens finished requests prefilled, as the generator reports them: the Vulkan \
-             seam counts only the suffix it ran, not a prefix reused from its KV cache.",
+            "Prompt tokens finished requests prefilled (prompt_tokens minus cached_tokens on every \
+             backend, excluding any prefix reused from a KV cache).",
             load(&life.prompt_tokens) as f64,
         ),
         (
@@ -391,5 +392,25 @@ mod tests {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let body = String::from_utf8(bytes.to_vec()).unwrap();
         assert_eq!(value_of(&body, r#"infr_slots{model="hidden-model"}"#), 1.0);
+    }
+
+    #[test]
+    fn metric_help_lines_match_current_routes_and_token_accounting() {
+        let body = render(&AppState::headless("m", Arc::new(Config::default())));
+        let help_of = |name: &str| {
+            body.lines()
+                .find_map(|l| l.strip_prefix(&format!("# HELP {name} ")))
+                .unwrap_or_else(|| panic!("missing HELP for {name}:\n{body}"))
+        };
+        let req_help = help_of("infr_requests_total");
+        assert!(req_help.contains("/v1/chat/completions"), "{req_help}");
+        assert!(req_help.contains("/v1/completions"), "{req_help}");
+        assert!(
+            req_help.contains("times out while queued is error"),
+            "{req_help}"
+        );
+        let prompt_help = help_of("infr_prompt_tokens_total");
+        assert!(prompt_help.contains("cached_tokens"), "{prompt_help}");
+        assert!(prompt_help.contains("every backend"), "{prompt_help}");
     }
 }

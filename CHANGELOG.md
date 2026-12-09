@@ -530,6 +530,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr-server` request validation, queue-inclusive deadlines, and `/metrics`
+  help text.**
+  - `GenParams::from_request` (shared by `/v1/chat/completions` and
+    `/v1/completions`) now refuses subnormal positive `repeat_penalty` values
+    whose reciprocal `1.0 / p` overflows to infinity
+    (`400 invalid_request_error` naming `repeat_penalty`, matching llama.cpp).
+  - `serve.request_timeout_secs` is now armed when a request is admitted rather
+    than after a slot is acquired, bounding preparation wait, slot queue wait,
+    and generation under one wall-clock deadline; a request whose deadline
+    expires while queued returns `504 Gateway Timeout` and folds a failure.
+  - `/v1/chat/completions` now returns `400 invalid_request_error` naming
+    `messages` for an empty `"messages": []` array and for replayed `tool_calls`
+    that are not an array or omit a string `function.name` (instead of passing
+    an empty list to the chat template or silently dropping a malformed call
+    beside its `tool` reply).
+  - Removed the redundant `auth_gate` check inside `completions_handler`
+    (already layered with `require_auth`), corrected `/metrics` `# HELP` text
+    for `infr_requests_total` (covers both `/v1/chat/completions` and
+    `/v1/completions`) and `infr_prompt_tokens_total` (`cached_tokens` is
+    subtracted on every backend), and updated the SSE channel comment in
+    `run_streamed`.
 - **`infr bench` now reports the actual K and V cache formats built by the
   session.** `placement_note` prints `kv <fmt>` when K and V match (`kv f16`,
   `kv q8_0`, `kv turbo3`, …) and `kv <k>/<v>` when they differ (`kv q8_0/f16`),

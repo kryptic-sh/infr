@@ -233,14 +233,12 @@ fn text_usage_event(cid: &str, model: &str, created: i64, outcome: &ChatOutcome)
         .expect("a usage chunk always serializes")
 }
 
+/// Bearer auth for this route is [`require_auth`], layered in front of it by [`build_router`].
 pub(crate) async fn completions_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Json<CompletionRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Some(denied) = auth_gate(&state.cfg, &headers) {
-        return denied;
-    }
     let Json(req) = match body {
         Ok(j) => j,
         // A body the extractor refused keeps the status that says why (413 for an oversize body,
@@ -282,7 +280,7 @@ pub(crate) async fn completions_handler(
         cid: make_id().replacen("chatcmpl-", "cmpl-", 1),
         model_id: entry.id.to_string(),
         created: unix_ts(),
-        deadline: request_timeout(&state.cfg),
+        deadline: request_timeout(&state.cfg).and_then(RequestDeadline::arm),
         keep_alive: sse_keep_alive(&state.cfg),
         stream: req.stream,
         include_usage: req.stream_options.as_ref().is_some_and(|o| o.include_usage),
@@ -851,6 +849,7 @@ mod tests {
             (r#"{"prompt":"a","logprobs":21}"#, "logprobs"),
             (r#"{"prompt":"a","logit_bias":{"1":-150}}"#, "logit_bias"),
             (r#"{"prompt":"a","logit_bias":{"2000":-1}}"#, "logit_bias"),
+            (r#"{"prompt":"a","repeat_penalty":1e-40}"#, "repeat_penalty"),
         ] {
             let (st, out) = post(body).await;
             assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
@@ -1128,5 +1127,47 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    /// Normal positive `repeat_penalty` values like `0.5` and `1.1` still pass on `/v1/completions`,
+    /// while subnormals whose reciprocal overflows are refused (covered in `bad_requests_are_openai_400s`).
+    #[tokio::test]
+    async fn normal_repeat_penalty_values_pass() {
+        for good in ["0.5", "1.1"] {
+            let body = format!(r#"{{"prompt":"a","repeat_penalty":{good}}}"#);
+            let (st, out) = post(&body).await;
+            assert_eq!(st, StatusCode::OK, "{body}: {out}");
+        }
+    }
+
+    /// Bearer auth on `/v1/completions` is enforced by the router's `require_auth` middleware.
+    #[tokio::test]
+    async fn configured_api_keys_gate_the_completions_endpoint() {
+        let mut cfg = Config::default();
+        cfg.serve.api_keys = Some(vec!["s3cret".into()]);
+        let state = AppState::new(Arc::new(RawGen::default()), "m", 1, Arc::new(cfg));
+        let send = |auth: Option<&str>| {
+            let mut b = Request::builder()
+                .method("POST")
+                .uri("/v1/completions")
+                .header("content-type", "application/json");
+            if let Some(a) = auth {
+                b = b.header("authorization", a);
+            }
+            b.body(Body::from(r#"{"prompt":"a"}"#)).unwrap()
+        };
+
+        for auth in [None, Some("Bearer wrong")] {
+            let resp = build_router(state.clone())
+                .oneshot(send(auth))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "auth={auth:?}");
+        }
+        let resp = build_router(state)
+            .oneshot(send(Some("Bearer s3cret")))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 }

@@ -11,9 +11,10 @@
 //!   POST /v1/chat/completions   -> chat.completion | SSE chat.completion.chunk stream   (auth)
 //!   POST /v1/completions        -> text_completion | SSE text_completion stream (raw prompt, no template) (auth)
 //!
-//! Two process-level limits bound one request's hold on a `--parallel` slot: `serve.max_tokens_cap`
-//! (tokens — see `clamp_max_tokens`) and `serve.request_timeout_secs` (wall clock — see
-//! `request_timeout`). Both are `serve.*` config, never read from the environment here.
+//! Two process-level limits bound a request: `serve.max_tokens_cap` (tokens per reply — see
+//! `clamp_max_tokens`) and `serve.request_timeout_secs` (per-request wall-clock deadline, covering
+//! both queue wait and generation — see `request_timeout`). Both are `serve.*` config, never read
+//! from the environment here.
 //!
 //! Every route but `/health` also passes the `Host` check (`host::host_gate`,
 //! `serve.allowed_hosts`), which guards a keyless loopback server against DNS rebinding.
@@ -824,10 +825,12 @@ impl GenParams {
         let stop: Vec<String> = stop.into_iter().filter(|s| !s.is_empty()).collect();
 
         if let Some(p) = req.repeat_penalty {
-            if !p.is_finite() || p <= 0.0 {
+            if !p.is_finite() || p <= 0.0 || !(1.0_f32 / p).is_finite() {
                 return Err(ParamError {
                     param: "repeat_penalty",
-                    message: format!("repeat_penalty must be > 0, got {p}"),
+                    message: format!(
+                        "repeat_penalty must be finite and > 0 with a finite reciprocal, got {p}"
+                    ),
                 });
             }
         }
@@ -1525,11 +1528,11 @@ fn per_second(n: u64, d: Duration) -> f64 {
 }
 
 /// RAII gauge for [`ServeStats::queued`]: a request waiting for a slot permit. Dropped the moment
-/// the permit is acquired (or the acquire fails during shutdown).
+/// the permit is acquired (or the acquire ends on shutdown, deadline expiry, or disconnect).
 ///
-/// A guard rather than a matching `fetch_sub` because there are three ways out of the wait — got
-/// the permit, the semaphore closed, the task was dropped — and a gauge that leaks on one of them
-/// reads as a permanently-queued request forever after.
+/// A guard rather than a matching `fetch_sub` because there are four ways out of the wait — got
+/// the permit, the semaphore closed, the request deadline expired, or the task was dropped — and a
+/// gauge that leaks on any of them reads as a permanently-queued request forever after.
 struct QueuedGuard(Arc<ServeStats>);
 
 impl QueuedGuard {
@@ -2141,6 +2144,12 @@ async fn chat_completions_handler(
     // Cap an absurd explicit budget so one request can't pin a slot forever. Unset stays unset.
     params.max_tokens = clamp_max_tokens(params.max_tokens, max_tokens_cap(&state.cfg));
     params.tenant = request_tenant(&state.cfg, &headers);
+    if req.messages.is_empty() {
+        return param_error(
+            Some(CHAT_INPUT),
+            "messages must contain at least one message".into(),
+        );
+    }
     let messages: Vec<ChatMessage> = match req.messages.iter().map(dto_to_engine).collect() {
         Ok(m) => m,
         Err(e) => return param_error(Some(e.param), e.message),
@@ -2192,9 +2201,10 @@ async fn chat_completions_handler(
         cid: make_id(),
         model_id,
         created: unix_ts(),
-        // Resolved HERE, once, so both paths see the same policy and neither reaches for the config
-        // from inside a blocking task. `None` (the default) = no deadline, exactly as before.
-        deadline: request_timeout(&state.cfg),
+        // Resolved and armed HERE, once, so preparation, slot queueing and generation share one
+        // wall-clock budget and nothing reaches for the config from inside a blocking task.
+        // `None` (the default) = no deadline, exactly as before.
+        deadline: request_timeout(&state.cfg).and_then(RequestDeadline::arm),
         keep_alive: sse_keep_alive(&state.cfg),
         stream: req.stream,
         include_usage: req.stream_options.as_ref().is_some_and(|o| o.include_usage),
@@ -2269,6 +2279,27 @@ async fn chat_completions_handler(
     }
 }
 
+/// An armed wall-clock deadline for one request: when it expires and the configured duration (kept
+/// for log lines). Armed at request admission so preparation, slot queueing and generation share
+/// one budget.
+#[derive(Clone, Copy)]
+struct RequestDeadline {
+    at: tokio::time::Instant,
+    total: Duration,
+}
+
+impl RequestDeadline {
+    fn arm(total: Duration) -> Option<Self> {
+        tokio::time::Instant::now()
+            .checked_add(total)
+            .map(|at| Self { at, total })
+    }
+
+    fn expired(self) -> bool {
+        tokio::time::Instant::now() >= self.at
+    }
+}
+
 /// Everything about one in-flight request that is not its messages: identity (the log's `req` and
 /// the wire's `chatcmpl-…`), the reply framing, the deadline policy, and the shared counters.
 ///
@@ -2284,7 +2315,7 @@ struct ReqCtx {
     /// The model that ACTUALLY answered, echoed on the wire.
     model_id: String,
     created: i64,
-    deadline: Option<Duration>,
+    deadline: Option<RequestDeadline>,
     /// How long a stream may go quiet before a keep-alive comment; `None` sends none.
     keep_alive: Option<Duration>,
     stream: bool,
@@ -2311,7 +2342,19 @@ async fn prepare_bounded<T: Send + 'static>(
 ) -> Result<T, Box<Response>> {
     // A client that hangs up while waiting here drops this future, and its place in the queue
     // with it; the permit is held for exactly the preparation.
-    let Ok(permit) = entry.prepares.clone().acquire_owned().await else {
+    let acquired = match ctx.deadline {
+        None => entry.prepares.clone().acquire_owned().await,
+        Some(dl) => {
+            if dl.expired() {
+                return Err(queue_timeout(ctx, dl, "waiting to prepare"));
+            }
+            match tokio::time::timeout_at(dl.at, entry.prepares.clone().acquire_owned()).await {
+                Ok(acquired) => acquired,
+                Err(_elapsed) => return Err(queue_timeout(ctx, dl, "waiting to prepare")),
+            }
+        }
+    };
+    let Ok(permit) = acquired else {
         ctx.stats.fold_failure();
         return Err(Box::new(json_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2340,6 +2383,20 @@ struct Slot {
     _active: ActiveGuard,
 }
 
+/// Record and answer a request whose wall-clock deadline expired while queued before generation.
+fn queue_timeout(ctx: &ReqCtx, dl: RequestDeadline, stage: &str) -> Box<Response> {
+    ctx.stats.fold_failure();
+    tracing::warn!(
+        req = ctx.id,
+        timeout_s = dl.total.as_secs(),
+        "request deadline hit while {stage}"
+    );
+    Box::new(json_error(
+        StatusCode::GATEWAY_TIMEOUT,
+        format!("request deadline exceeded while {stage}"),
+    ))
+}
+
 /// Wait for a free slot ON THIS MODEL. With `--parallel N`, the (N+1)'th concurrent request to
 /// this model queues HERE — in the async runtime, holding no thread — and is admitted FIFO as soon
 /// as one of that model's generations finishes. A different model's slots are independent. The
@@ -2347,7 +2404,19 @@ struct Slot {
 async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slot, Box<Response>> {
     let stats = &ctx.stats;
     let queued = QueuedGuard::new(stats.clone());
-    let Ok(permit) = entry.slots.clone().acquire_owned().await else {
+    let acquired = match ctx.deadline {
+        None => entry.slots.clone().acquire_owned().await,
+        Some(dl) => {
+            if dl.expired() {
+                return Err(queue_timeout(ctx, dl, "waiting for a slot"));
+            }
+            match tokio::time::timeout_at(dl.at, entry.slots.clone().acquire_owned()).await {
+                Ok(acquired) => acquired,
+                Err(_elapsed) => return Err(queue_timeout(ctx, dl, "waiting for a slot")),
+            }
+        }
+    };
+    let Ok(permit) = acquired else {
         stats.fold_failure();
         tracing::warn!(req = ctx.id, "rejected — server shutting down");
         return Err(Box::new(json_error(
@@ -2413,14 +2482,14 @@ async fn run_unary<T: Send + 'static>(
     let mut deadline_hit = false;
     let joined = match ctx.deadline {
         None => handle.await,
-        Some(d) => match tokio::time::timeout(d, &mut handle).await {
+        Some(dl) => match tokio::time::timeout_at(dl.at, &mut handle).await {
             Ok(joined) => joined,
             Err(_elapsed) => {
                 deadline_hit = true;
                 cancel.store(true, Ordering::Relaxed);
                 tracing::warn!(
                     req = req_id,
-                    timeout_s = d.as_secs(),
+                    timeout_s = dl.total.as_secs(),
                     "request deadline hit — returning the partial completion"
                 );
                 handle.await
@@ -2497,8 +2566,9 @@ async fn run_streamed(
     // slow (or stalled) SSE client apply backpressure straight into that callback, so ONE
     // non-draining client would block the GPU step it is inside of and stall every OTHER sequence
     // behind it: precisely the head-of-line blocking this whole change exists to remove. Decoupling
-    // the socket from the decode loop costs a queue whose depth is bounded anyway by `max_tokens`
-    // (a few thousand short strings, worst case), which is the right trade.
+    // the socket from the decode loop lets a slow or stalled client buffer up to `max_tokens_cap`
+    // serialized JSON SSE chunks per request (tens of MiB at the 128k default cap), which is the
+    // trade made to keep the shared decode loop unblocked.
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
 
     // Same per-model admission gate as the non-streaming path. Taken BEFORE the SSE response is
@@ -2519,13 +2589,13 @@ async fn run_streamed(
 
     // Wall-clock deadline. Unlike the non-streaming path, nothing here awaits the generation's join
     // — the SSE response is returned as soon as the stream exists — so the timer needs its own
-    // task, and that task needs an off switch. [`arm_deadline`] hands back a sender whose DROP is
-    // that switch; it is moved into the blocking closure below, so the watchdog dies with the
+    // task, and that task needs an off switch. [`arm_deadline_at`] hands back a sender whose DROP
+    // is that switch; it is moved into the blocking closure below, so the watchdog dies with the
     // generation (normally or by panic) instead of accumulating one sleeper per request.
     let deadline_hit = Arc::new(AtomicBool::new(false));
     let done_tx = ctx
         .deadline
-        .map(|d| arm_deadline(d, cancel.clone(), deadline_hit.clone()));
+        .map(|dl| arm_deadline_at(dl.at, dl.total, cancel.clone(), deadline_hit.clone()));
 
     let engine = entry.engine.clone();
     let (req_id, stats) = (ctx.id, ctx.stats.clone());
@@ -2533,8 +2603,8 @@ async fn run_streamed(
         // Held for exactly this generation; freed for the next queued request on return. The
         // `active` gauge is released by the same return (or unwind).
         let _slot = slot;
-        // Disarms the deadline watchdog when this task ends — see [`arm_deadline`]. `None` when no
-        // deadline was configured, in which case there is no watchdog to disarm.
+        // Disarms the deadline watchdog when this task ends — see [`arm_deadline_at`]. `None` when
+        // no deadline was configured, in which case there is no watchdog to disarm.
         let _done_tx = done_tx;
         // Likewise ends the hang-up watcher, whose sender clone would otherwise hold the stream
         // open.
@@ -3186,18 +3256,19 @@ fn request_timeout(cfg: &Config) -> Option<Duration> {
 /// per panicking request. (`JoinHandle::abort` would work too, but the handler would then have to
 /// own and remember to abort a handle across two exit paths; a value whose destructor IS the signal
 /// cannot be forgotten.)
-fn arm_deadline(
-    d: Duration,
+fn arm_deadline_at(
+    at: tokio::time::Instant,
+    total: Duration,
     cancel: Arc<AtomicBool>,
     hit: Arc<AtomicBool>,
 ) -> tokio::sync::oneshot::Sender<()> {
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         tokio::select! {
-            _ = tokio::time::sleep(d) => {
+            _ = tokio::time::sleep_until(at) => {
                 hit.store(true, Ordering::Relaxed);
                 cancel.store(true, Ordering::Relaxed);
-                tracing::warn!(timeout_s = d.as_secs(), "request deadline hit — aborting generation");
+                tracing::warn!(timeout_s = total.as_secs(), "request deadline hit — aborting generation");
             }
             _ = done_rx => {}
         }
@@ -3205,10 +3276,19 @@ fn arm_deadline(
     done_tx
 }
 
+#[cfg(test)]
+fn arm_deadline(
+    d: Duration,
+    cancel: Arc<AtomicBool>,
+    hit: Arc<AtomicBool>,
+) -> tokio::sync::oneshot::Sender<()> {
+    arm_deadline_at(tokio::time::Instant::now() + d, d, cancel, hit)
+}
+
 /// Latch `cancel` the moment the streaming client hangs up, i.e. when the SSE receiver `tx` feeds
 /// is dropped — not at the next delta, which may be a whole prefill away.
 ///
-/// Same teardown shape as [`arm_deadline`]: the returned sender is the "generation finished"
+/// Same teardown shape as [`arm_deadline_at`]: the returned sender is the "generation finished"
 /// signal, moved into the blocking task and dropped there (also on unwind). The watcher holds a
 /// clone of `tx`, and the SSE stream only ends once every sender is gone, so it MUST end with the
 /// generation or a finished stream would never close.
@@ -3419,7 +3499,10 @@ fn dto_to_engine(dto: &ChatMessageDto) -> Result<ChatMessage, ParamError> {
     Ok(ChatMessage {
         role: dto.role.clone(),
         content: flatten_content(&dto.role, &dto.content)?,
-        tool_calls: dto.tool_calls.as_ref().and_then(parse_oai_tool_calls),
+        tool_calls: match dto.tool_calls.as_ref() {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => parse_oai_tool_calls(v)?,
+        },
         tool_call_id: dto.tool_call_id.clone(),
         name: dto.name.clone(),
     })
@@ -3427,30 +3510,52 @@ fn dto_to_engine(dto: &ChatMessageDto) -> Result<ChatMessage, ParamError> {
 
 /// Convert an inbound OpenAI `tool_calls` array (`[{function:{name, arguments}}]`, where `arguments`
 /// is a JSON STRING) into engine [`ToolCall`]s with `arguments` parsed to a `Value`. Returns `None`
-/// if the field isn't a non-empty array of valid calls.
-fn parse_oai_tool_calls(v: &serde_json::Value) -> Option<Vec<ToolCall>> {
-    let arr = v.as_array()?;
-    let calls: Vec<ToolCall> = arr
-        .iter()
-        .filter_map(|c| {
-            let f = c.get("function")?;
-            let name = f.get("name")?.as_str()?.to_owned();
-            let arguments = match f.get("arguments") {
-                Some(serde_json::Value::String(s)) => {
-                    serde_json::from_str(s).unwrap_or(serde_json::Value::String(s.clone()))
-                }
-                Some(other) => other.clone(),
-                None => serde_json::Value::Object(serde_json::Map::new()),
-            };
-            let id = c.get("id").and_then(|v| v.as_str()).map(str::to_owned);
-            Some(ToolCall {
-                name,
-                arguments,
-                id,
-            })
-        })
-        .collect();
-    (!calls.is_empty()).then_some(calls)
+/// for an empty array and a [`ParamError`] on `messages` when the field is not an array or an entry
+/// lacks a non-empty string `function.name` (so a malformed call is refused instead of silently
+/// dropped beside the `tool` message that answers it).
+fn parse_oai_tool_calls(v: &serde_json::Value) -> Result<Option<Vec<ToolCall>>, ParamError> {
+    let bad = |message: String| ParamError {
+        param: CHAT_INPUT,
+        message,
+    };
+    let arr = v
+        .as_array()
+        .ok_or_else(|| bad("message `tool_calls` must be an array".into()))?;
+    if arr.is_empty() {
+        return Ok(None);
+    }
+    let mut calls = Vec::with_capacity(arr.len());
+    for (i, c) in arr.iter().enumerate() {
+        let f = c.get("function").ok_or_else(|| {
+            bad(format!(
+                "tool_calls[{i}] has no non-empty string `function.name`"
+            ))
+        })?;
+        let name = f
+            .get("name")
+            .and_then(|n| n.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                bad(format!(
+                    "tool_calls[{i}] has no non-empty string `function.name`"
+                ))
+            })?
+            .to_owned();
+        let arguments = match f.get("arguments") {
+            Some(serde_json::Value::String(s)) => {
+                serde_json::from_str(s).unwrap_or(serde_json::Value::String(s.clone()))
+            }
+            Some(other) => other.clone(),
+            None => serde_json::Value::Object(serde_json::Map::new()),
+        };
+        let id = c.get("id").and_then(|v| v.as_str()).map(str::to_owned);
+        calls.push(ToolCall {
+            name,
+            arguments,
+            id,
+        });
+    }
+    Ok(Some(calls))
 }
 
 // ---------------------------------------------------------------------------
@@ -4340,6 +4445,10 @@ mod tests {
                 r#"{"model":"m","messages":[],"repeat_penalty":0}"#,
                 "repeat_penalty",
             ),
+            (
+                r#"{"model":"m","messages":[],"repeat_penalty":1e-40}"#,
+                "repeat_penalty",
+            ),
             (r#"{"model":"m","messages":[],"stop":[1,2]}"#, "stop"),
             (
                 r#"{"model":"m","messages":[],"stop":["a","b","c","d","e"]}"#,
@@ -4444,6 +4553,40 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["error"]["type"], "invalid_request_error");
         assert_eq!(v["error"]["param"], "temperature");
+    }
+
+    /// Subnormal positive `repeat_penalty` values whose reciprocal `1.0 / p` overflows to infinity
+    /// are rejected as `400` naming `repeat_penalty` (matching llama.cpp), while normal positive
+    /// values like `0.5` and `1.1` pass.
+    #[tokio::test]
+    async fn subnormal_repeat_penalty_is_rejected_and_normal_values_pass() {
+        let subnormal = f32::MIN_POSITIVE / 4.0;
+        assert!(subnormal > 0.0 && subnormal.is_finite() && !(1.0_f32 / subnormal).is_finite());
+        let mut r = req(r#"{"model":"m","messages":[]}"#);
+        r.repeat_penalty = Some(subnormal);
+        assert_eq!(
+            GenParams::from_request(&r).unwrap_err().param,
+            "repeat_penalty"
+        );
+
+        let g: Arc<dyn ChatGenerator> = Arc::new(EchoGen("alpha"));
+        for bad in ["1e-40", "1e-45"] {
+            let body = format!(
+                r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}}],"repeat_penalty":{bad}}}"#
+            );
+            let resp = post_chat(router_for(g.clone()), &body).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+            let v = body_json(resp).await;
+            assert_eq!(v["error"]["type"], "invalid_request_error", "{body}");
+            assert_eq!(v["error"]["param"], "repeat_penalty", "{body}");
+        }
+        for good in ["0.5", "1.1"] {
+            let body = format!(
+                r#"{{"model":"m","messages":[{{"role":"user","content":"hi"}}],"repeat_penalty":{good}}}"#
+            );
+            let resp = post_chat(router_for(g.clone()), &body).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{body}");
+        }
     }
 
     // --- StopMatcher: the token-boundary case -------------------------------
@@ -4667,6 +4810,68 @@ mod tests {
             {"role":"tool","tool_call_id":"a1","content":"x"}]}"#;
         let resp = post_chat(router_for(gen), body).await;
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// An empty `messages` array is refused with a `400` naming `messages` on both unary and
+    /// streaming requests, without breaking earlier sampling-parameter validation.
+    #[tokio::test]
+    async fn empty_messages_is_a_400_naming_messages() {
+        let g: Arc<dyn ChatGenerator> = Arc::new(EchoGen("alpha"));
+        for stream in [false, true] {
+            let body = format!(r#"{{"model":"m","stream":{stream},"messages":[]}}"#);
+            let resp = post_chat(router_for(g.clone()), &body).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{body}");
+            let v = body_json(resp).await;
+            assert_eq!(v["error"]["type"], "invalid_request_error", "{body}");
+            assert_eq!(v["error"]["param"], "messages", "{body}");
+        }
+        // Sampling validation runs first, so an invalid sampling parameter still reports itself.
+        let resp = post_chat(
+            router_for(g),
+            r#"{"model":"m","messages":[],"temperature":-1}"#,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(resp).await["error"]["param"], "temperature");
+    }
+
+    /// Malformed replayed `tool_calls` (missing `function.name` or non-array shape) are refused
+    /// with a `400` naming `messages` instead of silently dropping the call while keeping its
+    /// answering `tool` message. `null` and `[]` remain accepted as no tool calls.
+    #[tokio::test]
+    async fn malformed_replayed_tool_calls_are_a_400_naming_messages() {
+        for ok_tc in ["null", "[]"] {
+            let raw = format!(r#"{{"role":"assistant","content":null,"tool_calls":{ok_tc}}}"#);
+            let msg =
+                dto_to_engine(&serde_json::from_str::<ChatMessageDto>(&raw).unwrap()).unwrap();
+            assert!(msg.tool_calls.is_none(), "{raw}");
+        }
+
+        let g: Arc<dyn ChatGenerator> = Arc::new(EchoGen("alpha"));
+        for bad_tc in [
+            r#"[{"id":"a1","type":"function","function":{"arguments":"{}"}}]"#,
+            r#"[{"id":"a1","type":"function","function":{"name":"","arguments":"{}"}}]"#,
+            r#"[{"id":"a1","type":"function","function":{"name":42,"arguments":"{}"}}]"#,
+            r#"[{"id":"a1","type":"function"}]"#,
+            r#""not-an-array""#,
+        ] {
+            let dto_raw = format!(r#"{{"role":"assistant","content":null,"tool_calls":{bad_tc}}}"#);
+            let err = dto_to_engine(&serde_json::from_str::<ChatMessageDto>(&dto_raw).unwrap())
+                .unwrap_err();
+            assert_eq!(err.param, "messages", "{bad_tc}");
+
+            let body = format!(
+                r#"{{"model":"m","messages":[
+                    {{"role":"user","content":"list"}},
+                    {{"role":"assistant","content":null,"tool_calls":{bad_tc}}},
+                    {{"role":"tool","tool_call_id":"a1","content":"x"}}]}}"#
+            );
+            let resp = post_chat(router_for(g.clone()), &body).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad_tc}");
+            let v = body_json(resp).await;
+            assert_eq!(v["error"]["type"], "invalid_request_error", "{bad_tc}");
+            assert_eq!(v["error"]["param"], "messages", "{bad_tc}");
+        }
     }
 
     // --- make_id uniqueness (audit finding 4) ------------------------------
@@ -5074,6 +5279,9 @@ mod tests {
 
         cfg.serve.request_timeout_secs = 300;
         assert_eq!(request_timeout(&cfg), Some(Duration::from_secs(300)));
+
+        // An absurd duration that overflows `Instant::checked_add` must not panic; treat as unbounded.
+        assert!(RequestDeadline::arm(Duration::from_secs(u64::MAX)).is_none());
     }
 
     /// A generator that never stops on its own: it emits one delta and then polls `cancel` until
@@ -5129,7 +5337,7 @@ mod tests {
             cid: "cid".into(),
             model_id: "m".into(),
             created: 0,
-            deadline,
+            deadline: deadline.and_then(RequestDeadline::arm),
             keep_alive: None,
             stream,
             include_usage: false,
@@ -5282,6 +5490,169 @@ mod tests {
         let _done_tx = arm_deadline(Duration::from_millis(50), cancel.clone(), hit.clone());
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(cancel.load(Ordering::Relaxed) && hit.load(Ordering::Relaxed));
+    }
+
+    /// A request queued behind an occupied slot times out once `request_timeout_secs` expires
+    /// instead of waiting indefinitely, returning `504 Gateway Timeout`, folding a failure, and
+    /// leaving the `queued`/`active` gauges at zero — on both unary and streaming paths.
+    #[tokio::test]
+    async fn queued_request_times_out_while_waiting_for_a_slot() {
+        let entry = deadline_entry(Arc::new(EchoGen("alpha")));
+        let _held = entry.slots.clone().acquire_owned().await.unwrap();
+
+        for stream in [false, true] {
+            let stats: Arc<ServeStats> = Arc::default();
+            let ctx = ReqCtx {
+                stats: stats.clone(),
+                ..test_ctx(Some(Duration::from_millis(50)), stream)
+            };
+            let fut = async {
+                if stream {
+                    streaming(
+                        entry.clone(),
+                        None,
+                        user_msg(),
+                        None,
+                        None,
+                        GenParams::default(),
+                        ctx,
+                    )
+                    .await
+                } else {
+                    non_streaming(
+                        entry.clone(),
+                        None,
+                        user_msg(),
+                        None,
+                        None,
+                        GenParams::default(),
+                        ctx,
+                    )
+                    .await
+                }
+            };
+            let resp = tokio::time::timeout(Duration::from_secs(2), fut)
+                .await
+                .expect("queued request must time out instead of waiting forever");
+            assert_eq!(
+                resp.status(),
+                StatusCode::GATEWAY_TIMEOUT,
+                "stream={stream}"
+            );
+            let v = body_json(resp).await;
+            assert_eq!(v["error"]["type"], "server_error", "stream={stream}");
+            assert_eq!(stats.queued.load(Ordering::Relaxed), 0);
+            assert_eq!(stats.active.load(Ordering::Relaxed), 0);
+            let win = stats.drain(Duration::from_secs(1));
+            assert_eq!((win.completed, win.failed), (1, 1), "stream={stream}");
+        }
+    }
+
+    /// Waiting to prepare shares the same per-request deadline: a request stuck behind an occupied
+    /// preparation permit returns `504 Gateway Timeout` and folds a failure.
+    #[tokio::test]
+    async fn queued_request_times_out_while_waiting_to_prepare() {
+        let entry = deadline_entry(Arc::new(EchoGen("alpha")));
+        let _held = entry.prepares.clone().acquire_owned().await.unwrap();
+        let stats: Arc<ServeStats> = Arc::default();
+        let ctx = ReqCtx {
+            stats: stats.clone(),
+            ..test_ctx(Some(Duration::from_millis(50)), false)
+        };
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            prepare_bounded(&entry, &ctx, || 42usize),
+        )
+        .await
+        .expect("prepare wait must respect the deadline");
+        let resp = *res.unwrap_err();
+        assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
+        let win = stats.drain(Duration::from_secs(1));
+        assert_eq!((win.completed, win.failed), (1, 1));
+    }
+
+    /// Time spent queued for a slot counts against the generation deadline: holding the slot for
+    /// 350 ms of a 700 ms deadline leaves only ~350 ms for generation, never a fresh 700 ms.
+    #[tokio::test]
+    async fn queue_wait_counts_against_the_generation_deadline() {
+        struct TimedLoopGen(Arc<std::sync::Mutex<Option<Duration>>>);
+        impl ChatGenerator for TimedLoopGen {
+            fn status(&self) -> GeneratorStatus {
+                cpu_status()
+            }
+            fn vocab_size(&self) -> usize {
+                TEST_VOCAB
+            }
+            fn chat(
+                &self,
+                _: &[ChatMessage],
+                _: Option<&serde_json::Value>,
+                _: Option<&str>,
+                _: &GenParams,
+                cancel: &Arc<AtomicBool>,
+                on_delta: &mut dyn FnMut(Delta),
+            ) -> anyhow::Result<ChatOutcome> {
+                let start = Instant::now();
+                on_delta(Delta::Content("partial".into()));
+                while !cancel.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                *self.0.lock().unwrap() = Some(start.elapsed());
+                Ok(ChatOutcome {
+                    finish: Finish::Stop,
+                    prompt_tokens: 3,
+                    completion_tokens: 1,
+                    cached_tokens: 0,
+                })
+            }
+        }
+
+        for stream in [false, true] {
+            let gen_dur = Arc::new(std::sync::Mutex::new(None));
+            let entry = deadline_entry(Arc::new(TimedLoopGen(gen_dur.clone())));
+            let held = entry.slots.clone().acquire_owned().await.unwrap();
+            let releaser = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                drop(held);
+            });
+            let ctx = test_ctx(Some(Duration::from_millis(700)), stream);
+            let resp = if stream {
+                streaming(
+                    entry,
+                    None,
+                    user_msg(),
+                    None,
+                    None,
+                    GenParams::default(),
+                    ctx,
+                )
+                .await
+            } else {
+                non_streaming(
+                    entry,
+                    None,
+                    user_msg(),
+                    None,
+                    None,
+                    GenParams::default(),
+                    ctx,
+                )
+                .await
+            };
+            releaser.await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "stream={stream}");
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            assert!(
+                text.contains("\"finish_reason\":\"length\""),
+                "stream={stream}: {text}"
+            );
+            let ran_for = gen_dur.lock().unwrap().expect("generation ran");
+            assert!(
+                ran_for < Duration::from_millis(550),
+                "stream={stream}: generation ran for {ran_for:?}, expected queue wait to be deducted from 700 ms budget"
+            );
+        }
     }
 
     // --- finish-reason mapping: Err is an error frame, never `stop` (finding 1) ---

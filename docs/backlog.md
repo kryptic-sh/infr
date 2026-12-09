@@ -6909,9 +6909,8 @@ not fixed:
   element type), which is `swiglu_clamp`'s disabled state, so the whole model
   runs unclamped (llama.cpp throws on a wrong element type), and a non-numeric
   scalar `swiglu_clamp_shexp` silently falls back to the `_exp` values; and
-  `expert_weights_norm` becomes `false` when it is not a bool. The GGUF-level
-  case is B-GGUF-ALIGNMENT-WRONG-TYPE. The full list of sites and the fix design
-  are in B-META-WRONG-TYPE-SILENT.
+  `expert_weights_norm` becomes `false` when it is not a bool. The full list of
+  remaining sites and the fix design are in B-META-WRONG-TYPE-SILENT.
 - **LFM3's `head_count_kv` refuses a negative entry as `holds I64(-1)`**
   (`lfm3_layer_kinds`), where the other readers say "must be positive"; it is
   refused either way. Its zeros are layer markers, so "positive" would misstate
@@ -17948,186 +17947,16 @@ refused.
 `hf/config.rs`, `hf/tests.rs`, most of `hf/tokenizer.rs`, `hf/lfm3.rs` and
 `watch.rs`; `build.rs`, the example and the fixtures.
 
-### B-GGUF-RESERVE-AMPLIFIED — the up-front reservations scale with the file and can abort (2026-12-07)
+### B-GGUF-STRICT-KEYS-OPEN — open owner questions on strict GGUF keys and nested arrays (2026-12-09)
 
-`Gguf::map_and_parse` reserves `kv_count.min(r.remaining())` map entries and
-`tensor_count.min(r.remaining())` tensor-info tuples, and
-`read_meta_value_at_depth` reserves `count.min(self.remaining())` for an array.
-The clamp caps the count at the bytes left in the file, but each element costs
-far more than one byte in memory (a tensor-info tuple of a `String`, a
-`Vec<usize>`, a `u32` and a `u64`, a map entry, a `MetaValue`; tens of bytes
-each, not measured). So a real 1 GiB GGUF with its `tensor_count` field (bytes 8
-to 16) set to `u64::MAX` reserves tens of GiB before parsing anything. Under
-strict or heuristic overcommit, or on Windows, that allocation fails and the
-process aborts (Rust aborts on allocation failure, it does not return an error);
-under permissive overcommit it succeeds as untouched virtual memory and the
-parse then errors cleanly. The tests `huge_tensor_count_errors_gracefully` and
-`huge_kv_count_errors_gracefully` use a 24-byte file, where the clamp makes the
-reservation tiny. Fix: clamp the tensor and KV reservations to
-`remaining / minimum encoded size` (a tensor info is at least 24 bytes, a KV
-pair at least 13) or a small fixed cap, and the array reservation to a small
-fixed cap only (a `UINT8` element encodes in one byte, so the division does
-nothing there), and let `push` grow; test with a padded file large enough that
-today's reservation would exceed a set limit (the fix design below gives the
-test). Verified by reading the clamps and the tests; the element sizes are
-inferred.
+Follow-up questions left open from the GGUF parser hardening slice:
 
-**Fix design, one slice with B-GGUF-META-ARRAY-AMPLIFICATION,
-B-GGUF-DUPLICATE-KV and B-GGUF-ALIGNMENT-WRONG-TYPE (2026-12-07, read only, not
-built).** All in `crates/infr-gguf/src/lib.rs`, following llama.cpp's
-`gguf_init_from_reader` in `ggml/src/gguf.cpp` (there is no
-`gguf_init_from_file_impl` in the current checkout) where it refuses.
-
-1. **Reservations:** one fixed cap, `RESERVE_CAP = 1024`, at all three
-   `with_capacity` sites (KV map, tensor list, arrays); `push` grows past it.
-   Real headers have about a thousand to a few thousand tensors and tens of
-   keys, so they fit or nearly fit, and the worst-case reservations are about
-   114 KiB for the KV map (1024 entries round to 2048 buckets), 64 KiB for the
-   tensor list and 32 KiB for an array (computed from the layouts, not
-   measured). A division by minimum encoded size adds nothing once the cap
-   exists. Tensor and KV counts are not otherwise refused up front; they still
-   fail at end of file. gguf.cpp reads both as `int64_t` and refuses a negative
-   one, so a count above `i64::MAX` (such as `u64::MAX`) is refused there at
-   once; add that cheap parity check too. Rewrite `Reader::remaining`'s doc,
-   whose "each element needs at least 1 byte" bounds the count, not the bytes.
-2. **Array checks, in gguf.cpp's order,** at the array header, before any
-   reservation: a `min_encoded_size(vtype)` (1 to 8 bytes, 8 for a string's
-   length, 12 for a nested array header) that also refuses an unknown element
-   type there; refuse `count` above the element budget (gguf.cpp's
-   `GGUF_MAX_ARRAY_ELEMENTS` check); refuse `count * min_size` beyond the bytes
-   left, with `checked_mul`, compared in `u64` (gguf.cpp's `nbytes_remain`
-   check).
-3. **Element budget, per file:** `MAX_META_ARRAY_ELEMENTS = 16 Mi`, held in a
-   new `Reader` field and decremented by each array header, so the one constant
-   bounds the whole file and each array. A per-array cap alone, even llama.cpp's
-   1 Gi, bounds nothing, since a file can carry many arrays. Real files hold
-   well under a million elements: counted from the cached GGUFs on 2026-12-07,
-   gemma-3-1b holds 786,432, Qwen3 455,259 and Bonsai-2.5-27B (Qwen3.5
-   vocabulary) 773,308, including a 28,672-entry `prism.hadamard.sign_values`
-   that grows with model width (Llama 3 and Kimi K2 not counted). So 16 Mi
-   leaves wide headroom and bounds `MetaValue` slots to about 512 MiB per shard,
-   plus string bytes no larger than the file's. The budget is per shard, and
-   `open_split` holds every shard's parts at once, so a split set's bound is the
-   shard count times that; Decided 2026-12-07 (orchestrator): keep it per shard;
-   the amplification is per file parsed, each shard is bounded on its own, and a
-   set's total is bounded by the shard count times the budget. Compact numeric
-   arrays are not in this slice: `MetaValue` is public and used across the
-   workspace (the config, tokenizer, hadamard and `hf/` readers), the saving on
-   real files is about 15 MB per load, and the budget already bounds an
-   attacker.
-4. **Duplicate keys:** checked right after the key is read, before its type and
-   value, as gguf.cpp does: "duplicate metadata key '{key}' (KV pair {i})".
-5. **Alignment, at parse time while the type tag is known:** `general.alignment`
-   must be `UINT32`, as gguf.cpp refuses anything else ("key '...' must be of
-   type UINT32 but is ..."); a small `gguf_type_name` gives the name. That is
-   exact parity in one line; an after-parse check cannot tell `UINT32` from
-   `UINT64` or a positive `INT32`, since the parser folds integer widths. The
-   power-of-two and `MAX_ALIGNMENT` checks stay; reword `MAX_ALIGNMENT`'s doc,
-   and the comment in `map_and_parse` about `1 << 62` overflowing, whose reason
-   no longer applies to a `u32`.
-
-- **Unit tests that fail without it** (the byte builders in `lib.rs`'s tests):
-  `a_duplicate_metadata_key_is_refused` (two `general.architecture` pairs; loads
-  today); `a_non_uint32_alignment_is_refused` (`FLOAT32 64.0`, silently 32
-  today, and `UINT64 32`, accepted today);
-  `an_array_over_the_element_cap_is_refused` and
-  `an_array_longer_than_the_file_is_refused_before_reading` (today both end in
-  "unexpected EOF", so a message assertion fails);
-  `the_array_budget_spans_the_whole_file` (a `Reader` with a budget of 5 over
-  two 3-element arrays). `oversized_alignment_errors` writes a `UINT64`
-  alignment and would now fail on its type: rewrite it with `UINT32 1 << 31` (a
-  power of two above `MAX_ALIGNMENT`), with its doc and its assertion on the
-  `1 << 62` value changed to match.
-- **Reservation test:** a new integration test file
-  `crates/infr-gguf/tests/parse_reservations.rs`, its own binary, with a
-  counting `#[global_allocator]` that always forwards to `System` and records
-  the largest single request while armed (it must never refuse: a null return
-  aborts instead of failing an assertion), in one `#[test]` (a binary's tests
-  share a process). Files are built before arming: a temp file, its header
-  bytes, an explicitly bad first element, then `set_len(4 MiB)`. The bad element
-  matters: zero-filled bytes parse as valid elements (an empty-named tensor, an
-  empty string), so without it the fixed parse would read hundreds of thousands
-  of them and grow past the assertion's bound. Three cases, each failing on that
-  first element so the parse touches one page: a huge tensor count followed by a
-  tensor name of length `u64::MAX` (today about 256 MiB reserved), a huge KV
-  count followed by a key of length `u64::MAX` (today about 456 MiB), and one
-  string array sized to pass the new byte check whose first string has length
-  `u64::MAX` (today about 16 MiB); the reservation sizes are computed from the
-  layouts, not measured. The huge counts must stay at or below `i64::MAX`, or
-  the new parity check refuses them before any reservation. Assert an error and
-  a peak under 1 MiB; as a check on the harness, a 2 MiB `Vec` made while armed
-  must register. 4 MiB rather than a real-sized file: the defect scales with
-  size, so 4 MiB fails the assertion on the same lines, while a 1 GiB file would
-  reserve about 64 GiB before the fix (an abort, not a failure, on Windows or
-  strict overcommit), `map_file`'s `WillNeed` advice could fill the page cache,
-  and NTFS reserves real clusters for `set_len` without the sparse flag. The
-  existing huge-count tests stay.
-- **Files:** `lib.rs` (the constants, `Reader`, `read_meta_value_at_depth`,
-  `map_and_parse`, the `remaining` and `MAX_ALIGNMENT` docs), the new test file
-  (no new dependencies), this section's entries. `CHANGELOG.md` `Fixed` (or
-  `Security`, the owner's call): a GGUF with a repeated metadata key or a
-  `general.alignment` that is not UINT32 is refused, as llama.cpp refuses them;
-  metadata arrays over the element budget are refused; header counts no longer
-  size reservations. No public API changes.
-- **Owner's calls:** the 16 Mi budget, confirmed against real element totals
-  (Gemma 3/4, Llama 3, Kimi K2) before landing, since it is the one way infr
-  would refuse a file llama.cpp loads (none known); refusing arrays of arrays,
-  empty keys and keys with a NUL, as gguf.cpp does (a separate bullet;
-  `MAX_META_DEPTH`'s doc claims nested arrays exist in the wild, but llama.cpp
-  cannot load them); a wrong-typed `split.count` sends `Gguf::open` down the
-  single-file path where llama.cpp throws (fold into step 5 as a reserved-key
-  check, or list separately).
-
-### B-GGUF-META-ARRAY-AMPLIFICATION — a large metadata array costs many times its size (2026-12-07)
-
-`read_meta_value_at_depth` turns every array element into its own `MetaValue`,
-with no cap on elements. llama.cpp stores arrays as raw bytes and refuses more
-than `GGUF_MAX_ARRAY_ELEMENTS` (1 Gi). A file holding a `UINT8` array of 2 Gi
-real bytes (an ordinary model size) parses into a heap many times that, and the
-process is OOM-killed. Real files carry vocabularies of a few hundred thousand
-entries, so a cap well above that and a compact store for numeric arrays both
-fit. The same array also triggers B-GGUF-RESERVE-AMPLIFIED's reservation, so the
-process may abort before it is OOM-killed. Verified by reading the path and
-llama.cpp's cap (which also requires the bytes to be present); the `MetaValue`
-size is inferred.
-
-**Fix design (2026-12-07):** one slice with the other GGUF reader findings; see
-B-GGUF-RESERVE-AMPLIFIED.
-
-### B-GGUF-DUPLICATE-KV — a repeated metadata key is accepted, the last one winning (2026-12-07)
-
-`map_and_parse` inserts each key into a `HashMap` without checking it was
-already there; llama.cpp refuses a duplicate key ("duplicate key"), and
-`assemble` already refuses a duplicate tensor name. A file with two
-`general.architecture` entries, or two `general.alignment` entries, loads in
-infr under the last value while llama.cpp refuses it, and a duplicate can hide a
-wrong-typed value (B-GGUF-ALIGNMENT-WRONG-TYPE). Fix: refuse on insert, with a
-test. Verified by reading; there is no duplicate-key check or test in the crate.
-
-**Fix design (2026-12-07):** one slice with the other GGUF reader findings; see
-B-GGUF-RESERVE-AMPLIFIED.
-
-### B-GGUF-ALIGNMENT-WRONG-TYPE — a non-integer `general.alignment` silently becomes the default (2026-12-07)
-
-`map_and_parse` reads `general.alignment` with `Metadata::u64`, whose `as_u64`
-returns `None` for a float, string, bool or negative value, so the alignment
-falls back to `DEFAULT_ALIGNMENT` (32). llama.cpp refuses anything but a
-`UINT32`. A file declaring `general.alignment` as `FLOAT32 64.0`, whose header
-ends at a byte that rounds differently at 32 and 64 and whose tensors are
-multiples of 64 bytes, has its data region placed 32 bytes early: every offset
-still passes `check_tensor_layout` (64-padded sizes are 32-padded too) and every
-tensor ends inside the file, so every weight is read shifted, with no error.
-Fix: refuse a present key that is not a non-negative integer, with a test with
-exactly that file. That is looser than llama.cpp, which accepts only `UINT32`:
-the parser folds every unsigned type into `MetaValue::U64` and every signed one
-into `I64`, so matching llama.cpp exactly needs the check at parse time, while
-the type tag is still known. (`Metadata::u64` and `as_u64` live in
-`infr-core/src/loader.rs`.) Verified by reading; the worked offsets are
-constructed, not run. The `infr-llama` sites of the same kind are in the "Other
-model dimensions still fall back silently" bullet.
-
-**Fix design (2026-12-07):** one slice with the other GGUF reader findings; see
-B-GGUF-RESERVE-AMPLIFIED.
+- **Refusing arrays of arrays, empty keys, and keys containing a NUL byte**, as
+  `gguf.cpp` does (`MAX_META_DEPTH`'s doc claims nested arrays exist in the
+  wild, though llama.cpp cannot load them).
+- **Wrong-typed `split.count`**: a non-integer `split.count` currently sends
+  `Gguf::open` down the single-file path where llama.cpp throws; decide whether
+  to enforce the expected integer type on `split.*` keys at parse or open time.
 
 ### B-META-WRONG-TYPE-SILENT — wrong-typed model metadata falls back to defaults (2026-12-07)
 
@@ -18249,20 +18078,6 @@ same lines.
 Verified by reading each listed site (the reviewer re-checked most of them); the
 claim that no other site is missed rests on a grep, and the `eb_*` types are
 unchecked.
-
-### B-GGUF-SMALL-NITS — dims and an unnamed type error (2026-12-07)
-
-- **Dims at or above 2^63 are accepted beside a zero dim.** Dims are read as
-  `u64`, and only a product that overflows is refused; a zero dim makes the
-  product 0, so a tensor shaped `[0, 2^63 + 5]` loads with zero bytes and a dim
-  llama.cpp would refuse as negative. Whether a consumer in `infr-llama` sizes
-  anything from such a dim before comparing shapes was not checked.
-- **An unsupported ggml type is reported without its tensor:**
-  `ggml_type_to_dtype` returns `Unsupported("ggml type 43")` (upstream's newer
-  ids, or I8/I16/I64/F64/Q8_1/Q8_K), with no tensor name, unlike every other
-  per-tensor error. A clear refusal, just unnamed.
-
-Verified by reading both sites.
 
 ## Sampling review 2026-12-07
 

@@ -41,14 +41,30 @@ const DEFAULT_ALIGNMENT: usize = 32; // GGUF_DEFAULT_ALIGNMENT
 
 /// Upper bound on `general.alignment`.
 ///
-/// The lower bound (positive, power of two) is not enough on its own: `1 << 62` satisfies
-/// both and then makes `r.pos.div_ceil(alignment) * alignment` overflow — a panic in a debug
-/// build, a wrapped-to-garbage `data_region_start` in a release one, which silently reads
-/// every tensor from the wrong file offset. 16 MiB is arbitrary-but-justified: the spec's
-/// default (and every real producer) uses 32, GPU/page-level constraints top out in the
-/// kilobytes, so this is ~19 binary orders of magnitude of headroom over anything legitimate,
-/// while keeping `div_ceil(a) * a` far below `usize::MAX` for any in-file cursor position.
+/// `general.alignment` is a `UINT32`, so values up to `1 << 31` (2 GiB) satisfy the positive
+/// power-of-two check while still making `r.pos.div_ceil(alignment) * alignment` overflow on
+/// 32-bit targets or push `data_region_start` gigabytes past the header. 16 MiB leaves ~19
+/// binary orders of magnitude of headroom over the spec default (32) and any page/GPU alignment
+/// constraint, while keeping `div_ceil(a) * a` safely bounded for any in-file cursor position.
 const MAX_ALIGNMENT: usize = 16 << 20;
+
+/// Cap on up-front `with_capacity` reservations driven by header counts (KV pairs, tensor info
+/// entries, metadata arrays).
+///
+/// Decoded Rust entries (`MetaValue`, map buckets, tensor-info tuples) are tens of bytes each,
+/// whereas an encoded entry can be as small as one byte, so clamping a reservation only by the
+/// file's remaining byte length still lets a crafted count on a real-sized file request tens of
+/// GiB before parsing anything and abort on OOM. Real headers hold at most a few thousand entries
+/// and grow via `push`/`insert` past this cap.
+const RESERVE_CAP: usize = 1024;
+
+/// Per-file element budget across all metadata arrays in one GGUF shard (16 Mi elements).
+///
+/// Each metadata array element is stored as a [`MetaValue`], so an array of 1-byte `UINT8`
+/// entries expands many times on the heap. Decremented at every array header on [`Reader`] so a
+/// file cannot bypass the cap by splitting elements across many arrays, while leaving wide
+/// headroom over real vocabularies and sign tables (typically under 1 Mi elements total).
+const MAX_META_ARRAY_ELEMENTS: u64 = 16 << 20;
 
 /// Maximum number of dimensions a GGUF tensor may declare — ggml's `GGML_MAX_DIMS`.
 ///
@@ -236,19 +252,57 @@ impl TensorBytes {
 
 // ─── byte-cursor ──────────────────────────────────────────────────────────────
 
+/// Human-readable GGUF metadata value type name for diagnostics.
+fn gguf_type_name(vtype: u32) -> &'static str {
+    match vtype {
+        0 => "UINT8",
+        1 => "INT8",
+        2 => "UINT16",
+        3 => "INT16",
+        4 => "UINT32",
+        5 => "INT32",
+        6 => "FLOAT32",
+        7 => "BOOL",
+        8 => "STRING",
+        9 => "ARRAY",
+        10 => "UINT64",
+        11 => "INT64",
+        12 => "FLOAT64",
+        _ => "UNKNOWN",
+    }
+}
+
+/// Minimum encoded byte size of one GGUF metadata value of type `vtype`, refusing unknown tags.
+fn min_encoded_size(vtype: u32) -> Result<u64> {
+    match vtype {
+        0 | 1 | 7 => Ok(1),   // UINT8, INT8, BOOL
+        2 | 3 => Ok(2),       // UINT16, INT16
+        4..=6 => Ok(4),       // UINT32, INT32, FLOAT32
+        8 | 10..=12 => Ok(8), // STRING (u64 len), UINT64, INT64, FLOAT64
+        9 => Ok(12),          // ARRAY (u32 elem_type + u64 count)
+        _ => Err(Error::Loader(format!("GGUF: unknown value type {vtype}"))),
+    }
+}
+
 struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
+    remaining_array_elements: u64,
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Reader<'a> {
     fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
+        Self {
+            buf,
+            pos: 0,
+            remaining_array_elements: MAX_META_ARRAY_ELEMENTS,
+        }
     }
 
-    /// Bytes left to read from the current cursor. Used to clamp attacker-controlled
-    /// `with_capacity` reservations to a sane upper bound (each element needs ≥1 byte).
+    /// Bytes left to read from the current cursor. Bounds how many encoded elements can still fit
+    /// in the file (not a safe `with_capacity` size on its own, since decoded entries are much
+    /// larger than their encoded bytes; see [`RESERVE_CAP`]).
     fn remaining(&self) -> usize {
         self.buf.len() - self.pos
     }
@@ -385,10 +439,36 @@ impl<'a> Reader<'a> {
                     )));
                 }
                 let elem_type = self.read_u32()?;
-                let count = self.read_u64()? as usize;
-                // Clamp the reservation: an attacker-controlled `count` on a tiny file
-                // must not trigger a multi-GB `with_capacity` abort before we read.
-                let mut arr = Vec::with_capacity(count.min(self.remaining()));
+                let count = self.read_u64()?;
+                let min_size = min_encoded_size(elem_type)?;
+                if count > self.remaining_array_elements {
+                    return Err(Error::Loader(format!(
+                        "GGUF: metadata array of {count} elements exceeds remaining per-file \
+                         element budget of {} (cap {MAX_META_ARRAY_ELEMENTS}) at offset {}",
+                        self.remaining_array_elements, self.pos
+                    )));
+                }
+                let remaining = self.remaining() as u64;
+                let min_bytes = count.checked_mul(min_size).ok_or_else(|| {
+                    Error::Loader(format!(
+                        "GGUF: metadata array of {count} {} elements overflows byte size at \
+                         offset {}",
+                        gguf_type_name(elem_type),
+                        self.pos
+                    ))
+                })?;
+                if min_bytes > remaining {
+                    return Err(Error::Loader(format!(
+                        "GGUF: metadata array of {count} {} elements requires at least \
+                         {min_bytes} bytes, exceeding {remaining} remaining bytes at offset {}",
+                        gguf_type_name(elem_type),
+                        self.pos
+                    )));
+                }
+                self.remaining_array_elements -= count;
+                // Fixed reservation cap: decoded `MetaValue` slots are far larger than encoded
+                // bytes, so `Vec::push` grows past `RESERVE_CAP` as elements are actually read.
+                let mut arr = Vec::with_capacity(count.min(RESERVE_CAP as u64) as usize);
                 for _ in 0..count {
                     arr.push(self.read_meta_value_at_depth(elem_type, depth + 1)?);
                 }
@@ -405,7 +485,7 @@ impl<'a> Reader<'a> {
 // ─── ggml_type → DType + block sizing ────────────────────────────────────────
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn ggml_type_to_dtype(t: u32) -> Result<DType> {
+fn ggml_type_to_dtype(name: &str, t: u32) -> Result<DType> {
     match t {
         0 => Ok(DType::F32),
         1 => Ok(DType::F16),
@@ -444,7 +524,9 @@ fn ggml_type_to_dtype(t: u32) -> Result<DType> {
         143 => Ok(DType::Ptq1_0), // Prism ML GGML_TYPE_PTQ1_0: 128 elems, 28 bytes/block
         144 => Ok(DType::Pq1_0),  // Prism ML GGML_TYPE_PQ1_0: 64 elems, 10 bytes/block
         36 => Ok(DType::I2S), // GGML_TYPE_I2_S (microsoft/BitNet): ternary 2bpw + per-tensor f32 scale
-        _ => Err(Error::Unsupported(format!("ggml type {t}"))),
+        _ => Err(Error::Unsupported(format!(
+            "GGUF: tensor '{name}' uses ggml type {t}"
+        ))),
     }
 }
 
@@ -1073,17 +1155,39 @@ impl Gguf {
                 )));
             }
 
-            let tensor_count = r.read_u64()? as usize;
-            let kv_count = r.read_u64()? as usize;
+            let tensor_count = r.read_u64()?;
+            if tensor_count > i64::MAX as u64 {
+                return Err(Error::Loader(format!(
+                    "GGUF: negative or oversized tensor_count {tensor_count} (exceeds i64::MAX)"
+                )));
+            }
+            let kv_count = r.read_u64()?;
+            if kv_count > i64::MAX as u64 {
+                return Err(Error::Loader(format!(
+                    "GGUF: negative or oversized kv_count {kv_count} (exceeds i64::MAX)"
+                )));
+            }
 
             // ── metadata KV pairs ─────────────────────────────────────────────
-            // Clamp the reservation to the bytes actually left in the file so a bogus
-            // `kv_count` can't force a huge allocation before the parse fails on EOF.
+            // Cap the up-front reservation so a bogus `kv_count` on a large file cannot force a
+            // huge allocation before parsing fails.
             let mut kv: HashMap<String, MetaValue> =
-                HashMap::with_capacity(kv_count.min(r.remaining()));
-            for _ in 0..kv_count {
+                HashMap::with_capacity(kv_count.min(RESERVE_CAP as u64) as usize);
+            for i in 0..kv_count {
                 let key = r.read_gguf_str()?;
+                if kv.contains_key(&key) {
+                    return Err(Error::Loader(format!(
+                        "GGUF: duplicate metadata key '{key}' (KV pair {i})"
+                    )));
+                }
                 let vtype = r.read_u32()?;
+                if key == "general.alignment" && vtype != 4 {
+                    return Err(Error::Loader(format!(
+                        "GGUF: key 'general.alignment' must be of type UINT32, got {} \
+                         (type {vtype})",
+                        gguf_type_name(vtype)
+                    )));
+                }
                 let val = r.read_meta_value(vtype)?;
                 kv.insert(key, val);
             }
@@ -1101,12 +1205,11 @@ impl Gguf {
                     "GGUF: invalid general.alignment {alignment} (must be a positive power of two)"
                 )));
             }
-            // …and bound it from ABOVE too. A power-of-two check alone still admits values like
-            // `1 << 62`, and `pos.div_ceil(alignment) * alignment` then overflows the multiply —
-            // a panic in debug, a silently wrapped (tiny or zero) `data_region_start` in release,
-            // which points every tensor at the wrong bytes. Real GGUF files use 32; the cap is set
-            // several orders of magnitude above that so no plausible producer is rejected, while
-            // still leaving `div_ceil * alignment` unable to come near `usize::MAX`.
+            // …and bound it from ABOVE too. Even as a `UINT32`, a power of two like `1 << 31`
+            // (2 GiB) passes the lower-bound checks while overflowing `div_ceil * alignment` on
+            // 32-bit targets or pushing `data_region_start` gigabytes past the header. Real GGUF
+            // files use 32; the cap leaves orders of magnitude of headroom over any plausible
+            // producer while keeping the rounded offset safely bounded.
             if alignment > MAX_ALIGNMENT {
                 return Err(Error::Loader(format!(
                     "GGUF: invalid general.alignment {alignment} (exceeds the {MAX_ALIGNMENT}-byte cap)"
@@ -1118,7 +1221,7 @@ impl Gguf {
             // convert after parsing so errors are reported before we consume the
             // remaining header bytes.
             let mut raw: Vec<(String, Vec<usize>, u32, u64)> =
-                Vec::with_capacity(tensor_count.min(r.remaining()));
+                Vec::with_capacity(tensor_count.min(RESERVE_CAP as u64) as usize);
             for _ in 0..tensor_count {
                 let name = r.read_gguf_str()?;
                 let n_dims = r.read_u32()? as usize;
@@ -1128,8 +1231,19 @@ impl Gguf {
                     )));
                 }
                 let mut shape = Vec::with_capacity(n_dims.min(r.remaining()));
-                for _ in 0..n_dims {
-                    shape.push(r.read_u64()? as usize);
+                for dim_idx in 0..n_dims {
+                    let d = r.read_u64()?;
+                    if d > i64::MAX as u64 {
+                        return Err(Error::Loader(format!(
+                            "GGUF: tensor '{name}' dim[{dim_idx}] = {d} exceeds i64::MAX"
+                        )));
+                    }
+                    let d = usize::try_from(d).map_err(|_| {
+                        Error::Loader(format!(
+                            "GGUF: tensor '{name}' dim[{dim_idx}] = {d} overflows usize"
+                        ))
+                    })?;
+                    shape.push(d);
                 }
                 let ggml_type = r.read_u32()?;
                 let offset = r.read_u64()?;
@@ -1142,7 +1256,7 @@ impl Gguf {
             // ── convert raw tensor entries to TensorInfo ─────────────────────
             let mut tensors: Vec<TensorInfo> = Vec::with_capacity(raw.len());
             for (name, shape, ggml_type, offset) in raw {
-                let dtype = ggml_type_to_dtype(ggml_type)?;
+                let dtype = ggml_type_to_dtype(&name, ggml_type)?;
                 // GGUF places every tensor on an `alignment` boundary, and llama.cpp refuses a file
                 // that does not. That is all this guarantees: `general.alignment` may be any power
                 // of two, 1 and 2 included, so a reader still cannot assume a tensor's bytes are
@@ -1683,10 +1797,9 @@ mod tests {
         );
     }
 
-    /// An absurdly LARGE alignment is a power of two and so passes the lower-bound checks,
-    /// but `pos.div_ceil(alignment) * alignment` then overflows: a panic in debug, a wrapped
-    /// `data_region_start` (every tensor read from the wrong offset) in release. It must be
-    /// rejected with an `Error::Loader` naming the value and the cap.
+    /// A `UINT32` power-of-two alignment above `MAX_ALIGNMENT` (such as `1 << 31`, 2 GiB) passes
+    /// the type and lower-bound checks, and must be rejected with an `Error::Loader` naming the
+    /// value and the cap.
     #[test]
     fn oversized_alignment_errors() {
         let mut b: Vec<u8> = Vec::new();
@@ -1695,15 +1808,170 @@ mod tests {
         push_u64(&mut b, 0);
         push_u64(&mut b, 1);
         push_gguf_str(&mut b, "general.alignment");
-        push_u32(&mut b, 10); // GGUF_TYPE_UINT64
-        push_u64(&mut b, 1u64 << 62); // power of two, but nonsense
+        push_u32(&mut b, 4); // GGUF_TYPE_UINT32
+        push_u32(&mut b, 1u32 << 31); // power of two, above MAX_ALIGNMENT
         let tmp = write_temp_gguf(&b);
         let err = Gguf::open(tmp.path()).map(|_| ());
         let Err(Error::Loader(msg)) = err else {
             panic!("oversized alignment should be Error::Loader, got {err:?}");
         };
-        assert!(msg.contains(&(1u64 << 62).to_string()), "{msg}");
+        assert!(msg.contains(&(1u32 << 31).to_string()), "{msg}");
         assert!(msg.contains(&MAX_ALIGNMENT.to_string()), "{msg}");
+    }
+
+    /// Duplicate metadata keys are malformed input (llama.cpp refuses them); `open` must refuse
+    /// the repeated key instead of silently letting the last entry win.
+    #[test]
+    fn a_duplicate_metadata_key_is_refused() {
+        let mut b: Vec<u8> = Vec::new();
+        push_u32(&mut b, GGUF_MAGIC);
+        push_u32(&mut b, 3);
+        push_u64(&mut b, 0); // tensor_count
+        push_u64(&mut b, 2); // kv_count
+        push_gguf_str(&mut b, "general.architecture");
+        push_u32(&mut b, 8); // STRING
+        push_gguf_str(&mut b, "llama");
+        push_gguf_str(&mut b, "general.architecture");
+        push_u32(&mut b, 8); // STRING
+        push_gguf_str(&mut b, "qwen2");
+        let msg = open_error(&b);
+        assert!(
+            msg.contains("duplicate")
+                && msg.contains("general.architecture")
+                && msg.contains("KV pair 1"),
+            "{msg}"
+        );
+    }
+
+    /// `general.alignment` must have GGUF type `UINT32`: a float previously fell back silently to
+    /// `DEFAULT_ALIGNMENT`, and a `UINT64` was accepted after integer-width folding.
+    #[test]
+    fn a_non_uint32_alignment_is_refused() {
+        // FLOAT32 64.0
+        let mut b: Vec<u8> = Vec::new();
+        push_u32(&mut b, GGUF_MAGIC);
+        push_u32(&mut b, 3);
+        push_u64(&mut b, 0);
+        push_u64(&mut b, 1);
+        push_gguf_str(&mut b, "general.alignment");
+        push_u32(&mut b, 6); // FLOAT32
+        b.extend_from_slice(&64.0f32.to_le_bytes());
+        let msg = open_error(&b);
+        assert!(
+            msg.contains("general.alignment") && msg.contains("UINT32") && msg.contains("FLOAT32"),
+            "{msg}"
+        );
+
+        // UINT64 32
+        let mut b: Vec<u8> = Vec::new();
+        push_u32(&mut b, GGUF_MAGIC);
+        push_u32(&mut b, 3);
+        push_u64(&mut b, 0);
+        push_u64(&mut b, 1);
+        push_gguf_str(&mut b, "general.alignment");
+        push_u32(&mut b, 10); // UINT64
+        push_u64(&mut b, 32);
+        let msg = open_error(&b);
+        assert!(
+            msg.contains("general.alignment") && msg.contains("UINT32") && msg.contains("UINT64"),
+            "{msg}"
+        );
+    }
+
+    /// A metadata array declaring more elements than `MAX_META_ARRAY_ELEMENTS` is refused on the
+    /// element budget at the array header rather than reading until EOF.
+    #[test]
+    fn an_array_over_the_element_cap_is_refused() {
+        let mut b: Vec<u8> = Vec::new();
+        push_u32(&mut b, GGUF_MAGIC);
+        push_u32(&mut b, 3);
+        push_u64(&mut b, 0);
+        push_u64(&mut b, 1);
+        push_gguf_str(&mut b, "big");
+        push_u32(&mut b, 9); // ARRAY
+        push_u32(&mut b, 0); // UINT8
+        push_u64(&mut b, MAX_META_ARRAY_ELEMENTS + 1);
+        let msg = open_error(&b);
+        assert!(
+            msg.contains("budget")
+                && msg.contains(&MAX_META_ARRAY_ELEMENTS.to_string())
+                && !msg.contains("EOF"),
+            "{msg}"
+        );
+    }
+
+    /// A metadata array whose minimum encoded byte length exceeds the bytes left in the file is
+    /// refused at the array header before reading any elements.
+    #[test]
+    fn an_array_longer_than_the_file_is_refused_before_reading() {
+        let mut b: Vec<u8> = Vec::new();
+        push_u32(&mut b, GGUF_MAGIC);
+        push_u32(&mut b, 3);
+        push_u64(&mut b, 0);
+        push_u64(&mut b, 1);
+        push_gguf_str(&mut b, "short");
+        push_u32(&mut b, 9); // ARRAY
+        push_u32(&mut b, 4); // UINT32 (4 bytes each)
+        push_u64(&mut b, 10); // needs >= 40 bytes
+        push_u32(&mut b, 1); // only 12 bytes follow
+        push_u32(&mut b, 2);
+        push_u32(&mut b, 3);
+        let msg = open_error(&b);
+        assert!(
+            msg.contains("requires at least 40 bytes")
+                && msg.contains("12 remaining bytes")
+                && !msg.contains("EOF"),
+            "{msg}"
+        );
+    }
+
+    /// The metadata array element budget is shared across every array in the file so splitting
+    /// elements across multiple arrays cannot bypass the cap.
+    #[test]
+    fn the_array_budget_spans_the_whole_file() {
+        let mut b: Vec<u8> = Vec::new();
+        for _ in 0..2 {
+            push_u32(&mut b, 0); // elem_type = UINT8
+            push_u64(&mut b, 3); // count = 3
+            b.extend_from_slice(&[1, 2, 3]);
+        }
+        let mut r = Reader::new(&b);
+        r.remaining_array_elements = 5;
+        let first = r
+            .read_meta_value(9)
+            .expect("first 3-element array fits in 5");
+        assert!(matches!(first, MetaValue::Arr(v) if v.len() == 3));
+        assert_eq!(r.remaining_array_elements, 2);
+        let err = r.read_meta_value(9);
+        let Err(Error::Loader(msg)) = err else {
+            panic!("second 3-element array should exceed remaining budget of 2, got {err:?}");
+        };
+        assert!(msg.contains("budget of 2") && !msg.contains("EOF"), "{msg}");
+    }
+
+    /// A dimension above `i64::MAX` is negative in ggml's signed `int64_t` shape and must be
+    /// refused even when paired with a zero dimension that zeroes the element product.
+    #[test]
+    fn a_dim_above_i64_max_with_zero_dim_is_refused() {
+        let bad_dim = (i64::MAX as u64) + 5;
+        let b = build_with_tensors(&[("z", &[0, bad_dim], GGML_F32, 0)], 0);
+        let msg = open_error(&b);
+        assert!(msg.contains("'z'") && msg.contains("i64::MAX"), "{msg}");
+    }
+
+    /// An unsupported ggml tensor type error names the tensor carrying it alongside the type id.
+    #[test]
+    fn an_unsupported_ggml_type_error_names_the_tensor() {
+        let b = build_with_tensors(&[("blk.0.mystery.weight", &[4], 43, 0)], 16);
+        let tmp = write_temp_gguf(&b);
+        let err = Gguf::open(tmp.path()).map(|_| ());
+        let Err(Error::Unsupported(msg)) = err else {
+            panic!("unsupported ggml type should be Error::Unsupported, got {err:?}");
+        };
+        assert!(
+            msg.contains("blk.0.mystery.weight") && msg.contains("43"),
+            "{msg}"
+        );
     }
 
     /// `n_dims` is an unbounded `u32` on disk but ggml caps a tensor at `GGML_MAX_DIMS` = 4.
@@ -2069,8 +2337,8 @@ mod tests {
         );
     }
 
-    /// A huge `tensor_count` on a tiny file must error gracefully — no multi-GB
-    /// `with_capacity` reservation / capacity-overflow abort.
+    /// A huge `tensor_count` on a tiny file must error gracefully — refused up front by the
+    /// `i64::MAX` signed-count check with no multi-GB `with_capacity` reservation or abort.
     #[test]
     fn huge_tensor_count_errors_gracefully() {
         let mut b: Vec<u8> = Vec::new();
@@ -2078,15 +2346,15 @@ mod tests {
         push_u32(&mut b, 3); // version
         push_u64(&mut b, u64::MAX); // tensor_count = absurd
         push_u64(&mut b, 0); // kv_count
-        let tmp = write_temp_gguf(&b);
-        let err = Gguf::open(tmp.path()).map(|_| ());
+        let msg = open_error(&b);
         assert!(
-            matches!(err, Err(Error::Loader(_))),
-            "huge tensor_count should be Error::Loader, got {err:?}"
+            msg.contains("tensor_count") && msg.contains("i64::MAX"),
+            "huge tensor_count should fail on i64::MAX guard, got: {msg}"
         );
     }
 
-    /// A huge `kv_count` on a tiny file must error gracefully.
+    /// A huge `kv_count` on a tiny file must error gracefully — refused up front by the
+    /// `i64::MAX` signed-count check.
     #[test]
     fn huge_kv_count_errors_gracefully() {
         let mut b: Vec<u8> = Vec::new();
@@ -2094,11 +2362,10 @@ mod tests {
         push_u32(&mut b, 3); // version
         push_u64(&mut b, 0); // tensor_count
         push_u64(&mut b, u64::MAX); // kv_count = absurd
-        let tmp = write_temp_gguf(&b);
-        let err = Gguf::open(tmp.path()).map(|_| ());
+        let msg = open_error(&b);
         assert!(
-            matches!(err, Err(Error::Loader(_))),
-            "huge kv_count should be Error::Loader, got {err:?}"
+            msg.contains("kv_count") && msg.contains("i64::MAX"),
+            "huge kv_count should fail on i64::MAX guard, got: {msg}"
         );
     }
 

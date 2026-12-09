@@ -519,6 +519,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **GGUF parser hardening against crafted headers and metadata.** Up-front
+  `with_capacity` reservations for the KV map, tensor directory, and metadata
+  arrays are now capped at `1024` entries instead of scaling with the remaining
+  file length, preventing a crafted count on a large file from reserving tens of
+  GiB before reading anything; `tensor_count`, `kv_count`, and tensor dimensions
+  above `i64::MAX` (negative in ggml's signed format, including dimensions
+  paired with a zero dimension) are refused up front. Metadata arrays now
+  validate the element type tag, enforce a per-shard budget of 16 Mi elements
+  across all arrays in the file, and check
+  `count * min_encoded_size <= remaining` before reading or reserving. Duplicate
+  metadata keys and any `general.alignment` whose GGUF type tag is not `UINT32`
+  are refused at parse time (matching `llama.cpp`), and unsupported `ggml_type`
+  errors now name the tensor carrying the type.
+
 - **`infr tune check`'s precision report no longer lists a false inconsistent
   dispatch on devices with `gemm.mmq_lo` on** (the Intel Xe1 rows). For every
   format with a dense `mmq` build and no two-code (`_lo`) one (Q4_0, Q2_K, Q3_K,

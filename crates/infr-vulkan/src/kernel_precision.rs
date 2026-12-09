@@ -53,10 +53,11 @@
 //! Vulkan spec's precision for each operation its shader writes.
 //!
 //! **The MoE router, the accumulate across experts and the int8 quantizers** (S5h) are the
-//! families of [`moe`], **the expert GEMMs** [`moe_mmq`]'s; **the EXL3 trellis dequant** and its
-//! prefill GEMM's S10 measurement are [`exl3`]'s; **the convolutions and the DeltaNet recurrence**
-//! are [`recurrent`]'s. They drive the recorder directly ([`direct`]), so each stage is judged on
-//! the inputs it reads, and record precision tags under an open op, held to the table.
+//! families of [`moe`], **the expert GEMMs** [`moe_mmq`]'s; **the EXL3 trellis dequant, its
+//! decode GEMV and the Hadamard transforms**, with the prefill GEMM's S10 measurement, are
+//! [`exl3`]'s; **the convolutions and the DeltaNet recurrence** are [`recurrent`]'s. They drive
+//! the recorder directly ([`direct`]), so each stage is judged on the inputs it reads, and record
+//! precision tags under an open op, held to the table.
 
 /// Print a line of the harness's report. Only a `#[test]` reaches this module and no `tracing`
 /// subscriber is installed under one, so a `tracing` line would never show; `cargo nextest ...
@@ -1243,7 +1244,8 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 8] 
 /// ([`elementwise::measure_elementwise_orders`]), through copies that write each row's sum out,
 /// then the S5h kernels' host floors bit for bit, in each candidate model of their order (the
 /// MoE accumulates, [`moe::measure_moe_orders`]; the expert GEMMs,
-/// [`moe_mmq::measure_mmq_orders`]; the convolutions and DeltaNet,
+/// [`moe_mmq::measure_mmq_orders`]; the EXL3 trellis GEMV and the Hadamard kernels,
+/// [`exl3::measure_exl3_orders`]; the convolutions and DeltaNet,
 /// [`recurrent::measure_recurrent_orders`]).
 ///
 /// What it asserts: the inputs made most sums round (so a match says something), and every class
@@ -1302,6 +1304,7 @@ fn measure_reduction_orders() {
     elementwise::measure_elementwise_orders();
     moe::measure_moe_orders();
     moe_mmq::measure_mmq_orders();
+    exl3::measure_exl3_orders();
     recurrent::measure_recurrent_orders();
 }
 

@@ -1,14 +1,18 @@
 #version 460
-// EXL3 decode GEMV over the trellis weight: y_hat = x_hat · W_hat for ONE row of an already
-// rotated f32 activation x_hat (`[in_f]`), W_hat decoded in registers, never stored. The two
-// rotations around it are graph ops (`Op::Hadamard`).
+// EXL3 decode GEMV over the trellis weight: y_hat = x_hat · W_hat for ONE row of an f32
+// activation (`[in_f]`), W_hat decoded in registers, never stored. The plain builds
+// (`exl3_mmv_w*`) take x_hat already rotated, the two rotations around them being graph ops
+// (`Op::Hadamard`); the -DFWD_HAD builds rotate the input themselves and leave the inverse
+// rotation to `exl3_reduce_had`.
 //
 // -DFWD_HAD (the `exl3_mmv_had_w*` builds) takes the activation un-rotated and applies the
 // forward rotation itself, `x_hat = H±·(suh ⊙ x)` per 128-block, in the order `hadamard.comp`
 // does (`hadamard.glsl`), so x_hat is bit for bit what the `Hadamard` op writes. A workgroup
 // rotates, in shared memory, the 128-blocks its k range overlaps (a range that does not start or
 // end on a block rotates the whole block and reads only its own tiles), `EXL3_HAD_CHUNK` blocks at
-// a time. Binding 2 is then `suh` and the output moves to binding 3.
+// a time. Binding 2 is then `suh` and the output moves to binding 3, which always takes the
+// `splits` planes: `exl3_reduce_had` sums them, rotates each 128-block of the sum back and
+// multiplies by `svh`.
 //
 // One warp's 32 lanes own a 16-column strip of the output, and each lane the 8 ring positions
 // `8t..8t+7` of every tile of it (`exl3_dequant.comp` has the fragment order): the rows
@@ -16,7 +20,8 @@
 // f32 accumulators, one per column, over the strip's tiles down the input, and the four lanes of a
 // column (`t % 4`) are summed at the end through shared memory in a fixed order.
 // `WARPS` strips per workgroup (-DWARPS=n); the k tiles are cut into `splits` ranges, one
-// workgroup each, whose planes `splitk_reduce` sums (`splits == 1` writes the output itself).
+// workgroup each. In the plain builds `splitk_reduce` sums their planes (`splits == 1` writes the
+// output itself); in the -DFWD_HAD builds `exl3_reduce_had` does (above).
 //
 // Weights are the fp16 `W_hat` of `exl3_dequant.comp`, widened exactly, summed with f32 fma: no
 // bit match with the host's order of summation is claimed (nothing is `precise` but the codebook).

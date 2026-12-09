@@ -3328,11 +3328,10 @@ case:
 - The fused per-head norm and rope (`qk_norm_rope*`,
   `qk_norm_rope_interleaved*`), the record-once and device-address f16 rope
   (`rope_f16_dyn*`, `rope_f16_bda`, `rope_f16_ff_bda`), the scaled adds
-  (`add_scaled`, `add_scaled_id`), the Hadamard transforms, `head_gate`,
-  `argmax_prob`, the samplers and `topk_mask`, `dg_eb_sample`, the quantized
-  `embed_gather_*` builds, `gather_i32`, `gather_rows`, `id_log`,
-  `params_advance` and the `hyper_*` mixes (still declared neutral,
-  `B-PRECISION-UNDECLARED`).
+  (`add_scaled`, `add_scaled_id`), `head_gate`, `argmax_prob`, the samplers and
+  `topk_mask`, `dg_eb_sample`, the quantized `embed_gather_*` builds,
+  `gather_i32`, `gather_rows`, `id_log`, `params_advance` and the `hyper_*`
+  mixes (still declared neutral, `B-PRECISION-UNDECLARED`).
 - The MLA rope. `mla.comp` rotates `q_pe` with the same `rope_angle.glsl`
   arithmetic as `rope.comp` (`precise float ang`, `exact_div`, `rope_sincos`,
   then `a·c − b·s`), but every S5f MLA case zeroes `q_pe`. A case needs
@@ -3444,18 +3443,13 @@ sigmoid with a bias and groups, sigmoid, sqrt-softplus), the accumulate
 `quant_q8_gather`, `quant_q8_gather_hi`), the expert GEMMs
 (`native_gemm_mmq_{q4_0,q8_0}_xp{,32}`,
 `native_gemm_mmq_{q4k,q6k}_xp{,32,128,32w}` and their `_hi` builds), the EXL3
-dequant (`exl3_dequant_t{2,4,8}`), the convolutions (`conv1d_silu`,
+dequant (`exl3_dequant_t{2,4,8}`), the EXL3 trellis GEMV (`exl3_mmv_w{1,2,4}`,
+`exl3_mmv_had_w{1,2,4}`) and its reduce (`exl3_reduce_had`), the Hadamard
+transforms (`hadamard`, `hadamard_s128`), the convolutions (`conv1d_silu`,
 `conv1d_silu_par`, `conv1d_shift`, `shortconv`, `shortconv_par`,
 `shortconv_shift`) and `deltanet`
 (`kernel_precision/{moe,moe_mmq,exl3,recurrent}.rs`). Left:
 
-- **The EXL3 trellis GEMV and the Hadamard transforms** (`exl3_mmv_*`,
-  `hadamard`, `hadamard_s128`, and `exl3_reduce_had`, the in-flight change's new
-  stem, not on this tree yet): held back while another session folds the
-  rotations into the GEMV and its reduce. They are to get cases in S5h's EXL3
-  family, `exl3_reduce_had` and the Hadamard transforms moved out of the scalar
-  no-case row, once that lands. The precision-class plant planned for the GEMV
-  (an f16 accumulator) went to `moe_scatter_reduce` instead.
 - **Group-limited routing's near-ties are not exercised.** The router's inputs
   are redrawn until no kept group's top-two sum overlaps a dropped group's and
   no group's second and third scores overlap, because the group choice is
@@ -3491,9 +3485,13 @@ dequant (`exl3_dequant_t{2,4,8}`), the convolutions (`conv1d_silu`,
   fused into an fma, bit for bit; Q4_K's (plain and `_hi`) equals it only with
   the term reassociated as S5e found, `fma(−mm, sval, fma(x, q, acc))`. The
   floors take those models (`ACC_FLOOR`, `MMQ_FLOOR`, `RECURRENT_FUSED`); the
-  as-written models differ in a third to two thirds of the outputs.
-  `conv1d_silu` and `deltanet` match neither, the host's `exp` not being the
-  driver's.
+  as-written models differ in a third to two thirds of the outputs. The EXL3
+  trellis GEMV equals its shader's order with the explicit `fma` kept fused
+  (`MMV_FLOOR`), the as-written model differing in 70 to 77 percent of the
+  outputs; the Hadamard transforms and `exl3_reduce_had` equal their one written
+  order (the reduce's reassociated plane sums, checked past two planes, are
+  candidates only). `conv1d_silu` and `deltanet` match neither, the host's `exp`
+  not being the driver's.
 - **Mirrors kept, not deleted.** `seam_op_parity.rs`'s `moe_ref`,
   `select_experts` and `softmax_ref`, and the MoE parity tests' Vulkan halves,
   stay: they are the CPU routing semantics and the only check of the small-m

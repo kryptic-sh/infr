@@ -1077,16 +1077,34 @@ pub(crate) static TABLE: &[Row] = &[
         stems: &[
             Stem::Exact("add_scaled"),
             Stem::Exact("add_scaled_id"),
-            Stem::Exact("exl3_reduce_had"),
-            Stem::Exact("hadamard"),
-            Stem::Exact("hadamard_s128"),
             Stem::Prefix("head_"),
         ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
         case: None,
-        reason: Some("no per-kernel case yet: the scaled adds, the Hadamard transforms and the head gate (B-S5G-LEFT, B-S5H-LEFT)"),
+        reason: Some("no per-kernel case yet: the scaled adds and the head gate (B-S5G-LEFT, B-S5H-LEFT)"),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("hadamard"),
+            Stem::Exact("hadamard_s128"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        case: Some("hadamard"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("exl3_reduce_had"),
+        ],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[],
+        case: Some("exl3_reduce_had"),
+        reason: None,
     },
     Row {
         stems: &[
@@ -1281,8 +1299,8 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],
         narrow: &[],
-        case: None,
-        reason: Some("no per-kernel case yet: the EXL3 trellis GEMV, waiting on the change that folds the rotations into it (B-S5H-LEFT)"),
+        case: Some("exl3_mmv"),
+        reason: None,
     },
     Row {
         stems: &[

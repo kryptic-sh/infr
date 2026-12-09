@@ -242,6 +242,17 @@ impl TestHub {
         hex_sha256(&self.body(name))
     }
 
+    /// Set `name`'s `ETag` header value; an empty string omits `ETag` from responses.
+    pub(crate) fn set_etag(&self, name: &str, etag: &str) {
+        self.state
+            .files
+            .lock()
+            .unwrap()
+            .get_mut(name)
+            .expect("unknown file")
+            .etag = etag.to_string();
+    }
+
     /// Advertise `sha` for `name` instead of its real digest — a mirror serving bytes that are not
     /// what the LFS oid says they are.
     pub(crate) fn lie_about_sha(&self, name: &str, sha: &str) {
@@ -793,7 +804,9 @@ fn serve(state: &State, stream: TcpStream) {
         _ => slice.len() as u64,
     };
     head.push_str(&format!("Content-Length: {length}\r\n"));
-    head.push_str(&format!("ETag: {etag}\r\n"));
+    if !etag.is_empty() {
+        head.push_str(&format!("ETag: {etag}\r\n"));
+    }
     if !advertised_sha.is_empty() {
         head.push_str(&format!("X-Linked-Etag: \"{advertised_sha}\"\r\n"));
         head.push_str(&format!("X-Linked-Size: {}\r\n", body.len()));

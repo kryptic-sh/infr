@@ -134,9 +134,10 @@ impl Store {
     /// the WHOLE shard set is present (a lone shard 1 fails at load), and its blobs must not be
     /// dangling (garbage-collected).
     ///
-    /// A snapshot with no GGUF at all that holds a whole Hugging Face model directory (config,
-    /// tokenizer and every weight file) resolves to the snapshot directory itself, when no
-    /// selector was given: that is what the download path pulls from a repo without a GGUF.
+    /// A snapshot with no model GGUF (`mmproj` projector GGUFs are ignored) that holds a whole
+    /// Hugging Face model directory (config, tokenizer and every weight file) resolves to the
+    /// snapshot directory itself, when no selector was given: that is what the download path pulls
+    /// from a repo without a model GGUF.
     pub fn resolve_repo(&self, repo: &str, sel: Option<&str>) -> Option<PathBuf> {
         self.resolve_repo_noted(repo, sel).map(|(p, _)| p)
     }
@@ -152,7 +153,8 @@ impl Store {
         for snap in self.ordered_snapshots(repo) {
             let names = snapshot_ggufs(&snap);
             let Some(chosen) = pick_gguf(&names, sel) else {
-                if names.is_empty() && sel.is_none() && crate::hf_dir::cached(&snap) {
+                let has_model_gguf = names.iter().any(|n| !is_mmproj(n));
+                if !has_model_gguf && sel.is_none() && crate::hf_dir::cached(&snap) {
                     return Some((snap, None));
                 }
                 continue;
@@ -409,7 +411,7 @@ pub(crate) fn fallback_notice(
 /// `name.mmproj-Q8_0.gguf`, `model-mmproj-f16.gguf`) — never the language-model weights, so it must
 /// not be served as the model. The base name carries an `mmproj` token (same boundaries as a quant,
 /// see [`gguf_match`]) or starts with `mmproj`.
-fn is_mmproj(name: &str) -> bool {
+pub(crate) fn is_mmproj(name: &str) -> bool {
     let base = base_name(name);
     base.to_lowercase().starts_with("mmproj") || !matches!(gguf_match(base, "mmproj"), Match::No)
 }
@@ -556,6 +558,29 @@ mod tests {
         let snap = hub.join("models--Qwen--Qwen3-0.6B/snapshots/c1");
         assert_eq!(store.resolve_repo("Qwen/Qwen3-0.6B", None), Some(snap));
         assert_eq!(store.resolve_repo("Qwen/Qwen3-0.6B", Some("Q4_K_M")), None);
+    }
+
+    /// An `mmproj` projector GGUF cached beside a safetensors model directory is not a model GGUF
+    /// and must not stop the snapshot from resolving as a model directory.
+    #[test]
+    fn a_cached_model_directory_with_mmproj_resolves_to_its_snapshot() {
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let hub = tmp.path();
+        let store = store_at(hub.to_path_buf());
+        fake_hf(hub, "Qwen/Qwen3-VL", "c1", "config.json", "aa");
+        fake_hf(hub, "Qwen/Qwen3-VL", "c1", "tokenizer.json", "bb");
+        fake_hf(hub, "Qwen/Qwen3-VL", "c1", "model.safetensors", "cc");
+        fake_hf(hub, "Qwen/Qwen3-VL", "c1", "mmproj-model-f16.gguf", "dd");
+        let snap = hub.join("models--Qwen--Qwen3-VL/snapshots/c1");
+        assert_eq!(
+            store.resolve_repo("Qwen/Qwen3-VL", None),
+            Some(snap.clone())
+        );
+        assert_eq!(store.resolve_repo("Qwen/Qwen3-VL", Some("Q4_K_M")), None);
+        assert_eq!(
+            store.resolve_repo("Qwen/Qwen3-VL", Some("mmproj-model-f16.gguf")),
+            Some(snap.join("mmproj-model-f16.gguf"))
+        );
     }
 
     #[test]

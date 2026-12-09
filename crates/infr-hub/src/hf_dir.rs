@@ -49,10 +49,22 @@ fn side_files(names: &[String]) -> Vec<&str> {
 
 /// The weight files the directory `dir` needs: those its shard index names, or else the single
 /// `model.safetensors`.
+///
+/// Only a genuinely absent index falls back to `model.safetensors`: any other open error (a
+/// permission error, a directory at that path, or a dangling symlink whose `File::open` reports
+/// `NotFound` while the link itself exists) is propagated with its real cause.
 fn weight_files(dir: &Path) -> Result<Vec<String>> {
     let index = dir.join(INDEX);
-    let Ok(file) = fs::File::open(&index) else {
-        return Ok(vec![SINGLE.to_string()]);
+    let file = match fs::File::open(&index) {
+        Ok(file) => file,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && fs::symlink_metadata(&index)
+                    .is_err_and(|m| m.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(vec![SINGLE.to_string()]);
+        }
+        Err(e) => return Err(Error::Other(format!("{}: {e}", index.display()))),
     };
     let size = file.metadata()?.len();
     let files = if size > MAX_INDEX_BYTES {
@@ -593,5 +605,42 @@ mod tests {
         .to_string();
         assert!(e.contains(TOKENIZER), "{e}");
         assert_eq!(hub.heads_served(), 0, "nothing was asked of the hub");
+    }
+
+    /// Only a genuinely absent index falls back to `model.safetensors`: a directory at the index
+    /// path or a dangling symlink must return an error naming the index instead of pretending it
+    /// is a single-file model.
+    #[test]
+    fn an_unreadable_or_dangling_index_is_not_treated_as_missing() {
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        assert_eq!(weight_files(dir.path()).unwrap(), vec![SINGLE.to_string()]);
+
+        // A directory at `model.safetensors.index.json` fails on both Linux (EISDIR on read) and
+        // Windows (PermissionDenied on open), never falling back to `model.safetensors`.
+        let index = dir.path().join(INDEX);
+        fs::create_dir(&index).unwrap();
+        let e = weight_files(dir.path())
+            .expect_err("a directory at the index path must fail")
+            .to_string();
+        assert!(e.contains(INDEX), "{e}");
+        fs::remove_dir(&index).unwrap();
+
+        // A dangling symlink reports `NotFound` from `File::open` while `symlink_metadata` sees
+        // the link itself: it must error and keep `cached` false even if `model.safetensors` is
+        // present beside it.
+        let target = dir.path().join("gone-blob");
+        fs::write(&target, b"{}").unwrap();
+        let kind = infr_plat::link::link_blob(&target, &index).unwrap();
+        if kind == infr_plat::link::LinkKind::Symlink {
+            fs::remove_file(&target).unwrap();
+            fs::write(dir.path().join(CONFIG), b"{}").unwrap();
+            fs::write(dir.path().join(TOKENIZER), b"{}").unwrap();
+            fs::write(dir.path().join(SINGLE), b"weights").unwrap();
+            let e = weight_files(dir.path())
+                .expect_err("a dangling index symlink must not fall back to model.safetensors")
+                .to_string();
+            assert!(e.contains(INDEX), "{e}");
+            assert!(!cached(dir.path()), "a dangling index is not cached");
+        }
     }
 }

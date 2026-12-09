@@ -17464,17 +17464,6 @@ the owner's call.
 Both are comment-only fixes, left for the next change to `caps.rs` that goes
 through review.
 
-### B-HUB-FRESH-RANGED-NO-IF-RANGE — a fresh ranged download with neither validator nor digest is not pinned to one version (2026-12-07)
-
-A ranged download of a file the Hub gives no sha256 and no validator for builds
-its plan with neither (`Plan::fresh`, `crates/infr-hub/src/ranged.rs`), so its
-chunk GETs carry no `If-Range`. If the file is re-uploaded at the same size
-during the run, chunks from two versions are spliced and only the size check
-stands guard. Not introduced by the resume fix (which covers a partial resumed
-across runs); found while reviewing it, read from the code, not run. Fix: when
-neither a digest nor a validator is known, download such a file on one stream,
-or take a validator from the probe and refuse chunks without it.
-
 ### B-LOADER-INDEX-PARSE-MEMORY — the loader still parses a shard index whole (2026-12-07)
 
 The hub's `hf_dir::weight_files` now streams the index under
@@ -17493,36 +17482,6 @@ the loader only (`Value` kept the last entry silently).
 `MAX_INDEX_BYTES` (64 MiB) is estimated from model shapes (about 100 bytes per
 tensor entry), not measured against real Hub indexes; reading the largest ones
 (DeepSeek V3.x, Kimi K2, Qwen3 235B) from the tree API would confirm the margin.
-
-### B-HUB-OFFHOST-LEFTOVERS — what the same-host download rule leaves open (2026-12-07)
-
-A file without a digest is now downloaded only from the host it was asked of
-(`same_host_download_client` in `http.rs`). What that leaves:
-
-- **An LFS companion whose HEAD fails transiently is left uncached.** With no
-  digest the GET uses the same-host client, and Hugging Face's 302 to its CDN is
-  off-host, so it is refused; before, it was cached unverified. Using
-  `head_lfs_sha_retrying` in `fetch_companions` would narrow that. Verified by
-  reading; the real CDN redirect is not exercised.
-- **`ranged::probe` uses `api_client`, which follows any redirect.** Harmless
-  for a HEAD, but the plan then describes the object an off-host server
-  reported, and only the chunk GETs refuse it.
-- **If Hugging Face ever redirects non-LFS files to a CDN, companions stop being
-  cached.** That is the intended trade: no digest, no other host.
-
-### B-HUB-SMALL-NITS — three wording and error-path nits in the hub (2026-12-07)
-
-- **`hf_dir::weight_files`** reads any `fs::File::open` error on the index (a
-  permission error, a dangling link) as "no index" and falls back to
-  `model.safetensors`, so `populate` then fails with the wrong cause.
-- **`pull::pick`**: a repo whose only GGUFs are `mmproj-*` next to a safetensors
-  directory counts as having GGUFs, so it is not pulled as a directory, and the
-  error says "no .gguf files or safetensors model directory found", which is
-  false on both counts. Whether real repos look like that is not checked.
-- **`present_blob`** trusts an existing blob of any length when the
-  `X-Linked-Size` header is missing or malformed (its catch-all arm), so a
-  truncated blob is reused as complete. B149 records the copy-counts-by-size
-  case, not this one.
 
 ### Coverage of this review
 

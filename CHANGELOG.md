@@ -519,6 +519,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr-hub` download safety and error-path fixes.**
+  - A fresh ranged-eligible download with neither an LFS sha256 nor a strong
+    `If-Range` validator (`ETag` or `Last-Modified`; weak `W/...` ETags are
+    skipped) now falls back to a single stream instead of sending unguarded
+    range GETs that could splice chunks across a same-size re-upload.
+  - Digestless `ranged::probe` HEAD requests now use the same-host client (with
+    metadata timeout), refusing off-host redirects at the probe instead of
+    planning from an off-host server whose chunk GETs will fail; and
+    `fetch_companions` now retries transient HEAD failures before falling back,
+    so a transient 5xx on an LFS companion does not drop its sha256 and get
+    refused on the CDN's off-host 302.
+  - `hf_dir::weight_files` now falls back to `model.safetensors` only when
+    `model.safetensors.index.json` is genuinely absent, propagating permission
+    errors, directories, and dangling symlinks with their real cause.
+  - `pull::pick` (and cached snapshot resolution) no longer lets `mmproj-*`
+    projector GGUFs block pulling a safetensors model directory, and reports an
+    accurate error when a repo contains only `mmproj` GGUFs and no safetensors
+    directory.
+  - `download::present_blob` now hash-verifies an existing on-disk blob when
+    `X-Linked-Size` is missing or malformed instead of reusing a truncated blob
+    by name alone.
+
 - **Mistyped model metadata keys are refused by name instead of falling back to
   defaults.** A GGUF metadata key carrying the wrong type (or a negative integer
   where a non-negative integer is required) used to fall through to `None` and

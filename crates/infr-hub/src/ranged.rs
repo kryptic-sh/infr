@@ -26,7 +26,10 @@
 //!     [`crate::download`], and a mismatch still discards the temp and refuses to link it.
 
 use crate::download::Object;
-use crate::http::{api_client, describe, download_client_for, token, Claim, ConnBudget, Permit};
+use crate::http::{
+    api_client, describe, download_client_for, same_host_download_client, token, Claim, ConnBudget,
+    Permit, METADATA_TIMEOUT,
+};
 use crate::parts::{self, Plan};
 use indicatif::{MultiProgress, ProgressBar};
 use infr_core::error::{Error, Result};
@@ -54,8 +57,14 @@ pub(crate) struct Probe {
 /// Ask the object how big it is and whether it can be fetched in pieces, with a `HEAD`.
 ///
 /// `Ok(None)` is the graceful fallback and covers everything uncertain: a server that does not
-/// advertise `Accept-Ranges: bytes`, one that will not say how long the object is, an error status.
-/// The object is then downloaded as a single stream exactly as it was before ranges existed.
+/// advertise `Accept-Ranges: bytes`, one that will not say how long the object is, an error status,
+/// or a digestless object whose server sends no strong `If-Range` validator (without either a
+/// sha256 or a validator, chunk GETs could splice two same-size uploads undetected). The object is
+/// then downloaded as a single stream exactly as it was before ranges existed.
+///
+/// A digestless object (`obj.oid.is_none()`) probes through [`same_host_download_client`] (with
+/// [`METADATA_TIMEOUT`]) rather than [`api_client`], so an off-host redirect is refused at the
+/// probe instead of building a plan from another host whose chunk GETs would fail.
 ///
 /// A `HEAD` rather than a one-byte ranged `GET` because it costs no body at all — a server that
 /// declines the range would answer a ranged `GET` with the WHOLE object, and the client abandoning
@@ -66,13 +75,19 @@ pub(crate) struct Probe {
 /// falls back to the single stream from there.
 pub(crate) fn probe(obj: &Object) -> Result<Option<Probe>> {
     let (url, label) = (obj.url, obj.label);
-    let mut req = api_client()?.head(url);
+    let mut req = if obj.oid.is_some() {
+        api_client()?.head(url)
+    } else {
+        same_host_download_client()?
+            .head(url)
+            .timeout(METADATA_TIMEOUT)
+    };
     if let Some(t) = token() {
         req = req.bearer_auth(t);
     }
     let resp = req
         .send()
-        .map_err(|e| Error::Other(format!("HEAD {url}: {e}")))?;
+        .map_err(|e| Error::Other(format!("HEAD {url}: {}", describe(&e))))?;
     if !resp.status().is_success() {
         debug!("{label}: range probe answered HTTP {}", resp.status());
         return Ok(None);
@@ -99,10 +114,12 @@ pub(crate) fn probe(obj: &Object) -> Result<Option<Probe>> {
         return Ok(None);
     };
     check_total(label, total, obj.size)?;
-    Ok(Some(Probe {
-        total,
-        validator: validator_of(resp.headers()),
-    }))
+    let validator = validator_of(resp.headers());
+    if obj.oid.is_none() && validator.is_none() {
+        debug!("{label}: no sha256 and no validator for If-Range; not splitting");
+        return Ok(None);
+    }
+    Ok(Some(Probe { total, validator }))
 }
 
 /// Largest object a ranged download will plan — orders of magnitude above the largest single file
@@ -131,14 +148,24 @@ fn check_total(label: &str, total: u64, lfs_size: Option<u64>) -> Result<()> {
     }
 }
 
-/// The `If-Range` validator a response offers: the `ETag` if present, else `Last-Modified`.
-fn validator_of(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    headers
+/// The `If-Range` validator a response offers: a strong `ETag` if present, else `Last-Modified`.
+/// Weak ETags (`W/...`) are skipped because RFC 9110 §13.1.5 requires strong comparison for
+/// `If-Range`.
+pub(crate) fn validator_of(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let strong_etag = headers
         .get(ETAG)
-        .or_else(|| headers.get(LAST_MODIFIED))
         .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with("W/") && !s.starts_with("w/"));
+    strong_etag
+        .or_else(|| {
+            headers
+                .get(LAST_MODIFIED)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
         .map(str::to_string)
-        .filter(|s| !s.is_empty())
 }
 
 /// `bytes 200-299/1000` → `(200, 299, 1000)`. `None` for any other shape, including the `*/N`
@@ -194,6 +221,11 @@ pub(crate) fn run(
     pb: &ProgressBar,
 ) -> std::result::Result<(), RangedError> {
     let label = obj.label;
+    if obj.oid.is_none() && probe.validator.is_none() {
+        return Err(RangedError::NoRanges(format!(
+            "{label}: no sha256 and no validator for If-Range"
+        )));
+    }
     let budget = claim.budget();
     // Both failures below leave the partial for the CALLER to discard: `Changed` can also come out
     // of a worker mid-download, and one owner of "throw these bytes away" is one place to get it
@@ -840,6 +872,127 @@ mod tests {
         assert!(err.to_string().contains("LFS size"), "{err}");
         // Without an LFS size to compare against, a plausible length is still accepted.
         assert_eq!(probe(&object(None)).unwrap().unwrap().total, 8192);
+    }
+
+    /// A digestless object whose server sends no strong validator cannot carry `If-Range` and has
+    /// no end-of-body sha256 to catch a splice across a same-size re-upload, so `probe` declines
+    /// splitting; either a strong validator or a digest still permits ranges.
+    #[test]
+    fn a_digestless_probe_without_a_strong_validator_declines_splitting() {
+        use crate::testhttp::TestHub;
+        let hub = TestHub::start();
+        let name = "plain.bin";
+        let body = vec![0xAB; 4096];
+        hub.add_plain_file(name, body);
+        let url = format!("{}/org/repo/resolve/main/{name}", hub.origin());
+        let sha = hub.sha(name);
+
+        hub.set_etag(name, "");
+        assert!(
+            probe(&Object {
+                url: &url,
+                label: name,
+                oid: None,
+                size: None,
+            })
+            .unwrap()
+            .is_none(),
+            "no digest and no validator must not split"
+        );
+
+        hub.set_etag(name, "W/\"weak\"");
+        assert!(
+            probe(&Object {
+                url: &url,
+                label: name,
+                oid: None,
+                size: None,
+            })
+            .unwrap()
+            .is_none(),
+            "a weak ETag is not an If-Range validator"
+        );
+
+        // With a digest, no validator is still safe because the sha256 gate catches a splice.
+        let with_digest = probe(&Object {
+            url: &url,
+            label: name,
+            oid: Some(&sha),
+            size: Some(4096),
+        })
+        .unwrap()
+        .expect("a digest-verified object may still split without a validator");
+        assert_eq!(with_digest.total, 4096);
+        assert!(with_digest.validator.is_none());
+
+        // With a strong validator, a digestless object may split with `If-Range`.
+        hub.set_etag(name, "\"strong\"");
+        let with_etag = probe(&Object {
+            url: &url,
+            label: name,
+            oid: None,
+            size: None,
+        })
+        .unwrap()
+        .expect("a strong validator allows ranged If-Range");
+        assert_eq!(with_etag.validator.as_deref(), Some("\"strong\""));
+    }
+
+    /// A digestless `probe` refuses an off-host redirect rather than building a plan from another
+    /// host whose chunk GETs would fail; a digest-verified probe still follows a CDN 302, and a
+    /// same-host redirect still works either way.
+    #[test]
+    fn a_digestless_probe_refuses_an_off_host_302() {
+        use crate::testhttp::TestHub;
+        let hub = TestHub::start();
+        let name = "weights.gguf";
+        hub.add_file(name, vec![0x42; 4096]);
+        let sha = hub.sha(name);
+        let elsewhere = hub.origin().replace("127.0.0.1", "localhost");
+        hub.lfs_via_cdn(&elsewhere);
+        let url = format!("{}/org/repo/resolve/main/{name}", hub.origin());
+
+        let err = probe(&Object {
+            url: &url,
+            label: name,
+            oid: None,
+            size: None,
+        })
+        .err()
+        .expect("a digestless probe must refuse an off-host 302")
+        .to_string();
+        assert!(err.contains("off-host"), "{err}");
+        assert_eq!(
+            hub.heads_served(),
+            1,
+            "the probe must stop before reaching the off-host target"
+        );
+
+        // With a digest, the CDN 302 is followed and probed normally.
+        let cdn = probe(&Object {
+            url: &url,
+            label: name,
+            oid: Some(&sha),
+            size: Some(4096),
+        })
+        .unwrap()
+        .expect("a digest-verified probe follows its CDN 302");
+        assert_eq!(cdn.total, 4096);
+
+        // Same-host redirects stay allowed for digestless probes too.
+        let same = TestHub::start();
+        same.add_plain_file(name, vec![0x42; 4096]);
+        same.move_repo("old/repo", "/org/repo");
+        let moved_url = format!("{}/old/repo/resolve/main/{name}", same.origin());
+        let ok = probe(&Object {
+            url: &moved_url,
+            label: name,
+            oid: None,
+            size: None,
+        })
+        .unwrap()
+        .expect("a same-host redirect stays allowed");
+        assert_eq!(ok.total, 4096);
     }
 
     fn probe_of(total: u64, validator: &str) -> Probe {

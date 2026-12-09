@@ -82,12 +82,20 @@ pub(crate) fn download_to_blob(
         // Said here, once per file: `present_blob` is asked again under the lock (and by the
         // caller before this), and only this first look reports what it found.
         if let Ok(meta) = fs::metadata(blobs.join(&want.sha)) {
-            warn!(
-                "blob {} holds {} bytes but the hub says the object is {}; downloading it again",
-                want.sha,
-                meta.len(),
-                want.size.unwrap_or_default()
-            );
+            match want.size {
+                Some(size) => warn!(
+                    "blob {} holds {} bytes but the hub says the object is {}; downloading it \
+                     again",
+                    want.sha,
+                    meta.len(),
+                    size
+                ),
+                None => warn!(
+                    "blob {} ({} bytes) does not match its sha256; downloading it again",
+                    want.sha,
+                    meta.len()
+                ),
+            }
         }
     } else {
         debug!("no expected sha256 for {label}; download will not be integrity-checked");
@@ -155,20 +163,31 @@ pub(crate) struct LfsOid {
     pub(crate) size: Option<u64>,
 }
 
-/// The committed blob for `want` and its length, when one is on disk AND is the size HF says the
-/// object is.
+/// The committed blob for `want` and its length, when one is on disk and confirmed intact:
+/// matching `want.size` when HF sent `X-Linked-Size`, or matching `want.sha` by hashing the blob
+/// when `X-Linked-Size` was missing or malformed.
 ///
-/// A blob of any other size is treated as absent, so the download runs again and its commit
-/// replaces it. The name alone is not proof of content: a crash between a blob's rename and its
-/// bytes reaching the disk can leave the right name on a short or empty file, and nothing re-hashes
-/// a blob once it exists. Comparing the size catches that case for the price of one `stat`; a full
-/// re-hash on every run would cost minutes per model and is deliberately not done.
+/// A blob of any other size (or a mismatched digest when the size is unknown) is treated as
+/// absent, so the download runs again and its commit replaces it. The name alone is not proof of
+/// content: a crash between a blob's rename and its bytes reaching the disk can leave the right
+/// name on a short or empty file. When `X-Linked-Size` is present, comparing the size catches that
+/// case for the price of one `stat` without re-hashing multi-GB models on every run; when it is
+/// absent, hashing is the only check that refuses a truncated blob.
 pub(crate) fn present_blob(blobs: &Path, want: &LfsOid) -> Option<(PathBuf, u64)> {
     let blob = blobs.join(&want.sha);
-    let len = fs::metadata(&blob).ok()?.len();
+    let meta = fs::metadata(&blob).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
     match want.size {
-        Some(size) if size != len => None,
-        _ => Some((blob, len)),
+        Some(size) => (meta.len() == size).then_some((blob, size)),
+        None => {
+            let mut hasher = Sha256::new();
+            let len = hash_file(&blob, &mut hasher).ok()?;
+            finalize_hex(hasher)
+                .eq_ignore_ascii_case(&want.sha)
+                .then_some((blob, len))
+        }
     }
 }
 
@@ -212,13 +231,8 @@ fn commit(
     // on every resume (O(K·size) over K flaky-link retries); since the whole body is sha-verified
     // here anyway, a single final pass is equivalent and cheaper.
     let mut hasher = Sha256::new();
-    hash_file(tmp, &mut hasher)?;
-    let hex: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let size = fs::metadata(tmp).map(|m| m.len()).unwrap_or(0);
+    let size = hash_file(tmp, &mut hasher)?;
+    let hex = finalize_hex(hasher);
 
     // Integrity gate: the body MUST hash to HF's advertised LFS sha256. On mismatch discard the temp
     // (do NOT keep it for resume — a resumed corrupt prefix stays corrupt) and fail loudly.
@@ -298,7 +312,10 @@ fn fetch_ranged(
             // The partial is a grid of holes and no single-stream resume can use it.
             ranged::warn_restart(
                 progress,
-                &format!("{label}: the server no longer serves ranges; restarting as one stream"),
+                &format!(
+                    "{label}: the object can no longer be fetched in ranges; restarting as one \
+                     stream"
+                ),
             );
             parts::discard(ranged_tmp);
         }
@@ -582,12 +599,7 @@ fn resume_headers(have: u64, validator: Option<&str>) -> Option<(String, Option<
 /// The value to persist as the `If-Range` validator for a partial: the strong `ETag` if present,
 /// else `Last-Modified`. Either is an opaque object identity the server compares on the next resume.
 fn response_validator(headers: &reqwest::header::HeaderMap) -> Option<String> {
-    headers
-        .get(reqwest::header::ETAG)
-        .or_else(|| headers.get(reqwest::header::LAST_MODIFIED))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
+    ranged::validator_of(headers)
 }
 
 /// Assert the downloaded digest `hex` matches the `expected` LFS sha256 (case-insensitive). `None`
@@ -601,18 +613,28 @@ fn verify_sha(label: &str, hex: &str, expected: Option<&str>) -> Result<()> {
     }
 }
 
-/// Read an existing file fully through `hasher` (to continue a resumed digest).
-fn hash_file(path: &Path, hasher: &mut Sha256) -> Result<()> {
+/// Read an existing file fully through `hasher` and return the number of bytes hashed.
+fn hash_file(path: &Path, hasher: &mut Sha256) -> Result<u64> {
     let mut f = fs::File::open(path).map_err(Error::from)?;
     let mut buf = [0u8; 1 << 16];
+    let mut total = 0u64;
     loop {
         let n = f.read(&mut buf).map_err(Error::from)?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
+        total += n as u64;
     }
-    Ok(())
+    Ok(total)
+}
+
+fn finalize_hex(hasher: Sha256) -> String {
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// The size-cap predicate, shared by the `Content-Length` pre-flight and the streaming loop so the
@@ -779,6 +801,12 @@ mod tests {
         assert_eq!(
             response_validator(&h).as_deref(),
             Some("Wed, 21 Oct 2026 07:28:00 GMT")
+        );
+        h.insert(ETAG, HeaderValue::from_static("W/\"weak\""));
+        assert_eq!(
+            response_validator(&h).as_deref(),
+            Some("Wed, 21 Oct 2026 07:28:00 GMT"),
+            "weak ETags must be skipped in favour of Last-Modified"
         );
         h.insert(ETAG, HeaderValue::from_static("\"deadbeef\""));
         assert_eq!(response_validator(&h).as_deref(), Some("\"deadbeef\""));
@@ -951,5 +979,63 @@ mod tests {
         assert!(!dir.path().join(partial_name(name)).exists());
         let ranges: Vec<_> = hub.served_bodies(name).iter().map(|s| s.range).collect();
         assert_eq!(ranges, vec![None]);
+    }
+
+    /// When `X-Linked-Size` is missing or malformed (`want.size == None`), `present_blob` must
+    /// still verify the on-disk blob's content instead of reusing a truncated file by name alone.
+    #[test]
+    fn a_truncated_blob_is_not_reused_when_size_is_unknown() {
+        let hub = TestHub::start();
+        let name = hub.add_shards("m-nosize", 1, 20_000).remove(0);
+        let body = hub.body(&name);
+        let sha = hub.sha(&name);
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let blob_path = dir.path().join(&sha);
+
+        // Truncated blob with unknown size must NOT be trusted.
+        fs::write(&blob_path, &body[..100]).unwrap();
+        let want_no_size = LfsOid {
+            sha: sha.clone(),
+            size: None,
+        };
+        assert!(
+            present_blob(dir.path(), &want_no_size).is_none(),
+            "a truncated blob must not pass when want.size is None"
+        );
+        let want_sized = LfsOid {
+            sha: sha.clone(),
+            size: Some(body.len() as u64),
+        };
+        assert!(present_blob(dir.path(), &want_sized).is_none());
+
+        // End-to-end: download_to_blob re-fetches and replaces the truncated blob.
+        let url = format!("{}/org/repo/resolve/main/{name}", hub.origin());
+        let (blob, hex, size) = download_to_blob(
+            &url,
+            dir.path(),
+            &name,
+            Some(&want_no_size),
+            None,
+            crate::http::ConnBudget::new(1).claim(),
+            &progress::group(),
+        )
+        .expect("re-download should succeed");
+        assert_eq!((hex, size), (sha.clone(), body.len() as u64));
+        assert_eq!(fs::read(&blob).unwrap(), body);
+        assert_eq!(
+            hub.served_bodies(&name).len(),
+            1,
+            "the truncated blob must be re-fetched"
+        );
+
+        // Once intact, `present_blob` accepts it both with and without `want.size`.
+        assert_eq!(
+            present_blob(dir.path(), &want_no_size),
+            Some((blob_path.clone(), body.len() as u64))
+        );
+        assert_eq!(
+            present_blob(dir.path(), &want_sized),
+            Some((blob_path, body.len() as u64))
+        );
     }
 }

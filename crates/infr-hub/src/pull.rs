@@ -67,7 +67,7 @@ enum Pick {
     /// One GGUF, named by its first shard.
     Gguf(String),
     /// A Hugging Face model directory ([`crate::hf_dir`]): a repo with safetensors weights and no
-    /// GGUF.
+    /// model GGUF (`mmproj` projector GGUFs are ignored).
     Dir,
 }
 
@@ -655,10 +655,11 @@ impl HeadFailure {
     }
 }
 
-/// Why [`head_lfs_sha_retrying`] gave up: the error to report, and whether the file was never
-/// answered for at all ([`HeadFailure::unanswered`]).
+/// Why [`head_lfs_sha_retrying`] gave up: the error to report, the underlying failure message, and
+/// whether the file was never answered for at all ([`HeadFailure::unanswered`]).
 struct HeadRefusal {
     error: Error,
+    reason: String,
     unanswered: bool,
 }
 
@@ -689,6 +690,7 @@ fn head_lfs_sha_retrying(
             Err(f) if !f.transient => {
                 return Err(HeadRefusal {
                     error: Error::Other(format!("hf:{repo}:{filename}: {}", f.msg)),
+                    reason: f.msg,
                     unanswered: f.unanswered,
                 });
             }
@@ -699,6 +701,7 @@ fn head_lfs_sha_retrying(
                          it unverified: {}",
                         f.msg
                     )),
+                    reason: f.msg,
                     unanswered: true,
                 });
             }
@@ -777,9 +780,9 @@ fn pull_repo(repo: &str, sel: Option<&str>, cfg: &Config) -> Result<PathBuf> {
 /// selector `sel`. The sibling list lets the caller fetch companion files (see [`fetch_companions`])
 /// without a second API round-trip.
 ///
-/// A GGUF matching `sel` is what is pulled. A repo with no GGUF at all is pulled as a model
-/// directory when it is one ([`crate::hf_dir::is_model_dir`]) and no selector was given: a
-/// directory has no quants to choose between.
+/// A GGUF matching `sel` is what is pulled. A repo with no model GGUF (`mmproj` projector GGUFs
+/// are ignored) is pulled as a model directory when it is one ([`crate::hf_dir::is_model_dir`])
+/// and no selector was given: a directory has no quants to choose between.
 fn repo_info(origin: &str, repo: &str, sel: Option<&str>) -> Result<(String, Pick, Vec<String>)> {
     // Before any request: an id that is not a repo id must not reach the Hub as a path, carrying
     // the token.
@@ -845,8 +848,11 @@ fn pick(repo: &str, names: &[String], sel: Option<&str>) -> Result<Pick> {
         check_relative(&file)?;
         return Ok(Pick::Gguf(file));
     }
-    let has_gguf = names.iter().any(|n| n.to_lowercase().ends_with(".gguf"));
-    if !has_gguf && crate::hf_dir::is_model_dir(names) {
+    let has_any_gguf = names.iter().any(|n| n.to_lowercase().ends_with(".gguf"));
+    let has_model_gguf = names
+        .iter()
+        .any(|n| n.to_lowercase().ends_with(".gguf") && !crate::store::is_mmproj(n));
+    if !has_model_gguf && crate::hf_dir::is_model_dir(names) {
         return match sel {
             None => Ok(Pick::Dir),
             Some(s) => Err(Error::Other(format!(
@@ -857,6 +863,10 @@ fn pick(repo: &str, names: &[String], sel: Option<&str>) -> Result<Pick> {
     }
     Err(Error::Other(match sel {
         Some(s) => format!("no .gguf matching '{s}' in {repo}"),
+        None if has_any_gguf => format!(
+            "only mmproj projector .gguf files found in {repo}; no model .gguf or safetensors \
+             model directory"
+        ),
         None => format!("no .gguf files or safetensors model directory found in {repo}"),
     }))
 }
@@ -933,12 +943,12 @@ pub(crate) fn fetch_companions(
         // "Unverified" never means "from anywhere": the download of a body with no digest follows
         // redirects only on the host it asked, so a HEAD that refused an off-host redirect is not
         // undone by the GET.
-        let want = match head_lfs_sha(origin, repo, name) {
+        let want = match head_lfs_sha_retrying(origin, repo, name) {
             Ok(sha) => sha,
-            Err(f) => {
+            Err(refusal) => {
                 warn!(
                     "hf:{repo}: companion {name} will not be integrity-checked ({})",
-                    f.msg
+                    refusal.reason
                 );
                 None
             }
@@ -1079,6 +1089,41 @@ mod tests {
         let pickle = list(&["config.json", "pytorch_model.bin"]);
         let e = pick("o/r", &pickle, None).unwrap_err().to_string();
         assert!(e.contains("o/r"), "{e}");
+    }
+
+    /// `mmproj-*` files are multimodal projectors, not runnable LM weights: beside a safetensors
+    /// directory they must not block pulling the directory, and on their own the error must say so
+    /// rather than claiming no `.gguf` files exist.
+    #[test]
+    fn mmproj_ggufs_do_not_block_a_safetensors_directory() {
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let dir_with_mmproj = list(&[
+            "config.json",
+            "tokenizer.json",
+            "model.safetensors",
+            "mmproj-model-f16.gguf",
+        ]);
+        assert_eq!(pick("o/r", &dir_with_mmproj, None).unwrap(), Pick::Dir);
+        let e = pick("o/r", &dir_with_mmproj, Some("Q4_K_M"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no quant to select"), "{e}");
+        assert_eq!(
+            pick("o/r", &dir_with_mmproj, Some("mmproj-model-f16.gguf")).unwrap(),
+            Pick::Gguf("mmproj-model-f16.gguf".into())
+        );
+
+        let mmproj_only = list(&["mmproj-model-f16.gguf", "README.md"]);
+        let e = pick("o/r", &mmproj_only, None).unwrap_err().to_string();
+        assert!(e.contains("mmproj") && e.contains("o/r"), "{e}");
+        assert!(
+            !e.contains("no .gguf files or safetensors model directory found"),
+            "false error message: {e}"
+        );
+        let e = pick("o/r", &mmproj_only, Some("Q4_K_M"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no .gguf matching 'Q4_K_M'"), "{e}");
     }
 
     #[test]
@@ -1736,9 +1781,32 @@ mod tests {
         );
     }
 
-    /// The ranged path enforces it too: a digestless object whose range probe was answered after an
-    /// off-host redirect fails its first chunk request with the cause, once, and not as a
-    /// transient failure kept for resume.
+    /// An LFS companion whose first HEAD fails transiently retries before giving up its digest, so
+    /// it still obtains its sha256 and follows the CDN's off-host 302 instead of being refused.
+    #[test]
+    fn an_lfs_companion_retries_a_transient_head_failure() {
+        let name = "generation_config.json";
+        let hub = TestHub::start();
+        hub.add_file(name, br#"{"temperature":0.6}"#.to_vec());
+        hub.lfs_via_cdn(&hub.origin().replace("127.0.0.1", "localhost"));
+        hub.fail_heads(1);
+        let cache = TempRepo::new();
+        pull_companion(&hub, &cache, "org/repo");
+        assert_eq!(
+            hub.heads_served(),
+            2,
+            "first HEAD failed 503, second succeeded"
+        );
+        assert_eq!(
+            fs::read(cache.snapshot().join(name)).unwrap(),
+            hub.body(name)
+        );
+        assert!(cache.blobs().join(hub.sha(name)).exists());
+    }
+
+    /// The ranged path enforces the same-host rule already at its range probe: a digestless object
+    /// behind an off-host redirect fails at the probe with the cause, without building a plan or
+    /// issuing any chunk request.
     #[test]
     fn a_digestless_ranged_download_is_not_fetched_off_host() {
         let hub = TestHub::start();
@@ -1766,6 +1834,15 @@ mod tests {
         );
         assert!(!err.contains("partial kept for resume"), "retried: {err}");
         assert!(hub.served_bodies(name).is_empty(), "the body was fetched");
+        assert_eq!(
+            hub.heads_served(),
+            1,
+            "probe must refuse before following off-host"
+        );
+        assert!(
+            !partial_of(&cache.blobs(), name).exists(),
+            "no ranged partial should be created"
+        );
     }
 
     /// A blob whose size disagrees with the hub's `X-Linked-Size` — what a crash between rename and
@@ -2210,6 +2287,59 @@ mod tests {
         starts.dedup();
         assert_eq!(starts.len(), 10, "the partial was resumed: {starts:?}");
         assert_eq!(fs::read(cache.snapshot().join(f)).unwrap(), hub.body(f));
+    }
+
+    /// A fresh ranged-eligible object with neither a sha256 nor a strong validator must fall back
+    /// to a single stream (no `Range` requests at all), while an object with either a strong
+    /// validator or a sha256 still splits into ranged chunks.
+    #[test]
+    fn a_digestless_file_without_a_validator_downloads_as_a_single_stream() {
+        // 1. Neither digest nor validator -> single stream, zero Range requests.
+        let hub = TestHub::start();
+        let f = "plain-novalidator.bin";
+        hub.add_plain_file(f, (0..big()).map(|j| (j % 251) as u8).collect());
+        hub.set_etag(f, "");
+        let cache = TempRepo::new();
+        pull_one(&hub, &cache, &[f.to_string()], 4).unwrap();
+        assert_eq!(fs::read(cache.snapshot().join(f)).unwrap(), hub.body(f));
+        assert!(
+            hub.ranges_served(f).is_empty(),
+            "sent Range requests with no sha256 and no validator: {:?}",
+            hub.served_bodies(f)
+        );
+        assert_eq!(hub.served_bodies(f).len(), 1);
+
+        // 2. Digestless WITH a strong ETag -> ranged chunks.
+        let hub_etag = TestHub::start();
+        let f_etag = "plain-etag.bin";
+        hub_etag.add_plain_file(f_etag, (0..big()).map(|j| (j % 241) as u8).collect());
+        let cache_etag = TempRepo::new();
+        pull_one(&hub_etag, &cache_etag, &[f_etag.to_string()], 4).unwrap();
+        assert_eq!(
+            fs::read(cache_etag.snapshot().join(f_etag)).unwrap(),
+            hub_etag.body(f_etag)
+        );
+        assert!(
+            hub_etag.ranges_served(f_etag).len() > 1,
+            "strong ETag should still use ranged chunks: {:?}",
+            hub_etag.served_bodies(f_etag)
+        );
+
+        // 3. No validator WITH an LFS sha256 -> ranged chunks (sha256 gate protects the commit).
+        let hub_sha = TestHub::start();
+        let f_sha = hub_sha.add_shards("m-sha-noetag", 1, big()).remove(0);
+        hub_sha.set_etag(&f_sha, "");
+        let cache_sha = TempRepo::new();
+        pull_one(&hub_sha, &cache_sha, std::slice::from_ref(&f_sha), 4).unwrap();
+        assert_eq!(
+            fs::read(cache_sha.snapshot().join(&f_sha)).unwrap(),
+            hub_sha.body(&f_sha)
+        );
+        assert!(
+            hub_sha.ranges_served(&f_sha).len() > 1,
+            "LFS sha256 should still use ranged chunks without an ETag: {:?}",
+            hub_sha.served_bodies(&f_sha)
+        );
     }
 
     /// The other way a plan stops describing its object: the file is re-uploaded at a DIFFERENT

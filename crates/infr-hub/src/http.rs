@@ -24,7 +24,7 @@ use std::{sync::OnceLock, time::Duration};
 /// TCP+TLS handshake budget. Generous enough for a slow link, short enough to fail rather than hang.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Whole-request budget for the small (few-KB) metadata calls: the model API GET and the LFS HEAD.
-const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The client used for BODY transfers (model blobs, companions). No total timeout — see above.
 ///
@@ -91,8 +91,10 @@ pub(crate) fn describe(e: &reqwest::Error) -> String {
 }
 
 /// The client used for the HF model API (`/api/models/...`) and for [`crate::ranged::probe`]'s
-/// `HEAD`. Both are small, redirect-following requests that must not hang, which is what separates
-/// them from the download client; only [`head_client`]'s HEAD depends on seeing the 302 itself.
+/// `HEAD` on a digest-verified object (a digestless probe uses [`same_host_download_client`] with
+/// [`METADATA_TIMEOUT`] instead). Both are small, redirect-following requests that must not hang,
+/// which is what separates them from the download client; only [`head_client`]'s HEAD depends on
+/// seeing the 302 itself.
 pub(crate) fn api_client() -> Result<&'static Client> {
     static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
     shared(&CLIENT, "API", |b| b.timeout(METADATA_TIMEOUT))

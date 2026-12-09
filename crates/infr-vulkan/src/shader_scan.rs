@@ -151,7 +151,7 @@ pub(crate) fn scan_text(text: &str) -> Scan {
 
 /// `glslc -E` over `args` (the arguments `build.rs` compiles one stem with, less the output
 /// path), as text.
-fn preprocess(args: &[&str]) -> String {
+pub(crate) fn preprocess(args: &[&str]) -> String {
     let out = Command::new(env!("INFR_TEST_GLSLC"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(args)
@@ -173,9 +173,18 @@ pub(crate) fn scan_args(args: &[&str]) -> Scan {
 
 /// The scan of every stem of `built`, in its order, over the available threads.
 pub(crate) fn scan_all<'a>(built: &[(&'a str, &[&str])]) -> Vec<(&'a str, Scan)> {
+    map_all(built, scan_args)
+}
+
+/// `work` over the arguments of every stem of `built`, paired with its stem, in `built`'s order,
+/// over the available threads.
+pub(crate) fn map_all<'a, T: Send>(
+    built: &[(&'a str, &[&str])],
+    work: impl Fn(&[&str]) -> T + Sync,
+) -> Vec<(&'a str, T)> {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let next = AtomicUsize::new(0);
-    let mut done: Vec<(usize, &'a str, Scan)> = std::thread::scope(|scope| {
+    let mut done: Vec<(usize, &'a str, T)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads.min(built.len()))
             .map(|_| {
                 scope.spawn(|| {
@@ -185,7 +194,7 @@ pub(crate) fn scan_all<'a>(built: &[(&'a str, &[&str])]) -> Vec<(&'a str, Scan)>
                         let Some((stem, args)) = built.get(at) else {
                             break;
                         };
-                        mine.push((at, *stem, scan_args(args)));
+                        mine.push((at, *stem, work(args)));
                     }
                     mine
                 })
@@ -205,9 +214,7 @@ pub(crate) fn scan_all<'a>(built: &[(&'a str, &[&str])]) -> Vec<(&'a str, Scan)>
             built[i].0
         );
     }
-    done.into_iter()
-        .map(|(_, stem, scan)| (stem, scan))
-        .collect()
+    done.into_iter().map(|(_, stem, t)| (stem, t)).collect()
 }
 
 #[cfg(test)]

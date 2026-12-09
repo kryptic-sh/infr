@@ -33,6 +33,8 @@ mod pool;
 mod precision;
 #[cfg(test)]
 mod precision_table;
+#[cfg(test)]
+mod precision_tokens;
 mod recorder;
 mod recycle;
 #[cfg(test)]

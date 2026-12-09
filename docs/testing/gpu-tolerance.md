@@ -590,6 +590,15 @@ on a device with the cooperative-matrix tier. What the gate's configurations
 computed in on the devices here, and every mixed phase found, is
 `docs/backlog.md` B-PRECISION-MIXED.
 
+**The stored shader tokens.** `crates/infr-vulkan/src/precision_tokens.txt`
+holds each built kernel's precision-bearing tokens (narrow types, casts to them,
+`precise`, `exact_div`, top-level integer constants), and the test
+`every_stems_precision_tokens_are_the_stored_ones` fails with the per-stem diff
+when a shader's source no longer matches. After reading the diff, regenerate the
+file with
+`INFR_TEST_TOKENS_UPDATE=1 cargo nextest run -p infr-vulkan -E 'test(every_stems_precision_tokens)'`
+and review the file's diff.
+
 ## Mixing f32 and int8 prefill Linears
 
 Measured 2026-11-26 on the RX 7900 XTX under RADV with the cooperative-matrix

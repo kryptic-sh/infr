@@ -2958,6 +2958,52 @@ way. Not investigated.
   Linears, fused gate/up and QKV) and `gpu-ub32`'s refusal; turbo KV stores were
   not held to their host quantizer.
 
+### B-ACCURACY-HACKS-AFTER-PLAN-23 — remove the old accuracy workarounds once each kernel has its own bound (2026-12-09)
+
+Before plan 23, kernels were judged against a pure f32 reference, and several
+picked up workarounds to pull their output toward it: work computed twice or in
+higher precision, compensated (Kahan) sums, forced f32 or f64 accumulators,
+duplicated reductions, pre-scaling, and routing that sends a shape, format or
+device to a slower kernel because the fast one failed a tolerance row (for
+example `exl3.prefill_coopmat`, off by default since `18d0cdb9`). The owner
+expects they cost performance, and plan 23's per-kernel bounds (each kernel held
+to a CPU emulation of its own declared precision) are the better judge of
+whether any is needed.
+
+**Owner's direction (2026-12-09): removal is the default.** For each workaround:
+remove it when its kernel passes its own plan 23 bound without it (the
+per-kernel case in `kernel_precision.rs`, or the S7 whole-model shadow gate for
+what no case reaches), and show the speed with an A/B under `gatr perf` at
+shallow and deep cells. Keep one only where the kernel fails its own bound
+without it, and record why there. A kernel whose output really is narrower than
+its row declares is reclassified in `precision_table.rs`, not given a wider
+bound.
+
+Each workaround is judged as soon as the sub-slice covering its kernel lands,
+rather than all after S9. The inventory (a read-only sweep of the shaders,
+`families.rs`, `table.toml` and the history, 2026-12-09; the tolerance TABLE was
+not read row by row):
+
+| Workaround                                                                                                                 | What it does                                                                                                        | Added for                                                                              | Speed cost known                                                      | Judged by                                                        |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `kahanStep` in `native_gemm_kq_fma.comp`                                                                                   | Kahan-adds each 32-element K tile's partial into the running sum                                                    | `3fe01993`, `754ec2b1`: gemma-3 on the iGPU past its FloatNoCoopmat row                | not measured; opt-in tile (`gemm.kq_fma`)                             | S5d                                                              |
+| `splitk_reduce_kahan` (`splitk_reduce.comp -DKAHAN`)                                                                       | Kahan sum of the split-K planes for the K-quant fma tile                                                            | same commits; the coopmat split-K already uses the plain build                         | about 120 µs a call                                                   | S5d, with the row above                                          |
+| `exl3.prefill_coopmat` off                                                                                                 | EXL3 prefill avoids the f16-operand coopmat GEMM                                                                    | `18d0cdb9`: XTX first-token outlier past Qwen3's row                                   | about 2× prefill on the XTX (B-EXL3 table)                            | S5h, S7                                                          |
+| `quant_q8.experts_hi` on everywhere (`quant_q8.comp -DHI`)                                                                 | Routed experts carry each block's largest activation exactly, a second remainder term (double computing)            | `a3e93df4`: Qwen3-30B-A3B first-row KL                                                 | prefill cost owed a re-measure; made ERNIE-21B's iGPU rows worse      | S5e, S5h, S7                                                     |
+| `mmv_mw.moe_float` on everywhere                                                                                           | On MoE graphs, one-row Linears use f32 GEMVs, not int8                                                              | `a3e93df4`, router accuracy                                                            | ERNIE-21B decode, most on iGPUs; no figure                            | S5h, S5i                                                         |
+| `gemm.mmq_lo` (Xe1 row), `quant_lo.glsl`, `-DACT_LO`                                                                       | Two int8 codes per activation (residual code) plus an exact block-sum correction; reads each weight twice per token | `d0c9ab18` (after `fe3555b5`): gemma-3 int8 rows on Xe1                                | `slo` about 2.6% of iGPU pp512; 138.87 to 135.22 t/s on the 7600 iGPU | S5e: likely a declared "two-code int8" class rather than removal |
+| `rope_angle.glsl` double-float angle (`rope_two_prod`, Dekker split, Cody-Waite sincos), `precise float ang` in `mla.comp` | GPU rope angle equals the CPU's bit for bit                                                                         | `8e0a650a` (ANV pow/sin/cos slack at position 131070), `f9e1a0d3`                      | about 2% Intel iGPU prefill                                           | S5g                                                              |
+| `exact_div.glsl`, `f16_ceil`/`f16_read_ceil` in the quantizers                                                             | Correctly rounded scale and reciprocal so int8 and KV codes equal the host's                                        | `f9e1a0d3`: native `/` failed gemma-3 int8 decode on the 7600 iGPU (AMD Windows)       | small, not recorded                                                   | S5e, S5g: likely keep (code equality with the host quantizer)    |
+| `precise` and explicit `fma()` in `native_gemv_kq_warp`, `native_gemv_kq_fma` and their mrow builds                        | Stop reassociation and contraction                                                                                  | reason not confirmed                                                                   | not recorded                                                          | S5d                                                              |
+| Xe1 `gemv.kq_fma` row; leftover int8-off and per-format `mmv_mw.decode_int8@<format>` rows                                 | Route decode off int8                                                                                               | Xe1 from `fe3555b5`'s int8 failure; others mostly speed (the MX550 row is a speed win) | per row                                                               | S5e: audit each row's `evidence`                                 |
+
+Not accuracy workarounds, so nothing to judge: `safe_tanh.glsl` (a driver NaN
+bug), the standard two-pass softmax, layernorm and quantizer reductions,
+`mla.comp`'s scalar tier and Metal's fast-math off (S5g may still look at it).
+No `double` appears in any Vulkan shader. Not yet swept: the tolerance TABLE row
+by row, `attn_nc_fa`'s and the flash kernels' f32-versus-f16 choices, and why
+the GEMVs' `precise` was added.
+
 ### B-XTX-COOPMAT-ACCUM-NOISE — the RX 7900 XTX's coopmat GEMMs accumulate 4 to 12 times noisier than f32 (2026-12-09)
 
 Plan 23 S5d's per-kernel harness (`kernel_precision.rs`, `float_gemm_coopmat`),

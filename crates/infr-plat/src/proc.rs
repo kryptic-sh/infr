@@ -6,6 +6,10 @@
 /// and guessing WRONG discards a live process's state, so every arm answers "dead" only when the
 /// OS positively says so, and "alive" for anything it cannot tell.
 ///
+/// Non-positive PIDs (`pid <= 0`) return `true` immediately before any OS probe: they do not name
+/// an individual process (and on Unix `kill(0, 0)` / `kill(-pgid, 0)` would probe process groups
+/// instead of a single PID), matching the "cannot tell => alive" contract across platforms.
+///
 /// **Unix**: `kill(pid, 0)` delivers no signal and only asks the kernel whether the process
 /// exists. `Ok` = alive; `EPERM` = alive but not ours (a foreign process that reused the pid —
 /// still alive, so still a reason not to reclaim whatever it owns); anything else (`ESRCH`) =
@@ -21,10 +25,17 @@
 /// **Everywhere else**: `true`, unconditionally and on purpose — it loses the tripwire (the sweep
 /// never fires) but never misbehaves. A deliberately conservative stub, not an implementation: a
 /// platform added here should get a real probe rather than inherit this arm.
-#[cfg(unix)]
 pub fn pid_alive(pid: i32) -> bool {
-    // SAFETY: `kill` with signal 0 performs only an existence/permission check — it delivers
-    // nothing and mutates nothing.
+    if pid <= 0 {
+        return true;
+    }
+    pid_alive_os(pid)
+}
+
+#[cfg(unix)]
+fn pid_alive_os(pid: i32) -> bool {
+    // SAFETY: `pid > 0` (checked by `pid_alive`), so `kill` with signal 0 performs only an
+    // existence/permission check on that single process — it delivers nothing and mutates nothing.
     if unsafe { libc::kill(pid, 0) } == 0 {
         return true;
     }
@@ -32,14 +43,12 @@ pub fn pid_alive(pid: i32) -> bool {
 }
 
 #[cfg(windows)]
-pub fn pid_alive(pid: i32) -> bool {
+fn pid_alive_os(pid: i32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, STILL_ACTIVE};
     use windows::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
-    // Windows pids are `u32`; a negative one names no process this code could have recorded, and
-    // "cannot tell" answers alive.
     let Ok(pid) = u32::try_from(pid) else {
         return true;
     };
@@ -59,7 +68,7 @@ pub fn pid_alive(pid: i32) -> bool {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn pid_alive(_pid: i32) -> bool {
+fn pid_alive_os(_pid: i32) -> bool {
     true
 }
 
@@ -90,6 +99,13 @@ mod tests {
         let dead = child.id() as i32;
         child.wait().expect("reap the child");
         assert!(!pid_alive(dead), "a reaped pid {dead} must not look alive");
+    }
+
+    #[test]
+    fn non_positive_pids_report_alive_without_probing_process_groups() {
+        assert!(pid_alive(0));
+        assert!(pid_alive(-1));
+        assert!(pid_alive(-999_999));
     }
 
     /// The stub is a documented policy, so pin it: on a platform with no probe the answer is

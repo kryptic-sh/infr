@@ -77,7 +77,7 @@ impl Site {
     #[cold]
     fn register(&'static self) -> u32 {
         let g = global();
-        let mut names = g.names.lock().unwrap();
+        let mut names = g.names.lock().unwrap_or_else(|e| e.into_inner());
         // Double-check under the lock (another thread may have registered this site).
         let id = self.id.load(Relaxed);
         if id != 0 {
@@ -153,7 +153,11 @@ impl ThreadProf {
         // `Weak<AccumTable>` and prune upgrades that fail in `collect` — accepting that a
         // transient thread's data is lost once it fully exits.
         let table = Arc::new(AccumTable::new());
-        global().tables.lock().unwrap().push(table.clone());
+        global()
+            .tables
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(table.clone());
         ThreadProf {
             table,
             stack: Vec::with_capacity(64),
@@ -174,13 +178,17 @@ struct Global {
 
 static GLOBAL: OnceLock<Global> = OnceLock::new();
 
+fn run_at_exit_guarded(f: impl FnOnce() + std::panic::UnwindSafe) {
+    let _ = std::panic::catch_unwind(f);
+}
+
 fn global() -> &'static Global {
     GLOBAL.get_or_init(|| {
         extern "C" {
             fn atexit(cb: extern "C" fn()) -> i32;
         }
         extern "C" fn report_at_exit() {
-            report();
+            run_at_exit_guarded(report);
         }
         unsafe {
             atexit(report_at_exit);
@@ -217,7 +225,7 @@ pub fn gpu_add(label: &str, us: f64, count: u64) {
         GPU_NONFINITE.fetch_add(1, Relaxed);
         return;
     }
-    let mut g = GPU.lock().unwrap();
+    let mut g = GPU.lock().unwrap_or_else(|e| e.into_inner());
     match g.iter_mut().find(|(l, _, _)| l == label) {
         Some(row) => {
             row.1 += us;
@@ -232,7 +240,7 @@ pub fn gpu_add(label: &str, us: f64, count: u64) {
 /// untimed-replay and dropped-sample counts go with it, so the report's note covers the same
 /// window as its rows.
 pub fn gpu_reset() {
-    GPU.lock().unwrap().clear();
+    GPU.lock().unwrap_or_else(|e| e.into_inner()).clear();
     GPU_NONFINITE.store(0, Relaxed);
     UNTIMED_REPLAYS.store(0, Relaxed);
 }
@@ -340,13 +348,16 @@ static PROFILE_OUT: Mutex<Option<String>> = Mutex::new(None);
 /// An empty path is stored as-is and treated as "no JSON" by [`report`], matching the old
 /// `INFR_PROF_OUT=` grammar exactly.
 pub fn set_profile_out(path: Option<&str>) {
-    *PROFILE_OUT.lock().unwrap() = path.map(str::to_owned);
+    *PROFILE_OUT.lock().unwrap_or_else(|e| e.into_inner()) = path.map(str::to_owned);
 }
 
 /// The installed [`PROFILE_OUT`], cloned out from under the lock (the reporter must not hold it
 /// while it writes a file).
 fn profile_out() -> Option<String> {
-    PROFILE_OUT.lock().unwrap().clone()
+    PROFILE_OUT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// Open a span for `site` on the current thread. Returns an RAII guard; span closes when the
@@ -371,11 +382,29 @@ pub fn enter(site: &'static Site) -> Guard {
             });
         })
         .is_ok();
-    Guard { active }
+    Guard {
+        active,
+        _not_send: std::marker::PhantomData,
+    }
 }
 
+/// RAII span guard returned by [`enter`].
+///
+/// Dropping a guard pops from the calling thread's thread-local span stack, so `Guard` is
+/// `!Send + !Sync` to prevent moving or sharing it across threads.
+///
+/// ```compile_fail
+/// fn assert_send<T: Send>() {}
+/// assert_send::<infr_prof_rt::Guard>();
+/// ```
+///
+/// ```compile_fail
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<infr_prof_rt::Guard>();
+/// ```
 pub struct Guard {
     active: bool,
+    _not_send: std::marker::PhantomData<*const ()>,
 }
 
 impl Drop for Guard {
@@ -421,8 +450,8 @@ struct Row {
 
 fn collect() -> (Vec<Row>, usize, u64) {
     let g = global();
-    let names = g.names.lock().unwrap().clone();
-    let tables = g.tables.lock().unwrap();
+    let names = g.names.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let tables = g.tables.lock().unwrap_or_else(|e| e.into_inner());
     let n_threads = tables.len();
     let wall_ns = g.start.elapsed().as_nanos() as u64;
     let mut rows: Vec<Row> = names
@@ -493,7 +522,7 @@ pub fn report() {
         return;
     }
     let (rows, n_threads, wall_ns) = collect();
-    let mut gpu: Vec<(String, f64, u64)> = GPU.lock().unwrap().clone();
+    let mut gpu: Vec<(String, f64, u64)> = GPU.lock().unwrap_or_else(|e| e.into_inner()).clone();
     // total_cmp, not partial_cmp().unwrap(): a bad timestamp delta can yield a NaN `us`, and
     // panicking here would abort the whole process from inside the atexit reporter. total_cmp
     // is a total order (NaN sorts deterministically) so the report always prints.
@@ -524,11 +553,15 @@ pub fn report() {
     }
     if let Some(path) = profile_out() {
         if !path.is_empty() {
+            use std::io::Write;
+            let mut stderr = std::io::stderr();
             match write_json(&path, &rows, &gpu, untimed, nonfinite, n_threads, wall_ns) {
-                // print-ok: report line, see `write_report`'s call above.
-                Ok(()) => eprintln!("profile JSON written to {path}"),
-                // print-ok: report line, see `write_report`'s call above.
-                Err(e) => eprintln!("failed to write INFR_PROF_OUT={path}: {e}"),
+                Ok(()) => {
+                    let _ = writeln!(stderr, "profile JSON written to {path}");
+                }
+                Err(e) => {
+                    let _ = writeln!(stderr, "failed to write INFR_PROF_OUT={path}: {e}");
+                }
             }
         }
     }
@@ -674,8 +707,27 @@ fn write_json(
     n_threads: usize,
     wall_ns: u64,
 ) -> std::io::Result<()> {
-    use std::io::Write;
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+    write_json_to(
+        &mut f,
+        rows,
+        gpu,
+        untimed_replays,
+        nonfinite,
+        n_threads,
+        wall_ns,
+    )
+}
+
+fn write_json_to<W: std::io::Write>(
+    f: &mut W,
+    rows: &[Row],
+    gpu: &[(String, f64, u64)],
+    untimed_replays: u64,
+    nonfinite: u64,
+    n_threads: usize,
+    wall_ns: u64,
+) -> std::io::Result<()> {
     writeln!(f, "{{")?;
     writeln!(f, "  \"wall_ns\": {wall_ns},")?;
     writeln!(f, "  \"threads\": {n_threads},")?;
@@ -703,6 +755,7 @@ fn write_json(
     }
     writeln!(f, "  ]")?;
     writeln!(f, "}}")?;
+    f.flush()?;
     Ok(())
 }
 
@@ -797,7 +850,7 @@ mod tests {
         // Pad the registry to the cap so the next site's id lands at MAX_SITES (over-cap), then
         // restore it so serialized sibling tests still register below the cap.
         let saved_len = {
-            let mut names = global().names.lock().unwrap();
+            let mut names = global().names.lock().unwrap_or_else(|e| e.into_inner());
             let saved = names.len();
             if names.len() < MAX_SITES {
                 names.resize(MAX_SITES, ("", ""));
@@ -822,7 +875,11 @@ mod tests {
             .expect("[dropped] row present");
         assert!(d.count >= 1 && d.total_ns == 0 && d.self_ns == 0);
         // Restore the registry (drops the padding and OVER's over-cap registration).
-        global().names.lock().unwrap().truncate(saved_len);
+        global()
+            .names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .truncate(saved_len);
     }
 
     /// A non-finite device time (a bad timestamp delta) never reaches the totals: the report's
@@ -835,7 +892,7 @@ mod tests {
         gpu_add("op_bad", f64::NAN, 1);
         gpu_add("op_bad", f64::INFINITY, 1);
         gpu_add("op_b", 10.0, 1);
-        let gpu = GPU.lock().unwrap().clone();
+        let gpu = GPU.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let dropped = GPU_NONFINITE.load(Relaxed);
         gpu_reset();
         assert_eq!(GPU_NONFINITE.load(Relaxed), 0, "reset clears the tally");
@@ -1004,5 +1061,52 @@ mod tests {
         assert_eq!(profile_out().as_deref(), Some(""));
         set_profile_out(None);
         assert_eq!(profile_out(), None);
+    }
+
+    #[test]
+    fn write_json_propagates_flush_errors() {
+        struct FailOnFlush {
+            buf: Vec<u8>,
+        }
+        impl std::io::Write for FailOnFlush {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.buf.extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "injected flush error",
+                ))
+            }
+        }
+
+        let mut writer = std::io::BufWriter::new(FailOnFlush { buf: Vec::new() });
+        let err = write_json_to(&mut writer, &[], &[], 0, 0, 1, 1_000)
+            .expect_err("write_json_to must flush and propagate flush errors");
+        assert_eq!(err.kind(), std::io::ErrorKind::WriteZero);
+        assert!(err.to_string().contains("injected flush error"), "{err}");
+    }
+
+    #[test]
+    fn atexit_guard_catches_panics_and_collect_recovers_from_poison() {
+        run_at_exit_guarded(|| panic!("must never unwind across extern \"C\""));
+
+        let _reg = REG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let g = global();
+        let _ = std::panic::catch_unwind(|| {
+            let _names = g.names.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("poison names");
+        });
+        let _ = std::panic::catch_unwind(|| {
+            let _tables = g.tables.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("poison tables");
+        });
+        let _ = std::panic::catch_unwind(|| {
+            let _out = PROFILE_OUT.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("poison profile_out");
+        });
+        let _ = collect();
+        let _ = profile_out();
     }
 }

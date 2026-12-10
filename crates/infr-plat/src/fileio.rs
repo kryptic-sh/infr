@@ -33,24 +33,47 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     }
 }
 
-/// Read exactly `buf.len()` bytes at `offset`, looping over short reads.
+/// Read exactly `buf.len()` bytes at `offset`, looping over short reads and `EINTR`.
 ///
 /// Hitting EOF before the buffer is full is an error, not a short success: a partially-filled
 /// buffer that reads as a successful load is the silent-wrong-output case.
 pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    read_exact_at_with(buf, offset, |chunk, off| read_at(file, chunk, off))
+}
+
+fn read_exact_at_with(
+    buf: &mut [u8],
+    offset: u64,
+    mut read_fn: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
+) -> io::Result<()> {
+    if !buf.is_empty() && offset.checked_add((buf.len() - 1) as u64).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("read offset overflow: {offset} + {}", buf.len()),
+        ));
+    }
     let mut done = 0usize;
     while done < buf.len() {
-        let n = read_at(file, &mut buf[done..], offset + done as u64)?;
-        if n == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!(
-                    "short read: wanted {} bytes at {offset}, got {done}",
-                    buf.len()
-                ),
-            ));
+        let off = offset.checked_add(done as u64).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("read offset overflow: {offset} + {done}"),
+            )
+        })?;
+        match read_fn(&mut buf[done..], off) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!(
+                        "short read: wanted {} bytes at {offset}, got {done}",
+                        buf.len()
+                    ),
+                ));
+            }
+            Ok(n) => done += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
         }
-        done += n;
     }
     Ok(())
 }
@@ -61,6 +84,12 @@ pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()>
 /// loops internally over short writes and `EINTR`, and Windows has no such wrapper, so both arms
 /// perform the same operation.
 pub fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    if !buf.is_empty() && offset.checked_add((buf.len() - 1) as u64).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("write offset overflow: {offset} + {}", buf.len()),
+        ));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileExt;
@@ -69,21 +98,7 @@ pub fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileExt;
-
-        let mut buf = buf;
-        let mut offset = offset;
-        while !buf.is_empty() {
-            let n = file.seek_write(buf, offset)?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "failed to write the full chunk at its offset",
-                ));
-            }
-            buf = &buf[n..];
-            offset += n as u64;
-        }
-        Ok(())
+        write_all_at_with(buf, offset, |chunk, off| file.seek_write(chunk, off))
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -93,6 +108,41 @@ pub fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
             "positioned writes need a unix or windows FileExt",
         ))
     }
+}
+
+#[cfg(any(windows, test))]
+fn write_all_at_with(
+    buf: &[u8],
+    offset: u64,
+    mut write_fn: impl FnMut(&[u8], u64) -> io::Result<usize>,
+) -> io::Result<()> {
+    if !buf.is_empty() && offset.checked_add((buf.len() - 1) as u64).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("write offset overflow: {offset} + {}", buf.len()),
+        ));
+    }
+    let mut done = 0usize;
+    while done < buf.len() {
+        let off = offset.checked_add(done as u64).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("write offset overflow: {offset} + {done}"),
+            )
+        })?;
+        match write_fn(&buf[done..], off) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write the full chunk at its offset",
+                ));
+            }
+            Ok(n) => done += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Open `file` again, for positioned reads, as a handle of its own onto the SAME file — never by
@@ -231,6 +281,81 @@ mod tests {
         let mut buf = [0u8; 8];
         let err = read_exact_at(&f, &mut buf, 6).expect_err("must not succeed past EOF");
         assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn read_exact_at_retries_interrupted_and_rejects_offset_overflow() {
+        let payload = b"abcdef";
+        let mut buf = [0u8; 6];
+        let mut step = 0usize;
+        read_exact_at_with(&mut buf, 10, |chunk, off| {
+            step += 1;
+            match step {
+                1 => {
+                    assert_eq!(off, 10);
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"))
+                }
+                2 => {
+                    assert_eq!(off, 10);
+                    chunk[..2].copy_from_slice(&payload[..2]);
+                    Ok(2)
+                }
+                3 => {
+                    assert_eq!(off, 12);
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"))
+                }
+                4 => {
+                    assert_eq!(off, 12);
+                    chunk[..4].copy_from_slice(&payload[2..]);
+                    Ok(4)
+                }
+                _ => panic!("unexpected extra read call {step}"),
+            }
+        })
+        .expect("EINTR must be retried until the buffer is filled");
+        assert_eq!(&buf, payload);
+        assert_eq!(step, 4);
+
+        let mut overflow_buf = [0u8; 2];
+        let err = read_exact_at_with(&mut overflow_buf, u64::MAX, |_, _| {
+            panic!("overflow must be rejected before calling read")
+        })
+        .expect_err("u64::MAX + 2 must reject overflow");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn write_all_at_retries_interrupted_and_rejects_offset_overflow() {
+        let mut written = Vec::new();
+        let mut step = 0usize;
+        write_all_at_with(b"hello", 100, |chunk, off| {
+            step += 1;
+            match step {
+                1 => {
+                    assert_eq!(off, 100);
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"))
+                }
+                2 => {
+                    assert_eq!(off, 100);
+                    written.extend_from_slice(&chunk[..2]);
+                    Ok(2)
+                }
+                3 => {
+                    assert_eq!(off, 102);
+                    written.extend_from_slice(chunk);
+                    Ok(chunk.len())
+                }
+                _ => panic!("unexpected extra write call {step}"),
+            }
+        })
+        .expect("EINTR must be retried until all bytes are written");
+        assert_eq!(&written, b"hello");
+
+        let err = write_all_at_with(b"ab", u64::MAX, |_, _| {
+            panic!("overflow must be rejected before calling write")
+        })
+        .expect_err("u64::MAX + 2 must reject overflow");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     /// A reopened handle reads the same file, and stays open on its own: closing the original

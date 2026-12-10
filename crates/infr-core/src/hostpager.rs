@@ -44,7 +44,10 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 /// copies of this rule would be two budgets that drift.
 pub fn plan_slots(budget_bytes: usize, classes: &[(usize, usize)]) -> Vec<usize> {
     let mut out = vec![0usize; classes.len()];
-    let total: usize = classes.iter().map(|&(size, n)| size * n).sum();
+    let class_bytes = |size: usize, n: usize| (size as u128).saturating_mul(n as u128);
+    let total: u128 = classes.iter().fold(0u128, |acc, &(size, n)| {
+        acc.saturating_add(class_bytes(size, n))
+    });
     if total == 0 || budget_bytes == 0 {
         return out;
     }
@@ -53,7 +56,11 @@ pub fn plan_slots(budget_bytes: usize, classes: &[(usize, usize)]) -> Vec<usize>
     // given model and budget rather than depending on how the caller happened to enumerate.
     order.sort_unstable_by_key(|&i| {
         let (size, n) = classes[i];
-        (std::cmp::Reverse(size * n), std::cmp::Reverse(size), i)
+        (
+            std::cmp::Reverse(class_bytes(size, n)),
+            std::cmp::Reverse(size),
+            i,
+        )
     });
     let mut left = budget_bytes;
     for i in order {
@@ -61,8 +68,18 @@ pub fn plan_slots(budget_bytes: usize, classes: &[(usize, usize)]) -> Vec<usize>
         if slot_bytes == 0 || n_blocks == 0 {
             continue;
         }
-        let share =
-            (budget_bytes as u128 * (slot_bytes * n_blocks) as u128 / total as u128) as usize;
+        let bytes = class_bytes(slot_bytes, n_blocks);
+        let share_u128 = (budget_bytes as u128)
+            .checked_mul(bytes)
+            .map(|prod| prod / total)
+            .unwrap_or_else(|| {
+                // `budget_bytes` fits in 64 bits and `total >= bytes >= 2^64` whenever the
+                // product overflows `u128`, so scaling both by 2^64 keeps the ratio finite and
+                // non-overflowing.
+                let denom = (total >> 64).max(1);
+                (budget_bytes as u128).saturating_mul(bytes >> 64) / denom
+            });
+        let share = share_u128.min(usize::MAX as u128) as usize;
         let want = (share / slot_bytes).clamp(1, n_blocks);
         let n_slots = want.min(left / slot_bytes);
         if n_slots == 0 {
@@ -91,18 +108,28 @@ unsafe impl Send for Arena {}
 unsafe impl Sync for Arena {}
 
 impl Arena {
-    fn new(n_slots: usize, slot_bytes: usize) -> Self {
-        let total = n_slots * slot_bytes;
+    fn new(n_slots: usize, slot_bytes: usize) -> Result<Self> {
+        let total = n_slots.checked_mul(slot_bytes).ok_or_else(|| {
+            Error::backend(format!(
+                "host pager: {n_slots}-slot x {slot_bytes}-byte arena overflows usize"
+            ))
+        })?;
+        if total > isize::MAX as usize || std::alloc::Layout::from_size_align(total, 1).is_err() {
+            return Err(Error::backend(format!(
+                "host pager: {n_slots}-slot x {slot_bytes}-byte arena ({total} bytes) exceeds \
+                 maximum allocation size"
+            )));
+        }
         let buf = vec![0u8; total].into_boxed_slice();
         // Leak the box and keep only the pointer: holding both a `Box` and a raw pointer would
         // mean every access aliases the box's own reference, which is exactly the aliasing this
         // arena has to avoid. `Drop` reconstitutes it.
         let ptr = Box::into_raw(buf) as *mut u8;
-        Self {
+        Ok(Self {
             ptr,
             total,
             slot_bytes,
-        }
+        })
     }
 
     fn offset(&self, slot: u32) -> usize {
@@ -243,6 +270,12 @@ impl HostPager {
                 "host pager: a {n_slots}-slot x {slot_bytes}-byte arena holds nothing"
             )));
         }
+        if u32::try_from(n_slots).is_err() {
+            return Err(Error::backend(format!(
+                "host pager: {n_slots} slots exceeds maximum u32 slot index"
+            )));
+        }
+        let arena = Arena::new(n_slots, slot_bytes)?;
         Ok(Self {
             inner: Mutex::new(Inner {
                 pager: Pager::new(n_slots),
@@ -252,7 +285,7 @@ impl HostPager {
                 read_once: HashSet::new(),
             }),
             ready: Condvar::new(),
-            arena: Arena::new(n_slots, slot_bytes),
+            arena,
             io,
             slot_bytes,
             max_resident: n_slots,
@@ -301,7 +334,7 @@ impl HostPager {
                 read_once: HashSet::new(),
             }),
             ready: Condvar::new(),
-            arena: Arena::new(0, slot_bytes),
+            arena: Arena::new(0, slot_bytes)?,
             io,
             slot_bytes,
             max_resident: 0,
@@ -542,6 +575,13 @@ impl HostPager {
                     "host pager: block {id} was never registered"
                 )));
             };
+            let n = desc.nbytes();
+            if dst.len() < n {
+                return Err(Error::backend(format!(
+                    "host pager: block {id} is {n} bytes, its destination {}",
+                    dst.len()
+                )));
+            }
             if inner.state.get(&id) == Some(&SlotState::Ready) {
                 if let Some(slot) = inner.pager.pin_if_resident(id) {
                     let pin = self.pinned(id, slot, &inner);
@@ -602,9 +642,11 @@ impl HostPager {
         // below runs with the slot un-evictable and nothing is released twice.
         let pin = self.pinned(id, slot, &inner);
         drop(inner);
+        // Notify parked waiters as soon as the slot is `Ready` and the lock is released, before
+        // copying into `dst`, so an unwind during the copy can never deadlock waiters.
+        self.ready.notify_all();
         dst[..n].copy_from_slice(&pin);
         drop(pin);
-        self.ready.notify_all();
         Ok(Fill::Admitted)
     }
 
@@ -709,7 +751,12 @@ impl HostPager {
     }
 
     fn unpin(&self, id: BlockId) {
-        self.inner.lock().unwrap().pager.unpin(id);
+        // Poison-tolerant: `Pin::drop` also runs while unwinding, where a second panic would abort.
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pager
+            .unpin(id);
     }
 }
 
@@ -1488,5 +1535,139 @@ mod tests {
         let p = HostPager::new(2, 16, io).expect("host pager");
         let err = p.register(desc(1, 17)).expect_err("must reject");
         assert!(err.to_string().contains("slot stride is 16"), "{err}");
+    }
+
+    #[test]
+    fn new_rejects_overflowing_arena_size_and_slot_counts_past_u32_max() {
+        let io = Arc::new(FakeIo::new());
+        // `n_slots * slot_bytes` overflows `usize`.
+        let err = match HostPager::new(1 << 20, (usize::MAX / (1 << 20)) + 2, io.clone()) {
+            Ok(_) => panic!("overflowing arena multiply must return Err"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("overflows"), "{err}");
+
+        // Product fits in `usize` but exceeds `isize::MAX`.
+        let err = match HostPager::new(2, (isize::MAX as usize / 2) + 2, io.clone()) {
+            Ok(_) => panic!("arena exceeding isize::MAX must return Err"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("maximum allocation size"), "{err}");
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            let err = match HostPager::new(u32::MAX as usize + 1, 1, io) {
+                Ok(_) => panic!("slot count exceeding u32::MAX must return Err"),
+                Err(e) => e,
+            };
+            assert!(err.to_string().contains("u32"), "{err}");
+        }
+    }
+
+    #[test]
+    fn plan_slots_handles_huge_class_products_without_overflow() {
+        let classes = [(usize::MAX / 2, 8), (1024, 4)];
+        // Class 0 cannot seat even one slot; class 1's tiny share floors at 1 slot.
+        let slots = plan_slots(4096, &classes);
+        assert_eq!(slots, vec![0, 1]);
+
+        let max_budget_slots = plan_slots(usize::MAX, &classes);
+        assert_eq!(max_budget_slots.len(), 2);
+        assert!(max_budget_slots[0] <= 8);
+        assert!(max_budget_slots[1] <= 4);
+    }
+
+    #[test]
+    fn fill_with_short_dst_returns_err_on_stream_admit_and_hit_without_stranding() {
+        let io = Arc::new(FakeIo::new());
+        let p = Arc::new(pager_with(2, 16, io.clone(), &[1]));
+        let mut short = [0u8; 8];
+        let mut full = [0u8; 16];
+
+        // Stream path (first miss): must error cleanly without touching I/O or doorkeeper.
+        let err = p.fill(1, &mut short).expect_err("short dst on stream");
+        assert!(err.to_string().contains("16 bytes"), "{err}");
+        assert_eq!(io.reads.load(Ordering::SeqCst), 0);
+
+        // First real miss streams and arms the doorkeeper.
+        assert_eq!(p.fill(1, &mut full).unwrap(), Fill::Streamed);
+        assert_eq!(full, [1u8; 16]);
+
+        // Admit path (second miss): short dst must error cleanly without stranding waiters.
+        let err = p.fill(1, &mut short).expect_err("short dst on admit");
+        assert!(err.to_string().contains("16 bytes"), "{err}");
+        assert_eq!(io.reads.load(Ordering::SeqCst), 1);
+
+        // Concurrent waiter on the real admit path must still complete promptly.
+        let gate_io = Arc::new(GateIo::new(1));
+        let gp = Arc::new(HostPager::new(2, 16, gate_io.clone()).expect("host pager"));
+        gp.register(desc(1, 16)).expect("register");
+        assert_eq!(gp.fill(1, &mut full).unwrap(), Fill::Streamed);
+        gate_io.shut();
+        let admitter = {
+            let gp = Arc::clone(&gp);
+            std::thread::spawn(move || {
+                let mut dst = [0u8; 16];
+                gp.fill(1, &mut dst).map(|f| (f, dst))
+            })
+        };
+        assert!(gate_io.wait_started(), "admit read never started");
+        // A short-dst caller while the block is `Loading` gets an immediate error.
+        let err = gp
+            .fill(1, &mut short)
+            .expect_err("short dst while loading must error immediately");
+        assert!(err.to_string().contains("16 bytes"), "{err}");
+        let waiter = {
+            let gp = Arc::clone(&gp);
+            std::thread::spawn(move || {
+                let mut dst = [0u8; 16];
+                gp.fill(1, &mut dst).map(|f| (f, dst))
+            })
+        };
+        gate_io.open();
+        let (admit_kind, admit_bytes) = admitter.join().unwrap().expect("admit");
+        let (wait_kind, wait_bytes) = waiter.join().unwrap().expect("waiter");
+        assert_eq!((admit_kind, admit_bytes), (Fill::Admitted, [1u8; 16]));
+        assert_eq!((wait_kind, wait_bytes), (Fill::Hit, [1u8; 16]));
+
+        // Hit path: short dst must error cleanly and leave no leaked pin.
+        let err = gp.fill(1, &mut short).expect_err("short dst on hit");
+        assert!(err.to_string().contains("16 bytes"), "{err}");
+        assert_eq!(gp.fill(1, &mut full).unwrap(), Fill::Hit);
+    }
+
+    #[test]
+    fn dropping_pin_after_poisoned_mutex_does_not_abort() {
+        let io = Arc::new(FakeIo::new());
+        let p = pager_with(1, 16, io, &[1, 2]);
+        let pin = p.pin(1, Insert::Mru).expect("pin");
+
+        // Poison `inner` on another thread or via catch_unwind while `pin` is held.
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = p.inner.lock().unwrap();
+            panic!("poison inner mutex");
+        }));
+        assert!(poisoned.is_err());
+        assert!(p.inner.is_poisoned());
+
+        // Dropping `pin` (and even dropping it during an unwind) must not double-panic/abort.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = pin;
+            panic!("unwind while holding Pin");
+        }));
+        assert!(unwound.is_err());
+
+        // The pin was released cleanly, so block 2 can now evict block 1.
+        let mut inner = p.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(
+            matches!(
+                inner.pager.resolve_and_pin(2, Insert::Mru),
+                Some(Resolution::Miss {
+                    evicted: Some(1),
+                    ..
+                })
+            ),
+            "Pin::drop did not release its pin after poison recovery"
+        );
     }
 }

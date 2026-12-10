@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_prof_rt::Guard` is now `!Send + !Sync`.** Dropping a span guard pops
+  from the dropping thread's thread-local stack, so moving or sharing a `Guard`
+  across threads is now refused at compile time.
 - **Removed `infr_core::tier::EnvRows`.** The row-count knob clamp table had no
   remaining callers after the Vulkan knobs it served moved to tuning parameters
   (whose parameter ranges carry the clamp), and is removed with no alias.
@@ -584,6 +587,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`HostPager` arena sizing, short-buffer `fill`, and `Pin::drop` unwind
+  safety.** `HostPager::new` and `Arena::new` now validate `n_slots <= u32::MAX`
+  and check `n_slots * slot_bytes` against `usize` and allocation layout limits
+  instead of wrapping into an undersized allocation, and `plan_slots` uses
+  overflow-safe `u128` arithmetic. `HostPager::fill` now validates
+  `dst.len() >= desc.nbytes()` before mutating state and wakes parked waiters
+  immediately after marking a slot `Ready` and releasing the lock (before
+  copying into `dst`), and `Pin::drop` recovers from a poisoned mutex instead of
+  double-panicking.
+- **`infr-plat` link fallback, `EINTR`/overflow handling, and non-positive
+  `pid_alive`.** `link_blob`'s copy fallback now creates `link` exclusively with
+  `create_new(true)` (returning `AlreadyExists` directly and only unlinking
+  `link` on a write failure if this call created it), never overwriting or
+  deleting a pre-existing file. `read_exact_at` and Windows `write_all_at` now
+  retry `ErrorKind::Interrupted` and reject `u64` offset overflows with
+  `InvalidInput`, Unix `FileLock::acquire` (`Blocking::Wait`) and `unlock` retry
+  `EINTR`, and `pid_alive` returns `true` for `pid <= 0` without probing Unix
+  process groups.
+- **`infr-prof-rt` exit-handler safety, JSON flush, and `OpProf::ranked` NaN
+  ordering.** `infr_prof_rt`'s `extern "C"` `atexit` hook now catches unwinds,
+  recovers from poisoned locks, writes its JSON status line via best-effort
+  `writeln!` instead of panicking `eprintln!`, and explicitly flushes its
+  `BufWriter` in `write_json` so flush errors propagate. `OpProf::ranked` now
+  sorts with `f64::total_cmp` and breaks ties by label instead of panicking on
+  `NaN`.
 - **Pager upload rings larger than a discrete GPU's BAR are no longer deducted
   from the counted VRAM arena budget.** On non-ReBAR cards whose
   `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` BAR heap is smaller than the

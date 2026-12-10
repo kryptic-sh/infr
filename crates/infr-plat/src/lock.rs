@@ -180,6 +180,20 @@ pub(crate) fn same_file(_file: &File, _path: &Path) -> io::Result<bool> {
     ))
 }
 
+#[cfg(any(unix, test))]
+fn retry_eintr(blocking: Blocking, mut op: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    loop {
+        match op() {
+            Err(e)
+                if matches!(blocking, Blocking::Wait) && e.kind() == io::ErrorKind::Interrupted =>
+            {
+                continue;
+            }
+            other => return other,
+        }
+    }
+}
+
 #[cfg(unix)]
 fn lock(file: &File, blocking: Blocking) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
@@ -188,25 +202,29 @@ fn lock(file: &File, blocking: Blocking) -> io::Result<()> {
     if let Blocking::Fail = blocking {
         op |= libc::LOCK_NB;
     }
-    // SAFETY: `file` owns a valid open fd for the duration of the call; `flock` takes no pointers
-    // and mutates no memory.
-    if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    retry_eintr(blocking, || {
+        // SAFETY: `file` owns a valid open fd for the duration of the call; `flock` takes no
+        // pointers and mutates no memory.
+        if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    })
 }
 
 #[cfg(unix)]
 fn unlock(file: &File) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
 
-    // SAFETY: as above.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    retry_eintr(Blocking::Wait, || {
+        // SAFETY: as above.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    })
 }
 
 /// The whole file, as a 64-bit byte count split into the two 32-bit halves the API takes.
@@ -402,5 +420,40 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(10))
             .expect("acquire must complete once the holder releases");
         waiter.join().expect("waiter thread panicked");
+    }
+
+    #[test]
+    fn retry_eintr_retries_wait_and_propagates_fail_on_interrupted() {
+        let mut attempts = 0usize;
+        retry_eintr(Blocking::Wait, || {
+            attempts += 1;
+            if attempts < 3 {
+                Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"))
+            } else {
+                Ok(())
+            }
+        })
+        .expect("Blocking::Wait must retry EINTR until success");
+        assert_eq!(attempts, 3);
+
+        // Non-EINTR errors stop immediately even under Blocking::Wait.
+        let mut perm_attempts = 0usize;
+        let err = retry_eintr(Blocking::Wait, || {
+            perm_attempts += 1;
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "EACCES"))
+        })
+        .expect_err("non-EINTR must not retry");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(perm_attempts, 1);
+
+        // Blocking::Fail never retries EINTR so `acquire_unless` can poll `give_up`.
+        let mut fail_attempts = 0usize;
+        let err = retry_eintr(Blocking::Fail, || {
+            fail_attempts += 1;
+            Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"))
+        })
+        .expect_err("Blocking::Fail must return EINTR immediately");
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fail_attempts, 1);
     }
 }

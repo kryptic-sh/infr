@@ -168,9 +168,8 @@ impl OpProf {
             .iter()
             .map(|(l, (n, us))| (l.as_str(), *n, *us))
             .collect();
-        // Descending by total, then by label so equal-time rows have a stable order across runs
-        // (BTreeMap iteration is already label-ordered, so this only matters for the ties).
-        rows.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+        // Descending by total, then by label so equal-time rows have a stable order across runs.
+        rows.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(b.0)));
         rows
     }
 
@@ -336,6 +335,31 @@ mod tests {
         assert_eq!(rows[0].0, "dear", "sorted by time, not by dispatch count");
         assert_eq!(rows[0].1, 1);
         assert_eq!(rows[1], ("cheap", 3, 30.0));
+    }
+
+    #[test]
+    fn ranked_sorts_nan_without_panicking_and_breaks_ties_by_label() {
+        let mut p = OpProf::new("test", Unit::Device);
+        // Enough entries (with multiple NaNs interleaved among finite values) to exercise the
+        // non-small-slice sort path where a non-total comparator panics in Rust 1.81+.
+        for i in 0..24 {
+            p.add(format!("op_{i:02}"), (i % 7) as f64 * 10.0);
+        }
+        p.add("op_nan_b", f64::NAN);
+        p.add("op_nan_a", f64::NAN);
+        p.add("tie_b", 50.0);
+        p.add("tie_a", 50.0);
+
+        let rows = p.ranked();
+        assert_eq!(rows.len(), 28);
+        // Under descending `total_cmp`, quiet positive NaN sorts ahead of finite values, and
+        // ties break lexicographically by label.
+        let tie_a = rows.iter().position(|r| r.0 == "tie_a").unwrap();
+        let tie_b = rows.iter().position(|r| r.0 == "tie_b").unwrap();
+        assert!(tie_a < tie_b, "equal times must break ties by label");
+        let nan_a = rows.iter().position(|r| r.0 == "op_nan_a").unwrap();
+        let nan_b = rows.iter().position(|r| r.0 == "op_nan_b").unwrap();
+        assert!(nan_a < nan_b, "NaN entries must break ties by label");
     }
 
     #[test]

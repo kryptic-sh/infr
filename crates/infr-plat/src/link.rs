@@ -76,18 +76,34 @@ fn link_with(
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
         Err(e) => e,
     };
-    match std::fs::copy(&source, link) {
+    let format_copy_err = |copy_err: io::Error| {
+        io::Error::new(
+            copy_err.kind(),
+            format!(
+                "linking {link:?} -> {native:?}: symlink failed: {symlink_err}; hard link \
+                 from {source:?} failed: {hard_link_err}; copy failed: {copy_err}"
+            ),
+        )
+    };
+    let mut src = std::fs::File::open(&source).map_err(format_copy_err)?;
+    let mut dst = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(link)
+    {
+        Ok(file) => file,
+        // Something is already there: return `AlreadyExists` directly without touching `link`.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+        Err(e) => return Err(format_copy_err(e)),
+    };
+    match io::copy(&mut src, &mut dst) {
         Ok(_) => Ok(LinkKind::Copy),
         Err(copy_err) => {
-            // A failed copy can leave a partial file behind; it is not a link to anything.
+            // A failed copy can leave a partial file behind; drop the handle first (required on
+            // Windows) and remove it only because this call created `link`.
+            drop(dst);
             let _ = std::fs::remove_file(link);
-            Err(io::Error::new(
-                copy_err.kind(),
-                format!(
-                    "linking {link:?} -> {native:?}: symlink failed: {symlink_err}; hard link \
-                     from {source:?} failed: {hard_link_err}; copy failed: {copy_err}"
-                ),
-            ))
+            Err(format_copy_err(copy_err))
         }
     }
 }
@@ -194,5 +210,37 @@ mod tests {
 
         link_blob("target", &link).expect_err("must not overwrite");
         assert_eq!(fs::read(&link).expect("occupant survives"), b"in the way");
+    }
+
+    /// When both symlink and hard_link fail with non-`AlreadyExists` errors and `link` already
+    /// exists, the copy fallback must neither overwrite nor delete the existing file — whether
+    /// `source` exists or is missing.
+    #[test]
+    fn copy_fallback_never_overwrites_or_deletes_an_existing_link() {
+        let refuse = |_: &Path, _: &Path| -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "injected"))
+        };
+        let dir = crate::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
+        fs::create_dir(dir.path().join("blobs")).expect("blobs/");
+        fs::create_dir_all(dir.path().join("snapshots/abc")).expect("snapshots/");
+        fs::write(dir.path().join("blobs/deadbeef"), b"payload").expect("blob");
+
+        let link = dir.path().join("snapshots/abc/model.gguf");
+        fs::write(&link, b"occupant").expect("occupant");
+
+        // Valid source + existing link: must fail with `AlreadyExists` and keep occupant intact.
+        let err = link_with(Path::new("../../blobs/deadbeef"), &link, refuse, refuse)
+            .expect_err("must not overwrite existing link on copy fallback");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&link).expect("occupant survives"), b"occupant");
+
+        // Missing source + existing link: must fail without removing the pre-existing link.
+        let err = link_with(Path::new("../../blobs/missing"), &link, refuse, refuse)
+            .expect_err("missing source must fail");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            fs::read(&link).expect("occupant survives missing source"),
+            b"occupant"
+        );
     }
 }

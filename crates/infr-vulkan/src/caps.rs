@@ -66,29 +66,6 @@ pub(crate) fn select_f16_coopmat_shape(
         .filter(|&s| s != COOPMAT_TILE_8 || pins_16)
 }
 
-/// Settle the resolved `gemm.cm8` against the f16 tile the device was given
-/// ([`select_f16_coopmat_shape`]): `Ok(true)` when it engaged (the tile is [`COOPMAT_TILE_8`]),
-/// `Ok(false)` when it was not asked for. Asked for and not engaged, it is switched off and
-/// `Err` says why, for the tuning report's note and the startup log.
-pub(crate) fn settle_gemm_cm8(
-    gemm_cm8: &mut bool,
-    f16_tile: Option<(u32, u32, u32)>,
-) -> Result<bool, &'static str> {
-    if !*gemm_cm8 {
-        return Ok(false);
-    }
-    if f16_tile == Some(COOPMAT_TILE_8) {
-        return Ok(true);
-    }
-    *gemm_cm8 = false;
-    Err(if f16_tile.is_some() {
-        "off: the device provides the default 16x16x16 f16 coopmat tile"
-    } else {
-        "off: the device has no usable 8x8x16 f16 coopmat tile (none trusted, no pinnable \
-         subgroup of 16, or coopmat masked off)"
-    })
-}
-
 /// Extension-added `VkComponentTypeKHR` raw values (ash 0.38 predates these variants, so match by
 /// raw `i32`). All core types are `0..=10`; these are the KHR-standard extension values.
 pub(crate) const CT_E4M3: i32 = 1_000_491_002; // VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT
@@ -1235,6 +1212,91 @@ pub(crate) fn i8_dot_available(
     integer_dot_exposed(api_version, has_ext) && feat_enabled && signed_4x8_accelerated
 }
 
+// ── post-resolve tuning settles ──────────────────────────────────────────────────────────────────
+
+/// Settle one resolved boolean tuning flag against whether the device supports the path:
+/// `Ok(false)` when not asked for, `Ok(true)` when asked for and supported; otherwise switches
+/// `flag` off and returns `Err(reason)` for the tuning report's note (and any startup log).
+fn settle_flag(
+    flag: &mut bool,
+    supported: bool,
+    reason: &'static str,
+) -> Result<bool, &'static str> {
+    if !*flag {
+        return Ok(false);
+    }
+    if supported {
+        return Ok(true);
+    }
+    *flag = false;
+    Err(reason)
+}
+
+/// Settle the resolved `gemm.cm8` against the f16 tile the device was given
+/// ([`select_f16_coopmat_shape`]): `Ok(true)` when it engaged (the tile is [`COOPMAT_TILE_8`]),
+/// `Ok(false)` when it was not asked for. Asked for and not engaged, it is switched off and
+/// `Err` says why, for the tuning report's note and the startup log.
+pub(crate) fn settle_gemm_cm8(
+    gemm_cm8: &mut bool,
+    f16_tile: Option<(u32, u32, u32)>,
+) -> Result<bool, &'static str> {
+    let reason = if f16_tile.is_some() {
+        "off: the device provides the default 16x16x16 f16 coopmat tile"
+    } else {
+        "off: the device has no usable 8x8x16 f16 coopmat tile (none trusted, no pinnable \
+         subgroup of 16, or coopmat masked off)"
+    };
+    settle_flag(gemm_cm8, f16_tile == Some(COOPMAT_TILE_8), reason)
+}
+
+/// Settle the resolved `attn_flash.sg_rows` against the device's compute-stage subgroup
+/// operations (`sg_ops`). `attn_flash_sg` passes each row's correction by shuffle and votes on the
+/// rescale skip, operations [`subgroup_mode`] does not require: without them
+/// ([`flash_sg_supported`]), an enabled flag is switched off and `Err` carries the tuning-report
+/// note.
+pub(crate) fn settle_flash_sg_rows(
+    flash_sg_rows: &mut bool,
+    sg_ops: vk::SubgroupFeatureFlags,
+) -> Result<bool, &'static str> {
+    settle_flag(
+        flash_sg_rows,
+        flash_sg_supported(sg_ops),
+        "off: the device lacks subgroup shuffle or vote in compute shaders",
+    )
+}
+
+/// Settle the resolved `attn_flash.coopmat2` against the `VK_NV_cooperative_matrix2` gate and the
+/// device's selected f16 cooperative-matrix tile. Requires `has_coopmat2` and the 16x16x16 f16
+/// tile ([`COOPMAT_TILE_16`]); otherwise an enabled flag is switched off and `Err` carries the
+/// tuning-report note.
+pub(crate) fn settle_flash_coopmat2(
+    flash_coopmat2: &mut bool,
+    has_coopmat2: bool,
+    f16_tile: Option<(u32, u32, u32)>,
+) -> Result<bool, &'static str> {
+    settle_flag(
+        flash_coopmat2,
+        has_coopmat2 && f16_tile == Some(COOPMAT_TILE_16),
+        "off: the device lacks VK_NV_cooperative_matrix2 or the 16x16x16 f16 coopmat tier",
+    )
+}
+
+/// Settle the resolved `gemm_f8cm.coopmat2` against the `VK_NV_cooperative_matrix2` gate and the
+/// device's selected fp8 cooperative-matrix tile. Requires `has_coopmat2` and the 16x16x16 fp8
+/// tile ([`COOPMAT_TILE_16`]); otherwise an enabled flag is switched off and `Err` carries the
+/// tuning-report note.
+pub(crate) fn settle_gemm_f8cm_coopmat2(
+    gemm_f8cm_coopmat2: &mut bool,
+    has_coopmat2: bool,
+    f8_tile: Option<(u32, u32, u32)>,
+) -> Result<bool, &'static str> {
+    settle_flag(
+        gemm_f8cm_coopmat2,
+        has_coopmat2 && f8_tile == Some(COOPMAT_TILE_16),
+        "off: the device lacks VK_NV_cooperative_matrix2 or the 16x16x16 fp8 coopmat tier",
+    )
+}
+
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -1443,6 +1505,114 @@ mod tests {
             out.is_err_and(|why| why.contains("no usable 8x8x16")),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn flash_sg_rows_stays_on_only_when_shuffle_and_vote_are_supported() {
+        let settle = |on: bool, ops| {
+            let mut flag = on;
+            let out = settle_flash_sg_rows(&mut flag, ops);
+            (flag, out)
+        };
+        let all = REQUIRED_SUBGROUP_OPS | FLASH_SG_SUBGROUP_OPS;
+        let no_shuffle = all & !vk::SubgroupFeatureFlags::SHUFFLE;
+        let no_vote = all & !vk::SubgroupFeatureFlags::VOTE;
+        let empty = vk::SubgroupFeatureFlags::empty();
+        // Not asked for: no-op and no report note, whatever the device supports.
+        for ops in [
+            all,
+            FLASH_SG_SUBGROUP_OPS,
+            REQUIRED_SUBGROUP_OPS,
+            no_shuffle,
+            no_vote,
+            empty,
+        ] {
+            assert_eq!(settle(false, ops), (false, Ok(false)), "{ops:?}");
+        }
+        // Asked for with both shuffle and vote: stays on, no report note.
+        assert_eq!(settle(true, all), (true, Ok(true)));
+        assert_eq!(settle(true, FLASH_SG_SUBGROUP_OPS), (true, Ok(true)));
+        // Missing shuffle, vote, or both: switched off with the exact report note.
+        let want_err = Err("off: the device lacks subgroup shuffle or vote in compute shaders");
+        for ops in [no_shuffle, no_vote, REQUIRED_SUBGROUP_OPS, empty] {
+            assert_eq!(settle(true, ops), (false, want_err), "{ops:?}");
+        }
+    }
+
+    #[test]
+    fn flash_coopmat2_stays_on_only_with_coopmat2_and_f16_16x16x16_tile() {
+        let settle = |on: bool, has_coopmat2: bool, tile| {
+            let mut flag = on;
+            let out = settle_flash_coopmat2(&mut flag, has_coopmat2, tile);
+            (flag, out)
+        };
+        let tiles = [None, Some(COOPMAT_TILE_8), Some(COOPMAT_TILE_16)];
+        // Not asked for: no-op and no report note across every device shape.
+        for has_cm2 in [false, true] {
+            for tile in tiles {
+                assert_eq!(
+                    settle(false, has_cm2, tile),
+                    (false, Ok(false)),
+                    "cm2={has_cm2} tile={tile:?}"
+                );
+            }
+        }
+        // Asked for with coopmat2 AND the 16x16x16 f16 tile: stays on, no report note.
+        assert_eq!(settle(true, true, Some(COOPMAT_TILE_16)), (true, Ok(true)));
+        // Missing coopmat2, missing f16 tile, or non-16x16x16 f16 tile: switched off with exact note.
+        let want_err =
+            Err("off: the device lacks VK_NV_cooperative_matrix2 or the 16x16x16 f16 coopmat tier");
+        for (has_cm2, tile) in [
+            (false, Some(COOPMAT_TILE_16)),
+            (true, None),
+            (true, Some(COOPMAT_TILE_8)),
+            (false, None),
+            (false, Some(COOPMAT_TILE_8)),
+        ] {
+            assert_eq!(
+                settle(true, has_cm2, tile),
+                (false, want_err),
+                "cm2={has_cm2} tile={tile:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gemm_f8cm_coopmat2_stays_on_only_with_coopmat2_and_f8_16x16x16_tile() {
+        let settle = |on: bool, has_coopmat2: bool, tile| {
+            let mut flag = on;
+            let out = settle_gemm_f8cm_coopmat2(&mut flag, has_coopmat2, tile);
+            (flag, out)
+        };
+        let tiles = [None, Some(COOPMAT_TILE_8), Some(COOPMAT_TILE_16)];
+        // Not asked for: no-op and no report note across every device shape.
+        for has_cm2 in [false, true] {
+            for tile in tiles {
+                assert_eq!(
+                    settle(false, has_cm2, tile),
+                    (false, Ok(false)),
+                    "cm2={has_cm2} tile={tile:?}"
+                );
+            }
+        }
+        // Asked for with coopmat2 AND the 16x16x16 fp8 tile: stays on, no report note.
+        assert_eq!(settle(true, true, Some(COOPMAT_TILE_16)), (true, Ok(true)));
+        // Missing coopmat2, missing fp8 tile, or non-16x16x16 fp8 tile: switched off with exact note.
+        let want_err =
+            Err("off: the device lacks VK_NV_cooperative_matrix2 or the 16x16x16 fp8 coopmat tier");
+        for (has_cm2, tile) in [
+            (false, Some(COOPMAT_TILE_16)),
+            (true, None),
+            (true, Some(COOPMAT_TILE_8)),
+            (false, None),
+            (false, Some(COOPMAT_TILE_8)),
+        ] {
+            assert_eq!(
+                settle(true, has_cm2, tile),
+                (false, want_err),
+                "cm2={has_cm2} tile={tile:?}"
+            );
+        }
     }
 
     // ── architecture bucketing ──────────────────────────────────────────────────────────────────

@@ -4677,30 +4677,22 @@ impl VulkanBackend {
         // `attn_flash_sg` passes each row's correction by shuffle and votes on the rescale skip,
         // operations the device gate does not require: without them the build falls back to the
         // warp kernel rather than failing to create.
-        if tuned.flash_sg_rows && !crate::caps::flash_sg_supported(sg_ops) {
-            tuned.flash_sg_rows = false;
-            tuning_report.note(
-                "attn_flash.sg_rows",
-                "off: the device lacks subgroup shuffle or vote in compute shaders",
-            );
+        if let Err(why) = crate::caps::settle_flash_sg_rows(&mut tuned.flash_sg_rows, sg_ops) {
+            tuning_report.note("attn_flash.sg_rows", why);
         }
         // The opt-in coopmat2 builds need the coopmat2 gate and their operand tier; without them
         // the dispatch gates keep the parameter from acting, and the report says why.
-        let f16_tier = coopmat_f16 == Some(infr_core::COOPMAT_TILE_16);
-        if tuned.flash_coopmat2 && !(has_coopmat2 && f16_tier) {
-            tuned.flash_coopmat2 = false;
-            tuning_report.note(
-                "attn_flash.coopmat2",
-                "off: the device lacks VK_NV_cooperative_matrix2 or the 16x16x16 f16 coopmat tier",
-            );
+        if let Err(why) =
+            crate::caps::settle_flash_coopmat2(&mut tuned.flash_coopmat2, has_coopmat2, coopmat_f16)
+        {
+            tuning_report.note("attn_flash.coopmat2", why);
         }
-        let f8_tier = coopmat_f8 == Some(infr_core::COOPMAT_TILE_16);
-        if tuned.gemm_f8cm_coopmat2 && !(has_coopmat2 && f8_tier) {
-            tuned.gemm_f8cm_coopmat2 = false;
-            tuning_report.note(
-                "gemm_f8cm.coopmat2",
-                "off: the device lacks VK_NV_cooperative_matrix2 or the 16x16x16 fp8 coopmat tier",
-            );
+        if let Err(why) = crate::caps::settle_gemm_f8cm_coopmat2(
+            &mut tuned.gemm_f8cm_coopmat2,
+            has_coopmat2,
+            coopmat_f8,
+        ) {
+            tuning_report.note("gemm_f8cm.coopmat2", why);
         }
 
         // ── compute queue family ───────────────────────────────────────────────

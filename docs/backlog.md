@@ -2415,15 +2415,6 @@ in `B-KERNEL-SHAPE-BUILDS`.
 
 **Low priority & doc drift:**
 
-- **The probe's other post-resolve resets are inline** (2026-12-06):
-  `VulkanBackend::new_with` switches `attn_flash.sg_rows`, `attn_flash.coopmat2`
-  and `gemm_f8cm.coopmat2` off with a tuning-report note where the device cannot
-  run them, each as an inline `if` that no unit test reaches. `gemm.cm8`'s reset
-  was moved into `caps::settle_gemm_cm8` and tested; that helper does not fit
-  the others (their conditions read the coopmat2 gate, the fp8 tier or the
-  subgroup operations, not the f16 tile), so they were left as they are. Moving
-  them means one small pure `caps` helper each (or one shared "refuse with
-  reason" shape), each with a test that fails without it.
 - **`attn_flash_reg.force_br64`** — not exposed (2026-12-06): the register-O
   flash prefill (`Recorder::attention_prefill_flash_reg`, tile picked by
   `flash_reg_br`) has no production caller; only the recorder's GPU tests run

@@ -203,6 +203,27 @@ pub struct PipelineBackend {
     use_p2p: bool,
 }
 
+/// Validate [`PipelineBackend::new`]'s device count and layer-to-device map. Pure (no GPU) so
+/// every error case — including an empty `layer_device` that would otherwise panic OOB in
+/// [`PipelineBackend::layer_device`] — is unit-tested on CPU.
+fn validate_pipeline_layout(n_backends: usize, layer_device: &[usize]) -> Result<()> {
+    if n_backends == 0 {
+        return Err(be("pipeline: needs at least one device"));
+    }
+    if layer_device.is_empty() {
+        return Err(be("pipeline: layer_device must not be empty"));
+    }
+    if layer_device.iter().any(|&d| d >= n_backends) {
+        return Err(be("pipeline: layer_device index out of range"));
+    }
+    if layer_device.windows(2).any(|w| w[1] < w[0]) {
+        return Err(be(
+            "pipeline: layer_device must be non-decreasing (forward pipeline)",
+        ));
+    }
+    Ok(())
+}
+
 impl PipelineBackend {
     /// Build a pipeline over `backends` with a per-layer device assignment `layer_device` (one
     /// entry per model layer, values indexing `backends`, non-decreasing). `use_p2p` requests the
@@ -212,17 +233,7 @@ impl PipelineBackend {
         layer_device: Vec<usize>,
         use_p2p: bool,
     ) -> Result<Self> {
-        if backends.is_empty() {
-            return Err(be("pipeline: needs at least one device"));
-        }
-        if layer_device.iter().any(|&d| d >= backends.len()) {
-            return Err(be("pipeline: layer_device index out of range"));
-        }
-        if layer_device.windows(2).any(|w| w[1] < w[0]) {
-            return Err(be(
-                "pipeline: layer_device must be non-decreasing (forward pipeline)",
-            ));
-        }
+        validate_pipeline_layout(backends.len(), &layer_device)?;
         Ok(Self {
             backends,
             layer_device,
@@ -772,5 +783,17 @@ mod tests {
             .expect("a second KV set must be refused across devices")
             .to_string();
         assert!(err.contains("INFR_PIPELINE places KV by layer"), "{err}");
+    }
+
+    #[test]
+    fn pipeline_layout_rejects_empty_backends_empty_layer_device_oob_and_decreasing() {
+        assert!(PipelineBackend::new(vec![], vec![0], false).is_err());
+        assert!(validate_pipeline_layout(0, &[0]).is_err());
+        let err = validate_pipeline_layout(2, &[])
+            .expect_err("empty layer_device must fail rather than panic OOB later");
+        assert!(err.to_string().contains("layer_device"), "{err}");
+        assert!(validate_pipeline_layout(2, &[0, 2]).is_err());
+        assert!(validate_pipeline_layout(2, &[1, 0]).is_err());
+        assert!(validate_pipeline_layout(2, &[0, 0, 1, 1]).is_ok());
     }
 }

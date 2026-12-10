@@ -179,6 +179,132 @@ pub struct ExpertParallelBackend {
     use_p2p: bool,
 }
 
+/// Pure (device-free) result of lowering an EP graph: expert-bank-sharded graph, segment end
+/// indices with each segment's all-reduce boundary, deterministic boundary list, and validated
+/// uniform boundary `(bytes, dtype)`.
+struct LoweredEp {
+    lowered: Graph,
+    segments: Vec<(usize, Option<TensorId>)>,
+    boundary: Vec<TensorId>,
+    reduce_bytes: usize,
+    reduce_dtype: DType,
+}
+
+/// Pure (device-free) EP graph lowering, extracted so every validation rule (trailing MoE,
+/// unsharded down scale, boundary size/dtype uniformity) is unit-tested on CPU without a GPU.
+fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<LoweredEp> {
+    let n_ops = full.ops.len();
+    let mut lowered = full.clone();
+
+    // ── shrink the expert-bank tensor decls to the per-rank band ──────────────────────────────
+    let mut bank_tids: HashSet<TensorId> = HashSet::new();
+    let mut n_moe = 0usize;
+    for op in &full.ops {
+        if let Op::MoeFfn {
+            gate_exps,
+            up_exps,
+            down_exps,
+            down_scale,
+            n_expert,
+            ..
+        } = op
+        {
+            n_moe += 1;
+            // The per-expert down scale is indexed by the expert id AFTER the band remap has
+            // made it rank-local, while its table is replicated whole: every rank but rank 0
+            // would scale by another expert's entry.
+            if down_scale.is_some() {
+                return Err(be(
+                    "INFR_EXPERT_PARALLEL does not support an Op::MoeFfn with a per-expert \
+                     down scale (gemma4 MoE / diffusion-gemma `ffn_down_exps.scale`): the \
+                     scale table is not split by expert band",
+                ));
+            }
+            if (*n_expert as usize) != expected_n_expert {
+                return Err(be(format!(
+                    "ep: Op::MoeFfn n_expert={n_expert} disagrees with the backend's \
+                     n_expert={expected_n_expert} (all MoE layers must share the same expert count)"
+                )));
+            }
+            if !(*n_expert as usize).is_multiple_of(w) {
+                return Err(be(format!(
+                    "ep: Op::MoeFfn n_expert={n_expert} not divisible by world {w}"
+                )));
+            }
+            bank_tids.insert(*gate_exps);
+            bank_tids.insert(*up_exps);
+            bank_tids.insert(*down_exps);
+        }
+    }
+    if n_moe == 0 {
+        return Err(be(
+            "ep: the graph has no Op::MoeFfn — expert parallelism needs a routed-expert (MoE) \
+             model",
+        ));
+    }
+    for &tid in &bank_tids {
+        let decl = &mut lowered.tensors[tid.0 as usize];
+        let n = decl.desc.numel();
+        if !n.is_multiple_of(w) {
+            return Err(be(format!(
+                "ep: expert bank {} numel={n} not divisible by world {w}",
+                tid.0
+            )));
+        }
+        decl.desc = TensorDesc::new(vec![n / w], decl.desc.dtype);
+    }
+
+    // ── segment cuts: after each Op::MoeFfn (its dst partial is all-reduced) ───────────────────
+    let cuts: Vec<usize> = (0..n_ops)
+        .filter(|&i| matches!(full.ops[i], Op::MoeFfn { .. }))
+        .collect();
+    // A MoE layer's partial is all-reduced only when a later segment consumes it; as the
+    // graph's last op its output would leave each rank's band unsummed.
+    if cuts.last() == Some(&(n_ops - 1)) {
+        return Err(be(
+            "INFR_EXPERT_PARALLEL needs every Op::MoeFfn output consumed by a later op — this \
+             graph ends with one, whose per-rank partial would never be all-reduced",
+        ));
+    }
+    let mut segments: Vec<(usize, Option<TensorId>)> = Vec::with_capacity(cuts.len() + 1);
+    let mut boundary_set: HashSet<TensorId> = HashSet::new();
+    let mut boundary: Vec<TensorId> = Vec::new();
+    let mut sizes: Vec<usize> = Vec::with_capacity(cuts.len());
+    let mut dtypes: Vec<DType> = Vec::with_capacity(cuts.len());
+    for &c in &cuts {
+        let dst = match &lowered.ops[c] {
+            Op::MoeFfn { dst, .. } => *dst,
+            other => unreachable!("cut op {c} must be MoeFfn, got {}", other.kind()),
+        };
+        if boundary_set.insert(dst) {
+            boundary.push(dst);
+        }
+        let desc = lowered.desc(dst);
+        dtypes.push(desc.dtype);
+        sizes.push(desc.numel() * crate::tp_allreduce::dtype_bytes(desc.dtype));
+        segments.push((c + 1, Some(dst)));
+    }
+    segments.push((n_ops, None));
+
+    // ── promote the MoE `dst` boundaries (Internal → Input) so they persist across the cut ─────
+    for &tid in &boundary {
+        lowered.tensors[tid.0 as usize].kind = TensorKind::Input;
+    }
+    let bounds: Vec<usize> = segments.iter().map(|&(hi, _)| hi).collect();
+    crate::multi::refuse_scratch_across_cuts(&lowered, &bounds, "INFR_EXPERT_PARALLEL")?;
+
+    let reduce_bytes = crate::tp_allreduce::uniform_boundary_bytes(&sizes)?;
+    let reduce_dtype = crate::tp_allreduce::uniform_boundary_dtype(&dtypes)?;
+
+    Ok(LoweredEp {
+        lowered,
+        segments,
+        boundary,
+        reduce_bytes,
+        reduce_dtype,
+    })
+}
+
 impl ExpertParallelBackend {
     /// Build a `W`-way expert-parallel backend over `ranks`. `n_expert` is the model's global expert
     /// count and MUST be divisible by `W = ranks.len()` for a clean per-expert band split.
@@ -239,124 +365,19 @@ impl ExpertParallelBackend {
     /// becomes a per-rank partial reduced right after); everything else runs replicated + identical.
     fn prepare(&self, full: &Graph) -> Result<Prepared> {
         let w = self.world();
-        let n_ops = full.ops.len();
-
-        // ── shrink the expert-bank tensor decls to the per-rank band ──────────────────────────────
-        // The bound expert-bank buffer on each rank holds only E/W experts (the binder uploaded just
-        // the band), so the Weight decl must match or the sub-backend's size math disagrees. Router
-        // and every other weight stay full (replicated). `up_exps == gate_exps` when fused, so a set
-        // dedupes the shrink.
-        let mut lowered = full.clone();
-        let mut bank_tids: HashSet<TensorId> = HashSet::new();
-        let mut n_moe = 0usize;
-        for op in &full.ops {
-            if let Op::MoeFfn {
-                gate_exps,
-                up_exps,
-                down_exps,
-                down_scale,
-                n_expert,
-                ..
-            } = op
-            {
-                n_moe += 1;
-                // The per-expert down scale is indexed by the expert id AFTER the band remap has
-                // made it rank-local, while its table is replicated whole: every rank but rank 0
-                // would scale by another expert's entry.
-                if down_scale.is_some() {
-                    return Err(be(
-                        "INFR_EXPERT_PARALLEL does not support an Op::MoeFfn with a per-expert \
-                         down scale (gemma4 MoE / diffusion-gemma `ffn_down_exps.scale`): the \
-                         scale table is not split by expert band",
-                    ));
-                }
-                if (*n_expert as usize) != self.n_expert {
-                    return Err(be(format!(
-                        "ep: Op::MoeFfn n_expert={n_expert} disagrees with the backend's \
-                         n_expert={} (all MoE layers must share the same expert count)",
-                        self.n_expert
-                    )));
-                }
-                if !(*n_expert as usize).is_multiple_of(w) {
-                    return Err(be(format!(
-                        "ep: Op::MoeFfn n_expert={n_expert} not divisible by world {w}"
-                    )));
-                }
-                bank_tids.insert(*gate_exps);
-                bank_tids.insert(*up_exps);
-                bank_tids.insert(*down_exps);
-            }
-        }
-        if n_moe == 0 {
-            return Err(be(
-                "ep: the graph has no Op::MoeFfn — expert parallelism needs a routed-expert (MoE) \
-                 model",
-            ));
-        }
-        for &tid in &bank_tids {
-            let decl = &mut lowered.tensors[tid.0 as usize];
-            let n = decl.desc.numel();
-            if !n.is_multiple_of(w) {
-                return Err(be(format!(
-                    "ep: expert bank {} numel={n} not divisible by world {w}",
-                    tid.0
-                )));
-            }
-            decl.desc = TensorDesc::new(vec![n / w], decl.desc.dtype);
-        }
-
-        // ── segment cuts: after each Op::MoeFfn (its dst partial is all-reduced) ───────────────────
-        let cuts: Vec<usize> = (0..n_ops)
-            .filter(|&i| matches!(full.ops[i], Op::MoeFfn { .. }))
-            .collect();
-        // A MoE layer's partial is all-reduced only when a later segment consumes it; as the
-        // graph's last op its output would leave each rank's band unsummed.
-        if cuts.last() == Some(&(n_ops - 1)) {
-            return Err(be(
-                "INFR_EXPERT_PARALLEL needs every Op::MoeFfn output consumed by a later op — this \
-                 graph ends with one, whose per-rank partial would never be all-reduced",
-            ));
-        }
-        let mut bounds: Vec<usize> = cuts.iter().map(|&c| c + 1).collect();
-        bounds.push(n_ops);
-
-        // ── promote the MoE `dst` boundaries (Internal → Input) so they persist across the cut ─────
-        // Each MoeFfn `dst` is written at a segment's end and read by the next segment's residual
-        // Add, and is the buffer the all-reduce sums, so it must be a bound persistent buffer (the
-        // runner leaves it Internal — a per-segment scratch would neither carry the value nor be
-        // addressable by the reduce). Same reused scratch tid across all layers → one buffer set.
-        let mut boundary: HashSet<TensorId> = HashSet::new();
-        for &c in &cuts {
-            if let Op::MoeFfn { dst, .. } = &lowered.ops[c] {
-                boundary.insert(*dst);
-            }
-        }
-        for &tid in &boundary {
-            lowered.tensors[tid.0 as usize].kind = TensorKind::Input;
-        }
-        crate::multi::refuse_scratch_across_cuts(&lowered, &bounds, "INFR_EXPERT_PARALLEL")?;
+        let LoweredEp {
+            lowered,
+            segments: seg_specs,
+            boundary,
+            reduce_bytes,
+            reduce_dtype,
+        } = lower_ep_graph(full, w, self.n_expert)?;
 
         // ── per-rank sub-graphs (each MoeFfn's ep_band set to the rank's band) + compile ──────────
         let nl = self.n_expert / w; // experts per band
-        let mut segments = Vec::with_capacity(bounds.len());
-        let mut sizes: Vec<usize> = Vec::new();
-        let mut reduce_dtype = infr_core::tensor::DType::F32;
+        let mut segments = Vec::with_capacity(seg_specs.len());
         let mut lo = 0usize;
-        for (si, &hi) in bounds.iter().enumerate() {
-            // The reduce boundary for this segment is the cut op's (MoeFfn) dst — None for the last.
-            let reduce = if si + 1 < bounds.len() {
-                match &lowered.ops[hi - 1] {
-                    Op::MoeFfn { dst, .. } => Some(*dst),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            if let Some(tid) = reduce {
-                let desc = lowered.desc(tid);
-                reduce_dtype = desc.dtype;
-                sizes.push(desc.numel() * crate::tp_allreduce::dtype_bytes(desc.dtype));
-            }
+        for (hi, reduce) in seg_specs {
             // Ops this segment needs bound.
             let mut needed: HashSet<TensorId> = HashSet::new();
             for op in &lowered.ops[lo..hi] {
@@ -385,9 +406,9 @@ impl ExpertParallelBackend {
 
         // ── per-rank persistent boundary buffers (one set per distinct MoE `dst` tid) ──────────────
         // All MoE `dst` boundaries share the reused scratch tid + size; the single reduce transport
-        // requires them equal (asserted), not silently `max`-ed.
+        // requires them equal (asserted in `lower_ep_graph`), not silently `max`-ed.
         let mut boundary_bufs: HashMap<TensorId, Vec<Box<dyn Buffer>>> = HashMap::new();
-        for &tid in &boundary {
+        for tid in boundary {
             let bytes = lowered.desc(tid).numel()
                 * crate::tp_allreduce::dtype_bytes(lowered.desc(tid).dtype);
             let mut bufs = Vec::with_capacity(w);
@@ -397,7 +418,6 @@ impl ExpertParallelBackend {
             boundary_bufs.insert(tid, bufs);
         }
 
-        let reduce_bytes = crate::tp_allreduce::uniform_boundary_bytes(&sizes)?;
         let allreduce = AllReduce::new(&self.ranks, reduce_bytes, reduce_dtype, self.use_p2p)?;
         Ok(Prepared {
             lowered,
@@ -660,6 +680,63 @@ mod tests {
         assert!(
             msg.contains("INFR_EXPERT_PARALLEL needs every Op::MoeFfn output consumed"),
             "{msg}"
+        );
+    }
+
+    #[test]
+    fn ep_lowering_rejects_mismatched_boundary_dtypes() {
+        let (ne, n_expert, nff, rows) = (32usize, 4usize, 32usize, 1usize);
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        // Two MoE outputs with identical byte size (128 B) but different dtypes (F32 vs F16).
+        let moe1 = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
+        let moe2 = g.internal(TensorDesc::new(vec![rows, ne * 2], DType::F16));
+        let y = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        for (src, dst) in [(x, moe1), (moe1, moe2)] {
+            g.push(Op::MoeFfn {
+                x: src,
+                router_x: src,
+                router,
+                gate_exps: gate,
+                up_exps: gate,
+                down_exps: down,
+                down_scale: None,
+                fused_gate_up: false,
+                dst,
+                ne: ne as u32,
+                n_expert: n_expert as u32,
+                n_used: 1,
+                n_ff_exp: nff as u32,
+                scale: 1.0,
+                act: Activation::Silu,
+                gating: MoeGating::Softmax,
+                norm_w: true,
+                weight_before: false,
+                ep_band: None,
+                exp_probs_b: None,
+                n_expert_groups: 0,
+                n_expert_groups_used: 0,
+                swiglu_clamp: None,
+                expert_ids: None,
+            });
+        }
+        g.push(Op::Copy {
+            src: moe2,
+            src_off: 0,
+            dst: y,
+            dst_off: 0,
+            n: (rows * ne) as u32,
+        });
+
+        let err = lower_ep_graph(&g, 2, n_expert)
+            .err()
+            .expect("mixed F32/F16 MoE boundaries must fail");
+        assert!(
+            err.to_string().contains("differ in dtype"),
+            "unexpected error: {err}"
         );
     }
 }

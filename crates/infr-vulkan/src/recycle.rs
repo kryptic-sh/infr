@@ -167,7 +167,10 @@ impl VulkanShared {
     pub(crate) fn hold_activations(&self, size: usize, held: HeldBuf) {
         let bytes = held.alloc.size();
         let rejected = {
-            let mut cache = self.act_recycler.lock().unwrap();
+            let mut cache = self
+                .act_recycler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let rejected = cache.put(size, bytes, held);
             self.act_held.store(cache.held_bytes(), Ordering::Relaxed);
             rejected
@@ -181,7 +184,10 @@ impl VulkanShared {
     /// leaks it instead, as it does any buffer (`gpu_wait`).
     pub(crate) fn release_recycled(&self) -> u64 {
         let all = {
-            let mut cache = self.act_recycler.lock().unwrap();
+            let mut cache = self
+                .act_recycler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let all = cache.drain();
             self.act_held.store(0, Ordering::Relaxed);
             all

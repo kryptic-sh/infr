@@ -342,10 +342,13 @@ fn set_by(report: &TuningReport) -> Option<(u64, String)> {
     if p.is_default() {
         return None;
     }
-    let bytes = p
-        .value
-        .parse()
-        .expect("device.llc_bytes resolves to an integer");
+    let bytes = if p.value.eq_ignore_ascii_case("max") {
+        u64::MAX
+    } else {
+        p.value
+            .parse()
+            .expect("device.llc_bytes resolves to an integer or \"max\"")
+    };
     Some((bytes, p.source.clone()))
 }
 
@@ -1043,5 +1046,60 @@ params = { "device.llc_bytes" = 1 }
             ),
             None => println!("no built-in row gives {KEY} on this device: the knee is unchecked"),
         }
+    }
+
+    #[test]
+    fn set_by_parses_max_and_numeric_values_without_panicking() {
+        let facts = DeviceFacts {
+            name: "Synthetic GPU".to_string(),
+            vendor_id: 0x1002,
+            device_id: 0x0001,
+            driver: Some("MESA_RADV".to_string()),
+            driver_version: 1,
+            arch: "Other",
+            integrated: false,
+            compute_units: 16,
+            subgroup_min: 32,
+            subgroup_max: 64,
+            wave64: false,
+            max_shared_memory: 65536,
+            matrix_units: false,
+            dot_accelerated: false,
+        };
+        let resolve = |raw: Option<&str>| {
+            let mut cfg = Config::default();
+            if let Some(val) = raw {
+                cfg.kernels
+                    .vulkan
+                    .tune
+                    .entries
+                    .push(infr_core::config::TuneEntry {
+                        key: KEY.to_string(),
+                        value: val.to_string(),
+                        level: infr_core::config::TuneLevel::Env,
+                    });
+            }
+            crate::tuning::resolve::resolve_with(&facts, &cfg, &[], None)
+                .expect("resolves")
+                .report
+        };
+
+        assert_eq!(set_by(&resolve(None)), None);
+        assert_eq!(
+            set_by(&resolve(Some("max"))),
+            Some((u64::MAX, format!("env INFR_TUNE ({KEY})")))
+        );
+        assert_eq!(
+            set_by(&resolve(Some("18446744073709551615"))),
+            Some((u64::MAX, format!("env INFR_TUNE ({KEY})")))
+        );
+        assert_eq!(
+            set_by(&resolve(Some("0"))),
+            Some((0, format!("env INFR_TUNE ({KEY})")))
+        );
+        assert_eq!(
+            set_by(&resolve(Some("33554432"))),
+            Some((33_554_432, format!("env INFR_TUNE ({KEY})")))
+        );
     }
 }

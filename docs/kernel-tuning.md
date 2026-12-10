@@ -991,7 +991,8 @@ the last one that sets a parameter wins, per parameter:
    driver, integrated flag, subgroup range or compute-unit range;
 3. **device rows** of that table (PCI device ids, or a name);
 4. your **tuning file**, `kernels.vulkan.tuning.file` / `INFR_TUNE_FILE`: rows
-   in the same schema, so a row can be tried without rebuilding;
+   in the same schema (device rows beat class rows, as in the built-in table),
+   so a row can be tried without rebuilding;
 5. the **config file**, `[kernels.vulkan.tune]`;
 6. the **environment**, `INFR_TUNE="family.param=value,…"`;
 7. the **command line**, `--set kernels.vulkan.tune.family.param=value`.

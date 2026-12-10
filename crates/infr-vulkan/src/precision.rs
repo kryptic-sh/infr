@@ -173,7 +173,11 @@ impl PrecisionLog {
     /// come back for another buffer) or the host wrote it. A no-op while the log is off.
     pub(crate) fn forget(&self, buffer: BufKey) {
         if self.on() {
-            self.state.lock().unwrap().written.remove(&buffer);
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .written
+                .remove(&buffer);
         }
     }
 

@@ -317,8 +317,11 @@ impl<'a> Recorder<'a> {
                     )
                 };
                 submit.map(|()| fence).map_err(|e| {
-                    unsafe { device.destroy_fence(fence, None) };
-                    shared.submit_failed(e, &format!("a forward segment of {desc}"))
+                    let err = shared.submit_failed(e, &format!("a forward segment of {desc}"));
+                    if !shared.poisoned() {
+                        unsafe { device.destroy_fence(fence, None) };
+                    }
+                    err
                 })
             });
         let fence = match submitted {

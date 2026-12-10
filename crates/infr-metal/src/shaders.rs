@@ -207,6 +207,7 @@ impl Pipelines {
             Some(a) => a.pipeline(&self.device, name, &func),
             None => (None, false),
         };
+        let hit = cached.is_some() && hit;
         let pso = match cached {
             Some(p) => p,
             None => self
@@ -240,7 +241,10 @@ impl Drop for Pipelines {
         if !self.prof {
             return;
         }
-        let s = self.stats.lock().unwrap();
+        let s = self
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (added, blob, broken) = match self.archive.as_ref() {
             Some(a) => a.stats(),
             None => (0, 0, false),

@@ -589,7 +589,10 @@ impl Pool {
             vk::Handle::as_raw(unsafe { alloc.memory() }),
             alloc.offset(),
         );
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.allocator.free(alloc).map_err(|e| e.to_string())?;
         inner.ledger.freed(memory, offset);
         if self.track {
@@ -623,7 +626,7 @@ impl Pool {
         if self.track {
             self.inner
                 .lock()
-                .unwrap()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .live
                 .remove(&(vk::Handle::as_raw(memory), 0));
         }
@@ -637,7 +640,10 @@ impl Pool {
         if !self.track {
             return None;
         }
-        let inner = self.inner.lock().unwrap();
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut grouped: Vec<Live> = Vec::new();
         for &(ty, kind, bytes) in inner.live.values() {
             match grouped.iter_mut().find(|(t, k, _)| (*t, *k) == (ty, kind)) {
@@ -661,7 +667,7 @@ impl Pool {
     pub(crate) fn blocks(&self) -> u64 {
         self.inner
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .allocator
             .generate_report()
             .blocks
@@ -670,7 +676,11 @@ impl Pool {
 
     /// [`PoolLedger::open_blocks`] at one instant.
     pub(crate) fn open_blocks(&self, counted: impl Fn(usize) -> bool) -> Option<(u64, u64)> {
-        self.inner.lock().unwrap().ledger.open_blocks(counted)
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ledger
+            .open_blocks(counted)
     }
 
     /// `f` over gpu-allocator and the ledger at one instant.

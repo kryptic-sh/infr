@@ -962,7 +962,12 @@ impl VulkanShared {
     /// scope ends, so all weights are fully resident before any forward is recorded — this is the
     /// synchronization point that replaced the old per-tensor `queue_wait_idle`.
     fn drain_staging_ring(&self) {
-        let Some(mut ring) = self.staging_ring.lock().unwrap().take() else {
+        let Some(mut ring) = self
+            .staging_ring
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        else {
             return;
         };
         // A poisoned device may still have work in flight; leak the ring rather than freeing its
@@ -1011,7 +1016,10 @@ impl VulkanShared {
         };
         let before = (counted_ring_bytes > 0).then(|| uncapped_vram_avail(self));
         unsafe {
-            let pool = *self.cmd_pool.lock().unwrap();
+            let pool = *self
+                .cmd_pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.device.free_command_buffers(pool, &ring.cmds);
             for f in ring.fences.drain(..) {
                 self.device.destroy_fence(f, None);
@@ -1132,12 +1140,20 @@ impl Drop for VulkanShared {
         self.release_recycled();
         unsafe {
             self.gpu_wait.destroy(&self.device);
-            if let Ok(map) = self.base_pipelines.lock() {
+            {
+                let map = self
+                    .base_pipelines
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for p in map.values() {
                     self.device.destroy_pipeline(*p, None);
                 }
             }
-            if let Ok(map) = self.kernels.lock() {
+            {
+                let map = self
+                    .kernels
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for k in map.values() {
                     crate::ops::destroy_compute_kernel(&self.device, k);
                 }
@@ -1151,7 +1167,10 @@ impl Drop for VulkanShared {
             self.device
                 .destroy_pipeline_cache(self.pipeline_cache, None);
             // Destroy command pool.
-            let pool = *self.cmd_pool.lock().unwrap();
+            let pool = *self
+                .cmd_pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.device.destroy_command_pool(pool, None);
             // Drop the allocator *before* destroying the device.
             ManuallyDrop::drop(&mut self.pool);
@@ -2877,7 +2896,13 @@ impl Drop for WeightProgress {
         // Drain the staging ring FIRST: its copies may still be in flight (we fence per slot
         // instead of stalling the queue per tensor), and the ring's slots are freed here.
         self.shared.drain_staging_ring();
-        if let Some(pb) = self.shared.weight_pb.lock().unwrap().take() {
+        if let Some(pb) = self
+            .shared
+            .weight_pb
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
             pb.finish_and_clear();
         }
     }
@@ -3029,7 +3054,11 @@ fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     let act_live = s.act_live.load(Ordering::Relaxed);
     let act_peak = s.act_peak.load(Ordering::Relaxed);
     let act_held = s.act_held.load(Ordering::Relaxed);
-    let mut peaks = s.vram_checkpoints.peaks.lock().unwrap();
+    let mut peaks = s
+        .vram_checkpoints
+        .peaks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     peaks.note(
         heaps.reading.map(|(_, usage)| usage),
         tallied,
@@ -3798,23 +3827,28 @@ impl VulkanBackend {
         // this function.
         let vkcfg = &cfg.kernels.vulkan;
         check_vram_limit(vkcfg.vram_limit)?;
+        let gpu_wait_timeout_ms =
+            gpu_wait::checked_timeout_ms(cfg.device.gpu_wait_timeout_ms).map_err(be)?;
 
         // ── instance: the process's, shared (see `SharedVk`) ───────────────────
         let SharedVk { entry, instance } = shared_vk()?;
 
         // RAII cleanup for the partially-built device. `ash::Device` has NO `Drop` (only
         // `VulkanShared::Drop` frees it), so every `Err`/`?` return below `create_device` would
-        // otherwise leak the `VkDevice` + command pool for the whole process life. That is a
-        // RECOVERABLE path (the seam catches the `Err` and falls back to CPU), so the leak is
-        // permanent per launch: the subgroup-32 rejection, the `INFR_SUBMIT_DISPATCHES` env guard,
-        // `!has_bda`, a failed `create_command_pool` or allocator build all return here. The
-        // instance is the process's and is never destroyed here. Holds independent handle CLONES
-        // (ash handles are trivially copyable and their `Drop` is a no-op), so the success path —
-        // which DISARMS this just before the originals move into `VulkanShared` — never
-        // double-frees.
+        // otherwise leak the `VkDevice`, command pool, and `VkPipelineCache` (and leave the
+        // `.seeded.*` wipe tripwire armed) for the whole process life. That is a RECOVERABLE path
+        // (the seam catches the `Err` and falls back to CPU), so the leak is permanent per launch:
+        // the subgroup-32 rejection, the `INFR_SUBMIT_DISPATCHES` env guard, `!has_bda`, a failed
+        // `create_command_pool`, allocator build, or `GpuWait::new` all return here. The instance
+        // is the process's and is never destroyed here. Holds independent handle CLONES (ash
+        // handles are trivially copyable and their `Drop` is a no-op), so the success path — which
+        // transfers `pcache` out and DISARMS this just before the originals move into
+        // `VulkanShared` — never double-frees.
         struct DeviceCleanup {
             device: Option<ash::Device>,
             pool: vk::CommandPool,
+            pipeline_cache: vk::PipelineCache,
+            pcache: Option<crate::pcache::PcachePersist>,
             armed: bool,
         }
         impl Drop for DeviceCleanup {
@@ -3822,8 +3856,14 @@ impl VulkanBackend {
                 if !self.armed {
                     return;
                 }
+                if let Some(pc) = &self.pcache {
+                    pc.disarm();
+                }
                 if let Some(device) = &self.device {
                     unsafe {
+                        if self.pipeline_cache != vk::PipelineCache::null() {
+                            device.destroy_pipeline_cache(self.pipeline_cache, None);
+                        }
                         if self.pool != vk::CommandPool::null() {
                             device.destroy_command_pool(self.pool, None);
                         }
@@ -3835,6 +3875,8 @@ impl VulkanBackend {
         let mut cleanup = DeviceCleanup {
             device: None,
             pool: vk::CommandPool::null(),
+            pipeline_cache: vk::PipelineCache::null(),
+            pcache: None,
             armed: true,
         };
 
@@ -3901,16 +3943,21 @@ impl VulkanBackend {
                 .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) == name })
         };
 
-        let has_coop_matrix = has_ext(c"VK_KHR_cooperative_matrix");
-        let has_16bit_storage = has_ext(c"VK_KHR_16bit_storage");
-        let has_8bit_storage = has_ext(c"VK_KHR_8bit_storage");
+        let chain = crate::caps::ChainSupport::from_device(dev_props.api_version, &has_ext);
+        let has_coop_matrix_ext = chain.coopmat;
+        let has_16bit_storage_ext = has_ext(c"VK_KHR_16bit_storage");
+        let has_8bit_storage_ext = has_ext(c"VK_KHR_8bit_storage");
+        let has_sgsize_ext = has_ext(c"VK_EXT_subgroup_size_control");
+        let has_f16_int8_ext = has_ext(c"VK_KHR_shader_float16_int8");
+        let has_memmodel_ext = has_ext(c"VK_KHR_vulkan_memory_model");
+        let has_bda_ext = has_ext(c"VK_KHR_buffer_device_address");
+        let has_timeline_ext = has_ext(c"VK_KHR_timeline_semaphore");
+        let has_host_reset_ext = has_ext(c"VK_EXT_host_query_reset");
         // Packed i8 (int8) dot (dp4a) — the decode i8 `mmv` accumulate. Promoted to core in Vulkan
         // 1.3, so the extension string is needed only below it (`caps::integer_dot_exposed`); gated
         // on hardware acceleration (`integerDotProduct4x8BitPackedSignedAccelerated`) below so
         // emulated paths stay on float.
         let has_i8_dot_ext = has_ext(c"VK_KHR_shader_integer_dot_product");
-        let intdot_exposed =
-            crate::caps::integer_dot_exposed(dev_props.api_version, has_i8_dot_ext);
         // f8 (== fp8, E4M3/E5M2) storage/convert support. ash 0.38 has no constant for the ext, so
         // match the raw name. Absent on RDNA3 → caps.f8 false.
         let has_f8_ext = has_ext(c"VK_EXT_shader_float8");
@@ -3983,6 +4030,8 @@ impl VulkanBackend {
         // device (MoltenVK) may lack either, and enabling an unsupported feature fails
         // create_device outright.
         let mut f16_feat = vk::PhysicalDeviceShaderFloat16Int8Features::default();
+        let mut storage16_feat = vk::PhysicalDevice16BitStorageFeatures::default();
+        let mut storage8_feat = vk::PhysicalDevice8BitStorageFeatures::default();
         let mut memmodel_feat = vk::PhysicalDeviceVulkanMemoryModelFeatures::default();
         let mut sgsize_feat = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
         let mut coopmat_feat = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
@@ -3997,24 +4046,42 @@ impl VulkanBackend {
         // all-reduce (a shared timeline signalled on one device, waited on another). Probed so we
         // never try to enable it where absent (which would fail create_device).
         let mut timeline_feat = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
-        // Host query reset (core 1.2): a forward segment's timestamps are reset from the host
-        // when the pool is created, so a command buffer a watchdog reset discarded leaves them
-        // reliably unavailable (`recorder::account_segment`). Without it they are reset in the
-        // command buffer, as before. Probed through the core-1.2 struct, like
-        // `bufferDeviceAddress` below: a 1.1 device offering only `VK_EXT_host_query_reset` would
-        // read as not supporting it, which is theoretical (this backend targets 1.3) and falls
-        // back to the in-buffer reset.
+        // Host query reset (core 1.2, or `VK_EXT_host_query_reset`): a forward segment's
+        // timestamps are reset from the host when the pool is created, so a command buffer a
+        // watchdog reset discarded leaves them reliably unavailable (`recorder::account_segment`).
+        // Without it they are reset in the command buffer, as before.
         let mut host_reset_feat = vk::PhysicalDeviceHostQueryResetFeatures::default();
-        let mut feat2 = vk::PhysicalDeviceFeatures2::default()
-            .push_next(&mut host_reset_feat)
-            .push_next(&mut f16_feat)
-            .push_next(&mut memmodel_feat)
-            .push_next(&mut sgsize_feat)
-            .push_next(&mut coopmat_feat)
-            .push_next(&mut bda_feat)
-            .push_next(&mut timeline_feat);
-        // Chaining a struct the driver does not expose is undefined behaviour.
-        if intdot_exposed {
+        // Chaining a struct the driver does not expose (neither promoted to its core API version
+        // nor listed in its extension list) is undefined behaviour; gate every struct via `chain`.
+        let mut feat2 = vk::PhysicalDeviceFeatures2::default();
+        if chain.host_query_reset {
+            feat2 = feat2.push_next(&mut host_reset_feat);
+        }
+        if chain.shader_f16_int8 {
+            feat2 = feat2.push_next(&mut f16_feat);
+        }
+        if chain.storage_16bit {
+            feat2 = feat2.push_next(&mut storage16_feat);
+        }
+        if chain.storage_8bit {
+            feat2 = feat2.push_next(&mut storage8_feat);
+        }
+        if chain.memory_model {
+            feat2 = feat2.push_next(&mut memmodel_feat);
+        }
+        if chain.subgroup_size_control {
+            feat2 = feat2.push_next(&mut sgsize_feat);
+        }
+        if chain.coopmat {
+            feat2 = feat2.push_next(&mut coopmat_feat);
+        }
+        if chain.bda {
+            feat2 = feat2.push_next(&mut bda_feat);
+        }
+        if chain.timeline_semaphore {
+            feat2 = feat2.push_next(&mut timeline_feat);
+        }
+        if chain.integer_dot {
             feat2 = feat2.push_next(&mut intdot_feat);
         }
         unsafe { instance.get_physical_device_features2(physical_device, &mut feat2) };
@@ -4039,11 +4106,15 @@ impl VulkanBackend {
         // Read AFTER the `feat2.features` access above: `feat2` holds a mutable borrow of every
         // pushed feature struct (incl. `bda_feat`) until its last use, so the pushed structs can
         // only be read once `feat2` itself is done being touched.
-        let has_bda = bda_feat.buffer_device_address != 0;
+        let has_bda = chain.bda && bda_feat.buffer_device_address != 0;
         // The external-semaphore all-reduce needs BOTH the fd extension and the timeline feature
         // (read here, after `feat2`'s last use, for the same borrow reason as `has_bda`).
-        let has_ext_sem = has_ext_sem_fd && timeline_feat.timeline_semaphore != 0;
-        let host_query_reset = host_reset_feat.host_query_reset != 0;
+        let has_ext_sem =
+            has_ext_sem_fd && chain.timeline_semaphore && timeline_feat.timeline_semaphore != 0;
+        let host_query_reset = chain.host_query_reset && host_reset_feat.host_query_reset != 0;
+        let has_16bit_storage =
+            chain.storage_16bit && storage16_feat.storage_buffer16_bit_access != 0;
+        let has_8bit_storage = chain.storage_8bit && storage8_feat.storage_buffer8_bit_access != 0;
         // Hard requirement, not a fallback: the paged-MoE arena is addressed by a 64-bit device
         // pointer, so a device that cannot hand out one has no 64-bit address space for infr to
         // use. bufferDeviceAddress is core in Vulkan 1.2 and this backend targets 1.3, so on any
@@ -4066,18 +4137,23 @@ impl VulkanBackend {
                  driver or use a device that exposes it."
             )));
         }
-        let has_f16 = f16_feat.shader_float16 != 0;
-        let has_memmodel = memmodel_feat.vulkan_memory_model != 0;
-        let has_memmodel_dev = memmodel_feat.vulkan_memory_model_device_scope != 0;
-        let has_sgsize = sgsize_feat.subgroup_size_control != 0;
-        let has_full_sg = sgsize_feat.compute_full_subgroups != 0;
+        let has_f16 = chain.shader_f16_int8 && f16_feat.shader_float16 != 0;
+        let has_memmodel = chain.memory_model && memmodel_feat.vulkan_memory_model != 0;
+        let has_memmodel_dev =
+            chain.memory_model && memmodel_feat.vulkan_memory_model_device_scope != 0;
+        let has_sgsize = chain.subgroup_size_control && sgsize_feat.subgroup_size_control != 0;
+        let has_full_sg = chain.subgroup_size_control && sgsize_feat.compute_full_subgroups != 0;
         // ── subgroup width ── decided before the coopmat tiers below, which wave64 turns off.
         let (sg_mode, sg_ops) = {
             let mut sg_props = vk::PhysicalDeviceSubgroupProperties::default();
             let mut sgsize_props = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
-            let mut p2 = vk::PhysicalDeviceProperties2::default()
-                .push_next(&mut sg_props)
-                .push_next(&mut sgsize_props);
+            let mut p2 = vk::PhysicalDeviceProperties2::default();
+            if chain.subgroup_props {
+                p2 = p2.push_next(&mut sg_props);
+            }
+            if chain.subgroup_size_control {
+                p2 = p2.push_next(&mut sgsize_props);
+            }
             unsafe { instance.get_physical_device_properties2(physical_device, &mut p2) };
             let probe = crate::caps::SubgroupProbe {
                 size_control: has_sgsize,
@@ -4100,14 +4176,14 @@ impl VulkanBackend {
         };
         let wave64 = matches!(sg_mode, crate::caps::SubgroupMode::Wave64 { .. });
         // i8 (int8) shader storage/math — the same `shaderFloat16Int8` feature struct carries it.
-        let has_int8 = f16_feat.shader_int8 != 0;
+        let has_int8 = chain.shader_f16_int8 && f16_feat.shader_int8 != 0;
         // Extension presence alone doesn't guarantee the FEATURE bit (a driver may advertise
         // VK_KHR_cooperative_matrix with cooperativeMatrix=false — enabling it then fails
         // create_device, the same failure class #32 fixed for memmodel/sgsize). This is the
         // PREREQUISITE (unit exists + usable); which COMPONENT TYPES it accepts is a separate
         // enumeration below — the ext bit does NOT imply f16 support (the spec only promises a unit
         // exists, not that it does f16), so we don't assume it.
-        let has_coop_ext_feat = has_coop_matrix && coopmat_feat.cooperative_matrix != 0;
+        let has_coop_ext_feat = has_coop_matrix_ext && coopmat_feat.cooperative_matrix != 0;
 
         // Enumerate the device's cooperative-matrix configs ONCE — the AUTHORITATIVE source for
         // which component types AND tile dimensions the matrix unit accepts. Each config lists
@@ -4196,13 +4272,13 @@ impl VulkanBackend {
         let coopmat_trust = crate::caps::coopmat_trust(&device_probe, device_arch);
         match coopmat_trust {
             crate::caps::CoopmatTrust::Enumerated => {}
-            crate::caps::CoopmatTrust::Tile8Only(why) if has_coop_matrix => {
+            crate::caps::CoopmatTrust::Tile8Only(why) if has_coop_matrix_ext => {
                 tracing::warn!(
                     "[infr] cooperative matrix: 16x16x16 REFUSED on this device ({device_arch:?}, \
                      {driver_label}) — {why}"
                 );
             }
-            crate::caps::CoopmatTrust::Refused(why) if has_coop_matrix => {
+            crate::caps::CoopmatTrust::Refused(why) if has_coop_matrix_ext => {
                 tracing::warn!(
                     "[infr] cooperative matrix REFUSED on this device ({device_arch:?}, \
                      {driver_label}) — {why}"
@@ -4238,10 +4314,16 @@ impl VulkanBackend {
         let mut maint3_props = vk::PhysicalDeviceMaintenance3Properties::default();
         // Float controls (core in Vulkan 1.2) say whether a shader may declare its f16 rounding.
         let mut float_controls = vk::PhysicalDeviceFloatControlsProperties::default();
-        let mut props2 = vk::PhysicalDeviceProperties2::default()
-            .push_next(&mut sgsize_props)
-            .push_next(&mut maint3_props)
-            .push_next(&mut float_controls);
+        let mut props2 = vk::PhysicalDeviceProperties2::default();
+        if chain.subgroup_size_control {
+            props2 = props2.push_next(&mut sgsize_props);
+        }
+        if chain.maintenance3 {
+            props2 = props2.push_next(&mut maint3_props);
+        }
+        if chain.float_controls {
+            props2 = props2.push_next(&mut float_controls);
+        }
         unsafe { instance.get_physical_device_properties2(physical_device, &mut props2) };
         let props = props2.properties;
         let rte_f16_supported = float_controls.shader_rounding_mode_rte_float16 == vk::TRUE;
@@ -4493,11 +4575,36 @@ impl VulkanBackend {
         if has_coop_matrix {
             ext_ptrs.push(c"VK_KHR_cooperative_matrix".as_ptr());
         }
-        if has_16bit_storage {
+        if has_16bit_storage && has_16bit_storage_ext {
             ext_ptrs.push(c"VK_KHR_16bit_storage".as_ptr());
         }
-        if has_8bit_storage {
+        if has_8bit_storage && has_8bit_storage_ext {
             ext_ptrs.push(c"VK_KHR_8bit_storage".as_ptr());
+        }
+        if (has_f16 || has_int8) && dev_props.api_version < vk::API_VERSION_1_2 && has_f16_int8_ext
+        {
+            ext_ptrs.push(c"VK_KHR_shader_float16_int8".as_ptr());
+        }
+        if (has_memmodel || has_memmodel_dev)
+            && dev_props.api_version < vk::API_VERSION_1_2
+            && has_memmodel_ext
+        {
+            ext_ptrs.push(c"VK_KHR_vulkan_memory_model".as_ptr());
+        }
+        if has_bda && dev_props.api_version < vk::API_VERSION_1_2 && has_bda_ext {
+            ext_ptrs.push(c"VK_KHR_buffer_device_address".as_ptr());
+        }
+        if has_ext_sem && dev_props.api_version < vk::API_VERSION_1_2 && has_timeline_ext {
+            ext_ptrs.push(c"VK_KHR_timeline_semaphore".as_ptr());
+        }
+        if host_query_reset && dev_props.api_version < vk::API_VERSION_1_2 && has_host_reset_ext {
+            ext_ptrs.push(c"VK_EXT_host_query_reset".as_ptr());
+        }
+        if (has_sgsize || has_full_sg)
+            && dev_props.api_version < vk::API_VERSION_1_3
+            && has_sgsize_ext
+        {
+            ext_ptrs.push(c"VK_EXT_subgroup_size_control".as_ptr());
         }
         if has_subgroup_ext {
             ext_ptrs.push(c"VK_KHR_shader_subgroup_extended_types".as_ptr());
@@ -4692,13 +4799,25 @@ impl VulkanBackend {
         let mut device_ci = vk::DeviceCreateInfo::default()
             .queue_create_infos(std::slice::from_ref(&queue_ci))
             .enabled_extension_names(&ext_ptrs)
-            .enabled_features(&core_features)
-            .push_next(&mut shader_f16_ci)
-            .push_next(&mut storage16_ci)
-            .push_next(&mut storage8_ci)
-            .push_next(&mut memmodel_ci)
-            .push_next(&mut sgsize_ci)
-            .push_next(&mut bda_ci);
+            .enabled_features(&core_features);
+        if has_f16 || has_int8 {
+            device_ci = device_ci.push_next(&mut shader_f16_ci);
+        }
+        if has_16bit_storage {
+            device_ci = device_ci.push_next(&mut storage16_ci);
+        }
+        if has_8bit_storage {
+            device_ci = device_ci.push_next(&mut storage8_ci);
+        }
+        if has_memmodel || has_memmodel_dev {
+            device_ci = device_ci.push_next(&mut memmodel_ci);
+        }
+        if has_sgsize || has_full_sg {
+            device_ci = device_ci.push_next(&mut sgsize_ci);
+        }
+        if has_bda {
+            device_ci = device_ci.push_next(&mut bda_ci);
+        }
         if has_i8_dot {
             device_ci = device_ci.push_next(&mut intdot_ci);
         }
@@ -5020,8 +5139,12 @@ impl VulkanBackend {
         let act_recycle_bytes = vkcfg.act_recycle_mb.saturating_mul(1 << 20);
 
         // ── on-disk pipeline cache (see `pcache.rs`) ───────────────────────────
-        let pcache = crate::pcache::PcachePersist::new(&props, vkcfg.pipeline_cache_disk);
-        let initial = pcache.as_ref().and_then(|p| p.load()).unwrap_or_default();
+        cleanup.pcache = crate::pcache::PcachePersist::new(&props, vkcfg.pipeline_cache_disk);
+        let initial = cleanup
+            .pcache
+            .as_ref()
+            .and_then(|p| p.load())
+            .unwrap_or_default();
         let mut pc_info = vk::PipelineCacheCreateInfo::default();
         if !initial.is_empty() {
             pc_info = pc_info.initial_data(&initial);
@@ -5032,6 +5155,7 @@ impl VulkanBackend {
                 device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)
             })
             .unwrap_or(vk::PipelineCache::null());
+        cleanup.pipeline_cache = pipeline_cache;
 
         // Built before `device` moves into `VulkanShared` below.
         let push_descriptor =
@@ -5061,12 +5185,14 @@ impl VulkanBackend {
 
         let gpu_wait = gpu_wait::GpuWait::new(
             &device,
-            gpu_wait::checked_timeout_ms(cfg.device.gpu_wait_timeout_ms).map_err(be)?,
+            gpu_wait_timeout_ms,
             has_device_fault.then(|| ash::ext::device_fault::Device::new(instance, &device)),
         )?;
 
-        // Success: the device/pool now move into `VulkanShared` (which owns their destruction).
-        // Disarm so `cleanup`'s Drop is a no-op and never double-frees them.
+        // Success: the device/pool/pipeline_cache/pcache now move into `VulkanShared` (which owns
+        // their destruction and tripwire disarm). Disarm so `cleanup`'s Drop is a no-op and never
+        // double-frees them.
+        let pcache = cleanup.pcache.take();
         cleanup.armed = false;
 
         let vram_limit = cfg.kernels.vulkan.vram_limit;
@@ -7273,15 +7399,44 @@ impl VulkanBackend {
         }
         .map_err(|e| be(format!("staging ring allocate_command_buffers: {e}")))?;
 
+        struct RingCleanup<'a> {
+            shared: &'a VulkanShared,
+            cmds: Vec<vk::CommandBuffer>,
+            fences: Vec<vk::Fence>,
+        }
+        impl Drop for RingCleanup<'_> {
+            fn drop(&mut self) {
+                let device = &self.shared.device;
+                unsafe {
+                    for f in self.fences.drain(..) {
+                        device.destroy_fence(f, None);
+                    }
+                    if !self.cmds.is_empty() {
+                        let pool = *self
+                            .shared
+                            .cmd_pool
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        device.free_command_buffers(pool, &self.cmds);
+                    }
+                }
+            }
+        }
+        let mut guard = RingCleanup {
+            shared: &self.shared,
+            cmds,
+            fences: Vec::with_capacity(RING_SLOTS),
+        };
         let mut bufs = Vec::with_capacity(RING_SLOTS);
-        let mut fences = Vec::with_capacity(RING_SLOTS);
         for _ in 0..RING_SLOTS {
             bufs.push(slot()?);
-            fences.push(
+            guard.fences.push(
                 unsafe { device.create_fence(&vk::FenceCreateInfo::default(), None) }
                     .map_err(|e| be(format!("staging ring create_fence: {e}")))?,
             );
         }
+        let cmds = std::mem::take(&mut guard.cmds);
+        let fences = std::mem::take(&mut guard.fences);
         Ok(StagingRing {
             bufs,
             cmds,
@@ -7311,6 +7466,30 @@ impl VulkanBackend {
             )
         }
         .map_err(|e| be(format!("allocate_command_buffers: {e}")))?[0];
+
+        struct CmdGuard<'a> {
+            shared: &'a VulkanShared,
+            cmd: vk::CommandBuffer,
+            armed: bool,
+        }
+        impl Drop for CmdGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let pool = *self
+                    .shared
+                    .cmd_pool
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                unsafe { self.shared.device.free_command_buffers(pool, &[self.cmd]) };
+            }
+        }
+        let mut guard = CmdGuard {
+            shared: &self.shared,
+            cmd,
+            armed: true,
+        };
 
         unsafe {
             device.begin_command_buffer(
@@ -7360,9 +7539,10 @@ impl VulkanBackend {
                 "a one-shot command buffer (copy, fill or probe)".to_string()
             });
         if waited.is_err() && self.shared.poisoned() {
+            guard.armed = false;
             return waited;
         }
-        unsafe { device.free_command_buffers(pool, &cmds) };
+        drop(guard);
         waited
     }
 
@@ -7560,6 +7740,10 @@ impl Backend for VulkanBackend {
         // Same guard as `download`/`copy_buffer`, same wording — this one is the original, the
         // helper just stops the three from drifting apart again.
         check_extent("upload", "into", src.len(), vk_dst.size)?;
+        // Vulkan rejects a 0-byte `vkCmdCopyBuffer` region (`VUID-VkBufferCopy-size-01988`).
+        if src.is_empty() {
+            return Ok(());
+        }
         // The host's bytes replace whatever a dispatch last rounded into this buffer.
         self.shared.precision.forget(vk_dst.precision_key());
 
@@ -7640,6 +7824,10 @@ impl Backend for VulkanBackend {
         // The staging path's failure is tamer but still wrong: a `vkCmdCopyBuffer` whose `size`
         // overruns the source.
         check_extent("download", "out of", dst.len(), vk_src.size)?;
+        // Vulkan rejects a 0-byte `vkCmdCopyBuffer` region (`VUID-VkBufferCopy-size-01988`).
+        if dst.is_empty() {
+            return Ok(());
+        }
 
         if let Some(ptr) = vk_src.mapped_ptr() {
             // Host-visible (Readback or Staging): direct read from the persistently-mapped pointer.
@@ -8134,15 +8322,18 @@ fn probe_device_facts(
     base: &vk::PhysicalDeviceProperties,
     has_ext: &dyn Fn(&CStr) -> bool,
 ) -> crate::caps::DeviceProbe {
-    let (major, minor) = (
-        vk::api_version_major(base.api_version),
-        vk::api_version_minor(base.api_version),
-    );
-    let at_least = |want_minor: u32| major > 1 || (major == 1 && minor >= want_minor);
     // Core 1.2 (promoted from VK_KHR_driver_properties).
-    let want_driver = at_least(2) || has_ext(c"VK_KHR_driver_properties");
+    let want_driver = crate::caps::feature_exposed(
+        base.api_version,
+        vk::API_VERSION_1_2,
+        has_ext(c"VK_KHR_driver_properties"),
+    );
     // Core 1.3 (promoted from VK_EXT_subgroup_size_control / VK_KHR_shader_integer_dot_product).
-    let want_sgctl = at_least(3) || has_ext(c"VK_EXT_subgroup_size_control");
+    let want_sgctl = crate::caps::feature_exposed(
+        base.api_version,
+        vk::API_VERSION_1_3,
+        has_ext(c"VK_EXT_subgroup_size_control"),
+    );
     let want_intdot = crate::caps::integer_dot_exposed(
         base.api_version,
         has_ext(c"VK_KHR_shader_integer_dot_product"),

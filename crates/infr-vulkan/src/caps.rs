@@ -1118,13 +1118,105 @@ pub(crate) fn check_wave64_layout(out: &[u32]) -> Result<(), String> {
     Ok(())
 }
 
+// ── pNext feature & property chain exposure ────────────────────────────────────────────────────────
+
+/// Whether a Vulkan feature or property struct promoted to core in `core_version` (or defined by
+/// an extension when `has_ext` is true) is legal to chain into `pNext` on a physical device
+/// reporting `api_version`. Chaining a struct the driver does not expose is undefined behaviour.
+pub(crate) fn feature_exposed(api_version: u32, core_version: u32, has_ext: bool) -> bool {
+    api_version >= core_version || has_ext
+}
+
+/// Which core-or-extension feature and property structs are legal to chain into
+/// `vkGetPhysicalDeviceFeatures2`, `vkGetPhysicalDeviceProperties2`, and `vkCreateDevice` on a
+/// device reporting `api_version` with extension predicate `has_ext`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChainSupport {
+    pub subgroup_props: bool,
+    pub subgroup_size_control: bool,
+    pub coopmat: bool,
+    pub storage_16bit: bool,
+    pub storage_8bit: bool,
+    pub shader_f16_int8: bool,
+    pub memory_model: bool,
+    pub bda: bool,
+    pub timeline_semaphore: bool,
+    pub host_query_reset: bool,
+    pub integer_dot: bool,
+    pub maintenance3: bool,
+    pub float_controls: bool,
+}
+
+impl ChainSupport {
+    pub(crate) fn from_device(api_version: u32, has_ext: &dyn Fn(&std::ffi::CStr) -> bool) -> Self {
+        Self {
+            subgroup_props: api_version >= vk::API_VERSION_1_1,
+            subgroup_size_control: feature_exposed(
+                api_version,
+                vk::API_VERSION_1_3,
+                has_ext(c"VK_EXT_subgroup_size_control"),
+            ),
+            coopmat: has_ext(c"VK_KHR_cooperative_matrix"),
+            storage_16bit: feature_exposed(
+                api_version,
+                vk::API_VERSION_1_1,
+                has_ext(c"VK_KHR_16bit_storage"),
+            ),
+            storage_8bit: feature_exposed(
+                api_version,
+                vk::API_VERSION_1_2,
+                has_ext(c"VK_KHR_8bit_storage"),
+            ),
+            shader_f16_int8: feature_exposed(
+                api_version,
+                vk::API_VERSION_1_2,
+                has_ext(c"VK_KHR_shader_float16_int8"),
+            ),
+            memory_model: feature_exposed(
+                api_version,
+                vk::API_VERSION_1_2,
+                has_ext(c"VK_KHR_vulkan_memory_model"),
+            ),
+            bda: feature_exposed(
+                api_version,
+                vk::API_VERSION_1_2,
+                has_ext(c"VK_KHR_buffer_device_address"),
+            ),
+            timeline_semaphore: feature_exposed(
+                api_version,
+                vk::API_VERSION_1_2,
+                has_ext(c"VK_KHR_timeline_semaphore"),
+            ),
+            host_query_reset: feature_exposed(
+                api_version,
+                vk::API_VERSION_1_2,
+                has_ext(c"VK_EXT_host_query_reset"),
+            ),
+            integer_dot: integer_dot_exposed(
+                api_version,
+                has_ext(c"VK_KHR_shader_integer_dot_product"),
+            ),
+            maintenance3: feature_exposed(
+                api_version,
+                vk::API_VERSION_1_1,
+                has_ext(c"VK_KHR_maintenance3"),
+            ),
+            float_controls: feature_exposed(
+                api_version,
+                vk::API_VERSION_1_2,
+                has_ext(c"VK_KHR_shader_float_controls"),
+            ),
+        }
+    }
+}
+
 // ── packed int8 dot product ──────────────────────────────────────────────────────────────────────
 
 /// Whether the driver exposes integer dot product at all: core from Vulkan 1.3, otherwise only
 /// where `VK_KHR_shader_integer_dot_product` is listed. One rule for the property query, the
 /// feature query, device creation and [`i8_dot_available`], so they cannot disagree.
 pub(crate) fn integer_dot_exposed(api_version: u32, has_ext: bool) -> bool {
-    api_version >= vk::API_VERSION_1_3 || has_ext
+    feature_exposed(api_version, vk::API_VERSION_1_3, has_ext)
 }
 
 /// Whether the device has hardware-accelerated 4x8-bit packed signed integer dot product (dp4a).
@@ -1193,6 +1285,83 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn chain_support_gates_each_struct_by_core_version_or_extension() {
+        let none = |_: &std::ffi::CStr| false;
+        let only = |target: &'static std::ffi::CStr| move |name: &std::ffi::CStr| name == target;
+
+        // Vulkan 1.0 with no extensions: nothing is exposed.
+        let v10 = ChainSupport::from_device(vk::API_VERSION_1_0, &none);
+        assert!(!v10.subgroup_props);
+        assert!(!v10.storage_16bit);
+        assert!(!v10.maintenance3);
+        assert!(!v10.storage_8bit);
+        assert!(!v10.shader_f16_int8);
+        assert!(!v10.memory_model);
+        assert!(!v10.bda);
+        assert!(!v10.timeline_semaphore);
+        assert!(!v10.host_query_reset);
+        assert!(!v10.float_controls);
+        assert!(!v10.subgroup_size_control);
+        assert!(!v10.integer_dot);
+        assert!(!v10.coopmat);
+
+        // Vulkan 1.1 promotes 16bit storage, maintenance3, and subgroup props; 1.2/1.3 stay off.
+        let v11 = ChainSupport::from_device(vk::API_VERSION_1_1, &none);
+        assert!(v11.subgroup_props);
+        assert!(v11.storage_16bit);
+        assert!(v11.maintenance3);
+        assert!(!v11.storage_8bit);
+        assert!(!v11.shader_f16_int8);
+        assert!(!v11.memory_model);
+        assert!(!v11.bda);
+        assert!(!v11.timeline_semaphore);
+        assert!(!v11.host_query_reset);
+        assert!(!v11.float_controls);
+        assert!(!v11.subgroup_size_control);
+        assert!(!v11.integer_dot);
+        assert!(!v11.coopmat);
+
+        // Vulkan 1.2 promotes 8bit storage, f16/int8, memory model, BDA, timeline, host query
+        // reset, float controls; 1.3 (subgroup size control, integer dot) and coopmat stay off.
+        let v12 = ChainSupport::from_device(vk::API_VERSION_1_2, &none);
+        assert!(v12.storage_16bit);
+        assert!(v12.storage_8bit);
+        assert!(v12.shader_f16_int8);
+        assert!(v12.memory_model);
+        assert!(v12.bda);
+        assert!(v12.timeline_semaphore);
+        assert!(v12.host_query_reset);
+        assert!(v12.float_controls);
+        assert!(!v12.subgroup_size_control);
+        assert!(!v12.integer_dot);
+        assert!(!v12.coopmat);
+
+        // Vulkan 1.3 promotes subgroup size control and integer dot; coopmat still needs its ext.
+        let v13 = ChainSupport::from_device(vk::API_VERSION_1_3, &none);
+        assert!(v13.subgroup_size_control);
+        assert!(v13.integer_dot);
+        assert!(!v13.coopmat);
+
+        // Pre-core extensions enable ONLY their matching struct.
+        assert!(
+            ChainSupport::from_device(vk::API_VERSION_1_0, &only(c"VK_KHR_16bit_storage"))
+                .storage_16bit
+        );
+        assert!(
+            ChainSupport::from_device(vk::API_VERSION_1_1, &only(c"VK_KHR_8bit_storage"))
+                .storage_8bit
+        );
+        assert!(
+            ChainSupport::from_device(vk::API_VERSION_1_2, &only(c"VK_EXT_subgroup_size_control"))
+                .subgroup_size_control
+        );
+        assert!(
+            ChainSupport::from_device(vk::API_VERSION_1_3, &only(c"VK_KHR_cooperative_matrix"))
+                .coopmat
+        );
     }
 
     // ── tile selection ──────────────────────────────────────────────────────────────────────────

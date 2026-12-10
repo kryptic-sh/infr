@@ -303,7 +303,10 @@ impl MetalBackend {
 impl Drop for MetalBackend {
     fn drop(&mut self) {
         if self.profiling {
-            self.prof.lock().unwrap().print_summary();
+            self.prof
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .print_summary();
         }
     }
 }
@@ -327,7 +330,12 @@ impl Backend for MetalBackend {
         struct Scope(std::sync::Arc<std::sync::Mutex<Option<indicatif::ProgressBar>>>);
         impl Drop for Scope {
             fn drop(&mut self) {
-                if let Some(pb) = self.0.lock().unwrap().take() {
+                if let Some(pb) = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                {
                     pb.finish_and_clear();
                 }
             }

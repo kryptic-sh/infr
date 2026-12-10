@@ -248,55 +248,29 @@ impl ArchiveCache {
     ) -> (Option<ComputePipelineState>, bool) {
         objc::rc::autoreleasepool(|| {
             let mut st = self.state.lock().unwrap();
-            let hit = st.present.contains(name);
-
-            let desc = ComputePipelineDescriptor::new();
-            desc.set_compute_function(Some(func));
-            desc.set_binary_archives(&[&self.archive]);
-            let pso = match pipeline_from_descriptor(device, &desc) {
-                Ok(p) => Some(p),
-                Err(e) => {
-                    if !st.broken {
-                        tracing::warn!(
-                            "[infr-metal] creating a pipeline through the binary archive failed \
-                             ({e}) — falling back to uncached pipeline creation for this run."
-                        );
-                        st.broken = true;
-                    }
-                    None
-                }
-            };
-
-            if !hit && !st.broken {
-                // A SEPARATE descriptor: `addComputePipelineFunctionsWithDescriptor:` populates an
-                // archive, and handing it one that already points at that same archive is not a
-                // combination Apple documents.
-                let add = ComputePipelineDescriptor::new();
-                add.set_compute_function(Some(func));
-                match self
-                    .archive
-                    .add_compute_pipeline_functions_with_descriptor(&add)
-                {
-                    Ok(true) => {
-                        st.present.insert(name.to_string());
-                        st.added += 1;
-                        st.dirty = true;
-                    }
-                    other => {
-                        let why = match other {
-                            Err(e) => e,
-                            _ => "refused without an error".to_string(),
-                        };
-                        tracing::warn!(
-                            "[infr-metal] this Metal device would not add {name} to a binary \
-                             archive ({why}) — running without a persisted pipeline cache."
-                        );
-                        st.broken = true;
-                    }
-                }
-            }
+            let (pso, hit) = st.resolve_pipeline(
+                name,
+                || {
+                    let desc = ComputePipelineDescriptor::new();
+                    desc.set_compute_function(Some(func));
+                    desc.set_binary_archives(&[&self.archive]);
+                    pipeline_from_descriptor(device, &desc)
+                },
+                || {
+                    // A SEPARATE descriptor: `addComputePipelineFunctionsWithDescriptor:` populates
+                    // an archive, and handing it one that already points at that same archive is
+                    // not a combination Apple documents.
+                    let add = ComputePipelineDescriptor::new();
+                    add.set_compute_function(Some(func));
+                    self.archive
+                        .add_compute_pipeline_functions_with_descriptor(&add)
+                },
+            );
+            let should_save = pso.is_some() && !st.broken;
             drop(st);
-            self.maybe_save();
+            if should_save {
+                self.maybe_save();
+            }
             (pso, hit)
         })
     }
@@ -315,7 +289,10 @@ impl ArchiveCache {
     /// so whatever we seeded from disk did not hang the GPU. Final save, then disarm this
     /// instance's marker. Idempotent — a second call saves nothing and removes an absent file.
     pub(crate) fn finish(&self) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.save_locked(&mut st);
         drop(st);
         self.disk.disarm();
@@ -386,7 +363,10 @@ impl ArchiveCache {
 
     /// `(pipelines added this run, last blob size, gave up)` — for the `INFR_PROF` summary.
     pub(crate) fn stats(&self) -> (u64, usize, bool) {
-        let st = self.state.lock().unwrap();
+        let st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         (st.added, st.blob_bytes, st.broken)
     }
 
@@ -397,6 +377,61 @@ impl ArchiveCache {
 }
 
 impl State {
+    /// Drive one pipeline lookup/insert against the archive state machine. Pure over the `build`
+    /// and `add` callbacks so load-failure and broken-archive short-circuit transitions are
+    /// unit-tested without a Metal device.
+    ///
+    /// - If the archive is already marked `broken`, returns `(None, false)` without retrying.
+    /// - If `build` fails, marks `broken = true`, clears `present`, and returns `(None, false)`
+    ///   (never misreporting `hit = true` when the archive could not serve the pipeline).
+    /// - On a miss whose `build` succeeded, attempts `add`; if `add` fails or returns `Ok(false)`,
+    ///   marks `broken = true` and clears `present` so future calls bypass the broken archive.
+    fn resolve_pipeline<T>(
+        &mut self,
+        name: &str,
+        build: impl FnOnce() -> std::result::Result<T, String>,
+        add: impl FnOnce() -> std::result::Result<bool, String>,
+    ) -> (Option<T>, bool) {
+        if self.broken {
+            return (None, false);
+        }
+        let hit = self.present.contains(name);
+        let pso = match build() {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(
+                    "[infr-metal] creating a pipeline through the binary archive failed ({e}) — \
+                     falling back to uncached pipeline creation for this run."
+                );
+                self.broken = true;
+                self.present.clear();
+                return (None, false);
+            }
+        };
+        if !hit {
+            match add() {
+                Ok(true) => {
+                    self.present.insert(name.to_string());
+                    self.added += 1;
+                    self.dirty = true;
+                }
+                other => {
+                    let why = match other {
+                        Err(e) => e,
+                        _ => "refused without an error".to_string(),
+                    };
+                    tracing::warn!(
+                        "[infr-metal] this Metal device would not add {name} to a binary archive \
+                         ({why}) — running without a persisted pipeline cache."
+                    );
+                    self.broken = true;
+                    self.present.clear();
+                }
+            }
+        }
+        (Some(pso), hit)
+    }
+
     /// Is a mid-run save due? Split out so a test can exercise the debounce without a device.
     fn save_due(&self) -> bool {
         self.dirty && !self.broken && self.last_save.elapsed().as_secs() >= SAVE_DEBOUNCE_SECS
@@ -706,5 +741,80 @@ mod tests {
         ] {
             assert!(!theirs.starts_with("metal-pipelines-applem2.archive-"));
         }
+    }
+
+    #[test]
+    fn resolve_pipeline_clears_hit_and_disables_broken_archive_on_load_failure() {
+        let mut st = state(false, false, Duration::ZERO);
+        st.present.insert("k_present".to_string());
+
+        // Archive load fails for a kernel listed in `present`: must NOT report `hit = true`,
+        // must mark `broken = true`, and must clear `present`.
+        let mut add_called = false;
+        let (pso, hit) = st.resolve_pipeline::<u32>(
+            "k_present",
+            || Err("corrupt archive".to_string()),
+            || {
+                add_called = true;
+                Ok(true)
+            },
+        );
+        assert_eq!(pso, None);
+        assert!(!hit, "a failed archive load must never report hit = true");
+        assert!(!add_called);
+        assert!(st.broken);
+        assert!(st.present.is_empty());
+
+        // Subsequent calls on a broken archive short-circuit without invoking `build` or `add`.
+        let mut build_called = false;
+        let (pso2, hit2) = st.resolve_pipeline::<u32>(
+            "k_other",
+            || {
+                build_called = true;
+                Ok(1)
+            },
+            || {
+                add_called = true;
+                Ok(true)
+            },
+        );
+        assert_eq!(pso2, None);
+        assert!(!hit2);
+        assert!(!build_called, "broken archive must not be retried");
+        assert!(!add_called);
+    }
+
+    #[test]
+    fn resolve_pipeline_tracks_hit_miss_and_add_failure() {
+        let mut st = state(false, false, Duration::ZERO);
+
+        // Cold miss -> builds and adds -> records in `present`, `added == 1`, `dirty == true`.
+        let (pso, hit) = st.resolve_pipeline("k1", || Ok(7u32), || Ok(true));
+        assert_eq!(pso, Some(7));
+        assert!(!hit);
+        assert_eq!(st.added, 1);
+        assert!(st.dirty);
+        assert!(st.present.contains("k1"));
+
+        // Warm hit -> builds from archive without calling `add`.
+        let mut add_called = false;
+        let (pso, hit) = st.resolve_pipeline(
+            "k1",
+            || Ok(8u32),
+            || {
+                add_called = true;
+                Ok(true)
+            },
+        );
+        assert_eq!(pso, Some(8));
+        assert!(hit);
+        assert!(!add_called);
+
+        // Miss where `add` fails -> returns built PSO with `hit = false` and disables archive.
+        let (pso, hit) = st.resolve_pipeline("k2", || Ok(9u32), || Err("refused".to_string()));
+        assert_eq!(pso, Some(9));
+        assert!(!hit);
+        assert!(st.broken);
+        assert!(st.present.is_empty());
     }
 }

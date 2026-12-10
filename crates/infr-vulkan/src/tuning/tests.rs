@@ -1599,6 +1599,65 @@ fn the_structural_tie_check_can_fail() {
         "vendor = \"amd\", cu_max = 20"
     ))
     .is_empty());
+    // Same-stage device rows with equal specificity conflict; device vs class do not.
+    assert_eq!(
+        table::conflicts(&rows("name = \"7900\"", "device_id = 0x744c")).len(),
+        1
+    );
+    assert!(table::conflicts(&rows("vendor = \"amd\"", "device_id = 0x744c")).is_empty());
+}
+
+/// Inside a user's tuning file, a device row beats a class row regardless of row order or how many
+/// match fields the class row names (matching built-in `ClassRow < DeviceRow`), while a user class
+/// row still beats a built-in device row.
+#[test]
+fn user_tuning_file_device_row_beats_class_row_in_either_order() {
+    let facts = fixture("rx7900xtx-amdwin");
+    let builtin = rows(
+        r#"
+[[row]]
+id = "builtin-dev"
+match = { vendor = "amd", device_id = 0x744c }
+params = { "gemv_sg.rows" = 8, "moe.small_m" = 16 }
+"#,
+    );
+    let dev_row = r#"
+[[row]]
+id = "file-dev"
+match = { device_id = 0x744c }
+params = { "gemv_sg.rows" = 2 }
+"#;
+    // Class row names MORE match fields than `file-dev` — device stage still wins over class.
+    let class_row = r#"
+[[row]]
+id = "file-class"
+match = { vendor = "amd", arch = "AmdRdna3", integrated = false }
+params = { "gemv_sg.rows" = 4, "moe.small_m" = 32 }
+"#;
+    let path = Path::new("user.toml");
+    for file_toml in [
+        format!("{dev_row}\n{class_row}"),
+        format!("{class_row}\n{dev_row}"),
+    ] {
+        let file = rows(&file_toml);
+        assert!(
+            table::conflicts(&file).is_empty(),
+            "device vs class rows in a user file are ordered, not tied"
+        );
+        let r = resolve_with(&facts, &Config::default(), &builtin, Some((path, file))).unwrap();
+        assert_eq!(
+            value_of(&r, "gemv_sg.rows"),
+            (
+                "2".into(),
+                "tuning file user.toml device row file-dev".into()
+            )
+        );
+        // The file's class row still overrides the built-in device row for params `file-dev` omits.
+        assert_eq!(
+            value_of(&r, "moe.small_m"),
+            ("32".into(), "tuning file user.toml row file-class".into())
+        );
+    }
 }
 
 /// `device.llc_bytes` resolves a setting over a row over the default, 0, which stands for the

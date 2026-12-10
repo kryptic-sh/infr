@@ -164,23 +164,329 @@ fn as_tp(buf: &dyn Buffer) -> Result<&TpBuffer> {
 /// Shard state of an ACTIVATION tensor as the lowering forward-propagates through the op list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shard {
-    /// Full dims, identical on every rank (the residual stream, norms' output, logits).
+    /// Full dims, identical on every rank (the residual stream, norms' output, logits, and a
+    /// row-parallel Linear's output after its immediate segment cut + all-reduce).
     Rep,
     /// Split along its feature dim by `W` (q/k/v/attn = by head; gate/up/act = by intermediate dim;
     /// KV = by head). Each rank holds `feat/W`.
     Sharded,
-    /// Full dims but a PARTIAL sum — the output of a row-parallel projection, pending all-reduce.
-    Partial,
 }
 
-/// One contiguous run of ops that runs on every rank, plus (except for the last) the boundary tensor
-/// to all-reduce after it.
+/// Pure (device-free) result of lowering a TP graph: per-rank rewritten graph, segment end
+/// indices with each segment's all-reduce boundary (including a trailing row-parallel cut),
+/// internal boundaries promoted to `Input` for persistent buffer allocation, and the validated
+/// uniform `(bytes, dtype)` of the all-reduce boundaries.
+struct LoweredTp {
+    lowered: Graph,
+    segments: Vec<(usize, Option<TensorId>)>,
+    promoted_boundary: Vec<TensorId>,
+    reduce_spec: Option<(usize, DType)>,
+}
+
+/// Pure (device-free) TP graph lowering, extracted so every sharding, segmentation, and boundary
+/// validation rule is unit-tested on CPU without opening a Vulkan device.
+fn lower_tp_graph(
+    full: &Graph,
+    w: usize,
+    weight_role: impl Fn(TensorId) -> TpRole,
+    is_kv: impl Fn(TensorId) -> bool,
+) -> Result<LoweredTp> {
+    let n_ops = full.ops.len();
+
+    // ── forward-propagate each tensor's shard state + record dim rewrites ──────────────────
+    // Seed: bound tensors take their state from their TpBuffer kind (KV shard ⇒ Sharded, else
+    // Rep). Unbound activations get Rep and are refined as ops write them.
+    let mut state: HashMap<TensorId, Shard> = HashMap::new();
+    for (i, decl) in full.tensors.iter().enumerate() {
+        let tid = TensorId(i as u32);
+        let s = match decl.kind {
+            TensorKind::Input | TensorKind::Weight if is_kv(tid) => Shard::Sharded,
+            _ => Shard::Rep,
+        };
+        state.insert(tid, s);
+    }
+
+    // The lowered graph starts as a clone; we rewrite op dims + shrink Sharded scratch decls.
+    let mut lowered = full.clone();
+    // Boundary tensors (a row-parallel Linear's dst), kept in deterministic first-seen order.
+    let mut boundary_set: HashSet<TensorId> = HashSet::new();
+    let mut boundary_order: Vec<TensorId> = Vec::new();
+    // op indices AFTER which a segment cut + all-reduce happens (the row-parallel Linears).
+    let mut cuts: Vec<usize> = Vec::new();
+
+    let wu = w as u32;
+    for (i, op) in lowered.ops.iter_mut().enumerate() {
+        // Read the branch operands + their input shard states up front (immutable), then take a
+        // fresh `&mut *op` for the dim rewrite, then record the output state. Keeping
+        // the reads/writes disjoint avoids aliasing `state` while mutating it.
+        match op.clone() {
+            Op::Linear { x, weight, dst, .. } => {
+                let sx = shard_of(&state, x);
+                let role = weight_role(weight);
+                match role {
+                    TpRole::Column => {
+                        require(
+                            sx == Shard::Rep,
+                            i,
+                            "column-parallel Linear needs a replicated input",
+                        )?;
+                        if let Op::Linear { out_f, w_off, .. } = &mut *op {
+                            require(
+                                *w_off == 0,
+                                i,
+                                "column-parallel Linear must be unfused (w_off==0) under TP",
+                            )?;
+                            *out_f = shard_dim(*out_f, wu, i, "column-parallel out_f")?;
+                        }
+                        state.insert(dst, Shard::Sharded);
+                    }
+                    TpRole::Row => {
+                        require(
+                            sx == Shard::Sharded,
+                            i,
+                            "row-parallel Linear needs a sharded input",
+                        )?;
+                        if let Op::Linear { in_f, .. } = &mut *op {
+                            *in_f = shard_dim(*in_f, wu, i, "row-parallel in_f")?;
+                        }
+                        state.insert(dst, Shard::Rep); // Rep AFTER the all-reduce recorded below
+                        if boundary_set.insert(dst) {
+                            boundary_order.push(dst);
+                        }
+                        cuts.push(i);
+                    }
+                    TpRole::Replicated => {
+                        require(
+                            sx == Shard::Rep,
+                            i,
+                            "replicated Linear needs a replicated input",
+                        )?;
+                        state.insert(dst, Shard::Rep);
+                    }
+                }
+            }
+            Op::RmsNorm { x, dst, .. } | Op::RmsNormAdd { x, dst, .. } => {
+                require(
+                    shard_of(&state, x) == Shard::Rep,
+                    i,
+                    "RmsNorm on a sharded tensor is unsupported under TP",
+                )?;
+                state.insert(dst, Shard::Rep);
+            }
+            Op::QkNorm { x, dst, .. }
+            | Op::QkNormRope { x, dst, .. }
+            | Op::Rope { x, dst, .. }
+            | Op::GatedRmsNorm { x, dst, .. } => {
+                let sx = shard_of(&state, x);
+                if sx == Shard::Sharded {
+                    shard_n_head(&mut *op, wu, i)?;
+                }
+                state.insert(dst, sx);
+            }
+            Op::WriteKv { src, cache, .. } => {
+                if shard_of(&state, src) == Shard::Sharded {
+                    if let Op::WriteKv { row_stride, .. } = &mut *op {
+                        *row_stride = shard_dim(*row_stride, wu, i, "WriteKv row_stride")?;
+                    }
+                }
+                // The cache tensor is a per-rank KV shard (state already Sharded from binding).
+                state.insert(cache, Shard::Sharded);
+            }
+            Op::Attention { q, dst, comp, .. } => {
+                // The compressed cache would need the same per-rank head split as the raw
+                // one, which nothing allocates.
+                require(
+                    comp.is_none(),
+                    i,
+                    "an Attention compressed segment is unsupported under TP",
+                )?;
+                let sq = shard_of(&state, q);
+                if sq == Shard::Sharded {
+                    if let Op::Attention { n_head, n_kv, .. } = &mut *op {
+                        *n_head = shard_dim(*n_head, wu, i, "Attention n_head")?;
+                        *n_kv = shard_dim(*n_kv, wu, i, "Attention n_kv")?;
+                    }
+                }
+                state.insert(dst, sq);
+            }
+            Op::GatedAct { gate, dst, .. } => {
+                let sg = shard_of(&state, gate);
+                if sg == Shard::Sharded {
+                    if let Op::GatedAct { nff, .. } = &mut *op {
+                        *nff = shard_dim(*nff, wu, i, "GatedAct nff")?;
+                    }
+                }
+                state.insert(dst, sg);
+            }
+            Op::GatedActFused { gu, dst, .. } => {
+                let sg = shard_of(&state, gu);
+                if sg == Shard::Sharded {
+                    if let Op::GatedActFused { nff, .. } = &mut *op {
+                        *nff = shard_dim(*nff, wu, i, "GatedActFused nff")?;
+                    }
+                }
+                state.insert(dst, sg);
+            }
+            Op::Add { a, b, dst, .. } => {
+                require(
+                    shard_of(&state, a) == Shard::Rep && shard_of(&state, b) == Shard::Rep,
+                    i,
+                    "residual Add on a sharded tensor is unsupported under TP",
+                )?;
+                state.insert(dst, Shard::Rep);
+            }
+            Op::AddBias { x, dst, .. }
+            | Op::Scale { x, dst, .. }
+            | Op::MulVec { x, dst, .. }
+            | Op::Hadamard { x, dst, .. }
+            | Op::Softcap { x, dst, .. }
+            | Op::Softmax { x, dst, .. }
+            | Op::Copy { src: x, dst, .. }
+            | Op::CopyStrided { src: x, dst, .. } => {
+                require(
+                    shard_of(&state, x) == Shard::Rep,
+                    i,
+                    "elementwise/copy op on a sharded tensor is unsupported under TP",
+                )?;
+                state.insert(dst, Shard::Rep);
+            }
+            // LM-head tail sampling ops (the greedy device argmax / device sample): the logits
+            // they read are Rep (the LM head is replicated), so they run identically on every
+            // rank and their id/prob outputs are Rep (the runner reads rank 0's).
+            Op::Argmax { x, dst, .. } | Op::Sample { x, dst, .. } => {
+                require(
+                    shard_of(&state, x) == Shard::Rep,
+                    i,
+                    "argmax/sample on a sharded tensor is unsupported under TP",
+                )?;
+                state.insert(dst, Shard::Rep);
+            }
+            Op::ArgmaxProb {
+                x,
+                dst_id,
+                dst_prob,
+                ..
+            } => {
+                require(
+                    shard_of(&state, x) == Shard::Rep,
+                    i,
+                    "argmax-prob on a sharded tensor is unsupported under TP",
+                )?;
+                state.insert(dst_id, Shard::Rep);
+                state.insert(dst_prob, Shard::Rep);
+            }
+            Op::EmbedGather { dst, .. } => {
+                // embed_gather is disabled via caps; a replicated gather if it ever appears.
+                state.insert(dst, Shard::Rep);
+            }
+            other => {
+                return Err(be(format!(
+                    "tp: op {i} ({}) is not supported by tensor parallelism (dense attention \
+                     models only — MoE / DeltaNet / conv are rejected)",
+                    other.kind()
+                )));
+            }
+        }
+    }
+
+    // ── resize sharded scratch + weight + KV decls, promote Internal boundaries to Input ─────
+    // A sharded scratch tensor's buffer is `numel/W` (the rank's feature slice); a column/row
+    // weight's bound buffer is `numel/W` (the rank's weight slice); a per-rank KV shard's bound
+    // buffer is `numel/W` (the rank's heads' KV — `alloc(KvCache)` splits `bytes/W`). Shrink all
+    // three decls to match the buffers the binder/backend actually provide, so the sub-backend's
+    // size math agrees AND any KV-capacity/overflow guard reading `desc.numel()`/`row_stride`
+    // sees the true per-rank capacity (not W× it).
+    let mut promoted_boundary = Vec::new();
+    for (i, decl) in lowered.tensors.iter_mut().enumerate() {
+        let tid = TensorId(i as u32);
+        if boundary_set.contains(&tid) {
+            match decl.kind {
+                TensorKind::Internal => {
+                    // An internal boundary crosses segment/execute boundaries and is written by
+                    // the all-reduce, so promote it to Input and supply per-rank persistent
+                    // buffers in `prepare`.
+                    decl.kind = TensorKind::Input;
+                    promoted_boundary.push(tid);
+                }
+                TensorKind::Input | TensorKind::Output => {
+                    // Caller-bound tensor (e.g. a trailing row-parallel Linear writing directly
+                    // to a graph Output): keep its kind so `execute` writes and all-reduces the
+                    // caller's bound Replica buffer in place instead of shadowing it.
+                }
+                TensorKind::Weight => {
+                    return Err(be(format!(
+                        "tp: row-parallel boundary tensor {i} cannot have TensorKind::Weight"
+                    )));
+                }
+            }
+            continue;
+        }
+        let sharded_weight = decl.kind == TensorKind::Weight
+            && matches!(weight_role(tid), TpRole::Column | TpRole::Row);
+        let sharded_scratch =
+            decl.kind == TensorKind::Internal && state.get(&tid) == Some(&Shard::Sharded);
+        // A per-rank KV shard (bound TpBuffer of kind Kv) — its decl was left full-width.
+        let sharded_kv = is_kv(tid);
+        if sharded_weight || sharded_scratch || sharded_kv {
+            let n = decl.desc.numel();
+            if !n.is_multiple_of(w) {
+                return Err(be(format!(
+                    "tp: sharded tensor {i} numel={n} not divisible by world {w}"
+                )));
+            }
+            decl.desc = TensorDesc::new(vec![n / w], decl.desc.dtype);
+        }
+    }
+
+    // ── build segments (cut AFTER every row-parallel Linear, including a trailing one) ───────
+    let mut segments: Vec<(usize, Option<TensorId>)> = Vec::with_capacity(cuts.len() + 1);
+    for &c in &cuts {
+        let dst = match &lowered.ops[c] {
+            Op::Linear { dst, .. } => *dst,
+            other => unreachable!("cut op {c} must be Linear, got {}", other.kind()),
+        };
+        segments.push((c + 1, Some(dst)));
+    }
+    if segments.last().map(|&(hi, _)| hi) != Some(n_ops) {
+        segments.push((n_ops, None));
+    }
+    let bounds: Vec<usize> = segments.iter().map(|&(hi, _)| hi).collect();
+    crate::multi::refuse_scratch_across_cuts(&lowered, &bounds, "INFR_TENSOR_PARALLEL")?;
+
+    // ── validate uniform boundary byte size AND dtype across all reduced boundaries ──────────
+    let reduce_spec = if boundary_order.is_empty() {
+        None
+    } else {
+        let mut sizes = Vec::with_capacity(boundary_order.len());
+        let mut dtypes = Vec::with_capacity(boundary_order.len());
+        for &tid in &boundary_order {
+            let desc = lowered.desc(tid);
+            dtypes.push(desc.dtype);
+            sizes.push(desc.numel() * crate::tp_allreduce::dtype_bytes(desc.dtype));
+        }
+        let reduce_bytes = crate::tp_allreduce::uniform_boundary_bytes(&sizes)?;
+        let reduce_dtype = crate::tp_allreduce::uniform_boundary_dtype(&dtypes)?;
+        Some((reduce_bytes, reduce_dtype))
+    };
+
+    Ok(LoweredTp {
+        lowered,
+        segments,
+        promoted_boundary,
+        reduce_spec,
+    })
+}
+
+/// One contiguous run of ops that runs on every rank, plus the boundary tensor to all-reduce after
+/// it when the segment ends in a row-parallel projection.
 struct Segment {
     /// One compiled plan per rank for this segment's subgraph (identical structure, run per device).
     plans: Vec<Box<dyn Plan>>,
     /// Tensors this segment's ops read/write that must be bound (weights, KV, IO, boundary sub).
     needed: Vec<TensorId>,
-    /// The boundary (Partial→Rep) tensor produced at the end of this segment, or `None` for the last.
+    /// The boundary tensor produced at the end of this segment to all-reduce across ranks
+    /// (including on the last segment when the graph ends in a row-parallel `Op::Linear`), or
+    /// `None` when the segment has no trailing row-parallel cut.
     reduce: Option<TensorId>,
 }
 
@@ -315,253 +621,25 @@ impl TensorParallelBackend {
     /// each weight's device role — which are known only at execute).
     fn prepare(&self, full: &Graph, bindings: &Bindings) -> Result<Prepared> {
         let w = self.world();
-        let n_ops = full.ops.len();
+        let LoweredTp {
+            lowered,
+            segments: seg_specs,
+            promoted_boundary,
+            reduce_spec,
+        } = lower_tp_graph(
+            full,
+            w,
+            |tid| match bindings.get(tid) {
+                Some(b) => Self::weight_role(b),
+                None => TpRole::Replicated,
+            },
+            |tid| bindings.get(tid).map(Self::is_kv).unwrap_or(false),
+        )?;
 
-        // ── forward-propagate each tensor's shard state + record dim rewrites ──────────────────
-        // Seed: bound tensors take their state from their TpBuffer kind (KV shard ⇒ Sharded, else
-        // Rep). Unbound activations get Rep and are refined as ops write them.
-        let mut state: HashMap<TensorId, Shard> = HashMap::new();
-        for (i, decl) in full.tensors.iter().enumerate() {
-            let tid = TensorId(i as u32);
-            let s = match decl.kind {
-                TensorKind::Input | TensorKind::Weight => match bindings.get(tid) {
-                    Some(b) if Self::is_kv(b) => Shard::Sharded,
-                    _ => Shard::Rep,
-                },
-                _ => Shard::Rep,
-            };
-            state.insert(tid, s);
-        }
-
-        // The lowered graph starts as a clone; we rewrite op dims + shrink Sharded scratch decls.
-        let mut lowered = full.clone();
-        // Boundary tensors (a row-parallel Linear's dst): reduced across ranks, promoted to Input.
-        let mut boundary: HashSet<TensorId> = HashSet::new();
-        // op indices AFTER which a segment cut + all-reduce happens (the row-parallel Linears).
-        let mut cuts: Vec<usize> = Vec::new();
-
-        let wu = w as u32;
-        for (i, op) in lowered.ops.iter_mut().enumerate() {
-            // Read the branch operands + their input shard states up front (immutable), then take a
-            // fresh `&mut *op` for the dim rewrite, then record the output state. Keeping
-            // the reads/writes disjoint avoids aliasing `state` while mutating it.
-            match op.clone() {
-                Op::Linear { x, weight, dst, .. } => {
-                    let sx = shard_of(&state, x);
-                    let role = match bindings.get(weight) {
-                        Some(b) => Self::weight_role(b),
-                        None => TpRole::Replicated,
-                    };
-                    match role {
-                        TpRole::Column => {
-                            require(
-                                sx == Shard::Rep,
-                                i,
-                                "column-parallel Linear needs a replicated input",
-                            )?;
-                            if let Op::Linear { out_f, w_off, .. } = &mut *op {
-                                require(
-                                    *w_off == 0,
-                                    i,
-                                    "column-parallel Linear must be unfused (w_off==0) under TP",
-                                )?;
-                                *out_f = shard_dim(*out_f, wu, i, "column-parallel out_f")?;
-                            }
-                            state.insert(dst, Shard::Sharded);
-                        }
-                        TpRole::Row => {
-                            require(
-                                sx == Shard::Sharded,
-                                i,
-                                "row-parallel Linear needs a sharded input",
-                            )?;
-                            if let Op::Linear { in_f, .. } = &mut *op {
-                                *in_f = shard_dim(*in_f, wu, i, "row-parallel in_f")?;
-                            }
-                            state.insert(dst, Shard::Rep); // Rep AFTER the all-reduce recorded below
-                            boundary.insert(dst);
-                            cuts.push(i);
-                        }
-                        TpRole::Replicated => {
-                            require(
-                                sx == Shard::Rep,
-                                i,
-                                "replicated Linear needs a replicated input",
-                            )?;
-                            state.insert(dst, Shard::Rep);
-                        }
-                    }
-                }
-                Op::RmsNorm { x, dst, .. } | Op::RmsNormAdd { x, dst, .. } => {
-                    require(
-                        shard_of(&state, x) == Shard::Rep,
-                        i,
-                        "RmsNorm on a sharded tensor is unsupported under TP",
-                    )?;
-                    state.insert(dst, Shard::Rep);
-                }
-                Op::QkNorm { x, dst, .. }
-                | Op::QkNormRope { x, dst, .. }
-                | Op::Rope { x, dst, .. }
-                | Op::GatedRmsNorm { x, dst, .. } => {
-                    let sx = shard_of(&state, x);
-                    if sx == Shard::Sharded {
-                        shard_n_head(&mut *op, wu, i)?;
-                    }
-                    state.insert(dst, sx);
-                }
-                Op::WriteKv { src, cache, .. } => {
-                    if shard_of(&state, src) == Shard::Sharded {
-                        if let Op::WriteKv { row_stride, .. } = &mut *op {
-                            *row_stride = shard_dim(*row_stride, wu, i, "WriteKv row_stride")?;
-                        }
-                    }
-                    // The cache tensor is a per-rank KV shard (state already Sharded from binding).
-                    state.insert(cache, Shard::Sharded);
-                }
-                Op::Attention { q, dst, comp, .. } => {
-                    // The compressed cache would need the same per-rank head split as the raw
-                    // one, which nothing allocates.
-                    require(
-                        comp.is_none(),
-                        i,
-                        "an Attention compressed segment is unsupported under TP",
-                    )?;
-                    let sq = shard_of(&state, q);
-                    if sq == Shard::Sharded {
-                        if let Op::Attention { n_head, n_kv, .. } = &mut *op {
-                            *n_head = shard_dim(*n_head, wu, i, "Attention n_head")?;
-                            *n_kv = shard_dim(*n_kv, wu, i, "Attention n_kv")?;
-                        }
-                    }
-                    state.insert(dst, sq);
-                }
-                Op::GatedAct { gate, dst, .. } => {
-                    let sg = shard_of(&state, gate);
-                    if sg == Shard::Sharded {
-                        if let Op::GatedAct { nff, .. } = &mut *op {
-                            *nff = shard_dim(*nff, wu, i, "GatedAct nff")?;
-                        }
-                    }
-                    state.insert(dst, sg);
-                }
-                Op::GatedActFused { gu, dst, .. } => {
-                    let sg = shard_of(&state, gu);
-                    if sg == Shard::Sharded {
-                        if let Op::GatedActFused { nff, .. } = &mut *op {
-                            *nff = shard_dim(*nff, wu, i, "GatedActFused nff")?;
-                        }
-                    }
-                    state.insert(dst, sg);
-                }
-                Op::Add { a, b, dst, .. } => {
-                    require(
-                        shard_of(&state, a) != Shard::Partial
-                            && shard_of(&state, b) != Shard::Partial,
-                        i,
-                        "residual Add on a partial (un-all-reduced) tensor",
-                    )?;
-                    state.insert(dst, Shard::Rep);
-                }
-                Op::AddBias { x, dst, .. }
-                | Op::Scale { x, dst, .. }
-                | Op::MulVec { x, dst, .. }
-                | Op::Hadamard { x, dst, .. }
-                | Op::Softcap { x, dst, .. }
-                | Op::Softmax { x, dst, .. }
-                | Op::Copy { src: x, dst, .. }
-                | Op::CopyStrided { src: x, dst, .. } => {
-                    require(
-                        shard_of(&state, x) == Shard::Rep,
-                        i,
-                        "elementwise/copy op on a sharded tensor is unsupported under TP",
-                    )?;
-                    state.insert(dst, Shard::Rep);
-                }
-                // LM-head tail sampling ops (the greedy device argmax / device sample): the logits
-                // they read are Rep (the LM head is replicated), so they run identically on every
-                // rank and their id/prob outputs are Rep (the runner reads rank 0's).
-                Op::Argmax { x, dst, .. } | Op::Sample { x, dst, .. } => {
-                    require(
-                        shard_of(&state, x) == Shard::Rep,
-                        i,
-                        "argmax/sample on a sharded tensor is unsupported under TP",
-                    )?;
-                    state.insert(dst, Shard::Rep);
-                }
-                Op::ArgmaxProb {
-                    x,
-                    dst_id,
-                    dst_prob,
-                    ..
-                } => {
-                    require(
-                        shard_of(&state, x) == Shard::Rep,
-                        i,
-                        "argmax-prob on a sharded tensor is unsupported under TP",
-                    )?;
-                    state.insert(dst_id, Shard::Rep);
-                    state.insert(dst_prob, Shard::Rep);
-                }
-                Op::EmbedGather { dst, .. } => {
-                    // embed_gather is disabled via caps; a replicated gather if it ever appears.
-                    state.insert(dst, Shard::Rep);
-                }
-                other => {
-                    return Err(be(format!(
-                        "tp: op {i} ({}) is not supported by tensor parallelism (dense attention \
-                         models only — MoE / DeltaNet / conv are rejected)",
-                        other.kind()
-                    )));
-                }
-            }
-        }
-
-        // ── resize sharded scratch + weight + KV decls, promote boundary tensors to Input ──────
-        // A sharded scratch tensor's buffer is `numel/W` (the rank's feature slice); a column/row
-        // weight's bound buffer is `numel/W` (the rank's weight slice); a per-rank KV shard's bound
-        // buffer is `numel/W` (the rank's heads' KV — `alloc(KvCache)` splits `bytes/W`). Shrink all
-        // three decls to match the buffers the binder/backend actually provide, so the sub-backend's
-        // size math agrees AND any KV-capacity/overflow guard reading `desc.numel()`/`row_stride`
-        // sees the true per-rank capacity (not W× it).
-        for (i, decl) in lowered.tensors.iter_mut().enumerate() {
-            let tid = TensorId(i as u32);
-            if boundary.contains(&tid) {
-                // The boundary sub is Rep-sized (full n_embd) but must be a bound persistent buffer
-                // (it crosses segment/execute boundaries and is written by the all-reduce), so it is
-                // promoted from Internal to Input; we supply its buffer.
-                decl.kind = TensorKind::Input;
-                continue;
-            }
-            let sharded_weight = decl.kind == TensorKind::Weight
-                && matches!(
-                    bindings.get(tid).map(Self::weight_role),
-                    Some(TpRole::Column | TpRole::Row)
-                );
-            let sharded_scratch =
-                decl.kind == TensorKind::Internal && state.get(&tid) == Some(&Shard::Sharded);
-            // A per-rank KV shard (bound TpBuffer of kind Kv) — its decl was left full-width.
-            let sharded_kv = bindings.get(tid).map(Self::is_kv).unwrap_or(false);
-            if sharded_weight || sharded_scratch || sharded_kv {
-                let n = decl.desc.numel();
-                if !n.is_multiple_of(w) {
-                    return Err(be(format!(
-                        "tp: sharded tensor {i} numel={n} not divisible by world {w}"
-                    )));
-                }
-                decl.desc = TensorDesc::new(vec![n / w], decl.desc.dtype);
-            }
-        }
-
-        // ── build segments (cut AFTER each row-parallel Linear) + compile per rank ─────────────
-        let mut bounds: Vec<usize> = cuts.iter().map(|&c| c + 1).collect();
-        if bounds.last() != Some(&n_ops) {
-            bounds.push(n_ops);
-        }
-        crate::multi::refuse_scratch_across_cuts(&lowered, &bounds, "INFR_TENSOR_PARALLEL")?;
-        let mut segments = Vec::with_capacity(bounds.len());
+        // ── compile each segment per rank ────────────────────────────────────────────────────
+        let mut segments = Vec::with_capacity(seg_specs.len());
         let mut lo = 0usize;
-        for (si, &hi) in bounds.iter().enumerate() {
+        for (hi, reduce) in seg_specs {
             let sub = crate::multi::segment(&lowered, lo..hi);
             let mut plans = Vec::with_capacity(w);
             for rank in &self.ranks {
@@ -574,16 +652,6 @@ impl TensorParallelBackend {
                 needed.extend(rd);
                 needed.extend(wr);
             }
-            // The reduce boundary for this segment is the cut op's dst (None for the last segment).
-            let reduce = if si + 1 < bounds.len() {
-                let cut_op = hi - 1;
-                match &lowered.ops[cut_op] {
-                    Op::Linear { dst, .. } => Some(*dst),
-                    _ => None,
-                }
-            } else {
-                None
-            };
             segments.push(Segment {
                 plans,
                 needed: needed.into_iter().collect(),
@@ -593,18 +661,10 @@ impl TensorParallelBackend {
         }
 
         // ── boundary persistent buffers (one per rank) + the all-reduce transport ──────────────
-        // Every boundary tensor is the SAME `sub` reused across layers with identical size, so one
-        // set of per-rank buffers + one all-reduce transport serves them all. The all-reduce compiles
-        // ONE reduce plan and `reduce` requires `elems == self.elems` exactly, so all boundaries MUST
-        // be the same byte size (asserted here, not silently `max`-ed) and the same dtype.
         let mut boundary_bufs: HashMap<TensorId, Vec<Box<dyn Buffer>>> = HashMap::new();
-        let mut sizes: Vec<usize> = Vec::with_capacity(boundary.len());
-        let mut reduce_dtype = DType::F32;
-        for &tid in &boundary {
+        for tid in promoted_boundary {
             let desc = lowered.desc(tid);
-            reduce_dtype = desc.dtype;
             let bytes = desc.numel() * crate::tp_allreduce::dtype_bytes(desc.dtype);
-            sizes.push(bytes);
             let mut bufs = Vec::with_capacity(w);
             for rank in &self.ranks {
                 bufs.push(rank.alloc(bytes, BufferUsage::Activations)?);
@@ -612,16 +672,14 @@ impl TensorParallelBackend {
             boundary_bufs.insert(tid, bufs);
         }
         // A graph with no row-parallel projection (every op replicated) has nothing to reduce.
-        let allreduce = if sizes.is_empty() {
-            None
-        } else {
-            let reduce_bytes = crate::tp_allreduce::uniform_boundary_bytes(&sizes)?;
-            Some(AllReduce::new(
+        let allreduce = match reduce_spec {
+            None => None,
+            Some((reduce_bytes, reduce_dtype)) => Some(AllReduce::new(
                 &self.ranks,
                 reduce_bytes,
                 reduce_dtype,
                 self.use_p2p,
-            )?)
+            )?),
         };
 
         Ok(Prepared {
@@ -891,12 +949,23 @@ impl Backend for TensorParallelBackend {
                 self.ranks[r].execute(seg.plans[r].as_ref(), &sub)?;
             }
             // All-reduce the boundary partial across ranks (sum), so the next segment's residual Add
-            // reads the full sum identically on every rank.
+            // (or the caller reading a graph Output written by a trailing row-parallel Linear) sees
+            // the full sum identically on every rank.
             if let Some(tid) = seg.reduce {
-                let bufs = prep
-                    .boundary
-                    .get(&tid)
-                    .ok_or_else(|| be("tp: reduce tensor has no boundary buffer"))?;
+                let bufs: &[Box<dyn Buffer>] = if let Some(b) = prep.boundary.get(&tid) {
+                    b
+                } else {
+                    let bound = bindings
+                        .get(tid)
+                        .ok_or_else(|| be("tp: reduce tensor has no boundary or bound buffer"))?;
+                    let tp_buf = as_tp(bound)?;
+                    if tp_buf.kind != TpKind::Replica {
+                        return Err(be(
+                            "tp: reduce boundary must be a Replica buffer, not a sharded weight/KV",
+                        ));
+                    }
+                    &tp_buf.bufs
+                };
                 let elems = prep.lowered.desc(tid).numel();
                 let allreduce = prep
                     .allreduce
@@ -1051,5 +1120,166 @@ mod tests {
             .unwrap();
         let want: Vec<f32> = xs.iter().map(|v| v + v).collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn trailing_row_parallel_linear_keeps_its_all_reduce_and_output_kind() {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![1, 8], DType::F32));
+        let w_col = g.weight(TensorDesc::new(vec![16, 8], DType::F32));
+        let w_row = g.weight(TensorDesc::new(vec![8, 16], DType::F32));
+        let h = g.internal(TensorDesc::new(vec![1, 16], DType::F32));
+        let y = g.output(TensorDesc::new(vec![1, 8], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w_col,
+            dst: h,
+            m: 1,
+            in_f: 8,
+            out_f: 16,
+            w_off: 0,
+        });
+        g.push(Op::Linear {
+            x: h,
+            weight: w_row,
+            dst: y,
+            m: 1,
+            in_f: 16,
+            out_f: 8,
+            w_off: 0,
+        });
+
+        let role = |tid| {
+            if tid == w_col {
+                TpRole::Column
+            } else if tid == w_row {
+                TpRole::Row
+            } else {
+                TpRole::Replicated
+            }
+        };
+        let lowered = lower_tp_graph(&g, 2, role, |_| false).expect("lowers cleanly");
+        assert_eq!(
+            lowered.segments,
+            vec![(2, Some(y))],
+            "trailing row-parallel Linear must still record its all-reduce boundary"
+        );
+        assert!(
+            lowered.promoted_boundary.is_empty(),
+            "Output boundary must stay caller-bound rather than shadowed by an internal buffer"
+        );
+        assert_eq!(
+            lowered.lowered.tensors[y.0 as usize].kind,
+            TensorKind::Output
+        );
+        assert_eq!(lowered.reduce_spec, Some((8 * 4, DType::F32)));
+    }
+
+    #[test]
+    fn op_add_rejects_sharded_operands() {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![1, 8], DType::F32));
+        let w_col = g.weight(TensorDesc::new(vec![16, 8], DType::F32));
+        let h = g.internal(TensorDesc::new(vec![1, 16], DType::F32));
+        let y = g.output(TensorDesc::new(vec![1, 16], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w_col,
+            dst: h,
+            m: 1,
+            in_f: 8,
+            out_f: 16,
+            w_off: 0,
+        });
+        g.push(Op::Add {
+            a: h,
+            b: h,
+            dst: y,
+            n: 16,
+        });
+
+        let err = lower_tp_graph(
+            &g,
+            2,
+            |tid| {
+                if tid == w_col {
+                    TpRole::Column
+                } else {
+                    TpRole::Replicated
+                }
+            },
+            |_| false,
+        )
+        .err()
+        .expect("Op::Add on sharded tensors must fail");
+        assert!(
+            err.to_string().contains("sharded"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn mismatched_boundary_dtypes_are_rejected_deterministically() {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![1, 8], DType::F32));
+        let w_col = g.weight(TensorDesc::new(vec![16, 8], DType::F32));
+        let w_row = g.weight(TensorDesc::new(vec![8, 16], DType::F32));
+        let h1 = g.internal(TensorDesc::new(vec![1, 16], DType::F32));
+        let b1 = g.internal(TensorDesc::new(vec![1, 8], DType::F32)); // 32 bytes, F32
+        let h2 = g.internal(TensorDesc::new(vec![1, 16], DType::F32));
+        let b2 = g.output(TensorDesc::new(vec![1, 16], DType::F16)); // 32 bytes, F16 (same byte size!)
+        g.push(Op::Linear {
+            x,
+            weight: w_col,
+            dst: h1,
+            m: 1,
+            in_f: 8,
+            out_f: 16,
+            w_off: 0,
+        });
+        g.push(Op::Linear {
+            x: h1,
+            weight: w_row,
+            dst: b1,
+            m: 1,
+            in_f: 16,
+            out_f: 8,
+            w_off: 0,
+        });
+        g.push(Op::Linear {
+            x: b1,
+            weight: w_col,
+            dst: h2,
+            m: 1,
+            in_f: 8,
+            out_f: 16,
+            w_off: 0,
+        });
+        g.push(Op::Linear {
+            x: h2,
+            weight: w_row,
+            dst: b2,
+            m: 1,
+            in_f: 16,
+            out_f: 8,
+            w_off: 0,
+        });
+
+        let role = |tid| {
+            if tid == w_col {
+                TpRole::Column
+            } else if tid == w_row {
+                TpRole::Row
+            } else {
+                TpRole::Replicated
+            }
+        };
+        let err = lower_tp_graph(&g, 2, role, |_| false)
+            .err()
+            .expect("mixed F32/F16 boundaries must fail even with identical byte sizes");
+        assert!(
+            err.to_string().contains("differ in dtype"),
+            "unexpected error: {err}"
+        );
     }
 }

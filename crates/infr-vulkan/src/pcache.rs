@@ -120,7 +120,16 @@ impl PcachePersist {
             return;
         }
         let _ = self.cache.store(&blob);
-        *self.last_save.lock().unwrap() = Instant::now();
+        *self
+            .last_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+    }
+
+    /// Disarm the `.seeded.*` tripwire without saving (used on init-failure unwind before any GPU
+    /// work ran, so the next launch does not mistake an init error for a GPU hang).
+    pub(crate) fn disarm(&self) {
+        self.cache.disarm();
     }
 
     /// TRIPWIRE step 2 (see [`infr_core::kernel_cache`]): the run is over. `device_lost` is the
@@ -151,7 +160,12 @@ impl PcachePersist {
     /// Is a mid-run save due? Vulkan-only bookkeeping — see the module doc for why Metal has no
     /// equivalent. Split out so a unit test can exercise the debounce without a live device.
     fn save_due(&self) -> bool {
-        self.last_save.lock().unwrap().elapsed().as_secs() >= SAVE_DEBOUNCE_SECS
+        self.last_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .elapsed()
+            .as_secs()
+            >= SAVE_DEBOUNCE_SECS
     }
 
     /// Debounced save for mid-run persistence (called after each NEW pipeline lands) — covers

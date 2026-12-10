@@ -106,6 +106,25 @@ pub(crate) fn uniform_boundary_bytes(sizes: &[usize]) -> Result<usize> {
     Ok(first)
 }
 
+/// Require every boundary tensor to share the SAME dtype and return it (deterministic, unlike a
+/// last-write-wins overwrite across a `HashSet`). Rejects mixed-dtype boundaries cleanly rather
+/// than silently handing one dtype to an all-reduce configured for another.
+pub(crate) fn uniform_boundary_dtype(dtypes: &[DType]) -> Result<DType> {
+    let mut it = dtypes.iter().copied();
+    let Some(first) = it.next() else {
+        return Ok(DType::F32);
+    };
+    for dt in it {
+        if dt != first {
+            return Err(be(format!(
+                "tp all-reduce: boundary tensors differ in dtype ({first:?} vs {dt:?}) — the \
+                 single reduce transport requires all boundaries to share one dtype"
+            )));
+        }
+    }
+    Ok(first)
+}
+
 /// The per-rank all-reduce transport for ONE boundary size, set up once and reused every layer.
 pub struct AllReduce {
     mode: AllReduceMode,

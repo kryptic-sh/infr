@@ -17271,35 +17271,6 @@ already has `driver_version_min` / `driver_version_max` (raw `driverVersion`,
 builds is not verified, since the version numbers may overlap, and that decides
 whether an OS field is needed. Verified by reading the rows and `Match`.
 
-### B-VK-UNGUARDED-FEATURE-CHAIN — feature structs chained without checking the driver exposes them (2026-12-07)
-
-Found while fixing the integer-dot exposure rule. The device features query in
-`crates/infr-vulkan/src/lib.rs` chains `sgsize_feat` (subgroup size control:
-core in 1.3, an extension before) and `coopmat_feat`
-(`VK_KHR_cooperative_matrix`) unguarded, and device creation always chains
-`sgsize_ci`. Chaining a struct the driver does not expose is, as
-`probe_device_facts`' doc reads the spec, undefined behaviour. On the NVIDIA
-MX550, which does not list `VK_KHR_cooperative_matrix` (its `mx550-nvidia`
-fixture says so), the struct is handed over on every run. Checked 2026-12-07
-with the Khronos validation layer: a Qwen3-0.6B run on the MX550 reported no
-error or warning, with info-level reporting on and its
-`CURRENT-VALIDATION-ENABLED` message showing the layer did report (the binary
-was not a clean build, but the feature-chain code in `lib.rs` is unchanged since
-its base, `4e0a17e2`). So it is not flagged in practice here, and the spec claim
-of invalid usage is unconfirmed: low priority, spec hygiene. The subgroup-size
-half is latent (every driver here is 1.3) and would matter only on a pre-1.3
-driver without `VK_EXT_subgroup_size_control`. Fix: chain each only when its
-version or extension is present, using the same pattern as the integer-dot fix,
-and land it right after that slice. Verified by reading the chain and by the
-validation run above.
-
-- **2026-12-10 follow-up (`3054550f`):** `storage16_ci` and `storage8_ci`
-  (`crates/infr-vulkan/src/lib.rs:3905-3906,4657-4660`) have the same sibling
-  pattern: `has_16bit_storage` and `has_8bit_storage` are taken straight from
-  extension-name presence without probing `storageBuffer16BitAccess` /
-  `storageBuffer8BitAccess` feature bits or checking Vulkan 1.1/1.2 core
-  promotion, and both structs are chained unconditionally.
-
 ### B-DOT-ACCELERATED-WITHOUT-FEATURE — `dot_accelerated` ignores the feature bit (2026-12-07)
 
 On a pre-1.3 driver that lists `VK_KHR_shader_integer_dot_product` and reports
@@ -17830,71 +17801,3 @@ The order the plan set, still unbuilt:
 `cfg(target_os = "macos")` when neither is set, with a test of
 `resolve_backend`'s default. Unverified on Mac hardware: CI's `macos-15` job
 runs the Metal tests but has no GPU path through the CLI default.
-
-## Full-codebase low-compute review 2026-12-10
-
-A five-pass read-only audit across all 15 workspace crates and CI workflow at
-`HEAD` `3054550f`, scoped strictly to pure-Rust, CPU/CI-testable defects (no
-shaders, no GPU performance tuning). Pass 1 covered `infr-core`, `infr-plat`,
-`infr-prof`, `infr-prof-rt`, `infr-testkit`, and `.github/workflows/ci.yml`;
-Pass 2 covered `infr-gguf`, `infr-hub`, `infr-cli`, `infr-server`, `infr-chat`,
-and `infr-engine`; Pass 3 covered `infr-cpu`; Pass 4 covered `infr-llama`; Pass
-5 covered host-side logic in `infr-vulkan` and `infr-metal`. Every finding below
-was verified against the cited lines on disk and grouped into slice-sized work
-items with concrete CPU test plans.
-
-### B-REV-VK-METAL-HOST-SAFETY — `llc::set_by` `"max"` panic, `VulkanBackend::new_with` early timeout check + `VkPipelineCache` leak / `.seeded.*` tripwire, user tuning file device-vs-class precedence, error-path handle leaks in `staging_ring_with`/`Recorder::new_inner`/`one_shot`, empty-slice `upload`/`download` VUID-01988, `validate_pager_dims` `slot_bytes=0`/overflow, `Drop`-path poisoned mutexes across `infr-vulkan` & `infr-metal`, `tp.rs`/`ep.rs` pure graph-lowering bugs, `gpu_wait::fault_report` null-on-zero + slice clamp, `PipelineBackend::new` empty `layer_device`, `Recorder::finish_nowait` poison ordering, `infr-metal` `resolve_counters` NULL `copy_nonoverlapping` UB, `ArchiveCache::pipeline` broken/hit handling, and `zeros_buf` zero-init contract (`crates/infr-vulkan/src/`, `crates/infr-metal/src/`) (2026-12-10)
-
-**Tag:** vulkan · metal · host-safety · **Severity:** High
-
-- **High-severity host UB, panic & init cleanup
-  (`infr-metal/src/exec.rs:2698-2716`; `infr-vulkan/src/llc.rs:340-350`;
-  `infr-vulkan/src/lib.rs:3815-3839,5022-5070`):** `infr-metal`'s
-  `resolve_counters` calls `ptr::copy_nonoverlapping(bytes, ...)` when
-  `NSData.bytes` may be NULL (even for `n == 0`, which is UB in Rust) — guard
-  `if n == 0 || bytes.is_null() { return Vec::new(); }`. In `infr-vulkan`,
-  `llc::set_by` calls `.parse().expect(...)` on `device.llc_bytes`, panicking
-  when it resolves to `"max"` / `u64::MAX`. In `VulkanBackend::new_with`,
-  validate `gpu_wait::checked_timeout_ms` before creating device/cache resources
-  and track `pipeline_cache` + disarm `.seeded.*` cleanup in `DeviceCleanup` so
-  an init error after `create_pipeline_cache` does not leak `VkPipelineCache`
-  (`VUID-05137`) or leave the wipe tripwire armed.
-- **Vulkan host resource, tuning, pager & graph-lowering bugs
-  (`infr-vulkan/src/`):** `tuning/resolve.rs:37-42,109-117,178-187` and
-  `tuning/table.rs:353-377` collapse all user tuning file rows into one
-  `Stage::File`, breaking device-vs-class precedence and hiding cross-file
-  conflicts; `staging_ring_with`, `Recorder::new_inner`, and `one_shot`
-  (`lib.rs:7263-7292,7305-7352`; `recorder.rs:1474-1535`) leak Vulkan handles on
-  partial-init error paths; `upload`/`download` (`lib.rs:7556-7614,7632-7681`)
-  submit 0-byte copies (`VUID-VkBufferCopy-size-01988`) on empty slices;
-  `GpuPager::validate_pager_dims` (`pager.rs:62-72,152-155`) allows
-  `slot_bytes == 0` and misses `n_slots * slot_bytes` overflow;
-  `tp.rs:173,381-383,457-465,529-535,557-586,602-607` drops a trailing
-  row-parallel all-reduce, accepts `Shard::Sharded` in `Op::Add` (leaving
-  `Shard::Partial` dead), and picks `reduce_dtype` non-deterministically across
-  `HashSet` iteration (matching `ep.rs:343-358`'s last-write-wins overwrite
-  without checking equal boundary dtypes); `gpu_wait::fault_report`
-  (`gpu_wait.rs:511-531`) passes non-null dangling `Vec::as_mut_ptr()` when
-  count is 0 and slices by driver-returned counts without `.min(vec.len())`;
-  `PipelineBackend::new` (`pipeline.rs:210-246`) accepts empty `layer_device`
-  then panics OOB; `Recorder::finish_nowait` (`recorder.rs:13285-13292`) calls
-  `free_transient()` before `submit_failed()` poisons the backend on
-  `ERROR_DEVICE_LOST`.
-- **Poisoned-mutex `Drop` paths & Metal cache/zeroing
-  (`infr-vulkan/src/{lib,recycle,pcache,precision,recorder}.rs`;
-  `infr-metal/src/{lib,shaders,pcache}.rs`;
-  `infr-metal/src/pcache.rs:106-108,243-301`; `shaders.rs:206-226`;
-  `exec.rs:1683-1686`):** replace `.lock().unwrap()` inside `Drop` impls with
-  poison-tolerant locking (`unwrap_or_else(|e| e.into_inner())`) so unwinding
-  never double-panics. In `infr-metal`, `ArchiveCache::pipeline` misreports
-  `hit = true` on archive load failure and retries broken archives forever, and
-  `zeros_buf` does not actually zero-initialize its buffer despite its doc
-  contract.
-
-**CPU test plan:** pure-CPU unit tests in `infr-vulkan` (and host-compilable
-`infr-metal` check via `--target aarch64-apple-darwin` clippy + macOS CI):
-`llc::set_by` with `"max"`, user tuning file device-over-class precedence and
-conflict reporting, `validate_pager_dims` with `0` and overflow, `tp.rs`/`ep.rs`
-lowering tests (trailing row-parallel cut, mismatched boundary dtypes, `Op::Add`
-shard check), `PipelineBackend::new(&[])` erroring, `fault_report` helper bounds
-clamp, and `ArchiveCache::pipeline` load-failure state transition.

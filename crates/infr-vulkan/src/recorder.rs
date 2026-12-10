@@ -1480,6 +1480,44 @@ impl<'a> Recorder<'a> {
             )
         }
         .map_err(|e| be(format!("alloc cmd buffer: {e}")))?[0];
+        // Clean up any Vulkan handles already created if a later fallible step returns `Err`
+        // (avoids VUID-vkDestroyDevice-device-05137 on partial-init failure).
+        struct InitGuard<'b> {
+            shared: &'b crate::VulkanShared,
+            cmd: vk::CommandBuffer,
+            pools: Vec<vk::DescriptorPool>,
+            query_pool: vk::QueryPool,
+            armed: bool,
+        }
+        impl Drop for InitGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let device = &self.shared.device;
+                unsafe {
+                    if self.query_pool != vk::QueryPool::null() {
+                        device.destroy_query_pool(self.query_pool, None);
+                    }
+                    for p in self.pools.drain(..) {
+                        device.destroy_descriptor_pool(p, None);
+                    }
+                    let cmd_pool = *self
+                        .shared
+                        .cmd_pool
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    device.free_command_buffers(cmd_pool, &[self.cmd]);
+                }
+            }
+        }
+        let mut init_guard = InitGuard {
+            shared: &backend.shared,
+            cmd,
+            pools: Vec::new(),
+            query_pool: vk::QueryPool::null(),
+            armed: true,
+        };
         let begin_flags = if persistent {
             // SIMULTANEOUS_USE: the chained decode submits the SAME recorded command buffer n
             // times in one vkQueueSubmit (see RecordedCmd::replay_n) — the buffer must be legal
@@ -1498,11 +1536,9 @@ impl<'a> Recorder<'a> {
 
         // Big pool: one descriptor set per recorded op. Push descriptors record every binding into
         // the command buffer and never allocate a set, so that path creates no pool at all.
-        let pools = if backend.shared.push_descriptor.is_some() {
-            Vec::new()
-        } else {
-            vec![Self::new_desc_pool(device)?]
-        };
+        if backend.shared.push_descriptor.is_none() {
+            init_guard.pools.push(Self::new_desc_pool(device)?);
+        }
 
         // Per-DISPATCH stamps (auto-labels): a batched prefill chunk can record tens of
         // thousands of dispatches; 64k × 8 B = 512 KiB of query pool, profiling runs only.
@@ -1528,6 +1564,7 @@ impl<'a> Recorder<'a> {
                 )
             }
             .map_err(|e| be(format!("create query pool: {e}")))?;
+            init_guard.query_pool = qp;
             Self::reset_queries(backend, cmd, qp, MAX_TS);
             qp
         } else {
@@ -1542,6 +1579,8 @@ impl<'a> Recorder<'a> {
         } else {
             Self::open_segment_stamps(backend, cmd)
         };
+        let pools = std::mem::take(&mut init_guard.pools);
+        init_guard.armed = false;
 
         Ok(Self {
             be: backend,
@@ -10271,6 +10310,10 @@ impl<'a> Recorder<'a> {
         dst_offset: usize,
         bytes: usize,
     ) {
+        // Vulkan rejects a 0-byte `vkCmdCopyBuffer` region (`VUID-VkBufferCopy-size-01988`).
+        if bytes == 0 {
+            return;
+        }
         // Transfer chokepoint: previously un-stamped, so copy time silently landed in the
         // preceding label's bucket. Distinct from the `copy_strided` compute kernel.
         self.neutral();
@@ -13101,7 +13144,12 @@ impl<'a> Recorder<'a> {
                 device.destroy_query_pool(self.seg_query_pool.get(), None);
             }
             self.watch.borrow_mut().destroy(device);
-            let cmd_pool = *self.be.shared.cmd_pool.lock().unwrap();
+            let cmd_pool = *self
+                .be
+                .shared
+                .cmd_pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             device.free_command_buffers(cmd_pool, &[self.cmd.get()]);
             for p in self.pools.borrow().iter() {
                 device.destroy_descriptor_pool(*p, None);
@@ -13283,12 +13331,17 @@ impl<'a> Recorder<'a> {
                 )
             };
         if let Err(e) = submit {
-            unsafe { device.destroy_fence(fence, None) };
-            self.free_transient();
-            return Err(self
+            // Poison BEFORE touching transient handles: on `ERROR_DEVICE_LOST` the backend is
+            // poisoned immediately and in-flight / transient objects are leaked rather than freed.
+            let err = self
                 .be
                 .shared
-                .submit_failed(e, &format!("a forward segment of {desc}")));
+                .submit_failed(e, &format!("a forward segment of {desc}"));
+            if !self.be.shared.poisoned() {
+                unsafe { device.destroy_fence(fence, None) };
+                self.free_transient();
+            }
+            return Err(err);
         }
         Ok(PendingSegment {
             drained_gpu_ns: None,
@@ -13648,7 +13701,11 @@ impl Drop for RecordedCmd {
         }
         let device = &self.shared.device;
         unsafe {
-            let cmd_pool = *self.shared.cmd_pool.lock().unwrap();
+            let cmd_pool = *self
+                .shared
+                .cmd_pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for seg in &self.segments {
                 device.free_command_buffers(cmd_pool, &[seg.cmd]);
                 for p in &seg.pools {
@@ -13736,7 +13793,11 @@ impl PendingSegment {
                 self.seg_query_pool = vk::QueryPool::null();
             }
             device.destroy_fence(fence, None);
-            let cmd_pool = *self.shared.cmd_pool.lock().unwrap();
+            let cmd_pool = *self
+                .shared
+                .cmd_pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             device.free_command_buffers(cmd_pool, &[self.cmd]);
             for p in self.pools.drain(..) {
                 device.destroy_descriptor_pool(p, None);

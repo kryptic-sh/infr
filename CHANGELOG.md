@@ -587,6 +587,47 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr-vulkan` and `infr-metal` host safety, Vulkan `pNext` feature-chain
+  gating, tuning precedence, and multi-device lowering fixes.**
+  `VulkanBackend::new_with` now gates every `pNext` feature and property struct
+  (`PhysicalDeviceSubgroupSizeControlFeatures`/Properties,
+  `PhysicalDeviceCooperativeMatrixFeaturesKHR`,
+  `PhysicalDevice16BitStorageFeatures`, `PhysicalDevice8BitStorageFeatures`,
+  `PhysicalDeviceShaderFloat16Int8Features`,
+  `PhysicalDeviceVulkanMemoryModelFeatures`,
+  `PhysicalDeviceBufferDeviceAddressFeatures`,
+  `PhysicalDeviceTimelineSemaphoreFeatures`,
+  `PhysicalDeviceHostQueryResetFeatures`,
+  `PhysicalDeviceMaintenance3Properties`,
+  `PhysicalDeviceFloatControlsProperties`, and
+  `PhysicalDeviceSubgroupProperties`) on core API version promotion or extension
+  presence via `caps::ChainSupport`, probes `storageBuffer16BitAccess` /
+  `storageBuffer8BitAccess` instead of assuming them from extension names,
+  validates `gpu_wait::checked_timeout_ms` before creating device/cache
+  resources, and tracks `pipeline_cache` and `.seeded.*` tripwire disarmament in
+  `DeviceCleanup` on init errors. `llc::set_by` now handles `device.llc_bytes`
+  resolving to `"max"` (`u64::MAX`) without panicking. User tuning files now
+  apply `FileClassRow < FileDeviceRow` precedence matching the built-in table
+  and `table::conflicts`. `staging_ring_with`, `one_shot`, and
+  `Recorder::new_inner` clean up partially created Vulkan handles on error
+  paths; `upload`, `download`, `Recorder::copy`, and `tp_record_copies` skip
+  0-byte copies (`VUID-VkBufferCopy-size-01988`);
+  `GpuPager::validate_pager_dims` rejects `slot_bytes == 0` and overflowing
+  `n_slots * slot_bytes`; `gpu_wait::fault_report` passes `NULL` instead of a
+  dangling `Vec::as_mut_ptr` when counts are 0 and clamps driver-returned counts
+  before slicing; `PipelineBackend::new` rejects an empty `layer_device` slice;
+  `Recorder::finish_nowait`, `recorder/work_cut.rs`, and `tp_sem.rs` call
+  `submit_failed()` to poison the backend on `ERROR_DEVICE_LOST` before freeing
+  submit handles; and `tp.rs`/`ep.rs` graph lowering keeps a trailing
+  row-parallel all-reduce (leaving caller-bound `Output` boundaries unshadowed),
+  rejects `Shard::Sharded` in `Op::Add`, and validates uniform boundary dtypes
+  deterministically. In `infr-metal`, `resolve_counters` guards
+  `n == 0 || bytes.is_null()` before `ptr::copy_nonoverlapping`,
+  `ArchiveCache::pipeline` never reports `hit = true` on load failure and
+  short-circuits broken archives instead of retrying them, and `zeros_buf`
+  zero-initializes its allocated buffer. All `Drop`-path mutex locks across
+  `infr-vulkan` and `infr-metal` now recover from poisoned mutexes instead of
+  double-panicking during unwind.
 - **`infr-llama` grammar logprobs, EOG handling, GGUF/config validation, and
   tolerance harness fixes.** Grammar-constrained decode in `seam::runner` now
   pushes `logprobs` via `RequestCtx::push_logprob` before emitting each token

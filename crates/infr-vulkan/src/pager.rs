@@ -57,18 +57,26 @@ use infr_core::Backend;
 
 use super::{as_vk_buf, be, VulkanBackend};
 
-/// Validate [`GpuPager::new`]'s block dimensions. Pure (no GPU) so it can be unit-tested and so a
-/// bad seam budget (0 slots) or sizing bug (misaligned stride) returns `Err` before any allocation.
-fn validate_pager_dims(n_slots: usize, slot_bytes: usize) -> Result<()> {
+/// Validate [`GpuPager::new`]'s block dimensions and return the total arena byte size. Pure (no
+/// GPU) so it can be unit-tested and so a bad seam budget (0 slots), zero/misaligned stride, or
+/// overflowing total size returns `Err` before any allocation.
+fn validate_pager_dims(n_slots: usize, slot_bytes: usize) -> Result<usize> {
     if n_slots == 0 {
         return Err(be("GpuPager needs at least one slot"));
+    }
+    if slot_bytes == 0 {
+        return Err(be("GpuPager slot_bytes must be non-zero"));
     }
     if !slot_bytes.is_multiple_of(4) {
         return Err(be(
             "GpuPager slot_bytes must be u32-aligned (the arena is read as u32 words)",
         ));
     }
-    Ok(())
+    n_slots.checked_mul(slot_bytes).ok_or_else(|| {
+        be(format!(
+            "GpuPager arena size overflows usize ({n_slots} * {slot_bytes})"
+        ))
+    })
 }
 
 /// Apply one LUT-mirror placement to `lut_host`: clear an evicted block's entry to `NOT_RESIDENT`,
@@ -149,10 +157,10 @@ impl GpuPager {
     ) -> Result<Self> {
         // Both are reachable from a too-small seam VRAM budget (0 slots) or a sizing bug, i.e.
         // recoverable input — return `Err` rather than aborting the process.
-        validate_pager_dims(n_slots, slot_bytes)?;
+        let arena_bytes = validate_pager_dims(n_slots, slot_bytes)?;
         // Pointer-addressed: no per-arena binding cap — a pool spans as much VRAM as the budget
         // allows (the alloc-time VRAM budget guard is the only backstop).
-        let (arena, arena_addr) = vk.alloc_arena_bda(n_slots * slot_bytes)?;
+        let (arena, arena_addr) = vk.alloc_arena_bda(arena_bytes)?;
         let lut_dev = vk.alloc_uninit(n_blocks.max(1) * 4, BufferUsage::Staging)?;
         let lut_host = vec![NOT_RESIDENT; n_blocks.max(1)];
         // Seed the device LUT with the same all-absent state (arena/LUT start coherent).
@@ -3070,9 +3078,23 @@ mod tests {
     }
 
     #[test]
+    fn validate_pager_dims_rejects_zero_slot_bytes() {
+        assert!(validate_pager_dims(4, 0).is_err());
+    }
+
+    #[test]
+    fn validate_pager_dims_rejects_overflowing_arena_size() {
+        assert!(validate_pager_dims(usize::MAX / 2, 4).is_err());
+        assert!(validate_pager_dims(4, usize::MAX & !3).is_err());
+    }
+
+    #[test]
     fn validate_pager_dims_accepts_valid() {
-        assert!(validate_pager_dims(1, 4).is_ok());
-        assert!(validate_pager_dims(238, 13 << 20).is_ok());
+        assert_eq!(validate_pager_dims(1, 4).unwrap(), 4);
+        assert_eq!(
+            validate_pager_dims(238, 13 << 20).unwrap(),
+            238 * (13 << 20)
+        );
     }
 
     // ── #5: record_placement / apply_placement LUT bookkeeping is byte-identical to the old

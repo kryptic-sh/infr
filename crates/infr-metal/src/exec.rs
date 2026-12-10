@@ -1682,7 +1682,14 @@ impl MetalBackend {
 
     /// A zeroed device buffer of `n` f32s.
     fn zeros_buf(&self, n: usize) -> Result<MtlBuffer> {
-        new_shared_buffer(&self.device, n.max(1) * 4)
+        let bytes = n
+            .max(1)
+            .checked_mul(4)
+            .ok_or_else(|| crate::be(format!("zeros_buf: {n} f32s overflows usize bytes")))?;
+        let buf = new_shared_buffer(&self.device, bytes)?;
+        // MTLBuffer contents are not guaranteed zeroed by Metal; fulfill the zero-init contract.
+        unsafe { std::ptr::write_bytes(buf.contents() as *mut u8, 0u8, bytes) };
+        Ok(buf)
     }
 
     /// A reusable op-scratch buffer of at least `n` f32s (see `MetalBackend::scratch`): the tag's
@@ -2709,6 +2716,9 @@ impl MetalBackend {
             let bytes: *const u8 = msg_send![data, bytes];
             let nbytes: usize = msg_send![data, length];
             let n = (nbytes / 8).min(len as usize);
+            if n == 0 || bytes.is_null() {
+                return Vec::new();
+            }
             let mut out = vec![0u64; n];
             std::ptr::copy_nonoverlapping(bytes, out.as_mut_ptr() as *mut u8, n * 8);
             out

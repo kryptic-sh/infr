@@ -197,9 +197,11 @@ impl VulkanBackend {
                 .device
                 .queue_submit(self.shared.queue, &[submit], vk::Fence::null())
         } {
-            // Submit failed → the cmd never runs; free it so it does not leak the shared pool.
+            // Poison BEFORE freeing so `tp_free_cmds` leaks `cmd` on `ERROR_DEVICE_LOST` and
+            // frees it on an ordinary submit error.
+            let err = self.shared.submit_failed(e, "tp_submit_copy_signal");
             self.tp_free_cmds(&[cmd]);
-            return Err(self.shared.submit_failed(e, "tp_submit_copy_signal"));
+            return Err(err);
         }
         Ok(cmd)
     }
@@ -235,8 +237,9 @@ impl VulkanBackend {
                 .device
                 .queue_submit(self.shared.queue, &[submit], vk::Fence::null())
         } {
+            let err = self.shared.submit_failed(e, "tp_submit_copies_wait");
             self.tp_free_cmds(&[cmd]);
-            return Err(self.shared.submit_failed(e, "tp_submit_copies_wait"));
+            return Err(err);
         }
         Ok(cmd)
     }
@@ -278,8 +281,9 @@ impl VulkanBackend {
                 .queue_submit(self.shared.queue, &[submit], vk::Fence::null())
         };
         if let Err(e) = r {
+            let err = self.shared.submit_failed(e, what);
             self.tp_free_cmds(&[cmd]);
-            return Err(self.shared.submit_failed(e, what));
+            return Err(err);
         }
         // A failed wait leaves `cmd` to the GPU that may still be running it: leaked, not freed.
         self.tp_queue_wait_idle()?;
@@ -356,6 +360,11 @@ impl VulkanBackend {
                     );
                 }
                 for &(src, dst, bytes) in copies {
+                    // Vulkan rejects a 0-byte `vkCmdCopyBuffer` region
+                    // (`VUID-VkBufferCopy-size-01988`).
+                    if bytes == 0 {
+                        continue;
+                    }
                     let (s, d) = (as_vk_buf(src)?, as_vk_buf(dst)?);
                     let region = vk::BufferCopy {
                         src_offset: s.sub_offset as u64,
@@ -417,7 +426,11 @@ impl VulkanBackend {
         if cmds.is_empty() || self.shared.poisoned() {
             return;
         }
-        let pool = *self.shared.cmd_pool.lock().unwrap();
+        let pool = *self
+            .shared
+            .cmd_pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe { self.shared.device.free_command_buffers(pool, cmds) };
     }
 }

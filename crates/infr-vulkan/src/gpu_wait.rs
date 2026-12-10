@@ -509,37 +509,65 @@ impl VulkanShared {
         // The vendor binary blob was not enabled (`deviceFaultVendorBinary`), so ask for none.
         counts.vendor_binary_size = 0;
         let mut info = vk::DeviceFaultInfoEXT {
-            p_address_infos: addrs.as_mut_ptr(),
-            p_vendor_infos: vendors.as_mut_ptr(),
+            p_address_infos: opt_mut_ptr(&mut addrs),
+            p_vendor_infos: opt_mut_ptr(&mut vendors),
             ..Default::default()
         };
         let r = unsafe { get(dev, &mut counts, &mut info) };
         if r != vk::Result::SUCCESS && r != vk::Result::INCOMPLETE {
             return format!("VK_EXT_device_fault: info query failed: {r}");
         }
-        let desc = info
+        format_fault_info(
+            &info,
+            &addrs,
+            counts.address_info_count,
+            &vendors,
+            counts.vendor_info_count,
+        )
+    }
+}
+
+/// Pointer for an output array in `VkDeviceFaultInfoEXT`: `NULL` when empty rather than
+/// `Vec::as_mut_ptr()`'s non-null dangling pointer.
+fn opt_mut_ptr<T>(buf: &mut [T]) -> *mut T {
+    if buf.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        buf.as_mut_ptr()
+    }
+}
+
+/// Format a `VkDeviceFaultInfoEXT` query result, clamping driver-returned counts to the allocated
+/// buffer lengths so a driver returning a larger count on the second call cannot panic OOB.
+fn format_fault_info(
+    info: &vk::DeviceFaultInfoEXT<'_>,
+    addrs: &[vk::DeviceFaultAddressInfoEXT],
+    addr_count: u32,
+    vendors: &[vk::DeviceFaultVendorInfoEXT],
+    vendor_count: u32,
+) -> String {
+    let desc = info
+        .description_as_c_str()
+        .map(|c| c.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut out = format!("VK_EXT_device_fault: \"{desc}\"");
+    for a in &addrs[..(addr_count as usize).min(addrs.len())] {
+        out.push_str(&format!(
+            ", {:?} at {:#x} (precision {:#x})",
+            a.address_type, a.reported_address, a.address_precision
+        ));
+    }
+    for v in &vendors[..(vendor_count as usize).min(vendors.len())] {
+        let d = v
             .description_as_c_str()
             .map(|c| c.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut out = format!("VK_EXT_device_fault: \"{desc}\"");
-        for a in &addrs[..counts.address_info_count as usize] {
-            out.push_str(&format!(
-                ", {:?} at {:#x} (precision {:#x})",
-                a.address_type, a.reported_address, a.address_precision
-            ));
-        }
-        for v in &vendors[..counts.vendor_info_count as usize] {
-            let d = v
-                .description_as_c_str()
-                .map(|c| c.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            out.push_str(&format!(
-                ", vendor \"{d}\" code {:#x} data {:#x}",
-                v.vendor_fault_code, v.vendor_fault_data
-            ));
-        }
-        out
+        out.push_str(&format!(
+            ", vendor \"{d}\" code {:#x} data {:#x}",
+            v.vendor_fault_code, v.vendor_fault_data
+        ));
     }
+    out
 }
 
 /// Probe `VK_EXT_device_fault`'s `deviceFault` feature. `true` = the extension is offered and the
@@ -802,5 +830,34 @@ mod tests {
         };
         assert_eq!(one.to_string(), "1 dispatch (`k`)");
         assert_eq!(SubmitDesc::default().to_string(), "0 dispatches");
+    }
+
+    #[test]
+    fn fault_report_helpers_pass_null_on_empty_and_clamp_driver_counts() {
+        let mut empty: Vec<vk::DeviceFaultAddressInfoEXT> = Vec::new();
+        assert!(
+            opt_mut_ptr(&mut empty).is_null(),
+            "empty slice must pass NULL, not Vec::as_mut_ptr()'s dangling pointer"
+        );
+        let mut one = vec![vk::DeviceFaultAddressInfoEXT {
+            address_type: vk::DeviceFaultAddressTypeEXT::READ_INVALID,
+            reported_address: 0xdead_beef,
+            address_precision: 0x1000,
+        }];
+        assert_eq!(opt_mut_ptr(&mut one), one.as_mut_ptr());
+
+        let vendor = vec![vk::DeviceFaultVendorInfoEXT {
+            vendor_fault_code: 0x42,
+            vendor_fault_data: 0x99,
+            ..Default::default()
+        }];
+        let info = vk::DeviceFaultInfoEXT::default();
+        // Driver claims more entries than allocated: must clamp rather than panic OOB.
+        let clamped = format_fault_info(&info, &one, 99, &vendor, 99);
+        assert!(clamped.contains("0xdeadbeef"), "{clamped}");
+        assert!(clamped.contains("0x42"), "{clamped}");
+        // Driver claims 0 entries: must emit none.
+        let zero = format_fault_info(&info, &one, 0, &vendor, 0);
+        assert_eq!(zero, "VK_EXT_device_fault: \"\"");
     }
 }

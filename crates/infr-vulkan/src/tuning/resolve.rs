@@ -1,8 +1,8 @@
 //! Resolution: most specific wins, per parameter (`docs/plan/10-tunable-kernels.md` §3.2).
 //!
 //! Levels, lowest first: the generic default (derived from the device's facts), class rows,
-//! device rows, the user's tuning file, config, environment, command line, a pin in code
-//! (`TuneMap::pin`). A setting replaces the
+//! device rows, the user's tuning file (class rows, then device rows), config, environment,
+//! command line, a pin in code (`TuneMap::pin`). A setting replaces the
 //! value below it only for the parameter (and qualifier) it names. Within one level:
 //!
 //! - rows apply in order of how many match fields they name, so the more specific row wins; an
@@ -37,7 +37,8 @@ pub(crate) struct Resolved {
 enum Stage {
     ClassRow,
     DeviceRow,
-    File,
+    FileClassRow,
+    FileDeviceRow,
     User(TuneLevel),
 }
 
@@ -180,9 +181,19 @@ fn resolve_only(
             if disabled(&row.id) || !row.matcher.matches(facts) {
                 continue;
             }
-            let label = format!("tuning file {} row", path.display());
-            let set = row_settings(row, Stage::File, i, &label, &mut settings, Err)?;
-            note_row(row, &set, &mut rows_report, Stage::File);
+            let (stage, label) = if row.matcher.is_device() {
+                (
+                    Stage::FileDeviceRow,
+                    format!("tuning file {} device row", path.display()),
+                )
+            } else {
+                (
+                    Stage::FileClassRow,
+                    format!("tuning file {} row", path.display()),
+                )
+            };
+            let set = row_settings(row, stage, i, &label, &mut settings, Err)?;
+            note_row(row, &set, &mut rows_report, stage);
         }
     }
 
@@ -321,7 +332,7 @@ fn note_row(row: &Row, set: &[String], out: &mut Vec<RowReport>, stage: Stage) {
         level: match stage {
             Stage::ClassRow => "class",
             Stage::DeviceRow => "device",
-            _ => "file",
+            Stage::FileClassRow | Stage::FileDeviceRow | Stage::User(_) => "file",
         },
         verified: match row.verified {
             Verified::Maintainer => "maintainer",

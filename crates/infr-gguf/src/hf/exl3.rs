@@ -137,7 +137,7 @@ pub(super) struct Collector {
 /// and the stored tensors are refused by name as before.
 pub(super) fn declared(cfg: &Value) -> Result<bool> {
     let bad = |what: String| Error::Loader(format!("config.json: quantization_config {what}"));
-    let Some(q) = cfg.get("quantization_config") else {
+    let Some(q) = cfg.get("quantization_config").filter(|v| !v.is_null()) else {
         return Ok(false);
     };
     let Some(q) = q.as_object() else {

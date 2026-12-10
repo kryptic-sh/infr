@@ -11,13 +11,10 @@ use crate::pull::{fetch_all, fetch_and_link, fetch_companions, write_text_atomic
 use indicatif::MultiProgress;
 use infr_core::error::{Error, Result};
 use infr_gguf::hf_layout::{
-    check_shard_file_name, CONFIG, INDEX, MAX_INDEX_BYTES, MAX_JSON_BYTES, NAMED_TEMPLATES_DIR,
+    read_index_files, CONFIG, INDEX, MAX_INDEX_BYTES, MAX_JSON_BYTES, NAMED_TEMPLATES_DIR,
     SIDE_FILES, SINGLE, TOKENIZER,
 };
-use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
-use serde::Deserialize;
 use std::collections::BTreeSet;
-use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -76,151 +73,22 @@ fn weight_files(dir: &Path) -> Result<Vec<String>> {
     Ok(files.into_iter().collect())
 }
 
-/// The shard file names a shard index lists, read from `reader` without buffering it or keeping a
-/// tensor name: the index is downloaded input and a hostile one is as large as the cap lets it be.
-/// Reading stops one byte past `cap`, so a file that grew after a size check is still bounded, and
-/// anything longer is refused. Every name is checked to be a plain `.safetensors` file name in the
-/// directory.
+/// The shard file names a shard index lists, streamed via [`read_index_files`] through a buffered
+/// reader capped at `cap` bytes. Every name is validated as a plain `.safetensors` file name in
+/// the directory, and duplicate `"weight_map"` or tensor keys are refused identically to the
+/// loader.
 fn index_file_names(reader: impl Read, cap: u64) -> std::result::Result<BTreeSet<String>, String> {
-    let mut limited = reader.take(cap.saturating_add(1));
-    let parsed = {
-        let mut de = serde_json::Deserializer::from_reader(&mut limited);
-        ShardIndex::deserialize(&mut de).and_then(|index| de.end().map(|()| index))
-    };
-    if limited.limit() == 0 {
-        return Err(format!(
-            "{INDEX} is larger than the {cap}-byte cap for a shard index"
-        ));
-    }
-    match parsed {
-        Ok(ShardIndex(files)) if files.is_empty() => Err(format!("{INDEX}: weight_map is empty")),
-        Ok(ShardIndex(files)) => Ok(files),
-        Err(e) => {
-            // The shard-name check's own message already starts with the index's name.
-            let e = e.to_string();
-            let e = e.strip_prefix(&format!("{INDEX}: ")).unwrap_or(&e);
-            Err(format!("{INDEX}: {e}"))
-        }
-    }
+    read_index_files(reader, cap)
+        .map(|by_file| by_file.into_keys().collect())
+        .map_err(|e| match e {
+            Error::Loader(msg) => msg,
+            other => other.to_string(),
+        })
 }
 
 /// The refusal of a shard index larger than `cap` bytes.
 fn over_cap(cap: u64) -> String {
     format!("{INDEX} is larger than the {cap}-byte cap for a shard index")
-}
-
-/// The shard names of a shard index, `{"weight_map": {tensor: file, ...}}`; `metadata` and any
-/// other key is skipped.
-struct ShardIndex(BTreeSet<String>);
-
-impl<'de> Deserialize<'de> for ShardIndex {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct Top;
-        impl<'de> Visitor<'de> for Top {
-            type Value = ShardIndex;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an object with a weight_map")
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<ShardIndex, A::Error> {
-                let mut files = None;
-                while let Some(key) = map.next_key::<String>()? {
-                    if key == "weight_map" {
-                        files = Some(map.next_value::<WeightMap>()?.0);
-                    } else {
-                        map.next_value::<IgnoredAny>()?;
-                    }
-                }
-                files
-                    .map(ShardIndex)
-                    .ok_or_else(|| de::Error::custom("no weight_map object"))
-            }
-        }
-        d.deserialize_map(Top)
-    }
-}
-
-/// The `weight_map` object: only the distinct file names are kept, each tensor key is dropped as
-/// soon as its entry is read.
-struct WeightMap(BTreeSet<String>);
-
-impl<'de> Deserialize<'de> for WeightMap {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct Entries;
-        impl<'de> Visitor<'de> for Entries {
-            type Value = WeightMap;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a weight_map object")
-            }
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<WeightMap, A::Error> {
-                let mut files = BTreeSet::new();
-                while let Some(tensor) = map.next_key::<String>()? {
-                    let file = map.next_value_seed(FileName(&tensor))?;
-                    files.insert(file);
-                }
-                Ok(WeightMap(files))
-            }
-        }
-        d.deserialize_map(Entries)
-    }
-}
-
-/// The shard file name a `weight_map` entry holds, as a seed that knows which tensor it is for. Only
-/// a string is accepted: any other value, however large or deeply nested, is refused without being
-/// read, so it never builds a tree.
-struct FileName<'a>(&'a str);
-
-impl FileName<'_> {
-    fn refuse<E: de::Error>(&self) -> E {
-        de::Error::custom(format!("weight_map[{:?}] is not a file name", self.0))
-    }
-}
-
-impl<'de> de::DeserializeSeed<'de> for FileName<'_> {
-    type Value = String;
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> std::result::Result<String, D::Error> {
-        d.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for FileName<'_> {
-    type Value = String;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a shard file name")
-    }
-    fn visit_str<E: de::Error>(self, file: &str) -> std::result::Result<String, E> {
-        match check_shard_file_name(file) {
-            Ok(()) => Ok(file.to_string()),
-            Err(Error::Loader(m)) => Err(E::custom(m)),
-            Err(e) => Err(E::custom(e)),
-        }
-    }
-    fn visit_bool<E: de::Error>(self, _: bool) -> std::result::Result<String, E> {
-        Err(self.refuse())
-    }
-    fn visit_i64<E: de::Error>(self, _: i64) -> std::result::Result<String, E> {
-        Err(self.refuse())
-    }
-    fn visit_u64<E: de::Error>(self, _: u64) -> std::result::Result<String, E> {
-        Err(self.refuse())
-    }
-    fn visit_f64<E: de::Error>(self, _: f64) -> std::result::Result<String, E> {
-        Err(self.refuse())
-    }
-    fn visit_unit<E: de::Error>(self) -> std::result::Result<String, E> {
-        Err(self.refuse())
-    }
-    fn visit_seq<A: de::SeqAccess<'de>>(self, _: A) -> std::result::Result<String, A::Error> {
-        Err(self.refuse())
-    }
-    fn visit_map<A: MapAccess<'de>>(self, _: A) -> std::result::Result<String, A::Error> {
-        Err(self.refuse())
-    }
 }
 
 /// Whether the snapshot `snap` holds a whole model directory: `config.json`, `tokenizer.json`, and
@@ -347,6 +215,7 @@ mod tests {
             "tokenizer.json",
             "tokenizer_config.json",
             "chat_template.jinja",
+            "quantization_config.json",
             INDEX,
             "additional_chat_templates/tool_use.jinja",
             "additional_chat_templates/nested/x.jinja",
@@ -362,9 +231,35 @@ mod tests {
                 "tokenizer.json",
                 "tokenizer_config.json",
                 "chat_template.jinja",
+                "quantization_config.json",
                 INDEX,
                 "additional_chat_templates/tool_use.jinja",
             ]
+        );
+    }
+
+    #[test]
+    fn a_repo_with_quantization_config_fetches_and_links_it() {
+        let (hub, _, mut siblings) = sharded_hub();
+        let qcfg = br#"{"quant_method":"exl3","tensor_storage":{}}"#;
+        hub.add_file(infr_gguf::hf_layout::QUANTIZATION_CONFIG, qcfg.to_vec());
+        siblings.push(infr_gguf::hf_layout::QUANTIZATION_CONFIG.into());
+
+        let cache = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let repo_dir = cache.path().join("models--org--repo-exl3");
+        let snap = populate(
+            &hub.origin(),
+            &repo_dir,
+            "org/repo-exl3",
+            "c1",
+            &siblings,
+            2,
+            &progress::group(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(snap.join(infr_gguf::hf_layout::QUANTIZATION_CONFIG)).unwrap(),
+            qcfg
         );
     }
 
@@ -480,8 +375,8 @@ mod tests {
         assert_eq!(fs::read(snap.join(TOKENIZER)).unwrap(), vec![b' '; 4097]);
     }
 
-    /// The shard names an index lists come back as a set, whatever else the file holds, and a
-    /// tensor listed under a shard twice or under two shards does not repeat or drop a name.
+    /// The shard names an index lists come back as a deduplicated set, whatever else the file
+    /// holds, when multiple distinct tensors share a shard.
     #[test]
     fn an_index_yields_its_shard_names_and_ignores_the_rest() {
         let body = br#"{"metadata": {"total_size": 7, "x": [1, {"y": null}]},
@@ -514,6 +409,54 @@ mod tests {
         }
         let e = parse(r#"{"weight_map": {"w": "../x.safetensors"}}"#);
         assert_eq!(e.matches(INDEX).count(), 1, "{e}");
+        let dup_map = parse(
+            r#"{"weight_map": {"a": "m-1.safetensors"}, "weight_map": {"b": "m-2.safetensors"}}"#,
+        );
+        assert!(dup_map.contains("duplicate weight_map key"), "{dup_map}");
+        let dup_tensor =
+            parse(r#"{"weight_map": {"a": "m-1.safetensors", "a": "m-2.safetensors"}}"#);
+        assert!(
+            dup_tensor.contains(r#"duplicate tensor "a""#),
+            "{dup_tensor}"
+        );
+    }
+
+    #[test]
+    fn index_file_names_reads_through_a_buffer() {
+        struct CountingReader<'a> {
+            inner: &'a [u8],
+            reads: usize,
+        }
+        impl Read for CountingReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reads += 1;
+                self.inner.read(buf)
+            }
+        }
+        let mut entries = serde_json::Map::new();
+        for i in 0..64 {
+            entries.insert(
+                format!("model.layers.{i}.self_attn.q_proj.weight"),
+                serde_json::json!("model-00001-of-00001.safetensors"),
+            );
+        }
+        let body = serde_json::json!({"weight_map": entries}).to_string();
+        assert!(body.len() > 2000);
+        let mut reader = CountingReader {
+            inner: body.as_bytes(),
+            reads: 0,
+        };
+        let files = index_file_names(&mut reader, MAX_INDEX_BYTES).unwrap();
+        assert_eq!(
+            files.into_iter().collect::<Vec<_>>(),
+            ["model-00001-of-00001.safetensors"]
+        );
+        assert!(
+            reader.reads <= 4,
+            "expected buffered reads, got {} reads for {} bytes",
+            reader.reads,
+            body.len()
+        );
     }
 
     /// A reader past the cap is refused as such, however the bytes would have parsed, and the

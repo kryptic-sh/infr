@@ -935,3 +935,175 @@ fn an_unreadable_or_dangling_shard_index_does_not_fall_back_to_single_file() {
         assert!(e.contains(INDEX), "{e}");
     }
 }
+
+#[test]
+fn an_oversized_chat_template_jinja_and_bounded_stream_are_refused() {
+    let d = single(false);
+    let jinja = d.path().join(layout::CHAT_TEMPLATE_JINJA);
+    let file = std::fs::File::create(&jinja).unwrap();
+    file.set_len(layout::MAX_CHAT_TEMPLATE_BYTES + 1).unwrap();
+    drop(file);
+    let e = open_err(&d);
+    assert!(
+        e.contains(layout::CHAT_TEMPLATE_JINJA)
+            && e.contains(&format!(
+                "{}-byte cap for a chat template",
+                layout::MAX_CHAT_TEMPLATE_BYTES
+            )),
+        "{e}"
+    );
+
+    // Exercise the `take(cap + 1)` stream cap directly without metadata short-circuiting.
+    let label = Path::new("stream.jinja");
+    assert_eq!(
+        read_bounded(&b"hello"[..], 5, label, "a chat template").unwrap(),
+        b"hello"
+    );
+    let e = read_bounded(&b"hello!"[..], 5, label, "a chat template")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("exceeds the 5-byte cap for a chat template"),
+        "{e}"
+    );
+
+    let mut endless = std::io::repeat(b'x');
+    let e = read_bounded(&mut endless, 64, label, "a chat template")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("exceeds the 64-byte cap for a chat template"),
+        "{e}"
+    );
+
+    // A regular file on disk over a small cap is refused by `read_optional_bytes`.
+    let regular = d.path().join("small.txt");
+    std::fs::write(&regular, vec![b'a'; 17]).unwrap();
+    let e = read_optional_bytes(d.path(), "small.txt", 16, "a side file")
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("small.txt") && e.contains("16-byte cap"), "{e}");
+
+    // Invalid UTF-8 in `chat_template.jinja` returns a loader error naming the file.
+    let d = single(false);
+    std::fs::write(d.path().join(layout::CHAT_TEMPLATE_JINJA), [0xff, 0xfe]).unwrap();
+    let e = open_err(&d);
+    assert!(
+        e.contains(layout::CHAT_TEMPLATE_JINJA) && e.contains("not valid UTF-8"),
+        "{e}"
+    );
+}
+
+#[test]
+fn an_unreadable_directory_at_optional_side_files_is_refused() {
+    // A directory at an optional side-file path fails on every OS instead of being treated as
+    // absent.
+    let d = single(false);
+    let tc = d.path().join(layout::TOKENIZER_CONFIG);
+    std::fs::remove_file(&tc).unwrap();
+    std::fs::create_dir(&tc).unwrap();
+    let e = open_err(&d);
+    assert!(e.contains(layout::TOKENIZER_CONFIG), "{e}");
+
+    let d = single(false);
+    std::fs::create_dir(d.path().join(layout::CHAT_TEMPLATE_JINJA)).unwrap();
+    let e = open_err(&d);
+    assert!(e.contains(layout::CHAT_TEMPLATE_JINJA), "{e}");
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_symlinks_on_optional_side_files_are_refused() {
+    use std::os::unix::fs::symlink;
+
+    let d = single(false);
+    let missing = d.path().join("does-not-exist");
+
+    // Dangling `tokenizer_config.json` symlink must error rather than being silently skipped.
+    let tc = d.path().join(layout::TOKENIZER_CONFIG);
+    std::fs::remove_file(&tc).unwrap();
+    symlink(&missing, &tc).unwrap();
+    let e = open_err(&d);
+    assert!(e.contains(layout::TOKENIZER_CONFIG), "{e}");
+
+    // Dangling `chat_template.jinja` symlink must error rather than falling back to JSON.
+    let d = single(false);
+    symlink(&missing, d.path().join(layout::CHAT_TEMPLATE_JINJA)).unwrap();
+    let e = open_err(&d);
+    assert!(e.contains(layout::CHAT_TEMPLATE_JINJA), "{e}");
+
+    // Dangling `quantization_config.json` symlink must error in `read_json`.
+    let d = single(false);
+    symlink(&missing, d.path().join(layout::QUANTIZATION_CONFIG)).unwrap();
+    let e = read_json(d.path(), layout::QUANTIZATION_CONFIG)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains(layout::QUANTIZATION_CONFIG), "{e}");
+}
+
+#[test]
+fn lfm3_legacy_type_non_string_rope_type_and_non_object_rope_parameters_are_refused() {
+    let refused = |edit: &dyn Fn(&mut Value), want: &str| {
+        let mut cfg = lfm3_config();
+        edit(&mut cfg);
+        let e = open_err(&lfm3_dir(cfg, LFM3_TENSORS));
+        assert!(e.contains(want), "{want}: {e}");
+    };
+    // Legacy `"type": "yarn"` without `"rope_type"` must not fall back to `"default"`.
+    refused(
+        &|c| {
+            let full = c["rope_parameters"]["full_attention"]
+                .as_object_mut()
+                .unwrap();
+            full.remove("rope_type");
+            full.insert("type".into(), json!("yarn"));
+        },
+        "full_attention rope type \"yarn\"",
+    );
+    // `"rope_type": null` with legacy `"type": "yarn"` must still inspect `"type"`.
+    refused(
+        &|c| {
+            let full = c["rope_parameters"]["full_attention"]
+                .as_object_mut()
+                .unwrap();
+            full.insert("rope_type".into(), Value::Null);
+            full.insert("type".into(), json!("yarn"));
+        },
+        "full_attention rope type \"yarn\"",
+    );
+    // Non-string `"rope_type": 42` must return a loader error instead of defaulting.
+    refused(
+        &|c| c["rope_parameters"]["full_attention"]["rope_type"] = json!(42),
+        "rope_type = 42 is not a string",
+    );
+    // Non-object `rope_parameters` must return a loader error naming `rope_parameters`.
+    refused(
+        &|c| c["rope_parameters"] = json!(["not", "an", "object"]),
+        "rope_parameters = [\"not\",\"an\",\"object\"] is not an object",
+    );
+
+    // Legacy `"type": "default"` on an otherwise valid LFM3 config is still accepted.
+    let mut cfg = lfm3_config();
+    let full = cfg["rope_parameters"]["full_attention"]
+        .as_object_mut()
+        .unwrap();
+    full.remove("rope_type");
+    full.insert("type".into(), json!("default"));
+    assert!(Gguf::open(lfm3_dir(cfg, LFM3_TENSORS).path()).is_ok());
+}
+
+#[test]
+fn an_f32_config_key_that_overflows_f32_is_refused() {
+    for val in [json!(1e40), json!(1e300), json!(-1e40)] {
+        let mut cfg = config(false);
+        cfg["rms_norm_eps"] = val.clone();
+        let d = dir_with(cfg);
+        let all: Vec<&T> = TENSORS.iter().collect();
+        std::fs::write(d.path().join(SINGLE), st_bytes(&all)).unwrap();
+        let e = open_err(&d);
+        assert!(
+            e.contains("rms_norm_eps") && e.contains("overflows f32"),
+            "{val}: {e}"
+        );
+    }
+}

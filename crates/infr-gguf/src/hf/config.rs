@@ -211,7 +211,13 @@ pub(super) fn f32_key(v: &Value, key: &str) -> Result<MetaValue> {
     let x = v
         .as_f64()
         .ok_or_else(|| Error::Loader(format!("config.json: {key} = {v} is not a number")))?;
-    Ok(MetaValue::F64(f64::from(x as f32)))
+    let f = x as f32;
+    if !f.is_finite() {
+        return Err(Error::Loader(format!(
+            "config.json: {key} = {v} overflows f32"
+        )));
+    }
+    Ok(MetaValue::F64(f64::from(f)))
 }
 
 /// The GGUF metadata `config.json` maps to for `arch`: `general.architecture` and the

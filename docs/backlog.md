@@ -17844,43 +17844,6 @@ and `infr-engine`; Pass 3 covered `infr-cpu`; Pass 4 covered `infr-llama`; Pass
 was verified against the cited lines on disk and grouped into slice-sized work
 items with concrete CPU test plans.
 
-### B-REV-GGUF-HUB-HARDENING — unbounded `chat_template.jinja` / `hf::read_json` TOCTOU, `exl3` `null` config, `lfm3` `rope_type` / `f32_key` `+inf`, `read_gguf_str` cast, `I2S` dequant bounds, `hf_dir` omitting `quantization_config.json` and unbuffered/duplicate-`weight_map` index parse, and `ModelRef::parse` relative HF dirs (`crates/infr-gguf/src/`, `crates/infr-hub/src/`) (2026-12-10)
-
-**Tag:** gguf · hub · hardening · **Severity:** High
-
-- **Unbounded reads and TOCTOU (`infr-gguf/src/hf/tokenizer.rs:253-272`,
-  `hf/mod.rs:307-323`):** `chat_template.jinja` is read with unbounded
-  `fs::read_to_string`; cap with a size-bounded `File::take` read.
-  `hf::read_json` checks `path.exists()` before opening, creating a TOCTOU race
-  and swallowing dangling-symlink `NotFound` errors; open the file directly and
-  map only `ErrorKind::NotFound` on optional files while surfacing
-  symlink/permission errors.
-- **HF metadata parsing edge cases (`hf/exl3.rs:140-145`, `hf/lfm3.rs:58-84`,
-  `hf/config.rs:210-215`, `lib.rs:394`, `dequant.rs:1174-1200`):**
-  `exl3::declared` rejects `"quantization_config": null` (standard on
-  unquantized HF configs); `lfm3::check_rope_type` silently falls back to
-  default when a legacy `"type"` key or non-string `"rope_type"` appears;
-  `config::f32_key` casts `f64 as f32` without checking `is_finite()`, turning
-  overflowing values into `±inf`; `read_gguf_str` narrows `u64` length via
-  `as usize` without `usize::try_from`; `dequant_codebook(DType::I2S, ...)`
-  panics on short or non-32-byte-aligned slices instead of returning an error.
-- **Hub HF-dir gaps (`infr-hub/src/hf_dir.rs:40-48,84-143`,
-  `model_ref.rs:26-30`):** `hf_dir::side_files` omits
-  `quantization_config.json`, silently skipping EXL3 `tensor_storage`
-  verification on pulled repos; `hf_dir::index_file_names` passes an unbuffered
-  `File` directly to `serde_json` (1 syscall/byte) and does not reject duplicate
-  keys in `weight_map`; `ModelRef::parse` misclassifies an existing relative HF
-  model directory (e.g. `org/model` on disk) as `ModelRef::Repo` instead of a
-  local directory.
-
-**CPU test plan:** unit tests in `infr-gguf` and `infr-hub` covering oversized
-`chat_template.jinja`, dangling symlink in `read_json`,
-`"quantization_config": null`, legacy/non-string `lfm3` `rope_type`, `f32_key`
-overflow (`1e300`), `read_gguf_str` huge length, short/unaligned `I2S` slice,
-`side_files` including `quantization_config.json`, duplicate `weight_map`
-rejection with `BufReader`, and `ModelRef::parse` on an existing relative
-directory.
-
 ### B-REV-CLI-SERVER-CHAT — UTF-8 panic in `parse_llama_diffusion_cli_output`, HF dir `model_id` via `file_stem()`, `cmd_multi` sharing model 0's sampling defaults, `infr tune show`/`list` ignoring non-Vulkan `INFR_DEV`, `cmd_compare` missing `mtp_enabled()`, empty `function.name` accepted, `top_k` narrowing cast, and case-sensitive `Bearer` auth (`crates/infr-cli/src/main.rs`, `crates/infr-server/src/lib.rs`, `crates/infr-chat/src/tools.rs`) (2026-12-10)
 
 **Tag:** cli · server · chat · **Severity:** High

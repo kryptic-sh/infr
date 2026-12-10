@@ -67,14 +67,15 @@ pub mod layout {
         TOKENIZER_CONFIG,
         CHAT_TEMPLATE_JINJA,
         CHAT_TEMPLATE_JSON,
+        QUANTIZATION_CONFIG,
     ];
     /// The directory of named chat templates beside `chat_template.jinja`.
     pub const NAMED_TEMPLATES_DIR: &str = "additional_chat_templates";
     /// The EXL3 converter's description of each quantized module.
     pub const QUANTIZATION_CONFIG: &str = "quantization_config.json";
     /// Every file beside the weights that decides what the model computes or how its text becomes
-    /// tokens: [`SIDE_FILES`], the shard index and the EXL3 description. A key that identifies the
-    /// model by its weights must cover these too, and [`NAMED_TEMPLATES_DIR`] beside them.
+    /// tokens: [`SIDE_FILES`] and the shard index. A key that identifies the model by its weights
+    /// must cover these too, and [`NAMED_TEMPLATES_DIR`] beside them.
     pub const IDENTITY_FILES: &[&str] = &[
         CONFIG,
         TOKENIZER,
@@ -88,6 +89,9 @@ pub mod layout {
     /// megabytes for the biggest vocabularies; this stops a hostile directory from making us read
     /// a multi-gigabyte "config" into memory.
     pub const MAX_JSON_BYTES: u64 = 256 << 20;
+    /// Upper bound on a `chat_template.jinja` file's size. Real templates are tens of kilobytes;
+    /// this bounds memory before the template is parsed into an AST.
+    pub const MAX_CHAT_TEMPLATE_BYTES: u64 = 16 << 20;
     /// Upper bound on a shard index's size, streamed directly without building a
     /// `serde_json::Value` tree. A real index is about a hundred bytes per tensor, so the biggest
     /// checkpoints (hundreds of billions of parameters, tens of thousands of tensors) come to a
@@ -303,20 +307,68 @@ pub mod layout {
 /// File extensions of pickle-format weights, refused by name rather than read.
 const PICKLE_EXTENSIONS: [&str; 4] = ["bin", "pt", "pth", "ckpt"];
 
-/// Read and parse one JSON side file of `dir`, `None` when it is absent.
-pub(crate) fn read_json(dir: &Path, name: &str) -> Result<Option<Value>> {
-    let path = dir.join(name);
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return Ok(None);
-    };
-    if meta.len() > MAX_JSON_BYTES {
+/// Read up to `cap` bytes from `reader`, refusing anything longer than `cap` bytes without
+/// reading unboundedly.
+fn read_bounded(reader: impl std::io::Read, cap: u64, path: &Path, kind: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+
+    let mut limited = reader.take(cap.saturating_add(1));
+    let mut buf = Vec::new();
+    limited
+        .read_to_end(&mut buf)
+        .map_err(|e| Error::Loader(format!("{}: {e}", path.display())))?;
+    if buf.len() as u64 > cap || limited.limit() == 0 {
         return Err(Error::Loader(format!(
-            "{}: {} bytes exceeds the {MAX_JSON_BYTES}-byte cap for a JSON side file",
-            path.display(),
-            meta.len()
+            "{}: exceeds the {cap}-byte cap for {kind}",
+            path.display()
         )));
     }
-    let bytes = std::fs::read(&path)?;
+    Ok(buf)
+}
+
+/// Read up to `cap` bytes from the optional side file `dir/name`, returning `Ok(None)` only when
+/// the path truly does not exist.
+///
+/// A dangling symlink (`File::open` returning `NotFound` while `symlink_metadata` still sees the
+/// link), a directory, a permission error, or a file exceeding `cap` bytes (including a file that
+/// grows after open or a non-regular stream such as a FIFO) returns `Error::Loader` naming the
+/// path instead of being silently skipped or read without bound.
+pub(crate) fn read_optional_bytes(
+    dir: &Path,
+    name: &str,
+    cap: u64,
+    kind: &str,
+) -> Result<Option<Vec<u8>>> {
+    let path = dir.join(name);
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(&path)
+                    .is_err_and(|m| m.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(Error::Loader(format!("{}: {e}", path.display()))),
+    };
+    if let Ok(meta) = file.metadata() {
+        if meta.is_file() && meta.len() > cap {
+            return Err(Error::Loader(format!(
+                "{}: {} bytes exceeds the {cap}-byte cap for {kind}",
+                path.display(),
+                meta.len()
+            )));
+        }
+    }
+    read_bounded(file, cap, &path, kind).map(Some)
+}
+
+/// Read and parse one JSON side file of `dir`, `None` when it is absent.
+pub(crate) fn read_json(dir: &Path, name: &str) -> Result<Option<Value>> {
+    let Some(bytes) = read_optional_bytes(dir, name, MAX_JSON_BYTES, "a JSON side file")? else {
+        return Ok(None);
+    };
+    let path = dir.join(name);
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|e| Error::Loader(format!("{}: not valid JSON: {e}", path.display())))

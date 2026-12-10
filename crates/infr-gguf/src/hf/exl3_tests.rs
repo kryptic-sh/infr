@@ -516,6 +516,37 @@ fn a_tensor_storage_naming_an_exl3_module_the_files_lack_is_refused() {
     assert!(e.contains("has no such linear"), "{e}");
 }
 
+#[test]
+fn a_null_quantization_config_opens_an_unquantized_directory() {
+    let mut cfg = config(false);
+    cfg["quantization_config"] = Value::Null;
+    let tensors = vec![entry("model.embed_tokens.weight", "BF16", &[8, 4], 1)];
+    let d = dir(cfg, &tensors);
+    let g = Gguf::open(d.path()).unwrap();
+    assert!(g.exl3_weights().is_empty());
+
+    // A non-null, non-object `quantization_config` is still refused as malformed.
+    let mut bad_cfg = config(false);
+    bad_cfg["quantization_config"] = json!(42);
+    let e = open_err(&dir(bad_cfg, &tensors));
+    assert!(e.contains("quantization_config is not an object"), "{e}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_quantization_config_json_symlink_is_refused_for_exl3() {
+    use std::os::unix::fs::symlink;
+
+    let d = exl3_dir(&base());
+    symlink(
+        d.path().join("missing-target"),
+        d.path().join(layout::QUANTIZATION_CONFIG),
+    )
+    .unwrap();
+    let e = open_err(&d);
+    assert!(e.contains(layout::QUANTIZATION_CONFIG), "{e}");
+}
+
 /// The real EXL3 model of plan 31 S7a, `turboderp/Qwen3-0.6B-exl3` at `3.0bpw`: set
 /// `INFR_EXL3_DUMP_MODEL` to its directory (the same variable plan 31 S7c reads for the model it
 /// runs). Skipped, with this message, when it is unset or the directory is absent.

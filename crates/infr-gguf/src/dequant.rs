@@ -54,6 +54,21 @@ pub fn dequant_block(dtype: infr_core::DType, bytes: &[u8]) -> Result<Vec<f32>> 
             }
             out
         }
+        I2S => {
+            if bytes.is_empty() {
+                Vec::new()
+            } else {
+                let lane = I2S_GROUP_ELEMS / 4;
+                if bytes.len() <= 4 || !(bytes.len() - 4).is_multiple_of(lane) {
+                    bail!(
+                        "I2S slice of {} bytes is malformed (expected 0 or 4 + a positive \
+                         multiple of {lane} bytes)",
+                        bytes.len()
+                    );
+                }
+                dequant_codebook(I2S, bytes)
+            }
+        }
         d if is_codebook_quant(d) => dequant_codebook(d, bytes),
         infr_core::DType::Exl3 => bail!(
             "EXL3 trellis tiles have no per-row dequant (`infr_gguf::exl3` decodes a whole \
@@ -1173,12 +1188,16 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
         // scale ≈ absmax, ~50% zeros.
         I2S => {
             // The slice is `numel/4` packed bytes + a 4-byte f32 scale at the tail (see
-            // `tensor_nbytes`), or empty for an empty tensor, which has no scale.
-            if bytes.is_empty() {
+            // `tensor_nbytes`), or empty for an empty tensor, which has no scale. A short or
+            // partial-group slice cannot address a whole interleaved group (see `dequant_block`
+            // for the checked error path); return empty rather than indexing out of bounds.
+            let lane = I2S_GROUP_ELEMS / 4;
+            let Some(packed) = bytes.len().checked_sub(4) else {
+                return Vec::new();
+            };
+            if packed == 0 || !packed.is_multiple_of(lane) {
                 return Vec::new();
             }
-            // Recover numel from the packed-code length.
-            let packed = bytes.len().saturating_sub(4);
             let numel = packed * 4;
             let scale = f32::from_le_bytes([
                 bytes[packed],
@@ -1190,7 +1209,6 @@ pub fn dequant_codebook(dtype: infr_core::DType, bytes: &[u8]) -> Vec<f32> {
             for e in 0..numel {
                 let i = e / I2S_GROUP_ELEMS;
                 let j = e % I2S_GROUP_ELEMS;
-                let lane = I2S_GROUP_ELEMS / 4;
                 let byte = bytes[i * lane + (j % lane)];
                 let shift = 6 - 2 * (j / lane);
                 let code = (byte >> shift) & 3;
@@ -1696,6 +1714,33 @@ mod dequant_tests {
         assert_eq!(y2.len(), 128);
         assert!(y2.iter().all(|v| v.is_finite()));
         assert_eq!(y, y2);
+    }
+
+    #[test]
+    fn i2s_short_or_unaligned_slices_error_without_panicking() {
+        assert!(dequant_block(infr_core::DType::I2S, &[])
+            .unwrap()
+            .is_empty());
+        assert!(dequant_codebook(infr_core::DType::I2S, &[]).is_empty());
+
+        for bad in [
+            &[0u8; 2][..],
+            &[0u8; 3][..],
+            &[0u8; 4][..],
+            &[0u8; 5][..],
+            &[0u8; 14][..],
+            &[0u8; 35][..],
+        ] {
+            let err = dequant_block(infr_core::DType::I2S, bad)
+                .expect_err("malformed I2S slice must error")
+                .to_string();
+            assert!(err.contains("malformed"), "len={}: {err}", bad.len());
+            assert!(
+                dequant_codebook(infr_core::DType::I2S, bad).is_empty(),
+                "len={}",
+                bad.len()
+            );
+        }
     }
 
     /// B133: a tensor slice of the mapping is only as aligned as its offset, so the F32 arm must

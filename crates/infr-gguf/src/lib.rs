@@ -391,7 +391,13 @@ impl<'a> Reader<'a> {
 
     /// Read a GGUF string: u64 length prefix then UTF-8 bytes (no NUL).
     fn read_gguf_str(&mut self) -> Result<String> {
-        let len = self.read_u64()? as usize;
+        let raw_len = self.read_u64()?;
+        let len = usize::try_from(raw_len).map_err(|_| {
+            Error::Loader(format!(
+                "GGUF: string length {raw_len} overflows usize at offset {}",
+                self.pos
+            ))
+        })?;
         self.ensure(len)?;
         let s = std::str::from_utf8(&self.buf[self.pos..self.pos + len])
             .map_err(|e| {
@@ -3143,6 +3149,30 @@ mod tests {
         let gguf = Gguf::open(&p).expect("a plain GGUF must load whatever it is named");
         assert_eq!(gguf.tensors().len(), 1);
         assert_eq!(gguf.shard_handles().len(), 1);
+    }
+
+    /// A crafted GGUF string whose u64 length prefix exceeds `usize` or the buffer size must
+    /// return a clean loader error rather than truncating via `as usize` or panicking.
+    #[test]
+    fn a_gguf_string_with_oversized_length_errors_cleanly() {
+        for raw_len in [u64::MAX, (1u64 << 32) + 4] {
+            let mut b: Vec<u8> = Vec::new();
+            push_u32(&mut b, GGUF_MAGIC);
+            push_u32(&mut b, 3);
+            push_u64(&mut b, 0); // tensor_count
+            push_u64(&mut b, 1); // kv_count
+            push_u64(&mut b, raw_len);
+            b.extend_from_slice(b"abcd");
+
+            let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
+            let path = dir.path().join("bad_str_len.gguf");
+            std::fs::write(&path, &b).expect("write");
+            let msg = open_err(&path);
+            assert!(
+                msg.contains("overflows usize") || msg.contains("unexpected EOF"),
+                "raw_len={raw_len:#x}: {msg}"
+            );
+        }
     }
 
     // ── gated real-model test (skipped offline) ───────────────────────────────

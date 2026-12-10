@@ -12,9 +12,10 @@
 use super::{
     config::Arch,
     layout::{
-        CHAT_TEMPLATE_JINJA, CHAT_TEMPLATE_JSON, NAMED_TEMPLATES_DIR, TOKENIZER, TOKENIZER_CONFIG,
+        CHAT_TEMPLATE_JINJA, CHAT_TEMPLATE_JSON, MAX_CHAT_TEMPLATE_BYTES, NAMED_TEMPLATES_DIR,
+        TOKENIZER, TOKENIZER_CONFIG,
     },
-    read_json,
+    read_json, read_optional_bytes,
 };
 use infr_core::{
     error::{Error, Result},
@@ -250,8 +251,12 @@ fn truthy(v: &Value) -> bool {
 /// `chat_template`. Named templates (a list, or `.jinja` files in `additional_chat_templates/`
 /// beside a `chat_template.jinja`) are refused: the GGUF keys for them are not written yet.
 fn chat_template(dir: &Path, tcfg: &Value) -> Result<Option<String>> {
-    let jinja = dir.join(CHAT_TEMPLATE_JINJA);
-    if jinja.is_file() {
+    if let Some(bytes) = read_optional_bytes(
+        dir,
+        CHAT_TEMPLATE_JINJA,
+        MAX_CHAT_TEMPLATE_BYTES,
+        "a chat template",
+    )? {
         let extra = dir.join(NAMED_TEMPLATES_DIR);
         let named = std::fs::read_dir(&extra)
             .into_iter()
@@ -268,7 +273,13 @@ fn chat_template(dir: &Path, tcfg: &Value) -> Result<Option<String>> {
                 extra.display()
             )));
         }
-        return Ok(Some(std::fs::read_to_string(jinja)?));
+        let template = String::from_utf8(bytes).map_err(|e| {
+            Error::Loader(format!(
+                "{}: not valid UTF-8: {e}",
+                dir.join(CHAT_TEMPLATE_JINJA).display()
+            ))
+        })?;
+        return Ok(Some(template));
     }
     let (source, value) = match read_json(dir, CHAT_TEMPLATE_JSON)? {
         Some(file) => (CHAT_TEMPLATE_JSON, file["chat_template"].clone()),

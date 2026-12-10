@@ -3,6 +3,8 @@
 //! filename; absent → the default quant. A bare `hf:`/`huggingface:` prefix is accepted but optional.
 
 use infr_core::error::Result;
+use infr_gguf::hf_layout::CONFIG;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 /// A parsed model reference.
@@ -10,13 +12,14 @@ use std::path::{Path, PathBuf};
 pub enum ModelRef {
     /// `org/repo[:sel]` — `sel` is a quant (e.g. `Q4_K_M`) or an explicit `*.gguf` filename.
     Repo { repo: String, sel: Option<String> },
-    /// A filesystem path to a `.gguf`.
+    /// A filesystem path to a `.gguf` or local Hugging Face model directory.
     Path(PathBuf),
 }
 
 impl ModelRef {
     /// Parse a reference. A string that looks like a HuggingFace `org/repo[:sel]` becomes [`ModelRef::Repo`];
-    /// anything else (an existing file, a path-like string, or a `*.gguf`) becomes [`ModelRef::Path`].
+    /// anything else (an existing file, an existing local HF model directory with `config.json`, a
+    /// path-like string, or a `*.gguf`) becomes [`ModelRef::Path`].
     ///
     /// - `org/repo`                 → `Repo { repo, sel: None }` (default quant)
     /// - `org/repo:Q4_K_M`          → `Repo { repo, sel: Some("Q4_K_M") }`
@@ -24,8 +27,19 @@ impl ModelRef {
     /// - `hf:org/repo` (legacy)     → same as `org/repo` (prefix stripped)
     /// - `./m.gguf`, `/abs/m.gguf`  → `Path`
     pub fn parse(s: &str) -> Result<Self> {
-        // An existing file is always a path (covers odd names that also look like a repo).
-        if Path::new(s).is_file() {
+        Self::parse_in(s, None)
+    }
+
+    fn parse_in(s: &str, base: Option<&Path>) -> Result<Self> {
+        let p = Path::new(s);
+        let probe = match base {
+            Some(dir) if p.is_relative() => Cow::Owned(dir.join(p)),
+            _ => Cow::Borrowed(p),
+        };
+        // An existing file or local HF model directory (containing `config.json`) is always a
+        // path, even when its relative name looks like `org/repo`. An unrelated directory without
+        // `config.json` does not shadow a Hub ref.
+        if probe.is_file() || (probe.is_dir() && probe.join(CONFIG).is_file()) {
             return Ok(ModelRef::Path(PathBuf::from(s)));
         }
         // Legacy/explicit prefix is accepted but not required.
@@ -145,6 +159,33 @@ mod tests {
         assert_eq!(
             ModelRef::parse("models/foo.gguf").unwrap(),
             ModelRef::Path(PathBuf::from("models/foo.gguf"))
+        );
+    }
+
+    #[test]
+    fn relative_hf_model_dir_with_config_json_is_path_and_plain_dir_is_repo() {
+        let tmp = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let model_dir = tmp.path().join("models").join("qwen3");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join(CONFIG), b"{}").unwrap();
+
+        let plain_dir = tmp.path().join("models").join("not-a-model");
+        std::fs::create_dir_all(&plain_dir).unwrap();
+
+        let dir_config = tmp.path().join("models").join("dir-config").join(CONFIG);
+        std::fs::create_dir_all(&dir_config).unwrap();
+
+        assert_eq!(
+            ModelRef::parse_in("models/qwen3", Some(tmp.path())).unwrap(),
+            ModelRef::Path(PathBuf::from("models/qwen3"))
+        );
+        assert_eq!(
+            ModelRef::parse_in("models/not-a-model", Some(tmp.path())).unwrap(),
+            repo("models/not-a-model", None)
+        );
+        assert_eq!(
+            ModelRef::parse_in("models/dir-config", Some(tmp.path())).unwrap(),
+            repo("models/dir-config", None)
         );
     }
 }

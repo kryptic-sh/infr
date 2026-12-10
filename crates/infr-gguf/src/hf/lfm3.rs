@@ -59,6 +59,11 @@ fn rope_params<'a>(cfg: &'a Value, kind: &str) -> Result<Option<&'a Value>> {
     let params = field(cfg, &["rope_parameters"]).ok_or_else(|| {
         Error::Loader("config.json: lfm3 needs rope_parameters per attention type".into())
     })?;
+    if !params.is_object() {
+        return Err(Error::Loader(format!(
+            "config.json: rope_parameters = {params} is not an object"
+        )));
+    }
     match params.get(kind).filter(|v| !v.is_null()) {
         None => Ok(None),
         Some(p) if p.is_object() => Ok(Some(p)),
@@ -70,10 +75,18 @@ fn rope_params<'a>(cfg: &'a Value, kind: &str) -> Result<Option<&'a Value>> {
 
 /// The rope type of `p`, refused unless it is one of `allowed`.
 fn check_rope_type(p: &Value, kind: &str, allowed: &[&str]) -> Result<()> {
-    let ty = p
+    let ty = match p
         .get("rope_type")
-        .and_then(Value::as_str)
-        .unwrap_or("default");
+        .filter(|v| !v.is_null())
+        .or_else(|| p.get("type").filter(|v| !v.is_null()))
+    {
+        None => "default",
+        Some(v) => v.as_str().ok_or_else(|| {
+            Error::Loader(format!(
+                "config.json: lfm3 {kind} rope_type = {v} is not a string"
+            ))
+        })?,
+    };
     if allowed.contains(&ty) {
         return Ok(());
     }

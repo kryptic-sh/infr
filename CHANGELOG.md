@@ -587,6 +587,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr-gguf` and `infr-hub` HF directory, metadata, and dequant hardening.**
+  `infr-gguf`'s HF side-file reads (`hf::read_json` and `chat_template.jinja` in
+  `hf::tokenizer`) now share a bounded optional reader using `File::open`,
+  `symlink_metadata` dangling-symlink detection, and `Read::take(cap + 1)`
+  (capping `chat_template.jinja` at `hf_layout::MAX_CHAT_TEMPLATE_BYTES`, 16
+  MiB) instead of `metadata`/`is_file` followed by unbounded `fs::read`.
+  `hf::exl3::declared` now treats `"quantization_config": null` as unquantized;
+  `hf::lfm3` validates that `rope_parameters` is an object and inspects legacy
+  `"type"` and non-string `"rope_type"` values instead of defaulting;
+  `hf::config::f32_key` rejects JSON numbers that overflow `f32` to non-finite
+  values; `Reader::read_gguf_str` converts `u64` string lengths with
+  `usize::try_from`; and `dequant_block` / `dequant_codebook` validate
+  `DType::I2S` slice length and 32-byte group alignment instead of panicking out
+  of bounds. `hf_layout::SIDE_FILES` now includes `quantization_config.json` so
+  `infr-hub`'s `hf_dir::populate` fetches and links EXL3 storage manifests;
+  `hf_dir::index_file_names` delegates to `hf_layout::read_index_files` for
+  buffered streaming and duplicate `"weight_map"` rejection; and
+  `ModelRef::parse` recognizes existing relative HF model directories containing
+  `config.json` as `ModelRef::Path` without letting plain directories shadow Hub
+  refs.
 - **`infr-core` config, arithmetic, durability, and parser edge cases.**
   `INFR_DRAM_BYPASS` now uses the `flag` (`budget::flag_from`) grammar matching
   the manifest and `docs/internals/disk-streaming.md`, so `""` and `"0"` turn

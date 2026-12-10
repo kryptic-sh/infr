@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
 ### Breaking
 
 - **`infr_vulkan::Recorder::linear_mmv_q2_warp_at`,
@@ -104,9 +106,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `infr_vulkan::VulkanBackend` a new public method, `activations_held`.** Code
   that builds a `VulkanCfg` field by field needs the field (`..Default` covers
   it); the method returns the bytes the activation cache holds.
-- **`INFR_MATH_BENCH_ELEMENTS`, `INFR_MATH_BENCH_ITERS` and
-  `INFR_MATH_BENCH_REPS` are removed**, with the GPU math benchmark they sized
-  (see Removed). No alias.
 - **`infr_llama::GenStats` has a new public field, `grammar_stuck`**, set when a
   constrained generation ended on a grammar that was not accepting and allowed
   no token. Code that builds a `GenStats` field by field needs it; `..Default`
@@ -239,20 +238,34 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`--set kernels.vulkan.tune.exl3.prefill_coopmat=V`,
   `INFR_TUNE=exl3.prefill_coopmat=V`, default `false`): whether the native EXL3
   multi-row linear's f16 GEMM may take the f16 cooperative-matrix tier on a
-  device that has one. Off takes `native_gemm_fma_f16` on f32 activations; on
-  keeps the coopmat GEMM. No other model's GEMM choice is read from it.
+  device that has one. Defaulting to `false` takes `native_gemm_fma_f16` on f32
+  activations, keeping native EXL3 prefill within its tolerance bounds on GPUs
+  with f16 cooperative matrices (coopmat rounds the rotated activations to f16,
+  which spread Qwen3's first-token outlier activation across lanes and pushed
+  `gpu_seam_tolerance_exl3_qwen3` past its row at position 0 on an RX 7900 XTX
+  under RADV). No other model's GEMM choice is read from it.
 
 - **`exl3_mmv.fuse_had` tuning key**
   (`--set kernels.vulkan.tune.exl3_mmv.fuse_had=V`,
   `INFR_TUNE=exl3_mmv.fuse_had=V`, default `false`; built-in row
   `radv-rdna3-exl3-fuse-had` sets `true` for discrete RDNA3 under Mesa RADV):
   whether a one-row native EXL3 projection folds its forward and inverse
-  Hadamard rotations into `exl3_mmv_had_w*` and `exl3_reduce_had` (two
-  dispatches, bit-identical) or runs `hadamard`, `exl3_mmv_w*`, `splitk_reduce`
-  (while `exl3_mmv.split_k > 1`) and `hadamard` separately. Defaulting to
-  `false` avoids the 4 to 12% decode regression measured on Intel Xe1 ANV,
-  NVIDIA MX550 and AMD Raphael iGPU RADV while keeping the +4.6 to +6.1% win on
-  RX 7900 XTX RADV. Every tuning hash and snapshot updates with the new key.
+  Hadamard rotations into two dispatches (`exl3_mmv_had_w{1,2,4}`, which rotates
+  in shared memory the 128-blocks each k range reads, and `exl3_reduce_had`,
+  which fuses split-K reduction with the inverse rotation whatever
+  `exl3_mmv.split_k` is) instead of running up to four (`hadamard`,
+  `exl3_mmv_w{1,2,4}`, `splitk_reduce` while `exl3_mmv.split_k > 1`, and
+  `hadamard`); prefill is unchanged. Output is bit-identical across both paths
+  (sharing `hadamard.glsl` with `hadamard.comp` and summing planes in
+  `splitk_reduce`'s order), with `exl3_mmv.warps` selecting the `w{1,2,4}` build
+  and `exl3_mmv.split_k` setting the plane count. Defaulting to `false` avoids
+  the 4 to 12% decode regression measured on bandwidth-bound integrated and
+  entry-discrete GPUs (Intel Xe1 ANV `0.931x` at `tg128` / `0.941x` at `d4096`,
+  NVIDIA MX550 `0.958x`, AMD Raphael iGPU RADV `0.879x` at `tg128` / `0.888x` at
+  `d4096`), where each split-K workgroup repeats its block rotations, while
+  keeping the +4.6 to +6.1% win across `d0`, `d4096`, and `d16384` on
+  dispatch-bound RX 7900 XTX RADV. Every tuning hash and snapshot updates with
+  the new key.
 
 - **`infr_vulkan::bench::run`**, a runner that keeps a GPU bench's submits under
   the time budget a forward runs under. It probes the op's GPU time and cuts
@@ -281,20 +294,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   columns per GEMV workgroup (default `2`), and `1..=16` k ranges (default `4`).
   The native EXL3 path runs them (below); no device has measured them. Every
   tuning hash and snapshot changes once, as it does when any parameter is added.
-- **EXL3 models run on Vulkan on their packed trellis** (plan 31 S7d-3). Each
-  attention and feed-forward projection is the graph `Hadamard` (forward,
+- **EXL3 models run on Vulkan on their packed trellis** (plan 31 S7d-1, S7d-3).
+  Each attention and feed-forward projection is the graph `Hadamard` (forward,
   `suh`), `Linear` on the trellis, `Hadamard` (inverse, `svh / 128`): one row
-  takes the trellis GEMV `exl3_mmv`, more rows dequantize the trellis into a
-  scratch `W_hat` (`exl3_dequant`) for the f16 GEMM. A 3 bpw 0.6B model now
-  loads on the 2 GiB MX550, which could not hold its dense weights. The LM head
-  stays a dense F16 weight. A padded width, an EXL3 weight that is not such a
-  projection, and a model whose graph does not wrap every trellis `Linear` in
-  its rotations are refused with a message. Native is the default because it is
-  closer to the f32 reference and is about 1.9 times smaller for the Qwen3-0.6B
-  test model (the projections about 5 times; the head and embedding stay F16).
-  Its prefill is slower than the dense route on the Xe1 (0.78 at pp512,
-  narrowing to 0.95 at a depth of 16384) and its decode at depth is faster;
-  `exl3.native=false` chooses dense.
+  takes the trellis GEMV `exl3_mmv` (or the fused `exl3_mmv_had` /
+  `exl3_reduce_had` pair when `exl3_mmv.fuse_had` is enabled), and more rows
+  dequantize the trellis into a scratch `W_hat` (`exl3_dequant`) for the f16
+  GEMM (`native_gemm_fma_f16` by default; see `exl3.prefill_coopmat`). A 3 bpw
+  0.6B model now loads on the 2 GiB MX550, which could not hold its dense F16
+  weights. The LM head stays a dense F16 weight. A width padded by ExLlamaV3 to
+  a multiple of 128, an EXL3 weight that is not such a projection, and a model
+  whose graph does not wrap every trellis `Linear` in its rotations are refused
+  with a message, and Metal still refuses EXL3 (plan 31 S7e). Native is the
+  default because it is closer to the f32 reference and is about 1.9 times
+  smaller for the `Qwen3-0.6B-exl3` 3.0 bpw test model (projections about 5
+  times smaller; 593,002,496 bytes packed vs 1,503,133,696 bytes dense, with the
+  head and embedding F16 either way). Its prefill is slower than the dense route
+  on the Xe1 (0.78 at pp512, narrowing to 0.95 at a depth of 16384) and its
+  decode at depth is faster; `exl3.native=false` selects the dense F16 fallback
+  dequantized at load (`DenseF16Unpadded`, taking `16 / bits` times the packed
+  VRAM and refusing on cards without room). `Gguf::hf_dir()` gives the directory
+  a Hugging Face model was read from, and `hf_layout::IDENTITY_FILES` and
+  `hf_layout::QUANTIZATION_CONFIG` name the files beside its weights.
 - **`infr_llama::weight_footprint_for(g, mode)`** prices a model's weights for a
   backend's EXL3 mode (the packed trellis, its f32 sign vectors and one `W_hat`
   scratch in `Native` mode); `weight_footprint` is the dense pricing.
@@ -322,20 +343,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   device that reports `VK_EXT_memory_budget`; `infr tune show` says so where it
   is not. Every tuning hash, snapshot and `tune:` banner changes once, each
   gaining the new line.
-- **EXL3 models run on the Vulkan backend** (plan 31 S7d-1), on the dense F16
-  weights the CPU backend also makes at load: no trellis kernel yet, so the
-  weights take `16 / K` times the packed bytes in VRAM. For the
-  `Qwen3-0.6B-exl3` 3.0 bpw model that is 1,503,133,696 bytes dense against
-  593,002,496 packed (computed from the model's shapes: 440,401,920 linear
-  parameters at 3 bits, the head at 6 bits, and the 155,582,464-parameter F16
-  embedding either way). A device that cannot hold them refuses at load: the
-  MX550's 2 GiB does, with the allocation guard's "VRAM budget exceeded". A
-  model whose widths ExLlamaV3 padded to a multiple of 128 is refused on Vulkan
-  naming the weight and both shapes, and Metal still refuses an EXL3 model
-  (S7e). The native path that keeps the trellis packed is
-  `B-EXL3-VULKAN-NATIVE`. `Gguf::hf_dir()` gives the directory a Hugging Face
-  model was read from, and `hf_layout::IDENTITY_FILES` and `QUANTIZATION_CONFIG`
-  name the files beside its weights.
 - **EXL3 models run on the CPU backend** (plan 31 S7c). An ExLlamaV3 directory
   no longer stops at load on the CPU backend: each EXL3 linear is dequantized
   once at load (`infr_gguf::exl3::dequant_exl3`) into a dense F16 weight, and a
@@ -375,20 +382,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tiers, and 2.5e3 times closer to this reference than to the f32 one on Q4_K
   and Q6_K.
 
-- **An EXL3 model directory is recognised and validated; running it comes
-  later.** A Hugging Face directory whose `config.json` has a
-  `quantization_config` with `quant_method` `exl3` (ExLlamaV3, e.g.
-  `turboderp/Qwen3-0.6B-exl3`) now opens: each linear's `.trellis`, `.suh` and
-  `.svh` tensors are grouped into one `Exl3` weight with its scale vectors, the
-  stored `lm_head` is the output head whatever `tie_word_embeddings` says, and
-  `quantization_config.json`'s `tensor_storage` is checked against the weight
-  files. Refused at open, by name: another `quantization_config` version or an
-  unknown key, half-integer or out-of-range bit widths, the `mcg` and `mul1`
-  codebooks (only the default 3inst is read), a linear's `.bias`, `.scale` or
-  legacy packed `.su` / `.sv`, an incomplete linear, and a width that is not a
-  multiple of 128. Such a model runs on the CPU backend only (see the S7c entry
-  above); Vulkan and Metal refuse it. The safetensors reader accepts `I16` only
-  for a `.trellis` tensor and `I32` only for a codebook marker.
+- **EXL3 model directories are recognised and validated** (plan 31 S7b-1). A
+  Hugging Face directory whose `config.json` has a `quantization_config` with
+  `quant_method` `exl3` (ExLlamaV3, e.g. `turboderp/Qwen3-0.6B-exl3`) now opens:
+  each linear's `.trellis`, `.suh` and `.svh` tensors are grouped into one
+  `Exl3` weight with its scale vectors, the stored `lm_head` is the output head
+  whatever `tie_word_embeddings` says, and `quantization_config.json`'s
+  `tensor_storage` is checked against the weight files. Refused at open, by
+  name: another `quantization_config` version or an unknown key, half-integer or
+  out-of-range bit widths, the `mcg` and `mul1` codebooks (only the default
+  3inst is read), a linear's `.bias`, `.scale` or legacy packed `.su` / `.sv`,
+  an incomplete linear, and a width that is not a multiple of 128. Such models
+  run on the CPU backend (dense F16, see above) and the Vulkan backend (packed
+  trellis by default, or dense F16 with `exl3.native=false`, see above); Metal
+  still refuses EXL3. The safetensors reader accepts `I16` only for a `.trellis`
+  tensor and `I32` only for a codebook marker.
 
 - **`RequestCtx::with_tail_flush` and `flushes_tail`** make a decode emit the
   incomplete UTF-8 tail it still holds when it ends (see Fixed). It is off
@@ -517,29 +525,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unchanged on the Xe1 and the MX550, and Bonsai 2 decode is unchanged on the
   MX550.
 
-- **Native EXL3 decode can fold its rotations into two dispatches per projection
-  instead of four (`exl3_mmv.fuse_had`, default `false`, enabled on discrete
-  RDNA3 under RADV).** A one-row trellis `Linear` between its rotations runs
-  `hadamard`, `exl3_mmv`, `splitk_reduce` (while `exl3_mmv.split_k` is above 1)
-  and `hadamard` by default. With `exl3_mmv.fuse_had` enabled (and when nothing
-  else reads the rotated tensors), the forward rotation is applied inside the
-  GEMV's activation read (`exl3_mmv_had_w{1,2,4}`, which rotates in shared
-  memory the 128-blocks each k range reads) and the reduce and inverse rotation
-  are one kernel (`exl3_reduce_had`), so the projection is two dispatches
-  whatever `exl3_mmv.split_k` is; prefill is unchanged. The output is bit for
-  bit what the four dispatches write: the butterfly is the one `Op::Hadamard`
-  fixes (`hadamard.glsl`, shared with `hadamard.comp`) and the planes are summed
-  in `splitk_reduce`'s order. `exl3_mmv.warps` selects the `exl3_mmv_had_w*` or
-  `exl3_mmv_w*` build, and `exl3_mmv.split_k` sets the planes `exl3_reduce_had`
-  or `splitk_reduce` sums. On dispatch-bound discrete RDNA3 (`RX 7900 XTX`, Mesa
-  26.3.1 RADV), the fold wins +4.6 to +6.1% across depths (`d0`, `d4096`,
-  `d16384`), enabled by `radv-rdna3-exl3-fuse-had`. On bandwidth-bound
-  integrated and entry-discrete GPUs it loses decode (Intel Xe1 ANV `0.931x` at
-  `tg128` / `0.941x` at `d4096`, NVIDIA MX550 `0.958x`, AMD Raphael iGPU RADV
-  `0.879x` at `tg128` / `0.888x` at `d4096`), likely because each split-K
-  workgroup repeats its block rotations, so `exl3_mmv.fuse_had` defaults to
-  `false`.
-
 - **CPU attention reads an f16 or f32 KV cache in place.** `Op::Attention` used
   to widen the whole valid prefix of an f16 K and V cache to fresh f32 buffers
   on every call (and copy an f32 one); it now widens f16 rows inside the QK dot
@@ -652,13 +637,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **`math.glsl` and what only existed for it** (see Changed): the
   `math_glsl_matches_cpu`, `math_glsl_matches_cpu_on_every_input` and
-  `math_corrections_stay_below_their_bound` GPU tests, the
-  `measure_math_glsl_against_the_builtins` benchmark, the probe kernels
-  `math_test.comp` and `math_bench.comp`, and the built-in lint
-  `no_shader_calls_a_loose_builtin_outside_math_glsl` with its allowlist. The
-  benchmark's knobs `INFR_MATH_BENCH_ELEMENTS`, `INFR_MATH_BENCH_ITERS` and
-  `INFR_MATH_BENCH_REPS` are gone with no alias; `INFR_MATH_BENCH_CPU_ELEMENTS`
-  and `INFR_MATH_BENCH_CPU_REPS` (the CPU math benchmark) stay.
+  `math_corrections_stay_below_their_bound` GPU tests, the probe kernel
+  `math_test.comp`, and the built-in lint
+  `no_shader_calls_a_loose_builtin_outside_math_glsl` with its allowlist.
 
 ### Fixed
 
@@ -1090,15 +1071,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   two-code quantizer's codes, so the report (text and `--json`) showed an
   inconsistent-dispatch line for those Linears. It now declares the two-code
   quantizer. Output values were unaffected: only the declaration was wrong.
-- **Native EXL3 prefill on a GPU with f16 cooperative matrices is held to the
-  reference.** Its multi-row linears ran the f16 coopmat GEMM, which rounds the
-  activations to f16 after the rotation spreads Qwen3's massive first-token
-  activation over every lane; on the RX 7900 XTX (RADV) that put
-  `gpu_seam_tolerance_exl3_qwen3` past its row at prefill position 0. They now
-  take the f32-activation fma GEMM by default (`exl3.prefill_coopmat`, above).
-  Devices without f16 cooperative matrices already ran that GEMM and see no
-  change; the prefill speed of the RDNA cards that lose the coopmat tier here is
-  not measured yet.
+- **Metal `WriteKv` bounds check and threadgroup-size guards.** Metal's
+  `WriteKv` arm now returns `Unsupported` when `pos + rows` exceeds the KV cache
+  capacity (`rows <= capacity` at record time for replay tapes whose position is
+  read on the GPU) instead of writing past the cache end, and `hadamard_f32` and
+  the DeltaNet norm-prep kernels now check the pipeline's max threadgroup width
+  (refusing a narrower pipeline for Hadamard and taking the host fallback for
+  DeltaNet) instead of assuming 256 or 128 threads.
 
 - **`infr bench --ngl 0` fills `-d` for prefill and `--pg`.** Before, only the
   decode figure took the depth: `-p 512 -d 4096` and `--pg p,g -d D` timed the
@@ -1256,9 +1235,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the config the prompt was rendered with): off, only a `<think>` the reply
   opens with (after whitespace) is reasoning and every later one is content; on,
   a `<think>` after some content still opens reasoning as before. `infr run`'s
-  history follows the same rule (`split_think` and `split_reasoning` take the
-  flag), so a quoted late `<think>` stays in the stored answer when thinking is
-  off.
+  history follows the same rule (via `ChatStream`; the batch helpers
+  `split_think` and `split_reasoning` take the flag too), so a quoted late
+  `<think>` stays in the stored answer when thinking is off.
 
 - **BPE pre-types follow llama.cpp's table.** `tokenizer.ggml.pre` names
   `domyn-edge`, `qwen4`, `glm5` and `inkling2` map to their regex and
@@ -7209,7 +7188,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pointer dereference in the `fmt::Pointer` impl for `Atomic`/`Shared`). Reached
   through `rayon`, so it applies to every CPU-backend build.
 
-[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/kryptic-sh/infr/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/kryptic-sh/infr/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/kryptic-sh/infr/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/kryptic-sh/infr/compare/v0.2.0...v0.3.0

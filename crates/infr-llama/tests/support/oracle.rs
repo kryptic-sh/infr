@@ -476,6 +476,7 @@ fn the_gate_scores_the_emulated_reference_beside_the_f32_one() {
         rounds: None,
         kv: None,
         kernel: "k",
+        router_row: false,
     };
     let lin = |act| Precision::Linear {
         act,

@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::precision` router exemption API (plan 23 S5i):** `OpRole` gains
+  `OpRole::Router` (`Op::MoeRoute`, and `Part::Router` of `Op::MoeFfn`),
+  `Weight` gains `Weight::F32` (native f32 weights distinct from
+  `Weight::Widened`), `DispatchTag` gains `pub router_row: bool` (with
+  `is_router_exempt` and `is_router_conflict`), `Precision` gains
+  `is_f32_linear`, and `PhaseMath` gains `pub router: Vec<Math>`. Code matching
+  exhaustively on `OpRole` or `Weight`, or constructing `DispatchTag` /
+  `PhaseMath` field by field, needs the new variants and fields;
+  `infr tune check --json` also emits `"router"` per precision phase.
 - **`infr_prof_rt::Guard` is now `!Send + !Sync`.** Dropping a span guard pops
   from the dropping thread's thread-local stack, so moving or sharing a `Guard`
   across threads is now refused at compile time.
@@ -432,6 +441,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   never held.
 
 ### Changed
+
+- **MoE f32 routers are exempt from `PhaseMath::mixed` by declaration (plan 23
+  S5i, completing S5).** A dispatch is exempt from the mixed-data-type check
+  (and filed under `PhaseMath::router` rather than `PhaseMath::linear`) only
+  when all three hold: its precision-table row marks it the router (strictly the
+  six `linear_f32*` builds in `crates/infr-vulkan/src/precision_table.rs`), its
+  kernel allows only f32 activations with f32 weights (`Weight::F32`), and its
+  `OpRole` is `OpRole::Router`. An f32 dense `Op::Linear` on the exact same
+  `linear_f32*` kernel still marks an int8 phase mixed, a router on a non-router
+  or widened-weight kernel is not exempt, and a router declared non-f32 (such as
+  int8) conflicts in `PhaseMath::conflicts` (refused by
+  `Emulation::from_report`) and fails `precision_table::check_tag`.
 
 - **`infr_testkit::gguf::Fill::Quant` now supports every GGUF quantized weight
   format** (all 28 `WEIGHT_QUANTS` plus BitNet `DType::I2S`, matching

@@ -233,6 +233,7 @@ fn phase_json(p: &PhaseMath) -> serde_json::Value {
         "effective": p.effective().map(|c| c.to_string()),
         "mixed": p.mixed(),
         "linear": names(&p.linear),
+        "router": names(&p.router),
         "attention": names(&p.attention),
         "kv": p.kv.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>(),
         "linear_kernels": p.linear_kernels().iter().map(|(m, k)| serde_json::json!({
@@ -636,6 +637,7 @@ mod tests {
             rounds: None,
             kv: None,
             kernel,
+            router_row: false,
         };
         let int8 = Act::Int8 {
             quant: Int8Quant {
@@ -738,8 +740,74 @@ mod tests {
         let om = &j["runs"][0]["precision"];
         assert_eq!(om["decode"]["mixed"], true);
         assert_eq!(om["decode"]["effective"], "Int8");
+        assert_eq!(om["decode"]["router"], serde_json::json!([]));
         assert_eq!(om["prefill"]["effective"], serde_json::Value::Null);
+        assert_eq!(om["prefill"]["router"], serde_json::json!([]));
         assert_eq!(j["greedy"][0]["precision"], serde_json::Value::Null);
+
+        // Exempt f32 router populates `router` in `phase_json` without flipping `mixed`.
+        {
+            use infr_core::precision::{
+                Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, OpRole, Part, Phase,
+                Precision, QRound, ScaleType, Weight,
+            };
+            let int8_prec = Precision::Linear {
+                act: Act::Int8 {
+                    quant: Int8Quant {
+                        block: Int8Block::B32,
+                        variant: Int8Variant::Plain,
+                        scale: ScaleType::F16,
+                        rounding: QRound::TiesEven,
+                    },
+                    fused: false,
+                },
+                weight: Weight::Int8Codes {
+                    min: infr_core::precision::MinSum::Stored,
+                },
+                acc: Acc::I32,
+            };
+            let f32_router = Precision::Linear {
+                act: Act::F32,
+                weight: Weight::F32,
+                acc: Acc::F32,
+            };
+            let r = PrecisionReport::from_tags(
+                &[
+                    DispatchTag {
+                        phase: Phase::Prefill,
+                        role: OpRole::Router,
+                        op: "MoeFfn",
+                        graph: 0,
+                        index: 0,
+                        part: Part::Router,
+                        prec: Some(f32_router),
+                        rounds: None,
+                        kv: None,
+                        kernel: "linear_f32r_mrow8_v4",
+                        router_row: true,
+                    },
+                    DispatchTag {
+                        phase: Phase::Prefill,
+                        role: OpRole::Linear,
+                        op: "MoeFfn",
+                        graph: 0,
+                        index: 0,
+                        part: Part::ExpertsGateUp,
+                        prec: Some(int8_prec),
+                        rounds: None,
+                        kv: None,
+                        kernel: "native_gemm_mmq_q4k_xp",
+                        router_row: false,
+                    },
+                ],
+                &[],
+                &[],
+            );
+            let pj = phase_json(&r.prefill);
+            assert_eq!(pj["mixed"], false);
+            assert_eq!(pj["router"], serde_json::json!(["F32"]));
+            assert_eq!(pj["linear"], serde_json::json!(["Int8/b32"]));
+        }
 
         let red = report(
             3.0e-3,
@@ -839,6 +907,7 @@ mod tests {
             rounds: None,
             kv: None,
             kernel,
+            router_row: false,
         };
         let bad = Inconsistent {
             phase: Phase::Decode,

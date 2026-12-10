@@ -250,31 +250,31 @@ on. It is a report and nothing more: no bound, row or verdict reads it.
 
 **Where the tags come from.** The Vulkan backend tags a dispatch where it
 chooses the kernel, never from a kernel name afterwards. The adapter opens each
-graph op before lowering it, with the op's role (a projection: `Linear`, a
-routed-expert FFN's router and expert GEMMs in `MoeFfn`, or a router lowered on
-its own in `MoeRoute`; attention: `Attention`, `Mla`; a KV store: `WriteKv`) and
-the KV cache formats it touches. Every recorder dispatch is marked where its
-kernel is chosen: one of matrix or attention arithmetic with its precision
-(`Recorder::math`), one that only rounds what it writes with that rounding
-(`Recorder::rounds`: an activation quantize, an f16 store, a KV store or
-dequantize), any other as neutral (`Recorder::neutral`: a split-K reduce, a
-softmax combine, a router's top-k). The recorder's dispatch chokepoint files
-each dispatch under the open op and the phase the runner last marked
-(`Backend::op_phase`, which the dense runner calls before the batched prefill
-and before the per-token forwards; it is backend state, so a forward recorded on
-another path, an MTP verify say, is filed under the phase set last). A RoPE that
-writes the f16 KV cache itself, absorbing the `WriteKv` after it
-(`infr_core::fusion`'s `kv_write` peephole), is filed as that `WriteKv`, under
-its index: the graph still holds the store, and an emulated reference (below)
-has to find it. Every other op is not filed at all: norms, RoPE, activations,
-residual adds, sampling; the recurrent ops (DeltaNet, short convolutions);
-DeepSeek's lightning indexer and compressed pooling, whose scores only select
-keys and pool rows; and the hyper-connection mixes, small weighted sums of the
-residual streams. A dispatch of a Linear or attention op that carried neither
-mark is kept as **untagged** with its kernel, also beside tagged dispatches of
-the same op, and so is such an op none of whose dispatches carried a data type:
-a kernel added without its mark shows instead of reading as one without
-arithmetic.
+graph op before lowering it, with the op's role (a projection: `Linear` and a
+routed-expert FFN's expert GEMMs in `MoeFfn`; a router: `Part::Router` of
+`MoeFfn`, or a router lowered on its own in `MoeRoute`; attention: `Attention`,
+`Mla`; a KV store: `WriteKv`) and the KV cache formats it touches. Every
+recorder dispatch is marked where its kernel is chosen: one of matrix or
+attention arithmetic with its precision (`Recorder::math`), one that only rounds
+what it writes with that rounding (`Recorder::rounds`: an activation quantize,
+an f16 store, a KV store or dequantize), any other as neutral
+(`Recorder::neutral`: a split-K reduce, a softmax combine, a router's top-k).
+The recorder's dispatch chokepoint files each dispatch under the open op and the
+phase the runner last marked (`Backend::op_phase`, which the dense runner calls
+before the batched prefill and before the per-token forwards; it is backend
+state, so a forward recorded on another path, an MTP verify say, is filed under
+the phase set last). A RoPE that writes the f16 KV cache itself, absorbing the
+`WriteKv` after it (`infr_core::fusion`'s `kv_write` peephole), is filed as that
+`WriteKv`, under its index: the graph still holds the store, and an emulated
+reference (below) has to find it. Every other op is not filed at all: norms,
+RoPE, activations, residual adds, sampling; the recurrent ops (DeltaNet, short
+convolutions); DeepSeek's lightning indexer and compressed pooling, whose scores
+only select keys and pool rows; and the hyper-connection mixes, small weighted
+sums of the residual streams. A dispatch of a Linear or attention op that
+carried neither mark is kept as **untagged** with its kernel, also beside tagged
+dispatches of the same op, and so is such an op none of whose dispatches carried
+a data type: a kernel added without its mark shows instead of reading as one
+without arithmetic.
 
 **The data types** (`infr_core::precision::Math`), by the shaders that compute
 in them:
@@ -305,12 +305,13 @@ type above is derived from it. A Linear declares what its activations were
 rounded to (`Act`: f32, f16, bf16, FP8, or int8 with its quantizer: the block of
 a scale, 32 elements or a whole row; the variant, plain, outlier or two-code;
 the type the scale is stored in; the rounding rule, ties to even; and whether
-the GEMV quantizes its own input), what its weights became (`Weight`: decoded
-exactly to f32, staged as f16 or bf16 and whether that is exact, the int8 codes,
-FP8; for int8 codes, where the kernel takes the activation sum the weight's
-minimum multiplies, `MinSum`: a declaration of the kernel whatever format it
-runs on, so that a routed-expert FFN's split gate and up GEMMs of two formats
-declare alike. Every int8 kernel over a 32-block quantizer declares the
+the GEMV quantizes its own input), what its weights became (`Weight`: native f32
+stored and read directly without widening (`Weight::F32`), decoded exactly to
+f32 (`Weight::Widened`), staged as f16 or bf16 and whether that is exact, the
+int8 codes, FP8; for int8 codes, where the kernel takes the activation sum the
+weight's minimum multiplies, `MinSum`: a declaration of the kernel whatever
+format it runs on, so that a routed-expert FFN's split gate and up GEMMs of two
+formats declare alike. Every int8 kernel over a 32-block quantizer declares the
 quantizer's stored block sum, which changes a term only on a format with a
 minimum per 32-element block: Q4_K, Q5_K, Q4_1, Q5_1, whose kernels read it.
 Q2_K's minimum changes every 16 elements and its kernels sum the codes, the
@@ -338,11 +339,13 @@ and a verify forward does not) and the op index in it, and for a routed-expert
 FFN the part of the op it lowered (`Part`: the router, the experts' gate and up,
 their down; `Recorder::op_part`), so a run reports the precision of every op
 (`PhaseMath::ops`, by graph and index). An op whose kernels declared more than
-one precision for one part in one run is a **conflict**
-(`PhaseMath::conflicts`): plan 23's emulation cannot reproduce it op by op and
-refuses it. A report merged over runs keeps each run's conflicts and adds none
-across runs, since a short and a long prompt legitimately take different
-kernels.
+one precision for one part in one run, or that violated the router precision
+contract (a router op declaring non-f32 arithmetic, or a dispatch claiming a
+router-marked row with anything other than f32 activations and f32 weights), is
+a **conflict** (`PhaseMath::conflicts`): plan 23's emulation cannot reproduce it
+op by op and refuses it. A report merged over runs keeps each run's conflicts
+and adds none across runs, since a short and a long prompt legitimately take
+different kernels.
 
 **Checked against the buffers.** The recorder's dispatch chokepoint passes the
 buffers each dispatch binds (handle and offset) to the log, which keeps, per
@@ -543,16 +546,22 @@ f16 probabilities left unrounded to 1.025e-2; each flip moves the output (the
 test holds that), and the rest move the rms by no more than 10% either way. Per
 op is what resolves attention's rounding, which is plan 23 S5's tool.
 
-**Per phase** (`PhaseMath`): the data types of the Linears and of the attention,
-the KV formats read and written, the **effective class** (the coarsest the phase
-ran, Linears and attention together: FP8 over Int8 over BF16-operand over
-F16-operand over F32; the places of bf16 and FP8 are provisional until a
-simulation of each says where they belong) and **`mixed`**: the phase's Linears
-computed in more than one class (int8 beside float, or f16 operands beside f32;
-int8 Linears with different activation quantizers are one class). A model whose
-prompt takes no batched prefill feeds it through per-token forwards, which
-report as decode. A routed-expert model's f32 router counts as a Linear, so a
-phase whose experts run int8 reads as mixed.
+**Per phase** (`PhaseMath`): the data types of the Linears, of the exempt
+routers (`router`), and of the attention, the KV formats read and written, the
+**effective class** (the coarsest the phase ran, Linears, routers and attention
+together: FP8 over Int8 over BF16-operand over F16-operand over F32; the places
+of bf16 and FP8 are provisional until a simulation of each says where they
+belong) and **`mixed`**: the phase's non-exempt Linears computed in more than
+one class (int8 beside float, or f16 operands beside f32; int8 Linears with
+different activation quantizers are one class). A model whose prompt takes no
+batched prefill feeds it through per-token forwards, which report as decode. A
+routed-expert model's f32 router is exempt from `mixed` (and filed under
+`router`, not `linear`) only when all three plan 23 S5i conditions hold: its
+precision-table row marks it the router, its kernel allows only f32 activations
+with f32 weights (`Weight::F32`), and its `OpRole` is `OpRole::Router`. An f32
+dense Linear on the exact same kernel (`OpRole::Linear`) still counts toward
+`mixed`, a router on a non-router or widened-weight kernel is not exempt, and a
+router declared non-f32 (such as int8) is recorded as a conflict.
 
 **Where it shows.** `ForcedLogits::precision` and `GreedyTail::precision` carry
 each run's report, and `RunOutcome::precision` and `GreedyRun::precision` the
@@ -2621,14 +2630,15 @@ verdict:  PASS
 `matched_by`), `file` (`path`, `architecture`, `name`, `quantized`, `tensors`,
 `tensor_bytes`), `device`, `tune_hash`, `pass`, `runs` and `greedy` (each an
 array of `config`, `class`, `overridden` (`path`, `set`, `ran`), `precision`
-(`prefill` and `decode`, each `effective`, `mixed`, `linear`, `attention`, `kv`,
-`linear_kernels` (`kernel`, `math`) and `untagged` (`op`, `kernel`, the latter
-`null` for a whole op); `null` where a run had none) and `checks`, and each
-check `phase`, `metric`, `measured`, `limit` (`at_most` or `at_least`), `bound`
-and `pass`), `failures` and `not_exercised`. The metric names are `kl_max`,
-`kl_mean`, `topk_cos_min`, `logit_dev_max`, `top1_misses`, `rank_max`,
-`top1_scored`, `route_misses`, `route_scored`, `token_misses` and
-`token_scored`.
+(`prefill` and `decode`, each `effective`, `mixed`, `linear`, `router`,
+`attention`, `kv`, `linear_kernels` (`kernel`, `math`), `untagged` (`op`,
+`kernel`, the latter `null` for a whole op), `conflicts` (`graph`, `index`,
+`part`) and `inconsistent` (`op`, `graph`, `index`, `kernel`, `declared`,
+`read`); `null` where a run had none) and `checks`, and each check `phase`,
+`metric`, `measured`, `limit` (`at_most` or `at_least`), `bound` and `pass`),
+`failures` and `not_exercised`. The metric names are `kl_max`, `kl_mean`,
+`topk_cos_min`, `logit_dev_max`, `top1_misses`, `rank_max`, `top1_scored`,
+`route_misses`, `route_scored`, `token_misses` and `token_scored`.
 
 **Exit status:** 0 within tolerance, 3 outside it, 1 when the check could not
 run (no row, a file of the wrong kind for its rows, no Vulkan device, a failed

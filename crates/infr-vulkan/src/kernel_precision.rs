@@ -346,7 +346,7 @@ fn operand_roundings(prec: &Precision) -> Result<(Round, Round), String> {
         }
     };
     let weight = match weight {
-        Weight::Widened => Round::None,
+        Weight::F32 | Weight::Widened => Round::None,
         Weight::F16 { .. } => Round::F16,
         Weight::Bf16 { .. } => Round::Bf16,
         Weight::Int8Codes { .. } | Weight::Fp8 => {
@@ -1484,6 +1484,7 @@ fn tag(kernel: &'static str, prec: Option<Precision>) -> DispatchTag {
         rounds: None,
         kv: None,
         kernel,
+        router_row: crate::precision_table::is_f32_router_kernel(kernel),
     }
 }
 
@@ -1558,9 +1559,10 @@ fn every_case_expects_a_stem_that_is_built_and_declares_a_linear() {
 
 #[test]
 fn the_dispatch_check_names_the_wrong_kernel_and_the_wrong_count() {
+    let f32_weight = crate::precision::F32_WEIGHT_LINEAR;
     let f32_linear = crate::precision::F32_LINEAR;
     let ok = [
-        tag("native_gemm_fma_f32", Some(f32_linear)),
+        tag("native_gemm_fma_f32", Some(f32_weight)),
         tag("copy_buffer", None),
     ];
     assert!(check_dispatch(&ok, "native_gemm_fma_f32").is_ok());
@@ -1572,7 +1574,7 @@ fn the_dispatch_check_names_the_wrong_kernel_and_the_wrong_count() {
     let none = check_dispatch(&[tag("copy_buffer", None)], "gemm_proj").unwrap_err();
     assert!(none.contains("0 tagged dispatches"), "{none}");
     let two = [
-        tag("native_gemm_fma_f32", Some(f32_linear)),
+        tag("native_gemm_fma_f32", Some(f32_weight)),
         tag("native_gemm_fma_f16", Some(f32_linear)),
     ];
     assert!(check_dispatch(&two, "native_gemm_fma_f32")

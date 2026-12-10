@@ -887,6 +887,57 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
     assert!(r.mixed());
 }
 
+/// Plan 23 S5i on a real routed-expert model (`Qwen3-30B-A3B-Q4_K_M`): its 48 layers ship an f32
+/// router (`ffn_gate_inp.weight`) beside Q4_K/Q6_K dense projections and expert banks. With
+/// cooperative matrices masked (`no_coopmat`, so the dense Q4_K/Q6_K projections take int8 MMQ
+/// alongside the experts rather than f16 cooperative-matrix tiles), the batched prefill (prompt 2,
+/// 180 tokens) runs every dense Linear and expert in int8 and every router on the router-marked
+/// f32 GEMV (`OpRole::Router`), reporting `router F32` and `mixed == false` with zero conflicts.
+#[test]
+#[ignore = "needs Qwen3-30B-A3B Q4_K_M and a Vulkan GPU"]
+fn gpu_seam_tolerance_precision_router_is_not_mixed() {
+    use infr_core::precision::{Math, MathClass};
+    let _guard = forced::watchdog("the precision router check", forced::GATE_TIMEOUT);
+    let Some(case) = forced::open_or_skip("qwen3-30b-moe") else {
+        return;
+    };
+    let Some(device) = forced::device_for("qwen3-30b-moe", case.bytes) else {
+        return;
+    };
+    let (r, _) = precision_runs(
+        &case,
+        |c| {
+            forced::int8_on(c);
+            c.kernels.vulkan.coopmat = false;
+        },
+        &[2],
+    );
+    eprintln!("{device}, Qwen3-30B-A3B prompt 2 (no_coopmat):\n{r}");
+    assert_precision_complete("qwen3-30b-moe", &r);
+    assert!(
+        r.conflicts().next().is_none(),
+        "unexpected conflicts: {:?}",
+        r.conflicts().collect::<Vec<_>>()
+    );
+    assert_eq!(r.prefill.router, vec![Math::F32], "{}", r.prefill);
+    assert_eq!(r.decode.router, vec![Math::F32], "{}", r.decode);
+    if int8_math(&r.prefill) {
+        assert!(
+            r.prefill
+                .linear
+                .iter()
+                .all(|m| m.class() == MathClass::Int8),
+            "prefill Linears are not all int8: {}",
+            r.prefill
+        );
+        assert!(
+            !r.prefill.mixed(),
+            "int8 prefill with an f32 router must not report mixed: {}",
+            r.prefill
+        );
+    }
+}
+
 /// A KV cache short of the deep flash floor (`attn_flash.min_kv_deep`) keeps the rows its session
 /// asked for, so a prefill chunk that ends within a coopmat tile of the context's end reads past
 /// the cache and takes the split-K partial, whose scores and probabilities are f32. Padded to the

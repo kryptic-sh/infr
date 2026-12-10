@@ -77,7 +77,7 @@ impl LinearEmu {
             _ => MinSum::None,
         };
         let weight = match weight {
-            Weight::Widened | Weight::Int8Codes { .. } => Round::None,
+            Weight::F32 | Weight::Widened | Weight::Int8Codes { .. } => Round::None,
             Weight::F16 { exact: false } => Round::F16,
             Weight::Bf16 { exact: false } => Round::Bf16,
             Weight::F16 { exact: true } | Weight::Bf16 { exact: true } => Round::None,
@@ -280,8 +280,9 @@ type OpKey = (Phase, u64, u32);
 /// Why [`Emulation::from_report`] refuses a GPU run.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refusal {
-    /// Ops whose kernels declared more than one precision in the run, which one table cannot
-    /// reproduce: `(phase, graph, index, part)`.
+    /// Ops with a precision conflict in the run (kernels declaring more than one precision for one
+    /// part, or a router precision contract violation), which one table cannot reproduce:
+    /// `(phase, graph, index, part)`.
     Conflicted(Vec<(Phase, u64, u32, Part)>),
     /// The run's report holds this many dispatches whose declared precision disagrees with what
     /// wrote their inputs: its declarations cannot be trusted.
@@ -302,7 +303,8 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::Conflicted(ops) => write!(
                 f,
-                "{} ops declared two precisions in one run, first {:?}",
+                "{} conflicted ops in one run (multiple precisions or a router precision \
+                 violation), first {:?}",
                 ops.len(),
                 ops.first()
             ),
@@ -369,7 +371,7 @@ impl Emulation {
                 };
                 e.known.insert((phase, graph, index));
                 match op.role {
-                    OpRole::Linear => {
+                    OpRole::Linear | OpRole::Router => {
                         for &(part, precision, _) in &op.math {
                             let l = LinearEmu::from_precision(precision).map_err(unsupported)?;
                             if op.name != "Linear" && l.weight != Round::None {
@@ -605,6 +607,7 @@ mod tests {
             rounds,
             kv: None,
             kernel: "k",
+            router_row: false,
         }
     }
 
@@ -1674,5 +1677,88 @@ mod tests {
             matches!(&err, Refusal::Unsupported { why, .. } if why.contains("Mla")),
             "{err}"
         );
+    }
+
+    /// An exempt f32 router (`OpRole::Router` on `Op::MoeRoute` or `Part::Router` of `Op::MoeFfn`)
+    /// is emulated as `LinearEmu::F32`, while a router declared int8 conflicts and is refused.
+    #[test]
+    fn router_role_emulates_f32_and_refuses_int8_router_conflict() {
+        let f32_w = linear(Act::F32, Weight::F32);
+        let int8 = linear(
+            Act::Int8 {
+                quant: PLAIN,
+                fused: false,
+            },
+            Weight::Int8Codes {
+                min: MinSum::Stored,
+            },
+        );
+        let router_tag = DispatchTag {
+            router_row: true,
+            kernel: "linear_f32r_v4",
+            ..tag(
+                Phase::Prefill,
+                OpRole::Router,
+                "MoeRoute",
+                2,
+                Part::Whole,
+                Some(f32_w),
+                None,
+            )
+        };
+        let moe_router = DispatchTag {
+            router_row: true,
+            kernel: "linear_f32r_v4",
+            ..tag(
+                Phase::Prefill,
+                OpRole::Router,
+                "MoeFfn",
+                3,
+                Part::Router,
+                Some(f32_w),
+                None,
+            )
+        };
+        let moe_experts = tag(
+            Phase::Prefill,
+            OpRole::Linear,
+            "MoeFfn",
+            3,
+            Part::ExpertsGateUp,
+            Some(int8),
+            None,
+        );
+        let r = report(&[router_tag, moe_router, moe_experts]);
+        assert!(!r.prefill.mixed(), "{r}");
+        let e = Emulation::from_report(&r).unwrap();
+        assert_eq!(
+            e.linear(Phase::Prefill, 7, 2, Part::Whole),
+            Some(LinearEmu::F32)
+        );
+        assert_eq!(
+            e.linear(Phase::Prefill, 7, 3, Part::Router),
+            Some(LinearEmu::F32)
+        );
+        assert_eq!(
+            e.linear(Phase::Prefill, 7, 3, Part::ExpertsGateUp)
+                .unwrap()
+                .act,
+            ActEmu::Int8(PLAIN)
+        );
+
+        let bad_router = tag(
+            Phase::Prefill,
+            OpRole::Router,
+            "MoeFfn",
+            3,
+            Part::Router,
+            Some(int8),
+            None,
+        );
+        let r_bad = report(&[bad_router, moe_experts]);
+        assert!(matches!(
+            Emulation::from_report(&r_bad),
+            Err(Refusal::Conflicted(c)) if c == [(Phase::Prefill, 7, 3, Part::Router)]
+        ));
     }
 }

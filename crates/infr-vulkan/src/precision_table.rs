@@ -1,7 +1,9 @@
 //! The kernel-to-precision table, a second and independent statement of what each built kernel
 //! computes in (plan 23, S5). Production keeps declaring at the dispatch site
-//! ([`crate::recorder::Recorder::math`], [`crate::recorder::Recorder::rounds`]) and never reads
-//! this module: it exists so a test can hold the two against each other.
+//! ([`crate::recorder::Recorder::math`], [`crate::recorder::Recorder::rounds`]); when precision
+//! recording is enabled (`VulkanBackend::record_precision`), [`crate::precision::PrecisionLog`]
+//! consults [`is_f32_router_kernel`] for the plan 23 S5i router exemption, and the tests hold
+//! the dispatch declarations against the table.
 //!
 //! A [`Row`] is a family of build output stems (the names `build.rs` writes as `<stem>.spv`, which
 //! are also what [`crate::VulkanBackend::built_kernel_names`] and a dispatch tag's kernel name
@@ -20,8 +22,8 @@
 //! here catches a wrong unit on such a kernel; [`every_rows_compute_unit_is_the_scans`] does.
 
 use crate::precision::{
-    attn_f32, attn_flash, int8, ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_SPLIT_F16, F32_LINEAR, FP8,
-    INT8_FUSED, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE,
+    attn_f32, attn_flash, int8, ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_SPLIT_F16, F32_LINEAR,
+    F32_WEIGHT_LINEAR, FP8, INT8_FUSED, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE,
 };
 use infr_core::precision::{Acc, Act, KvRead, Precision, Weight};
 
@@ -88,6 +90,11 @@ pub(crate) struct Row {
     pub allowed: &'static [Precision],
     /// The narrow types these kernels write.
     pub narrow: &'static [Store],
+    /// Whether this row marks a router kernel family (plan 23 S5i): a router dispatch using a
+    /// stem of this row is exempt from [`infr_core::precision::PhaseMath::mixed`] only when this
+    /// is `true`, the row allows only f32 activations with f32 weights, and the dispatch's
+    /// [`infr_core::precision::OpRole`] is [`infr_core::precision::OpRole::Router`].
+    pub router: bool,
     /// The harness case that holds these kernels near their emulation.
     pub case: Option<&'static str>,
     /// Why there is no case: a gap names its sub-slice or backlog entry.
@@ -99,7 +106,14 @@ impl Row {
         self.stems.iter().any(|s| s.matches(stem))
     }
 
+    /// `true` when this row marks a router kernel and allows strictly f32 activations with f32
+    /// weights (`Precision::is_f32_linear`).
+    pub(crate) fn is_f32_router(&self) -> bool {
+        self.router && !self.allowed.is_empty() && self.allowed.iter().all(|p| p.is_f32_linear())
+    }
+
     /// The row as a failure message names it: its position and first matcher.
+    #[cfg(test)]
     fn name(&self, index: usize) -> String {
         match self.stems.first() {
             Some(first) => format!("row {index} ({first:?}, ..)"),
@@ -160,6 +174,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[ATTN_SPLIT_F16],
         narrow: &[Store::F16],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the three-pass attention (f16 scores, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
     },
@@ -171,6 +186,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[ATTN_SPLIT_F16],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the three-pass attention (f16 scores, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
     },
@@ -181,6 +197,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the three-pass attention's softmax and its f16 P store (B-S5F-LEFT)"),
     },
@@ -191,6 +208,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("attn_decode"),
         reason: None,
     },
@@ -201,6 +219,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("attn_flash"),
         reason: None,
     },
@@ -213,6 +232,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the replay combine (_live), the three-pass attention's P·V reduce and the attention temperature scale (B-S5F-LEFT)"),
     },
@@ -223,6 +243,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: None,
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the replay prologue, which only computes the live chunk grid (B-S5F-LEFT)"),
     },
@@ -234,6 +255,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: FLASH_INLINE,
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: dequant-in-flash over Q4/Q5 block caches (B-S5F-LEFT)"),
     },
@@ -245,6 +267,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[ATTN_FLASH],
         narrow: &[],
+        router: false,
         case: Some("attn_flash"),
         reason: None,
     },
@@ -266,6 +289,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[ATTN_FLASH],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the other flash builds (bm16/bm32 tiles, the GQA fold, the fused, register-O, subgroup-row, cm2, staged and BDA builds) (B-S5F-LEFT)"),
     },
@@ -276,6 +300,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: ATTN_INLINE,
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the inline-decode builds over Q4/Q5 block caches (B-S5F-LEFT)"),
     },
@@ -287,6 +312,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32],
         narrow: &[],
+        router: false,
         case: Some("attn_decode"),
         reason: None,
     },
@@ -298,6 +324,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32],
         narrow: &[],
+        router: false,
         case: Some("attn_nc_fa"),
         reason: None,
     },
@@ -326,6 +353,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, rows-batched, head-dim-general, sinks, bias and compressed-segment builds, attn_decode, the dsplit and ktile probes, and the other attn_nc_fa builds (B-S5F-LEFT)"),
     },
@@ -337,6 +365,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32_Q],
         narrow: &[],
+        router: false,
         case: Some("attn_mla"),
         reason: None,
     },
@@ -347,6 +376,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32_Q],
         narrow: &[],
+        router: false,
         case: Some("attn_online"),
         reason: None,
     },
@@ -359,6 +389,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32_Q],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the YaRN frequency-factor (_ff) and key-bias (_bias) latent attention builds (B-S5F-LEFT)"),
     },
@@ -369,6 +400,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet (B-S5F-LEFT); lightning_indexer is declared neutral at its dispatch although it computes dot-product scores; whether it carries a Precision is open"),
     },
@@ -379,6 +411,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the compressed-segment pooling (B-S5F-LEFT)"),
     },
@@ -389,6 +422,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the KV dequantize prepasses into f16 (B-S5F-LEFT)"),
     },
@@ -401,6 +435,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Int8],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the KV quantizers (B-S5F-LEFT)"),
     },
@@ -411,6 +446,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the f16 KV and activation stores (B-S5F-LEFT)"),
     },
@@ -421,6 +457,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Bf16],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the bf16 KV store (B-S5F-LEFT)"),
     },
@@ -431,6 +468,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: None,
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the f32 KV store, a copy (B-S5F-LEFT)"),
     },
@@ -441,6 +479,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
         narrow: &[],
+        router: false,
         case: Some("float_gemm_coopmat"),
         reason: None,
     },
@@ -451,6 +490,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d", "no S5d case reaches it"),
     },
@@ -462,6 +502,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d", "no recorder dispatch declares these two; the descriptor is read from the shader"),
     },
@@ -498,6 +539,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_STAGED,
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d"),
     },
@@ -508,6 +550,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: BF16_OPERAND,
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d"),
     },
@@ -516,6 +559,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
         narrow: &[],
+        router: false,
         case: Some("float_gemm_coopmat"),
         reason: None,
     },
@@ -524,6 +568,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_STAGED,
         narrow: &[],
+        router: false,
         case: Some("float_gemm_coopmat"),
         reason: None,
     },
@@ -544,16 +589,30 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_STAGED,
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d"),
     },
     Row {
         stems: &[
-            Stem::Prefix("native_gemm_fma_"),
+            Stem::Exact("native_gemm_fma_f32"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_WEIGHT_LINEAR],
+        narrow: &[],
+        router: false,
+        case: Some("float_gemm_fma"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("native_gemm_fma_f16"),
+            Stem::Exact("native_gemm_fma_bf16"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],
         narrow: &[],
+        router: false,
         case: Some("float_gemm_fma"),
         reason: None,
     },
@@ -564,6 +623,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d", "the fp32 K-quant GEMM is over a quantized weight, not a float one; its mirrors in nc_gemm_parity.rs, kq_fma_gemv.rs and adapter.rs (KQ_FMA_BOUND) remain"),
     },
@@ -572,8 +632,9 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Prefix("matmul_"),
         ],
         unit: Some(ComputeUnit::Fma),
-        allowed: &[F32_LINEAR],
+        allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d", "dispatched by Backend::matmul_f32, outside the recorder, so no dispatch tag declares it; the descriptor is read from the shader"),
     },
@@ -584,6 +645,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: None,
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d"),
     },
@@ -595,6 +657,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::CoopVec),
         allowed: F16_EXACT,
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d"),
     },
@@ -606,16 +669,39 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Bf16Dot),
         allowed: BF16_OPERAND,
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d", "the unit is read from the shader source (a bf16vec dot), not from a scan"),
     },
     Row {
         stems: &[
-            Stem::Exact("linear_f16"),
             Stem::Exact("linear_f32r_mrow4_v4"),
             Stem::Exact("linear_f32r_mrow8_v4"),
             Stem::Exact("linear_f32r_v4"),
             Stem::Exact("linear_f32_mo"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_WEIGHT_LINEAR],
+        narrow: &[],
+        router: true,
+        case: Some("float_gemv"),
+        reason: None,
+    },
+    Row {
+        stems: &[
+            Stem::Exact("linear_f32r"),
+            Stem::Exact("linear_f32r_mrow8"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[F32_WEIGHT_LINEAR],
+        narrow: &[],
+        router: true,
+        case: None,
+        reason: pending!("S5d", "the non-vec4 f32 GEMV builds (unaligned or non-multiple-of-4 in_f, or INFR_NO_F32_V4), no S5d case reaches them"),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("linear_f16"),
             Stem::Exact("linear_bf16"),
             Stem::Exact("native_bf16"),
             Stem::Exact("native_mrow_bf16"),
@@ -623,14 +709,13 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],
         narrow: &[],
+        router: false,
         case: Some("float_gemv"),
         reason: None,
     },
     Row {
         stems: &[
             Stem::Exact("linear_f16_noext"),
-            Stem::Exact("linear_f32r"),
-            Stem::Exact("linear_f32r_mrow8"),
             Stem::Exact("linear_res"),
             Stem::Prefix("native_bf16_sgrot"),
             Stem::Prefix("native_gemv_"),
@@ -709,6 +794,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d", "the dequantizing GEMVs over quantized weights, and the float GEMV variants no S5d case reaches (a tuning knob or a device capability selects them), have no case"),
     },
@@ -717,8 +803,9 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Prefix("e2b_"),
         ],
         unit: Some(ComputeUnit::Fma),
-        allowed: &[F32_LINEAR],
+        allowed: &[F32_WEIGHT_LINEAR],
         narrow: &[],
+        router: false,
         case: None,
         reason: pending!("S5d"),
     },
@@ -730,6 +817,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
+        router: false,
         case: Some("int8_dp4a"),
         reason: None,
     },
@@ -742,6 +830,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE)],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: Q5_K and the two-code (_lo) builds (B-S5E-LEFT)"),
     },
@@ -757,6 +846,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE)],
         narrow: &[],
+        router: false,
         case: Some("int8_mmq"),
         reason: None,
     },
@@ -769,6 +859,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
+        router: false,
         case: Some("int8_mmq"),
         reason: None,
     },
@@ -795,6 +886,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[int8(Q8_PLAIN), int8(Q8_TWO_CODE)],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the other formats, the paged expert (_xpg) builds and the two-code (_lo), wide and bound-weight builds (B-S5E-LEFT, B-S5H-LEFT); the allowed set is the union over the family: the two-code (_lo) builds are not split out yet"),
     },
@@ -816,6 +908,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
+        router: false,
         case: Some("moe_mmq"),
         reason: None,
     },
@@ -833,6 +926,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[int8(Q8_OUTLIER)],
         narrow: &[],
+        router: false,
         case: Some("moe_mmq"),
         reason: None,
     },
@@ -843,6 +937,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Int8Coopmat),
         allowed: &[int8(Q8_ROW)],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the whole-row activation scale build of the Q8_0 int8 coopmat GEMM; covering it takes a case through the row-scale quantizer (B-S5E-LEFT)"),
     },
@@ -860,6 +955,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Int8Coopmat),
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
+        router: false,
         case: Some("int8_i8cm"),
         reason: None,
     },
@@ -886,6 +982,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Int8Coopmat),
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the other formats, the RDNA4 (_gfx12) builds and the Q8_0 measurement kernel (B-S5E-LEFT)"),
     },
@@ -903,6 +1000,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[INT8_FUSED],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the residual-add (_res) and fused-quantizer (_fuseq) GEMV builds; covering them takes the residual add and the fused quantizer's rounding in the reference (B-S5E-LEFT)"),
     },
@@ -928,6 +1026,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
+        router: false,
         case: Some("int8_mmv"),
         reason: None,
     },
@@ -966,6 +1065,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Dp4a),
         allowed: &[int8(Q8_PLAIN)],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the other formats, the 16-row, residual and non-packed Q4_K builds, the expert GEMVs, and the mmv_mw and native_mmv kernels (B-S5E-LEFT)"),
     },
@@ -976,6 +1076,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fp8Coopmat),
         allowed: &[FP8],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the fp8 (E4M3) coopmat GEMM, opt-in on RDNA4; covering it takes an fp8 emulation and an RDNA4 device (B-S5E-LEFT)"),
     },
@@ -989,6 +1090,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Int8, Store::F16],
+        router: false,
         case: Some("moe_quant"),
         reason: None,
     },
@@ -1000,6 +1102,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Int8, Store::F16],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the two-code and row-scale int8 activation quantizers; their own tests (quant_q8_*) hold them to the host (B-S5E-LEFT)"),
     },
@@ -1011,6 +1114,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::Fp8],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the fp8 row quantizer and the Q8_0-to-E4M3 weight repack of the fp8 coopmat GEMM; covering them takes an fp8 emulation and an RDNA4 device (B-S5E-LEFT)"),
     },
@@ -1021,6 +1125,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
+        router: false,
         case: Some("norm"),
         reason: None,
     },
@@ -1036,6 +1141,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("norm"),
         reason: None,
     },
@@ -1050,6 +1156,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("activation"),
         reason: None,
     },
@@ -1060,6 +1167,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("softcap"),
         reason: None,
     },
@@ -1071,6 +1179,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("softmax"),
         reason: None,
     },
@@ -1084,6 +1193,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("plumbing"),
         reason: None,
     },
@@ -1096,6 +1206,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the scaled adds and the head gate (B-S5G-LEFT, B-S5H-LEFT)"),
     },
@@ -1107,6 +1218,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("hadamard"),
         reason: None,
     },
@@ -1117,6 +1229,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("exl3_reduce_had"),
         reason: None,
     },
@@ -1127,6 +1240,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the fused per-head norm and rope, whose parts the norm and rope cases hold (B-S5G-LEFT)"),
     },
@@ -1138,6 +1252,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
+        router: false,
         case: Some("rope"),
         reason: None,
     },
@@ -1150,6 +1265,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the record-once and device-address builds of the f16 rope, the same rotation as rope_f16 (B-S5G-LEFT)"),
     },
@@ -1163,6 +1279,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("rope"),
         reason: None,
     },
@@ -1173,6 +1290,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("a test-only kernel that drives rope_angle.glsl for ops::tests::rope_angle_matches_f64, which holds its sine and cosine to f64 and its divide bit for bit"),
     },
@@ -1184,6 +1302,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("argmax"),
         reason: None,
     },
@@ -1195,6 +1314,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("plumbing"),
         reason: None,
     },
@@ -1225,6 +1345,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: argmax with its softmax probability, the samplers and top-k mask, DiffusionGemma's sampler, and the quantized embedding gathers (B-S5G-LEFT)"),
     },
@@ -1235,6 +1356,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: None,
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("plumbing"),
         reason: None,
     },
@@ -1247,6 +1369,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: None,
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: integer and row gathers and the decode replay's id log and parameter advance, which move data without rounding it (B-S5G-LEFT)"),
     },
@@ -1257,6 +1380,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the hyper-connection mixes, which multiply streams but declare no Precision at their dispatch (B-S5G-LEFT)"),
     },
@@ -1267,6 +1391,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("moe_router"),
         reason: None,
     },
@@ -1280,6 +1405,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("moe_accumulate"),
         reason: None,
     },
@@ -1293,6 +1419,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the batched arm's bucket sort, the expert-parallel band remap, diffusion-gemma's expert sampler and the shared expert's gated add (B-S5H-LEFT)"),
     },
@@ -1303,6 +1430,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
+        router: false,
         case: Some("exl3_dequant"),
         reason: None,
     },
@@ -1313,6 +1441,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Fma),
         allowed: &[F32_LINEAR],
         narrow: &[],
+        router: false,
         case: Some("exl3_mmv"),
         reason: None,
     },
@@ -1323,6 +1452,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the chunked DeltaNet's preparation, which multiplies on cooperative matrices but declares no Precision at its dispatch, so the allowed set stays empty (B-S5H-LEFT, B-PRECISION-UNDECLARED)"),
     },
@@ -1334,6 +1464,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("conv"),
         reason: None,
     },
@@ -1344,6 +1475,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: Some("deltanet"),
         reason: None,
     },
@@ -1359,6 +1491,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("no per-kernel case yet: the chunked and sequence-split DeltaNet kernels and the strided build (B-S5H-LEFT)"),
     },
@@ -1369,6 +1502,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: Some(ComputeUnit::Int8Coopmat),
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("a diagnostic probe, not dispatched by a model run; no per-kernel case planned"),
     },
@@ -1380,6 +1514,7 @@ pub(crate) static TABLE: &[Row] = &[
         unit: None,
         allowed: &[],
         narrow: &[],
+        router: false,
         case: None,
         reason: Some("a diagnostic probe, not dispatched by a model run; no per-kernel case planned"),
     },
@@ -1388,11 +1523,13 @@ pub(crate) static TABLE: &[Row] = &[
 // Every output stem `build.rs` was asked to write, from its `builds` list (the file it generates
 // beside `shader_fingerprint.rs`), so a stale `.spv` left in `OUT_DIR` by a removed kernel
 // cannot stand in for one.
+#[cfg(test)]
 include!(concat!(env!("OUT_DIR"), "/built_stems.rs"));
 // `BUILT_ARGS`, from the same file, lists each stem with the `glslc` arguments it is built with.
 
 /// Every way `table` fails to describe `stems`, each as one message that lists what is wrong.
 /// Empty when the table is complete and consistent.
+#[cfg(test)]
 fn check(table: &[Row], stems: &[&str]) -> Vec<String> {
     let mut problems = Vec::new();
     if stems.is_empty() {
@@ -1475,6 +1612,7 @@ fn check(table: &[Row], stems: &[&str]) -> Vec<String> {
 
 /// Whether `unit` is one of the matrix or dot-product units, whose dispatches must declare the
 /// precision they ran in.
+#[cfg(test)]
 fn is_matrix_unit(unit: ComputeUnit) -> bool {
     !matches!(unit, ComputeUnit::Fma | ComputeUnit::Scalar)
 }
@@ -1484,6 +1622,7 @@ fn is_matrix_unit(unit: ComputeUnit) -> bool {
 /// activation would be rounded to f16 on its way in, which an `Act::F32` descriptor denies), an
 /// integer unit takes int8 activations, and plain multiply-adds run f32 arithmetic. A kernel with
 /// no unit or only [`ComputeUnit::Scalar`] arithmetic declares nothing.
+#[cfg(test)]
 fn unit_admits(unit: Option<ComputeUnit>, prec: &Precision) -> Result<(), String> {
     use infr_core::precision::Math;
     let math = prec.math();
@@ -1504,10 +1643,28 @@ fn unit_admits(unit: Option<ComputeUnit>, prec: &Precision) -> Result<(), String
     }
 }
 
-/// Every row whose allowed descriptors its own compute unit cannot run.
+/// Every row whose allowed descriptors its own compute unit cannot run, or whose `router` mark
+/// violates plan 23 S5i (a router-marked row must allow only f32 activations with f32 weights).
+#[cfg(test)]
 fn rule_violations(table: &[Row]) -> Vec<String> {
     let mut out = Vec::new();
     for (i, row) in table.iter().enumerate() {
+        if row.router {
+            if row.allowed.is_empty() {
+                out.push(format!(
+                    "{}: marked router but allows no precision (must allow only f32 activations with f32 weights)",
+                    row.name(i)
+                ));
+            }
+            for p in row.allowed {
+                if !p.is_f32_linear() {
+                    out.push(format!(
+                        "{}: marked router but allows {p:?} (must allow only f32 activations with f32 weights)",
+                        row.name(i)
+                    ));
+                }
+            }
+        }
         for p in row.allowed {
             if let Err(why) = unit_admits(row.unit, p) {
                 out.push(format!("{}: {why}", row.name(i)));
@@ -1527,12 +1684,29 @@ pub(crate) fn row_of<'a>(table: &'a [Row], kernel: &str) -> Result<&'a Row, Stri
     }
 }
 
-/// `tag` against `table`: its kernel's row must list the descriptor the dispatch declared, and the
-/// row's compute unit must be able to run it. A tag that carries no descriptor passes only on a
-/// kernel with no matrix unit: it declared no matrix or attention arithmetic, and says what it
-/// rounded instead.
+/// Whether `kernel`'s row in [`TABLE`] marks it a router row whose allowed descriptors are
+/// strictly f32 activations with f32 weights (plan 23 S5i, conditions 1 and 2).
+pub(crate) fn is_f32_router_kernel(kernel: &str) -> bool {
+    row_of(TABLE, kernel).is_ok_and(Row::is_f32_router)
+}
+
+/// `tag` against `table`: its kernel's row must list the descriptor the dispatch declared, the
+/// row's compute unit must be able to run it, its `router_row` flag must match the row, and a
+/// router op or router row must not declare non-f32 arithmetic. A tag that carries no descriptor
+/// passes only on a kernel with no matrix unit: it declared no matrix or attention arithmetic, and
+/// says what it rounded instead.
+#[cfg(test)]
 fn check_tag_in(table: &[Row], tag: &infr_core::precision::DispatchTag) -> Result<(), String> {
+    use infr_core::precision::{Math, OpRole};
     let row = row_of(table, tag.kernel)?;
+    if tag.router_row != row.is_f32_router() {
+        return Err(format!(
+            "`{}` tagged router_row={}, but its table row has is_f32_router={}",
+            tag.kernel,
+            tag.router_row,
+            row.is_f32_router()
+        ));
+    }
     let Some(prec) = tag.prec else {
         return match row.unit {
             Some(unit) if is_matrix_unit(unit) => Err(format!(
@@ -1542,6 +1716,18 @@ fn check_tag_in(table: &[Row], tag: &infr_core::precision::DispatchTag) -> Resul
             _ => Ok(()),
         };
     };
+    if tag.role == OpRole::Router && prec.math() != Math::F32 {
+        return Err(format!(
+            "`{}` ran as router with non-f32 precision {prec:?}",
+            tag.kernel
+        ));
+    }
+    if row.router && !prec.is_f32_linear() {
+        return Err(format!(
+            "`{}` is a router row but declared {prec:?} (must be f32 activations with f32 weights)",
+            tag.kernel
+        ));
+    }
     if !row.allowed.contains(&prec) {
         return Err(format!(
             "`{}` declared {prec:?}, which its row does not allow",
@@ -1553,12 +1739,14 @@ fn check_tag_in(table: &[Row], tag: &infr_core::precision::DispatchTag) -> Resul
 
 /// [`check_tag_in`] over [`TABLE`]; the per-op GPU harness (S5d) holds every tag a run recorded
 /// to it.
+#[cfg(test)]
 pub(crate) fn check_tag(tag: &infr_core::precision::DispatchTag) -> Result<(), String> {
     check_tag_in(TABLE, tag)
 }
 
 /// What the scan finds in a kernel of `unit`: the scan names the units it can tell apart, and
 /// finds none in a kernel of [`ComputeUnit::Fma`], [`ComputeUnit::Scalar`] or no unit.
+#[cfg(test)]
 fn scan_of(unit: Option<ComputeUnit>) -> Vec<ComputeUnit> {
     match unit {
         None | Some(ComputeUnit::Fma | ComputeUnit::Scalar) => Vec::new(),
@@ -1570,6 +1758,7 @@ fn scan_of(unit: Option<ComputeUnit>) -> Vec<ComputeUnit> {
 /// of an f16 or bf16 element type its row's descriptors do not match. The scan has the element
 /// type of `coopmat<T, ...>` only: a [`ComputeUnit::CoopVec`] or [`ComputeUnit::Bf16Dot`] row is
 /// held to its unit, not to an operand type.
+#[cfg(test)]
 fn scan_disagreements(table: &[Row], scans: &[(&str, crate::shader_scan::Scan)]) -> Vec<String> {
     use infr_core::precision::Math;
     let mut out = Vec::new();
@@ -1617,6 +1806,7 @@ mod tests {
             unit: None,
             allowed: &[],
             narrow: &[],
+            router: false,
             case: None,
             reason: Some("a reason"),
         }
@@ -1797,6 +1987,7 @@ mod tests {
             rounds: None,
             kv: None,
             kernel,
+            router_row: false,
         }
     }
 
@@ -1955,5 +2146,145 @@ mod tests {
         for unit in [None, Some(ComputeUnit::Scalar), Some(ComputeUnit::Fma)] {
             assert!(check_tag_in(&one_row(unit, &[]), &tagged("k", None)).is_ok());
         }
+    }
+
+    /// Plan 23 S5i: the real table marks strictly the f32-weight router GEMV builds (`linear_f32*`)
+    /// as router rows, every router row allows only `F32_WEIGHT_LINEAR`, and non-router rows
+    /// (`linear_f16`, `native_gemm_fma_f32`, `native_q4k`, `native_mmv_mrow_q4k`) are not marked.
+    #[test]
+    fn every_router_row_allows_only_f32_weights_and_activations() {
+        let router_stems = [
+            "linear_f32_mo",
+            "linear_f32r",
+            "linear_f32r_mrow4_v4",
+            "linear_f32r_mrow8",
+            "linear_f32r_mrow8_v4",
+            "linear_f32r_v4",
+        ];
+        for stem in router_stems {
+            assert!(
+                is_f32_router_kernel(stem),
+                "{stem} should be a router kernel"
+            );
+            let row = row_of(TABLE, stem).unwrap();
+            assert!(row.router, "{stem}");
+            assert_eq!(row.allowed, &[F32_WEIGHT_LINEAR], "{stem}");
+        }
+        let mut built_router_stems: Vec<&str> = BUILT_STEMS
+            .iter()
+            .copied()
+            .filter(|stem| is_f32_router_kernel(stem))
+            .collect();
+        built_router_stems.sort_unstable();
+        assert_eq!(
+            built_router_stems, router_stems,
+            "unexpected built stems marked router in TABLE"
+        );
+        for stem in [
+            "linear_f16",
+            "linear_bf16",
+            "native_q4k",
+            "native_q8_0",
+            "native_gemm_fma_f32",
+            "native_gemm_mmq_q4k_xp",
+            "native_mmv_mrow_q4k",
+            "gemm_proj",
+        ] {
+            assert!(
+                !is_f32_router_kernel(stem),
+                "{stem} must not be marked a router kernel"
+            );
+        }
+        for row in TABLE.iter().filter(|r| r.router) {
+            assert!(row.is_f32_router(), "{row:?}");
+        }
+    }
+
+    /// Plan 23 S5i: a row marked `router: true` that allows int8, f16, widened weights, or no
+    /// precision at all is rejected by `rule_violations`.
+    #[test]
+    fn a_router_row_allowing_non_f32_or_widened_weight_is_a_violation() {
+        const INT8_ONLY: &[Precision] = &[int8(Q8_PLAIN)];
+        const F16_ONLY: &[Precision] = &[F16_TILE];
+        const WIDENED_ONLY: &[Precision] = &[F32_LINEAR];
+        const MIXED: &[Precision] = &[F32_WEIGHT_LINEAR, int8(Q8_PLAIN)];
+        let router_row = |unit, allowed| {
+            vec![Row {
+                unit,
+                allowed,
+                router: true,
+                ..row(&[Stem::Exact("k")])
+            }]
+        };
+        assert!(
+            rule_violations(&router_row(Some(ComputeUnit::Fma), &[F32_WEIGHT_LINEAR])).is_empty()
+        );
+        for (label, unit, allowed) in [
+            ("int8", Some(ComputeUnit::Dp4a), INT8_ONLY),
+            ("f16 coopmat", Some(ComputeUnit::Coopmat), F16_ONLY),
+            ("widened weight", Some(ComputeUnit::Fma), WIDENED_ONLY),
+            ("mixed f32 and int8", Some(ComputeUnit::Fma), MIXED),
+            ("empty allowed", Some(ComputeUnit::Fma), &[][..]),
+        ] {
+            let problems = rule_violations(&router_row(unit, allowed));
+            assert!(
+                problems.iter().any(|p| p.contains("marked router")),
+                "{label}: {problems:?}"
+            );
+        }
+    }
+
+    /// Plan 23 S5i: `check_tag` accepts an f32 router on `linear_f32r_v4` (exempt) and a dense f32
+    /// Linear on `linear_f32r_v4` (not exempt), and rejects a router declared int8 (on either a
+    /// router kernel or an int8 kernel) and a mismatched `router_row` flag.
+    #[test]
+    fn check_tag_enforces_router_precision_and_flag() {
+        use infr_core::precision::{DispatchTag, OpRole, Part, Phase};
+        let mk = |role, kernel, prec, router_row| DispatchTag {
+            phase: Phase::Prefill,
+            role,
+            op: if role == OpRole::Router {
+                "MoeRoute"
+            } else {
+                "Linear"
+            },
+            graph: 0,
+            index: 0,
+            part: Part::Whole,
+            prec: Some(prec),
+            rounds: None,
+            kv: None,
+            kernel,
+            router_row,
+        };
+        // Valid f32 router: passes check_tag and is exempt.
+        let router_f32 = mk(OpRole::Router, "linear_f32r_v4", F32_WEIGHT_LINEAR, true);
+        assert!(check_tag(&router_f32).is_ok());
+        assert!(router_f32.is_router_exempt());
+        // Valid dense f32 Linear on the same kernel: passes check_tag and is NOT exempt.
+        let dense_f32 = mk(OpRole::Linear, "linear_f32r_v4", F32_WEIGHT_LINEAR, true);
+        assert!(check_tag(&dense_f32).is_ok());
+        assert!(!dense_f32.is_router_exempt());
+        // Router declared int8 on a router kernel: fails check_tag.
+        let router_int8_on_f32 = mk(OpRole::Router, "linear_f32r_v4", int8(Q8_PLAIN), true);
+        assert!(check_tag(&router_int8_on_f32).is_err());
+        // Router declared int8 on an int8 kernel: fails check_tag.
+        let router_int8_on_dp4a = mk(
+            OpRole::Router,
+            "native_mmv_mrow_q4_0",
+            int8(Q8_PLAIN),
+            false,
+        );
+        let err = check_tag(&router_int8_on_dp4a).unwrap_err();
+        assert!(err.contains("ran as router with non-f32"), "{err}");
+        // Forged `router_row: true` on a non-router kernel: fails check_tag.
+        let forged = mk(
+            OpRole::Router,
+            "native_gemm_fma_f32",
+            F32_WEIGHT_LINEAR,
+            true,
+        );
+        let err = check_tag(&forged).unwrap_err();
+        assert!(err.contains("router_row=true"), "{err}");
     }
 }

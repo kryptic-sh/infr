@@ -13062,4 +13062,253 @@ mod tests {
             .to_string();
         assert!(err.contains("source buffer"), "{err}");
     }
+
+    /// Plan 23 S5i: real MoE graph emission across architectures (`qwen3moe`, `ernie4_5-moe`,
+    /// `llama4`) emits `Op::MoeFfn` and (under a `RouteTap`) `Op::MoeRoute` for every routed
+    /// layer's `ffn_gate_inp.weight`, classifies `Op::MoeRoute` as `OpRole::Router` and
+    /// `Op::MoeFfn` as `OpRole::Linear`, and never emits a bare `Op::Linear` over any router
+    /// weight tensor.
+    #[test]
+    fn moe_graph_emission_classifies_router_ops_across_architectures() {
+        use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
+        use infr_core::graph::{Graph, Op};
+        use infr_core::precision::{classify, OpRole};
+        use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
+
+        struct SpyCpu {
+            inner: infr_cpu::CpuBackend,
+            graphs: std::sync::Mutex<Vec<Graph>>,
+        }
+        impl Backend for SpyCpu {
+            fn name(&self) -> &str {
+                self.inner.name()
+            }
+            fn capabilities(&self) -> Capabilities {
+                self.inner.capabilities()
+            }
+            fn alloc(
+                &self,
+                bytes: usize,
+                usage: BufferUsage,
+            ) -> infr_core::Result<Box<dyn Buffer>> {
+                self.inner.alloc(bytes, usage)
+            }
+            fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
+                self.inner.upload(dst, src)
+            }
+            fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> infr_core::Result<()> {
+                self.inner.download(src, dst)
+            }
+            fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn Plan>> {
+                self.graphs.lock().unwrap().push(graph.clone());
+                self.inner.compile(graph)
+            }
+            fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
+                self.inner.execute(plan, bindings)
+            }
+            fn sync(&self) -> infr_core::Result<()> {
+                self.inner.sync()
+            }
+        }
+
+        const NE: usize = 64;
+        const NFF: usize = 64;
+        const N_HEAD: usize = 2;
+        const N_KV: usize = 2;
+        const HD: usize = NE / N_HEAD;
+        const VOCAB: usize = 32;
+        const N_EXP: usize = 4;
+        const N_USED: usize = 2;
+
+        for (arch, has_qknorm, has_bias, has_shexp) in [
+            ("qwen3moe", true, false, false),
+            ("ernie4_5-moe", false, true, true),
+            ("llama4", false, false, true),
+        ] {
+            let k = |key: &str| format!("{arch}.{key}");
+            let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+            let mut meta = vec![
+                (
+                    "general.architecture".to_string(),
+                    Meta::Str(arch.to_string()),
+                ),
+                u("block_count", 1),
+                u("context_length", 128),
+                u("embedding_length", NE),
+                u("feed_forward_length", NFF),
+                u("attention.head_count", N_HEAD),
+                u("attention.head_count_kv", N_KV),
+                u("rope.dimension_count", HD),
+                (k("rope.freq_base"), Meta::F32(1.0e4)),
+                (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-5)),
+                u("expert_count", N_EXP),
+                u("expert_used_count", N_USED),
+                u("expert_feed_forward_length", NFF),
+            ];
+            if has_shexp {
+                meta.push(u("expert_shared_feed_forward_length", NFF));
+            }
+            if arch == "ernie4_5-moe" {
+                meta.push(u("leading_dense_block_count", 0));
+                meta.push(u("interleave_moe_layer_step", 1));
+            } else if arch == "llama4" {
+                meta.push(u("interleave_moe_layer_step", 1));
+            }
+            let mut tensors = vec![
+                TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(0.5)),
+                TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new("output.weight", vec![NE, VOCAB], Fill::Rand(0.5)),
+                TensorSpec::new("blk.0.attn_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new("blk.0.ffn_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new(
+                    "blk.0.attn_q.weight",
+                    vec![NE, N_HEAD * HD],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new("blk.0.attn_k.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                TensorSpec::new("blk.0.attn_v.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                TensorSpec::new(
+                    "blk.0.attn_output.weight",
+                    vec![N_HEAD * HD, NE],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new(
+                    "blk.0.ffn_gate_inp.weight",
+                    vec![NE, N_EXP],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new(
+                    "blk.0.ffn_gate_exps.weight",
+                    vec![NE, NFF, N_EXP],
+                    Fill::Rand(0.2),
+                ),
+                TensorSpec::new(
+                    "blk.0.ffn_up_exps.weight",
+                    vec![NE, NFF, N_EXP],
+                    Fill::Rand(0.2),
+                ),
+                TensorSpec::new(
+                    "blk.0.ffn_down_exps.weight",
+                    vec![NFF, NE, N_EXP],
+                    Fill::Rand(0.2),
+                ),
+            ];
+            if has_qknorm {
+                tensors.push(TensorSpec::new(
+                    "blk.0.attn_q_norm.weight",
+                    vec![HD],
+                    Fill::Gain,
+                ));
+                tensors.push(TensorSpec::new(
+                    "blk.0.attn_k_norm.weight",
+                    vec![HD],
+                    Fill::Gain,
+                ));
+            }
+            if has_bias {
+                tensors.push(TensorSpec::new(
+                    "blk.0.exp_probs_b.bias",
+                    vec![N_EXP],
+                    Fill::Rand(0.1),
+                ));
+            }
+            if has_shexp {
+                tensors.push(TensorSpec::new(
+                    "blk.0.ffn_gate_shexp.weight",
+                    vec![NE, NFF],
+                    Fill::Rand(0.2),
+                ));
+                tensors.push(TensorSpec::new(
+                    "blk.0.ffn_up_shexp.weight",
+                    vec![NE, NFF],
+                    Fill::Rand(0.2),
+                ));
+                tensors.push(TensorSpec::new(
+                    "blk.0.ffn_down_shexp.weight",
+                    vec![NFF, NE],
+                    Fill::Rand(0.2),
+                ));
+            }
+
+            let model = SyntheticModel { meta, tensors };
+            let (g, cfg) = open_synthetic(&format!("moe-router-role-{arch}"), &model);
+            let spy = SpyCpu {
+                inner: infr_cpu::CpuBackend::new(),
+                graphs: std::sync::Mutex::new(Vec::new()),
+            };
+            let ec = EngineConfig::default();
+            let embd = std::sync::OnceLock::new();
+            let mut state = None;
+            let mut tap = crate::seam::routing::RouteTap {
+                forced: None,
+                scores: false,
+                taken: Vec::new(),
+            };
+            super::generate_dense_backend_bound(
+                None,
+                &spy,
+                &crate::seam::cpu_upload_bind(&spy.inner),
+                &g,
+                &cfg,
+                &ec,
+                TokenEmbd::new(&embd, &g),
+                None,
+                &[1, 2],
+                1,
+                |_| {},
+                &mut state,
+                64,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&mut tap),
+            )
+            .unwrap_or_else(|e| panic!("{arch}: {e:#}"));
+
+            let graphs = spy.graphs.lock().unwrap();
+            assert!(!graphs.is_empty(), "{arch}: no graph compiled");
+            let mut saw_route = false;
+            let mut saw_ffn = false;
+            for graph in graphs.iter() {
+                let mut router_weights = Vec::new();
+                for op in &graph.ops {
+                    match op {
+                        Op::MoeRoute { router, .. } => {
+                            saw_route = true;
+                            router_weights.push(*router);
+                            assert_eq!(
+                                classify(graph, op),
+                                Some((OpRole::Router, "MoeRoute", [None, None])),
+                                "{arch}: MoeRoute must classify as OpRole::Router"
+                            );
+                        }
+                        Op::MoeFfn { router, .. } => {
+                            saw_ffn = true;
+                            router_weights.push(*router);
+                            assert_eq!(
+                                classify(graph, op),
+                                Some((OpRole::Linear, "MoeFfn", [None, None])),
+                                "{arch}: MoeFfn must classify as OpRole::Linear"
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                for op in &graph.ops {
+                    if let Op::Linear { weight, .. } = op {
+                        assert!(
+                            !router_weights.contains(weight),
+                            "{arch}: bare Op::Linear must never reference router weight {weight:?}"
+                        );
+                    }
+                }
+            }
+            assert!(saw_route && saw_ffn, "{arch}: expected MoeRoute and MoeFfn");
+        }
+    }
 }

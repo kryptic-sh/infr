@@ -2704,7 +2704,7 @@ impl<'a> Recorder<'a> {
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let per_wg = 256usize >> tpo_log2;
-        self.math(om::F32_LINEAR);
+        self.math(om::F32_WEIGHT_LINEAR);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -2760,7 +2760,7 @@ impl<'a> Recorder<'a> {
         push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
-        self.math(om::F32_LINEAR);
+        self.math(om::F32_WEIGHT_LINEAR);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
@@ -2892,7 +2892,7 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
         push[24..28].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let groups = out_f as u32 * (m as u32).div_ceil(4);
-        self.math(om::F32_LINEAR);
+        self.math(om::F32_WEIGHT_LINEAR);
         self.dispatch_wide(
             k,
             &[Self::vkb(x), Self::vkb(x), Self::vkb(up), Self::vkb(y)],
@@ -4557,7 +4557,11 @@ impl<'a> Recorder<'a> {
         push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
         let groups = nc_gemm_groups(m, n) as u32;
         self.tag_gemm_wide(crate::work::Family::FloatTile, m, k, n);
-        self.math(om::F32_LINEAR);
+        self.math(if dtype == infr_core::DType::F32 {
+            om::F32_WEIGHT_LINEAR
+        } else {
+            om::F32_LINEAR
+        });
         self.dispatch_wide(
             kern,
             &[Self::vkb(a), Self::vkb(a), Self::vkb(c)],

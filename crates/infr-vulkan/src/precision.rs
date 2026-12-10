@@ -208,6 +208,11 @@ fn file(
     kernel: &'static str,
     reads: &[BufKey],
 ) {
+    let role = if op.part == Part::Router {
+        OpRole::Router
+    } else {
+        op.role
+    };
     let open = s.op.as_mut().expect("filed under an open op");
     open.dispatched = true;
     let prec = match mark {
@@ -215,10 +220,10 @@ fn file(
         _ => None,
     };
     open.tagged |= prec.is_some();
-    if mark.is_none() && op.role != OpRole::KvWrite {
+    if mark.is_none() && role != OpRole::KvWrite {
         s.untagged.insert(Untagged {
             phase,
-            role: op.role,
+            role,
             op: op.name,
             kernel: Some(kernel),
         });
@@ -255,10 +260,11 @@ fn file(
         Some(Mark::Rounds(r)) => Some(r),
         _ => None,
     };
+    let router_row = crate::precision_table::is_f32_router_kernel(kernel);
     let mut add = |kv| {
         s.tags.insert(DispatchTag {
             phase,
-            role: op.role,
+            role,
             op: op.name,
             graph: op.graph,
             index: op.index,
@@ -267,6 +273,7 @@ fn file(
             rounds,
             kv,
             kernel,
+            router_row,
         });
     };
     match op.kv {
@@ -326,6 +333,14 @@ pub(crate) const Q8_ROW: Int8Quant = Int8Quant {
 pub(crate) const Q8_FUSED: Int8Quant = Int8Quant {
     scale: ScaleType::F32,
     ..Q8_PLAIN
+};
+
+/// An f32 kernel over native f32 weights (no dequantization or widening): `linear_f32r*`,
+/// `linear_f32_mo`, `native_gemm_fma_f32`, `matmul_f32`, `e2b_gate`.
+pub(crate) const F32_WEIGHT_LINEAR: Precision = Precision::Linear {
+    act: Act::F32,
+    weight: Weight::F32,
+    acc: Acc::F32,
 };
 
 /// An f32 kernel over weights decoded exactly: the dequantizing GEMVs and the fp32 GEMMs.
@@ -733,6 +748,210 @@ mod tests {
             "{r}"
         );
         assert_eq!(r.decode.ops[&(graph_id(&g), 5)].math.len(), 2);
+    }
+
+    /// Plan 23 S5i through `PrecisionLog` + real `precision_table::TABLE` stems:
+    /// - An int8-expert phase (`Op::MoeFfn` experts + `Op::MoeRoute` / `Part::Router`) with an
+    ///   f32 router (`linear_f32r_v4`, `linear_f32_mo`) is NOT mixed.
+    /// - A dense f32 `Op::Linear` running the exact same `linear_f32r_v4` kernel in an int8 phase
+    ///   STILL IS mixed (`OpRole::Linear != OpRole::Router`).
+    /// - A router running on a non-router f32 kernel (`native_gemm_fma_f32`) or a widened-weight
+    ///   kernel (`native_q8_0`) is NOT exempt (remains mixed).
+    /// - A router declared int8 conflicts.
+    #[test]
+    fn precision_log_applies_table_router_exemption_and_flags_int8_router_conflict() {
+        use infr_core::graph::MoeGating;
+        let mut g = Graph::new();
+        let t = |g: &mut Graph, dt| g.internal(TensorDesc::new(vec![64], dt));
+        let (x, y) = (t(&mut g, DType::F32), t(&mut g, DType::F32));
+        let (w_f32, w_q4k) = (t(&mut g, DType::F32), t(&mut g, DType::Q4K));
+        let lin = Op::Linear {
+            x,
+            weight: w_f32,
+            dst: y,
+            m: 1,
+            in_f: 64,
+            out_f: 1,
+            w_off: 0,
+        };
+        let route = Op::MoeRoute {
+            router_x: x,
+            router: w_f32,
+            exp_probs_b: None,
+            dst_ids: y,
+            dst_scores: None,
+            ne: 64,
+            n_expert: 4,
+            n_used: 2,
+            gating: MoeGating::Softmax,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+        };
+        let moe = Op::MoeFfn {
+            x,
+            router_x: x,
+            router: w_f32,
+            gate_exps: w_q4k,
+            up_exps: w_q4k,
+            down_exps: w_q4k,
+            down_scale: None,
+            fused_gate_up: false,
+            dst: y,
+            ne: 64,
+            n_expert: 4,
+            n_used: 2,
+            n_ff_exp: 64,
+            scale: 1.0,
+            act: infr_core::Activation::Silu,
+            gating: MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+        };
+
+        // 1. Int8-expert phase with f32 router (`MoeRoute` + `MoeFfn` Part::Router) -> NOT mixed.
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Prefill);
+        log.begin_op(&g, 0, &route);
+        run(
+            &log,
+            Mark::Math(F32_WEIGHT_LINEAR),
+            "linear_f32r_mrow8_v4",
+            &[X],
+            &[Y],
+        );
+        run(&log, Mark::Neutral, "moe_topk", &[Y], &[Y]);
+        log.begin_op(&g, 1, &moe);
+        log.set_part(Part::Router);
+        run(
+            &log,
+            Mark::Math(F32_WEIGHT_LINEAR),
+            "linear_f32r_mrow8_v4",
+            &[X],
+            &[Y],
+        );
+        log.set_part(Part::ExpertsGateUp);
+        run(&log, Mark::Neutral, "moe_topk", &[Y], &[Y]);
+        run(
+            &log,
+            Mark::Rounds(Rounds::ActInt8(Q8_PLAIN)),
+            "quant_q8",
+            &[X],
+            &[QA],
+        );
+        run(
+            &log,
+            Mark::Math(int8(Q8_PLAIN)),
+            "native_gemm_mmq_q4k_xp",
+            &[QA],
+            &[Y],
+        );
+        log.set_part(Part::ExpertsDown);
+        run(
+            &log,
+            Mark::Math(int8(Q8_PLAIN)),
+            "native_gemm_mmq_q4k_xp",
+            &[QA],
+            &[Y],
+        );
+        log.end_op();
+        let r = log.report();
+        assert!(!r.prefill.mixed(), "{r}");
+        assert_eq!(r.prefill.linear, vec![Math::Int8(Int8Act::Block32)]);
+        assert_eq!(r.prefill.router, vec![Math::F32]);
+        assert!(r.prefill.conflicts.is_empty(), "{r}");
+        assert!(r.prefill.untagged.is_empty(), "{r}");
+        assert!(r.prefill.inconsistent.is_empty(), "{r}");
+        for t in log.tags() {
+            crate::precision_table::check_tag(&t).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+        }
+
+        // 2. Adding a dense f32 `Op::Linear` on the EXACT SAME `linear_f32r_mrow8_v4` kernel -> MIXED.
+        log.begin_op(&g, 2, &lin);
+        run(
+            &log,
+            Mark::Math(F32_WEIGHT_LINEAR),
+            "linear_f32r_mrow8_v4",
+            &[X],
+            &[Y],
+        );
+        log.end_op();
+        let r_dense = log.report();
+        assert!(r_dense.prefill.mixed(), "{r_dense}");
+        assert!(r_dense.prefill.conflicts.is_empty(), "{r_dense}");
+        for t in log.tags() {
+            crate::precision_table::check_tag(&t).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+        }
+
+        // 3. Router on a non-router kernel (`native_gemm_fma_f32` or `native_q8_0`) -> NOT exempt (mixed).
+        for (kernel, prec) in [
+            ("native_gemm_fma_f32", F32_WEIGHT_LINEAR),
+            ("native_q8_0", F32_LINEAR),
+        ] {
+            let log = PrecisionLog::default();
+            log.enable();
+            log.set_phase(Phase::Prefill);
+            log.begin_op(&g, 0, &moe);
+            log.set_part(Part::Router);
+            run(&log, Mark::Math(prec), kernel, &[X], &[Y]);
+            log.set_part(Part::ExpertsGateUp);
+            run(
+                &log,
+                Mark::Rounds(Rounds::ActInt8(Q8_PLAIN)),
+                "quant_q8",
+                &[X],
+                &[QA],
+            );
+            run(
+                &log,
+                Mark::Math(int8(Q8_PLAIN)),
+                "native_gemm_mmq_q4k_xp",
+                &[QA],
+                &[Y],
+            );
+            log.end_op();
+            let r = log.report();
+            assert!(r.prefill.mixed(), "{kernel}: {r}");
+            assert!(r.prefill.router.is_empty(), "{kernel}: {r}");
+        }
+
+        // 4. Router declared int8 -> CONFLICTS (and fails `check_tag`).
+        let log = PrecisionLog::default();
+        log.enable();
+        log.set_phase(Phase::Decode);
+        log.begin_op(&g, 0, &moe);
+        log.set_part(Part::Router);
+        run(
+            &log,
+            Mark::Rounds(Rounds::ActInt8(Q8_PLAIN)),
+            "quant_q8",
+            &[X],
+            &[QA],
+        );
+        run(
+            &log,
+            Mark::Math(int8(Q8_PLAIN)),
+            "native_mmv_mrow_q4k",
+            &[QA],
+            &[Y],
+        );
+        log.end_op();
+        let r = log.report();
+        assert_eq!(
+            r.decode.conflicts,
+            vec![(graph_id(&g), 0, Part::Router)],
+            "{r}"
+        );
+        assert!(log
+            .tags()
+            .iter()
+            .any(|t| t.role == OpRole::Router && crate::precision_table::check_tag(t).is_err()));
     }
 
     /// The recorder's code: `recorder.rs` up to its tests module, then every file of the

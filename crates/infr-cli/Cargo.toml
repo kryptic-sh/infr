@@ -37,4 +37,5 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+infr-plat = { workspace = true, features = ["test-support"] }
 infr-testkit.workspace = true

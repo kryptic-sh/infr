@@ -587,6 +587,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **CLI, server, and chat validation and wiring fixes.**
+  `parse_llama_diffusion_cli_output` in `infr-cli` now walks UTF-8
+  `char_indices()` instead of indexing `rfind(...) + 1`, avoiding panics when
+  multi-byte UTF-8 precedes the step count or `" steps over "`. `infr serve` and
+  `infr multi` now derive `model_id` via `model_id_of`, preserving `org/repo`
+  for Hub references and cached HF snapshot directories and using the full
+  directory `file_name()` (canonicalizing `.`/`..`) for local HF directories so
+  names like `Qwen3-0.6B` keep `.6B` instead of stripping it via `file_stem()`.
+  `infr multi` now resolves each hosted model's `generation_config.json` / GGUF
+  sampling defaults independently instead of sharing model 0's defaults across
+  all models; `infr tune show`, `list`, and `check` now refuse `cpu`, `metal`,
+  and invalid `device.dev` (`INFR_DEV` / `[device] dev`) via
+  `ensure_vulkan_backend`; and `infr compare` now gates its MTP arm on
+  `infr_llama::mtp::mtp_enabled()` matching `--sweep`. In `infr-server` and
+  `infr-chat`, `validate_tools`, `tool_choice_str`, and `parse_hermes_body` now
+  reject empty `""` tool names; `top_k` now validates `0..=i32::MAX` via checked
+  `i32`/`usize` conversion (returning HTTP 400 on overflow instead of narrowing
+  with `as usize`); and `Authorization` bearer scheme matching is now
+  case-insensitive per RFC 9110 (`BEARER`, `BeArEr`, etc.).
 - **`infr-gguf` and `infr-hub` HF directory, metadata, and dequant hardening.**
   `infr-gguf`'s HF side-file reads (`hf::read_json` and `chat_template.jinja` in
   `hf::tokenizer`) now share a bounded optional reader using `File::open`,

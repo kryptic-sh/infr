@@ -1,7 +1,7 @@
 //! `infr tune check`: the GPU tolerance gate's evaluation on one model and the selected Vulkan
 //! device, from the shipped binary (`docs/testing/gpu-tolerance.md`, "The command").
 
-use super::{resolve, selected_backend, tune_backend, Backend};
+use super::{ensure_vulkan_backend, resolve, tune_backend};
 use anyhow::anyhow;
 use infr_core::config::Config;
 use infr_core::precision::{PhaseMath, PrecisionReport};
@@ -348,12 +348,7 @@ fn target(
 /// one model and the selected Vulkan device, under the configuration this invocation resolved,
 /// so a tuning override given by `--set`, `INFR_TUNE` or a tuning file is in effect in every run.
 pub(crate) fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<()> {
-    let Backend::Vulkan(_) = selected_backend(cfg)? else {
-        anyhow::bail!(
-            "`infr tune check` scores a Vulkan device, and the selected device is not one \
-             (`--dev` / INFR_DEV / `[device] dev`)"
-        );
-    };
+    ensure_vulkan_backend(cfg)?;
     let (gguf, runs) = target(model, |m| Ok(resolve(m, cfg)?.0))?;
     let table = table_name(&gguf)?;
     let (device, tune_hash) = {

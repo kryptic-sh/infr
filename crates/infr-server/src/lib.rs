@@ -795,7 +795,15 @@ impl GenParams {
                     message: format!("top_k must be >= 0, got {k}"),
                 })
             }
-            Some(k) => Some(k as usize),
+            Some(k) => match i32::try_from(k).ok().and_then(|v| usize::try_from(v).ok()) {
+                Some(v) => Some(v),
+                None => {
+                    return Err(ParamError {
+                        param: "top_k",
+                        message: format!("top_k must be at most {}, got {k}", i32::MAX),
+                    })
+                }
+            },
             None => None,
         };
 
@@ -1115,10 +1123,11 @@ fn tool_choice_str(v: &serde_json::Value) -> Result<Option<String>, ParamError> 
             .get("function")
             .and_then(|f| f.get("name"))
             .and_then(|n| n.as_str())
+            .filter(|s| !s.is_empty())
             .map(|s| Some(s.to_owned()))
             .ok_or_else(|| ParamError {
                 param: "tool_choice",
-                message: "tool_choice object must have a string `function.name`".into(),
+                message: "tool_choice object must have a non-empty string `function.name`".into(),
             }),
         _ => Err(ParamError {
             param: "tool_choice",
@@ -1148,9 +1157,12 @@ fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamError> {
         if t.get("function")
             .and_then(|f| f.get("name"))
             .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
             .is_none()
         {
-            return Err(bad(format!("tools[{i}] has no string `function.name`")));
+            return Err(bad(format!(
+                "tools[{i}] has no non-empty string `function.name`"
+            )));
         }
     }
     Ok(())
@@ -3370,11 +3382,9 @@ impl Drop for CancelOnDrop {
 /// is what the fold removes.
 fn matching_key(keys: &[&str], auth_header: Option<&str>) -> Option<usize> {
     let tok = auth_header
-        .and_then(|h| {
-            h.strip_prefix("Bearer ")
-                .or_else(|| h.strip_prefix("bearer "))
-        })
-        .map(str::trim)?;
+        .and_then(|h| h.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, rest)| rest.trim())?;
     keys.iter().enumerate().fold(None, |found, (i, key)| {
         let hit = bool::from(tok.as_bytes().ct_eq(key.as_bytes()));
         found.or(hit.then_some(i))
@@ -4463,6 +4473,8 @@ mod tests {
             ),
             (r#"{"model":"m","messages":[],"top_p":5}"#, "top_p"),
             (r#"{"model":"m","messages":[],"top_k":-2}"#, "top_k"),
+            (r#"{"model":"m","messages":[],"top_k":2147483648}"#, "top_k"),
+            (r#"{"model":"m","messages":[],"top_k":4294967296}"#, "top_k"),
             (
                 r#"{"model":"m","messages":[],"presence_penalty":-3}"#,
                 "presence_penalty",
@@ -5137,6 +5149,70 @@ mod tests {
         assert!(tool_choice_str(&serde_json::json!(["auto"])).is_err());
     }
 
+    #[test]
+    fn empty_function_name_is_rejected_in_tools_and_tool_choice() {
+        let tools = serde_json::json!([{"type": "function", "function": {"name": ""}}]);
+        let err = validate_tools(Some(&tools)).unwrap_err();
+        assert_eq!(err.param, "tools");
+
+        let choice = serde_json::json!({"type": "function", "function": {"name": ""}});
+        let err = tool_choice_str(&choice).unwrap_err();
+        assert_eq!(err.param, "tool_choice");
+    }
+
+    #[tokio::test]
+    async fn empty_function_name_and_oversized_top_k_return_400() {
+        let cases = [
+            (
+                r#"{"model":"a","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":""}}]}"#,
+                "tools",
+            ),
+            (
+                r#"{"model":"a","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"bash"}}],"tool_choice":{"type":"function","function":{"name":""}}}"#,
+                "tool_choice",
+            ),
+            (
+                r#"{"model":"a","messages":[{"role":"user","content":"hi"}],"top_k":2147483648}"#,
+                "top_k",
+            ),
+        ];
+        for (body, expected_param) in cases {
+            let resp = multi_router()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/chat/completions")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::BAD_REQUEST,
+                "body `{body}` should return 400"
+            );
+            let v = body_json(resp).await;
+            assert_eq!(v["error"]["param"], expected_param);
+            assert_eq!(v["error"]["type"], "invalid_request_error");
+        }
+    }
+
+    #[test]
+    fn top_k_accepts_i32_max_and_rejects_above() {
+        let ok = GenParams::from_request(&req(r#"{"model":"m","messages":[],"top_k":2147483647}"#))
+            .expect("i32::MAX top_k should be accepted");
+        assert_eq!(ok.top_k, Some(i32::MAX as usize));
+
+        let err = GenParams::from_request(&req(&format!(
+            r#"{{"model":"m","messages":[],"top_k":{}}}"#,
+            (i32::MAX as i64) + 1
+        )))
+        .unwrap_err();
+        assert_eq!(err.param, "top_k");
+    }
+
     // --- max_tokens clamp (audit finding 5) --------------------------------
 
     #[test]
@@ -5170,14 +5246,19 @@ mod tests {
     #[test]
     fn auth_enabled_requires_matching_bearer() {
         let key = &["s3cret"];
-        // Correct token (either capitalisation of the scheme) => allowed.
+        // RFC 9110 §11.1: auth schemes are case-insensitive.
         assert!(authorize(key, Some("Bearer s3cret")));
         assert!(authorize(key, Some("bearer s3cret")));
+        assert!(authorize(key, Some("BEARER s3cret")));
+        assert!(authorize(key, Some("BeArEr s3cret")));
+        assert_eq!(matching_key(key, Some("BEARER s3cret")), Some(0));
+        assert_eq!(matching_key(key, Some("BeArEr s3cret")), Some(0));
         // Wrong token, missing header, or malformed scheme => denied.
         assert!(!authorize(key, Some("Bearer wrong")));
         assert!(!authorize(key, None));
         assert!(!authorize(key, Some("s3cret")));
         assert!(!authorize(key, Some("Basic s3cret")));
+        assert_eq!(matching_key(key, Some("Basic s3cret")), None);
     }
 
     /// Every listed key is accepted, none of them is mistaken for another, and a token that is

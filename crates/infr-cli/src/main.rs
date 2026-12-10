@@ -896,7 +896,8 @@ fn dispatch(
             } else {
                 if models.len() > 1 {
                     anyhow::bail!(
-                        "compare without --sweep takes ONE model (got {}); pass --sweep for the                          multi-model survey",
+                        "compare without --sweep takes ONE model (got {}); pass --sweep for the \
+                         multi-model survey",
                         models.len()
                     );
                 }
@@ -1253,9 +1254,27 @@ fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
     }
 }
 
+/// Require `cfg` to select a Vulkan device (the default, or an explicit `VulkanN`), refusing
+/// `cpu`, `metal`, or an invalid `device.dev` (`--dev` / `INFR_DEV` / `[device] dev`) before
+/// opening a Vulkan backend.
+pub(crate) fn ensure_vulkan_backend(cfg: &Config) -> anyhow::Result<()> {
+    match selected_backend(cfg)? {
+        Backend::Vulkan(_) => Ok(()),
+        Backend::Cpu => anyhow::bail!(
+            "`infr tune` tunes Vulkan devices, and the selected device is `cpu` \
+             (`--dev` / INFR_DEV / `[device] dev`)"
+        ),
+        Backend::Metal => anyhow::bail!(
+            "`infr tune` tunes Vulkan devices, and the selected device is `metal` \
+             (`--dev` / INFR_DEV / `[device] dev`)"
+        ),
+    }
+}
+
 /// The Vulkan backend `infr tune` reads a device's tuning from: the one a run under `cfg` would
 /// create.
 fn tune_backend(cfg: &Arc<Config>) -> anyhow::Result<infr_vulkan::VulkanBackend> {
+    ensure_vulkan_backend(cfg)?;
     infr_vulkan::VulkanBackend::new_with(Arc::clone(cfg)).map_err(|e| anyhow!("{e}"))
 }
 
@@ -4387,7 +4406,7 @@ fn cmd_compare_sweep(
         // MTP is PARKED (`infr_llama::mtp::mtp_enabled`'s doc) — the column stays in the table shape
         // (a blank row, same as any model without a head) so the sweep archive's columns keep lining
         // up with older archives, but neither engine is measured.
-        if infr_llama::mtp::mtp_enabled() && mb.has_mtp_head() {
+        if should_compare_mtp(mb.has_mtp_head()) {
             let iv = mb.infr_mtp(&["-p", "0", "-n", "128"]);
             let lv = mb.llama_cli_mtp(128);
             print_sweep_cell(
@@ -4930,6 +4949,13 @@ fn parse_float_after(s: &str, needle: &str) -> Option<f64> {
     after[..end].parse::<f64>().ok()
 }
 
+/// Whether `infr compare` / `infr compare --sweep` should run the MTP speculative-decode arm for a
+/// model: requires both that MTP is enabled (`infr_llama::mtp::mtp_enabled()`) and that the model
+/// carries an MTP (`nextn.*`) head.
+fn should_compare_mtp(has_head: bool) -> bool {
+    infr_llama::mtp::mtp_enabled() && has_head
+}
+
 /// Parse `llama-diffusion-cli`'s two-line summary — see [`DgLlamaResult`]'s doc comment for the
 /// exact format. `steps` is scraped from " steps over " on the first line (walking BACKWARD to
 /// the start of the number, the mirror image of [`parse_float_after`]'s forward walk, since the
@@ -4941,9 +4967,10 @@ fn parse_llama_diffusion_cli_output(output: &str) -> Option<DgLlamaResult> {
         let idx = output.find(NEEDLE)?;
         let before = &output[..idx];
         let start = before
-            .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .map(|i| i + 1)
-            .unwrap_or(0);
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !(c.is_ascii_digit() || c == '.'))
+            .map_or(0, |(i, c)| i + c.len_utf8());
         before[start..].parse::<f64>().ok()?
     };
     let line = output.lines().find(|l| l.contains("in-step parallel"))?;
@@ -5193,8 +5220,9 @@ fn cmd_compare(
     // path, currently NET NEGATIVE at 36 t/s vs a ~100 t/s baseline): four numbers — infr/llama at
     // baseline tg, infr/llama with MTP on — plus each tool's own mtp/base speedup, so the gap AND
     // its shape (is infr's speculation slower to begin with, or is its baseline just slower) are
-    // both visible in one section. Absent entirely for a GGUF with no `nextn.*` head.
-    if mb.has_mtp_head() {
+    // both visible in one section. Absent entirely when MTP is disabled
+    // (`infr_llama::mtp::mtp_enabled()`) or for a GGUF with no `nextn.*` head.
+    if should_compare_mtp(mb.has_mtp_head()) {
         hdr("MTP DECODE"); // self-speculative decode: baseline tg vs MTP-spec tg, both tools
         const N: usize = 128;
         let ns = N.to_string();
@@ -5459,6 +5487,68 @@ fn apply_model_sampling_defaults(
     Arc::new(out)
 }
 
+/// Decode `org/repo` from a Hugging Face Hub cache snapshot directory
+/// (`.../models--<org>--<repo>/snapshots/<commit>`). Returns `None` for any other path.
+fn hf_snapshot_repo_id(dir: &std::path::Path) -> Option<String> {
+    let snapshots_dir = dir.parent()?;
+    if snapshots_dir.file_name()?.to_str()? != "snapshots" {
+        return None;
+    }
+    let repo_dir = snapshots_dir.parent()?.file_name()?.to_str()?;
+    let encoded = repo_dir.strip_prefix("models--")?;
+    if encoded.is_empty() {
+        return None;
+    }
+    match encoded.split_once("--") {
+        Some((org, repo)) if !org.is_empty() && !repo.is_empty() => Some(format!("{org}/{repo}")),
+        Some(_) => None,
+        None => Some(encoded.to_string()),
+    }
+}
+
+/// Wire model identifier for `infr serve` and `infr multi`:
+/// - GGUF file: the file's stem (e.g. `Qwen3-0.6B-Q4_K_M`), falling back to `"model"`.
+/// - Hugging Face model directory (safetensors / EXL3): the `org/repo` id when invoked with a Hub
+///   ref (`ModelRef::Repo`) or when `resolved` is a Hub cache snapshot
+///   (`.../models--<org>--<repo>/snapshots/<commit>`); otherwise the directory's own `file_name()`
+///   (canonicalising `.`/`..` when needed, and never calling `file_stem()`, which would strip
+///   `.6B` off `Qwen3-0.6B`).
+fn model_id_of(arg: &str, resolved: &std::path::Path) -> String {
+    if !resolved.is_dir() {
+        return resolved
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("model")
+            .to_string();
+    }
+    if let Ok(infr_hub::ModelRef::Repo { repo, .. }) = infr_hub::ModelRef::parse(arg) {
+        return repo;
+    }
+    if let Some(repo) = hf_snapshot_repo_id(resolved) {
+        return repo;
+    }
+    let canon = if resolved.file_name().is_none() || !resolved.is_absolute() {
+        std::fs::canonicalize(resolved).ok()
+    } else {
+        None
+    };
+    if let Some(repo) = canon.as_deref().and_then(hf_snapshot_repo_id) {
+        return repo;
+    }
+    let effective = if resolved.file_name().is_none() {
+        canon.as_deref().unwrap_or(resolved)
+    } else {
+        resolved
+    };
+    effective
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("model")
+        .to_string()
+}
+
 fn cmd_serve(
     model: &str,
     addr: &str,
@@ -5467,11 +5557,7 @@ fn cmd_serve(
     specified: &PartialConfig,
 ) -> anyhow::Result<()> {
     let (gguf, tok) = resolve(model, cfg)?;
-    let model_id = gguf
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("model")
-        .to_string();
+    let model_id = model_id_of(model, &gguf);
     let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
     // `--parallel` was EXPLICITLY set iff `Some`; the concurrent-path slot count defaults to 1, so
     // an unflagged `infr serve` hands one request the whole context window rather than a quarter of
@@ -5643,10 +5729,6 @@ fn cmd_multi(
     )> = Vec::with_capacity(specs.len());
     let mut routing: Vec<(String, usize, String)> = Vec::with_capacity(specs.len());
     let mut used_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // The config EVERY hosted model is loaded with. Sampling defaults are process-wide here (see
-    // the `i == 0` note below), so the first model's recommendation is folded in once and the same
-    // value is handed to all of them — exactly what the shared environment used to do.
-    let mut hosted_cfg = cfg.clone();
 
     for (i, spec) in specs.iter().enumerate() {
         let (model_ref, dev_opt) = parse_model_spec(spec)?;
@@ -5674,19 +5756,13 @@ fn cmd_multi(
                  (no multi-slot engine); serve it on its own with `infr serve`"
             );
         }
-        // Sampling defaults are process-global; apply the FIRST model's so the banner is honest, and
-        // note that all hosted models share them (a per-model override would need per-request fields).
-        if i == 0 {
-            hosted_cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
-        }
+        // Each hosted model resolves its own recommended sampling defaults over the shared base
+        // `cfg` (user-specified overrides in `specified` still win for every model).
+        let model_cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
 
-        // A stable, unique wire id: the file stem, disambiguated by device when two specs collide
-        // (e.g. the same model hosted twice on two GPUs — the demo).
-        let stem = gguf
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("model")
-            .to_string();
+        // A stable, unique wire id, disambiguated by device when two specs collide (e.g. the same
+        // model hosted twice on two GPUs — the demo).
+        let stem = model_id_of(model_ref, &gguf);
         let mut model_id = stem.clone();
         if !used_ids.insert(model_id.clone()) {
             model_id = format!("{stem}@Vulkan{dev}");
@@ -5702,13 +5778,13 @@ fn cmd_multi(
             "[multi] loading {model_id} on Vulkan{dev} ({})",
             device.name
         );
-        let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), hosted_cfg.clone())?;
+        let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), model_cfg.clone())?;
         let engine =
             infr_llama::parallel::ParallelSeam::new_on(Some(dev), loaded, parallel, want_ctx)?;
         let n_slots = engine.n_slots();
         let dev_name = engine.device_name();
         let generator: std::sync::Arc<dyn infr_server::ChatGenerator> = std::sync::Arc::new(
-            ParallelGenerator::new(&gguf, tok.as_deref(), engine, hosted_cfg.clone())?,
+            ParallelGenerator::new(&gguf, tok.as_deref(), engine, model_cfg)?,
         );
         routing.push((model_id.clone(), dev, dev_name));
         entries.push((model_id, generator, n_slots));
@@ -5730,7 +5806,7 @@ fn cmd_multi(
     println!();
 
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(infr_server::serve_multi(entries, sockaddr, hosted_cfg))
+    rt.block_on(infr_server::serve_multi(entries, sockaddr, cfg.clone()))
 }
 
 #[cfg(test)]
@@ -8754,5 +8830,225 @@ mod tests {
                 "unified": true,
             })
         );
+    }
+
+    /// `parse_llama_diffusion_cli_output` must step over multi-byte UTF-8 characters before the
+    /// step count or before `" steps over "` without slicing inside a char boundary.
+    #[test]
+    fn parse_llama_diffusion_cli_output_handles_multibyte_utf8() {
+        let with_prefix = "×25 steps over 1 blocks\n\
+            throughput: 6.5 tok/s (256 tok in 39559.95ms), in-step parallel 162 tok/s";
+        let res = parse_llama_diffusion_cli_output(with_prefix).expect("valid output");
+        assert_eq!(res.steps, 25.0);
+        assert_eq!(res.e2e_ts, 6.5);
+        assert_eq!(res.step_ts, 162.0);
+
+        let no_digits = "run— steps over 1 blocks\n\
+            throughput: 6.5 tok/s, in-step parallel 162 tok/s";
+        assert!(parse_llama_diffusion_cli_output(no_digits).is_none());
+
+        let emoji_before = "🚀 steps over 1 blocks\n\
+            throughput: 6.5 tok/s, in-step parallel 162 tok/s";
+        assert!(parse_llama_diffusion_cli_output(emoji_before).is_none());
+
+        let standard =
+            "total time: 39559.95ms, time per step: 1582.40ms (25 steps over 1 blocks, entropy-bound)\n\
+            throughput: 6.5 tok/s (256 tok in 39559.95ms), in-step parallel 162 tok/s";
+        let res = parse_llama_diffusion_cli_output(standard).expect("standard output");
+        assert_eq!(res.steps, 25.0);
+        assert_eq!(res.e2e_ts, 6.5);
+        assert_eq!(res.step_ts, 162.0);
+    }
+
+    struct ScratchDir(std::path::PathBuf);
+
+    impl ScratchDir {
+        fn new(tag: &str) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("infr-cli-{tag}-{}-{seq}", std::process::id()));
+            infr_plat::test_support::retry_denied(|| std::fs::create_dir_all(&dir))
+                .expect("create temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// `model_id_of` keeps `file_stem()` for GGUF files, decodes `org/repo` for Hub refs and
+    /// cached HF snapshots, preserves dots in local HF model directories (`.6B`), and
+    /// canonicalises `.`/`..` paths.
+    #[test]
+    fn model_id_of_handles_gguf_hf_snapshots_and_local_dirs() {
+        let root = ScratchDir::new("model-id");
+
+        // 1. GGUF file -> file_stem().
+        let gguf = root.0.join("Qwen3-0.6B-Q4_K_M.gguf");
+        std::fs::write(&gguf, b"").expect("write dummy gguf");
+        assert_eq!(
+            model_id_of(gguf.to_str().unwrap(), &gguf),
+            "Qwen3-0.6B-Q4_K_M"
+        );
+        assert_eq!(
+            model_id_of("Qwen/Qwen3-0.6B:Q4_K_M", &gguf),
+            "Qwen3-0.6B-Q4_K_M"
+        );
+
+        // 2. Cached HF snapshot dir: via repo ref (with or without hf:/quant/@VulkanN) and via
+        //    direct snapshot path.
+        let snap = root
+            .0
+            .join("models--Qwen--Qwen3-0.6B")
+            .join("snapshots")
+            .join("0123456789abcdef0123456789abcdef01234567");
+        std::fs::create_dir_all(&snap).expect("create snapshot dir");
+        assert_eq!(model_id_of("Qwen/Qwen3-0.6B", &snap), "Qwen/Qwen3-0.6B");
+        assert_eq!(
+            model_id_of("hf:Qwen/Qwen3-0.6B:3.0bpw", &snap),
+            "Qwen/Qwen3-0.6B"
+        );
+        let (multi_ref, multi_dev) =
+            parse_model_spec("Qwen/Qwen3-0.6B@Vulkan0").expect("parse multi spec");
+        assert_eq!(multi_dev, Some(0));
+        assert_eq!(model_id_of(multi_ref, &snap), "Qwen/Qwen3-0.6B");
+        assert_eq!(
+            model_id_of(snap.to_str().unwrap(), &snap),
+            "Qwen/Qwen3-0.6B"
+        );
+
+        // 2b. Snapshot repo name containing `--` splits only on the first `--` (org/foo--bar).
+        let snap_dashes = root
+            .0
+            .join("models--org--foo--bar")
+            .join("snapshots")
+            .join("fedcba9876543210fedcba9876543210fedcba98");
+        std::fs::create_dir_all(&snap_dashes).expect("create dashed snapshot dir");
+        assert_eq!(
+            model_id_of(snap_dashes.to_str().unwrap(), &snap_dashes),
+            "org/foo--bar"
+        );
+
+        // 2c. Snapshot reached through `sub/..` (where lexical `hf_snapshot_repo_id` misses and
+        //     canonicalisation recovers the snapshot path).
+        let snap_sub = snap.join("sub");
+        std::fs::create_dir_all(&snap_sub).expect("create snapshot child dir");
+        let snap_dot_dot = snap_sub.join("..");
+        assert_eq!(
+            model_id_of(snap_dot_dot.to_str().unwrap(), &snap_dot_dot),
+            "Qwen/Qwen3-0.6B"
+        );
+
+        // 3. Local model directory with a dot in its name -> file_name(), never file_stem().
+        let local = root.0.join("Qwen3-0.6B");
+        std::fs::create_dir_all(&local).expect("create local model dir");
+        assert_eq!(model_id_of(local.to_str().unwrap(), &local), "Qwen3-0.6B");
+
+        // 4. Relative `.` and `..` directory paths resolve to their canonical directory name.
+        let child = local.join("sub");
+        std::fs::create_dir_all(&child).expect("create child dir");
+        let dot_dot = child.join("..");
+        assert_eq!(
+            model_id_of(dot_dot.to_str().unwrap(), &dot_dot),
+            "Qwen3-0.6B"
+        );
+
+        let expected_cwd_name = std::fs::canonicalize(".")
+            .expect("canonicalize cwd")
+            .file_name()
+            .and_then(|s| s.to_str())
+            .expect("cwd file name")
+            .to_string();
+        assert_eq!(
+            model_id_of(".", std::path::Path::new(".")),
+            expected_cwd_name
+        );
+    }
+
+    /// Each model hosted by `infr multi` resolves its own `generation_config.json` defaults from
+    /// the shared base `Config` and `PartialConfig`, while explicit user overrides win for both.
+    #[test]
+    fn per_model_sampling_defaults_stay_independent_across_models() {
+        let root = ScratchDir::new("multi-sampling");
+        let dir_a = root.0.join("model-a");
+        let dir_b = root.0.join("model-b");
+        std::fs::create_dir_all(&dir_a).expect("dir a");
+        std::fs::create_dir_all(&dir_b).expect("dir b");
+        std::fs::write(
+            dir_a.join("generation_config.json"),
+            r#"{"temperature": 0.2, "top_k": 10, "top_p": 0.8}"#,
+        )
+        .expect("write config a");
+        std::fs::write(
+            dir_b.join("generation_config.json"),
+            r#"{"temperature": 0.9, "top_k": 50, "top_p": 0.99}"#,
+        )
+        .expect("write config b");
+
+        let base = Arc::new(Config::default());
+        let empty = PartialConfig::default();
+        let cfg_a = apply_model_sampling_defaults(&base, &empty, &dir_a);
+        let cfg_b = apply_model_sampling_defaults(&base, &empty, &dir_b);
+
+        assert_eq!(cfg_a.sampling.temp, 0.2);
+        assert_eq!(cfg_a.sampling.top_k, 10);
+        assert_eq!(cfg_a.sampling.top_p, 0.8);
+
+        assert_eq!(cfg_b.sampling.temp, 0.9);
+        assert_eq!(cfg_b.sampling.top_k, 50);
+        assert_eq!(cfg_b.sampling.top_p, 0.99);
+
+        // User-specified `--temp` overrides both models while unspecified knobs remain per-model.
+        let mut user_cfg = Config::default();
+        user_cfg.sampling.temp = 0.5;
+        let user_cfg = Arc::new(user_cfg);
+        let mut user_spec = PartialConfig::default();
+        user_spec.sampling.temp = Some(0.5);
+
+        let cfg_a = apply_model_sampling_defaults(&user_cfg, &user_spec, &dir_a);
+        let cfg_b = apply_model_sampling_defaults(&user_cfg, &user_spec, &dir_b);
+        assert_eq!(cfg_a.sampling.temp, 0.5);
+        assert_eq!(cfg_a.sampling.top_k, 10);
+        assert_eq!(cfg_b.sampling.temp, 0.5);
+        assert_eq!(cfg_b.sampling.top_k, 50);
+    }
+
+    /// `ensure_vulkan_backend` (and `tune_backend`) accepts the default or an explicit Vulkan
+    /// device and refuses `cpu`, `metal`, and invalid `device.dev` values.
+    #[test]
+    fn ensure_vulkan_backend_refuses_non_vulkan_and_invalid_devices() {
+        let mut cfg = Config::default();
+        assert!(ensure_vulkan_backend(&cfg).is_ok());
+
+        cfg.device.dev = Some("Vulkan0".into());
+        assert!(ensure_vulkan_backend(&cfg).is_ok());
+
+        for bad in ["cpu", "CPU", "metal", "Metal"] {
+            cfg.device.dev = Some(bad.into());
+            let err = ensure_vulkan_backend(&cfg).unwrap_err();
+            assert!(
+                err.to_string().contains("Vulkan"),
+                "expected Vulkan error for `{bad}`, got: {err}"
+            );
+            assert!(
+                tune_backend(&Arc::new(cfg.clone())).is_err(),
+                "tune_backend must refuse `{bad}` before opening Vulkan"
+            );
+        }
+
+        cfg.device.dev = Some("opencl0".into());
+        assert!(ensure_vulkan_backend(&cfg).is_err());
+        assert!(tune_backend(&Arc::new(cfg)).is_err());
+    }
+
+    /// `cmd_compare` and `cmd_compare_sweep` both gate the MTP arm on `mtp_enabled()`.
+    #[test]
+    fn compare_mtp_arm_respects_mtp_enabled() {
+        assert!(!should_compare_mtp(false));
+        assert_eq!(should_compare_mtp(true), infr_llama::mtp::mtp_enabled());
     }
 }

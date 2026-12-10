@@ -40,9 +40,10 @@ Several models are hosted by `infr multi` (`cmd_multi`): Vulkan only, each spec
 `MODEL[@VulkanN]` loaded in turn at startup through `SeamModel::load_with` and
 `ParallelSeam::new_on` on its own device index (round-robin when no suffix),
 wrapped in a `ParallelGenerator`, and handed to `AppState::multi`. The listener
-opens only after every model has loaded, the set never changes, and every model
-gets the first model's sampling defaults (`apply_model_sampling_defaults` runs
-for `i == 0` only) and the same `Config`.
+opens only after every model has loaded, and the set never changes. Each model
+gets its own sampling defaults (`apply_model_sampling_defaults` runs per hosted
+model over the shared base `Config`, with explicit user overrides still winning
+for all of them).
 
 - `AppState.models` is an `Arc<Vec<ModelEntry>>`. A `ModelEntry` holds `id`,
   `engine: Option<Arc<dyn ChatGenerator>>` (`None` only in `AppState::headless`,
@@ -705,8 +706,9 @@ are what must read the share once M3 exists.
 8. **Placement on reload and demotion.** Reproduce the first load's placement or
    refuse (bit identity, may park more), or re-fit to the room (always loads,
    output may change at a chunk boundary). Recommend reproducing it.
-9. **Sampling defaults per model.** Each model's own (recommended; it changes
-   `infr multi`, which applies the first model's to all), or the first's.
+9. **Sampling defaults per model.** Each model's own (recommended — already done
+   in `infr multi`, which runs `apply_model_sampling_defaults` per hosted
+   model), or the first's.
 10. **Order of a manager-owned host copy** in plan 15's ledger, only if decision
     4 builds one: below the weights' host tier (it saves one reload per wake, a
     per-burst value) and above cached KV blocks, recommended, or below them.

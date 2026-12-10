@@ -702,7 +702,11 @@ fn parse_hermes_tool_calls_traced<O: Trace>(
 ///   `finish_reason:"stop"`, found via hrdr against Qwen3.6-27B).
 fn parse_hermes_body(body: &str, tools: &ToolSchemas) -> Option<ToolCall> {
     if let Ok(v) = serde_json::from_str::<Value>(body) {
-        let name = v.get("name")?.as_str()?.to_owned();
+        let name = v
+            .get("name")?
+            .as_str()
+            .filter(|s| !s.is_empty())?
+            .to_owned();
         let raw_args = match v.get("arguments").or_else(|| v.get("parameters")) {
             Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(Value::String(s.clone())),
             Some(other) => other.clone(),
@@ -1288,6 +1292,14 @@ mod tests {
         let text = "<tool_call>not json</tool_call>";
         let (_, calls) = parse_hermes_tool_calls(text, &no_tools());
         assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn hermes_empty_name_is_rejected() {
+        let text = r#"<tool_call>{"name":"","arguments":{}}</tool_call>"#;
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert!(calls.is_empty());
+        assert_eq!(clean, text);
     }
 
     /// An unterminated `<tool_call>` (the turn ran out of budget mid-call) makes no call, so it

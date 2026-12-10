@@ -17844,36 +17844,6 @@ and `infr-engine`; Pass 3 covered `infr-cpu`; Pass 4 covered `infr-llama`; Pass
 was verified against the cited lines on disk and grouped into slice-sized work
 items with concrete CPU test plans.
 
-### B-REV-CLI-SERVER-CHAT — UTF-8 panic in `parse_llama_diffusion_cli_output`, HF dir `model_id` via `file_stem()`, `cmd_multi` sharing model 0's sampling defaults, `infr tune show`/`list` ignoring non-Vulkan `INFR_DEV`, `cmd_compare` missing `mtp_enabled()`, empty `function.name` accepted, `top_k` narrowing cast, and case-sensitive `Bearer` auth (`crates/infr-cli/src/main.rs`, `crates/infr-server/src/lib.rs`, `crates/infr-chat/src/tools.rs`) (2026-12-10)
-
-**Tag:** cli · server · chat · **Severity:** High
-
-- **UTF-8 char-boundary panic (`infr-cli/src/main.rs:4939-4948`):**
-  `parse_llama_diffusion_cli_output` slices a `&str` at raw byte offsets from
-  token markers without checking UTF-8 char boundaries, panicking on multi-byte
-  output. Use safe `str` splitting / `is_char_boundary` checks.
-- **CLI wiring defects
-  (`infr-cli/src/main.rs:793-808,1200-1260,5197-5224,5470-5474,5649,5677-5689,5705,5711`):**
-  `cmd_serve` and `cmd_multi` derive `model_id` via `gguf.file_stem()`, which
-  exposes 40-char snapshot SHAs or truncates `.6B` on HF model directories;
-  `cmd_multi` computes sampling defaults once from model 0 and applies them to
-  every hosted model; `infr tune show` / `list` silently ignore `INFR_DEV=cpu` /
-  `metal` / `[device] dev` instead of refusing non-Vulkan devices; `cmd_compare`
-  omits the `infr_llama::mtp::mtp_enabled()` guard.
-- **Server and chat validation
-  (`infr-server/src/lib.rs:790-800,1114-1122,1147-1155,3371-3377`;
-  `infr-chat/src/tools.rs:703-717`):** `validate_tools`, `tool_choice_str`, and
-  `parse_hermes_body` accept empty `function.name` strings; `top_k` narrows a
-  64-bit JSON integer with `as usize` instead of `usize::try_from` / clamping;
-  `matching_key` requires exact `"Bearer "` prefix instead of RFC 9110
-  case-insensitive auth scheme matching.
-
-**CPU test plan:** unit tests in `infr-cli`, `infr-server`, and `infr-chat` for
-multi-byte `parse_llama_diffusion_cli_output`, HF dir `model_id` naming,
-per-model sampling defaults in `cmd_multi`, `tune` refusing `cpu`/`metal`,
-`cmd_compare` MTP guard, rejecting empty `function.name`, `top_k` overflow
-handling, and `bearer`/`BEARER` Authorization headers.
-
 ### B-REV-CPU-SAFETY — `SpinPool` `u32` overflow deadlock (`spin >= 1 << 30`), missing release-mode slice guards across 19 x86 SIMD `vec_dot` kernels, `Op::Attention` mutex deadlock on aliased `comp.cache`/`sinks`, `Op::RmsNormAdd` ignoring `rows`, negative `i32`/`NaN` index clamping to `0` in `EmbedGather`/`GatherI32`/`MoeFfn`, `quantize_q8` subnormal divide-by-zero, and uncapped `avx512`/`vnni` CPUID mismatch (`crates/infr-cpu/src/`) (2026-12-10)
 
 **Tag:** cpu · soundness · **Severity:** High

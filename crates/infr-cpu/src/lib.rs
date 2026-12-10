@@ -1253,30 +1253,61 @@ fn cpu_buf(b: &dyn Buffer) -> &CpuBuffer {
         .expect("cpu backend: buffer is not a CpuBuffer (mixed backends?)")
 }
 
-/// Refuse a graph that binds one OWNED buffer to `held` and to any of `others`, for an op that
+/// Check whether a graph binds one OWNED buffer to `held` and to any of `others`, for an op that
 /// keeps `held` locked while it locks those. The second lock would deadlock on the first, with no
 /// message: an owned buffer is a `std` mutex, which is not reentrant. Mapped and paged buffers
 /// take no lock, so they are not compared.
-///
-/// # Panics
-/// Naming the op and both operands, when two of them are the same owned buffer.
-fn refuse_relock(op: &str, held: (&str, &dyn Buffer), others: &[(&str, Option<&dyn Buffer>)]) {
+fn check_relock(
+    op: &str,
+    held: (&str, &dyn Buffer),
+    others: &[(&str, Option<&dyn Buffer>)],
+) -> std::result::Result<(), String> {
     let owned_uid = |b: &dyn Buffer| {
         let b = cpu_buf(b);
         matches!(b.store, CpuStore::Owned(_)).then_some(b.uid)
     };
     let Some(uid) = owned_uid(held.1) else {
-        return;
+        return Ok(());
     };
     for (name, other) in others {
         if other.is_some_and(|o| owned_uid(o) == Some(uid)) {
-            panic!(
+            return Err(format!(
                 "cpu {op}: {} and {name} are bound to the same owned buffer, which the op would \
                  lock twice at once (a deadlock); bind each to its own buffer",
                 held.0
-            );
+            ));
         }
     }
+    Ok(())
+}
+
+/// Panic-returning wrapper around [`check_relock`] for ops whose existing contract refuses
+/// relocking via panic.
+///
+/// # Panics
+/// Naming the op and both operands, when two of them are the same owned buffer.
+fn refuse_relock(op: &str, held: (&str, &dyn Buffer), others: &[(&str, Option<&dyn Buffer>)]) {
+    if let Err(msg) = check_relock(op, held, others) {
+        panic!("{msg}");
+    }
+}
+
+/// Validate a widened f32 table/expert index against `0..limit`: rejects negative values, `NaN`,
+/// infinities, non-integral floats, and out-of-range indices instead of letting `as usize`
+/// silently clamp negatives/`NaN` to `0` or saturate huge values.
+fn checked_row_index(raw: f32, limit: usize, ctx: &str) -> std::result::Result<usize, String> {
+    if !raw.is_finite() || raw < 0.0 || raw.fract() != 0.0 {
+        return Err(format!("{ctx}: invalid index {raw}"));
+    }
+    let v = raw as f64;
+    if v >= limit as f64 {
+        return Err(format!("{ctx}: index {raw} is past {limit} rows"));
+    }
+    let idx = v as usize;
+    if idx >= limit {
+        return Err(format!("{ctx}: index {idx} is past {limit} rows"));
+    }
+    Ok(idx)
 }
 
 /// Dequantize the first `need` elements of a one-row-per-token KV cache at its declared `dtype`.
@@ -1811,24 +1842,49 @@ impl CpuBackend {
                     x,
                     weight: w,
                     dst,
-                    rows: _rows,
+                    rows,
                     dim,
                     eps,
                 } => {
-                    let dim = dim as usize;
+                    let (rows, dim) = (rows as usize, dim as usize);
+                    let n = rows.checked_mul(dim).ok_or_else(|| {
+                        self.refuse(format!(
+                            "cpu backend: op {op_idx}: RmsNormAdd rows ({rows}) * dim ({dim}) overflows"
+                        ))
+                    })?;
                     let xs = &vals[x.0 as usize];
                     let ws = weight(w);
                     let mut dst_vals = rc.copy_of(&vals[dst.0 as usize]);
-                    self.pool()
-                        .for_chunks_mut(&mut dst_vals, dim, 4, &|r, drow| {
-                            let xrow = &xs[r * dim..r * dim + dim];
-                            let ss: f32 =
-                                (0..dim).map(|i| xrow[i] * xrow[i]).sum::<f32>() / dim as f32;
-                            let s = 1.0 / (ss + eps).sqrt();
-                            for i in 0..dim {
-                                drow[i] += xrow[i] * s * ws[i];
-                            }
-                        });
+                    if n > 0 {
+                        if xs.len() < n {
+                            return Err(self.refuse(format!(
+                                "cpu backend: op {op_idx}: RmsNormAdd x has {} elements, need {n}",
+                                xs.len()
+                            )));
+                        }
+                        if ws.len() < dim {
+                            return Err(self.refuse(format!(
+                                "cpu backend: op {op_idx}: RmsNormAdd weight has {} elements, need {dim}",
+                                ws.len()
+                            )));
+                        }
+                        if dst_vals.len() < n {
+                            return Err(self.refuse(format!(
+                                "cpu backend: op {op_idx}: RmsNormAdd dst has {} elements, need {n}",
+                                dst_vals.len()
+                            )));
+                        }
+                        self.pool()
+                            .for_chunks_mut(&mut dst_vals[..n], dim, 4, &|r, drow| {
+                                let xrow = &xs[r * dim..r * dim + dim];
+                                let ss: f32 =
+                                    (0..dim).map(|i| xrow[i] * xrow[i]).sum::<f32>() / dim as f32;
+                                let s = 1.0 / (ss + eps).sqrt();
+                                for i in 0..dim {
+                                    drow[i] += xrow[i] * s * ws[i];
+                                }
+                            });
+                    }
                     rc.set(&mut vals, dst.0 as usize, dst_vals);
                 }
                 Op::LayerNorm {
@@ -2718,6 +2774,21 @@ impl CpuBackend {
                     // the first `kv_len` rows, never the whole `max_ctx` cache.
                     let kbuf = bindings.get(k_cache).expect("cpu backend: unbound k_cache");
                     let vbuf = bindings.get(v_cache).expect("cpu backend: unbound v_cache");
+                    // `k_cache` and `v_cache` stay locked while `comp.cache` and `sinks` are read
+                    // below; refuse any owned-buffer alias before taking either guard so a second
+                    // lock on the same non-reentrant mutex cannot deadlock.
+                    let comp_buf = comp.map(|c| {
+                        bindings
+                            .get(c.cache)
+                            .expect("cpu backend: unbound compressed cache")
+                    });
+                    let sinks_buf =
+                        sinks.map(|s| bindings.get(s).expect("cpu backend: unbound Weight"));
+                    let attn_others = [("comp.cache", comp_buf), ("sinks", sinks_buf)];
+                    check_relock("Op::Attention", ("k_cache", kbuf), &attn_others)
+                        .map_err(|m| self.refuse(m))?;
+                    check_relock("Op::Attention", ("v_cache", vbuf), &attn_others)
+                        .map_err(|m| self.refuse(m))?;
                     // The valid KV rows, as f32 or read in place. K and V pick their cache dtype
                     // INDEPENDENTLY (f16 matches the GPU's f16 KV; Q8_0 blocks dequant via
                     // y = d*q) — the inner dot then runs in f32 either way.
@@ -3341,13 +3412,40 @@ impl CpuBackend {
                     let buf = bindings.get(table).expect("cpu backend: unbound Weight");
                     let bytes = cpu_buf(buf).read();
                     let dt = g.desc(table).dtype;
-                    let total_rows = g.desc(table).numel() / ne;
-                    let bpr = bytes.len() / total_rows;
+                    let total_rows = g.desc(table).numel().checked_div(ne).unwrap_or(0);
+                    let bpr = bytes.len().checked_div(total_rows).unwrap_or(0);
                     let ids_v = vals[ids.0 as usize].clone();
+                    if ids_v.len() < rows {
+                        return Err(self.refuse(format!(
+                            "cpu Op::EmbedGather: ids holds {} entries, need {rows}",
+                            ids_v.len()
+                        )));
+                    }
                     let mut out = rc.zeroed(rows * ne);
                     for r in 0..rows {
-                        let tok = ids_v[r] as usize;
-                        let row = bytes_to_f32(&bytes[tok * bpr..(tok + 1) * bpr], dt);
+                        let tok = checked_row_index(ids_v[r], total_rows, "cpu Op::EmbedGather")
+                            .map_err(|m| self.refuse(m))?;
+                        let start = tok.checked_mul(bpr).ok_or_else(|| {
+                            self.refuse(format!(
+                                "cpu Op::EmbedGather: byte offset overflow for id {tok}"
+                            ))
+                        })?;
+                        let end = tok
+                            .checked_add(1)
+                            .and_then(|next| next.checked_mul(bpr))
+                            .ok_or_else(|| {
+                                self.refuse(format!(
+                                    "cpu Op::EmbedGather: byte range overflow for id {tok}"
+                                ))
+                            })?;
+                        if end > bytes.len() {
+                            return Err(self.refuse(format!(
+                                "cpu Op::EmbedGather: id {tok} byte range {start}..{end} exceeds \
+                                 table ({} bytes)",
+                                bytes.len()
+                            )));
+                        }
+                        let row = bytes_to_f32(&bytes[start..end], dt);
                         for (o, v) in out[r * ne..(r + 1) * ne].iter_mut().zip(&row) {
                             *o = v * scale;
                         }
@@ -3378,17 +3476,43 @@ impl CpuBackend {
                     // table is `n_expert_used * n_vocab` entries and converting all of it per op
                     // would allocate megabytes per token to read a handful of integers.
                     let bytes = cpu_buf(buf).read();
-                    let bpr = ne * 4; // I32, one row of `ne`
+                    let bpr = ne.checked_mul(4).ok_or_else(|| {
+                        self.refuse(format!(
+                            "cpu Op::GatherI32: row byte stride overflow for ne={ne}"
+                        ))
+                    })?; // I32, one row of `ne`
+                    let total_rows = bytes.len().checked_div(bpr).unwrap_or(0);
                     let ids_v = vals[ids.0 as usize].clone();
+                    if ids_v.len() < rows {
+                        return Err(self.refuse(format!(
+                            "cpu Op::GatherI32: ids holds {} entries, need {rows}",
+                            ids_v.len()
+                        )));
+                    }
                     let mut out = rc.zeroed(rows * ne);
                     for r in 0..rows {
-                        let tok = ids_v[r] as usize;
-                        assert!(
-                            (tok + 1) * bpr <= bytes.len(),
-                            "cpu Op::GatherI32: id {tok} is past the {} rows of the table",
-                            bytes.len() / bpr
-                        );
-                        let row = bytes_to_f32(&bytes[tok * bpr..(tok + 1) * bpr], dt);
+                        let tok = checked_row_index(ids_v[r], total_rows, "cpu Op::GatherI32")
+                            .map_err(|m| self.refuse(m))?;
+                        let start = tok.checked_mul(bpr).ok_or_else(|| {
+                            self.refuse(format!(
+                                "cpu Op::GatherI32: byte offset overflow for id {tok}"
+                            ))
+                        })?;
+                        let end = tok
+                            .checked_add(1)
+                            .and_then(|next| next.checked_mul(bpr))
+                            .ok_or_else(|| {
+                                self.refuse(format!(
+                                    "cpu Op::GatherI32: byte range overflow for id {tok}"
+                                ))
+                            })?;
+                        if end > bytes.len() {
+                            return Err(self.refuse(format!(
+                                "cpu Op::GatherI32: id {tok} is past the {total_rows} rows of the \
+                                 table"
+                            )));
+                        }
+                        let row = bytes_to_f32(&bytes[start..end], dt);
                         out[r * ne..(r + 1) * ne].copy_from_slice(&row);
                     }
                     rc.set(&mut vals, dst.0 as usize, out);
@@ -3421,6 +3545,22 @@ impl CpuBackend {
                         dst_group_stride as usize,
                         dst_row_off as usize,
                     );
+                    // Validate every index before mutating `dst`: finite negative values are the
+                    // fill sentinel, while non-finite (`NaN`/`±inf`), fractional, or out-of-range
+                    // non-negative values are rejected cleanly instead of clamping to `0`.
+                    for r in 0..rows {
+                        let raw = vals[idx.0 as usize][idx_off + r];
+                        if !raw.is_finite() {
+                            return Err(self.refuse(format!(
+                                "cpu Op::GatherRows: non-finite index {raw} at entry {}",
+                                idx_off + r
+                            )));
+                        }
+                        if raw >= 0.0 {
+                            checked_row_index(raw, n_src, "cpu Op::GatherRows")
+                                .map_err(|m| self.refuse(m))?;
+                        }
+                    }
                     // `idx` is an I32 handle, carried here as f32-widened integers. The dtype
                     // check makes it a third tensor, so it is set aside while `src` and `dst` are
                     // borrowed and put back after.
@@ -3434,12 +3574,6 @@ impl CpuBackend {
                             out.fill(fill);
                         } else {
                             let i = i as usize;
-                            assert!(
-                                i < n_src,
-                                "cpu Op::GatherRows: index {i} at entry {} is past the {n_src} \
-                                 source rows",
-                                idx_off + r
-                            );
                             out.copy_from_slice(&s[i * ss + sc..i * ss + sc + n]);
                         }
                     }
@@ -3717,16 +3851,41 @@ impl CpuBackend {
                     // and overwritten. The router GEMM above still ran: llama.cpp's `build_moe_ffn`
                     // takes the routing WEIGHTS from `ggml_get_rows(probs, selected_experts)` even
                     // when the ids are supplied, so the probs are still needed.
-                    let hash_ids: Option<Vec<f32>> = expert_ids.map(|id| {
-                        let v = vals[id.0 as usize].clone();
-                        assert!(
-                            v.len() >= rows * n_used,
-                            "cpu Op::MoeFfn: expert_ids holds {} slots but the op routes {rows} \
-                             rows × {n_used} experts",
-                            v.len(),
-                        );
-                        v
-                    });
+                    let hash_ids: Option<Vec<usize>> = if let Some(id) = expert_ids {
+                        let v = &vals[id.0 as usize];
+                        let need = rows.checked_mul(n_used).ok_or_else(|| {
+                            self.refuse(format!(
+                                "cpu Op::MoeFfn: rows ({rows}) * n_used ({n_used}) overflows"
+                            ))
+                        })?;
+                        if v.len() < need {
+                            return Err(self.refuse(format!(
+                                "cpu Op::MoeFfn: expert_ids holds {} slots but the op routes \
+                                 {rows} rows × {n_used} experts",
+                                v.len(),
+                            )));
+                        }
+                        let mut parsed = Vec::with_capacity(need);
+                        for r in 0..rows {
+                            for k in 0..n_used {
+                                let e = checked_row_index(
+                                    v[r * n_used + k],
+                                    n_expert,
+                                    "cpu Op::MoeFfn: hash-routed expert id",
+                                )
+                                .map_err(|m| {
+                                    self.refuse(format!(
+                                        "{m} at (row {r}, slot {k}) — the ids did not come from a \
+                                         matching ffn_gate_tid2eid table"
+                                    ))
+                                })?;
+                                parsed.push(e);
+                            }
+                        }
+                        Some(parsed)
+                    } else {
+                        None
+                    };
                     let routes: Vec<RouteRow> = pool.collect(rows, &|r| {
                         let logits = &logits_all[r * n_expert..r * n_expert + n_expert];
                         let probs = moe::router_probs(logits, gating);
@@ -3735,18 +3894,7 @@ impl CpuBackend {
                             // the `else` branch computes — the biased copy, the group scores, the
                             // sort — exists only to RANK experts, so on this path none of it runs
                             // at all rather than running and being overwritten.
-                            (0..n_used)
-                                .map(|k| {
-                                    let e = hids[r * n_used + k] as usize;
-                                    assert!(
-                                        e < n_expert,
-                                        "cpu Op::MoeFfn: hash-routed expert id {e} at (row {r}, \
-                                         slot {k}) is past n_expert {n_expert} — the ids did not \
-                                         come from a matching ffn_gate_tid2eid table"
-                                    );
-                                    e
-                                })
-                                .collect()
+                            hids[r * n_used..(r + 1) * n_used].to_vec()
                         } else {
                             let bias = exp_probs_b.map(weight);
                             let scores = moe::selection_scores(
@@ -7621,5 +7769,404 @@ mod tests {
         for i in [4, 6] {
             assert_ne!(a[i], c[i], "line {i}");
         }
+    }
+
+    /// `Op::Attention` refuses owned buffers aliased between `k_cache`/`v_cache` and
+    /// `comp.cache`/`sinks` with an `Err` instead of self-deadlocking on a non-reentrant mutex.
+    #[test]
+    fn attention_rejects_aliased_comp_cache_and_sinks_without_deadlocking() {
+        super::test_util::within(|| {
+            use infr_core::graph::CompSegment;
+            let be = CpuBackend::new();
+            let alloc = |n: usize| be.alloc(n * 4, BufferUsage::Activations).unwrap();
+            let (rows, kv_len, nh, nkv, hd) = (1usize, 2usize, 2usize, 1usize, 4usize);
+
+            // Cases: (alias_with_v, alias_sinks)
+            for (alias_v, alias_sinks) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut g = Graph::new();
+                let q = g.input(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+                let k_cache = g.input(TensorDesc::new(vec![kv_len, nkv * hd], DType::F32));
+                let v_cache = g.input(TensorDesc::new(vec![kv_len, nkv * hd], DType::F32));
+                let comp_cache = g.input(TensorDesc::new(vec![kv_len, nkv * hd], DType::F32));
+                let sinks_t = g.weight(TensorDesc::new(vec![nh], DType::F32));
+                let dst = g.output(TensorDesc::new(vec![rows, nh * hd], DType::F32));
+                g.push(Op::Attention {
+                    q,
+                    k_cache,
+                    v_cache,
+                    dst,
+                    rows: rows as u32,
+                    kv_len: kv_len as u32,
+                    n_head: nh as u32,
+                    n_kv: nkv as u32,
+                    head_dim: hd as u32,
+                    scale: 1.0,
+                    mask: AttnMask::Causal,
+                    pos: 0,
+                    sinks: alias_sinks.then_some(sinks_t),
+                    key_bias: None,
+                    comp: (!alias_sinks).then_some(CompSegment {
+                        cache: comp_cache,
+                        len: 1,
+                        ratio: 2,
+                        bias: None,
+                    }),
+                });
+                let qb = alloc(rows * nh * hd);
+                let kb = alloc(kv_len * nkv * hd);
+                let vb = alloc(kv_len * nkv * hd);
+                let yb = alloc(rows * nh * hd);
+                let mut bind = Bindings::new();
+                bind.bind(q, qb.as_ref());
+                bind.bind(k_cache, kb.as_ref());
+                bind.bind(v_cache, vb.as_ref());
+                let aliased = if alias_v { vb.as_ref() } else { kb.as_ref() };
+                if alias_sinks {
+                    bind.bind(sinks_t, aliased);
+                } else {
+                    bind.bind(comp_cache, aliased);
+                }
+                bind.bind(dst, yb.as_ref());
+                let plan = be.compile(&g).unwrap();
+                let err = be
+                    .execute(plan.as_ref(), &bind)
+                    .expect_err("aliased attention buffer must return Err instead of deadlocking");
+                let msg = format!("{err:#}");
+                assert!(
+                    msg.contains("Op::Attention") && msg.contains("same owned buffer"),
+                    "alias_v={alias_v} alias_sinks={alias_sinks}: {msg}"
+                );
+            }
+        });
+    }
+
+    /// `Op::RmsNormAdd` updates only rows `0..rows`, leaving trailing rows in `dst` untouched, and
+    /// refuses a `dst` or `x` buffer shorter than `rows * dim`.
+    #[test]
+    fn rmsnorm_add_updates_only_requested_rows_and_preserves_trailing_rows() {
+        let be = CpuBackend::new();
+        let (total_rows, active_rows, dim) = (4usize, 2usize, 4usize);
+        let x_data: Vec<f32> = (0..total_rows * dim)
+            .map(|i| (i as f32 + 1.0) * 0.5)
+            .collect();
+        let w_data: Vec<f32> = vec![1.0, 2.0, 0.5, -1.0];
+        let dst_init: Vec<f32> = (0..total_rows * dim).map(|i| 100.0 + i as f32).collect();
+        let eps = 1e-6f32;
+
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![total_rows, dim], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![dim], DType::F32));
+        let dst = g.input(TensorDesc::new(vec![total_rows, dim], DType::F32));
+        let out = g.output(TensorDesc::new(vec![total_rows, dim], DType::F32));
+        g.push(Op::RmsNormAdd {
+            x,
+            weight: w,
+            dst,
+            rows: active_rows as u32,
+            dim: dim as u32,
+            eps,
+        });
+        g.push(Op::Copy {
+            src: dst,
+            src_off: 0,
+            dst: out,
+            dst_off: 0,
+            n: (total_rows * dim) as u32,
+        });
+        let upload = |v: &[f32]| {
+            let b = be
+                .alloc(std::mem::size_of_val(v), BufferUsage::Activations)
+                .unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(v)).unwrap();
+            b
+        };
+        let (xb, wb, db, ob) = (
+            upload(&x_data),
+            upload(&w_data),
+            upload(&dst_init),
+            be.alloc(total_rows * dim * 4, BufferUsage::Activations)
+                .unwrap(),
+        );
+        let mut bind = Bindings::new();
+        bind.bind(x, xb.as_ref());
+        bind.bind(w, wb.as_ref());
+        bind.bind(dst, db.as_ref());
+        bind.bind(out, ob.as_ref());
+        let plan = be.compile(&g).unwrap();
+        be.execute(plan.as_ref(), &bind).unwrap();
+
+        let mut raw = vec![0u8; total_rows * dim * 4];
+        be.download(ob.as_ref(), &mut raw).unwrap();
+        let got: Vec<f32> = bytemuck::cast_slice(&raw).to_vec();
+
+        for r in 0..active_rows {
+            let xrow = &x_data[r * dim..(r + 1) * dim];
+            let ss: f32 = xrow.iter().map(|v| v * v).sum::<f32>() / dim as f32;
+            let s = 1.0 / (ss + eps).sqrt();
+            for i in 0..dim {
+                let want = dst_init[r * dim + i] + xrow[i] * s * w_data[i];
+                assert_eq!(
+                    got[r * dim + i].to_bits(),
+                    want.to_bits(),
+                    "row {r} col {i}"
+                );
+            }
+        }
+        // Trailing rows >= active_rows must remain completely untouched.
+        assert_eq!(
+            &got[active_rows * dim..],
+            &dst_init[active_rows * dim..],
+            "rows past `rows` were modified"
+        );
+
+        // Asking for more rows than `dst` holds returns an Err cleanly.
+        let mut g_short = Graph::new();
+        let xs = g_short.input(TensorDesc::new(vec![total_rows, dim], DType::F32));
+        let ws = g_short.weight(TensorDesc::new(vec![dim], DType::F32));
+        let ds = g_short.input(TensorDesc::new(vec![1, dim], DType::F32));
+        g_short.push(Op::RmsNormAdd {
+            x: xs,
+            weight: ws,
+            dst: ds,
+            rows: 2,
+            dim: dim as u32,
+            eps,
+        });
+        let ds_buf = upload(&dst_init[..dim]);
+        let mut bind_s = Bindings::new();
+        bind_s.bind(xs, xb.as_ref());
+        bind_s.bind(ws, wb.as_ref());
+        bind_s.bind(ds, ds_buf.as_ref());
+        let plan_s = be.compile(&g_short).unwrap();
+        assert!(be.execute(plan_s.as_ref(), &bind_s).is_err());
+    }
+
+    /// `Op::EmbedGather`, `Op::GatherI32`, `Op::GatherRows`, and hash-routed `Op::MoeFfn` reject
+    /// negative `i32`, negative `f32`, `NaN`, `+inf`, and out-of-range (`i32::MAX`) indices with
+    /// `Err` instead of clamping to `0` or overflowing `tok + 1`.
+    #[test]
+    fn gather_and_hash_routed_moe_reject_negative_nan_and_out_of_range_indices() {
+        let be = CpuBackend::new();
+        let upload_bytes = |bytes: &[u8]| {
+            let b = be.alloc(bytes.len(), BufferUsage::Activations).unwrap();
+            be.upload(b.as_ref(), bytes).unwrap();
+            b
+        };
+        let bad_i32s: [i32; 3] = [-1, i32::MIN, i32::MAX];
+        let bad_f32s: [f32; 5] = [-1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30];
+
+        // 1. Op::EmbedGather (both I32 and F32 id tensors)
+        let table_f32: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let tb_f32 = upload_bytes(bytemuck::cast_slice(&table_f32));
+        for &bad in &bad_i32s {
+            let mut g = Graph::new();
+            let ids = g.input(TensorDesc::new(vec![1], DType::I32));
+            let table = g.weight(TensorDesc::new(vec![2, 4], DType::F32));
+            let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
+            g.push(Op::EmbedGather {
+                ids,
+                table,
+                dst,
+                rows: 1,
+                ne: 4,
+                scale: 1.0,
+            });
+            let id_buf = upload_bytes(&bad.to_le_bytes());
+            let out_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(ids, id_buf.as_ref());
+            bind.bind(table, tb_f32.as_ref());
+            bind.bind(dst, out_buf.as_ref());
+            let plan = be.compile(&g).unwrap();
+            assert!(
+                be.execute(plan.as_ref(), &bind).is_err(),
+                "EmbedGather accepted bad i32 {bad}"
+            );
+        }
+        for &bad in &bad_f32s {
+            let mut g = Graph::new();
+            let ids = g.input(TensorDesc::new(vec![1], DType::F32));
+            let table = g.weight(TensorDesc::new(vec![2, 4], DType::F32));
+            let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
+            g.push(Op::EmbedGather {
+                ids,
+                table,
+                dst,
+                rows: 1,
+                ne: 4,
+                scale: 1.0,
+            });
+            let id_buf = upload_bytes(&bad.to_le_bytes());
+            let out_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(ids, id_buf.as_ref());
+            bind.bind(table, tb_f32.as_ref());
+            bind.bind(dst, out_buf.as_ref());
+            let plan = be.compile(&g).unwrap();
+            assert!(
+                be.execute(plan.as_ref(), &bind).is_err(),
+                "EmbedGather accepted bad f32 {bad}"
+            );
+        }
+
+        // 2. Op::GatherI32 (both I32 and F32 id tensors, including +inf / i32::MAX)
+        let table_i32: [i32; 4] = [10, 20, 30, 40];
+        let tb_i32 = upload_bytes(bytemuck::cast_slice(&table_i32));
+        for &bad in &bad_i32s {
+            let mut g = Graph::new();
+            let ids = g.input(TensorDesc::new(vec![1], DType::I32));
+            let table = g.weight(TensorDesc::new(vec![2, 2], DType::I32));
+            let dst = g.output(TensorDesc::new(vec![1, 2], DType::I32));
+            g.push(Op::GatherI32 {
+                ids,
+                table,
+                dst,
+                rows: 1,
+                ne: 2,
+            });
+            let id_buf = upload_bytes(&bad.to_le_bytes());
+            let out_buf = be.alloc(8, BufferUsage::Activations).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(ids, id_buf.as_ref());
+            bind.bind(table, tb_i32.as_ref());
+            bind.bind(dst, out_buf.as_ref());
+            let plan = be.compile(&g).unwrap();
+            assert!(
+                be.execute(plan.as_ref(), &bind).is_err(),
+                "GatherI32 accepted bad i32 {bad}"
+            );
+        }
+        for &bad in &bad_f32s {
+            let mut g = Graph::new();
+            let ids = g.input(TensorDesc::new(vec![1], DType::F32));
+            let table = g.weight(TensorDesc::new(vec![2, 2], DType::I32));
+            let dst = g.output(TensorDesc::new(vec![1, 2], DType::I32));
+            g.push(Op::GatherI32 {
+                ids,
+                table,
+                dst,
+                rows: 1,
+                ne: 2,
+            });
+            let id_buf = upload_bytes(&bad.to_le_bytes());
+            let out_buf = be.alloc(8, BufferUsage::Activations).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(ids, id_buf.as_ref());
+            bind.bind(table, tb_i32.as_ref());
+            bind.bind(dst, out_buf.as_ref());
+            let plan = be.compile(&g).unwrap();
+            assert!(
+                be.execute(plan.as_ref(), &bind).is_err(),
+                "GatherI32 accepted bad f32 {bad}"
+            );
+        }
+
+        // 3. Hash-routed Op::MoeFfn
+        let (ne, n_expert, n_used, n_ff_exp) = (4usize, 2usize, 1usize, 4usize);
+        let x_buf = upload_bytes(bytemuck::cast_slice(&[1.0f32; 4]));
+        let router_buf = upload_bytes(bytemuck::cast_slice(&[0.5f32; 8]));
+        let gate_buf = upload_bytes(bytemuck::cast_slice(&[0.25f32; 32]));
+        let up_buf = upload_bytes(bytemuck::cast_slice(&[0.25f32; 32]));
+        let down_buf = upload_bytes(bytemuck::cast_slice(&[0.25f32; 32]));
+        for &(label, dt, raw_bytes) in &[
+            ("i32 -1", DType::I32, (-1i32).to_le_bytes()),
+            ("i32 MAX", DType::I32, i32::MAX.to_le_bytes()),
+            ("f32 -1.0", DType::F32, (-1.0f32).to_le_bytes()),
+            ("f32 NaN", DType::F32, f32::NAN.to_le_bytes()),
+            ("f32 +inf", DType::F32, f32::INFINITY.to_le_bytes()),
+        ] {
+            let mut g = Graph::new();
+            let x = g.input(TensorDesc::new(vec![1, ne], DType::F32));
+            let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+            let gate_exps = g.weight(TensorDesc::new(vec![n_expert, n_ff_exp, ne], DType::F32));
+            let up_exps = g.weight(TensorDesc::new(vec![n_expert, n_ff_exp, ne], DType::F32));
+            let down_exps = g.weight(TensorDesc::new(vec![n_expert, ne, n_ff_exp], DType::F32));
+            let expert_ids = g.input(TensorDesc::new(vec![1, n_used], dt));
+            let dst = g.output(TensorDesc::new(vec![1, ne], DType::F32));
+            g.push(Op::MoeFfn {
+                x,
+                router_x: x,
+                router,
+                gate_exps,
+                up_exps,
+                down_exps,
+                down_scale: None,
+                fused_gate_up: false,
+                dst,
+                ne: ne as u32,
+                n_expert: n_expert as u32,
+                n_used: n_used as u32,
+                n_ff_exp: n_ff_exp as u32,
+                scale: 1.0,
+                act: Activation::Silu,
+                gating: MoeGating::Softmax,
+                norm_w: true,
+                weight_before: false,
+                ep_band: None,
+                exp_probs_b: None,
+                n_expert_groups: 0,
+                n_expert_groups_used: 0,
+                expert_ids: Some(expert_ids),
+                swiglu_clamp: None,
+            });
+            let eid_buf = upload_bytes(&raw_bytes);
+            let dst_buf = be.alloc(ne * 4, BufferUsage::Activations).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(x, x_buf.as_ref());
+            bind.bind(router, router_buf.as_ref());
+            bind.bind(gate_exps, gate_buf.as_ref());
+            bind.bind(up_exps, up_buf.as_ref());
+            bind.bind(down_exps, down_buf.as_ref());
+            bind.bind(expert_ids, eid_buf.as_ref());
+            bind.bind(dst, dst_buf.as_ref());
+            let plan = be.compile(&g).unwrap();
+            assert!(
+                be.execute(plan.as_ref(), &bind).is_err(),
+                "hash-routed MoeFfn accepted {label}"
+            );
+        }
+
+        // 4. Op::GatherRows rejects out-of-range i32 indices while keeping negative fill sentinel.
+        let src_buf = upload_bytes(bytemuck::cast_slice(&table_f32));
+        for &bad in &[2i32, i32::MAX] {
+            let mut g = Graph::new();
+            let src = g.input(TensorDesc::new(vec![2, 4], DType::F32));
+            let idx = g.input(TensorDesc::new(vec![1], DType::I32));
+            let dst = g.output(TensorDesc::new(vec![1, 4], DType::F32));
+            g.push(Op::GatherRows {
+                src,
+                idx,
+                dst,
+                rows: 1,
+                idx_off: 0,
+                src_stride: 4,
+                src_col: 0,
+                n: 4,
+                group: 1,
+                dst_group_stride: 1,
+                dst_row_off: 0,
+                fill: -7.0,
+            });
+            let idx_buf = upload_bytes(&bad.to_le_bytes());
+            let dst_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+            let mut bind = Bindings::new();
+            bind.bind(src, src_buf.as_ref());
+            bind.bind(idx, idx_buf.as_ref());
+            bind.bind(dst, dst_buf.as_ref());
+            let plan = be.compile(&g).unwrap();
+            assert!(
+                be.execute(plan.as_ref(), &bind).is_err(),
+                "GatherRows accepted out-of-range i32 {bad}"
+            );
+        }
+        assert!(checked_row_index(f32::NAN, 4, "test").is_err());
+        assert!(checked_row_index(-1.0, 4, "test").is_err());
+        assert!(checked_row_index(f32::INFINITY, 4, "test").is_err());
+        assert!(checked_row_index(f32::NEG_INFINITY, 4, "test").is_err());
+        assert!(checked_row_index(1.5, 4, "test").is_err());
+        assert!(checked_row_index(4.0, 4, "test").is_err());
+        assert_eq!(checked_row_index(3.0, 4, "test").unwrap(), 3);
     }
 }

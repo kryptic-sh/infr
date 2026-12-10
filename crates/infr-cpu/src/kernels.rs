@@ -134,6 +134,64 @@ unsafe fn load128<T>(s: &[T], off: usize) -> __m128i {
     _mm_loadu_si128(s[off..].as_ptr() as *const __m128i)
 }
 
+/// Panics unless `row` holds `need_row` bytes, `out` holds `q8s.len()` slots, and every `Q8x32`
+/// activation in `q8s` covers `need_qs` quantized elements (and `need_qs / 32` scales, plus
+/// `bsum` when `need_bsum`). Hoisted once before `unsafe` SIMD loops so unchecked wide loads
+/// (`load128`/`load256`/`load512`) are always in bounds in release builds.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn assert_q8x32_batch_bounds(
+    op: &str,
+    row: &[u8],
+    need_row: usize,
+    q8s: &[Q8x32],
+    need_qs: usize,
+    need_bsum: bool,
+    out: &[f32],
+) {
+    assert!(
+        row.len() >= need_row,
+        "{op}: weight row has {} bytes, need {need_row}",
+        row.len()
+    );
+    assert!(
+        out.len() >= q8s.len(),
+        "{op}: out has {} slots, need {}",
+        out.len(),
+        q8s.len()
+    );
+    let need_blocks = need_qs / 32;
+    for (r, q8) in q8s.iter().enumerate() {
+        assert!(
+            q8.qs.len() >= need_qs
+                && q8.d.len() >= need_blocks
+                && (!need_bsum || q8.bsum.len() >= need_blocks),
+            "{op}: activation row {r} too short for {need_qs} inputs"
+        );
+    }
+}
+
+/// [`assert_q8x32_batch_bounds`] for 256-super-block [`Q8`] activations used by decoded-row batch
+/// kernels.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn assert_q8_batch_bounds(op: &str, q8s: &[Q8], nb: usize, need_bsums16: bool, out: &[f32]) {
+    assert!(
+        out.len() >= q8s.len(),
+        "{op}: out has {} slots, need {}",
+        out.len(),
+        q8s.len()
+    );
+    for (r, q8) in q8s.iter().enumerate() {
+        assert!(
+            q8.qs.len() >= nb.saturating_mul(256)
+                && q8.d.len() >= nb
+                && (!need_bsums16 || q8.bsums16.len() >= nb.saturating_mul(16)),
+            "{op}: activation row {r} too short for {nb} super-blocks"
+        );
+    }
+}
+
 /// The one-row kernel of every weight dtype whose activations production quantizes to [`Q8`]:
 /// `Σ weight·x` over the dense codes alone. [`vec_dot_hi`] is the sparse part's share.
 pub(crate) fn vec_dot_q8_any<const CAP: bool>(
@@ -1262,6 +1320,12 @@ unsafe fn vec_dot_q8_0_avx2(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let bpr = 34usize;
     let nb_super = in_f / 256;
+    assert!(
+        row.len() >= nb_super.saturating_mul(8 * bpr)
+            && q8.qs.len() >= nb_super.saturating_mul(256)
+            && q8.d.len() >= nb_super,
+        "vec_dot_q8_0_avx2: slice too short for {nb_super} super-blocks"
+    );
     let ones = _mm256_set1_epi16(1i16);
     let mut sumf = 0f32;
     for b in 0..nb_super {
@@ -1295,6 +1359,12 @@ unsafe fn vec_dot_q8_0_avx512bw(row: &[u8], q8: &Q8, in_f: usize) -> f32 {
     use std::arch::x86_64::*;
     let bpr = 34usize;
     let nb_super = in_f / 256;
+    assert!(
+        row.len() >= nb_super.saturating_mul(8 * bpr)
+            && q8.qs.len() >= nb_super.saturating_mul(256)
+            && q8.d.len() >= nb_super,
+        "vec_dot_q8_0_avx512bw: slice too short for {nb_super} super-blocks"
+    );
     let ones512 = _mm512_set1_epi16(1i16);
     let mut sumf = 0f32;
     for b in 0..nb_super {
@@ -2483,6 +2553,7 @@ unsafe fn vec_dot_q6k_dec_vnni(dec: &rows::Q6kDec, q8s: &[Q8], out: &mut [f32]) 
     use std::arch::x86_64::*;
     let m = q8s.len();
     let nb = dec.nb();
+    assert_q8_batch_bounds("vec_dot_q6k_dec_vnni", q8s, nb, true, out);
     let (d_arr, scales_arr, q6_flat) = (&dec.d, &dec.scales, &dec.q6);
 
     // Per-token: `flat` is plain linear element order (see the store above: sub-block s = elems
@@ -4005,6 +4076,7 @@ unsafe fn vec_dot_q8_0_dec_avx2(dec: &rows::Q8_0Dec, q8s: &[Q8], out: &mut [f32]
     use std::arch::x86_64::*;
     let m = q8s.len();
     let nb_super = dec.nb();
+    assert_q8_batch_bounds("vec_dot_q8_0_dec_avx2", q8s, nb_super, false, out);
     let (dw_arr, qw_flat) = (&dec.dw, &dec.qw);
     let ones = _mm256_set1_epi16(1i16);
 
@@ -4039,6 +4111,7 @@ unsafe fn vec_dot_q8_0_dec_avx512bw(dec: &rows::Q8_0Dec, q8s: &[Q8], out: &mut [
     use std::arch::x86_64::*;
     let m = q8s.len();
     let nb_super = dec.nb();
+    assert_q8_batch_bounds("vec_dot_q8_0_dec_avx512bw", q8s, nb_super, false, out);
     let (dw_arr, qw_flat) = (&dec.dw, &dec.qw);
     let ones512 = _mm512_set1_epi16(1i16);
 
@@ -4907,6 +4980,15 @@ unsafe fn vec_dot_q8_0_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 34usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q8_0_32_batch_vnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        false,
+        out,
+    );
     let pairs = nb / 2;
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
@@ -5017,6 +5099,15 @@ unsafe fn vec_dot_q8_0_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 34usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q8_0_32_batch_avx2",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        false,
+        out,
+    );
     let ones = _mm256_set1_epi16(1i16);
     let mut d_arr = vec![0f32; nb];
     for b in 0..nb {
@@ -5049,6 +5140,15 @@ unsafe fn vec_dot_q8_0_32_batch_avx512bw(row: &[u8], q8s: &[Q8x32], in_f: usize,
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 34usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q8_0_32_batch_avx512bw",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        false,
+        out,
+    );
     let ones512 = _mm512_set1_epi16(1i16);
     let ones256 = _mm256_set1_epi16(1i16);
     let pairs = nb / 2;
@@ -5309,6 +5409,15 @@ fn q5_0_expand_codes(row: &[u8], nb: usize, dec: &mut rows::Q5_0Dec) {
 unsafe fn vec_dot_q5_0_32_dec_avx2(dec: &rows::Q5_0Dec, q8s: &[Q8x32], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = dec.nb();
+    assert_q8x32_batch_bounds(
+        "vec_dot_q5_0_32_dec_avx2",
+        &[],
+        0,
+        q8s,
+        nb.saturating_mul(32),
+        true,
+        out,
+    );
     let ones = _mm256_set1_epi16(1i16);
     let (flat, d_arr) = (&dec.codes, &dec.d);
     for (r, q8) in q8s.iter().enumerate() {
@@ -5339,6 +5448,15 @@ unsafe fn vec_dot_q5_0_32_dec_avx2(dec: &rows::Q5_0Dec, q8s: &[Q8x32], out: &mut
 unsafe fn vec_dot_q5_0_32_dec_vnni(dec: &rows::Q5_0Dec, q8s: &[Q8x32], out: &mut [f32]) {
     use std::arch::x86_64::*;
     let nb = dec.nb();
+    assert_q8x32_batch_bounds(
+        "vec_dot_q5_0_32_dec_vnni",
+        &[],
+        0,
+        q8s,
+        nb.saturating_mul(32),
+        true,
+        out,
+    );
     let pairs = nb / 2;
     let (flat, d_arr) = (&dec.codes, &dec.d);
     for (r, q8) in q8s.iter().enumerate() {
@@ -5461,6 +5579,15 @@ unsafe fn vec_dot_q4_0_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 18usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q4_0_32_batch_avx2",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        true,
+        out,
+    );
     let ones = _mm256_set1_epi16(1i16);
     let (flat, d_arr) = q4_0_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -5487,6 +5614,15 @@ unsafe fn vec_dot_q4_0_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 18usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q4_0_32_batch_vnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        true,
+        out,
+    );
     let pairs = nb / 2;
     let (flat, d_arr) = q4_0_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -5628,6 +5764,15 @@ unsafe fn vec_dot_q2_0_batch_avx2<const QK: usize>(
     use std::arch::x86_64::*;
     let nb = in_f / QK;
     let subs = QK / 32;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q2_0_batch_avx2",
+        row,
+        nb.saturating_mul(q2_0_block_bytes(QK)),
+        q8s,
+        nb.saturating_mul(QK),
+        true,
+        out,
+    );
     let ones = _mm256_set1_epi16(1i16);
     let (flat, d_arr) = q2_0_expand_codes::<QK>(row, nb);
     for (r, q8) in q8s.iter().enumerate() {
@@ -5665,6 +5810,15 @@ unsafe fn vec_dot_q2_0_batch_vnni<const QK: usize>(
     use std::arch::x86_64::*;
     let nb = in_f / QK;
     let subs = QK / 32;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q2_0_batch_vnni",
+        row,
+        nb.saturating_mul(q2_0_block_bytes(QK)),
+        q8s,
+        nb.saturating_mul(QK),
+        true,
+        out,
+    );
     let (flat, d_arr) = q2_0_expand_codes::<QK>(row, nb);
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
@@ -5795,6 +5949,15 @@ unsafe fn vec_dot_q4_1_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 20usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q4_1_32_batch_avx2",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        true,
+        out,
+    );
     let ones = _mm256_set1_epi16(1i16);
     let (flat, d_arr, m_arr) = q4_1_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -5821,6 +5984,15 @@ unsafe fn vec_dot_q4_1_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 20usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q4_1_32_batch_vnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        true,
+        out,
+    );
     let pairs = nb / 2;
     let (flat, d_arr, m_arr) = q4_1_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -5951,6 +6123,15 @@ unsafe fn vec_dot_q5_1_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 24usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q5_1_32_batch_avx2",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        true,
+        out,
+    );
     let ones = _mm256_set1_epi16(1i16);
     let (flat, d_arr, m_arr) = q5_1_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -5977,6 +6158,15 @@ unsafe fn vec_dot_q5_1_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 24usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_q5_1_32_batch_vnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        true,
+        out,
+    );
     let pairs = nb / 2;
     let (flat, d_arr, m_arr) = q5_1_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -6113,6 +6303,15 @@ unsafe fn vec_dot_iq4nl_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, ou
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 18usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_iq4nl_32_batch_avx2",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        false,
+        out,
+    );
     let ones = _mm256_set1_epi16(1i16);
     let (w_flat, d_arr) = iq4nl_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -6143,6 +6342,15 @@ unsafe fn vec_dot_iq4nl_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, ou
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 18usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_iq4nl_32_batch_vnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        false,
+        out,
+    );
     let pairs = nb / 2;
     let (w_flat, d_arr) = iq4nl_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -6291,6 +6499,15 @@ unsafe fn vec_dot_mxfp4_32_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, ou
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 17usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_mxfp4_32_batch_avx2",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        false,
+        out,
+    );
     let ones = _mm256_set1_epi16(1i16);
     let (w_flat, d_arr) = mxfp4_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -6319,6 +6536,15 @@ unsafe fn vec_dot_mxfp4_32_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, ou
     use std::arch::x86_64::*;
     let nb = in_f / 32;
     let bpr = 17usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_mxfp4_32_batch_vnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(32),
+        false,
+        out,
+    );
     let pairs = nb / 2;
     let (w_flat, d_arr) = mxfp4_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -6480,6 +6706,15 @@ unsafe fn vec_dot_nvfp4_batch_avx2(row: &[u8], q8s: &[Q8x32], in_f: usize, out: 
     use std::arch::x86_64::*;
     let nb = in_f / 64;
     let bpr = 36usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_nvfp4_batch_avx2",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(64),
+        false,
+        out,
+    );
     let ones = _mm256_set1_epi16(1i16);
     let (w_flat, d_arr) = nvfp4_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
@@ -6515,6 +6750,15 @@ unsafe fn vec_dot_nvfp4_batch_vnni(row: &[u8], q8s: &[Q8x32], in_f: usize, out: 
     use std::arch::x86_64::*;
     let nb = in_f / 64;
     let bpr = 36usize;
+    assert_q8x32_batch_bounds(
+        "vec_dot_nvfp4_batch_vnni",
+        row,
+        nb.saturating_mul(bpr),
+        q8s,
+        nb.saturating_mul(64),
+        false,
+        out,
+    );
     let (w_flat, d_arr) = nvfp4_expand_codes(row, nb, bpr);
     for (r, q8) in q8s.iter().enumerate() {
         let mut sumf = 0f32;
@@ -10762,5 +11006,256 @@ mod kernel_tests {
                 assert_eq!(got, want, "seed {seed} sub-block {s}");
             }
         }
+    }
+
+    /// Short slices must panic in BOTH debug and `--release` builds across all 19 x86 SIMD
+    /// `vec_dot` kernels supported on this host instead of executing out-of-bounds wide loads.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn x86_simd_vec_dot_kernels_reject_short_slices_in_release() {
+        let assert_panics = |label: &str, f: Box<dyn FnOnce() + std::panic::UnwindSafe>| {
+            let res = std::panic::catch_unwind(f);
+            assert!(res.is_err(), "{label}: short slice did not panic");
+        };
+
+        let has_avx2 = crate::simd::avx2::<false>();
+        let has_avx512 = crate::simd::avx512::<false>();
+        let has_vnni = crate::simd::vnni::<false>();
+
+        // 256-super-block Q8_0 (2 kernels: avx2, avx512bw) — test both short q8.qs and short row.
+        let in_f_256 = 256usize;
+        let q8_full = quantize_q8(&det_x(in_f_256, 701));
+        let mut q8_short = q8_full.clone();
+        q8_short.qs.pop();
+        let w_q8_full = det_bytes(8 * 34, 702);
+        let w_q8_short = &w_q8_full[..w_q8_full.len() - 1];
+
+        if has_avx2 {
+            assert_panics(
+                "vec_dot_q8_0_avx2 short qs",
+                Box::new({
+                    let w = w_q8_full.clone();
+                    let q = q8_short.clone();
+                    move || unsafe {
+                        let _ = vec_dot_q8_0_avx2(&w, &q, in_f_256);
+                    }
+                }),
+            );
+            assert_panics(
+                "vec_dot_q8_0_avx2 short row",
+                Box::new({
+                    let w = w_q8_short.to_vec();
+                    let q = q8_full.clone();
+                    move || unsafe {
+                        let _ = vec_dot_q8_0_avx2(&w, &q, in_f_256);
+                    }
+                }),
+            );
+        }
+        if has_avx512 {
+            assert_panics(
+                "vec_dot_q8_0_avx512bw short qs",
+                Box::new({
+                    let w = w_q8_full.clone();
+                    let q = q8_short.clone();
+                    move || unsafe {
+                        let _ = vec_dot_q8_0_avx512bw(&w, &q, in_f_256);
+                    }
+                }),
+            );
+            assert_panics(
+                "vec_dot_q8_0_avx512bw short row",
+                Box::new({
+                    let w = w_q8_short.to_vec();
+                    let q = q8_full.clone();
+                    move || unsafe {
+                        let _ = vec_dot_q8_0_avx512bw(&w, &q, in_f_256);
+                    }
+                }),
+            );
+        }
+
+        // Native 32/64-block batch kernels (17 kernels across 8 families).
+        let in_f_128 = 128usize; // multiple of 32, 64, and 128
+        let q32_full = quantize_q8_32(&det_x(in_f_128, 703));
+        let mut q32_short = q32_full.clone();
+        q32_short.qs.pop();
+
+        macro_rules! check_batch32 {
+            ($cond:expr, $name:literal, $fn:expr, $row_bytes:expr) => {
+                if $cond {
+                    let w_full = det_bytes($row_bytes, 704);
+                    let w_short = w_full[..w_full.len() - 1].to_vec();
+                    let q_short = vec![q32_short.clone()];
+                    let q_full = vec![q32_full.clone()];
+                    assert_panics(
+                        concat!($name, " short qs"),
+                        Box::new(move || {
+                            let mut out = [0.0f32];
+                            unsafe { $fn(&w_full, &q_short, in_f_128, &mut out) };
+                        }),
+                    );
+                    assert_panics(
+                        concat!($name, " short row"),
+                        Box::new(move || {
+                            let mut out = [0.0f32];
+                            unsafe { $fn(&w_short, &q_full, in_f_128, &mut out) };
+                        }),
+                    );
+                }
+            };
+        }
+
+        check_batch32!(
+            has_avx2,
+            "vec_dot_q8_0_32_batch_avx2",
+            vec_dot_q8_0_32_batch_avx2,
+            4 * 34
+        );
+        check_batch32!(
+            has_avx512,
+            "vec_dot_q8_0_32_batch_avx512bw",
+            vec_dot_q8_0_32_batch_avx512bw,
+            4 * 34
+        );
+        check_batch32!(
+            has_vnni,
+            "vec_dot_q8_0_32_batch_vnni",
+            vec_dot_q8_0_32_batch_vnni,
+            4 * 34
+        );
+
+        check_batch32!(
+            has_avx2,
+            "vec_dot_q4_0_32_batch_avx2",
+            vec_dot_q4_0_32_batch_avx2,
+            4 * 18
+        );
+        check_batch32!(
+            has_vnni,
+            "vec_dot_q4_0_32_batch_vnni",
+            vec_dot_q4_0_32_batch_vnni,
+            4 * 18
+        );
+
+        check_batch32!(
+            has_avx2,
+            "vec_dot_q2_0_batch_avx2<64>",
+            vec_dot_q2_0_batch_avx2::<64>,
+            2 * 18
+        );
+        check_batch32!(
+            has_vnni,
+            "vec_dot_q2_0_batch_vnni<64>",
+            vec_dot_q2_0_batch_vnni::<64>,
+            2 * 18
+        );
+        check_batch32!(
+            has_avx2,
+            "vec_dot_q2_0_batch_avx2<128>",
+            vec_dot_q2_0_batch_avx2::<128>,
+            34
+        );
+        check_batch32!(
+            has_vnni,
+            "vec_dot_q2_0_batch_vnni<128>",
+            vec_dot_q2_0_batch_vnni::<128>,
+            34
+        );
+
+        check_batch32!(
+            has_avx2,
+            "vec_dot_q4_1_32_batch_avx2",
+            vec_dot_q4_1_32_batch_avx2,
+            4 * 20
+        );
+        check_batch32!(
+            has_vnni,
+            "vec_dot_q4_1_32_batch_vnni",
+            vec_dot_q4_1_32_batch_vnni,
+            4 * 20
+        );
+
+        check_batch32!(
+            has_avx2,
+            "vec_dot_q5_1_32_batch_avx2",
+            vec_dot_q5_1_32_batch_avx2,
+            4 * 24
+        );
+        check_batch32!(
+            has_vnni,
+            "vec_dot_q5_1_32_batch_vnni",
+            vec_dot_q5_1_32_batch_vnni,
+            4 * 24
+        );
+
+        check_batch32!(
+            has_avx2,
+            "vec_dot_iq4nl_32_batch_avx2",
+            vec_dot_iq4nl_32_batch_avx2,
+            4 * 18
+        );
+        check_batch32!(
+            has_vnni,
+            "vec_dot_iq4nl_32_batch_vnni",
+            vec_dot_iq4nl_32_batch_vnni,
+            4 * 18
+        );
+
+        check_batch32!(
+            has_avx2,
+            "vec_dot_mxfp4_32_batch_avx2",
+            vec_dot_mxfp4_32_batch_avx2,
+            4 * 17
+        );
+        check_batch32!(
+            has_vnni,
+            "vec_dot_mxfp4_32_batch_vnni",
+            vec_dot_mxfp4_32_batch_vnni,
+            4 * 17
+        );
+
+        check_batch32!(
+            has_avx2,
+            "vec_dot_nvfp4_batch_avx2",
+            vec_dot_nvfp4_batch_avx2,
+            2 * 36
+        );
+        check_batch32!(
+            has_vnni,
+            "vec_dot_nvfp4_batch_vnni",
+            vec_dot_nvfp4_batch_vnni,
+            2 * 36
+        );
+    }
+
+    /// Dispatcher-level `#[should_panic]` tests proving short slices panic in release builds on
+    /// every architecture (SIMD guard on x86_64, slice bounds on NEON/scalar).
+    #[test]
+    #[should_panic]
+    fn vec_dot_q8_0_panics_on_short_activation_in_release() {
+        let mut q8 = quantize_q8(&det_x(256, 710));
+        q8.qs.pop();
+        let w = det_bytes(8 * 34, 711);
+        let _ = vec_dot_q8_0::<false>(&w, &q8, 256);
+    }
+
+    #[test]
+    #[should_panic]
+    fn vec_dot_q8_0_32_batch_panics_on_short_weight_row_in_release() {
+        let q32 = [quantize_q8_32(&det_x(64, 712))];
+        let w = det_bytes(2 * 34 - 1, 713);
+        let mut out = [0.0f32];
+        vec_dot_q8_0_32_batch::<false>(&w, &q32, 64, &mut out);
+    }
+
+    #[test]
+    #[should_panic]
+    fn vec_dot_nvfp4_batch_panics_on_short_activation_in_release() {
+        let mut q32 = quantize_q8_32(&det_x(64, 714));
+        q32.qs.pop();
+        let w = det_bytes(36, 715);
+        let mut out = [0.0f32];
+        vec_dot_nvfp4_batch::<false>(&w, &[q32], 64, &mut out);
     }
 }

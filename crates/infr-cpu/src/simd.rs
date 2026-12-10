@@ -78,27 +78,54 @@ pub(crate) fn avx2<const CAPPED: bool>() -> bool {
     }
 }
 
-/// May this call run AVX-512 (BW, with F) code?
+/// Pure feature-set predicate for [`avx512`], matching [`SimdTier::Avx512`]'s cumulative
+/// requirements (`avx2` + `avx512f` + `avx512dq` + `avx512vl` + `avx512bw`).
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn has_avx512_features(avx2: bool, f: bool, dq: bool, vl: bool, bw: bool) -> bool {
+    avx2 && f && dq && vl && bw
+}
+
+/// Pure feature-set predicate for [`vnni`], matching [`SimdTier::Avx512Vnni`]'s cumulative
+/// requirements (`SimdTier::Avx512` + `avx512vnni`).
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn has_vnni_features(avx2: bool, f: bool, dq: bool, vl: bool, bw: bool, vnni: bool) -> bool {
+    has_avx512_features(avx2, f, dq, vl, bw) && vnni
+}
+
+/// May this call run AVX-512 (F, DQ, VL, BW, with AVX2) code?
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 pub(crate) fn avx512<const CAPPED: bool>() -> bool {
     if CAPPED {
         at_least(SimdTier::Avx512)
     } else {
-        is_x86_feature_detected!("avx512bw")
+        has_avx512_features(
+            is_x86_feature_detected!("avx2"),
+            is_x86_feature_detected!("avx512f"),
+            is_x86_feature_detected!("avx512dq"),
+            is_x86_feature_detected!("avx512vl"),
+            is_x86_feature_detected!("avx512bw"),
+        )
     }
 }
 
-/// May this call run AVX-512 VNNI code (with AVX-512 BW and VL)?
+/// May this call run AVX-512 VNNI code (on top of AVX-512 F, DQ, VL, BW and AVX2)?
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 pub(crate) fn vnni<const CAPPED: bool>() -> bool {
     if CAPPED {
         at_least(SimdTier::Avx512Vnni)
     } else {
-        is_x86_feature_detected!("avx512bw")
-            && is_x86_feature_detected!("avx512vnni")
-            && is_x86_feature_detected!("avx512vl")
+        has_vnni_features(
+            is_x86_feature_detected!("avx2"),
+            is_x86_feature_detected!("avx512f"),
+            is_x86_feature_detected!("avx512dq"),
+            is_x86_feature_detected!("avx512vl"),
+            is_x86_feature_detected!("avx512bw"),
+            is_x86_feature_detected!("avx512vnni"),
+        )
     }
 }
 
@@ -238,5 +265,35 @@ mod tests {
         let uncapped: Vec<bool> = checks().iter().map(|c| c.1[0]()).collect();
         let want: Vec<bool> = checks().iter().map(|c| best >= c.0).collect();
         assert_eq!(uncapped, want);
+    }
+
+    /// Uncapped `avx512::<false>()` and `vnni::<false>()` must match `SimdTier::supported()` on
+    /// the host and require the full cumulative feature set so partial-AVX-512 CPUs (e.g. KNL
+    /// lacking `avx512bw`/`avx512vl`/`avx512dq`) never dispatch into unsupported instructions.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn uncapped_avx512_and_vnni_match_simd_tier_requirements() {
+        assert_eq!(avx2::<false>(), SimdTier::Avx2.supported());
+        assert_eq!(avx512::<false>(), SimdTier::Avx512.supported());
+        assert_eq!(vnni::<false>(), SimdTier::Avx512Vnni.supported());
+
+        for mask in 0u8..32 {
+            let avx2 = mask & 1 != 0;
+            let f = mask & 2 != 0;
+            let dq = mask & 4 != 0;
+            let vl = mask & 8 != 0;
+            let bw = mask & 16 != 0;
+            assert_eq!(
+                has_avx512_features(avx2, f, dq, vl, bw),
+                mask == 31,
+                "avx512 mask {mask:#07b}"
+            );
+            assert!(!has_vnni_features(avx2, f, dq, vl, bw, false));
+            assert_eq!(
+                has_vnni_features(avx2, f, dq, vl, bw, true),
+                mask == 31,
+                "vnni mask {mask:#07b}"
+            );
+        }
     }
 }

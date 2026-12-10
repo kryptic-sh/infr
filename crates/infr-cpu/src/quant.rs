@@ -138,7 +138,11 @@ fn cannot_split(amax: f32, sum: f32) -> bool {
 #[inline]
 fn quantize_block(blk: &[f32], amax: f32, q: &mut [i8]) -> f32 {
     let dd = amax / 127.0;
-    let id = if dd > 0.0 { 1.0 / dd } else { 0.0 };
+    let id = 1.0 / dd;
+    if !(dd > 0.0 && id.is_finite()) {
+        q.fill(0);
+        return 0.0;
+    }
     for (o, &v) in q.iter_mut().zip(blk) {
         *o = (v * id).round().clamp(-127.0, 127.0) as i8;
     }
@@ -220,6 +224,9 @@ pub(crate) fn quantize_q8(x: &[f32]) -> Q8 {
             }
             let dh = a / 127.0;
             let id = 1.0 / dh;
+            if !id.is_finite() {
+                break;
+            }
             let mut part = HiPart {
                 b,
                 d: dh,
@@ -318,7 +325,10 @@ pub(crate) fn quantize_q8_32(x: &[f32]) -> Q8x32 {
         let blk = &x[b * 32..b * 32 + 32];
         let amax = blk.iter().fold(0f32, |m, &v| m.max(v.abs()));
         let dd = amax / 127.0;
-        let id = if dd > 0.0 { 1.0 / dd } else { 0.0 };
+        let id = 1.0 / dd;
+        if !(dd > 0.0 && id.is_finite()) {
+            continue;
+        }
         d[b] = dd;
         let mut s = 0i32;
         for (i, &v) in blk.iter().enumerate() {
@@ -406,6 +416,49 @@ mod tests {
         let (new, old) = (quantize_q8(&x), quantize_q8_unsplit(&x));
         assert!(new.hi.is_empty());
         assert_eq!((new.qs, new.d, new.bsums16), (old.qs, old.d, old.bsums16));
+    }
+
+    /// Tiny subnormal inputs whose `amax / 127.0` underflows to `0.0` or makes `1.0 / d` overflow
+    /// to `+inf` produce finite zero scales, zero codes, and finite round-trip outputs (no `NaN`
+    /// or `inf`) in both `quantize_q8` (split and unsplit blocks) and `quantize_q8_32`.
+    #[test]
+    fn subnormal_inputs_quantize_with_finite_scales_and_no_nan() {
+        for &tiny in &[f32::from_bits(1), f32::MIN_POSITIVE * 1e-4, 1e-40f32] {
+            // Single subnormal spike triggers the outlier-split path (`kept = [7]`, `rest = 0`).
+            let mut spiky = vec![0.0f32; 256];
+            spiky[7] = tiny;
+            spiky[19] = -tiny * 0.5;
+            let q8 = quantize_q8(&spiky);
+            assert!(q8.hi.is_empty(), "tiny={tiny:e}: unexpected sparse parts");
+            assert_eq!(q8.d, vec![0.0], "tiny={tiny:e}");
+            assert!(q8.qs.iter().all(|&q| q == 0), "tiny={tiny:e}");
+            let dec = dequantize_q8(&q8);
+            assert!(
+                dec.iter().all(|v| v.is_finite() && *v == 0.0),
+                "tiny={tiny:e}"
+            );
+
+            // Uniform subnormal block hits `quantize_block` directly.
+            let uniform = vec![tiny; 256];
+            let q8u = quantize_q8(&uniform);
+            assert!(q8u.hi.is_empty(), "tiny={tiny:e}");
+            assert_eq!(q8u.d, vec![0.0], "tiny={tiny:e}");
+            assert!(q8u.qs.iter().all(|&q| q == 0), "tiny={tiny:e}");
+            let decu = dequantize_q8(&q8u);
+            assert!(
+                decu.iter().all(|v| v.is_finite() && *v == 0.0),
+                "tiny={tiny:e}"
+            );
+
+            // 32-element quantizer.
+            let q32 = quantize_q8_32(&spiky);
+            assert!(
+                q32.d.iter().all(|&s| s == 0.0 && s.is_finite()),
+                "tiny={tiny:e}"
+            );
+            assert!(q32.qs.iter().all(|&q| q == 0), "tiny={tiny:e}");
+            assert!(q32.bsum.iter().all(|&s| s == 0), "tiny={tiny:e}");
+        }
     }
 
     /// Microbenchmark: ns per activation row for the quantizer before and after the split on

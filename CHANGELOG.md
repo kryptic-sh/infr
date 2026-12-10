@@ -587,6 +587,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **CPU backend (`infr-cpu`) soundness, deadlock, and correctness fixes.**
+  `SpinPool` worker and caller wait loops now use saturating arithmetic
+  (`saturating_add(1)` on spin counters and `saturating_mul(4)` on the adaptive
+  worker budget), preventing `u32` overflow panics/deadlocks when
+  `kernels.cpu.spin >= 1 << 30`. All 19 x86 SIMD `vec_dot` kernels (`q8_0`,
+  `q8_0_32_batch`, `q4_0_32`, `q2_0`, `q4_1_32`, `q5_1_32`, `iq4nl_32`,
+  `mxfp4_32`, `nvfp4`) and decoded-row batch helpers now enforce hoisted runtime
+  `assert!` slice-length checks before `unsafe` wide loads, preventing
+  release-mode out-of-bounds reads on short slices. `Op::Attention` now rejects
+  owned buffers aliased between `k_cache`/`v_cache` and `comp.cache`/`sinks`
+  with an error instead of self-deadlocking on a non-reentrant mutex.
+  `Op::RmsNormAdd` now honors `rows` (validating operand lengths and updating
+  only `0..rows`, leaving trailing rows untouched). `Op::EmbedGather`,
+  `Op::GatherI32`, `Op::GatherRows`, and hash-routed `Op::MoeFfn` now validate
+  widened indices against negatives, non-finite values (`NaN`/`±inf`),
+  fractional values, overflow (`tok + 1`), and bounds instead of silently
+  clamping to `0`. `quant::quantize_q8`, `quant::quantize_q8_32`, and
+  `linear_tap::ActSim::round_trip` now guard against subnormal underflow where
+  `1.0 / d` overflows to `+inf`, producing finite `0.0` scales and zero codes.
+  Uncapped `simd::avx512::<false>()` and `simd::vnni::<false>()` now require the
+  full cumulative x86 feature sets matching `SimdTier::supported()` (`avx2`,
+  `avx512f`, `avx512dq`, `avx512vl`, `avx512bw`, plus `avx512vnni`).
 - **CLI, server, and chat validation and wiring fixes.**
   `parse_llama_diffusion_cli_output` in `infr-cli` now walks UTF-8
   `char_indices()` instead of indexing `rfind(...) + 1`, avoiding panics when

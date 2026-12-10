@@ -17844,42 +17844,6 @@ and `infr-engine`; Pass 3 covered `infr-cpu`; Pass 4 covered `infr-llama`; Pass
 was verified against the cited lines on disk and grouped into slice-sized work
 items with concrete CPU test plans.
 
-### B-REV-CPU-SAFETY — `SpinPool` `u32` overflow deadlock (`spin >= 1 << 30`), missing release-mode slice guards across 19 x86 SIMD `vec_dot` kernels, `Op::Attention` mutex deadlock on aliased `comp.cache`/`sinks`, `Op::RmsNormAdd` ignoring `rows`, negative `i32`/`NaN` index clamping to `0` in `EmbedGather`/`GatherI32`/`MoeFfn`, `quantize_q8` subnormal divide-by-zero, and uncapped `avx512`/`vnni` CPUID mismatch (`crates/infr-cpu/src/`) (2026-12-10)
-
-**Tag:** cpu · soundness · **Severity:** High
-
-- **`SpinPool` `u32` overflow deadlock (`pool.rs:173,197,377`):** worker spin
-  loops compute `budget * 4` in `u32`; for `kernels.cpu.spin >= 1 << 30`, debug
-  builds panic on worker threads (permanently deadlocking waiters) and release
-  builds wrap the spin budget to a tiny value. Use `saturating_mul(4)` and
-  cap/validate `spin`.
-- **Missing release-mode slice-length guards in 19 x86 SIMD `vec_dot` kernels
-  (`kernels.rs`):** `q8_0`, `q8_0_32_batch`, `q4_0_32`, `q2_0`, `q4_1_32`,
-  `q5_1_32`, `iq4nl_32`, `mxfp4_32`, and `nvfp4` SIMD kernels only guard slice
-  lengths with `debug_assert!` (or none) before `unsafe`
-  `load128`/`load256`/`load512`, turning a short slice in release builds into
-  out-of-bounds reads (`UB`). Enforce runtime `assert!` checks before entering
-  `unsafe` SIMD loops.
-- **CPU op correctness & deadlock bugs
-  (`lib.rs:1810-1833,2763-2828,3349,3385-3390,3740-3747`; `quant.rs:216-239`;
-  `linear_tap.rs:160-175`; `simd.rs:84-103`):** `Op::Attention` locks
-  `comp.cache` / `sinks` while holding write locks on `k_cache` / `v_cache`,
-  deadlocking if buffers alias; `Op::RmsNormAdd` binds `rows: _rows` and
-  iterates the entire `dst` buffer; `Op::EmbedGather`, `Op::GatherI32`, and
-  hash-routed `Op::MoeFfn` cast `f32 as usize` so negative `i32`/`NaN` indices
-  silently clamp to `0` (and `GatherI32` computes `tok + 1` unchecked);
-  `quantize_q8` (both `quant.rs` and `linear_tap.rs`) divides `1.0 / dh` when
-  `dh == 0.0` on tiny subnormal outliers (`+inf`); uncapped
-  `simd::avx512::<false>()` and `vnni::<false>()` check narrower x86 CPUID
-  feature sets than `SimdTier::supported()`.
-
-**CPU test plan:** unit tests in `infr-cpu` for `SpinPool` with `u32::MAX` spin,
-`#[should_panic]` short-slice checks on SIMD `vec_dot` kernels in release mode,
-aliased `Op::Attention` buffers returning an error instead of deadlocking,
-`Op::RmsNormAdd` leaving rows past `rows` untouched, negative/`NaN` indices in
-`EmbedGather`/`GatherI32`/`MoeFfn` returning an error, subnormal `quantize_q8`
-producing finite scales, and `avx512`/`vnni` matching `SimdTier::supported()`.
-
 ### B-REV-LLAMA-LIFECYCLE — `SeamKv::seed_from` stale `cached` on partial-layer error, `SlotPool::pick` dropping `slots[best_i]` on `seed_from` error, record-once plan `ro` dropping outside `StepGate` on `?`/unwind, cold-init `reclamp_ctx` spurious `ContextOverflow` + stale `max_ctx`, `DiffusionGemmaChat::ensure_sess` pre-alloc `max_ctx` mutation, `plan_turn` underflow, DiffusionGemma ignoring Ctrl-C / `n_predict == 0` / `natural_stop`, and `with_profiling_suppressed` unwind leak (`crates/infr-llama/src/`) (2026-12-10)
 
 **Tag:** llama · lifecycle · **Severity:** High

@@ -170,7 +170,7 @@ fn worker_loop(me: usize, shared: Arc<Shared>) {
             if shared.shutdown.load(Ordering::Relaxed) {
                 return;
             }
-            spins += 1;
+            spins = spins.saturating_add(1);
             if spins < budget {
                 std::hint::spin_loop();
             } else {
@@ -194,7 +194,9 @@ fn worker_loop(me: usize, shared: Arc<Shared>) {
         budget = if parked {
             MIN_SPIN
         } else {
-            (budget * 4).min(shared.budget_cap.load(Ordering::Relaxed))
+            budget
+                .saturating_mul(4)
+                .min(shared.budget_cap.load(Ordering::Relaxed))
         };
         if shared.shutdown.load(Ordering::Relaxed) {
             return;
@@ -374,7 +376,7 @@ impl SpinPool {
         // rayon pool alongside) a pure spin here can starve the very workers it waits on.
         let mut spins = 0u32;
         while sh.done.load(Ordering::Acquire) < self.workers {
-            spins += 1;
+            spins = spins.saturating_add(1);
             if spins < self.spin_limit {
                 std::hint::spin_loop();
             } else {
@@ -927,6 +929,32 @@ mod tests {
             });
             assert_eq!(msg.as_deref(), Some("nested task 5 failed"));
             assert_whole(&pool);
+        })
+    }
+
+    /// A spin ceiling at or above `1 << 30` (up to `u32::MAX`) must saturate the adaptive worker
+    /// budget instead of overflowing `budget * 4` on a worker thread and deadlocking waiters.
+    #[test]
+    fn spin_pool_handles_max_u32_spin_budget_without_overflow() {
+        within(|| {
+            for &spin in &[1u32 << 30, u32::MAX] {
+                let pool = SpinPool::with_threads(
+                    &CpuCfg {
+                        spin,
+                        ..CpuCfg::default()
+                    },
+                    PANIC_THREADS,
+                );
+                // Run enough consecutive jobs for `budget` to grow from `MIN_SPIN` (256) past
+                // `1 << 30` by factors of 4 (12+ jobs without parking) and hit `budget_cap`.
+                let acc = AtomicU64::new(0);
+                for _ in 0..32 {
+                    pool.run(16, &|_| {
+                        acc.fetch_add(1, Ordering::Relaxed);
+                    });
+                }
+                assert_eq!(acc.load(Ordering::Relaxed), 32 * 16, "spin={spin}");
+            }
         })
     }
 }

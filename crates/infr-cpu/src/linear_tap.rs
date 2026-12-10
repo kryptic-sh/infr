@@ -125,7 +125,10 @@ impl ActSim {
         let mut out = x.to_vec();
         // The production quantizer's arithmetic (`quant::quantize_q8`): `(v * (1/d)).round()`.
         let quant = |v: f32, d: f32| {
-            let id = if d > 0.0 { 1.0 / d } else { 0.0 };
+            let id = 1.0 / d;
+            if !(d > 0.0 && id.is_finite()) {
+                return 0.0;
+            }
             (v * id).round().clamp(-qmax, qmax) * d
         };
         for blk in out.chunks_mut(self.block) {
@@ -163,10 +166,14 @@ impl ActSim {
                         break;
                     }
                     let dh = a / qmax;
+                    let id = 1.0 / dh;
+                    if !id.is_finite() {
+                        break;
+                    }
                     let codes: Vec<f32> = kept
                         .iter()
                         .map(|&i| {
-                            let c = (dense[i] * (1.0 / dh)).round().clamp(-qmax, qmax);
+                            let c = (dense[i] * id).round().clamp(-qmax, qmax);
                             dense[i] -= c * dh;
                             c
                         })
@@ -366,5 +373,31 @@ mod tests {
         assert_eq!(levels_seen[0], 0);
         assert_eq!(levels_seen[1], 2);
         assert_eq!(levels_seen[2..], [3, 3, 3]);
+    }
+
+    /// Tiny subnormal inputs whose `a / qmax` underflows or makes `1.0 / d` overflow to `+inf`
+    /// must round-trip to finite zeros (never `NaN`/`inf`) and match `quant::quantize_q8`.
+    #[test]
+    fn subnormal_round_trip_produces_finite_zeros_matching_quantize_q8() {
+        use crate::quant::{dequantize_q8, quantize_q8};
+        for &tiny in &[f32::from_bits(1), f32::MIN_POSITIVE * 1e-4, 1e-40f32] {
+            let mut spiky = vec![0.0f32; 256];
+            spiky[5] = tiny;
+            spiky[11] = -tiny * 0.5;
+
+            let got_q8 = ActSim::CPU_Q8.round_trip(&spiky);
+            let want_q8 = dequantize_q8(&quantize_q8(&spiky));
+            assert!(
+                got_q8.iter().all(|v| v.is_finite() && *v == 0.0),
+                "CPU_Q8 tiny={tiny:e}: non-finite or non-zero output"
+            );
+            assert_eq!(got_q8, want_q8, "CPU_Q8 tiny={tiny:e}");
+
+            let got_q32 = ActSim::CPU_Q8_32.round_trip(&spiky);
+            assert!(
+                got_q32.iter().all(|v| v.is_finite() && *v == 0.0),
+                "CPU_Q8_32 tiny={tiny:e}: non-finite or non-zero output"
+            );
+        }
     }
 }

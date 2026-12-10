@@ -584,6 +584,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Pager upload rings larger than a discrete GPU's BAR are no longer deducted
+  from the counted VRAM arena budget.** On non-ReBAR cards whose
+  `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` BAR heap is smaller than the
+  pager's `CpuToGpu` upload ring (for example, an NVIDIA MX550 with a 246 MiB
+  BAR and a 256 MiB ring), `gpu-allocator` falls back to uncounted host RAM,
+  leaving the full ring size unspent in VRAM. `VulkanBackend::staging_vram_cap`
+  and `VulkanBackend::staging_vram_bytes` now price staging allocations against
+  VRAM only when they fit the BAR (or on unified-memory devices), restoring the
+  full streaming arena capacity and whole-cache `kv.overflow` spill on non-ReBAR
+  GPUs. Alongside this, `SeamModel::clamp_default_ctx` now pins its
+  streamed-dense decision in `PlacementPins` so placement does not override a
+  streamed fit back to resident, and dense streaming's pool-slot split now
+  reserves each pool's floor before sharing excess budget (matching MoE paging)
+  so heterogeneous pools never overshoot a tight budget.
 - **`infr-llama`'s build script no longer triggers unconditional rebuilds.**
   `hash_workspace_sources` used to emit `cargo:rerun-if-changed=` for
   `<crate>/build.rs` of every reference crate even when that crate had no

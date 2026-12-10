@@ -2520,6 +2520,48 @@ pub struct WeightLoadCost {
     pub staging: u64,
 }
 
+/// Largest `MemoryLocation::CpuToGpu` (`BufferUsage::Staging`) allocation that lands on a heap
+/// counted by `vram_info`.
+///
+/// Unified-memory devices count every heap, so any staging allocation is charged (`u64::MAX`).
+/// On a discrete card, `gpu-allocator 0.28.0`'s `find_memorytype_index` picks the FIRST memory
+/// type carrying `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` unconditionally (without inspecting
+/// heap sizes), and `Allocator::allocate` then rejects `size > memory_heaps[heap_index].size` and
+/// falls back to `HOST_VISIBLE | HOST_COHERENT` system RAM (not counted by `vram_info`, e.g. a
+/// 256 MiB pager ring on a 246 MiB non-ReBAR BAR). Returns `0` when no
+/// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` type exists.
+fn staging_vram_cap_from(unified_memory: bool, types: &[(vk::MemoryPropertyFlags, u64)]) -> u64 {
+    if unified_memory {
+        return u64::MAX;
+    }
+    let staging_type = vk::MemoryPropertyFlags::HOST_VISIBLE
+        | vk::MemoryPropertyFlags::HOST_COHERENT
+        | vk::MemoryPropertyFlags::DEVICE_LOCAL;
+    types
+        .iter()
+        .find(|&&(flags, _)| flags.contains(staging_type))
+        .map_or(0, |&(_, heap_size)| heap_size)
+}
+
+/// How many bytes of a `bytes`-sized `BufferUsage::Staging` (`MemoryLocation::CpuToGpu`)
+/// allocation count against [`VulkanBackend::vram`] given its BAR / staging capacity `cap`.
+fn staging_vram_bytes_from(cap: u64, bytes: u64) -> u64 {
+    if bytes <= cap {
+        bytes
+    } else {
+        0
+    }
+}
+
+/// Counted VRAM bytes of a multi-slot staging ring (`slots` separate `slot_bytes` `CpuToGpu`
+/// buffers, as `make_staging_ring` allocates) given a BAR / staging capacity `cap`.
+fn staging_ring_vram_bytes_from(cap: u64, slots: u64, slot_bytes: u64) -> u64 {
+    if slot_bytes == 0 {
+        return 0;
+    }
+    (cap / slot_bytes).min(slots).saturating_mul(slot_bytes)
+}
+
 /// One [`BdaWeightArena`] block: the shared keepalive handle plus its live bump cursor. Split apart
 /// from `BdaBlockHandle` so the cursor can be mutated (behind `VulkanBackend::bda_weight_arena`'s
 /// `Mutex`) while sub-tensors hold their own `Arc` clone of the handle without needing `&mut`
@@ -6075,35 +6117,52 @@ impl VulkanBackend {
         self.shared.kv_spill.counts()
     }
 
-    /// What a resident weight load takes from [`alloc_room`](Self::alloc_room) besides the
-    /// tensors' own bytes, as this backend can say before the load: how the resident-BDA arena
-    /// places them (see [`WeightLoadCost`]) and the upload staging ring live while they are copied.
-    pub fn weight_load_cost(&self) -> WeightLoadCost {
+    /// Maximum byte size of a `BufferUsage::Staging` (`MemoryLocation::CpuToGpu`) allocation that
+    /// lands on a heap counted by [`vram`](Self::vram).
+    ///
+    /// Returns `u64::MAX` on unified-memory devices (every heap is counted); on discrete GPUs,
+    /// returns the heap size of the first `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory
+    /// type (the BAR), or `0` if none exists. A larger staging buffer falls back to uncounted
+    /// host RAM in `gpu-allocator`.
+    pub fn staging_vram_cap(&self) -> u64 {
+        if self.shared.caps.unified_memory {
+            return staging_vram_cap_from(true, &[]);
+        }
         let mp = unsafe {
             self.shared
                 .instance
                 .get_physical_device_memory_properties(self.shared.physical_device)
         };
-        // The ring is `MemoryLocation::CpuToGpu`, which gpu-allocator places in a host-visible,
-        // coherent, device-local type when the device has one with room, else in a host heap.
-        // `vram_info` counts every heap on a unified-memory part and the device-local ones on a
-        // discrete card, so either way a ring in that type is charged against the budget and is
-        // priced here; one sent to a host heap by a full device-local type is not foreseen.
-        let staging_type = vk::MemoryPropertyFlags::HOST_VISIBLE
-            | vk::MemoryPropertyFlags::HOST_COHERENT
-            | vk::MemoryPropertyFlags::DEVICE_LOCAL;
-        let counted = self.shared.caps.unified_memory
-            || mp.memory_types[..mp.memory_type_count as usize]
-                .iter()
-                .any(|t| t.property_flags.contains(staging_type));
+        let mut types = [(vk::MemoryPropertyFlags::empty(), 0u64); vk::MAX_MEMORY_TYPES];
+        let n = (mp.memory_type_count as usize).min(vk::MAX_MEMORY_TYPES);
+        for (dst, t) in types[..n].iter_mut().zip(&mp.memory_types[..n]) {
+            *dst = (
+                t.property_flags,
+                mp.memory_heaps[t.heap_index as usize].size,
+            );
+        }
+        staging_vram_cap_from(false, &types[..n])
+    }
+
+    /// Bytes of a `bytes`-sized `BufferUsage::Staging` allocation that count against
+    /// [`vram`](Self::vram): `bytes` when it fits [`staging_vram_cap`](Self::staging_vram_cap),
+    /// `0` when it exceeds the BAR and falls back to uncounted host RAM.
+    pub fn staging_vram_bytes(&self, bytes: u64) -> u64 {
+        staging_vram_bytes_from(self.staging_vram_cap(), bytes)
+    }
+
+    /// What a resident weight load takes from [`alloc_room`](Self::alloc_room) besides the
+    /// tensors' own bytes, as this backend can say before the load: how the resident-BDA arena
+    /// places them (see [`WeightLoadCost`]) and the upload staging ring live while they are copied.
+    pub fn weight_load_cost(&self) -> WeightLoadCost {
         WeightLoadCost {
             align: BDA_WEIGHT_ALIGN,
             block_min: BDA_BLOCK_MIN.min(self.shared.max_mem_alloc_size),
-            staging: if counted {
-                (RING_SLOTS * RING_SLOT_BYTES) as u64
-            } else {
-                0
-            },
+            staging: staging_ring_vram_bytes_from(
+                self.staging_vram_cap(),
+                RING_SLOTS as u64,
+                RING_SLOT_BYTES as u64,
+            ),
         }
     }
 
@@ -10099,6 +10158,80 @@ mod tests {
         for ok in [None, Some(SizeSpec::Bytes(1)), Some(SizeSpec::Percent(0.5))] {
             assert!(check_vram_limit(ok).is_ok(), "{ok:?}");
         }
+    }
+
+    /// `staging_vram_cap_from` and `staging_vram_bytes_from` across UMA, ReBAR discrete,
+    /// non-ReBAR discrete (246 MiB BAR), and discrete devices without a host-visible device-local
+    /// memory type.
+    #[test]
+    fn staging_vram_cap_and_bytes_match_device_heaps() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+        let dev = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+        let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let bar = dev | host;
+
+        // UMA counts every heap, so any staging allocation is charged against VRAM.
+        let uma_cap = staging_vram_cap_from(true, &[(host, 16 * GIB)]);
+        assert_eq!(uma_cap, u64::MAX);
+        assert_eq!(staging_vram_bytes_from(uma_cap, 256 * MIB), 256 * MIB);
+        assert_eq!(staging_vram_bytes_from(uma_cap, 2 * GIB), 2 * GIB);
+
+        // ReBAR discrete card (e.g. 24 GiB BAR): large rings fit the BAR and count against VRAM.
+        let rebar_types = [(dev, 24 * GIB), (host, 32 * GIB), (bar, 24 * GIB)];
+        let rebar_cap = staging_vram_cap_from(false, &rebar_types);
+        assert_eq!(rebar_cap, 24 * GIB);
+        assert_eq!(staging_vram_bytes_from(rebar_cap, 256 * MIB), 256 * MIB);
+        assert_eq!(staging_vram_bytes_from(rebar_cap, 2 * GIB), 2 * GIB);
+
+        // Non-ReBAR discrete card (MX550: 246 MiB BAR): 128 MiB fits, 256 MiB spills to host RAM.
+        let non_rebar_types = [
+            (dev, 2 * GIB),
+            (host, 16 * GIB),
+            (bar, 246 * MIB),
+            // A second BAR type later in the table must not override the first match.
+            (bar | vk::MemoryPropertyFlags::HOST_CACHED, 16 * GIB),
+        ];
+        let bar_cap = staging_vram_cap_from(false, &non_rebar_types);
+        assert_eq!(bar_cap, 246 * MIB);
+        assert_eq!(staging_vram_bytes_from(bar_cap, 128 * MIB), 128 * MIB);
+        assert_eq!(staging_vram_bytes_from(bar_cap, 246 * MIB), 246 * MIB);
+        assert_eq!(staging_vram_bytes_from(bar_cap, 246 * MIB + 1), 0);
+        assert_eq!(staging_vram_bytes_from(bar_cap, 256 * MIB), 0);
+
+        // Discrete card with no DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT type: cap is 0.
+        let no_bar_types = [
+            (dev, 8 * GIB),
+            (host, 32 * GIB),
+            // DEVICE_LOCAL | HOST_VISIBLE without HOST_COHERENT does not match CpuToGpu.
+            (dev | vk::MemoryPropertyFlags::HOST_VISIBLE, 256 * MIB),
+        ];
+        let no_bar_cap = staging_vram_cap_from(false, &no_bar_types);
+        assert_eq!(no_bar_cap, 0);
+        assert_eq!(staging_vram_bytes_from(no_bar_cap, 128 * MIB), 0);
+        assert_eq!(staging_vram_bytes_from(no_bar_cap, 0), 0);
+
+        // Per-slot weight-upload staging ring (`RING_SLOTS` × `RING_SLOT_BYTES` = 4 × 32 MiB):
+        // sub-128 MiB BARs hold as many whole 32 MiB slots as fit.
+        let (slots, slot) = (RING_SLOTS as u64, RING_SLOT_BYTES as u64);
+        assert_eq!(
+            staging_ring_vram_bytes_from(uma_cap, slots, slot),
+            slots * slot
+        );
+        assert_eq!(
+            staging_ring_vram_bytes_from(bar_cap, slots, slot),
+            slots * slot
+        );
+        assert_eq!(
+            staging_ring_vram_bytes_from(64 * MIB, slots, slot),
+            64 * MIB
+        );
+        assert_eq!(
+            staging_ring_vram_bytes_from(95 * MIB, slots, slot),
+            64 * MIB
+        );
+        assert_eq!(staging_ring_vram_bytes_from(16 * MIB, slots, slot), 0);
+        assert_eq!(staging_ring_vram_bytes_from(no_bar_cap, slots, slot), 0);
     }
 
     /// On real hardware: `kernels.vulkan.vram_limit` reaches the figures every budget reads and the

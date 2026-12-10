@@ -583,7 +583,18 @@ mod tests {
         };
         let opened = sess.max_ctx;
         let before = sess.be.alloc_room();
-        let held = model.preload_held(&sess.be);
+        let held = if sess.ext.0.is_dense_stream_fit() {
+            let (weights, staging) =
+                crate::seam::dense_stream_load_held(&sess.be, &model.gguf, &model.cfg, &model.ecfg)
+                    .expect("a streamed fit has streamable groups");
+            super::super::PreloadHeld {
+                weights,
+                staging,
+                reserve: crate::seam::POST_KV_DEVICE_RESERVE,
+            }
+        } else {
+            model.preload_held(&sess.be)
+        };
         if let Err(e) =
             model.generate_vulkan_session(&mut sess, "The capital of France is", 4, None, |_| {})
         {

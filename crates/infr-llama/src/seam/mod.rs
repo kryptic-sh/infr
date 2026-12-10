@@ -1583,6 +1583,12 @@ pub(crate) struct PlacementPins {
     /// pins were made for). Never changes after construction.
     default_ubatch: usize,
     kv_q8: std::sync::OnceLock<()>,
+    /// Set by `SeamModel::clamp_default_ctx` when the resident default-context fit refused and
+    /// `streamed_preload_fit` admitted a streamed dense window instead. Placement then takes the
+    /// dense streaming tier rather than letting `dense_resident_fits` (which deliberately omits
+    /// `POST_KV_DEVICE_RESERVE` to keep resident-admitted sessions from flapping on small room
+    /// jitter) override the streamed fit back to resident.
+    dense_stream_fit: std::sync::OnceLock<()>,
     /// Has this session already reported an activation peak above what it reserved (the runner's
     /// `activation reserve too low` warning)? The condition persists for the session's whole life —
     /// the peak is a high-water mark and the reserve is fixed — so without a latch a server would
@@ -1625,6 +1631,7 @@ impl PlacementPins {
             moe_chunk_cap: Default::default(),
             default_ubatch: default_ubatch_rows(caps),
             kv_q8: Default::default(),
+            dense_stream_fit: Default::default(),
             act_over_reserve_reported: Default::default(),
             host_tier_bytes: Default::default(),
             kv_spill_priced: Default::default(),
@@ -1645,6 +1652,11 @@ impl PlacementPins {
         let pins = Self::for_caps(caps);
         pin_moe_chunk_cap(&pins, cfg, caps);
         pins
+    }
+
+    /// Whether `SeamModel::clamp_default_ctx` admitted this session via `streamed_preload_fit`.
+    pub(crate) fn is_dense_stream_fit(&self) -> bool {
+        self.dense_stream_fit.get().is_some()
     }
 }
 
@@ -1846,6 +1858,19 @@ pub(crate) fn kv_auto_q8() -> bool {
 pub(crate) fn pin_kv_auto_q8() {
     with_placement_pins(|p| {
         let _ = p.kv_q8.set(());
+    });
+}
+
+/// Whether `SeamModel::clamp_default_ctx` admitted this session through `streamed_preload_fit`.
+pub(crate) fn dense_stream_fit_pinned() -> bool {
+    with_placement_pins(PlacementPins::is_dense_stream_fit)
+}
+
+/// Pin the current session scope to the dense streaming tier (called when `clamp_default_ctx`
+/// fell through from a refused resident fit to `streamed_preload_fit`). Idempotent (`OnceLock`).
+pub(crate) fn pin_dense_stream_fit() {
+    with_placement_pins(|p| {
+        let _ = p.dense_stream_fit.set(());
     });
 }
 
@@ -2764,6 +2789,41 @@ pub(crate) fn dense_stream_floor(pools: &[(DType, usize, usize)]) -> u64 {
         .sum()
 }
 
+/// Slot counts for each dense streaming pool within `budget`: reserves every pool's
+/// [`dense_stream_floor_slots`] first, then splits the excess above [`dense_stream_floor`]
+/// proportionally across the remaining headroom `(nb - floor) * stride`. The dense twin of
+/// [`moe_pool_slots`]: guarantees `sum(slots[i] * stride[i]) <= budget` whenever
+/// `budget >= dense_stream_floor(pools)`, even across heterogeneous pool strides.
+pub(crate) fn dense_stream_pool_slots(pools: &[(DType, usize, usize)], budget: u64) -> Vec<usize> {
+    let floors: Vec<usize> = pools
+        .iter()
+        .map(|&(_, _, nb)| dense_stream_floor_slots(nb))
+        .collect();
+    let floor_bytes: u64 = pools
+        .iter()
+        .zip(&floors)
+        .map(|(&(_, stride, _), &floor)| stride as u64 * floor as u64)
+        .sum();
+    let headroom: u64 = pools
+        .iter()
+        .zip(&floors)
+        .map(|(&(_, stride, nb), &floor)| stride as u64 * nb.saturating_sub(floor) as u64)
+        .sum();
+    let excess = budget.saturating_sub(floor_bytes);
+    pools
+        .iter()
+        .zip(&floors)
+        .map(|(&(_, stride, nb), &floor)| {
+            if headroom == 0 {
+                return floor;
+            }
+            let extra_bytes = (excess as u128 * stride as u128 * nb.saturating_sub(floor) as u128
+                / headroom as u128) as u64;
+            (floor + (extra_bytes / stride as u64) as usize).min(nb)
+        })
+        .collect()
+}
+
 /// The largest slot stride among a set of dense pools — what `DensePagerSession::new` floors each
 /// of its ring's two halves at, so the ring a fit and the placement budget price must be
 /// `max(ring_bytes, 2 * max_slot)` ([`pager_ring_bytes`]). The dense analogue of
@@ -3577,14 +3637,68 @@ pub(crate) fn pager_ring_over(arena: u64, ring: Option<infr_core::SizeSpec>, max
     }
 }
 
+/// Counted VRAM bytes of a pager's upload ring at `budget`: [`pager_ring_bytes`] when the ring
+/// fits the device's `DEVICE_LOCAL | HOST_VISIBLE` BAR (or any heap on UMA, where
+/// `staging_vram_cap == u64::MAX`), and `0` when it exceeds `staging_vram_cap` and `gpu-allocator`
+/// falls back to uncounted host RAM.
+pub(crate) fn pager_ring_vram_bytes(
+    budget: u64,
+    ring: Option<infr_core::SizeSpec>,
+    max_slot: u64,
+    staging_vram_cap: u64,
+) -> u64 {
+    let r = pager_ring_bytes(budget, ring, max_slot);
+    if r <= staging_vram_cap {
+        r
+    } else {
+        0
+    }
+}
+
+/// Smallest extra VRAM holdback `over` above `arena` such that a pager grant `grant = arena +
+/// over` leaves at least `arena` bytes for its arenas once its VRAM upload ring
+/// ([`pager_ring_vram_bytes`]) is subtracted.
+///
+/// A naive fixed-point loop over `pager_ring_vram_bytes` oscillates when
+/// `pager_ring_bytes(arena) <= staging_vram_cap < pager_ring_over(arena)`. Solving the three
+/// regimes directly avoids oscillation:
+/// - `pager_ring_bytes(arena) > staging_vram_cap`: the ring already spills to host RAM at
+///   `grant = arena`, so `0` extra VRAM is needed.
+/// - `full <= staging_vram_cap`: the ring stays in VRAM at the fixed point `full`, so `full`.
+/// - `r0 <= staging_vram_cap < full` (possible only with an unset `ring`, where `grant / 8`
+///   crosses `staging_vram_cap`): [`pager_ring_bytes`] rounds to an even byte count
+///   (`2 * (total / 2)`), so the least ring strictly above `staging_vram_cap` is
+///   `2 * (staging_vram_cap / 2 + 1)`, reached at `8` times that ring. Returning that crossing
+///   minus `arena` (clamped by `full`) is the exact minimal extra VRAM at which the ring moves to
+///   host RAM.
+pub(crate) fn pager_ring_vram_over(
+    arena: u64,
+    ring: Option<infr_core::SizeSpec>,
+    max_slot: u64,
+    staging_vram_cap: u64,
+) -> u64 {
+    if pager_ring_bytes(arena, ring, max_slot) > staging_vram_cap {
+        return 0;
+    }
+    let full = pager_ring_over(arena, ring, max_slot);
+    if full <= staging_vram_cap {
+        return full;
+    }
+    let target_ring = (staging_vram_cap / 2).saturating_add(1).saturating_mul(2);
+    target_ring
+        .saturating_mul(8)
+        .saturating_sub(arena)
+        .min(full)
+}
+
 /// [`resident_load_held`] for a model whose expert banks page instead of staying resident: the
 /// weights that DO stay in device memory (every tensor the binder does not page, at the arena
-/// floor plus pre-load overhead, plus the pager's arena floor [`moe_page_floor`] and upload ring
-/// [`pager_ring_over`] with pre-load overhead) and the upload staging past the reserve
-/// ([`staging_past_reserve`]). `None` when no expert bank
-/// can page. The fit that uses this prices the experts as streamed through their host tier, which
-/// is what placement does when the banks do not fit — so a default context too large for the
-/// whole footprint is still servable, where pricing every expert resident refused it.
+/// floor plus pre-load overhead, plus the pager's arena floor [`moe_page_floor`] and counted VRAM
+/// upload ring [`pager_ring_vram_over`] with pre-load overhead) and the upload staging past the
+/// reserve ([`staging_past_reserve`]). `None` when no expert bank can page. The fit that uses this
+/// prices the experts as streamed through their host tier, which is what placement does when the
+/// banks do not fit — so a default context too large for the whole footprint is still servable,
+/// where pricing every expert resident refused it.
 pub(crate) fn paged_load_held(
     vk: &infr_vulkan::VulkanBackend,
     g: &Gguf,
@@ -3594,7 +3708,12 @@ pub(crate) fn paged_load_held(
     let floor = moe_page_floor(g, cfg)?;
     let (resident, staging) = moe_resident_load_held(vk, g, cfg, ec);
     let max_slot = moe_max_slot(g, cfg);
-    let pager_min = floor.saturating_add(pager_ring_over(floor, ec.paging.ring, max_slot));
+    let pager_min = floor.saturating_add(pager_ring_vram_over(
+        floor,
+        ec.paging.ring,
+        max_slot,
+        vk.staging_vram_cap(),
+    ));
     Some((
         resident.saturating_add(with_preload_weight_overhead(pager_min)),
         staging,
@@ -3638,9 +3757,9 @@ fn dense_stream_resident_held(
 /// [`resident_load_held`] for a model whose per-layer dense weights stream instead of staying
 /// resident: the weights that DO stay in device memory (every tensor no streamable group covers,
 /// at the arena floor plus pre-load overhead, plus the streaming arenas' slot floor
-/// [`dense_stream_floor`] and their upload ring [`pager_ring_over`] with pre-load overhead,
-/// widened to the largest slot as `DensePagerSession::new` sizes it) and the upload staging past
-/// the reserve ([`staging_past_reserve`]).
+/// [`dense_stream_floor`] and their counted VRAM upload ring [`pager_ring_vram_over`] with
+/// pre-load overhead, widened to the largest slot as `DensePagerSession::new` sizes it) and the
+/// upload staging past the reserve ([`staging_past_reserve`]).
 /// `None` when the model has no streamable group. The fit that uses this prices the streamed
 /// layers through their arena, which is what placement does when the resident footprint does not
 /// fit — so a default context too large for it is still servable. The twin of
@@ -3658,10 +3777,11 @@ pub(crate) fn dense_stream_load_held(
     let pools = dense_stream_pools(&groups);
     let floor = dense_stream_floor(&pools);
     let (resident, staging) = dense_stream_resident_held(vk, g, cfg, ec, &groups);
-    let stream_min = floor.saturating_add(pager_ring_over(
+    let stream_min = floor.saturating_add(pager_ring_vram_over(
         floor,
         ec.paging.ring,
         dense_stream_max_slot(&pools),
+        vk.staging_vram_cap(),
     ));
     Some((
         resident.saturating_add(with_preload_weight_overhead(stream_min)),
@@ -5015,18 +5135,20 @@ pub(crate) fn vulkan_moe_binder<'a>(
         }
         if n_paged > 0 {
             let n_blocks = n_paged * n_expert;
-            // The session's pinned upload ring (two fence-rotated halves — see
-            // `MoePagerSession`'s `ring` doc) lives in the same VRAM the arenas do: subtract it
-            // from the budget BEFORE splitting arena shares so the paged footprint stays within
-            // what the caller granted (INFR_CACHE) / what the auto tier measured as free. The
-            // pager widens the ring to hold its largest slot, so the grant is priced the same way.
+            // Subtract the session's pinned upload ring (two fence-rotated halves — see
+            // `MoePagerSession`'s `ring` doc) from the VRAM budget BEFORE splitting arena shares
+            // ONLY when it fits a counted heap (`vk.staging_vram_bytes`): on a non-ReBAR discrete
+            // card whose BAR is smaller than the ring, `gpu-allocator` falls back to uncounted
+            // host RAM. The pager widens the ring to hold its largest slot, so the grant is priced
+            // the same way.
             let max_slot = pool_blocks
                 .iter()
                 .map(|&(_, sb, _)| sb as u64)
                 .max()
                 .unwrap_or(0);
             let ring_bytes = pager_ring_bytes(pager_budget_bytes, vk.cfg().paging.ring, max_slot);
-            pager_budget_bytes = pager_budget_bytes.saturating_sub(ring_bytes);
+            pager_budget_bytes =
+                pager_budget_bytes.saturating_sub(vk.staging_vram_bytes(ring_bytes));
             // No per-pool arena ceiling: each MoE pool is a `bufferDeviceAddress` buffer read by
             // pointer, so it is NOT capped by one SSBO binding's maxStorageBufferRange (~4 GiB on
             // RADV) the way it was when the arena was a bound SSBO. A pool now holds as many experts
@@ -5136,6 +5258,11 @@ pub(crate) fn vulkan_moe_binder<'a>(
         let fits = |ubatch: usize, q8: bool| {
             dense_resident_fits(cfg, ec, fp.total(), &vram, want_ctx, ubatch, align, q8)
         };
+        // If `clamp_default_ctx` already rejected the resident fit and admitted this window via
+        // `streamed_preload_fit`, keep that streamed decision instead of letting
+        // `dense_resident_fits` (which omits `POST_KV_DEVICE_RESERVE`) override it back to
+        // resident.
+        let forced_stream = dense_stream_fit_pinned();
         // Try-resident-first: a dense model goes FULLY RESIDENT (the exact pre-streaming fast path)
         // whenever weights + this session's KV + an HONEST dense activation estimate fit the
         // allocatable VRAM; only a genuine miss streams. If residency is chosen but a later
@@ -5155,8 +5282,8 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // explicit INFR_UBATCH disables the sweep (the user's height is authoritative). Runs
         // BEFORE the auto-q8 rung below: a shorter prefill chunk costs only some prefill
         // throughput, while q8 KV costs ~10-16% GQA decode — prefer the cheaper concession.
-        let mut resident = fits(ubatch_rows(ec), kv_auto_q8());
-        if !resident && !user_pinned_ubatch(ec) && cache_override.is_none() {
+        let mut resident = !forced_stream && fits(ubatch_rows(ec), kv_auto_q8());
+        if !resident && !forced_stream && !user_pinned_ubatch(ec) && cache_override.is_none() {
             // `dense_resident_rung` walks the shared ladder — the SAME walk `kv_fit_ctx_for` makes
             // to decide a context fits, so the rung it lands on here is the rung that math priced.
             // Its first entry is the height `resident` above already priced and rejected.
@@ -5190,6 +5317,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // Tries the pinned/current chunk height first, then the same smaller-chunk ladder as
         // the f16 sweep (floor 128).
         if !resident
+            && !forced_stream
             && cache_override.is_none()
             && !kv_auto_q8()
             && kv_unset(cfg, ec)
@@ -5229,7 +5357,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // and driver memory vary by model and driver, a session this keeps resident can still be
         // refused by the re-clamp's measured check.
         let spill_armed = vk.kv_spill_armed() && cache_override.is_none();
-        if !resident && spill_armed {
+        if !resident && !forced_stream && spill_armed {
             let (held, staging) = resident_load_held(vk, g, cfg, ec);
             let room = vram
                 .alloc_room()
@@ -5276,9 +5404,16 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // at it), so every ring priced here is `max(ring_bytes, 2 * max_slot)` — the same ring
         // `dense_stream_load_held` prices for the fit, not the configured fraction alone.
         let max_slot = dense_stream_max_slot(&pools);
-        // Whether a streaming budget holds the floor once its own upload ring is out of it.
+        let staging_vram_cap = vk.staging_vram_cap();
+        // Whether a streaming budget holds the floor once its own VRAM upload ring (0 when the
+        // ring exceeds a discrete GPU's BAR and falls back to uncounted host RAM) is out of it.
         let holds_floor = |b: u64| {
-            b.saturating_sub(pager_ring_bytes(b, ec.paging.ring, max_slot)) >= stream_floor
+            b.saturating_sub(pager_ring_vram_bytes(
+                b,
+                ec.paging.ring,
+                max_slot,
+                staging_vram_cap,
+            )) >= stream_floor
         };
         // The weights that stay resident beside the streamed ones and the upload staging past the
         // reserve, priced exactly as the streamed fit prices them (`dense_stream_resident_held`) —
@@ -5334,9 +5469,14 @@ pub(crate) fn vulkan_moe_binder<'a>(
                             infr_vulkan::linear::dense_stream_slot_stride(grp.dtype, grp.raw) as u64
                         })
                         .sum();
-                    // "Covers": the budget minus its own upload-ring share holds every block.
+                    // "Covers": the budget minus its own VRAM upload-ring share holds every block.
                     let covers = |b: u64| {
-                        b.saturating_sub(pager_ring_bytes(b, ec.paging.ring, max_slot)) >= need
+                        b.saturating_sub(pager_ring_vram_bytes(
+                            b,
+                            ec.paging.ring,
+                            max_slot,
+                            staging_vram_cap,
+                        )) >= need
                     };
                     let ub_now = ubatch_rows(ec);
                     let cands = ubatch_candidates(ec);
@@ -5384,16 +5524,14 @@ pub(crate) fn vulkan_moe_binder<'a>(
             }
         };
         if let (Some(mut budget), false) = (budget, groups.is_empty()) {
-            // The pinned upload ring lives in the same VRAM the arenas do — subtract it first,
-            // widened to `max(ring_bytes, 2 * max_slot)` exactly as `DensePagerSession::new`
-            // allocates it and as `dense_stream_load_held` prices it for the fit.
-            let ring_bytes = pager_ring_bytes(budget, ec.paging.ring, max_slot) as usize;
-            budget = budget.saturating_sub(ring_bytes as u64);
-            let total_bytes: u64 = pools
-                .iter()
-                .map(|&(_, s, nb)| (s * nb) as u64)
-                .sum::<u64>()
-                .max(1);
+            // Subtract the pinned upload ring from the VRAM arena budget only when it fits a
+            // counted heap (`vk.staging_vram_bytes`): on a non-ReBAR discrete GPU whose BAR is
+            // smaller than the ring, `gpu-allocator` falls back to uncounted host RAM. Widened to
+            // `max(ring_bytes, 2 * max_slot)` exactly as `DensePagerSession::new` allocates it and
+            // as `dense_stream_load_held` prices it for the fit.
+            let ring_bytes = pager_ring_bytes(budget, ec.paging.ring, max_slot);
+            let ring_vram = vk.staging_vram_bytes(ring_bytes);
+            budget = budget.saturating_sub(ring_vram);
             // The tier below VRAM, sized before the pools so a `Host` source can name it. Pool
             // order is preserved, so pool `i`'s host tier is `dense_host[i]`.
             let classes: Vec<(usize, usize)> = pools.iter().map(|&(_, s, nb)| (s, nb)).collect();
@@ -5433,31 +5571,25 @@ pub(crate) fn vulkan_moe_binder<'a>(
             )?;
             kv_spill_host = priced.kv_spill_host;
             dense_host = vulkan_host_tier(g, "dense", &classes, &priced)?;
+            // Reserve every pool's floor before splitting excess proportionally so heterogeneous
+            // pools never overshoot `budget` when `budget >= stream_floor` (`dense_stream_pool_slots`).
+            // `n_slots` is bounded ONLY by the VRAM budget share and this floor: the pool arena is
+            // a `bufferDeviceAddress` buffer read purely by 64-bit pointer (`DensePagerSession`),
+            // never bound as a descriptor.
+            let slots = dense_stream_pool_slots(&pools, budget);
             let specs: Vec<infr_vulkan::pager::DensePoolSpec> = pools
                 .iter()
+                .zip(&slots)
                 .enumerate()
-                .map(|(i, &(dtype, stride, nb))| {
-                    // Proportional budget split (byte share == access share: every block is read
-                    // exactly once per sweep). Floor 2 slots so the next block's upload can
-                    // overlap the previous block's dispatch instead of serializing on one slot.
-                    // `n_slots` is bounded ONLY by the VRAM budget share and this floor: the pool
-                    // arena is a `bufferDeviceAddress` buffer read purely by 64-bit pointer (see
-                    // `DensePagerSession`), NEVER bound as a descriptor, so BOTH pre-BDA caps are
-                    // gone — no `maxStorageBufferRange` binding ceiling and no u32 element-reach
-                    // limit. A single pool may span well past 4 GiB (matching the paged-MoE arena,
-                    // e.g. Scout's 6.57 GB role pools).
-                    let share =
-                        (budget as u128 * (stride * nb) as u128 / total_bytes as u128) as u64;
-                    let budget_slots =
-                        ((share / stride as u64) as usize).clamp(dense_stream_floor_slots(nb), nb);
-                    infr_vulkan::pager::DensePoolSpec {
+                .map(
+                    |(i, (&(dtype, stride, nb), &n_slots))| infr_vulkan::pager::DensePoolSpec {
                         dtype,
                         slot_bytes: stride,
-                        n_slots: budget_slots,
+                        n_slots,
                         n_blocks: nb,
                         host: dense_host[i].clone(),
-                    }
-                })
+                    },
+                )
                 .collect();
             let alloc: u64 = specs
                 .iter()
@@ -5491,8 +5623,12 @@ pub(crate) fn vulkan_moe_binder<'a>(
                         want_ctx,
                         spill_ubatch(ec),
                     );
-                    let spilled =
-                        spilled.saturating_sub(pager_ring_bytes(spilled, ec.paging.ring, max_slot));
+                    let spilled = spilled.saturating_sub(pager_ring_vram_bytes(
+                        spilled,
+                        ec.paging.ring,
+                        max_slot,
+                        staging_vram_cap,
+                    ));
                     let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
                     return Err(anyhow!(
                         "context {want_ctx} cannot be served on this device: even with its whole \
@@ -5522,19 +5658,24 @@ pub(crate) fn vulkan_moe_binder<'a>(
             }
             let cached: usize = specs.iter().map(|s| s.n_slots).sum();
             let n_blocks: usize = specs.iter().map(|s| s.n_blocks).sum();
+            let ring_loc = if ring_vram == 0 && ring_bytes > 0 {
+                " host ring"
+            } else {
+                " ring"
+            };
             tracing::info!(
                 "dense streaming: {n_blocks} weight blocks across {} pools, {cached} slots \
-                 cached ({:.2} GB arena + {:.2} GB ring; budget {:.2} GB; ctx={want_ctx}; \
+                 cached ({:.2} GB arena + {:.2} GB{ring_loc}; budget {:.2} GB; ctx={want_ctx}; \
                  chunk={})",
                 specs.len(),
                 alloc as f64 / 1e9,
                 ring_bytes as f64 / 1e9,
-                (budget + ring_bytes as u64) as f64 / 1e9,
+                (budget + ring_vram) as f64 / 1e9,
                 ubatch_rows(ec).min(want_ctx),
             );
             vk.init_dense_pager(infr_vulkan::pager::DensePagerLayout {
                 pools: specs,
-                ring_bytes,
+                ring_bytes: ring_bytes as usize,
             })
             .map_err(|e| anyhow!("{e}"))?;
             for (grp, &(pool, block_id)) in groups.iter().zip(&plan) {
@@ -10948,6 +11089,152 @@ mod seam_helper_tests {
             wide > fitted,
             "the slot did not widen the ring: {wide} vs {fitted}"
         );
+    }
+
+    /// `pager_ring_vram_bytes` and `pager_ring_vram_over` price the ring against VRAM only when
+    /// it fits `staging_vram_cap`, and find the exact minimal holdback across the BAR crossover
+    /// without oscillating.
+    #[test]
+    fn pager_ring_vram_holdback_respects_bar_cap_and_minimality() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+        let assert_minimal = |arena: u64,
+                              ring: Option<infr_core::SizeSpec>,
+                              max_slot: u64,
+                              cap: u64,
+                              label: &str| {
+            let over = super::pager_ring_vram_over(arena, ring, max_slot, cap);
+            let grant = arena + over;
+            let left =
+                grant.saturating_sub(super::pager_ring_vram_bytes(grant, ring, max_slot, cap));
+            assert!(
+                left >= arena,
+                "{label}: grant {grant} (arena {arena} + over {over}) leaves {left} < {arena}"
+            );
+            if over > 0 {
+                let prev = grant - 1;
+                let prev_left =
+                    prev.saturating_sub(super::pager_ring_vram_bytes(prev, ring, max_slot, cap));
+                assert!(
+                    prev_left < arena,
+                    "{label}: over {over} is not minimal; grant-1 ({prev}) still leaves \
+                     {prev_left} >= {arena}"
+                );
+            }
+            over
+        };
+
+        // UMA (`u64::MAX`): matches `pager_ring_bytes` and `pager_ring_over`.
+        let uma_floor = 4 * GIB;
+        assert_eq!(
+            super::pager_ring_vram_bytes(uma_floor, None, 4, u64::MAX),
+            super::pager_ring_bytes(uma_floor, None, 4)
+        );
+        assert_eq!(
+            assert_minimal(uma_floor, None, 4, u64::MAX, "uma"),
+            super::pager_ring_over(uma_floor, None, 4)
+        );
+
+        // MX550 (246 MiB BAR): default 256 MiB ring spills to host RAM -> 0 VRAM cost/holdback.
+        let mx550_cap = 246 * MIB;
+        assert_eq!(
+            super::pager_ring_vram_bytes(512 * MIB, None, 4, mx550_cap),
+            0
+        );
+        assert_eq!(
+            assert_minimal(512 * MIB, None, 4, mx550_cap, "mx550 auto"),
+            0
+        );
+
+        // Explicit ring overrides on MX550's 246 MiB BAR: 128 MiB fits BAR, 256 MiB spills.
+        let ring_128 = Some(infr_core::SizeSpec::Bytes(128 * MIB));
+        let ring_256 = Some(infr_core::SizeSpec::Bytes(256 * MIB));
+        assert_eq!(
+            super::pager_ring_vram_bytes(512 * MIB, ring_128, 4, mx550_cap),
+            128 * MIB
+        );
+        assert_eq!(
+            assert_minimal(512 * MIB, ring_128, 4, mx550_cap, "mx550 128 MiB override"),
+            128 * MIB
+        );
+        assert_eq!(
+            super::pager_ring_vram_bytes(512 * MIB, ring_256, 4, mx550_cap),
+            0
+        );
+        assert_eq!(
+            assert_minimal(512 * MIB, ring_256, 4, mx550_cap, "mx550 256 MiB override"),
+            0
+        );
+
+        // Wide `max_slot > cap` (e.g. 200 MiB slot -> 400 MiB ring on a 246 MiB BAR): spills.
+        assert_eq!(
+            super::pager_ring_vram_bytes(512 * MIB, ring_128, 200 * MIB, mx550_cap),
+            0
+        );
+        assert_eq!(
+            assert_minimal(512 * MIB, ring_128, 200 * MIB, mx550_cap, "wide slot > cap"),
+            0
+        );
+
+        // Mid-range BAR (`512 MiB` even and `512 MiB + 1` odd): exercise `r0 <= cap < full`.
+        // At `arena = 4000 MiB`: `r0 = 500 MiB <= 512 MiB < full (~571.4 MiB)`.
+        let mid_arena = 4000 * MIB;
+        for (cap, label) in [
+            (512 * MIB, "mid-BAR even 512 MiB"),
+            (512 * MIB + 1, "mid-BAR odd 512 MiB + 1"),
+        ] {
+            let r0 = super::pager_ring_bytes(mid_arena, None, 4);
+            let full = super::pager_ring_over(mid_arena, None, 4);
+            assert!(r0 <= cap && cap < full, "{label}: {r0} <= {cap} < {full}");
+            let over = assert_minimal(mid_arena, None, 4, cap, label);
+            assert!(
+                over > 0 && over < full,
+                "{label}: {over} strictly between 0 and {full}"
+            );
+            assert_eq!(
+                super::pager_ring_vram_bytes(mid_arena + over, None, 4, cap),
+                0,
+                "{label}: at arena + over the ring must have crossed into host RAM"
+            );
+        }
+
+        // Below the crossover on the same 512 MiB BAR (`full <= cap`): stays in VRAM at `full`.
+        let small_arena = 2 * GIB;
+        let small_full = super::pager_ring_over(small_arena, None, 4);
+        assert!(small_full <= 512 * MIB);
+        assert_eq!(
+            assert_minimal(small_arena, None, 4, 512 * MIB, "mid-BAR below crossover"),
+            small_full
+        );
+    }
+
+    /// `dense_stream_pool_slots` reserves every pool's floor before splitting excess, so
+    /// heterogeneous pools never overshoot `budget` when `budget >= dense_stream_floor(pools)`.
+    #[test]
+    fn dense_stream_pool_slots_reserves_floors_before_sharing_excess() {
+        const MIB: usize = 1 << 20;
+        // Small-stride/many-block pool beside a large-stride/few-block pool: a naive proportional
+        // split followed by clamping up to the floor gives the small pool >10 slots and overshoots
+        // a tight budget.
+        let pools = vec![(DType::Q4K, MIB, 20), (DType::Q6K, 10 * MIB, 2)];
+        let floor = super::dense_stream_floor(&pools);
+        assert_eq!(floor, (22 * MIB) as u64);
+
+        for budget in [floor, floor + 3 * MIB as u64, (40 * MIB) as u64] {
+            let slots = super::dense_stream_pool_slots(&pools, budget);
+            let alloc: u64 = pools
+                .iter()
+                .zip(&slots)
+                .map(|(&(_, stride, nb), &n)| {
+                    assert!(n >= super::dense_stream_floor_slots(nb) && n <= nb);
+                    (stride * n) as u64
+                })
+                .sum();
+            assert!(
+                alloc <= budget,
+                "budget {budget}: floor-first split allocated {alloc} > {budget} ({slots:?})"
+            );
+        }
     }
 
     /// Segments are runs of whole consecutive chunks of at most `max_rows` rows, a chunk taller

@@ -867,6 +867,7 @@ impl SeamModel {
             } else if let Some((s_fit, s_held)) = self.streamed_preload_fit(vk, want) {
                 let s_rung = crate::seam::preload_ctx(want, false, spill, s_fit, || None);
                 if !matches!(s_rung, CtxRung::Refuse) {
+                    crate::seam::pin_dense_stream_fit();
                     tracing::warn!(
                         requested_ctx = want,
                         fit_ctx = s_fit,

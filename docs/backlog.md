@@ -65,9 +65,8 @@ Mesa ANV, the NVIDIA MX550 on the proprietary driver, and the i7-1355U) is
 stopping after step 1, by the owner's call. Give it no further work unless the
 owner asks. Work owed on that hardware stays in the backlog:
 `B-MX550-BONSAI2-UB32-DECODE` (diagnosed 2026-12-09: no kernel defect, blocked
-on plan 23 S7/S9), the PQ2_0 block-size slice, and
-`B-MX550-PAGER-RING-NON-REBAR`. This machine has the RX 7900 XTX (`Vulkan0`) and
-the Raphael iGPU (`Vulkan1`) under RADV.
+on plan 23 S7/S9) and the PQ2_0 block-size slice. This machine has the RX 7900
+XTX (`Vulkan0`) and the Raphael iGPU (`Vulkan1`) under RADV.
 
 **Still open from handoff:**
 
@@ -468,33 +467,6 @@ row. What to build, in the order the evidence points:
   CPU (today dequantized to dense F16 at load), see `B-EXL3-CPU-NATIVE`. Rough
   cross-run figures (not a controlled A/B): EXL3 runs at about 0.2 to 0.4 times
   GGUF Q4_K_M on Qwen3-0.6B.
-
-### B-MX550-PAGER-RING-NON-REBAR — dense streaming's 256 MiB upload ring falls back to uncounted host RAM on MX550's 246 MiB BAR (2026-12-09)
-
-**Tag:** vulkan · memory · paging · tests · **Blocked on:** nothing; diagnosed
-
-On a non-ReBAR discrete card whose BAR heap is smaller than dense streaming's
-upload ring (NVIDIA MX550, driver 620.85.02: 246 MiB `heap 2`),
-`DensePagerSession`'s 256.0 MiB `CpuToGpu` upload ring cannot fit the BAR and
-`gpu-allocator` falls back to `memory type 3` (`HOST_VISIBLE | HOST_COHERENT`,
-`heap 1`, uncounted system RAM). Meanwhile `crates/infr-llama/src/seam/mod.rs`'s
-streaming budget still subtracts `ring_bytes` (256 MiB) from the counted VRAM
-budget. Before S2a, NVIDIA's 384 MiB charge on the unfreed weight-upload staging
-ring masked those 256 MiB of unspent VRAM; with S2a freeing the ring before
-`reclamp_ctx_to_live_room`, the post-load room sits ~256 MiB above
-`kv_spill_reserve`, so `kv.overflow` places 3–4 KV buffers in VRAM instead of
-spilling all 56 (`vram_bytes == 0`).
-
-Verified with `INFR_PROF_VRAM=1` on `Vulkan1` (MX550): the 256.0 MiB pager ring
-sits in `memory type 3` (`heap 1`, uncounted), leaving VRAM headroom for
-`3 of 56 KV buffers` (240.0 MiB) in
-`overflow_streams_weights_beside_a_wholly_spilled_cache` and
-`4 of 56 KV buffers` (248.0 MiB) in
-`a_streamed_spill_is_priced_before_an_automatic_host_tier`
-(`crates/infr-llama/src/seam/model/vram_limit_tests.rs`). Fix: price a pager's
-`CpuToGpu` upload ring against VRAM only when it actually lands on a counted
-heap (e.g. compare `ring_bytes` against the BAR / `DEVICE_LOCAL | HOST_VISIBLE`
-heap size, or check whether the ring's memory type is counted).
 
 ### B-MX550-BONSAI2-UB32-DECODE — Bonsai-2 Q2_0's `gpu-ub32` decode is past its row on the MX550 (2026-12-09)
 
@@ -1655,7 +1627,8 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
     `overflow_spills_the_minimum_when_nothing_fits` PASS exact to the byte;
     `explicit_ctx_short_of_the_room_after_the_weights_is_refused` PASS). The 2
     streamed-spill failures on MX550 exposed a separate pre-existing non-ReBAR
-    BAR accounting gap — tracked in `B-MX550-PAGER-RING-NON-REBAR`.
+    BAR accounting gap (fixed by pricing pager upload rings against VRAM only
+    when they fit the device's `DEVICE_LOCAL | HOST_VISIBLE` BAR).
 
   What S2b has to weigh from it:
   - **The ring no longer pads the post-KV margin.** Before S2a the re-clamp read

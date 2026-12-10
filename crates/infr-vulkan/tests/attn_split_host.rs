@@ -219,4 +219,10 @@ fn split_attention_matches_the_host_at_every_chunk_count() {
     for chunks in [2usize, 8, 9, 17] {
         check(&be, chunks * 64 - 5, 64);
     }
+    // Past the 16k (`DEEP_DEPTH = 16384`) boundary at `deep_prompt_len(16384) = 16449`
+    // (`B-DEEP-DECODE-DIVERGES` / `B-MX550-GEMMA3-16K-LOST`): `span / 32 = 514` must clamp to
+    // `SC_MAX = 512` (33 live chunks) rather than overrunning `attn_decode.comp`'s `sc[]` LDS
+    // slab, both when replay outgrows a 64-key floor (stride 258) and at the 512-key ceiling.
+    check(&be, 16449, 64);
+    check(&be, 16449, 512);
 }

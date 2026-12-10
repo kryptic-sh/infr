@@ -41,10 +41,18 @@ whenever the state below changes.
    d4096, and d16384). See `B-EXL3-NATIVE-SPEED` for the raw `t/s` tables.
 2. Cut v0.6.0. Below 1.0, the `Breaking` entries under `[Unreleased]` make it a
    minor bump. Wait for a green `main` first. Start nothing new before the cut.
-3. Right after the release, take `B-DEEP-DECODE-DIVERGES` first. It is the most
-   serious open accuracy defect, it reproduces on the RX 7900 XTX here, and it
-   shipped in v0.5.0, so it does not block the cut. If it's real, release v0.6.1
-   with the fix.
+3. ~~Right after the release, take `B-DEEP-DECODE-DIVERGES` first. It is the
+   most serious open accuracy defect, it reproduces on the RX 7900 XTX here, and
+   it shipped in v0.5.0, so it does not block the cut. If it's real, release
+   v0.6.1 with the fix.~~ **Done** (2026-12-10): already fixed before v0.5.0 by
+   `afafc120` (`fix(vulkan): cap decode split-K chunk at SC_MAX (512)`), which
+   fixed the same `5b2206d3` past-16k `sc[GQA_G * 512]` LDS overrun that caused
+   `B-MX550-GEMMA3-16K-LOST` on NVIDIA and silent LDS clobbering on RADV. Both
+   `gpu_deep_tolerance_qwen3` (worst decode KL `7.89e-5` Float / `2.53e-3` Int8
+   / `6.72e-2` KvQ8) and `gpu_deep_tolerance_gemma3` (worst decode KL `9.74e-5`
+   Float / `2.59e-5` FloatNoCoopmat / `6.06e-4` Int8) pass on `Vulkan0` (RX 7900
+   XTX, RADV Mesa 26.3.1-arch1.3) on both replay and `INFR_SEAM_NO_REPLAY=1`; no
+   v0.6.1 fix cut is needed for this item.
 4. Then plan 23: S5i, then S6 to S9, then S10.
 
 **Decided by the owner, not yet in the code:**
@@ -2292,34 +2300,12 @@ admission below the flash floor — are scored by neither. `infr tune check` on
 Qwen3-0.6B and -1.7B is byte-identical with `attn_flash.min_rows` at 8 and at 24
 — evidence the change does not move what the rows cover, and equally evidence
 that they do not cover it. Qwen3-8B Q6_K has no row at all (`infr tune check`
-refuses it), so its depth cells rest on the deep gate only, which is where the
-pre-existing deep decode divergence below shows up.
+refuses it), so its depth cells rest on the deep gate only.
 
 **To close:** a tolerance row measured on a suffix prefill at depth (or a
 `tune check` case with one), then the row's own planted-bug run. Until then a
 change to this tier is held only by its perf numbers and a unit test of the
 predicate.
-
-### B-DEEP-DECODE-DIVERGES — the deep gate's decode phase diverges on every RADV model here (2026-12-03)
-
-**Kind:** correctness defect, pre-existing at `7a706517`; not caused by the
-flash-tier work (identical KL with and without it, and identical at `HEAD~`).
-
-`gpu_deep_tolerance_{gemma3,qwen35,qwen3}` each pass their prompt phase (worst
-KL 7.8e-5 to 1.9e-4 at 16k) and then fail the decode phase from position ~16450
-on this box (`INFR_DEV=Vulkan0`, RADV 26.3.1):
-
-| model  | worst decode KL | at pos | mean KL | bound  |
-| ------ | --------------: | -----: | ------: | ------ |
-| qwen3  |        **30.2** |  16464 |    16.3 | 4.1e-5 |
-| gemma3 |        **11.0** |  16465 |    2.01 | 1.7e-6 |
-
-The first failing position is always just past the 16k prompt, and the failing
-row's own top-1 agrees on 1 of 28 tokens, so this is not the last-bit noise the
-phase rows allow. Not yet narrowed: whether it is the decode attention's split-K
-window, the KV ring/position mapping at a 16k+ depth, or the reference side
-drifting. The opt-in deep gate is outside CI's filter, which is why it can sit
-red.
 
 ### B-PLAN27-S5-GQA-FOLD — GQA-folded flash tile landed on `main` (2026-12-04)
 

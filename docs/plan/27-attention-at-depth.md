@@ -216,10 +216,8 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
 - S5: may move bits, only where the folded and unfolded builds take different
   split counts.
 - S4, S5: `infr tune check` on Qwen3-0.6B and -1.7B at the DeepTable rows, plus
-  the deep gate from `docs/testing/gpu-tolerance.md`. The deep gate's decode
-  phase currently fails on this box for a pre-existing reason
-  (`B-DEEP-DECODE-DIVERGES`): report the prefill phase separately and do not
-  treat the known decode failure as the slice's own.
+  the deep gate from `docs/testing/gpu-tolerance.md` (the earlier RADV deep
+  decode divergence, `B-DEEP-DECODE-DIVERGES`, was resolved by `afafc120`).
 - Qwen3-8B Q6_K has no `infr tune check` row; its depth cells rest on the deep
   gate, as they do today.
 

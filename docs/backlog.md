@@ -84,6 +84,20 @@ XTX (`Vulkan0`) and the Raphael iGPU (`Vulkan1`) under RADV.
     7600 iGPU. Land it as history, or delete it. That machine owns those device
     pages.
 - **Backlog pruning.** The owner wants it pruned by section, then discussed.
+- **RADV device pages & fresh sweep (`B-TUNABLE-KERNEL-SHAPES`).** Still owed
+  after the 2026-12-10 work: record the `b6092a70` EXL3 `exl3_mmv.fuse_had` RX
+  7900 XTX & Raphael iGPU A/B numbers on `docs/perf/devices/rx7900xtx-radv.md`
+  and `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`, and run a fresh
+  `infr compare` sweep vs `llama-bench` on both RADV GPUs (updating those pages
+  and `docs/perf/results.md`).
+- **Session wrap-up (2026-12-10).** All 9 audit slices (`R1`–`R9`, retiring
+  every `B-REV-*` entry, `B-VK-UNGUARDED-FEATURE-CHAIN`, and
+  `B-SYNTHETIC-FIXTURES-LEFT` item 1), `B-HANDOFF` items 1 (`b6092a70`), 3
+  (`be24a306`), and 4/S5i (`86b6e57a`), `caps` post-resolve settle helpers
+  (`fa5f4148`), and `B52` weight shape validation (`6c128755`, also retiring
+  `B-SYNTHETIC-FIXTURES-LEFT` item 2) have landed on `main`. **CI verdict still
+  owed at wrap-up:** `main` CI run for `6c128755` (and this handoff docs commit
+  on top of it); confirm green before cutting `v0.6.0` or starting Plan 23 S6.
 
 ### Owner decisions pending
 

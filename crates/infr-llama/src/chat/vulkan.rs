@@ -164,7 +164,7 @@ impl ChatModel for DenseSeamChat {
                 head,
                 prompt,
                 max_new,
-                crate::tail_flush(req),
+                req,
                 |p| on_piece(p),
             )
             .map(|(stats, _)| stats);

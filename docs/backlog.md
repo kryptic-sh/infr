@@ -17805,18 +17805,13 @@ A non-streamed reply now returns a held incomplete UTF-8 tail as U+FFFD
 - **`infr run` does not flush** at the end of a turn (no `RequestCtx`), so its
   REPL and one-shot output still drop a cut character. Whether it should is
   open.
-- **No test reaches the flush in three paths**: MTP runs only when nothing
-  adjusts the logits (the tests force the token with `logit_bias`), the Metal
-  speculative path refuses `logit_bias` (`refuse_seam_only_fields`), and the
+- **No test reaches the flush in two paths**: the Metal speculative path refuses
+  `logit_bias` (`refuse_seam_only_fields`) and cannot run on Linux CI, and the
   parallel path is the Vulkan multi-slot server, which CI cannot run. Their
-  wiring is checked by review only.
+  wiring is checked by review only. (The MTP CPU path's flush is now covered by
+  `mtp::tests::mtp_cpu_uncancelled_generates_and_flushes_tail_on_request`.)
 - **The Metal changes were not compiled locally** (no Apple C toolchain on the
   Linux box that wrote them); macOS CI is their only check.
-- **MTP and Metal speculative decoding take no `RequestCtx`**, so besides the
-  `flush_tail` argument they never poll the request's cancel latch: read from
-  their signatures, not tested: a disconnected client's generation would run to
-  its token budget there unless something else stops it. Not fixed; its own
-  slice once confirmed.
 
 ### B-TOK-MMBERT-STRIP — `SpecialStrip::of` lacks llama.cpp's `mmbert` rule (2026-12-07)
 

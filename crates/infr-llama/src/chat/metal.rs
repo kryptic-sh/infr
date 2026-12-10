@@ -108,7 +108,7 @@ impl ChatModel for MetalSeamChat {
                 head,
                 prompt,
                 max_new,
-                crate::tail_flush(req),
+                req,
                 |p| on_piece(p),
             );
         }
@@ -220,8 +220,9 @@ impl ChatModel for SpecMetalChat {
         req: Option<&crate::sampling::RequestCtx>,
         on_piece: &mut dyn FnMut(&str),
     ) -> Result<GenStats> {
-        // `generate_metal_spec` takes no request state: it decodes greedily on the process
-        // sampler, so a request's logit bias or min-p would be ignored.
+        // `generate_metal_spec` decodes greedily on the process sampler (reading only the cancel
+        // latch and tail-flush flag from `req`), so a request's logit bias, min-p or logprobs
+        // would be ignored.
         if let Some(r) = req {
             r.sampling().refuse_seam_only_fields("Metal speculative")?;
             // Its slots are picked without a tenant, so a partitioned prefix cache would not be
@@ -243,7 +244,7 @@ impl ChatModel for SpecMetalChat {
             prompt,
             max_new,
             self.k,
-            crate::tail_flush(req),
+            req,
             |p| on_piece(p),
         );
         self.target_session = Some(ts);

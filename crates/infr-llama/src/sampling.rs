@@ -404,6 +404,26 @@ impl RequestCtx {
     pub(crate) fn shares_gpu(&self) -> bool {
         self.gate.is_some()
     }
+
+    /// A stripped clone carrying only this request's abort/cancel state (default sampling, no
+    /// penalties, logprobs, decode feed, tenant, GPU gate, or tail flush). Used where a greedy-only
+    /// speculative driver delegates prompt prefill or draft decode to the dense runner and must
+    /// honour cancellation without leaking per-request sampling overrides into the sub-call.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn cancel_only(&self) -> Self {
+        Self {
+            sampling: RequestSampling::default(),
+            abort: std::sync::atomic::AtomicBool::new(self.aborted()),
+            cancel: self.cancel.clone(),
+            gate: None,
+            logprobs: None,
+            decode_feed: None,
+            tenant: None,
+            flush_tail: false,
+            #[cfg(test)]
+            abort_at_poll: None,
+        }
+    }
 }
 
 /// The decode loop's abort poll: "should this generation stop issuing new work at the next
@@ -1405,6 +1425,63 @@ mod tests {
             !abort_requested(Some(&other)),
             "an unlinked sequence saw it"
         );
+    }
+
+    /// `cancel_only()` strips sampling overrides, penalties, logprobs, decode feed, tenant, gate,
+    /// and tail flush while preserving both pre-aborted state and live `cancel` latch flips.
+    #[test]
+    fn cancel_only_strips_request_overrides_and_keeps_cancel_state() {
+        use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc};
+        let cancel = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(StepGate::new());
+        let full = RequestCtx::with_gate(
+            RequestSampling {
+                temp: Some(0.8),
+                top_k: Some(40),
+                top_p: Some(0.9),
+                seed: Some(123),
+                presence_penalty: 0.5,
+                frequency_penalty: 0.25,
+                repeat_penalty: 1.2,
+                repeat_last_n: 32,
+                min_p: Some(0.05),
+                logit_bias: vec![(1, 2.0)],
+                logprobs: Some(5),
+            },
+            gate,
+        )
+        .with_cancel(cancel.clone())
+        .with_decode_feed(vec![1, 2, 3])
+        .with_tenant(Some(7))
+        .with_tail_flush(true);
+
+        let stripped = full.cancel_only();
+        assert_eq!(stripped.sampling().temp, None);
+        assert_eq!(stripped.sampling().top_k, None);
+        assert_eq!(stripped.sampling().top_p, None);
+        assert_eq!(stripped.sampling().seed, None);
+        assert_eq!(stripped.sampling().min_p, None);
+        assert!(!stripped.sampling().penalties_active());
+        assert!(!stripped.sampling().patches_logits());
+        assert!(!stripped.sampling().wants_logprobs());
+        assert!(stripped.sampling().logit_bias.is_empty());
+        assert!(stripped.decode_feed().is_none());
+        assert_eq!(stripped.tenant(), None);
+        assert!(!stripped.flushes_tail());
+        assert!(!stripped.shares_gpu());
+        assert!(stripped.take_logprobs().is_empty());
+        assert!(!stripped.aborted());
+
+        // Subsequent flip of the shared cancel latch is observed by `stripped`.
+        cancel.store(true, Ordering::Relaxed);
+        assert!(stripped.aborted());
+        assert!(abort_requested(Some(&stripped)));
+
+        // Pre-aborted state (without a shared cancel latch) is preserved too.
+        let pre = RequestCtx::new(RequestSampling::default());
+        pre.abort();
+        let pre_stripped = pre.cancel_only();
+        assert!(pre_stripped.aborted());
     }
 
     /// `seed: 42` must reproduce byte-identically no matter how many other sequences are in flight.

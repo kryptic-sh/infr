@@ -3557,7 +3557,7 @@ fn bench_mtp_tg(
                     &head,
                     &prompt,
                     n_gen,
-                    false,
+                    None,
                     |_| {},
                 )?
             }
@@ -3571,7 +3571,7 @@ fn bench_mtp_tg(
                 &head,
                 &prompt,
                 n_gen,
-                false,
+                None,
                 |_| {},
             )?
         };

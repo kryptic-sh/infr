@@ -2548,8 +2548,9 @@ impl SeamModel {
     /// f16 verify kernels and decode's exact-f32 GEMV; end-to-end equality is pinned by
     /// `metal_spec_decode_matches_target_only_greedy`. Rollback is the session prefix-diff:
     /// rejected rows just get overwritten by the next round's suffix prefill.
-    /// `flush_tail` emits the incomplete UTF-8 tail still held at the end of the stream; this
-    /// path takes no request to carry it.
+    /// `req` carries the request's abort/cancel latch (polled before prefill, across initial
+    /// chunked prefill, between draft/verify rounds, and after each emitted token) and its
+    /// tail-flush preference ([`RequestCtx::with_tail_flush`](crate::sampling::RequestCtx::with_tail_flush)).
     #[cfg(target_os = "macos")]
     #[allow(clippy::too_many_arguments)]
     pub fn generate_metal_spec(
@@ -2560,7 +2561,7 @@ impl SeamModel {
         prompt: &str,
         max_new: usize,
         k: usize,
-        flush_tail: bool,
+        req: Option<&crate::sampling::RequestCtx>,
         mut on_piece: impl FnMut(&str),
     ) -> Result<crate::GenStats> {
         let sampler = crate::sampling::Sampler::from_cfg(&self.ecfg.sampling);
@@ -2568,6 +2569,9 @@ impl SeamModel {
             return Err(anyhow!(
                 "speculative decoding is greedy-only — set INFR_TEMP=0"
             ));
+        }
+        if crate::sampling::abort_requested(req) {
+            return Ok(crate::GenStats::default());
         }
         let vocab = self.cfg.vocab;
         let argmax = |row: &[f32]| -> u32 {
@@ -2600,11 +2604,14 @@ impl SeamModel {
             None,
         )?;
 
+        // Stripped copy of `req` carrying only the cancel latch, so the dense runner honors
+        // client disconnects during prompt prefill and draft decode without leaking per-request
+        // sampling overrides into this greedy-only speculative loop.
+        let cancel_req = req.map(crate::sampling::RequestCtx::cancel_only);
+
         // Initial fill: the target's normal (chunked-prefill) path produces the first token —
         // verify forwards are only for the small k+1 suffixes.
         let t0 = std::time::Instant::now();
-        let mut acc_buf: Vec<u32> = Vec::new();
-        let mut printed = crate::StreamOffsets::default();
         let (first, _stats) = crate::seam::generate_dense_metal_session(
             &session.be,
             &self.gguf,
@@ -2618,9 +2625,18 @@ impl SeamModel {
             &mut session.pool.slots[t_slot],
             session.max_ctx,
             None,
-            None,
+            cancel_req.as_ref(),
         )?;
         let prompt_secs = t0.elapsed().as_secs_f64();
+        if crate::sampling::abort_requested(req) {
+            return Ok(crate::GenStats {
+                n_prompt,
+                prompt_secs,
+                ..Default::default()
+            });
+        }
+        let mut acc_buf: Vec<u32> = Vec::new();
+        let mut printed = crate::StreamOffsets::default();
         let mut t_next = *first.first().ok_or_else(|| anyhow!("empty first token"))?;
         let mut out: Vec<u32> = Vec::new();
         // Persistent verify feed (= committed ++ this round's candidates). Reused across rounds:
@@ -2638,6 +2654,9 @@ impl SeamModel {
         // fixed k=4 on prose). Bounds [1, k].
         let mut ema = 2.0f64;
         'outer: while out.len() < max_new {
+            if crate::sampling::abort_requested(req) {
+                break;
+            }
             // Commit the token the target already chose (initial sample or verify bonus).
             let is_eos =
                 !ignore_eos && (self.cfg.eos_ids.contains(&t_next) || t_next == self.cfg.eos);
@@ -2652,7 +2671,7 @@ impl SeamModel {
                 );
             }
             committed.push(t_next);
-            if is_eos || out.len() >= max_new {
+            if is_eos || out.len() >= max_new || crate::sampling::abort_requested(req) {
                 break;
             }
             // Draft proposes up to k greedy continuations of the committed stream (its session
@@ -2660,7 +2679,7 @@ impl SeamModel {
             let k_now = (ema.round() as usize).clamp(1, k);
             let budget = k_now.min(max_new - out.len());
             let td = std::time::Instant::now();
-            let (cand, _) = crate::seam::generate_dense_metal_session(
+            let cand = match crate::seam::generate_dense_metal_session(
                 &draft_session.be,
                 &draft.gguf,
                 &draft.cfg,
@@ -2673,8 +2692,15 @@ impl SeamModel {
                 &mut draft_session.pool.slots[d_slot],
                 draft_session.max_ctx,
                 None,
-                None,
-            )?;
+                cancel_req.as_ref(),
+            ) {
+                Ok((cand, _)) => cand,
+                Err(_) if crate::sampling::abort_requested(req) => break,
+                Err(e) => return Err(e),
+            };
+            if crate::sampling::abort_requested(req) {
+                break;
+            }
             // Verify: one batched target forward over [t_next, cand..]; row i's argmax is the
             // target's choice after consuming everything up to and including suffix row i. Rebuild
             // `feed` = committed ++ cand WITHOUT re-cloning committed: drop last round's candidate
@@ -2699,6 +2725,9 @@ impl SeamModel {
                 &mut session.pool.slots[t_slot],
                 session.max_ctx,
             )?;
+            if crate::sampling::abort_requested(req) {
+                break;
+            }
             if self.ecfg.spec.debug {
                 tracing::info!(
                     "[spec] draft {:.1}ms verify {:.1}ms (exec {:.1}ms) cand={}",
@@ -2734,7 +2763,7 @@ impl SeamModel {
                     );
                 }
                 committed.push(c);
-                if is_eos || out.len() >= max_new {
+                if is_eos || out.len() >= max_new || crate::sampling::abort_requested(req) {
                     break 'outer;
                 }
             }
@@ -2747,7 +2776,7 @@ impl SeamModel {
             &self.tokenizer,
             &acc_buf,
             &mut printed,
-            flush_tail,
+            tail_flush(req),
             &mut on_piece,
         );
         Ok(crate::GenStats {

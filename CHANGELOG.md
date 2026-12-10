@@ -144,11 +144,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Verdict::harness_failures()` are new and split `Verdict::failures()` the same
   way.
 
-- **`GenParams::stream` and the `flush_tail` arguments.**
-  `infr_server::GenParams` has a new public field, `stream`, set from the
-  request. `SeamModel::generate_metal_spec` (macOS) and the
-  `infr_llama::mtp::generate_mtp_spec_*` drivers take a `flush_tail: bool`
-  before `on_piece`; pass `false` for the previous behaviour.
+- **`GenParams::stream` and `req: Option<&RequestCtx>` on the MTP and Metal
+  speculative drivers.** `infr_server::GenParams` has a new public field,
+  `stream`, set from the request. `SeamModel::generate_metal_spec` (macOS) and
+  `infr_llama::mtp::generate_mtp_spec_{vulkan,vulkan_timed,vulkan_timed_on,metal,metal_timed,cpu_timed}`
+  now take `req: Option<&RequestCtx>` before `on_piece`; pass `None` for the
+  previous behaviour.
 - **`DType::Exl3`, and `Gguf::exl3_weights`.** `infr_core::DType` has a new
   variant, `Exl3` (ExLlamaV3's trellis tiles), so an exhaustive `match` on it
   needs an arm. It has no block geometry: `decode_spec::block_layout` returns
@@ -580,6 +581,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **MTP (`cpu`, `vulkan`, `metal`) and Metal speculative decoding now honour
+  `RequestCtx` cancellation.** `generate_mtp_spec_*` and
+  `SeamModel::generate_metal_spec` poll `abort_requested(req)` before
+  prime/prefill (and across Metal speculative decoding's initial chunked
+  prefill), between speculative phases and rounds, and after each emitted token,
+  stopping promptly on a client disconnect, request deadline, stop-sequence hit
+  or shutdown instead of running to `max_new`, and skipping the held UTF-8 tail
+  flush when aborted.
 - **A model refused on a small Vulkan card for want of room now fits**: the
   session's post-load context fit counted the weight upload's staging ring as
   held, though the ring is freed once the weights are uploaded. The weight-load

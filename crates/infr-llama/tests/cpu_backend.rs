@@ -1560,7 +1560,7 @@ fn metal_spec_decode_matches_target_only_greedy() {
         let mut ts = target.metal_session(1024).expect("spec target session");
         let mut ds = draft.metal_session(1024).expect("spec draft session");
         target
-            .generate_metal_spec(&mut ts, &draft, &mut ds, &prompt, 64, 6, false, |p| {
+            .generate_metal_spec(&mut ts, &draft, &mut ds, &prompt, 64, 6, None, |p| {
                 spec.push_str(p)
             })
             .expect("spec decode");
@@ -3466,7 +3466,7 @@ fn mtp_spec_matches_target_only_greedy() {
     let head = infr_llama::mtp::load_mtp_head(&g, &cfg).expect("load_mtp_head");
 
     let mut spec = String::new();
-    infr_llama::mtp::generate_mtp_spec_vulkan(&model, &head, &prompt, max_new, false, |p| {
+    infr_llama::mtp::generate_mtp_spec_vulkan(&model, &head, &prompt, max_new, None, |p| {
         spec.push_str(p)
     })
     .expect("mtp spec decode");
@@ -3500,7 +3500,7 @@ fn mtp_spec_acceptance_stats() {
         let prompt = model.render_chat(user).expect("render chat");
         let mut out = String::new();
         let stats =
-            infr_llama::mtp::generate_mtp_spec_vulkan(&model, &head, &prompt, 128, false, |p| {
+            infr_llama::mtp::generate_mtp_spec_vulkan(&model, &head, &prompt, 128, None, |p| {
                 out.push_str(p)
             })
             .expect("mtp spec decode");

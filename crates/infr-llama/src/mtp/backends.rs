@@ -85,20 +85,20 @@ use super::{
 /// `run`/`serve` (which only want [`crate::GenStats`]) and `bench`/`compare` (which want both)
 /// share one implementation.
 ///
-/// `flush_tail` (on every driver here) emits the incomplete UTF-8 tail the stream still holds at
-/// the end, as U+FFFD, where a non-streamed reply wants it; these take no request to carry it, so
-/// a caller with one passes whether its request asked for the flush
-/// ([`RequestCtx::flushes_tail`](crate::sampling::RequestCtx::flushes_tail)).
+/// `req` (on every driver here) carries the request's abort/cancel latch (polled before prime,
+/// between speculative phases/cycles, and after each emitted token so a client disconnect or
+/// stop-sequence hit stops promptly instead of running to `max_new`) and its tail-flush preference
+/// ([`RequestCtx::with_tail_flush`](crate::sampling::RequestCtx::with_tail_flush)).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn generate_mtp_spec_vulkan(
     model: &crate::SeamModel,
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
-    flush_tail: bool,
+    req: Option<&crate::sampling::RequestCtx>,
     on_piece: impl FnMut(&str),
 ) -> Result<crate::GenStats> {
-    generate_mtp_spec_vulkan_timed(model, head, prompt, max_new, flush_tail, on_piece)
+    generate_mtp_spec_vulkan_timed(model, head, prompt, max_new, req, on_piece)
         .map(|(stats, _)| stats)
 }
 
@@ -120,12 +120,15 @@ pub fn generate_mtp_spec_vulkan_timed(
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
-    flush_tail: bool,
+    req: Option<&crate::sampling::RequestCtx>,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
     let vk = infr_vulkan::VulkanBackend::new_with(model.cfg().clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
-    generate_mtp_spec_vulkan_timed_on(&vk, model, head, prompt, max_new, flush_tail, on_piece)
+    generate_mtp_spec_vulkan_timed_on(&vk, model, head, prompt, max_new, req, on_piece)
 }
 
 /// [`generate_mtp_spec_vulkan_timed`] over a CALLER-supplied Vulkan backend, so a persistent
@@ -141,9 +144,12 @@ pub fn generate_mtp_spec_vulkan_timed_on(
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
-    flush_tail: bool,
+    req: Option<&crate::sampling::RequestCtx>,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
     // One placement scope over the trunk's whole draft-verify-catchup loop: every verify call
     // reuses the session the first one sized against these pins.
     let _scope = crate::seam::enter_backend_scope(vk);
@@ -176,7 +182,7 @@ pub fn generate_mtp_spec_vulkan_timed_on(
         max_ctx,
         prompt,
         max_new,
-        flush_tail,
+        req,
         on_piece,
     )
 }
@@ -190,9 +196,12 @@ pub fn generate_mtp_spec_metal_timed(
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
-    flush_tail: bool,
+    req: Option<&crate::sampling::RequestCtx>,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
     let cfg = model.config();
     let max_ctx = model.encode(prompt)?.len() + max_new + DEFAULT_N_MAX + 8;
     let mtl = infr_metal::MetalBackend::new_with(model.cfg().clone())
@@ -222,7 +231,7 @@ pub fn generate_mtp_spec_metal_timed(
         max_ctx,
         prompt,
         max_new,
-        flush_tail,
+        req,
         on_piece,
     )
 }
@@ -236,9 +245,12 @@ pub fn generate_mtp_spec_cpu_timed(
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
-    flush_tail: bool,
+    req: Option<&crate::sampling::RequestCtx>,
     on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
     let cfg = model.config();
     let max_ctx = model.encode(prompt)?.len() + max_new + DEFAULT_N_MAX + 8;
     let cpu = infr_cpu::CpuBackend::new_with(model.engine_cfg().clone());
@@ -270,7 +282,7 @@ pub fn generate_mtp_spec_cpu_timed(
         max_ctx,
         prompt,
         max_new,
-        flush_tail,
+        req,
         on_piece,
     )
 }
@@ -283,9 +295,9 @@ pub fn generate_mtp_spec_metal(
     head: &MtpHeadWeights,
     prompt: &str,
     max_new: usize,
-    flush_tail: bool,
+    req: Option<&crate::sampling::RequestCtx>,
     on_piece: impl FnMut(&str),
 ) -> Result<crate::GenStats> {
-    generate_mtp_spec_metal_timed(model, head, prompt, max_new, flush_tail, on_piece)
+    generate_mtp_spec_metal_timed(model, head, prompt, max_new, req, on_piece)
         .map(|(stats, _)| stats)
 }

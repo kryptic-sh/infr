@@ -2403,7 +2403,7 @@ fn generate_mtp_spec_core(
     max_ctx: usize,
     prompt: &str,
     max_new: usize,
-    flush_tail: bool,
+    req: Option<&crate::sampling::RequestCtx>,
     mut on_piece: impl FnMut(&str),
 ) -> Result<(crate::GenStats, MtpTiming)> {
     let cfg = model.config();
@@ -2451,6 +2451,10 @@ fn generate_mtp_spec_core(
     anyhow::ensure!(!prompt_tokens.is_empty(), "generate_mtp_spec: empty prompt");
     let p = prompt_tokens.len();
 
+    if crate::sampling::abort_requested(req) {
+        return Ok((crate::GenStats::default(), MtpTiming::default()));
+    }
+
     let mut trunk_state: Option<crate::seam::SeamKv> = None;
 
     // ── prime: one VERIFY over the whole prompt, then catch the head up over it ──────────────
@@ -2486,6 +2490,16 @@ fn generate_mtp_spec_core(
         (ids0, Vec::new(), h_rows0)
     };
     let prime_verify_secs = t_prime.elapsed().as_secs_f64();
+    if crate::sampling::abort_requested(req) {
+        return Ok((
+            crate::GenStats {
+                n_prompt: p,
+                prompt_secs: prime_verify_secs,
+                ..Default::default()
+            },
+            MtpTiming::default(),
+        ));
+    }
     anyhow::ensure!(
         h_rows0.len() == p * ne,
         "prime verify: h_rows0 length {} != {p}*{ne}",
@@ -2497,6 +2511,16 @@ fn generate_mtp_spec_core(
         shifted_h[ne..].copy_from_slice(&h_rows0[..(p - 1) * ne]);
     }
     catch_up(head_sess, &prompt_tokens, &shifted_h, 0)?;
+    if crate::sampling::abort_requested(req) {
+        return Ok((
+            crate::GenStats {
+                n_prompt: p,
+                prompt_secs: prime_verify_secs,
+                ..Default::default()
+            },
+            MtpTiming::default(),
+        ));
+    }
 
     // First clean committed boundary: the trunk's DeltaNet state now covers the whole prompt (the
     // prime verify left `cached == prompt_tokens`). Snapshot it so cycle 1's partial-accept case
@@ -2546,6 +2570,9 @@ fn generate_mtp_spec_core(
     let t_decode = std::time::Instant::now();
 
     'cycles: while out.len() < max_new {
+        if crate::sampling::abort_requested(req) {
+            break;
+        }
         let n_max_round = n_max.min(max_new - out.len());
         if n_max_round == 0 {
             break;
@@ -2587,6 +2614,10 @@ fn generate_mtp_spec_core(
             (drafted.iter().map(|&(id, _)| id).collect(), Vec::new())
         };
         let draft_secs = t_draft.elapsed().as_secs_f64();
+        sum_draft_secs += draft_secs;
+        if crate::sampling::abort_requested(req) {
+            break;
+        }
 
         let mut feed = committed.clone();
         feed.extend_from_slice(&cand);
@@ -2621,6 +2652,10 @@ fn generate_mtp_spec_core(
             (vids, Vec::new(), h_rows)
         };
         let verify_secs = t_verify.elapsed().as_secs_f64();
+        sum_verify_secs += verify_secs;
+        if crate::sampling::abort_requested(req) {
+            break;
+        }
         let m = h_rows.len() / ne;
 
         // Consume the leading row ONCE (AUDIT #5: `Leading` bundles `h` + prediction in lock-step).
@@ -2724,9 +2759,10 @@ fn generate_mtp_spec_core(
         // draft token, not `next_tok`. This one-step-stale handoff is the best available on the
         // common path; the reprime branch below, which DOES re-decode `next_tok`, corrects it.
         pending_h = catchup_h[accepted * ne..].to_vec();
-        sum_draft_secs += draft_secs;
-        sum_verify_secs += verify_secs;
         sum_catchup_secs += catchup_secs;
+        if crate::sampling::abort_requested(req) {
+            break 'cycles;
+        }
 
         let (build_secs, exec_secs) = head_sess.take_timing();
         if time_mtp {
@@ -2750,7 +2786,7 @@ fn generate_mtp_spec_core(
             if !eos_hit {
                 crate::stream_token(model.tokenizer(), &mut acc, &mut printed, c, &mut on_piece);
             }
-            if eos_hit || out.len() >= max_new {
+            if eos_hit || out.len() >= max_new || crate::sampling::abort_requested(req) {
                 stop = true;
                 break;
             }
@@ -2768,7 +2804,7 @@ fn generate_mtp_spec_core(
                     &mut on_piece,
                 );
             }
-            if eos_hit || out.len() >= max_new {
+            if eos_hit || out.len() >= max_new || crate::sampling::abort_requested(req) {
                 stop = true;
             }
         }
@@ -2835,7 +2871,7 @@ fn generate_mtp_spec_core(
         model.tokenizer(),
         &acc,
         &mut printed,
-        flush_tail,
+        crate::tail_flush(req),
         &mut on_piece,
     );
 
@@ -2874,7 +2910,196 @@ fn generate_mtp_spec_core(
 
 #[cfg(test)]
 mod tests {
-    use super::nonleading_base;
+    use super::{generate_mtp_spec_cpu_timed, load_mtp_head, nonleading_base, DEFAULT_N_MAX};
+    use crate::sampling::{RequestCtx, RequestSampling};
+    use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// Deterministic values in `[base - 0.5, base + 0.5)` from a 64-bit LCG.
+    fn synth_values(n: usize, seed: u64, base: f32) -> Vec<f32> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..n)
+            .map(|_| {
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                base + ((x >> 40) as f32 / (1u64 << 24) as f32) - 0.5
+            })
+            .collect()
+    }
+
+    /// Tiny synthetic qwen35 (1 DeltaNet trunk layer `blk.0` + 1 MTP head layer `blk.1`) with a
+    /// GPT-2 byte-level tokenizer, small enough to run full MTP CPU cycles in milliseconds in
+    /// debug mode. When `lead_byte_tail` is true, tokens `1..VOCAB` are incomplete UTF-8 lead
+    /// bytes (`0xE0..`) and `output.weight` ensures argmax picks token 1 or 2 (never token 0 `"a"`).
+    fn tiny_qwen35_mtp_model(lead_byte_tail: bool) -> SyntheticModel {
+        const NE: usize = 32;
+        const VOCAB: usize = 16;
+        const NFF: usize = 32;
+        const N_HEAD: usize = 2;
+        const N_KV: usize = 2;
+        const HD: usize = NE / N_HEAD;
+        const D_CONV: usize = 4;
+        const D_STATE: usize = 16;
+        const N_GROUP: usize = 2;
+        const DT_RANK: usize = 2;
+        const D_INNER: usize = 16;
+        const CC: usize = D_INNER + 2 * N_GROUP * D_STATE;
+        const HEAD_V: usize = D_INNER / DT_RANK;
+
+        let tokens: Vec<String> = if lead_byte_tail {
+            std::iter::once("a".to_string())
+                .chain((1..VOCAB).map(|i| char::from(0xE0 + (i - 1) as u8).to_string()))
+                .collect()
+        } else {
+            (0..VOCAB)
+                .map(|i| char::from(b'a' + i as u8).to_string())
+                .collect()
+        };
+
+        let meta = vec![
+            (
+                "general.architecture".to_string(),
+                Meta::Str("qwen35".to_string()),
+            ),
+            // `block_count` includes the trailing MTP head layer (`blk.1`).
+            ("qwen35.block_count".to_string(), Meta::U32(2)),
+            ("qwen35.nextn_predict_layers".to_string(), Meta::U32(1)),
+            ("qwen35.full_attention_interval".to_string(), Meta::U32(4)),
+            ("qwen35.context_length".to_string(), Meta::U32(128)),
+            ("qwen35.embedding_length".to_string(), Meta::U32(NE as u32)),
+            (
+                "qwen35.feed_forward_length".to_string(),
+                Meta::U32(NFF as u32),
+            ),
+            (
+                "qwen35.attention.head_count".to_string(),
+                Meta::U32(N_HEAD as u32),
+            ),
+            (
+                "qwen35.attention.head_count_kv".to_string(),
+                Meta::U32(N_KV as u32),
+            ),
+            (
+                "qwen35.ssm.conv_kernel".to_string(),
+                Meta::U32(D_CONV as u32),
+            ),
+            (
+                "qwen35.ssm.state_size".to_string(),
+                Meta::U32(D_STATE as u32),
+            ),
+            (
+                "qwen35.ssm.inner_size".to_string(),
+                Meta::U32(D_INNER as u32),
+            ),
+            (
+                "qwen35.ssm.group_count".to_string(),
+                Meta::U32(N_GROUP as u32),
+            ),
+            (
+                "qwen35.ssm.time_step_rank".to_string(),
+                Meta::U32(DT_RANK as u32),
+            ),
+            (
+                "qwen35.rope.dimension_sections".to_string(),
+                Meta::U32Arr(crate::config::qwen35_text_sections(HD / 2).to_vec()),
+            ),
+            (
+                "tokenizer.ggml.model".to_string(),
+                Meta::Str("gpt2".to_string()),
+            ),
+            ("tokenizer.ggml.tokens".to_string(), Meta::StrArr(tokens)),
+            (
+                "tokenizer.ggml.merges".to_string(),
+                Meta::StrArr(Vec::new()),
+            ),
+            (
+                "tokenizer.ggml.eos_token_id".to_string(),
+                Meta::U32((VOCAB - 1) as u32),
+            ),
+            (
+                "tokenizer.ggml.add_bos_token".to_string(),
+                Meta::Bool(false),
+            ),
+        ];
+
+        let raw = vec![
+            // Global
+            ("token_embd.weight", vec![NE, VOCAB], 0.0f32),
+            ("output_norm.weight", vec![NE], 1.0),
+            ("output.weight", vec![NE, VOCAB], 0.0),
+            // Trunk blk.0 (DeltaNet + FFN)
+            ("blk.0.attn_norm.weight", vec![NE], 1.0),
+            ("blk.0.attn_qkv.weight", vec![NE, CC], 0.0),
+            ("blk.0.attn_gate.weight", vec![NE, D_INNER], 0.0),
+            ("blk.0.ssm_conv1d.weight", vec![D_CONV, CC], 0.0),
+            ("blk.0.ssm_alpha.weight", vec![NE, DT_RANK], 0.0),
+            ("blk.0.ssm_beta.weight", vec![NE, DT_RANK], 0.0),
+            ("blk.0.ssm_a", vec![DT_RANK], -1.0),
+            ("blk.0.ssm_dt.bias", vec![DT_RANK], 0.0),
+            ("blk.0.ssm_norm.weight", vec![HEAD_V], 1.0),
+            ("blk.0.ssm_out.weight", vec![D_INNER, NE], 0.0),
+            ("blk.0.post_attention_norm.weight", vec![NE], 1.0),
+            ("blk.0.ffn_gate.weight", vec![NE, NFF], 0.0),
+            ("blk.0.ffn_up.weight", vec![NE, NFF], 0.0),
+            ("blk.0.ffn_down.weight", vec![NFF, NE], 0.0),
+            // MTP head blk.1 (full attention + FFN + NextN bridge)
+            ("blk.1.attn_norm.weight", vec![NE], 1.0),
+            ("blk.1.attn_q.weight", vec![NE, HD * N_HEAD * 2], 0.0),
+            ("blk.1.attn_k.weight", vec![NE, N_KV * HD], 0.0),
+            ("blk.1.attn_v.weight", vec![NE, N_KV * HD], 0.0),
+            ("blk.1.attn_q_norm.weight", vec![HD], 1.0),
+            ("blk.1.attn_k_norm.weight", vec![HD], 1.0),
+            ("blk.1.attn_output.weight", vec![HD * N_HEAD, NE], 0.0),
+            ("blk.1.post_attention_norm.weight", vec![NE], 1.0),
+            ("blk.1.ffn_gate.weight", vec![NE, NFF], 0.0),
+            ("blk.1.ffn_up.weight", vec![NE, NFF], 0.0),
+            ("blk.1.ffn_down.weight", vec![NFF, NE], 0.0),
+            ("blk.1.nextn.eh_proj.weight", vec![2 * NE, NE], 0.0),
+            ("blk.1.nextn.enorm.weight", vec![NE], 1.0),
+            ("blk.1.nextn.hnorm.weight", vec![NE], 1.0),
+        ];
+
+        let tensors = raw
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, shape, base))| {
+                let values = if lead_byte_tail && name == "output.weight" {
+                    // Column 1 = +1, column 2 = -1, all other columns = 0: for any hidden row with
+                    // non-zero sum, argmax picks either token 1 (`0xE0`) or token 2 (`0xE1`), both
+                    // incomplete UTF-8 lead bytes.
+                    let mut w = vec![0.0f32; NE * VOCAB];
+                    for v in &mut w[NE..2 * NE] {
+                        *v = 1.0;
+                    }
+                    for v in &mut w[2 * NE..3 * NE] {
+                        *v = -1.0;
+                    }
+                    w
+                } else {
+                    synth_values(shape.iter().product(), i as u64 + 1, base)
+                };
+                TensorSpec::new(name, shape, Fill::Exact(values))
+            })
+            .collect();
+
+        SyntheticModel { meta, tensors }
+    }
+
+    fn load_tiny_mtp(
+        tag: &str,
+        lead_byte_tail: bool,
+    ) -> (TempGguf, crate::SeamModel, super::MtpHeadWeights) {
+        let tmp = TempGguf::write(tag, &tiny_qwen35_mtp_model(lead_byte_tail));
+        let mut ec = crate::EngineConfig::default();
+        ec.sampling.temp = 0.0;
+        ec.sampling.ignore_eos = true;
+        let model = crate::SeamModel::load_with(tmp.path(), None, Arc::new(ec))
+            .expect("load synthetic MTP SeamModel");
+        let head = load_mtp_head(model.gguf(), model.config()).expect("load synthetic MTP head");
+        (tmp, model, head)
+    }
 
     /// AUDIT #4: the non-leading `base = m - (cand.len()+1)` subtraction must return an `Err` (not
     /// wrap `usize` and panic on the subsequent slice) when the trunk hands back too few rows.
@@ -2889,5 +3114,105 @@ mod tests {
         assert!(nonleading_base(6, 6).is_err());
         assert!(nonleading_base(0, 0).is_err());
         assert!(nonleading_base(3, 6).is_err());
+    }
+
+    /// A pre-cancelled `RequestCtx` returns cleanly with 0 tokens and zero speculative work
+    /// (neither prime verify nor draft runs).
+    #[test]
+    fn mtp_cpu_pre_cancelled_request_returns_zero_tokens() {
+        let (_tmp, model, head) = load_tiny_mtp("mtp-pre-cancel", false);
+        let cancel = Arc::new(AtomicBool::new(true));
+        let req = RequestCtx::new(RequestSampling::default())
+            .with_cancel(cancel)
+            .with_tail_flush(true);
+        let mut emitted = String::new();
+        let (stats, timing) =
+            generate_mtp_spec_cpu_timed(&model, &head, "ab", 32, Some(&req), |p| {
+                emitted.push_str(p);
+            })
+            .expect("pre-cancelled MTP returns Ok");
+        assert_eq!(stats.n_gen, 0, "pre-cancelled request must emit 0 tokens");
+        assert_eq!(stats.n_prompt, 0, "pre-cancelled request must skip prime");
+        assert_eq!(timing.total_drafted, 0);
+        assert_eq!(timing.total_accepted, 0);
+        assert!(emitted.is_empty());
+    }
+
+    /// Setting the cancel latch inside `on_piece` stops MTP generation immediately rather than
+    /// running to `max_new`.
+    #[test]
+    fn mtp_cpu_cancel_during_on_piece_stops_before_max_new() {
+        let (_tmp, model, head) = load_tiny_mtp("mtp-mid-cancel", false);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let req = RequestCtx::new(RequestSampling::default()).with_cancel(cancel.clone());
+        let mut pieces = Vec::new();
+        let (stats, timing) =
+            generate_mtp_spec_cpu_timed(&model, &head, "ab", 32, Some(&req), |p| {
+                pieces.push(p.to_string());
+                cancel.store(true, Ordering::Relaxed);
+            })
+            .expect("cancelled MTP returns Ok");
+        assert_eq!(
+            stats.n_gen, 1,
+            "cancelling on first piece must stop immediately instead of running to max_new=32"
+        );
+        assert_eq!(pieces.len(), 1);
+        assert!(
+            timing.total_drafted <= DEFAULT_N_MAX,
+            "only the first cycle should draft (got {})",
+            timing.total_drafted
+        );
+    }
+
+    /// An uncancelled `RequestCtx` generates normally and honours `with_tail_flush` on a reply
+    /// cut off inside a multi-byte UTF-8 character.
+    #[test]
+    fn mtp_cpu_uncancelled_generates_and_flushes_tail_on_request() {
+        let (_tmp, model, head) = load_tiny_mtp("mtp-normal", false);
+        let req = RequestCtx::new(RequestSampling::default()).with_tail_flush(true);
+        let mut out = String::new();
+        let (stats, _) = generate_mtp_spec_cpu_timed(&model, &head, "ab", 8, Some(&req), |p| {
+            out.push_str(p);
+        })
+        .expect("uncancelled MTP generates");
+        assert_eq!(stats.n_gen, 8);
+        assert_eq!(out.len(), 8);
+
+        let (_tmp_tail, tail_model, tail_head) = load_tiny_mtp("mtp-tail-flush", true);
+        let run_tail = |req: Option<&RequestCtx>| {
+            let mut s = String::new();
+            let (st, _) = generate_mtp_spec_cpu_timed(&tail_model, &tail_head, "a", 1, req, |p| {
+                s.push_str(p);
+            })
+            .expect("tail-flush MTP");
+            assert_eq!(st.n_gen, 1);
+            s
+        };
+        let flush_on = RequestCtx::new(RequestSampling::default()).with_tail_flush(true);
+        let flush_off = RequestCtx::new(RequestSampling::default()).with_tail_flush(false);
+        assert_eq!(run_tail(Some(&flush_on)), "\u{FFFD}");
+        assert_eq!(run_tail(Some(&flush_off)), "");
+        assert_eq!(run_tail(None), "");
+
+        // Mid-stream abort after token 0 (the incomplete UTF-8 lead byte) is generated and held:
+        // generation stops before `max_new = 2` and `tail_flush(req)` suppresses the U+FFFD flush
+        // even though `with_tail_flush(true)` was set.
+        let mid_abort = RequestCtx::new(RequestSampling::default())
+            .with_tail_flush(true)
+            .abort_at_poll(8);
+        let mut aborted_out = String::new();
+        let (st, _) =
+            generate_mtp_spec_cpu_timed(&tail_model, &tail_head, "a", 2, Some(&mid_abort), |p| {
+                aborted_out.push_str(p);
+            })
+            .expect("mid-stream aborted tail-flush MTP");
+        assert_eq!(
+            st.n_gen, 1,
+            "abort after token 0 must stop before max_new=2"
+        );
+        assert_eq!(
+            aborted_out, "",
+            "an aborted request must not flush its held incomplete UTF-8 tail"
+        );
     }
 }

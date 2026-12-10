@@ -294,10 +294,8 @@ pub(crate) fn finish_stream(
 
 /// Whether the decode of `req` should flush its held tail: the request asked for it
 /// ([`RequestCtx::with_tail_flush`](crate::sampling::RequestCtx::with_tail_flush)) and was not
-/// stopped. Where this is evaluated after the decode (the session paths), a stop-sequence hit or a
-/// cancel means no flush. Where it is evaluated as an argument before generation (the MTP and Metal
-/// speculative calls), it is false only for a request already aborted, since those loops never poll
-/// the latch; a stop matcher still swallows anything emitted after its hit.
+/// stopped. Evaluated after the decode on every path, so a stop-sequence hit or a cancel skips
+/// the flush.
 pub(crate) fn tail_flush(req: Option<&crate::sampling::RequestCtx>) -> bool {
     req.is_some_and(|r| r.flushes_tail() && !r.aborted())
 }

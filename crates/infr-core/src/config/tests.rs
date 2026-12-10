@@ -452,6 +452,53 @@ fn presence_inverted_knobs_have_the_right_polarity() {
     }
 }
 
+/// The `budget::flag_from` truth table, for EVERY `Grammar::Flag` knob in the manifest.
+///
+/// Unset leaves the field at `false`; `""` and `"0"` explicitly set it to `false` (so they can
+/// turn off a flag enabled by a config file), while `"1"` and `"yes"` set it to `true`. This
+/// catches any `Grammar::Flag` entry wired through `presence()` instead of `flag()`.
+#[test]
+fn flag_knobs_have_the_right_polarity() {
+    let defaults = Config::default();
+    let mut checked = 0;
+    for key in KEYS {
+        if key.grammar != Grammar::Flag {
+            continue;
+        }
+        assert_eq!(
+            defaults.get_path(key.path).as_deref(),
+            Some("false"),
+            "{} unset must leave `{}` at false",
+            key.env,
+            key.path
+        );
+        for (value, want) in [
+            ("", "false"),
+            ("0", "false"),
+            ("1", "true"),
+            ("yes", "true"),
+        ] {
+            let layer = env_layer(&[(key.env, value)]);
+            assert!(
+                layer.is_path_set(key.path),
+                "{}={value:?} must mark `{}` as specified so it can override lower layers",
+                key.env,
+                key.path
+            );
+            let cfg = Config::load_from_layers(&[layer]);
+            assert_eq!(
+                cfg.get_path(key.path).as_deref(),
+                Some(want),
+                "{}={value:?} must set `{}` to {want}",
+                key.env,
+                key.path
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked > 0, "the sweep must have visited some keys");
+}
+
 /// The three grammars that are NOT plain presence, spelled out because getting any of them wrong
 /// is invisible to the goldens.
 #[test]

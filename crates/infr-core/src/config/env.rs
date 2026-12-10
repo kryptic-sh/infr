@@ -16,7 +16,7 @@
 //! Polarity: a config field is named for the thing being ENABLED. An `INFR_NO_*` key therefore
 //! emits `Some(false)` when it is PRESENT and `None` when it is absent — never `Some(true)`. Note
 //! `INFR_NO_FOO=0` still turns the feature OFF: only presence matters. The
-//! four `budget::flag_from` keys are the exception, where `"0"` and `""` mean off.
+//! `budget::flag_from` keys are the exception, where `"0"` and `""` mean off.
 
 use std::path::PathBuf;
 
@@ -236,7 +236,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.paging.cache = opt_size(get, "INFR_CACHE")?;
     p.paging.ring = opt_size(get, "INFR_PAGER_RING")?;
     p.paging.dram = opt_size(get, "INFR_DRAM_CACHE")?;
-    p.paging.dram_bypass = presence(get, "INFR_DRAM_BYPASS");
+    p.paging.dram_bypass = flag(get, "INFR_DRAM_BYPASS");
     p.paging.stats = presence(get, "INFR_PAGER_STATS");
     p.paging.trace = opt_path(get, "INFR_PAGER_TRACE");
     // Tri-state: "0" ⇒ force chunk-major, any other value ⇒ force layer-major, unset ⇒ decide

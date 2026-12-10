@@ -1863,9 +1863,26 @@ pub fn check_gather_rows(g: &Graph, op: &Op) -> Result<usize, String> {
     if rows > 0 {
         let last = u64::from(rows - 1);
         let (grp, g64) = (last / u64::from(group), u64::from(group));
-        let dst_rows = grp * u64::from(dst_group_stride) + u64::from(dst_row_off) + last % g64 + 1;
+        let dst_rows = grp
+            .checked_mul(u64::from(dst_group_stride))
+            .and_then(|v| v.checked_add(u64::from(dst_row_off)))
+            .and_then(|v| v.checked_add(last % g64))
+            .and_then(|v| v.checked_add(1))
+            .ok_or_else(|| {
+                format!(
+                    "Op::GatherRows: destination row count overflows u64 (rows={rows}, \
+                     group={group}, dst_group_stride={dst_group_stride}, \
+                     dst_row_off={dst_row_off})"
+                )
+            })?;
         let dst_len = g.desc(dst).numel() as u64;
-        if dst_rows * u64::from(n) > dst_len {
+        let need = dst_rows.checked_mul(u64::from(n)).ok_or_else(|| {
+            format!(
+                "Op::GatherRows: writes {dst_rows} rows of {n} (overflows u64) into a \
+                 {dst_len}-element dst"
+            )
+        })?;
+        if need > dst_len {
             return Err(format!(
                 "Op::GatherRows: writes {dst_rows} rows of {n} into a {dst_len}-element dst"
             ));
@@ -3632,5 +3649,37 @@ mod tests {
             let err = check_hadamard(&g, &bad).expect_err(want);
             assert!(err.contains(want), "{err:?} does not say {want:?}");
         }
+    }
+
+    /// `check_gather_rows` rejects geometries whose `dst_rows * n` overflows `u64` with a clean
+    /// error instead of panicking in debug or wrapping past the `dst_len` guard in release.
+    #[test]
+    fn check_gather_rows_rejects_destination_size_overflow() {
+        let mut g = Graph::new();
+        let rows = 1u32 << 20;
+        let n = 1u32 << 24;
+        let dst_group_stride = 1u32 << 24;
+        let src = g.input(TensorDesc::new(vec![1, n as usize], DType::F32));
+        let idx = g.input(TensorDesc::new(vec![rows as usize], DType::I32));
+        let dst = g.internal(TensorDesc::new(vec![16], DType::F32));
+        let op = Op::GatherRows {
+            src,
+            idx,
+            dst,
+            rows,
+            idx_off: 0,
+            n,
+            src_col: 0,
+            src_stride: n,
+            group: 1,
+            dst_row_off: 0,
+            dst_group_stride,
+            fill: 0.0,
+        };
+        let err = check_gather_rows(&g, &op).expect_err("must reject u64 overflow");
+        assert!(
+            err.contains("overflows u64"),
+            "expected overflow error, got: {err}"
+        );
     }
 }

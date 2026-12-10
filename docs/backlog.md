@@ -17844,58 +17844,6 @@ and `infr-engine`; Pass 3 covered `infr-cpu`; Pass 4 covered `infr-llama`; Pass
 was verified against the cited lines on disk and grouped into slice-sized work
 items with concrete CPU test plans.
 
-### B-REV-CORE-HYGIENE — `INFR_DRAM_BYPASS` parsed as `presence` instead of `flag`, `blockio::plan_pieces` offset overflow, `kernel_cache::write_sealed` bypassing `commit_file`, `check_gather_rows` overflow, `parse_size` saturation, and `pager::trace::parse` `n_slots=0` (`crates/infr-core/src/`) (2026-12-10)
-
-**Tag:** core · correctness · **Severity:** Medium
-
-- **`INFR_DRAM_BYPASS` grammar mismatch (`config/env.rs:239` vs
-  `config/manifest.rs:160`):** manifest declares `Grammar::Flag` (`0`/`false`
-  disables), but `env.rs` parses it with `presence`, so `INFR_DRAM_BYPASS=0`
-  turns bypass ON. Switch to `flag` and add a table-driven test in
-  `config/tests.rs` asserting every `Grammar::Flag` key in the manifest parses
-  `0`/`false` as off and `1`/`true` as on.
-- **`blockio::plan_pieces` offset overflow (`blockio.rs:66,286,403,411`):**
-  `e.offset + at as u64` overflows before `locate()`'s `checked_add`, and piece
-  length sums use unchecked `.sum()`. Use `checked_add` / `try_fold` and return
-  an error on overflow.
-- **`kernel_cache::write_sealed` bypasses `commit_file`
-  (`kernel_cache.rs:550-568`):** hand-rolls temp-file write + rename +
-  parent-dir open/fsync instead of calling `infr_plat::persist::commit_file`,
-  losing Windows crash-durable replacement and failing on bare relative paths
-  (`Path::parent()` returns `""`). Delegate to `commit_file`.
-- **Arithmetic and parser edge cases:** `graph::check_gather_rows`
-  (`graph.rs:1866-1868`) multiplies `dst_rows * u64::from(n)` unchecked;
-  `infr_core::parse_size` (`lib.rs:88-114`) silently saturates overflowing
-  floats like `"1e308g"` to `u64::MAX` instead of returning `Err`;
-  `pager::trace::parse` (`pager/trace.rs:530,694`) accepts `n_slots = 0`,
-  causing `trace::replay` to panic.
-
-**CPU test plan:** unit tests in `infr-core` for all six sites: `Flag` manifest
-sweep (`=0`/`=false`), `plan_pieces` near `u64::MAX`, `write_sealed` on a bare
-relative path, `check_gather_rows` overflow rejection, `parse_size("1e308g")`
-erroring, and `pager::trace::parse` rejecting `n_slots = 0`.
-
-### B-REV-CI-RELEASE-GATE — release gate omits `audit` and package-manager publish jobs use unguarded `curl -sL` (`.github/workflows/ci.yml`) (2026-12-10)
-
-**Tag:** ci · release · **Severity:** Medium
-
-- **Release gate omits `audit` (`ci.yml:124-134,839-854`):**
-  `publish-github-release.needs` lists build/test jobs but omits the `audit` job
-  (`cargo audit`), so a tag push can publish binaries even when `audit` fails on
-  a vulnerable dependency. Add `audit` to `publish-github-release.needs`.
-- **Unguarded `curl -sL` in package-manager jobs
-  (`ci.yml:1022-1024,1078-1080,1129-1130`):** AUR, Homebrew, and Scoop publish
-  jobs download release checksums/tarballs with `curl -sL` without `--fail`
-  (`-f`, plus `--show-error` / `--retry`), so a 404/5xx HTML body can succeed
-  silently and poison generated manifests or checksums. Switch to
-  `curl -fsSL --retry 3` (matching hardened download flags) and verify non-empty
-  checksums before committing package updates.
-
-**CPU test plan:** inspect `.github/workflows/ci.yml` with `actionlint` / YAML
-validation (and grep for bare `curl -sL` across `.github/workflows/`) to confirm
-`audit` is in `publish-github-release.needs` and all publish `curl` invocations
-fail on HTTP errors.
-
 ### B-REV-GGUF-HUB-HARDENING — unbounded `chat_template.jinja` / `hf::read_json` TOCTOU, `exl3` `null` config, `lfm3` `rope_type` / `f32_key` `+inf`, `read_gguf_str` cast, `I2S` dequant bounds, `hf_dir` omitting `quantization_config.json` and unbuffered/duplicate-`weight_map` index parse, and `ModelRef::parse` relative HF dirs (`crates/infr-gguf/src/`, `crates/infr-hub/src/`) (2026-12-10)
 
 **Tag:** gguf · hub · hardening · **Severity:** High

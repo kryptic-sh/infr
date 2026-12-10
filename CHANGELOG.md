@@ -587,6 +587,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr-core` config, arithmetic, durability, and parser edge cases.**
+  `INFR_DRAM_BYPASS` now uses the `flag` (`budget::flag_from`) grammar matching
+  the manifest and `docs/internals/disk-streaming.md`, so `""` and `"0"` turn
+  `paging.dram_bypass` off instead of on. `blockio::plan_pieces` and
+  `FileBlockIo::read_block` now validate extent `offset + len` and total byte
+  lengths with checked arithmetic (returning `Error::Loader` on overflow, while
+  `BlockDesc::nbytes` saturates). `kernel_cache::write_sealed` now delegates to
+  `infr_plat::persist::commit_file` (restoring crash-durable replacement on
+  Windows and `.` parent-directory sync on bare relative paths) and cleans up
+  its temp file on error. `graph::check_gather_rows` now uses checked arithmetic
+  for destination row and element counts, `infr_core::parse_size` rejects
+  non-finite and `>= 2^64` values instead of saturating to `u64::MAX`, and
+  `pager::trace::parse` rejects pool headers with `n_slots == 0` or
+  `n_slots >= u32::MAX` so `trace::replay` cannot panic on a parsed trace.
+- **Release CI gate now requires `audit` and validates package-manager SHA256
+  downloads.** `publish-github-release.needs` in `.github/workflows/ci.yml` now
+  includes `audit` (`cargo audit`), and the `aur-bin`, `brew-tap`, and
+  `scoop-bucket` publish jobs now fetch `.sha256` files with
+  `curl -fsSL --retry 3` under `set -euo pipefail` and reject any checksum that
+  does not match 64 lowercase hex digits before rendering `PKGBUILD`, `infr.rb`,
+  or `infr.json`.
 - **`HostPager` arena sizing, short-buffer `fill`, and `Pin::drop` unwind
   safety.** `HostPager::new` and `Arena::new` now validate `n_slots <= u32::MAX`
   and check `n_slots * slot_bytes` against `usize` and allocation layout limits

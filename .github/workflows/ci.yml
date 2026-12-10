@@ -844,6 +844,7 @@ jobs:
         fmt,
         clippy,
         docs,
+        audit,
         test,
         cpu-goldens,
         build,
@@ -1016,12 +1017,23 @@ jobs:
         id: tag
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Render PKGBUILD
+        shell: bash
         run: |
+          set -euo pipefail
           VERSION=${{ steps.tag.outputs.version }}
           BASE="https://github.com/kryptic-sh/infr/releases/download/v${VERSION}"
-          SHA_X86=$(curl -sL "$BASE/infr-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz.sha256" | awk '{print $1}')
-          SHA_A64=$(curl -sL "$BASE/infr-v${VERSION}-aarch64-unknown-linux-gnu.tar.gz.sha256" | awk '{print $1}')
-          test -n "$SHA_X86" && test -n "$SHA_A64"
+          fetch_sha256() {
+            local raw sha
+            raw=$(curl -fsSL --retry 3 "$1")
+            sha=$(awk 'NR == 1 { print $1 }' <<< "$raw")
+            if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::invalid SHA256 from $1: '$sha'" >&2
+              exit 1
+            fi
+            printf '%s\n' "$sha"
+          }
+          SHA_X86=$(fetch_sha256 "$BASE/infr-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz.sha256")
+          SHA_A64=$(fetch_sha256 "$BASE/infr-v${VERSION}-aarch64-unknown-linux-gnu.tar.gz.sha256")
           mkdir -p out
           sed -e "s/{VERSION}/${VERSION}/g" \
               -e "s/{SHA256_X86_64}/${SHA_X86}/g" \
@@ -1072,12 +1084,23 @@ jobs:
         id: tag
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Render formula
+        shell: bash
         run: |
+          set -euo pipefail
           VERSION=${{ steps.tag.outputs.version }}
           BASE="https://github.com/kryptic-sh/infr/releases/download/v${VERSION}"
-          SHA_ARM=$(curl -sL "$BASE/infr-v${VERSION}-aarch64-apple-darwin.tar.gz.sha256" | awk '{print $1}')
-          SHA_X86=$(curl -sL "$BASE/infr-v${VERSION}-x86_64-apple-darwin.tar.gz.sha256" | awk '{print $1}')
-          test -n "$SHA_ARM" && test -n "$SHA_X86"
+          fetch_sha256() {
+            local raw sha
+            raw=$(curl -fsSL --retry 3 "$1")
+            sha=$(awk 'NR == 1 { print $1 }' <<< "$raw")
+            if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::invalid SHA256 from $1: '$sha'" >&2
+              exit 1
+            fi
+            printf '%s\n' "$sha"
+          }
+          SHA_ARM=$(fetch_sha256 "$BASE/infr-v${VERSION}-aarch64-apple-darwin.tar.gz.sha256")
+          SHA_X86=$(fetch_sha256 "$BASE/infr-v${VERSION}-x86_64-apple-darwin.tar.gz.sha256")
           mkdir -p out
           sed -e "s/{VERSION}/${VERSION}/g" \
               -e "s/{SHA256_AARCH64_DARWIN}/${SHA_ARM}/g" \
@@ -1123,11 +1146,22 @@ jobs:
         id: tag
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Render manifest
+        shell: bash
         run: |
+          set -euo pipefail
           VERSION=${{ steps.tag.outputs.version }}
           BASE="https://github.com/kryptic-sh/infr/releases/download/v${VERSION}"
-          SHA_WIN=$(curl -sL "$BASE/infr-v${VERSION}-x86_64-pc-windows-msvc.zip.sha256" | awk '{print $1}')
-          test -n "$SHA_WIN"
+          fetch_sha256() {
+            local raw sha
+            raw=$(curl -fsSL --retry 3 "$1")
+            sha=$(awk 'NR == 1 { print $1 }' <<< "$raw")
+            if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::invalid SHA256 from $1: '$sha'" >&2
+              exit 1
+            fi
+            printf '%s\n' "$sha"
+          }
+          SHA_WIN=$(fetch_sha256 "$BASE/infr-v${VERSION}-x86_64-pc-windows-msvc.zip.sha256")
           mkdir -p out
           sed -e "s/{VERSION}/${VERSION}/g" \
               -e "s/{SHA256_X86_64_WINDOWS}/${SHA_WIN}/g" \

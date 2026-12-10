@@ -527,7 +527,13 @@ pub fn parse(mut input: impl BufRead) -> Result<Parsed, ParseError> {
             let pool = num(next("pool")?).map_err(err)?;
             let tier = next("tier")?;
             let tier = Tier::parse(tier).ok_or_else(|| err(format!("unknown tier `{tier}`")))?;
-            let n_slots = num(next("n_slots")?).map_err(err)?;
+            let n_slots: usize = num(next("n_slots")?).map_err(err)?;
+            if n_slots == 0 || n_slots >= u32::MAX as usize {
+                return Err(err(format!(
+                    "header: n_slots {n_slots} must be in 1..{}",
+                    u32::MAX
+                )));
+            }
             let n_blocks = num(next("n_blocks")?).map_err(err)?;
             let label = next("label").unwrap_or_default().to_string();
             if pools.iter().any(|(p, _)| p.pool == pool) {
@@ -900,6 +906,8 @@ mod tests {
             ("# infr pager trace v1\npool 0 vram 2 2 x\n0 t 1 -\n", 3),
             ("# infr pager trace v1\npool 0 vram 2 2 x\n0 t 1 h 0 9\n", 3),
             ("# infr pager trace v1\npool 0 sram 2 2 x\n", 2),
+            ("# infr pager trace v1\npool 0 vram 0 0\n", 2),
+            ("# infr pager trace v1\npool 0 vram 0 2 x\n", 2),
             ("# infr pager trace v1\npool 0 vram 2 2 x\n0 g 0 0 h\n", 3),
             (
                 "# infr pager trace v1\npool 0 vram 2 2 x\n0 g 0 2 m 0 -\n",
@@ -940,5 +948,24 @@ mod tests {
             .map(|p| (p.label.as_str(), p.calls.len()))
             .collect();
         assert_eq!(labels, [("first", 1), ("second", 2)]);
+    }
+
+    /// A pool header declaring zero slots or `>= u32::MAX` slots must fail parsing so `replay`
+    /// can never receive a parsed `PoolTrace` that panics inside `Pager::new` / `Lru::new`
+    /// (`NOT_RESIDENT == u32::MAX` and `Lru::slot(s) == s + 1`).
+    #[test]
+    fn out_of_range_slot_count_in_pool_header_is_rejected() {
+        for n_slots in [0u64, u64::from(u32::MAX), u64::from(u32::MAX) + 1] {
+            let body = format!("{MAGIC}\npool 0 vram {n_slots} 0\n");
+            let err =
+                parse(body.as_bytes()).expect_err(&format!("n_slots={n_slots} must be rejected"));
+            assert_eq!(err.line, 2, "n_slots={n_slots}: {err}");
+            if n_slots <= usize::MAX as u64 {
+                assert!(
+                    err.message.contains("n_slots"),
+                    "n_slots={n_slots}: expected n_slots error, got: {err}"
+                );
+            }
+        }
     }
 }

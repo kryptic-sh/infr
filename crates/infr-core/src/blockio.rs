@@ -59,11 +59,14 @@ pub struct BlockDesc {
 }
 
 impl BlockDesc {
-    /// Total bytes this block occupies in a slot — the sum of its extents. Not stored alongside
-    /// them: a stored total is a second source of truth that can disagree with the extents it
-    /// claims to describe, and every caller that needs it has the extents in hand.
+    /// Total bytes this block occupies in a slot — the sum of its extents (saturating on `usize`
+    /// overflow). Not stored alongside them: a stored total is a second source of truth that can
+    /// disagree with the extents it claims to describe, and every caller that needs it has the
+    /// extents in hand.
     pub fn nbytes(&self) -> usize {
-        self.extents.iter().map(|e| e.len).sum()
+        self.extents
+            .iter()
+            .fold(0usize, |acc, e| acc.saturating_add(e.len))
     }
 }
 
@@ -273,7 +276,13 @@ impl ShardIo {
 
 impl BlockIo for FileBlockIo {
     fn read_block(&self, desc: &BlockDesc, dst: &mut [u8]) -> Result<()> {
-        let need = desc.nbytes();
+        let need = desc
+            .extents
+            .iter()
+            .try_fold(0usize, |acc, e| acc.checked_add(e.len))
+            .ok_or_else(|| {
+                Error::Loader(format!("block {} extent lengths overflow usize", desc.id))
+            })?;
         if dst.len() < need {
             return Err(Error::backend(format!(
                 "block {} needs {need} bytes, slot holds {}",
@@ -283,7 +292,7 @@ impl BlockIo for FileBlockIo {
         }
         // Resolve every piece to the file that holds it BEFORE any read runs, so a descriptor
         // naming bytes outside the model fails by name instead of being read from a neighbour.
-        let pieces = plan_pieces(&desc.extents)
+        let pieces = plan_pieces(&desc.extents)?
             .into_iter()
             .map(|p| {
                 let (shard, local) = self.locate(p.offset, p.len)?;
@@ -399,22 +408,42 @@ const MIN_CHUNK: usize = 4 << 20;
 ///
 /// Separate from the reading so the split can be checked on its own: a piece list that silently
 /// stayed one element would leave every read serial and every byte still correct.
-fn plan_pieces(extents: &[BlockExtent]) -> Vec<BlockExtent> {
-    let total: usize = extents.iter().map(|e| e.len).sum();
+fn plan_pieces(extents: &[BlockExtent]) -> Result<Vec<BlockExtent>> {
+    let total = extents
+        .iter()
+        .try_fold(0usize, |acc, e| acc.checked_add(e.len))
+        .ok_or_else(|| Error::Loader("block extent lengths overflow usize".to_string()))?;
+    for e in extents {
+        let len_u64 = u64::try_from(e.len).map_err(|_| {
+            Error::Loader(format!(
+                "block extent at {}+{} overflows u64",
+                e.offset, e.len
+            ))
+        })?;
+        if e.offset.checked_add(len_u64).is_none() {
+            return Err(Error::Loader(format!(
+                "block extent at {}+{} overflows u64",
+                e.offset, e.len
+            )));
+        }
+    }
     let target = total.div_ceil(IO_FANOUT).max(MIN_CHUNK);
     let mut out = Vec::new();
     for e in extents {
         let mut at = 0usize;
         while at < e.len {
             let n = target.min(e.len - at);
-            out.push(BlockExtent {
-                offset: e.offset + at as u64,
-                len: n,
-            });
+            let offset = e.offset.checked_add(at as u64).ok_or_else(|| {
+                Error::Loader(format!(
+                    "block extent at {}+{} overflows u64",
+                    e.offset, e.len
+                ))
+            })?;
+            out.push(BlockExtent { offset, len: n });
             at += n;
         }
     }
-    out
+    Ok(out)
 }
 
 /// Fill `dst` with `pieces`, in order, using up to [`IO_FANOUT`] concurrent positioned reads.
@@ -947,7 +976,7 @@ mod tests {
         // against IO_FANOUT would move both sides of the comparison together, so it would hold for
         // any fanout — including 1, which is the case this exists to rule out.
         let len = 16 * MIN_CHUNK;
-        let pieces = plan_pieces(&[BlockExtent { offset: 100, len }]);
+        let pieces = plan_pieces(&[BlockExtent { offset: 100, len }]).expect("plan");
         assert!(
             pieces.len() > 1,
             "a {len}-byte block must be split to be read concurrently, got {}",
@@ -976,7 +1005,8 @@ mod tests {
         let pieces = plan_pieces(&[BlockExtent {
             offset: 0,
             len: 64 << 10,
-        }]);
+        }])
+        .expect("plan");
         assert_eq!(pieces.len(), 1, "small block must not be split: {pieces:?}");
     }
 
@@ -995,7 +1025,7 @@ mod tests {
             offset: 1 << 30,
             len: 5 * MIN_CHUNK + 999,
         };
-        let pieces = plan_pieces(&[a, b]);
+        let pieces = plan_pieces(&[a, b]).expect("plan");
         for p in &pieces {
             let end = p.offset + p.len as u64;
             let within_a = p.offset >= a.offset && end <= a.offset + a.len as u64;
@@ -1054,7 +1084,7 @@ mod tests {
             ],
         };
         assert!(
-            plan_pieces(&desc.extents).len() > 1,
+            plan_pieces(&desc.extents).expect("plan").len() > 1,
             "this test must engage the concurrent path"
         );
         let mut dst = vec![0u8; 2 * each];
@@ -1097,7 +1127,7 @@ mod tests {
                 },
             ],
         };
-        let pieces = plan_pieces(&desc.extents);
+        let pieces = plan_pieces(&desc.extents).expect("plan");
         let last = pieces.last().expect("pieces");
         assert!(
             last.offset + last.len as u64 <= each as u64,
@@ -1121,5 +1151,56 @@ mod tests {
             ],
         };
         assert_eq!(desc.nbytes(), 15);
+    }
+
+    /// An extent whose `offset + len` overflows `u64` and is large enough to split (`len >
+    /// MIN_CHUNK`) must return a clean `Error::Loader` from `read_block` instead of panicking or
+    /// wrapping its second piece's offset into a small in-bounds value before `locate` runs.
+    #[test]
+    fn read_block_rejects_overflowing_extent_offset() {
+        let (f, _) = ramp_file(4096);
+        let io = FileBlockIo::open(f.path()).expect("open");
+        let len = MIN_CHUNK + 1;
+        let desc = BlockDesc {
+            id: 12,
+            extents: vec![BlockExtent {
+                offset: u64::MAX - 10,
+                len,
+            }],
+        };
+        let mut dst = vec![0u8; len];
+        let err = io.read_block(&desc, &mut dst).expect_err("must reject");
+        assert!(
+            matches!(err, Error::Loader(_)),
+            "expected Error::Loader, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("overflows u64"),
+            "unexpected: {err}"
+        );
+    }
+
+    /// Extent lengths whose sum overflows `usize` are rejected cleanly by `plan_pieces` and
+    /// `read_block`, while `BlockDesc::nbytes` saturates instead of wrapping or panicking.
+    #[test]
+    fn overflowing_extent_length_sum_is_rejected() {
+        let (f, _) = ramp_file(64);
+        let io = FileBlockIo::open(f.path()).expect("open");
+        let desc = BlockDesc {
+            id: 13,
+            extents: vec![
+                BlockExtent {
+                    offset: 0,
+                    len: usize::MAX,
+                },
+                BlockExtent { offset: 0, len: 1 },
+            ],
+        };
+        assert_eq!(desc.nbytes(), usize::MAX);
+        let err = plan_pieces(&desc.extents).expect_err("must reject");
+        assert!(matches!(err, Error::Loader(_)), "got {err:?}");
+        let mut dst = vec![0u8; 16];
+        let err = io.read_block(&desc, &mut dst).expect_err("must reject");
+        assert!(matches!(err, Error::Loader(_)), "got {err:?}");
     }
 }

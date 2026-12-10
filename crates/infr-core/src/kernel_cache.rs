@@ -544,27 +544,24 @@ pub fn sealed_header(data: &[u8]) -> Option<([u8; 8], u16)> {
 }
 
 /// Write `bytes` to `path` atomically AND durably: a unique temp file beside it (`<path stem>.tmp.
-/// <pid>.<seq>`) → `fsync` → `rename` → `fsync` the directory. See the module doc for why plain
-/// `write` + `rename` is not enough. A failed write leaves the previous file untouched and the
-/// temp file removed, never a half-written target.
+/// <pid>.<seq>`), then [`infr_plat::persist::commit_file`] (`fsync` → durable replace → directory
+/// `fsync` on Unix / write-through replace on Windows). See the module doc for why plain `write` +
+/// `rename` is not enough. A failed write leaves the previous file untouched and the temp file
+/// removed, never a half-written target.
 pub fn write_sealed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = tmp_path(path);
-    match write_durable(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)) {
-        Ok(()) => {
-            // The rename itself is a directory metadata change: sync the directory so the new
-            // entry survives a crash too (the payload it points at is already on disk).
-            if let Some(dir) = path.parent() {
-                if let Ok(d) = std::fs::File::open(dir) {
-                    let _ = d.sync_all();
-                }
-            }
-            Ok(())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
+    let write_and_commit = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.flush()?;
+        drop(f);
+        infr_plat::persist::commit_file(&tmp, path)
+    };
+    if let Err(e) = write_and_commit() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
+    Ok(())
 }
 
 /// A UNIQUE temp path for one [`KernelCache::store`]: `<path>.tmp.<pid>.<seq>`. The per-process
@@ -577,13 +574,6 @@ fn tmp_path(path: &Path) -> PathBuf {
         std::process::id(),
         SAVE_SEQ.fetch_add(1, Ordering::Relaxed)
     ))
-}
-
-/// `fs::write` + `fsync`: the bytes are on the platter before the caller renames over the target.
-fn write_durable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut f = std::fs::File::create(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()
 }
 
 #[cfg(test)]
@@ -1017,5 +1007,96 @@ mod tests {
         if let Some(d) = cache_dir() {
             assert!(d.ends_with("infr"), "the cache dir is <base>/infr: {d:?}");
         }
+    }
+
+    /// `write_sealed` round-trips and overwrites an existing file on an absolute path, leaves no
+    /// temp files behind, and cleans up its temp file when commit fails.
+    #[test]
+    fn write_sealed_round_trips_overwrites_and_cleans_up_on_error() {
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
+        let path = dir.path().join("artifact.bin");
+        write_sealed(&path, b"first payload").expect("initial write");
+        assert_eq!(std::fs::read(&path).unwrap(), b"first payload");
+        write_sealed(&path, b"second payload").expect("overwrite");
+        assert_eq!(std::fs::read(&path).unwrap(), b"second payload");
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["artifact.bin"], "only the target file remains");
+
+        // Committing onto a directory fails; the temp file written beside it must be removed.
+        let as_dir = dir.path().join("target_dir");
+        std::fs::create_dir(&as_dir).unwrap();
+        assert!(
+            write_sealed(&as_dir, b"cannot replace dir").is_err(),
+            "committing a file over a directory must fail"
+        );
+        let mut remaining: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        remaining.sort();
+        assert_eq!(
+            remaining,
+            ["artifact.bin", "target_dir"],
+            "a failed write_sealed must remove its temp file"
+        );
+    }
+
+    /// `write_sealed` succeeds on a bare relative path (`Path::new("artifact.bin")`, whose
+    /// `parent()` is `Some("")`), round-tripping and overwriting via `commit_file`'s `.` fallback.
+    /// Runs in a child process rooted at a fresh tempdir so the parent's CWD is never mutated.
+    #[test]
+    fn write_sealed_round_trips_and_overwrites_bare_relative_path() {
+        const SENTINEL: &str = ".infr-kcache-bare-path-test-sentinel";
+        if Path::new(SENTINEL).exists() {
+            let bare = Path::new("artifact.bin");
+            assert_eq!(bare.parent(), Some(Path::new("")));
+            write_sealed(bare, b"first relative").expect("initial bare write");
+            assert_eq!(std::fs::read(bare).unwrap(), b"first relative");
+            write_sealed(bare, b"second relative").expect("overwrite bare write");
+            assert_eq!(std::fs::read(bare).unwrap(), b"second relative");
+            return;
+        }
+
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).expect("tempdir");
+        std::fs::write(dir.path().join(SENTINEL), b"").expect("sentinel");
+        let (_, tests) = module_path!()
+            .split_once("::")
+            .expect("module path starts with crate name");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(dir.path())
+            .args([
+                "--exact",
+                &format!("{tests}::write_sealed_round_trips_and_overwrites_bare_relative_path"),
+                "--nocapture",
+            ])
+            .output()
+            .expect("spawn child test");
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "bare-path child failed: {}\n{stdout}\n{stderr}",
+            child.status
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("artifact.bin")).unwrap(),
+            b"second relative"
+        );
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [SENTINEL, "artifact.bin"],
+            "no temp files left in the bare-path directory"
+        );
     }
 }

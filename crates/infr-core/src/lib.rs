@@ -106,11 +106,20 @@ pub fn parse_size(s: &str) -> Option<SizeSpec> {
     if num.is_empty() {
         return None;
     }
+    if let Ok(n) = num.parse::<u64>() {
+        return n.checked_mul(mult).map(SizeSpec::Bytes);
+    }
     let v: f64 = num.parse().ok()?;
     if !v.is_finite() || v < 0.0 {
         return None;
     }
-    Some(SizeSpec::Bytes((v * mult as f64) as u64))
+    let bytes = v * mult as f64;
+    // `u64::MAX as f64` rounds UP to 2^64, so require strictly less than 2^64 so `bytes as u64`
+    // never saturates to `u64::MAX`.
+    if !bytes.is_finite() || bytes >= (1u128 << 64) as f64 {
+        return None;
+    }
+    Some(SizeSpec::Bytes(bytes as u64))
 }
 
 #[cfg(test)]
@@ -140,6 +149,19 @@ mod parse_size_tests {
         assert_eq!(parse_size("-1g"), None);
         assert_eq!(parse_size("abc"), None);
         assert_eq!(parse_size("1q"), None);
+        // Overflowing and non-finite inputs must be rejected rather than saturating to `u64::MAX`.
+        assert_eq!(parse_size("1e308g"), None);
+        assert_eq!(parse_size("99999999999999999999g"), None);
+        assert_eq!(parse_size("infg"), None);
+        assert_eq!(parse_size("NaNg"), None);
+        assert_eq!(parse_size("18446744073709551616"), None);
+        assert_eq!(parse_size("18446744073709551615.0"), None);
+        assert_eq!(parse_size("17179869184g"), None);
+        assert_eq!(parse_size("16777216t"), None);
+        // Valid boundaries up to `u64::MAX` still parse cleanly.
+        assert_eq!(parse_size("18446744073709551615"), b(u64::MAX));
+        assert_eq!(parse_size("17179869183g"), b(((1u64 << 34) - 1) << 30));
+        assert_eq!(parse_size("16777215t"), b(((1u64 << 24) - 1) << 40));
         assert_eq!(SizeSpec::Percent(0.5).resolve(24 << 30), 12 << 30);
         assert_eq!(SizeSpec::Bytes(42).resolve(24 << 30), 42);
     }

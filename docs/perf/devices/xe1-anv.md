@@ -564,3 +564,39 @@ Measured 2026-11-27; Mesa ANV, version not stated in the source. With the
 1 / 1 2; 128-row prefill chunks; pp reps 3 / 2 / 1 at d0 / d8192 / d32768.
 Qwen3-1.7B (16/8 heads) pp512: d0 296.8 → 287.4 (−3.2%), d8192 114.1 → 115.1
 (+0.9%), d32768 34.1 → 34.5 (+1.1%); tg64 d0 and d8192 +0.0% and +0.3%.
+
+### 2026-12-10: Ternary-Bonsai-2-2B `PQ2_0` full int8 `dp4a` Vulkan tier
+
+Measured 2026-12-10 on Intel(R) Graphics (RPL-U, `Vulkan0`, Mesa 26.3.1 ANV,
+`tune:6770e633`, `ubatch 256`, f16 KV, `--config /dev/null`, default
+`llama-bench` workload, under `gatr perf`, start 1-minute load `0.75`, end
+`0.31`) for `Ternary-Bonsai-2-2B-PQ2_0.gguf` (`prism-ml`, group-128 ternary,
+`34 B/128 elems`) after adding the full int8 `dp4a` Vulkan tier (`PQ2_0` builds
+of `native_mmv_q2_warp`, `native_mmv_q2_warp_mrow`, `native_mmv_mrow`,
+`native_gemm_mmq_q2_0`, `native_gemm_mmq_wide`, and `native_gemm_i8cm_kq` via
+`-DQ2_0_QK=128u`, `mmv_mw.decode_int8@pq2_0 = true`, active rows
+`mmv_mw.q2_warp = nr2`, `gemm.mmq_wide = 128x64`, `gemm.mmq_lo = true`).
+
+Alternated AB / BA comparing the new int8 default against the float-only path
+(`--set kernels.vulkan.i8_dot=false`, matching pre-tier behavior), plus a
+single-round check of `--set kernels.vulkan.tune.mmv_mw.decode_int8@pq2_0=false`
+and same-binary `Ternary-Bonsai-2-2B-Q2_0.gguf` default (`r=3`):
+
+| Shape  | Float (`i8_dot=false`, t/s) | Float mean | Int8 default (t/s, `r=3`) | Int8 mean | Speedup | Same-binary `Q2_0` (`r=3`) |
+| ------ | --------------------------- | ---------: | ------------------------- | --------: | ------: | -------------------------: |
+| pp512  | `14.55`, `16.05` (`r=1`)    |      15.30 | `338.58`, `393.79`        |    366.19 |   23.9× |                     393.91 |
+| pp2048 | `16.30` (`r=1`)             |      16.30 | `375.74`, `376.52`        |    376.13 |   23.1× |                     375.60 |
+| tg128  | `8.71`, `8.15` (`r=3`)      |       8.43 | `30.77`, `25.87`          |     28.32 |   3.36× |                      29.38 |
+
+`--set kernels.vulkan.tune.mmv_mw.decode_int8@pq2_0=false` measured `8.53 t/s`
+(`r=3`, `[8.12, 9.36, 8.12]`) on `tg128`. Accuracy:
+`gpu_seam_tolerance_bonsai2_pq2_0` (`INFR_TOL_REFCACHE=on`) PASS across all 6
+configurations (`gpu`, `gpu-ub32`, `gpu-float`, `gpu-float-ub32`,
+`gpu-float-static`, `gpu-kv-q8-float`) and the greedy check;
+`mmv_mrow_q2_0_matches_host_reference`, `mmv_q2_warp_and_mrow_parity`,
+`mmv_row1_bit_identical`, `moe_mmq_q2_0_parity`, `nc_gemm_parity`,
+`mmq_wide_matches_mmq_and_decomposition_across_all_20_builds`, and all 16
+`kernel_precision::int8` tests PASS on `Vulkan0`.
+
+Command:
+`infr --config /dev/null bench --dev Vulkan0 <PQ2_0.gguf> -p P -n N -r R --json [--set kernels.vulkan.i8_dot=false]`

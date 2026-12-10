@@ -1,6 +1,6 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "ef1bf3f0"
+hash = "6770e633"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-no-dp4a-kq [class row, maintainer] sets gemm.dp4a_kq",
@@ -55,6 +55,7 @@ rows = [
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_xs" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@pq2_0" = { value = "true", source = "default" }
 "mmv_mw.moe_float" = { value = "true", source = "default" }
 "mmv_mw.min_elems" = { value = "0", source = "row intel-xe-lp-anv-integrated-mmv-mw-min-elems" }
 "mmv_mw.fuse_quant" = { value = "false", source = "default" }
@@ -79,6 +80,7 @@ rows = [
 "mmv_mrow.prefill_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@iq4_xs" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@q2_0" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@pq2_0" = { value = "true", source = "default" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "true", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }

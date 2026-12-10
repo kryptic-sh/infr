@@ -98,6 +98,7 @@ mod tests {
                 | DType::Q8_0
                 | DType::Q4_0
                 | DType::Q2_0
+                | DType::Pq2_0
                 | DType::Iq4Nl
                 | DType::Iq4Xs => b[0..2].copy_from_slice(&d),
                 DType::Q4_1 | DType::Q5_1 => {
@@ -126,6 +127,7 @@ mod tests {
                 return vec![0.0; bank.len() / bpb * 8]
             }
             DType::Q2_0 => return vec![0.0; bank.len() / bpb * 2],
+            DType::Pq2_0 => return vec![0.0; bank.len() / bpb * 4],
             DType::Q5_0 | DType::Q8_0 | DType::Q4_0 | DType::Iq4Nl => {
                 return vec![0.0; bank.len() / bpb]
             }
@@ -378,6 +380,7 @@ mod tests {
             DType::Q3K,
             DType::Q2K,
             DType::Q2_0,
+            DType::Pq2_0,
             DType::Q8_0,
             DType::Q4_0,
             DType::Q4_1,
@@ -2220,14 +2223,15 @@ mod tests {
         }
     }
 
-    /// All 20 SPIR-Vs of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
-    /// (`native_gemm_mmq_wide.comp`: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0 × 128x64, 128x128 × plain,
+    /// All 24 SPIR-Vs of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
+    /// (`native_gemm_mmq_wide.comp`: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, PQ2_0 × 128x64, 128x128 × plain,
     /// `-DACT_LO`) verified against BOTH the existing 64×64 `matmul_mmq_at` / `matmul_mmq_lo_at`
-    /// (two-pass `matmul_mmq_at` + `add_scaled` for Q2_0, which has no 64×64 `-DACT_LO` build) AND
-    /// the exact host f64 decomposition across `m = 70, 128, 192` (including
-    /// `mpad < ceil(m/128)*128` at `m = 192`), `k = 64, 256, 512, 1152`, `n = 128, 256`, and
-    /// non-zero `w_base` (`256` for Q4_K/Q6_K — exercising Q6_K's odd 210 B block funnel; `64` and
-    /// `128` for Q2_0 — exercising both odd and even 18 B block offsets; and `32` for Q5_0/Q8_0 —
+    /// (two-pass `matmul_mmq_at` + `add_scaled` for Q2_0/PQ2_0, which have no 64×64 `-DACT_LO`
+    /// build) AND the exact host f64 decomposition across `m = 70, 128, 192` (including
+    /// `mpad < ceil(m/128)*128` at `m = 192`), `k = 64, 256, 512, 1152` (`k >= 128` for PQ2_0),
+    /// `n = 128, 256`, and non-zero `w_base` (`256` for Q4_K/Q6_K — exercising Q6_K's odd 210 B
+    /// block funnel; `128` and `256` for PQ2_0 — exercising odd and even 34 B block offsets; `64`
+    /// and `128` for Q2_0 — exercising odd and even 18 B block offsets; and `32` for Q5_0/Q8_0 —
     /// exercising odd 2-byte block alignment). Also verifies bitwise identity against 64×64 MMQ
     /// plain (and fused `-DACT_LO` where one exists) and that rows `m..mpad` in `c` stay untouched.
     #[test]
@@ -2313,9 +2317,14 @@ mod tests {
                 DType::Q5_0,
                 DType::Q8_0,
                 DType::Q2_0,
+                DType::Pq2_0,
             ] {
+                if dt == DType::Pq2_0 && !k.is_multiple_of(128) {
+                    continue;
+                }
                 let blk_align = match dt {
                     DType::Q4K | DType::Q6K => 256,
+                    DType::Pq2_0 => 128,
                     DType::Q2_0 => 64,
                     _ => 32,
                 };

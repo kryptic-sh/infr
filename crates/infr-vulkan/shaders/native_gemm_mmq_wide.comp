@@ -17,11 +17,13 @@
 //   - Packed weights for `TN_CHUNK` columns stay register-cached (`bw[TN_CHUNK][8]`) while
 //     streaming one activation row at a time via `uvec4` loads into a scalar `int qs`.
 //
-// Formats: -DFMT_Q4K | -DFMT_Q6K | -DFMT_Q5_0 | -DFMT_Q8_0 | -DFMT_Q2_0, optional -DACT_LO
-// (two-code activations from `quant_q8.comp`'s `-DLO`, `quant_lo.glsl`'s `QUANT_Q8_LO_DIV`).
-// Requires k % 64 == 0, n % BN == 0, and w_base % 256 == 0 (Q4_K/Q6_K), w_base % 64 == 0 (Q2_0),
-// or w_base % 32 == 0 (Q5_0/Q8_0). Activation reads clamp row indices to `pc.m - 1` (mmq scratch
-// is padded to 64 rows, not 128); output stores are clipped to `row < pc.m`.
+// Formats: -DFMT_Q4K | -DFMT_Q6K | -DFMT_Q5_0 | -DFMT_Q8_0 | -DFMT_Q2_0 (optional -DQ2_0_QK=128u
+// for PQ2_0), optional -DACT_LO (two-code activations from `quant_q8.comp`'s `-DLO`,
+// `quant_lo.glsl`'s `QUANT_Q8_LO_DIV`).
+// Requires k % 64 == 0 (k % 128 == 0 for PQ2_0), n % BN == 0, and w_base % 256 == 0 (Q4_K/Q6_K),
+// w_base % 128 == 0 (PQ2_0), w_base % 64 == 0 (Q2_0), or w_base % 32 == 0 (Q5_0/Q8_0). Activation
+// reads clamp row indices to `pc.m - 1` (mmq scratch is padded to 64 rows, not 128); output stores
+// are clipped to `row < pc.m`.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -138,6 +140,10 @@ uint pack_q5_4(uint n4, uint inv_h4) {
 #endif
 
 #ifdef FMT_Q2_0
+#ifndef Q2_0_QK
+#define Q2_0_QK 64u
+#endif
+#define Q2_0_BPB (2u + Q2_0_QK / 4u)
 // Unpack 4 sequential 2-bit codes in byte `b` (0..255) to 4 signed int8 lanes: q - 1 in
 // {-1, 0, +1, +2}. Borrow-free SWAR: q + 0x7F in 0x7F..0x82, XOR 0x80 -> {0xFF, 0x00, 0x01, 0x02}.
 uint unpack_q2_byte(uint b) {
@@ -424,46 +430,42 @@ void main() {
             }
         }
 #elif defined(FMT_Q2_0)
-        // Q2_0: 18 B per 64-elem block (2-byte aligned); each BK=64 step (k0, k0+1) is one exact
-        // block whose scale `d` serves both 32-elem halves (b=0, b=1). `b` is warp-uniform
-        // (BN >= 64). On `(bd & 2) == 0`, `wi + 4` pads at most 2 bytes to the 4-byte word
-        // boundary (strictly inside the tensor when another block follows, and inside the
-        // resident BDA arena's 256-byte allocation alignment on the final block).
+        // Q2_0 (18 B / 64 elems) or PQ2_0 (34 B / 128 elems), 2-byte aligned; each BK=64 step
+        // (k0, k0+1) sits inside one weight block (k % Q2_0_QK == 0, w_base % Q2_0_QK == 0), so
+        // its scale `d` serves both 32-elem halves (b=0, b=1). `b` is warp-uniform (BN >= 64). On
+        // `(bd & 2) == 0`, reading the trailing word of the final 32-elem sub-block pads at most
+        // 2 bytes to the 4-byte word boundary (strictly inside the tensor when another block
+        // follows, and inside the resident BDA arena's 256-byte allocation alignment on the final
+        // block).
         if (li < BN * BK_BLKS) {
             uint cc = li & (BN - 1u);
             uint b = li / BN;
             uint gelem = pc.w_base + (wgCol + cc) * pc.k + k0 * BLK;
-            uint bd = (gelem / 64u) * 18u;
+            uint bd = (gelem / Q2_0_QK) * Q2_0_BPB;
             uint wi = bd >> 2u;
+            uint w_half = (Q2_0_QK == 64u) ? 0u : ((gelem % Q2_0_QK) >> 4u);
             uint q0, q1;
             if ((bd & 2u) == 0u) {
+                uint qbase = wi + w_half + b * 2u;
+                uvec2 qa = arena_word2(qbase);
+                uint qb = arena_word(qbase + 2u);
                 if (b == 0u) {
-                    uvec2 w01 = arena_word2(wi);
-                    uint w2 = arena_word(wi + 2u);
-                    float dl = f16tof32(w01.x & 0xFFFFu);
+                    uint dw = (Q2_0_QK == 64u || w_half == 0u) ? qa.x : arena_word(wi);
+                    float dl = f16tof32(dw & 0xFFFFu);
                     Bdl[0u * BN + cc] = dl;
                     Bdl[1u * BN + cc] = dl;
-                    q0 = (w01.x >> 16u) | (w01.y << 16u);
-                    q1 = (w01.y >> 16u) | (w2 << 16u);
-                } else {
-                    uvec2 w23 = arena_word2(wi + 2u);
-                    uint w4 = arena_word(wi + 4u);
-                    q0 = (w23.x >> 16u) | (w23.y << 16u);
-                    q1 = (w23.y >> 16u) | (w4 << 16u);
                 }
+                q0 = (qa.x >> 16u) | (qa.y << 16u);
+                q1 = (qa.y >> 16u) | (qb << 16u);
             } else {
                 if (b == 0u) {
                     float dl = f16tof32(arena_word(wi) >> 16u);
                     Bdl[0u * BN + cc] = dl;
                     Bdl[1u * BN + cc] = dl;
-                    uvec2 q = arena_word2(wi + 1u);
-                    q0 = q.x;
-                    q1 = q.y;
-                } else {
-                    uvec2 q = arena_word2(wi + 3u);
-                    q0 = q.x;
-                    q1 = q.y;
                 }
+                uvec2 q = arena_word2(wi + 1u + w_half + b * 2u);
+                q0 = q.x;
+                q1 = q.y;
             }
             uint w0 = b * WPB;
             Bs[(w0 + 0u) * BN + cc] = unpack_q2_byte(q0 & 0xFFu);

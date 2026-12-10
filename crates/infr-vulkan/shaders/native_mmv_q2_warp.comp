@@ -1,19 +1,20 @@
 #version 460
 // 1-warp (local_size_x = 32), zero-barrier (when gl_NumSubgroups == 1, or gl_SubgroupSize >= 16
-// under -DK16), low-register int8 dp4a Q2_0 decode GEMV:
+// under -DK16), low-register int8 dp4a Q2_0 / PQ2_0 decode GEMV:
 //   y = x·Wᵀ (or y = res + x·Wᵀ under -DUSE_RES)
-// on pre-quantized int8 activations (qa/dact from quant_q8; Q2_0 is symmetric, so sact is unused).
+// on pre-quantized int8 activations (qa/dact from quant_q8; Q2_0/PQ2_0 are symmetric, so sact is
+// unused).
 //
 // Two K-reduction geometries sharing the exact same branchless aligned NW/NW2 weight-load and
-// on-the-fly unpack + dp4a inner loop (1 lane per 32-element half-block):
+// on-the-fly unpack + dp4a inner loop (1 lane per 32-element sub-block):
 //   - Default (32 K-lanes/output): all 32 lanes cooperate on NR output rows (1024 elems/step),
 //     reduced via subgroupAdd (+ shared combine when gl_NumSubgroups > 1).
 //   - -DK16 (2×16 K-lanes/output): two independent 16-lane clusters each handle NR output rows
-//     (2*NR outputs/WG, 512 elems/step per cluster = 144 contiguous bytes/half-warp), reduced via
-//     subgroupClusteredAdd(..., 16u) with zero barrier when gl_SubgroupSize >= 16 (SIMD8 fallback
-//     uses shared memory + 1 barrier).
-// -DNR=1 | -DNR=2 (default), optional -DK16, optional -DUSE_RES.
-// Requires in_f % 64 == 0 && w_base % 64 == 0.
+//     (2*NR outputs/WG, 512 elems/step per cluster), reduced via subgroupClusteredAdd(..., 16u)
+//     with zero barrier when gl_SubgroupSize >= 16 (SIMD8 fallback uses shared memory + 1 barrier).
+// -DNR=1 | -DNR=2 (default), -DQ2_0_QK=64u (default, Q2_0) | 128u (PQ2_0), optional -DK16,
+// optional -DUSE_RES.
+// Requires in_f % Q2_0_QK == 0 && w_base % Q2_0_QK == 0.
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -28,6 +29,12 @@
 #ifndef NR
 #define NR 2
 #endif
+#ifndef Q2_0_QK
+#define Q2_0_QK 64u
+#endif
+#define Q2_0_BPB (2u + Q2_0_QK / 4u)
+#define Q2_0_SUB_SHIFT ((Q2_0_QK == 128u) ? 2u : 1u)
+#define Q2_0_SUB_MASK ((Q2_0_QK / 32u) - 1u)
 
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant) uniform PC {
@@ -74,7 +81,7 @@ void main() {
 #endif
 
     uint nsub = pc.in_f / 32u;
-    uint nblk = pc.in_f / 64u;
+    uint nblk = pc.in_f / Q2_0_QK;
 
     // Clamp tail rows to the last valid row so no weight load reads past the tensor; tail rows are
     // never written.
@@ -82,7 +89,7 @@ void main() {
     precise float acc[NR];
     [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
         uint row = min(o0 + r, pc.out_f - 1u);
-        rb[r] = (pc.w_base / 64u + row * nblk) * 18u;
+        rb[r] = (pc.w_base / Q2_0_QK + row * nblk) * Q2_0_BPB;
         acc[r] = 0.0;
     }
 
@@ -91,9 +98,9 @@ void main() {
 #else
     for (uint s = tid; s < nsub; s += 32u) {
 #endif
-        uint blk = s >> 1u;
-        uint half_off = (s & 1u) << 3u;
-        uint sbb = blk * 18u;
+        uint blk = s >> Q2_0_SUB_SHIFT;
+        uint sub_off = (s & Q2_0_SUB_MASK) << 3u;
+        uint sbb = blk * Q2_0_BPB;
 
         uvec4 a0 = qa4[s * 2u];
         uvec4 a1 = qa4[s * 2u + 1u];
@@ -105,7 +112,7 @@ void main() {
         [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
             uint bd = rb[r] + sbb;
             bool odd = (bd & 2u) != 0u;
-            uint qoff = bd + 2u + half_off;
+            uint qoff = bd + 2u + sub_off;
             uint qwb = qoff >> 2u;
             dws[r] = NW(bd >> 2u);
             qvs[r] = NW2(qwb);

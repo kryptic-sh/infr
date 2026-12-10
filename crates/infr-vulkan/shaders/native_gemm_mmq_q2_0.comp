@@ -1,13 +1,15 @@
 #version 460
-// Tiled dp4a (mmq) GEMM for stacked Q2_0 weights (Bonsai ternary, GGML_TYPE_Q2_0 = 42):
-// C[m,n] = A[m,k]·W[ids]ᵀ via hardware int8 dot-product. Q2_0 is SYMMETRIC small-int — w =
+// Tiled dp4a (mmq) GEMM for stacked Q2_0 (GGML_TYPE_Q2_0 = 42, QK=64, 18 B/blk) and PQ2_0
+// (-DQ2_0_QK=128u, GGML_TYPE_PQ2_0 = 142, QK=128, 34 B/blk) Bonsai ternary weights:
+// C[m,n] = A[m,k]·W[ids]ᵀ via hardware int8 dot-product. Q2_0/PQ2_0 are SYMMETRIC small-int — w =
 // d·(q2-1), q2 ∈ 0..3 → codes-1 = {-1,0,+1,+2} feed dp4a DIRECTLY (IQ4_NL's treatment minus the
-// codebook: a 2-bit bitfieldExtract replaces the nibble→table lookup). One f16 d per 64-element
-// block (18 bytes), i.e. each weight block spans TWO of the activation's 32-element quant blocks
-// with the SAME d — the per-block scale reload below just hits the same 18-byte header twice.
-// Codes pack sequentially (element j → byte j/4, shift (j%4)*2), so a 32-block is 8 contiguous
-// bytes. Mirrors native_gemm_mmq_q4_0 (register-blocked 64×64 tile, TM×TN=4×4, scalar dp4a) with
-// the nibble machinery replaced by the 2-bit extract. No `sact` (symmetric). Requires n%64, k%32.
+// codebook: a 2-bit bitfieldExtract replaces the nibble→table lookup). One f16 d per Q2_0_QK-element
+// block (Q2_0_BPB bytes: 18 B for Q2_0, 34 B for PQ2_0), i.e. each weight block spans Q2_0_QK/32
+// (two for Q2_0, four for PQ2_0) of the activation's 32-element quant blocks with the SAME d — the
+// per-block scale reload below hits the same header across those sub-blocks. Codes pack
+// sequentially (element j → byte j/4, shift (j%4)*2), so a 32-block is 8 contiguous bytes. Mirrors
+// native_gemm_mmq_q4_0 (register-blocked 64×64 tile, TM×TN=4×4, scalar dp4a) with the nibble
+// machinery replaced by the 2-bit extract. No `sact` (symmetric). Requires n%64, k%32.
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -18,11 +20,15 @@
 #ifndef BM_TILE
 #define BM_TILE 64u
 #endif
+#ifndef Q2_0_QK
+#define Q2_0_QK 64u
+#endif
+#define Q2_0_BPB (2u + Q2_0_QK / 4u)
 const uint BM = BM_TILE; // row tile — 64 default, EXPERT_GRID batched-MoE callers may
                          // override smaller (e.g. 32) to fit small per-expert row counts
 
 const uint BN = 64u;
-const uint BLK = 32u;       // the activation's quant block; Q2_0's 64-block = two of these
+const uint BLK = 32u;       // activation quant block; Q2_0 (64) = 2 of these, PQ2_0 (128) = 4
 const uint WPB = BLK / 4u;  // 8 packed-int8 u32 words per 32-block
 const uint TM = 4u;
 const uint TN = 4u;
@@ -51,7 +57,7 @@ layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; } pc;
 layout(binding = 0) readonly buffer QA { uint qa[]; };          // [m, k/4] packed int8 activations
 layout(binding = 1) readonly buffer DA { float16_t dact[]; };   // [m, k/32]
 #if !defined(PAGED) && !defined(STREAMED)
-layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked Q2_0 weight bytes
+layout(binding = 2) readonly buffer WB { uint nw[]; };          // stacked Q2_0/PQ2_0 weight bytes
 #endif
 #ifdef PAGED
 // PAGED (implies EXPERT_GRID): `nw` is a GpuPager arena of uniform slots; see
@@ -144,22 +150,21 @@ void main() {
             uint p = idx % WPB;
             As[r * SP + p] = qa[(wgRow + r) * kw + blk * WPB + p];
         }
-        // per-col scale for this 32-block (Q2_0: one f16 d per 64-element block — both halves of
-        // the weight block read the same header)
+        // per-col scale for this 32-block (one f16 d per Q2_0_QK-element block)
         for (uint cc = li; cc < BN; cc += THREADS) {
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
-            uint bd = (gelem / 64u) * 18u;
+            uint bd = (gelem / Q2_0_QK) * Q2_0_BPB;
             Bdl[cc] = f16tof32(ru16(bd));
         }
         // stage weights: BN cols × WPB words — 2-bit extract, center by -1 into signed int8
         // ({-1,0,+1,+2}; same centering the host dequant applies). One code byte serves 4
-        // elements: element p*4+b sits at qs byte (gelem%64)/4 + p, shift b*2.
+        // elements: element p*4+b sits at qs byte (gelem%Q2_0_QK)/4 + p, shift b*2.
         for (uint idx = li; idx < BN * WPB; idx += THREADS) {
             uint cc = idx / WPB;
             uint p = idx % WPB;
             uint gelem = wbase + (wgCol + cc) * pc.k + blk * BLK;
-            uint bd = (gelem / 64u) * 18u;
-            uint src = rb(bd + 2u + ((gelem % 64u) >> 2u) + p);
+            uint bd = (gelem / Q2_0_QK) * Q2_0_BPB;
+            uint src = rb(bd + 2u + ((gelem % Q2_0_QK) >> 2u) + p);
             uint packed = 0u;
             [[unroll]] for (uint b = 0u; b < 4u; b++) {
                 uint val = (src >> (b * 2u)) & 3u;

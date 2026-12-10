@@ -782,6 +782,7 @@ fn mmq_dense_matches_resident() {
         DType::Iq2S,
         DType::Iq3S,
         DType::Q2_0,
+        DType::Pq2_0,
     ] {
         let c = run_mmv_case(
             &be,

@@ -648,8 +648,9 @@ pub(crate) static PARAMS: &[Param] = &[
               quantized to int8) on a device with an int8 dot, and an MTP verify batch the int8 \
               multi-row GEMV, so the two streams match; false keeps both on the dequantizing \
               float GEMVs",
-        rule: "true for all 13 formats (q4_k, q6_k, q2_k, q3_k, q5_k, q8_0, q4_0, q5_0, q4_1, \
-               q5_1, iq4_nl, iq4_xs and q2_0); a row turns q4_k off for AMD RDNA4 under RADV",
+        rule: "true for all 14 formats (q4_k, q6_k, q2_k, q3_k, q5_k, q8_0, q4_0, q5_0, q4_1, \
+               q5_1, iq4_nl, iq4_xs, q2_0 and pq2_0); a row turns q4_k off for AMD RDNA4 under \
+               RADV",
         default: |_, q| Value::Bool(decode_int8_default(dtype_of(q.expect("qualified")))),
         get: |t, q| Value::Bool(t.mmv_mw_decode_int8[q.expect("qualified")]),
         set: |t, q, v| t.mmv_mw_decode_int8[q.expect("qualified")] = v.flag(),
@@ -703,7 +704,7 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Choice(crate::gemm::Q2WarpMode::NAMES),
         axis: Axis::None,
-        doc: "1-warp (32-lane) int8 dp4a Q2_0 decode GEMV (native_mmv_q2_warp) and its \
+        doc: "1-warp (32-lane) int8 dp4a Q2_0 / PQ2_0 decode GEMV (native_mmv_q2_warp) and its \
               bit-identical multi-row MTP-verify twin (native_mmv_q2_warp_mrow): nr2 (32 \
               K-lanes, 2 outputs/WG), k16_nr1 (2x16 K-lanes, 2 outputs/WG), or k16_nr2 (2x16 \
               K-lanes, 4 outputs/WG); off keeps native_mmv_mrow",
@@ -826,7 +827,7 @@ pub(crate) static PARAMS: &[Param] = &[
         doc: "an ordinary (non-verify) batched forward of a Linear of this weight format may \
               take the int8 multi-row GEMV (its other gates still apply); false keeps it on the \
               dequantizing multi-row GEMV. MTP verify batches follow mmv_mw.decode_int8 instead",
-        rule: "true for all 13 formats (every measured win)",
+        rule: "true for all 14 formats (every measured win)",
         default: |_, q| {
             Value::Bool(crate::adapter::mrow_int8_prefill_dtypes(dtype_of(
                 q.expect("qualified"),
@@ -1994,8 +1995,8 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Choice(crate::gemm::MmqWideTile::NAMES),
         axis: Axis::None,
         doc: "wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM tile \
-              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, plain and two-code); off keeps \
-              the 64x64 mmq tile",
+              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, PQ2_0, plain and two-code); \
+              off keeps the 64x64 mmq tile",
         rule: "off (rows set 128x64 on integrated Intel Xe1 under Mesa ANV via \
                intel-xe-lp-anv-integrated-gemm-mmq-wide, on integrated AMD RDNA2 under \
                AMD_PROPRIETARY via amd-proprietary-rdna2-integrated-mmq-wide, and on the NVIDIA \
@@ -2026,8 +2027,9 @@ pub(crate) static PARAMS: &[Param] = &[
         kind: Kind::Variant,
         ty: Ty::Bool,
         axis: Axis::None,
-        doc: "int8 cooperative-matrix K-quant (Q2_K-Q6_K) / Q2_0 / IQ4_NL / IQ4_XS / Q8_0 / Q4_0 / \
-              Q4_1 prefill GEMM (still needs int8 coopmat and the init-time layout check)",
+        doc: "int8 cooperative-matrix K-quant (Q2_K-Q6_K) / Q2_0 / PQ2_0 / IQ4_NL / IQ4_XS / \
+              Q8_0 / Q4_0 / Q4_1 prefill GEMM (still needs int8 coopmat and the init-time layout \
+              check)",
         rule: "false (the measured driver's row turns it on)",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.i8cm_kq_enabled),
@@ -2340,10 +2342,22 @@ pub(crate) fn dtype_of(q: usize) -> infr_core::DType {
 /// `mmv_mw.decode_int8`'s generic default for `dt` (its rule says why each format is on or off).
 fn decode_int8_default(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0,
+        Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0,
     };
     matches!(
         dt,
-        Q2K | Q3K | Q4K | Q5K | Q6K | Q8_0 | Q4_0 | Q4_1 | Q5_0 | Q5_1 | Iq4Nl | Iq4Xs | Q2_0
+        Q2K | Q3K
+            | Q4K
+            | Q5K
+            | Q6K
+            | Q8_0
+            | Q4_0
+            | Q4_1
+            | Q5_0
+            | Q5_1
+            | Iq4Nl
+            | Iq4Xs
+            | Q2_0
+            | Pq2_0
     )
 }

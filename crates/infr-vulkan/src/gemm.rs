@@ -919,6 +919,12 @@ pub(crate) fn native_mmv_mrow_variant_spv(
         (Q2_0, true, true, false) => v!("native_mmv_mrow_q2_0_o4_m4"),
         (Q2_0, false, true, true) => v!("native_mmv_mrow_q2_0_m4_res"),
         (Q2_0, true, true, true) => v!("native_mmv_mrow_q2_0_o4_m4_res"),
+        (Pq2_0, false, false, false) => v!("native_mmv_mrow_pq2_0"),
+        (Pq2_0, false, true, false) => v!("native_mmv_mrow_pq2_0_m4"),
+        (Pq2_0, true, false, false) => v!("native_mmv_mrow_pq2_0_o4"),
+        (Pq2_0, true, true, false) => v!("native_mmv_mrow_pq2_0_o4_m4"),
+        (Pq2_0, false, true, true) => v!("native_mmv_mrow_pq2_0_m4_res"),
+        (Pq2_0, true, true, true) => v!("native_mmv_mrow_pq2_0_o4_m4_res"),
         _ => None,
     }
 }
@@ -1018,6 +1024,7 @@ pub(crate) fn native_mmv_mrow_m16_spv(
         Q5_1 => v!("native_mmv_mrow_q5_1_m16"),
         Iq4Nl => v!("native_mmv_mrow_iq4nl_m16"),
         Q2_0 => v!("native_mmv_mrow_q2_0_m16"),
+        Pq2_0 => v!("native_mmv_mrow_pq2_0_m16"),
         _ => None,
     }
 }
@@ -1140,6 +1147,7 @@ pub(crate) fn native_gemm_mmq_dense_spv(
         Mxfp4 => spv!("native_gemm_mmq_mxfp4"),
         Nvfp4 => spv!("native_gemm_mmq_nvfp4"),
         Q2_0 => spv!("native_gemm_mmq_q2_0"),
+        Pq2_0 => spv!("native_gemm_mmq_pq2_0"),
         _ => return None,
     })
 }
@@ -1419,10 +1427,11 @@ impl Q2WarpMode {
     }
 }
 
-/// SPIR-V (kernel-cache name + words) for the 1-warp int8 dp4a `Q2_0` decode GEMV
-/// (`native_mmv_q2_warp.comp`), with or without the fused residual add, for `mode`.
+/// SPIR-V (kernel-cache name + words) for the 1-warp int8 dp4a `Q2_0` / `PQ2_0` decode GEMV
+/// (`native_mmv_q2_warp.comp`), with or without the fused residual add, for `(dtype, mode)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_q2_warp_spv(
+    dtype: infr_core::DType,
     mode: Q2WarpMode,
     res: bool,
 ) -> Option<(&'static str, &'static [u32])> {
@@ -1433,22 +1442,30 @@ pub(crate) fn native_mmv_q2_warp_spv(
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
         }};
     }
-    Some(match (mode, res) {
-        (Q2WarpMode::Nr2, false) => spv!("native_mmv_q2_warp_nr2"),
-        (Q2WarpMode::Nr2, true) => spv!("native_mmv_q2_warp_nr2_res"),
-        (Q2WarpMode::K16Nr1, false) => spv!("native_mmv_q2_warp_k16_nr1"),
-        (Q2WarpMode::K16Nr1, true) => spv!("native_mmv_q2_warp_k16_nr1_res"),
-        (Q2WarpMode::K16Nr2, false) => spv!("native_mmv_q2_warp_k16_nr2"),
-        (Q2WarpMode::K16Nr2, true) => spv!("native_mmv_q2_warp_k16_nr2_res"),
-        (Q2WarpMode::Off, _) => return None,
+    use infr_core::DType::{Pq2_0, Q2_0};
+    Some(match (dtype, mode, res) {
+        (Q2_0, Q2WarpMode::Nr2, false) => spv!("native_mmv_q2_warp_nr2"),
+        (Q2_0, Q2WarpMode::Nr2, true) => spv!("native_mmv_q2_warp_nr2_res"),
+        (Q2_0, Q2WarpMode::K16Nr1, false) => spv!("native_mmv_q2_warp_k16_nr1"),
+        (Q2_0, Q2WarpMode::K16Nr1, true) => spv!("native_mmv_q2_warp_k16_nr1_res"),
+        (Q2_0, Q2WarpMode::K16Nr2, false) => spv!("native_mmv_q2_warp_k16_nr2"),
+        (Q2_0, Q2WarpMode::K16Nr2, true) => spv!("native_mmv_q2_warp_k16_nr2_res"),
+        (Pq2_0, Q2WarpMode::Nr2, false) => spv!("native_mmv_pq2_warp_nr2"),
+        (Pq2_0, Q2WarpMode::Nr2, true) => spv!("native_mmv_pq2_warp_nr2_res"),
+        (Pq2_0, Q2WarpMode::K16Nr1, false) => spv!("native_mmv_pq2_warp_k16_nr1"),
+        (Pq2_0, Q2WarpMode::K16Nr1, true) => spv!("native_mmv_pq2_warp_k16_nr1_res"),
+        (Pq2_0, Q2WarpMode::K16Nr2, false) => spv!("native_mmv_pq2_warp_k16_nr2"),
+        (Pq2_0, Q2WarpMode::K16Nr2, true) => spv!("native_mmv_pq2_warp_k16_nr2_res"),
+        _ => return None,
     })
 }
 
 /// SPIR-V (kernel-cache name + words) for the multi-row MTP-verify twin of
 /// [`native_mmv_q2_warp_spv`] (`native_mmv_q2_warp_mrow.comp`), MR=4 input rows per workgroup
-/// sharing each `Q2_0` half-block's load and unpack, for `mode`.
+/// sharing each 32-element sub-block's load and unpack, for `(dtype, mode)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_mmv_q2_warp_mrow_spv(
+    dtype: infr_core::DType,
     mode: Q2WarpMode,
 ) -> Option<(&'static str, &'static [u32])> {
     macro_rules! spv {
@@ -1458,11 +1475,15 @@ pub(crate) fn native_mmv_q2_warp_mrow_spv(
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
         }};
     }
-    Some(match mode {
-        Q2WarpMode::Nr2 => spv!("native_mmv_q2_warp_mrow_nr2"),
-        Q2WarpMode::K16Nr1 => spv!("native_mmv_q2_warp_mrow_k16_nr1"),
-        Q2WarpMode::K16Nr2 => spv!("native_mmv_q2_warp_mrow_k16_nr2"),
-        Q2WarpMode::Off => return None,
+    use infr_core::DType::{Pq2_0, Q2_0};
+    Some(match (dtype, mode) {
+        (Q2_0, Q2WarpMode::Nr2) => spv!("native_mmv_q2_warp_mrow_nr2"),
+        (Q2_0, Q2WarpMode::K16Nr1) => spv!("native_mmv_q2_warp_mrow_k16_nr1"),
+        (Q2_0, Q2WarpMode::K16Nr2) => spv!("native_mmv_q2_warp_mrow_k16_nr2"),
+        (Pq2_0, Q2WarpMode::Nr2) => spv!("native_mmv_pq2_warp_mrow_nr2"),
+        (Pq2_0, Q2WarpMode::K16Nr1) => spv!("native_mmv_pq2_warp_mrow_k16_nr1"),
+        (Pq2_0, Q2WarpMode::K16Nr2) => spv!("native_mmv_pq2_warp_mrow_k16_nr2"),
+        _ => return None,
     })
 }
 /// Output rows per workgroup of the fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`'s `BM`):
@@ -1837,6 +1858,8 @@ pub(crate) fn native_gemm_i8cm_kq_spv(
         (Q2K, I8cmTile::M) => spv!("native_gemm_i8cm_q2k_m"),
         (Q2_0, I8cmTile::L) => spv!("native_gemm_i8cm_q2_0_l"),
         (Q2_0, I8cmTile::M) => spv!("native_gemm_i8cm_q2_0_m"),
+        (Pq2_0, I8cmTile::L) => spv!("native_gemm_i8cm_pq2_0_l"),
+        (Pq2_0, I8cmTile::M) => spv!("native_gemm_i8cm_pq2_0_m"),
         (Q8_0, I8cmTile::L) => spv!("native_gemm_i8cm_q8_0_l"),
         (Q8_0, I8cmTile::M) => spv!("native_gemm_i8cm_q8_0_m"),
         (Q4_0, I8cmTile::L) => spv!("native_gemm_i8cm_q4_0_l"),
@@ -2023,6 +2046,10 @@ pub(crate) fn native_gemm_mmq_wide_spv(
         (Q2_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_q2_0_128x64_lo"),
         (Q2_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_q2_0_128x128"),
         (Q2_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_q2_0_128x128_lo"),
+        (Pq2_0, Tile128x64, false) => spv!("native_gemm_mmq_wide_pq2_0_128x64"),
+        (Pq2_0, Tile128x64, true) => spv!("native_gemm_mmq_wide_pq2_0_128x64_lo"),
+        (Pq2_0, Tile128x128, false) => spv!("native_gemm_mmq_wide_pq2_0_128x128"),
+        (Pq2_0, Tile128x128, true) => spv!("native_gemm_mmq_wide_pq2_0_128x128_lo"),
         _ => return None,
     })
 }
@@ -3457,6 +3484,19 @@ pub(crate) fn native_gemm_mmq_q2_0_xpg32_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_gemm_mmq_pq2_0_xpg_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_pq2_0_xpg.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_gemm_mmq_pq2_0_xpg32_spv() -> &'static [u32] {
+    const BYTES: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_pq2_0_xpg32.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_iq2_s_xpg_spv() -> &'static [u32] {
@@ -3787,6 +3827,19 @@ pub(crate) fn native_gemm_mmq_q2_0_xp_spv() -> &'static [u32] {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn native_gemm_mmq_q2_0_xp32_spv() -> &'static [u32] {
     const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_q2_0_xp32.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_gemm_mmq_pq2_0_xp_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_pq2_0_xp.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn native_gemm_mmq_pq2_0_xp32_spv() -> &'static [u32] {
+    const BYTES: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/native_gemm_mmq_pq2_0_xp32.spv"));
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
@@ -5187,6 +5240,7 @@ mod tests {
             (infr_core::DType::Q3K, "Q3K"),
             (infr_core::DType::Q2K, "Q2K"),
             (infr_core::DType::Q2_0, "Q2_0"),
+            (infr_core::DType::Pq2_0, "Q2_0"),
             (infr_core::DType::Q8_0, "Q8_0"),
             (infr_core::DType::Q4_0, "Q4_0"),
             (infr_core::DType::Q4_1, "Q4_1"),
@@ -5222,7 +5276,9 @@ mod tests {
     /// shader, a twin wired to the wrong file) would read the wrong rows on RDNA4.
     #[test]
     fn i8cm_layout_builds_are_distinct() {
-        use infr_core::DType::{Iq4Nl, Iq4Xs, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
+        use infr_core::DType::{
+            Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0,
+        };
         let (r, g) = (I8cmLayout::Rdna3Interleaved, I8cmLayout::Gfx12Blocked);
         let mut pairs = vec![
             (native_gemm_i8cm_q8_0_spv(r), native_gemm_i8cm_q8_0_spv(g)),
@@ -5236,7 +5292,7 @@ mod tests {
             ),
         ];
         for dt in [
-            Q4K, Q5K, Q6K, Q3K, Q2K, Q2_0, Q8_0, Q4_0, Q4_1, Iq4Nl, Iq4Xs,
+            Q4K, Q5K, Q6K, Q3K, Q2K, Q2_0, Pq2_0, Q8_0, Q4_0, Q4_1, Iq4Nl, Iq4Xs,
         ] {
             for tile in [I8cmTile::L, I8cmTile::M] {
                 pairs.push((
@@ -5342,8 +5398,8 @@ mod tests {
             decls.len() + 1,
             "native_gemm_mmq_wide.comp declares unexpected shared memory"
         );
-        use infr_core::DType::{Q2_0, Q4K, Q5_0, Q6K, Q8_0};
-        for dt in [Q4K, Q6K, Q5_0, Q8_0, Q2_0] {
+        use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5_0, Q6K, Q8_0};
+        for dt in [Q4K, Q6K, Q5_0, Q8_0, Q2_0, Pq2_0] {
             assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, false), 0);
             for tile in [MmqWideTile::Tile128x64, MmqWideTile::Tile128x128] {
                 for lo in [false, true] {
@@ -5388,7 +5444,7 @@ mod tests {
             mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, true),
             27_648
         );
-        for dt in [Q5_0, Q8_0, Q2_0] {
+        for dt in [Q5_0, Q8_0, Q2_0, Pq2_0] {
             assert_eq!(
                 mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
                 13_824

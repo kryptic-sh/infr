@@ -1,6 +1,6 @@
 #version 460
 // int8 cooperative-matrix (WMMA) prefill GEMM for the K-quants (Q2_K, Q3_K, Q4_K, Q5_K, Q6_K),
-// Q2_0, IQ4_NL, IQ4_XS and the legacy 32-element formats (Q8_0, Q4_0, Q4_1):
+// Q2_0, PQ2_0, IQ4_NL, IQ4_XS and the legacy 32-element formats (Q8_0, Q4_0, Q4_1):
 // C[m,n] = A[m,k]·Wᵀ with A pre-quantized by `quant_q8` (int8 `qa`, per-32-block f16 scale
 // `dact` and Σd·q `sact`) and W read raw by its 64-bit device address. A port of llama.cpp's
 // `mul_mmq_cm1.comp` (the `matmul_q4_k_q8_1` family its Vulkan backend runs on RDNA3), with the
@@ -13,7 +13,8 @@
 //   Q4_K/Q5_K: w = d·sc·q − dmin·mn  →  Σ = dA·(d·sc)·Σqa·q + sA·(−dmin·mn)
 //   Q6_K/Q3_K: w = d·sc16·q_s, symmetric, one scale per 16-element half → one int32 product per half.
 //   Q2_K:      w = d·sc16·q − dmin·mn16, one (sc, mn) per 16-element half → exact int8 half-sums.
-//   Q2_0:      w = d·(q − 1), symmetric, one f16 d per 64-element block (shared by two 32-blocks).
+//   Q2_0/PQ2_0: w = d·(q − 1), symmetric, one f16 d per 64-element (18 B, Q2_0) or 128-element
+//               (34 B, PQ2_0 via -DQ2_0_QK=128u) block (shared by two or four 32-blocks).
 //   Q8_0/Q4_0: w = d·q / d·(q − 8), symmetric, one f16 d per 32-element block.
 //   Q4_1:      w = d·q + m, asymmetric, one f16 (d, m) per 32-element block → +sA·m.
 //   IQ4_NL:    w = d·LUT[q], symmetric, one f16 d per 32-element block.
@@ -26,7 +27,7 @@
 // Workgroup tile BT tokens × BW weight rows, each subgroup a 32×32 block of it (2×2 fragments),
 // k staged BK_STEP blocks of 32 at a time through shared memory, the next step's global reads
 // held in registers while the current step computes. Requires n % BW == 0, k and w_base multiples
-// of 256 (K-quant / IQ4_XS superblock), 64 (Q2_0 block) or 32 (Q8_0/Q4_0/Q4_1/IQ4_NL block), and
+// of 256 (K-quant / IQ4_XS superblock), 128 (PQ2_0 block), 64 (Q2_0 block) or 32 (Q8_0/Q4_0/Q4_1/IQ4_NL block), and
 // k / 32 % BK_STEP == 0; rows past m read zeros and are never stored. requiredSubgroupSize = 32.
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require

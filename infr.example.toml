@@ -245,7 +245,7 @@ act_recycle_mb = 64
 # requires caps.f8_coopmat && caps.coopmat2 && gemm_f8cm.enabled). Default: false.
 # "gemm_f8cm.coopmat2" = false
 # Wide, register-cached non-coopmat dp4a prefill MMQ GEMM tile
-# (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, plain and -DACT_LO):
+# (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q8_0, Q2_0, PQ2_0, plain and -DACT_LO):
 # off, 128x64, or 128x128. Default: off (128x64 on NVIDIA MX550 via
 # nvidia-mx550-gemm-mmq-wide, on integrated Intel Xe1 under Mesa ANV via
 # intel-xe-lp-anv-integrated-gemm-mmq-wide, and on integrated AMD RDNA2 under
@@ -337,7 +337,7 @@ act_recycle_mb = 64
 # (0 = no floor). Default: 2097152 (2M; lowered to 0 on integrated Intel Xe1
 # under Mesa ANV and on the NVIDIA MX550 via built-in table rows).
 # "mmv_mw.min_elems" = 2097152
-# 1-warp (32-lane) int8 dp4a Q2_0 decode GEMV (`native_mmv_q2_warp`) and its
+# 1-warp (32-lane) int8 dp4a Q2_0 / PQ2_0 decode GEMV (`native_mmv_q2_warp`) and its
 # bit-identical multi-row MTP-verify twin (`native_mmv_q2_warp_mrow`):
 # "off" (default, keeps `native_mmv_mrow`), "nr2", "k16_nr1", or "k16_nr2"
 # (built-in rows set "nr2" on integrated Intel Xe1 under Mesa ANV and "k16_nr1"
@@ -355,7 +355,7 @@ act_recycle_mb = 64
 # "mmv_mrow.m16_wide_out_f_max" = 65536
 # Whether ordinary (non-verify) prefill of a weight format may take the int8
 # multi-row GEMV. Unqualified ("mmv_mrow.prefill_int8") sets every format.
-# Default: true for all 13 formats.
+# Default: true for all 14 formats.
 # "mmv_mrow.prefill_int8@q4_k" = true
 # Non-coopmat dp4a K-quant prefill GEMM row floor (`m > dp4a_kq_min_rows`, 1..=4096).
 # "gemm.dp4a_kq_min_rows" = 64

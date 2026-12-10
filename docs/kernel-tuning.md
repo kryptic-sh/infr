@@ -262,12 +262,12 @@ activations quantized to int8 per 32-element block) on a device with an int8
 dot, and an MTP verify batch the int8 multi-row GEMV, so that the two streams
 match; off, both take the dequantizing float GEMVs. The formats are `q4_k`,
 `q6_k`, `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`, `q5_0`, `q4_1`, `q5_1`,
-`iq4_nl`, `iq4_xs` and `q2_0`. Default: on for all 13 formats, with a table row
-turning `q4_k` off on AMD RDNA4 under RADV (`radv-rdna4-q4k-decode-float`, where
-the float GEMV measured faster; `CHANGELOG.md`).
-`INFR_TUNE=mmv_mw.decode_int8=false` takes every format off the int8 decode
-GEMVs, `=true` puts every one on; `mmv_mw.decode_int8@q4_k=false` one format.
-Ordinary prefill does not read it.
+`iq4_nl`, `iq4_xs`, `q2_0` and `pq2_0`. Default: on for all 14 formats, with a
+table row turning `q4_k` off on AMD RDNA4 under RADV
+(`radv-rdna4-q4k-decode-float`, where the float GEMV measured faster;
+`CHANGELOG.md`). `INFR_TUNE=mmv_mw.decode_int8=false` takes every format off the
+int8 decode GEMVs, `=true` puts every one on; `mmv_mw.decode_int8@q4_k=false`
+one format. Ordinary prefill does not read it.
 
 `mmv_mw.min_elems` is the fewest weight elements (`in_f * out_f`) that take the
 one-row int8 decode GEMV (`0` removes the floor; `max` disables it). Default:
@@ -277,14 +277,15 @@ rows for integrated Intel Xe1 under Mesa ANV
 (`intel-xe-lp-anv-integrated-mmv-mw-min-elems`) and the NVIDIA MX550
 (`nvidia-mx550-mmv-mw-min-elems`).
 
-`mmv_mw.q2_warp` selects the 1-warp (32-lane) int8 dp4a `Q2_0` decode GEMV
-(`native_mmv_q2_warp`) and its bit-identical multi-row MTP-verify twin
-(`native_mmv_q2_warp_mrow`) for `Q2_0` weights with `in_f % 64 == 0` and
-`w_base % 64 == 0`, controlled by `mmv_mw.decode_int8@q2_0`, `mmv_mw.moe_float`,
-and `mmv_mw.min_elems`. Accepted values: `off` (default, keeping
-`native_mmv_mrow`), `nr2` (32 K-lanes/output, 2 outputs/WG), `k16_nr1` (2×16
-K-lanes/output, 2 outputs/WG), or `k16_nr2` (2×16 K-lanes/output, 4 outputs/WG).
-Built-in rows set `nr2` on integrated Intel Xe1 under Mesa ANV
+`mmv_mw.q2_warp` selects the 1-warp (32-lane) int8 dp4a `Q2_0` / `PQ2_0` decode
+GEMV (`native_mmv_q2_warp`) and its bit-identical multi-row MTP-verify twin
+(`native_mmv_q2_warp_mrow`) for `Q2_0` (`in_f % 64 == 0`, `w_base % 64 == 0`)
+and `PQ2_0` (`in_f % 128 == 0`, `w_base % 128 == 0`) weights, controlled by
+`mmv_mw.decode_int8@q2_0` / `mmv_mw.decode_int8@pq2_0`, `mmv_mw.moe_float`, and
+`mmv_mw.min_elems`. Accepted values: `off` (default, keeping `native_mmv_mrow`),
+`nr2` (32 K-lanes/output, 2 outputs/WG), `k16_nr1` (2×16 K-lanes/output, 2
+outputs/WG), or `k16_nr2` (2×16 K-lanes/output, 4 outputs/WG). Built-in rows set
+`nr2` on integrated Intel Xe1 under Mesa ANV
 (`intel-xe-lp-anv-integrated-mmv-q2-warp`) and `k16_nr1` on the NVIDIA MX550
 (`nvidia-mx550-mmv-q2-warp`).
 
@@ -338,7 +339,7 @@ the 9..=16 band that misses an int8 gate falls through to the tiled GEMM:
   of a `Linear` of that weight format take the int8 multi-row GEMV, subject to
   the gates above; `false` keeps it on the dequantizing multi-row GEMV. An MTP
   verify batch follows `mmv_mw.decode_int8` instead, so its stream matches
-  decode. Unqualified, it sets every format. Default: `true` for all 13 formats
+  decode. Unqualified, it sets every format. Default: `true` for all 14 formats
   with an int8 multi-row arm.
 
 `mmv_mrow.q4k_packed_meta` makes the Q4_K four-output int8 decode GEMV
@@ -820,16 +821,17 @@ GEMMs (`native_gemm_mmq_*_xp*`):
 
 `gemm.mmq_wide` and `gemm.mmq_wide_min_m` select the wide, register-cached,
 bank-conflict-free non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide`:
-`Q4_K`, `Q6_K`, `Q5_0`, `Q8_0`, and `Q2_0`, plain and `-DACT_LO` two-code alike)
-when `gemm.dp4a_kq` does not take the shape. `gemm.mmq_wide` accepts `off`,
-`128x64`, or `128x128` (default `off`; built-in rows set `128x64` on integrated
-Intel Xe1 under Mesa ANV via `intel-xe-lp-anv-integrated-gemm-mmq-wide`, on
-integrated AMD RDNA2 under `AMD_PROPRIETARY` via
-`amd-proprietary-rdna2-integrated-mmq-wide`, and on the NVIDIA MX550 via
-`nvidia-mx550-gemm-mmq-wide`). `gemm.mmq_wide_min_m` (`1..=max`, default `65`)
-is the fewest rows `m` that take the wide tile; smaller batches stay on the
-64×64 `mmq` tile. Requires `in_f % 64 == 0`, `out_f % bn == 0`, block-aligned
-weight offsets (`256` for `Q4_K`/`Q6_K`, `64` for `Q2_0`, `32` for
+`Q4_K`, `Q6_K`, `Q5_0`, `Q8_0`, `Q2_0`, and `PQ2_0`, plain and `-DACT_LO`
+two-code alike) when `gemm.dp4a_kq` does not take the shape. `gemm.mmq_wide`
+accepts `off`, `128x64`, or `128x128` (default `off`; built-in rows set `128x64`
+on integrated Intel Xe1 under Mesa ANV via
+`intel-xe-lp-anv-integrated-gemm-mmq-wide`, on integrated AMD RDNA2 under
+`AMD_PROPRIETARY` via `amd-proprietary-rdna2-integrated-mmq-wide`, and on the
+NVIDIA MX550 via `nvidia-mx550-gemm-mmq-wide`). `gemm.mmq_wide_min_m`
+(`1..=max`, default `65`) is the fewest rows `m` that take the wide tile;
+smaller batches stay on the 64×64 `mmq` tile. Requires `in_f % 64 == 0`
+(`in_f % 128 == 0` for `PQ2_0`), `out_f % bn == 0`, block-aligned weight offsets
+(`256` for `Q4_K`/`Q6_K`, `128` for `PQ2_0`, `64` for `Q2_0`, `32` for
 `Q5_0`/`Q8_0`), and shared memory within the device's limit.
 
 Four parameters are not kernel choices; they decide a forward's default prefill
@@ -1051,15 +1053,15 @@ otherwise match nothing); `name` is a free substring and cannot be checked.
 **`rows = false` means generic defaults only, everywhere.** It drops every
 built-in row, including the two the AMD proprietary driver's GEMM choices come
 from: on that driver it turns off the int8 cooperative-matrix K-quant
-(`Q2_K`–`Q6_K`) / `Q2_0` / `IQ4_NL` / `IQ4_XS` / legacy (`Q8_0`, `Q4_0`, `Q4_1`)
-prefill GEMM and the compute-unit-scaled split-K window, so prefill takes the
-f16 coopmat GEMM — about a third slower pp512 on the RX 7900 XTX (11.9k against
-7.5k t/s on Qwen3-1.7B Q4_K_M when that GEMM landed). On an integrated Intel Xe1
-GPU (Xe-LP and Xe-LPG) under ANV it puts the non-coopmat prefill GEMMs back on
-one int8 code, which fails gemma-3's tolerance rows there, and the K-quant ones
-back on the dp4a tile, which ran pp512 about 3.8x slower there on Qwen3-1.7B
-Q4_K_M. `infr tune show` says `rows: off` when it is set. To drop just one row,
-use `disable` with its id.
+(`Q2_K`–`Q6_K`) / `Q2_0` / `PQ2_0` / `IQ4_NL` / `IQ4_XS` / legacy (`Q8_0`,
+`Q4_0`, `Q4_1`) prefill GEMM and the compute-unit-scaled split-K window, so
+prefill takes the f16 coopmat GEMM — about a third slower pp512 on the RX 7900
+XTX (11.9k against 7.5k t/s on Qwen3-1.7B Q4_K_M when that GEMM landed). On an
+integrated Intel Xe1 GPU (Xe-LP and Xe-LPG) under ANV it puts the non-coopmat
+prefill GEMMs back on one int8 code, which fails gemma-3's tolerance rows there,
+and the K-quant ones back on the dp4a tile, which ran pp512 about 3.8x slower
+there on Qwen3-1.7B Q4_K_M. `infr tune show` says `rows: off` when it is set. To
+drop just one row, use `disable` with its id.
 
 **`tuning.file` paths.** A relative path in a config file is relative to that
 config file's folder; from `INFR_TUNE_FILE` or `--set` it is relative to the

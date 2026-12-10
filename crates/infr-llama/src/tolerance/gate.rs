@@ -1713,7 +1713,7 @@ mod tests {
             ("LFM3-1.7B-F16.gguf", &float),
             ("ERNIE-4.5-0.3B-PT-F16.gguf", &float),
             ("exl3-qwen3-0.6b-3.0bpw", &float),
-            ("Ternary-Bonsai-2-2B-PQ2_0.gguf", &float),
+            ("Ternary-Bonsai-2-2B-PQ2_0.gguf", &quant_kv),
             ("Ternary-Bonsai-2-2B-PTQ1_0.gguf", &float),
             ("Bonsai-1.7B-Q1_0.gguf", &float),
             ("synthetic-f32", &float),

@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0"
-hash = "8a44b2ef"
+hash = "aa3f75c3"
 rows = []
 
 [params]
@@ -42,6 +42,7 @@ rows = []
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_xs" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@pq2_0" = { value = "true", source = "default" }
 "mmv_mw.moe_float" = { value = "true", source = "default" }
 "mmv_mw.min_elems" = { value = "2097152", source = "default" }
 "mmv_mw.fuse_quant" = { value = "false", source = "default" }
@@ -66,6 +67,7 @@ rows = []
 "mmv_mrow.prefill_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@iq4_xs" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@q2_0" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@pq2_0" = { value = "true", source = "default" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "false", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }

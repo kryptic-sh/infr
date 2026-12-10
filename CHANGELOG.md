@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_vulkan::Recorder::linear_mmv_q2_warp_at`,
+  `linear_mmv_q2_warp_mode_at`, `linear_mmv_q2_warp_mrow_at`, and
+  `linear_mmv_q2_warp_mrow_mode_at` now take `dtype: infr_core::DType` as their
+  first parameter** (`DType::Q2_0` or `DType::Pq2_0`) so the 1-warp int8 `dp4a`
+  GEMV and its multi-row MTP-verify twin dispatch both block sizes (`64` and
+  `128`) without separate recorder entry points.
 - **`infr_core::precision` router exemption API (plan 23 S5i):** `OpRole` gains
   `OpRole::Router` (`Op::MoeRoute`, and `Part::Router` of `Op::MoeFfn`),
   `Weight` gains `Weight::F32` (native f32 weights distinct from
@@ -186,6 +192,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Full int8 `dp4a` Vulkan kernel tier for `DType::Pq2_0` (Prism ML Bonsai-2
+  group-128 ternary, ggml id 142, `34 B/128 elems`)**: parameterized
+  `native_mmv_q2_warp.comp`, `native_mmv_q2_warp_mrow.comp`,
+  `native_mmv_mrow.comp`, `native_gemm_mmq_q2_0.comp`,
+  `native_gemm_mmq_wide.comp`, and `kq_stage.glsl` (`native_gemm_i8cm_kq.comp`)
+  on `-DQ2_0_QK=128u` (29 new `pq2_0` shader stems), added `DType::Pq2_0` to
+  `MOE_MMQ_DTYPES` / `MOE_MMQ_PAGED_DTYPES` and `MMV_MW_DTYPES`
+  (`mmv_mw.decode_int8@pq2_0` and `mmv_mrow.prefill_int8@pq2_0`, both defaulting
+  to `true`), enforced 128-element `in_f`/`w_off` alignment on the wide, 1-warp,
+  and int8-coopmat tiers, and added `Int8` and `KvQ8` tolerance rows for
+  `Ternary-Bonsai-2-2B-PQ2_0.gguf` (passing `gpu_seam_tolerance_bonsai2_pq2_0`
+  on Intel Xe1 `Vulkan0` and NVIDIA MX550 `Vulkan1`). Measured on
+  `Ternary-Bonsai-2-2B-PQ2_0.gguf` (`gatr perf`, alternated int8 default vs
+  `kernels.vulkan.i8_dot=false`): NVIDIA MX550 (`Vulkan1`, driver 620.85.02)
+  `pp512` `9.89 → 1156.46 t/s` (`116.9×`), `pp2048` `9.89 → 1104.53 t/s`
+  (`111.7×`), `tg128` `7.12 → 111.11 t/s` (`15.6×`); Intel Xe1 (`Vulkan0`, Mesa
+  26.3.1 ANV) `pp512` `15.30 → 366.19 t/s` (`23.9×`), `pp2048`
+  `16.30 → 376.13 t/s` (`23.1×`), `tg128` `8.43 → 28.32 t/s` (`3.36×`).
 - **CI `dist` baseline-CPU check for all `x86_64-*` release artifacts**
   (`.github/scripts/check-x86-baseline.sh`, run before packaging on
   `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, and

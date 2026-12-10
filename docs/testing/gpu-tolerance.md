@@ -1737,28 +1737,38 @@ architecture's ("Mutations"), run on the Intel iGPU so far.
 **Ternary-Bonsai-2-2B's `PQ2_0` row was set 2026-12-06** (plan 28 S3), Float
 alone, from `measure_gpu_tolerance` at the prompts' own ends, native lanes,
 tuning rows on, on Windows with the AMD proprietary driver: `Vulkan0` the RX
-7900 XTX at its defaults and `Vulkan1` the integrated RDNA2 GPU. No Vulkan int8
-tier takes `PQ2_0` yet, so the model's `gpu` runs measure what its `gpu-float`
-runs do, and an Int8 row would hold nothing the Float row does not; one comes
-with the first int8 kernel for the format (`B-BONSAI-GPU-OPT`). The RX 7900 XTX
-set every worst value (KL 7.731e-6, `gpu`, prompt 2, prefill); the integrated
-GPU measured at most 2.6e-7. `gpu_seam_tolerance_bonsai2_pq2_0` holds the model
-to it, its greedy check included, on both GPUs (rechecked on the RX 7900 XTX
-after plan 28 S2b's fix to the gate's greedy check for a chained recurrent
-generation: 89 of 89 greedy tokens the reference's). No planted bug was run
+7900 XTX at its defaults and `Vulkan1` the integrated RDNA2 GPU. The RX 7900 XTX
+set every Float worst value (KL 7.731e-6, `gpu`, prompt 2, prefill); the
+integrated GPU measured at most 2.6e-7. On **2026-12-10** (Bonsai perf slice A,
+`B-BONSAI-GPU-OPT`), after `PQ2_0` gained the full int8 `dp4a` Vulkan tier
+(`mmv_mw.decode_int8@pq2_0 = true`, `native_mmv_pq2_warp`, `native_mmv_mrow`,
+`mmq`, `mmq_wide`, `i8cm`), `Int8` and `KvQ8` rows were added from
+`measure_gpu_tolerance` with `INFR_TOL_REFCACHE=on` on Linux across `Vulkan0`
+(Intel Xe1, Mesa 26.3.1 ANV) and `Vulkan1` (NVIDIA MX550, driver 620.85.02),
+leaving the `Float` row untouched. Every measured digit matched
+`Ternary-Bonsai-2-2B-Q2_0.gguf` (MX550 `gpu-ub32` decode prompt 2 KL `9.2740e-3`
+at pos 183, mean `3.6126e-4`, cos `0.996907`, dev `7.7553e-3`, top1 32/32; Xe1
+`gpu-ub32` KL `4.6388e-3`, `gpu` KL `4.2353e-4`; `KvQ8` worst KL `5.8430e-5` on
+Xe1, mean `3.7337e-6` and dev `2.0087e-3` on MX550), giving `Int8`
+`(1.9e-2, 7.3e-4, 0.9938, 1.2e-2, 1.00, 3)` and `KvQ8`
+`(1.2e-4, 7.5e-6, 0.99996, 3.1e-3, 1.00, 1)`. `gpu_seam_tolerance_bonsai2_pq2_0`
+now checks all six configurations (`gpu`, `gpu-ub32`, `gpu-float`,
+`gpu-float-ub32`, `gpu-float-static`, `gpu-kv-q8-float`) plus the greedy check
+and passed on both `Vulkan0` (Xe1) and `Vulkan1` (MX550). No planted bug was run
 against this row.
 
 **Ternary-Bonsai-2-2B's `PTQ1_0` row was set the same day** (plan 28 S4), Float
-alone for the same reason, from the same runs on the same devices. The
-checkpoint is ternary at group 128, so the `PTQ1_0` file holds the `PQ2_0`
-file's weights: compared on 2026-12-06, every quantized tensor of the two files
-decodes (the fork's `to_float`) to the same f32 bits and every f32 tensor is
-byte-identical. And the float kernels accumulate the decoded values alike: the
-RX 7900 XTX gave the `PQ2_0` row's worst values to the last digit (KL 7.731e-6,
-`gpu`, prompt 2, prefill) and the integrated GPU at most 2.6e-7 again, so the
-row is the `PQ2_0` row. `gpu_seam_tolerance_bonsai2_ptq1_0` passes on both GPUs,
-its greedy check included (89 of 89 on the RX 7900 XTX after S2b's fix). No
-planted bug was run against this row.
+alone because no Vulkan int8 tier takes `PTQ1_0` yet, from the same runs on the
+same devices. The checkpoint is ternary at group 128, so the `PTQ1_0` file holds
+the `PQ2_0` file's weights: compared on 2026-12-06, every quantized tensor of
+the two files decodes (the fork's `to_float`) to the same f32 bits and every f32
+tensor is byte-identical. And the float kernels accumulate the decoded values
+alike: the RX 7900 XTX gave the `PQ2_0` Float row's worst values to the last
+digit (KL 7.731e-6, `gpu`, prompt 2, prefill) and the integrated GPU at most
+2.6e-7 again, so the Float row matches `PQ2_0`'s.
+`gpu_seam_tolerance_bonsai2_ptq1_0` passes on both GPUs, its greedy check
+included (89 of 89 on the RX 7900 XTX after S2b's fix). No planted bug was run
+against this row.
 
 **Bonsai-1.7B's `Q1_0` row was set the same day** (plan 28 S5), Float alone, as
 no Vulkan int8 tier takes `Q1_0`, from the same kind of runs on the same

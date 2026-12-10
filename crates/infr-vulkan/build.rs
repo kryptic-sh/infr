@@ -2631,8 +2631,50 @@ fn main() {
             "native_mmv_mrow_q2_0_m16",
             &["-DFMT_Q2_0", "-DMRV=16"],
         ),
-        // 1-warp (32-lane) int8 dp4a Q2_0 decode GEMV + bit-identical multi-row MTP-verify twin
-        // (`mmv_mw.q2_warp`: 32-K-lane `nr2`, or 2×16-K-lane `-DK16` `k16_nr1`/`k16_nr2`).
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_pq2_0",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_pq2_0_m4",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=4"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_pq2_0_o4",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DOUTS4"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_pq2_0_o4_m4",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DOUTS4", "-DMRV=4"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_pq2_0_m4_res",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=4", "-DUSE_RES"],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_pq2_0_o4_m4_res",
+            &[
+                "-DFMT_Q2_0",
+                "-DQ2_0_QK=128u",
+                "-DOUTS4",
+                "-DMRV=4",
+                "-DUSE_RES",
+            ],
+        ),
+        (
+            "native_mmv_mrow",
+            "native_mmv_mrow_pq2_0_m16",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DMRV=16"],
+        ),
+        // 1-warp (32-lane) int8 dp4a Q2_0 / PQ2_0 decode GEMV + bit-identical multi-row
+        // MTP-verify twin (`mmv_mw.q2_warp`: 32-K-lane `nr2`, or 2×16-K-lane `-DK16`
+        // `k16_nr1`/`k16_nr2`).
         ("native_mmv_q2_warp", "native_mmv_q2_warp_nr2", &["-DNR=2"]),
         (
             "native_mmv_q2_warp",
@@ -2674,6 +2716,51 @@ fn main() {
             "native_mmv_q2_warp_mrow_k16_nr2",
             &["-DK16", "-DNR=2"],
         ),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_pq2_warp_nr2",
+            &["-DQ2_0_QK=128u", "-DNR=2"],
+        ),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_pq2_warp_nr2_res",
+            &["-DQ2_0_QK=128u", "-DNR=2", "-DUSE_RES"],
+        ),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_pq2_warp_k16_nr1",
+            &["-DQ2_0_QK=128u", "-DK16", "-DNR=1"],
+        ),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_pq2_warp_k16_nr1_res",
+            &["-DQ2_0_QK=128u", "-DK16", "-DNR=1", "-DUSE_RES"],
+        ),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_pq2_warp_k16_nr2",
+            &["-DQ2_0_QK=128u", "-DK16", "-DNR=2"],
+        ),
+        (
+            "native_mmv_q2_warp",
+            "native_mmv_pq2_warp_k16_nr2_res",
+            &["-DQ2_0_QK=128u", "-DK16", "-DNR=2", "-DUSE_RES"],
+        ),
+        (
+            "native_mmv_q2_warp_mrow",
+            "native_mmv_pq2_warp_mrow_nr2",
+            &["-DQ2_0_QK=128u", "-DNR=2"],
+        ),
+        (
+            "native_mmv_q2_warp_mrow",
+            "native_mmv_pq2_warp_mrow_k16_nr1",
+            &["-DQ2_0_QK=128u", "-DK16", "-DNR=1"],
+        ),
+        (
+            "native_mmv_q2_warp_mrow",
+            "native_mmv_pq2_warp_mrow_k16_nr2",
+            &["-DQ2_0_QK=128u", "-DK16", "-DNR=2"],
+        ),
         ("native_gemm_mmq_q4_k", "native_gemm_mmq_q4k", &[]),
         ("native_gemm_mmq_q6_k", "native_gemm_mmq_q6k", &[]),
         // DENSE (non-expert-grid) builds of the remaining mmq dtypes — the non-coopmat prefill
@@ -2702,9 +2789,14 @@ fn main() {
         // (see the shaders' doc comments + MOE_MMQ_DTYPES's EXCLUSIONS doc).
         ("native_gemm_mmq_iq2_s", "native_gemm_mmq_iq2_s", &[]),
         ("native_gemm_mmq_iq3_s", "native_gemm_mmq_iq3_s", &[]),
-        // Q2_0 (Bonsai ternary): symmetric small-int — codes-1 = {-1,0,+1,+2} feed dp4a directly
-        // (IQ4_NL's treatment minus the codebook; see the shader's doc comment).
+        // Q2_0 / PQ2_0 (Bonsai ternary): symmetric small-int — codes-1 = {-1,0,+1,+2} feed dp4a
+        // directly (IQ4_NL's treatment minus the codebook; see the shader's doc comment).
         ("native_gemm_mmq_q2_0", "native_gemm_mmq_q2_0", &[]),
+        (
+            "native_gemm_mmq_q2_0",
+            "native_gemm_mmq_pq2_0",
+            &["-DQ2_0_QK=128u"],
+        ),
         // Non-coopmat float-weight prefill GEMM ("fma-warp" tier, see native_gemm_fma.comp): the
         // shared-memory fma warptile for f16/bf16/f32 weights on devices without a usable f16
         // coopmat (adapter.rs `nc_fma`). No subgroup ops, no f16 extensions — dispatchable on
@@ -2882,6 +2974,28 @@ fn main() {
             "native_gemm_i8cm_q2_0_m",
             &[
                 "-DFMT_Q2_0",
+                "-DTILE_BT=64u",
+                "-DTILE_BW=64u",
+                "-DTILE_BKS=4u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_pq2_0_l",
+            &[
+                "-DFMT_Q2_0",
+                "-DQ2_0_QK=128u",
+                "-DTILE_BT=128u",
+                "-DTILE_BW=128u",
+                "-DTILE_BKS=2u",
+            ],
+        ),
+        (
+            "native_gemm_i8cm_kq",
+            "native_gemm_i8cm_pq2_0_m",
+            &[
+                "-DFMT_Q2_0",
+                "-DQ2_0_QK=128u",
                 "-DTILE_BT=64u",
                 "-DTILE_BW=64u",
                 "-DTILE_BKS=4u",
@@ -3208,6 +3322,26 @@ fn main() {
             "native_gemm_mmq_wide_q2_0_128x128_lo",
             &["-DFMT_Q2_0", "-DBN_TILE=128", "-DACT_LO"],
         ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_pq2_0_128x64",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DBN_TILE=64"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_pq2_0_128x64_lo",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DBN_TILE=64", "-DACT_LO"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_pq2_0_128x128",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DBN_TILE=128"],
+        ),
+        (
+            "native_gemm_mmq_wide",
+            "native_gemm_mmq_wide_pq2_0_128x128_lo",
+            &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DBN_TILE=128", "-DACT_LO"],
+        ),
         // Row-wise activation quant for the int8-coopmat GEMM's "Idea 2" measurement (whole-K
         // scale instead of per-32-block; see quant_q8_row.comp). Gated by INFR_I8_ROW_SCALE=1.
         ("quant_q8_row", "quant_q8_row", &[]),
@@ -3352,6 +3486,11 @@ fn main() {
             "native_gemm_mmq_q2_0_xp",
             &["-DEXPERT_GRID"],
         ),
+        (
+            "native_gemm_mmq_q2_0",
+            "native_gemm_mmq_pq2_0_xp",
+            &["-DQ2_0_QK=128u", "-DEXPERT_GRID"],
+        ),
         // IQ2_S (gate/up) / IQ3_S (down) — the Qwen3.6-35B-A3B-UD-IQ3_S expert pair.
         (
             "native_gemm_mmq_iq2_s",
@@ -3482,6 +3621,11 @@ fn main() {
             "native_gemm_mmq_q2_0_xp32",
             &["-DEXPERT_GRID", "-DBM_TILE=32u"],
         ),
+        (
+            "native_gemm_mmq_q2_0",
+            "native_gemm_mmq_pq2_0_xp32",
+            &["-DQ2_0_QK=128u", "-DEXPERT_GRID", "-DBM_TILE=32u"],
+        ),
         // PAGED expert-grid variants (Scout's batched prefill through the GpuPager arena+LUT —
         // see the shaders' PAGED doc): every dtype the batched-MoE gate (`mmq_ok`) covers, now
         // that `paged_mmq_ok` mirrors it in full (see adapter.rs's drift-guard doc).
@@ -3524,6 +3668,21 @@ fn main() {
             "native_gemm_mmq_q2_0",
             "native_gemm_mmq_q2_0_xpg32",
             &["-DEXPERT_GRID", "-DPAGED", "-DBM_TILE=32u"],
+        ),
+        (
+            "native_gemm_mmq_q2_0",
+            "native_gemm_mmq_pq2_0_xpg",
+            &["-DQ2_0_QK=128u", "-DEXPERT_GRID", "-DPAGED"],
+        ),
+        (
+            "native_gemm_mmq_q2_0",
+            "native_gemm_mmq_pq2_0_xpg32",
+            &[
+                "-DQ2_0_QK=128u",
+                "-DEXPERT_GRID",
+                "-DPAGED",
+                "-DBM_TILE=32u",
+            ],
         ),
         (
             "native_gemm_mmq_q4_1",

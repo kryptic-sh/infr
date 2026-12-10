@@ -67,12 +67,16 @@ whenever the state below changes.
   per item.
 
 **Coordination.** The second machine ("office-infr": the Intel Xe1 iGPU under
-Mesa ANV, the NVIDIA MX550 on the proprietary driver, and the i7-1355U) is
-stopping after step 1, by the owner's call. Give it no further work unless the
-owner asks. Work owed on that hardware stays in the backlog:
-`B-MX550-BONSAI2-UB32-DECODE` (diagnosed 2026-12-09: no kernel defect, blocked
-on plan 23 S7/S9) and the PQ2_0 block-size slice. This machine has the RX 7900
-XTX (`Vulkan0`) and the Raphael iGPU (`Vulkan1`) under RADV.
+Mesa ANV, the NVIDIA MX550 on the proprietary driver, and the i7-1355U) finished
+step 1 and Bonsai Perf Slice A (`PQ2_0` full int8 `dp4a` Vulkan tier,
+2026-12-10: MX550 `pp512` `9.89 → 1156.46`, `pp2048` `9.89 → 1104.53`, `tg128`
+`7.12 → 111.11 t/s`; Xe1 `pp512` `15.30 → 366.19`, `pp2048` `16.30 → 376.13`,
+`tg128` `8.43 → 28.32 t/s`; `Int8` + `KvQ8` tolerance rows added and passing on
+both GPUs). Work still owed in the backlog: `B-MX550-BONSAI2-UB32-DECODE`
+(diagnosed 2026-12-09: no kernel defect, blocked on plan 23 S7/S9) and the
+remaining prioritized Bonsai perf queue (Slices B–E under `B-BONSAI-GPU-OPT`,
+Slice F under `B-BONSAI-CPU-OPT`). This machine has the RX 7900 XTX (`Vulkan0`)
+and the Raphael iGPU (`Vulkan1`) under RADV.
 
 **Still open from handoff:**
 
@@ -1444,6 +1448,15 @@ map, so a `TL1` file is refused as an unsupported type).
   summation order, so held to the tolerance rows instead of bit identity); a
   NEON arm; a repacked or decode-once layout if the measurement says decode is
   not bandwidth-bound.
+- **Prioritized Slice F (CPU Bonsai SIMD + 256-bit `avxvnni`, audited
+  2026-12-10):**
+  - Eliminate per-row heap `Vec` allocations in `q2_0_expand_codes`
+    (`vec_dot_q2_0_batch_avx2`).
+  - Add a 256-bit `avxvnni` (`vpdpbusd`) dispatch tier in
+    `crates/infr-cpu/src/simd.rs` (for Intel 12th–14th Gen / i7-1355U CPUs that
+    have `avxvnni` without AVX-512).
+  - Add AVX2 / AVX-VNNI SIMD kernels for `PTQ1_0` / `TQ1_0` / `Q1_0` / `PQ1_0` /
+    `TQ2_0`.
 
 ### B-BONSAI-GPU-OPT — optimize the Vulkan and Metal kernels for every Bonsai format (owner, 2026-12-06)
 
@@ -1459,23 +1472,56 @@ other sessions.
 - **New formats:** each new format's first Vulkan / Metal kernel lands correct
   first (tolerance rows), then is tuned against the fork's Vulkan build, with
   any new shape or threshold exposed through `crates/infr-vulkan/src/tuning/`.
-- **`PQ2_0` (plan 28 S3, 2026-12-06) has only the float-activation Vulkan
-  kernels:** the dense GEMV (`native_pq2_0`), multi-row GEMV, coopmat GEMM,
-  expert GEMVs and embedding gather, all `native_decode.glsl`'s `Q2_0` decode at
-  `Q2_0_QK = 128`. Every int8 tier `Q2_0` takes keys on `DType::Q2_0` and so
-  declines it: the dp4a decode GEMVs (`mmv_mw.decode_int8`, `mmv_mw.q2_warp`),
-  the dense and MoE `mmq` (`MOE_MMQ_DTYPES`), `i8cm` and the wide mmq. Each has
-  a 64-element block baked in (`kq_stage.glsl`, `native_gemm_mmq_q2_0.comp`,
-  `native_mmv_q2_warp.comp`, the mrow mmv's `FMT_Q2_0` arm) and would take the
-  same block-size parameter. Measured (Ternary-Bonsai-2-2B PQ2_0, the fold
-  binary `9a96868c`, `-r 2`, one session, `t/s`): Intel Xe1 pp512 16.34, pp2048
-  16.31, tg128 8.71; MX550 pp512 9.96, pp2048 9.89, tg128 7.06. Prefill is flat
-  across lengths and under twice the decode rate (the Xe1's against the same
-  run's 8.71, not the 7.7 of the A/B table), as the GEMV prefill this entry
-  describes would give. Not measured: against the fork or against the `Q2_0`
-  file. On a non-coopmat device (the Raphael iGPU) its prefill takes no tiled
-  GEMM: `nc_gemm_choice` offers none, so it runs `Recorder::linear_native_at`'s
-  GEMVs.
+- **Slice A — `PQ2_0` full int8 `dp4a` Vulkan tier (DONE, 2026-12-10):**
+  parameterized all 6 int8 shaders (`native_mmv_q2_warp`,
+  `native_mmv_q2_warp_mrow`, `native_mmv_mrow`, `native_gemm_mmq_q2_0`,
+  `native_gemm_mmq_wide`, `kq_stage.glsl` / `native_gemm_i8cm_kq`) on
+  `-DQ2_0_QK=128u`, added all 29 `pq2_0` stems, added `DType::Pq2_0` to
+  `MOE_MMQ_DTYPES` / `MOE_MMQ_PAGED_DTYPES` / `MMV_MW_DTYPES`
+  (`mmv_mw.decode_int8@pq2_0 = true`), added `Int8` + `KvQ8` tolerance rows for
+  `Ternary-Bonsai-2-2B-PQ2_0.gguf`, and verified parity, `kernel_precision`, and
+  `gpu_seam_tolerance_bonsai2_pq2_0` on both Intel Xe1 (`Vulkan0`) and NVIDIA
+  MX550 (`Vulkan1`). Measured under `gatr perf` (2026-12-10,
+  `Ternary-Bonsai-2-2B-PQ2_0.gguf`, alternated int8 default vs
+  `kernels.vulkan.i8_dot=false`, raw `t/s`, see `docs/perf/devices/xe1-anv.md`
+  and `docs/perf/devices/mx550.md`):
+  - Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV, `ubatch 256`): `pp512`
+    `15.30 → 366.19` (`23.9×`), `pp2048` `16.30 → 376.13` (`23.1×`), `tg128`
+    `8.43 → 28.32 t/s` (`3.36×`, `decode_int8@pq2_0=false` `8.53`).
+  - NVIDIA MX550 (`Vulkan1`, driver 620.85.02, `ubatch 1024`): `pp512`
+    `9.89 → 1156.46` (`116.9×`), `pp2048` `9.89 → 1104.53` (`111.7×`), `tg128`
+    `7.12 → 111.11 t/s` (`15.6×`, `decode_int8@pq2_0=false` `7.06`, +3.1% over
+    same-binary `Q2_0` `107.82 t/s`).
+  - Remaining for `PQ2_0`: measure `native_gemm_i8cm_pq2_0_{l,m}` on an int8
+    coopmat GPU (RX 7900 XTX / RX 9060 XT) and measure against the Bonsai fork
+    and at depth (16k / 32k).
+- **Prioritized remaining GPU slices (audited 2026-12-10):**
+  - **Slice B (`Q2_0`/`PQ2_0` short turns + 1-warp decode cleanup):** route
+    ordinary `m = 2..8` `Q2_0`/`PQ2_0` prefills to `native_mmv_q2_warp_mrow`
+    (add `mmv_mrow.q2_warp_max_m` + optional `MR = 8` build + per-dtype
+    `m16_wide_out_f_max` for MX550 `+9%`); refactor `native_mmv_q2_warp.comp` to
+    1 lane per full 64-elem block (3× fewer BDA loads, drop redundant `NW`
+    reloads, compile-gate dead `shared float red` on `sg >= 16` for 0 LDS on
+    MX550, and optional precomputed `sum_a` for `NR >= 2`).
+  - **Slice C (Xe1 per-dtype `gemm.mmq_lo` + 64×64 `mmq_q2_0` SWAR):** add a
+    per-dtype axis to `gemm.mmq_lo` (`@q2_0`/`@pq2_0 = false` on Intel Xe1 after
+    verifying `gpu_seam_tolerance_bonsai2` passes single-code on `Vulkan0`),
+    removing 2× DP4A / +8 KiB LDS on `mmq_wide` and 2-pass 64×64 MMQ on
+    `m = 17..64`, plus vectorize 64×64 `native_gemm_mmq_q2_0.comp` (SWAR unpack
+    replacing byte-at-a-time `rb()`).
+  - **Slice D (`Bonsai-2`/`2.5` `qwen35` graph & recurrent ops):** fold
+    `gdn_v_grouped` `[hd, nk, rep] -> [hd, rep, nk]` permutation into
+    `hadamard.comp` (eliminating 2,304 `Op::CopyStrided` dispatches/fwd on
+    `Ternary-Bonsai-2.5-27B`), add `HAD_S = {512, 1024}` builds (currently
+    forces 16 KiB `HAD_S = 4096`) + `subgroupShuffleXor` inner stages (cut 9
+    barriers → 4–5) + fused `hadamard_quant_q8` (-96 dispatches/token on
+    `Bonsai-2-2B`), and add a 0-LDS 0-barrier single-warp register-resident
+    `deltanet_decode` kernel for `rows == 1`.
+  - **Slice E (`PTQ1_0` & `Q1_0`/`PQ1_0` int8 `dp4a` Vulkan tiers):** SWAR
+    base-3 unpack (even/odd byte `u32 * 3u`) → `dp4a` for 4-byte-aligned
+    `PTQ1_0` (`28 B/128 elems`) + `TQ1_0`, and 5-op SWAR sign unpack → `dp4a`
+    for 1-bit `Q1_0`/`PQ1_0`, plus `HAVE_DQBLK` in `native_decode.glsl` and
+    measured `Int8` tolerance rows.
 - **`PTQ1_0` (plan 28 S4, 2026-12-06) has the kernels `TQ1_0` has and no more:**
   the dense GEMV (`native_ptq1_0`), coopmat GEMM, the expert GEMVs and the
   embedding gather, all `native_decode.glsl`'s `TQ1_0` decode at

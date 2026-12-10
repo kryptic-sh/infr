@@ -258,11 +258,13 @@ pub const MOE_MMQ_DTYPES: &[DType] = &[
     DType::Iq3S,
     DType::Mxfp4,
     DType::Nvfp4,
-    // Q2_0 (Bonsai ternary): symmetric small-int — codes-1 = {-1,0,+1,+2} feed dp4a directly
-    // (IQ4_NL's treatment minus the codebook); one f16 d per 64-elem block spanning two 32-elem
-    // activation quant blocks. No shipped MoE GGUF uses it for expert banks yet, but the dense
-    // nc_mmq tier derives from this list too, so the dense build earns the full family.
+    // Q2_0 / PQ2_0 (Bonsai ternary): symmetric small-int — codes-1 = {-1,0,+1,+2} feed dp4a
+    // directly (IQ4_NL's treatment minus the codebook); one f16 d per 64-elem (Q2_0) or 128-elem
+    // (PQ2_0) block spanning two or four 32-elem activation quant blocks. No shipped MoE GGUF
+    // uses them for expert banks yet, but the dense nc_mmq tier derives from this list too, so
+    // the dense builds earn the full family.
     DType::Q2_0,
+    DType::Pq2_0,
 ];
 
 /// True for dtypes the batched-MoE dp4a mmq expert-GEMM family covers (gate/up/down each
@@ -311,6 +313,7 @@ pub const MOE_MMQ_PAGED_DTYPES: &[DType] = &[
     DType::Mxfp4,
     DType::Nvfp4,
     DType::Q2_0,
+    DType::Pq2_0,
 ];
 
 /// True for [`MOE_MMQ_DTYPES`] members with a paged (Scout-style GpuPager) batched expert-GEMM

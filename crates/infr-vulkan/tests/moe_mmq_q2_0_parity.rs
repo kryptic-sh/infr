@@ -37,14 +37,20 @@ impl Rng {
     }
 }
 
-/// Synthetic VALID Q2_0 bank: random 2-bit codes (all of {0,1,2,3}), leading f16 d patched small.
-fn synth_q2_0(n_elems: usize, seed: u64) -> Vec<u8> {
+/// Synthetic VALID Q2_0 or PQ2_0 bank: random 2-bit codes (all of {0,1,2,3}), leading f16 d
+/// patched small.
+fn synth_q2(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
+    let (qk, bpb) = match dt {
+        DType::Q2_0 => (64usize, 18usize),
+        DType::Pq2_0 => (128usize, 34usize),
+        other => panic!("unexpected dtype {other:?}"),
+    };
     let mut rng = Rng(seed);
-    let mut out = Vec::with_capacity(n_elems / 64 * 18);
-    for _ in 0..n_elems / 64 {
+    let mut out = Vec::with_capacity(n_elems / qk * bpb);
+    for _ in 0..n_elems / qk {
         let d = half::f16::from_f32(0.004 + (rng.byte() as f32) * 1e-5).to_le_bytes();
         out.extend_from_slice(&d);
-        out.extend((0..16).map(|_| rng.byte()));
+        out.extend((0..bpb - 2).map(|_| rng.byte()));
     }
     out
 }
@@ -52,6 +58,7 @@ fn synth_q2_0(n_elems: usize, seed: u64) -> Vec<u8> {
 #[allow(clippy::too_many_arguments)]
 fn run_config(
     be: &VulkanBackend,
+    dt: DType,
     // `Some((slots, expect_evict))` = paged through a GpuPager; `None` = resident stacked banks.
     paged: Option<(usize, bool)>,
     n_expert: usize,
@@ -60,23 +67,28 @@ fn run_config(
     rows: usize,
     label: &str,
 ) {
-    // gate: Q2_0 [n, k] per expert; down: Q2_0 [k, n] per expert (down's GEMM k = gate's n).
-    let (k, n) = (256usize, 64usize);
+    // gate: [n, k] per expert; down: [k, n] per expert (down's GEMM k = gate's n).
+    // PQ2_0 requires k % 128 == 0 on both gate and down, so use n = 128 for PQ2_0.
+    let (k, n) = if dt == DType::Pq2_0 {
+        (256usize, 128usize)
+    } else {
+        (256usize, 64usize)
+    };
     let gate_stride = k * n;
     let down_stride = n * k;
     let gate_banks: Vec<Vec<u8>> = (0..n_expert)
-        .map(|e| synth_q2_0(gate_stride, 0xb0b0 + e as u64))
+        .map(|e| synth_q2(dt, gate_stride, 0xb0b0 + e as u64))
         .collect();
     let down_banks: Vec<Vec<u8>> = (0..n_expert)
-        .map(|e| synth_q2_0(down_stride, 0x50da + e as u64))
+        .map(|e| synth_q2(dt, down_stride, 0x50da + e as u64))
         .collect();
     let gate_host: Vec<Vec<f32>> = gate_banks
         .iter()
-        .map(|b| infr_gguf::dequant::dequant_block(DType::Q2_0, b).unwrap())
+        .map(|b| infr_gguf::dequant::dequant_block(dt, b).unwrap())
         .collect();
     let down_host: Vec<Vec<f32>> = down_banks
         .iter()
-        .map(|b| infr_gguf::dequant::dequant_block(DType::Q2_0, b).unwrap())
+        .map(|b| infr_gguf::dequant::dequant_block(dt, b).unwrap())
         .collect();
 
     let n_pairs: usize = counts_host.iter().sum::<u32>() as usize;
@@ -169,11 +181,11 @@ fn run_config(
     for gbuf in &gbufs {
         match (&gate_pager, &gate_res) {
             (Some(gp), _) => rec.matmul_mmq_experts_paged(
-                DType::Q2_0,
+                dt,
                 "expert_gateup",
                 qa.as_ref(),
                 qda.as_ref(),
-                None, // Q2_0 is symmetric — no `sact`
+                None, // symmetric — no `sact`
                 gp.arena_addr(),
                 gp.slot_bytes() as u32,
                 gp.lut_buffer(),
@@ -188,7 +200,7 @@ fn run_config(
                 1,
             ),
             (_, Some(gr)) => rec.matmul_mmq_experts(
-                DType::Q2_0,
+                dt,
                 "expert_gateup",
                 qa.as_ref(),
                 qda.as_ref(),
@@ -218,7 +230,7 @@ fn run_config(
     );
     match (&down_pager, &down_res) {
         (Some(dp), _) => rec.matmul_mmq_experts_paged(
-            DType::Q2_0,
+            dt,
             "expert_down",
             dqa.as_ref(),
             dda.as_ref(),
@@ -237,7 +249,7 @@ fn run_config(
             1,
         ),
         (_, Some(dr)) => rec.matmul_mmq_experts(
-            DType::Q2_0,
+            dt,
             "expert_down",
             dqa.as_ref(),
             dda.as_ref(),
@@ -363,35 +375,46 @@ fn mmq_q2_0_expert_gemm_matches_host() {
     // Small-avg ragged config (rows·n_used/n_expert = 1 ≤ 24) → the BM=32 `_xp32`/`_xpg32`
     // builds. The paged run gives the pagers 3 slots for 5 experts (3 routed): warming 0/1/2
     // then routing 2/3/4 evicts LRU experts into reused slots before the dispatch.
-    run_config(
-        &be,
-        None,
-        5,
-        &[0, 0, 4, 3, 2],
-        &[0, 0, 0, 4, 7],
-        9,
-        "q2_0 resident xp32",
-    );
-    run_config(
-        &be,
-        Some((3, true)),
-        5,
-        &[0, 0, 4, 3, 2],
-        &[0, 0, 0, 4, 7],
-        9,
-        "q2_0 paged xpg32",
-    );
-    // Large-avg config (64·1/2 = 32 > 24) → the BM=64 `_xp`/`_xpg` builds. Both experts are
-    // routed, so the paged run needs both simultaneously resident (2 slots, no churn — the
-    // within-batch safety invariant).
-    run_config(&be, None, 2, &[40, 24], &[0, 40], 64, "q2_0 resident xp");
-    run_config(
-        &be,
-        Some((2, false)),
-        2,
-        &[40, 24],
-        &[0, 40],
-        64,
-        "q2_0 paged xp",
-    );
+    for (dt, tag) in [(DType::Q2_0, "q2_0"), (DType::Pq2_0, "pq2_0")] {
+        run_config(
+            &be,
+            dt,
+            None,
+            5,
+            &[0, 0, 4, 3, 2],
+            &[0, 0, 0, 4, 7],
+            9,
+            &format!("{tag} resident xp32"),
+        );
+        run_config(
+            &be,
+            dt,
+            Some((3, true)),
+            5,
+            &[0, 0, 4, 3, 2],
+            &[0, 0, 0, 4, 7],
+            9,
+            &format!("{tag} paged xpg32"),
+        );
+        run_config(
+            &be,
+            dt,
+            None,
+            2,
+            &[40, 24],
+            &[0, 40],
+            64,
+            &format!("{tag} resident xp"),
+        );
+        run_config(
+            &be,
+            dt,
+            Some((2, false)),
+            2,
+            &[40, 24],
+            &[0, 40],
+            64,
+            &format!("{tag} paged xp"),
+        );
+    }
 }

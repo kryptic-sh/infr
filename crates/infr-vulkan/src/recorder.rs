@@ -744,6 +744,27 @@ fn moe_mmq_desc(dtype: infr_core::DType) -> Option<MoeMmqDesc> {
                 g::native_gemm_mmq_q2_0_xpg32_spv(),
             ),
         },
+        D::Pq2_0 => MoeMmqDesc {
+            resident_nb: 6,
+            xp: (
+                "native_gemm_mmq_pq2_0_xp",
+                g::native_gemm_mmq_pq2_0_xp_spv(),
+            ),
+            xp32: (
+                "native_gemm_mmq_pq2_0_xp32",
+                g::native_gemm_mmq_pq2_0_xp32_spv(),
+            ),
+            xp_wide: None,
+            xp_hi: None,
+            xpg: (
+                "native_gemm_mmq_pq2_0_xpg",
+                g::native_gemm_mmq_pq2_0_xpg_spv(),
+            ),
+            xpg32: (
+                "native_gemm_mmq_pq2_0_xpg32",
+                g::native_gemm_mmq_pq2_0_xpg32_spv(),
+            ),
+        },
         _ => return None,
     };
     Some(d)
@@ -3573,8 +3594,8 @@ impl<'a> Recorder<'a> {
         self.dispatch(kern, &bufs, 1, &push, groups);
     }
 
-    /// int8 cooperative-matrix prefill GEMM for a K-quant (`Q2_K`–`Q6_K`), `Q2_0`, `IQ4_NL`,
-    /// `IQ4_XS`, `Q8_0`, `Q4_0` or `Q4_1` weight
+    /// int8 cooperative-matrix prefill GEMM for a K-quant (`Q2_K`–`Q6_K`), `Q2_0`, `PQ2_0`,
+    /// `IQ4_NL`, `IQ4_XS`, `Q8_0`, `Q4_0` or `Q4_1` weight
     /// (`native_gemm_i8cm_kq.comp`): `c[m, n] = qa·Wᵀ` with `qa`/`dact`/`sact` from
     /// [`Self::quant_q8`] and the weight read by its 64-bit device address `w_addr` from element
     /// `w_base`. Writes only the `m` real rows of `c`. The adapter dispatches it only once the
@@ -3605,6 +3626,7 @@ impl<'a> Recorder<'a> {
             | infr_core::DType::Q4_1
             | infr_core::DType::Iq4Nl => 32,
             infr_core::DType::Q2_0 => 64,
+            infr_core::DType::Pq2_0 => 128,
             _ => 256,
         };
         assert!(
@@ -4354,12 +4376,18 @@ impl<'a> Recorder<'a> {
         let bn = tile.bn().expect("enabled tile has bn");
         let w_align = match dtype {
             infr_core::DType::Q4K | infr_core::DType::Q6K => 256,
+            infr_core::DType::Pq2_0 => 128,
             infr_core::DType::Q2_0 => 64,
             _ => 32,
         };
+        let k_align = if dtype == infr_core::DType::Pq2_0 {
+            128
+        } else {
+            64
+        };
         assert!(
-            m > 0 && k != 0 && k.is_multiple_of(64) && n != 0 && n.is_multiple_of(bn),
-            "{name}: invalid shape (m={m}, k={k}, n={n}, bn={bn})"
+            m > 0 && k != 0 && k.is_multiple_of(k_align) && n != 0 && n.is_multiple_of(bn),
+            "{name}: invalid shape (m={m}, k={k}, n={n}, bn={bn}, k_align={k_align})"
         );
         assert!(
             w_base.is_multiple_of(w_align),
@@ -5479,12 +5507,14 @@ impl<'a> Recorder<'a> {
         self.dispatch_wide(k, &bufs, 1, &push, groups);
     }
 
-    /// 1-warp (32-lane) int8 dp4a `Q2_0` decode GEMV (`native_mmv_q2_warp.comp`): `y = x·Wᵀ`, or
-    /// `y = residual + x·Wᵀ` with `residual`. Uses `mmv_mw.q2_warp` (`nr2`, `k16_nr1`, or
-    /// `k16_nr2`). Requires `in_f % 64 == 0` and `w_base % 64 == 0`.
+    /// 1-warp (32-lane) int8 dp4a `Q2_0` / `PQ2_0` decode GEMV (`native_mmv_q2_warp.comp`):
+    /// `y = x·Wᵀ`, or `y = residual + x·Wᵀ` with `residual`. Uses `mmv_mw.q2_warp` (`nr2`,
+    /// `k16_nr1`, or `k16_nr2`). Requires `in_f` and `w_base` aligned to the format's block size
+    /// (`64` for `Q2_0`, `128` for `PQ2_0`).
     #[allow(clippy::too_many_arguments)]
     pub fn linear_mmv_q2_warp_at(
         &self,
+        dtype: infr_core::DType,
         arena_addr: u64,
         w_base: usize,
         qa: &dyn Buffer,
@@ -5496,7 +5526,7 @@ impl<'a> Recorder<'a> {
     ) {
         let mode = self.tuning().mmv_q2_warp;
         self.linear_mmv_q2_warp_mode_at(
-            arena_addr, w_base, qa, dact, residual, y, in_f, out_f, mode,
+            dtype, arena_addr, w_base, qa, dact, residual, y, in_f, out_f, mode,
         );
     }
 
@@ -5504,6 +5534,7 @@ impl<'a> Recorder<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn linear_mmv_q2_warp_mode_at(
         &self,
+        dtype: infr_core::DType,
         arena_addr: u64,
         w_base: usize,
         qa: &dyn Buffer,
@@ -5517,9 +5548,14 @@ impl<'a> Recorder<'a> {
         let outs = mode
             .outputs_per_wg()
             .expect("linear_mmv_q2_warp_mode_at: Q2WarpMode::Off cannot be dispatched");
-        let (name, spv) = crate::gemm::native_mmv_q2_warp_spv(mode, residual.is_some())
-            .expect("linear_mmv_q2_warp_mode_at: mode gated by native_mmv_q2_warp_spv");
-        debug_assert!(in_f.is_multiple_of(64) && w_base.is_multiple_of(64));
+        let (name, spv) = crate::gemm::native_mmv_q2_warp_spv(dtype, mode, residual.is_some())
+            .expect("linear_mmv_q2_warp_mode_at: (dtype, mode) gated by native_mmv_q2_warp_spv");
+        let align = if dtype == infr_core::DType::Pq2_0 {
+            128
+        } else {
+            64
+        };
+        debug_assert!(in_f.is_multiple_of(align) && w_base.is_multiple_of(align));
         self.label_gemv(name, 1, in_f, out_f);
         // Pin `sg_pref` so decode and its multi-row MTP-verify twin always compile at the same
         // subgroup width and execute the exact same reduction tree (bit-identical row for row).
@@ -5543,11 +5579,12 @@ impl<'a> Recorder<'a> {
 
     /// Multi-row MTP-verify twin of [`Self::linear_mmv_q2_warp_at`]
     /// (`native_mmv_q2_warp_mrow.comp`): `y = x·Wᵀ` for `rows` input rows, MR=4 input rows per
-    /// workgroup sharing each `Q2_0` half-block's load and unpack. Bit-identical row-for-row to
-    /// [`Self::linear_mmv_q2_warp_at`] at the same [`crate::gemm::Q2WarpMode`].
+    /// workgroup sharing each 32-element sub-block's load and unpack. Bit-identical row-for-row to
+    /// [`Self::linear_mmv_q2_warp_at`] at the same `(dtype, Q2WarpMode)`.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_mmv_q2_warp_mrow_at(
         &self,
+        dtype: infr_core::DType,
         arena_addr: u64,
         w_base: usize,
         qa: &dyn Buffer,
@@ -5559,7 +5596,7 @@ impl<'a> Recorder<'a> {
     ) {
         let mode = self.tuning().mmv_q2_warp;
         self.linear_mmv_q2_warp_mrow_mode_at(
-            arena_addr, w_base, qa, dact, y, rows, in_f, out_f, mode,
+            dtype, arena_addr, w_base, qa, dact, y, rows, in_f, out_f, mode,
         );
     }
 
@@ -5567,6 +5604,7 @@ impl<'a> Recorder<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn linear_mmv_q2_warp_mrow_mode_at(
         &self,
+        dtype: infr_core::DType,
         arena_addr: u64,
         w_base: usize,
         qa: &dyn Buffer,
@@ -5580,9 +5618,15 @@ impl<'a> Recorder<'a> {
         let outs = mode
             .outputs_per_wg()
             .expect("linear_mmv_q2_warp_mrow_mode_at: Q2WarpMode::Off cannot be dispatched");
-        let (name, spv) = crate::gemm::native_mmv_q2_warp_mrow_spv(mode)
-            .expect("linear_mmv_q2_warp_mrow_mode_at: mode gated by native_mmv_q2_warp_mrow_spv");
-        debug_assert!(in_f.is_multiple_of(64) && w_base.is_multiple_of(64));
+        let (name, spv) = crate::gemm::native_mmv_q2_warp_mrow_spv(dtype, mode).expect(
+            "linear_mmv_q2_warp_mrow_mode_at: (dtype, mode) gated by native_mmv_q2_warp_mrow_spv",
+        );
+        let align = if dtype == infr_core::DType::Pq2_0 {
+            128
+        } else {
+            64
+        };
+        debug_assert!(in_f.is_multiple_of(align) && w_base.is_multiple_of(align));
         self.label_gemv(name, rows, in_f, out_f);
         if rows > 1 {
             self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);
@@ -16039,6 +16083,7 @@ mod tests {
             (D::Mxfp4, "mxfp4", 6),
             (D::Nvfp4, "nvfp4", 6),
             (D::Q2_0, "q2_0", 6),
+            (D::Pq2_0, "pq2_0", 6),
         ];
         // Golden and MOE_MMQ_DTYPES must cover exactly the same set.
         assert_eq!(golden.len(), infr_core::tensor::MOE_MMQ_DTYPES.len());

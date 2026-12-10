@@ -67,7 +67,13 @@ fn patch_scales(dt: DType, bi: usize, blk: &mut [u8]) {
         // Legacy 32-block family + Q2_0 (64-element, 18-byte) + IQ4_XS (256-element, 136-byte):
         // `d` always leads; the `_1` twins carry an additive (signed) min right after it.
         // Q8_0/Q4_0/Q5_0/IQ4_NL/IQ4_XS/Q2_0 are single-scale.
-        DType::Q8_0 | DType::Q4_0 | DType::Q5_0 | DType::Iq4Nl | DType::Iq4Xs | DType::Q2_0 => {
+        DType::Q8_0
+        | DType::Q4_0
+        | DType::Q5_0
+        | DType::Iq4Nl
+        | DType::Iq4Xs
+        | DType::Q2_0
+        | DType::Pq2_0 => {
             blk[0..2].copy_from_slice(&f16b(d));
         }
         DType::Q4_1 | DType::Q5_1 => {
@@ -103,6 +109,7 @@ fn mmv_row1_matches_mrow_row0_exact() {
         DType::Iq4Nl,
         DType::Iq4Xs,
         DType::Q2_0,
+        DType::Pq2_0,
     ] {
         for &(in_f, out_f) in &shapes {
             let (blk, belems) = blk_shape(dt);

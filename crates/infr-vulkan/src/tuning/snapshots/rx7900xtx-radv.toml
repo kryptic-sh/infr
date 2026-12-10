@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 7900 XTX (RADV NAVI31) (AmdRdna3, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna3 driver=MESA_RADV integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x6803001"
-hash = "d1248e62"
+hash = "293b3edd"
 rows = [
   "radv-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own",
   "radv-rdna3-exl3-fuse-had [class row, maintainer] sets exl3_mmv.fuse_had",
@@ -47,6 +47,7 @@ rows = [
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_xs" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@pq2_0" = { value = "true", source = "default" }
 "mmv_mw.moe_float" = { value = "true", source = "default" }
 "mmv_mw.min_elems" = { value = "2097152", source = "default" }
 "mmv_mw.fuse_quant" = { value = "false", source = "default" }
@@ -71,6 +72,7 @@ rows = [
 "mmv_mrow.prefill_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@iq4_xs" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@q2_0" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@pq2_0" = { value = "true", source = "default" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "false", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }

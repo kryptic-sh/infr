@@ -1,13 +1,13 @@
 #version 460
 // Multi-row (MTP verify) twin of native_mmv_q2_warp.comp: y[r] = x[r]·Wᵀ on pre-quantized int8
-// activations (qa/dact from quant_q8; Q2_0 is symmetric, so sact is unused).
+// activations (qa/dact from quant_q8; Q2_0/PQ2_0 are symmetric, so sact is unused).
 // One 32-thread workgroup covers MR=4 input rows × NR output columns (or 2*NR under -DK16),
-// 1 lane per 32-element half-block. Each lane loads and unpacks each output row's Q2_0 half-block
-// ONCE per step and dots it against all MR input rows using the exact same `unpack_q2` +
+// 1 lane per 32-element sub-block. Each lane loads and unpacks each output row's 32-element
+// sub-block ONCE per step and dots it against all MR input rows using the exact same `unpack_q2` +
 // `dotPacked4x8EXT` + `precise float` math, sub-block traversal, and reduction order as
 // native_mmv_q2_warp.comp — bit-identical row-for-row by construction.
-// -DNR=1 | -DNR=2 (default), optional -DK16.
-// Requires in_f % 64 == 0 && w_base % 64 == 0.
+// -DNR=1 | -DNR=2 (default), -DQ2_0_QK=64u (default, Q2_0) | 128u (PQ2_0), optional -DK16.
+// Requires in_f % Q2_0_QK == 0 && w_base % Q2_0_QK == 0.
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -22,6 +22,12 @@
 #ifndef NR
 #define NR 2
 #endif
+#ifndef Q2_0_QK
+#define Q2_0_QK 64u
+#endif
+#define Q2_0_BPB (2u + Q2_0_QK / 4u)
+#define Q2_0_SUB_SHIFT ((Q2_0_QK == 128u) ? 2u : 1u)
+#define Q2_0_SUB_MASK ((Q2_0_QK / 32u) - 1u)
 const uint MR = 4u;
 
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
@@ -73,12 +79,12 @@ void main() {
     uint g0 = grp * MR;
     uint in_f16 = pc.in_f >> 4u;
     uint nsub = pc.in_f / 32u;
-    uint nblk = pc.in_f / 64u;
+    uint nblk = pc.in_f / Q2_0_QK;
 
     uint rb[NR];
     [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
         uint row = min(o0 + r, pc.out_f - 1u);
-        rb[r] = (pc.w_base / 64u + row * nblk) * 18u;
+        rb[r] = (pc.w_base / Q2_0_QK + row * nblk) * Q2_0_BPB;
     }
     precise float acc[MR][NR];
     [[unroll]] for (uint mr = 0u; mr < MR; mr++) {
@@ -92,14 +98,14 @@ void main() {
 #else
     for (uint s = tid; s < nsub; s += 32u) {
 #endif
-        uint blk = s >> 1u;
-        uint half_off = (s & 1u) << 3u;
-        uint sbb = blk * 18u;
+        uint blk = s >> Q2_0_SUB_SHIFT;
+        uint sub_off = (s & Q2_0_SUB_MASK) << 3u;
+        uint sbb = blk * Q2_0_BPB;
 
         [[unroll]] for (uint r = 0u; r < uint(NR); r++) {
             uint bd = rb[r] + sbb;
             bool odd = (bd & 2u) != 0u;
-            uint qoff = bd + 2u + half_off;
+            uint qoff = bd + 2u + sub_off;
             uint qwb = qoff >> 2u;
             uint dw = NW(bd >> 2u);
             uvec2 qv = NW2(qwb);

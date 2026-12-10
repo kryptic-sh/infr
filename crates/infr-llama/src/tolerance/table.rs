@@ -413,11 +413,10 @@ pub const TABLE: &[Entry] = &[
         t(1.5e-4, 1.2e-5, 0.9999, 2.7e-3, 1.00, 1),
         t(1.5e-4, 1.2e-5, 0.9999, 2.7e-3, 1.00, 1),
     ),
-    // Ternary-Bonsai-2-2B's group-128 `PQ2_0` file (`prism.hadamard` v2 on `qwen35`), a Float row
-    // alone: no Vulkan int8 tier takes `PQ2_0` yet, so its `gpu` runs measure what its
-    // `gpu-float` runs do. From `measure_gpu_tolerance` on 2026-12-06, Windows 11, the AMD
-    // proprietary driver, native lanes, tuning rows on: the RX 7900 XTX at its defaults set every
-    // worst value, KL 7.731e-6, mean 7.64e-7, cosine 0.999994 and logit deviation 6.38e-4 (`gpu`,
+    // Ternary-Bonsai-2-2B's group-128 `PQ2_0` file (`prism.hadamard` v2 on `qwen35`).
+    // Float row from `measure_gpu_tolerance` on 2026-12-06, Windows 11, the AMD proprietary
+    // driver, native lanes, tuning rows on: the RX 7900 XTX at its defaults set every worst
+    // value, KL 7.731e-6, mean 7.64e-7, cosine 0.999994 and logit deviation 6.38e-4 (`gpu`,
     // prompt 2, prefill), with no top-1 miss on any run; the integrated RDNA2 GPU measured at
     // most KL 2.6e-7 there. The first rows measure less and take the steady bound.
     row(
@@ -425,6 +424,33 @@ pub const TABLE: &[Entry] = &[
         Float,
         t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
         t(1.6e-5, 1.6e-6, 0.99998, 9.6e-4, 0.25, 1),
+    ),
+    // Int8 row from `measure_gpu_tolerance` on 2026-12-10, Linux, Mesa ANV 26.3.1 (Intel Xe1
+    // `Vulkan0`) and NVIDIA proprietary driver 620.85.02 (GeForce MX550 `Vulkan1`), native
+    // lanes, tuning rows on, `INFR_TOL_REFCACHE=on`. From position 2 on: KL 9.2740e-3 (at
+    // position 183, the same isolated Int8 quantization cliff as `Q2_0` where `cpuprod` hits
+    // 1.0371e-2), mean 3.6126e-4, cosine 0.996907 and logit deviation 7.7553e-3 (MX550,
+    // `gpu-ub32`, prompt 2, decode; MX550 unchunked `gpu` 4.1289e-3, Xe1 `gpu-ub32` 4.6388e-3,
+    // Xe1 `gpu` 4.2353e-4), one token at most ranked above the reference's choice (Xe1 `gpu-ub32`
+    // prompt 1 decode; MX550 `gpu`/`gpu-ub32` prompt 2 prefill), and the widest top-1 miss at a
+    // 0.042-nat margin (MX550 `gpu-ub32`, prompt 2, prefill), under the 1-nat floor. The first
+    // rows measure less (KL 1.68e-4, mean 1.41e-4, MX550) and take the steady bound.
+    row(
+        "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        Int8,
+        t(1.9e-2, 7.3e-4, 0.9938, 1.2e-2, 1.00, 3),
+        t(1.9e-2, 7.3e-4, 0.9938, 1.2e-2, 1.00, 3),
+    ),
+    // KvQ8 row from the same 2026-12-10 `measure_gpu_tolerance` runs on Xe1 (`Vulkan0`) and MX550
+    // (`Vulkan1`). From position 2 on: KL 5.8430e-5 (Xe1, prompt 2, prefill), mean 3.7337e-6 and
+    // logit deviation 2.0087e-3 (MX550, prompt 2, decode), cosine 0.999982 (Xe1, prompt 2,
+    // decode), no top-1 miss and nothing ranked above the reference's choice. The first rows
+    // measure less (KL 2.0e-6) and take the steady bound.
+    row(
+        "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        KvQ8,
+        t(1.2e-4, 7.5e-6, 0.99996, 3.1e-3, 1.00, 1),
+        t(1.2e-4, 7.5e-6, 0.99996, 3.1e-3, 1.00, 1),
     ),
     // The same model's `PTQ1_0` file, Float alone for the same reason (no int8 tier takes
     // `PTQ1_0`). Its weights are the `PQ2_0` file's: every quantized tensor of the two files

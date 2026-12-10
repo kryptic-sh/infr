@@ -1225,6 +1225,8 @@ native_gemm_i8cm_iq4_xs_m_gfx12
   2 coopmat int8_t
   2 type float16_t
 
+native_gemm_i8cm_pq2_0_l
+native_gemm_i8cm_pq2_0_l_gfx12
 native_gemm_i8cm_q2_0_l
 native_gemm_i8cm_q2_0_l_gfx12
   1 call unpackHalf2x16
@@ -1233,11 +1235,12 @@ native_gemm_i8cm_q2_0_l_gfx12
   1 const BW=128u
   1 const FRAG=16u
   1 const KSCALES=1u
-  1 const Q2_0_BYTES=18u
   2 coopmat int
   2 coopmat int8_t
   2 type float16_t
 
+native_gemm_i8cm_pq2_0_m
+native_gemm_i8cm_pq2_0_m_gfx12
 native_gemm_i8cm_q2_0_m
 native_gemm_i8cm_q2_0_m_gfx12
   1 call unpackHalf2x16
@@ -1246,7 +1249,6 @@ native_gemm_i8cm_q2_0_m_gfx12
   1 const BW=64u
   1 const FRAG=16u
   1 const KSCALES=1u
-  1 const Q2_0_BYTES=18u
   2 coopmat int
   2 coopmat int8_t
   2 type float16_t
@@ -1500,6 +1502,9 @@ native_gemm_mmq_iq4_nl_xpg
 native_gemm_mmq_iq4_xs
 native_gemm_mmq_iq4_xs_xp
 native_gemm_mmq_iq4_xs_xpg
+native_gemm_mmq_pq2_0
+native_gemm_mmq_pq2_0_xp
+native_gemm_mmq_pq2_0_xpg
 native_gemm_mmq_q2_0
 native_gemm_mmq_q2_0_xp
 native_gemm_mmq_q2_0_xpg
@@ -1528,6 +1533,8 @@ native_gemm_mmq_iq4_nl_xp32
 native_gemm_mmq_iq4_nl_xpg32
 native_gemm_mmq_iq4_xs_xp32
 native_gemm_mmq_iq4_xs_xpg32
+native_gemm_mmq_pq2_0_xp32
+native_gemm_mmq_pq2_0_xpg32
 native_gemm_mmq_q2_0_xp32
 native_gemm_mmq_q2_0_xpg32
 native_gemm_mmq_q4_0_xp32
@@ -1706,6 +1713,8 @@ native_gemm_mmq_q6k_xp32w_hi
   1 const TN=4u
   1 type float16_t
 
+native_gemm_mmq_wide_pq2_0_128x128
+native_gemm_mmq_wide_pq2_0_128x128_lo
 native_gemm_mmq_wide_q2_0_128x128
 native_gemm_mmq_wide_q2_0_128x128_lo
 native_gemm_mmq_wide_q5_0_128x128
@@ -1723,6 +1732,8 @@ native_gemm_mmq_wide_q8_0_128x128_lo
   1 const TN_CHUNK=2u
   1 type float16_t
 
+native_gemm_mmq_wide_pq2_0_128x64
+native_gemm_mmq_wide_pq2_0_128x64_lo
 native_gemm_mmq_wide_q2_0_128x64
 native_gemm_mmq_wide_q2_0_128x64_lo
 native_gemm_mmq_wide_q5_0_128x64
@@ -2135,6 +2146,13 @@ native_mmv_mrow_iq4xs_m4_res
 native_mmv_mrow_iq4xs_o4
 native_mmv_mrow_iq4xs_o4_m4
 native_mmv_mrow_iq4xs_o4_m4_res
+native_mmv_mrow_pq2_0
+native_mmv_mrow_pq2_0_m16
+native_mmv_mrow_pq2_0_m4
+native_mmv_mrow_pq2_0_m4_res
+native_mmv_mrow_pq2_0_o4
+native_mmv_mrow_pq2_0_o4_m4
+native_mmv_mrow_pq2_0_o4_m4_res
 native_mmv_mrow_q2_0
 native_mmv_mrow_q2_0_m16
 native_mmv_mrow_q2_0_m4
@@ -2252,6 +2270,12 @@ native_mmv_mrow_q4k_o4_packed_meta
   5 qual precise
   2 type float16_t
 
+native_mmv_pq2_warp_k16_nr1
+native_mmv_pq2_warp_k16_nr1_res
+native_mmv_pq2_warp_k16_nr2
+native_mmv_pq2_warp_k16_nr2_res
+native_mmv_pq2_warp_nr2
+native_mmv_pq2_warp_nr2_res
 native_mmv_q2_warp_k16_nr1
 native_mmv_q2_warp_k16_nr1_res
 native_mmv_q2_warp_k16_nr2
@@ -2262,6 +2286,9 @@ native_mmv_q2_warp_nr2_res
   3 qual precise
   1 type float16_t
 
+native_mmv_pq2_warp_mrow_k16_nr1
+native_mmv_pq2_warp_mrow_k16_nr2
+native_mmv_pq2_warp_mrow_nr2
 native_mmv_q2_warp_mrow_k16_nr1
 native_mmv_q2_warp_mrow_k16_nr2
 native_mmv_q2_warp_mrow_nr2

@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 580 Series (RADV POLARIS10) (AmdGcn, MESA_RADV, wave64 emulation)"
 match = "vendor=amd arch=AmdGcn driver=MESA_RADV integrated=false device_id=0x67df cu=36 subgroup=64-64 driver_version=0x0"
-hash = "0ca7ef19"
+hash = "c63121a8"
 rows = []
 
 [params]
@@ -42,6 +42,7 @@ rows = []
 "mmv_mw.decode_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@iq4_xs" = { value = "true", source = "default" }
 "mmv_mw.decode_int8@q2_0" = { value = "true", source = "default" }
+"mmv_mw.decode_int8@pq2_0" = { value = "true", source = "default" }
 "mmv_mw.moe_float" = { value = "true", source = "default" }
 "mmv_mw.min_elems" = { value = "2097152", source = "default" }
 "mmv_mw.fuse_quant" = { value = "false", source = "default" }
@@ -66,6 +67,7 @@ rows = []
 "mmv_mrow.prefill_int8@iq4_nl" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@iq4_xs" = { value = "true", source = "default" }
 "mmv_mrow.prefill_int8@q2_0" = { value = "true", source = "default" }
+"mmv_mrow.prefill_int8@pq2_0" = { value = "true", source = "default" }
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "false", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }

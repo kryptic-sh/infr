@@ -770,11 +770,23 @@ fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
 /// `native_mmv_mrow` kernel.
 pub(crate) fn mrow_int8_prefill_dtypes(dt: infr_core::DType) -> bool {
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0,
+        Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q5_1, Q6K, Q8_0,
     };
     matches!(
         dt,
-        Q2K | Q3K | Q4K | Q5K | Q6K | Iq4Xs | Q8_0 | Q4_0 | Q5_0 | Q4_1 | Q5_1 | Iq4Nl | Q2_0
+        Q2K | Q3K
+            | Q4K
+            | Q5K
+            | Q6K
+            | Iq4Xs
+            | Q8_0
+            | Q4_0
+            | Q5_0
+            | Q4_1
+            | Q5_1
+            | Iq4Nl
+            | Q2_0
+            | Pq2_0
     )
 }
 
@@ -929,16 +941,16 @@ fn kq_warp_gemv(
     )
 }
 
-/// Dispatch arm for the 1-warp int8 dp4a `Q2_0` GEMV (`mmv_mw.q2_warp`): decode (`m == 1`) or
-/// bit-identical multi-row MTP-verify twin (`mtp_verify && m <= MROW16_BAND.max_m`), carrying the
-/// active [`crate::gemm::Q2WarpMode`].
+/// Dispatch arm for the 1-warp int8 dp4a `Q2_0`/`PQ2_0` GEMV (`mmv_mw.q2_warp`): decode (`m == 1`)
+/// or bit-identical multi-row MTP-verify twin (`mtp_verify && m <= MROW16_BAND.max_m`), carrying
+/// the active [`crate::gemm::Q2WarpMode`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Q2Warp {
     Decode(crate::gemm::Q2WarpMode),
     Verify(crate::gemm::Q2WarpMode),
 }
 
-/// Whether a `Linear` of `m` rows takes the 1-warp int8 dp4a `Q2_0` GEMV
+/// Whether a `Linear` of `m` rows takes the 1-warp int8 dp4a `Q2_0`/`PQ2_0` GEMV
 /// (`native_mmv_q2_warp.comp` / `native_mmv_q2_warp_mrow.comp`), and which arm. One predicate
 /// gates both decode and MTP-verify so the two streams stay bit-identical row for row.
 #[allow(clippy::too_many_arguments)]
@@ -957,17 +969,21 @@ fn q2_warp_choice(
 ) -> Option<Q2Warp> {
     let mode = t.mmv_q2_warp;
     mode.outputs_per_wg()?;
-    let shape_ok = dt == infr_core::DType::Q2_0
-        && caps.i8_dot
+    let align = match dt {
+        infr_core::DType::Q2_0 => 64,
+        infr_core::DType::Pq2_0 => 128,
+        _ => return None,
+    };
+    let shape_ok = caps.i8_dot
         && vk.mmv
         && t.mmv_decode_int8(dt)
         && !moe_float
-        && in_f.is_multiple_of(64)
-        && w_off.is_multiple_of(64)
+        && in_f.is_multiple_of(align)
+        && w_off.is_multiple_of(align)
         && in_f.saturating_mul(out_f) >= t.mmv_mw_min_elems
         && !breaches
-        && crate::gemm::native_mmv_q2_warp_spv(mode, false).is_some()
-        && crate::gemm::native_mmv_q2_warp_mrow_spv(mode).is_some();
+        && crate::gemm::native_mmv_q2_warp_spv(dt, mode, false).is_some()
+        && crate::gemm::native_mmv_q2_warp_mrow_spv(dt, mode).is_some();
     if !shape_ok {
         None
     } else if m == 1 {
@@ -1479,9 +1495,9 @@ impl VulkanBackend {
     }
 }
 
-/// The int8 cooperative-matrix K-quant (`Q2_K`–`Q6_K`) / `Q2_0` / `IQ4_NL` / `IQ4_XS` / legacy
-/// (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM tile for a Linear (`native_gemm_i8cm_kq.comp`), or `None`
-/// when the shape is off every tile and the f16 coopmat GEMM takes it. The caller has already
+/// The int8 cooperative-matrix K-quant (`Q2_K`–`Q6_K`) / `Q2_0` / `PQ2_0` / `IQ4_NL` / `IQ4_XS` /
+/// legacy (`Q8_0`, `Q4_0`, `Q4_1`) prefill GEMM tile for a Linear (`native_gemm_i8cm_kq.comp`), or
+/// `None` when the shape is off every tile and the f16 coopmat GEMM takes it. The caller has already
 /// checked the device (`VulkanBackend::i8cm_kq_ready`). The large tile reuses each staged block
 /// across four times the outputs of the medium one, so it wins once its grid alone fills the
 /// device; below that the medium tile's fourfold grid is what keeps the CUs busy.
@@ -1495,9 +1511,10 @@ fn i8cm_kq_choice(
     l_fill_per_cu: usize,
 ) -> Option<crate::gemm::I8cmTile> {
     use crate::gemm::I8cmTile;
-    use infr_core::DType::{Iq4Nl, Iq4Xs, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
+    use infr_core::DType::{Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q6K, Q8_0};
     let align = match dt {
         Q4K | Q5K | Q6K | Q3K | Q2K | Iq4Xs => 256,
+        Pq2_0 => 128,
         Q2_0 => 64,
         Q8_0 | Q4_0 | Q4_1 | Iq4Nl => 32,
         _ => return None,
@@ -1961,6 +1978,7 @@ fn lower_op(
                              device address",
                         );
                         rec.linear_mmv_q2_warp_mode_at(
+                            dt,
                             arena_addr,
                             0,
                             pool[&qa].as_ref(),
@@ -7357,6 +7375,7 @@ fn quant_linear(
             }
             *mmv_memo = Some((*x, 1, in_f, "mmv"));
             rec.linear_mmv_q2_warp_mode_at(
+                dt,
                 w.addr,
                 w_off,
                 pool[&qa].as_ref(),
@@ -7386,6 +7405,7 @@ fn quant_linear(
             }
             *mmv_memo = Some((*x, m, in_f, "mmvr"));
             rec.linear_mmv_q2_warp_mrow_mode_at(
+                dt,
                 w.addr,
                 w_off,
                 pool[&qa].as_ref(),
@@ -8273,9 +8293,10 @@ fn dp4a_kq_ok(
 }
 
 /// Does the non-coopmat tier's dp4a GEMM take the wide, low-register `native_gemm_mmq_wide` tile
-/// (`gemm.mmq_wide`)? Requires `gemm.mmq_wide != off`, `m >= gemm.mmq_wide_min_m`, `in_f % 64 == 0`,
-/// `out_f % bn == 0`, `w_off` aligned to 256 (Q4_K/Q6_K), 64 (Q2_0), or 32 (Q5_0/Q8_0), a compiled
-/// build for `(dt, tile, lo)`, and shared memory within the device's `max_shared_bytes`.
+/// (`gemm.mmq_wide`)? Requires `gemm.mmq_wide != off`, `m >= gemm.mmq_wide_min_m`, `in_f` aligned
+/// to 128 (`PQ2_0`) or 64 (all other formats), `out_f % bn == 0`, `w_off` aligned to 256
+/// (`Q4_K`/`Q6_K`), 128 (`PQ2_0`), 64 (`Q2_0`), or 32 (`Q5_0`/`Q8_0`), a compiled build for
+/// `(dt, tile, lo)`, and shared memory within the device's `max_shared_bytes`.
 #[allow(clippy::too_many_arguments)]
 fn mmq_wide_ok(
     t: &crate::tuning::Tuning,
@@ -8292,13 +8313,19 @@ fn mmq_wide_ok(
     };
     let w_align = match dt {
         infr_core::DType::Q4K | infr_core::DType::Q6K => 256,
+        infr_core::DType::Pq2_0 => 128,
         infr_core::DType::Q2_0 => 64,
         _ => 32,
+    };
+    let k_align = if dt == infr_core::DType::Pq2_0 {
+        128
+    } else {
+        64
     };
     m >= t.gemm_mmq_wide_min_m
         && in_f != 0
         && out_f != 0
-        && in_f.is_multiple_of(64)
+        && in_f.is_multiple_of(k_align)
         && out_f.is_multiple_of(bn)
         && w_off.is_multiple_of(w_align)
         && crate::gemm::native_gemm_mmq_wide_spv(dt, t.gemm_mmq_wide, lo).is_some()
@@ -10176,7 +10203,7 @@ mod tests {
     #[test]
     fn q2_warp_decode_and_verify_share_one_choice() {
         use crate::gemm::Q2WarpMode;
-        use infr_core::DType::{Q2_0, Q4K, Q6K, Q8_0};
+        use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q6K, Q8_0};
         let dot = infr_core::backend::Capabilities {
             i8_dot: true,
             ..Default::default()
@@ -10202,15 +10229,27 @@ mod tests {
             );
             assert_eq!(t.mmv_q2_warp, want_mode);
 
-            for dt in [Q2_0, Q4K, Q6K, Q8_0] {
-                for (in_f, out_f) in [(64usize, 64usize), (64, 32), (96, 64), (192, 65)] {
-                    for w_off in [0usize, 64, 32] {
+            for dt in [Q2_0, Pq2_0, Q4K, Q6K, Q8_0] {
+                for (in_f, out_f) in [
+                    (64usize, 64usize),
+                    (128, 64),
+                    (64, 32),
+                    (96, 64),
+                    (192, 65),
+                    (256, 65),
+                ] {
+                    for w_off in [0usize, 128, 64, 32] {
                         for moe_float in [false, true] {
                             for breaches in [false, true] {
+                                let align = match dt {
+                                    Q2_0 => Some(64),
+                                    Pq2_0 => Some(128),
+                                    _ => None,
+                                };
                                 let takes = want_mode != Q2WarpMode::Off
-                                    && dt == Q2_0
-                                    && in_f.is_multiple_of(64)
-                                    && w_off.is_multiple_of(64)
+                                    && align.is_some_and(|a| {
+                                        in_f.is_multiple_of(a) && w_off.is_multiple_of(a)
+                                    })
                                     && in_f * out_f >= 4096
                                     && !moe_float
                                     && !breaches;
@@ -10259,7 +10298,8 @@ mod tests {
             }
         }
 
-        // `decode_int8@q2_0=false`, `!caps.i8_dot`, and `!vk.mmv` decline both decode and verify.
+        // `decode_int8@q2_0=false`, `decode_int8@pq2_0=false`, `!caps.i8_dot`, and `!vk.mmv`
+        // decline both decode and verify.
         let t_nr2 = crate::tuning::tests::fixture_tuning_env(
             "unknown",
             &[("INFR_TUNE", "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0")],
@@ -10271,26 +10311,36 @@ mod tests {
                 "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0,mmv_mw.decode_int8@q2_0=false",
             )],
         );
+        let t_pq2_off = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "mmv_mw.q2_warp=nr2,mmv_mw.min_elems=0,mmv_mw.decode_int8@pq2_0=false",
+            )],
+        );
         assert_eq!(t_nr2.mmv_q2_warp, Q2WarpMode::Nr2);
         for (m, mtp) in [(1usize, false), (4, true)] {
-            assert!(
-                q2_warp_choice(&dot, &vk, &t_nr2, Q2_0, m, 256, 64, 0, mtp, false, false).is_some()
-            );
-            assert_eq!(
-                q2_warp_choice(&dot, &vk, &t_q2_off, Q2_0, m, 256, 64, 0, mtp, false, false),
-                None,
-                "m={m}: decode_int8@q2_0=false must decline q2_warp"
-            );
-            assert_eq!(
-                q2_warp_choice(&no_dot, &vk, &t_nr2, Q2_0, m, 256, 64, 0, mtp, false, false),
-                None,
-                "m={m}: !caps.i8_dot must decline q2_warp"
-            );
-            assert_eq!(
-                q2_warp_choice(&dot, &vk_no_mmv, &t_nr2, Q2_0, m, 256, 64, 0, mtp, false, false),
-                None,
-                "m={m}: !vk.mmv must decline q2_warp"
-            );
+            for (dt, t_off) in [(Q2_0, &t_q2_off), (Pq2_0, &t_pq2_off)] {
+                assert!(
+                    q2_warp_choice(&dot, &vk, &t_nr2, dt, m, 256, 64, 0, mtp, false, false)
+                        .is_some()
+                );
+                assert_eq!(
+                    q2_warp_choice(&dot, &vk, t_off, dt, m, 256, 64, 0, mtp, false, false),
+                    None,
+                    "{dt:?} m={m}: decode_int8=false must decline q2_warp"
+                );
+                assert_eq!(
+                    q2_warp_choice(&no_dot, &vk, &t_nr2, dt, m, 256, 64, 0, mtp, false, false),
+                    None,
+                    "{dt:?} m={m}: !caps.i8_dot must decline q2_warp"
+                );
+                assert_eq!(
+                    q2_warp_choice(&dot, &vk_no_mmv, &t_nr2, dt, m, 256, 64, 0, mtp, false, false),
+                    None,
+                    "{dt:?} m={m}: !vk.mmv must decline q2_warp"
+                );
+            }
         }
     }
 
@@ -10638,7 +10688,7 @@ mod tests {
     fn i8cm_kq_choice_picks_by_fill_and_shape() {
         use crate::gemm::I8cmTile::{L, M};
         use infr_core::DType::{
-            Iq4Nl, Iq4Xs, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q6K, Q8_0,
+            Iq4Nl, Iq4Xs, Pq2_0, Q2K, Q2_0, Q3K, Q4K, Q4_0, Q4_1, Q5K, Q5_0, Q6K, Q8_0,
         };
         const CU: u32 = 96;
         // The large tile's fill per CU, as the 7900 XTX resolves it.
@@ -10662,6 +10712,12 @@ mod tests {
         assert_eq!(i8cm_kq_choice(Q2_0, 128, 192, 128, 64, CU, l), Some(L));
         assert_eq!(i8cm_kq_choice(Q2_0, 128, 192, 64, 0, CU, l), None);
         assert_eq!(i8cm_kq_choice(Q2_0, 128, 256, 128, 32, CU, l), None);
+        // PQ2_0 block alignment is 128: k and w_off must be multiples of 128; 64/192 are rejected.
+        assert_eq!(i8cm_kq_choice(Pq2_0, 512, 2048, 12288, 0, CU, l), Some(L));
+        assert_eq!(i8cm_kq_choice(Pq2_0, 512, 2048, 2048, 0, CU, l), Some(M));
+        assert_eq!(i8cm_kq_choice(Pq2_0, 128, 256, 64, 128, CU, l), Some(M));
+        assert_eq!(i8cm_kq_choice(Pq2_0, 128, 192, 128, 0, CU, l), None);
+        assert_eq!(i8cm_kq_choice(Pq2_0, 128, 256, 128, 64, CU, l), None);
         // 32-element formats (Q8_0, Q4_0, Q4_1, IQ4_NL): 32-element block alignment accepts odd
         // 32-multiple w_off (32); odd 64-multiple k (192) falls back to L (BK_STEP=2); odd
         // 32-multiple k (96) is off both tiles and returns None.
@@ -10718,14 +10774,14 @@ mod tests {
     #[test]
     fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
         use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
-        use infr_core::DType::{Q2_0, Q4K, Q5K, Q5_0, Q6K, Q8_0};
+        use infr_core::DType::{Pq2_0, Q2_0, Q4K, Q5K, Q5_0, Q6K, Q8_0};
         const SH32K: usize = 32 * 1024;
 
         let off = fixture_tuning("unknown");
         assert!(!mmq_wide_ok(&off, SH32K, Q4K, false, 128, 2048, 2048, 0));
 
         let t64 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.mmq_wide=128x64")]);
-        for dt in [Q4K, Q6K, Q5_0, Q8_0, Q2_0] {
+        for dt in [Q4K, Q6K, Q5_0, Q8_0, Q2_0, Pq2_0] {
             for lo in [false, true] {
                 assert!(mmq_wide_ok(&t64, SH32K, dt, lo, 65, 256, 64, 0));
                 assert!(!mmq_wide_ok(&t64, SH32K, dt, lo, 64, 256, 64, 0));
@@ -10746,6 +10802,10 @@ mod tests {
         assert!(mmq_wide_ok(&t64, SH32K, Q2_0, true, 128, 1152, 64, 128));
         assert!(!mmq_wide_ok(&t64, SH32K, Q2_0, false, 128, 1152, 64, 32));
         assert!(!mmq_wide_ok(&t64, SH32K, Q2_0, true, 128, 96, 64, 0));
+        assert!(mmq_wide_ok(&t64, SH32K, Pq2_0, false, 128, 1152, 64, 128));
+        assert!(mmq_wide_ok(&t64, SH32K, Pq2_0, true, 128, 1152, 64, 256));
+        assert!(!mmq_wide_ok(&t64, SH32K, Pq2_0, false, 128, 1152, 64, 64));
+        assert!(!mmq_wide_ok(&t64, SH32K, Pq2_0, true, 128, 192, 64, 0));
 
         let t128 = fixture_tuning_env(
             "unknown",
@@ -12139,7 +12199,7 @@ mod tests {
     ///
     /// EVERY dtype with an int8 mrow build must be listed in `POLICY_DTYPES` — the k-quants, IQ4_XS,
     /// and the legacy 32-block family.
-    const POLICY_DTYPES: [DType; 13] = [
+    const POLICY_DTYPES: [DType; 14] = [
         DType::Q2K,
         DType::Q3K,
         DType::Q4K,
@@ -12153,6 +12213,7 @@ mod tests {
         DType::Q5_1,
         DType::Iq4Nl,
         DType::Q2_0,
+        DType::Pq2_0,
     ];
 
     #[test]

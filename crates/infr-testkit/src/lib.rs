@@ -223,6 +223,7 @@ pub fn synth_scales(dtype: DType) -> (f32, f32) {
         DType::Tq1_0
         | DType::Tq2_0
         | DType::Ptq1_0
+        | DType::I2S
         | DType::Q2_0
         | DType::Pq2_0
         | DType::Q1_0
@@ -235,18 +236,48 @@ pub fn synth_scales(dtype: DType) -> (f32, f32) {
     }
 }
 
-/// Synthesize a **valid** block-quantized weight of `n_elem` elements in `dtype`, entirely from
-/// [`infr_core::decode_spec`]: LCG payload bytes (finite-decoding for any pattern) with every
-/// declared scale slot overwritten by [`BlockSpec::write_scales`](infr_core::decode_spec::BlockSpec::write_scales)
-/// at this format's [`synth_scales`] magnitudes.
+/// Synthesize a **valid** quantized weight of `n_elem` elements in `dtype`:
+///
+/// - For every per-block quant format in [`WEIGHT_QUANTS`], built entirely from
+///   [`infr_core::decode_spec`]: LCG payload bytes (finite-decoding for any pattern) with every
+///   declared scale slot overwritten by [`BlockSpec::write_scales`](infr_core::decode_spec::BlockSpec::write_scales)
+///   at this format's [`synth_scales`] magnitudes.
+/// - For [`DType::I2S`] (BitNet ternary with one per-tensor `f32` scale after the packed codes),
+///   `n_elem / 4` bytes of valid ternary 2-bit codes (`{0, 1, 2}` → `{-1, 0, +1}`) followed by the
+///   4-byte little-endian `f32` scale from [`synth_scales`] (or empty when `n_elem == 0`).
 ///
 /// This is the payoff of having a spec: ONE builder covers every weight quant, including the
 /// three with non-f16 scale encodings (MXFP4's E8M0, NVFP4's four UE4M3 sub-scales, IQ1_M's `d`
 /// split across the top nibbles of its four scale words) that previously needed bespoke per-format
 /// builders duplicated in two backends' test suites.
 ///
-/// Panics if `n_elem` is not a whole number of blocks.
+/// Panics if `n_elem` is not a whole number of blocks (or, for `I2S`, a multiple of
+/// [`infr_gguf::dequant::I2S_GROUP_ELEMS`]).
 pub fn synth_weight(dtype: DType, n_elem: usize, seed: u32) -> Vec<u8> {
+    if dtype == DType::I2S {
+        let group = infr_gguf::dequant::I2S_GROUP_ELEMS;
+        assert_eq!(
+            n_elem % group,
+            0,
+            "I2S: {n_elem} elements is not a multiple of {group}"
+        );
+        if n_elem == 0 {
+            return Vec::new();
+        }
+        let mut out = lcg_bytes(seed, n_elem / 4);
+        for byte in &mut out {
+            let mut packed = 0u8;
+            for shift in [0, 2, 4, 6] {
+                let code = (*byte >> shift) & 3;
+                let ternary = if code == 3 { 1 } else { code };
+                packed |= ternary << shift;
+            }
+            *byte = packed;
+        }
+        let (d, _) = synth_scales(DType::I2S);
+        out.extend_from_slice(&d.to_le_bytes());
+        return out;
+    }
     let s = block_spec(dtype);
     assert_eq!(
         n_elem % s.block_elems,
@@ -926,6 +957,28 @@ mod tests {
         assert!(!all_nan.ok(), "all-NaN output passed: {}", all_nan.line());
         let one_nan = score(case, &want, &[1.0, f32::NAN, 0.5, 3.0], 1e-2);
         assert!(!one_nan.ok(), "one-NaN output passed: {}", one_nan.line());
+    }
+
+    /// `synth_weight` also synthesizes valid BitNet `I2S` bytes (packed ternary codes plus the
+    /// single trailing per-tensor f32 scale) matching `infr_gguf::nbytes` and `dequant_oracle`.
+    #[test]
+    fn synth_weight_i2s_matches_nbytes_and_decodes_to_ternary_values() {
+        assert!(synth_weight(DType::I2S, 0, 1).is_empty());
+        let n = infr_gguf::dequant::I2S_GROUP_ELEMS * 3;
+        let bytes = synth_weight(DType::I2S, n, 7);
+        assert_eq!(bytes.len(), infr_gguf::nbytes(DType::I2S, n));
+        let out = dequant_oracle(DType::I2S, &bytes);
+        assert_eq!(out.len(), n);
+        let (d, _) = synth_scales(DType::I2S);
+        assert!(
+            out.iter()
+                .all(|&v| v.is_finite() && (v == -d || v == 0.0 || v == d)),
+            "I2S synthetic weights must decode to finite ternary values ±{d} or 0"
+        );
+        assert!(
+            out.iter().any(|&v| v != 0.0),
+            "I2S synthetic weights must not be all-zero"
+        );
     }
 
     /// Either operand NaN gives NaN, in both argument orders, so a fold cannot shed one.

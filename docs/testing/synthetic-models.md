@@ -151,9 +151,11 @@ tokenizer a prompt string maps onto, and at least one ratio-4 layer, without
 which the reference's cache setup crashes (`docs/models/deepseek-v4.md` § "The
 synthetic llama.cpp oracle").
 
-**Reusable as-is** (everything above `mla_model`): `Meta` (the metadata value
-writer), `TensorSpec` + `Fill` (name, ggml-order shape, deterministic values),
-`SyntheticModel` and its byte writer, `TempGguf`.
+**Reusable as-is** (everything above `mla_model`, now in `infr_testkit::gguf`):
+`Meta` (the metadata value writer), `TensorSpec` + `Fill` (name, ggml-order
+shape, deterministic values, with `Fill::Quant` covering every GGUF quantized
+weight dtype — all 28 `WEIGHT_QUANTS` plus BitNet `I2S`), `SyntheticModel` and
+its byte writer, `TempGguf`.
 
 The determinism contract is sound and verified: fills are seeded by
 `fnv1a64(tensor_name)` through pure `u64` wrapping arithmetic, with the float
@@ -172,14 +174,6 @@ are same-backend differential tripwires. **None freezes a token sequence.**
 
 These are the concrete build items, not vague gaps:
 
-- **Quantized weights beyond a few dtypes.** `Fill::Quant(DType)` exists (in
-  `infr-testkit`, a dev-dependency of `infr-llama`) and emits blocks from
-  `synth_weight`, but `TensorSpec::ggml_type()` has a `DType -> ggml_type` arm
-  only for `Q5_0`, `Q8_0`, `Q2K`, `Q3K`, `Q4K`, `Q5K` and `Q6K`, and panics on
-  any other dtype. Real files are mixed: the V4 fixture's own backlog note
-  records the real file's dtype set as
-  `{Q2_K: 129, Q8_0: 660, F32: 492, BF16: 43, Q6_K: 1, I32: 3}`; the 43 BF16
-  tensors are the per-layer `ffn_gate_inp.weight` routers.
 - **Metadata types.** The writer emits U32, F32, Bool, Str, and arrays of
   Str/I32/F32. No U64, I64, F64, or U32-arrays. The reader is fully general, so
   this is a writer-side limit only.

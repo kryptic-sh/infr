@@ -175,11 +175,14 @@ pub enum Fill {
     /// hash-routing tests build a `ffn_gate_tid2eid` with when WHICH expert each token names is
     /// the thing under test.
     ExactIds(Vec<i32>),
-    /// A block-quantized tensor in the given dtype, its blocks from [`crate::synth_weight`]
-    /// seeded by the tensor's name, so every value is finite. For a test of what a quantized
-    /// weight changes in the kernels that READ it (int8 activations, say), not of the
-    /// dequantizers. [`TensorSpec::values`] is the host dequantization of those bytes. Each row
-    /// (`shape[0]` values) must be a whole number of blocks.
+    /// A quantized weight tensor in the given GGUF dtype, its bytes from [`crate::synth_weight`]
+    /// seeded by the tensor's name, so every value is finite. Covers every per-block format in
+    /// [`infr_core::decode_spec::WEIGHT_QUANTS`] (each row — `shape[0]` values — must be a whole
+    /// number of blocks) and [`DType::I2S`] (total element count must be a multiple of
+    /// [`infr_gguf::dequant::I2S_GROUP_ELEMS`]). Non-GGUF (`Exl3`), KV-cache-only (`Turbo2`..`4`),
+    /// and scalar (`F32`/`F16`/`Bf16`/`I32`/`U32`) dtypes panic with an explicit message. For a
+    /// test of what a quantized weight changes in the kernels that READ it (int8 activations, say),
+    /// not of the dequantizers. [`TensorSpec::values`] is the host dequantization of those bytes.
     Quant(DType),
 }
 
@@ -229,23 +232,63 @@ impl TensorSpec {
     }
 
     /// The `ggml_type` this tensor is written as — `GGML_TYPE_I32` for the integer fills,
-    /// `GGML_TYPE_F16` for [`Fill::ExactF16`], `GGML_TYPE_BF16` for [`Fill::ExactBf16`],
-    /// `GGML_TYPE_F32` for every other.
+    /// `GGML_TYPE_F16` for [`Fill::ExactF16`], `GGML_TYPE_BF16` for [`Fill::ExactBf16`], the
+    /// format's `GGML_TYPE_*` id (matching `infr_gguf`'s `ggml_type_to_dtype` 1-for-1) for
+    /// [`Fill::Quant`], and `GGML_TYPE_F32` for every other.
     pub fn ggml_type(&self) -> u32 {
         match self.fill {
             Fill::ExpertIds(_) | Fill::ExactIds(_) => 26,
             Fill::ExactF16(_) => 1,
             Fill::ExactBf16(_) => 30,
-            // ggml's `GGML_TYPE_*` numbering.
+            // ggml's `GGML_TYPE_*` numbering (matches `infr-gguf`'s `ggml_type_to_dtype` 1-for-1).
             Fill::Quant(dt) => match dt {
+                // legacy round quants
+                DType::Q4_0 => 2,
+                DType::Q4_1 => 3,
                 DType::Q5_0 => 6,
+                DType::Q5_1 => 7,
                 DType::Q8_0 => 8,
+                // k-quants
                 DType::Q2K => 10,
                 DType::Q3K => 11,
                 DType::Q4K => 12,
                 DType::Q5K => 13,
                 DType::Q6K => 14,
-                _ => panic!("{}: no GGML_TYPE number for {dt:?} here", self.name),
+                // i-quants
+                DType::Iq2Xxs => 16,
+                DType::Iq2Xs => 17,
+                DType::Iq3Xxs => 18,
+                DType::Iq1S => 19,
+                DType::Iq4Nl => 20,
+                DType::Iq3S => 21,
+                DType::Iq2S => 22,
+                DType::Iq4Xs => 23,
+                DType::Iq1M => 29,
+                // ternary and 1-bit quants
+                DType::Tq1_0 => 34,
+                DType::Tq2_0 => 35,
+                DType::I2S => 36,
+                DType::Q1_0 => 41,
+                DType::Q2_0 => 42,
+                DType::Pq2_0 => 142,
+                DType::Ptq1_0 => 143,
+                DType::Pq1_0 => 144,
+                // fp4 quants
+                DType::Mxfp4 => 39,
+                DType::Nvfp4 => 40,
+                // non-GGUF / KV-only / scalar formats
+                DType::Exl3 => panic!(
+                    "{}: DType::Exl3 is a safetensors-only trellis format with no GGUF GGML_TYPE tag",
+                    self.name
+                ),
+                DType::Turbo2 | DType::Turbo3 | DType::Turbo4 => panic!(
+                    "{}: {dt:?} is a KV-cache-only format with no GGUF GGML_TYPE tag",
+                    self.name
+                ),
+                DType::F32 | DType::F16 | DType::Bf16 | DType::I32 | DType::U32 => panic!(
+                    "{}: {dt:?} is not a quantized weight format; use Fill::Rand/Exact/ExactF16/ExactBf16/ExactIds instead of Fill::Quant",
+                    self.name
+                ),
             },
             _ => 0,
         }
@@ -255,7 +298,10 @@ impl TensorSpec {
     pub fn byte_len(&self) -> usize {
         match self.fill {
             Fill::ExactF16(_) | Fill::ExactBf16(_) => self.numel() * 2,
-            Fill::Quant(dt) => infr_gguf::nbytes(dt, self.numel()),
+            Fill::Quant(dt) => {
+                let _ = self.ggml_type();
+                infr_gguf::nbytes(dt, self.numel())
+            }
             _ => self.numel() * 4,
         }
     }
@@ -265,14 +311,26 @@ impl TensorSpec {
     /// caring which encoding each tensor landed in.
     pub fn bytes(&self) -> Vec<u8> {
         if let Fill::Quant(dt) = self.fill {
-            assert!(
-                self.shape.first().is_some_and(|&row| {
-                    row.is_multiple_of(infr_core::decode_spec::block_spec(dt).block_elems)
-                }),
-                "{}: a {dt:?} row of {:?} is not a whole number of blocks",
-                self.name,
-                self.shape
-            );
+            let _ = self.ggml_type();
+            if dt == DType::I2S {
+                let group = infr_gguf::dequant::I2S_GROUP_ELEMS;
+                assert!(
+                    self.numel().is_multiple_of(group),
+                    "{}: an I2S tensor of shape {:?} ({} elements) is not a multiple of {group}",
+                    self.name,
+                    self.shape,
+                    self.numel()
+                );
+            } else {
+                assert!(
+                    self.shape.first().is_some_and(|&row| {
+                        row.is_multiple_of(infr_core::decode_spec::block_spec(dt).block_elems)
+                    }),
+                    "{}: a {dt:?} row of {:?} is not a whole number of blocks",
+                    self.name,
+                    self.shape
+                );
+            }
             let seed = fnv1a64(self.name.as_bytes()) as u32;
             return crate::synth_weight(dt, self.numel(), seed);
         }
@@ -460,5 +518,161 @@ mod tests {
             Some(Path::new("build").join("deps").join("infr-synth"))
         );
         assert_eq!(synth_dir_beside(Path::new("/")), None);
+    }
+
+    /// Every quantized GGUF weight dtype (`WEIGHT_QUANTS` plus BitNet `I2S`) must round-trip
+    /// through `TempGguf::write` -> `infr_gguf::Gguf::open`: exact `DType`, exact `byte_len`,
+    /// byte-identical stored payload, and finite non-zero `TensorSpec::values()` matching
+    /// `dequant_oracle`. Placing `I2S` both before another tensor and at the tail also pins its
+    /// 32-byte stored tail padding against `Gguf::open`'s layout check.
+    #[test]
+    fn fill_quant_round_trips_every_weight_quant_and_i2s_through_gguf_open() {
+        use infr_core::decode_spec::WEIGHT_QUANTS;
+        use infr_core::WeightSource;
+
+        let mut specs: Vec<TensorSpec> = Vec::with_capacity(WEIGHT_QUANTS.len() + 2);
+        // Leading I2S tensor (followed by more tensors, exercising offset advancement).
+        specs.push(TensorSpec::new(
+            "w.i2s.head",
+            vec![256, 2],
+            Fill::Quant(DType::I2S),
+        ));
+        for (idx, &dt) in WEIGHT_QUANTS.iter().enumerate() {
+            specs.push(TensorSpec::new(
+                format!("w.{idx}.{dt:?}"),
+                vec![256, 2],
+                Fill::Quant(dt),
+            ));
+        }
+        // Trailing I2S tensor (last in the file, exercising EOF / stored-size check).
+        specs.push(TensorSpec::new(
+            "w.i2s.tail",
+            vec![256, 2],
+            Fill::Quant(DType::I2S),
+        ));
+
+        let model = SyntheticModel {
+            meta: Vec::new(),
+            tensors: specs.clone(),
+        };
+        let tmp = TempGguf::write("all-quants", &model);
+        let gguf = infr_gguf::Gguf::open(tmp.path())
+            .expect("Gguf::open must accept every WEIGHT_QUANTS dtype and I2S");
+
+        assert_eq!(gguf.tensors().len(), specs.len());
+        for (spec, info) in specs.iter().zip(gguf.tensors()) {
+            let Fill::Quant(dt) = spec.fill else {
+                unreachable!();
+            };
+            assert_eq!(info.name, spec.name);
+            assert_eq!(
+                info.dtype, dt,
+                "{}: Gguf::open decoded wrong DType",
+                spec.name
+            );
+            assert_eq!(info.shape, spec.shape, "{}: shape mismatch", spec.name);
+            assert_eq!(
+                info.nbytes,
+                spec.byte_len(),
+                "{}: stored nbytes disagrees with TensorSpec::byte_len()",
+                spec.name
+            );
+
+            let raw = gguf
+                .tensor_bytes(&spec.name)
+                .unwrap_or_else(|e| panic!("{}: tensor_bytes failed: {e}", spec.name));
+            assert_eq!(raw.len(), spec.byte_len(), "{}: raw slice len", spec.name);
+            assert_eq!(
+                raw,
+                spec.bytes().as_slice(),
+                "{}: raw bytes mismatch",
+                spec.name
+            );
+
+            let decoded = crate::dequant_oracle(dt, raw);
+            assert_eq!(decoded.len(), spec.numel(), "{}: decoded numel", spec.name);
+            assert!(
+                decoded.iter().all(|v| v.is_finite()),
+                "{}: dequant_oracle produced a non-finite value",
+                spec.name
+            );
+            assert!(
+                decoded.iter().any(|&v| v != 0.0),
+                "{}: dequant_oracle produced all zeros",
+                spec.name
+            );
+            assert_eq!(
+                spec.values(),
+                decoded,
+                "{}: TensorSpec::values() disagrees with dequant_oracle",
+                spec.name
+            );
+        }
+    }
+
+    /// Non-GGUF (`Exl3`), KV-cache-only (`Turbo2`..`4`), and scalar (`F32`/`F16`/`Bf16`/`I32`/`U32`)
+    /// dtypes have no `Fill::Quant` encoding and must panic explicitly rather than silently emit a
+    /// bogus tag or unvalidated bytes.
+    #[test]
+    fn fill_quant_rejects_non_gguf_kv_only_and_scalar_dtypes() {
+        use infr_core::decode_spec::{KV_ONLY_QUANTS, WEIGHT_QUANTS};
+
+        let non_gguf = [
+            (DType::Exl3, "safetensors-only"),
+            (DType::Turbo2, "KV-cache-only"),
+            (DType::Turbo3, "KV-cache-only"),
+            (DType::Turbo4, "KV-cache-only"),
+            (DType::F32, "not a quantized"),
+            (DType::F16, "not a quantized"),
+            (DType::Bf16, "not a quantized"),
+            (DType::I32, "not a quantized"),
+            (DType::U32, "not a quantized"),
+        ];
+
+        // Pin that KV_ONLY_QUANTS is covered and disjoint from WEIGHT_QUANTS.
+        for &dt in KV_ONLY_QUANTS {
+            assert!(
+                non_gguf.iter().any(|&(d, _)| d == dt),
+                "{dt:?} from KV_ONLY_QUANTS missing from rejection table"
+            );
+            assert!(!WEIGHT_QUANTS.contains(&dt));
+        }
+
+        for (dt, expected_substr) in non_gguf {
+            let spec = TensorSpec::new(format!("bad.{dt:?}"), vec![256], Fill::Quant(dt));
+            for (method, res) in [
+                (
+                    "ggml_type",
+                    std::panic::catch_unwind(|| {
+                        let _ = spec.ggml_type();
+                    }),
+                ),
+                (
+                    "byte_len",
+                    std::panic::catch_unwind(|| {
+                        let _ = spec.byte_len();
+                    }),
+                ),
+                (
+                    "bytes",
+                    std::panic::catch_unwind(|| {
+                        let _ = spec.bytes();
+                    }),
+                ),
+            ] {
+                let err = res.expect_err(&format!(
+                    "{dt:?}: {method}() must panic for non-quant / non-GGUF Fill::Quant"
+                ));
+                let msg = err
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| err.downcast_ref::<&str>().copied())
+                    .unwrap_or("");
+                assert!(
+                    msg.contains(expected_substr),
+                    "{dt:?}: {method}() panic message {msg:?} did not contain {expected_substr:?}"
+                );
+            }
+        }
     }
 }

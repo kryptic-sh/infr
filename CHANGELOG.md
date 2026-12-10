@@ -421,6 +421,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`infr_testkit::gguf::Fill::Quant` now supports every GGUF quantized weight
+  format** (all 28 `WEIGHT_QUANTS` plus BitNet `DType::I2S`, matching
+  `infr_gguf`'s `ggml_type_to_dtype` 1-for-1 instead of only seven dtypes), and
+  `infr_testkit::synth_weight` synthesizes valid `I2S` tensors (packed ternary
+  codes plus trailing per-tensor `f32` scale). Non-GGUF (`Exl3`), KV-cache-only
+  (`Turbo2`..`4`), and scalar (`F32`/`F16`/`Bf16`/`I32`/`U32`) dtypes panic
+  explicitly on `Fill::Quant`.
+
 - **`repeat_penalty` is now seeded from the prompt and windowed to
   `repeat_last_n`, while `presence_penalty` and `frequency_penalty` keep OpenAI
   generated-token semantics.** Before decoding starts, the seam runner now seeds

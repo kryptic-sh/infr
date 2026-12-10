@@ -17766,14 +17766,18 @@ when the checked-in table was written (not re-checked): the `qwen3moe`,
 `qwen35moe`, `llama4` and `diffusion-gemma` tests all need a fixture file that
 is absent on a bare runner, so they skip and report green; `bitnet-b1.58` had no
 test at any tier; `qwen2` had one `#[ignore]`d GPU test. Model-level quant
-coverage of the dtypes outside the seven `Fill::Quant` maps (item 1) was not
+coverage of the dtypes beyond the seven `Fill::Quant` originally mapped was not
 re-counted; the old "13 of 24 never run through a model load" figure is dropped.
 
-The order the plan set, still unbuilt:
+The order the plan set:
 
-1. **Widen `TensorSpec::ggml_type()`'s `Fill::Quant` arm.** It maps only `Q5_0`,
-   `Q8_0`, `Q2K`, `Q3K`, `Q4K`, `Q5K` and `Q6K` (`infr-testkit/src/gguf.rs`) and
-   panics on the rest, so the remaining quants cannot be put in a fixture.
+1. **Done (2026-12-10): Widen `TensorSpec::ggml_type()`'s `Fill::Quant` arm.**
+   `infr-testkit/src/gguf.rs` now maps all 28 `WEIGHT_QUANTS` plus BitNet `I2S`
+   1-for-1 with `infr-gguf`'s `ggml_type_to_dtype` (with `synth_weight` also
+   producing valid `I2S` packed ternary bytes + trailing f32 scale), and panics
+   explicitly for non-GGUF `Exl3`, `KV_ONLY_QUANTS` (`Turbo2`..`4`), and scalar
+   dtypes (`F32`/`F16`/`Bf16`/`I32`/`U32`), pinned by a round-trip test through
+   `TempGguf::write` -> `Gguf::open` -> `dequant_oracle`. Still unbuilt below:
 2. **Land B52's shape validation first**, so "consumes every tensor" means what
    it says.
 3. **Decide the decode path:** extend the harness to the decode loop, sampling,

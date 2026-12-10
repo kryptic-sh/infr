@@ -93,6 +93,20 @@ command = "infr --config <empty file> bench --dev Vulkan0 unsloth/Qwen3-8B-GGUF:
 evidence = "pp32000 1495.4/1487.3/1486.5 -> 1546.9/1543.0/1542.6 t/s (+3.7%) and pp8@d32000 116.8/116.3/116.1 -> 123.7/122.5/122.9 (+5.7%); output bit-identical on five shapes (2/4/8 splits, 33k keys, masked-V) by attn_flash_warp_bm32_matches_bm64_bitwise, and the shared figure falls 62,208 -> 37,632 B at 64 rows. Discrete RDNA3 under RADV only: the tile's LDS and occupancy are what was measured"
 
 [[row]]
+id = "radv-rdna3-exl3-fuse-had"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
+verified = "maintainer"
+params = { "exl3_mmv.fuse_had" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa 26.3.1-arch1.3 RADV (MESA_RADV)"
+date = "2026-12-10"
+command = "infr bench <Qwen3-0.6B-exl3 3.0bpw> --dev Vulkan0 -p 0 -n 128 [-d 4096|-d 16384] -r 3 --ctx 20480 --json --set kernels.vulkan.tune.exl3_mmv.fuse_had=false|true (plus -p 512 -n 0 sanity check), two ABBA blocks (4 runs/arm/cell) under gatr perf (1-min load 0.51 start, 0.44 end)"
+evidence = "means [min-max] false -> true (raw t/s): tg128 124.14 [123.99-124.23] -> 131.71 [131.69-131.75] (1.061x, +6.1%); tg128@d4096 117.14 [116.97-117.25] -> 123.83 [123.74-123.96] (1.057x, +5.7%); tg128@d16384 98.72 [98.55-98.87] -> 103.30 [103.21-103.40] (1.046x, +4.6%); pp512 8637.85 [8586.99-8699.95] -> 8643.45 [8619.37-8684.88] (1.001x, unchanged). Same sweep on Raphael iGPU (Vulkan1, RADV, 2 CUs) lost: tg128 8.66 [8.66-8.67] -> 7.62 [7.61-7.62] (0.879x), tg128@d4096 7.85 [7.85-7.86] -> 6.97 [6.97-6.97] (0.888x); Xe1 ANV (0.931-0.941x) and MX550 (0.958x) also lost, so default stays false and this row enables discrete RDNA3 under RADV only. Output is bit-identical to the four-dispatch sequence (the_rotated_gemv_is_the_four_dispatches_bit_for_bit, exl3_mmv_fuse_had_routes_and_matches_bit_for_bit) and passes gpu_seam_tolerance_exl3_qwen3 on Vulkan0"
+
+[[row]]
 id = "amd-proprietary-rdna3-flash-row-own"
 match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY", integrated = false }
 verified = "maintainer"

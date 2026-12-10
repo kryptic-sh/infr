@@ -391,12 +391,16 @@ act_recycle_mb = 64
 # survive on an RX 7900 XTX).
 # "exl3.prefill_coopmat" = false
 # EXL3 trellis kernels (plan 31 S7d): 16x16 tiles per exl3_dequant workgroup
-# (2, 4 or 8), 16-column strips per exl3_mmv workgroup (1, 2 or 4), and the most
-# k ranges exl3_mmv splits the input into (1..=16, 1 = one plane, no summing).
-# Defaults: 4, 2, 4.
+# (2, 4 or 8), 16-column strips per exl3_mmv workgroup (1, 2 or 4), the most
+# k ranges exl3_mmv splits the input into (1..=16, 1 = one plane, no summing),
+# and whether one-row projections fold the forward/inverse Hadamard rotations
+# into exl3_mmv_had_w* and exl3_reduce_had (default false; enabled by built-in
+# row radv-rdna3-exl3-fuse-had on discrete RDNA3 under RADV).
+# Defaults: 4, 2, 4, false.
 # "exl3_dequant.tiles" = 4
 # "exl3_mmv.warps" = 2
 # "exl3_mmv.split_k" = 4
+# "exl3_mmv.fuse_had" = false
 # Batched MoE expert MMQ tile selection (`BM=32` avg-rows cutoff, `BM=64` BN=128
 # max-K cutoff, and `BM=32` BN=128 eligibility).
 # "moe_mmq.bm32_max_avg_rows" = 24

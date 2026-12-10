@@ -26,18 +26,19 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
-### B-HANDOFF — where the work stands, for the next session or model (2026-12-09)
+### B-HANDOFF — where the work stands, for the next session or model (2026-12-10)
 
 Read this first when picking up the project. Replace it, don't append to it,
 whenever the state below changes.
 
 **Order of work, agreed with the owner:**
 
-1. Put the EXL3 decode fold (`9a96868c`) behind a tuning switch
-   (`B-EXL3-NATIVE-SPEED`, "Decision for the owner"). `AGENTS.md` decides it:
-   keep a correct kernel, off where it loses. It measured 4 to 7% slower decode
-   on the Xe1 and the MX550. Measure the RX 7900 XTX and the Raphael iGPU here,
-   then set the default and the per-device rows from those numbers.
+1. ~~Put the EXL3 decode fold (`9a96868c`) behind a tuning switch
+   (`B-EXL3-NATIVE-SPEED`).~~ **Done** (2026-12-10): added `exl3_mmv.fuse_had`
+   (default `false`, safe on Xe1 ANV, MX550, and Raphael iGPU RADV which all
+   lose 4 to 12% decode) and built-in row `radv-rdna3-exl3-fuse-had` (`true` on
+   discrete RDNA3 under RADV, where RX 7900 XTX wins +4.6 to +6.1% across d0,
+   d4096, and d16384). See `B-EXL3-NATIVE-SPEED` for the raw `t/s` tables.
 2. Cut v0.6.0. Below 1.0, the `Breaking` entries under `[Unreleased]` make it a
    minor bump. Wait for a green `main` first. Start nothing new before the cut.
 3. Right after the release, take `B-DEEP-DECODE-DIVERGES` first. It is the most
@@ -378,28 +379,29 @@ row. What to build, in the order the evidence points:
   because each has its own `suh` and `svh`; their forward rotations read the
   same input, so one input rotation per distinct `suh` is still needed, but the
   trellis GEMVs of a group can be one dispatch over a concatenated output.
-- **Cut the dispatches per linear (part done).** The one-row projection is two
-  dispatches now: the forward `Hadamard` is folded into `exl3_mmv`'s activation
-  read (`exl3_mmv_had_w*`) and the `splitk_reduce` and inverse `Hadamard` are
-  one kernel (`exl3_reduce_had`), bit for bit the four it replaced
-  (`the_rotated_gemv_is_the_four_dispatches_bit_for_bit`). The `splitk_reduce`
-  pass was already skipped at `exl3_mmv.split_k` 1 and the fused reduce is the
-  inverse rotation alone there, so that skip is moot on the fused path. What is
-  left: the gate/up and q/k/v fusion, in the item above.
-- **Dispatch count, an estimate from the graph shape, not a measurement.** Each
-  projection is `exl3_mmv_had` and `exl3_reduce_had`: two dispatches. A dense
-  layer has seven projections, q, k, v, o, gate, up, down; counted as the runner
-  emits them, 5 to 7 GEMVs (gate and up fuse into one with `combined_gu`, q, k
-  and v into one or stay three), so up to 7 x 2 = 14 native dispatches against 5
-  to 7 dense per layer, before the norms, RoPE, attention and the activation
-  that both paths share (up to 28 with four per projection, which the default
-  `exl3_mmv.split_k` of 4 gave). On the Xe1 the native decode was 3 to 5 percent
-  faster than dense before the fold (17.19 and 17.05 against 16.32 and 16.53
-  `t/s`), the device being bandwidth-bound; a device with cheap bandwidth and
-  costly dispatches shows the count, and the RX 7900 XTX is such a device:
-  native decode there was 0.52x dense shallow and 0.63x at d16384 (the table
-  under (c)). **Pending:** the RX 7900 XTX measurement after the fold, and the
-  RX 9060 XT one.
+- **Cut the dispatches per linear (part done).** When `exl3_mmv.fuse_had` is on,
+  the one-row projection is two dispatches: the forward `Hadamard` is folded
+  into `exl3_mmv`'s activation read (`exl3_mmv_had_w*`) and the `splitk_reduce`
+  and inverse `Hadamard` are one kernel (`exl3_reduce_had`), bit for bit the
+  four it replaced (`the_rotated_gemv_is_the_four_dispatches_bit_for_bit`). The
+  `splitk_reduce` pass was already skipped at `exl3_mmv.split_k` 1 and the fused
+  reduce is the inverse rotation alone there, so that skip is moot on the fused
+  path. What is left: the gate/up and q/k/v fusion, in the item above.
+- **Dispatch count, an estimate from the graph shape, not a measurement.** When
+  `exl3_mmv.fuse_had` is on, each projection is `exl3_mmv_had` and
+  `exl3_reduce_had`: two dispatches (four when off at the default
+  `exl3_mmv.split_k` of 4). A dense layer has seven projections, q, k, v, o,
+  gate, up, down; counted as the runner emits them, 5 to 7 GEMVs (gate and up
+  fuse into one with `combined_gu`, q, k and v into one or stay three), so up to
+  7 x 2 = 14 native dispatches when fused (up to 28 when unfused) against 5 to 7
+  dense per layer, before the norms, RoPE, attention and the activation that
+  both paths share. On the Xe1 the native decode was 3 to 5 percent faster than
+  dense before the fold (17.19 and 17.05 against 16.32 and 16.53 `t/s`), the
+  device being bandwidth-bound; a device with cheap bandwidth and costly
+  dispatches shows the count, and the RX 7900 XTX is such a device: native
+  decode there was 0.52x dense shallow and 0.63x at d16384 (the table under
+  (c)). The RX 7900 XTX and Raphael iGPU fold measurements landed below
+  (2026-12-10); **Pending:** the RX 9060 XT measurement.
 - **Open from the rotation fold.** Each `exl3_mmv_had` workgroup rotates the
   128-blocks of its k range itself, so every workgroup of a split repeats the
   same rotation (the price of no extra dispatch and no intermediate write); a
@@ -407,14 +409,14 @@ row. What to build, in the order the evidence points:
   and reads only its own tiles, so any `exl3_mmv.split_k` stays bit-identical.
   The blocks per shared-memory pass (`EXL3_HAD_CHUNK` in `exl3_mmv.comp`) is a
   fixed constant, not tuned.
-- **The fold loses on the two devices measured; it needs a switch (action
-  item).** Measured with `gatr perf`, three builds interleaved (before, fix,
-  fold, fold, fix, before) over two blocks, `-r 2` each, so four runs per arm
-  per cell; 1-minute load 0.97 at the start, 0.20 at the end. Before is
-  `17cf6224` (ahead of the faster Hadamard), fix is `47f6a28d` (the faster
-  Hadamard and the wide-block fix), fold is `9a96868c` (plus the decode fold).
-  Models: Qwen3-0.6B EXL3 3.0 bpw and Ternary-Bonsai-2-2B PQ2_0 (prism-ml).
-  Means, with [min to max], `t/s`:
+- **The fold loses on slow/bandwidth-bound GPUs and wins on RX 7900 XTX; gated
+  behind `exl3_mmv.fuse_had` (done 2026-12-10).** First measured on office-infr
+  with `gatr perf`, three builds interleaved (before, fix, fold, fold, fix,
+  before) over two blocks, `-r 2` each, so four runs per arm per cell; 1-minute
+  load 0.97 at the start, 0.20 at the end. Before is `17cf6224` (ahead of the
+  faster Hadamard), fix is `47f6a28d` (the faster Hadamard and the wide-block
+  fix), fold is `9a96868c` (plus the decode fold). Models: Qwen3-0.6B EXL3 3.0
+  bpw and Ternary-Bonsai-2-2B PQ2_0 (prism-ml). Means, with [min to max], `t/s`:
 
   | Device                                | Cell                 | before                 | fix                    | fold                   | ratio             |
   | ------------------------------------- | -------------------- | ---------------------- | ---------------------- | ---------------------- | ----------------- |
@@ -425,6 +427,22 @@ row. What to build, in the order the evidence points:
   | MX550 (Vulkan1, NVIDIA 620.85.02)     | EXL3 pp512           | 777.07 [774.26-782.11] | 831.76 [827.76-835.81] | 831.21 [829.57-833.22] | fix/before 1.070  |
   | MX550                                 | EXL3 tg128           | 48.75 [48.54-49.00]    | 48.55 [48.40-48.73]    | 46.50 [46.40-46.67]    | fold/fix 0.958    |
   | MX550                                 | Bonsai-2 PQ2_0 tg128 | 7.11 [7.11-7.12]       | 7.11 [7.11-7.12]       | 7.11 [7.11-7.11]       | 1.000             |
+
+  Then measured on RX 7900 XTX (`Vulkan0`, Mesa 26.3.1-arch1.3 RADV, 96 CUs) and
+  Raphael iGPU (`Vulkan1`, Mesa 26.3.1-arch1.3 RADV, 2 CUs) with the new switch
+  `--set kernels.vulkan.tune.exl3_mmv.fuse_had=false|true`, `Qwen3-0.6B-exl3`
+  (3.0 bpw), two ABBA blocks (`false, true, true, false` x 2 = 4 runs per arm
+  per cell), `-r 3` each, under `gatr perf` (1-minute load 0.51 start, 0.31
+  end). Means, with [min to max], `t/s`:
+
+  | Device                                     | Cell              | `fuse_had=false`          | `fuse_had=true`           | `true/false` |
+  | ------------------------------------------ | ----------------- | ------------------------- | ------------------------- | ------------ |
+  | RX 7900 XTX (`Vulkan0`, Mesa 26.3.1 RADV)  | EXL3 tg128        | 124.14 [123.99-124.23]    | 131.71 [131.69-131.75]    | 1.061        |
+  | RX 7900 XTX                                | EXL3 tg128@d4096  | 117.14 [116.97-117.25]    | 123.83 [123.74-123.96]    | 1.057        |
+  | RX 7900 XTX                                | EXL3 tg128@d16384 | 98.72 [98.55-98.87]       | 103.30 [103.21-103.40]    | 1.046        |
+  | RX 7900 XTX                                | EXL3 pp512        | 8637.85 [8586.99-8699.95] | 8643.45 [8619.37-8684.88] | 1.001        |
+  | Raphael iGPU (`Vulkan1`, Mesa 26.3.1 RADV) | EXL3 tg128        | 8.66 [8.66-8.67]          | 7.62 [7.61-7.62]          | 0.879        |
+  | Raphael iGPU                               | EXL3 tg128@d4096  | 7.85 [7.85-7.86]          | 6.97 [6.97-6.97]          | 0.888        |
 
   The Xe1's Bonsai-2 ranges overlap and span about 1 `t/s`, so it shows nothing.
   The faster Hadamard's first version (`3c7658c2`) had cost Bonsai-2 decode
@@ -438,24 +456,16 @@ row. What to build, in the order the evidence points:
   compare only within one run. The MX550's EXL3 tg128 at d2048 failed in every
   arm; the cause is not diagnosed.
 
-  **Decision for the owner (asked on 2026-12-09).** The fold is on by default on
-  main, though AGENTS.md puts a correct kernel that does not win ("keep a
-  correct kernel ... lands behind its tuning parameter, off by default where it
-  does not win") behind a parameter, off where it loses. No code can be written
-  under the current stop, so whether to add the switch now (off on the Xe1 and
-  MX550) or to revert the fold is the owner's call. The switch design: a tuning
-  switch (for example `exl3_mmv.fuse_had`, read by `fold_of` in
-  `adapter/exl3_linear.rs`), off on the Xe1 and the MX550, where it was measured
-  to lose, and on where a dispatch-bound device (the RX 7900 XTX) measures a
-  win; it goes through `tuning/` (`families.rs`, `table.toml`, the snapshots,
-  `docs/config.md`, `docs/kernel-tuning.md`, `infr.example.toml`). Until then
-  main carries a measured 4 to 7 percent native EXL3 decode loss on those two
-  devices. The loss is likely the repeated rotation (not isolated: no arm varies
-  `exl3_mmv.split_k`, and a `split_k` 1 arm, would separate it), so a switch is
-  not the only cure: a separate rotation dispatch kept for `exl3_mmv.split_k`
-  above 1 with the inverse still folded, or fewer, larger workgroups per split,
-  are the alternatives to measure. Unmeasured: the RX 7900 XTX and the RX 9060
-  XT.
+  **Resolution (2026-12-10).** Added tuning parameter `exl3_mmv.fuse_had`
+  (checked by `exl3_linear::fold_of`), default `false` so integrated and
+  entry-discrete GPUs (Xe1 ANV, MX550, Raphael iGPU) keep the faster
+  four-dispatch path, and added built-in row `radv-rdna3-exl3-fuse-had` setting
+  `true` for discrete RDNA3 under RADV (`RX 7900 XTX`: +4.6 to +6.1% across all
+  depths). Follow-up alternatives to investigate later (not blocking): keeping a
+  separate forward rotation dispatch when `exl3_mmv.split_k > 1` while folding
+  only the inverse (`exl3_reduce_had`), or tuning `exl3_mmv.split_k` /
+  `exl3_mmv.warps` per device. Unmeasured: RX 9060 XT (RDNA4), Windows drivers,
+  Intel Arc, newer NVIDIA.
 
 - **Multi-row decode** (speculative verify, two to eight rows) dequantizes the
   whole weight per linear; a row-batched trellis GEMV (a new kernel) would serve

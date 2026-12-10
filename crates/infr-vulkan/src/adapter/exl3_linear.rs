@@ -64,12 +64,16 @@ pub(super) enum Fold {
 /// The width of the block the fused kernels rotate (`infr_gguf::exl3::HADAMARD_BLOCK`).
 const ROTATION_BLOCK: u32 = infr_gguf::exl3::HADAMARD_BLOCK as u32;
 
-/// Whether the op at `op_idx` is part of a decode projection the fused kernels take: a trellis
-/// `Linear` of one row (`m == 1`) between its rotations, each of one row and one 128-wide block
-/// that passes the host geometry check, and the rotated tensors `x_hat` and `y_hat` internal and
-/// read by nothing else, since the fused kernels write neither. A triple that fails any of these
-/// is left to the op-by-op path, which keeps every tensor it always did.
-pub(super) fn fold_of(graph: &Graph, op_idx: usize) -> Option<Fold> {
+/// Whether the op at `op_idx` is part of a decode projection the fused kernels take: `fuse_had`
+/// (`exl3_mmv.fuse_had`) is on, a trellis `Linear` of one row (`m == 1`) sits between its
+/// rotations, each of one row and one 128-wide block that passes the host geometry check, and the
+/// rotated tensors `x_hat` and `y_hat` are internal and read by nothing else, since the fused
+/// kernels write neither. A triple that fails any of these (or when `fuse_had` is false) is left
+/// to the op-by-op path, which keeps every tensor it always did.
+pub(super) fn fold_of(graph: &Graph, op_idx: usize, fuse_had: bool) -> Option<Fold> {
+    if !fuse_had {
+        return None;
+    }
     match graph.ops.get(op_idx)? {
         Op::Linear { .. } => rotated_gemv(graph, op_idx).map(Fold::Linear),
         Op::Hadamard { inverse: false, .. } => rotated_gemv(graph, op_idx + 1).map(|_| Fold::Skip),
@@ -372,6 +376,31 @@ mod tests {
                 .to_string();
             assert!(why.contains("outside its rotations"), "wrap {wrap}: {why}");
             assert!(check_rotated(&build(wrap, infr_core::DType::F16)).is_ok());
+        }
+    }
+
+    /// `fold_of` folds a plain one-row rotated EXL3 projection when `fuse_had` is true and leaves
+    /// all three ops untouched when `fuse_had` is false.
+    #[test]
+    fn fold_of_respects_fuse_had() {
+        let mut g = Graph::new();
+        let (x, y) = (g.input(f32d(128)), g.output(f32d(128)));
+        let (xr, yr) = (g.internal(f32d(128)), g.internal(f32d(128)));
+        let (suh, svh) = (g.weight(f32d(128)), g.weight(f32d(128)));
+        let w = g.weight(TensorDesc::new(vec![128 * 128], infr_core::DType::Exl3));
+        hadamard(&mut g, x, suh, xr, false);
+        linear(&mut g, xr, w, yr);
+        hadamard(&mut g, yr, svh, y, true);
+
+        assert!(matches!(fold_of(&g, 0, true), Some(Fold::Skip)));
+        assert!(matches!(
+            fold_of(&g, 1, true),
+            Some(Fold::Linear(r)) if r.x == x && r.suh == suh && r.svh == svh && r.dst == y
+        ));
+        assert!(matches!(fold_of(&g, 2, true), Some(Fold::Skip)));
+
+        for op_idx in 0..3 {
+            assert!(fold_of(&g, op_idx, false).is_none(), "op {op_idx}");
         }
     }
 }

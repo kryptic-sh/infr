@@ -209,6 +209,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   device that has one. Off takes `native_gemm_fma_f16` on f32 activations; on
   keeps the coopmat GEMM. No other model's GEMM choice is read from it.
 
+- **`exl3_mmv.fuse_had` tuning key**
+  (`--set kernels.vulkan.tune.exl3_mmv.fuse_had=V`,
+  `INFR_TUNE=exl3_mmv.fuse_had=V`, default `false`; built-in row
+  `radv-rdna3-exl3-fuse-had` sets `true` for discrete RDNA3 under Mesa RADV):
+  whether a one-row native EXL3 projection folds its forward and inverse
+  Hadamard rotations into `exl3_mmv_had_w*` and `exl3_reduce_had` (two
+  dispatches, bit-identical) or runs `hadamard`, `exl3_mmv_w*`, `splitk_reduce`
+  (while `exl3_mmv.split_k > 1`) and `hadamard` separately. Defaulting to
+  `false` avoids the 4 to 12% decode regression measured on Intel Xe1 ANV,
+  NVIDIA MX550 and AMD Raphael iGPU RADV while keeping the +4.6 to +6.1% win on
+  RX 7900 XTX RADV. Every tuning hash and snapshot updates with the new key.
+
 - **`infr_vulkan::bench::run`**, a runner that keeps a GPU bench's submits under
   the time budget a forward runs under. It probes the op's GPU time and cuts
   segments by the largest per-op segment average measured so far (the probe's,
@@ -449,29 +461,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unchanged on the Xe1 and the MX550, and Bonsai 2 decode is unchanged on the
   MX550.
 
-- **Native EXL3 decode takes two dispatches per projection, not four (slower on
-  the Xe1 and the MX550).** A one-row trellis `Linear` between its rotations
-  used to run `hadamard`, `exl3_mmv`, `splitk_reduce` (while `exl3_mmv.split_k`
-  is above 1) and `hadamard`. The forward rotation is now applied inside the
-  GEMV's activation read (the new `exl3_mmv_had_w{1,2,4}` builds, which rotate
-  in shared memory the 128-blocks each k range reads) and the reduce and the
-  inverse rotation are one kernel (the new `exl3_reduce_had`), so the projection
-  is those two dispatches whatever `exl3_mmv.split_k` is. The output is bit for
-  bit what the four dispatches wrote: the butterfly is the one `Op::Hadamard`
-  fixes (`hadamard.glsl`, now shared with `hadamard.comp`) and the planes are
-  summed in `splitk_reduce`'s order. The adapter fuses a triple only when
-  nothing else reads the rotated tensors and keeps the four dispatches
-  otherwise; prefill is unchanged. There is no new setting: `exl3_mmv.warps`
-  also picks the `exl3_mmv_had_w*` build, and `exl3_mmv.split_k` sets the planes
-  `exl3_reduce_had` sums. **On the two devices measured, the Intel Xe1 and the
-  MX550, native EXL3 decode is slower with it, not faster:** tg128 is 0.93 times
-  what it was on the Xe1 (0.94 times at a depth of 4096) and 0.96 times on the
-  MX550. Both are bandwidth-bound, and the likely cause is that every split-K
-  workgroup repeats its block rotations, which probably costs more there than
-  the two dispatches it saves (not isolated: no run varies `exl3_mmv.split_k`).
-  It is aimed at dispatch-bound devices such as the RX 7900 XTX, where it is not
-  yet measured; whether to add a switch that turns it off where it loses, or to
-  revert it, is an open decision in `B-EXL3-NATIVE-SPEED`.
+- **Native EXL3 decode can fold its rotations into two dispatches per projection
+  instead of four (`exl3_mmv.fuse_had`, default `false`, enabled on discrete
+  RDNA3 under RADV).** A one-row trellis `Linear` between its rotations runs
+  `hadamard`, `exl3_mmv`, `splitk_reduce` (while `exl3_mmv.split_k` is above 1)
+  and `hadamard` by default. With `exl3_mmv.fuse_had` enabled (and when nothing
+  else reads the rotated tensors), the forward rotation is applied inside the
+  GEMV's activation read (`exl3_mmv_had_w{1,2,4}`, which rotates in shared
+  memory the 128-blocks each k range reads) and the reduce and inverse rotation
+  are one kernel (`exl3_reduce_had`), so the projection is two dispatches
+  whatever `exl3_mmv.split_k` is; prefill is unchanged. The output is bit for
+  bit what the four dispatches write: the butterfly is the one `Op::Hadamard`
+  fixes (`hadamard.glsl`, shared with `hadamard.comp`) and the planes are summed
+  in `splitk_reduce`'s order. `exl3_mmv.warps` selects the `exl3_mmv_had_w*` or
+  `exl3_mmv_w*` build, and `exl3_mmv.split_k` sets the planes `exl3_reduce_had`
+  or `splitk_reduce` sums. On dispatch-bound discrete RDNA3 (`RX 7900 XTX`, Mesa
+  26.3.1 RADV), the fold wins +4.6 to +6.1% across depths (`d0`, `d4096`,
+  `d16384`), enabled by `radv-rdna3-exl3-fuse-had`. On bandwidth-bound
+  integrated and entry-discrete GPUs it loses decode (Intel Xe1 ANV `0.931x` at
+  `tg128` / `0.941x` at `d4096`, NVIDIA MX550 `0.958x`, AMD Raphael iGPU RADV
+  `0.879x` at `tg128` / `0.888x` at `d4096`), likely because each split-K
+  workgroup repeats its block rotations, so `exl3_mmv.fuse_had` defaults to
+  `false`.
 
 - **CPU attention reads an f16 or f32 KV cache in place.** `Op::Attention` used
   to widen the whole valid prefix of an f16 K and V cache to fresh f32 buffers

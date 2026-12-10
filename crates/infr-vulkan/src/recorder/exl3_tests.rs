@@ -1063,11 +1063,11 @@ mod tests {
         (g, ids, y)
     }
 
-    /// Through the adapter, at the default tuning: a one-row projection graph runs the fused
-    /// kernels and no `hadamard`, and every change to the graph that `fold_of` refuses (a later
-    /// read of `x_hat` or of `y_hat`, either not internal, the forward input being the Linear's
-    /// output, two rows, a block that is not 128) takes the four-dispatch kernels instead, with
-    /// the same bits wherever the graph computes the same product.
+    /// Through the adapter, with `exl3_mmv.fuse_had=true`: a one-row projection graph runs the
+    /// fused kernels and no `hadamard`, and every change to the graph that `fold_of` refuses (a
+    /// later read of `x_hat` or of `y_hat`, either not internal, the forward input being the
+    /// Linear's output, two rows, a block that is not 128) takes the four-dispatch kernels
+    /// instead, with the same bits wherever the graph computes the same product.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn the_adapter_fuses_a_decode_projection_unless_fold_of_refuses_it() {
@@ -1082,7 +1082,17 @@ mod tests {
             let suh = f32s(&mut rng, in_f, 1.0);
             let svh = f32s(&mut rng, out_f, 1.0 / 128.0);
             let run = |shape: Shape| {
-                let be = backend();
+                let mut cfg = crate::test_config();
+                cfg.kernels
+                    .vulkan
+                    .tune
+                    .entries
+                    .push(infr_core::config::TuneEntry {
+                        key: "exl3_mmv.fuse_had".into(),
+                        value: "true".into(),
+                        level: infr_core::config::TuneLevel::Cli,
+                    });
+                let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
                 let (g, ids, y) = rotated_graph(in_f, out_f, shape);
                 let rows = if shape == Shape::TwoRows { 2 } else { 1 };
                 let mut bound = vec![
@@ -1157,6 +1167,85 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Through the adapter, `exl3_mmv.fuse_had` switches a plain one-row EXL3 projection between
+    /// the two-dispatch fused path (`exl3_mmv_had_w*`, `exl3_reduce_had`) and the unfused path
+    /// (`hadamard_s128`, `exl3_mmv_w*`, optional `splitk_reduce`, `hadamard_s128`), and both
+    /// routes produce bit-identical output on the same input.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn exl3_mmv_fuse_had_routes_and_matches_bit_for_bit() {
+        let mut rng = Rng(0xD00D_F00D_1234_5678);
+        let (in_f, out_f) = (1024u32, 1024u32);
+        let trellis = words_to_bytes(&random_trellis(&mut rng, (in_f * out_f) as usize / 256, 3));
+        let f32s = |rng: &mut Rng, n: u32, scale: f32| {
+            infr_testkit::f32_bytes(&(0..n).map(|_| rng.unit() * scale).collect::<Vec<_>>())
+        };
+        let x = f32s(&mut rng, in_f, 1.0);
+        let suh = f32s(&mut rng, in_f, 1.0);
+        let svh = f32s(&mut rng, out_f, 1.0 / 128.0);
+        let run = |fuse_had: bool, split_k: usize| {
+            let mut cfg = crate::test_config();
+            cfg.kernels
+                .vulkan
+                .tune
+                .entries
+                .push(infr_core::config::TuneEntry {
+                    key: "exl3_mmv.fuse_had".into(),
+                    value: fuse_had.to_string(),
+                    level: infr_core::config::TuneLevel::Cli,
+                });
+            cfg.kernels
+                .vulkan
+                .tune
+                .entries
+                .push(infr_core::config::TuneEntry {
+                    key: "exl3_mmv.split_k".into(),
+                    value: split_k.to_string(),
+                    level: infr_core::config::TuneLevel::Cli,
+                });
+            let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+            let warps = be.tuning().exl3_mmv_warps;
+            let (g, ids, y) = rotated_graph(in_f, out_f, Shape::Plain);
+            let bound = [
+                (ids.x, x.clone()),
+                (ids.suh, suh.clone()),
+                (ids.trellis, trellis.clone()),
+                (ids.svh, svh.clone()),
+            ];
+            let (out, grids) =
+                capture_test_grids(|| infr_testkit::run_graph(&be, &g, &bound, y, out_f as usize));
+            let names: Vec<&'static str> = grids.iter().map(|(n, _)| *n).collect();
+            (out, names, warps)
+        };
+        let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+        for split_k in [1usize, 4] {
+            let (fused, fused_names, warps) = run(true, split_k);
+            let (unfused, unfused_names, unfused_warps) = run(false, split_k);
+            assert_eq!(warps, unfused_warps);
+            let had_mmv = format!("exl3_mmv_had_w{warps}");
+            let plain_mmv = format!("exl3_mmv_w{warps}");
+            assert_eq!(
+                fused_names,
+                vec![had_mmv.as_str(), "exl3_reduce_had"],
+                "split_k={split_k}: fused dispatches"
+            );
+            let mut want_unfused = vec!["hadamard_s128", plain_mmv.as_str()];
+            if split_k > 1 {
+                want_unfused.push("splitk_reduce");
+            }
+            want_unfused.push("hadamard_s128");
+            assert_eq!(
+                unfused_names, want_unfused,
+                "split_k={split_k}: unfused dispatches"
+            );
+            assert_eq!(
+                bits(&fused),
+                bits(&unfused),
+                "split_k={split_k}: fused vs unfused output bits"
+            );
         }
     }
 }

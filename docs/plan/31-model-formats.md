@@ -511,9 +511,11 @@ lands.
          `precision.rs`'s `NARROW`, which now also reads the `recorder/`
          submodule files).
        - **Tuning** (`exl3_dequant.tiles` 2, 4 or 8, default 4; `exl3_mmv.warps`
-         1, 2 or 4, default 2; `exl3_mmv.split_k` 1..=16, default 4), all
-         unmeasured. `Recorder::exl3_mmv_splits` clamps the split count to the
-         input's tiles; it is what S7d-3 sizes the partials with.
+         1, 2 or 4, default 2; `exl3_mmv.split_k` 1..=16, default 4;
+         `exl3_mmv.fuse_had`, default false, enabled on discrete RDNA3 under
+         RADV by `radv-rdna3-exl3-fuse-had`). `Recorder::exl3_mmv_splits` clamps
+         the split count to the input's tiles; it is what S7d-3 sizes the
+         partials with.
        - **Checks** (`recorder/exl3_tests.rs`, `#[ignore]`d GPU tests, run on
          `Vulkan0` (Intel RPL-U) and `Vulkan1` (NVIDIA MX550)): every one of the
          65536 codewords through the shader, bit for bit against the host (tiles
@@ -562,10 +564,11 @@ lands.
          passes, so no architecture or path escapes it) refuses a graph that
          reads a trellis outside its rotations, and a weight that is not a dense
          transformer projection is refused at load by name.
-       - **Execution** (`adapter/exl3_linear.rs`): one row `exl3_mmv_had` and
-         `exl3_reduce_had` (the rotations folded in; the four-dispatch
-         `Hadamard`, `exl3_mmv`, `splitk_reduce`, `Hadamard` stays where another
-         op reads the rotated tensors); more rows `exl3_dequant` into a
+       - **Execution** (`adapter/exl3_linear.rs`): one row takes `exl3_mmv_had`
+         and `exl3_reduce_had` when `exl3_mmv.fuse_had` is enabled and no other
+         op reads the rotated tensors (the rotations folded in); otherwise it
+         runs the four-dispatch `Hadamard`, `exl3_mmv`, `splitk_reduce` (while
+         `split_k > 1`), `Hadamard` sequence; more rows `exl3_dequant` into a
          device-address scratch the size of the graph's largest `W_hat`, owned
          by the backend (freed with it, so with the model), provisioned by
          `compile` (`VulkanBackend::provision_exl3_scratch`, so a failed

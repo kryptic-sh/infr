@@ -714,10 +714,12 @@ alongside `split_k.fixed_grid`, `split_k.fill_per_cu`, and
 
 The EXL3 trellis kernels (`exl3_dequant`, the trellis to the exact fp16 rotated
 weight for the f16 GEMM, and `exl3_mmv`, the decode GEMV over the trellis; plan
-31 S7d) take three parameters, and `exl3.native` chooses whether a model uses
+31 S7d) take four parameters, and `exl3.native` chooses whether a model uses
 them. The native path (plan 31 S7d-3) runs `exl3_mmv` for one row and
-`exl3_dequant` plus the f16 GEMM for more; no device has measured the three, and
-no row sets them:
+`exl3_dequant` plus the f16 GEMM for more; `exl3_dequant.tiles`,
+`exl3_mmv.warps` and `exl3_mmv.split_k` are unmeasured and no row sets them,
+while `exl3_mmv.fuse_had` is measured on four devices and enabled by a built-in
+row where it wins:
 
 - `exl3.native` (default `true` everywhere) keeps an EXL3 model's trellis packed
   in VRAM and runs it on those kernels, the rotations around each projection
@@ -764,15 +766,37 @@ no row sets them:
   invocations (the `exl3_dequant_t{2,4,8}` builds).
 - `exl3_mmv.warps` (`1`, `2` or `4`, default `2`) is the 16-column output strips
   per workgroup of the decode GEMV, one warp each: the `exl3_mmv_had_w{1,2,4}`
-  builds of a fused projection (a one-row `Linear` between its two rotations,
-  which the GEMV and `exl3_reduce_had` fold in), the `exl3_mmv_w{1,2,4}` builds
-  of one that cannot fuse (another op reads a rotated tensor).
+  builds when `exl3_mmv.fuse_had` folds the rotations in, the
+  `exl3_mmv_w{1,2,4}` builds otherwise.
 - `exl3_mmv.split_k` (`1..=16`, default `4`) is the most k ranges `exl3_mmv`
   cuts the input into, each its own workgroups; the count is clamped to the
   input's 16-row tiles. A fused projection's `exl3_reduce_had` sums the partial
-  planes (with `1` it is the inverse rotation alone); where the rotations cannot
-  fold in, `splitk_reduce` sums them and `1` writes the output directly with no
-  reduce pass.
+  planes (with `1` it is the inverse rotation alone); when `exl3_mmv.fuse_had`
+  is off or the rotations cannot fold in, `splitk_reduce` sums them and `1`
+  writes the output directly with no reduce pass.
+- `exl3_mmv.fuse_had` (default `false`; built-in row `radv-rdna3-exl3-fuse-had`
+  sets `true` for discrete RDNA3 under Mesa RADV) folds a one-row EXL3
+  projection's forward and inverse Hadamard rotations into `exl3_mmv_had_w*` and
+  `exl3_reduce_had` (two dispatches instead of up to four, bit-identical). Off
+  runs `hadamard`, `exl3_mmv_w*`, `splitk_reduce` (while `split_k > 1`) and
+  `hadamard` separately. Measured on `Qwen3-0.6B-exl3` (3.0 bpw), two ABBA
+  blocks per cell under `gatr perf`:
+  - **RX 7900 XTX (`Vulkan0`, Mesa 26.3.1-arch1.3 RADV, 96 CUs, `-r 3`, 1-min
+    load 0.51 start / 0.44 end):** `tg128` 124.14 [123.99–124.23] → 131.71
+    [131.69–131.75] `t/s` (`1.061x`), `tg128@d4096` 117.14 [116.97–117.25] →
+    123.83 [123.74–123.96] `t/s` (`1.057x`), `tg128@d16384` 98.72 [98.55–98.87]
+    → 103.30 [103.21–103.40] `t/s` (`1.046x`), `pp512` 8637.85 → 8643.45 `t/s`
+    (`1.001x`, unchanged).
+  - **Raphael iGPU (`Vulkan1`, Mesa 26.3.1-arch1.3 RADV, 2 CUs, `-r 3`, 1-min
+    load 0.44 start / 0.31 end):** `tg128` 8.66 [8.66–8.67] → 7.62 [7.61–7.62]
+    `t/s` (`0.879x`), `tg128@d4096` 7.85 [7.85–7.86] → 6.97 [6.97–6.97] `t/s`
+    (`0.888x`).
+  - **Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV, `-r 2`, earlier build comparison in
+    `B-EXL3-NATIVE-SPEED`):** `tg128` 16.99 → 15.81 `t/s` (`0.931x`),
+    `tg128@d4096` 12.47 → 11.74 `t/s` (`0.941x`).
+  - **NVIDIA MX550 (`Vulkan1`, NVIDIA 620.85.02, `-r 2`):** `tg128` 48.55 →
+    46.50 `t/s` (`0.958x`). Not measured: RDNA4 (RX 9060 XT), Windows drivers,
+    Intel Arc, newer NVIDIA.
 
 `moe_mmq.bm32_max_avg_rows`, `moe_mmq.wide_bn_max_k`, and
 `moe_mmq.wide_bn_small_tile` control tile selection for batched MoE expert MMQ

@@ -2228,7 +2228,7 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "16-column output strips per workgroup of the EXL3 decode GEMV (one 32-lane warp \
               per strip: 1, 2 or 4 warps are 16, 32 or 64 columns): the exl3_mmv_had_w* build \
-              on a fused projection, the exl3_mmv_w* build where the rotations cannot fold in",
+              when exl3_mmv.fuse_had folds the rotations in, the exl3_mmv_w* build otherwise",
         rule: "2: no device has measured it yet, and the middle build is the safe one",
         default: |_, _| Value::Uint(2),
         get: |t, _| Value::Uint(t.exl3_mmv_warps as u64),
@@ -2243,13 +2243,31 @@ pub(crate) static PARAMS: &[Param] = &[
         doc: "the most k ranges the EXL3 decode GEMV cuts the input into (each range its own \
               workgroups); the count is clamped to the 16-row tiles of the input. A fused \
               projection's exl3_reduce_had sums the partial planes (one plane is the inverse \
-              rotation alone); where the rotations cannot fold in, splitk_reduce sums them and \
-              1 writes the output directly with no reduce pass",
+              rotation alone); when exl3_mmv.fuse_had is off or the rotations cannot fold in, \
+              splitk_reduce sums them and 1 writes the output directly with no reduce pass",
         rule: "4: a decode GEMV is one row, so a narrow output alone leaves compute units idle; \
                not measured on any device yet",
         default: |_, _| Value::Uint(4),
         get: |t, _| Value::Uint(t.exl3_mmv_split_k as u64),
         set: |t, _, v| t.exl3_mmv_split_k = v.usize(),
+    },
+    Param {
+        family: "exl3_mmv",
+        name: "fuse_had",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "fold a one-row EXL3 projection's forward and inverse Hadamard rotations into \
+              exl3_mmv_had_w* and exl3_reduce_had (two dispatches instead of up to four, \
+              bit-identical); off runs hadamard, exl3_mmv_w*, splitk_reduce (while split_k > 1) \
+              and hadamard separately",
+        rule: "false by default: loses 4 to 12% decode on measured integrated and entry-discrete \
+               GPUs (Intel Xe1 ANV 0.931-0.941x, NVIDIA MX550 0.958x, AMD Raphael iGPU RADV \
+               0.879-0.888x); enabled per measured discrete row where it wins (RX 7900 XTX RADV \
+               1.046-1.061x)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.exl3_mmv_fuse_had),
+        set: |t, _, v| t.exl3_mmv_fuse_had = v.flag(),
     },
 ];
 

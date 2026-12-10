@@ -39,8 +39,13 @@ whenever the state below changes.
    lose 4 to 12% decode) and built-in row `radv-rdna3-exl3-fuse-had` (`true` on
    discrete RDNA3 under RADV, where RX 7900 XTX wins +4.6 to +6.1% across d0,
    d4096, and d16384). See `B-EXL3-NATIVE-SPEED` for the raw `t/s` tables.
-2. Cut v0.6.0. Below 1.0, the `Breaking` entries under `[Unreleased]` make it a
-   minor bump. Wait for a green `main` first. Start nothing new before the cut.
+2. ~~Cut v0.6.0. Below 1.0, the `Breaking` entries under `[Unreleased]` make it
+   a minor bump. Wait for a green `main` first. Start nothing new before the
+   cut.~~ **Done** (2026-12-11): released `v0.6.0` at `4242ea2b` (preceded by
+   `e20355fd` `build(deps): update dependencies`); tag run `48621223013` passed
+   all 19 build/test/package jobs and published the GitHub Release (all 12
+   assets), all 14 workspace crates on crates.io, AUR (`infr-bin`), Scoop, and
+   Homebrew.
 3. ~~Right after the release, take `B-DEEP-DECODE-DIVERGES` first. It is the
    most serious open accuracy defect, it reproduces on the RX 7900 XTX here, and
    it shipped in v0.5.0, so it does not block the cut. If it's real, release
@@ -94,14 +99,6 @@ and the Raphael iGPU (`Vulkan1`) under RADV.
   and `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`, and run a fresh
   `infr compare` sweep vs `llama-bench` on both RADV GPUs (updating those pages
   and `docs/perf/results.md`).
-- **Session wrap-up (2026-12-10).** All 9 audit slices (`R1`–`R9`, retiring
-  every `B-REV-*` entry, `B-VK-UNGUARDED-FEATURE-CHAIN`, and
-  `B-SYNTHETIC-FIXTURES-LEFT` item 1), `B-HANDOFF` items 1 (`b6092a70`), 3
-  (`be24a306`), and 4/S5i (`86b6e57a`), `caps` post-resolve settle helpers
-  (`fa5f4148`), and `B52` weight shape validation (`6c128755`, also retiring
-  `B-SYNTHETIC-FIXTURES-LEFT` item 2) have landed on `main`. **CI verdict still
-  owed at wrap-up:** `main` CI run for `6c128755` (and this handoff docs commit
-  on top of it); confirm green before cutting `v0.6.0` or starting Plan 23 S6.
 
 ### Owner decisions pending
 
@@ -13528,7 +13525,11 @@ not part of a cut: `axum` 0.7.9 → 0.8.9, `dirs` 5.0.1 → 7.0.0, `indicatif`
 `toml` 0.8.23 → 1.2.3 and `windows` 0.58.0 → 0.101.0. None was read for what it
 breaks. The same update added a fifth `windows-sys` (0.101.0, through `clap`'s
 `anstream` and `anstyle-*`); the older copies are pinned inside other crates, so
-nothing in our manifests removes them.
+nothing in our manifests removes them. Re-checked at the `0.6.0` cut
+(2026-12-11): the same ten major updates remain waiting (`syn` is also a direct
+dependency of `crates/infr-prof/Cargo.toml`), and `cargo update` resolved
+`gpu-allocator 0.28.0`'s Windows dependency to `windows 0.62.2` alongside
+`infr-plat`'s `0.58.0`.
 
 ### B173 — what the CPU backend still leaves on dense prefill and decode (2026-11-14, re-measured 2026-11-15)
 

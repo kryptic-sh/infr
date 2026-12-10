@@ -48,7 +48,7 @@
 //! adds `rmsnorm_wide`'s `dot(v, v)` in an order GLSL leaves to it (RADV's is not the in-order
 //! one). So each RMS-judged norm also checks that the other forms the harness enumerates
 //! ([`norm_forms`]: those contractions and `dot` orders, not every reassociation GLSL allows nor
-//! the lanes' tree, `B-S5-XDEV`) keep their host RMS within `RMS_MULTIPLE` times the adopted
+//! the lanes' tree, `B-S5G-LEFT`) keep their host RMS within `RMS_MULTIPLE` times the adopted
 //! floor's ([`super::moe::conforming_floors`]), as S5h's cases do. `mag` is the output's own
 //! magnitude for the multiplicative ops, and the magnitude of its terms where it cancels
 //! (layernorm's `x − mean`, an add). The host's `1/sqrt` is not the GPU's, so the floor holds the
@@ -2476,21 +2476,25 @@ fn run_softmax_spv(
         .expect("run the softmax")
 }
 
-/// `rmsnorm.comp`'s f32 sum of squares, and the planted copy's, whose accumulator is rounded to
-/// f16 after every add (`packHalf2x16` keeps the copy free of the f16 extensions).
+/// `rmsnorm.comp`'s f32 sum of squares, and the planted copy's, whose accumulator clears its low
+/// 13 mantissa bits (keeping f16's ten) after every add. Integer bitmask truncation keeps the copy
+/// free of the f16 extensions, prevents drivers from eliding an `unpackHalf2x16(packHalf2x16(…))`
+/// round-trip back to f32, and avoids driver-dependent `packHalf2x16` rounding modes.
 const SS_LINE: &str = "{ float v = x[base + i]; ss += v * v; }";
 const F16_SS_LINE: &str =
-    "{ float v = x[base + i]; ss = unpackHalf2x16(packHalf2x16(vec2(ss + v * v, 0.0))).x; }";
+    "{ float v = x[base + i]; ss = uintBitsToFloat(floatBitsToUint(ss + v * v) & 0xFFFFE000u); }";
 
-/// `softmax.comp`'s scale and row sum, and the planted copies': the scale with its low 13
-/// mantissa bits cleared (f16's ten kept), and the row sum's accumulator rounded to f16 after
-/// every add.
+/// `softmax.comp`'s scale and row sum, and the planted copies': the scale and the row sum's
+/// accumulator each with their low 13 mantissa bits cleared (f16's ten kept). Integer bitmask
+/// truncation keeps the copy free of the f16 extensions, prevents drivers from eliding an
+/// `unpackHalf2x16(packHalf2x16(…))` round-trip back to f32, and truncates deterministically
+/// regardless of a driver's `packHalf2x16` rounding mode.
 const SOFTMAX_SCALE_LINE: &str = "float scale = pc.scale;";
 const TRUNCATED_SCALE_LINE: &str =
     "float scale = uintBitsToFloat(floatBitsToUint(pc.scale) & 0xFFFFE000u);";
 const SOFTMAX_SUM_LINE: &str = "sum += exp(x[base + i] * scale - m0);";
 const F16_SUM_LINE: &str =
-    "sum = unpackHalf2x16(packHalf2x16(vec2(sum + exp(x[base + i] * scale - m0), 0.0))).x;";
+    "sum = uintBitsToFloat(floatBitsToUint(sum + exp(x[base + i] * scale - m0)) & 0xFFFFE000u);";
 
 /// A precision fault in a reduction: `rmsnorm.comp` with its sum of squares accumulated in f16,
 /// built by `glslc` and scored as the norm family scores `rmsnorm`, on its 4096-wide case (16

@@ -1312,11 +1312,13 @@ fn a_planted_plain_quantizer_disagrees_with_the_outlier_build() {
     say!("planted plain quantizer, caught by the exact check: {err}");
 }
 
-/// `moe_scatter_reduce.comp`'s accumulate, and the planted copy's, whose sum is rounded to f16
-/// after every add (`packHalf2x16` keeps the copy free of the f16 extensions).
+/// `moe_scatter_reduce.comp`'s accumulate, and the planted copy's, whose sum clears its low 13
+/// mantissa bits (keeping f16's ten) after every add. Integer bitmask truncation keeps the copy
+/// free of the f16 extensions, prevents drivers from eliding an `unpackHalf2x16(packHalf2x16(…))`
+/// round-trip back to f32, and avoids driver-dependent `packHalf2x16` rounding modes.
 const SCATTER_ACC_LINE: &str = "acc += w * y_all[p * pc.ne + c];";
 const F16_SCATTER_ACC_LINE: &str =
-    "acc = unpackHalf2x16(packHalf2x16(vec2(acc + w * y_all[p * pc.ne + c], 0.0))).x;";
+    "acc = uintBitsToFloat(floatBitsToUint(acc + w * y_all[p * pc.ne + c]) & 0xFFFFE000u);";
 
 /// The precision-class plant: a copy of `moe_scatter_reduce` that accumulates in f16, compiled by
 /// `glslc` from the build's own arguments and run beside the built kernel on the same operands.

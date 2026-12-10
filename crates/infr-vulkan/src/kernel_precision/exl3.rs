@@ -194,16 +194,18 @@ pub(super) fn measure_exl3_orders() {
     measure_direct_orders("exl3", ordered);
 }
 
-/// `exl3_mmv.comp`'s accumulates, and the planted copy's, whose running sums are rounded to f16
-/// after every `fma` (`packHalf2x16` keeps the copy free of the f16 extensions).
+/// `exl3_mmv.comp`'s accumulates, and the planted copy's, whose running sums clear their low 13
+/// mantissa bits (keeping f16's ten) after every `fma`. Integer bitmask truncation keeps the copy
+/// free of the f16 extensions, prevents drivers from eliding an `unpackHalf2x16(packHalf2x16(…))`
+/// round-trip back to f32, and avoids driver-dependent `packHalf2x16` rounding modes.
 const MMV_ACC_LINES: [(&str, &str); 2] = [
     (
         "acc0 = fma(w, xr[j & 3u], acc0);",
-        "acc0 = unpackHalf2x16(packHalf2x16(vec2(fma(w, xr[j & 3u], acc0), 0.0))).x;",
+        "acc0 = uintBitsToFloat(floatBitsToUint(fma(w, xr[j & 3u], acc0)) & 0xFFFFE000u);",
     ),
     (
         "acc1 = fma(w, xr[j & 3u], acc1);",
-        "acc1 = unpackHalf2x16(packHalf2x16(vec2(fma(w, xr[j & 3u], acc1), 0.0))).x;",
+        "acc1 = uintBitsToFloat(floatBitsToUint(fma(w, xr[j & 3u], acc1)) & 0xFFFFE000u);",
     ),
 ];
 

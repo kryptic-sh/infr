@@ -46,7 +46,7 @@
 //! driver keeps it as written. So each case also evaluates the other forms of its term that the
 //! harness enumerates ([`Form`], listed by [`candidates`]: each multiply-add contracted or not,
 //! Q4_K's minimum term taken after or as written, the scaled dot's product reassociated; not
-//! every reassociation GLSL allows, nor the lanes' tree, `B-S5-XDEV`) and checks that each keeps
+//! every reassociation GLSL allows, nor the lanes' tree, `B-S5E-LEFT`) and checks that each keeps
 //! its RMS within `RMS_MULTIPLE` times the adopted floor's ([`super::moe::conforming_floors`]),
 //! as S5h's cases do. `measure_reduction_orders` says which of those forms a device's kernel
 //! takes, on inputs whose leaves are exact.
@@ -441,7 +441,7 @@ pub(super) enum HalfFused {
 /// into an fma or not, and GLSL lets one round an `fma()` outside a `precise` expression as a
 /// multiply and an add, or reassociate an expression that is not `precise`; the forms enumerate
 /// the contractions, Q4_K's minimum term taken after the scaled dot, and the scaled dot's
-/// product taken as `s·(dA·I)`, not every reassociation (`B-S5-XDEV`). With `x = s·dA`
+/// product taken as `s·(dA·I)`, not every reassociation (`B-S5E-LEFT`). With `x = s·dA`
 /// (rounded), `M = m·sA` and the halves' `Iₕ`:
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Form {

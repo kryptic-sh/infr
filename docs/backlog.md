@@ -65,9 +65,9 @@ Mesa ANV, the NVIDIA MX550 on the proprietary driver, and the i7-1355U) is
 stopping after step 1, by the owner's call. Give it no further work unless the
 owner asks. Work owed on that hardware stays in the backlog:
 `B-MX550-BONSAI2-UB32-DECODE` (diagnosed 2026-12-09: no kernel defect, blocked
-on plan 23 S7/S9), the PQ2_0 block-size slice, `B-MX550-PAGER-RING-NON-REBAR`,
-and the Xe1/MX550 verification in `B-S5-XDEV`. This machine has the RX 7900 XTX
-(`Vulkan0`) and the Raphael iGPU (`Vulkan1`) under RADV.
+on plan 23 S7/S9), the PQ2_0 block-size slice, and
+`B-MX550-PAGER-RING-NON-REBAR`. This machine has the RX 7900 XTX (`Vulkan0`) and
+the Raphael iGPU (`Vulkan1`) under RADV.
 
 **Still open from handoff:**
 
@@ -3199,64 +3199,6 @@ way. Not investigated.
   Linears, fused gate/up and QKV) and `gpu-ub32`'s refusal; turbo KV stores were
   not held to their host quantizer.
 
-### B-S5-XDEV — the per-kernel harness on the Xe1 and the MX550: fixed, rerun owed there (2026-12-09)
-
-office-infr ran every `kernel_precision` test and `measure_reduction_orders` on
-its Intel Xe1 iGPU (Mesa ANV) and NVIDIA MX550 (proprietary 620.85.02) on
-2026-12-09 and found three defects, each also present before plan 23 S5h. All
-three are fixed on `main`, verified on the RX 7900 XTX and the Raphael iGPU
-only:
-
-1. **Routing.** `float_gemv_matches_its_emulation` expected RADV's one-row
-   routes (`linear_f32r_v4`, `native_bf16`), and the Xe1 and MX550 tuning rows
-   turn `gemv.kq_fma` on, which routes them to `linear_f32_mo` and
-   `linear_bf16`. Every float case now pins `gemv.kq_fma` (off, except the two
-   cases that pin it on to cover those kernels) and the opt-in GEMV variants
-   (`gemv.bf16_dot`, `gemv.subgroup_rotate`, `gemv.coopvec`) off, so the route
-   is the same on every device and each kernel is judged in its own order.
-   Pinning was chosen over deriving the stem from the recorder's predicate
-   because it keeps the same coverage on every device. Reproduced on the XTX
-   with `INFR_TUNE=gemv.kq_fma=true` (8 cases failed with the office-infr
-   messages); passes after.
-2. **A production tagging bug.** `gemm.mmq_lo`'s two-pass arm (every format with
-   a dense `mmq` build and no `_lo` one runs the plain `mmq` GEMM once per code:
-   Q4_0, Q2_K, Q3_K, the IQ formats, MXFP4, NVFP4, and Q2_0 where the wide tile
-   is not taken) declared the plain quantizer while reading `quant_q8_lo`'s
-   codes, so every precision report of a prefill there listed an inconsistent
-   dispatch; only devices with `gemm.mmq_lo` on (the Xe1 rows) take the arm. The
-   output was not affected. `int8_i8cm_matches_its_emulation` hit it on the Xe1
-   (no int8 coopmat, so the case fell back to `mmq`) before its skip check ran.
-   The arm now declares `Q8_TWO_CODE` (`Recorder::matmul_mmq_quant_at`), and
-   `the_two_pass_mmq_declares_the_two_code_quantizer` fails without it.
-   Reproduced on the Raphael iGPU with `INFR_TUNE=gemm.mmq_lo=true`; after the
-   fix the i8cm family prints as skipped there with its reason.
-3. **Conforming orders.** The MX550's driver keeps the int8 Q4_K minimum term as
-   written, `acc + (P − M)`, where RADV adds `(acc + P) − M`, and adds
-   `rmsnorm_wide`'s `dot(v, v)` in another order. S5e's int8 cases and S5g's
-   RMS-judged norms now evaluate an enumerated set of other forms
-   (`int8::candidates`, `norm_forms`), each held to `RMS_MULTIPLE` times the
-   adopted floor's RMS (`conforming_floors`). Enumerated: each multiply-add
-   contracted or not; Q4_K's minimum term after or as written; the scaled dot's
-   product as `(s·dA)·I` or `s·(dA·I)`; `EachAdded` with either, both or neither
-   half contracted; and `dot(v, v)` in order, reversed, pairwise, cross pairs
-   `(v₀²+v₂²)+(v₁²+v₃²)`, or as a chain started from `ss`. The ratios are 0.718
-   to 1.155 (int8) and 0.938 to 1.117 (norms), host evaluations and so the same
-   on every device, gated without a GPU by the two
-   `every_enumerated_*_form_stays_within_the_multiple_of_the_floor` tests.
-   `measure_reduction_orders` now names the forms a device's sums match.
-
-**Owed:** office-infr reruns every `kernel_precision` GPU test and
-`measure_reduction_orders` on the Xe1 and the MX550 and records which forms each
-device's Q4_K classes and `rmsnorm_wide` match. GLSL lets a driver reassociate
-any expression that is not `precise`, so the enumerated forms are not every
-conforming one: a measurement that matches none of them is unmodelled, not
-excluded. Not enumerated: the lane and subgroup tree of every sum (each floor
-keeps RADV's, `B-S5E-LEFT`, `B-S5G-LEFT`); a product reassociated inside an
-explicit `fma` (`fma(I·s, dA, ·)` for `fma(I·dA, s, ·)`); the product
-reassociation combined with a contraction. The `dot` chains started from `ss`
-are enumerated but move nothing on the 4096-wide case, where each of the 1024
-threads takes one `vec4` and `ss` is zero; a wider row would exercise them.
-
 ### B-ACCURACY-HACKS-AFTER-PLAN-23 — remove the old accuracy workarounds once each kernel has its own bound (2026-12-09)
 
 Before plan 23, kernels were judged against a pure f32 reference, and several
@@ -3444,11 +3386,14 @@ with the RMS unchanged. A CPU test pins the hand-worked cases.
   but not that the output buffer it reads came from that dispatch; a
   `prec: None` dispatch (a split-K reduce) is not tied to the output.
 - The `Dot8` order model (`DOT8_CHUNK_ORDER`, `adjacent_tree`) is RADV Mesa
-  26.3.1's measured order; `measure_reduction_orders` re-checks it on another
-  device, and has only run on the XTX and the Raphael iGPU.
+  26.3.1's measured order; `measure_reduction_orders` matches it bit for bit on
+  the XTX, the Raphael iGPU and Intel Xe1 (`Vulkan0`, Mesa ANV), and differs on
+  NVIDIA MX550 (`Vulkan1`, proprietary 620.85.02: 50/128 outputs differ at
+  k=512, 42/128 at k=4096; `float_gemv` passes there at worst 0.0029 of the
+  bound, RMS 1.093x floor).
 - The all-zero-block case (`Σ|t| = 0`) is never produced by the cases (the zero
   blocks are 32 wide), so that path is untested.
-- The cases pin `gemv.kq_fma` and the opt-in GEMV variants (`B-S5-XDEV`), so a
+- The cases pin `gemv.kq_fma` and the opt-in GEMV variants (`bfab1ad7`), so a
   device's own route is judged only where a case pins that route:
   `linear_f32_mo` and `linear_bf16` at one shape each (512 wide), and the
   `gemv.bf16_dot`, `gemv.subgroup_rotate` and `gemv.coopvec` kernels not at all.
@@ -3491,20 +3436,37 @@ through the plain quantizer. The rows in `precision_table.rs` that still carry a
   and two-code quantizers first. `exact_div.glsl` needs a case whose activations
   are not the quantizer's fixed points. The Xe1 `gemv.kq_fma` and int8-off rows
   need the Xe1 machine.
-- Devices: run only on the RX 7900 XTX and the Raphael iGPU, both under RADV
-  (Mesa 26.3.1); the int8 coopmat family only on the XTX. Owed: Xe-LP and the
-  MX550, where the int8 tier failed before (the Xe1 rows above) and the first
-  run of these cases failed (`B-S5-XDEV`, fixed, rerun owed). The GEMV's lane
-  model holds for 32- or 64-wide subgroups only: the four-output build's 8-wide
-  path (`part4`, when `gl_SubgroupSize < 16`) and the two-output build's sum of
-  per-subgroup partials on subgroups narrower than 32 add in other orders, which
-  no class models.
+- Devices: verified on the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU
+  (`Vulkan1`, both RADV Mesa 26.3.1), Intel Xe1 (`Vulkan0`, Mesa ANV; 46 cases,
+  int8 coopmat skipped), and NVIDIA MX550 (`Vulkan1`, proprietary 620.85.02; 46
+  cases, int8 coopmat skipped); the int8 coopmat family ran on the XTX only.
+  Owed: RDNA4. The GEMV's lane model holds for 32- or 64-wide subgroups only:
+  the four-output build's 8-wide path (`part4`, when `gl_SubgroupSize < 16`) and
+  the two-output build's sum of per-subgroup partials on subgroups narrower than
+  32 add in other orders, which no class models.
 - The floor's term forms are RADV's (the minimum taken after the scaled dot,
   `Term::ScaledThenMinusMin`); the other enumerated forms of each term are held
-  to `RMS_MULTIPLE` times it (`int8::candidates`, `B-S5-XDEV`). The lanes are
-  not varied: each floor keeps RADV's subgroup tree (`Lanes`), and a driver that
-  adds its lanes in another order is neither modelled nor bounded by the
-  candidates.
+  to `RMS_MULTIPLE` times it (`int8::candidates`, `bfab1ad7`). Measured by
+  `measure_reduction_orders`:
+  - **Intel Xe1 (`Vulkan0`, Intel(R) Graphics (RPL-U), Mesa ANV):** Q4_K
+    `lanes 16, min` (`native_mmv_mrow_q4k_o4_m4_packed_meta`, k=1024, 1536),
+    `lanes 64, min` (`native_mmv_mrow_q4k_m4`, k=4096, 6144) and
+    `sequential, min` (`native_gemm_mmq_q4k_streamed`, k=512, 4096) match RADV's
+    `min after` (`(acc + P) − M`) bit for bit (differing from `as written` on
+    48/129, 71/129, 58/129, 54/129, 4570/8192 and 4593/8192 outputs); Q4_K
+    `sequential, fma min` (`native_gemm_dp4a_q4k`, k=512, 4096) matches
+    `as written` bit for bit.
+  - **NVIDIA MX550 (`Vulkan1`, NVIDIA GeForce MX550, proprietary 620.85.02):**
+    Q4_K `lanes 16, min`, `lanes 64, min` and `sequential, min` match
+    `as written` (`acc + (P − M)`) bit for bit (differing from RADV/Xe1's
+    `min after` on 48/129, 71/129, 58/129, 54/129, 4570/8192 and 4593/8192
+    outputs); Q4_K `sequential, fma min` (`native_gemm_dp4a_q4k`, k=512, 4096)
+    matches `as written` bit for bit.
+
+  Not enumerated in `int8::candidates`: the lanes' tree (each floor keeps RADV's
+  `Lanes`), a product reassociated inside an explicit `fma` (`fma(I·s, dA, ·)`
+  for `fma(I·dA, s, ·)`), and product reassociation combined with a contraction.
+
 - The two-pass arm of `gemm.mmq_lo` (`native_gemm_mmq_q4_0` and the other
   formats without a `_lo` build, declaring `Q8_TWO_CODE`) has a tag test
   (`the_two_pass_mmq_declares_the_two_code_quantizer`) but no numeric case: the
@@ -3595,15 +3557,16 @@ in `precision_table.rs` that name `B-S5F-LEFT` have no case:
   attention-path workaround these cases can judge. The inventory leaves "the
   flash kernels' and `attn_nc_fa`'s f32-versus-f16 choices" not swept; a sweep
   of those now has these cases to judge each against.
-- Devices: run only on the RX 7900 XTX and the Raphael iGPU (RADV, Mesa 26.3.1);
-  the flash family and the wrong-tile fault only on the XTX (no cooperative
-  matrices on Raphael, printed as skipped). Owed: Xe-LP, the MX550 and RDNA4. A
-  device whose subgroup range does not include the width `mla_sg` pins
-  (`gemm::mla_sg_tier`) prints the `mla_sg` cases and measurement class as
-  skipped and still runs the scalar `mla` cases. The backend does not refuse
-  such a device: a wave64-only one (or `kernels.vulkan.force_wave64`) runs with
-  a range of 64 alone. Intel's and NVIDIA's drivers usually report 32 in their
-  range, so Xe-LP and the MX550 should take `mla_sg`; not verified.
+- Devices: verified on the RX 7900 XTX and the Raphael iGPU (RADV, Mesa 26.3.1),
+  Intel Xe1 (`Vulkan0`, Mesa ANV), and NVIDIA MX550 (`Vulkan1`, proprietary
+  620.85.02); the flash family and the wrong-tile fault ran on the XTX only (no
+  cooperative matrices on Raphael, Xe1 or MX550, printed as skipped). Both Xe1
+  and MX550 ran `mla_sg` (all 5 `attn_mla` cases, 0 skipped; worst RMS 1.119x
+  floor on Xe1, 1.137x on MX550). Owed: RDNA4. A device whose subgroup range
+  does not include the width `mla_sg` pins (`gemm::mla_sg_tier`) prints the
+  `mla_sg` cases and measurement class as skipped and still runs the scalar
+  `mla` cases. The backend does not refuse such a device: a wave64-only one (or
+  `kernels.vulkan.force_wave64`) runs with a range of 64 alone.
 
 ### B-S5G-LEFT — what plan 23 S5g leaves (2026-12-09)
 
@@ -3691,25 +3654,33 @@ case:
   check would measure that rounding, not the reduction. Read each kernel's `l`
   before adding it.
 - S5f's attention cases carry the same exposure: their floors take the host's
-  near-exact `exp` too, and their outputs pass every score through it. Revisit
-  before the Xe-LP and MX550 runs, with the same measurement (the floor with a
-  spec-biased `exp` against `RMS_MULTIPLE` times the floor), and make a case
-  bound-only where it moves past it (`B-S5F-LEFT` notes the floor's `exp`).
+  near-exact `exp` too, and their outputs pass every score through it. Intel Xe1
+  (ANV) and NVIDIA MX550 have since passed all non-coopmat attention cases
+  within 1.14x floor (`B-S5F-LEFT`), though drivers closer to the spec limit
+  remain worth checking with the same measurement (the floor with a spec-biased
+  `exp` against `RMS_MULTIPLE` times the floor), making a case bound-only where
+  it moves past it (`B-S5F-LEFT` notes the floor's `exp`).
 - The floors' reduction order (each thread's strided terms in order, the
   subgroup's adjacent tree, the 8 or 32 subgroups in order) is measured by
   `measure_reduction_orders`, through `measure_elementwise_orders`' edited
-  copies that write each row's sum out: on the XTX and the Raphael iGPU every
-  class matches bit for bit (`rmsnorm` at 300 and 4096 wide, `rmsnorm_wide`, the
-  softmax at 1000 and 32768), with `rmsnorm_wide`'s `dot(v, v)` added as RADV
-  adds it, the last component's square first. Each RMS-judged norm also holds
-  the other enumerated forms (`norm_forms`: in order, reversed, pairwise or
-  cross pairs `dot`, or a chain from `ss`; squares and output multiply-adds
-  fused or not) to `RMS_MULTIPLE` times the floor (`B-S5-XDEV`), and the
-  measurement names the forms a device matches; on exact squares fusing is
-  invisible, so it tells the `dot` orders apart, not contraction. The lane and
-  subgroup order is not varied. The layernorm's two sums share `rmsnorm`'s shape
-  and are not measured on their own. The floors assume 32-lane subgroups, which
-  every reducing kernel here pins (`kernel_sg(.., 32)`).
+  copies that write each row's sum out: on the XTX, the Raphael iGPU and Intel
+  Xe1 (`Vulkan0`, Mesa ANV) every class matches bit for bit (`rmsnorm` at 300
+  and 4096 wide, `rmsnorm_wide`, the softmax at 1000 and 32768), with
+  `rmsnorm_wide`'s `dot(v, v)` matching `reversed` (the last component's square
+  first). On NVIDIA MX550 (`Vulkan1`, proprietary 620.85.02) `rmsnorm` and
+  `softmax` match bit for bit, and `rmsnorm_wide` (`rmsnorm_wide_order`
+  dim=4096) matches `in order` bit for bit (differing from RADV/Xe1's `reversed`
+  on 11 of 64 row sums). Each RMS-judged norm also holds the other enumerated
+  forms (`norm_forms`: in order, reversed, pairwise or cross pairs `dot`, or a
+  chain from `ss`; squares and output multiply-adds fused or not) to
+  `RMS_MULTIPLE` times the floor (`bfab1ad7`), and the measurement names the
+  forms a device matches; on exact squares fusing is invisible, so it tells the
+  `dot` orders apart, not contraction. The `dot` chains started from `ss` move
+  nothing on the 4096-wide case, where each of the 1024 threads takes one `vec4`
+  and `ss` is zero; a wider row would exercise them. The lane and subgroup order
+  is not varied. The layernorm's two sums share `rmsnorm`'s shape and are not
+  measured on their own. The floors assume 32-lane subgroups, which every
+  reducing kernel here pins (`kernel_sg(.., 32)`).
 - Inputs keep every result normal: a device that flushes subnormals (Vulkan
   allows it) is not exercised, and no ulp allowance covers a flush.
 - `ops.rs`'s older host checks (`rmsnorm_matches_host`, `rope_matches_host`,
@@ -3727,9 +3698,9 @@ case:
 - `exact_div.glsl` in the quantizers was not judged (S5e's cases feed the
   quantizer its own fixed points, `B-S5E-LEFT`); `mla.comp`'s scalar tier and
   Metal's fast-math off were not looked at.
-- Devices: run only on the RX 7900 XTX and the Raphael iGPU (RADV, Mesa 26.3.1).
-  Owed: Xe-LP and the MX550 (where Intel's built-ins first missed the CPU's
-  rotation, `8e0a650a`), and RDNA4.
+- Devices: verified on the RX 7900 XTX and the Raphael iGPU (RADV, Mesa 26.3.1),
+  Intel Xe1 (`Vulkan0`, Mesa ANV) and NVIDIA MX550 (`Vulkan1`, proprietary
+  620.85.02). Owed: RDNA4.
 
 ### B-S5H-LEFT — what plan 23 S5h leaves (2026-12-09)
 
@@ -3777,18 +3748,23 @@ transforms (`hadamard`, `hadamard_s128`), the convolutions (`conv1d_silu`,
   moves their RMS past `RMS_MULTIPLE` times the floor
   (`the_recurrent_rms_is_judged_only_where_a_conforming_exp_stays_under_it`).
 - **The floors are the kernels' order, fused.** `measure_reduction_orders` on
-  the RX 7900 XTX and the Raphael iGPU alike: the accumulates, the Q4_0, Q8_0
-  and Q6_K expert GEMMs and `shortconv` equal the model with each `acc += a·b`
-  fused into an fma, bit for bit; Q4_K's (plain and `_hi`) equals it only with
-  the term reassociated as S5e found, `fma(−mm, sval, fma(x, q, acc))`. The
-  floors take those models (`ACC_FLOOR`, `MMQ_FLOOR`, `RECURRENT_FUSED`); the
-  as-written models differ in a third to two thirds of the outputs. The EXL3
-  trellis GEMV equals its shader's order with the explicit `fma` kept fused
-  (`MMV_FLOOR`), the as-written model differing in 70 to 77 percent of the
-  outputs; the Hadamard transforms and `exl3_reduce_had` equal their one written
-  order (the reduce's reassociated plane sums, checked past two planes, are
-  candidates only). `conv1d_silu` and `deltanet` match neither, the host's `exp`
-  not being the driver's.
+  the RX 7900 XTX, the Raphael iGPU (RADV) and Intel Xe1 (`Vulkan0`, Mesa ANV)
+  alike: the accumulates, the Q4_0, Q8_0 and Q6_K expert GEMMs and `shortconv`
+  equal the model with each `acc += a·b` fused into an fma, bit for bit; Q4_K's
+  (plain and `_hi`) equals it only with the term reassociated as S5e found,
+  `fma(−mm, sval, fma(x, q, acc))` (`fma-contracted, min after`). On NVIDIA
+  MX550 (`Vulkan1`, proprietary 620.85.02), Q4_K `moe_mmq`
+  (`native_gemm_mmq_q4k_xp`, `xp32`, `xp128`, `xp32w` and their `_hi` builds)
+  matches `fma-contracted` (as-written minimum term) bit for bit instead of
+  RADV/Xe1's `fma-contracted, min after`. The floors take the RADV models
+  (`ACC_FLOOR`, `MMQ_FLOOR`, `RECURRENT_FUSED`); the as-written models differ in
+  a third to two thirds of the outputs. The EXL3 trellis GEMV equals its
+  shader's order with the explicit `fma` kept fused (`MMV_FLOOR`), the
+  as-written model differing in 70 to 77 percent of the outputs; the Hadamard
+  transforms and `exl3_reduce_had` equal their one written order (the reduce's
+  reassociated plane sums, checked past two planes, are candidates only).
+  `conv1d_silu` and `deltanet` match neither, the host's `exp` not being the
+  driver's.
 - **Mirrors kept, not deleted.** `seam_op_parity.rs`'s `moe_ref`,
   `select_experts` and `softmax_ref`, and the MoE parity tests' Vulkan halves,
   stay: they are the CPU routing semantics and the only check of the small-m
@@ -3803,9 +3779,10 @@ transforms (`hadamard`, `hadamard_s128`), the convolutions (`conv1d_silu`,
   (`B-ACCURACY-HACKS-AFTER-PLAN-23` says what evidence is owed).
 - `moe_weight_scale` (no multiply-add, one rounded multiply per output) reaches
   1.000 of its half-ulp bound, which a tie meets exactly; not a fault.
-- Devices: run only on the RX 7900 XTX and the Raphael iGPU (RADV). The coopmat
-  leg of `measure_exl3_prefill_coopmat` ran on the XTX only (the iGPU has no
-  cooperative matrices). Owed: Xe-LP, the MX550 and RDNA4.
+- Devices: verified on the RX 7900 XTX and the Raphael iGPU (RADV), Intel Xe1
+  (`Vulkan0`, Mesa ANV) and NVIDIA MX550 (`Vulkan1`, proprietary 620.85.02). The
+  coopmat leg of `measure_exl3_prefill_coopmat` ran on the XTX only (no
+  cooperative matrices on Raphael, Xe1 or MX550). Owed: RDNA4.
 
 ### B-PRECISION-UNDECLARED — dispatches whose precision tag does not say what they compute (2026-12-09)
 

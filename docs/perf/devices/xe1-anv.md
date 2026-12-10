@@ -174,6 +174,61 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-10: `device.llc_bytes` sweep and `attn_split.decode_gqa_heads` ladder
+
+Measured 2026-12-10 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, Intel(R) Graphics
+RPL-U, i7-1355U 12 MiB CPU L3 + Xe-LP L3), release build of `3054550f`, under
+`gatr perf` (1-minute load < 0.5).
+
+#### `device.llc_bytes` bandwidth sweep (`llc::tests::llc_sweep`)
+
+Command:
+`INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib llc::tests::llc_sweep -- --ignored --nocapture`
+(5 runs; each run executes `be.llc()` then `be.sweep_llc()`, 57 sizes from 0.06
+to 1024.00 MiB, `Caps { fixed: 1073741824, live: ~2.0 GiB }`, `full = true`).
+
+| Run | `be.llc()` knee | `be.llc()` cache / mem | `sweep_llc()` knee | `sweep_llc()` cache / mem | Wall (`sweep_llc`) |
+| --: | --------------: | ---------------------: | -----------------: | ------------------------: | -----------------: |
+|   1 |       32.10 MiB |          219 / 23 GB/s |          29.32 MiB |             314 / 23 GB/s |             1.64 s |
+|   2 |       30.37 MiB |          265 / 23 GB/s |          29.23 MiB |             319 / 23 GB/s |             1.64 s |
+|   3 |       29.46 MiB |          315 / 23 GB/s |          28.38 MiB |             332 / 23 GB/s |             1.65 s |
+|   4 |       29.64 MiB |          267 / 23 GB/s |          29.19 MiB |             292 / 23 GB/s |             1.63 s |
+|   5 |       29.52 MiB |          306 / 23 GB/s |          28.51 MiB |             319 / 23 GB/s |             1.64 s |
+
+Bandwidth stays flat at ~334–357 GB/s through 13.45 MiB, rolls off starting at
+16.00 MiB, and settles to the 23.0 GB/s shared-memory plateau from 256.00 MiB
+through 1024.00 MiB (~29.3 MiB typical knee). Post-`FIXED_HEAP_SHARE = 5` check
+confirmed `full = true` (57 sizes, 0.06–1024.00 MiB, `be.llc()` 35.63 MiB at
+178/23 GB/s, `sweep_llc()` 28.70 MiB at 340/23 GB/s, 1.62 s).
+
+#### `attn_split.decode_gqa_heads` A/B (`1`, `2`, `4`, `auto`)
+
+Command:
+`infr bench --dev Vulkan0 <model> -p 0 -n N -d D --ctx C -r R --json --set kernels.vulkan.tune.attn_split.decode_gqa_heads=1|2|4|auto`
+(f16 KV, default `llama-bench` workload, 3 alternated rounds per cell under
+`gatr perf`; `tg32@d32768` ran 1 full round + round 2 for arms `1` and `2`).
+Output is bit-identical across `1`, `2`, and `4`
+(`attn_decode_gqa_heads_are_bit_identical` PASS on `Vulkan0`, 11 shapes × 2 call
+paths).
+
+| Model (GQA, hd)              | Cell (`ctx`, reps)           | `1` mean [min..max] (t/s) | `2` mean [min..max] (t/s) | `4` mean [min..max] (t/s) | `auto` mean [min..max] (t/s) |
+| ---------------------------- | ---------------------------- | ------------------------: | ------------------------: | ------------------------: | ---------------------------: |
+| Qwen3-0.6B Q4_K_M (2:1, 128) | `tg128@d0` (1024, `r=3`)     |      47.40 [47.29..47.49] |      45.87 [45.39..46.13] |                         — |         47.55 [47.53..47.59] |
+| Qwen3-0.6B Q4_K_M (2:1, 128) | `tg64@d16384` (16640, `r=1`) |         8.22 [8.15..8.34] |         9.53 [9.49..9.55] |                         — |            9.55 [9.54..9.55] |
+| Bonsai-4B Q2_0_g64 (4:1,128) | `tg128@d0` (1024, `r=3`)     |      17.37 [17.24..17.60] |      16.97 [16.95..16.99] |      15.09 [15.04..15.14] |         17.26 [17.24..17.27] |
+| Bonsai-4B Q2_0_g64 (4:1,128) | `tg64@d16384` (16640, `r=1`) |         5.36 [5.35..5.38] |         5.51 [5.51..5.51] |         1.97 [1.97..1.97] |            5.52 [5.51..5.52] |
+| Bonsai-4B Q2_0_g64 (4:1,128) | `tg32@d32768` (33024, `r=1`) |               3.27 / 3.27 |               3.41 / 3.38 |                      1.12 |                         3.41 |
+
+At `d0`, `1` beats `2` (+3.3% on Qwen3-0.6B, `auto` +3.7%; +2.4% on Bonsai-4B,
+`auto` +1.7%), and at depth `2` beats `1` (+15.9% on Qwen3-0.6B `d16384`, `auto`
++16.2%; +2.8% on Bonsai-4B `d16384`; on `d32768`, r1 `3.41` vs `3.27` is +4.3%
+and the 2-round mean `3.395` vs `3.27` is +3.8%). `4` loses catastrophically
+(-64% at `d16384`, -67% at `d32768`), and with a freshly swept ~29.3 MiB LLC,
+`auto` (`1@0;2@1;4@4`) would step to `4` once layer KV reaches 4× LLC (128 MiB
+at `d32768`). Row `intel-xe-lp-anv-integrated-decode-gqa-ladder` therefore sets
+`attn_split.decode_gqa_heads = "1@0;2@1"`, keeping the `d0` and deep wins while
+dropping the `4@4` step.
+
 ### 2026-12-07: CPU math against std (`63bc16f1`)
 
 Release build of `63bc16f1` (`main`), 3 runs, all in one script under

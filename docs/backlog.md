@@ -1888,10 +1888,33 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
   - RX 9060 XT under RADV (the Linux 9060 XT box) and under the AMD Windows
     driver (the Windows 9060 XT box): the knee against the published 32 MiB. Its
     rows are the published figure only.
-  - Intel Xe1 under ANV and the NVIDIA MX550 (office): no rows, so they take the
-    sweep. What it finds there is unchecked, and so is whether either shows a
-    drop the knee rule (1.5 times the memory rate) sees, and whether the Xe1's
-    figure is its own L3 or the CPU's last-level cache it shares.
+- **Intel Xe1 under ANV and NVIDIA MX550, swept 2026-12-10** (release `3054550f`
+  under `gatr perf`, load < 0.5: 5 runs / 10 sweeps on Xe1 ANV and 1 pre-fix run
+  on MX550 that panicked on `full = false`, plus 1 post-fix confirmation run / 2
+  sweeps on each device; full tables in `docs/perf/devices/xe1-anv.md` and
+  `docs/perf/devices/mx550.md`):
+  - **Intel Xe1 (`Vulkan0`, RPL-U, Mesa ANV 26.3.1, i7-1355U 12 MiB CPU L3 +
+    Xe-LP L3):** clear knee across all 5 runs (`be.llc()` 29.46–32.10 MiB,
+    `sweep_llc()` 28.38–29.32 MiB; ~29.3 MiB typical), 292–332 GB/s in cache on
+    the warm sweep (flat ~334–357 GB/s through 13.45 MiB, rolling off from 16.00
+    MiB) against 23.0 GB/s from memory (57 sizes, 0.06–1024.00 MiB, 1.63–1.74 s,
+    `full = true`). Post-fix check passed with `sweep_llc()` knee 28.70 MiB (340
+    vs 23 GB/s, `full = true`).
+  - **NVIDIA MX550 (`Vulkan1`, TU117 1 MiB L2, driver 620.85.02):** pre-fix
+    (`HEAP_SHARE = 4`) measured a clear knee at 1.20 MiB (248 vs 94 GB/s, 52
+    sizes, 0.06–430.54 MiB, 0.51 s), but panicked in `llc_sweep` with
+    `full = false` and never persisted to disk: `Caps::fixed = heap / 4` (512
+    MiB) always exceeded `Caps::live = available / 4` (`501,317,632 B` = 478.1
+    MiB, quantizing down on the quarter-octave grid to the 430.54 MiB step below
+    512.00 MiB) on any `<= 4 GiB` discrete GPU because `VK_EXT_memory_budget`
+    always reports `available < heap` due to OS/driver reserve. Fixed in
+    `crates/infr-vulkan/src/llc.rs` by splitting `FIXED_HEAP_SHARE = 5` on
+    `Caps::fixed` and `LIVE_HEAP_SHARE = 4` on `Caps::live` (leaving 20% idle
+    headroom on `<= 4 GiB` GPUs; `SWEEP_MAX = 1 GiB` is unchanged on `>= 5 GiB`
+    GPUs). Post-fix `llc_sweep` passes on `Vulkan1` with
+    `Caps { fixed: 429496729, live: 501317632 }` (`full = true`), 51 sizes
+    (0.06–362.04 MiB), `be.llc()` knee 1.26 MiB (248 vs 94 GB/s, 0.44 s) and
+    `sweep_llc()` knee 1.36 MiB (402 vs 94 GB/s, 0.39 s).
 - **RX 7900 XTX under RADV, swept 2026-12-02** with the rows bypassed: knee at
   100.26 MiB, 3399 GB/s in cache against 846 GB/s from memory, 57 sizes from
   0.06 to 1024 MiB in 0.07 s. Its row is the published 96 MiB, and the AMD
@@ -1917,9 +1940,11 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
 - **Sweeps that keep nothing.** A sweep refused for memory that is not
   device-local, one the free memory cut short of its fixed limits, and one that
   found no knee each give a figure for that process only (`Sweep::to_keep`), so
-  every later process that reads the figure sweeps again. Not seen on either
-  device here; a device that never shows a knee (possibly the Intel or NVIDIA
-  ones above) would pay the sweep in every such process.
+  every later process that reads the figure sweeps again. Not seen on the
+  devices measured so far (XTX, Raphael, Xe1 ANV, and MX550 after
+  `FIXED_HEAP_SHARE = 5` all show clear knees and reach `full = true`); an
+  unmeasured device that never shows a knee would pay the sweep in every such
+  process.
 - **`infr tune check` and `infr multi` repeat the file-level warning.** The
   listing warns once for the whole listing, but `infr tune check` opens a
   backend (which warns) and then lists devices (which warns again), so a
@@ -1966,13 +1991,37 @@ four fixed-2 rows removed from `table.toml`); `auto` selects the built-in ladder
 `1@0;2@1;4@4` over a layer's K and V bytes against `device.llc_bytes`, with the
 G=4 step at four caches (`DECODE_GQA_G4_AT_LLC`). Because the default is now
 `2`, testing `auto` on any device requires
-`INFR_TUNE=attn_split.decode_gqa_heads=auto`. The RX 7900 XTX and the Raphael
-iGPU at depth 0 are measured; these are not:
+`INFR_TUNE=attn_split.decode_gqa_heads=auto`. The RX 7900 XTX, RX 9060 XT RADV,
+Intel Xe1 ANV, NVIDIA MX550, and the Raphael iGPU at depth 0 are measured; what
+remains owed is listed below:
 
-- **Intel Xe1 under ANV and the NVIDIA MX550.** Their former fixed-2 rows were
-  removed when `2` became the default; run `auto` against 1 and 2 via
-  `INFR_TUNE=attn_split.decode_gqa_heads=auto`, at d0 and the deepest context
-  the card holds, on both a 4:1 and a 2:1 model.
+- **Intel Xe1 under ANV and NVIDIA MX550 — measured 2026-12-10; shipped
+  `1@0;2@1` rows** (`intel-xe-lp-anv-integrated-decode-gqa-ladder` and
+  `nvidia-mx550-decode-gqa-ladder`, release `3054550f`, 3 alternated rounds per
+  cell under `gatr perf`, f16 KV; full tables in `docs/perf/devices/xe1-anv.md`
+  and `docs/perf/devices/mx550.md`):
+  - **Intel Xe1 (`Vulkan0`, Mesa ANV 26.3.1):** `Qwen3-0.6B-Q4_K_M` (2:1)
+    `tg128@d0` `1=47.40`, `2=45.87`, `auto=47.55` (+3.7% over `2`; `1` is
+    +3.3%), `tg64@d16384` `1=8.22`, `2=9.53`, `auto=9.55` (+16.2% over `1`; `2`
+    is +15.9%); `Ternary-Bonsai-4B-Q2_0_g64` (4:1) `tg128@d0` `1=17.37`,
+    `2=16.97`, `4=15.09`, `auto=17.26` (+1.7% over `2`; `1` is +2.4%),
+    `tg64@d16384` `1=5.36`, `2=5.51`, `4=1.97` (-64%), `auto=5.52`,
+    `tg32@d32768` `1=3.27`, `2=3.41` (r2 `3.38`), `4=1.12` (-67%), `auto=3.41`.
+    Because `4` regresses -64% to -67% and a freshly swept ~29.3 MiB LLC
+    triggers `auto`'s `4@4` step at d32768 (128 MiB layer KV >= 4x29.3 MiB), Xe1
+    ships `"1@0;2@1"` (dropping `4@4`).
+  - **NVIDIA MX550 (`Vulkan1`, driver 620.85.02):** `Qwen3-0.6B-Q4_K_M` (2:1)
+    `tg128@d0` `1=153.19`, `2=149.26`, `auto=152.67` (+2.3% over `2`; `1` is
+    +2.6%), `tg64@d4096` `1=79.85`, `2=85.07`, `auto=85.03` (+6.5% over `1`),
+    `tg64@d7168` `1=58.11`, `2=63.88`, `auto=63.93` (+10.0% over `1`; `2` is
+    +9.9%); `Ternary-Bonsai-4B-Q2_0_g64` (4:1) `tg128@d0` `1=60.22`, `2=59.67`,
+    `4=58.59`, `auto=60.16` (+0.8% over `2`; `1` is +0.9%), `tg64@d2048`
+    (deepest resident f16 ctx on 2 GiB VRAM) `1=43.63`, `2=47.05`, `4=44.92`,
+    `auto=44.92` (`auto` stepped to `4` at 8 MiB >= 4x swept ~1.2–1.3 MiB L2 and
+    lost -4.5% vs `2`). MX550 therefore also ships `"1@0;2@1"`.
+  - Bit-identity verified on both GPUs:
+    `attn_decode_gqa_heads_are_bit_identical` passes on both `Vulkan0` and
+    `Vulkan1` (11 shapes x 2 call paths).
 - **Raphael iGPU at d32768.** Not measured: one `-r 1` `auto` run did not finish
   inside 30 minutes on the Windows box. The depth-0 cells are level between 1
   and 2 (19.5 t/s for Qwen3-1.7B, 3.2–3.4 for Qwen3-8B across the run's spread),
@@ -1982,11 +2031,15 @@ iGPU at depth 0 are measured; these are not:
   figure.** `attn_decode_parity.rs` (both recorders), `attn_ktile_probe.rs`,
   `gemm_bench.rs` and `kv_q8_roundtrip.rs` call `attn_kv_split*` /
   `attn_live_prologue` without `let _ = be.llc();` first. Because `82100dd7`
-  made `"2"` (`Schedule::Fixed(2)`) the default, `attn_ktile_probe.rs` and
-  `kv_q8_roundtrip.rs` do not trigger a sweep under default settings on `main` —
-  they only sweep inside an open recording when invoked with a ladder-valued
-  setting (e.g. `INFR_TUNE=attn_split.decode_gqa_heads=auto`) and no kept figure
-  or row — whereas `attn_decode_parity.rs` and `gemm_bench.rs` pin fixed integer
+  made `"2"` (`Schedule::Fixed(2)`) the generic default, `attn_ktile_probe.rs`
+  and `kv_q8_roundtrip.rs` do not trigger a sweep under default settings on
+  devices without a ladder row — they sweep inside an open recording there only
+  when invoked with a ladder-valued setting (e.g.
+  `INFR_TUNE=attn_split.decode_gqa_heads=auto`) and no kept figure or row —
+  while on Intel Xe1 ANV and NVIDIA MX550 (which now ship built-in `"1@0;2@1"`
+  ladder rows with no `device.llc_bytes` row), those two tests will trigger a
+  sweep inside an open recording under default settings whenever no kept LLC
+  file exists; `attn_decode_parity.rs` and `gemm_bench.rs` pin fixed integer
   values so they bypass `be.llc()` regardless. All four omit settling before
   recording, so any ladder-valued `decode_gqa_heads` settles (and, with no kept
   figure or row, sweeps) inside the open recording, charging the sweep to it and

@@ -44,13 +44,19 @@ const STORE_MAGIC: [u8; 8] = *b"INFRLLC1";
 /// The smallest buffer the sweep reads: below every last-level cache we know of, so the drop is
 /// inside the sweep even on an integrated GPU whose only shared cache is a small L2.
 const SWEEP_MIN: u64 = 64 << 10;
-/// The largest buffer the sweep reads, when the device has the room ([`HEAP_SHARE`]): past the
-/// largest last-level cache we know of by enough that the memory rate is a plateau, not a slope.
+/// The largest buffer the sweep reads, when the device has the room ([`FIXED_HEAP_SHARE`]): past
+/// the largest last-level cache we know of by enough that the memory rate is a plateau, not a
+/// slope.
 const SWEEP_MAX: u64 = 1 << 30;
-/// The largest buffer is at most this fraction of the largest device-local heap and of the
-/// memory free to this process ([`Caps`]), so the sweep never crowds a small card, an integrated
-/// GPU's carve-out or a loaded model.
-const HEAP_SHARE: u64 = 4;
+/// The largest buffer the device's fixed limits allow is at most this fraction of the largest
+/// device-local heap ([`Caps::fixed`]). Tighter than [`LIVE_HEAP_SHARE`] (1/5 vs 1/4) so a
+/// `<= 4 GiB` discrete GPU leaves 20% headroom for OS and driver VRAM reserves when idle,
+/// letting [`Caps::live`] clear [`Caps::fixed`] so the sweep finishes as `full` and caches to
+/// disk; on `>= 5 GiB` GPUs [`SWEEP_MAX`] already caps `fixed`.
+const FIXED_HEAP_SHARE: u64 = 5;
+/// The largest buffer is at most this fraction of the memory free to this process now
+/// ([`Caps::live`]), so the sweep never crowds a loaded model.
+const LIVE_HEAP_SHARE: u64 = 4;
 /// Buffer sizes per doubling.
 const STEPS_PER_OCTAVE: u32 = 4;
 /// What one timed read covers at least, in bytes: a small buffer is read this many bytes' worth
@@ -95,15 +101,26 @@ pub(crate) struct Knee {
 }
 
 /// What caps the sweep's largest buffer, in bytes. It reads up to the smaller of the two.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Caps {
-    /// What the device's fixed limits allow: [`SWEEP_MAX`], a [`HEAP_SHARE`] of the largest
+    /// What the device's fixed limits allow: [`SWEEP_MAX`], a [`FIXED_HEAP_SHARE`] of the largest
     /// device-local heap, `maxStorageBufferRange` (the kernel binds the buffer as one storage
     /// buffer) and `maxMemoryAllocationSize`. The same on every run of a device and driver.
     fixed: u64,
-    /// A [`HEAP_SHARE`] of the memory free to this process now (after
+    /// A [`LIVE_HEAP_SHARE`] of the memory free to this process now (after
     /// `kernels.vulkan.vram_limit`), so the sweep never crowds a loaded model. Moves with load.
     live: u64,
+}
+
+/// Pure calculation of [`Caps`] from the device's fixed limits and live free memory.
+fn sweep_caps_from(heap: u64, available: u64, max_storage: u64, max_alloc: u64) -> Caps {
+    Caps {
+        fixed: SWEEP_MAX
+            .min(heap / FIXED_HEAP_SHARE)
+            .min(max_storage)
+            .min(max_alloc),
+        live: available / LIVE_HEAP_SHARE,
+    }
 }
 
 /// A finished sweep.
@@ -562,13 +579,12 @@ impl VulkanBackend {
             .map(|h| h.size)
             .max()
             .unwrap_or(0);
-        Caps {
-            fixed: SWEEP_MAX
-                .min(heap / HEAP_SHARE)
-                .min(u64::from(crate::max_storage_buffer_range()))
-                .min(sh.max_mem_alloc_size),
-            live: crate::vram_info(sh, true).available / HEAP_SHARE,
-        }
+        sweep_caps_from(
+            heap,
+            crate::vram_info(sh, true).available,
+            u64::from(crate::max_storage_buffer_range()),
+            sh.max_mem_alloc_size,
+        )
     }
 
     /// The GPU time of one command buffer `record` fills, in seconds: its segment's timestamps,
@@ -724,6 +740,65 @@ mod tests {
         let octaves = (SWEEP_MAX / SWEEP_MIN).ilog2() as usize;
         assert_eq!(s.len(), octaves * STEPS_PER_OCTAVE as usize + 1);
         assert!(sweep_sizes(SWEEP_MIN - 1).is_empty());
+    }
+
+    #[test]
+    fn sweep_caps_leave_headroom_for_small_discrete_gpus() {
+        const GIB: u64 = 1 << 30;
+        const MIB_U64: u64 = 1 << 20;
+        let storage = u64::from(u32::MAX);
+        let alloc = 4 * GIB;
+        let is_full = |caps: Caps| {
+            let sizes = sweep_sizes(caps.fixed.min(caps.live));
+            let max = sizes.last().copied();
+            max.is_some() && sweep_sizes(caps.fixed).last().copied() == max
+        };
+
+        // 24 GiB GPU: SWEEP_MAX (1 GiB) caps fixed; idle is full, loaded cuts short.
+        let c24_idle = sweep_caps_from(24 * GIB, 23 * GIB, storage, alloc);
+        assert_eq!(c24_idle.fixed, SWEEP_MAX);
+        assert!(is_full(c24_idle));
+        let c24_loaded = sweep_caps_from(24 * GIB, 2 * GIB, storage, alloc);
+        assert_eq!(c24_loaded.fixed, SWEEP_MAX);
+        assert!(!is_full(c24_loaded));
+
+        // 4 GiB GPU: fixed is 1/5 heap (~819.2 MiB); idle with ~10% OS/driver reserve (~3.5 GiB
+        // free -> live 900 MiB) clears fixed, while a loaded model (2 GiB free -> live 512 MiB)
+        // cuts the sweep short.
+        let c4_idle = sweep_caps_from(4 * GIB, 3600 * MIB_U64, storage, alloc);
+        assert_eq!(c4_idle.fixed, 4 * GIB / FIXED_HEAP_SHARE);
+        assert!(c4_idle.live >= c4_idle.fixed);
+        assert!(is_full(c4_idle));
+        let c4_loaded = sweep_caps_from(4 * GIB, 2 * GIB, storage, alloc);
+        assert!(!is_full(c4_loaded));
+
+        // 2 GiB GPU (e.g. MX550): fixed is 1/5 heap (~409.6 MiB -> 362.04 MiB step); idle with
+        // ~15% OS/driver reserve (~1750 MiB free -> live 437.5 MiB) clears fixed and caches to
+        // disk, while a loaded model (1024 MiB free -> live 256 MiB) cuts short.
+        let c2_idle = sweep_caps_from(2 * GIB, 1750 * MIB_U64, storage, alloc);
+        assert_eq!(c2_idle.fixed, 2 * GIB / FIXED_HEAP_SHARE);
+        assert!(c2_idle.live >= c2_idle.fixed);
+        assert!(is_full(c2_idle));
+        let c2_loaded = sweep_caps_from(2 * GIB, 1024 * MIB_U64, storage, alloc);
+        assert!(!is_full(c2_loaded));
+
+        // Tighter storage/allocation limits still bound fixed.
+        let c_storage = sweep_caps_from(24 * GIB, 23 * GIB, 256 * MIB_U64, alloc);
+        assert_eq!(c_storage.fixed, 256 * MIB_U64);
+        assert!(is_full(c_storage));
+        let c_alloc = sweep_caps_from(24 * GIB, 23 * GIB, storage, 128 * MIB_U64);
+        assert_eq!(c_alloc.fixed, 128 * MIB_U64);
+        assert!(is_full(c_alloc));
+
+        // Zero heap or zero available memory produces empty sweep sizes and is never full.
+        let c_no_heap = sweep_caps_from(0, 2 * GIB, storage, alloc);
+        assert_eq!(c_no_heap.fixed, 0);
+        assert!(sweep_sizes(c_no_heap.fixed.min(c_no_heap.live)).is_empty());
+        assert!(!is_full(c_no_heap));
+        let c_no_avail = sweep_caps_from(2 * GIB, 0, storage, alloc);
+        assert_eq!(c_no_avail.live, 0);
+        assert!(sweep_sizes(c_no_avail.fixed.min(c_no_avail.live)).is_empty());
+        assert!(!is_full(c_no_avail));
     }
 
     fn sweep(full: bool, knee_bytes: Option<u64>) -> Sweep {

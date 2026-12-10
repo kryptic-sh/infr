@@ -442,6 +442,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Built-in cache-aware decode GQA ladder rows (`"1@0;2@1"`) for Intel Xe1 ANV
+  and NVIDIA MX550** (`intel-xe-lp-anv-integrated-decode-gqa-ladder` and
+  `nvidia-mx550-decode-gqa-ladder` in
+  `crates/infr-vulkan/src/tuning/table.toml`). Both GPUs now take
+  `attn_split.decode_gqa_heads = 1` while a layer's K/V fits in the swept
+  last-level cache (+2.4% to +3.3% at `d0` on Xe1 ANV; +0.9% to +2.6% at `d0` on
+  MX550) and `2` past one cache (+15.9% at `d16384` on Xe1 ANV; +6.5% to +9.9%
+  at `d4096`/`d7168` on MX550), while dropping `auto`'s `4@4` step, which
+  regressed 4:1 GQA decode on both devices (-64% to -67% on Xe1 ANV, -4.5% on
+  MX550). Output is bit-identical across `1`, `2`, and `4`. Updates the
+  `intel-rplu-igpu-anv` and `mx550-nvidia` tuning snapshots and hashes.
 - **MoE f32 routers are exempt from `PhaseMath::mixed` by declaration (plan 23
   S5i, completing S5).** A dispatch is exempt from the mixed-data-type check
   (and filed under `PhaseMath::router` rather than `PhaseMath::linear`) only
@@ -626,6 +637,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `INFR_MATH_BENCH_CPU_REPS` (the CPU math benchmark) stay.
 
 ### Fixed
+
+- **`device.llc_bytes` bandwidth sweep now completes as `full` and caches to
+  disk on `<= 4 GiB` discrete Vulkan GPUs.** `Caps::fixed` in
+  `crates/infr-vulkan/src/llc.rs` now caps the fixed sweep ceiling at `1/5` of
+  the largest device-local heap (`FIXED_HEAP_SHARE = 5`) while `Caps::live`
+  keeps `1/4` of live free VRAM (`LIVE_HEAP_SHARE = 4`), leaving 20% headroom
+  for OS and driver VRAM reserves reported via `VK_EXT_memory_budget` (unchanged
+  `SWEEP_MAX = 1 GiB` on `>= 5 GiB` GPUs). Previously `heap / 4` always exceeded
+  `available / 4` on `<= 4 GiB` discrete GPUs such as the 2 GiB NVIDIA MX550,
+  leaving `Sweep::full == false`, preventing the measured knee from being saved
+  to disk, re-sweeping every process, and failing `llc::tests::llc_sweep`.
 
 - **`infr-vulkan` and `infr-metal` host safety, Vulkan `pNext` feature-chain
   gating, tuning precedence, and multi-device lowering fixes.**

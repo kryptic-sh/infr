@@ -317,6 +317,20 @@ command = "infr --config <empty> bench --dev Vulkan0 <model> -p 0 -n N [-d D] -r
 evidence = "off -> nr2 (means of 3 rounds, on top of branchless NW/NW2 + ARM_NO_MIN native_mmv_mrow): Ternary-Bonsai-1.7B Q2_0_g64 tg128 (r=3) 29.9/29.7/29.7 (29.8) -> 36.4/36.3/36.2 (36.3 t/s, +21.9%, +34.4% vs 27.0 baseline, surpassing llama.cpp 35.12), tg64@d4096 (r=1) 17.9/18.1/18.2 (18.1) -> 20.3/20.6/20.8 (20.6 t/s, +13.8%, surpassing llama.cpp 20.22); Ternary-Bonsai-4B Q2_0_g64 tg128 (r=2) 14.9/14.9/14.9 (14.9) -> 16.8/16.8/16.7 (16.8 t/s, +12.5%, surpassing llama.cpp 15.10 by +11.0%); Ternary-Bonsai-8B Q2_0_g64 tg128 (r=1) 8.8/8.8/8.8 (8.8) -> 9.3/9.3/9.3 (9.3 t/s, +5.7%, surpassing llama.cpp 7.36 by +26.4%); Ternary-Bonsai-2.5-27B Q2_0 tg32 (r=1) 2.4/2.4/2.4 (2.4) -> 2.5/2.5/2.5 (2.5 t/s, +4.2%, surpassing llama.cpp 1.88 by +33.0%); mmv_q2_warp_and_mrow_parity PASS on Vulkan0 (0.00e0-4.85e-8 vs host f64, 100% decode/verify bit-exact, 0 Khronos validation errors); 5-prompt greedy outputs identical to off across all 5 prompts; docs/perf/devices/xe1-anv.md"
 
 [[row]]
+id = "intel-xe-lp-anv-integrated-decode-gqa-ladder"
+match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
+verified = "maintainer"
+params = { "attn_split.decode_gqa_heads" = "1@0;2@1" }
+
+[row.source]
+by = "infr maintainers"
+device = "Intel(R) Graphics (RPL-U, PCI 0xa721, Xe-LP integrated, no cooperative matrices)"
+driver = "Mesa 26.3.1 ANV (INTEL_OPEN_SOURCE_MESA), driverVersion 0x6803001, i915"
+date = "2026-12-10"
+command = "infr bench --dev Vulkan0 <model> -p 0 -n N -d D --ctx C -r R --json --set kernels.vulkan.tune.attn_split.decode_gqa_heads=1|2|4|auto (3 alternated rounds per cell under gatr perf, release build of 3054550f, f16 KV, default llama-bench workload; tg32@d32768 1 full round + r2 arms 1/2); attn_decode_gqa_heads_are_bit_identical on Vulkan0"
+evidence = "means [min-max] raw t/s: Qwen3-0.6B-Q4_K_M (2:1, hd=128) tg128@d0 (r=3) 1=47.40 [47.29-47.49], 2=45.87 [45.39-46.13], auto=47.55 [47.53-47.59] (+3.7% over 2); tg64@d16384 (r=1) 1=8.22 [8.15-8.34], 2=9.53 [9.49-9.55], auto=9.55 [9.54-9.55] (+16.2% over 1); Ternary-Bonsai-4B-Q2_0_g64 (4:1, hd=128) tg128@d0 (r=3) 1=17.37 [17.24-17.60], 2=16.97 [16.95-16.99], 4=15.09 [15.04-15.14], auto=17.26 [17.24-17.27] (+1.7% over 2); tg64@d16384 (r=1) 1=5.36 [5.35-5.38], 2=5.51 [5.51-5.51], 4=1.97 [1.97-1.97] (-64%), auto=5.52 [5.51-5.52]; tg32@d32768 (r=1) 1=3.27/3.27, 2=3.41/3.38, 4=1.12 (-67%), auto=3.41. 1@0;2@1 takes the d0 win of 1 and the deep win of 2 while dropping auto's 4@4 step, which would regress 4:1 decode -67% once layer KV >= 4x swept ~29.3 MiB LLC (128 MiB at d32768). Output is bit-identical across 1, 2 and 4 (attn_decode_gqa_heads_are_bit_identical PASS on Vulkan0 across 11 shapes x 2 call paths); docs/perf/devices/xe1-anv.md"
+
+[[row]]
 id = "amd-proprietary-rdna2-integrated-mrow-int8-small"
 match = { vendor = "amd", arch = "AmdRdna2", driver = "AMD_PROPRIETARY", integrated = true }
 verified = "maintainer"
@@ -529,6 +543,20 @@ driver = "NVIDIA proprietary 620.73.04 (NVIDIA_PROPRIETARY)"
 date = "2026-12-05"
 command = "infr --config <empty> bench --dev Vulkan1 Ternary-Bonsai-1.7B-Q2_0_g64.gguf -p 0 -n N [-d D] -r R --set kernels.vulkan.tune.mmv_mw.q2_warp=off|k16_nr1 (3 alternated rounds, round 2 flipped, under agent-lock perf, f16 KV, default llama-bench workload); GPU parity test mmv_q2_warp_and_mrow_parity on Vulkan1 with VK_LAYER_KHRONOS_validation; 5-prompt greedy checks on Ternary-Bonsai-1.7B-Q2_0_g64.gguf"
 evidence = "off -> k16_nr1 (means of 3 rounds, on top of branchless NW/NW2 + ARM_NO_MIN native_mmv_mrow): Ternary-Bonsai-1.7B Q2_0_g64 tg128 (r=3) 107.1/106.5/106.4 (106.7) -> 122.6/122.9/121.8 (122.4 t/s, +14.8%, +16.6% vs 105.0 baseline, with zero pp4 regression), tg64@d2048 (r=2) 83.2/83.4/83.6 (83.4) -> 93.5/94.1/93.7 (93.8 t/s, +12.4%), tg256@d2048 (r=1) 83.0/82.9/82.6 (82.8) -> 92.0/91.5/91.8 (91.8 t/s, +10.8%); mmv_q2_warp_and_mrow_parity PASS on Vulkan1 (0.00e0-4.85e-8 vs host f64, 100% decode/verify bit-exact, 0 Khronos validation errors); greedy outputs match CPU reference on 4/5 short/medium prompts (one 1-ULP near-tie wording swap on the 48-token free-text prompt); docs/perf/devices/mx550.md"
+
+[[row]]
+id = "nvidia-mx550-decode-gqa-ladder"
+match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }
+verified = "maintainer"
+params = { "attn_split.decode_gqa_heads" = "1@0;2@1" }
+
+[row.source]
+by = "infr maintainers"
+device = "NVIDIA GeForce MX550 (TU117, 16 SMs, no tensor cores)"
+driver = "NVIDIA proprietary 620.85.02 (NVIDIA_PROPRIETARY)"
+date = "2026-12-10"
+command = "infr bench --dev Vulkan1 <model> -p 0 -n N -d D --ctx C -r 3 --json --set kernels.vulkan.tune.attn_split.decode_gqa_heads=1|2|4|auto (3 alternated rounds per cell under gatr perf, release build of 3054550f, f16 KV, default llama-bench workload); attn_decode_gqa_heads_are_bit_identical on Vulkan1"
+evidence = "means [min-max] raw t/s: Qwen3-0.6B-Q4_K_M (2:1, hd=128) tg128@d0 1=153.19 [151.96-154.21], 2=149.26 [148.60-149.82], auto=152.67 [151.93-153.79] (+2.3% over 2); tg64@d4096 1=79.85 [79.67-80.17], 2=85.07 [84.93-85.26], auto=85.03 [84.99-85.08] (+6.5% over 1); tg64@d7168 1=58.11 [58.08-58.13], 2=63.88 [63.79-64.05], auto=63.93 [63.79-64.05] (+10.0% over 1); Ternary-Bonsai-4B-Q2_0_g64 (4:1, hd=128) tg128@d0 1=60.22 [60.20-60.23], 2=59.67 [59.66-59.68], 4=58.59 [58.54-58.65], auto=60.16 [60.09-60.21] (+0.8% over 2; 1 is +0.9%); tg64@d2048 (deepest resident f16 ctx on 2 GiB VRAM) 1=43.63 [43.48-43.81], 2=47.05 [47.04-47.07], 4=44.92 [44.88-44.96], auto=44.92 [44.88-44.95]. 1@0;2@1 takes the d0 win of 1 and the deep win of 2 while dropping auto's 4@4 step, which stepped to 4 at d2048 (8 MiB >= 4x swept ~1.2-1.3 MiB L2) and lost -4.5% vs 2. Output is bit-identical across 1, 2 and 4 (attn_decode_gqa_heads_are_bit_identical PASS on Vulkan1 across 11 shapes x 2 call paths); docs/perf/devices/mx550.md"
 
 # The last-level cache figures below are AMD's published Infinity Cache sizes, which are binary
 # megabytes. A row per driver, like every other row, though the figure is the card's: PCI id

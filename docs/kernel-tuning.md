@@ -544,7 +544,11 @@ ladder `1@0;2@1;4@4` over the layer's K and V bytes together
 while the K/V fits the cache, two from one cache's worth, four from four (two
 query heads a KV head clamp the top step to 2; an unknown cache figure keeps 1).
 An explicit `auto`, fixed value, or ladder in the tuning file, config,
-`INFR_TUNE` or `--set` replaces the default.
+`INFR_TUNE` or `--set` replaces the default. Built-in ladder rows override the
+default where measured: `"2@0;4@4"` on the RX 9060 XT under RADV, and
+`"1@0;2@1"` on integrated Intel Xe1 under Mesa ANV and on the NVIDIA MX550
+(taking `1` while the layer fits cache and `2` past it, without `auto`'s `4@4`
+step, which loses on those two devices).
 
 ## Ladder values
 
@@ -606,11 +610,12 @@ from using it.
 choices that size their work by it; 0 means not known. On an RDNA2 or later
 discrete AMD card that is the Infinity Cache. Elsewhere the sweep below finds
 whatever level the GPU's reads fall from last: on the Raphael iGPU a level below
-1 MiB; on NVIDIA and Intel GPUs which level that is has not been checked, and an
-Intel integrated GPU, which shares the CPU's last-level cache, may show that
-cache. The cache-aware decode ladder reads it: `attn_split.decode_gqa_heads`'s
-`auto` (or custom ladder) value compares a layer's K/V bytes against it, and a
-decode forward settles it before recording when `auto` or a ladder is selected
+1 MiB, on integrated Intel Xe1 (RPL-U, Mesa ANV) a ~29 MiB roll-off across its
+L3 and shared CPU LLC, and on the NVIDIA MX550 (TU117) a ~1.2–1.4 MiB knee for
+its 1 MiB L2. The cache-aware decode ladder reads it:
+`attn_split.decode_gqa_heads`'s `auto` (or custom ladder) value compares a
+layer's K/V bytes against it, and a decode forward settles it before recording
+when `auto` or a ladder is selected
 ([`plan/26-cache-aware-gpu-sizing.md`](plan/26-cache-aware-gpu-sizing.md));
 `infr tune show` reads it too. It comes from the first of:
 
@@ -621,14 +626,15 @@ decode forward settles it before recording when `auto` or a ladder is selected
    and the RX 9060 XT's 32 MiB, under the AMD Windows driver and RADV, from
    AMD's product specifications (each row cites its page);
 3. a measurement: a read-bandwidth sweep over buffers from 64 KiB to 1 GiB (or
-   less: a quarter of the largest device-local heap, the device's largest
-   storage buffer and allocation, and a quarter of the device memory free to the
-   process after `kernels.vulkan.vram_limit`), four sizes to a doubling, each
-   read until 256 MiB have gone by, the fastest of three reads counting. The
-   figure is the size where the rate crosses halfway from the last cache level's
-   to the memory's; 0 when the rates show no such drop inside the sweep. A sweep
-   whose buffer does not land in device-local memory is refused (0 for that
-   process).
+   less: a fifth of the largest device-local heap, the device's largest storage
+   buffer and allocation, and a quarter of the device memory free to the process
+   after `kernels.vulkan.vram_limit`, so a `<= 4 GiB` discrete GPU leaves 20%
+   idle headroom for OS/driver VRAM reserves and still completes a full cached
+   sweep), four sizes to a doubling, each read until 256 MiB have gone by, the
+   fastest of three reads counting. The figure is the size where the rate
+   crosses halfway from the last cache level's to the memory's; 0 when the rates
+   show no such drop inside the sweep. A sweep whose buffer does not land in
+   device-local memory is refused (0 for that process).
 
 A setting or row resolves when the device opens, with every other parameter. The
 measurement does not: it is settled the first time something reads the figure,

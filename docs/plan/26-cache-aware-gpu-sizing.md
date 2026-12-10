@@ -4,8 +4,8 @@
 size, as the CPU side does). Queued after plan 25 S1. S1 (`device.llc_bytes`)
 and S2 (cache-aware grouped decode) are done ("S1, as built" and "S2, as built"
 below); S1's sweep knee is checked against the published 96 MiB on the RX 7900
-XTX, and the RX 9060 XT (32 MiB), the Intel and NVIDIA devices are owed
-(B-LLC-SWEEP-LEFT in the backlog).
+XTX and swept on Intel Xe1 ANV (~29.3 MiB) and NVIDIA MX550 (~1.2–1.4 MiB),
+leaving only the RX 9060 XT (32 MiB) owed (B-LLC-SWEEP-LEFT in the backlog).
 
 ## Why
 
@@ -144,22 +144,23 @@ Qwen3-only A/B covers one corner.
   build (`bw_sweep`) reads a buffer a given number of passes in one dispatch,
   each pass starting one workgroup further in so no compute unit finds its own
   words in its private cache. Sizes run from 64 KiB to 1 GiB, capped by fixed
-  limits (a quarter of the largest device-local heap, `maxStorageBufferRange`,
+  limits (a fifth of the largest device-local heap, `maxStorageBufferRange`,
   `maxMemoryAllocationSize`) and by a quarter of the device memory free to the
-  process (after `kernels.vulkan.vram_limit`), which moves with load; four to a
-  doubling; each is read once to warm, then three times for at least 256 MiB
-  each, timed by the segment timestamps on a queue family that writes them, the
-  fastest counting; a queue without timestamps falls back to the wall time from
-  before recording through the submit and wait, which includes the recording and
-  the submit's fixed cost and so reads the small sizes low. Its buffers are
-  plain device buffers, not activations, so they leave the activation high-water
-  mark alone, and a buffer that is not in device-local memory refuses the sweep
-  (0 for that process). The knee (`llc::knee`) takes the memory rate as the
-  median of the top octave, the last size reading at least 1.5 times that as the
-  end of the last cache level, that level's rate as the best within two octaves
-  below it (so a faster L2 under an Infinity Cache does not count), and the
-  effective size as where the rate crosses halfway between the two, interpolated
-  on log size.
+  process (after `kernels.vulkan.vram_limit`), which moves with load (leaving
+  20% idle headroom on `<= 4 GiB` discrete GPUs so `live` clears `fixed` and
+  caches to disk); four to a doubling; each is read once to warm, then three
+  times for at least 256 MiB each, timed by the segment timestamps on a queue
+  family that writes them, the fastest counting; a queue without timestamps
+  falls back to the wall time from before recording through the submit and wait,
+  which includes the recording and the submit's fixed cost and so reads the
+  small sizes low. Its buffers are plain device buffers, not activations, so
+  they leave the activation high-water mark alone, and a buffer that is not in
+  device-local memory refuses the sweep (0 for that process). The knee
+  (`llc::knee`) takes the memory rate as the median of the top octave, the last
+  size reading at least 1.5 times that as the end of the last cache level, that
+  level's rate as the best within two octaves below it (so a faster L2 under an
+  Infinity Cache does not count), and the effective size as where the rate
+  crosses halfway between the two, interpolated on log size.
 - **Where it is kept.** Beside the pipeline cache, in the infr cache directory:
   `vk-llc-<vendor>-<device>-<name-hash>.bin` (the name hash keeps two cards that
   share a PCI id, the RX 7900 XT and XTX at 0x744c, in separate files), sealed
@@ -256,10 +257,11 @@ step from run to run.
   measured cache is 410,528 B, so its depth-0 cells stay at 1 as well; its 8B d0
   spread was 3.2–3.4 t/s between rounds.
 
-- **Owed.** The 9060 XT (32 MiB, RADV), the Intel Xe1 and the MX550 A/B cells;
-  the Raphael iGPU at d32768, where one `-r 1` run did not finish inside 30
-  minutes (B-LLC-DECODE-GQA-CELLS). A device row's ladder is the way to refine a
-  card whose own 2-vs-4 threshold differs from the built-in 4.
+- **Owed.** The Raphael iGPU at d32768, where one `-r 1` run did not finish
+  inside 30 minutes (B-LLC-DECODE-GQA-CELLS; RX 9060 XT RADV ships `2@0;4@4`,
+  and Intel Xe1 ANV and NVIDIA MX550 ship `1@0;2@1`). A device row's ladder is
+  the way to refine a card whose own 2-vs-4 threshold differs from the
+  built-in 4.
 
 ## Not in this plan
 

@@ -264,10 +264,11 @@ fn accept_by_entropy_bound(entropy: &[f32], order: &[usize], bound: f32) -> Vec<
 }
 
 /// ONE block's entropy-bound denoise (`diffusion_generate_entropy_bound`, `diffusion.cpp:442-683`)
-/// against a session already `prefill`ed with the committed prefix. Returns the block's argmax
-/// canvas (the observable output — `diffusion.cpp:658` writes `argmax_canvas` to `output_tokens`
-/// every step regardless of acceptance) and the number of steps actually run (early stop —
-/// `diffusion.cpp:665`).
+/// against a session already `prefill`ed with the committed prefix. Returns `(argmax_canvas,
+/// steps_run, aborted)` — the block's argmax canvas (the observable output — `diffusion.cpp:658`
+/// writes `argmax_canvas` to `output_tokens` every step regardless of acceptance), the number of
+/// steps actually run (early stop — `diffusion.cpp:665`), and whether `aborted()` stopped the
+/// block mid-denoise before it converged.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn denoise_block(
@@ -280,7 +281,8 @@ fn denoise_block(
     block: usize,
     committed_before: usize,
     mut on_step: Option<&mut dyn FnMut(StepView)>,
-) -> Result<(Vec<u32>, usize)> {
+    aborted: &dyn Fn() -> bool,
+) -> Result<(Vec<u32>, usize, bool)> {
     let c = canvas_len;
     let s = eb.max_steps.max(1);
 
@@ -317,6 +319,9 @@ fn denoise_block(
 
     // cur_step: S downto 1 (`diffusion.cpp:530`); step_idx = S - cur_step is the 0-based step.
     for cur_step in (1..=s).rev() {
+        if aborted() {
+            return Ok((argmax_canvas, steps_run, true));
+        }
         let t = eb.t_min + (eb.t_max - eb.t_min) * (cur_step as f32 / s as f32); // line 532
         let temp_inv = 1.0 / t;
 
@@ -491,7 +496,7 @@ fn denoise_block(
         }
     }
 
-    Ok((argmax_canvas, steps_run))
+    Ok((argmax_canvas, steps_run, false))
 }
 
 /// How many of a trimmed block's `cut` tokens may be RETURNED, given `so_far` already emitted and
@@ -574,22 +579,23 @@ pub fn diffusion_generate(
     mut on_block: Option<&mut dyn FnMut(&[u32])>,
     should_stop: Option<&dyn Fn() -> bool>,
 ) -> Result<DiffusionGenResult> {
-    let blocks_wanted = n_predict.div_ceil(canvas_len.max(1)).max(1);
+    // Zero requested tokens returns immediately without prefilling or running a full denoise block.
+    let blocks_wanted = n_predict.div_ceil(canvas_len.max(1));
     let mut prefix: Vec<u32> = prompt_tokens.to_vec();
     let mut response: Vec<u32> = Vec::new();
     let mut steps_total = 0usize;
     let mut blocks_run = 0usize;
     let mut prompt_secs = 0f64;
     let mut decode_secs = 0f64; // every block's prefill + denoise AFTER the first prompt ingest
+    let mut ctx_full = false;
+    let mut natural_stop = false;
+    let aborted =
+        || infr_core::shutdown::shutdown_requested() || should_stop.is_some_and(|stop| stop());
 
     for b in 0..blocks_wanted {
-        // Abort poll. A block is the finest granularity available here — `denoise_block` runs a
-        // whole canvas to completion — so a cancelled DG turn stops at the next block boundary
-        // rather than immediately. That is still the difference between stopping and running every
-        // remaining block: before this, a client disconnect and the request deadline both latched a
-        // flag nothing on this path ever read, and because `cmd_serve` serialises DG the next
-        // request queued behind the whole thing (backlog B21).
-        if should_stop.is_some_and(|stop| stop()) {
+        // Poll process shutdown (Ctrl-C / SIGTERM) and any per-request abort latch at every block
+        // boundary (and inside `denoise_block` between denoise steps).
+        if aborted() {
             break;
         }
         let max_length = prefix.len() + canvas_len;
@@ -601,6 +607,7 @@ pub fn diffusion_generate(
                     prefix.len()
                 );
             }
+            ctx_full = true;
             break; // out of KV room: stop here, keep what already generated (line 447-455)
         }
 
@@ -615,7 +622,7 @@ pub fn diffusion_generate(
         // Reseed every block (see this fn's doc) — `run_turn`'s per-block sampler call.
         let mut rng = Rng::new(seed);
         let t_dn = std::time::Instant::now();
-        let (canvas, steps) = denoise_block(
+        let (canvas, steps, block_aborted) = denoise_block(
             session,
             model,
             canvas_len,
@@ -625,9 +632,14 @@ pub fn diffusion_generate(
             b,
             response.len(),
             reborrow_step_hook(&mut on_step),
+            &aborted,
         )?;
         decode_secs += t_dn.elapsed().as_secs_f64();
         steps_total += steps;
+        if block_aborted {
+            // Do not commit an incomplete mid-denoise canvas; keep already-committed blocks.
+            break;
+        }
         blocks_run += 1;
 
         let cut = trim_canvas(&canvas, |t| eos_ids.contains(&t));
@@ -643,11 +655,17 @@ pub fn diffusion_generate(
             cb(&canvas[..take]);
         }
         response.extend_from_slice(&canvas[..take]);
-        if take < cut || response.len() >= n_predict {
-            break; // budget spent — the caller asked for no more than this
+        if take < cut {
+            break; // budget truncated the block before any end token or repetition loop
         }
         if cut < canvas_len {
+            // Every non-stop token of this trimmed block fit inside `n_predict`, so the answer
+            // ended naturally on EOG or a repetition cut — even when `response.len() == n_predict`.
+            natural_stop = true;
             break; // end token or repetition loop: answer complete (line 478-480)
+        }
+        if response.len() >= n_predict {
+            break; // budget spent — the caller asked for no more than this
         }
         prefix.extend_from_slice(&canvas[..cut]); // commit the block, denoise the next (line 481)
     }
@@ -661,8 +679,8 @@ pub fn diffusion_generate(
             n_gen,
             decode_secs,
             n_cached: 0,
-            ctx_full: false,
-            natural_stop: false,
+            ctx_full,
+            natural_stop,
             grammar_stuck: false,
             n_chained: 0,
             decode_chain_allowed: None,
@@ -812,5 +830,372 @@ mod tests {
         // cut.saturating_sub(1) must not underflow when cut is 0 or 1.
         assert_eq!(trim_canvas(&[], |t| t == 99), 0);
         assert_eq!(trim_canvas(&[5], |t| t == 5), 0);
+    }
+
+    /// Tiny synthetic `SeamModel` for driving `diffusion_generate` with a mock `DiffusionSession`
+    /// without needing a real DiffusionGemma GGUF on disk.
+    fn dummy_seam_model(tag: &str) -> crate::SeamModel {
+        use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+        const NE: usize = 32;
+        const NFF: usize = 64;
+        const N_HEAD: usize = 2;
+        const N_KV: usize = 2;
+        const HD: usize = NE / N_HEAD;
+        const VOCAB: usize = 16;
+        let k = |key: &str| format!("llama.{key}");
+        let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+        let model = SyntheticModel {
+            meta: vec![
+                (
+                    "general.architecture".to_string(),
+                    Meta::Str("llama".to_string()),
+                ),
+                u("block_count", 1),
+                u("context_length", 128),
+                u("embedding_length", NE),
+                u("feed_forward_length", NFF),
+                u("attention.head_count", N_HEAD),
+                u("attention.head_count_kv", N_KV),
+                u("rope.dimension_count", HD),
+                (k("rope.freq_base"), Meta::F32(1.0e4)),
+                (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-5)),
+                (
+                    "tokenizer.ggml.model".to_string(),
+                    Meta::Str("gpt2".to_string()),
+                ),
+                (
+                    "tokenizer.ggml.tokens".to_string(),
+                    Meta::StrArr(
+                        (0..VOCAB)
+                            .map(|i| char::from(b'!' + i as u8).to_string())
+                            .collect(),
+                    ),
+                ),
+                (
+                    "tokenizer.ggml.merges".to_string(),
+                    Meta::StrArr(Vec::new()),
+                ),
+                ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(0)),
+                (
+                    "tokenizer.ggml.add_bos_token".to_string(),
+                    Meta::Bool(false),
+                ),
+            ],
+            tensors: vec![
+                TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(1.0)),
+                TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new("output.weight", vec![NE, VOCAB], Fill::Rand(0.5)),
+                TensorSpec::new("blk.0.attn_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new("blk.0.ffn_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new(
+                    "blk.0.attn_q.weight",
+                    vec![NE, N_HEAD * HD],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new("blk.0.attn_k.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                TensorSpec::new("blk.0.attn_v.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                TensorSpec::new(
+                    "blk.0.attn_output.weight",
+                    vec![N_HEAD * HD, NE],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new("blk.0.ffn_gate.weight", vec![NE, NFF], Fill::Rand(0.3)),
+                TensorSpec::new("blk.0.ffn_up.weight", vec![NE, NFF], Fill::Rand(0.3)),
+                TensorSpec::new("blk.0.ffn_down.weight", vec![NFF, NE], Fill::Rand(0.3)),
+            ],
+        };
+        let tmp = TempGguf::write(tag, &model);
+        crate::SeamModel::load_with(
+            tmp.path(),
+            None,
+            std::sync::Arc::new(crate::EngineConfig::default()),
+        )
+        .expect("load dummy seam model")
+    }
+
+    struct MockDiffusionSession {
+        /// Predetermined block argmax canvases returned in order (one per prefill/block).
+        canvases: Vec<Vec<u32>>,
+        prefill_calls: usize,
+        denoise_calls: usize,
+        /// Optional hook invoked on each `denoise` call (e.g. to trip a mid-block abort latch).
+        on_denoise: Option<Box<dyn FnMut(usize)>>,
+    }
+
+    impl MockDiffusionSession {
+        fn new(canvases: Vec<Vec<u32>>) -> Self {
+            Self {
+                canvases,
+                prefill_calls: 0,
+                denoise_calls: 0,
+                on_denoise: None,
+            }
+        }
+    }
+
+    impl super::DiffusionSession for MockDiffusionSession {
+        fn prefill(&mut self, _model: &crate::SeamModel, _tokens: &[u32]) -> anyhow::Result<()> {
+            self.prefill_calls += 1;
+            Ok(())
+        }
+
+        fn denoise(
+            &mut self,
+            _model: &crate::SeamModel,
+            canvas_tokens: &[u32],
+            _sc_logits: Option<&[f32]>,
+            _prev_temp_inv: f32,
+            _temp_inv: f32,
+            _u: &[f32],
+        ) -> anyhow::Result<super::DenoiseOutcome> {
+            self.denoise_calls += 1;
+            if let Some(cb) = self.on_denoise.as_mut() {
+                cb(self.denoise_calls);
+            }
+            let block_idx = self.prefill_calls.saturating_sub(1);
+            let canvas = self
+                .canvases
+                .get(block_idx)
+                .cloned()
+                .unwrap_or_else(|| vec![1; canvas_tokens.len()]);
+            let c = canvas.len();
+            Ok(super::DenoiseOutcome::Reduced(crate::seam::EbReduced {
+                argmax: canvas.clone(),
+                entropy: vec![0.0; c],
+                sampled: canvas,
+            }))
+        }
+    }
+
+    fn fast_eb(max_steps: usize, stability_threshold: usize) -> super::EbConfig {
+        super::EbConfig {
+            max_steps,
+            t_max: 1.0,
+            t_min: 0.1,
+            entropy_bound: 10.0,
+            confidence_threshold: 1.0,
+            stability_threshold,
+        }
+    }
+
+    #[test]
+    fn diffusion_generate_zero_n_predict_returns_immediately_without_denoising() {
+        let model = dummy_seam_model("dg-zero-npredict");
+        let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 3, 4]]);
+        let eb = fast_eb(4, 1);
+        let res = super::diffusion_generate(
+            &mut sess,
+            &model,
+            &[1, 2],
+            4,
+            16,
+            &[0],
+            &eb,
+            0,
+            42,
+            64,
+            None,
+            None,
+            None,
+        )
+        .expect("n_predict == 0 succeeds");
+        assert!(res.tokens.is_empty());
+        assert_eq!(res.blocks, 0);
+        assert_eq!(res.steps, 0);
+        assert_eq!(sess.prefill_calls, 0);
+        assert_eq!(sess.denoise_calls, 0);
+        assert!(!res.stats.natural_stop);
+        assert!(!res.stats.ctx_full);
+    }
+
+    #[test]
+    fn diffusion_generate_honors_cancellation_between_blocks_and_mid_block_steps() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        let model = dummy_seam_model("dg-cancel");
+
+        // 1. Cancelled before block 0: no prefill, no denoise, natural_stop == false.
+        let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 3, 4]]);
+        let eb = fast_eb(4, 1);
+        let res = super::diffusion_generate(
+            &mut sess,
+            &model,
+            &[1, 2],
+            4,
+            16,
+            &[0],
+            &eb,
+            8,
+            42,
+            64,
+            None,
+            None,
+            Some(&|| true),
+        )
+        .expect("pre-cancelled generation succeeds cleanly");
+        assert!(res.tokens.is_empty());
+        assert_eq!(sess.prefill_calls, 0);
+        assert_eq!(sess.denoise_calls, 0);
+        assert!(!res.stats.natural_stop);
+
+        // 2. Cancelled mid-block after step 1 of block 1 (block 0 committed cleanly):
+        //    block 0's tokens stay committed, block 1 stops immediately without emitting its
+        //    partial canvas, and `natural_stop` is false.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_hook = Arc::clone(&cancel);
+        let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]);
+        // Block 0 converges in 2 steps (stability_threshold=1: step 0 sets prev, step 1 holds).
+        // Trip cancel on denoise call 3 (step 0 of block 1) so block 1 aborts before step 1!
+        sess.on_denoise = Some(Box::new(move |n| {
+            if n == 3 {
+                cancel_hook.store(true, Ordering::SeqCst);
+            }
+        }));
+        let eb = fast_eb(8, 1);
+        let mut emitted = Vec::new();
+        let mut on_block = |toks: &[u32]| emitted.extend_from_slice(toks);
+        let res = super::diffusion_generate(
+            &mut sess,
+            &model,
+            &[1, 2],
+            4,
+            16,
+            &[0],
+            &eb,
+            8,
+            42,
+            64,
+            None,
+            Some(&mut on_block),
+            Some(&|| cancel.load(Ordering::SeqCst)),
+        )
+        .expect("mid-block cancel returns cleanly");
+        assert_eq!(res.tokens, vec![1, 2, 3, 4]);
+        assert_eq!(emitted, vec![1, 2, 3, 4]);
+        assert_eq!(res.blocks, 1, "aborted block 1 must not count as completed");
+        assert_eq!(
+            sess.denoise_calls, 3,
+            "block 1 must stop immediately on the step after cancel, not run all max_steps"
+        );
+        assert!(!res.stats.natural_stop);
+    }
+
+    #[test]
+    fn diffusion_generate_classifies_natural_stop_and_ctx_full_accurately() {
+        let model = dummy_seam_model("dg-natural-stop");
+        let eb = fast_eb(4, 1);
+
+        // 1. EOS before budget -> natural_stop == true, ctx_full == false.
+        let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 0, 4]]);
+        let res = super::diffusion_generate(
+            &mut sess,
+            &model,
+            &[1],
+            4,
+            16,
+            &[0],
+            &eb,
+            8,
+            42,
+            64,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.tokens, vec![1, 2]);
+        assert!(res.stats.natural_stop);
+        assert!(!res.stats.ctx_full);
+
+        // 2. EOS right after the exact n_predict boundary (cut == n_predict < canvas_len) ->
+        //    natural_stop == true (B82 boundary case).
+        let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 0, 4]]);
+        let res = super::diffusion_generate(
+            &mut sess,
+            &model,
+            &[1],
+            4,
+            16,
+            &[0],
+            &eb,
+            2,
+            42,
+            64,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.tokens, vec![1, 2]);
+        assert!(res.stats.natural_stop);
+
+        // 3. Budget cuts mid-block BEFORE EOS (take < cut) -> natural_stop == false.
+        let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 0, 4]]);
+        let res = super::diffusion_generate(
+            &mut sess,
+            &model,
+            &[1],
+            4,
+            16,
+            &[0],
+            &eb,
+            1,
+            42,
+            64,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.tokens, vec![1]);
+        assert!(!res.stats.natural_stop);
+
+        // 4. Full canvas hits n_predict without EOS -> natural_stop == false.
+        let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 3, 4]]);
+        let res = super::diffusion_generate(
+            &mut sess,
+            &model,
+            &[1],
+            4,
+            16,
+            &[0],
+            &eb,
+            4,
+            42,
+            64,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.tokens, vec![1, 2, 3, 4]);
+        assert!(!res.stats.natural_stop);
+        assert!(!res.stats.ctx_full);
+
+        // 5. Out of KV room on block 1 -> natural_stop == false, ctx_full == true.
+        //    prompt len 2 + canvas 4 = 6 fits max_ctx 8 on block 0; block 1 needs 6 + 4 = 10 > 8.
+        let mut sess = MockDiffusionSession::new(vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]);
+        let res = super::diffusion_generate(
+            &mut sess,
+            &model,
+            &[1, 2],
+            4,
+            16,
+            &[0],
+            &eb,
+            8,
+            42,
+            8,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.tokens, vec![1, 2, 3, 4]);
+        assert!(!res.stats.natural_stop);
+        assert!(res.stats.ctx_full);
     }
 }

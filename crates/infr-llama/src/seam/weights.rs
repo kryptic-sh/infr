@@ -662,6 +662,7 @@ impl SeamKv {
     #[cfg(target_os = "macos")]
     pub(crate) fn reset_tokens(&mut self) {
         self.cached.clear();
+        self.written_end = 0;
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
@@ -697,6 +698,7 @@ impl SeamKv {
     /// row 0). Used to discard a warmup generation without dropping the slot's buffers.
     pub(crate) fn reset(&mut self) {
         self.cached.clear();
+        self.written_end = 0;
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
@@ -723,13 +725,22 @@ impl SeamKv {
     /// (drops the rejected drafts the verify forward absorbed into the recurrent state). A no-op
     /// when there is no valid snapshot.
     pub(crate) fn mtp_restore_delta(&mut self, be: &dyn Backend) -> AResult<()> {
-        let Some(len) = restore_delta(be, &self.kbufs, &self.vbufs, &self.mtp_delta_ckpt)? else {
+        let Some(p) = delta_snapshot_len(&self.mtp_delta_ckpt) else {
             return Ok(());
         };
-        self.cached.truncate(len);
+        // Clear advertised state before copying any layer so a mid-layer failure cannot leave
+        // `cached`/`written_end` pointing at a half-restored recurrent state.
+        self.cached.truncate(p);
+        let kept = std::mem::take(&mut self.cached);
+        self.written_end = 0;
+        if let Err(e) = restore_delta(be, &self.kbufs, &self.vbufs, &self.mtp_delta_ckpt) {
+            invalidate_delta(&mut self.mtp_delta_ckpt);
+            return Err(e);
+        }
+        self.cached = kept;
         // The restored state has consumed exactly the snapshot's tokens. qwen35 has no SWA ring,
         // so no row past them is ever read.
-        self.written_end = len;
+        self.written_end = p;
         Ok(())
     }
 
@@ -890,6 +901,13 @@ impl SeamKv {
         {
             return Ok(());
         }
+        // Invalidate the destination's advertised prefix BEFORE copying any layer: if layer
+        // `l > 0` fails mid-copy, layers `0..l` have already been overwritten, so leaving the
+        // previous `cached`/`written_end` intact would make a caller that falls back to re-prefill
+        // reuse a half-overwritten KV cache.
+        self.cached.clear();
+        self.written_end = 0;
+        invalidate_delta(&mut self.mtp_delta_ckpt);
         for l in 0..cfg.n_layer {
             // One prefix position is `k_row`/`v_row` elements per side — MLA's compressed row is
             // three times `n_kv * head_dim` wide and has no V side at all, so both widths come
@@ -1165,6 +1183,218 @@ mod tests {
         assert!(
             bad.is_empty(),
             "seeded prefix differs from the source: {bad:?}"
+        );
+    }
+
+    /// Delegating `CpuBackend` wrapper that fails `copy_kv_prefix` on the Nth call (1-based),
+    /// simulating a mid-layer GPU copy failure after earlier layers were already overwritten.
+    struct FailingKvCopyBackend {
+        inner: infr_cpu::CpuBackend,
+        fail_on_call: usize,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FailingKvCopyBackend {
+        fn new(fail_on_call: usize) -> Self {
+            Self {
+                inner: infr_cpu::CpuBackend::new(),
+                fail_on_call,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl Backend for FailingKvCopyBackend {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn capabilities(&self) -> infr_core::backend::Capabilities {
+            self.inner.capabilities()
+        }
+        fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
+            self.inner.alloc(bytes, usage)
+        }
+        fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
+            self.inner.upload(dst, src)
+        }
+        fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> infr_core::Result<()> {
+            self.inner.download(src, dst)
+        }
+        fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn infr_core::backend::Plan>> {
+            self.inner.compile(graph)
+        }
+        fn execute(
+            &self,
+            plan: &dyn infr_core::backend::Plan,
+            bindings: &Bindings,
+        ) -> infr_core::Result<()> {
+            self.inner.execute(plan, bindings)
+        }
+        fn sync(&self) -> infr_core::Result<()> {
+            self.inner.sync()
+        }
+        fn copy_kv_prefix(
+            &self,
+            src: &dyn Buffer,
+            dst: &dyn Buffer,
+            dtype: DType,
+            elems: usize,
+            cap: usize,
+        ) -> infr_core::Result<()> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if n == self.fail_on_call {
+                return Err(infr_core::Error::backend(format!(
+                    "injected copy_kv_prefix failure on call {n}"
+                )));
+            }
+            self.inner.copy_kv_prefix(src, dst, dtype, elems, cap)
+        }
+    }
+
+    /// Build a minimal 2-layer synthetic llama GGUF + loaded `(Gguf, Config)` for `SeamKv` tests.
+    fn two_layer_llama(
+        tag: &str,
+    ) -> (infr_testkit::gguf::TempGguf, infr_gguf::Gguf, crate::Config) {
+        use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+        const NE: usize = 64;
+        const NFF: usize = 128;
+        const N_HEAD: usize = 2;
+        const N_KV: usize = 2;
+        const HD: usize = NE / N_HEAD;
+        const VOCAB: usize = 32;
+        let k = |key: &str| format!("llama.{key}");
+        let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+        let mut tensors = vec![
+            TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(1.0)),
+            TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
+            TensorSpec::new("output.weight", vec![NE, VOCAB], Fill::Rand(0.5)),
+        ];
+        for l in 0..2 {
+            tensors.extend([
+                TensorSpec::new(format!("blk.{l}.attn_norm.weight"), vec![NE], Fill::Gain),
+                TensorSpec::new(format!("blk.{l}.ffn_norm.weight"), vec![NE], Fill::Gain),
+                TensorSpec::new(
+                    format!("blk.{l}.attn_q.weight"),
+                    vec![NE, N_HEAD * HD],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.attn_k.weight"),
+                    vec![NE, N_KV * HD],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.attn_v.weight"),
+                    vec![NE, N_KV * HD],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.attn_output.weight"),
+                    vec![N_HEAD * HD, NE],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.ffn_gate.weight"),
+                    vec![NE, NFF],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.ffn_up.weight"),
+                    vec![NE, NFF],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new(
+                    format!("blk.{l}.ffn_down.weight"),
+                    vec![NFF, NE],
+                    Fill::Rand(0.3),
+                ),
+            ]);
+        }
+        let model = SyntheticModel {
+            meta: vec![
+                (
+                    "general.architecture".to_string(),
+                    Meta::Str("llama".to_string()),
+                ),
+                u("block_count", 2),
+                u("context_length", 64),
+                u("embedding_length", NE),
+                u("feed_forward_length", NFF),
+                u("attention.head_count", N_HEAD),
+                u("attention.head_count_kv", N_KV),
+                u("rope.dimension_count", HD),
+                (k("rope.freq_base"), Meta::F32(1.0e4)),
+                (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-5)),
+            ],
+            tensors,
+        };
+        let tmp = TempGguf::write(tag, &model);
+        let g = infr_gguf::Gguf::open(tmp.path()).expect("open synthetic gguf");
+        let cfg = crate::Config::from_gguf(&g).expect("parse synthetic cfg");
+        (tmp, g, cfg)
+    }
+
+    /// If `SeamKv::seed_from` fails after copying layer 0 (e.g. on layer 1), layer 0's KV rows
+    /// have already been overwritten, so `dst` must be left cleanly empty (`cached.is_empty()` and
+    /// `written_end == 0`) rather than advertising its old pre-seed tokens on fallback.
+    #[test]
+    fn seed_from_clears_dst_state_on_mid_layer_copy_error() {
+        let (_tmp, g, cfg) = two_layer_llama("seed-from-mid-layer-err");
+        // Fail on the 3rd `copy_kv_prefix` call: layer 0 K (call 1) + layer 0 V (call 2) succeed,
+        // then layer 1 K (call 3) fails after layer 0 was overwritten.
+        let be = FailingKvCopyBackend::new(3);
+        let ec = crate::EngineConfig::default();
+        let embd = std::sync::OnceLock::new();
+        let mut src_slot = None;
+        crate::seam::generate_dense_backend(
+            &be,
+            &crate::seam::cpu_upload_bind(&be.inner),
+            &g,
+            &cfg,
+            &ec,
+            crate::seam::TokenEmbd::new(&embd, &g),
+            None,
+            &[1, 2, 3, 4],
+            1,
+            |_| {},
+            &mut src_slot,
+            32,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("populate src slot");
+        let src = src_slot.expect("src initialized");
+        assert!(src.cached.len() >= 3);
+
+        let mut dst = src.fork(&be, &cfg).expect("fork dst slot");
+        dst.cached = vec![9, 10, 11, 12];
+        dst.written_end = 4;
+
+        let err = dst
+            .seed_from(&be, &cfg, &src, 3)
+            .expect_err("layer 1 copy must fail");
+        assert!(
+            format!("{err:#}").contains("injected copy_kv_prefix failure on call 3"),
+            "{err:#}"
+        );
+        assert_eq!(
+            be.calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "layer 0 K+V must have run before layer 1 K failed"
+        );
+        assert!(
+            dst.cached.is_empty(),
+            "dst.cached must be empty after mid-layer seed failure, got {:?}",
+            dst.cached
+        );
+        assert_eq!(
+            dst.written_end, 0,
+            "dst.written_end must be 0 after mid-layer seed failure"
         );
     }
 }

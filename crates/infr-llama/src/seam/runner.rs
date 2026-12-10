@@ -718,6 +718,42 @@ impl TapRows {
     }
 }
 
+/// RAII drop guard that acquires the `StepGate` baton before dropping a record-once backend plan.
+///
+/// Dropping a compiled replay plan submits/frees on the GPU command pool (`RecordedCmd::drop` ->
+/// `vkQueueWaitIdle` + `vkFreeCommandBuffers`), which is externally synchronised under `StepGate`.
+/// Keeping the plan in `GatedPlan` guarantees teardown runs under the baton on normal exit, on
+/// early `?`, and on panic unwind. Declare `GatedPlan` OUTSIDE any active `GatePass` scope so that
+/// inner per-step guards drop first and this destructor never re-enters the non-reentrant ticket
+/// lock.
+struct GatedPlan<'a, T> {
+    req: Option<&'a crate::sampling::RequestCtx>,
+    inner: Option<T>,
+}
+
+impl<'a, T> GatedPlan<'a, T> {
+    fn new(req: Option<&'a crate::sampling::RequestCtx>, inner: Option<T>) -> Self {
+        Self { req, inner }
+    }
+
+    fn is_some(&self) -> bool {
+        self.inner.is_some()
+    }
+
+    fn as_ref(&self) -> Option<&T> {
+        self.inner.as_ref()
+    }
+}
+
+impl<T> Drop for GatedPlan<'_, T> {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            let _gp = self.req.and_then(|r| r.gate_pass());
+            drop(inner);
+        }
+    }
+}
+
 /// The dense forward. `prebound`, when given, is what an earlier call on this same `be` bound (see
 /// [`BoundWeights`]): a cold `state` then takes those weights and session-stable derivations
 /// instead of binding and deriving its own, and allocates only its KV and IO buffers.
@@ -953,6 +989,7 @@ pub(crate) fn generate_dense_backend_bound(
     }
 
     // ── one-time session init: weights, KV cache, per-step IO (skipped when `state` is warm) ──
+    let mut cold_reclamped = false;
     if state.is_none() {
         // Every backend call below (alloc, upload) records into the shared Vulkan command pool, so
         // it must hold the GPU baton like any other step — see `StepGate`'s "correctness" note.
@@ -1646,6 +1683,7 @@ pub(crate) fn generate_dense_backend_bound(
         // nothing has been sized in yet: both formats ring alike, so `kv_ring` above still holds.
         let live = crate::seam::reclamp_ctx_to_live_room(be, c, ec, want_ctx, k_fmt, v_fmt)?;
         (k_fmt, v_fmt) = (live.k_fmt, live.v_fmt);
+        cold_reclamped = live.ctx < want_ctx;
         let want_ctx = live.ctx;
         // A model infr only matches the reference over a bounded context gets no larger cache.
         // Sessions arrive already capped (`SeamModel::session_ctx`); this is the one-shot paths'
@@ -1953,10 +1991,12 @@ pub(crate) fn generate_dense_backend_bound(
         layer_has_epb,
     } = weights.as_ref();
     let max_ctx = *max_ctx;
-    // At the context cap a reply is trimmed to the room left, exactly as a session's
-    // `reply_budget` trims it, rather than overflowing because a one-shot caller sized its
-    // context for the whole reply; a prompt that does not fit still overflows below.
-    let max_new = if c.faithful_ctx_limit() == Some(max_ctx) {
+    // When cold init shrank the window below what the caller asked for — either against the live
+    // free memory reported once the weights were resident (`reclamp_ctx_to_live_room`) or to the
+    // model's faithful-context cap — trim the reply budget to the room actually allocated, just as
+    // a session's `reply_budget` trims it on warm turns. A prompt that does not fit even with
+    // `max_new == 0` still overflows below.
+    let max_new = if cold_reclamped || c.faithful_ctx_limit() == Some(max_ctx) {
         crate::seam::model::reply_budget(max_new, max_ctx, prompt.len())
     } else {
         max_new
@@ -6772,66 +6812,75 @@ pub(crate) fn generate_dense_backend_bound(
         }
         _ => None,
     };
-    let ro = if dyn_replay {
-        // Held across the build and compile like any step's turn. No tape is recorded here:
-        // Vulkan records on the plan's first execute, and Metal's `compile` drops any tape it
-        // holds and records on execute too.
-        let _gp = req.and_then(|r| r.gate_pass());
-        let (mut g, h) = build(
-            1, 0, 1, false, None, false, false, gpu_argmax, gpu_sample, gpu_embed,
-            false, // mtp_verify: ordinary per-token decode, not MTP verify
-            None,  // span: the whole model in one graph
-        );
-        // Baked at position 0 and valid for no other unless replayed: the backend refuses to run
-        // it any other way (see `Graph::replay_only`).
-        g.replay_only = true;
-        let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
-        let mut b = Bindings::new();
-        bind_step_input(
-            &mut b,
-            &h,
-            gpu_embed,
-            dec_ids_buf.as_ref(),
-            hidden_buf.as_ref(),
-        );
-        b.bind(h.positions, pos_buf.as_ref());
-        if let (Some(pid), Some(ib)) = (h.pl_tok_in, &ipl_buf) {
-            b.bind(pid, ib.as_ref());
-        }
-        if let Some(bufs) = &dec_route {
-            bufs.bind(&mut b, &h.route);
-        }
-        bind_layer_io(
-            &mut b,
-            &h,
-            c.n_layer,
-            rf_buf,
-            yff_buf,
-            &kbufs[..],
-            &vbufs[..],
-            &cbufs[..],
-            &[],
-            &wbufs[..],
-        );
-        b.bind(
-            h.logits.expect("decode build has logits"),
-            host_logits.target(),
-        );
-        if let Some(tid) = h.tok_id {
-            b.bind(tid, id_out);
-        }
-        if let Some(uin) = h.u_in {
-            b.bind(uin, u_buf.as_ref());
-        }
-        // The backend's own answer, not the gate's guess: a plan it will not replay is dropped
-        // here and every token takes the per-token path below, built at its true position. So is
-        // a graph with per-step inputs (V4's compressor plan, which the mirror above already
-        // excludes): a replay keeps one position's values for every step, and they are not bound
-        // here at all.
-        (h.step_i32.is_empty() && be.decode_replay_ready(plan.as_ref(), &b)).then_some((plan, b))
-    } else {
-        None
-    };
+    // Wrap the record-once plan in an RAII drop guard declared OUTSIDE every per-step `GatePass`
+    // scope so teardown (`RecordedCmd::drop` -> `vkQueueWaitIdle` + `vkFreeCommandBuffers`) ALWAYS
+    // acquires the `StepGate` baton — on normal exit, on `?`, and on panic unwind — without ever
+    // re-entering the non-reentrant ticket lock (any inner `_gp` in the decode loop or mutations
+    // block drops before `ro` does).
+    let ro = GatedPlan::new(
+        req,
+        if dyn_replay {
+            // Held across the build and compile like any step's turn. No tape is recorded here:
+            // Vulkan records on the plan's first execute, and Metal's `compile` drops any tape it
+            // holds and records on execute too.
+            let _gp = req.and_then(|r| r.gate_pass());
+            let (mut g, h) = build(
+                1, 0, 1, false, None, false, false, gpu_argmax, gpu_sample, gpu_embed,
+                false, // mtp_verify: ordinary per-token decode, not MTP verify
+                None,  // span: the whole model in one graph
+            );
+            // Baked at position 0 and valid for no other unless replayed: the backend refuses to run
+            // it any other way (see `Graph::replay_only`).
+            g.replay_only = true;
+            let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
+            let mut b = Bindings::new();
+            bind_step_input(
+                &mut b,
+                &h,
+                gpu_embed,
+                dec_ids_buf.as_ref(),
+                hidden_buf.as_ref(),
+            );
+            b.bind(h.positions, pos_buf.as_ref());
+            if let (Some(pid), Some(ib)) = (h.pl_tok_in, &ipl_buf) {
+                b.bind(pid, ib.as_ref());
+            }
+            if let Some(bufs) = &dec_route {
+                bufs.bind(&mut b, &h.route);
+            }
+            bind_layer_io(
+                &mut b,
+                &h,
+                c.n_layer,
+                rf_buf,
+                yff_buf,
+                &kbufs[..],
+                &vbufs[..],
+                &cbufs[..],
+                &[],
+                &wbufs[..],
+            );
+            b.bind(
+                h.logits.expect("decode build has logits"),
+                host_logits.target(),
+            );
+            if let Some(tid) = h.tok_id {
+                b.bind(tid, id_out);
+            }
+            if let Some(uin) = h.u_in {
+                b.bind(uin, u_buf.as_ref());
+            }
+            // The backend's own answer, not the gate's guess: a plan it will not replay is dropped
+            // here and every token takes the per-token path below, built at its true position. So is
+            // a graph with per-step inputs (V4's compressor plan, which the mirror above already
+            // excludes): a replay keeps one position's values for every step, and they are not bound
+            // here at all.
+            (h.step_i32.is_empty() && be.decode_replay_ready(plan.as_ref(), &b))
+                .then_some((plan, b))
+        } else {
+            None
+        },
+    );
 
     // INFR_IGNORE_EOS=1 (benchmarks): decode the full requested count — a model that emits EOS
     // instantly on a dummy context (gemma at depth) otherwise "finishes" 64 tokens in one step
@@ -7115,7 +7164,7 @@ pub(crate) fn generate_dense_backend_bound(
         let t_setup = std::time::Instant::now();
         let (setup_el, exec_el);
         *written_end = (*written_end).max(pos + 1);
-        if let Some((plan, b)) = &ro {
+        if let Some((plan, b)) = ro.as_ref() {
             // Record-once path: reuse the single compiled plan + bindings (no per-token rebuild).
             setup_el = t_setup.elapsed();
             let t_exec = std::time::Instant::now();
@@ -7309,7 +7358,7 @@ pub(crate) fn generate_dense_backend_bound(
     // their gated scope, so they already drop before that scope's baton is released — drop order is
     // reverse-declaration and `_gp` is declared first.)
     #[cfg(feature = "mutations")]
-    if let (Some(_), Some(last)) = (&ro, last_written) {
+    if let (Some(_), Some(last)) = (ro.as_ref(), last_written) {
         if crate::mutation::negates_last_row(c, last > decode_start) {
             if v_fmt != DType::F16 {
                 return Err(anyhow!(
@@ -7326,10 +7375,10 @@ pub(crate) fn generate_dense_backend_bound(
                 .map_err(|e| anyhow!("{e}"))?;
         }
     }
-    {
-        let _gp = req.and_then(|r| r.gate_pass());
-        drop(ro);
-    }
+    // `GatedPlan::drop` acquires the `StepGate` baton before releasing the inner plan, so this
+    // explicit drop (as well as any `?` or unwind above) tears down the command buffer under the
+    // baton without double-acquiring it.
+    drop(ro);
     if prof {
         let ts = |d: std::time::Duration, n: usize| {
             if d.as_secs_f64() > 0.0 {
@@ -12439,6 +12488,328 @@ mod tests {
             ),
             vec![1, 2],
             "presence/frequency penalties must ignore prompt tokens and penalize generated ones"
+        );
+    }
+
+    /// `GatedPlan` must acquire `StepGate` before dropping its inner plan on normal drop, on
+    /// early `?` inside a per-step `GatePass` scope, and on panic unwind — without ever
+    /// double-acquiring the non-reentrant ticket lock.
+    #[test]
+    fn gated_plan_drops_under_step_gate_on_normal_error_and_unwind() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        struct CheckGateOnDrop {
+            gate: Arc<crate::sampling::StepGate>,
+            saw_held: Arc<AtomicBool>,
+        }
+        impl Drop for CheckGateOnDrop {
+            fn drop(&mut self) {
+                self.saw_held.store(self.gate.is_held(), Ordering::SeqCst);
+            }
+        }
+
+        let gate = Arc::new(crate::sampling::StepGate::new());
+        let req = crate::sampling::RequestCtx::with_gate(
+            crate::sampling::RequestSampling::default(),
+            Arc::clone(&gate),
+        );
+
+        // 1. None inner: dropping does not touch the gate at all.
+        let tickets_before = gate.tickets_issued();
+        {
+            let _empty: super::GatedPlan<'_, CheckGateOnDrop> =
+                super::GatedPlan::new(Some(&req), None);
+        }
+        assert_eq!(gate.tickets_issued(), tickets_before);
+        assert!(!gate.is_held());
+
+        // 2. Normal drop acquires gate, drops inner while held, then releases gate.
+        let saw_held = Arc::new(AtomicBool::new(false));
+        {
+            let _plan = super::GatedPlan::new(
+                Some(&req),
+                Some(CheckGateOnDrop {
+                    gate: Arc::clone(&gate),
+                    saw_held: Arc::clone(&saw_held),
+                }),
+            );
+            assert!(
+                !gate.is_held(),
+                "gate must not be held merely by holding GatedPlan"
+            );
+        }
+        assert!(
+            saw_held.load(Ordering::SeqCst),
+            "normal drop must hold StepGate"
+        );
+        assert!(!gate.is_held(), "StepGate must be released after drop");
+
+        // 3. Early `?` inside a decode-step scope holding `_gp`: `_gp` drops first, then
+        //    `GatedPlan` acquires the gate cleanly (no deadlock!) and drops inner under it.
+        let saw_held = Arc::new(AtomicBool::new(false));
+        let early_err = || -> anyhow::Result<()> {
+            let _plan = super::GatedPlan::new(
+                Some(&req),
+                Some(CheckGateOnDrop {
+                    gate: Arc::clone(&gate),
+                    saw_held: Arc::clone(&saw_held),
+                }),
+            );
+            {
+                let _gp = req.gate_pass();
+                assert!(gate.is_held());
+                Err::<(), _>(anyhow::anyhow!("injected mid-step error"))?;
+            }
+            Ok(())
+        };
+        assert!(early_err().is_err());
+        assert!(
+            saw_held.load(Ordering::SeqCst),
+            "early-? teardown must hold StepGate"
+        );
+        assert!(!gate.is_held());
+
+        // 4. Panic unwind inside a decode-step scope holding `_gp`: `_gp` drops first during
+        //    unwind, then `GatedPlan` acquires the gate cleanly (no deadlock!) and drops inner.
+        let saw_held = Arc::new(AtomicBool::new(false));
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            let _plan = super::GatedPlan::new(
+                Some(&req),
+                Some(CheckGateOnDrop {
+                    gate: Arc::clone(&gate),
+                    saw_held: Arc::clone(&saw_held),
+                }),
+            );
+            {
+                let _gp = req.gate_pass();
+                assert!(gate.is_held());
+                panic!("injected mid-step panic");
+            }
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            saw_held.load(Ordering::SeqCst),
+            "panic-unwind teardown must hold StepGate"
+        );
+        assert!(!gate.is_held());
+    }
+
+    /// Cold-init `reclamp_ctx_to_live_room` shrinking `want_ctx` must trim `max_new` to the
+    /// reclamped window instead of raising a spurious `ContextOverflow` when the prompt fits, while
+    /// still returning `ContextOverflow` when the prompt itself exceeds the reclamped window.
+    #[test]
+    fn cold_init_reclamp_trims_reply_instead_of_spurious_context_overflow() {
+        use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
+        use infr_core::graph::Graph;
+        use infr_core::tensor::DType;
+        use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
+
+        struct RoomCpuBackend {
+            inner: infr_cpu::CpuBackend,
+            room: u64,
+        }
+        impl Backend for RoomCpuBackend {
+            fn name(&self) -> &str {
+                self.inner.name()
+            }
+            fn capabilities(&self) -> Capabilities {
+                self.inner.capabilities()
+            }
+            fn alloc(
+                &self,
+                bytes: usize,
+                usage: BufferUsage,
+            ) -> infr_core::Result<Box<dyn Buffer>> {
+                self.inner.alloc(bytes, usage)
+            }
+            fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
+                self.inner.upload(dst, src)
+            }
+            fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> infr_core::Result<()> {
+                self.inner.download(src, dst)
+            }
+            fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn Plan>> {
+                self.inner.compile(graph)
+            }
+            fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
+                self.inner.execute(plan, bindings)
+            }
+            fn sync(&self) -> infr_core::Result<()> {
+                self.inner.sync()
+            }
+            fn device_alloc_room(&self) -> Option<u64> {
+                Some(self.room)
+            }
+        }
+
+        // Build a synthetic llama model with `context_length = 4096`.
+        const NE: usize = 64;
+        const NFF: usize = 128;
+        const N_HEAD: usize = 2;
+        const N_KV: usize = 2;
+        const HD: usize = NE / N_HEAD;
+        const VOCAB: usize = 32;
+        let k = |key: &str| format!("llama.{key}");
+        let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+        let model = SyntheticModel {
+            meta: vec![
+                (
+                    "general.architecture".to_string(),
+                    Meta::Str("llama".to_string()),
+                ),
+                u("block_count", 1),
+                u("context_length", 4096),
+                u("embedding_length", NE),
+                u("feed_forward_length", NFF),
+                u("attention.head_count", N_HEAD),
+                u("attention.head_count_kv", N_KV),
+                u("rope.dimension_count", HD),
+                (k("rope.freq_base"), Meta::F32(1.0e4)),
+                (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-5)),
+            ],
+            tensors: vec![
+                TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(1.0)),
+                TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new("output.weight", vec![NE, VOCAB], Fill::Rand(0.5)),
+                TensorSpec::new("blk.0.attn_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new("blk.0.ffn_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new(
+                    "blk.0.attn_q.weight",
+                    vec![NE, N_HEAD * HD],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new("blk.0.attn_k.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                TensorSpec::new("blk.0.attn_v.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                TensorSpec::new(
+                    "blk.0.attn_output.weight",
+                    vec![N_HEAD * HD, NE],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new("blk.0.ffn_gate.weight", vec![NE, NFF], Fill::Rand(0.3)),
+                TensorSpec::new("blk.0.ffn_up.weight", vec![NE, NFF], Fill::Rand(0.3)),
+                TensorSpec::new("blk.0.ffn_down.weight", vec![NFF, NE], Fill::Rand(0.3)),
+            ],
+        };
+        let (g, cfg) = open_synthetic("cold-init-reclamp-trim", &model);
+        let mut ec = EngineConfig::default();
+        ec.device.ubatch = Some(64);
+        let cpu = infr_cpu::CpuBackend::new();
+        let align = crate::seam::KvAlign::of(&cpu);
+
+        // Binary-search a live `room` that makes `kv_fit_ctx_in_budget` land between
+        // `MIN_SESSION_CTX` (1024) and `want_ctx` (4096).
+        let want_ctx = 4096usize;
+        let target_ctx = 1536usize;
+        let mut lo = 0u64;
+        let mut hi = 512 * 1024 * 1024u64;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let fit = crate::seam::kv_fit_ctx_in_budget(
+                &cfg,
+                &ec,
+                mid,
+                &[64],
+                align,
+                DType::F16,
+                DType::F16,
+            )
+            .unwrap_or(0);
+            if fit < target_ctx {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let room = crate::seam::POST_KV_DEVICE_RESERVE + lo;
+        let be = RoomCpuBackend { inner: cpu, room };
+        let live =
+            crate::seam::reclamp_ctx_to_live_room(&be, &cfg, &ec, want_ctx, DType::F16, DType::F16)
+                .expect("reclamp succeeds");
+        assert!(
+            live.ctx >= crate::seam::MIN_SESSION_CTX && live.ctx < want_ctx,
+            "expected reclamped ctx in [MIN_SESSION_CTX, want_ctx), got {}",
+            live.ctx
+        );
+
+        // 1. Prompt fits inside `live.ctx`, while `max_new` exceeds `live.ctx` (the pre-clamp
+        //    caller computed `budget` against `want_ctx = 4096`). Cold init must trim `max_new`
+        //    to `live.ctx` instead of throwing a spurious `ContextOverflow`.
+        let embd = std::sync::OnceLock::new();
+        let mut state = None;
+        // Use a prompt of length `live.ctx - 3` so the trimmed reply is at most 2 tokens (fast on CPU!).
+        let prompt: Vec<u32> = (0..(live.ctx - 3)).map(|i| (i % 16) as u32).collect();
+        let pre_clamp_budget = crate::seam::model::reply_budget(500, want_ctx, prompt.len());
+        assert!(
+            prompt.len() + pre_clamp_budget + 1 > live.ctx,
+            "pre-clamp budget must exceed live.ctx to exercise the bug"
+        );
+        let (ids, _stats) = super::generate_dense_backend(
+            &be,
+            &crate::seam::cpu_upload_bind(&be.inner),
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g),
+            None,
+            &prompt,
+            pre_clamp_budget,
+            |_| {},
+            &mut state,
+            want_ctx,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("cold-init reclamp must trim max_new, not raise spurious ContextOverflow");
+        let kv = state.as_ref().expect("slot initialized");
+        assert_eq!(kv.max_ctx(), live.ctx);
+        assert!(
+            ids.len() <= crate::seam::model::reply_budget(pre_clamp_budget, live.ctx, prompt.len()),
+            "generated {} tokens past trimmed budget",
+            ids.len()
+        );
+
+        // 2. Prompt that itself exceeds `live.ctx` still returns `ContextOverflow` AND leaves
+        //    `state` initialized at `live.ctx` so callers can refresh `session.max_ctx`.
+        let mut state2 = None;
+        let too_long: Vec<u32> = (0..live.ctx).map(|i| (i % 16) as u32).collect();
+        let err = super::generate_dense_backend(
+            &be,
+            &crate::seam::cpu_upload_bind(&be.inner),
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g),
+            None,
+            &too_long,
+            10,
+            |_| {},
+            &mut state2,
+            want_ctx,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("prompt filling live.ctx must still overflow");
+        assert!(
+            err.downcast_ref::<crate::ContextOverflow>().is_some(),
+            "{err:#}"
+        );
+        assert_eq!(
+            state2.as_ref().expect("cold init stored SeamKv").max_ctx(),
+            live.ctx
         );
     }
 }

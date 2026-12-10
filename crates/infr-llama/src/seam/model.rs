@@ -262,6 +262,16 @@ impl<B, X> DenseSession<B, X> {
     pub fn cfg(&self) -> &std::sync::Arc<crate::EngineConfig> {
         &self.cfg
     }
+
+    /// Refresh `self.max_ctx` from the slot's allocated KV cache — the authority after cold init
+    /// may have re-clamped the window against live free memory
+    /// (`crate::seam::reclamp_ctx_to_live_room`). Call unconditionally after a runner invocation
+    /// (even on `Err`) because cold init stores `SeamKv` before the prompt-fit check and decode.
+    pub(crate) fn refresh_max_ctx(&mut self, slot: usize) {
+        if let Some(kv) = self.pool.slots[slot].as_ref() {
+            self.max_ctx = kv.max_ctx();
+        }
+    }
 }
 
 /// The Vulkan session's `DenseSession::ext` state: that session's OWN placement pins (see
@@ -510,11 +520,17 @@ impl SlotPool {
             // Give the slot the shared prefix (system prompt etc.) via device-side KV copy —
             // only when it beats whatever prefix the slot already shares with the prompt.
             if best_s > score(&self.tenants, &self.slots, target, prompt, tenant) {
-                let src = self.slots[best_i].take().expect("scored slot is Some");
-                if let Some(dst) = self.slots[target].as_mut() {
-                    dst.seed_from(be, cfg, &src, best_s)?;
+                let (src, dst) = if best_i < target {
+                    let (left, right) = self.slots.split_at_mut(target);
+                    (&left[best_i], &mut right[0])
+                } else {
+                    let (left, right) = self.slots.split_at_mut(best_i);
+                    (&right[0], &mut left[target])
+                };
+                let src = src.as_ref().expect("scored slot is Some");
+                if let Some(dst) = dst.as_mut() {
+                    dst.seed_from(be, cfg, src, best_s)?;
                 }
-                self.slots[best_i] = Some(src);
             }
         }
         self.last_used[target] = self.tick;
@@ -1409,7 +1425,7 @@ impl SeamModel {
         let max_ctx = session.max_ctx;
         let budget = reply_budget(max_new, max_ctx, prompt_tokens.len());
         let _scope = crate::seam::PlacementScope::enter(session.pins().clone());
-        let (generated, _stats) = crate::seam::generate_dense_vulkan_session(
+        let res = crate::seam::generate_dense_vulkan_session(
             &session.be,
             &self.gguf,
             &self.cfg,
@@ -1423,10 +1439,9 @@ impl SeamModel {
             max_ctx,
             None,
             None,
-        )?;
-        if let Some(kv) = session.pool.slots[slot].as_ref() {
-            session.max_ctx = kv.max_ctx();
-        }
+        );
+        session.refresh_max_ctx(slot);
+        let (generated, _stats) = res?;
         Ok(generated)
     }
 
@@ -1456,7 +1471,7 @@ impl SeamModel {
         // Resolve `ubatch_rows`/`kv_auto_q8` against THIS session's pins (warm calls must agree
         // with the buffers placement sized) — never a process-global cell shared across models.
         let _scope = crate::seam::PlacementScope::enter(session.pins().clone());
-        let (_generated, mut stats) = crate::seam::generate_dense_vulkan_session(
+        let res = crate::seam::generate_dense_vulkan_session(
             &session.be,
             &self.gguf,
             &self.cfg,
@@ -1470,7 +1485,14 @@ impl SeamModel {
             max_ctx,
             constraint,
             req,
-        )?;
+        );
+        // The cold init may have re-clamped the window against the memory the device reported free
+        // once the weights were resident (`crate::seam::reclamp_ctx_to_live_room`), so the slot's
+        // KV cache — not this field's opening value — is the authority. Refresh it unconditionally
+        // (even on error, since cold init populates the slot before the prompt-fit check), or every
+        // later turn would cap `max_new` against a window that was never allocated.
+        session.refresh_max_ctx(slot);
+        let (_generated, mut stats) = res?;
         finish_stream(
             &self.tokenizer,
             &acc,
@@ -1478,14 +1500,8 @@ impl SeamModel {
             tail_flush(req),
             &mut on_piece,
         );
-        // The cold init may have re-clamped the window against the memory the device reported free
-        // once the weights were resident (`crate::seam::reclamp_ctx_to_live_room`), so the slot's
-        // KV cache — not this field's opening value — is the authority. Refresh it, or every later
-        // turn would cap `max_new` against a window that was never allocated.
-        if let Some(kv) = session.pool.slots[slot].as_ref() {
-            session.max_ctx = kv.max_ctx();
-        }
-        stats.ctx_full = crate::ran_out_of_context(max_new, budget, &stats);
+        let effective_budget = reply_budget(max_new, session.max_ctx, prompt_tokens.len());
+        stats.ctx_full = crate::ran_out_of_context(max_new, effective_budget, &stats);
         Ok(stats)
     }
 
@@ -2474,7 +2490,7 @@ impl SeamModel {
             req.and_then(|r| r.tenant()),
         )?;
         let budget = reply_budget(max_new, session.max_ctx, prompt_tokens.len());
-        let (_generated, mut stats) = crate::seam::generate_dense_metal_session(
+        let res = crate::seam::generate_dense_metal_session(
             &session.be,
             &self.gguf,
             &self.cfg,
@@ -2488,7 +2504,9 @@ impl SeamModel {
             session.max_ctx,
             constraint,
             req,
-        )?;
+        );
+        session.refresh_max_ctx(slot);
+        let (_generated, mut stats) = res?;
         finish_stream(
             &self.tokenizer,
             &acc,
@@ -2496,7 +2514,8 @@ impl SeamModel {
             tail_flush(req),
             &mut on_piece,
         );
-        stats.ctx_full = crate::ran_out_of_context(max_new, budget, &stats);
+        let effective_budget = reply_budget(max_new, session.max_ctx, prompt_tokens.len());
+        stats.ctx_full = crate::ran_out_of_context(max_new, effective_budget, &stats);
         Ok(stats)
     }
 
@@ -4032,5 +4051,186 @@ mod bench_placement_tests {
                 "{msg}"
             );
         }
+    }
+
+    /// `SlotPool::pick` must preserve `self.slots[best_i]` (and not drop it as `None`) when
+    /// `dst.seed_from` returns an error.
+    #[test]
+    fn slot_pool_pick_preserves_source_slot_on_seed_from_error() {
+        use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
+        use infr_core::graph::Graph;
+
+        struct FailingSeedBackend {
+            inner: CpuBackend,
+        }
+        impl Backend for FailingSeedBackend {
+            fn name(&self) -> &str {
+                self.inner.name()
+            }
+            fn capabilities(&self) -> Capabilities {
+                self.inner.capabilities()
+            }
+            fn alloc(
+                &self,
+                bytes: usize,
+                usage: BufferUsage,
+            ) -> infr_core::Result<Box<dyn Buffer>> {
+                self.inner.alloc(bytes, usage)
+            }
+            fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
+                self.inner.upload(dst, src)
+            }
+            fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> infr_core::Result<()> {
+                self.inner.download(src, dst)
+            }
+            fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn Plan>> {
+                self.inner.compile(graph)
+            }
+            fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
+                self.inner.execute(plan, bindings)
+            }
+            fn sync(&self) -> infr_core::Result<()> {
+                self.inner.sync()
+            }
+            fn copy_kv_prefix(
+                &self,
+                _src: &dyn Buffer,
+                _dst: &dyn Buffer,
+                _dtype: DType,
+                _elems: usize,
+                _cap: usize,
+            ) -> infr_core::Result<()> {
+                Err(infr_core::Error::backend("injected seed_from failure"))
+            }
+        }
+
+        let gguf = tiny_llama_gguf("slot-pool-pick-seed-err");
+        let ec = std::sync::Arc::new(crate::EngineConfig::default());
+        let model = SeamModel::load_with(gguf.path(), None, ec.clone()).expect("load model");
+        let be = FailingSeedBackend {
+            inner: CpuBackend::new(),
+        };
+
+        // Populate slot 0 with a 20-token prompt (>= MIN_SEED = 16).
+        let shared_prefix: Vec<u32> = (1..=20).collect();
+        let mut slot0 = None;
+        crate::seam::generate_dense_backend(
+            &be,
+            &crate::seam::cpu_upload_bind(&be.inner),
+            &model.gguf,
+            &model.cfg,
+            &ec,
+            model.embd(),
+            None,
+            &shared_prefix,
+            1,
+            |_| {},
+            &mut slot0,
+            64,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("populate slot 0");
+        let slot0 = slot0.expect("slot 0 initialized");
+        let slot0_cached = slot0.cached.clone();
+        assert!(slot0_cached.len() >= 18);
+
+        // Fork an empty slot 1 as target, then pick a prompt that shares 18 tokens with slot 0
+        // (diverging at token 18, so it is NOT a continuation of slot 0 and triggers `seed_from`).
+        let mut slot1 = slot0.fork(&be, &model.cfg).expect("fork slot 1");
+        slot1.cached = vec![30, 31];
+        slot1.written_end = 2;
+
+        let mut pool = SlotPool::new();
+        pool.slots = vec![Some(slot0), Some(slot1)];
+        pool.last_used = vec![2, 1]; // slot 1 is LRU -> chosen as target
+        pool.tenants = vec![None, None];
+        pool.tick = 2;
+
+        let mut new_prompt: Vec<u32> = shared_prefix[..18].to_vec();
+        new_prompt.extend([25, 26]);
+        let mut two_slot_ec = crate::EngineConfig::default();
+        two_slot_ec.kv.slots = 2;
+
+        let err = pool
+            .pick(&be, &model.cfg, &two_slot_ec, &new_prompt, None)
+            .expect_err("seed_from error must propagate");
+        assert!(
+            format!("{err:#}").contains("injected seed_from failure"),
+            "{err:#}"
+        );
+        // Source slot (best_i = 0) must still be `Some` with its original cached tokens intact!
+        let preserved = pool.slots[0]
+            .as_ref()
+            .expect("source slot must NOT be lost when seed_from fails");
+        assert_eq!(preserved.cached, slot0_cached);
+        // Target slot (target = 1) must be cleanly cleared by `seed_from`.
+        let target = pool.slots[1].as_ref().expect("target slot remains Some");
+        assert!(target.cached.is_empty());
+        assert_eq!(target.written_end, 0);
+    }
+
+    /// `DenseSession::refresh_max_ctx` updates `session.max_ctx` from the slot's allocated `SeamKv`
+    /// even when the first generation fails after cold-init reclamp (e.g. prompt exceeds the
+    /// reclamped window).
+    #[test]
+    fn dense_session_refresh_max_ctx_updates_after_cold_init_reclamp_even_on_error() {
+        let gguf = tiny_llama_gguf("refresh-max-ctx");
+        let ec = std::sync::Arc::new(crate::EngineConfig::default());
+        let model = SeamModel::load_with(gguf.path(), None, ec.clone()).expect("load model");
+        let mut sess: DenseSession<CpuBackend> = DenseSession {
+            be: CpuBackend::new(),
+            pool: SlotPool::new(),
+            max_ctx: 128,
+            cfg: ec.clone(),
+            ext: (),
+        };
+        let slot = sess
+            .pool
+            .pick(&sess.be, &model.cfg, &ec, &[1, 2, 3], None)
+            .expect("pick slot");
+
+        // Simulate a cold init that reclamped `want_ctx` (128 -> 32) and then failed on a prompt
+        // longer than 32 tokens: `pool.slots[slot]` holds the reclamped `SeamKv`, and
+        // `refresh_max_ctx` must update `sess.max_ctx` unconditionally before propagating the error.
+        let mut cfg_capped = model.cfg.clone();
+        cfg_capped.ctx_limit = Some(32);
+        let too_long: Vec<u32> = (0..40).map(|i| (i % 16) as u32).collect();
+        let res = crate::seam::generate_dense_backend(
+            &sess.be,
+            &crate::seam::cpu_upload_bind(&sess.be),
+            &model.gguf,
+            &cfg_capped,
+            &ec,
+            model.embd(),
+            None,
+            &too_long,
+            4,
+            |_| {},
+            &mut sess.pool.slots[slot],
+            sess.max_ctx,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        sess.refresh_max_ctx(slot);
+        let err = res.expect_err("prompt longer than reclamped window must return ContextOverflow");
+        assert!(
+            err.downcast_ref::<crate::ContextOverflow>().is_some(),
+            "{err:#}"
+        );
+        assert_eq!(
+            sess.max_ctx, 32,
+            "session.max_ctx must refresh to the allocated slot's max_ctx even on error"
+        );
     }
 }

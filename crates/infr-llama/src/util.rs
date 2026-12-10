@@ -350,10 +350,14 @@ fn emit_decoded_suffix(
 /// `unsafe` under edition 2024.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn with_profiling_suppressed<T>(f: impl FnOnce() -> T) -> T {
-    let prev = infr_prof_rt::set_profiling_suppressed(true);
-    let r = f();
-    infr_prof_rt::set_profiling_suppressed(prev);
-    r
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            infr_prof_rt::set_profiling_suppressed(self.0);
+        }
+    }
+    let _guard = Restore(infr_prof_rt::set_profiling_suppressed(true));
+    f()
 }
 
 // Chat-template rendering (`render_chat_jinja`, `render_chat_user`) lives in the shared `infr-chat`
@@ -1149,5 +1153,52 @@ mod stream_tests {
             assert_eq!(without.concat(), want);
             assert_eq!(stream_and_finish(tok, ids, true), without);
         }
+    }
+
+    #[test]
+    fn with_profiling_suppressed_restores_state_on_panic_unwind() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let before = infr_prof_rt::set_profiling_suppressed(false);
+        struct RestoreAfterTest(bool);
+        impl Drop for RestoreAfterTest {
+            fn drop(&mut self) {
+                infr_prof_rt::set_profiling_suppressed(self.0);
+            }
+        }
+        let _restore = RestoreAfterTest(before);
+
+        assert!(!infr_prof_rt::profiling_suppressed());
+        let res = catch_unwind(AssertUnwindSafe(|| {
+            crate::with_profiling_suppressed(|| {
+                assert!(infr_prof_rt::profiling_suppressed());
+                panic!("simulated warmup panic");
+            });
+        }));
+        assert!(res.is_err(), "panic must propagate");
+        assert!(
+            !infr_prof_rt::profiling_suppressed(),
+            "profiling suppression must be restored to false after unwind"
+        );
+
+        // Nested suppression: inner panic must restore outer `true`, outer exit restores `false`.
+        crate::with_profiling_suppressed(|| {
+            assert!(infr_prof_rt::profiling_suppressed());
+            let inner = catch_unwind(AssertUnwindSafe(|| {
+                crate::with_profiling_suppressed(|| {
+                    assert!(infr_prof_rt::profiling_suppressed());
+                    panic!("nested panic");
+                });
+            }));
+            assert!(inner.is_err());
+            assert!(
+                infr_prof_rt::profiling_suppressed(),
+                "nested unwind must restore the outer suppressed=true state"
+            );
+        });
+        assert!(
+            !infr_prof_rt::profiling_suppressed(),
+            "outer exit must restore false"
+        );
     }
 }

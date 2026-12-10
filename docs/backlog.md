@@ -11076,12 +11076,13 @@ model lock after a panic, cancel on client hang-up,
 415 for body rejections, `stream_options.include_usage`, the bearer check before
 the body, `-1` for `seed` / `max_tokens`, and the 401 body. Left:
 
-- **`ctx_full` and `natural_stop` are set only on the dense seam paths.** The
-  MTP, diffusion and Metal speculative paths report `false` for both, so a
-  context-cut reply there still says `stop` and an end token on the last allowed
-  position still says `length`. The runner setting `natural_stop` was read, not
-  run: it needs a model. `ran_out_of_context` and the CLI's `finish_reason` have
-  unit tests.
+- **`ctx_full` and `natural_stop` are not set on the MTP or Metal speculative
+  paths.** Those paths still report `false` for both, so a context-cut reply
+  there still says `stop` and an end token on the last allowed position still
+  says `length` (DiffusionGemma now sets both `ctx_full` and `natural_stop`,
+  with unit tests). The dense runner setting `natural_stop` was read, not run:
+  it needs a model. `ran_out_of_context` and the CLI's `finish_reason` have unit
+  tests.
 - **Panic recovery resets session state only.** `lock_recovered` clears the
   poison and calls `reset_kv`; state inside a backend that the panic broke (a
   poisoned lock, a half-recorded submit) is not repaired, and requests reaching
@@ -17843,45 +17844,6 @@ and `infr-engine`; Pass 3 covered `infr-cpu`; Pass 4 covered `infr-llama`; Pass
 5 covered host-side logic in `infr-vulkan` and `infr-metal`. Every finding below
 was verified against the cited lines on disk and grouped into slice-sized work
 items with concrete CPU test plans.
-
-### B-REV-LLAMA-LIFECYCLE — `SeamKv::seed_from` stale `cached` on partial-layer error, `SlotPool::pick` dropping `slots[best_i]` on `seed_from` error, record-once plan `ro` dropping outside `StepGate` on `?`/unwind, cold-init `reclamp_ctx` spurious `ContextOverflow` + stale `max_ctx`, `DiffusionGemmaChat::ensure_sess` pre-alloc `max_ctx` mutation, `plan_turn` underflow, DiffusionGemma ignoring Ctrl-C / `n_predict == 0` / `natural_stop`, and `with_profiling_suppressed` unwind leak (`crates/infr-llama/src/`) (2026-12-10)
-
-**Tag:** llama · lifecycle · **Severity:** High
-
-- **KV seeding corruption & slot loss (`seam/weights.rs:866-934`,
-  `parallel.rs:497-503`, `seam/model.rs:509-519`):** `SeamKv::seed_from` copies
-  layers `0..n_layer` before updating `self.cached`; if layer `l > 0` fails,
-  layers `0..l` are overwritten while `self.cached` still advertises the
-  previous tokens, silently corrupting KV state when the caller falls back.
-  Reset `self.cached` / `self.written_end` on error (or before copying). In
-  `SlotPool::pick`, `let src = self.slots[best_i].take()` followed by
-  `dst.seed_from(...)?;` leaks `src` out of `self.slots[best_i]` on error,
-  permanently losing that slot; restore `self.slots[best_i] = Some(src)` before
-  propagating `?`.
-- **Decode-loop `StepGate` & cold-init `reclamp_ctx`
-  (`seam/runner.rs:1647-1649,1904,1955-1971,6775-6834,6937,7300-7332`;
-  `seam/model.rs:1454-1489`):** the record-once plan `ro` is dropped at scope
-  exit on `?` or unwind outside the `StepGate` baton, violating serialized
-  backend teardown; wrap `ro` in a gate-acquiring drop guard. When cold-init
-  `reclamp_ctx_to_live_room` shrinks `want_ctx`, the first turn can hit a
-  spurious `ContextOverflow` and `DenseVulkanSession.max_ctx` stays permanently
-  stale at the pre-clamp value.
-- **DiffusionGemma & profiling guards (`chat/diffusion.rs:144-173,350,390-448`;
-  `diffusion.rs:577,646-666`; `util.rs:352-357`):**
-  `DiffusionGemmaChat::ensure_sess` assigns `self.max_ctx` before the fallible
-  session build; `plan_turn` underflows `n_ctx_train - SESSION_MARGIN` and plans
-  0 blocks when `n_ctx_train < canvas + SESSION_MARGIN`; DiffusionGemma ignores
-  `shutdown_requested()`, runs a full denoise block when `n_predict == 0`, and
-  hardcodes `natural_stop: false` (extends B82); `with_profiling_suppressed`
-  restores the flag without a `Drop` guard so a panic leaves profiling
-  permanently suppressed.
-
-**CPU test plan:** unit tests in `infr-llama` with a failing mock `Backend` for
-`SeamKv::seed_from` mid-layer failure and `SlotPool::pick` slot preservation, a
-`StepGate`-checking drop test on early-error decode, cold-init reclamp state
-propagation, `DiffusionGemmaChat::ensure_sess` error rollback, `plan_turn` small
-`n_ctx_train`, `n_predict == 0` / cancellation, and `catch_unwind` around
-`with_profiling_suppressed`.
 
 ### B-REV-LLAMA-VALIDATION — grammar-constrained decode dropping `logprobs`, `OaiRenderer` passing single EOS to llguidance + `build_tok_env` panic on out-of-range EOS, unvalidated `rope.dimension_count` (`0`/odd/`> head_dim`), `build_per_layer_embd` rank check, unvalidated MoE `expert_count`/`expert_used_count`/`n_expert_groups`, `RouteScore::add` OOB expert ID panic, and `tolerance::greedy` boundary-resume verdict bug (`crates/infr-llama/src/`) (2026-12-10)
 

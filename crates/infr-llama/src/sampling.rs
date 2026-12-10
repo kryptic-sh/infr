@@ -501,6 +501,24 @@ impl StepGate {
         }
         GatePass(self)
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_held(&self) -> bool {
+        let g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.serving < g.next
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tickets_issued(&self) -> u64 {
+        let g = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.next
+    }
 }
 
 /// The baton itself — held for exactly one GPU step, released on drop (including on error/panic,

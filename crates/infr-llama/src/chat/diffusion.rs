@@ -142,34 +142,32 @@ impl DiffusionGemmaChat {
     /// Open the session `plan` asks for, unless the open one already holds the turn — see the
     /// sizing comment at the call site in [`generate`](ChatModel::generate).
     fn ensure_sess(&mut self, plan: &TurnPlan) -> Result<()> {
-        if self.sess.is_some() && plan.needed <= self.max_ctx {
-            return Ok(());
-        }
-        let max_ctx = plan.session;
-        self.max_ctx = max_ctx;
-        self.sess = Some(match self.backend {
-            DgBackend::Cpu => {
-                DiffusionSess::Cpu(Box::new(self.model.diffusion_gemma_cpu_session(max_ctx)))
-            }
-            DgBackend::Vulkan => DiffusionSess::Vulkan(Box::new(
-                self.model.diffusion_gemma_vulkan_session(max_ctx)?,
-            )),
-            DgBackend::Metal => {
-                #[cfg(target_os = "macos")]
-                {
-                    DiffusionSess::Metal(Box::new(
-                        self.model.diffusion_gemma_metal_session(max_ctx)?,
-                    ))
+        let model = &self.model;
+        let backend = self.backend;
+        ensure_session_slot(&mut self.sess, &mut self.max_ctx, plan, |max_ctx| {
+            Ok(match backend {
+                DgBackend::Cpu => {
+                    DiffusionSess::Cpu(Box::new(model.diffusion_gemma_cpu_session(max_ctx)))
                 }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    return Err(anyhow::anyhow!(
-                        "the Metal backend is only available on macOS"
-                    ));
+                DgBackend::Vulkan => {
+                    DiffusionSess::Vulkan(Box::new(model.diffusion_gemma_vulkan_session(max_ctx)?))
                 }
-            }
-        });
-        Ok(())
+                DgBackend::Metal => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        DiffusionSess::Metal(Box::new(
+                            model.diffusion_gemma_metal_session(max_ctx)?,
+                        ))
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        return Err(anyhow::anyhow!(
+                            "the Metal backend is only available on macOS"
+                        ));
+                    }
+                }
+            })
+        })
     }
 }
 
@@ -345,9 +343,10 @@ impl DiffusionGemmaChat {
             );
         };
 
-        // The abort latch `run_chat` sets on a stop-sequence hit, a client disconnect, or the
-        // request deadline firing. Polled at each block boundary — see `diffusion_generate`.
-        let stop = req.map(|r| move || r.aborted());
+        // Poll both process shutdown (Ctrl-C / SIGTERM) and any per-request abort latch (stop
+        // sequence hit, client disconnect, request deadline) — checked at every block and denoise
+        // step boundary in `diffusion_generate`.
+        let stop = || crate::sampling::abort_requested(req);
 
         let result = crate::diffusion::diffusion_generate(
             self.sess.as_mut().unwrap(),
@@ -362,7 +361,7 @@ impl DiffusionGemmaChat {
             self.max_ctx,
             on_step,
             Some(&mut on_block),
-            stop.as_ref().map(|f| f as &dyn Fn() -> bool),
+            Some(&stop),
         )?;
 
         crate::finish_stream(
@@ -374,11 +373,31 @@ impl DiffusionGemmaChat {
         );
 
         let mut stats = result.stats;
-        // A reply that used the whole of a budget the context trimmed ran out of context, which
-        // serve reports as `length` (the seam paths say the same through `ctx_full`).
-        stats.ctx_full |= plan.trimmed && stats.n_gen >= plan.max_new;
+        // A reply that used the whole of a budget the context trimmed (without ending naturally)
+        // ran out of context, which serve reports as `length` (the seam paths say the same through
+        // `ctx_full`).
+        stats.ctx_full |= plan.trimmed && stats.n_gen >= plan.max_new && !stats.natural_stop;
         Ok(stats)
     }
+}
+
+/// Populate or grow `(slot, max_ctx)` to hold `plan.needed`, updating `max_ctx` ONLY after `open`
+/// succeeds so a failed allocation never leaves `max_ctx` pointing past the open session (or non-zero
+/// with `slot == None`).
+fn ensure_session_slot<S>(
+    slot: &mut Option<S>,
+    max_ctx: &mut usize,
+    plan: &TurnPlan,
+    open: impl FnOnce(usize) -> Result<S>,
+) -> Result<()> {
+    if slot.is_some() && plan.needed <= *max_ctx {
+        return Ok(());
+    }
+    let next_ctx = plan.session;
+    let sess = open(next_ctx)?;
+    *slot = Some(sess);
+    *max_ctx = next_ctx;
+    Ok(())
 }
 
 /// KV rows a session keeps past a turn's prompt and canvases, so a REPL's next turn usually fits
@@ -425,6 +444,16 @@ fn plan_turn(
     n_ctx_train: usize,
 ) -> Result<TurnPlan, crate::ContextOverflow> {
     let canvas = canvas.max(1);
+    let min_ctx = canvas.saturating_add(SESSION_MARGIN);
+    if n_ctx_train < min_ctx {
+        // Not even one canvas block plus the session margin fits in `n_ctx_train`; refuse cleanly
+        // rather than underflowing `n_ctx_train - SESSION_MARGIN` or planning zero blocks.
+        return Err(crate::ContextOverflow {
+            prompt,
+            gen: 0,
+            max_ctx: 0,
+        });
+    }
     let longest = max_prompt(n_ctx_train, canvas);
     if prompt > longest {
         // `max_ctx` is one past the longest prompt: the overflow message quotes `max_ctx - 1`,
@@ -463,7 +492,9 @@ fn resolve_seed(req_seed: Option<u64>, cfg_seed: Option<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{max_prompt, plan_turn, resolve_seed, SESSION_MARGIN};
+    use super::{
+        ensure_session_slot, max_prompt, plan_turn, resolve_seed, TurnPlan, SESSION_MARGIN,
+    };
 
     /// B82: a turn's session is sized to the turn but never past the trained context, and its
     /// reply budget is trimmed to the whole blocks that still fit — so the prompt bound serve
@@ -503,6 +534,81 @@ mod tests {
         let err = plan(longest + 1, 1).unwrap_err();
         assert_eq!((err.prompt, err.gen), (longest + 1, 0));
         assert_eq!(err.max_ctx - 1, longest);
+    }
+
+    #[test]
+    fn plan_turn_refuses_small_trained_context_without_underflow_or_zero_blocks() {
+        let canvas = 256;
+        // 1. n_ctx_train < SESSION_MARGIN used to underflow `n_ctx_train - SESSION_MARGIN`.
+        let err = plan_turn(0, 16, canvas, 8_192, SESSION_MARGIN - 1)
+            .expect_err("context smaller than SESSION_MARGIN must return Err");
+        assert_eq!(
+            err,
+            crate::ContextOverflow {
+                prompt: 0,
+                gen: 0,
+                max_ctx: 0,
+            }
+        );
+
+        // 2. SESSION_MARGIN <= n_ctx_train < canvas + SESSION_MARGIN used to plan 0 blocks.
+        let err = plan_turn(0, 16, canvas, 8_192, canvas + SESSION_MARGIN - 1)
+            .expect_err("context smaller than canvas + SESSION_MARGIN must return Err");
+        assert_eq!(
+            err,
+            crate::ContextOverflow {
+                prompt: 0,
+                gen: 0,
+                max_ctx: 0,
+            }
+        );
+
+        // 3. Exact boundary `canvas + SESSION_MARGIN` fits a 0-token prompt with 1 block.
+        let ok = plan_turn(0, 16, canvas, 8_192, canvas + SESSION_MARGIN)
+            .expect("exact minimum context fits 1 block");
+        assert_eq!(ok.needed, canvas + SESSION_MARGIN);
+        assert_eq!(ok.session, canvas + SESSION_MARGIN);
+        assert_eq!(ok.max_new, 16);
+        assert!(!ok.trimmed);
+    }
+
+    #[test]
+    fn ensure_session_slot_leaves_max_ctx_unchanged_on_alloc_error() {
+        let mut slot: Option<usize> = None;
+        let mut max_ctx = 0usize;
+        let cold_plan = TurnPlan {
+            needed: 512,
+            session: 8_192,
+            max_new: 256,
+            trimmed: false,
+        };
+
+        // Cold-open failure must leave both `slot` and `max_ctx` untouched.
+        let err = ensure_session_slot(&mut slot, &mut max_ctx, &cold_plan, |_| {
+            Err(anyhow::anyhow!("OOM"))
+        });
+        assert!(err.is_err());
+        assert_eq!(slot, None);
+        assert_eq!(max_ctx, 0);
+
+        // Cold-open success updates both.
+        ensure_session_slot(&mut slot, &mut max_ctx, &cold_plan, Ok).unwrap();
+        assert_eq!(slot, Some(8_192));
+        assert_eq!(max_ctx, 8_192);
+
+        // Grow failure must keep the previous live session and its `max_ctx` intact.
+        let grow_plan = TurnPlan {
+            needed: 12_000,
+            session: 16_384,
+            max_new: 256,
+            trimmed: false,
+        };
+        let err = ensure_session_slot(&mut slot, &mut max_ctx, &grow_plan, |_| {
+            Err(anyhow::anyhow!("grow OOM"))
+        });
+        assert!(err.is_err());
+        assert_eq!(slot, Some(8_192));
+        assert_eq!(max_ctx, 8_192);
     }
 
     /// B21: a per-request seed must beat the process config, which used to be the only thing read.

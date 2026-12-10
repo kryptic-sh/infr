@@ -587,6 +587,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr-llama` session lifecycle, `StepGate` teardown, cold-init re-clamp,
+  DiffusionGemma, and profiling guard fixes.** `SeamKv::seed_from` (and sibling
+  `SeamKv::mtp_restore_delta`) now clear `cached`/`written_end` and invalidate
+  recurrent snapshots before copying layers, preventing stale prefix metadata
+  over partially overwritten layers on mid-layer copy failure (and
+  `SeamKv::reset` now clears `written_end` alongside `cached`). `SlotPool::pick`
+  now borrows the source and destination slots via `split_at_mut` instead of
+  `.take()` across `seed_from(...)?`, preserving the source slot on copy errors.
+  The record-once decode plan `ro` in `seam::runner` is now wrapped in a
+  `GatedPlan` RAII guard declared outside per-step `StepGate` passes so teardown
+  always acquires the `StepGate` baton on normal exit, `?`, and panic unwind
+  without double-locking. Cold-init `reclamp_ctx_to_live_room` shrinking
+  `want_ctx` now trims `max_new` via `reply_budget` instead of raising a
+  spurious `ContextOverflow` when the prompt fits, and `DenseSession` refreshes
+  `max_ctx` unconditionally (even on error) and computes `ctx_full` against the
+  post-clamp budget. `DiffusionGemmaChat::ensure_sess` now updates `max_ctx`
+  only after session creation succeeds; `plan_turn` rejects
+  `n_ctx_train < canvas + SESSION_MARGIN` with `ContextOverflow` instead of
+  underflowing or planning zero blocks; `diffusion_generate` returns immediately
+  when `n_predict == 0`, polls `shutdown_requested()` and per-request
+  cancellation at block and denoise-step boundaries, and sets `natural_stop` and
+  `ctx_full` accurately (and `DiffusionGemmaChat` forwards
+  `sampling::abort_requested`). `util::with_profiling_suppressed` now uses an
+  RAII `Drop` guard so panics restore the prior suppression state on unwind.
 - **CPU backend (`infr-cpu`) soundness, deadlock, and correctness fixes.**
   `SpinPool` worker and caller wait loops now use saturating arithmetic
   (`saturating_add(1)` on spin counters and `saturating_mul(4)` on the adaptive

@@ -17294,6 +17294,13 @@ version or extension is present, using the same pattern as the integer-dot fix,
 and land it right after that slice. Verified by reading the chain and by the
 validation run above.
 
+- **2026-12-10 follow-up (`3054550f`):** `storage16_ci` and `storage8_ci`
+  (`crates/infr-vulkan/src/lib.rs:3905-3906,4657-4660`) have the same sibling
+  pattern: `has_16bit_storage` and `has_8bit_storage` are taken straight from
+  extension-name presence without probing `storageBuffer16BitAccess` /
+  `storageBuffer8BitAccess` feature bits or checking Vulkan 1.1/1.2 core
+  promotion, and both structs are chained unconditionally.
+
 ### B-DOT-ACCELERATED-WITHOUT-FEATURE — `dot_accelerated` ignores the feature bit (2026-12-07)
 
 On a pre-1.3 driver that lists `VK_KHR_shader_integer_dot_product` and reports
@@ -17824,3 +17831,385 @@ The order the plan set, still unbuilt:
 `cfg(target_os = "macos")` when neither is set, with a test of
 `resolve_backend`'s default. Unverified on Mac hardware: CI's `macos-15` job
 runs the Metal tests but has no GPU path through the CLI default.
+
+## Full-codebase low-compute review 2026-12-10
+
+A five-pass read-only audit across all 15 workspace crates and CI workflow at
+`HEAD` `3054550f`, scoped strictly to pure-Rust, CPU/CI-testable defects (no
+shaders, no GPU performance tuning). Pass 1 covered `infr-core`, `infr-plat`,
+`infr-prof`, `infr-prof-rt`, `infr-testkit`, and `.github/workflows/ci.yml`;
+Pass 2 covered `infr-gguf`, `infr-hub`, `infr-cli`, `infr-server`, `infr-chat`,
+and `infr-engine`; Pass 3 covered `infr-cpu`; Pass 4 covered `infr-llama`; Pass
+5 covered host-side logic in `infr-vulkan` and `infr-metal`. Every finding below
+was verified against the cited lines on disk and grouped into slice-sized work
+items with concrete CPU test plans.
+
+### B-REV-HOSTPAGER-UB — `HostPager` unchecked size multiply UB, short-`dst` panic/deadlock in `fill`, and `Pin::drop` double-panic (`crates/infr-core/src/hostpager.rs`) (2026-12-10)
+
+**Tag:** core · soundness · **Severity:** High
+
+- **Unchecked `n_slots * slot_bytes` UB (`hostpager.rs:47,56,94-129,240-266`):**
+  `Arena::new` computes `n_slots * slot_bytes` without `checked_mul`; in release
+  builds a wrapped product allocates a small slice while `slot_ptr` and
+  `slot_ref` index out-of-bounds via raw pointer arithmetic (`UB`). `plan_slots`
+  also computes `size * n` and `.sum()` unchecked. Validate with `checked_mul` /
+  `u128` arithmetic in `HostPager::new` and `plan_slots`.
+- **Short-`dst` panic and waiter deadlock in `fill` (`hostpager.rs:536-609`):**
+  `fill` indexes `dst[..pin.len()]` / `dst[..n]` without returning an error when
+  `dst.len() < desc.nbytes()`. On the admitting path (`597-607`), panicking on
+  `dst[..n]` after setting `SlotState::Ready` skips `self.ready.notify_all()`
+  (line 607), stranding any thread blocked in `self.ready.wait(inner)`. Check
+  `dst.len() < desc.nbytes()` upfront before mutating state and notify waiters
+  immediately after setting `SlotState::Ready`.
+- **`Pin::drop` double-panic abort (`hostpager.rs:711-713,768-772`):**
+  `Pin::drop` calls `self.pager.unpin(...)` which executes
+  `self.inner.lock().unwrap()`. If `inner` is already poisoned while unwinding
+  with a live `Pin`, `Drop` double-panics and aborts the process. Recover via
+  `unwrap_or_else(|e| e.into_inner())` (or drop without panicking).
+
+**CPU test plan:** unit tests in `infr-core` for (1) `HostPager::new` rejecting
+overflowing `n_slots * slot_bytes` and `plan_slots` with huge class sizes, (2)
+`fill` returning `Err` on short `dst` across hit, streamed, and admitted paths
+without stranding a concurrent waiter, and (3) dropping a `Pin` against a
+poisoned mutex without aborting.
+
+### B-REV-PLAT-SAFETY — `link_blob` copy fallback clobber/delete, missing `EINTR` retry in `fileio`/`FileLock`, and `pid_alive(<=0)` process-group probing (`crates/infr-plat/src/{link,fileio,lock,proc}.rs`) (2026-12-10)
+
+**Tag:** plat · safety · **Severity:** Medium
+
+- **`link_blob` copy fallback clobber/delete (`link.rs:67-92`):** when both
+  `symlink` and `hard_link` fail with non-`AlreadyExists` errors (e.g.
+  `EXDEV`/`EPERM`), `link_with` falls back to `std::fs::copy(&source, link)`.
+  Unlike symlink/hard_link, `std::fs::copy` silently truncates and overwrites a
+  file that appeared at `link` in the meantime, and on any copy error line 83
+  calls `std::fs::remove_file(link)` — deleting a pre-existing file it never
+  created. Stage into a sibling temp file and link/rename without overwrite (or
+  `create_new(true)`), only removing the temp path on error.
+- **Missing `EINTR` retry and offset overflow (`fileio.rs:40-56,84`;
+  `lock.rs:35-39,184-209`):** `read_exact_at` does not retry
+  `ErrorKind::Interrupted` and computes `offset + done as u64` unchecked
+  (Windows `write_all_at` also does `offset += n as u64`). `FileLock::acquire`
+  and `unlock` fail immediately on `EINTR` from `flock`, which fires whenever a
+  signal handler installed without `SA_RESTART` runs. Loop on
+  `ErrorKind::Interrupted` and use `checked_add`.
+- **`pid_alive(pid <= 0)` probes process groups (`proc.rs:6-7,25-32,41-45`):**
+  on Unix, `kill(0, 0)` probes the caller's process group and `kill(-1, 0)` /
+  `kill(-pgid, 0)` probes every signalable process or group `pgid`, violating
+  the doc contract ("whether the process with `pid` is alive"). Return `false`
+  immediately for `pid <= 0` on Unix (and `pid == 0` on Windows).
+
+**CPU test plan:** unit tests in `infr-plat` for `link_with` preserving a
+pre-existing `link` file on fallback/failure, `read_exact_at` offset overflow
+rejection, `FileLock` retry helper on `EINTR`, and `pid_alive(0)` /
+`pid_alive(-1)` returning `false`.
+
+### B-REV-PROFRT-SAFETY — `infr_prof_rt::Guard` accidentally `Send+Sync`, `atexit` panic/`EPIPE` + unflushed `write_json`, and `OpProf::ranked()` NaN sort panic (`crates/infr-prof-rt/src/lib.rs`, `crates/infr-core/src/prof.rs`) (2026-12-10)
+
+**Tag:** prof · safety · **Severity:** Medium
+
+- **`Guard` is `Send + Sync` (`infr-prof-rt/src/lib.rs:377-379,391-409`):**
+  `Guard` holds plain integers/markers and therefore auto-implements `Send` and
+  `Sync`, yet its `Drop` pops from the dropping thread's TLS stack. Moving a
+  `Guard` across threads corrupts or panics the target thread's span stack. Add
+  `PhantomData<*mut ()>` to make `Guard` `!Send + !Sync`.
+- **`atexit` panic/`EPIPE` hazards and unflushed `write_json`
+  (`infr-prof-rt/src/lib.rs:182-184,349,424-425,496,529-531,668-707`):** the
+  `extern "C"` `atexit` handler (`dump_at_exit`) can unwind across the FFI
+  boundary (process abort) via `.lock().unwrap()` or `eprintln!` on a closed
+  stderr (`EPIPE`). Wrap the body in `catch_unwind`, avoid `eprintln!` in favor
+  of best-effort `writeln!(io::stderr(), ...)`, and call `w.flush()?` at the end
+  of `write_json` so buffered JSON bytes are never dropped silently.
+- **`OpProf::ranked()` panics on `NaN` (`infr-core/src/prof.rs:173`):**
+  `sort_by` uses `partial_cmp(...).unwrap_or(Ordering::Equal)` on `f64`
+  durations, which violates total-order requirements and panics in Rust 1.81+
+  when any sample is `NaN`. Use `f64::total_cmp`.
+
+**CPU test plan:** compile-fail / `static_assertions` (or negative trait check)
+that `Guard` is `!Send + !Sync`, unit test `write_json` flushing completely to a
+`BufWriter` / file, `atexit` helper handling poisoned locks without unwinding,
+and `OpProf::ranked()` sorting entries containing `f64::NAN` without panicking.
+
+### B-REV-CORE-HYGIENE — `INFR_DRAM_BYPASS` parsed as `presence` instead of `flag`, `blockio::plan_pieces` offset overflow, `kernel_cache::write_sealed` bypassing `commit_file`, `check_gather_rows` overflow, `parse_size` saturation, and `pager::trace::parse` `n_slots=0` (`crates/infr-core/src/`) (2026-12-10)
+
+**Tag:** core · correctness · **Severity:** Medium
+
+- **`INFR_DRAM_BYPASS` grammar mismatch (`config/env.rs:239` vs
+  `config/manifest.rs:160`):** manifest declares `Grammar::Flag` (`0`/`false`
+  disables), but `env.rs` parses it with `presence`, so `INFR_DRAM_BYPASS=0`
+  turns bypass ON. Switch to `flag` and add a table-driven test in
+  `config/tests.rs` asserting every `Grammar::Flag` key in the manifest parses
+  `0`/`false` as off and `1`/`true` as on.
+- **`blockio::plan_pieces` offset overflow (`blockio.rs:66,286,403,411`):**
+  `e.offset + at as u64` overflows before `locate()`'s `checked_add`, and piece
+  length sums use unchecked `.sum()`. Use `checked_add` / `try_fold` and return
+  an error on overflow.
+- **`kernel_cache::write_sealed` bypasses `commit_file`
+  (`kernel_cache.rs:550-568`):** hand-rolls temp-file write + rename +
+  parent-dir open/fsync instead of calling `infr_plat::persist::commit_file`,
+  losing Windows crash-durable replacement and failing on bare relative paths
+  (`Path::parent()` returns `""`). Delegate to `commit_file`.
+- **Arithmetic and parser edge cases:** `graph::check_gather_rows`
+  (`graph.rs:1866-1868`) multiplies `dst_rows * u64::from(n)` unchecked;
+  `infr_core::parse_size` (`lib.rs:88-114`) silently saturates overflowing
+  floats like `"1e308g"` to `u64::MAX` instead of returning `Err`;
+  `pager::trace::parse` (`pager/trace.rs:530,694`) accepts `n_slots = 0`,
+  causing `trace::replay` to panic.
+
+**CPU test plan:** unit tests in `infr-core` for all six sites: `Flag` manifest
+sweep (`=0`/`=false`), `plan_pieces` near `u64::MAX`, `write_sealed` on a bare
+relative path, `check_gather_rows` overflow rejection, `parse_size("1e308g")`
+erroring, and `pager::trace::parse` rejecting `n_slots = 0`.
+
+### B-REV-CI-RELEASE-GATE — release gate omits `audit` and package-manager publish jobs use unguarded `curl -sL` (`.github/workflows/ci.yml`) (2026-12-10)
+
+**Tag:** ci · release · **Severity:** Medium
+
+- **Release gate omits `audit` (`ci.yml:124-134,839-854`):**
+  `publish-github-release.needs` lists build/test jobs but omits the `audit` job
+  (`cargo audit`), so a tag push can publish binaries even when `audit` fails on
+  a vulnerable dependency. Add `audit` to `publish-github-release.needs`.
+- **Unguarded `curl -sL` in package-manager jobs
+  (`ci.yml:1022-1024,1078-1080,1129-1130`):** AUR, Homebrew, and Scoop publish
+  jobs download release checksums/tarballs with `curl -sL` without `--fail`
+  (`-f`, plus `--show-error` / `--retry`), so a 404/5xx HTML body can succeed
+  silently and poison generated manifests or checksums. Switch to
+  `curl -fsSL --retry 3` (matching hardened download flags) and verify non-empty
+  checksums before committing package updates.
+
+**CPU test plan:** inspect `.github/workflows/ci.yml` with `actionlint` / YAML
+validation (and grep for bare `curl -sL` across `.github/workflows/`) to confirm
+`audit` is in `publish-github-release.needs` and all publish `curl` invocations
+fail on HTTP errors.
+
+### B-REV-GGUF-HUB-HARDENING — unbounded `chat_template.jinja` / `hf::read_json` TOCTOU, `exl3` `null` config, `lfm3` `rope_type` / `f32_key` `+inf`, `read_gguf_str` cast, `I2S` dequant bounds, `hf_dir` omitting `quantization_config.json` and unbuffered/duplicate-`weight_map` index parse, and `ModelRef::parse` relative HF dirs (`crates/infr-gguf/src/`, `crates/infr-hub/src/`) (2026-12-10)
+
+**Tag:** gguf · hub · hardening · **Severity:** High
+
+- **Unbounded reads and TOCTOU (`infr-gguf/src/hf/tokenizer.rs:253-272`,
+  `hf/mod.rs:307-323`):** `chat_template.jinja` is read with unbounded
+  `fs::read_to_string`; cap with a size-bounded `File::take` read.
+  `hf::read_json` checks `path.exists()` before opening, creating a TOCTOU race
+  and swallowing dangling-symlink `NotFound` errors; open the file directly and
+  map only `ErrorKind::NotFound` on optional files while surfacing
+  symlink/permission errors.
+- **HF metadata parsing edge cases (`hf/exl3.rs:140-145`, `hf/lfm3.rs:58-84`,
+  `hf/config.rs:210-215`, `lib.rs:394`, `dequant.rs:1174-1200`):**
+  `exl3::declared` rejects `"quantization_config": null` (standard on
+  unquantized HF configs); `lfm3::check_rope_type` silently falls back to
+  default when a legacy `"type"` key or non-string `"rope_type"` appears;
+  `config::f32_key` casts `f64 as f32` without checking `is_finite()`, turning
+  overflowing values into `±inf`; `read_gguf_str` narrows `u64` length via
+  `as usize` without `usize::try_from`; `dequant_codebook(DType::I2S, ...)`
+  panics on short or non-32-byte-aligned slices instead of returning an error.
+- **Hub HF-dir gaps (`infr-hub/src/hf_dir.rs:40-48,84-143`,
+  `model_ref.rs:26-30`):** `hf_dir::side_files` omits
+  `quantization_config.json`, silently skipping EXL3 `tensor_storage`
+  verification on pulled repos; `hf_dir::index_file_names` passes an unbuffered
+  `File` directly to `serde_json` (1 syscall/byte) and does not reject duplicate
+  keys in `weight_map`; `ModelRef::parse` misclassifies an existing relative HF
+  model directory (e.g. `org/model` on disk) as `ModelRef::Repo` instead of a
+  local directory.
+
+**CPU test plan:** unit tests in `infr-gguf` and `infr-hub` covering oversized
+`chat_template.jinja`, dangling symlink in `read_json`,
+`"quantization_config": null`, legacy/non-string `lfm3` `rope_type`, `f32_key`
+overflow (`1e300`), `read_gguf_str` huge length, short/unaligned `I2S` slice,
+`side_files` including `quantization_config.json`, duplicate `weight_map`
+rejection with `BufReader`, and `ModelRef::parse` on an existing relative
+directory.
+
+### B-REV-CLI-SERVER-CHAT — UTF-8 panic in `parse_llama_diffusion_cli_output`, HF dir `model_id` via `file_stem()`, `cmd_multi` sharing model 0's sampling defaults, `infr tune show`/`list` ignoring non-Vulkan `INFR_DEV`, `cmd_compare` missing `mtp_enabled()`, empty `function.name` accepted, `top_k` narrowing cast, and case-sensitive `Bearer` auth (`crates/infr-cli/src/main.rs`, `crates/infr-server/src/lib.rs`, `crates/infr-chat/src/tools.rs`) (2026-12-10)
+
+**Tag:** cli · server · chat · **Severity:** High
+
+- **UTF-8 char-boundary panic (`infr-cli/src/main.rs:4939-4948`):**
+  `parse_llama_diffusion_cli_output` slices a `&str` at raw byte offsets from
+  token markers without checking UTF-8 char boundaries, panicking on multi-byte
+  output. Use safe `str` splitting / `is_char_boundary` checks.
+- **CLI wiring defects
+  (`infr-cli/src/main.rs:793-808,1200-1260,5197-5224,5470-5474,5649,5677-5689,5705,5711`):**
+  `cmd_serve` and `cmd_multi` derive `model_id` via `gguf.file_stem()`, which
+  exposes 40-char snapshot SHAs or truncates `.6B` on HF model directories;
+  `cmd_multi` computes sampling defaults once from model 0 and applies them to
+  every hosted model; `infr tune show` / `list` silently ignore `INFR_DEV=cpu` /
+  `metal` / `[device] dev` instead of refusing non-Vulkan devices; `cmd_compare`
+  omits the `infr_llama::mtp::mtp_enabled()` guard.
+- **Server and chat validation
+  (`infr-server/src/lib.rs:790-800,1114-1122,1147-1155,3371-3377`;
+  `infr-chat/src/tools.rs:703-717`):** `validate_tools`, `tool_choice_str`, and
+  `parse_hermes_body` accept empty `function.name` strings; `top_k` narrows a
+  64-bit JSON integer with `as usize` instead of `usize::try_from` / clamping;
+  `matching_key` requires exact `"Bearer "` prefix instead of RFC 9110
+  case-insensitive auth scheme matching.
+
+**CPU test plan:** unit tests in `infr-cli`, `infr-server`, and `infr-chat` for
+multi-byte `parse_llama_diffusion_cli_output`, HF dir `model_id` naming,
+per-model sampling defaults in `cmd_multi`, `tune` refusing `cpu`/`metal`,
+`cmd_compare` MTP guard, rejecting empty `function.name`, `top_k` overflow
+handling, and `bearer`/`BEARER` Authorization headers.
+
+### B-REV-CPU-SAFETY — `SpinPool` `u32` overflow deadlock (`spin >= 1 << 30`), missing release-mode slice guards across 19 x86 SIMD `vec_dot` kernels, `Op::Attention` mutex deadlock on aliased `comp.cache`/`sinks`, `Op::RmsNormAdd` ignoring `rows`, negative `i32`/`NaN` index clamping to `0` in `EmbedGather`/`GatherI32`/`MoeFfn`, `quantize_q8` subnormal divide-by-zero, and uncapped `avx512`/`vnni` CPUID mismatch (`crates/infr-cpu/src/`) (2026-12-10)
+
+**Tag:** cpu · soundness · **Severity:** High
+
+- **`SpinPool` `u32` overflow deadlock (`pool.rs:173,197,377`):** worker spin
+  loops compute `budget * 4` in `u32`; for `kernels.cpu.spin >= 1 << 30`, debug
+  builds panic on worker threads (permanently deadlocking waiters) and release
+  builds wrap the spin budget to a tiny value. Use `saturating_mul(4)` and
+  cap/validate `spin`.
+- **Missing release-mode slice-length guards in 19 x86 SIMD `vec_dot` kernels
+  (`kernels.rs`):** `q8_0`, `q8_0_32_batch`, `q4_0_32`, `q2_0`, `q4_1_32`,
+  `q5_1_32`, `iq4nl_32`, `mxfp4_32`, and `nvfp4` SIMD kernels only guard slice
+  lengths with `debug_assert!` (or none) before `unsafe`
+  `load128`/`load256`/`load512`, turning a short slice in release builds into
+  out-of-bounds reads (`UB`). Enforce runtime `assert!` checks before entering
+  `unsafe` SIMD loops.
+- **CPU op correctness & deadlock bugs
+  (`lib.rs:1810-1833,2763-2828,3349,3385-3390,3740-3747`; `quant.rs:216-239`;
+  `linear_tap.rs:160-175`; `simd.rs:84-103`):** `Op::Attention` locks
+  `comp.cache` / `sinks` while holding write locks on `k_cache` / `v_cache`,
+  deadlocking if buffers alias; `Op::RmsNormAdd` binds `rows: _rows` and
+  iterates the entire `dst` buffer; `Op::EmbedGather`, `Op::GatherI32`, and
+  hash-routed `Op::MoeFfn` cast `f32 as usize` so negative `i32`/`NaN` indices
+  silently clamp to `0` (and `GatherI32` computes `tok + 1` unchecked);
+  `quantize_q8` (both `quant.rs` and `linear_tap.rs`) divides `1.0 / dh` when
+  `dh == 0.0` on tiny subnormal outliers (`+inf`); uncapped
+  `simd::avx512::<false>()` and `vnni::<false>()` check narrower x86 CPUID
+  feature sets than `SimdTier::supported()`.
+
+**CPU test plan:** unit tests in `infr-cpu` for `SpinPool` with `u32::MAX` spin,
+`#[should_panic]` short-slice checks on SIMD `vec_dot` kernels in release mode,
+aliased `Op::Attention` buffers returning an error instead of deadlocking,
+`Op::RmsNormAdd` leaving rows past `rows` untouched, negative/`NaN` indices in
+`EmbedGather`/`GatherI32`/`MoeFfn` returning an error, subnormal `quantize_q8`
+producing finite scales, and `avx512`/`vnni` matching `SimdTier::supported()`.
+
+### B-REV-LLAMA-LIFECYCLE — `SeamKv::seed_from` stale `cached` on partial-layer error, `SlotPool::pick` dropping `slots[best_i]` on `seed_from` error, record-once plan `ro` dropping outside `StepGate` on `?`/unwind, cold-init `reclamp_ctx` spurious `ContextOverflow` + stale `max_ctx`, `DiffusionGemmaChat::ensure_sess` pre-alloc `max_ctx` mutation, `plan_turn` underflow, DiffusionGemma ignoring Ctrl-C / `n_predict == 0` / `natural_stop`, and `with_profiling_suppressed` unwind leak (`crates/infr-llama/src/`) (2026-12-10)
+
+**Tag:** llama · lifecycle · **Severity:** High
+
+- **KV seeding corruption & slot loss (`seam/weights.rs:866-934`,
+  `parallel.rs:497-503`, `seam/model.rs:509-519`):** `SeamKv::seed_from` copies
+  layers `0..n_layer` before updating `self.cached`; if layer `l > 0` fails,
+  layers `0..l` are overwritten while `self.cached` still advertises the
+  previous tokens, silently corrupting KV state when the caller falls back.
+  Reset `self.cached` / `self.written_end` on error (or before copying). In
+  `SlotPool::pick`, `let src = self.slots[best_i].take()` followed by
+  `dst.seed_from(...)?;` leaks `src` out of `self.slots[best_i]` on error,
+  permanently losing that slot; restore `self.slots[best_i] = Some(src)` before
+  propagating `?`.
+- **Decode-loop `StepGate` & cold-init `reclamp_ctx`
+  (`seam/runner.rs:1647-1649,1904,1955-1971,6775-6834,6937,7300-7332`;
+  `seam/model.rs:1454-1489`):** the record-once plan `ro` is dropped at scope
+  exit on `?` or unwind outside the `StepGate` baton, violating serialized
+  backend teardown; wrap `ro` in a gate-acquiring drop guard. When cold-init
+  `reclamp_ctx_to_live_room` shrinks `want_ctx`, the first turn can hit a
+  spurious `ContextOverflow` and `DenseVulkanSession.max_ctx` stays permanently
+  stale at the pre-clamp value.
+- **DiffusionGemma & profiling guards (`chat/diffusion.rs:144-173,350,390-448`;
+  `diffusion.rs:577,646-666`; `util.rs:352-357`):**
+  `DiffusionGemmaChat::ensure_sess` assigns `self.max_ctx` before the fallible
+  session build; `plan_turn` underflows `n_ctx_train - SESSION_MARGIN` and plans
+  0 blocks when `n_ctx_train < canvas + SESSION_MARGIN`; DiffusionGemma ignores
+  `shutdown_requested()`, runs a full denoise block when `n_predict == 0`, and
+  hardcodes `natural_stop: false` (extends B82); `with_profiling_suppressed`
+  restores the flag without a `Drop` guard so a panic leaves profiling
+  permanently suppressed.
+
+**CPU test plan:** unit tests in `infr-llama` with a failing mock `Backend` for
+`SeamKv::seed_from` mid-layer failure and `SlotPool::pick` slot preservation, a
+`StepGate`-checking drop test on early-error decode, cold-init reclamp state
+propagation, `DiffusionGemmaChat::ensure_sess` error rollback, `plan_turn` small
+`n_ctx_train`, `n_predict == 0` / cancellation, and `catch_unwind` around
+`with_profiling_suppressed`.
+
+### B-REV-LLAMA-VALIDATION — grammar-constrained decode dropping `logprobs`, `OaiRenderer` passing single EOS to llguidance + `build_tok_env` panic on out-of-range EOS, unvalidated `rope.dimension_count` (`0`/odd/`> head_dim`), `build_per_layer_embd` rank check, unvalidated MoE `expert_count`/`expert_used_count`/`n_expert_groups`, `RouteScore::add` OOB expert ID panic, and `tolerance::greedy` boundary-resume verdict bug (`crates/infr-llama/src/`) (2026-12-10)
+
+**Tag:** llama · validation · **Severity:** Medium
+
+- **Grammar logprobs & EOG handling (`seam/runner.rs:7211-7243`;
+  `chat/mod.rs:384,487-508`; `grammar.rs:60-71`):** grammar-constrained decode
+  computes constrained logits and samples a token without calling
+  `req.push_logprob`, silently dropping requested logprobs.
+  `OaiRenderer::tool_constraint` and `response_constraint` pass only
+  `&[self.eos]` to llguidance (masking other chat EOG tokens to `-inf`,
+  extending B104), and `build_tok_env` panics if any supplied EOS ID is
+  out-of-range for the vocabulary instead of returning an error.
+- **GGUF / config validation gaps
+  (`config.rs:1224,1734-1743,1851-1855,1966-1970`; `yarn.rs:255-256`;
+  `seam/dsv4_emit/mod.rs:124,152`; `seam/runner.rs:1010-1029`;
+  `seam/routing.rs:34-36`; `util.rs:90-121`; `infr-cpu/src/moe.rs:196-205`):**
+  unvalidated `rope.dimension_count` (`0`, odd, or `> head_dim`) triggers panics
+  in `yarn_freq_divisors`, underflow in `Dsv4Rope`, and OOB in `qwen2`
+  `permute_rows`; `build_per_layer_embd` panics on 0-D and miscomputes stride on
+  1-D/3-D `per_layer_token_embd.weight`; `Config::from_gguf` does not validate
+  `expert_count > 0`, `0 < expert_used_count <= expert_count`, or
+  `n_expert_groups` divisibility, leading to divide-by-zero in
+  `Routing::positions`.
+- **Tolerance harness bugs (`tolerance/metrics.rs:656-686`;
+  `tolerance/greedy.rs:428-434`):** `RouteScore::add` indexes directly by expert
+  ID and panics OOB on a corrupted router readback;
+  `tolerance::greedy::greedy`'s boundary-resume retry fails unconditionally when
+  `full.chained == 0`, ignoring `!test.chains` and `chain_allowed < 2`.
+
+**CPU test plan:** unit tests in `infr-llama` for grammar decode emitting
+`logprobs`, `OaiRenderer` passing all EOG IDs, `build_tok_env` rejecting OOB
+EOS, `Config::from_gguf` rejecting invalid `rope.dimension_count` and MoE
+counts, `build_per_layer_embd` rank validation, `RouteScore::add` on OOB expert
+ID, and `tolerance::greedy` with `!test.chains` / `chain_allowed < 2`.
+
+### B-REV-VK-METAL-HOST-SAFETY — `llc::set_by` `"max"` panic, `VulkanBackend::new_with` early timeout check + `VkPipelineCache` leak / `.seeded.*` tripwire, user tuning file device-vs-class precedence, error-path handle leaks in `staging_ring_with`/`Recorder::new_inner`/`one_shot`, empty-slice `upload`/`download` VUID-01988, `validate_pager_dims` `slot_bytes=0`/overflow, `Drop`-path poisoned mutexes across `infr-vulkan` & `infr-metal`, `tp.rs`/`ep.rs` pure graph-lowering bugs, `gpu_wait::fault_report` null-on-zero + slice clamp, `PipelineBackend::new` empty `layer_device`, `Recorder::finish_nowait` poison ordering, `infr-metal` `resolve_counters` NULL `copy_nonoverlapping` UB, `ArchiveCache::pipeline` broken/hit handling, and `zeros_buf` zero-init contract (`crates/infr-vulkan/src/`, `crates/infr-metal/src/`) (2026-12-10)
+
+**Tag:** vulkan · metal · host-safety · **Severity:** High
+
+- **High-severity host UB, panic & init cleanup
+  (`infr-metal/src/exec.rs:2698-2716`; `infr-vulkan/src/llc.rs:340-350`;
+  `infr-vulkan/src/lib.rs:3815-3839,5022-5070`):** `infr-metal`'s
+  `resolve_counters` calls `ptr::copy_nonoverlapping(bytes, ...)` when
+  `NSData.bytes` may be NULL (even for `n == 0`, which is UB in Rust) — guard
+  `if n == 0 || bytes.is_null() { return Vec::new(); }`. In `infr-vulkan`,
+  `llc::set_by` calls `.parse().expect(...)` on `device.llc_bytes`, panicking
+  when it resolves to `"max"` / `u64::MAX`. In `VulkanBackend::new_with`,
+  validate `gpu_wait::checked_timeout_ms` before creating device/cache resources
+  and track `pipeline_cache` + disarm `.seeded.*` cleanup in `DeviceCleanup` so
+  an init error after `create_pipeline_cache` does not leak `VkPipelineCache`
+  (`VUID-05137`) or leave the wipe tripwire armed.
+- **Vulkan host resource, tuning, pager & graph-lowering bugs
+  (`infr-vulkan/src/`):** `tuning/resolve.rs:37-42,109-117,178-187` and
+  `tuning/table.rs:353-377` collapse all user tuning file rows into one
+  `Stage::File`, breaking device-vs-class precedence and hiding cross-file
+  conflicts; `staging_ring_with`, `Recorder::new_inner`, and `one_shot`
+  (`lib.rs:7263-7292,7305-7352`; `recorder.rs:1474-1535`) leak Vulkan handles on
+  partial-init error paths; `upload`/`download` (`lib.rs:7556-7614,7632-7681`)
+  submit 0-byte copies (`VUID-VkBufferCopy-size-01988`) on empty slices;
+  `GpuPager::validate_pager_dims` (`pager.rs:62-72,152-155`) allows
+  `slot_bytes == 0` and misses `n_slots * slot_bytes` overflow;
+  `tp.rs:173,381-383,457-465,529-535,557-586,602-607` drops a trailing
+  row-parallel all-reduce, accepts `Shard::Sharded` in `Op::Add` (leaving
+  `Shard::Partial` dead), and picks `reduce_dtype` non-deterministically across
+  `HashSet` iteration (matching `ep.rs:343-358`'s last-write-wins overwrite
+  without checking equal boundary dtypes); `gpu_wait::fault_report`
+  (`gpu_wait.rs:511-531`) passes non-null dangling `Vec::as_mut_ptr()` when
+  count is 0 and slices by driver-returned counts without `.min(vec.len())`;
+  `PipelineBackend::new` (`pipeline.rs:210-246`) accepts empty `layer_device`
+  then panics OOB; `Recorder::finish_nowait` (`recorder.rs:13285-13292`) calls
+  `free_transient()` before `submit_failed()` poisons the backend on
+  `ERROR_DEVICE_LOST`.
+- **Poisoned-mutex `Drop` paths & Metal cache/zeroing
+  (`infr-vulkan/src/{lib,recycle,pcache,precision,recorder}.rs`;
+  `infr-metal/src/{lib,shaders,pcache}.rs`;
+  `infr-metal/src/pcache.rs:106-108,243-301`; `shaders.rs:206-226`;
+  `exec.rs:1683-1686`):** replace `.lock().unwrap()` inside `Drop` impls with
+  poison-tolerant locking (`unwrap_or_else(|e| e.into_inner())`) so unwinding
+  never double-panics. In `infr-metal`, `ArchiveCache::pipeline` misreports
+  `hit = true` on archive load failure and retries broken archives forever, and
+  `zeros_buf` does not actually zero-initialize its buffer despite its doc
+  contract.
+
+**CPU test plan:** pure-CPU unit tests in `infr-vulkan` (and host-compilable
+`infr-metal` check via `--target aarch64-apple-darwin` clippy + macOS CI):
+`llc::set_by` with `"max"`, user tuning file device-over-class precedence and
+conflict reporting, `validate_pager_dims` with `0` and overflow, `tp.rs`/`ep.rs`
+lowering tests (trailing row-parallel cut, mismatched boundary dtypes, `Op::Add`
+shard check), `PipelineBackend::new(&[])` erroring, `fault_report` helper bounds
+clamp, and `ArchiveCache::pipeline` load-failure state transition.

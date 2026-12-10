@@ -32,7 +32,11 @@ pub struct Routing {
 impl Routing {
     /// How many positions the run fed.
     pub fn positions(&self) -> usize {
-        self.ids.len() / (self.layers.len() * self.n_used)
+        let stride = self.layers.len().saturating_mul(self.n_used);
+        if stride == 0 {
+            return 0;
+        }
+        self.ids.len() / stride
     }
 
     /// Where `(pos, layer)` sits among the (position, layer) pairs, if the run has it.
@@ -64,6 +68,9 @@ pub(super) fn assemble_routing(
     positions: usize,
     with_scores: bool,
 ) -> AResult<Routing> {
+    if mc.n_used == 0 {
+        return Err(anyhow!("MoE routing requires n_used > 0"));
+    }
     let pairs = positions * layers.len();
     let mut r = Routing {
         n_used: mc.n_used,
@@ -403,5 +410,34 @@ mod tests {
         );
         let e = err(&[taken(1, 5, &[0, 1])], 1);
         assert!(e.contains("outside the run"), "{e}");
+    }
+
+    #[test]
+    fn positions_handles_zero_layers_and_zero_used_without_dividing_by_zero() {
+        let zero_used = Routing {
+            layers: vec![0, 1],
+            n_used: 0,
+            n_expert: 4,
+            ids: Vec::new(),
+            scores: Vec::new(),
+        };
+        assert_eq!(zero_used.positions(), 0);
+        assert_eq!(zero_used.ids_at(0, 0), None);
+
+        let no_layers = Routing {
+            layers: Vec::new(),
+            n_used: 2,
+            n_expert: 4,
+            ids: Vec::new(),
+            scores: Vec::new(),
+        };
+        assert_eq!(no_layers.positions(), 0);
+
+        let mut bad_mc = MC;
+        bad_mc.n_used = 0;
+        let err = assemble_routing(vec![0], &bad_mc, &[], 0, false)
+            .expect_err("n_used == 0 must be refused")
+            .to_string();
+        assert!(err.contains("n_used > 0"), "{err}");
     }
 }

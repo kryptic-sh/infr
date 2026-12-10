@@ -1119,6 +1119,23 @@ pub(crate) fn token_logprob(
     infr_chat::TokenLogprob::unresolved(selected, logprob, top)
 }
 
+/// Log probability of a token deterministically forced by a grammar constraint (probability 1,
+/// log probability 0, with at most the forced token itself in `top`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn forced_token_logprob(selected: u32, top_n: usize) -> infr_chat::TokenLogprob {
+    let top = if top_n == 0 {
+        Vec::new()
+    } else {
+        vec![infr_chat::TokenLogprobAlt {
+            token: selected,
+            text: String::new(),
+            bytes: Vec::new(),
+            logprob: 0.0,
+        }]
+    };
+    infr_chat::TokenLogprob::unresolved(selected, 0.0, top)
+}
+
 /// Draw one id from a normalized `(id, prob)` distribution (as returned by [`truncated_dist`])
 /// using the shared xorshift64 uniform draw — the stochastic MTP accept rule's residual/bonus
 /// sampling (`crate::seam::model::spec_accept_stochastic`).
@@ -1302,6 +1319,21 @@ mod tests {
         assert_eq!(lp.top[1].logprob, LOGPROB_FLOOR);
         // llama.cpp's value, `std::numeric_limits<float>::lowest()`.
         assert_eq!(lp.logprob, f32::MIN);
+    }
+
+    #[test]
+    fn forced_token_logprob_reports_certainty() {
+        let lp = forced_token_logprob(7, 3);
+        assert_eq!(lp.token, 7);
+        assert_eq!(lp.logprob, 0.0);
+        assert_eq!(lp.top.len(), 1);
+        assert_eq!(lp.top[0].token, 7);
+        assert_eq!(lp.top[0].logprob, 0.0);
+
+        let no_top = forced_token_logprob(7, 0);
+        assert_eq!(no_top.token, 7);
+        assert_eq!(no_top.logprob, 0.0);
+        assert!(no_top.top.is_empty());
     }
 
     /// The PROCESS-default sampling config these tests layer their per-request overrides over —

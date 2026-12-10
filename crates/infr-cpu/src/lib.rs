@@ -3746,6 +3746,15 @@ impl CpuBackend {
                         n_used as usize,
                         n_ff_exp as usize,
                     );
+                    if n_expert_groups > 1
+                        && n_expert_groups_used > 0
+                        && (n_expert == 0 || !n_expert.is_multiple_of(n_expert_groups as usize))
+                    {
+                        return Err(self.refuse(format!(
+                            "cpu Op::MoeFfn: n_expert ({n_expert}) is not divisible by \
+                             n_expert_groups ({n_expert_groups})"
+                        )));
+                    }
                     let xs = rc.copy_of(&vals[x.0 as usize]);
                     // `router_x` is usually the SAME tensor as `x` (qwen3moe); diffusion-gemma binds
                     // a differently-normalized row (see the `Op::MoeFfn` doc). Clone independently —
@@ -4483,6 +4492,15 @@ impl CpuBackend {
                     // `Op::MoeFfn`'s selection and nothing after it, through the helpers that op
                     // routes with, so the two select the same experts from the same operands.
                     let (ne, n_expert, n_used) = (ne as usize, n_expert as usize, n_used as usize);
+                    if n_expert_groups > 1
+                        && n_expert_groups_used > 0
+                        && (n_expert == 0 || !n_expert.is_multiple_of(n_expert_groups as usize))
+                    {
+                        return Err(self.refuse(format!(
+                            "cpu Op::MoeRoute: n_expert ({n_expert}) is not divisible by \
+                             n_expert_groups ({n_expert_groups})"
+                        )));
+                    }
                     let rxs = rc.copy_of(&vals[router_x.0 as usize]);
                     let rdt = g.desc(router).dtype;
                     let remu = moe_emu(op_idx, Part::Whole)?;

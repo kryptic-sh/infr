@@ -246,14 +246,18 @@ pub(crate) fn yarn_freq_divisors(
     beta_fast: f32,
     beta_slow: f32,
 ) -> Vec<f32> {
+    if n_rot < 2 {
+        return Vec::new();
+    }
+    let hi = i64::try_from(n_rot - 1).unwrap_or(i64::MAX);
     let n_rot = n_rot as f32;
     let n_ctx_orig = n_ctx_orig as f32;
     let freq_scale = 1.0 / factor;
     // corr_dim(n_rot): the dim below which the ramp is fully active — `ggml_rope_yarn_corr_dim`.
     let ln = infr_core::math::ln;
     let corr = |nr: f32| n_rot * ln(n_ctx_orig / (nr * std::f32::consts::TAU)) / (2.0 * ln(base));
-    let start = (corr(beta_fast).floor() as i64).clamp(0, (n_rot as i64) - 1);
-    let end = (corr(beta_slow).ceil() as i64).clamp(0, (n_rot as i64) - 1);
+    let start = (corr(beta_fast).floor() as i64).clamp(0, hi);
+    let end = (corr(beta_slow).ceil() as i64).clamp(0, hi);
     let span = ((end - start) as f32).max(0.001);
     (0..(n_rot as usize / 2))
         .map(|p| {
@@ -391,5 +395,11 @@ mod tests {
                 "n_rot {n_rot} base {base} orig {orig} factor {factor}"
             );
         }
+    }
+
+    #[test]
+    fn yarn_freq_divisors_handles_zero_and_one_without_panicking() {
+        assert!(yarn_freq_divisors(0, 10000.0, 4096, 4.0, 1.0, 32.0, 1.0).is_empty());
+        assert!(yarn_freq_divisors(1, 10000.0, 4096, 4.0, 1.0, 32.0, 1.0).is_empty());
     }
 }

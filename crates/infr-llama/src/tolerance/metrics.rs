@@ -627,7 +627,7 @@ impl RouteScore {
 
     /// Compare `test`'s own selections with `reference`'s, which must carry its selection scores
     /// (the CPU's do). An error when the two are not selections of the same layers over the same
-    /// positions, a selection names an expert twice, or a score is NaN.
+    /// positions, a selection names an expert out of range or twice, or a score is NaN.
     pub fn add(&mut self, reference: &Routing, test: &Routing) -> Result<(), String> {
         if (&reference.layers, reference.n_used, reference.n_expert)
             != (&test.layers, test.n_used, test.n_expert)
@@ -651,10 +651,18 @@ impl RouteScore {
                 if scores.iter().any(|s| s.is_nan()) {
                     return Err(format!("a NaN selection score in the reference at {at}"));
                 }
-                // Each selection as a sorted set. A selection naming an expert twice is not one:
-                // a top-k that failed to mask a pick, or a readback that was never written.
+                // Each selection as a sorted set. An out-of-range expert id or a selection naming
+                // an expert twice is not one: a corrupted readback, a top-k that failed to mask a
+                // pick, or a readback that was never written.
                 let set = |r: &Routing, whose: &str| {
                     let mut ids = r.ids_at(pos, layer).expect("checked shape").to_vec();
+                    if let Some(&e) = ids.iter().find(|&&e| e as usize >= r.n_expert) {
+                        return Err(format!(
+                            "{whose} selection at {at} names expert {e} out of range \
+                             (n_expert = {})",
+                            r.n_expert
+                        ));
+                    }
                     ids.sort_unstable();
                     match ids.windows(2).find(|w| w[0] == w[1]) {
                         Some(w) => Err(format!(
@@ -815,6 +823,26 @@ mod tests {
             let e = RouteScore::new(0.0).add(&reference, &bad).unwrap_err();
             assert!(e.contains("names expert 0 twice"), "{e}");
             assert!(RouteScore::new(0.0).add(&bad, &reference).is_err());
+        }
+    }
+
+    /// A corrupted router readback naming an expert ID at or past `n_expert` is refused with an
+    /// explicit error on either side rather than panicking out of bounds or scoring as a match.
+    #[test]
+    fn route_score_refuses_an_out_of_range_expert() {
+        let reference = routing(&[[0, 1], [0, 1]]);
+        for oob_id in [4u32, 99, u32::MAX] {
+            let bad = routing(&[[0, 1], [0, oob_id]]);
+            let e = RouteScore::new(0.0).add(&reference, &bad).unwrap_err();
+            assert!(
+                e.contains(&format!("expert {oob_id} out of range")) && e.contains("n_expert = 4"),
+                "{e}"
+            );
+            let e_ref = RouteScore::new(0.0).add(&bad, &reference).unwrap_err();
+            assert!(
+                e_ref.contains(&format!("expert {oob_id} out of range")),
+                "{e_ref}"
+            );
         }
     }
 

@@ -126,6 +126,11 @@ impl Dsv4Rope {
             "a {head_dim}-wide head cannot carry a {}-dim rope tail",
             self.rope_dim
         );
+        assert!(
+            self.rope_dim.is_multiple_of(2),
+            "Dsv4Rope::with_head_dim: rope_dim ({}) must be even",
+            self.rope_dim
+        );
         Dsv4Rope { head_dim, ..self }
     }
 
@@ -149,6 +154,14 @@ impl Dsv4Rope {
         if rd == 0 {
             return;
         }
+        assert!(
+            hd >= rd,
+            "Dsv4Rope::tail: a {hd}-wide head cannot carry a {rd}-dim rope tail"
+        );
+        assert!(
+            rd.is_multiple_of(2),
+            "Dsv4Rope::tail: rope_dim ({rd}) must be even"
+        );
         let nope = hd - rd;
         g.push(Op::CopyStrided {
             src: x,

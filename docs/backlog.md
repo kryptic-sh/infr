@@ -11487,8 +11487,6 @@ checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
   normalisation infr lacks, so it stays unmapped until that is ported.
 - gemma4's newline-run split and whole-token special case in llama.cpp are not
   replicated; the fixture matches without them.
-- The forced-tool grammar still receives only the model's single EOS, not the
-  whole end-of-generation set (`OaiRenderer::tool_constraint`).
 - Local Qwen3.5 golden hashes may have moved, since `qwen35` changed regex; they
   need the model to re-bless and it is not on the dev machine. The two CI
   goldens (Qwen3-0.6B, gemma-3-1b) were run and did not move.
@@ -17844,41 +17842,6 @@ and `infr-engine`; Pass 3 covered `infr-cpu`; Pass 4 covered `infr-llama`; Pass
 5 covered host-side logic in `infr-vulkan` and `infr-metal`. Every finding below
 was verified against the cited lines on disk and grouped into slice-sized work
 items with concrete CPU test plans.
-
-### B-REV-LLAMA-VALIDATION — grammar-constrained decode dropping `logprobs`, `OaiRenderer` passing single EOS to llguidance + `build_tok_env` panic on out-of-range EOS, unvalidated `rope.dimension_count` (`0`/odd/`> head_dim`), `build_per_layer_embd` rank check, unvalidated MoE `expert_count`/`expert_used_count`/`n_expert_groups`, `RouteScore::add` OOB expert ID panic, and `tolerance::greedy` boundary-resume verdict bug (`crates/infr-llama/src/`) (2026-12-10)
-
-**Tag:** llama · validation · **Severity:** Medium
-
-- **Grammar logprobs & EOG handling (`seam/runner.rs:7211-7243`;
-  `chat/mod.rs:384,487-508`; `grammar.rs:60-71`):** grammar-constrained decode
-  computes constrained logits and samples a token without calling
-  `req.push_logprob`, silently dropping requested logprobs.
-  `OaiRenderer::tool_constraint` and `response_constraint` pass only
-  `&[self.eos]` to llguidance (masking other chat EOG tokens to `-inf`,
-  extending B104), and `build_tok_env` panics if any supplied EOS ID is
-  out-of-range for the vocabulary instead of returning an error.
-- **GGUF / config validation gaps
-  (`config.rs:1224,1734-1743,1851-1855,1966-1970`; `yarn.rs:255-256`;
-  `seam/dsv4_emit/mod.rs:124,152`; `seam/runner.rs:1010-1029`;
-  `seam/routing.rs:34-36`; `util.rs:90-121`; `infr-cpu/src/moe.rs:196-205`):**
-  unvalidated `rope.dimension_count` (`0`, odd, or `> head_dim`) triggers panics
-  in `yarn_freq_divisors`, underflow in `Dsv4Rope`, and OOB in `qwen2`
-  `permute_rows`; `build_per_layer_embd` panics on 0-D and miscomputes stride on
-  1-D/3-D `per_layer_token_embd.weight`; `Config::from_gguf` does not validate
-  `expert_count > 0`, `0 < expert_used_count <= expert_count`, or
-  `n_expert_groups` divisibility, leading to divide-by-zero in
-  `Routing::positions`.
-- **Tolerance harness bugs (`tolerance/metrics.rs:656-686`;
-  `tolerance/greedy.rs:428-434`):** `RouteScore::add` indexes directly by expert
-  ID and panics OOB on a corrupted router readback;
-  `tolerance::greedy::greedy`'s boundary-resume retry fails unconditionally when
-  `full.chained == 0`, ignoring `!test.chains` and `chain_allowed < 2`.
-
-**CPU test plan:** unit tests in `infr-llama` for grammar decode emitting
-`logprobs`, `OaiRenderer` passing all EOG IDs, `build_tok_env` rejecting OOB
-EOS, `Config::from_gguf` rejecting invalid `rope.dimension_count` and MoE
-counts, `build_per_layer_embd` rank validation, `RouteScore::add` on OOB expert
-ID, and `tolerance::greedy` with `!test.chains` / `chain_allowed < 2`.
 
 ### B-REV-VK-METAL-HOST-SAFETY — `llc::set_by` `"max"` panic, `VulkanBackend::new_with` early timeout check + `VkPipelineCache` leak / `.seeded.*` tripwire, user tuning file device-vs-class precedence, error-path handle leaks in `staging_ring_with`/`Recorder::new_inner`/`one_shot`, empty-slice `upload`/`download` VUID-01988, `validate_pager_dims` `slot_bytes=0`/overflow, `Drop`-path poisoned mutexes across `infr-vulkan` & `infr-metal`, `tp.rs`/`ep.rs` pure graph-lowering bugs, `gpu_wait::fault_report` null-on-zero + slice clamp, `PipelineBackend::new` empty `layer_device`, `Recorder::finish_nowait` poison ordering, `infr-metal` `resolve_counters` NULL `copy_nonoverlapping` UB, `ArchiveCache::pipeline` broken/hit handling, and `zeros_buf` zero-init contract (`crates/infr-vulkan/src/`, `crates/infr-metal/src/`) (2026-12-10)
 

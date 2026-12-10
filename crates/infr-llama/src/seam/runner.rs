@@ -1044,25 +1044,8 @@ pub(crate) fn generate_dense_backend_bound(
                     None
                 }
             };
-            let permute_rows = |src: &[u8], heads: usize, row_b: usize| -> Vec<u8> {
-                let (hd, rd) = (c.head_dim, c.rope_dim);
-                let mut out = vec![0u8; src.len()];
-                for h in 0..heads {
-                    for j in 0..hd {
-                        let sj = if j < rd {
-                            if j % 2 == 0 {
-                                j / 2
-                            } else {
-                                j / 2 + rd / 2
-                            }
-                        } else {
-                            j
-                        };
-                        let (d, s) = ((h * hd + j) * row_b, (h * hd + sj) * row_b);
-                        out[d..d + row_b].copy_from_slice(&src[s..s + row_b]);
-                    }
-                }
-                out
+            let permute_rows = |src: &[u8], heads: usize, row_b: usize| -> AResult<Vec<u8>> {
+                permute_neox_rows(src, heads, c.head_dim, c.rope_dim, row_b)
             };
             // The EXL3 linears kept as packed trellis, in upload order: each gets its two rotation
             // sign vectors after every other weight (`build` declares them in the same order).
@@ -1151,7 +1134,7 @@ pub(crate) fn generate_dense_backend_bound(
                                 &f16,
                                 heads,
                                 row_bytes(name, dense_dt),
-                            )),
+                            )?),
                             None => cat.extend_from_slice(&f16),
                         }
                     }
@@ -1185,7 +1168,9 @@ pub(crate) fn generate_dense_backend_bound(
                         let numel = i.shape.iter().product();
                         let bytes = widen_to_f32_bytes(i.dtype, &tb)?;
                         let bytes = match qk_perm_heads(name) {
-                            Some(heads) => permute_rows(&bytes, heads, row_bytes(name, DType::F32)),
+                            Some(heads) => {
+                                permute_rows(&bytes, heads, row_bytes(name, DType::F32))?
+                            }
                             None => bytes,
                         };
                         (WBytes::Owned(bytes), DType::F32, numel)
@@ -1195,7 +1180,7 @@ pub(crate) fn generate_dense_backend_bound(
                         match qk_perm_heads(name) {
                             Some(heads) => {
                                 let rb = row_bytes(name, i.dtype);
-                                (WBytes::Owned(permute_rows(&tb, heads, rb)), i.dtype, numel)
+                                (WBytes::Owned(permute_rows(&tb, heads, rb)?), i.dtype, numel)
                             }
                             None => (WBytes::Mmap(tb), i.dtype, numel),
                         }
@@ -1232,7 +1217,7 @@ pub(crate) fn generate_dense_backend_bound(
                                     tb,
                                     heads,
                                     row_bytes(name, dt),
-                                )),
+                                )?),
                                 None => cat.extend_from_slice(tb),
                             }
                         }
@@ -7261,7 +7246,11 @@ pub(crate) fn generate_dense_backend_bound(
                 // Grammar-forced span (serve's tool_choice "required"/named): the shared
                 // llguidance step, which also applies and records the request's penalties.
                 // Empty step ⇒ the constrained span ended.
-                let (step, done) = crate::grammar::constrained_step(
+                let crate::grammar::ConstrainedStep {
+                    tokens: step,
+                    forced,
+                    end: done,
+                } = crate::grammar::constrained_step(
                     cst,
                     &mut logits,
                     &c.eos_ids,
@@ -7278,6 +7267,14 @@ pub(crate) fn generate_dense_backend_bound(
                 }
                 for &t in &step {
                     out.push(t);
+                    if let (Some(top_n), Some(req)) = (logprobs, req) {
+                        let lp = if forced {
+                            crate::sampling::forced_token_logprob(t, top_n)
+                        } else {
+                            crate::sampling::token_logprob(&logits, t, top_n)
+                        };
+                        req.push_logprob(lp);
+                    }
                     on_token(t);
                     cur.push(t);
                     decode_n += 1;
@@ -7534,6 +7531,53 @@ fn replay_mirror_bypassed() -> bool {
 fn seed_step_uniform(ring: &mut [f32; 64], pos: usize, u: f32) {
     ring[pos & 63] = u;
     ring[0] = u;
+}
+
+/// Reorder each head's first `rd` rows from NEOX (rotate-half) order into NORM (interleaved)
+/// order: `new[2p] = old[p]`, `new[2p + 1] = old[p + rd/2]`, with dims `rd..hd` unchanged.
+fn permute_neox_rows(
+    src: &[u8],
+    heads: usize,
+    hd: usize,
+    rd: usize,
+    row_b: usize,
+) -> AResult<Vec<u8>> {
+    if rd > hd {
+        return Err(anyhow!(
+            "NEOX row permute: rope_dim ({rd}) exceeds head_dim ({hd})"
+        ));
+    }
+    if !rd.is_multiple_of(2) {
+        return Err(anyhow!("NEOX row permute: rope_dim ({rd}) must be even"));
+    }
+    let expected = heads
+        .checked_mul(hd)
+        .and_then(|rows| rows.checked_mul(row_b))
+        .ok_or_else(|| anyhow!("NEOX row permute: byte size overflow"))?;
+    if src.len() != expected {
+        return Err(anyhow!(
+            "NEOX row permute: source buffer is {} bytes, expected {expected} \
+             (heads={heads} * head_dim={hd} * row_bytes={row_b})",
+            src.len()
+        ));
+    }
+    let mut out = vec![0u8; src.len()];
+    for h in 0..heads {
+        for j in 0..hd {
+            let sj = if j < rd {
+                if j % 2 == 0 {
+                    j / 2
+                } else {
+                    j / 2 + rd / 2
+                }
+            } else {
+                j
+            };
+            let (d, s) = ((h * hd + j) * row_b, (h * hd + sj) * row_b);
+            out[d..d + row_b].copy_from_slice(&src[s..s + row_b]);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -12811,5 +12855,211 @@ mod tests {
             state2.as_ref().expect("cold init stored SeamKv").max_ctx(),
             live.ctx
         );
+    }
+
+    /// Grammar-constrained decode must push logprobs for every emitted token when the request asks
+    /// for them — both freely sampled constrained tokens (matching log-softmax over the masked
+    /// distribution) and deterministically forced fast-forward tokens (logprob 0.0).
+    #[test]
+    fn grammar_constrained_decode_emits_logprobs() {
+        use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
+        use llguidance::api::TopLevelGrammar;
+
+        let tok = crate::grammar::tests_support::byte_tokenizer();
+        let vocab = tok.get_vocab_size(true);
+        let id = |s: &str| tok.token_to_id(s).expect("single-byte token");
+        let (a, b, eos) = (id("a"), id("b"), id("z"));
+
+        const NE: usize = 32;
+        const NFF: usize = 64;
+        const N_HEAD: usize = 2;
+        const N_KV: usize = 2;
+        const HD: usize = NE / N_HEAD;
+        let k = |key: &str| format!("llama.{key}");
+        let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+        let model = SyntheticModel {
+            meta: vec![
+                ("general.architecture".into(), Meta::Str("llama".into())),
+                u("block_count", 1),
+                u("context_length", 64),
+                u("embedding_length", NE),
+                u("feed_forward_length", NFF),
+                u("attention.head_count", N_HEAD),
+                u("attention.head_count_kv", N_KV),
+                u("rope.dimension_count", HD),
+                (k("rope.freq_base"), Meta::F32(1.0e4)),
+                (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-5)),
+                ("tokenizer.ggml.eos_token_id".into(), Meta::U32(eos)),
+            ],
+            tensors: vec![
+                TensorSpec::new("token_embd.weight", vec![NE, vocab], Fill::Rand(1.0)),
+                TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new("output.weight", vec![NE, vocab], Fill::Rand(0.5)),
+                TensorSpec::new("blk.0.attn_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new("blk.0.ffn_norm.weight", vec![NE], Fill::Gain),
+                TensorSpec::new(
+                    "blk.0.attn_q.weight",
+                    vec![NE, N_HEAD * HD],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new("blk.0.attn_k.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                TensorSpec::new("blk.0.attn_v.weight", vec![NE, N_KV * HD], Fill::Rand(0.3)),
+                TensorSpec::new(
+                    "blk.0.attn_output.weight",
+                    vec![N_HEAD * HD, NE],
+                    Fill::Rand(0.3),
+                ),
+                TensorSpec::new("blk.0.ffn_gate.weight", vec![NE, NFF], Fill::Rand(0.3)),
+                TensorSpec::new("blk.0.ffn_up.weight", vec![NE, NFF], Fill::Rand(0.3)),
+                TensorSpec::new("blk.0.ffn_down.weight", vec![NFF, NE], Fill::Rand(0.3)),
+            ],
+        };
+        let (g, cfg) = open_synthetic("grammar-logprobs", &model);
+        let ec = EngineConfig::default();
+        let cpu = infr_cpu::CpuBackend::new();
+        let embd = std::sync::OnceLock::new();
+
+        // 1. Sampled constrained decode (non-canonical env, choice between "a" and "b").
+        let env = crate::grammar::build_tok_env(&tok, vocab, &[eos]).expect("tok env");
+        let grammar = TopLevelGrammar::from_lark(
+            "start: (\"a\" | \"b\") (\"a\" | \"b\") (\"a\" | \"b\")".to_string(),
+        );
+        let mut constraint = crate::grammar::Constraint::new(env, grammar).expect("constraint");
+        let req = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
+            temp: Some(0.0),
+            logprobs: Some(2),
+            ..Default::default()
+        });
+        let mut state = None;
+        let mut streamed_lps = Vec::new();
+        let (ids, _stats) = super::generate_dense_backend(
+            &cpu,
+            &crate::seam::cpu_upload_bind(&cpu),
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g),
+            None,
+            &[a],
+            8,
+            |_| {
+                streamed_lps.extend(req.take_logprobs());
+            },
+            &mut state,
+            64,
+            Some(&mut constraint),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&req),
+        )
+        .expect("constrained decode with logprobs");
+        assert_eq!(ids.len(), 3, "grammar emits exactly 3 tokens: {ids:?}");
+        assert_eq!(
+            streamed_lps.len(),
+            ids.len(),
+            "every emitted constrained token must queue a logprob before on_token"
+        );
+        for (&tok_id, lp) in ids.iter().zip(&streamed_lps) {
+            assert!(tok_id == a || tok_id == b, "unexpected token {tok_id}");
+            assert_eq!(lp.token, tok_id);
+            assert!(
+                lp.logprob.is_finite() && lp.logprob <= 0.0,
+                "invalid logprob {} for token {tok_id}",
+                lp.logprob
+            );
+            assert_eq!(lp.top.len(), 2);
+            assert_eq!(
+                lp.top[0].token, tok_id,
+                "greedy choice must be top-1 in constrained logprobs"
+            );
+            assert!(
+                (lp.top[0].logprob - lp.logprob).abs() < 1e-6,
+                "top-1 logprob {} != chosen {}",
+                lp.top[0].logprob,
+                lp.logprob
+            );
+            // Only `a` and `b` are allowed, so the two top probabilities must sum to ~1.
+            let prob_sum = lp.top[0].logprob.exp() + lp.top[1].logprob.exp();
+            assert!(
+                (prob_sum - 1.0).abs() < 1e-4,
+                "constrained probabilities should normalize over {{a, b}}, got sum {prob_sum}"
+            );
+        }
+
+        // 2. Forced fast-forward constrained decode (canonical env + fixed literal): each forced
+        //    token receives certainty (logprob 0.0) before on_token runs.
+        let json = tok.to_string(false).expect("serialize tokenizer");
+        let mut bt = toktrie_hf_tokenizers::ByteTokenizer::from_json_bytes(json.as_bytes())
+            .expect("byte tokenizer");
+        bt.set_eos_tokens(&[eos]);
+        let canon_env: llguidance::toktrie::TokEnv = std::sync::Arc::new(
+            toktrie_hf_tokenizers::ByteTokenizerEnv::new(bt, Some(vocab)).expect("canonical env"),
+        );
+        let mut forced_cst = crate::grammar::Constraint::new(
+            canon_env,
+            TopLevelGrammar::from_lark("start: \"ab\"".to_string()),
+        )
+        .expect("forced constraint");
+        let req2 = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
+            temp: Some(0.0),
+            logprobs: Some(2),
+            ..Default::default()
+        });
+        let mut state2 = None;
+        let mut forced_lps = Vec::new();
+        let (forced_ids, _stats) = super::generate_dense_backend(
+            &cpu,
+            &crate::seam::cpu_upload_bind(&cpu),
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g),
+            None,
+            &[a],
+            8,
+            |_| {
+                forced_lps.extend(req2.take_logprobs());
+            },
+            &mut state2,
+            64,
+            Some(&mut forced_cst),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&req2),
+        )
+        .expect("forced constrained decode with logprobs");
+        assert_eq!(forced_ids, [a, b]);
+        assert_eq!(forced_lps.len(), 2);
+        for (&tok_id, lp) in forced_ids.iter().zip(&forced_lps) {
+            assert_eq!(lp.token, tok_id);
+            assert_eq!(lp.logprob, 0.0);
+            assert_eq!(lp.top.len(), 1);
+            assert_eq!(lp.top[0].token, tok_id);
+            assert_eq!(lp.top[0].logprob, 0.0);
+        }
+    }
+
+    #[test]
+    fn permute_neox_rows_rejects_invalid_rope_dim_and_size() {
+        let src = vec![0u8; 2 * 4 * 4]; // 2 heads, hd = 4, row_b = 4
+        assert!(super::permute_neox_rows(&src, 2, 4, 4, 4).is_ok());
+        let err = super::permute_neox_rows(&src, 2, 4, 6, 4)
+            .expect_err("rd > hd must fail")
+            .to_string();
+        assert!(err.contains("exceeds head_dim"), "{err}");
+        let err = super::permute_neox_rows(&src, 2, 4, 3, 4)
+            .expect_err("odd rd must fail")
+            .to_string();
+        assert!(err.contains("must be even"), "{err}");
+        let err = super::permute_neox_rows(&src[..12], 2, 4, 4, 4)
+            .expect_err("short buffer must fail")
+            .to_string();
+        assert!(err.contains("source buffer"), "{err}");
     }
 }

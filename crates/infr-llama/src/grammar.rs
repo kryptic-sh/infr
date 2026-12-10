@@ -64,7 +64,18 @@ pub fn build_tok_env(tokenizer: &Tokenizer, vocab: usize, eos_ids: &[u32]) -> Re
     let mut bt = ByteTokenizer::from_json_bytes(json.as_bytes())
         .map_err(|e| anyhow!("byte tokenizer: {e}"))?;
     if !eos_ids.is_empty() {
-        bt.set_eos_tokens(eos_ids);
+        let bt_vocab = usize::try_from(bt.tokrx_info().vocab_size).unwrap_or(usize::MAX);
+        let limit = bt_vocab.min(vocab);
+        let mut deduped = Vec::with_capacity(eos_ids.len());
+        for &tok in eos_ids {
+            if (tok as usize) >= limit {
+                anyhow::bail!("EOS token id {tok} is out of range for vocabulary size {limit}");
+            }
+            if !deduped.contains(&tok) {
+                deduped.push(tok);
+            }
+        }
+        bt.set_eos_tokens(&deduped);
     }
     let env = ByteTokenizerEnv::new(bt, Some(vocab)).map_err(|e| anyhow!("tok env: {e}"))?;
     Ok(Arc::new(NonCanonicalEnv(env)))
@@ -153,6 +164,8 @@ impl ConstraintEnv {
         Ok(Constraint {
             matcher: Matcher::new(Ok(parser)),
             vocab: self.vocab,
+            #[cfg(test)]
+            eos_tokens: self.factory.tok_env().tok_trie().eos_tokens().to_vec(),
         })
     }
 }
@@ -219,6 +232,15 @@ impl std::error::Error for ConstraintUnsupported {}
 pub struct Constraint {
     matcher: Matcher,
     vocab: usize,
+    #[cfg(test)]
+    eos_tokens: Vec<u32>,
+}
+
+#[cfg(test)]
+impl Constraint {
+    pub(crate) fn eos_tokens(&self) -> &[u32] {
+        &self.eos_tokens
+    }
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -311,6 +333,15 @@ impl StepEnd {
     }
 }
 
+/// Output of one [`constrained_step`].
+pub(crate) struct ConstrainedStep {
+    pub(crate) tokens: Vec<u32>,
+    /// `true` when `tokens` came from the grammar's deterministic fast-forward (`c.forced()`)
+    /// rather than sampling from the masked `logits` row.
+    pub(crate) forced: bool,
+    pub(crate) end: StepEnd,
+}
+
 /// One CONSTRAINED decode step over `logits`: drain llguidance's deterministically-forced tokens
 /// first (no sampling — the intended flow, keeps compute_mask/consume consistent); otherwise mask
 /// the logits and pick a grammar-legal token with validate-before-commit (the healed mask can be a
@@ -336,11 +367,12 @@ impl StepEnd {
 /// grammar-legal tokens but never mask one out, and "mask exhausted" still means the grammar
 /// itself allows nothing.
 ///
-/// Returns `(tokens emitted this step, how the span stands)`. An EMPTY step means the constrained
-/// span is over, and [`StepEnd`] says why: a legal end ([`StepEnd::Complete`]), a grammar that
-/// allows nothing more while not accepting ([`StepEnd::Stuck`]), or no budget left
-/// ([`StepEnd::NoBudget`]). ONE implementation shared by the bespoke decode loop and both seam
-/// decode paths.
+/// Returns a [`ConstrainedStep`] with the emitted tokens, whether they were deterministically
+/// forced (so callers report certainty instead of reading unmasked logits), and how the span
+/// stands. Empty `tokens` means the constrained span is over, and [`StepEnd`] says why: a legal
+/// end ([`StepEnd::Complete`]), a grammar that allows nothing more while not accepting
+/// ([`StepEnd::Stuck`]), or no budget left ([`StepEnd::NoBudget`]). ONE implementation shared by
+/// the seam decode paths.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn constrained_step(
     c: &mut Constraint,
@@ -350,9 +382,13 @@ pub(crate) fn constrained_step(
     rng: &mut u64,
     budget: usize,
     mut penalties: Option<&mut crate::sampling::Penalties>,
-) -> Result<(Vec<u32>, StepEnd)> {
+) -> Result<ConstrainedStep> {
     if budget == 0 {
-        return Ok((Vec::new(), StepEnd::NoBudget));
+        return Ok(ConstrainedStep {
+            tokens: Vec::new(),
+            forced: false,
+            end: StepEnd::NoBudget,
+        });
     }
     let mut forced = c.forced();
     if !forced.is_empty() {
@@ -363,7 +399,11 @@ pub(crate) fn constrained_step(
                 p.observe(t);
             }
         }
-        return Ok((forced, StepEnd::after_tokens(c)));
+        return Ok(ConstrainedStep {
+            tokens: forced,
+            forced: true,
+            end: StepEnd::after_tokens(c),
+        });
     }
     if let Some(p) = penalties.as_deref() {
         p.apply(logits);
@@ -374,11 +414,19 @@ pub(crate) fn constrained_step(
         if !logits[cand as usize].is_finite() {
             // Mask exhausted: nothing grammar-legal is left, and EOS is not either, or the
             // accepting-EOS arm below would have been taken: the grammar is stuck.
-            return Ok((Vec::new(), StepEnd::Stuck));
+            return Ok(ConstrainedStep {
+                tokens: Vec::new(),
+                forced: false,
+                end: StepEnd::Stuck,
+            });
         }
         if eos_ids.contains(&cand) {
             if c.accepting()? {
-                return Ok((Vec::new(), StepEnd::Complete)); // legal end of the constrained span
+                return Ok(ConstrainedStep {
+                    tokens: Vec::new(),
+                    forced: false,
+                    end: StepEnd::Complete,
+                }); // legal end of the constrained span
             }
             logits[cand as usize] = f32::NEG_INFINITY; // EOS not allowed yet
             continue;
@@ -387,7 +435,11 @@ pub(crate) fn constrained_step(
             if let Some(p) = penalties.as_deref_mut() {
                 p.observe(cand);
             }
-            return Ok((vec![cand], StepEnd::after_tokens(c)));
+            return Ok(ConstrainedStep {
+                tokens: vec![cand],
+                forced: false,
+                end: StepEnd::after_tokens(c),
+            });
         }
         logits[cand as usize] = f32::NEG_INFINITY; // superset member — drop + retry
     }
@@ -753,7 +805,7 @@ c: \"a\" | \"b\""
                 let mut logits = vec![0.0f32; vocab];
                 logits[a as usize] = 1.0;
                 logits[b as usize] = 0.9;
-                let (step, done) = constrained_step(
+                let step = constrained_step(
                     &mut c,
                     &mut logits,
                     &[eos],
@@ -763,8 +815,8 @@ c: \"a\" | \"b\""
                     penalties.as_deref_mut(),
                 )
                 .expect("constrained step");
-                out.extend(step);
-                if done != StepEnd::Open || out.len() >= 4 {
+                out.extend(step.tokens);
+                if step.end != StepEnd::Open || out.len() >= 4 {
                     break;
                 }
             }
@@ -818,7 +870,7 @@ c: \"a\" | \"b\""
                 let mut logits = vec![0.0f32; vocab];
                 logits[a as usize] = 1.0;
                 logits[b as usize] = 0.9;
-                let (step, done) = constrained_step(
+                let step = constrained_step(
                     &mut c,
                     &mut logits,
                     &[eos],
@@ -828,8 +880,8 @@ c: \"a\" | \"b\""
                     Some(&mut p),
                 )
                 .expect("constrained step");
-                out.extend(step);
-                if done != StepEnd::Open || out.len() >= 4 {
+                out.extend(step.tokens);
+                if step.end != StepEnd::Open || out.len() >= 4 {
                     break;
                 }
             }
@@ -890,7 +942,7 @@ c: \"a\" | \"b\""
             min_p: 0.0,
         };
         let mut logits = vec![0.0f32; vocab];
-        let (step, _) = constrained_step(
+        let step = constrained_step(
             &mut c,
             &mut logits,
             &[eos],
@@ -900,6 +952,8 @@ c: \"a\" | \"b\""
             Some(&mut p),
         )
         .expect("constrained step");
+        assert!(step.forced, "expected deterministic fast-forward tokens");
+        let step = step.tokens;
         assert!(step.len() >= 2, "the literal must force a run: {step:?}");
         let counts: Vec<f32> = step
             .iter()
@@ -980,7 +1034,7 @@ c: \"a\" | \"b\""
                 break;
             }
             let mut logits: Vec<f32> = (0..cfg.vocab).map(|i| (i as f32 * 0.01).sin()).collect();
-            let (step, done) = constrained_step(
+            let step = constrained_step(
                 &mut c,
                 &mut logits,
                 &[cfg.eos],
@@ -990,11 +1044,11 @@ c: \"a\" | \"b\""
                 None,
             )
             .expect("constrained step");
-            if step.is_empty() {
+            if step.tokens.is_empty() {
                 break;
             }
-            out.extend(step);
-            if done != StepEnd::Open {
+            out.extend(step.tokens);
+            if step.end != StepEnd::Open {
                 break;
             }
         }
@@ -1098,8 +1152,9 @@ c: \"a\" | \"b\""
         };
         let step = |c: &mut Constraint, budget: usize| {
             let mut logits = vec![0.0f32; cfg.vocab];
-            constrained_step(c, &mut logits, &[cfg.eos], greedy, &mut 1, budget, None)
-                .expect("constrained step")
+            let s = constrained_step(c, &mut logits, &[cfg.eos], greedy, &mut 1, budget, None)
+                .expect("constrained step");
+            (s.tokens, s.end)
         };
 
         let mut c = new_constraint();
@@ -1167,8 +1222,9 @@ c: \"a\" | \"b\""
             Constraint::new(env, TopLevelGrammar::from_lark(lark.to_string())).expect("constraint")
         };
         let step = |c: &mut Constraint, logits: &mut Vec<f32>, budget: usize| {
-            constrained_step(c, logits, &[eos], greedy, &mut 1, budget, None)
-                .expect("constrained step")
+            let s = constrained_step(c, logits, &[eos], greedy, &mut 1, budget, None)
+                .expect("constrained step");
+            (s.tokens, s.end)
         };
         let prefer = |first: u32| {
             let mut logits = vec![0.0f32; vocab];
@@ -2726,5 +2782,37 @@ c: \"a\" | \"b\""
             eprintln!("{case}: {outcome}");
             assert!(outcome.starts_with(want), "{case}: {outcome}");
         }
+    }
+
+    /// `build_tok_env` rejects any out-of-range EOS ID with an explicit error instead of panicking
+    /// inside `toktrie_hf_tokenizers::ByteTokenizer::set_eos_tokens`, and accepts duplicate valid
+    /// EOS IDs cleanly.
+    #[test]
+    fn build_tok_env_rejects_out_of_range_eos_id() {
+        let tok = byte_tokenizer();
+        let vocab = tok.get_vocab_size(true);
+        for (req_vocab, bad_id) in [
+            (vocab, vocab as u32),
+            (vocab, vocab as u32 + 10),
+            (vocab, u32::MAX),
+            // Even when `vocab` is wider than the tokenizer (padded logits), `set_eos_tokens`
+            // bounds against the tokenizer's own `vocab_size`, so an ID in `[bt_vocab, vocab)`
+            // must also return `Err` rather than panicking.
+            (vocab + 16, vocab as u32),
+        ] {
+            let Err(err) = build_tok_env(&tok, req_vocab, &[0, bad_id]) else {
+                panic!("bad EOS {bad_id} (vocab={req_vocab}) must return Err");
+            };
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains(&bad_id.to_string()) && msg.contains("out of range"),
+                "unexpected error for bad EOS {bad_id}: {msg}"
+            );
+        }
+
+        // Duplicate valid EOS IDs succeed and preserve all unique stops.
+        let env = build_tok_env(&tok, vocab, &[1, 2, 1]).expect("valid duplicate EOS ids");
+        let eos_set = env.tok_trie().eos_tokens();
+        assert!(eos_set.contains(&1) && eos_set.contains(&2), "{eos_set:?}");
     }
 }

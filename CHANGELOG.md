@@ -587,6 +587,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr-llama` grammar logprobs, EOG handling, GGUF/config validation, and
+  tolerance harness fixes.** Grammar-constrained decode in `seam::runner` now
+  pushes `logprobs` via `RequestCtx::push_logprob` before emitting each token
+  (computed from the masked logits for sampled tokens, and certainty `0.0` for
+  deterministically fast-forwarded forced tokens).
+  `OaiRenderer::tool_constraint` and `OaiRenderer::response_constraint` now pass
+  the model's full end-of-generation ID set (from `util::eog_ids`, including
+  chat stop tokens such as `<|im_end|>` and `eot_token_id`) to `llguidance`
+  instead of only `&[self.eos]`, and `grammar::build_tok_env` now validates and
+  deduplicates `eos_ids` against the tokenizer vocabulary size instead of
+  panicking on out-of-range IDs. `Config::from_gguf` now rejects invalid
+  `rope.dimension_count` and `rope.dimension_count_swa` (`0`, odd, or
+  `> head_dim`), and invalid MoE counts (`expert_count == 0`,
+  `expert_used_count == 0` or `> expert_count`, non-dividing
+  `expert_group_count`, or invalid `expert_group_used_count`), backed by
+  defensive guards in `yarn_freq_divisors`, `Dsv4Rope`, `permute_neox_rows`,
+  `Routing::positions`, `assemble_routing`, and `infr-cpu`'s MoE router
+  (`selection_scores`, `Op::MoeFfn`, `Op::MoeRoute`). `build_per_layer_embd` now
+  requires an exact 2-D `per_layer_token_embd.weight` shape before computing row
+  stride. In the tolerance harness, `RouteScore::add` now refuses out-of-range
+  expert IDs with an error instead of indexing out of bounds, and
+  `tolerance::greedy::greedy`'s boundary-resume `ignore_eos` retry now applies
+  `chain_verdict` / `chain_off_failures` so `!test.chains` and
+  `chain_allowed < 2` are respected rather than failing unconditionally when
+  `full.chained == 0`.
 - **`infr-llama` session lifecycle, `StepGate` teardown, cold-init re-clamp,
   DiffusionGemma, and profiling guard fixes.** `SeamKv::seed_from` (and sibling
   `SeamKv::mtp_restore_delta`) now clear `cached`/`written_end` and invalidate

@@ -87,7 +87,15 @@ pub(crate) fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerL
         .find(|t| t.name == "per_layer_token_embd.weight")
         .ok_or_else(|| anyhow!("per_layer_token_embd.weight not found"))?;
     // Bytes per token row = total bytes / vocab (te shape is GGUF [npl*n_layer, vocab]).
-    let te_vocab = *te.shape.last().unwrap();
+    let [te_width, te_vocab] = te.shape.as_slice() else {
+        anyhow::bail!(
+            "per_layer_token_embd.weight must be 2-D [n_embd_per_layer * n_layer, vocab], got \
+             rank {} ({:?})",
+            te.shape.len(),
+            te.shape,
+        );
+    };
+    let (te_width, te_vocab) = (*te_width, *te_vocab);
     // Every id the model accepts is gathered from this table, on the host and on the GPU alike,
     // so a table shorter than `token_embd.weight` would be read past its end. llama.cpp's gemma4
     // loader requires `n_vocab` rows, so such a file is malformed.
@@ -104,11 +112,10 @@ pub(crate) fn build_per_layer_embd(g: &Gguf, cfg: &Config) -> Result<Option<PerL
     // Each gather reads one row of `npl * n_layer` elements at `tok_embd_row_bytes` stride, so
     // any other width puts every row after the first at the wrong offset.
     let want_width = cfg.n_embd_per_layer * cfg.n_layer;
-    if te.shape[0] != want_width {
+    if te_width != want_width {
         anyhow::bail!(
-            "per_layer_token_embd.weight is {} wide, expected {want_width} \
-             (n_embd_per_layer * n_layer)",
-            te.shape[0]
+            "per_layer_token_embd.weight is {te_width} wide, expected {want_width} \
+             (n_embd_per_layer * n_layer)"
         );
     }
     // `nbytes / rows` is the row size: the width check pins ne[0], the loader refuses a quantised
@@ -211,6 +218,48 @@ mod per_layer_embd_tests {
             panic!("a per-layer table of zero rows loaded");
         };
         assert!(e.to_string().contains("no rows"), "{e}");
+    }
+
+    /// A `per_layer_token_embd.weight` that is not 2-D (0-D, 1-D, or 3-D) is refused with an
+    /// explicit rank error instead of panicking on `shape.last().unwrap()` or miscomputing stride.
+    #[test]
+    fn a_non_2d_per_layer_table_is_refused() {
+        use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
+        let (npl, n_layer, vocab) = (4, 2, 16);
+        let cfg = Config {
+            n_embd_per_layer: npl,
+            n_layer,
+            vocab,
+            ..Config::default()
+        };
+        let width = npl * n_layer;
+        for (tag, shape) in [
+            ("ple-0d", vec![]),
+            ("ple-1d", vec![width]),
+            ("ple-3d", vec![width, 2, vocab]),
+        ] {
+            let numel: usize = shape.iter().product();
+            let tmp = TempGguf::write(
+                tag,
+                &SyntheticModel {
+                    meta: vec![],
+                    tensors: vec![TensorSpec::new(
+                        "per_layer_token_embd.weight",
+                        shape.clone(),
+                        Fill::Exact(vec![0.0; numel]),
+                    )],
+                },
+            );
+            let g = Gguf::open(tmp.path()).expect("open GGUF fixture");
+            let Err(e) = build_per_layer_embd(&g, &cfg) else {
+                panic!("{tag}: shape {shape:?} must be refused");
+            };
+            let msg = e.to_string();
+            assert!(
+                msg.contains("must be 2-D") && msg.contains(&format!("rank {}", shape.len())),
+                "{tag}: unexpected error: {msg}"
+            );
+        }
     }
 }
 
@@ -487,7 +536,11 @@ pub(crate) fn add_chat_eos(
 /// `<|calls|>` (o200k_harmony, solar-open), and `</s>` is not a stop in one that stops on
 /// `<|tool_response>` (gemma4). Unlike llama.cpp they only ever drop a text-list match, never an id
 /// the GGUF declares in its `eos` / `eot` / `eom` keys.
-fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) -> Result<Vec<u32>> {
+pub(crate) fn eog_ids(
+    tokenizer: &Tokenizer,
+    md: &infr_core::Metadata,
+    vocab: usize,
+) -> Result<Vec<u32>> {
     let types = md_u64_arr(md, "tokenizer.ggml.token_type")?;
     let names = if types.is_some() {
         EOG_TOKEN_TEXTS

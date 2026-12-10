@@ -463,6 +463,26 @@ fn positive_model_dimension(key: &str, value: u64) -> Result<usize> {
     Ok(value as usize)
 }
 
+/// A rotary dimension count (`rope.dimension_count` or `rope.dimension_count_swa`): positive,
+/// fits 32 bits, and even (RoPE rotates pairs of dimensions).
+fn even_rope_dimension(key: &str, value: u64) -> Result<usize> {
+    let dim = positive_model_dimension(key, value)?;
+    if !dim.is_multiple_of(2) {
+        bail!("{key} = {dim} must be even (RoPE rotates pairs of dimensions)");
+    }
+    Ok(dim)
+}
+
+/// [`even_rope_dimension`] additionally bounded by the attention head width `head_dim`: rotating
+/// more dims than the head carries reads past the head (and overflows `permute_rows` / `Dsv4Rope`).
+fn rope_dimension_count(key: &str, value: u64, head_dim: usize) -> Result<usize> {
+    let dim = even_rope_dimension(key, value)?;
+    if dim > head_dim {
+        bail!("{key} ({dim}) exceeds head_dim ({head_dim})");
+    }
+    Ok(dim)
+}
+
 /// The KV head count `value` read from `entry` (the key, with the layer for a per-layer array),
 /// held to the query head count `n_head` that `head_key` names. Every backend's attention maps
 /// query head `h` to KV head `h / (n_head / n_kv)`: a count above the query head count divides by
@@ -1221,7 +1241,8 @@ impl Config {
                 let Some(vlen) = meta_u64(g, &value_mla)? else {
                     bail!("{value_mla} missing: deepseek2 MLA head dims cannot be derived");
                 };
-                let qkr = meta_u64(g, &mk("rope.dimension_count"))?.unwrap_or(64) as usize;
+                let rope_key = mk("rope.dimension_count");
+                let qkr = even_rope_dimension(&rope_key, meta_u64(g, &rope_key)?.unwrap_or(64))?;
                 (qlr, kvlr, klen as usize, vlen as usize, qkr)
             } else {
                 (0, 0, 0, 0, 0)
@@ -1731,15 +1752,53 @@ impl Config {
             || deepseek4
             || ernie4_5_moe
         {
-            let n_expert = meta_u64(g, &mk("expert_count"))?.context("expert_count")? as usize;
-            let n_used =
-                meta_u64(g, &mk("expert_used_count"))?.context("expert_used_count")? as usize;
+            let exp_key = mk("expert_count");
+            let n_expert = positive_model_dimension(
+                &exp_key,
+                meta_u64(g, &exp_key)?.with_context(|| format!("{exp_key} missing"))?,
+            )?;
+            let used_key = mk("expert_used_count");
+            let n_used = positive_model_dimension(
+                &used_key,
+                meta_u64(g, &used_key)?.with_context(|| format!("{used_key} missing"))?,
+            )?;
+            if n_used > n_expert {
+                bail!("{used_key} ({n_used}) exceeds {exp_key} ({n_expert})");
+            }
+            if n_expert_groups > 0 {
+                let grp_key = mk("expert_group_count");
+                let grp_used_key = mk("expert_group_used_count");
+                if !n_expert.is_multiple_of(n_expert_groups as usize) {
+                    bail!(
+                        "{exp_key} ({n_expert}) is not divisible by {grp_key} ({n_expert_groups})"
+                    );
+                }
+                if n_expert_groups > 1 {
+                    if n_expert_groups_used == 0 || n_expert_groups_used > n_expert_groups {
+                        bail!(
+                            "{grp_used_key} ({n_expert_groups_used}) must be in \
+                             1..={n_expert_groups} when {grp_key} = {n_expert_groups}"
+                        );
+                    }
+                } else if n_expert_groups_used > n_expert_groups {
+                    bail!(
+                        "{grp_used_key} ({n_expert_groups_used}) exceeds {grp_key} \
+                         ({n_expert_groups})"
+                    );
+                }
+            } else if n_expert_groups_used > 0 {
+                bail!(
+                    "{} ({n_expert_groups_used}) is set without {}",
+                    mk("expert_group_used_count"),
+                    mk("expert_group_count"),
+                );
+            }
             let n_ff_exp = if ernie4_5_moe {
                 ernie4_5_moe_expert_ff(g, &mk("expert_feed_forward_length"), n_layer)?
             } else {
                 meta_u64(g, &mk("expert_feed_forward_length"))?
                     .map(|v| v as usize)
-                    .unwrap_or(n_ff / n_used.max(1))
+                    .unwrap_or(n_ff / n_used)
             };
             // llama4 hardcodes SIGMOID gating, NO top-k renormalization, and weight-before-FFN
             // (`models/llama4.cpp::build_arch_graph` → `build_moe_ffn(.., norm_w=false, ..,
@@ -1848,11 +1907,6 @@ impl Config {
                 None => n_embd / n_head,
             }
         };
-        let rope_dim = if deepseek2 {
-            qk_rope_dim
-        } else {
-            meta_u64(g, &mk("rope.dimension_count"))?.unwrap_or(head_dim as u64) as usize
-        };
         let rope_theta = meta_f64(g, &mk("rope.freq_base"))?
             .map(|f| f as f32)
             // qwen35's GGUF sets this explicitly (1e7); the fallback only matters if it's absent.
@@ -1955,18 +2009,30 @@ impl Config {
             )?;
             (n_kv, n_kv, Vec::new())
         };
+        let rope_dim = if deepseek2 {
+            qk_rope_dim
+        } else {
+            let key = mk("rope.dimension_count");
+            rope_dimension_count(
+                &key,
+                meta_u64(g, &key)?.unwrap_or(head_dim as u64),
+                head_dim,
+            )?
+        };
         let (head_dim, rope_dim, head_dim_swa, rope_dim_swa) = if gemma4 {
-            let hd_full =
-                meta_u64(g, &mk("attention.key_length"))?.unwrap_or(head_dim as u64) as usize;
+            let hd_full = head_dim;
             let swa_key = mk("attention.key_length_swa");
             let hd_swa = match meta_u64(g, &swa_key)? {
                 Some(value) => positive_model_dimension(&swa_key, value)?,
                 None => hd_full,
             };
-            let rd_full =
-                meta_u64(g, &mk("rope.dimension_count"))?.unwrap_or(hd_full as u64) as usize;
-            let rd_swa =
-                meta_u64(g, &mk("rope.dimension_count_swa"))?.unwrap_or(hd_swa as u64) as usize;
+            let rd_full = rope_dim;
+            let rd_swa_key = mk("rope.dimension_count_swa");
+            let rd_swa = rope_dimension_count(
+                &rd_swa_key,
+                meta_u64(g, &rd_swa_key)?.unwrap_or(hd_swa as u64),
+                hd_swa,
+            )?;
             (hd_full, rd_full, hd_swa, rd_swa)
         } else {
             (head_dim, rope_dim, head_dim, rope_dim)
@@ -5270,6 +5336,7 @@ mod tests {
                 ("embedding_length", 32),
                 ("attention.head_count", 65536),
                 ("attention.key_length", key_length),
+                ("rope.dimension_count", 64),
                 ("feed_forward_length", 16),
             ];
             config_from_fixture(tag, &arch_fixture("llama", &keys))
@@ -6283,5 +6350,204 @@ mod tests {
             Meta::U64(over32),
             &["deepseek2.expert_group_used_count", &over32_s, "u32::MAX"],
         );
+    }
+
+    #[test]
+    fn invalid_rope_dimension_count_is_refused() {
+        let check = |tag: &str, mut model: SyntheticModel, key: &str, val: Meta, needle: &str| {
+            model.meta.retain(|(k, _)| k != key);
+            model.meta.push((key.to_string(), val));
+            let Err(err) = config_from_fixture(tag, &model) else {
+                panic!("{tag}: {key} must be refused");
+            };
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains(key) && msg.contains(needle),
+                "{tag}: unexpected error for {key}: {msg}"
+            );
+        };
+
+        // Standard arch (head_dim = 8 / 2 = 4): 0, odd, and > head_dim are all refused.
+        let qwen3 = || {
+            arch_fixture(
+                "qwen3",
+                &[
+                    ("block_count", 2),
+                    ("embedding_length", 8),
+                    ("attention.head_count", 2),
+                    ("feed_forward_length", 16),
+                ],
+            )
+        };
+        check(
+            "rope-zero",
+            qwen3(),
+            "qwen3.rope.dimension_count",
+            Meta::U32(0),
+            "positive",
+        );
+        check(
+            "rope-odd",
+            qwen3(),
+            "qwen3.rope.dimension_count",
+            Meta::U32(3),
+            "even",
+        );
+        check(
+            "rope-over",
+            qwen3(),
+            "qwen3.rope.dimension_count",
+            Meta::U32(6),
+            "exceeds head_dim",
+        );
+
+        // DeepSeek2 MLA: 0 and odd rope.dimension_count are refused cleanly.
+        let ds2 = || deepseek2_fixture(DEEPSEEK2_BASE_KEYS);
+        check(
+            "ds2-rope-zero",
+            ds2(),
+            "deepseek2.rope.dimension_count",
+            Meta::U32(0),
+            "positive",
+        );
+        check(
+            "ds2-rope-odd",
+            ds2(),
+            "deepseek2.rope.dimension_count",
+            Meta::U32(3),
+            "even",
+        );
+
+        // Gemma4 SWA rope.dimension_count_swa: 0, odd, and > head_dim_swa are refused.
+        let g4 = || {
+            let mut m = gemma4_kv_fixture("gemma4", Meta::U32Arr(vec![2, 1, 2, 1]));
+            m.meta
+                .push(("gemma4.attention.key_length_swa".into(), Meta::U32(4)));
+            m
+        };
+        check(
+            "g4-swa-rope-zero",
+            g4(),
+            "gemma4.rope.dimension_count_swa",
+            Meta::U32(0),
+            "positive",
+        );
+        check(
+            "g4-swa-rope-odd",
+            g4(),
+            "gemma4.rope.dimension_count_swa",
+            Meta::U32(3),
+            "even",
+        );
+        check(
+            "g4-swa-rope-over",
+            g4(),
+            "gemma4.rope.dimension_count_swa",
+            Meta::U32(6),
+            "exceeds head_dim",
+        );
+    }
+
+    #[test]
+    fn invalid_moe_expert_and_group_counts_are_refused() {
+        let check =
+            |tag: &str, mut model: SyntheticModel, overrides: &[(&str, u32)], needle: &str| {
+                for &(k, v) in overrides {
+                    model.meta.retain(|(mk, _)| mk != k);
+                    model.meta.push((k.to_string(), Meta::U32(v)));
+                }
+                let Err(err) = config_from_fixture(tag, &model) else {
+                    panic!("{tag}: overrides {overrides:?} must be refused");
+                };
+                let msg = format!("{err:#}");
+                assert!(msg.contains(needle), "{tag}: unexpected error: {msg}");
+            };
+
+        let q3moe = || {
+            arch_fixture(
+                "qwen3moe",
+                &[
+                    ("block_count", 2),
+                    ("embedding_length", 8),
+                    ("attention.head_count", 2),
+                    ("feed_forward_length", 16),
+                    ("expert_count", 4),
+                    ("expert_used_count", 2),
+                ],
+            )
+        };
+        check(
+            "moe-zero-experts",
+            q3moe(),
+            &[("qwen3moe.expert_count", 0)],
+            "expert_count must be positive",
+        );
+        check(
+            "moe-zero-used",
+            q3moe(),
+            &[("qwen3moe.expert_used_count", 0)],
+            "expert_used_count must be positive",
+        );
+        check(
+            "moe-used-gt-count",
+            q3moe(),
+            &[("qwen3moe.expert_used_count", 5)],
+            "exceeds qwen3moe.expert_count",
+        );
+
+        let ds2 = || deepseek2_fixture(DEEPSEEK2_BASE_KEYS);
+        // DEEPSEEK2_BASE_KEYS has expert_count = 64.
+        check(
+            "ds2-groups-not-divisor",
+            ds2(),
+            &[
+                ("deepseek2.expert_group_count", 3),
+                ("deepseek2.expert_group_used_count", 1),
+            ],
+            "not divisible",
+        );
+        check(
+            "ds2-groups-used-zero",
+            ds2(),
+            &[
+                ("deepseek2.expert_group_count", 4),
+                ("deepseek2.expert_group_used_count", 0),
+            ],
+            "must be in 1..=4",
+        );
+        check(
+            "ds2-groups-used-over",
+            ds2(),
+            &[
+                ("deepseek2.expert_group_count", 4),
+                ("deepseek2.expert_group_used_count", 5),
+            ],
+            "must be in 1..=4",
+        );
+        check(
+            "ds2-groups-used-without-groups",
+            ds2(),
+            &[
+                ("deepseek2.expert_group_count", 0),
+                ("deepseek2.expert_group_used_count", 2),
+            ],
+            "without deepseek2.expert_group_count",
+        );
+
+        // Valid group configurations load cleanly: (1, 0), (1, 1), and (8, 4).
+        for (tag, g, gu) in [
+            ("ds2-groups-1-0", 1u32, 0u32),
+            ("ds2-groups-1-1", 1, 1),
+            ("ds2-groups-8-4", 8, 4),
+        ] {
+            let mut m = ds2();
+            m.meta
+                .push(("deepseek2.expert_group_count".into(), Meta::U32(g)));
+            m.meta
+                .push(("deepseek2.expert_group_used_count".into(), Meta::U32(gu)));
+            let cfg = config_from_fixture(tag, &m).expect("valid group config loads");
+            let mc = cfg.moe.expect("moe");
+            assert_eq!((mc.n_expert_groups, mc.n_expert_groups_used), (g, gu));
+        }
     }
 }

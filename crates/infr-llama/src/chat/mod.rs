@@ -348,6 +348,10 @@ pub struct OaiRenderer {
     /// how a token's text maps back to bytes in [`token_bytes`].
     byte_level: bool,
     eos: u32,
+    /// All end-of-generation ids (`eos` plus chat/EOT/EOM stop tokens from `util::eog_ids`),
+    /// passed to llguidance so constrained replies can terminate on any chat EOG token rather than
+    /// masking them to `-inf`.
+    eos_ids: Vec<u32>,
     /// Validated `tokenizer.ggml.bos_token_id`, if present in the GGUF. Checked at open time so
     /// [`Self::with_bos`] stays infallible and keeps its public signature.
     bos_id: Option<u32>,
@@ -382,6 +386,19 @@ impl OaiRenderer {
         let tokenizer = crate::tokenizer::load_tokenizer(&gguf, tokenizer_path)?;
         // Raw metadata (NOT Config::from_gguf — that parser is dense-only and rejects qwen35).
         let eos = crate::meta_u32(&gguf, "tokenizer.ggml.eos_token_id")?.unwrap_or(2);
+        let vocab = tokenizer.get_vocab_size(true);
+        let mut eos_ids = Vec::new();
+        if (eos as usize) < vocab {
+            eos_ids.push(eos);
+        }
+        {
+            use infr_core::WeightSource;
+            for id in crate::util::eog_ids(&tokenizer, gguf.metadata(), vocab)? {
+                if !eos_ids.contains(&id) {
+                    eos_ids.push(id);
+                }
+            }
+        }
         let bos_id = crate::meta_u32(&gguf, "tokenizer.ggml.bos_token_id")?;
         // A GGUF normally states this; without the key the fallback is "on" for SentencePiece
         // (`llama`) and "off" for everything else, which leaves the prompt alone rather than
@@ -403,6 +420,7 @@ impl OaiRenderer {
             tokenizer,
             byte_level,
             eos,
+            eos_ids,
             bos_id,
             add_bos,
             tools: crate::grammar::ToolConstrainer::default(),
@@ -491,7 +509,7 @@ impl OaiRenderer {
     ) -> Result<Option<crate::grammar::Constraint>> {
         let vocab = self.tokenizer.get_vocab_size(true);
         self.tools
-            .constraint(&self.tokenizer, vocab, &[self.eos], tools, tool_choice)
+            .constraint(&self.tokenizer, vocab, &self.eos_ids, tools, tool_choice)
     }
 
     /// The `response_format` constraint for this model's tokenizer: a JSON value matching
@@ -504,7 +522,7 @@ impl OaiRenderer {
     ) -> Result<crate::grammar::Constraint> {
         let vocab = self.tokenizer.get_vocab_size(true);
         self.tools
-            .response_constraint(&self.tokenizer, vocab, &[self.eos], schema, tools)
+            .response_constraint(&self.tokenizer, vocab, &self.eos_ids, schema, tools)
     }
 
     /// How many tokens `prompt` is, tokenized exactly as the generation paths tokenize a rendered
@@ -1075,5 +1093,136 @@ mod tests {
         let r = OaiRenderer::open_with_tokenizer(llama_default.path(), None, ecfg)
             .expect("llama without add_bos_token opens");
         assert_eq!(r.with_bos("hello"), "<bos>hello");
+    }
+
+    /// `OaiRenderer::tool_constraint` and `response_constraint` pass the full end-of-generation
+    /// set (`eos` plus chat EOG tokens like `<|im_end|>` and `eot_token_id`) to llguidance so
+    /// chat stop tokens are allowed when the grammar accepts rather than masked to `-inf`.
+    #[test]
+    fn oai_renderer_constraints_allow_all_eog_tokens() {
+        use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+        use tokenizers::pre_tokenizers::byte_level::ByteLevel;
+
+        let mut chars: Vec<char> = ByteLevel::alphabet().into_iter().collect();
+        chars.sort_unstable();
+        let mut tokens: Vec<String> = chars.into_iter().map(|c| c.to_string()).collect();
+        let eos_id = tokens.len() as u32;
+        tokens.push("<eos>".into());
+        let im_end_id = tokens.len() as u32;
+        tokens.push("<|im_end|>".into());
+        let eot_id = tokens.len() as u32;
+        tokens.push("<|custom_eot|>".into());
+        let other_ctrl_id = tokens.len() as u32;
+        tokens.push("<|non_eog|>".into());
+        let vocab = tokens.len();
+
+        let mut token_types = vec![1u32; vocab];
+        token_types[eos_id as usize] = 3; // CONTROL
+        token_types[im_end_id as usize] = 3; // CONTROL
+        token_types[eot_id as usize] = 3; // CONTROL
+        token_types[other_ctrl_id as usize] = 3; // CONTROL (not an EOG token)
+
+        let model = SyntheticModel {
+            meta: vec![
+                ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
+                ("tokenizer.ggml.tokens".into(), Meta::StrArr(tokens)),
+                ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
+                (
+                    "tokenizer.ggml.token_type".into(),
+                    Meta::U32Arr(token_types),
+                ),
+                ("tokenizer.ggml.eos_token_id".into(), Meta::U32(eos_id)),
+                ("tokenizer.ggml.eot_token_id".into(), Meta::U32(eot_id)),
+            ],
+            tensors: Vec::new(),
+        };
+        let tmp = TempGguf::write("oai-eog-constraints", &model);
+        let ecfg = std::sync::Arc::new(crate::EngineConfig::default());
+        let renderer = OaiRenderer::open_with_tokenizer(tmp.path(), None, ecfg.clone())
+            .expect("synthetic GGUF opens");
+        assert!(
+            renderer.eos_ids.contains(&eos_id)
+                && renderer.eos_ids.contains(&im_end_id)
+                && renderer.eos_ids.contains(&eot_id),
+            "expected all EOG ids in renderer.eos_ids: {:?}",
+            renderer.eos_ids
+        );
+        assert!(
+            !renderer.eos_ids.contains(&other_ctrl_id),
+            "non-EOG control token must not be in renderer.eos_ids"
+        );
+
+        let feed_text = |r: &OaiRenderer, c: &mut crate::grammar::Constraint, text: &str| {
+            let ids = r
+                .tokenizer
+                .encode(text, false)
+                .expect("encode")
+                .get_ids()
+                .to_vec();
+            for id in ids {
+                assert!(
+                    c.try_accept(id).expect("try_accept"),
+                    "failed to accept token {id} for {text:?}"
+                );
+            }
+            assert!(
+                c.accepting().expect("accepting"),
+                "expected accepting state after {text:?}"
+            );
+        };
+
+        // 1. response_constraint: open accepting integer ("1" can continue with more digits OR
+        //    stop on any EOG token) -> all EOG tokens stay finite while non-EOG control is -inf.
+        let schema = serde_json::json!({ "type": "integer" });
+        let mut resp = renderer
+            .response_constraint(&schema, None)
+            .expect("response_constraint");
+        for id in [eos_id, im_end_id, eot_id] {
+            assert!(
+                resp.eos_tokens().contains(&id),
+                "response_constraint tok_trie missing EOG id {id}: {:?}",
+                resp.eos_tokens()
+            );
+        }
+        feed_text(&renderer, &mut resp, "1");
+        let mut logits = vec![0.0f32; vocab];
+        resp.apply_mask(&mut logits).expect("apply_mask response");
+        for (name, id) in [("eos", eos_id), ("<|im_end|>", im_end_id), ("eot", eot_id)] {
+            assert!(
+                logits[id as usize].is_finite(),
+                "response_constraint masked {name} (id {id}) to -inf"
+            );
+        }
+        assert!(
+            !logits[other_ctrl_id as usize].is_finite(),
+            "non-EOG control token must stay masked to -inf"
+        );
+
+        // 2. tool_constraint on a FRESH OaiRenderer (so tool_constraint builds ToolConstrainer's
+        //    TokEnv itself) -> its tok_trie carries every EOG token.
+        let renderer2 = OaiRenderer::open_with_tokenizer(tmp.path(), None, ecfg)
+            .expect("second synthetic GGUF opens");
+        let tools = serde_json::json!([{
+            "type": "function",
+            "function": {
+                "name": "ping",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            }
+        }]);
+        let tool = renderer2
+            .tool_constraint(Some(&tools), Some("required"))
+            .expect("tool_constraint")
+            .expect("required forces a constraint");
+        for id in [eos_id, im_end_id, eot_id] {
+            assert!(
+                tool.eos_tokens().contains(&id),
+                "tool_constraint tok_trie missing EOG id {id}: {:?}",
+                tool.eos_tokens()
+            );
+        }
     }
 }

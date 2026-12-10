@@ -178,6 +178,28 @@ fn chain_off_failures(chained: usize, allowed: Option<usize>) -> Vec<String> {
     failures
 }
 
+/// Judge the `ignore_eos` retry of a generation that resumed from the prefill boundary: the
+/// chained arm (`run_chain.is_none()`) is held to [`chain_verdict`] (respecting `!model_chains`
+/// and `chain_allowed < 2`), and the chain-off arm (`run_chain.is_some()`) must reach no chain.
+fn boundary_resume_chain_verdict(
+    full: &GreedyTail,
+    run_chain: Option<usize>,
+    model_chains: bool,
+    asked: usize,
+    chain: usize,
+) -> ChainVerdict {
+    if run_chain.is_none() {
+        chain_verdict(full, model_chains, asked, chain, asked)
+    } else {
+        let fs = chain_off_failures(full.chained, full.chain_allowed);
+        if fs.is_empty() {
+            ChainVerdict::Ok
+        } else {
+            ChainVerdict::Fail(fs)
+        }
+    }
+}
+
 /// Where two logit rows first differ in their bits, and at how many indices.
 fn bit_diff(a: &[f32], b: &[f32]) -> Option<(usize, usize)> {
     assert_eq!(a.len(), b.len(), "rows of different vocabularies");
@@ -252,8 +274,9 @@ pub struct GreedyOutcome {
 ///   position bit for bit. Where the step after it resumed a recurrent model from the prefill
 ///   boundary ([`GreedyTail::resumed_at_boundary`]), its row reads no state the generation left,
 ///   so the same generation runs again with end tokens ignored; that run must make one decode
-///   recording, take chained tokens where it stands for the chained path, and sample the driver's
-///   tokens for the whole length, and its tail row is held to the driver's row at the end.
+///   recording, satisfy the same chain rule where it stands for the chained path (respecting
+///   `!Case::chains` and a backend that allows no chain), and sample the driver's tokens for the
+///   whole length, and its tail row is held to the driver's row at the end.
 ///
 /// Over a configuration, the production tokens are then held to the CPU reference fed the same
 /// tokens, at the row's steady near-tie margin, with at least [`MIN_TOP1_SCORED`] steps above it.
@@ -425,12 +448,26 @@ pub fn greedy(
                             full.recordings
                         ));
                     }
-                    if run_chain.is_none() && full.chained == 0 {
-                        run_failures.push(format!(
-                            "{at}: the {what} generation with end tokens ignored took none of \
-                             its {} tokens from chained submits",
-                            full.ids.len()
-                        ));
+                    match boundary_resume_chain_verdict(
+                        &full,
+                        run_chain,
+                        test.chains,
+                        GREEDY_STEPS,
+                        chain,
+                    ) {
+                        ChainVerdict::Ok => {}
+                        ChainVerdict::NotExercised(why) => {
+                            let line = format!("{key} {name}: {why}");
+                            if !not_exercised.contains(&line) {
+                                not_exercised.push(line);
+                            }
+                        }
+                        ChainVerdict::Fail(fs) => {
+                            run_failures.extend(
+                                fs.into_iter()
+                                    .map(|f| format!("{at} ({what}, end tokens ignored): {f}")),
+                            );
+                        }
                     }
                     if !run_failures.is_empty() {
                         failures.extend(run_failures);
@@ -570,7 +607,10 @@ pub fn greedy(
 
 #[cfg(test)]
 mod tests {
-    use super::{chain_off_failures, chain_verdict, ChainVerdict, GreedyTail, GREEDY_STEPS};
+    use super::{
+        boundary_resume_chain_verdict, chain_off_failures, chain_verdict, ChainVerdict, GreedyTail,
+        GREEDY_STEPS,
+    };
 
     /// The shipped chain the verdicts below are judged at.
     const CHAIN: usize = 8;
@@ -684,5 +724,69 @@ mod tests {
         assert!(chain_off_failures(0, None).is_empty());
         assert!(chain_off_failures(2, None)[0].contains("2 tokens still came"));
         assert!(chain_off_failures(0, Some(1))[0].contains("still reached a chained submit"));
+    }
+
+    #[test]
+    fn boundary_resume_verdict_respects_non_chaining_models_and_low_chain_bound() {
+        // A model marked `!test.chains` produces 0 chained tokens on its ignore-EOS retry and must
+        // pass rather than failing unconditionally on `full.chained == 0`.
+        let non_chain = tail(GREEDY_STEPS, 0, None, 0);
+        assert_eq!(
+            boundary_resume_chain_verdict(&non_chain, None, false, GREEDY_STEPS, CHAIN),
+            ChainVerdict::Ok
+        );
+        // A non-chaining model that somehow chained still fails.
+        let unexpected_chain = tail(GREEDY_STEPS, 4, None, 0);
+        assert!(failures(boundary_resume_chain_verdict(
+            &unexpected_chain,
+            None,
+            false,
+            GREEDY_STEPS,
+            CHAIN
+        ))[0]
+            .contains("does not chain"));
+
+        // A chaining model on a backend with `chain_allowed < 2` is NotExercised, not a failure.
+        let low_bound = tail(GREEDY_STEPS, 0, Some(1), 20);
+        let why = not_exercised(boundary_resume_chain_verdict(
+            &low_bound,
+            None,
+            true,
+            GREEDY_STEPS,
+            CHAIN,
+        ));
+        assert!(why.contains("allowed a chain of 1"), "{why}");
+
+        // A chaining model with `chain_allowed >= 2` still fails at 0 chained and passes at 32.
+        let zero_when_allowed = tail(GREEDY_STEPS, 0, Some(usize::MAX), 0);
+        assert!(failures(boundary_resume_chain_verdict(
+            &zero_when_allowed,
+            None,
+            true,
+            GREEDY_STEPS,
+            CHAIN
+        ))[0]
+            .contains("implies 32 of 33"));
+        let full_chained = tail(GREEDY_STEPS, 32, Some(usize::MAX), 0);
+        assert_eq!(
+            boundary_resume_chain_verdict(&full_chained, None, true, GREEDY_STEPS, CHAIN),
+            ChainVerdict::Ok
+        );
+
+        // The chain-off retry (`run_chain = Some(1)`) passes with 0 chained and fails if chained.
+        let replayed_ok = tail(GREEDY_STEPS, 0, None, 0);
+        assert_eq!(
+            boundary_resume_chain_verdict(&replayed_ok, Some(1), true, GREEDY_STEPS, CHAIN),
+            ChainVerdict::Ok
+        );
+        let replayed_bad = tail(GREEDY_STEPS, 2, Some(2), 0);
+        assert!(failures(boundary_resume_chain_verdict(
+            &replayed_bad,
+            Some(1),
+            true,
+            GREEDY_STEPS,
+            CHAIN
+        ))[0]
+            .contains("2 tokens still came"));
     }
 }

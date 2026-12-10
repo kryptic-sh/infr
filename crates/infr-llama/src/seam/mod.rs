@@ -26,7 +26,7 @@ mod routing;
 mod runner;
 mod sc;
 mod weights;
-mod wshape;
+pub(crate) mod wshape;
 
 pub use routing::Routing;
 pub(crate) use runner::generate_dense_backend;
@@ -54,21 +54,34 @@ pub(crate) use weights::SeamKv;
 pub(crate) struct TokenEmbd<'a> {
     cell: &'a std::sync::OnceLock<Vec<f32>>,
     gguf: &'a Gguf,
+    cfg: &'a Config,
 }
 
 impl<'a> TokenEmbd<'a> {
-    pub(crate) fn new(cell: &'a std::sync::OnceLock<Vec<f32>>, gguf: &'a Gguf) -> Self {
-        Self { cell, gguf }
+    pub(crate) fn new(
+        cell: &'a std::sync::OnceLock<Vec<f32>>,
+        gguf: &'a Gguf,
+        cfg: &'a Config,
+    ) -> Self {
+        Self { cell, gguf, cfg }
     }
 
     /// The dequantized `[vocab, n_embd]` row-major table — dequantized on first call, cached after.
-    /// `Config::from_gguf` already validated the tensor exists at load, but a truncated/corrupt GGUF
-    /// can still fail the dequant here (the first host gather, lazily). FALLIBLE so that a real
-    /// non-programmer input surfaces a clear error at the call site instead of aborting the process.
+    /// `Config::from_gguf` already validated the tensor exists at load, but a wrong `ne0`/rank or
+    /// truncated/corrupt GGUF can still fail here (the first host gather, lazily). FALLIBLE so
+    /// that a real non-programmer input surfaces a clear error at the call site instead of
+    /// aborting the process.
     pub(crate) fn get(&self) -> AResult<&'a [f32]> {
         if let Some(v) = self.cell.get() {
             return Ok(v);
         }
+        let t = self
+            .gguf
+            .tensors()
+            .iter()
+            .find(|t| t.name == "token_embd.weight")
+            .ok_or_else(|| anyhow!("tensor not found: token_embd.weight"))?;
+        wshape::check_weight_shape(self.cfg, "token_embd.weight", &t.shape)?;
         let (v, _) =
             crate::quant::load_tensor_dequant(self.gguf, "token_embd.weight").map_err(|e| {
                 anyhow!("token_embd.weight: dequant failed (corrupt/truncated GGUF?): {e}")

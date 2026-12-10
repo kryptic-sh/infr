@@ -277,6 +277,45 @@ fn synthetic_gemma4_refuses_missing_kv_on_an_own_kv_layer() {
     }
 }
 
+/// A mis-shaped `layer_output_scale.weight` or shipped shared-layer `attn_k.weight` is refused at
+/// load naming the tensor rather than silently mis-indexed.
+#[test]
+fn synthetic_gemma4_refuses_mis_shaped_output_scale_and_shared_kv() {
+    let shared = N_LAYER - SHARED;
+    for (tag, name, bad_shape, bad_len) in [
+        (
+            "gemma4-bad-out-scale",
+            "blk.0.layer_output_scale.weight".to_string(),
+            vec![2],
+            2,
+        ),
+        (
+            "gemma4-bad-shared-k",
+            format!("blk.{shared}.attn_k.weight"),
+            vec![NE + 1, N_KV * HD_SWA],
+            (NE + 1) * N_KV * HD_SWA,
+        ),
+    ] {
+        let mut m = gemma4_model();
+        let t = m
+            .tensors
+            .iter_mut()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("{name} missing"));
+        t.shape = bad_shape;
+        t.fill = Fill::Exact(vec![0.5; bad_len]);
+        let tmp = TempGguf::write(tag, &m);
+        let err = match load(&tmp).and_then(|model| model.prefill_logits_cpu(PROMPT)) {
+            Ok(_) => panic!("{name}: mis-shaped tensor must be refused"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(
+            err.contains(&format!("weight {name} has shape")) && err.contains("metadata implies"),
+            "{tag}: unexpected refusal: {err}"
+        );
+    }
+}
+
 /// The Vulkan seam against the CPU on the stripped model.
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]

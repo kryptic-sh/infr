@@ -638,6 +638,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Expanded load-time weight-shape validation across all remaining model
+  families, the host-only embedding path, and the MTP head.**
+  `crates/infr-llama/src/seam/wshape.rs` now validates shapes derived from
+  `Config` for qwen35 DeltaNet (`attn_qkv`, `attn_gate`, `ssm_conv1d`,
+  `ssm_alpha`, `ssm_beta`, `ssm_a`, `ssm_dt.bias`, `ssm_norm`, `ssm_out`),
+  dual-FFN MoE (`post_ffw_norm_1`, `pre_ffw_norm_2`, `post_ffw_norm_2`,
+  `ffn_gate_inp`, `ffn_gate_inp.scale`, `ffn_gate_up_exps`, `ffn_down_exps`,
+  `ffn_down_exps.scale`), Gemma 4 E2B/E4B per-layer embeddings
+  (`per_layer_token_embd`, `per_layer_model_proj`, `per_layer_proj_norm`,
+  `inp_gate`, `proj`, `post_norm`), Gemma 4 / DiffusionGemma per-layer output
+  scales (`layer_output_scale`, `enc_layer_output_scale`, validated in
+  `session_stable`), DiffusionGemma's self-conditioning MLP
+  (`self_cond_pre_norm`, `self_cond_gate`, `self_cond_up`, `self_cond_down`),
+  DeepSeek MLA absorbed K/V banks (`attn_k_b`, `attn_v_b`), DeepSeek V3.2's
+  lightning indexer (`indexer.k_norm.{weight,bias}`, `indexer.proj`,
+  `indexer.attn_k`, `indexer.attn_q_b`), DeepSeek V4's `ffn_gate_tid2eid` hash
+  table, shipped KV-sharing `attn_k`/`attn_v` tensors, and the qwen35 /
+  qwen35moe MTP head (`blk.{n_layer}.*`). `mtp::load_mtp_head` now routes all
+  required, optional, and fallback tensors through `wshape::check_weight_shape`
+  (gaining GGML trailing unit-dim tolerance), and the host-only
+  `token_embd.weight` path (CPU backend with untied `output.weight`) validates
+  `token_embd.weight` both during `generate_dense_backend` cold init and in
+  `TokenEmbd::get` before dequantizing.
+
 - **`device.llc_bytes` bandwidth sweep now completes as `full` and caches to
   disk on `<= 4 GiB` discrete Vulkan GPUs.** `Caps::fixed` in
   `crates/infr-vulkan/src/llc.rs` now caps the fixed sweep ceiling at `1/5` of

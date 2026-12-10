@@ -270,35 +270,26 @@ fn session_stable(
     } else {
         "layer_output_scale"
     };
-    let out_scale: Vec<Option<f32>> = (0..c.n_layer)
-        .map(|l| {
-            let name = format!("blk.{l}.{out_scale_name}.weight");
-            if g.tensors().iter().any(|t| t.name == name) {
-                crate::load_tensor_dequant(g, &name)
-                    .ok()
-                    .and_then(|(v, _)| v.first().copied())
-            } else {
-                None
-            }
-        })
-        .collect();
+    let load_layer_scale = |role: &str| -> AResult<Vec<Option<f32>>> {
+        (0..c.n_layer)
+            .map(|l| {
+                let name = format!("blk.{l}.{role}.weight");
+                let Some(t) = g.tensors().iter().find(|t| t.name == name) else {
+                    return Ok(None);
+                };
+                super::wshape::check_weight_shape(c, &name, &t.shape)?;
+                let (v, _) = crate::load_tensor_dequant(g, &name)?;
+                Ok(v.first().copied())
+            })
+            .collect()
+    };
+    let out_scale = load_layer_scale(out_scale_name)?;
     // diffusion-gemma's DECODER per-layer scalar (`layer_output_scale`, the canvas-denoise twin
     // of `out_scale`'s encoder-named array above) — read unconditionally alongside it (both are
     // tiny [1]-tensors, negligible host cost) so the denoise graph (`build`'s `denoise` flag) can
     // select it without re-deriving the name. `None`/empty for every non-diffusion-gemma model
     // (never read there).
-    let dec_out_scale: Vec<Option<f32>> = (0..c.n_layer)
-        .map(|l| {
-            let name = format!("blk.{l}.layer_output_scale.weight");
-            if g.tensors().iter().any(|t| t.name == name) {
-                crate::load_tensor_dequant(g, &name)
-                    .ok()
-                    .and_then(|(v, _)| v.first().copied())
-            } else {
-                None
-            }
-        })
-        .collect();
+    let dec_out_scale = load_layer_scale("layer_output_scale")?;
     // Per-pair rope frequency divisors (`rope_freqs.weight`, `[rope_dim/2]`) on the archs whose
     // reference applies them (`Config::rope_freq_factors`): gemma4's proportional RoPE on its
     // full-attention layers, and llama/llama4's llama3 long-context factors on every rope layer;
@@ -1508,6 +1499,16 @@ pub(crate) fn generate_dense_backend_bound(
             // mirrors `build`'s `w_embd` wpush, right after `w_lm`.
             if gpu_embed && untied_lm {
                 wload(&["token_embd.weight"])?;
+            } else if untied_lm {
+                // Host-only embedding path (e.g. CPU backend with an untied `output.weight`):
+                // `wload` never uploads `token_embd.weight`, so validate its shape here rather
+                // than waiting for the first host gather.
+                let t = g
+                    .tensors()
+                    .iter()
+                    .find(|t| t.name == "token_embd.weight")
+                    .ok_or_else(|| anyhow!("tensor not found: token_embd.weight"))?;
+                super::wshape::check_weight_shape(c, "token_embd.weight", &t.shape)?;
             }
             // gemma4-E2B on-device per-layer gather: the (large, quantized) per-layer token
             // embedding table. Mirrors `build`'s `w_ple` wpush.
@@ -2253,35 +2254,14 @@ pub(crate) fn generate_dense_backend_bound(
             }
         }
         // Hash-routed layers: `Op::GatherI32` reads the token's row of `ffn_gate_tid2eid` and
-        // `Op::MoeFfn::expert_ids` runs those experts. Two things the emit assumes and the file
-        // could break, both checked here because the graph builder has no way to report them.
-        //
-        // The gather indexes the table by TOKEN ID with no clamp (`gather_i32.comp`, and the CPU
-        // arm's bounds assert), so the table must have exactly one row per vocabulary entry — the
-        // same contract `Op::EmbedGather` reads `token_embd` under.
-        let n_used = c.moe.map_or(0, |m| m.n_used);
+        // `Op::MoeFfn::expert_ids` runs those experts. Its `[n_used, vocab]` shape is pinned in
+        // `wshape.rs` during `wload`; a hash-routed dense layer never enters the MoE `wload` arm,
+        // so refuse it here.
         for l in (0..c.n_layer).filter(|&l| c.is_hash_moe_layer(l)) {
             if !c.is_moe_layer(l) {
                 return Err(anyhow!(
                     "arch=deepseek4 (DeepSeek V4) layer {l} is hash-routed but is not a MoE layer, \
                      so its `blk.{l}.ffn_gate_tid2eid` selection has no expert bank to select from"
-                ));
-            }
-            let name = format!("blk.{l}.ffn_gate_tid2eid.weight");
-            let want = n_used * c.vocab;
-            let got = g
-                .tensors()
-                .iter()
-                .find(|t| t.name == name)
-                .map(|t| t.shape.iter().product::<usize>())
-                .unwrap_or(0);
-            if got != want {
-                return Err(anyhow!(
-                    "arch=deepseek4 (DeepSeek V4): `{name}` holds {got} entries, not \
-                     expert_used_count*vocab = {n_used}*{} = {want}. The hash gather indexes it by \
-                     TOKEN ID, so a table that is not one row per vocabulary entry would read the \
-                     wrong row — or past the end.",
-                    c.vocab,
                 ));
             }
         }
@@ -8360,32 +8340,20 @@ mod tests {
         assert!(format!("{err:#}").contains("not wired"), "{err:#}");
     }
 
-    /// The weight-shape table accepts every tensor of a well-formed qwen35 model that has a rule,
-    /// the full-attention layer's projections, gated query and head norms among them, and refuses
-    /// each of those widened by one along its contiguous axis.
+    /// The weight-shape table covers EVERY tensor of a well-formed qwen35 model — both the
+    /// DeltaNet linear-attention layer and the full-attention layer (projections, gated query,
+    /// head norms, FFN, embeddings) — and refuses each widened by one along its contiguous axis.
     #[test]
     fn qwen35_weight_shapes_are_checked() {
         use crate::seam::wshape::{check_weight_shape, expected_weight_shape};
         use infr_core::WeightSource;
         let (g, cfg) = open_synthetic("q35-shapes", &qwen35_gguf(true));
-        for name in [
-            "blk.1.attn_q.weight",
-            "blk.1.attn_k.weight",
-            "blk.1.attn_v.weight",
-            "blk.1.attn_q_norm.weight",
-            "blk.1.attn_k_norm.weight",
-            "blk.1.attn_output.weight",
-            "blk.1.ffn_down.weight",
-        ] {
-            assert!(
-                expected_weight_shape(&cfg, name).is_some(),
-                "{name} has no rule"
-            );
-        }
         for t in g.tensors() {
-            if expected_weight_shape(&cfg, &t.name).is_none() {
-                continue;
-            }
+            assert!(
+                expected_weight_shape(&cfg, &t.name).is_some(),
+                "{} has no wshape rule",
+                t.name
+            );
             check_weight_shape(&cfg, &t.name, &t.shape).expect("a well-formed tensor");
             let mut wide = t.shape.clone();
             wide[0] += 1;
@@ -8395,6 +8363,64 @@ mod tests {
                 t.name
             );
         }
+    }
+
+    /// On the host-only embedding path (CPU backend with an untied `output.weight`), a mis-shaped
+    /// `token_embd.weight` must be refused both at `generate_dense_backend` load and on direct
+    /// `TokenEmbd::get`, naming the tensor and both shapes.
+    #[test]
+    fn host_only_token_embd_shape_is_refused() {
+        let mut m = qwen35_gguf(false);
+        let t = m
+            .tensors
+            .iter_mut()
+            .find(|t| t.name == "token_embd.weight")
+            .expect("token_embd");
+        t.shape[0] += 1;
+        t.fill = Fill::Exact(vec![0.0; t.shape.iter().product()]);
+        let (g, cfg) = open_synthetic("q35-bad-host-embd", &m);
+
+        // Direct host gather through `TokenEmbd::get` refuses before dequantizing.
+        let embd = std::sync::OnceLock::new();
+        let err = TokenEmbd::new(&embd, &g, &cfg)
+            .get()
+            .expect_err("mis-shaped token_embd must be refused by TokenEmbd::get")
+            .to_string();
+        assert!(
+            err.contains("weight token_embd.weight has shape") && err.contains("metadata implies"),
+            "{err}"
+        );
+
+        // Full CPU runner load refuses during cold init even though `output.weight` is untied.
+        let be = infr_cpu::CpuBackend::new();
+        let mut state = None;
+        let err = super::generate_dense_backend(
+            &be,
+            &crate::seam::cpu_upload_bind(&be),
+            &g,
+            &cfg,
+            &EngineConfig::default(),
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            &[1, 2],
+            1,
+            |_| {},
+            &mut state,
+            32,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("mis-shaped token_embd must be refused on CPU untied load")
+        .to_string();
+        assert!(
+            err.contains("weight token_embd.weight has shape") && err.contains("metadata implies"),
+            "{err}"
+        );
     }
 
     /// The last prompt token's logits for `prompt`, run on `state` (`None` = a fresh slot).
@@ -8414,7 +8440,7 @@ mod tests {
             g,
             cfg,
             &ec,
-            TokenEmbd::new(embd, g),
+            TokenEmbd::new(embd, g, cfg),
             None,
             prompt,
             1,
@@ -8782,7 +8808,7 @@ mod tests {
                 &g,
                 &cfg,
                 &ec,
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 prompt,
                 1,
@@ -8909,7 +8935,7 @@ mod tests {
                 &g,
                 &cfg,
                 &ec,
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 prompt,
                 max_new,
@@ -10083,7 +10109,7 @@ mod tests {
             g,
             cfg,
             &ec,
-            TokenEmbd::new(&embd, g),
+            TokenEmbd::new(&embd, g, cfg),
             None,
             prompt,
             LLAMA_GEN,
@@ -10348,7 +10374,7 @@ mod tests {
             g,
             cfg,
             ec,
-            TokenEmbd::new(&embd, g),
+            TokenEmbd::new(&embd, g, cfg),
             None,
             prompt,
             1,
@@ -10692,7 +10718,7 @@ mod tests {
             g,
             cfg,
             &ec,
-            TokenEmbd::new(&embd, g),
+            TokenEmbd::new(&embd, g, cfg),
             None,
             prompt,
             MIRROR_TEST_DECODE,
@@ -10920,7 +10946,7 @@ mod tests {
             &g,
             &cfg,
             &ec,
-            TokenEmbd::new(&embd, &g),
+            TokenEmbd::new(&embd, &g, &cfg),
             None,
             &prompt,
             0,
@@ -10949,7 +10975,7 @@ mod tests {
             &g,
             &cfg,
             &ec,
-            TokenEmbd::new(&embd, &g),
+            TokenEmbd::new(&embd, &g, &cfg),
             None,
             &prompt,
             1,
@@ -10979,7 +11005,7 @@ mod tests {
             &g,
             &cfg,
             &ec,
-            TokenEmbd::new(&embd, &g),
+            TokenEmbd::new(&embd, &g, &cfg),
             None,
             &prompt,
             0,
@@ -11100,7 +11126,7 @@ mod tests {
                 &g,
                 &cfg,
                 &EngineConfig::default(),
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 &prompt,
                 1,
@@ -11141,7 +11167,7 @@ mod tests {
             g,
             cfg,
             &EngineConfig::default(),
-            TokenEmbd::new(&embd, g),
+            TokenEmbd::new(&embd, g, cfg),
             None,
             prompt,
             1,
@@ -11211,7 +11237,7 @@ mod tests {
             &g,
             &cfg,
             &EngineConfig::default(),
-            TokenEmbd::new(&embd, &g),
+            TokenEmbd::new(&embd, &g, &cfg),
             None,
             &[1, 2, 3],
             1,
@@ -11626,7 +11652,7 @@ mod tests {
                 &g,
                 &cfg,
                 &EngineConfig::default(),
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 prompt,
                 max_new,
@@ -11673,7 +11699,7 @@ mod tests {
             &g,
             &cfg,
             &EngineConfig::default(),
-            TokenEmbd::new(&embd, &g),
+            TokenEmbd::new(&embd, &g, &cfg),
             None,
             &[1, 2, 3],
             1,
@@ -11747,7 +11773,7 @@ mod tests {
             &g,
             &cfg,
             &EngineConfig::default(),
-            TokenEmbd::new(&embd, &g),
+            TokenEmbd::new(&embd, &g, &cfg),
             None,
             &[1, 2, 3],
             1,
@@ -11883,7 +11909,7 @@ mod tests {
                 &g,
                 &cfg,
                 &ec,
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 prompt,
                 1,
@@ -11965,7 +11991,7 @@ mod tests {
                 &g,
                 &cfg,
                 &ec,
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 prompt,
                 1,
@@ -12047,7 +12073,7 @@ mod tests {
                 &g,
                 &cfg,
                 &ec,
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 prompt,
                 1,
@@ -12224,7 +12250,7 @@ mod tests {
                 &g,
                 &cfg,
                 &ec,
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 &Q35_FIRST,
                 1,
@@ -12339,7 +12365,7 @@ mod tests {
                 &g,
                 &cfg,
                 &ec,
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 &Q35_FIRST,
                 1,
@@ -12434,7 +12460,7 @@ mod tests {
                 &g,
                 &cfg,
                 &ec,
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 &prompt,
                 max_new,
@@ -12797,7 +12823,7 @@ mod tests {
             &g,
             &cfg,
             &ec,
-            TokenEmbd::new(&embd, &g),
+            TokenEmbd::new(&embd, &g, &cfg),
             None,
             &prompt,
             pre_clamp_budget,
@@ -12831,7 +12857,7 @@ mod tests {
             &g,
             &cfg,
             &ec,
-            TokenEmbd::new(&embd, &g),
+            TokenEmbd::new(&embd, &g, &cfg),
             None,
             &too_long,
             10,
@@ -12938,7 +12964,7 @@ mod tests {
             &g,
             &cfg,
             &ec,
-            TokenEmbd::new(&embd, &g),
+            TokenEmbd::new(&embd, &g, &cfg),
             None,
             &[a],
             8,
@@ -13016,7 +13042,7 @@ mod tests {
             &g,
             &cfg,
             &ec,
-            TokenEmbd::new(&embd, &g),
+            TokenEmbd::new(&embd, &g, &cfg),
             None,
             &[a],
             8,
@@ -13251,7 +13277,7 @@ mod tests {
                 &g,
                 &cfg,
                 &ec,
-                TokenEmbd::new(&embd, &g),
+                TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 &[1, 2],
                 1,

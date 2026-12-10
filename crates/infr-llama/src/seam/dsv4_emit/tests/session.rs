@@ -200,7 +200,7 @@ impl Model {
             &self.g,
             &self.cfg,
             &self.ec,
-            TokenEmbd::new(&self.embd, &self.g),
+            TokenEmbd::new(&self.embd, &self.g, &self.cfg),
             None,
             prompt,
             max_new,

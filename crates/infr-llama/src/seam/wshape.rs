@@ -2,31 +2,22 @@
 //! indexes it, so a GGUF whose tensor disagrees with its own metadata is refused at load instead
 //! of being read out of bounds (or silently mis-strided) by the first forward pass.
 //!
-//! Every rule mirrors the `Op` that consumes the tensor in `runner.rs` — `Op::Linear`'s
-//! `[in_f, out_f]`, an `Op::RmsNorm`'s `dim`, `Op::MoeFfn`'s expert banks — in GGUF order (`ne0`,
-//! the contiguous axis, first). A tensor no rule here covers is NOT checked: those are the
-//! tensors whose consumer has no single width to compare against, or whose layout the graph
-//! re-interprets in a way this table would have to duplicate rather than derive (see
-//! [`expected_weight_shape`]).
+//! Every rule mirrors the `Op` that consumes the tensor in `runner.rs` (and `mtp/mod.rs` for the
+//! qwen35 MTP head) — `Op::Linear`'s `[in_f, out_f]`, an `Op::RmsNorm`'s `dim`, `Op::MoeFfn`'s
+//! expert banks, `Op::Mla`'s head-major K/V banks — in GGUF order (`ne0`, the contiguous axis,
+//! first). A tensor no rule here covers is NOT checked (see [`expected_weight_shape`]).
 use crate::Config;
 use anyhow::{anyhow, Result as AResult};
 
-/// The shape `name` must have for `c`'s decode graph, or `None` when no rule covers it.
-///
-/// Deliberately unchecked: the DeepSeek MLA absorbed `attn_k_b`/`attn_v_b` (the `Op::Mla` kernels
-/// read them in their own head-major layout), the V3.2 lightning indexer, the DeepSeek V4
-/// `ffn_gate_tid2eid` routing table (`generate_dense_backend` checks it against the vocabulary
-/// itself), the qwen35 DeltaNet tensors, the dual-FFN (gemma4 MoE / DiffusionGemma) router and
-/// expert banks and their extra norms, the gemma4 E2B per-layer embedding tensors,
-/// DiffusionGemma's self-conditioning MLP, and a KV-sharing layer's own `attn_k`/`attn_v` (loaded
-/// when the file ships them, but never read by the graph).
+/// The shape `name` must have for `c`'s decode graph (or MTP head), or `None` when no rule covers
+/// it.
 ///
 /// The DeepSeek V4 rules transcribe `deepseek4.cpp::load_arch_tensors` at the head width the V4
 /// graph indexes by, [`Config::head_dim`] (`attention.key_length`). llama.cpp sizes those tensors
 /// with layer 0's head width instead, which on V4 — every layer sliding-window — is
 /// `attention.key_length_swa` when a file declares it. No V4 file does; one that did, with tensors
 /// shaped to match, is refused here by name rather than read at the wrong stride.
-pub(super) fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
+pub(crate) fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>> {
     let ne = c.n_embd;
     match name {
         "token_embd.weight" | "output.weight" => return Some(vec![ne, c.vocab]),
@@ -36,12 +27,31 @@ pub(super) fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>
         "output_hc_fn.weight" if c.deepseek4 => return Some(vec![c.hc_mult * ne, c.hc_mult]),
         "output_hc_base.weight" if c.deepseek4 => return Some(vec![c.hc_mult]),
         "output_hc_scale.weight" if c.deepseek4 => return Some(vec![1]),
+        // gemma4 E2B / E4B top-level per-layer embedding tensors.
+        "per_layer_token_embd.weight" if c.n_embd_per_layer > 0 => {
+            return Some(vec![c.n_embd_per_layer * c.n_layer, c.vocab]);
+        }
+        "per_layer_model_proj.weight" if c.n_embd_per_layer > 0 => {
+            return Some(vec![ne, c.n_embd_per_layer * c.n_layer]);
+        }
+        "per_layer_proj_norm.weight" if c.n_embd_per_layer > 0 => {
+            return Some(vec![c.n_embd_per_layer]);
+        }
+        // DiffusionGemma top-level self-conditioning gated-GELU MLP.
+        "self_cond_pre_norm.weight" if c.diffusion_gemma => return Some(vec![ne]),
+        "self_cond_gate.weight" | "self_cond_up.weight" if c.diffusion_gemma => {
+            return Some(vec![ne, c.n_ff]);
+        }
+        "self_cond_down.weight" if c.diffusion_gemma => return Some(vec![c.n_ff, ne]),
         _ => {}
     }
     let rest = name.strip_prefix("blk.")?;
     let (l, role) = rest.split_once('.')?;
     let l: usize = l.parse().ok()?;
     if l >= c.n_layer {
+        if c.qwen35 && l < c.n_layer + c.n_layer_nextn {
+            return qwen35_mtp_weight_shape(c, role);
+        }
         return None;
     }
     let delta = c.qwen35 && !c.is_qwen35_attn_layer(l);
@@ -52,7 +62,8 @@ pub(super) fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>
     let attn = !delta && !shortconv && !c.deepseek2 && !c.deepseek4;
     let (hd, nkv, nff) = (c.layer_head_dim(l), c.layer_n_kv(l), c.layer_n_ff(l));
     let (qrow, kvrow) = (c.n_head * hd, nkv * hd);
-    let moe_layer = !c.dual_moe() && c.moe.is_some() && c.is_moe_layer(l);
+    let dual_moe = c.dual_moe();
+    let moe_layer = !dual_moe && c.moe.is_some() && c.is_moe_layer(l);
     let dense_ffn = !moe_layer;
     let shape = match role {
         "attn_norm.weight"
@@ -61,14 +72,24 @@ pub(super) fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>
         | "post_ffw_norm.weight" => vec![ne],
         // qwen35 packs a per-head sigmoid output gate beside each query head (`attn_out_gate`).
         "attn_q.weight" if attn => vec![ne, qrow * if c.attn_out_gate { 2 } else { 1 }],
-        "attn_k.weight" | "attn_v.weight" if attn && c.has_own_kv(l) => vec![ne, kvrow],
+        // Covers a KV-sharing layer's `attn_k`/`attn_v` too when the file ships them
+        // (`gemma4.cpp` checks present shared-layer tensors against the same dimensions).
+        "attn_k.weight" | "attn_v.weight" if attn => vec![ne, kvrow],
         "attn_q.bias" if attn => vec![qrow],
-        "attn_k.bias" | "attn_v.bias" if attn && c.has_own_kv(l) => vec![kvrow],
+        "attn_k.bias" | "attn_v.bias" if attn => vec![kvrow],
         "attn_q_norm.weight" | "attn_k_norm.weight" if attn => vec![hd],
         "attn_output.weight" if attn => vec![qrow, ne],
         "attn_sub_norm.weight" if attn => vec![qrow],
         // LFM3's per-head output gate: one logit per head (`Op::HeadGate`).
         "attn_gate.weight" if attn && c.lfm3 => vec![ne, c.n_head],
+        // qwen35 gated-DeltaNet linear-attention mixer.
+        "attn_qkv.weight" if delta => vec![ne, c.q35_conv_channels()],
+        "attn_gate.weight" if delta => vec![ne, c.ssm_d_inner],
+        "ssm_conv1d.weight" if delta => vec![c.ssm_d_conv, c.q35_conv_channels()],
+        "ssm_alpha.weight" | "ssm_beta.weight" if delta => vec![ne, c.q35_num_v_heads()],
+        "ssm_a" | "ssm_dt.bias" if delta => vec![c.q35_num_v_heads()],
+        "ssm_norm.weight" if delta => vec![c.q35_head_v_dim()],
+        "ssm_out.weight" if delta => vec![c.ssm_d_inner, ne],
         // LFM's short convolution: B | C | X in-projection, the per-channel kernel, the output.
         "shortconv.in_proj.weight" if shortconv => vec![ne, 3 * ne],
         "shortconv.conv.weight" if shortconv => vec![c.shortconv_l_cache, ne],
@@ -76,6 +97,31 @@ pub(super) fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>
         "ffn_gate.weight" | "ffn_up.weight" if dense_ffn => vec![ne, nff],
         "ffn_down.weight" if dense_ffn => vec![nff, ne],
         "ffn_sub_norm.weight" if dense_ffn => vec![nff],
+        // Dual-FFN (gemma4 MoE / DiffusionGemma): dense GeGLU branch (`dense_ffn` above) in
+        // parallel with a fused-gate-up routed-expert bank, router input scale, per-expert down
+        // scale, and branch norms.
+        "post_ffw_norm_1.weight"
+        | "pre_ffw_norm_2.weight"
+        | "post_ffw_norm_2.weight"
+        | "ffn_gate_inp.scale"
+            if dual_moe =>
+        {
+            vec![ne]
+        }
+        "ffn_gate_inp.weight"
+        | "ffn_gate_up_exps.weight"
+        | "ffn_down_exps.weight"
+        | "ffn_down_exps.scale"
+            if dual_moe =>
+        {
+            let mc = c.moe?;
+            match role {
+                "ffn_gate_inp.weight" => vec![ne, mc.n_expert],
+                "ffn_gate_up_exps.weight" => vec![ne, 2 * mc.n_ff_exp, mc.n_expert],
+                "ffn_down_exps.weight" => vec![mc.n_ff_exp, ne, mc.n_expert],
+                _ => vec![mc.n_expert],
+            }
+        }
         "ffn_gate_inp.weight"
         | "ffn_gate_exps.weight"
         | "ffn_up_exps.weight"
@@ -94,21 +140,80 @@ pub(super) fn expected_weight_shape(c: &Config, name: &str) -> Option<Vec<usize>
         "ffn_gate_inp_shexp.weight" if moe_layer => vec![ne],
         "ffn_gate_shexp.weight" | "ffn_up_shexp.weight" if moe_layer => vec![ne, c.shexp_ff],
         "ffn_down_shexp.weight" if moe_layer => vec![c.shexp_ff, ne],
-        // DeepSeek MLA's query LoRA, joint KV down-projection and output projection.
+        // gemma4 E2B / E4B per-layer input-embedding application weights.
+        "inp_gate.weight" if c.n_embd_per_layer > 0 => vec![ne, c.n_embd_per_layer],
+        "proj.weight" if c.n_embd_per_layer > 0 => vec![c.n_embd_per_layer, ne],
+        "post_norm.weight" if c.n_embd_per_layer > 0 => vec![ne],
+        // gemma4 / DiffusionGemma per-layer scalar output multiplier(s).
+        "layer_output_scale.weight" if c.gemma4 || c.diffusion_gemma => vec![1],
+        "enc_layer_output_scale.weight" if c.diffusion_gemma => vec![1],
+        // DeepSeek MLA's query LoRA, joint KV down-projection, head-major absorbed K/V banks,
+        // output projection, and (on V3.2) the five per-layer lightning-indexer tensors.
         "attn_q_a.weight" if mla => vec![ne, c.q_lora_rank],
         "attn_q_a_norm.weight" if mla => vec![c.q_lora_rank],
         "attn_q_b.weight" if mla => vec![c.q_lora_rank, c.n_head * mla_q_head_dim(c)],
         "attn_q.weight" if mla => vec![ne, c.n_head * mla_q_head_dim(c)],
         "attn_kv_a_mqa.weight" if mla => vec![ne, c.kv_lora_rank + c.qk_rope_dim],
         "attn_kv_a_norm.weight" if mla => vec![c.kv_lora_rank],
+        "attn_k_b.weight" if mla => vec![c.head_k_mla, c.kv_lora_rank, c.n_head],
+        "attn_v_b.weight" if mla => vec![c.kv_lora_rank, c.v_head_dim, c.n_head],
         "attn_output.weight" if mla => vec![c.n_head * c.v_head_dim, ne],
+        "indexer.k_norm.weight" | "indexer.k_norm.bias" if mla && c.deepseek32 => {
+            vec![c.indexer_head_size]
+        }
+        "indexer.proj.weight" if mla && c.deepseek32 => vec![ne, c.indexer_n_head],
+        "indexer.attn_k.weight" if mla && c.deepseek32 => vec![ne, c.indexer_head_size],
+        "indexer.attn_q_b.weight" if mla && c.deepseek32 => {
+            vec![c.q_lora_rank, c.indexer_n_head * c.indexer_head_size]
+        }
         _ if c.deepseek4 => return dsv4_weight_shape(c, l, role),
         _ => return None,
     };
     Some(shape)
 }
 
-/// The DeepSeek V4 mixer, compressor, indexer and hyper-connection tensors of layer `l`.
+/// The qwen35 / qwen35moe MTP head block (`blk.{n_layer}.*`): a full-attention layer plus the
+/// `nextn.*` bridge tensors (`qwen35.cpp` / `qwen35moe.cpp::load_block_mtp`).
+fn qwen35_mtp_weight_shape(c: &Config, role: &str) -> Option<Vec<usize>> {
+    let (ne, hd) = (c.n_embd, c.head_dim);
+    let (qrow, kvrow) = (c.n_head * hd, c.n_kv * hd);
+    let shape = match role {
+        "attn_norm.weight"
+        | "post_attention_norm.weight"
+        | "nextn.enorm.weight"
+        | "nextn.hnorm.weight"
+        | "nextn.shared_head_norm.weight" => vec![ne],
+        "attn_q.weight" => vec![ne, qrow * 2],
+        "attn_k.weight" | "attn_v.weight" => vec![ne, kvrow],
+        "attn_q_norm.weight" | "attn_k_norm.weight" => vec![hd],
+        "attn_output.weight" => vec![qrow, ne],
+        "nextn.eh_proj.weight" => vec![2 * ne, ne],
+        "nextn.embed_tokens.weight" | "nextn.shared_head_head.weight" => vec![ne, c.vocab],
+        "ffn_gate.weight" | "ffn_up.weight" if c.moe.is_none() => vec![ne, c.n_ff],
+        "ffn_down.weight" if c.moe.is_none() => vec![c.n_ff, ne],
+        "ffn_gate_inp.weight"
+        | "ffn_gate_exps.weight"
+        | "ffn_up_exps.weight"
+        | "ffn_down_exps.weight"
+            if c.moe.is_some() =>
+        {
+            let mc = c.moe?;
+            match role {
+                "ffn_gate_inp.weight" => vec![ne, mc.n_expert],
+                "ffn_down_exps.weight" => vec![mc.n_ff_exp, ne, mc.n_expert],
+                _ => vec![ne, mc.n_ff_exp, mc.n_expert],
+            }
+        }
+        "ffn_gate_inp_shexp.weight" if c.moe.is_some() => vec![ne],
+        "ffn_gate_shexp.weight" | "ffn_up_shexp.weight" if c.moe.is_some() => vec![ne, c.shexp_ff],
+        "ffn_down_shexp.weight" if c.moe.is_some() => vec![c.shexp_ff, ne],
+        _ => return None,
+    };
+    Some(shape)
+}
+
+/// The DeepSeek V4 mixer, compressor, indexer, hash-routing and hyper-connection tensors of layer
+/// `l`.
 fn dsv4_weight_shape(c: &Config, l: usize, role: &str) -> Option<Vec<usize>> {
     let (ne, hd, nh) = (c.n_embd, c.head_dim, c.n_head);
     let hc_mix = (2 + c.hc_mult) * c.hc_mult;
@@ -148,6 +253,9 @@ fn dsv4_weight_shape(c: &Config, l: usize, role: &str) -> Option<Vec<usize>> {
         }
         "indexer_compressor_ape.weight" if ratio == 4 => vec![coff * ixd, ratio],
         "indexer_compressor_norm.weight" if ratio == 4 => vec![ixd],
+        "ffn_gate_tid2eid.weight" if c.is_hash_moe_layer(l) && c.is_moe_layer(l) => {
+            vec![c.moe?.n_used, c.vocab]
+        }
         _ => return None,
     };
     Some(shape)
@@ -165,7 +273,7 @@ fn mla_q_head_dim(c: &Config) -> usize {
 /// it as `[rows, o_lora_rank, o_group_count]` from a file that may store either that or the 2-D
 /// `[rows, o_lora_rank * o_group_count]` (`TENSOR_ALLOW_RESHAPE`), and the two are the same bytes.
 /// The row width is still checked exactly, since that is what the grouped projection strides by.
-pub(super) fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()> {
+pub(crate) fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> AResult<()> {
     let Some(want) = expected_weight_shape(c, name) else {
         return Ok(());
     };
@@ -187,4 +295,287 @@ pub(super) fn check_weight_shape(c: &Config, name: &str, shape: &[usize]) -> ARe
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_weight_shape, expected_weight_shape};
+    use crate::{Config, MoeConfig};
+    use infr_core::graph::MoeGating;
+
+    fn moe(n_expert: usize, n_used: usize, n_ff_exp: usize) -> MoeConfig {
+        MoeConfig {
+            n_expert,
+            n_used,
+            n_ff_exp,
+            scale: 1.0,
+            gating: MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+        }
+    }
+
+    /// Verify `name` has rule `want`, accepts `want` and `[want..., 1]`, and refuses every
+    /// single-axis off-by-one growth as well as a transpose of distinct leading axes.
+    fn assert_checked(c: &Config, name: &str, want: &[usize]) {
+        assert_eq!(
+            expected_weight_shape(c, name).as_deref(),
+            Some(want),
+            "{name}: unexpected rule"
+        );
+        check_weight_shape(c, name, want)
+            .unwrap_or_else(|e| panic!("{name}: valid shape {want:?} refused: {e}"));
+        let mut with_unit = want.to_vec();
+        with_unit.push(1);
+        check_weight_shape(c, name, &with_unit)
+            .unwrap_or_else(|e| panic!("{name}: trailing unit dim {with_unit:?} refused: {e}"));
+        for axis in 0..want.len() {
+            let mut bad = want.to_vec();
+            bad[axis] += 1;
+            let err = check_weight_shape(c, name, &bad)
+                .expect_err(&format!("{name}: bad shape {bad:?} was accepted"))
+                .to_string();
+            assert!(
+                err.contains(&format!("weight {name} has shape"))
+                    && err.contains("metadata implies"),
+                "{name}: unexpected error: {err}"
+            );
+        }
+        if want.len() >= 2 && want[0] != want[1] {
+            let mut swapped = want.to_vec();
+            swapped.swap(0, 1);
+            let err = check_weight_shape(c, name, &swapped)
+                .expect_err(&format!("{name}: swapped shape {swapped:?} was accepted"))
+                .to_string();
+            assert!(
+                err.contains(&format!("weight {name} has shape")),
+                "{name}: unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn qwen35_deltanet_shapes_are_checked() {
+        let cfg = Config {
+            qwen35: true,
+            attn_out_gate: true,
+            n_layer: 2,
+            full_attn_interval: 2,
+            n_embd: 64,
+            n_ff: 128,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 16,
+            ssm_d_conv: 4,
+            ssm_d_state: 8,
+            ssm_d_inner: 48,
+            ssm_n_group: 2,
+            ssm_dt_rank: 6,
+            vocab: 32,
+            ..Config::default()
+        };
+        let cc = cfg.q35_conv_channels(); // 48 + 2 * 2 * 8 = 80
+        let head_v = cfg.q35_head_v_dim(); // 48 / 6 = 8
+        assert_eq!((cc, head_v), (80, 8));
+        // Layer 0 is DeltaNet; every DeltaNet tensor is checked.
+        assert_checked(&cfg, "blk.0.attn_qkv.weight", &[64, 80]);
+        assert_checked(&cfg, "blk.0.attn_gate.weight", &[64, 48]);
+        assert_checked(&cfg, "blk.0.ssm_conv1d.weight", &[4, 80]);
+        assert_checked(&cfg, "blk.0.ssm_alpha.weight", &[64, 6]);
+        assert_checked(&cfg, "blk.0.ssm_beta.weight", &[64, 6]);
+        assert_checked(&cfg, "blk.0.ssm_a", &[6]);
+        assert_checked(&cfg, "blk.0.ssm_dt.bias", &[6]);
+        assert_checked(&cfg, "blk.0.ssm_norm.weight", &[8]);
+        assert_checked(&cfg, "blk.0.ssm_out.weight", &[48, 64]);
+        // Layer 1 is full attention: DeltaNet-only names do not apply there.
+        assert_eq!(expected_weight_shape(&cfg, "blk.1.ssm_conv1d.weight"), None);
+        assert_eq!(expected_weight_shape(&cfg, "blk.1.attn_gate.weight"), None);
+        assert_checked(&cfg, "blk.1.attn_q.weight", &[64, 4 * 16 * 2]);
+    }
+
+    #[test]
+    fn dual_moe_and_diffusion_self_cond_shapes_are_checked() {
+        let cfg = Config {
+            gemma4: true,
+            diffusion_gemma: true,
+            n_layer: 2,
+            n_embd: 64,
+            n_ff: 96,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 16,
+            n_kv_swa: 2,
+            head_dim_swa: 16,
+            n_layer_kv_from_start: 2,
+            vocab: 128,
+            moe: Some(moe(16, 4, 32)),
+            ..Config::default()
+        };
+        assert_checked(&cfg, "self_cond_pre_norm.weight", &[64]);
+        assert_checked(&cfg, "self_cond_gate.weight", &[64, 96]);
+        assert_checked(&cfg, "self_cond_up.weight", &[64, 96]);
+        assert_checked(&cfg, "self_cond_down.weight", &[96, 64]);
+        assert_checked(&cfg, "blk.0.ffn_gate.weight", &[64, 96]);
+        assert_checked(&cfg, "blk.0.ffn_up.weight", &[64, 96]);
+        assert_checked(&cfg, "blk.0.ffn_down.weight", &[96, 64]);
+        assert_checked(&cfg, "blk.0.post_ffw_norm_1.weight", &[64]);
+        assert_checked(&cfg, "blk.0.pre_ffw_norm_2.weight", &[64]);
+        assert_checked(&cfg, "blk.0.post_ffw_norm_2.weight", &[64]);
+        assert_checked(&cfg, "blk.0.ffn_gate_inp.weight", &[64, 16]);
+        assert_checked(&cfg, "blk.0.ffn_gate_inp.scale", &[64]);
+        assert_checked(&cfg, "blk.0.ffn_gate_up_exps.weight", &[64, 64, 16]);
+        assert_checked(&cfg, "blk.0.ffn_down_exps.weight", &[32, 64, 16]);
+        assert_checked(&cfg, "blk.0.ffn_down_exps.scale", &[16]);
+        assert_checked(&cfg, "blk.0.layer_output_scale.weight", &[1]);
+        assert_checked(&cfg, "blk.0.enc_layer_output_scale.weight", &[1]);
+    }
+
+    #[test]
+    fn gemma4_per_layer_embd_and_shared_kv_shapes_are_checked() {
+        let cfg = Config {
+            gemma4: true,
+            n_layer: 4,
+            n_layer_kv_from_start: 2,
+            swa_pattern: 2,
+            n_embd: 64,
+            n_embd_per_layer: 16,
+            n_ff: 128,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 32,
+            n_kv_swa: 4,
+            head_dim_swa: 16,
+            vocab: 40,
+            ..Config::default()
+        };
+        assert_checked(&cfg, "per_layer_token_embd.weight", &[16 * 4, 40]);
+        assert_checked(&cfg, "per_layer_model_proj.weight", &[64, 16 * 4]);
+        assert_checked(&cfg, "per_layer_proj_norm.weight", &[16]);
+        assert_checked(&cfg, "blk.0.inp_gate.weight", &[64, 16]);
+        assert_checked(&cfg, "blk.0.proj.weight", &[16, 64]);
+        assert_checked(&cfg, "blk.0.post_norm.weight", &[64]);
+        assert_checked(&cfg, "blk.0.layer_output_scale.weight", &[1]);
+        // Layer 2 (SWA) and layer 3 (full) share KV; if the file ships `attn_k`/`attn_v`, their
+        // shapes are still checked against that layer's SWA/full KV geometry.
+        assert!(!cfg.has_own_kv(2) && !cfg.has_own_kv(3));
+        assert_checked(&cfg, "blk.2.attn_k.weight", &[64, 4 * 16]);
+        assert_checked(&cfg, "blk.2.attn_v.weight", &[64, 4 * 16]);
+        assert_checked(&cfg, "blk.3.attn_k.weight", &[64, 2 * 32]);
+        assert_checked(&cfg, "blk.3.attn_v.weight", &[64, 2 * 32]);
+        // Non-diffusion gemma4 has no `enc_layer_output_scale` or `self_cond_*`.
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.0.enc_layer_output_scale.weight"),
+            None
+        );
+        assert_eq!(expected_weight_shape(&cfg, "self_cond_gate.weight"), None);
+    }
+
+    #[test]
+    fn mla_absorbed_and_deepseek32_indexer_shapes_are_checked() {
+        let mut cfg = Config {
+            deepseek2: true,
+            deepseek32: true,
+            n_layer: 2,
+            n_embd: 64,
+            n_head: 4,
+            q_lora_rank: 24,
+            kv_lora_rank: 32,
+            head_k_mla: 16,
+            qk_rope_dim: 8,
+            v_head_dim: 20,
+            indexer_n_head: 6,
+            indexer_head_size: 12,
+            vocab: 32,
+            ..Config::default()
+        };
+        assert_checked(&cfg, "blk.0.attn_k_b.weight", &[16, 32, 4]);
+        assert_checked(&cfg, "blk.0.attn_v_b.weight", &[32, 20, 4]);
+        assert_checked(&cfg, "blk.0.indexer.k_norm.weight", &[12]);
+        assert_checked(&cfg, "blk.0.indexer.k_norm.bias", &[12]);
+        assert_checked(&cfg, "blk.0.indexer.proj.weight", &[64, 6]);
+        assert_checked(&cfg, "blk.0.indexer.attn_k.weight", &[64, 12]);
+        assert_checked(&cfg, "blk.0.indexer.attn_q_b.weight", &[24, 6 * 12]);
+
+        // Plain deepseek2 keeps MLA `attn_k_b`/`attn_v_b`, without V3.2 indexer rules.
+        cfg.deepseek32 = false;
+        assert_checked(&cfg, "blk.0.attn_k_b.weight", &[16, 32, 4]);
+        assert_checked(&cfg, "blk.0.attn_v_b.weight", &[32, 20, 4]);
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.0.indexer.proj.weight"),
+            None
+        );
+    }
+
+    #[test]
+    fn deepseek4_tid2eid_shape_is_checked() {
+        let cfg = Config {
+            deepseek4: true,
+            n_layer: 2,
+            hash_layer_count: 1,
+            n_embd: 64,
+            n_head: 4,
+            head_dim: 16,
+            vocab: 40,
+            moe: Some(moe(8, 3, 32)),
+            ..Config::default()
+        };
+        assert_checked(&cfg, "blk.0.ffn_gate_tid2eid.weight", &[3, 40]);
+        assert_eq!(
+            expected_weight_shape(&cfg, "blk.1.ffn_gate_tid2eid.weight"),
+            None
+        );
+    }
+
+    #[test]
+    fn qwen35_mtp_head_shapes_are_checked() {
+        let mut cfg = Config {
+            qwen35: true,
+            attn_out_gate: true,
+            n_layer: 2,
+            n_layer_nextn: 1,
+            full_attn_interval: 4,
+            n_embd: 64,
+            n_ff: 128,
+            n_head: 4,
+            n_kv: 2,
+            head_dim: 16,
+            vocab: 40,
+            ..Config::default()
+        };
+        // MTP head sits at `blk.{n_layer}` = `blk.2`.
+        assert_checked(&cfg, "blk.2.attn_norm.weight", &[64]);
+        assert_checked(&cfg, "blk.2.attn_q.weight", &[64, 4 * 16 * 2]);
+        assert_checked(&cfg, "blk.2.attn_k.weight", &[64, 2 * 16]);
+        assert_checked(&cfg, "blk.2.attn_v.weight", &[64, 2 * 16]);
+        assert_checked(&cfg, "blk.2.attn_q_norm.weight", &[16]);
+        assert_checked(&cfg, "blk.2.attn_k_norm.weight", &[16]);
+        assert_checked(&cfg, "blk.2.attn_output.weight", &[4 * 16, 64]);
+        assert_checked(&cfg, "blk.2.post_attention_norm.weight", &[64]);
+        assert_checked(&cfg, "blk.2.ffn_gate.weight", &[64, 128]);
+        assert_checked(&cfg, "blk.2.ffn_up.weight", &[64, 128]);
+        assert_checked(&cfg, "blk.2.ffn_down.weight", &[128, 64]);
+        assert_checked(&cfg, "blk.2.nextn.eh_proj.weight", &[128, 64]);
+        assert_checked(&cfg, "blk.2.nextn.enorm.weight", &[64]);
+        assert_checked(&cfg, "blk.2.nextn.hnorm.weight", &[64]);
+        assert_checked(&cfg, "blk.2.nextn.embed_tokens.weight", &[64, 40]);
+        assert_checked(&cfg, "blk.2.nextn.shared_head_head.weight", &[64, 40]);
+        assert_checked(&cfg, "blk.2.nextn.shared_head_norm.weight", &[64]);
+        // Past the MTP block: unchecked.
+        assert_eq!(expected_weight_shape(&cfg, "blk.3.attn_norm.weight"), None);
+
+        // qwen35moe MTP head uses MoE FFN instead of dense FFN.
+        cfg.moe = Some(moe(8, 2, 32));
+        cfg.shexp_ff = 48;
+        assert_eq!(expected_weight_shape(&cfg, "blk.2.ffn_gate.weight"), None);
+        assert_checked(&cfg, "blk.2.ffn_gate_inp.weight", &[64, 8]);
+        assert_checked(&cfg, "blk.2.ffn_gate_exps.weight", &[64, 32, 8]);
+        assert_checked(&cfg, "blk.2.ffn_up_exps.weight", &[64, 32, 8]);
+        assert_checked(&cfg, "blk.2.ffn_down_exps.weight", &[32, 64, 8]);
+        assert_checked(&cfg, "blk.2.ffn_gate_inp_shexp.weight", &[64]);
+        assert_checked(&cfg, "blk.2.ffn_gate_shexp.weight", &[64, 48]);
+        assert_checked(&cfg, "blk.2.ffn_up_shexp.weight", &[64, 48]);
+        assert_checked(&cfg, "blk.2.ffn_down_shexp.weight", &[48, 64]);
+    }
 }

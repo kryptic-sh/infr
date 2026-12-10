@@ -184,11 +184,17 @@ These are the concrete build items, not vague gaps:
   `verify_dense_cpu`/`verify_dense_vulkan`. They never touch the autoregressive
   decode loop, sampling, the tokenizer (the prompt is raw `u32` ids), or chat
   templating. `cpu_backend.rs`'s `cpu_gen` exercises all four.
-- **Shape validation.** Backlog **B52** already records that the loader
-  validates tensor _names_, not _shapes_ — so every "the loader consumes every
-  tensor" test proves only that each name was requested. A generalized harness
-  inherits that blindness unless B52's shared expected-dims check lands first.
-  **Read B52 before extending the harness.**
+- **Shape validation.** `crates/infr-llama/src/seam/wshape.rs` validates every
+  loaded weight tensor's dims against `Config` (ignoring trailing size-1 dims as
+  GGML does; leading size-1 dims are not ignored because no GGUF writer is known
+  to emit one), covering standard attention, shipped KV-sharing
+  `attn_k`/`attn_v`, qwen35 DeltaNet, LFM shortconv, dual-FFN MoE and branch
+  norms, Gemma 4 E2B/E4B per-layer embeddings and per-layer output scales,
+  DiffusionGemma self-conditioning MLP, DeepSeek MLA `attn_k_b`/`attn_v_b`, V3.2
+  lightning indexer, DeepSeek V4 (`ffn_gate_tid2eid` included), host-only
+  `token_embd`, and the qwen35 MTP head (`load_mtp_head`). New architectures
+  must add matching rules in `wshape.rs` so "consumes every tensor" verifies
+  both names and shapes.
 
 ## Design rules
 

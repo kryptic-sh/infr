@@ -1538,7 +1538,7 @@ impl SeamModel {
     /// table on: the GPU/Metal dense runners never read it, so handing them the handle (rather
     /// than a materialized slice) keeps the ~4s / ~3.1 GiB dequant off the GPU load path.
     pub(crate) fn embd(&self) -> crate::seam::TokenEmbd<'_> {
-        crate::seam::TokenEmbd::new(&self.token_embd, &self.gguf)
+        crate::seam::TokenEmbd::new(&self.token_embd, &self.gguf, &self.cfg)
     }
 
     /// Tokenize raw text with the model's own tokenizer (no chat template) — for callers that

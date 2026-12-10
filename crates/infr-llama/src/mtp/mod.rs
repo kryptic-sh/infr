@@ -144,15 +144,13 @@ fn find<'a>(g: &'a Gguf, name: &str) -> Option<&'a TensorInfo> {
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn require(g: &Gguf, name: &str, want: &[usize]) -> Result<MtpTensor> {
+fn require(g: &Gguf, cfg: &crate::Config, name: &str) -> Result<MtpTensor> {
     let t = find(g, name).ok_or_else(|| anyhow!("MTP head: missing tensor {name}"))?;
-    if t.shape != want {
-        bail!(
-            "MTP head: {name} has shape {:?}, expected {:?}",
-            t.shape,
-            want
-        );
-    }
+    debug_assert!(
+        crate::seam::wshape::expected_weight_shape(cfg, name).is_some(),
+        "MTP tensor {name} has no wshape rule"
+    );
+    crate::seam::wshape::check_weight_shape(cfg, name, &t.shape)?;
     Ok(t.clone())
 }
 
@@ -160,21 +158,23 @@ fn require(g: &Gguf, name: &str, want: &[usize]) -> Result<MtpTensor> {
 /// fallback tensors (`nextn.embed_tokens`/`shared_head_head`/`shared_head_norm`). A PRESENT tensor
 /// with the wrong shape is still an error (a real corruption, not an intentional omission).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn optional(g: &Gguf, name: &str, want: &[usize]) -> Result<Option<MtpTensor>> {
+fn optional(g: &Gguf, cfg: &crate::Config, name: &str) -> Result<Option<MtpTensor>> {
     match find(g, name) {
-        Some(t) if t.shape == want => Ok(Some(t.clone())),
-        Some(t) => bail!(
-            "MTP head: {name} has shape {:?}, expected {:?}",
-            t.shape,
-            want
-        ),
+        Some(t) => {
+            debug_assert!(
+                crate::seam::wshape::expected_weight_shape(cfg, name).is_some(),
+                "MTP tensor {name} has no wshape rule"
+            );
+            crate::seam::wshape::check_weight_shape(cfg, name, &t.shape)?;
+            Ok(Some(t.clone()))
+        }
         None => Ok(None),
     }
 }
 
 /// Locate + shape-check the qwen35 MTP head's tensors (see the module doc). Requires
 /// `cfg.n_layer_nextn == 1` (the only supported case — `Config::from_gguf` already rejects
-/// anything else) and `cfg.qwen35`.
+/// anything else) and dense `cfg.qwen35`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
     if !cfg.qwen35 || cfg.n_layer_nextn != 1 {
@@ -185,6 +185,9 @@ pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
             cfg.n_layer_nextn,
         );
     }
+    if cfg.moe.is_some() {
+        bail!("load_mtp_head: MoE qwen35 MTP head is not supported");
+    }
     // A Bonsai 2 file's latent embedding and folded weights reach the head through a transform
     // this head's graph does not apply.
     if cfg.hadamard.is_some() {
@@ -192,32 +195,25 @@ pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
     }
     let il = cfg.n_layer; // the MTP head sits immediately after the trunk (see Config::n_layer_nextn)
     let p = |s: &str| format!("blk.{il}.{s}");
-    let ne = cfg.n_embd;
-    let qdim = cfg.head_dim * cfg.n_head * 2; // interleaved q+gate, see Config::attn_out_gate
-    let kv_dim = cfg.n_kv * cfg.head_dim;
     Ok(MtpHeadWeights {
         il,
-        attn_norm: require(g, &p("attn_norm.weight"), &[ne])?,
-        attn_q: require(g, &p("attn_q.weight"), &[ne, qdim])?,
-        attn_k: require(g, &p("attn_k.weight"), &[ne, kv_dim])?,
-        attn_v: require(g, &p("attn_v.weight"), &[ne, kv_dim])?,
-        attn_q_norm: require(g, &p("attn_q_norm.weight"), &[cfg.head_dim])?,
-        attn_k_norm: require(g, &p("attn_k_norm.weight"), &[cfg.head_dim])?,
-        attn_output: require(
-            g,
-            &p("attn_output.weight"),
-            &[cfg.head_dim * cfg.n_head, ne],
-        )?,
-        post_attention_norm: require(g, &p("post_attention_norm.weight"), &[ne])?,
-        ffn_gate: require(g, &p("ffn_gate.weight"), &[ne, cfg.n_ff])?,
-        ffn_up: require(g, &p("ffn_up.weight"), &[ne, cfg.n_ff])?,
-        ffn_down: require(g, &p("ffn_down.weight"), &[cfg.n_ff, ne])?,
-        eh_proj: require(g, &p("nextn.eh_proj.weight"), &[2 * ne, ne])?,
-        enorm: require(g, &p("nextn.enorm.weight"), &[ne])?,
-        hnorm: require(g, &p("nextn.hnorm.weight"), &[ne])?,
-        embed_tokens: optional(g, &p("nextn.embed_tokens.weight"), &[ne, cfg.vocab])?,
-        shared_head_head: optional(g, &p("nextn.shared_head_head.weight"), &[ne, cfg.vocab])?,
-        shared_head_norm: optional(g, &p("nextn.shared_head_norm.weight"), &[ne])?,
+        attn_norm: require(g, cfg, &p("attn_norm.weight"))?,
+        attn_q: require(g, cfg, &p("attn_q.weight"))?,
+        attn_k: require(g, cfg, &p("attn_k.weight"))?,
+        attn_v: require(g, cfg, &p("attn_v.weight"))?,
+        attn_q_norm: require(g, cfg, &p("attn_q_norm.weight"))?,
+        attn_k_norm: require(g, cfg, &p("attn_k_norm.weight"))?,
+        attn_output: require(g, cfg, &p("attn_output.weight"))?,
+        post_attention_norm: require(g, cfg, &p("post_attention_norm.weight"))?,
+        ffn_gate: require(g, cfg, &p("ffn_gate.weight"))?,
+        ffn_up: require(g, cfg, &p("ffn_up.weight"))?,
+        ffn_down: require(g, cfg, &p("ffn_down.weight"))?,
+        eh_proj: require(g, cfg, &p("nextn.eh_proj.weight"))?,
+        enorm: require(g, cfg, &p("nextn.enorm.weight"))?,
+        hnorm: require(g, cfg, &p("nextn.hnorm.weight"))?,
+        embed_tokens: optional(g, cfg, &p("nextn.embed_tokens.weight"))?,
+        shared_head_head: optional(g, cfg, &p("nextn.shared_head_head.weight"))?,
+        shared_head_norm: optional(g, cfg, &p("nextn.shared_head_norm.weight"))?,
     })
 }
 
@@ -238,8 +234,8 @@ type WBufs = (Vec<Box<dyn Buffer>>, Vec<(DType, usize)>);
 /// Resolve a fallback tensor from the MAIN model (the reference's `layer.nextn.X ? layer.nextn.X :
 /// model.Y` — `qwen35.cpp`'s `graph_mtp`) when the head's own `nextn.*` tensor is absent.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn main_output_norm(g: &Gguf, ne: usize) -> Result<MtpTensor> {
-    require(g, "output_norm.weight", &[ne])
+fn main_output_norm(g: &Gguf, cfg: &crate::Config) -> Result<MtpTensor> {
+    require(g, cfg, "output_norm.weight")
 }
 
 /// The tied/untied lm_head fallback (`qwen35.cpp`'s `graph_mtp`: `layer.nextn.shared_head_head
@@ -247,11 +243,11 @@ fn main_output_norm(g: &Gguf, ne: usize) -> Result<MtpTensor> {
 /// model.output`), mirroring `seam`'s own tied-weight rule (`wload(&["output.weight"])`
 /// vs the `token_embd.weight` fallback right above it in that file).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn main_lm_head(g: &Gguf, ne: usize, vocab: usize) -> Result<MtpTensor> {
+fn main_lm_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpTensor> {
     if find(g, "output.weight").is_some() {
-        require(g, "output.weight", &[ne, vocab])
+        require(g, cfg, "output.weight")
     } else {
-        require(g, "token_embd.weight", &[ne, vocab])
+        require(g, cfg, "token_embd.weight")
     }
 }
 
@@ -259,8 +255,8 @@ fn main_lm_head(g: &Gguf, ne: usize, vocab: usize) -> Result<MtpTensor> {
 /// model.tok_embd`) for [`build_embed_chain_buf`]'s device-side table upload, when the head has no
 /// own `nextn.embed_tokens` — mirrors [`main_lm_head`]'s fallback shape.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn main_token_embd(g: &Gguf, ne: usize, vocab: usize) -> Result<MtpTensor> {
-    require(g, "token_embd.weight", &[ne, vocab])
+fn main_token_embd(g: &Gguf, cfg: &crate::Config) -> Result<MtpTensor> {
+    require(g, cfg, "token_embd.weight")
 }
 
 /// Resolve the head's OWN embedding table (`nextn.embed_tokens`, dequantized) when the GGUF ships
@@ -325,11 +321,11 @@ fn upload_mtp_head_bufs(
     push(&head.hnorm)?;
     match &head.shared_head_norm {
         Some(t) => push(t)?,
-        None => push(&main_output_norm(g, cfg.n_embd)?)?,
+        None => push(&main_output_norm(g, cfg)?)?,
     }
     match &head.shared_head_head {
         Some(t) => push(t)?,
-        None => push(&main_lm_head(g, cfg.n_embd, cfg.vocab)?)?,
+        None => push(&main_lm_head(g, cfg)?)?,
     }
     Ok((bufs, specs))
 }
@@ -360,7 +356,7 @@ fn build_embed_chain_buf(
 ) -> Result<(Option<Box<dyn Buffer>>, DType)> {
     let t = match &head.embed_tokens {
         Some(t) => t.clone(),
-        None => main_token_embd(g, cfg.n_embd, cfg.vocab)?,
+        None => main_token_embd(g, cfg)?,
     };
     let caps = be.capabilities();
     // The fused chain feeds each step's device-produced argmax id (`Op::ArgmaxProb`) straight into
@@ -3213,6 +3209,69 @@ mod tests {
         assert_eq!(
             aborted_out, "",
             "an aborted request must not flush its held incomplete UTF-8 tail"
+        );
+    }
+
+    /// `load_mtp_head` routes every required and optional MTP tensor through `wshape::check_weight_shape`:
+    /// trailing unit dims are accepted (as in GGML), while any off-by-one required or optional
+    /// tensor is refused naming the tensor and both shapes.
+    #[test]
+    fn load_mtp_head_validates_required_and_optional_shapes() {
+        let ne = 32usize;
+
+        // Optional `nextn.shared_head_norm.weight` with a trailing size-1 dim loads cleanly.
+        let mut with_unit = tiny_qwen35_mtp_model(false);
+        with_unit.tensors.push(TensorSpec::new(
+            "blk.1.nextn.shared_head_norm.weight",
+            vec![ne, 1],
+            Fill::Exact(vec![1.0; ne]),
+        ));
+        let tmp = TempGguf::write("mtp-shape-unit", &with_unit);
+        let g = infr_gguf::Gguf::open(tmp.path()).expect("open GGUF");
+        let cfg = crate::Config::from_gguf(&g).expect("parse config");
+        let head = load_mtp_head(&g, &cfg).expect("trailing unit dim must load");
+        assert!(head.shared_head_norm.is_some());
+
+        // A mis-shaped required tensor is refused by name.
+        let mut bad_req = tiny_qwen35_mtp_model(false);
+        let eh = bad_req
+            .tensors
+            .iter_mut()
+            .find(|t| t.name == "blk.1.nextn.eh_proj.weight")
+            .expect("eh_proj");
+        eh.shape[0] += 1;
+        eh.fill = Fill::Exact(vec![0.0; eh.shape.iter().product()]);
+        let tmp = TempGguf::write("mtp-shape-bad-req", &bad_req);
+        let g = infr_gguf::Gguf::open(tmp.path()).expect("open GGUF");
+        let cfg = crate::Config::from_gguf(&g).expect("parse config");
+        let err = load_mtp_head(&g, &cfg)
+            .err()
+            .expect("mis-shaped required MTP tensor must be refused")
+            .to_string();
+        assert!(
+            err.contains("weight blk.1.nextn.eh_proj.weight has shape")
+                && err.contains("metadata implies"),
+            "{err}"
+        );
+
+        // A mis-shaped optional tensor is refused by name too.
+        let mut bad_opt = tiny_qwen35_mtp_model(false);
+        bad_opt.tensors.push(TensorSpec::new(
+            "blk.1.nextn.shared_head_norm.weight",
+            vec![ne + 1],
+            Fill::Exact(vec![1.0; ne + 1]),
+        ));
+        let tmp = TempGguf::write("mtp-shape-bad-opt", &bad_opt);
+        let g = infr_gguf::Gguf::open(tmp.path()).expect("open GGUF");
+        let cfg = crate::Config::from_gguf(&g).expect("parse config");
+        let err = load_mtp_head(&g, &cfg)
+            .err()
+            .expect("mis-shaped optional MTP tensor must be refused")
+            .to_string();
+        assert!(
+            err.contains("weight blk.1.nextn.shared_head_norm.weight has shape")
+                && err.contains("metadata implies"),
+            "{err}"
         );
     }
 }

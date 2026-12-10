@@ -1352,7 +1352,7 @@ mod tests {
             &g,
             &cfg,
             &ec,
-            crate::seam::TokenEmbd::new(&embd, &g),
+            crate::seam::TokenEmbd::new(&embd, &g, &cfg),
             None,
             &[1, 2, 3, 4],
             1,

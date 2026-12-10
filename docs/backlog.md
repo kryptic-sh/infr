@@ -8787,33 +8787,6 @@ unbiased probs, and mask all but the top `n_expert_groups_used` groups scored by
 their top-2 sum. `moe_topk.comp` is the working reference. Note there is no
 Apple hardware on the dev box, so this can only be verified on the macOS CI job.
 
-### B52 — weight shapes: which tensors the loader still does not check (2026-11-12)
-
-`seam/wshape.rs` derives each weight's expected dims from `Config` and `wload`
-refuses a mismatch by name with both shapes (trailing size-1 dims ignored, as in
-llama.cpp). DeepSeek V4's mixer, compressor, indexer and hyper-connection
-tensors are checked too (`dsv4_weight_shape`, transcribed from
-`deepseek4.cpp::load_arch_tensors`; `attn_output_a` is compared with its dims
-past the first folded, so llama.cpp's 3-D form loads), and a V4 file whose
-tensors follow a different `attention.key_length_swa` is refused by name.
-`synthetic_deepseek2.rs` grows each V4 tensor by one row and expects that
-refusal. Not checked, because the expected shape could not be derived with
-confidence or the loader does not go through `wload`:
-
-- MLA `attn_k_b` / `attn_v_b` (the `Op::Mla` kernels read them in their own
-  head-major layout), and the V3.2 lightning indexer.
-- qwen35 DeltaNet tensors, the dual-FFN router / banks / extra norms, E2B
-  per-layer embedding tensors, DiffusionGemma's self-conditioning MLP.
-- A KV-sharing layer's `attn_k` / `attn_v` (loaded when the file ships them,
-  never read).
-- `token_embd` when only the host embedding path reads it (CPU backend, untied
-  `output.weight`): that path does not call `check_weight_shape`, so a wrong
-  `ne0` is read at the wrong stride. Applies to every arch, not only V4.
-- The MTP head, whose loader does not go through `wload`.
-- V4's `ffn_gate_tid2eid` is checked, but by `generate_dense_backend`'s own
-  vocabulary check rather than by `wshape.rs`.
-- A LEADING size-1 dim is not ignored; no GGUF writer is known to emit one.
-
 ### B-G4-SHARED-KV — what the optional shared-layer K/V slice did NOT verify (2026-11-25)
 
 `session_stable` now loads a gemma4 KV-sharing layer's `attn_k` / `attn_k_norm`
@@ -10511,10 +10484,11 @@ is now at `b10688-1-g57291f2` (`57291f2644af8c9df0dd8d44395881c5bdcf0ecd`), 331
 commits past `030ebb5`. Those commits were NOT re-diffed against
 `docs/models/deepseek.md`; re-read at `57291f2` (read, not diffed) were only
 `deepseek4.cpp`'s `load_arch_tensors` shapes — which still size V4 tensors with
-`n_embd_head_k()`, layer 0's and so the sliding-window head width (see B52) —
-and the hyper-connection stream seed in its graph prologue (`ggml_repeat_4d` of
-the token embedding across the `hc_mult` streams, which is what infr does).
-Everything below is the record of the earlier pull.
+`n_embd_head_k()`, layer 0's and so the sliding-window head width (see
+`wshape::expected_weight_shape`) — and the hyper-connection stream seed in its
+graph prologue (`ggml_repeat_4d` of the token embedding across the `hc_mult`
+streams, which is what infr does). Everything below is the record of the earlier
+pull.
 
 `~/Projects/mxaddict/llama.cpp` was pulled from `b10218-1-gc629da5`
 (`c629da565c80b0b17fac6262acdca4d772e745d8`) to `b10356-2-g030ebb5`
@@ -17818,8 +17792,17 @@ The order the plan set:
    explicitly for non-GGUF `Exl3`, `KV_ONLY_QUANTS` (`Turbo2`..`4`), and scalar
    dtypes (`F32`/`F16`/`Bf16`/`I32`/`U32`), pinned by a round-trip test through
    `TempGguf::write` -> `Gguf::open` -> `dequant_oracle`. Still unbuilt below:
-2. **Land B52's shape validation first**, so "consumes every tensor" means what
-   it says.
+2. **Done (2026-12-10): Land B52's shape validation first.**
+   `crates/infr-llama/src/seam/wshape.rs` now covers the remaining model
+   families (qwen35 DeltaNet, dual-FFN MoE and extra norms, Gemma 4 E2B/E4B
+   per-layer embeddings and per-layer output scales, DiffusionGemma
+   self-conditioning MLP, DeepSeek MLA `attn_k_b`/`attn_v_b` and V3.2 lightning
+   indexer, DeepSeek V4 `ffn_gate_tid2eid`, shipped KV-sharing
+   `attn_k`/`attn_v`, and the qwen35/qwen35moe MTP head at `blk.{n_layer}`),
+   `mtp::load_mtp_head` routes required, optional, and fallback tensors through
+   `wshape::check_weight_shape`, and the host-only `token_embd.weight` path (CPU
+   backend with untied `output.weight`) validates `token_embd.weight` in both
+   `generate_dense_backend` cold init and `TokenEmbd::get`. Still unbuilt below:
 3. **Decide the decode path:** extend the harness to the decode loop, sampling,
    tokenizer and chat template, or state that synthetic fixtures cover load and
    prefill only. Decide before building fixtures.

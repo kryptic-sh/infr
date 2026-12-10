@@ -2191,19 +2191,13 @@ fn synthetic_deepseek4_load_consumes_every_tensor() {
 /// **Every V4 tensor is held to the shape its metadata implies.** The sweep above shows each tensor
 /// is asked for; this one shows each is MEASURED: one dim of one tensor grown by one, everything
 /// else intact, must be refused at load naming that tensor — not read out of bounds, or silently
-/// mis-strided, by the first forward pass.
-///
-/// Two exceptions. `ffn_gate_tid2eid` is checked, by the hash gather's own vocabulary check and
-/// with its own message (`synthetic_deepseek4_refuses_a_mis_shaped_routing_table`).
-/// `token_embd` is not: with an untied `output.weight` on the CPU backend only the host embedding
-/// path reads it, and that path does not go through the loader's shape check.
+/// mis-strided, by the first forward pass. Covers `ffn_gate_tid2eid` and `token_embd` too.
 #[test]
 fn synthetic_deepseek4_refuses_every_mis_shaped_tensor() {
     let names: Vec<String> = deepseek4_model()
         .tensors
         .iter()
         .map(|t| t.name.clone())
-        .filter(|n| !n.ends_with("ffn_gate_tid2eid.weight") && n != "token_embd.weight")
         .collect();
     assert!(
         names.len() > 100,
@@ -2744,16 +2738,16 @@ fn gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan() {
     }
 }
 
-/// **A `ffn_gate_tid2eid` that is not one row per vocabulary entry is refused.** The gather indexes
+/// **A `ffn_gate_tid2eid` that is not `[n_expert_used, vocab]` is refused.** The gather indexes
 /// the table by TOKEN ID with no clamp, exactly as `Op::EmbedGather` indexes `token_embd`, so a
-/// short table would read the wrong row — or past the end of the tensor.
+/// short or transposed table would read the wrong row — or past the end of the tensor.
 #[test]
 fn synthetic_deepseek4_refuses_a_mis_shaped_routing_table() {
     let mut d = dsv4_hash_dims();
     // Ratio 0 everywhere, so the compressed-tier refusal cannot be what fires.
     d.compress_ratios = vec![0; d.n_layer()];
     let mut m = dsv4_model(&d);
-    // Halve the row count: still a valid i32 tensor, still loads, still `n_used`-wide rows.
+    // Halve the row count: still a valid i32 tensor, still `n_used`-wide rows.
     for t in m.tensors.iter_mut() {
         if t.name.ends_with("ffn_gate_tid2eid.weight") {
             t.shape = vec![d.n_used, d.vocab / 2];
@@ -2763,9 +2757,8 @@ fn synthetic_deepseek4_refuses_a_mis_shaped_routing_table() {
     let err = dsv4_err("ds4-short-tid2eid", &m);
     println!("deepseek4 short routing table: {err}");
     assert!(
-        err.contains("ffn_gate_tid2eid.weight` holds")
-            && err.contains("expert_used_count*vocab")
-            && err.contains("TOKEN ID"),
+        err.contains("weight blk.0.ffn_gate_tid2eid.weight has shape")
+            && err.contains(&format!("metadata implies [{}, {}]", d.n_used, d.vocab)),
         "a short routing table must be refused naming the shape it needs, got: {err}"
     );
 }

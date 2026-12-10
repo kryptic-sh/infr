@@ -228,7 +228,9 @@ the one-way ratchet) should be settled first or alongside.
   by `3ed48167` (`/health` answers 503 once a hosted backend is poisoned); D7
   `B-DISPATCH-BASE-TWIN-PANIC`; D8 `B-WATCHDOG-CEILING-NO-MARGIN`; D9
   `B-SUBMIT-CAP-RATCHET-ONE-WAY`; D10 `B-INDIRECT-STALE-WORK-TAG`; D11
-  `B-METAL-CMDBUF-ERROR-UNCHECKED`; D12 `B-MANIFEST-DEFAULTS-STALE`.
+  `B-METAL-CMDBUF-ERROR-UNCHECKED`; D12 closed as a false alarm (the `sample`
+  column, 4th field after `=>`, in `manifest.rs` is `KnobKey::sample` for
+  env-parser tests, not a default value).
 - D3 and D4 build on B226, which already records the untagged kernels and the
   lower-only design; their entries add only the cap-0 consequence and a proposed
   test. D6 is already B222 (`what the bounded GPU waits did not verify`); its

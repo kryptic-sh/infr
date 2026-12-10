@@ -1124,7 +1124,7 @@ impl Config {
         // "why is my server printing timings" is unanswerable from the command line.
         if let Some(path) = &file_path {
             if let Some(line) = announce_file_diagnostics(&file_layer, path) {
-                eprintln!("{line}");
+                tracing::info!("{line}");
             }
         }
         Ok(cfg)

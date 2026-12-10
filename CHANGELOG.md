@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed `infr_core::tier::EnvRows`.** The row-count knob clamp table had no
+  remaining callers after the Vulkan knobs it served moved to tuning parameters
+  (whose parameter ranges carry the clamp), and is removed with no alias.
 - **`infr_vulkan::VramInfo` gains a public field
   `configured_limit: Option<u64>`** (alongside
   `VramInfo::device_total(&self) -> u64`) and **`infr_server::DeviceMemory`
@@ -581,6 +584,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr-llama`'s build script no longer triggers unconditional rebuilds.**
+  `hash_workspace_sources` used to emit `cargo:rerun-if-changed=` for
+  `<crate>/build.rs` of every reference crate even when that crate had no
+  `build.rs`, which Cargo treats as always dirty. It now watches each crate
+  directory and emits `cargo:rerun-if-changed=` only for existing `build.rs`
+  files, so unchanged `cargo` runs stay fresh while adding or removing a
+  `build.rs` still invalidates the fingerprint.
+- **`no_bare_print` no longer truncates files at the first `#[cfg(test)]`
+  attribute, and ten newly uncovered production `eprintln!` sites now route
+  through `tracing`.** `crates/infr-core/tests/no_bare_print.rs` now skips
+  individual `#[cfg(test)]` / `#[cfg(all(..., test, ...))]` items and
+  out-of-line test module files instead of ignoring everything below an early
+  `#[cfg(test)] mod …;` declaration; the diagnostics uncovered in
+  `infr_core::config::Config::load` (`announce_file_diagnostics`),
+  `infr_metal::exec` (`prof.metal_debug`), and `infr_vulkan::Recorder`
+  (`debug.wide_dispatch`, `debug.bda_chunk`, `prof.stages`, and `prof_ops`
+  warnings) now emit via `tracing::info!` / `tracing::warn!`.
 - **MTP (`cpu`, `vulkan`, `metal`) and Metal speculative decoding now honour
   `RequestCtx` cancellation.** `generate_mtp_spec_*` and
   `SeamModel::generate_metal_spec` poll `abort_requested(req)` before

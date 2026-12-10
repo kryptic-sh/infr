@@ -17,9 +17,10 @@ pub(crate) fn write_field(h: &mut Sha256, tag: &str, bytes: &[u8]) {
 
 /// Hash the workspace manifest and lockfile under `root`, plus `Cargo.toml`, optional `build.rs`,
 /// and every file or directory symlink under `src/` for each crate in `reference_crates` under
-/// `crates`. `on_path` is called for each watched path (which `build.rs` uses for
-/// `cargo:rerun-if-changed=`). Returns `None` if a required file or source tree is missing or
-/// empty.
+/// `crates`. `on_path` is called for each existing watched path — including each crate directory
+/// so adding or removing an optional `build.rs` triggers a rerun without emitting a missing
+/// `cargo:rerun-if-changed=` path (which Cargo treats as unconditionally dirty). Returns `None` if
+/// a required file or source tree is missing or empty.
 pub(crate) fn hash_workspace_sources(
     h: &mut Sha256,
     root: &Path,
@@ -29,24 +30,29 @@ pub(crate) fn hash_workspace_sources(
 ) -> Option<()> {
     for name in ["Cargo.toml", "Cargo.lock"] {
         let path = root.join(name);
+        let bytes = std::fs::read(&path).ok()?;
         on_path(&path);
-        write_field(h, name, &std::fs::read(&path).ok()?);
+        write_field(h, name, &bytes);
     }
     for krate in reference_crates {
         let dir = crates.join(krate);
+        if !dir.is_dir() {
+            return None;
+        }
+        on_path(&dir);
         for name in ["Cargo.toml", "build.rs"] {
             let path = dir.join(name);
-            on_path(&path);
             if let Ok(bytes) = std::fs::read(&path) {
+                on_path(&path);
                 write_field(h, &format!("{krate}/{name}"), &bytes);
             } else if name == "Cargo.toml" {
                 return None;
             }
         }
         let src = dir.join("src");
-        on_path(&src);
         let mut files = Vec::new();
         walk(&src, &mut files).ok()?;
+        on_path(&src);
         if files.is_empty() {
             return None;
         }

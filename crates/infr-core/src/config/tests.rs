@@ -1458,8 +1458,8 @@ fn metal_device_time_is_named_modes_not_a_level() {
 /// takes the value from a `Config`.
 #[test]
 fn migrated_keys_are_exactly_the_landed_slices() {
-    /// S2 — `infr-core`'s own knobs: the two `tier::EnvRows` tables, the six `budget` spill knobs,
-    /// the pager ring, and the three `fusion` escape hatches.
+    /// S2 — `infr-core`'s own knobs: the `budget` spill knobs, the pager ring, and the `fusion`
+    /// escape hatch.
     const S2: &[&str] = &[
         "INFR_KV_OVERFLOW",
         "INFR_KV_OVERFLOW_RESERVE_MB",

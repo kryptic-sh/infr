@@ -4485,21 +4485,6 @@ MiB is about 1481 MiB (1.55 GB, as read); on a probe beside the reader, a
 further 205 MiB less, about 1276 MiB (1.34 GB against the 1.36 GB read, so the
 second backend cost a little under 205 MiB there).
 
-### B-LLAMA-BUILD-ALWAYS-DIRTY — `infr-llama` rebuilds on every cargo invocation (2026-11-30)
-
-**Kind:** defect, found while running tests; not fixed (out of this slice).
-`crates/infr-llama/build.rs` prints `cargo:rerun-if-changed` for
-`<crate>/build.rs` of every crate in `REFERENCE_CRATES`, and four of the eight
-(`infr-chat`, `infr-plat`, `infr-prof`, `infr-prof-rt`) have none. Cargo counts
-a watched file that does not exist as changed (`cargo test -v` says: "Dirty
-infr-llama ...: the file `crates/infr-chat/build.rs` is missing"), so the build
-script reruns and `infr-llama` and every test binary of it recompile on every
-`cargo` call, with nothing changed: 3 min 40 s to 3 min 47 s in release on the
-Linux laptop each time. Fix: print the line only for a file that exists, or
-watch the crate directory. Running a built test binary directly
-(`target/release/build/infr-llama/<hash>/out/<test>-<hash>`, from the
-`Executable` lines of `cargo test --no-run`) avoids the rebuild meanwhile.
-
 ### B-BENCH-FED-DECODE-CHAIN — the `llama-bench` workload decodes unchained on a GPU (2026-12-01)
 
 **Kind:** measurement gap, not fixed. `infr bench`'s default workload feeds its
@@ -4754,20 +4739,6 @@ configured path with the model's short name added, passed through
 `--set prof.out=…` in `bench_command`), or document that a mixed sweep's
 `prof.out` holds the parent's report and profile the ordinary models in a
 separate run.
-
-### B-BARE-PRINT-CUT — the bare-print guard skips most of `infr-vulkan/src/lib.rs` (2026-11-30)
-
-**Kind:** gap in a check, found by reading; not fixed.
-`no_bare_print_outside_the_sanctioned_categories`
-(`crates/infr-core/tests/no_bare_print.rs`, `scan_file`) cuts each file at its
-first line starting with `#[cfg(test)]` and treats the rest as test output. In
-`infr-vulkan/src/lib.rs` the first such line is the attribute on a test module
-declaration among the `mod` lines at the top (`#[cfg(test)] mod kq_gemm_tests;`,
-and `mod gemv_variant_tests;` beside it), so none of the file's production code
-below them is scanned. Any other file that declares a test module before its
-code has the same hole. Fix: cut only at a `#[cfg(test)]` followed by an inline
-`mod … {` (or skip just the item an attribute covers), then count what the guard
-newly reports.
 
 ### B-RDNA4-I8CM-LAYOUT — the int8 coopmat GEMMs on RDNA4: built, off by default, unverified on the AMD Windows driver (2026-11-30)
 
@@ -5163,19 +5134,6 @@ This was the "missing half" of a 32K Raphael cell's wall time under the AMD
 Windows driver (about 41 minutes against about 21 from the per-op costs). Worth
 changing only if deep cells are run often: fill once, then snapshot or truncate
 the cache back to `depth` between reps.
-
-### B-ENVROWS-DEAD — `infr_core::tier::EnvRows` has no caller (2026-11-29)
-
-**Kind:** finding, not fixed (out of S13b's scope).
-
-`tier::EnvRows` (the default-plus-clamp table for the old `INFR_MOE_SMALL_M` and
-`INFR_CANVAS_CHUNK_N` knobs) is used only by its own tests: the Vulkan backend
-reads `moe.small_m` and `attn_canvas.chunks` from its resolved tuning, whose
-parameter ranges replaced the clamp, and S13b removed the config fields its docs
-say callers pass (`kernels.vulkan.moe_small_m`). Its module docs and
-`EnvRows::clamped`'s doc still describe that caller. Verified by grep on the
-S13b tree: no use outside `crates/infr-core/src/tier.rs`. Delete it with its
-tests, or say why it should stay, in a slice that touches `tier.rs`.
 
 ### B-LONG-CONTEXT-PRIORITY — long-context performance is a priority: infr should serve coding agents (owner, 2026-11-29)
 
@@ -17017,23 +16975,6 @@ reviewed").
   dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
   it.
 
-### B-MANIFEST-DEFAULTS-STALE — `manifest.rs` KEYS rows disagree with the documented defaults (2026-12-08)
-
-**Tag:** vulkan · dispatch · **Kind:** docs · **Severity:** low
-
-The `KEYS` rows show `INFR_GPU_WAIT_TIMEOUT_MS` as 30000, while `docs/config.md`
-and `DEFAULT_GPU_WAIT_TIMEOUT_MS` say 120000; `INFR_SUBMIT_DISPATCHES` shows 64
-while the tuned default is 128, 64 or 0 by device. What that column means was
-not checked, so it may be intended.
-
-- **Evidence:** verified that the values differ; what the column means is not
-  checked.
-- **Proposed test (not written):** a test comparing each `KEYS` default with its
-  constant or `docs/config.md`, if the column is meant to be a default.
-- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
-  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
-  it.
-
 ### B222 — what the bounded GPU waits did not verify (2026-11-18)
 
 **Tag:** vulkan · tests · **Kind:** coverage gaps
@@ -17521,7 +17462,7 @@ B-TOL-REFCACHE-VULKAN-RESIDUE. The directory-model gap is out of reach (every
 gate model, synthetic ones included, is a GGUF file), and the emulated reference
 is report-only. Already recorded and not repeated: B-REFERENCE-CACHE (the canary
 recomputes one greedy run; external feature unification and a local `[patch]`
-escape the fingerprint), and B-LLAMA-BUILD-ALWAYS-DIRTY.
+escape the fingerprint), and the always-dirty `infr-llama` build script (fixed).
 
 **Checked and sound (by reading):** key lines compared verbatim on read, token
 lists as length plus SHA-256, weights hashed as a chunked tree with the length;

@@ -497,6 +497,87 @@ fn the_fingerprint_walk_covers_nested_sources_manifests_and_symlinks() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// Cargo treats any missing `cargo:rerun-if-changed=` path as dirty, so `hash_workspace_sources`
+/// must never pass a nonexistent `<crate>/build.rs` to `on_path`. It watches each crate directory
+/// instead (plus existing manifests/build scripts), and adding a `build.rs` later changes both the
+/// digest and the watched-path list.
+#[test]
+fn the_fingerprint_walk_never_watches_a_missing_build_script() {
+    let hash_and_watch = |root: &Path, crates: &Path, list: &[&str]| -> (String, Vec<PathBuf>) {
+        let mut h = Sha256::new();
+        let mut watched = Vec::new();
+        super::fingerprint::hash_workspace_sources(&mut h, root, crates, list, |p| {
+            watched.push(p.to_path_buf());
+        })
+        .expect("workspace sources hash");
+        (hex(&h.finalize()), watched)
+    };
+
+    // Real workspace: every watched path passed to `cargo:rerun-if-changed=` exists on disk.
+    let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let ws_root = crates_dir.parent().unwrap();
+    let real_crates: Vec<&str> = env!("INFR_REFCACHE_CODE_CRATES").split(',').collect();
+    let (_, real_watched) = hash_and_watch(ws_root, crates_dir, &real_crates);
+    for p in &real_watched {
+        assert!(
+            p.exists(),
+            "build.rs would emit a missing rerun-if-changed path: {}",
+            p.display()
+        );
+    }
+
+    // Synthetic workspace: one crate with build.rs, one without.
+    let root = tmp_root("fp-watch");
+    let crates = root.join("crates");
+    let with_build = crates.join("with_build");
+    let no_build = crates.join("no_build");
+    std::fs::create_dir_all(with_build.join("src")).unwrap();
+    std::fs::create_dir_all(no_build.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+    std::fs::write(
+        with_build.join("Cargo.toml"),
+        "[package]\nname = \"with_build\"\n",
+    )
+    .unwrap();
+    std::fs::write(with_build.join("build.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(with_build.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+    std::fs::write(
+        no_build.join("Cargo.toml"),
+        "[package]\nname = \"no_build\"\n",
+    )
+    .unwrap();
+    std::fs::write(no_build.join("src/lib.rs"), "pub fn b() {}\n").unwrap();
+
+    let (before, watched_before) = hash_and_watch(&root, &crates, &["with_build", "no_build"]);
+    for p in &watched_before {
+        assert!(p.exists(), "watched nonexistent path: {}", p.display());
+    }
+    assert!(!watched_before.contains(&no_build.join("build.rs")));
+    assert!(watched_before.contains(&no_build));
+    assert!(watched_before.contains(&no_build.join("Cargo.toml")));
+    assert!(watched_before.contains(&with_build));
+    assert!(watched_before.contains(&with_build.join("Cargo.toml")));
+    assert!(watched_before.contains(&with_build.join("build.rs")));
+
+    // Creating a build.rs in the watched crate directory changes the digest and adds it to watched.
+    std::fs::write(no_build.join("build.rs"), "fn main() {}\n").unwrap();
+    let (after, watched_after) = hash_and_watch(&root, &crates, &["with_build", "no_build"]);
+    assert_ne!(after, before, "adding build.rs did not change the hash");
+    assert!(watched_after.contains(&no_build.join("build.rs")));
+
+    // Removing an existing build.rs changes the digest and drops it from watched.
+    std::fs::remove_file(with_build.join("build.rs")).unwrap();
+    let (after_rm, watched_after_rm) = hash_and_watch(&root, &crates, &["with_build", "no_build"]);
+    assert_ne!(after_rm, after, "removing build.rs did not change the hash");
+    assert!(!watched_after_rm.contains(&with_build.join("build.rs")));
+    for p in &watched_after_rm {
+        assert!(p.exists(), "watched nonexistent path: {}", p.display());
+    }
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// Non-`NotFound` I/O errors, malformed entries, and key mismatches in `RefCache::read` are
 /// logged and safely treated as misses (while a plain `NotFound` miss logs nothing).
 #[test]

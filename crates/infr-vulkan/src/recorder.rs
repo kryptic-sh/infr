@@ -1988,7 +1988,7 @@ impl<'a> Recorder<'a> {
         } else {
             let max_x = gx;
             if self.be.cfg().debug.wide_dispatch {
-                eprintln!(
+                tracing::info!(
                     "[infr] dispatch_wide SPLIT kernel={:?} n={n} -> gx={max_x} gy={gy}",
                     k.name,
                 );
@@ -2341,7 +2341,7 @@ impl<'a> Recorder<'a> {
             );
         }
         if self.be.cfg().debug.bda_chunk {
-            eprintln!(
+            tracing::info!(
                 "[infr] dispatch_gemv_chunked {dtype:?} rows={rows} in_f={in_f} out_f={out_f} \
                  -> {} chunks (caps: elems {elem_cap}, bytes {byte_cap})",
                 chunks.len(),
@@ -5897,7 +5897,7 @@ impl<'a> Recorder<'a> {
             0 // fits u32: keep the original element-offset gather path
         };
         if row_bytes != 0 && self.be.cfg().debug.bda_chunk {
-            eprintln!(
+            tracing::info!(
                 "[infr] embed_gather {dtype:?} vocab={vocab} ne={ne} -> 64-bit row-base fold \
                  (row_bytes={row_bytes})"
             );
@@ -13131,7 +13131,7 @@ impl<'a> Recorder<'a> {
         let device = &self.be.shared.device;
         let t_record = self.t0.elapsed();
         if self.stages {
-            eprintln!("[prof] barriers emitted = {}", self.barriers.borrow());
+            tracing::info!("[prof] barriers emitted = {}", self.barriers.borrow());
         }
         // Final timestamp so the last op has an interval to close.
         if self.prof_ops {
@@ -13179,7 +13179,7 @@ impl<'a> Recorder<'a> {
             gpu_ns,
         );
         if self.stages {
-            eprintln!(
+            tracing::info!(
                 "[prof] record={:.1}ms submit+gpu={:.1}ms",
                 t_record.as_secs_f64() * 1e3,
                 (self.t0.elapsed() - t_record).as_secs_f64() * 1e3,
@@ -13367,7 +13367,7 @@ impl<'a> Recorder<'a> {
             return Err(e);
         }
         if self.stages {
-            eprintln!("[prof] barriers emitted = {}", self.barriers.borrow());
+            tracing::info!("[prof] barriers emitted = {}", self.barriers.borrow());
         }
         if let Err(e) = unsafe { crate::end_for_host(&self.be.shared.device, self.cmd.get()) } {
             self.free_transient();
@@ -13402,7 +13402,7 @@ impl<'a> Recorder<'a> {
             return;
         }
         if self.ts_dropped.get() > 0 {
-            eprintln!(
+            tracing::warn!(
                 "[prof_ops] WARNING: {} dispatches past the {}-timestamp query pool went unstamped",
                 self.ts_dropped.get(),
                 Self::MAX_TS,
@@ -13422,7 +13422,7 @@ impl<'a> Recorder<'a> {
         };
         let missing = stamps.iter().filter(|s| s[1] == 0).count();
         if !matches!(read, Ok(()) | Err(vk::Result::NOT_READY)) || missing > 0 {
-            eprintln!(
+            tracing::warn!(
                 "[prof_ops] WARNING: no per-op report for this submit: {missing} of {} timestamps \
                  were never written ({read:?})",
                 n + 1

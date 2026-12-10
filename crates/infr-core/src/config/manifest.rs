@@ -119,6 +119,10 @@ macro_rules! knobs {
     };
 }
 
+// Row layout: `env => path, grammar, bad_value, sample, migrated;`.
+// The `sample` column (4th field after `=>`) is `KnobKey::sample` — a valid parseable input for
+// env-layer tests (`env_layer_reads_every_key`), NOT the knob's default value (defaults live in
+// `Config::default()` and `docs/config.md`).
 knobs! {
     // ── device ───────────────────────────────────────────────────────────────
     "INFR_DEV"                  => "device.dev",               Text, Ignored, "vulkan0", migrated;

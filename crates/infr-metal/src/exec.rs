@@ -2024,7 +2024,7 @@ impl MetalBackend {
                     };
                     let ts = Self::resolve_counters(csb, r.csb_idx);
                     if self.cfg.prof.metal_debug {
-                        eprintln!(
+                        tracing::info!(
                             "ns_per_tick={ns_per_tick:.4} first samples: {:?}",
                             &ts[..8.min(ts.len())]
                         );

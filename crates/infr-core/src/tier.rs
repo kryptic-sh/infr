@@ -3,21 +3,16 @@
 //! Picking WHICH kernel runs a `Linear` or an `Attention` is two separable things: the
 //! device-specific half (does this dtype have a build? does the device have dp4a / coopmat? does
 //! the pipeline fit a 128-thread threadgroup?) and a device-INDEPENDENT half — pure arithmetic on
-//! `m` / `out_f` / the KV span, plus the `INFR_*` knobs that override it. The second half was
-//! re-derived per backend and drifted. This module hosts it ONCE.
+//! `m` / `out_f` / the KV span. The second half was re-derived per backend and drifted. This
+//! module hosts it ONCE.
 //!
 //! Backends stay **parameterized, not flattened**: every number a backend measured on its own
-//! hardware is passed IN as config ([`MultiRowBand`], [`AttnSplitCfg`], [`EnvRows`]), and the
-//! policy returns an enum ([`LinearTier`]) the backend maps to its own kernels. Nothing here
-//! knows about a shader, a pipeline, or a dtype.
+//! hardware is passed IN as config ([`MultiRowBand`], [`AttnSplitCfg`]), and the policy returns
+//! an enum ([`LinearTier`]) the backend maps to its own kernels. Nothing here knows about a
+//! shader, a pipeline, or a dtype.
 //!
 //! What is here:
 //!
-//! - [`EnvRows`] — a numeric row/count knob: the measured default plus the safe clamp range the
-//!   configured value is bounded into. (An UNCLAMPED override is not a slow run but a dead GPU —
-//!   see the Vulkan adapter's `moe_small_m_threshold` doc.) Nothing calls it today: the Vulkan
-//!   row knobs it served became tuning parameters, whose ranges carry the clamp
-//!   (`docs/backlog.md` B-ENVROWS-DEAD).
 //! - [`linear_tier`] / [`MultiRowBand`] — the dense `Linear` m-ladder: single-row decode GEMV,
 //!   the small-m multi-row GEMV band(s), the tiled prefill GEMM.
 //! - [`adaptive_chunk`] / [`cap_chunk_count`] / [`baked_chunk`] / [`n_chunks`] — the flash-decoding
@@ -33,53 +28,6 @@
 //! - Per-dtype / per-vendor kernel-coverage sets (`native_mrow_kernel_name`,
 //!   `mrow_int8_dtype_ok`, Metal's `prefer_*`): capability, not arithmetic — candidate G's
 //!   territory, and already predicate-shaped.
-
-/// A numeric row/count knob: the measured default, the safe clamp range, and the `INFR_*` name it
-/// answers to. `usize`-valued (rows, chunk counts) — byte-valued knobs use [`crate::parse_size`]
-/// instead.
-///
-/// The VALUE comes from the caller; this table is the accessor's policy half
-/// ([`clamped`](Self::clamped)) plus the shipped default.
-///
-/// The clamp is not cosmetic. A tier threshold pushed far past its measured range does not just
-/// mis-schedule: an unclamped small-batch MoE threshold turns a 1024-row prefill chunk into one
-/// multi-second dispatch and trips the amdgpu ring watchdog, taking the process down with a device
-/// loss. Every knob therefore names its own ceiling.
-#[derive(Debug, Clone, Copy)]
-pub struct EnvRows {
-    /// The `INFR_*` name this knob is spelled with — its identity in `config::manifest`, and the
-    /// name a doc/error message quotes. Nothing here READS it (R3: the environment is read once,
-    /// in `config::env`).
-    pub env: &'static str,
-    /// The shipped value, used when no layer specified the knob. Must match the knob's
-    /// `Config::default()` field. NOT clamped separately — a default outside `[min, max]` is a
-    /// config bug, and [`resolve`](Self::resolve) would silently clamp it.
-    pub default: usize,
-    /// Inclusive lower clamp for an override (`0` when the knob has no floor).
-    pub min: usize,
-    /// Inclusive upper clamp for an override (`usize::MAX` when the knob has no ceiling).
-    pub max: usize,
-}
-
-impl EnvRows {
-    /// The knob's value as CONFIGURED, clamped into `[min, max]` — the accessor half of the
-    /// migrated knob (R5: the config layer only parses, the clamp is policy and lives here). The
-    /// caller passes the knob's configured value.
-    pub fn clamped(&self, value: usize) -> usize {
-        value.clamp(self.min, self.max)
-    }
-
-    /// The WHOLE knob grammar over an explicit override string: parse, else `default`, then
-    /// [`clamped`](Self::clamped). This is what the env layer + `Config::default()` + `clamped`
-    /// reproduce between them, and the test that pins the grammar drives it — over plain strings,
-    /// so it never touches the process environment.
-    pub fn resolve(&self, raw: Option<&str>) -> usize {
-        self.clamped(
-            raw.and_then(|v| v.parse::<usize>().ok())
-                .unwrap_or(self.default),
-        )
-    }
-}
 
 /// One small-m multi-row GEMV band: the `m` window (and the `out_f` shapes) on which re-reading
 /// the weight per row-tile beats handing the shape to a tiled GEMM.
@@ -232,75 +180,6 @@ mod tests {
     };
     /// Vulkan `attn_combine.comp`'s `shared float wexp[1024]`.
     const VK_MAX_CHUNKS: usize = 1024;
-
-    /// The knob grammar, over explicit strings via [`EnvRows::resolve`] — NO process-environment
-    /// mutation, so this cannot race another test in the same binary.
-    /// The knob's value now arrives from a `Config` (the env layer parses, `Config::default()`
-    /// holds the default) and only [`EnvRows::clamped`] runs at the read site; `resolve` is the
-    /// composition of the three and stays the one place the whole grammar is pinned.
-    #[test]
-    fn env_rows_defaults_parses_and_clamps() {
-        let knob = EnvRows {
-            env: "INFR_TIER_TEST_ROWS",
-            default: 8,
-            min: 0,
-            max: 64,
-        };
-        // Unset (and every unparseable spelling) yields the default untouched.
-        assert_eq!(knob.resolve(None), 8);
-        for (raw, want) in [
-            ("0", 0), // no floor on this knob — 0 is a legal "never take the path"
-            ("1", 1),
-            ("8", 8),
-            ("64", 64),     // exactly the ceiling
-            ("65", 64),     // clamped
-            ("100000", 64), // THE watchdog case: an unclamped huge value hangs the GPU
-            ("", 8),        // unparseable → unset
-            ("abc", 8),
-            ("-1", 8), // negative doesn't parse as usize → unset, NOT 0
-            ("4.5", 8),
-        ] {
-            assert_eq!(knob.resolve(Some(raw)), want, "raw={raw:?}");
-        }
-
-        // A knob with a FLOOR instead of a ceiling (the canvas chunk divisor shape): 0 would be a
-        // division by zero downstream, so it clamps up.
-        let floored = EnvRows {
-            env: "INFR_TIER_TEST_FLOOR",
-            default: 3,
-            min: 1,
-            max: usize::MAX,
-        };
-        assert_eq!(floored.resolve(Some("0")), 1);
-        assert_eq!(floored.resolve(Some("7")), 7);
-        assert_eq!(floored.resolve(None), 3);
-    }
-
-    /// The read-site half on its own: whatever the config resolved to is clamped into the knob's
-    /// safe range, so a config file / `--set` / env override past the ceiling is as harmless as
-    /// the env override always was (the unclamped `INFR_MOE_SMALL_M=100000` device-loss).
-    #[test]
-    fn env_rows_clamped_bounds_a_configured_value() {
-        let knob = EnvRows {
-            env: "INFR_TIER_TEST_ROWS",
-            default: 8,
-            min: 0,
-            max: 64,
-        };
-        assert_eq!(knob.clamped(8), 8);
-        assert_eq!(knob.clamped(64), 64);
-        assert_eq!(knob.clamped(65), 64);
-        assert_eq!(knob.clamped(100_000), 64);
-        // A floored knob (the canvas chunk DIVISOR) clamps up instead — 0 would divide by zero.
-        let floored = EnvRows {
-            env: "INFR_TIER_TEST_FLOOR",
-            default: 3,
-            min: 1,
-            max: usize::MAX,
-        };
-        assert_eq!(floored.clamped(0), 1);
-        assert_eq!(floored.clamped(7), 7);
-    }
 
     #[test]
     fn linear_tier_decode_and_empty_bands() {

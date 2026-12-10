@@ -199,11 +199,12 @@ fn the_deep_text_is_the_frozen_one() {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    assert_eq!(digest, DEEP_TEXT_SHA256, "the deep text changed");
+    assert_eq!(
+        digest,
+        infr_llama::tolerance::gate::DEEP_TEXT_SHA256,
+        "the deep text changed"
+    );
 }
-
-/// SHA-256 of `tests/fixtures/deep_context.txt` as committed.
-const DEEP_TEXT_SHA256: &str = "65254c1eaae79ce8b9a2fc929fc78d35c21c6eccf1aaa50897da9b70ab790763";
 
 /// A measurement, not a gate: CPU production and every Vulkan configuration against the CPU
 /// reference on the models named in `INFR_TOL_MODELS` (keys of [`forced::MODELS`]), printed as one

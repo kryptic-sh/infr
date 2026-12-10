@@ -17,6 +17,7 @@
 pub mod gate;
 pub mod greedy;
 pub mod metrics;
+pub mod offsets;
 pub mod oracle;
 pub mod table;
 

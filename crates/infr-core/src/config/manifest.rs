@@ -522,6 +522,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "tolerance gate: the CPU-reference cache mode, `on`, `off`, `verify`, `refresh` or `clear` (infr-llama/tests/support/forced.rs).",
     ),
     (
+        "INFR_UPDATE_OFFSETS",
+        "tolerance offset report generator: writes `crates/infr-llama/src/tolerance/offsets.toml` when set to `1` (infr-llama/tests/tolerance_offsets.rs).",
+    ),
+    (
         "INFR_PROBE_ROWS",
         "test/dev knob: the ignored Vulkan dispatch-budget probe's rows in the heavy op (infr-vulkan/tests/dispatch_budget_probe.rs).",
     ),

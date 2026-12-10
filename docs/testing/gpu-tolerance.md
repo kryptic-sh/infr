@@ -4055,6 +4055,97 @@ the f16 build based on `main` at `3cadb520` against the branch tip based on
 builds also differ by `main`'s changes between their bases, which were not
 separated out.
 
+## Data-type offset report (plan 23 S6)
+
+Independent of any GPU or driver, `infr_llama::tolerance::offsets` measures the
+inherent accuracy cost — the **offset** — of each canonical data-type class by
+running the emulated CPU reference (`infr_cpu::CpuBackend::reference_emulating`)
+along the f32 CPU reference's greedy tokens (and expert selections on MoE
+models) and scoring it against the f32 CPU reference itself.
+
+**Canonical data-type profiles** (`infr_cpu::emulation::DataTypeProfile`, built
+via `Emulation::for_profile`; every profile keeps `Part::Router` and lone
+`Op::MoeRoute` routers in f32 per S5i):
+
+| Profile        | Linear emulation                                                      | Attention emulation             | KV cache & source rounding                  |
+| -------------- | --------------------------------------------------------------------- | ------------------------------- | ------------------------------------------- |
+| `f32`          | f32 activations, f32 weights (`LinearEmu::F32`)                       | `AttnEmu::F32`                  | default f16 KV, `Round::None` (exact `0.0`) |
+| `f16-operand`  | f16 activations, f16 dense weights (f32 accumulation)                 | f16 Q and f16 P (`AttnEmu`)     | default f16 KV, `Round::None`               |
+| `bf16-operand` | bf16 activations, bf16 dense weights (f32 accumulation)               | f16 Q                           | default f16 KV, `Round::None`               |
+| `int8`         | 32-element block plain int8 (`Q8_PLAIN`, f16 scale, `MinSum::Stored`) | f16 Q                           | default f16 KV, `Round::None`               |
+| `kv8`          | f32 compute (`LinearEmu::F32`)                                        | f16 Q, f16 K, f16 V (`AttnEmu`) | `q8_0`/`q8_0` KV, `kv_source = Round::F16`  |
+
+FP8 is omitted until `infr_core::emulate` emulates FP8 operands
+(`B-RDNA4-NEW-MATH`).
+
+**Depth-invariant per-data-type budgets**
+(`infr_llama::tolerance::offsets::BUDGETS`): keyed strictly by
+`(DataTypeProfile, OffsetPhase)` (`first`, `prefill`, `decode`), never by model,
+device, or prompt depth. The exact same budget governs both the three short
+prompts (`short`) and the frozen 16K prompt (`deep-16k`, `DEEP_DEPTH = 16384`),
+so error that grows past budget at depth fails. Budgeted metrics follow Plan 23:
+`kl_max`, `kl_mean`, zero top-1 disagreements above a fixed per-profile near-tie
+exemption (in nats), and zero MoE routing flips above a fixed multiple of the
+uniform expert share (`1 / n_experts`). Logit deviation, top-k cosine, and rank
+are not budgeted.
+
+| Profile        | Phase   | `kl_max` | `kl_mean` | `near_tie` (nats) | MoE `route_near_tie_share` |
+| -------------- | ------- | -------- | --------- | ----------------- | -------------------------- |
+| `f32`          | all     | `0.0`    | `0.0`     | `0.0`             | `0.0`                      |
+| `f16-operand`  | first   | `2.5e-3` | `5.0e-4`  | `0.25`            | `0.25`                     |
+| `f16-operand`  | prefill | `1.5e-2` | `5.0e-4`  | `0.25`            | `0.25`                     |
+| `f16-operand`  | decode  | `1.5e-2` | `5.0e-4`  | `0.25`            | `0.25`                     |
+| `bf16-operand` | first   | `5.0e-2` | `1.5e-2`  | `1.00`            | `0.50`                     |
+| `bf16-operand` | prefill | `3.0e-1` | `2.0e-2`  | `1.00`            | `0.50`                     |
+| `bf16-operand` | decode  | `3.0e-1` | `2.0e-2`  | `1.00`            | `0.50`                     |
+| `int8`         | first   | `1.5`    | `2.5e-1`  | `2.50`            | `0.50`                     |
+| `int8`         | prefill | `1.5`    | `1.5e-1`  | `2.50`            | `0.50`                     |
+| `int8`         | decode  | `1.0`    | `1.0e-1`  | `2.50`            | `0.50`                     |
+| `kv8`          | first   | `1.5e-1` | `5.0e-2`  | `2.50`            | `0.25`                     |
+| `kv8`          | prefill | `2.5`    | `1.0e-1`  | `2.50`            | `0.25`                     |
+| `kv8`          | decode  | `2.0`    | `1.0e-1`  | `2.50`            | `0.25`                     |
+
+Budgets are anchored with ~2× headroom above the worst measured offsets across
+the checked-in models (`Qwen3-0.6B-Q4_K_M.gguf` short + 16K,
+`gemma-3-1b-it-Q4_K_M.gguf` short + 16K, `Qwen3-1.7B-Q4_K_M.gguf` short, and
+`Bonsai-1.7B-Q1_0.gguf` short). `gemma-3-1b` sets the `f16-operand`
+(`kl_max 6.50e-3`), `bf16-operand` (`1.23e-1`), and `int8` (`7.53e-1`,
+`widest_miss 2.026` nats) ceilings; `Qwen3-1.7B` sets `kv8` prefill `kl_max`
+(`1.14e0`) and `Qwen3-0.6B` sets `kv8` `widest_miss` (`1.627` nats).
+
+**Generated report and CI verification.** The generated report lives at
+`crates/infr-llama/src/tolerance/offsets.toml`. Its `[inputs]` section records
+`schema_version`, `first_rows`, `n_decode`, `deep_depth`, `deep_tail`,
+`prompts_digest` (SHA-256 over `PROMPTS`, `DEEP_TEXT_SHA256`, the scalar
+constants, and every budget's near-tie margin), every profile's `fingerprint`
+and sorted human-readable `spec` lines, and each included model's `FileIdentity`
+(never local paths). Normal CI runs
+(`crates/infr-llama/tests/tolerance_offsets.rs`, requiring no GPU and no
+downloaded models) verify that:
+
+- `checked_in_offset_report_matches_inputs_and_budgets`: the checked-in file
+  matches every live input, covers the complete
+  `(model, prompt, profile, phase)` matrix across both `short` and `deep-16k`,
+  holds every `f32` row to exact `0.0`, and passes every budget.
+- `offset_report_input_mismatch_is_refused`: stale `prompts_digest`, profile
+  `fingerprint`/`spec`, schema constants, or missing rows are refused.
+- `offset_over_budget_fails`: planted `kl_max`, `kl_mean`, top-1 disagreement,
+  non-zero `f32`, near-tie mismatch, and MoE `route_flips` each fail.
+- `synthetic_model_generates_deterministic_offset_report_within_budgets`: the
+  generator runs end-to-end on synthetic quantized (`Q8_0`) and MoE models,
+  producing byte-identical TOML across runs with non-zero finite offsets for
+  every non-`f32` profile.
+
+**Regenerating `offsets.toml`.** When prompts, the deep fixture, a profile's
+emulation, or the near-tie margins change, regenerate the file with cached
+models on disk (using `INFR_TOL_REFCACHE=on` to reuse/cache CPU references):
+
+```bash
+INFR_UPDATE_OFFSETS=1 INFR_TOL_REFCACHE=on gatr job -- \
+  cargo nextest run -p infr-llama --release --test tolerance_offsets \
+  --run-ignored all --no-capture -E 'test(=generate_tolerance_offsets)'
+```
+
 ## Not measured
 
 - **Metal.** Nothing here ran on Apple hardware; the harness drives the CPU and

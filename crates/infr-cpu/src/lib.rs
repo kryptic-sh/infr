@@ -1745,6 +1745,25 @@ impl CpuBackend {
             }
             Ok(l)
         };
+        let moe_router_emu = |op_idx: usize| -> Result<LinearEmu> {
+            let Some((e, phase, id)) = emu else {
+                return Ok(LinearEmu::F32);
+            };
+            let l = e.router(phase, id, op_idx as u32).ok_or_else(|| {
+                self.refuse(format!(
+                    "cpu backend: the emulated GPU run filed no Router for {phase:?} op \
+                     {op_idx} of graph {id:016x}"
+                ))
+            })?;
+            if l.weight != infr_core::precision::Round::None {
+                return Err(self.refuse(format!(
+                    "cpu backend: emulation: Router weights rounded to {:?} at op {op_idx}: \
+                     the expert and router decode does not emulate a weight rounding",
+                    l.weight
+                )));
+            }
+            Ok(l)
+        };
         // An attention op the table holds no emulation for is refused for the same reason.
         let attn_emu = |op_idx: usize| -> Result<attn_emu::AttnEmu> {
             let Some((e, phase, id)) = emu else {
@@ -4503,7 +4522,7 @@ impl CpuBackend {
                     }
                     let rxs = rc.copy_of(&vals[router_x.0 as usize]);
                     let rdt = g.desc(router).dtype;
-                    let remu = moe_emu(op_idx, Part::Whole)?;
+                    let remu = moe_router_emu(op_idx)?;
                     let rmin_corr = remu
                         .min_corrections(rdt, ne, &rxs)
                         .map_err(min_err(op_idx))?;

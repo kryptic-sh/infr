@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Data-type offset report and per-data-type budgets (plan 23 S6):**
+  - `infr_cpu::emulation::DataTypeProfile` (`f32`, `f16-operand`,
+    `bf16-operand`, `int8`, `kv8`) and `Emulation::for_profile`, reusing
+    `infr_core::emulate` and `CpuBackend::reference_emulating` (with routers on
+    `Op::MoeRoute` and `Op::MoeFfn` kept in f32 per S5i).
+  - `infr_llama::tolerance::offsets` (`OffsetReport`, `OffsetEntry`,
+    `OffsetBudget`, depth-invariant `BUDGETS` per
+    `(DataTypeProfile, OffsetPhase)` over `kl_max`, `kl_mean`, fixed near-tie
+    top-1 agreement, and uniform-share MoE routing flips) and the checked-in
+    generated report `crates/infr-llama/src/tolerance/offsets.toml` (80 entries
+    across `Qwen3-0.6B-Q4_K_M.gguf` short + 16K, `gemma-3-1b-it-Q4_K_M.gguf`
+    short + 16K, `Qwen3-1.7B-Q4_K_M.gguf` short, and `Bonsai-1.7B-Q1_0.gguf`
+    short).
+  - CI verification in `crates/infr-llama/tests/tolerance_offsets.rs` holding
+    the checked-in report to its recorded inputs and budgets, plus the
+    `INFR_UPDATE_OFFSETS=1` generator test (`generate_tolerance_offsets`).
+
 ## [0.6.0] - 2026-12-11
 
 ### Breaking

@@ -93,6 +93,12 @@ pub const DEEP_DEPTH: usize = 16384;
 /// The prefill rows a deep case scores, at the end of its prompt ([`Case::tail`]).
 pub const DEEP_TAIL: usize = 128;
 
+/// SHA-256 of `tests/fixtures/deep_context.txt` as committed: shared between the frozen-fixture
+/// test (`the_deep_text_is_the_frozen_one`) and the offset report's recorded input digest
+/// ([`super::offsets::prompts_digest`]).
+pub const DEEP_TEXT_SHA256: &str =
+    "65254c1eaae79ce8b9a2fc929fc78d35c21c6eccf1aaa50897da9b70ab790763";
+
 /// The prompt length, in tokens, that makes a deep case's batched prefill run half a
 /// [`DEEP_TAIL`] past `depth`: the scored tail then reaches back across the chunk boundary at
 /// `depth` for every chunk height that divides it, and the decode reads a cache that deep. A run

@@ -59,7 +59,12 @@ whenever the state below changes.
    XTX, RADV Mesa 26.3.1-arch1.3) on both replay and `INFR_SEAM_NO_REPLAY=1`; no
    v0.6.1 fix cut is needed for this item.
 4. Then plan 23: ~~S5i~~ (**Done** 2026-12-10: router exemption by declaration,
-   completing S5), then S6 to S9, then S10.
+   completing S5), ~~S6~~ (**Done** 2026-12-10: canonical `DataTypeProfile`
+   emulation profiles, depth-invariant per-data-type `BUDGETS`, generated
+   `crates/infr-llama/src/tolerance/offsets.toml` covering short + 16K across
+   `Qwen3-0.6B-Q4_K_M`, `gemma-3-1b-it-Q4_K_M`, `Qwen3-1.7B-Q4_K_M`, and
+   `Bonsai-1.7B-Q1_0`, plus CI staleness/budget/synthetic tests), then S7 to S9,
+   then S10.
 
 **Decided by the owner, not yet in the code:**
 

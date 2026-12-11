@@ -10,11 +10,12 @@
 //! 'test(kernel_precision)' --test-threads 1 --no-capture`.
 //!
 //! **A case** is one `Op::Linear` of `m` rows over an `n × k` weight of one dtype. Which kernel it
-//! runs depends on the device, so [`expected_stem`] names it from the case and whether the device
-//! runs cooperative matrices; the case fails if the run dispatched another kernel, if any tag the
-//! run recorded fails [`check_tag`], or if the run left an op untagged or inconsistent. The
-//! expected stem's row names the case id (`float_gemv`, `float_gemm_fma`, `float_gemm_coopmat`)
-//! that holds it, and [`the_table_and_the_harness_name_the_same_cases`] keeps the two lists equal.
+//! runs depends on the device, so [`expected_stem`] names it for the float cases (and
+//! [`KqFmaCase::stem`] for the fp32 K-quant prefill GEMM cases); the case fails if the run
+//! dispatched another kernel, if any tag the run recorded fails [`check_tag`], or if the run left
+//! an op untagged or inconsistent. The expected stem's row names the case id (`float_gemv`,
+//! `float_gemm_fma`, `float_gemm_coopmat`, `kq_fma_gemm`) that holds it, and
+//! [`the_table_and_the_harness_name_the_same_cases`] keeps the two lists equal.
 //!
 //! **The bound** is [`infr_testkit::bound`]: `2·γ(k)·Σ|t_i|` per output, plus one ulp of the
 //! stored type where the row says the kernel stores narrow, and the RMS of `err / (u·Σ|t_i|)` at
@@ -37,7 +38,8 @@
 //! choice, and a correct driver may differ); a class that differs says which `Order` to add or fix.
 //!
 //! **Planted faults** keep the checker honest ([`a_planted_f16_store_exceeds_the_bound`],
-//! [`a_planted_dropped_k_slice_exceeds_the_bound`]); neither edits a shader.
+//! [`a_planted_dropped_k_slice_exceeds_the_bound`],
+//! [`a_planted_dropped_kq_fma_k_slice_exceeds_the_bound`]); none edits a shader.
 //!
 //! **The int8 kernels** (S5e: the dp4a GEMVs, the dense `mmq` GEMM, the dp4a K-quant GEMM and the
 //! int8 cooperative-matrix GEMM) are the families of [`int8`], which share this module's runner,
@@ -93,7 +95,12 @@ mod recurrent;
 const N: usize = 128;
 
 /// The case ids the table's rows may name for the kernels this harness runs.
-const CASE_IDS: [&str; 3] = ["float_gemv", "float_gemm_fma", "float_gemm_coopmat"];
+const CASE_IDS: [&str; 4] = [
+    "float_gemv",
+    "float_gemm_fma",
+    "float_gemm_coopmat",
+    "kq_fma_gemm",
+];
 
 /// `gemv.kq_fma`: on, the one-row f32 and bf16 Linears take their fp32 decode kernels
 /// (`linear_f32_mo`, `linear_bf16`). `linear_f32_mo`'s threads per output are tunable per device
@@ -356,12 +363,13 @@ fn operand_roundings(prec: &Precision) -> Result<(Round, Round), String> {
     Ok((act, weight))
 }
 
-/// The f64 reference of `x · wᵀ` over the operands `prec` rounds, and each output's `Σ|t_i|`.
-fn reference(
+/// The f64 reference of `x · wᵀ` over the operands `prec` rounds, and each output's `Σ|t_i|`, for
+/// `m × k` activations against an `n × k` weight.
+fn reference_n(
     prec: &Precision,
     x: &[f32],
     w: &[f32],
-    (m, k): (usize, usize),
+    (m, k, n): (usize, usize, usize),
 ) -> Result<(Vec<f64>, Vec<f64>), String> {
     let (ra, rw) = operand_roundings(prec)?;
     let x: Vec<f64> = x
@@ -372,9 +380,9 @@ fn reference(
         .iter()
         .map(|&v| f64::from(emulate::round(rw, v)))
         .collect();
-    let (mut want, mut mag) = (Vec::with_capacity(m * N), Vec::with_capacity(m * N));
+    let (mut want, mut mag) = (Vec::with_capacity(m * n), Vec::with_capacity(m * n));
     for r in 0..m {
-        for o in 0..N {
+        for o in 0..n {
             let (mut sum, mut abs) = (0.0f64, 0.0f64);
             for (a, b) in x[r * k..(r + 1) * k].iter().zip(&w[o * k..(o + 1) * k]) {
                 sum += a * b;
@@ -385,6 +393,16 @@ fn reference(
         }
     }
     Ok((want, mag))
+}
+
+/// [`reference_n`] for the default width [`N`].
+fn reference(
+    prec: &Precision,
+    x: &[f32],
+    w: &[f32],
+    (m, k): (usize, usize),
+) -> Result<(Vec<f64>, Vec<f64>), String> {
+    reference_n(prec, x, w, (m, k, N))
 }
 
 /// The reduction order of a kernel, which sets the floor its RMS is held to.
@@ -411,6 +429,11 @@ enum Order {
     /// lane, as at k = 512 (every case of them is there), and as a floor, not bit for bit: the
     /// order test runs `native_bf16` alone. A case of theirs at k >= 1024 needs a class of its own.
     Dot8,
+    /// One f32 FMA accumulator per K slice in element order (`native_gemm_kq_fma.comp`), with the
+    /// `splits` slice partials then added in f32 first to last (`splitk_reduce.comp`). `splits = 1`
+    /// is the direct tile. Needs the operands, not pre-rounded products, so it is summed by
+    /// [`dot_in_order`].
+    SequentialFma { splits: usize },
     /// RDNA3's WMMA accumulate over f16 operands, [`coopmat_rdna3_dot`]: K cut into `splits`
     /// ranges as the split-K tile cuts it (1 for a tile without split-K), each accumulated from
     /// zero, then the partials added in f32 first to last. It needs the operands, not the
@@ -445,8 +468,9 @@ impl CoopmatUnit {
 }
 
 /// The order of the kernel `stem`, from its shader, on a device with the coopmat unit `unit`;
-/// `splits` is the split-K count the device takes for the case (`split_k_splits`), read only by
-/// the split-K tile. A stem with no entry panics, so a case for a new kernel cannot run with a
+/// `splits` is the split-K count the device takes for the case (`split_k_splits` for
+/// `native_gemm_warp_f16_sk`, or [`KqFmaCase::splits`] for `native_gemm_kq_fma_*`), read only by
+/// the split-K tiles. A stem with no entry panics, so a case for a new kernel cannot run with a
 /// guessed class.
 fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
     let lane_tree = |lanes, vec, split2| Order::LaneTree { lanes, vec, split2 };
@@ -456,6 +480,7 @@ fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
     };
     match stem {
         "native_gemm_fma_f32" | "native_gemm_fma_f16" | "native_gemm_fma_bf16" => Order::Sequential,
+        s if s.starts_with("native_gemm_kq_fma_") => Order::SequentialFma { splits },
         "gemm_proj" | "native_gemm_warp_bf16_n128" => coopmat(1),
         "native_gemm_warp_f16_sk" => coopmat(splits),
         "linear_f16" => lane_tree(64, 1, false),
@@ -553,8 +578,8 @@ fn sum_in_order(order: Order, terms: &[f32]) -> f32 {
                 .collect();
             adjacent_tree(lanes)
         }
-        Order::CoopmatRdna3 { .. } => {
-            panic!("the coopmat accumulate reads the operands, not the products: use dot_in_order")
+        Order::SequentialFma { .. } | Order::CoopmatRdna3 { .. } => {
+            panic!("this accumulate reads the operands, not the products: use dot_in_order")
         }
     }
 }
@@ -563,6 +588,25 @@ fn sum_in_order(order: Order, terms: &[f32]) -> f32 {
 /// [`sum_in_order`], or the coopmat unit's accumulate over the operands.
 fn dot_in_order(order: Order, x: &[f32], w: &[f32]) -> f32 {
     match order {
+        Order::SequentialFma { splits } => {
+            assert_eq!(x.len(), w.len());
+            assert!(splits >= 1, "a dot product has at least one K range");
+            assert!(
+                x.len().is_multiple_of(splits),
+                "K ({}) must divide evenly across {splits} slices",
+                x.len()
+            );
+            let chunk = x.len() / splits;
+            x.chunks(chunk)
+                .zip(w.chunks(chunk))
+                .fold(0.0f32, |total, (xs, ws)| {
+                    let partial = xs
+                        .iter()
+                        .zip(ws)
+                        .fold(0.0f32, |acc, (&a, &b)| a.mul_add(b, acc));
+                    total + partial
+                })
+        }
         Order::CoopmatRdna3 { splits } => coopmat_rdna3_dot(x, w, splits),
         other => {
             let terms: Vec<f32> = x.iter().zip(w).map(|(a, b)| a * b).collect();
@@ -693,10 +737,37 @@ fn coopmat_rdna3_dot(x: &[f32], w: &[f32], splits: usize) -> f32 {
         .fold(0.0f32, |total, (x, w)| total + partial(x, w))
 }
 
-/// The case's noise floor: the RMS ratio, against `want` and `mag`, of a host f32 sum in `order`
-/// over the operands `prec` rounds ([`dot_in_order`]: each product rounded to f32 before it is
-/// added, or the coopmat unit's own accumulate). The kernel's rounding is another draw from the
-/// same distribution, so the check allows it a multiple of it ([`bound::RMS_MULTIPLE`]).
+/// The case's noise floor for an `n`-column output: the RMS ratio, against `want` and `mag`, of a
+/// host f32 sum in `order` over the operands `prec` rounds ([`dot_in_order`]: each product rounded
+/// to f32 before it is added, the f32 FMA slice sum, or the coopmat unit's own accumulate). The
+/// kernel's rounding is another draw from the same distribution, so the check allows it a multiple
+/// of it ([`bound::RMS_MULTIPLE`]).
+fn host_floor_n(
+    order: Order,
+    prec: &Precision,
+    x: &[f32],
+    w: &[f32],
+    (m, k, n): (usize, usize, usize),
+    want: &[f64],
+    mag: &[f64],
+) -> Result<f64, String> {
+    let (ra, rw) = operand_roundings(prec)?;
+    let x: Vec<f32> = x.iter().map(|&v| emulate::round(ra, v)).collect();
+    let w: Vec<f32> = w.iter().map(|&v| emulate::round(rw, v)).collect();
+    let mut got = Vec::with_capacity(m * n);
+    for r in 0..m {
+        for o in 0..n {
+            got.push(dot_in_order(
+                order,
+                &x[r * k..(r + 1) * k],
+                &w[o * k..(o + 1) * k],
+            ));
+        }
+    }
+    Ok(bound::score(&got, want, mag, k, &|_| 0.0).rms_ratio)
+}
+
+/// [`host_floor_n`] for the default width [`N`].
 fn host_floor(
     order: Order,
     prec: &Precision,
@@ -706,20 +777,7 @@ fn host_floor(
     want: &[f64],
     mag: &[f64],
 ) -> Result<f64, String> {
-    let (ra, rw) = operand_roundings(prec)?;
-    let x: Vec<f32> = x.iter().map(|&v| emulate::round(ra, v)).collect();
-    let w: Vec<f32> = w.iter().map(|&v| emulate::round(rw, v)).collect();
-    let mut got = Vec::with_capacity(m * N);
-    for r in 0..m {
-        for o in 0..N {
-            got.push(dot_in_order(
-                order,
-                &x[r * k..(r + 1) * k],
-                &w[o * k..(o + 1) * k],
-            ));
-        }
-    }
-    Ok(bound::score(&got, want, mag, k, &|_| 0.0).rms_ratio)
+    host_floor_n(order, prec, x, w, (m, k, N), want, mag)
 }
 
 /// One ulp of `v` in the narrow store `s`. A store this harness has no float spacing for
@@ -793,6 +851,8 @@ fn check_dispatch(tags: &[DispatchTag], expect: &str) -> Result<(Precision, &'st
 struct Run {
     got: Vec<f32>,
     tags: Vec<DispatchTag>,
+    /// The `(kernel, [gx, gy, gz])` grids dispatched during the run.
+    grids: crate::recorder::TestGrids,
     /// Whether the device ran cooperative matrices for this run.
     coopmat: bool,
     /// Whether the device has an accelerated packed int8 dot.
@@ -804,6 +864,8 @@ struct Run {
     unit: CoopmatUnit,
     /// The split-K count the device takes for the case's shape (`split_k_splits`).
     splits: usize,
+    /// `maxComputeSharedMemorySize` reported by the device.
+    max_shared: u32,
     /// The device's name, architecture bucket and driver, for the report.
     device: String,
 }
@@ -845,8 +907,15 @@ struct LinearRun {
 /// no offset is the `[n, k]` tensor; one with an offset is a flat tensor of `w_off + n·k` elements,
 /// as a slice of a larger weight is.
 fn run_linear(op: &LinearRun, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
+    run_linear_with(op, false, x, w_bytes)
+}
+
+/// [`run_linear`] with an option to mask `i8_dot` off (`no_i8_dot`), forcing float mode on every
+/// device.
+fn run_linear_with(op: &LinearRun, no_i8_dot: bool, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
     let mut cfg = infr_testkit::env_config();
     cfg.kernels.vulkan.coopmat &= !op.no_coopmat;
+    cfg.kernels.vulkan.i8_dot &= !no_i8_dot;
     for (key, value) in op.tune {
         cfg.kernels.vulkan.tune.pin(key, value);
     }
@@ -872,13 +941,15 @@ fn run_linear(op: &LinearRun, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
         out_f: n as u32,
         w_off: op.w_off as u32,
     });
-    let got = infr_testkit::run_graph(
-        &be,
-        &g,
-        &[(xid, infr_testkit::f32_bytes(x)), (wid, w_bytes.to_vec())],
-        dst,
-        m * n,
-    );
+    let (got, grids) = crate::recorder::capture_test_grids(|| {
+        infr_testkit::run_graph(
+            &be,
+            &g,
+            &[(xid, infr_testkit::f32_bytes(x)), (wid, w_bytes.to_vec())],
+            dst,
+            m * n,
+        )
+    });
     let report = be.precision();
     let phase = report.phase(Phase::Decode);
     assert!(phase.untagged.is_empty(), "untagged dispatches: {phase}");
@@ -890,11 +961,13 @@ fn run_linear(op: &LinearRun, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
     Some(Run {
         got,
         tags: be.precision_log().tags(),
+        grids,
         coopmat: be.caps().f16_coopmat(),
         i8_dot: be.caps().i8_dot,
         i8cm_kq: be.i8cm_kq_ready(),
         unit: CoopmatUnit::of(facts.arch),
         splits: be.split_k_splits(m, k, n),
+        max_shared: be.caps().max_shared_memory_bytes,
         device: format!(
             "{} ({}, {})",
             facts.name,
@@ -1018,6 +1091,335 @@ fn float_gemm_fma_matches_its_emulation() {
 #[ignore = "requires a Vulkan GPU"]
 fn float_gemm_coopmat_matches_its_emulation() {
     run_family("float_gemm_coopmat");
+}
+
+// ─── fp32 K-quant prefill GEMM (`native_gemm_kq_fma` + `splitk_reduce`) ───────────────────────
+
+/// One fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`) case: `dtype` in {Q4_0, Q4K, Q6K},
+/// tile width `bn` in {64, 128}, `m` activation rows, `k` inner dimension, `n` output columns,
+/// `w_off` element base (0 or 256, exercising Q6_K's 2-mod-4 byte alignment), and `splits` k
+/// slices (1 for the direct tile, > 1 for split-K summed by `splitk_reduce`).
+#[derive(Clone, Copy, Debug)]
+struct KqFmaCase {
+    dtype: DType,
+    bn: usize,
+    m: usize,
+    k: usize,
+    n: usize,
+    w_off: usize,
+    splits: usize,
+}
+
+impl KqFmaCase {
+    fn stem(&self) -> &'static str {
+        match (self.dtype, self.bn) {
+            (DType::Q4_0, 64) => "native_gemm_kq_fma_q4_0_t64",
+            (DType::Q4_0, 128) => "native_gemm_kq_fma_q4_0_t128",
+            (DType::Q4K, 64) => "native_gemm_kq_fma_q4k_t64",
+            (DType::Q4K, 128) => "native_gemm_kq_fma_q4k_t128",
+            (DType::Q6K, 64) => "native_gemm_kq_fma_q6k_t64",
+            (DType::Q6K, 128) => "native_gemm_kq_fma_q6k_t128",
+            (dt, bn) => panic!("no native_gemm_kq_fma build for ({dt:?}, t{bn})"),
+        }
+    }
+
+    /// Tuning parameters that force the adapter onto this exact tile width and split-K mode on
+    /// every device regardless of compute-unit count: `wide_fill_per_cu = 64` keeps `n = 128` on
+    /// `t64` (`m.div_ceil(128) <= 2 < cu * 64`); `0` takes `t128`; `split_k_per_cu = 64` fills
+    /// `splits` up to the kernel's power-of-two cap (`KQ_FMA_MAX_SPLITS = 8`, bounded by the
+    /// largest power of two dividing `k / 256`).
+    fn tune(&self) -> &'static [(&'static str, &'static str)] {
+        const DIRECT_T64: &[(&str, &str)] = &[
+            ("gemm.kq_fma", "true"),
+            ("gemm.kq_fma_split_k", "false"),
+            ("gemm_kq_fma.wide_fill_per_cu", "64"),
+        ];
+        const DIRECT_T128: &[(&str, &str)] = &[
+            ("gemm.kq_fma", "true"),
+            ("gemm.kq_fma_split_k", "false"),
+            ("gemm_kq_fma.wide_fill_per_cu", "0"),
+        ];
+        const SPLIT_T64: &[(&str, &str)] = &[
+            ("gemm.kq_fma", "true"),
+            ("gemm.kq_fma_split_k", "true"),
+            ("gemm_kq_fma.wide_fill_per_cu", "64"),
+            ("gemm_kq_fma.split_k_per_cu", "64"),
+        ];
+        const SPLIT_T128: &[(&str, &str)] = &[
+            ("gemm.kq_fma", "true"),
+            ("gemm.kq_fma_split_k", "true"),
+            ("gemm_kq_fma.wide_fill_per_cu", "0"),
+            ("gemm_kq_fma.split_k_per_cu", "64"),
+        ];
+        match (self.bn, self.splits > 1) {
+            (64, false) => DIRECT_T64,
+            (128, false) => DIRECT_T128,
+            (64, true) => SPLIT_T64,
+            (128, true) => SPLIT_T128,
+            (bn, _) => panic!("unexpected bn {bn}"),
+        }
+    }
+
+    fn label(&self) -> String {
+        format!(
+            "{:?} t{} m={} k={} n={} s={}{}",
+            self.dtype,
+            self.bn,
+            self.m,
+            self.k,
+            self.n,
+            self.splits,
+            if self.w_off > 0 { " off" } else { "" }
+        )
+    }
+}
+
+/// Every case of the `kq_fma_gemm` family: all three quantized formats across both tile widths,
+/// direct (short, ragged `m > BM` with non-zero `w_off`, `LONG_K`, and gemma-3's `k = 6912`
+/// odd-superblock `ffn_down` across two `t128` column tiles) and split-K (`2`, `4`, and `8`
+/// slices summed by `splitk_reduce`).
+fn kq_fma_cases() -> Vec<KqFmaCase> {
+    let mut out = Vec::new();
+    let shapes = [
+        (64, 64, 512, N, 0, 1),
+        (128, 130, 512, N, 256, 1),
+        (128, 64, LONG_K, N, 0, 1),
+        // gemma-3-1b's ffn_down k (27 superblocks, unsplittable) across 2 t128 column tiles.
+        (128, 20, 6912, 256, 0, 1),
+        // k = 1536 = 6 * 256: divisible by 2 * 256 and not 4 * 256 -> splits = 2 on every GPU.
+        (128, 64, 1536, N, 0, 2),
+        (64, 64, 1024, N, 0, 4),
+        (128, 64, LONG_K, N, 0, 8),
+    ];
+    for dtype in [DType::Q4_0, DType::Q4K, DType::Q6K] {
+        for (bn, m, k, n, w_off, splits) in shapes {
+            out.push(KqFmaCase {
+                dtype,
+                bn,
+                m,
+                k,
+                n,
+                w_off,
+                splits,
+            });
+        }
+    }
+    out
+}
+
+/// Seeded activations (same multi-decade distribution, zero block and outlier as [`inputs`]) and
+/// quantized weights (dequantized with `infr_gguf::dequant::dequant_block` for the host reference)
+/// for one [`KqFmaCase`].
+fn kq_fma_inputs(case: &KqFmaCase) -> Inputs {
+    let seed = 0x5eed_c0de_u64
+        ^ (case.m * 131 + case.k * 7 + case.n * 3 + case.bn + case.splits) as u64
+        ^ ((case.dtype as u64) << 32);
+    let mut rng = Lcg(seed);
+    let mut x: Vec<f32> = (0..case.m * case.k)
+        .map(|_| rng.value(false, X_DECADES))
+        .collect();
+    let zero_row = case.m.min(2) - 1;
+    x[zero_row * case.k + 32..zero_row * case.k + 64].fill(0.0);
+    x[7] = 4096.0;
+    let prefix = if case.w_off > 0 {
+        int8::weight_bytes(case.dtype, case.w_off, seed as u32 ^ 0xbad0)
+    } else {
+        Vec::new()
+    };
+    let rows = int8::weight_bytes(case.dtype, case.n * case.k, seed as u32 ^ 0x5eed);
+    let w = infr_gguf::dequant::dequant_block(case.dtype, &rows)
+        .expect("valid synthetic weight blocks");
+    let w_bytes = int8::tensor_bytes(&prefix, &rows);
+    Inputs { x, w, w_bytes }
+}
+
+/// Score one `KqFmaCase` run: verify the exact dispatched stem, exact GEMM grid width
+/// (`tiles * splits`), `splitk_reduce` presence matching `splits > 1`, and the f64 bound +
+/// [`Order::SequentialFma`] host floor.
+fn score_kq_fma_run(case: &KqFmaCase, r: &Run, inp: &Inputs) -> Result<(Score, Order), String> {
+    let expect = case.stem();
+    let (prec, row) = check_dispatch(&r.tags, expect)?;
+    let want_gx = crate::recorder::kq_fma_grid_x(case.m, case.n, case.bn, case.splits, u32::MAX)
+        .expect("KqFmaCase grid fits in u32");
+    let gemm_grids: Vec<[u32; 3]> = r
+        .grids
+        .iter()
+        .filter(|(k, _)| *k == expect)
+        .map(|(_, g)| *g)
+        .collect();
+    if gemm_grids != [[want_gx, 1, 1]] {
+        return Err(format!(
+            "`{expect}` dispatched grids {gemm_grids:?}, expected [[{want_gx}, 1, 1]] (bn={} splits={})",
+            case.bn, case.splits
+        ));
+    }
+    let has_reduce_tag = r.tags.iter().any(|t| t.kernel == "splitk_reduce");
+    let has_reduce_grid = r.grids.iter().any(|(k, _)| *k == "splitk_reduce");
+    let want_reduce = case.splits > 1;
+    if has_reduce_tag != want_reduce || has_reduce_grid != want_reduce {
+        return Err(format!(
+            "splitk_reduce tag={has_reduce_tag} grid={has_reduce_grid}, expected {want_reduce} (splits={})",
+            case.splits
+        ));
+    }
+    let (want, mag) = reference_n(&prec, &inp.x, &inp.w, (case.m, case.k, case.n))?;
+    let order = order_of(expect, r.unit, case.splits);
+    let floor = host_floor_n(
+        order,
+        &prec,
+        &inp.x,
+        &inp.w,
+        (case.m, case.k, case.n),
+        &want,
+        &mag,
+    )?;
+    let score = bound::score(&r.got, &want, &mag, case.k, &|v| slack(row, v)).with_floor(floor);
+    Ok((score, order))
+}
+
+/// Plan 23 S5d per-kernel precision check for `native_gemm_kq_fma` (and `splitk_reduce` on the
+/// split-K cases): plain f32 FMA accumulation over Q4_0, Q4_K and Q6_K weights, held to its exact
+/// f64 reference and its [`Order::SequentialFma`] host f32 FMA floor on every GPU.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn kq_fma_gemm_matches_its_emulation() {
+    const ID: &str = "kq_fma_gemm";
+    let Some(probe) = run(
+        &Case::new(DType::F32, 1, 512),
+        &infr_testkit::gen_f32(512, 1),
+        &infr_testkit::f32_bytes(&infr_testkit::gen_f32(N * 512, 2)),
+    ) else {
+        say!("SKIPPED {ID}: no Vulkan device");
+        return;
+    };
+    let mut ran = 0;
+    let mut failures = Vec::new();
+    let (mut worst, mut worst_rms) = (0.0f64, 0.0f64);
+    for case in kq_fma_cases() {
+        let need_shared = crate::gemm::native_gemm_kq_fma_shared_bytes(case.bn);
+        if need_shared > probe.max_shared {
+            say!(
+                "SKIPPED {ID} {}: needs {need_shared} B shared, device has {} B",
+                case.label(),
+                probe.max_shared
+            );
+            continue;
+        }
+        let expect = case.stem();
+        match family_of(expect) {
+            Ok(f) if f == ID => {}
+            Ok(other) => {
+                failures.push(format!("{}: `{expect}` names `{other}`", case.label()));
+                continue;
+            }
+            Err(why) => {
+                failures.push(format!("{}: {why}", case.label()));
+                continue;
+            }
+        }
+        let inp = kq_fma_inputs(&case);
+        let op = LinearRun {
+            dtype: case.dtype,
+            m: case.m,
+            k: case.k,
+            n: case.n,
+            w_off: case.w_off,
+            no_coopmat: true,
+            tune: case.tune(),
+        };
+        let Some(r) = run_linear_with(&op, true, &inp.x, &inp.w_bytes) else {
+            panic!(
+                "{ID}: no device opened for `{}` after {ran} cases ran",
+                case.label()
+            );
+        };
+        ran += 1;
+        match score_kq_fma_run(&case, &r, &inp) {
+            Ok((score, order)) => {
+                let verdict = score.verdict();
+                say!(
+                    "{ID} {:<36} {expect:<30} {} {score}; floor order {order:?}",
+                    case.label(),
+                    if verdict.is_ok() { "PASS" } else { "FAIL" }
+                );
+                worst = worst.max(score.worst_ratio);
+                worst_rms = worst_rms.max(score.rms_over_floor());
+                if let Err(why) = verdict {
+                    failures.push(format!("{}: {why}", case.label()));
+                }
+            }
+            Err(why) => failures.push(format!("{}: {why}", case.label())),
+        }
+    }
+    if ran == 0 {
+        say!(
+            "SKIPPED {ID} on {}: device shared memory ({} B) cannot hold any tile",
+            probe.device,
+            probe.max_shared
+        );
+        return;
+    }
+    say!(
+        "RAN {ID} on {}: {ran} cases, worst ratio to the bound {worst:.4}, worst RMS over its floor {worst_rms:.3}",
+        probe.device
+    );
+    assert!(failures.is_empty(), "{ID}:\n{}", failures.join("\n"));
+}
+
+/// Planted fault for `kq_fma_gemm` + `splitk_reduce`: zeroing one K slice's activations models a
+/// split-K reduce dropping a plane (or the GEMM dropping a K range) without editing a shader. The
+/// unmodified split-K Q4_K kernel's output exceeds the bound against the original activations, and
+/// passes against the activations it actually ran on.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_planted_dropped_kq_fma_k_slice_exceeds_the_bound() {
+    let case = KqFmaCase {
+        dtype: DType::Q4K,
+        bn: 64,
+        m: 64,
+        k: 1024,
+        n: N,
+        w_off: 0,
+        splits: 4,
+    };
+    let inp = kq_fma_inputs(&case);
+    let mut dropped = inp.x.clone();
+    for row in dropped.chunks_mut(case.k) {
+        row[case.k / 4..case.k / 2].fill(0.0);
+    }
+    let op = LinearRun {
+        dtype: case.dtype,
+        m: case.m,
+        k: case.k,
+        n: case.n,
+        w_off: case.w_off,
+        no_coopmat: true,
+        tune: case.tune(),
+    };
+    let Some(r) = run_linear_with(&op, true, &dropped, &inp.w_bytes) else {
+        say!("SKIPPED the planted dropped kq_fma K slice: no Vulkan device");
+        return;
+    };
+    let (bad_score, _) = score_kq_fma_run(&case, &r, &inp)
+        .expect("dispatch and grid checks succeed on the real split-K run");
+    let err = bad_score
+        .verdict()
+        .expect_err("a dropped split-K slice must exceed the kq_fma_gemm bound");
+    say!("planted dropped kq_fma K slice, caught: {err}");
+    assert!(
+        err.contains("its bound"),
+        "caught by the bound itself: {err}"
+    );
+    assert!(bad_score.worst_ratio > 1.0, "{bad_score}");
+    let clean = Inputs {
+        x: dropped,
+        w: inp.w,
+        w_bytes: inp.w_bytes,
+    };
+    let (ok_score, _) = score_kq_fma_run(&case, &r, &clean).unwrap();
+    ok_score
+        .verdict()
+        .expect("the same output is right for the activations it ran on");
 }
 
 // ─── planted faults ───────────────────────────────────────────────────────────────────────────
@@ -1502,6 +1904,21 @@ fn the_table_and_the_harness_name_the_same_cases() {
             );
         }
     }
+    for case in kq_fma_cases() {
+        let stem = case.stem();
+        let family = family_of(stem).unwrap_or_else(|why| panic!("{}: {why}", case.label()));
+        assert_eq!(
+            family,
+            "kq_fma_gemm",
+            "{}: `{stem}` names `{family}`",
+            case.label()
+        );
+    }
+    assert_eq!(
+        family_of("splitk_reduce").unwrap(),
+        "kq_fma_gemm",
+        "splitk_reduce names kq_fma_gemm"
+    );
     // Every case id a row names is one the harness runs, and each of the harness's has a row.
     let ids = || {
         CASE_IDS
@@ -1555,6 +1972,25 @@ fn every_case_expects_a_stem_that_is_built_and_declares_a_linear() {
             );
         }
     }
+    for case in kq_fma_cases() {
+        let stem = case.stem();
+        assert!(
+            crate::precision_table::BUILT_STEMS.contains(&stem),
+            "{}: `{stem}` is not a built stem",
+            case.label()
+        );
+        let row = row_of(TABLE, stem).unwrap();
+        assert_eq!(
+            row.allowed,
+            &[crate::precision::F32_LINEAR],
+            "{}: `{stem}` must allow F32_LINEAR",
+            case.label()
+        );
+    }
+    assert!(
+        crate::precision_table::BUILT_STEMS.contains(&"splitk_reduce"),
+        "splitk_reduce is not a built stem"
+    );
 }
 
 #[test]
@@ -1743,6 +2179,14 @@ fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
             }
         }
     }
+    for case in kq_fma_cases() {
+        assert_eq!(
+            order_of(case.stem(), CoopmatUnit::Unmodelled, case.splits),
+            Order::SequentialFma {
+                splits: case.splits
+            }
+        );
+    }
     let orders = [
         Order::Sequential,
         Order::LaneTree {
@@ -1776,6 +2220,12 @@ fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
                 dot_in_order(order, &naturals, &ones),
                 naturals.iter().sum::<f32>(),
                 "{order:?} k={k}"
+            );
+            let fma_order = Order::SequentialFma { splits };
+            assert_eq!(
+                dot_in_order(fma_order, &ints, &ones),
+                exact,
+                "{fma_order:?} k={k}"
             );
         }
         // A big term in the first lane and small ones after it: the orders round differently.

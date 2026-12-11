@@ -1488,7 +1488,6 @@ native_gemm_kq_fma_q6k_t64
   1 const BK=32u
   1 const BM=128u
   1 const THREADS=256u
-  2 qual precise
 
 native_gemm_mmq_iq2_s
 native_gemm_mmq_iq2_s_xp
@@ -2631,9 +2630,6 @@ rope_ff_neox
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
   19 qual precise
-
-splitk_reduce_kahan
-  4 qual precise
 
 store_kv_bf16
   1 ctor float16_t

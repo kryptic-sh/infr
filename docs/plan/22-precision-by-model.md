@@ -34,8 +34,9 @@ From `crates/infr-vulkan/src/tuning/fixtures.toml`:
 
 ## What runs today, in short
 
-- **Dense prefill (m > 16):** (a) per-row f32 GEMV (Q4_K/Q6_K/Q4_0 get the Kahan
-  f32 tile with `gemm.kq_fma`); (b) and (c) int8 (`dp4a_kq`, `mmq`); (d) the f16
+- **Dense prefill (m > 16):** (a) per-row f32 GEMV (Q4_K/Q6_K/Q4_0 get the plain
+  f32 FMA tile `native_gemm_kq_fma` with `gemm.kq_fma`; Kahan compensation
+  removed in plan 23 S10); (b) and (c) int8 (`dp4a_kq`, `mmq`); (d) the f16
   coopmat GEMMs (`native_gemm_warp`, `gemm_proj`), int8 coopmat for K-quants
   under the AMD Windows driver on RDNA3 (`amd-proprietary-i8cm-kq`). Metal: f16
   coopmat. Float weights take `native_gemm_fma` (uncompensated f32) off coopmat.

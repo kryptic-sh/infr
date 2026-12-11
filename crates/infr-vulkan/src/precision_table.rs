@@ -624,8 +624,8 @@ pub(crate) static TABLE: &[Row] = &[
         allowed: &[F32_LINEAR],
         narrow: &[],
         router: false,
-        case: None,
-        reason: pending!("S5d", "the fp32 K-quant GEMM is over a quantized weight, not a float one; its mirrors in nc_gemm_parity.rs, kq_fma_gemv.rs and adapter.rs (KQ_FMA_BOUND) remain"),
+        case: Some("kq_fma_gemm"),
+        reason: None,
     },
     Row {
         stems: &[
@@ -638,16 +638,18 @@ pub(crate) static TABLE: &[Row] = &[
         case: None,
         reason: pending!("S5d", "dispatched by Backend::matmul_f32, outside the recorder, so no dispatch tag declares it; the descriptor is read from the shader"),
     },
+    // Named under `kq_fma_gemm` (each row carries one case id); `float_gemm_coopmat`
+    // (`native_gemm_warp_f16_sk`) and `exl3_mmv` also dispatch `splitk_reduce`.
     Row {
         stems: &[
-            Stem::Prefix("splitk_"),
+            Stem::Exact("splitk_reduce"),
         ],
         unit: None,
         allowed: &[],
         narrow: &[],
         router: false,
-        case: None,
-        reason: pending!("S5d"),
+        case: Some("kq_fma_gemm"),
+        reason: None,
     },
     Row {
         stems: &[

@@ -1920,8 +1920,9 @@ pub(crate) static PARAMS: &[Param] = &[
               dp4a mmq tile emulates the int8 dot in ALU",
         rule: "false: where int8 arms run, a prefill with only its Q4_0/Q4_K/Q6_K Linears on \
                f32 measured further from the CPU reference than all-int8 (gemma-3, outside \
-               its Int8 row); where none run, the tile meets the float rows, but the default \
-               waits for that tier's prefill to be f32 throughout",
+               its Int8 row); where none run, the plain tile passes the S7 whole-model shadow \
+               gate but still reopens gemma-3's pre-plan-23 FloatNoCoopmat TABLE row until S9 \
+               retires TABLE, so the default waits for that tier's prefill to be f32 throughout",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemm_kq_fma),
         set: |t, _, v| t.gemm_kq_fma = v.flag(),
@@ -1933,7 +1934,7 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "whether the fp32 K-quant prefill GEMM (gemm.kq_fma) may split its k range across \
-              workgroups to fill the compute units, the slices summed by splitk_reduce_kahan; \
+              workgroups to fill the compute units, the slices summed by splitk_reduce; \
               off, every shape runs one slice",
         rule: "true on every device: the split fills a device whose tiles alone leave compute \
                units idle. One slice measured faster on the NVIDIA MX550 (docs/kernel-tuning.md), \

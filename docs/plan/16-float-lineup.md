@@ -138,24 +138,31 @@ Each ships alone through coder then reviewer.
 
 ## Found on the way, to fix whatever this plan does
 
-- **The f32 K-quant tile's float-row gap is fixed.** With no int8 arm running,
-  `native_gemm_kq_fma` had put gemma-3 outside its FloatNoCoopmat row on the
-  integrated GPU under RADV (worst KL 2.65e-3 against a bound of 1.8e-3; 1.74e-3
-  on the RX 7900 XTX; the per-row f32 GEMV gives 7.1e-4). The cause was its
-  summation: one f32 running sum per output over the whole `k` range, about 7
-  times the GEMV's error per Linear against an f64 host reference on gemma-3 and
-  about 12 times on Qwen3-0.6B. It now Kahan-adds 32-element partials, and its
-  split-K path sums the slices with a compensated reduce; on those two models'
-  Linears (one prompt each, the integrated GPU under RADV, at the slice counts
-  its plan can pick for them) it is at least as close as the GEMV. Under RADV
-  gemma-3 measures 3.4e-4 on the integrated GPU and 1.5e-4 on the RX 7900 XTX
+- **The f32 K-quant tile uses plain FMA accumulation (plan 23 S10,
+  2026-12-11).** Before plan 23, `native_gemm_kq_fma` had put gemma-3 outside
+  its pre-plan-23 `FloatNoCoopmat` `TABLE` row on the integrated GPU under RADV
+  (worst KL 2.65e-3 against a bound of 1.8e-3; 1.74e-3 on the RX 7900 XTX; the
+  per-row f32 GEMV gives 7.1e-4) because its single f32 running sum per output
+  over `k` had ~7.1× the GEMV's per-Linear RMS error against f64 on gemma-3
+  (`7.85e-7` vs `1.10e-7`) and ~12.5× on Qwen3-0.6B (`1.00e-5` vs `8.02e-7`).
+  Kahan compensation of 32-element partials (`kahanStep`) and a compensated
+  split-K reduce (`splitk_reduce_kahan`) had been added to pull it under that
+  `TABLE` row (3.4e-4 on the integrated GPU and 1.5e-4 on the RX 7900 XTX under
+  RADV; 7.8e-4 vs 1.6e-3 and 4.8e-4 vs 3.0e-4 under the AMD Windows driver). In
+  plan 23 S10 (`B-ACCURACY-HACKS-AFTER-PLAN-23`), both workarounds were removed:
+  `native_gemm_kq_fma` now accumulates directly into one `acc[8][TNV]` with
+  `fma(...)` and its split-K path uses plain `splitk_reduce`. Under plan 23 it
+  passes its own S5d per-kernel bound (`kq_fma_gemm_matches_its_emulation`, RMS
+  `1.000×` its `SequentialFma` floor on both RADV GPUs) and the S7 whole-model
+  shadow gate (`gemma3-1b` `gpu-float-nocoopmat` prompt 1 prefill `kl_max`
+  `4.67e-4` on `Vulkan1` / `8.62e-5` on `Vulkan0` vs bound `4.34e-3`;
+  `qwen3-0.6b` passes shadow and `TABLE` on `Vulkan1`), while the pre-plan-23
+  `FloatNoCoopmat` `TABLE` gap on gemma-3 reopens with `gemm.kq_fma` set
+  (`4.01e-3` on `Vulkan1` / `2.56e-3` on `Vulkan0` vs `1.8e-3`) until S9 retires
+  `TABLE`. Whether `gemm.kq_fma` goes on under Float stays S1's decision once S9
+  lands and target-class speed measurements are in
   (`docs/testing/gpu-tolerance.md`, "The fp32 K-quant prefill GEMM in the float
-  runs"); under the AMD Windows driver the integrated GPU measures 7.8e-4,
-  against 1.6e-3 for the GEMV there, and the RX 7900 XTX 4.8e-4 against 3.0e-4,
-  the tile the further of the two on that card and driver. So the tile can be
-  the lineup's base; whether `gemm.kq_fma` goes on under Float is S1's decision,
-  taken on these figures, on why the RX 7900 XTX orders the two kernels
-  differently under the Windows driver, and on a speed measurement.
+  runs").
 - **Int8 sites the single gate must also cover**, found during the PR #112
   follow-up: the int8 cooperative-matrix arms (`i8cm_q8_0`, `i8cm_kq`) are gated
   by the coopmat probe, not `i8_dot`; class (b) runs the int8 multi-row GEMV at

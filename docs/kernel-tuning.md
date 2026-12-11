@@ -126,7 +126,9 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   live and of the per-row f32 GEMV where it is not. Default: off on every
   device. Where int8 arms run, only those Linears move to f32, and gemma-3
   measured further from the CPU reference with that mix than all-int8; where
-  none run, the tile put gemma-3 outside a float row that the per-row GEMV meets
+  none run, the plain tile passes the S7 whole-model shadow gate but still
+  reopens gemma-3's pre-plan-23 `FloatNoCoopmat` `TABLE` row until S9 retires
+  `TABLE`; the per-row GEMV meets that row
   ([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "Mixing f32 and int8
   prefill Linears" and "The fp32 K-quant prefill GEMM in the float runs"). Set,
   it still leaves a shape to the kernels it ran without it when the device's
@@ -136,7 +138,7 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   Vulkan's guaranteed minimum, on every device, whatever limit the device
   reports.
 - `gemm.kq_fma_split_k` lets that GEMM split its k range across workgroups when
-  its tiles alone would leave compute units idle; `splitk_reduce_kahan` sums the
+  its tiles alone would leave compute units idle; `splitk_reduce` sums the
   slices. Off, every shape runs one slice, which changes the last bits. Default:
   on for every device. On the NVIDIA MX550 one slice measured faster, but no row
   sets it there, since `gemm.kq_fma` has no row on that card either

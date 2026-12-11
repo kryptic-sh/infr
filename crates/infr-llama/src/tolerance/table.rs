@@ -21,9 +21,11 @@ pub enum PathClass {
     /// (`kernels.vulkan.coopmat`), so the batched prefill's GEMMs take f32 operands on every
     /// device. A model has a row here when its Float row is dominated by the f16 operands of the
     /// cooperative-matrix prefill GEMMs and so cannot be tight; this class is then its fine check
-    /// of what still runs. With the tier off the kernels that serve those GEMMs are not built
-    /// either (`splitk_reduce` and `store_f16`, on the RX 7900 XTX under RADV), so on a device
-    /// with the tier they, like the GEMMs, are scored only under the model's Float row.
+    /// of what still runs. With the tier off and `gemm.kq_fma` at its default (`false`), the
+    /// kernels that serve those GEMMs are not built either (`splitk_reduce` and `store_f16`, on
+    /// the RX 7900 XTX under RADV), so on a device with the tier they, like the GEMMs, are scored
+    /// only under the model's Float row; with `gemm.kq_fma` enabled, its split-K path builds
+    /// `splitk_reduce` as well.
     FloatNoCoopmat,
     /// [`PathClass::Float`] with an 8-bit KV cache (`q8_0` K and V), scored against the CPU
     /// reference running the same cache format.

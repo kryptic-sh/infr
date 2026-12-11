@@ -4479,7 +4479,6 @@ fn main() {
             ],
         ),
         ("splitk_reduce", "splitk_reduce", &[]),
-        ("splitk_reduce", "splitk_reduce_kahan", &["-DKAHAN"]),
         ("bw_scan", "bw_scan", &[]),
         ("bw_check", "bw_check", &[]),
         // The last-level cache sweep's read (`llc.rs`), run when the figure is first read.

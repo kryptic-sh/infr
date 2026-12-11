@@ -643,7 +643,7 @@ pub(crate) struct Tuning {
     /// (`native_gemm_kq_fma.comp`).
     pub gemm_kq_fma: bool,
     /// `gemm.kq_fma_split_k`: whether that GEMM may split its k range across workgroups
-    /// (`splitk_reduce_kahan` summing the slices), or always runs one slice.
+    /// (`splitk_reduce` summing the slices), or always runs one slice.
     pub gemm_kq_fma_split_k: bool,
     /// `gemm_kq_fma.{wide_fill_per_cu, split_k_per_cu}`: that GEMM's wide-tile grid floor and
     /// split-K aim, in workgroups per compute unit (`adapter::KqFmaFill`).

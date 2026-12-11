@@ -208,14 +208,14 @@ What it says:
   every device. Only gemma-3 has a row here, because only gemma-3's Float row is
   dominated by the f16 operands of the cooperative-matrix prefill GEMMs
   (`native_gemm_warp_*`); this class is its fine check of what still runs. With
-  the tier off the kernels that serve those GEMMs are not built either
-  (`splitk_reduce` and `store_f16`, on the RX 7900 XTX under RADV, with
-  `gemm.kq_fma` at its default; set, its split-K tile builds its own compensated
-  reduce, `splitk_reduce_kahan`), so on a device with the tier they, like the
-  GEMMs, are scored only under the Float row. That the class runs none of them
-  is a test (`gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm`: such a
-  run builds no `gemm_warp` kernel, and the Float run on the same model does
-  wherever the device has the tier). On a device without the tier, and with
+  the tier off and `gemm.kq_fma` at its default (`false`), the kernels that
+  serve those GEMMs are not built either (`splitk_reduce` and `store_f16`, on
+  the RX 7900 XTX under RADV), so on a device with the tier they, like the
+  GEMMs, are scored only under the Float row; with `gemm.kq_fma` set, its
+  split-K path builds plain `splitk_reduce` as well. That the class runs none of
+  them is a test (`gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm`:
+  such a run builds no `gemm_warp` kernel, and the Float run on the same model
+  does wherever the device has the tier). On a device without the tier, and with
   wave64 forced, the Float configurations build the same kernels as these, and
   are held to the Float row all the same.
 - **Int8**: quantized weights through the int8-activation kernels, the shipped
@@ -763,6 +763,13 @@ the integrated GPU, where the GEMV passes. On the other models it is about as
 close as the GEMV or closer. That was the tile as contributed; the cause and the
 fix follow.
 
+These cells are the worst and mean KL over each model's prompts and phases on
+the 2026-11-26 tree. The S10 update below is a separate 2026-12-11 run on the
+current tree: prompt 1 prefill's `kl_max`, with the `TABLE` figures against the
+unemulated CPU reference and the S7 shadow figures against the emulated one. The
+two runs are not directly comparable, and the plain tile's XTX cell (`1.7e-3`
+here against `2.56e-3` below) is not reconciled here.
+
 ### Why: one f32 running sum over the whole `k` range
 
 **Per Linear, against an f64 host reference.** A probe (a throwaway test, since
@@ -831,9 +838,9 @@ wrong):
   same 26 Linears (shorter running sums). With the fixed slices, the plain
   in-order sum of the slice planes (`splitk_reduce`) left some Linears above the
   GEMV (gemma-3 at 4 slices: 2 of 26); the compensated build
-  (`splitk_reduce_kahan`) takes them to none (the table in `docs/backlog.md`,
-  B-SPLITK-REDUCE-KAHAN). The GPU's split-K output matched a host emulation of
-  slices plus compensated plane sum bit for bit.
+  (`splitk_reduce_kahan`, later removed in S10) took them to none. The GPU's
+  split-K output matched a host emulation of slices plus compensated plane sum
+  bit for bit.
 - **Activations: not the cause.** Both kernels read the same `xb` row-major
   buffer at stride `in_f` (`nc_prefill_gemm`, `linear_native_routed_at`), and
   the probe fed both the same rows.
@@ -843,12 +850,41 @@ wrong):
   `native_gemm_kq_fma_q4k_t128` and `native_gemm_kq_fma_q6k_t128`, plus the
   reduce.
 
-**The fix** (`native_gemm_kq_fma.comp`): each 32-element K tile's products go
-into a partial with explicit FMAs, and the partial is Kahan-added into the
-running sum once per tile, its compensation carried as the next tile's starting
-partial, so the tile holds two accumulator sets rather than three; `precise`
-keeps the compiler from folding the compensation away; the last carry is added
-on the write. Its split-K pass is `splitk_reduce_kahan`.
+**Plan 23 S10 update (2026-12-11): `kahanStep` and `splitk_reduce_kahan`
+removed.** Once plan 23 gave `native_gemm_kq_fma` its own per-kernel bound
+against an f64 reference and its own reduction order
+(`kernel_precision::kq_fma_gemm_matches_its_emulation`), the Kahan compensation
+(`kahanStep` + second accumulator set `part[8][TNV]` in
+`native_gemm_kq_fma.comp`) and `splitk_reduce_kahan`
+(`splitk_reduce.comp -DKAHAN`) were removed (`B-ACCURACY-HACKS-AFTER-PLAN-23`).
+`native_gemm_kq_fma.comp` now accumulates directly into `acc[8][TNV]` with
+`fma(...)` and its split-K path uses plain `splitk_reduce` (measuring RMS
+`1.000×` its `Order::SequentialFma { splits }` floor on RADV).
+`nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
+`nc_kq_fma_splitk_is_as_accurate_as_the_gemv` in `tests/nc_gemm_parity.rs` were
+replaced by `kernel_precision::kq_fma_gemm_matches_its_emulation` (across Q4_0,
+Q4_K, Q6_K, both tile widths `t64`/`t128`, direct including `k = 6912` and
+split-K `2`/`4`/`8` slices, with exact dispatched grid width and `splitk_reduce`
+asserted, plus a planted dropped-K-slice fault test; RMS `1.000×` its
+`SequentialFma` floor on both `Vulkan0` RX 7900 XTX and `Vulkan1` Raphael iGPU
+under RADV), and `splitk_reduce_builds_match_their_host_sums` was updated to
+`splitk_reduce_matches_its_host_sum`. Under the S7 whole-model shadow gate with
+`INFR_TUNE=gemm.kq_fma=true`, the float configurations that ran pass on both
+GPUs (`gemma3-1b` `gpu-float-nocoopmat` prompt 1 prefill `kl_max` `4.67e-4` vs
+bound `4.34e-3` on `Vulkan1`, `8.62e-5` vs `4.34e-3` on `Vulkan0`; `qwen3-0.6b`
+passes both S7 shadow and today's `TABLE` on `Vulkan1`), while `gemma3-1b`'s
+pre-plan-23 `FloatNoCoopmat` `TABLE` row (against the unemulated CPU reference)
+reopens on prompt 1 (`4.01e-3` on `Vulkan1`, `2.56e-3` on `Vulkan0` vs `1.8e-3`)
+until S9 retires `TABLE`. The history below documents why the removed workaround
+existed before plan 23.
+
+**The historical fix (removed in S10)** (`native_gemm_kq_fma.comp`): each
+32-element K tile's products went into a partial with explicit FMAs, and the
+partial was Kahan-added into the running sum once per tile, its compensation
+carried as the next tile's starting partial, so the tile held two accumulator
+sets rather than three; `precise` kept the compiler from folding the
+compensation away; the last carry was added on the write. Its split-K pass was
+`splitk_reduce_kahan`.
 
 `precise` reaches further than the variable it is written on: glslang marks as
 `NoContraction` every float operation whose result reaches a precise value, and
@@ -873,47 +909,53 @@ either. Counted with `glslc -O` (the build's flags) and `spirv-dis`, Vulkan SDK
 | Q6_K, BN=64  | 0                    | 123        | 24          |
 | Q6_K, BN=128 | 0                    | 180        | 48          |
 
-The shipped form moves the compensation into its own function, `kahanStep`,
-whose parameter stops the propagation: what is left is exactly one `OpFAdd` and
-two `OpFSub` per accumulator (8 accumulators of `vec4` per column group, one
-group at BN=64 and two at BN=128), so the products and the dequantization are as
-free to contract as in the contributed tile. The compensated reduce has 4: per
-plane, the carry subtracted from the plane's value, the add into the total, and
-the two subtractions that recover the new carry. Under the AMD Windows driver
-the two forms give the same `nc_gemm_parity` figures to every printed digit on
-both GPUs (36 cases each), and gemma-3's tolerance test with
-`INFR_TUNE=gemm.kq_fma=true INFR_NO_COOPMAT=1` the same KL, top-k cosine and
-logit-deviation lines (216 of 216 on each GPU), so the Windows figures for the
-fixed tile below stand for the shipped form on gemma-3; the other models were
-not re-run on it, and nothing was re-run under RADV. The bit-for-bit probes
-described in this section ran on the first form. Structurally the shipped form
-costs a second set of accumulator registers per thread and three adds per 32
-FMAs, plus three adds per plane in the reduce; the first form also gave up any
-contraction of the dequantization. Its speed was not measured, in either form,
-on any device.
+The historical shipped form moved the compensation into its own function,
+`kahanStep`, whose parameter stopped the propagation: what was left was exactly
+one `OpFAdd` and two `OpFSub` per accumulator (8 accumulators of `vec4` per
+column group, one group at BN=64 and two at BN=128), so the products and the
+dequantization were as free to contract as in the contributed tile. The
+compensated reduce had 4: per plane, the carry subtracted from the plane's
+value, the add into the total, and the two subtractions that recovered the new
+carry. Under the AMD Windows driver the two forms gave the same `nc_gemm_parity`
+figures to every printed digit on both GPUs (36 cases each), and gemma-3's
+tolerance test with `INFR_TUNE=gemm.kq_fma=true INFR_NO_COOPMAT=1` the same KL,
+top-k cosine and logit-deviation lines (216 of 216 on each GPU), so the Windows
+figures for the fixed tile below stood for the shipped form on gemma-3; the
+other models were not re-run on it, and nothing was re-run under RADV. The
+bit-for-bit probes described in this section ran on the first form. Structurally
+the Kahan form cost a second set of accumulator registers per thread and three
+adds per 32 FMAs, plus three adds per plane in the reduce; the first form also
+gave up any contraction of the dequantization. Its speed was not measured, in
+either form, on any device before S10 removed it; S10's A/B against the second
+form (`docs/backlog.md`, B-ACCURACY-HACKS-AFTER-PLAN-23) put the plain tile 0.4%
+to 0.9% ahead in gemma-3-1b prefill on the RX 7900 XTX, and cut the Q6_K and
+Q4_K tiles' device time 25% and 11% on the Raphael iGPU (whose end-to-end
+figures were taken under load and are indicative only).
 
-One behaviour changed outside the finite range: once a 32-element partial or the
-running sum reaches ±inf, the compensation is inf − inf, so the tile, and the
-compensated reduce across planes, write NaN where the plain sum wrote inf. That
-is read from the arithmetic, not run. It needs an output that has already left
-f32's range (`docs/backlog.md`, B-KQ-FMA-GEMM-UNVERIFIED, has what a guard would
-cost).
+One behaviour had changed outside the finite range while Kahan was present: once
+a 32-element partial or the running sum reached ±inf, the compensation was inf −
+inf, so the Kahan tile and `splitk_reduce_kahan` wrote NaN where the plain sum
+writes inf (restored when S10 removed Kahan). That was read from the arithmetic,
+not run.
 
-**Held by tests** (`crates/infr-vulkan/tests/nc_gemm_parity.rs`):
+**Historical tests (replaced in S10)**
+(`crates/infr-vulkan/tests/nc_gemm_parity.rs`): before plan 23 S10,
 `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
-`nc_kq_fma_splitk_is_as_accurate_as_the_gemv` require the tile's RMS error
+`nc_kq_fma_splitk_is_as_accurate_as_the_gemv` required the tile's RMS error
 against an f64 host reference to be no larger than the GEMV's on the same
 weights and activations, for Q4_0, Q4_K and Q6_K, both tile widths, at
 gemma-3-shaped and deeper `k` and at 2, 4 and 8 slices. The tile as contributed
-fails both (`k` = 6912, Q4_0: 8.67e-6 against the GEMV's 3.48e-7 under RADV).
-Since 2026-11-27 each case is also held to the reference itself: the tile's RMS
-error may not exceed `KQ_FMA_REL_BOUND_EPS` times `f32::EPSILON` times the RMS
-of the f64 outputs, so the tests cannot pass because the GEMV got worse, and a
-failure says which of the two bounds was crossed.
-`recorder::tests::splitk_reduce_builds_match_their_host_sums` holds the plain
-and compensated reduce builds each to a host emulation of its own sum, bit for
-bit. None of these ran in the GPU gate before 2026-11-27: its filter did not
-select `binary(nc_gemm_parity)` (it does now: "Running it" below).
+failed both (`k` = 6912, Q4_0: 8.67e-6 against the GEMV's 3.48e-7 under RADV).
+From 2026-11-27 until S10, each case was also held to the reference itself: the
+tile's RMS error could not exceed `KQ_FMA_REL_BOUND_EPS` times `f32::EPSILON`
+times the RMS of the f64 outputs, so the tests could not pass because the GEMV
+got worse. `recorder::tests::splitk_reduce_builds_match_their_host_sums` held
+the plain and compensated reduce builds each to a host emulation of its own sum,
+bit for bit. In S10 those two parity tests were replaced by
+`kernel_precision::kq_fma_gemm_matches_its_emulation`, and the reduce test
+became `recorder::tests::splitk_reduce_matches_its_host_sum`. None of these ran
+in the GPU gate before 2026-11-27: its filter did not select
+`binary(nc_gemm_parity)` (it does now: "Running it" below).
 
 **On the Ryzen integrated GPU under the AMD Windows driver, 2026-11-27**
 (`INFR_DEV=Vulkan1`, "AMD Radeon(TM) Graphics", Windows 11, AMD proprietary
@@ -931,37 +973,32 @@ the two RMS errors, under 1 where the tile is closer:
 | direct, 18            | 0.20 to 0.89 | 0.34 to 1.65 | 0.52 to 0.89 | Q6_K, `k` = 1024: 0.879 / 0.988 = 0.890           |
 | split-K (2, 4, 8), 18 | 0.21 to 0.93 | 0.34 to 1.81 | 0.52 to 0.93 | Q6_K, `k` = 1024, 4 slices: 0.923 / 0.988 = 0.934 |
 
-So the tile sits 11 % under the GEMV at its thinnest direct case and 6.6 % under
-it at its thinnest split-K case on this driver. The worst case against the
-reference itself is 0.930 (Q6_K, `k` = 8192, 8 slices), under
-`KQ_FMA_REL_BOUND_EPS`. That second bound is an extra requirement, not a
-relaxation of the first: a case fails when it crosses either, and the bound
-stops the tile from passing because the GEMV got worse with it (the GEMV is not
-the same on the two drivers: Q4_0, `k` = 6912, 4.32e-7 here and 3.48e-7 under
-RADV). The comparison with the GEMV stays strict, so a change that makes
-`native_gemv` more accurate can turn these tests red with no regression in the
-tile; then check the tile against the bound and these figures, and improve the
-tile or take the question to the owner, rather than loosen the comparison.
+So the Kahan tile sat 11 % under the GEMV at its thinnest direct case and 6.6 %
+under it at its thinnest split-K case on this driver. Its worst case against the
+reference itself was 0.930 (Q6_K, `k` = 8192, 8 slices), under
+`KQ_FMA_REL_BOUND_EPS` (retired in S10). That second bound had been an extra
+requirement, not a relaxation of the first: a case failed when it crossed
+either, preventing the tile from passing because the GEMV got worse with it (the
+GEMV was not the same on the two drivers: Q4_0, `k` = 6912, 4.32e-7 here and
+3.48e-7 under RADV).
 
-`KQ_FMA_REL_BOUND_EPS` was 2 when the bound was added and is 1.2 since, with the
-fixed tile's worst case (0.930, the same on both GPUs) 1.29 times under it. At 2
-the carry-dropped tile below crossed the bound on only 2 of its 18 direct cases;
-at 1.2 it crosses on 14, so on the direct path the bound on its own now catches
-most of a lost compensation. On the split-K path it does not: none of the 8
-carry-dropped cases above the GEMV is above the bound, and the 2 cases above the
-bound are below the GEMV, so there the two requirements catch different cases.
+`KQ_FMA_REL_BOUND_EPS` was 2 when the bound was added and was lowered to 1.2
+before S10 retired it, with the fixed tile's worst case (0.930, the same on both
+GPUs) 1.29 times under it. At 2 the carry-dropped tile below crossed the bound
+on only 2 of its 18 direct cases; at 1.2 it crossed on 14, so on the direct path
+the bound on its own caught most of a lost compensation. On the split-K path it
+did not: none of the 8 carry-dropped cases above the GEMV was above the bound,
+and the 2 cases above the bound were below the GEMV, so there the two
+requirements caught different cases.
 
-The 1.2 margin was measured on the tests' seeded inputs, one driver release
-(2.0.353) and two GPUs whose shader compilers (LLPC on the RX 7900 XTX, AMD's
-proprietary compiler on the integrated GPU) agree to the printed digit; nothing
-was measured in these units under RADV or on Intel. Before calling a crossing on
-a new driver a regression, compare the tile with a host emulation of the same
-sum (`f32::mul_add` partials of 32 plus the Kahan step) to see whether the
-driver fuses `fma()`; if it does not and the figure is above 1.2, raise
-`KQ_FMA_REL_BOUND_EPS` and write that figure here. Each test was seen to fail on
-this device, with the kernel changed and then restored. The first and third rows
-ran at the bound of 2 (with the first form of the fix), and the bound columns
-there are its counts; the second row ran at 1.2 on the shipped form:
+That historical 1.2 margin was measured on those tests' seeded inputs, one
+driver release (2.0.353) and two GPUs whose shader compilers (LLPC on the RX
+7900 XTX, AMD's proprietary compiler on the integrated GPU) agreed to the
+printed digit; nothing was measured in those units under RADV or on Intel. Each
+historical test was seen to fail on this device, with the kernel changed and
+then restored. The first and third rows ran at the bound of 2 (with the first
+form of the fix), and the bound columns there are its counts; the second row ran
+at 1.2 on the shipped Kahan form:
 
 | Kernel change                                         | Direct test                                              | Split-K test                                                             | Reduce's host-sum test             |
 | ----------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------- |
@@ -1008,16 +1045,17 @@ left out), both GPUs under RADV on Linux (Mesa version not recorded),
 | Ryzen iGPU  | LFM3 Q4       | 2.4e-6 / 1.3e-6 | 2.0e-6 / 3.2e-7     | 2.4e-6 / 1.4e-6 |
 | Ryzen iGPU  | ERNIE-0.3B Q4 | 2.2e-5 / 1.9e-6 | 1.6e-5 / 2.1e-6     | 2.1e-5 / 1.9e-6 |
 
-Under RADV, gemma-3 now passes its FloatNoCoopmat row (1.8e-3) with margin on
-both GPUs and sits closer than the GEMV; under the AMD Windows driver it passes
-on both but sits closer than the GEMV only on the integrated GPU (next table).
-On the other models every figure moves at the 1e-8 to 1e-5 level, in either
-direction from phase to phase, far inside their rows; there the per-Linear table
-above, not the gate, says which kernel is closer. LFM3 Q4's worst is one
-first-token position (prompt 1) that the GEMV puts at the same 2.4e-6. With the
-parameter on, gemma-3's Int8 row still fails as described in "Mixing f32 and
-int8 prefill Linears", and further out than before (0.74 to 1.19 on the RX 7900
-XTX, 0.67 to 1.22 on the integrated GPU), so the parameter stays off by default.
+Under RADV, the Kahan form passed gemma-3's FloatNoCoopmat row (1.8e-3) with
+margin on both GPUs and sat closer than the GEMV; under the AMD Windows driver
+it passed on both but sat closer than the GEMV only on the integrated GPU (next
+table). On the other models every figure moves at the 1e-8 to 1e-5 level, in
+either direction from phase to phase, far inside their rows; there the
+per-Linear table above, not the gate, says which kernel is closer. LFM3 Q4's
+worst is one first-token position (prompt 1) that the GEMV puts at the same
+2.4e-6. With the parameter on, gemma-3's Int8 row still fails as described in
+"Mixing f32 and int8 prefill Linears", and further out than before (0.74 to 1.19
+on the RX 7900 XTX, 0.67 to 1.22 on the integrated GPU), so the parameter stays
+off by default.
 
 **The same figures under the AMD Windows driver, 2026-11-27** (Windows 11,
 reference cache on; `Vulkan0` the RX 7900 XTX, `Vulkan1` the Ryzen integrated
@@ -1989,11 +2027,12 @@ share those binaries out. The logits tail's binary (`logits_tail`) left the
 filter on 2026-12-09: its two checks moved to the per-kernel harness (the
 `softcap` and `argmax` families of `kernel_precision`, which `kind(lib)`
 selects), and what is left of it is its timing bench. `binary(nc_gemm_parity)`
-was added on 2026-11-27: the prefill GEMM tiles' parity tests, among them the
-two that hold the fp32 K-quant tile's summation
-(`nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
-`nc_kq_fma_splitk_is_as_accurate_as_the_gemv`), were selected by nothing in the
-filter before. A test that opens its backend through `infr_testkit::gpu_or_skip`
+was added on 2026-11-27 for the prefill GEMM tiles' parity and determinism tests
+(the pre-plan-23 Kahan-enforcement tests
+`nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
+`nc_kq_fma_splitk_is_as_accurate_as_the_gemv` were replaced in plan 23 S10 by
+`kernel_precision::kq_fma_gemm_matches_its_emulation`, which `kind(lib)`
+selects). A test that opens its backend through `infr_testkit::gpu_or_skip`
 skips, printing why, when no Vulkan device opens; with `INFR_DEV` set, as in
 every gate run, a device that does not open is a failure instead, so a gate run
 cannot pass such a test without running it.

@@ -67,6 +67,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the config keys that gated the same route, and each is documented in
   `docs/kernel-tuning.md`. `moe.int8_experts` also reaches the seam's prefill
   chunk cap through `Backend::moe_experts_int8`.
+- **Per-kernel precision coverage for `native_gemm_kq_fma` and `splitk_reduce`
+  (plan 23 S5d / S10):** added the `kq_fma_gemm` case family
+  (`kernel_precision::kq_fma_gemm_matches_its_emulation`,
+  `a_planted_dropped_kq_fma_k_slice_exceeds_the_bound`, `Order::SequentialFma`)
+  covering `Q4_0`, `Q4_K`, and `Q6_K` across both tile widths (`t64`, `t128`),
+  direct (including gemma-3's `k = 6912`) and split-K (`2`, `4`, and `8` slices
+  with exact dispatched grid width and `splitk_reduce` verified), and wired
+  `native_gemm_kq_` and `splitk_reduce` in `precision_table.rs`.
 - **Known-defects list and staleness enforcement for the shadow GPU tolerance
   gate (plan 23 S8):**
   - `infr_llama::tolerance::known_defects` (`KnownDefect`, `KNOWN_DEFECTS`,
@@ -138,6 +146,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   device row ships a smaller one yet; the MX550's measured lowering, and the two
   placement gaps that block it, are in `docs/backlog.md`
   (`B-MX550-VRAM-RESERVES`). `docs/kernel-tuning.md` documents both parameters.
+- **Plain f32 FMA accumulation in `native_gemm_kq_fma` and plain `splitk_reduce`
+  on its split-K path (plan 23 S10, `B-ACCURACY-HACKS-AFTER-PLAN-23`):** removed
+  `kahanStep` and the second accumulator array `part[8][TNV]` from
+  `crates/infr-vulkan/shaders/native_gemm_kq_fma.comp` so each slice accumulates
+  directly into `acc[8][TNV]` with `fma(...)`, and switched
+  `Recorder::matmul_kq_fma_splitk_at` to plain `splitk_reduce`. Per-op error
+  against an f64 reference returns to the single running f32 FMA sum form
+  (previously measured under RADV at `7.85e-7` RMS vs `native_gemv`'s `1.10e-7`
+  — ~7.1× — on `gemma-3-1b` and `1.00e-5` vs `8.02e-7` — ~12.5× — on
+  `Qwen3-0.6B`), held to its own `SequentialFma` emulation floor in
+  `kq_fma_gemm_matches_its_emulation` (RMS `1.000×` floor on both RADV RX 7900
+  XTX and Raphael iGPU). With `gemm.kq_fma=true`, `gemma3-1b`'s pre-plan-23
+  `FloatNoCoopmat` `TABLE` row (against the unemulated f32 CPU reference) misses
+  again on prompt 1 (`4.01e-3` on `Vulkan1` Raphael iGPU, `2.56e-3` on `Vulkan0`
+  RX 7900 XTX vs `1.8e-3`) while the S7 shadow gate passes on both GPUs
+  (`4.67e-4` / `8.62e-5` vs `4.34e-3`). Overflowing sums write `±inf` again
+  rather than Kahan's `NaN` (`inf − inf`). Prefill with the tile forced
+  (gemma-3-1b-it Q4_K_M,
+  `INFR_NO_I8DOT=1 INFR_NO_COOPMAT=1 INFR_TUNE=gemm.kq_fma=true`, RADV Mesa
+  26.3.1, under `gatr perf`, builds alternated): RX 7900 XTX pp512 1468.2 to
+  1479.8 t/s (+0.8%), pp2048 1496.1 to 1501.5 (+0.4%), pp512 at depth 4096
+  1425.0 to 1434.4 (+0.7%) and at depth 16384 1338.7 to 1350.3 (+0.9%), 3 rounds
+  of `-r 3`; Raphael iGPU pp512 23.53 to 23.73 (+0.9%, 3 rounds) and at depth
+  4096 23.2 to 23.4 (+0.9%, 2 rounds), `-r 1`, taken at a 1-minute load of about
+  1.9 and so indicative only (within the spread of so few rounds); there the
+  Q6_K tile's device time fell 25% and the Q4_K tile's 11%.
+
+### Removed
+
+- **`splitk_reduce_kahan` (`splitk_reduce.comp -DKAHAN`) and pre-plan-23
+  Kahan-enforcement parity tests (plan 23 S10):** retired the `-DKAHAN` build of
+  `splitk_reduce.comp` (`splitk_reduce_kahan_spv`, `precision_tokens.txt` entry)
+  and removed `nc_kq_fma_gemm_is_as_accurate_as_the_gemv` and
+  `nc_kq_fma_splitk_is_as_accurate_as_the_gemv` from
+  `crates/infr-vulkan/tests/nc_gemm_parity.rs` (replaced by
+  `kernel_precision::kq_fma_gemm_matches_its_emulation`).
 
 ## [0.6.0] - 2026-12-11
 

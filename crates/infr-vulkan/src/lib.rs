@@ -7654,6 +7654,12 @@ impl Backend for VulkanBackend {
         self.shared.caps.clone()
     }
 
+    /// `moe.int8_experts`, the tuning switch the batched and paged expert GEMMs read; the seam's
+    /// prefill chunk cap asks for it because it only sees `Capabilities`.
+    fn moe_experts_int8(&self) -> Option<bool> {
+        Some(self.tuning().moe_int8_experts)
+    }
+
     /// `VK_EXT_memory_budget` present: the free figure the guard reads is live, so the delta the
     /// safe-point MoE promotion policy measures is meaningful (plan 14 Q).
     fn live_budget(&self) -> bool {

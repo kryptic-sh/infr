@@ -2496,6 +2496,7 @@ mod tests {
         let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_model(
             &infr_core::backend::Capabilities::default(),
             &cfg,
+            false,
         ));
         let _scope = crate::seam::PlacementScope::enter(pins);
         let ec = crate::EngineConfig::default();
@@ -2517,6 +2518,7 @@ mod tests {
             let q8_pins = std::sync::Arc::new(crate::seam::PlacementPins::for_model(
                 &infr_core::backend::Capabilities::default(),
                 &cfg,
+                false,
             ));
             let _q8_scope = crate::seam::PlacementScope::enter(q8_pins);
             crate::seam::pin_kv_auto_q8();
@@ -2709,8 +2711,12 @@ mod tests {
         // device's own chunk, any MoE chunk cap and its decode-logits pricing. Without them
         // `ubatch_rows` reads the process-wide 1024-row fallback on every device.
         let pins = std::sync::Arc::new(
-            crate::seam::PlacementPins::for_model(&reader.capabilities(), &cfg)
-                .with_decode_logits_of(reader),
+            crate::seam::PlacementPins::for_model(
+                &reader.capabilities(),
+                &cfg,
+                crate::seam::moe_experts_run_int8(reader),
+            )
+            .with_decode_logits_of(reader),
         );
         let scope = crate::seam::PlacementScope::enter(pins);
         let (k_fmt, v_fmt) = crate::seam::kv_fit_fmts(&cfg, &ec, false);

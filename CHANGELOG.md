@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`Backend` gains `moe_experts_int8(&self) -> Option<bool>`.** The default
+  `None` reads as the `moe.int8_experts` parameter's default, on; a multi-device
+  wrapper answers the AND over its ranks. The seam's prefill chunk cap uses it,
+  because it decides from `Capabilities` alone.
 - **`VramInfo` carries its backend's two VRAM reserves.**
   `infr_vulkan::VramInfo` gains `pub guard_headroom: u64` and
   `pub post_kv_reserve: u64` (the generic 256 MiB pair come from
@@ -47,6 +51,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Per-route int8 switches for the kernels `caps.i8_dot` gates (plan 10 S13k
+  step (b)):** `gemm.mmq` (the non-coopmat dense dp4a tile and the coopmat
+  tier's Q4_K `matmul_mmq_q4k` arm), `mmv_mrow.enabled` (the int8 multi-row GEMV
+  arm, leaving the f32 one), `moe.int8_experts` (the batched and paged expert
+  GEMMs) and `mmv_decode.enabled` (the legacy m1 int8 decode GEMV). All default
+  `true`, so every default route is unchanged; each is an additional AND with
+  the config keys that gated the same route, and each is documented in
+  `docs/kernel-tuning.md`. `moe.int8_experts` also reaches the seam's prefill
+  chunk cap through `Backend::moe_experts_int8`.
 - **Known-defects list and staleness enforcement for the shadow GPU tolerance
   gate (plan 23 S8):**
   - `infr_llama::tolerance::known_defects` (`KnownDefect`, `KNOWN_DEFECTS`,

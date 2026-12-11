@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 9060 XT (AmdRdna4, AMD_PROPRIETARY)"
 match = "vendor=amd arch=AmdRdna4 driver=AMD_PROPRIETARY integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x8001a0"
-hash = "5b6f5b87"
+hash = "fc889dad"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
@@ -53,6 +53,7 @@ rows = [
 "mmv_mw.min_elems" = { value = "2097152", source = "default" }
 "mmv_mw.fuse_quant" = { value = "false", source = "default" }
 "mmv_mw.q2_warp" = { value = "off", source = "default" }
+"mmv_mrow.enabled" = { value = "true", source = "default" }
 "mmv_mrow.min_elems" = { value = "8388608", source = "default" }
 "mmv_mrow.min_m" = { value = "3", source = "default" }
 "mmv_mrow.narrow_max_m" = { value = "4", source = "default" }
@@ -77,6 +78,7 @@ rows = [
 "mmv_mrow.o4_max_in_f" = { value = "2048", source = "default" }
 "mmv_mrow.o4_all_widths" = { value = "false", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }
+"mmv_decode.enabled" = { value = "true", source = "default" }
 "attn_flash.min_rows" = { value = "8", source = "default" }
 "attn_flash.min_head_rows" = { value = "64", source = "default" }
 "attn_flash.min_kv_deep" = { value = "8192", source = "default" }
@@ -123,6 +125,7 @@ rows = [
 "mla.sg_width" = { value = "32", source = "fixed" }
 "mla.sg_enabled" = { value = "true", source = "default" }
 "moe.small_m" = { value = "8", source = "default" }
+"moe.int8_experts" = { value = "true", source = "default" }
 "moe.coopvec" = { value = "false", source = "default" }
 "moe_mmq.bm32_max_avg_rows" = { value = "24", source = "default" }
 "moe_mmq.wide_bn_max_k" = { value = "1024", source = "default" }
@@ -136,6 +139,7 @@ rows = [
 "submit.budget_ms" = { value = "500", source = "default" }
 "submit.prior_gflops" = { value = "256", source = "default" }
 "submit.ubatch_rows" = { value = "1024", source = "default" }
+"gemm.mmq" = { value = "true", source = "default" }
 "split_k.fixed_grid" = { value = "128", source = "default" }
 "split_k.fill_per_cu" = { value = "4", source = "default" }
 "split_k.scale_by_cu" = { value = "true", source = "row amd-proprietary-split-k" }

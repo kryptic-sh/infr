@@ -523,6 +523,12 @@ fn defaults_are_the_pre_table_rules() {
             && !f.integrated;
         assert_eq!(t.flash_row_own, rdna3_discrete, "{id}");
         assert_eq!(t.moe_small_m, 8, "{id}");
+        // The per-route int8 switches turn a route off alone; their defaults are the routes every
+        // measured device runs, so all four are on.
+        assert!(t.gemm_mmq, "{id}");
+        assert!(t.mmv_mrow_enabled, "{id}");
+        assert!(t.moe_int8_experts, "{id}");
+        assert!(t.mmv_decode_enabled, "{id}");
         assert_eq!(t.canvas_chunks, 3, "{id}");
         assert_eq!((t.flash.splits, t.pv.splits), (0, 0));
         assert!(t.rmsnorm_wide && t.rmsnorm_wide_min_dim == 2048);
@@ -2263,6 +2269,62 @@ params = { "gemm.dp4a_kq" = false }
     assert!(resolve(&file).tuning.gemm_dp4a_kq);
     let env = env_cfg(&[("INFR_TUNE", "gemm.dp4a_kq=true")]);
     assert!(resolve(&env).tuning.gemm_dp4a_kq);
+}
+
+/// The four per-route int8 switches — `gemm.mmq`, `mmv_mrow.enabled`, `moe.int8_experts` and
+/// `mmv_decode.enabled` — default to on on every fixture (each one's route is what every measured
+/// device runs), and each turns its own route off alone: `INFR_TUNE`, a config file's
+/// `[kernels.vulkan.tune]` table and `--set` all reach it, and a later `true` turns it back on.
+#[test]
+fn int8_route_switches_default_on_and_take_overrides() {
+    const KEYS: [&str; 4] = [
+        "gemm.mmq",
+        "mmv_mrow.enabled",
+        "moe.int8_experts",
+        "mmv_decode.enabled",
+    ];
+    let value = |t: &Tuning, key: &str| (families::find(key).expect("a parameter").get)(t, None);
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        for key in KEYS {
+            assert_eq!(value(&r.tuning, key), Value::Bool(true), "{id}: {key}");
+        }
+        for key in KEYS {
+            let off = format!("{key}=false");
+            let r = resolve_with(
+                &f,
+                &env_cfg(&[("INFR_TUNE", off.as_str())]),
+                table::builtin(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(value(&r.tuning, key), Value::Bool(false), "{id}: {key}");
+            // The other three stay on: each switch is its own route's.
+            for other in KEYS.into_iter().filter(|&o| o != key) {
+                assert_eq!(
+                    value(&r.tuning, other),
+                    Value::Bool(true),
+                    "{id}: {other} beside {key}=false"
+                );
+            }
+        }
+    }
+    // The layers report where a value came from, and the command line wins over the file.
+    let facts = fixture("unknown");
+    let off =
+        Config::load_from_layers(&[file_layer("[kernels.vulkan.tune]\n\"gemm.mmq\" = false\n")]);
+    let r = resolve_with(&facts, &off, table::builtin(), None).unwrap();
+    assert_eq!(value(&r.tuning, "gemm.mmq"), Value::Bool(false));
+    assert_eq!(
+        value_of(&r, "gemm.mmq"),
+        ("false".into(), "config kernels.vulkan.tune.gemm.mmq".into())
+    );
+    let back = Config::load_from_layers(&[
+        file_layer("[kernels.vulkan.tune]\n\"gemm.mmq\" = false\n"),
+        cli_layer(&["kernels.vulkan.tune.gemm.mmq=true"]),
+    ]);
+    let r = resolve_with(&facts, &back, table::builtin(), None).unwrap();
+    assert_eq!(value(&r.tuning, "gemm.mmq"), Value::Bool(true));
 }
 
 /// `device.i8_dot` is on everywhere, and `gemm.mmq_lo` only on the class its table row names,

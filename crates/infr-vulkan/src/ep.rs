@@ -452,6 +452,16 @@ impl Backend for ExpertParallelBackend {
         c
     }
 
+    /// One rank with `moe.int8_experts` off keeps the small-batch expert path, whose chunk caps
+    /// the world's (the same conservative rule as the merged `i8_dot`).
+    fn moe_experts_int8(&self) -> Option<bool> {
+        Some(
+            self.ranks
+                .iter()
+                .all(|b| b.moe_experts_int8().unwrap_or(true)),
+        )
+    }
+
     fn alloc(&self, bytes: usize, usage: BufferUsage) -> Result<Box<dyn Buffer>> {
         // Every allocation is REPLICATED to every rank: KV (each rank keeps the full KV — attention
         // is replicated, not head-sharded like TP), the Staging hidden/positions, Activations

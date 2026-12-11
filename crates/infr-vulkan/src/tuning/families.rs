@@ -720,6 +720,20 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "mmv_mrow",
+        name: "enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the int8 multi-row GEMV (MrowArm::Int8): linear_mmv_mrow_at for the 2..=8 row band and \
+              its rows 9..=16 twin; off keeps those bands on the f32 dequantising multi-row GEMV \
+              where its kernel exists, and the tiled GEMM where it does not",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.mmv_mrow_enabled),
+        set: |t, _, v| t.mmv_mrow_enabled = v.flag(),
+    },
+    Param {
+        family: "mmv_mrow",
         name: "min_elems",
         kind: Kind::Host,
         ty: uint(0, USIZE),
@@ -875,6 +889,22 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.mmv_q4k_packed_meta),
         set: |t, _, v| t.mmv_q4k_packed_meta = v.flag(),
+    },
+    Param {
+        family: "mmv_decode",
+        name: "enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the legacy m=1 int8 decode GEMV (native_mmv_*.comp: linear_mmv_at, and linear_add_mmv \
+              for a fused Linear+Add), where mmv_mw.decode_int8 does not take the one-row Linear; \
+              off, a one-row Linear the legacy GEMV would have taken keeps the int8 multi-row GEMV's \
+              rows=1 dispatch, or the scalar dequant GEMV",
+        rule: "true (ANDed with kernels.vulkan.mmv_decode and kernels.vulkan.mmv; mmv_decode is off \
+               by default, so the route stays off until a run opts in)",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.mmv_decode_enabled),
+        set: |t, _, v| t.mmv_decode_enabled = v.flag(),
     },
     // ── attention ────────────────────────────────────────────────────────────
     Param {
@@ -1514,6 +1544,21 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "moe",
+        name: "int8_experts",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the routed experts' batched and paged int8 expert GEMMs \
+              (matmul_mmq_experts and matmul_mmq_experts_paged) past moe.small_m; off, every MoE \
+              prefill keeps the small-batch expert path at any row count, and the seam holds the \
+              model's prefill chunk at MOE_SMALL_M_CHUNK_CAP (read through Backend::moe_experts_int8)",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.moe_int8_experts),
+        set: |t, _, v| t.moe_int8_experts = v.flag(),
+    },
+    Param {
+        family: "moe",
         name: "coopvec",
         kind: Kind::Variant,
         ty: Ty::Bool,
@@ -1741,6 +1786,22 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.submit_ubatch_rows = v.usize(),
     },
     // ── prefill GEMM ─────────────────────────────────────────────────────────
+    Param {
+        family: "gemm",
+        name: "mmq",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the non-coopmat tier's dense dp4a prefill GEMM (the native_gemm_mmq_* tile), and the \
+              coopmat tier's Q4_K matmul_mmq_q4k arm; off, a Linear the non-coopmat tier would \
+              give that tile takes gemm.kq_fma where its plan covers the shape, else the fma \
+              warptile or the scalar GEMV",
+        rule: "true (kernels.vulkan.mmq / INFR_NO_MMQ turns the coopmat tier's Q4_K arm off too, \
+               and kernels.vulkan.mmq_fallback turns the whole non-coopmat tier off)",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.gemm_mmq),
+        set: |t, _, v| t.gemm_mmq = v.flag(),
+    },
     Param {
         family: "split_k",
         name: "fixed_grid",

@@ -975,7 +975,7 @@ pub(crate) fn generate_dense_vulkan_session(
     debug_assert_scope_for(vk);
     // The model's chunk cap, for a caller whose scope was made without it. Before placement,
     // which prices the chunk.
-    pin_model_chunk_cap(cfg, &vk.capabilities());
+    pin_model_chunk_cap(cfg, vk);
     // Placement can allocate + upload (the pager arenas, a weight re-bind), i.e. it RECORDS on the
     // Vulkan command pool — so it takes a turn on the baton like any other GPU region. Scoped: the
     // baton is released before the runner starts stepping. See `StepGate`.
@@ -1393,44 +1393,49 @@ pub(crate) fn ubatch_rows(ec: &EngineConfig) -> usize {
     })
 }
 
-/// The prefill chunk cap a model needs on a Vulkan backend reporting `caps`, or `None`: an MoE
-/// model runs every `Op::MoeFfn` through the small-m expert path, at any chunk height, when its
-/// expert widths fail [`infr_core::tensor::moe_expert_gemm_widths_ok`] or when the backend uses no
-/// packed int8 dot (`caps.i8_dot` off: the batched and paged expert GEMMs are dp4a only), so its
-/// chunks are held to [`infr_core::tensor::MOE_SMALL_M_CHUNK_CAP`], the rows that path was
-/// measured at. Gate/up are one GEMM of twice `n_ff_exp` when fused ([`Config::dual_moe`], as the
-/// runner emits them).
-pub(crate) fn moe_small_m_chunk_cap(
-    cfg: &Config,
-    caps: &infr_core::backend::Capabilities,
-) -> Option<usize> {
+/// Whether a run on `be` puts its MoE expert GEMMs on the packed int8 dot: the device has it
+/// (`caps.i8_dot`) and the backend's `moe.int8_experts` tuning switch is on (`None` from a backend
+/// without a tuning layer, read as the parameter's default, on). The batched and paged expert
+/// GEMMs are dp4a only, so this is the one fact [`moe_small_m_chunk_cap`] needs.
+pub(crate) fn moe_experts_run_int8(be: &dyn Backend) -> bool {
+    be.capabilities().i8_dot && be.moe_experts_int8().unwrap_or(true)
+}
+
+/// The prefill chunk cap a model needs on a Vulkan backend whose `moe.int8_experts` fact is
+/// `moe_experts_int8` ([`moe_experts_run_int8`]), or `None`: an MoE model runs every `Op::MoeFfn`
+/// through the small-m expert path, at any chunk height, when its expert widths fail
+/// [`infr_core::tensor::moe_expert_gemm_widths_ok`] or when the backend runs no batched/paged int8
+/// expert GEMM (`moe_experts_int8` false: `caps.i8_dot` off, or the `moe.int8_experts` tuning
+/// switch turned off), so its chunks are held to
+/// [`infr_core::tensor::MOE_SMALL_M_CHUNK_CAP`], the rows that path was measured at. Gate/up are
+/// one GEMM of twice `n_ff_exp` when fused ([`Config::dual_moe`], as the runner emits them).
+pub(crate) fn moe_small_m_chunk_cap(cfg: &Config, moe_experts_int8: bool) -> Option<usize> {
     let mc = cfg.moe.as_ref()?;
     let gate_up_width = if cfg.dual_moe() {
         2 * mc.n_ff_exp
     } else {
         mc.n_ff_exp
     };
-    (!caps.i8_dot || !infr_core::tensor::moe_expert_gemm_widths_ok(gate_up_width, cfg.n_embd))
+    (!moe_experts_int8 || !infr_core::tensor::moe_expert_gemm_widths_ok(gate_up_width, cfg.n_embd))
         .then_some(infr_core::tensor::MOE_SMALL_M_CHUNK_CAP)
 }
 
-/// Pin [`moe_small_m_chunk_cap`] of `cfg` on a backend reporting `caps` on the current scope's
-/// pins: for a Vulkan run of `cfg` whose scope was made without it. A scope serves one model; the
-/// cap only ever lowers. Outside any scope it does nothing: the process-wide [`FALLBACK_PINS`]
-/// serve the CPU and Metal, which this cap is not for, and every Vulkan entry point runs in a scope
-/// of its own.
-pub(crate) fn pin_model_chunk_cap(cfg: &Config, caps: &infr_core::backend::Capabilities) {
+/// Pin [`moe_small_m_chunk_cap`] of `cfg` on a backend `be` on the current scope's pins: for a
+/// Vulkan run of `cfg` whose scope was made without it. A scope serves one model; the cap only ever
+/// lowers. Outside any scope it does nothing: the process-wide [`FALLBACK_PINS`] serve the CPU and
+/// Metal, which this cap is not for, and every Vulkan entry point runs in a scope of its own.
+pub(crate) fn pin_model_chunk_cap(cfg: &Config, be: &dyn Backend) {
     CURRENT_PINS.with(|c| {
         if let Some(p) = c.borrow().as_ref() {
-            pin_moe_chunk_cap(p, cfg, caps);
+            pin_moe_chunk_cap(p, cfg, moe_experts_run_int8(be));
         }
     });
 }
 
-/// Pin on `pins` the [`moe_small_m_chunk_cap`] of `cfg` on a backend reporting `caps` (a no-op for a
-/// model that needs none).
-fn pin_moe_chunk_cap(pins: &PlacementPins, cfg: &Config, caps: &infr_core::backend::Capabilities) {
-    if let Some(cap) = moe_small_m_chunk_cap(cfg, caps) {
+/// Pin on `pins` the [`moe_small_m_chunk_cap`] of `cfg` on a backend whose `moe.int8_experts` fact
+/// is `moe_experts_int8` (a no-op for a model that needs none).
+fn pin_moe_chunk_cap(pins: &PlacementPins, cfg: &Config, moe_experts_int8: bool) {
+    if let Some(cap) = moe_small_m_chunk_cap(cfg, moe_experts_int8) {
         lower_moe_chunk_cap(pins, cap);
     }
 }
@@ -1507,16 +1512,16 @@ fn default_ubatch_rows(caps: &infr_core::backend::Capabilities) -> usize {
     }
 }
 
-/// Enter a placement scope whose default prefill chunk is the one for `caps`, the backend this
+/// Enter a placement scope whose default prefill chunk is the one for `be`, the backend this
 /// one-shot actually runs on. The multi-device wrappers need it: a world that mixes a discrete
 /// card with an integrated GPU must size every chunk for the integrated one (each wrapper reports
 /// its ranks' most conservative class). An explicit `device.ubatch` still wins (see
 /// [`ubatch_rows`]); a chunk or auto-q8 KV the enclosing scope already pinned carries over, the
 /// chunk lowered to the backend's default when that is smaller. The model `cfg`'s chunk cap
 /// ([`moe_small_m_chunk_cap`]) applies, as does one the enclosing scope held.
-fn backend_chunk_scope(caps: &infr_core::backend::Capabilities, cfg: &Config) -> PlacementScope {
+fn backend_chunk_scope(be: &dyn Backend, cfg: &Config) -> PlacementScope {
     use std::sync::atomic::Ordering::Relaxed;
-    let pins = PlacementPins::for_model(caps, cfg);
+    let pins = PlacementPins::for_model(&be.capabilities(), cfg, moe_experts_run_int8(be));
     let rows = pins.default_ubatch;
     with_placement_pins(|cur| {
         let pinned = cur.ubatch.load(Relaxed);
@@ -1659,11 +1664,16 @@ impl PlacementPins {
         self
     }
 
-    /// [`for_caps`](Self::for_caps) for a Vulkan session of the model `cfg`: its prefill chunk is
-    /// capped as that model needs ([`moe_small_m_chunk_cap`]).
-    pub(crate) fn for_model(caps: &infr_core::backend::Capabilities, cfg: &Config) -> Self {
+    /// [`for_caps`](Self::for_caps) for a Vulkan session of the model `cfg` on a backend whose
+    /// `moe.int8_experts` fact is `moe_experts_int8` ([`moe_experts_run_int8`]): its prefill chunk
+    /// is capped as that model needs ([`moe_small_m_chunk_cap`]).
+    pub(crate) fn for_model(
+        caps: &infr_core::backend::Capabilities,
+        cfg: &Config,
+        moe_experts_int8: bool,
+    ) -> Self {
         let pins = Self::for_caps(caps);
-        pin_moe_chunk_cap(&pins, cfg, caps);
+        pin_moe_chunk_cap(&pins, cfg, moe_experts_int8);
         pins
     }
 
@@ -1772,7 +1782,7 @@ pub(crate) fn enter_backend_scope(be: &dyn Backend) -> Option<PlacementScope> {
 /// anything reads a chunk height. A scope serves one model; the cap only ever lowers it.
 pub(crate) fn enter_model_scope(be: &dyn Backend, cfg: &Config) -> Option<PlacementScope> {
     let scope = enter_backend_scope(be);
-    pin_model_chunk_cap(cfg, &be.capabilities());
+    pin_model_chunk_cap(cfg, be);
     scope
 }
 
@@ -6098,7 +6108,7 @@ fn run_dense_oneshot(
     max_new: usize,
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
-    let _chunk = backend_chunk_scope(&be.capabilities(), cfg);
+    let _chunk = backend_chunk_scope(be, cfg);
     generate_dense_backend(
         be,
         bind,
@@ -7962,6 +7972,7 @@ mod seam_helper_tests {
         cpu_repack_reserve, Config, DType, EngineConfig, Gguf, KvRowAlign, PagedMoeLayer,
         PlacementPins, PlacementScope,
     };
+    use infr_core::backend::Backend;
 
     // NB: `parse_device_spec`'s own cases moved to `infr_core::config::tests` with the function
     // (this crate's duplicate of that grammar was deleted).
@@ -8083,24 +8094,24 @@ mod seam_helper_tests {
         );
         for cfg in aligned.iter().chain([&dense]) {
             assert_eq!(
-                super::moe_small_m_chunk_cap(cfg, &dot),
+                super::moe_small_m_chunk_cap(cfg, true),
                 None,
                 "{:?}",
                 cfg.moe
             );
-            let pins = PlacementPins::for_model(&dot, cfg);
+            let pins = PlacementPins::for_model(&dot, cfg, true);
             let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
             assert_eq!(super::ubatch_rows(&unset), default_rows, "{:?}", cfg.moe);
             assert_eq!(super::ubatch_rows(&explicit), 512, "{:?}", cfg.moe);
         }
         for cfg in &failing {
             assert_eq!(
-                super::moe_small_m_chunk_cap(cfg, &dot),
+                super::moe_small_m_chunk_cap(cfg, true),
                 Some(MOE_SMALL_M_CHUNK_CAP),
                 "{:?}",
                 cfg.moe
             );
-            let pins = PlacementPins::for_model(&dot, cfg);
+            let pins = PlacementPins::for_model(&dot, cfg, true);
             let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
             assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
             assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_CAP);
@@ -8119,17 +8130,17 @@ mod seam_helper_tests {
         assert!(!no_dot.i8_dot);
         for cfg in &aligned {
             assert_eq!(
-                super::moe_small_m_chunk_cap(cfg, &no_dot),
+                super::moe_small_m_chunk_cap(cfg, false),
                 Some(MOE_SMALL_M_CHUNK_CAP),
                 "{:?}",
                 cfg.moe
             );
-            let pins = PlacementPins::for_model(&no_dot, cfg);
+            let pins = PlacementPins::for_model(&no_dot, cfg, false);
             let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
             assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
             assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_CAP);
         }
-        assert_eq!(super::moe_small_m_chunk_cap(&dense, &no_dot), None);
+        assert_eq!(super::moe_small_m_chunk_cap(&dense, false), None);
         // The scope a one-shot Vulkan entry point enters for a model carries the cap too, over a
         // scope the caller made without it.
         let _outer = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
@@ -8137,6 +8148,25 @@ mod seam_helper_tests {
         let inner = super::enter_model_scope(&cpu, &failing[0]);
         assert!(inner.is_none(), "an active scope is reused");
         assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_CAP);
+        // A backend with no tuning layer reports no `moe.int8_experts` switch, and the CPU has no
+        // dot either, so its fact is off.
+        assert_eq!(cpu.moe_experts_int8(), None);
+        assert!(!super::moe_experts_run_int8(&cpu));
+        // A backend with no tuning layer reads as the parameter's default, on; its own switch can
+        // turn the fact off, and the dot still gates it.
+        let no_tuning = RoomOnly::vulkan(1 << 30).with_i8_dot(true);
+        assert_eq!(no_tuning.moe_experts_int8(), None);
+        assert!(super::moe_experts_run_int8(&no_tuning));
+        assert!(!super::moe_experts_run_int8(
+            &RoomOnly::vulkan(1 << 30)
+                .with_i8_dot(true)
+                .with_moe_experts(Some(false))
+        ));
+        assert!(!super::moe_experts_run_int8(
+            &RoomOnly::vulkan(1 << 30)
+                .with_i8_dot(false)
+                .with_moe_experts(Some(true))
+        ));
     }
 
     /// `default_ubatch_rows` honors a backend-supplied `Capabilities::default_ubatch` on both
@@ -11592,6 +11622,10 @@ mod seam_helper_tests {
         streamed: bool,
         /// Whether it reports the KV spill armed (`Backend::kv_spill_armed`).
         armed: bool,
+        /// Whether it reports the packed int8 dot (`Capabilities::i8_dot`).
+        caps_i8_dot: bool,
+        /// What it reports for `Backend::moe_experts_int8`; `None` = no tuning layer.
+        moe_experts: Option<bool>,
     }
 
     impl RoomOnly {
@@ -11603,6 +11637,8 @@ mod seam_helper_tests {
                 name: "room-only",
                 streamed: false,
                 armed: false,
+                caps_i8_dot: false,
+                moe_experts: None,
             }
         }
 
@@ -11614,6 +11650,24 @@ mod seam_helper_tests {
                 name: "vulkan",
                 streamed: false,
                 armed: false,
+                caps_i8_dot: false,
+                moe_experts: None,
+            }
+        }
+
+        /// This backend reporting the packed int8 dot.
+        fn with_i8_dot(self, i8_dot: bool) -> Self {
+            Self {
+                caps_i8_dot: i8_dot,
+                ..self
+            }
+        }
+
+        /// This backend reporting `moe.int8_experts` (`None` = no tuning layer).
+        fn with_moe_experts(self, experts: Option<bool>) -> Self {
+            Self {
+                moe_experts: experts,
+                ..self
             }
         }
 
@@ -11645,7 +11699,10 @@ mod seam_helper_tests {
             self.name
         }
         fn capabilities(&self) -> infr_core::backend::Capabilities {
-            infr_core::backend::Capabilities::default()
+            infr_core::backend::Capabilities {
+                i8_dot: self.caps_i8_dot,
+                ..Default::default()
+            }
         }
         fn alloc(
             &self,
@@ -11689,6 +11746,9 @@ mod seam_helper_tests {
         }
         fn post_kv_reserve(&self) -> Option<u64> {
             self.post_kv_reserve
+        }
+        fn moe_experts_int8(&self) -> Option<bool> {
+            self.moe_experts
         }
         fn dense_paged(&self) -> bool {
             self.streamed

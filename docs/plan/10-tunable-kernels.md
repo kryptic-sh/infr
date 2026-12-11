@@ -11,10 +11,12 @@ throwaway `glslc`/`spirv-opt` experiments (shaderc 2026.3). Tags: **[R]** read
 or run, **[I]** inferred, **[U]** unknown until measured.
 
 **Status:** S1 (the table, the resolver, `infr tune show/list`, the fixtures),
-S13a, S13b and S13h shipped; S13k queued (absorbs S13d's open `gemm.mmq` and
-`mmv_mrow.enabled` in its step (b)); S10 moved to plan 20. What remains is
-below. The slice write-ups are in `git log` for this file;
-`crates/infr-vulkan/src/tuning/` and `infr tune list` describe the tree.
+S13a, S13b and S13h shipped; S13k in progress (step (b) landed: the four
+per-route switches `gemm.mmq`, `mmv_mrow.enabled`, `moe.int8_experts` and
+`mmv_decode.enabled`; steps (c) Intel rows and (d) the `device.i8_dot` deletion
+are left); S10 moved to plan 20. What remains is below. The slice write-ups are
+in `git log` for this file; `crates/infr-vulkan/src/tuning/` and
+`infr tune list` describe the tree.
 
 ## 0. Constraints from the toolchain
 

@@ -310,6 +310,16 @@ outputs/WG), or `k16_nr2` (2×16 K-lanes/output, 4 outputs/WG). Built-in rows se
 (`intel-xe-lp-anv-integrated-mmv-q2-warp`) and `k16_nr1` on the NVIDIA MX550
 (`nvidia-mx550-mmv-q2-warp`).
 
+`mmv_decode.enabled` (default `true`) is the legacy `m=1` int8 decode GEMV
+(`native_mmv_*.comp`: `linear_mmv_at`, and `linear_add_mmv` for the fused
+`Linear+Add`), the route `mmv_mw.decode_int8` leaves when it declines a one-row
+`Linear`. It is a third, independent AND with the two older config keys that
+gate the same route, `kernels.vulkan.mmv_decode` (`INFR_MMV_DECODE`, default
+off) and `kernels.vulkan.mmv` (`INFR_NO_MMV`, default on): off, a one-row
+`Linear` the legacy GEMV would have taken keeps the int8 multi-row GEMV's
+`rows=1` dispatch or the scalar dequant GEMV. Both keys on with the parameter at
+its default is exactly what ran before it existed.
+
 `mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.narrow_max_m`,
 `mmv_mrow.max_m`, `mmv_mrow.max_out_f`, `mmv_mrow.wide_out_f_max` and
 `mmv_mrow.m16_wide_out_f_max` set the entry gates and band width ceilings for
@@ -320,6 +330,11 @@ misses an int8 gate keeps the dequantizing float multi-row GEMV
 `out_f > wide_out_f_max` or `out_f > m16_wide_out_f_max`, or `m > max_m`) or in
 the 9..=16 band that misses an int8 gate falls through to the tiled GEMM:
 
+- `mmv_mrow.enabled` (default `true`) is the int8 multi-row GEMV arm itself
+  (`native_mmv_mrow_*`, the 2..=8 band and its 9..=16 twin); off, every band
+  keeps the dequantizing float multi-row GEMV (`native_gemv_mrow`) where its
+  kernel serves the shape, and the 9..=16 band, which has no float arm, falls
+  through to the tiled GEMM.
 - `mmv_mrow.min_elems` is the fewest weight elements (`in_f * out_f`) that take
   the int8 multi-row GEMV (`0` removes the floor). Default: `8388608` (8M),
   lowered to `0` by built-in rows for integrated Intel Xe1 under Mesa ANV
@@ -691,6 +706,15 @@ measured figure out (see above). The sweep reads the whole device's cache while
 nothing else runs, so on a card shared with other work the cache a model can
 count on is smaller; a fixed value is the override for that.
 
+`gemm.mmq` (default `true`) is the non-coopmat tier's dense dp4a prefill GEMM
+(the `native_gemm_mmq_*` tile, `NcGemm::Mmq`) and the coopmat tier's Q4_K
+`matmul_mmq_q4k` arm. Off, a `Linear` the non-coopmat tier would give that tile
+takes `gemm.kq_fma` where its plan covers the shape, else the fma warptile or
+the scalar GEMV; the coopmat tier's Q4_K `Linear` keeps `native_warp_gemm`. It
+is an additional AND with the older config keys: `kernels.vulkan.mmq`
+(`INFR_NO_MMQ`) turns the coopmat arm off, and `kernels.vulkan.mmq_fallback`
+(`INFR_NO_MMQ_FALLBACK`) turns the whole non-coopmat tier off.
+
 `gemm.mmq_lo` runs the non-coopmat tier's int8 prefill GEMMs (the dense `mmq`
 tiles and the dp4a K-quant GEMM) on two int8 codes per activation: the quantizer
 also writes a second code for what the first leaves, and the GEMMs dot both, for
@@ -825,6 +849,15 @@ row where it wins:
   - **NVIDIA MX550 (`Vulkan1`, NVIDIA 620.85.02, `-r 2`):** `tg128` 48.55 →
     46.50 `t/s` (`0.958x`). Not measured: RDNA4 (RX 9060 XT), Windows drivers,
     Intel Arc, newer NVIDIA.
+
+`moe.int8_experts` (default `true`) is the routed experts' batched and paged
+int8 expert GEMMs (`matmul_mmq_experts` and `matmul_mmq_experts_paged`) past
+`moe.small_m`, on a device with an accelerated int8 dot; off, every MoE prefill
+keeps the small-batch expert path at any row count. The seam reads it through
+`Backend::moe_experts_int8` and holds such a model's prefill chunk at
+`MOE_SMALL_M_CHUNK_CAP`, the rows that path was measured at, exactly as it does
+for a device without the int8 dot (a full chunk through the path can hang the
+GPU). `moe_mmq.*` only picks a tile inside the arms.
 
 `moe_mmq.bm32_max_avg_rows`, `moe_mmq.wide_bn_max_k`, and
 `moe_mmq.wide_bn_small_tile` control tile selection for batched MoE expert MMQ

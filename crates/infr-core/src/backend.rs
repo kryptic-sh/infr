@@ -683,6 +683,22 @@ pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
     fn capabilities(&self) -> Capabilities;
 
+    /// Whether this backend's batched and paged MoE expert GEMMs may run on the packed int8 dot —
+    /// the Vulkan tuning parameter `moe.int8_experts`, which is on by default.
+    ///
+    /// `None` for a backend with no tuning layer (the CPU and Metal backends), which every caller
+    /// reads as the parameter's default, on. A wrapper over several devices answers conservatively:
+    /// `Some(false)` when any of its ranks would keep the small-batch expert path, since one such
+    /// rank bounds the chunk the whole world may prefill.
+    ///
+    /// The seam's prefill chunk cap is why this exists: it decides from `Capabilities` alone, and
+    /// the switch narrows the same `caps.i8_dot` fact the chunk depends on — a model whose batched
+    /// expert GEMMs are off must be held to the small-batch path's measured chunk exactly as one on
+    /// a device without the dot.
+    fn moe_experts_int8(&self) -> Option<bool> {
+        None
+    }
+
     // ---- memory ----
     /// Allocate a buffer of `bytes`, **guaranteed zero-initialized** (calloc semantics). This is the
     /// safe default: code that reads a buffer before fully writing it (accumulators, recurrent state,

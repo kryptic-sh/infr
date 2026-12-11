@@ -509,6 +509,9 @@ pub(crate) struct Tuning {
     /// multi-row MTP-verify twin (`native_mmv_q2_warp` / `native_mmv_q2_warp_mrow`): `off`, `nr2`,
     /// `k16_nr1`, or `k16_nr2`.
     pub mmv_q2_warp: crate::gemm::Q2WarpMode,
+    /// `mmv_mrow.enabled`: the int8 multi-row GEMV arm; off keeps the f32 dequantising multi-row
+    /// GEMV where it exists (`adapter::mrow_arm`).
+    pub mmv_mrow_enabled: bool,
     /// `mmv_mrow.*`: int8 multi-row GEMV entry gates (`MrowArm::Int8`), wide-output ceilings
     /// (`mrow_bands`), and four-outputs build layout.
     pub mmv_mrow_min_elems: usize,
@@ -526,6 +529,10 @@ pub(crate) struct Tuning {
     pub mmv_o4_all_widths: bool,
     /// `mmv_mrow.q4k_packed_meta`: the Q4_K four-outputs builds take their packed-metadata twin.
     pub mmv_q4k_packed_meta: bool,
+    /// `mmv_decode.enabled`: the legacy m=1 int8 decode GEMV (`native_mmv_*.comp`:
+    /// `linear_mmv_at`, and `linear_add_mmv`), ANDed with the `kernels.vulkan.mmv_decode` and
+    /// `kernels.vulkan.mmv` config keys at its call sites.
+    pub mmv_decode_enabled: bool,
     /// `attn_flash.*`: the coopmat flash-attention prefill.
     pub flash: AttnSplit,
     pub flash_min_rows: usize,
@@ -596,6 +603,10 @@ pub(crate) struct Tuning {
     pub mla_sg_enabled: bool,
     /// `moe.small_m`: the small-batch MoE path's row ceiling.
     pub moe_small_m: usize,
+    /// `moe.int8_experts`: the routed experts' batched and paged int8 expert GEMMs past
+    /// `moe.small_m` (`adapter`'s resident and paged arms, `moe_prefill_runs_int8`); also reported
+    /// to the seam through `Backend::moe_experts_int8` for its prefill chunk cap.
+    pub moe_int8_experts: bool,
     /// `moe.coopvec`: opt-in `VK_NV_cooperative_vector` MoE expert GEMV over an F16 expert bank
     /// (`native_idm_f16_coopvec`, requires `caps.f16 && caps.coopvec_f16_f32`,
     /// `in_f % 32 == 0 && out_f % 16 == 0`, and a 64-byte aligned arena base and per-expert
@@ -652,6 +663,9 @@ pub(crate) struct Tuning {
     /// The device probe reads it to pick the f16 tile, so the adapter sees it as
     /// `caps.f16_coopmat_8x8()`; the probe turns it off where it cannot engage.
     pub gemm_cm8: bool,
+    /// `gemm.mmq`: the non-coopmat tier's dense dp4a tile (`NcGemm::Mmq`) and the coopmat tier's
+    /// Q4_K `matmul_mmq_q4k` arm; off falls to `gemm.kq_fma`, the fma warptile or the scalar GEMV.
+    pub gemm_mmq: bool,
     /// `gemm.dp4a_kq`: the non-coopmat tier's K-quant prefill GEMMs take the register-blocked
     /// packed-int8-dot kernel (`native_gemm_dp4a_kq.comp`) where its shape contract holds,
     /// rather than the per-dtype `native_gemm_mmq_*` tile.

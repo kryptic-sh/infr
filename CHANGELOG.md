@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`VramInfo` carries its backend's two VRAM reserves.**
+  `infr_vulkan::VramInfo` gains `pub guard_headroom: u64` and
+  `pub post_kv_reserve: u64` (the generic 256 MiB pair come from
+  `VramInfo::default()`), and `infr_core::backend::Backend` gains
+  `post_kv_reserve(&self) -> Option<u64>` (default `None`). Struct literals and
+  exhaustive constructions need the new fields.
 - **Plan 23 S8 known-defects and device-fact fields on tolerance/seam structs:**
   `infr_llama::seam::ForcedLogits` gains `pub f16_coopmat: bool`,
   `pub device_arch: Option<&'static str>`, and
@@ -99,6 +105,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - CI verification in `crates/infr-llama/tests/tolerance_offsets.rs` holding
     the checked-in report to its recorded inputs and budgets, plus the
     `INFR_UPDATE_OFFSETS=1` generator test (`generate_tolerance_offsets`).
+
+### Changed
+
+- **The VRAM reserves that were fixed at 256 MiB are device parameters
+  (`memory.guard_headroom_mib`, `memory.post_kv_reserve_mib`).** The allocation
+  guard's headroom and the memory a live session commits after its KV cache are
+  now read from the snapshot: the guard and the VRAM-first KV placement subtract
+  one value (`VramInfo::guard_headroom`), the seam holds back the snapshot's
+  `post_kv_reserve` on every budget after the cache, and a backend reports its
+  value through `Backend::post_kv_reserve`. Both default to 256 MiB and no
+  device row ships a smaller one yet; the MX550's measured lowering, and the two
+  placement gaps that block it, are in `docs/backlog.md`
+  (`B-MX550-VRAM-RESERVES`). `docs/kernel-tuning.md` documents both parameters.
 
 ## [0.6.0] - 2026-12-11
 

@@ -1274,6 +1274,8 @@ fn values_past_each_bound_are_refused() {
         ("moe.small_m", "65", "0..=64"),
         ("memory.wddm_budget_pct", "0", "1..=100"),
         ("memory.wddm_budget_pct", "101", "1..=100"),
+        ("memory.guard_headroom_mib", "4097", "0..=4096"),
+        ("memory.post_kv_reserve_mib", "4097", "0..=4096"),
         ("device.sg_pref", "64", "16 or 32"),
         ("mmv_mw.decode_int8", "2", "true or false"),
         ("mmv_mw.decode_int8@q4_k", "maybe", "true or false"),
@@ -1299,6 +1301,10 @@ fn values_past_each_bound_are_refused() {
         "moe.small_m=64",
         "memory.wddm_budget_pct=1",
         "memory.wddm_budget_pct=100",
+        "memory.guard_headroom_mib=0",
+        "memory.guard_headroom_mib=4096",
+        "memory.post_kv_reserve_mib=0",
+        "memory.post_kv_reserve_mib=4096",
         "mmv_mw.decode_int8@iq4_nl=off",
         "gemv.variant=none",
         "gemv.variant=wg128",
@@ -1888,6 +1894,49 @@ fn wddm_budget_pct_is_85_except_on_rdna4_under_the_amd_windows_driver() {
         )
         .wddm_budget_pct,
         100
+    );
+}
+
+/// `memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` are the generic 256 MiB
+/// (`VramInfo::default`'s reserves) on every device: no device row ships a smaller one yet.
+/// `INFR_TUNE` overrides them.
+#[test]
+fn memory_reserves_are_generic_on_every_device() {
+    let generic = crate::GENERIC_RESERVE >> 20;
+    for id in [
+        "rx7900xtx-amdwin",
+        "rx9060xt-radv",
+        "mx550-nvidia",
+        "unknown",
+        "nvidia-rtx2080ti",
+    ] {
+        let t = fixture_tuning(id);
+        assert_eq!(u64::from(t.guard_headroom_mib), generic, "{id}");
+        assert_eq!(u64::from(t.post_kv_reserve_mib), generic, "{id}");
+    }
+    let r = resolve_fixture("mx550-nvidia", &Config::default());
+    assert_eq!(
+        value_of(&r, "memory.guard_headroom_mib"),
+        (generic.to_string(), "default".into())
+    );
+    assert_eq!(
+        fixture_tuning_env(
+            "mx550-nvidia",
+            &[(
+                "INFR_TUNE",
+                "memory.guard_headroom_mib=16,memory.post_kv_reserve_mib=32"
+            )]
+        )
+        .guard_headroom_mib,
+        16
+    );
+    assert_eq!(
+        fixture_tuning_env(
+            "mx550-nvidia",
+            &[("INFR_TUNE", "memory.post_kv_reserve_mib=32")]
+        )
+        .post_kv_reserve_mib,
+        32
     );
 }
 

@@ -703,6 +703,13 @@ pub(crate) struct Tuning {
     /// `memory.wddm_budget_pct`: the percentage of each device-local heap a Windows discrete
     /// device's memory budget is held at (`ceiling_kind` in `lib.rs`); 100 is no cap.
     pub wddm_budget_pct: u32,
+    /// `memory.guard_headroom_mib`: the headroom, in MiB, below the true heap that the allocation
+    /// guard and the KV-first placement share (`VramInfo::guard_headroom`).
+    pub guard_headroom_mib: u32,
+    /// `memory.post_kv_reserve_mib`: the device memory, in MiB, a live session commits after its
+    /// KV cache, held back from the context re-clamp and the placement budgets
+    /// (`VramInfo::post_kv_reserve`).
+    pub post_kv_reserve_mib: u32,
     /// `logits.decode_row`: where the LM head writes a session's decode logits row.
     pub logits_decode_row: LogitsDecodeRow,
     /// `submit.initial_dispatches`: the submit splitter's cap before any forward has been

@@ -1599,7 +1599,7 @@ pub(crate) struct PlacementPins {
     /// Set by `SeamModel::clamp_default_ctx` when the resident default-context fit refused and
     /// `streamed_preload_fit` admitted a streamed dense window instead. Placement then takes the
     /// dense streaming tier rather than letting `dense_resident_fits` (which deliberately omits
-    /// `POST_KV_DEVICE_RESERVE` to keep resident-admitted sessions from flapping on small room
+    /// the post-KV reserve to keep resident-admitted sessions from flapping on small room
     /// jitter) override the streamed fit back to resident.
     dense_stream_fit: std::sync::OnceLock<()>,
     /// Has this session already reported an activation peak above what it reserved (the runner's
@@ -2400,10 +2400,11 @@ pub(crate) fn dense_resident_need(
 
 /// Does a fully-resident dense session at this chunk height fit the ALLOCATOR's ceiling?
 ///
-/// `vram.alloc_room()`, NOT `vram.available`: the VRAM guard reserves a fixed headroom below the
-/// free figure and refuses anything that reaches into it, so a residency decision taken against
-/// the raw figure can declare a model resident while planning 256 MiB the allocator will never
-/// hand out — and then fail on an activation alloc mid-prefill.
+/// `vram.alloc_room()`, NOT `vram.available`: the VRAM guard reserves a headroom below the free
+/// figure (`memory.guard_headroom_mib`, the snapshot's `guard_headroom`) and refuses anything that
+/// reaches into it, so a residency decision taken against the raw figure can declare a model
+/// resident while planning bytes the allocator will never hand out — and then fail on an
+/// activation alloc mid-prefill.
 pub(crate) fn dense_placement_fits(
     cfg: &Config,
     ec: &EngineConfig,
@@ -2463,7 +2464,8 @@ pub(crate) fn dense_resident_rung(
 
 /// Streaming budget: what is left of the allocator's ceiling for the dense weight-streaming arenas
 /// once the always-resident weights, the upload staging past the reserve
-/// ([`staging_past_reserve`]), the post-load re-clamp's reserve ([`POST_KV_DEVICE_RESERVE`]), the
+/// ([`staging_past_reserve`]), the post-load re-clamp's reserve (`vram.post_kv_reserve`,
+/// `memory.post_kv_reserve_mib`), the
 /// KV cache and the activation reserve are paid for, the layer-major prefill's residual stream is
 /// held back, and the pre-load weight/driver overhead allowance
 /// ([`net_of_preload_weight_overhead`]) is netted out of the remaining arena grant. Same
@@ -2504,7 +2506,7 @@ pub(crate) fn dense_stream_budget_at(
         ))
         .saturating_sub(lm)
         .saturating_sub(staging)
-        .saturating_sub(POST_KV_DEVICE_RESERVE);
+        .saturating_sub(vram.post_kv_reserve);
     net_of_preload_weight_overhead(raw)
 }
 
@@ -2527,7 +2529,7 @@ pub(crate) fn stream_layer_major_bytes(
 
 /// The EXACT largest context a session whose dense weights STREAM fits: the bytes the fit holds
 /// back (`held_weights`: what [`dense_stream_load_held`] prices as weights, plus the upload staging
-/// past the reserve ([`staging_past_reserve`]) and [`POST_KV_DEVICE_RESERVE`]), the layer-major
+/// past the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`), the layer-major
 /// prefill's residual stream ([`stream_layer_major_bytes`] — a streamed session prefills
 /// layer-major unless `paging.layer_major = false`, and those buffers are allocated AFTER the
 /// arenas out of the same VRAM), the KV cache ([`kv_bytes_estimate_fmt`]) and the per-chunk
@@ -2663,7 +2665,14 @@ pub(crate) fn dense_stream_spill_budget_at(
         .alloc_room()
         .saturating_sub(resident_weights)
         .saturating_sub(staging)
-        .saturating_sub(kv_spill_reserve(cfg, ec, want_ctx, ubatch, true));
+        .saturating_sub(kv_spill_reserve(
+            cfg,
+            ec,
+            want_ctx,
+            ubatch,
+            true,
+            vram.post_kv_reserve,
+        ));
     net_of_preload_weight_overhead(raw)
 }
 
@@ -2853,7 +2862,7 @@ pub(crate) fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
 /// the resident weights at the arena floor plus pre-load overhead ([`moe_resident_load_held`],
 /// not their raw footprint), the upload staging past the reserve ([`staging_past_reserve`]), the
 /// reserve the post-load re-clamp holds for the driver's own later allocations
-/// ([`POST_KV_DEVICE_RESERVE`]), this model's KV cache (`kv`) and
+/// (`vram.post_kv_reserve`), this model's KV cache (`kv`) and
 /// its activation reserve (`act`, [`dense_act_reserve_at`] at the session's context and chunk,
 /// the same reserve the dense placement charges, its expert scratch included), against the
 /// allocator's ceiling like every other budget here, with [`net_of_preload_weight_overhead`]
@@ -2873,7 +2882,7 @@ pub(crate) fn moe_expert_budget(
     let room = vram.alloc_room();
     let base = resident
         .saturating_add(staging)
-        .saturating_add(POST_KV_DEVICE_RESERVE)
+        .saturating_add(vram.post_kv_reserve)
         .saturating_add(kv);
     (base <= room)
         .then(|| net_of_preload_weight_overhead(room.saturating_sub(base.saturating_add(act))))
@@ -3149,8 +3158,8 @@ const CTX_FIT_SEARCH_CAP: usize = 1 << 22;
 /// `weights` — the arithmetic half of [`SeamModel::kv_fit_ctx_fmt`], split out so it is testable
 /// without a GPU (`kv_fit_*` in `seam_helper_tests`). `weights` is everything the device holds
 /// beside the cache and the reserve: `SeamModel::preload_held` passes the weights as the arena
-/// commits them, the upload staging past the reserve ([`staging_past_reserve`]) and
-/// [`POST_KV_DEVICE_RESERVE`].
+/// commits them, the upload staging past the reserve ([`staging_past_reserve`]) and the snapshot's
+/// post-KV reserve (`VramInfo::post_kv_reserve`, `memory.post_kv_reserve_mib`).
 ///
 /// Two things make it exact where the old estimator was not:
 ///
@@ -3263,7 +3272,7 @@ fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
 /// the load, [`kv_fit_ctx_for`] can only subtract an ESTIMATE of them (`SeamModel::preload_held`:
 /// the arena's commitment at the least ([`weight_arena_floor`]) plus the pre-load allowance for
 /// first-fit tails and driver memory ([`with_preload_weight_overhead`]), the upload staging past
-/// the reserve ([`staging_past_reserve`]) and [`POST_KV_DEVICE_RESERVE`]). After the load, the
+/// the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`). After the load, the
 /// runner asks the device what is left (`Backend::device_alloc_room`) and passes that here — a
 /// budget with the real tails and the driver's own memory already netted out, because they have
 /// been allocated, and the upload staging already freed. Same arithmetic either way; only the
@@ -3442,7 +3451,7 @@ pub(crate) fn resident_load_held(
     );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost)),
-        staging_past_reserve(cost.staging),
+        staging_past_reserve(cost.staging, vk.vram().post_kv_reserve),
     )
 }
 
@@ -3617,7 +3626,7 @@ fn moe_resident_load_held(
     );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost)),
-        staging_past_reserve(cost.staging),
+        staging_past_reserve(cost.staging, vk.vram().post_kv_reserve),
     )
 }
 
@@ -3763,7 +3772,7 @@ fn dense_stream_resident_held(
     );
     (
         with_preload_weight_overhead(weight_arena_floor(&units, cost)),
-        staging_past_reserve(cost.staging),
+        staging_past_reserve(cost.staging, vk.vram().post_kv_reserve),
     )
 }
 
@@ -3912,22 +3921,33 @@ pub(crate) fn moe_kv_estimate(
 /// MiB: the term protects the LAST thing to allocate, and under-reserving it lands as the
 /// mid-prefill failure this whole path exists to prevent.
 ///
-/// Deliberately NOT the same money as `infr_vulkan`'s `GUARD_HEADROOM`. That headroom is the
-/// allocator's own cushion below the free figure (alignment, block rounding); spending it on
-/// pipelines is what left the guard nothing to cushion with and turned a 2 MiB overshoot into a
-/// failed request.
+/// Deliberately NOT the same money as the allocator's guard headroom
+/// (`memory.guard_headroom_mib`, `VramInfo::guard_headroom`). That headroom is the allocator's own
+/// cushion below the free figure (alignment, block rounding); spending it on pipelines is what
+/// left the guard nothing to cushion with and turned a 2 MiB overshoot into a failed request.
+///
+/// This is the generic default of `memory.post_kv_reserve_mib`: a live session reads the value its
+/// backend's snapshot carries ([`VramInfo::post_kv_reserve`]) through
+/// [`Backend::post_kv_reserve`], which a device's table row sizes from what its driver was
+/// measured to commit after the cache.
 pub(crate) const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
 
+/// [`Backend::post_kv_reserve`], or [`POST_KV_DEVICE_RESERVE`] from a backend that does not report
+/// one (every backend without a live room to fit, which never reaches a reserve).
+pub(crate) fn backend_post_kv_reserve(be: &dyn Backend) -> u64 {
+    be.post_kv_reserve().unwrap_or(POST_KV_DEVICE_RESERVE)
+}
+
 /// The part of the weight upload's staging ring (`staging`, from
-/// [`infr_vulkan::VulkanBackend::weight_load_cost`]) a fit holds back beside
-/// [`POST_KV_DEVICE_RESERVE`]: what the ring exceeds the reserve by, else nothing. The cold init
-/// ends the weight-load scope, which frees the ring, before the re-clamp reads the room and
-/// before the KV cache, the activations or anything the reserve covers is allocated, so the ring
-/// and those bytes are never held together: a load that leaves room for the reserve beside the
-/// weights had room for the ring while it uploaded them. Every budget that holds this back holds
-/// the reserve too, directly or inside [`kv_spill_reserve`].
-pub(crate) fn staging_past_reserve(staging: u64) -> u64 {
-    staging.saturating_sub(POST_KV_DEVICE_RESERVE)
+/// [`infr_vulkan::VulkanBackend::weight_load_cost`]) a fit holds back beside the post-KV reserve
+/// (`reserve`, the snapshot's `memory.post_kv_reserve_mib`): what the ring exceeds the reserve by,
+/// else nothing. The cold init ends the weight-load scope, which frees the ring, before the
+/// re-clamp reads the room and before the KV cache, the activations or anything the reserve covers
+/// is allocated, so the ring and those bytes are never held together: a load that leaves room for
+/// the reserve beside the weights had room for the ring while it uploaded them. Every budget that
+/// holds this back holds the reserve too, directly or inside [`kv_spill_reserve`].
+pub(crate) fn staging_past_reserve(staging: u64, reserve: u64) -> u64 {
+    staging.saturating_sub(reserve)
 }
 
 /// The device memory a spilled cache leaves free for what the run allocates after it, term by
@@ -3939,7 +3959,8 @@ pub(crate) struct KvSpillReserve {
     /// The layer-major prefill's residual stream, where placement prices one
     /// ([`layer_major_act_bytes`]).
     pub(crate) layer_major: u64,
-    /// [`POST_KV_DEVICE_RESERVE`].
+    /// The snapshot's `memory.post_kv_reserve_mib` (the generic [`POST_KV_DEVICE_RESERVE`] where
+    /// there is no live snapshot to read it from).
     pub(crate) driver: u64,
     /// The user's extra margin (`kv.overflow_reserve_mb`, [`infr_core::budget::reserve_bytes`]).
     pub(crate) margin: u64,
@@ -3964,6 +3985,7 @@ pub(crate) fn kv_spill_reserve_terms(
     ctx: usize,
     ubatch: usize,
     streamed: bool,
+    post_kv_reserve: u64,
 ) -> KvSpillReserve {
     let layer_major = if streamed {
         stream_layer_major_bytes(cfg, ec, ctx, ubatch)
@@ -3973,7 +3995,7 @@ pub(crate) fn kv_spill_reserve_terms(
     KvSpillReserve {
         activations: dense_act_reserve_at(cfg, ctx, ubatch),
         layer_major,
-        driver: POST_KV_DEVICE_RESERVE,
+        driver: post_kv_reserve,
         margin: infr_core::budget::reserve_bytes(ec.kv.overflow_reserve_mb),
     }
 }
@@ -3988,8 +4010,9 @@ pub(crate) fn kv_spill_reserve(
     ctx: usize,
     ubatch: usize,
     streamed: bool,
+    post_kv_reserve: u64,
 ) -> u64 {
-    kv_spill_reserve_terms(cfg, ec, ctx, ubatch, streamed).total()
+    kv_spill_reserve_terms(cfg, ec, ctx, ubatch, streamed, post_kv_reserve).total()
 }
 
 /// The prefill chunk a spilled session runs at: the one the user pinned (`INFR_UBATCH`), else the
@@ -4082,6 +4105,7 @@ pub(crate) fn spill_split_held(
     held_weights: u64,
     held_staging: u64,
     streamed: bool,
+    post_kv_reserve: u64,
 ) -> KvSplit {
     let ubatch = spill_ubatch(ec);
     kv_spill_split(
@@ -4098,7 +4122,7 @@ pub(crate) fn spill_split_held(
                 .saturating_add(held_staging)
                 .saturating_add(extra_slot_logits_rows(cfg, n_slots)),
         ),
-        kv_spill_reserve(cfg, ec, ctx, ubatch, streamed),
+        kv_spill_reserve(cfg, ec, ctx, ubatch, streamed, post_kv_reserve),
         kv_spill_cap(ec),
     )
 }
@@ -4207,7 +4231,14 @@ pub(crate) fn refuse_unhostable_forks(
     let Some(room) = be.device_alloc_room() else {
         return Ok(());
     };
-    let reserve = kv_spill_reserve(cfg, ec, slot.max_ctx, slot.ubatch, be.dense_paged());
+    let reserve = kv_spill_reserve(
+        cfg,
+        ec,
+        slot.max_ctx,
+        slot.ubatch,
+        be.dense_paged(),
+        backend_post_kv_reserve(be),
+    );
     let split = kv_spill_split(
         cfg,
         slot.max_ctx,
@@ -4305,7 +4336,10 @@ fn reclamp_ctx_with_host(
         return Ok(served(want_ctx, k_fmt, v_fmt));
     };
     let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
-    let budget = room.saturating_sub(POST_KV_DEVICE_RESERVE);
+    // The device's own reserve for what it commits after this cache (`memory.post_kv_reserve_mib`
+    // on the snapshot), read once and held back from every budget and message below.
+    let post_kv_reserve = backend_post_kv_reserve(be);
+    let budget = room.saturating_sub(post_kv_reserve);
     let align = KvAlign::of(be);
     // Walk the chunk ladder HERE too, and price each rung on its own: a shorter chunk shrinks both
     // the activation reserve and the SWA ring, so it buys context, and the rung the pre-load sweep
@@ -4366,7 +4400,7 @@ fn reclamp_ctx_with_host(
     let ring = placement_ring(cfg, ec, k_fmt, v_fmt);
     tracing::debug!(
         room_bytes = room,
-        post_kv_reserve_bytes = POST_KV_DEVICE_RESERVE,
+        post_kv_reserve_bytes = post_kv_reserve,
         act_reserve_bytes =
             dense_act_reserve_at(cfg, fit, ubatch) + forced_layer_major_bytes(cfg, ec, fit, ubatch),
         kv_bytes = kv_bytes_estimate_fmt(cfg, fit, ring, ubatch, align, k_fmt, v_fmt),
@@ -4404,7 +4438,7 @@ fn reclamp_ctx_with_host(
                 gib(kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt)),
                 gib(dense_act_reserve_at(cfg, ctx, ubatch)
                     + forced_layer_major_bytes(cfg, ec, ctx, ubatch)),
-                gib(POST_KV_DEVICE_RESERVE),
+                gib(post_kv_reserve),
             );
             Ok(served(ctx, k_fmt, v_fmt))
         }
@@ -4424,7 +4458,7 @@ fn reclamp_ctx_with_host(
             Ok(served(ctx, DType::Q8_0, DType::Q8_0))
         }
         CtxRung::Spill(ctx) => {
-            let terms = kv_spill_reserve_terms(cfg, ec, ctx, ubatch, streamed);
+            let terms = kv_spill_reserve_terms(cfg, ec, ctx, ubatch, streamed, post_kv_reserve);
             let reserve = terms.total();
             let split = kv_spill_split(
                 cfg,
@@ -4503,7 +4537,7 @@ fn reclamp_ctx_with_host(
             let floor = want_ctx.min(MIN_SESSION_CTX);
             let kv = kv_bytes_estimate_fmt(cfg, floor, ring, ubatch, align, k_fmt, v_fmt);
             let act = dense_act_reserve_at(cfg, floor, ubatch);
-            let need = kv + act + POST_KV_DEVICE_RESERVE;
+            let need = kv + act + post_kv_reserve;
             Err(anyhow!(
                 "this model does not fit the device's free memory: after its weights are resident \
                  the device reports {:.2} GiB allocatable, and the smallest usable context, \
@@ -4518,7 +4552,7 @@ fn reclamp_ctx_with_host(
                 gib(need),
                 gib(kv),
                 gib(act),
-                gib(POST_KV_DEVICE_RESERVE),
+                gib(post_kv_reserve),
                 gib(need.saturating_sub(room)),
                 match q8_walk {
                     Some((_, q8)) => format!(", {q8} in q8_0"),
@@ -5376,7 +5410,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 .alloc_room()
                 .saturating_sub(held.saturating_add(staging));
             let ubatch = spill_ubatch(ec);
-            let reserve = kv_spill_reserve(cfg, ec, want_ctx, ubatch, false);
+            let reserve = kv_spill_reserve(cfg, ec, want_ctx, ubatch, false, vram.post_kv_reserve);
             if room >= reserve {
                 repin_ubatch_lower(ubatch);
                 let (k, v) = kv_fit_fmts(cfg, ec, kv_auto_q8());
@@ -8297,7 +8331,7 @@ mod seam_helper_tests {
         };
 
         // Weights that leave exactly an f16 cache's room.
-        let f16_room = XTX_ROOM - need(DType::F16, DType::F16);
+        let f16_room = xtx_room() - need(DType::F16, DType::F16);
         assert!(fits(&EngineConfig::default(), f16_room), "unset: f16 fits");
         assert!(
             !fits(&kv_ec(Some(DType::F32), Some(DType::F32)), f16_room),
@@ -8305,7 +8339,7 @@ mod seam_helper_tests {
         );
 
         // Weights that leave exactly a q8_0 cache's room.
-        let q8_room = XTX_ROOM - need(DType::Q8_0, DType::Q8_0);
+        let q8_room = xtx_room() - need(DType::Q8_0, DType::Q8_0);
         assert!(
             !fits(&EngineConfig::default(), q8_room),
             "unset: f16 does not fit"
@@ -8954,12 +8988,8 @@ mod seam_helper_tests {
     /// RX 7900 XTX, 24 GB.
     const XTX_TOTAL: u64 = 25_753_026_560;
     /// Live FREE bytes on an idle XTX (~23.94 GiB) — the raw `VramInfo::available` figure, which is
-    /// NOT the budget: see [`XTX_ROOM`].
+    /// NOT the budget: see [`xtx_room`].
     const XTX_FREE: u64 = 25_701_257_216;
-    /// What `VramInfo::alloc_room()` yields for that snapshot: live free minus the allocator
-    /// guard's own 256 MiB headroom. Anything a fit or placement decision plans past this the VRAM
-    /// guard will refuse, so this — not the raw free figure — is the budget.
-    const XTX_ROOM: u64 = XTX_FREE - 256 * 1024 * 1024;
 
     /// A softmax MoE shape for the placement tests: `n_expert` experts of `n_ff_exp` width, `n_used`
     /// per token.
@@ -8985,8 +9015,15 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         }
+    }
+
+    /// What [`VramInfo::alloc_room`] yields for [`xtx`] at [`XTX_FREE`]: live free minus the guard
+    /// headroom the snapshot carries. Anything a fit or placement decision plans past this the VRAM
+    /// guard will refuse, so this — not the raw free figure — is the budget.
+    fn xtx_room() -> u64 {
+        xtx(XTX_FREE).alloc_room()
     }
 
     /// gemma-3-12b-it-Q4_K_M — the reported case. Geometry from the GGUF metadata.
@@ -9113,6 +9150,7 @@ mod seam_helper_tests {
                 0,
                 0,
                 false,
+                super::POST_KV_DEVICE_RESERVE,
             )
         };
         // The split moves a whole buffer at a time, so take a room where two rows decide one.
@@ -9184,7 +9222,7 @@ mod seam_helper_tests {
                 v,
             )
             .expect("has KV");
-            assert_exact_boundary(&cfg, &ec, weights, XTX_ROOM, k, v, fit);
+            assert_exact_boundary(&cfg, &ec, weights, xtx_room(), k, v, fit);
         }
         // q8 is ~half the bytes per token, so it must buy materially more context than f16.
         let f16 = super::kv_fit_ctx_for(
@@ -9248,8 +9286,8 @@ mod seam_helper_tests {
                 v,
             )
             .expect("has KV");
-            assert_exact_boundary(&cfg, &ring, GEMMA3_12B_WEIGHTS, XTX_ROOM, k, v, a);
-            assert_exact_boundary(&cfg, &no_ring, GEMMA3_12B_WEIGHTS, XTX_ROOM, k, v, b);
+            assert_exact_boundary(&cfg, &ring, GEMMA3_12B_WEIGHTS, xtx_room(), k, v, a);
+            assert_exact_boundary(&cfg, &no_ring, GEMMA3_12B_WEIGHTS, xtx_room(), k, v, b);
             assert!(
                 a > b * 4,
                 "40 of 48 layers ring: {a} should dwarf the full-cache fit {b}"
@@ -9298,7 +9336,7 @@ mod seam_helper_tests {
         // ubatch 1024, 780 t/s, peaking 4735 MiB of activations against a 7146 MiB reserve).
         // What still has to hold is that SOME rung of the shared ladder serves it.
         assert!(
-            cands.iter().any(|&ub| need(ub) <= XTX_ROOM),
+            cands.iter().any(|&ub| need(ub) <= xtx_room()),
             "a rung of the shared ladder must serve the trained window: {:?}",
             cands.iter().map(|&ub| (ub, need(ub))).collect::<Vec<_>>()
         );
@@ -9393,9 +9431,9 @@ mod seam_helper_tests {
 
     /// **Drift guard.** Every VRAM budget in this file — the residency predicate, the
     /// streaming budget, the MoE expert budget — must be taken against the ALLOCATOR's ceiling
-    /// (`VramInfo::alloc_room` = free minus the guard's 256 MiB headroom), never the raw free
-    /// figure. The placement sweeps used to compare against `vram.available`, so they could declare
-    /// a model resident, or hand a pager an arena, 256 MiB past anything `check_vram_budget` will
+    /// (`VramInfo::alloc_room` = free minus the guard headroom the snapshot carries), never the raw
+    /// free figure. The placement sweeps used to compare against `vram.available`, so they could
+    /// declare a model resident, or hand a pager an arena, past anything `check_vram_budget` will
     /// ever allocate — which surfaces as a failed activation alloc mid-prefill.
     ///
     /// Each assertion below is placed ONE BYTE either side of the ceiling, so restoring any
@@ -9404,11 +9442,10 @@ mod seam_helper_tests {
     fn budgets_agree_with_the_allocator_ceiling() {
         let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
         let vram = xtx(XTX_FREE);
-        const GUARD: u64 = 256 * 1024 * 1024;
-        assert_eq!(vram.alloc_room(), XTX_ROOM);
+        assert_eq!(vram.alloc_room(), xtx_room());
         assert_eq!(
             vram.available - vram.alloc_room(),
-            GUARD,
+            vram.guard_headroom,
             "the ceiling is the free figure minus the guard headroom"
         );
 
@@ -9420,7 +9457,7 @@ mod seam_helper_tests {
         // from the shared primitives, weights = whatever is left of the ceiling).
         let kv_and_act =
             super::dense_resident_need(&cfg, 0, ctx, true, ub, super::KvAlign::NONE, f16.0, f16.1);
-        let exact = XTX_ROOM - kv_and_act;
+        let exact = xtx_room() - kv_and_act;
         let fits = |w: u64| {
             super::dense_placement_fits(
                 &cfg,
@@ -9516,27 +9553,29 @@ mod seam_helper_tests {
         let held = super::POST_KV_DEVICE_RESERVE;
         assert_eq!(
             super::moe_expert_budget(&vram, 0, 0, 0, act),
-            Some(super::net_of_preload_weight_overhead(XTX_ROOM - held - act))
+            Some(super::net_of_preload_weight_overhead(
+                xtx_room() - held - act
+            ))
         );
         assert_eq!(
             super::moe_expert_budget(&vram, 0, 1 << 20, 0, act),
             Some(super::net_of_preload_weight_overhead(
-                XTX_ROOM - held - (1 << 20) - act
+                xtx_room() - held - (1 << 20) - act
             )),
             "the upload staging is held back beside the weights"
         );
         assert_eq!(
-            super::moe_expert_budget(&vram, XTX_ROOM - held, 0, 0, act),
+            super::moe_expert_budget(&vram, xtx_room() - held, 0, 0, act),
             Some(0)
         );
         assert_eq!(
-            super::moe_expert_budget(&vram, XTX_ROOM - held + 1, 0, 0, act),
+            super::moe_expert_budget(&vram, xtx_room() - held + 1, 0, 0, act),
             None,
             "a resident half past the ceiling (staging and reserve included) is a hard error, \
              not a 256 MiB overdraft"
         );
         assert!(
-            XTX_ROOM < vram.available,
+            xtx_room() < vram.available,
             "…again a case the raw free figure would have waved through"
         );
     }
@@ -9559,7 +9598,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         let tiny = Config {
             n_layer: 2,
@@ -9973,9 +10012,10 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
-        let slack = 2 * 256 * 1024 * 1024;
+        let reserves = card(0);
+        let slack = reserves.guard_headroom + reserves.post_kv_reserve;
         let vram = card(need(short) + slack);
         assert!(super::moe_expert_budget(&vram, dense, 0, 0, 0).is_some());
         let rung = super::moe_resident_rung(&cfg, &ec, dense, 0, experts, &vram, ctx, align)
@@ -10050,7 +10090,7 @@ mod seam_helper_tests {
                 live: true,
                 uma: false,
                 limited_from: None,
-                configured_limit: None,
+                ..Default::default()
             };
             let fit =
                 super::kv_fit_ctx_for(&cfg, &ec, weights, &vram, align, DType::F16, DType::F16)
@@ -10090,7 +10130,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         // The bytes a paged MoE placement commits beside its arenas, as `paged_load_held` prices
         // them; the resident arena floor is stated rather than estimated, so the room below is
@@ -10166,7 +10206,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         let ub = super::ubatch_rows(&ec);
         let short = *super::ubatch_candidates(&ec).last().expect("a ladder");
@@ -10283,7 +10323,7 @@ mod seam_helper_tests {
                 live: false,
                 uma: false,
                 limited_from: None,
-                configured_limit: None,
+                ..Default::default()
             };
             let ladder = |room: u64| {
                 super::kv_fit_ctx_for(
@@ -10374,7 +10414,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         let ub = super::ubatch_rows(&ec);
         let short = *super::ubatch_candidates(&ec).last().expect("a ladder");
@@ -10496,7 +10536,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         let ub = super::ubatch_rows(&ec);
         assert_eq!(ub, 1024, "the default chunk");
@@ -10607,8 +10647,10 @@ mod seam_helper_tests {
             DType::F16,
         );
         assert_eq!(cache, 32 << 20, "4 layers x 2 sides x 4096 rows x 512 x 2B");
-        let reserve_streamed = super::kv_spill_reserve(&cfg, &ec, ctx, ub, true);
-        let reserve_resident = super::kv_spill_reserve(&cfg, &ec, ctx, ub, false);
+        let reserve_streamed =
+            super::kv_spill_reserve(&cfg, &ec, ctx, ub, true, super::POST_KV_DEVICE_RESERVE);
+        let reserve_resident =
+            super::kv_spill_reserve(&cfg, &ec, ctx, ub, false, super::POST_KV_DEVICE_RESERVE);
         assert_eq!(
             reserve_streamed - reserve_resident,
             super::stream_layer_major_bytes(&cfg, &ec, ctx, ub),
@@ -10629,6 +10671,7 @@ mod seam_helper_tests {
                 weights,
                 0,
                 streamed,
+                super::POST_KV_DEVICE_RESERVE,
             )
         };
         let admit = |s: super::KvSplit| {
@@ -10687,7 +10730,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         // The resident half and the stream arenas, as `dense_stream_resident_held` and
         // `dense_stream_load_held` price them; stated rather than estimated, so the room the fit
@@ -10822,12 +10865,15 @@ mod seam_helper_tests {
     #[test]
     fn staging_past_reserve_charges_only_the_excess_above_the_post_kv_reserve() {
         let reserve = super::POST_KV_DEVICE_RESERVE;
-        assert_eq!(super::staging_past_reserve(0), 0);
-        assert_eq!(super::staging_past_reserve(128 << 20), 0);
-        assert_eq!(super::staging_past_reserve(reserve - 1), 0);
-        assert_eq!(super::staging_past_reserve(reserve), 0);
-        assert_eq!(super::staging_past_reserve(reserve + 1), 1);
-        assert_eq!(super::staging_past_reserve(reserve + (64 << 20)), 64 << 20);
+        assert_eq!(super::staging_past_reserve(0, reserve), 0);
+        assert_eq!(super::staging_past_reserve(128 << 20, reserve), 0);
+        assert_eq!(super::staging_past_reserve(reserve - 1, reserve), 0);
+        assert_eq!(super::staging_past_reserve(reserve, reserve), 0);
+        assert_eq!(super::staging_past_reserve(reserve + 1, reserve), 1);
+        assert_eq!(
+            super::staging_past_reserve(reserve + (64 << 20), reserve),
+            64 << 20
+        );
     }
 
     /// A near-ceiling MoE model like Qwen3-30B-A3B Q4_K_M (17.3 GiB weights) at 32k context on a
@@ -10870,7 +10916,7 @@ mod seam_helper_tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         let want_ctx = 32784usize;
         // 1. At 32k context, placement must NOT keep all experts resident (must page instead).
@@ -11376,7 +11422,7 @@ mod seam_helper_tests {
     /// while both budget against the same ceiling: with the sweep on `vram.available` and the fit
     /// math on `alloc_room()`, gemma-3-12b @131072 was validated at one rung and placed at a taller
     /// one (the reported case). Re-derives the expected rung from the primitives — weights + KV +
-    /// reserve against `XTX_ROOM` — rather than from the function under test.
+    /// reserve against `xtx_room()` — rather than from the function under test.
     #[test]
     fn fit_math_and_placement_pick_the_same_rung() {
         let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
@@ -11390,7 +11436,12 @@ mod seam_helper_tests {
                 + super::kv_bytes_estimate_fmt(&cfg, ctx, true, ub, super::KvAlign::NONE, k, v)
                 + super::dense_act_reserve_at(&cfg, ctx, ub)
         };
-        let expect_rung = |ctx: usize| cands.iter().copied().find(|&ub| need(ctx, ub) <= XTX_ROOM);
+        let expect_rung = |ctx: usize| {
+            cands
+                .iter()
+                .copied()
+                .find(|&ub| need(ctx, ub) <= xtx_room())
+        };
 
         // A shape where the ladder is genuinely WALKED — otherwise "they agree" would be satisfied
         // by both picking the default rung and the guard would prove nothing. Derived, not
@@ -11400,7 +11451,7 @@ mod seam_helper_tests {
         // agreement is checked here and the trained-window outcome in
         // `kv_fit_walks_the_placement_chunk_ladder_gemma3_12b`.)
         let want = cfg.n_ctx_train;
-        let heavy = XTX_ROOM
+        let heavy = xtx_room()
             - super::kv_bytes_estimate_fmt(&cfg, want, true, 512, super::KvAlign::NONE, k, v)
             - super::dense_act_reserve_at(&cfg, want, 512);
         let need_heavy = |ub: usize| {
@@ -11408,9 +11459,9 @@ mod seam_helper_tests {
                 + super::kv_bytes_estimate_fmt(&cfg, want, true, ub, super::KvAlign::NONE, k, v)
                 + super::dense_act_reserve_at(&cfg, want, ub)
         };
-        assert!(need_heavy(1024) > XTX_ROOM, "the default chunk must miss");
+        assert!(need_heavy(1024) > xtx_room(), "the default chunk must miss");
         assert!(
-            need_heavy(512) <= XTX_ROOM,
+            need_heavy(512) <= xtx_room(),
             "…and the 512-row rung must save it"
         );
         assert_eq!(
@@ -11488,7 +11539,7 @@ mod seam_helper_tests {
         let fit = super::kv_fit_ctx_for(
             &cfg,
             &ec,
-            XTX_ROOM - 64 * 1024 * 1024,
+            xtx_room() - 64 * 1024 * 1024,
             &xtx(XTX_FREE),
             super::KvAlign::NONE,
             DType::F16,
@@ -11533,6 +11584,9 @@ mod seam_helper_tests {
     /// for the CPU/Metal backends, which have no budget to report.
     struct RoomOnly {
         room: Option<u64>,
+        /// What it reports for `Backend::post_kv_reserve`; `None` falls back to the seam's
+        /// generic default, as a backend without a live device does.
+        post_kv_reserve: Option<u64>,
         name: &'static str,
         /// Whether it reports its weights streamed (`Backend::dense_paged`).
         streamed: bool,
@@ -11545,6 +11599,7 @@ mod seam_helper_tests {
         fn new(room: Option<u64>) -> Self {
             Self {
                 room,
+                post_kv_reserve: None,
                 name: "room-only",
                 streamed: false,
                 armed: false,
@@ -11555,6 +11610,7 @@ mod seam_helper_tests {
         fn vulkan(room: u64) -> Self {
             Self {
                 room: Some(room),
+                post_kv_reserve: None,
                 name: "vulkan",
                 streamed: false,
                 armed: false,
@@ -11564,6 +11620,15 @@ mod seam_helper_tests {
         /// This backend with the spill armed or not.
         fn armed(self, armed: bool) -> Self {
             Self { armed, ..self }
+        }
+
+        /// This backend reporting `reserve` as the device memory it commits after the KV cache
+        /// (`Backend::post_kv_reserve`, `memory.post_kv_reserve_mib`).
+        fn reserved(self, reserve: u64) -> Self {
+            Self {
+                post_kv_reserve: Some(reserve),
+                ..self
+            }
         }
 
         /// [`RoomOnly::vulkan`] reporting its weights streamed.
@@ -11621,6 +11686,9 @@ mod seam_helper_tests {
         }
         fn device_alloc_room(&self) -> Option<u64> {
             self.room
+        }
+        fn post_kv_reserve(&self) -> Option<u64> {
+            self.post_kv_reserve
         }
         fn dense_paged(&self) -> bool {
             self.streamed
@@ -11701,6 +11769,77 @@ mod seam_helper_tests {
         assert!(
             msg.contains("does not fit") && msg.contains("0.25 GiB allocatable"),
             "{msg}"
+        );
+    }
+
+    /// The post-KV reserve the backend's snapshot carries is the one the post-load fit holds back
+    /// (`memory.post_kv_reserve_mib`, `Backend::post_kv_reserve`), not the generic default and not
+    /// nothing: the window is served against `room - reserve` exactly. The bytes the run then
+    /// allocates leave no more than that reserve free, so the allocator guard — which refuses once
+    /// the driver's own later memory takes the free figure that far down — is spending it, and one
+    /// byte past it is the overcommit the reserve exists to prevent. A reserve that undercuts the
+    /// driver's real later use is a window this leaves nothing for.
+    #[test]
+    fn the_fit_holds_back_the_devices_post_kv_reserve() {
+        let cfg = gemma3_12b();
+        let ec = EngineConfig::default();
+        let (k, v) = (DType::F16, DType::F16);
+        let want = cfg.n_ctx_train;
+        let align = super::KvAlign::NONE;
+        let room = 1 << 30;
+        // Neither zero nor the generic default: serving with either instead of the device's own
+        // reserve moves the window (a larger reserve cuts it, zero raises it).
+        let reserve = 96 << 20;
+        assert_ne!(reserve, super::POST_KV_DEVICE_RESERVE);
+        let serve = |reserve: u64| {
+            let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+            let be = RoomOnly::vulkan(room).reserved(reserve);
+            let live = super::reclamp_ctx_with_host(&be, &cfg, &ec, want, k, v, ROOMY_HOST)
+                .expect("reclamp");
+            (live.ctx, super::ubatch_rows(&ec))
+        };
+        let (with, ub) = serve(reserve);
+        let (without, _) = serve(0);
+        assert!(
+            with >= super::MIN_SESSION_CTX,
+            "a room this size must serve a usable window, got {with}"
+        );
+        assert!(
+            with < without,
+            "the reserve must hold context back: {with} with {reserve} bytes, {without} without"
+        );
+        // The exact fit against the budget the reserve leaves.
+        let fit_at = |budget: u64| {
+            super::kv_fit_ctx_in_budget(
+                &cfg,
+                &ec,
+                budget,
+                &super::ubatch_candidates(&ec),
+                align,
+                k,
+                v,
+            )
+            .expect("an attention model")
+        };
+        assert_eq!(with, fit_at(room - reserve));
+        assert_eq!(without, fit_at(room));
+        // What the served session's own allocations take leaves no more than the reserve free.
+        let need = super::kv_bytes_estimate_fmt(&cfg, with, true, ub, align, k, v)
+            + super::dense_act_reserve_at(&cfg, with, ub)
+            + super::forced_layer_major_bytes(&cfg, &ec, with, ub);
+        assert!(
+            need <= room - reserve,
+            "the fit priced past the reserve: {need} > {}",
+            room - reserve
+        );
+        assert!(
+            need.saturating_add(reserve) <= room,
+            "a driver growing by exactly the reserve must still fit: {need} + {reserve} > {room}"
+        );
+        assert!(
+            need.saturating_add(reserve).saturating_add(1) > room,
+            "the reserve is exactly what the fit leaves, so one byte more is an overcommit: \
+             {need} + {reserve} + 1 <= {room}"
         );
     }
 
@@ -11798,7 +11937,14 @@ mod seam_helper_tests {
                 pinned.is_some() || chunk < super::ubatch_rows(&ec),
                 "a ladder to walk"
             );
-            let reserve = super::kv_spill_reserve(&cfg, &ec, want, chunk, false);
+            let reserve = super::kv_spill_reserve(
+                &cfg,
+                &ec,
+                want,
+                chunk,
+                false,
+                super::POST_KV_DEVICE_RESERVE,
+            );
             let reclamp = |room: u64| {
                 let be = RoomOnly::vulkan(room).armed(true);
                 super::reclamp_ctx_with_host(&be, &cfg, &ec, want, k, v, ROOMY_HOST)
@@ -11836,7 +11982,8 @@ mod seam_helper_tests {
             } else {
                 super::MIN_SESSION_CTX
             };
-            let reserve = super::kv_spill_reserve(&cfg, &ec, ctx, ub, false);
+            let reserve =
+                super::kv_spill_reserve(&cfg, &ec, ctx, ub, false, super::POST_KV_DEVICE_RESERVE);
             let reclamp = |room: u64| {
                 let be = RoomOnly::vulkan(room).armed(true);
                 super::reclamp_ctx_with_host(&be, &cfg, &ec, want, k, v, ROOMY_HOST)
@@ -12179,13 +12326,13 @@ mod seam_helper_tests {
     /// The spill reserve's terms at known values, on gemma-3-12b at 8192 tokens and a 512-row
     /// chunk: the layer-major stream is 16 chunks of 512 rows of 3840 f32s (125 829 120 bytes)
     /// where placement prices one — streamed unless `paging.layer_major` is off, resident only when
-    /// it is forced on — the driver's reserve 256 MiB, the margin `kv.overflow_reserve_mb` in
+    /// it is forced on — the generic driver's reserve, the margin `kv.overflow_reserve_mb` in
     /// bytes, and the total their sum with the activation reserve: dropping any term from the
     /// total, or pricing one where placement does not, fails.
     #[test]
     fn kv_spill_reserve_is_its_terms() {
         const LAYER_MAJOR: u64 = 125_829_120;
-        const DRIVER: u64 = 268_435_456;
+        let driver = super::POST_KV_DEVICE_RESERVE;
         let cfg = gemma3_12b();
         let (ctx, ub) = (8192, 512);
         let act = super::dense_act_reserve_at(&cfg, ctx, ub);
@@ -12203,15 +12350,15 @@ mod seam_helper_tests {
             ec.kv.overflow_reserve_mb = margin;
             let case =
                 format!("layer_major {layer_major:?}, margin {margin:?}, streamed {streamed}");
-            let terms = super::kv_spill_reserve_terms(&cfg, &ec, ctx, ub, streamed);
+            let terms = super::kv_spill_reserve_terms(&cfg, &ec, ctx, ub, streamed, driver);
             assert_eq!(
                 (terms.layer_major, terms.driver, terms.margin),
-                (want_lm, DRIVER, want_margin),
+                (want_lm, driver, want_margin),
                 "{case}"
             );
             assert_eq!(
-                super::kv_spill_reserve(&cfg, &ec, ctx, ub, streamed),
-                act + want_lm + DRIVER + want_margin,
+                super::kv_spill_reserve(&cfg, &ec, ctx, ub, streamed, driver),
+                act + want_lm + driver + want_margin,
                 "{case}"
             );
         }
@@ -12609,10 +12756,10 @@ mod seam_helper_tests {
         use infr_core::SizeSpec::{Bytes, Percent};
         let vram = xtx(XTX_FREE);
         assert!(vram.alloc_room() < vram.available && vram.available < vram.total);
-        assert_eq!(super::paging_cache_budget(Percent(1.0), &vram), XTX_ROOM);
+        assert_eq!(super::paging_cache_budget(Percent(1.0), &vram), xtx_room());
         assert_eq!(
             super::paging_cache_budget(Percent(0.5), &vram),
-            (XTX_ROOM as f64 * 0.5) as u64
+            (xtx_room() as f64 * 0.5) as u64
         );
         assert_eq!(super::paging_cache_budget(Bytes(19 << 30), &vram), 19 << 30);
     }
@@ -13512,6 +13659,13 @@ mod placement_room_tests {
         assert_eq!(
             restated::POST_KV_DEVICE_RESERVE,
             super::POST_KV_DEVICE_RESERVE
+        );
+        // …which is the generic default the tuning parameters and a bare snapshot carry
+        // (`memory.post_kv_reserve_mib`), so a device with no row sizes it exactly as this seam
+        // does when no snapshot is available.
+        assert_eq!(
+            super::POST_KV_DEVICE_RESERVE,
+            infr_vulkan::VramInfo::default().post_kv_reserve
         );
         assert_eq!(
             restated::PRELOAD_WEIGHT_OVERHEAD_DIV,

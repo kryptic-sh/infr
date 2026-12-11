@@ -1,6 +1,6 @@
 device = "Intel(R) Arc(tm) A770 Graphics (DG2) (IntelXe1, INTEL_OPEN_SOURCE_MESA)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=false device_id=0x56a0 cu=32 subgroup=8-32 driver_version=0x0"
-hash = "f39c7e47"
+hash = "af988707"
 rows = []
 
 [params]
@@ -123,6 +123,8 @@ rows = []
 "moe_mmq.wide_bn_small_tile" = { value = "true", source = "default" }
 "queue.family" = { value = "auto", source = "default" }
 "memory.wddm_budget_pct" = { value = "85", source = "default" }
+"memory.guard_headroom_mib" = { value = "256", source = "default" }
+"memory.post_kv_reserve_mib" = { value = "256", source = "default" }
 "logits.decode_row" = { value = "auto", source = "default" }
 "submit.initial_dispatches" = { value = "0", source = "default" }
 "submit.budget_ms" = { value = "500", source = "default" }

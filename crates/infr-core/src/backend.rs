@@ -738,6 +738,15 @@ pub trait Backend: Send + Sync {
     fn device_alloc_room(&self) -> Option<u64> {
         None
     }
+    /// The device memory a live session commits AFTER its KV cache — compute pipelines, descriptor
+    /// pools, command buffers — that the post-load context fit and every placement budget after the
+    /// cache must hold free. `None` (the default) for a backend with no such reserve to report,
+    /// which is also one that has no [`device_alloc_room`](Self::device_alloc_room) to size the
+    /// fit against; the seam then uses its generic default. The Vulkan backend answers with the
+    /// value its snapshot carries (`VramInfo::post_kv_reserve`, `memory.post_kv_reserve_mib`).
+    fn post_kv_reserve(&self) -> Option<u64> {
+        None
+    }
     /// High-water mark of concurrently-live [`BufferUsage::Activations`] bytes since this backend
     /// was created, and `None` from a backend that does not track it. The oracle for the seam's
     /// activation reserve: the reserve is a PREDICTION of this number, so a session that ends with

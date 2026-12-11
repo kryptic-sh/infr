@@ -580,6 +580,32 @@ pub struct VramInfo {
     /// the device's real total whenever a limit is set, even if it is at or above that total and
     /// therefore did not cap `total`; `None` when no limit is configured.
     pub configured_limit: Option<u64>,
+    /// The headroom below the true heap that the allocation guard and the KV-first placement
+    /// share (`memory.guard_headroom_mib`), as this backend resolved it. The one value every
+    /// headroom subtraction reads: [`alloc_room`](Self::alloc_room) and the guard's own budget.
+    pub guard_headroom: u64,
+    /// The device memory a live session commits after its KV cache (pipelines, descriptor pools,
+    /// command buffers), as this backend resolved `memory.post_kv_reserve_mib`. The seam holds it
+    /// back from the post-load re-clamp and every placement budget that follows the cache.
+    pub post_kv_reserve: u64,
+}
+
+impl Default for VramInfo {
+    /// A zero snapshot carrying the generic reserves (`memory.guard_headroom_mib` and
+    /// `memory.post_kv_reserve_mib` at their defaults), for code that has no live reading of its
+    /// own and for tests.
+    fn default() -> Self {
+        Self {
+            total: 0,
+            available: 0,
+            live: false,
+            uma: false,
+            limited_from: None,
+            configured_limit: None,
+            guard_headroom: GENERIC_RESERVE,
+            post_kv_reserve: GENERIC_RESERVE,
+        }
+    }
 }
 
 impl VramInfo {
@@ -589,20 +615,21 @@ impl VramInfo {
     }
 
     /// Bytes a new device-local allocation may still take before `VulkanBackend::check_vram_budget`
-    /// REFUSES it: this snapshot's free figure minus the guard's own `GUARD_HEADROOM`.
+    /// REFUSES it: this snapshot's free figure minus the headroom it carries
+    /// ([`guard_headroom`](Self::guard_headroom), resolved from `memory.guard_headroom_mib`).
     ///
     /// **The ONE ceiling every sizing decision budgets against** — the context-fit math
     /// (`SeamModel::kv_fit_ctx_fmt`) and the placement sweeps (`vulkan_moe_binder`'s residency /
     /// streaming / MoE-expert budgets) all derive their budget from THIS function, so a planner
     /// cannot place bytes the allocator will refuse. Budgeting against the raw `available` plans
-    /// 256 MiB past what can ever be handed out, which surfaces as an allocation failure
-    /// mid-prefill — the worst possible place to find out.
+    /// past what can ever be handed out, which surfaces as an allocation failure mid-prefill — the
+    /// worst possible place to find out.
     ///
     /// It is a method on the SNAPSHOT rather than on the backend so the seam's placement helpers
     /// are unit-testable without a GPU (they take a `VramInfo` and derive the ceiling themselves);
     /// [`VulkanBackend::alloc_room`] is the live-device spelling of the same thing.
     pub fn alloc_room(&self) -> u64 {
-        self.available.saturating_sub(GUARD_HEADROOM)
+        self.available.saturating_sub(self.guard_headroom)
     }
 
     /// This snapshot as a device with `limit` bytes would report it: `total` becomes the limit and
@@ -1731,13 +1758,11 @@ pub fn kv_vram_bytes(
     })
 }
 
-/// Headroom the VRAM budget reserves below the true heap size, shared by the hard guard
-/// ([`VulkanBackend::check_vram_budget`]) and the VRAM-first KV spill's placement
-/// ([`VulkanBackend::kv_stays_in_vram`]) so the two agree to the byte on where "full" is. Absorbs
-/// allocation slop (alignment; on a device without a live budget, gpu-allocator's block rounding,
-/// which a live budget charges in full — see `pool`) and driver-internal allocations (descriptor
-/// pools, pipeline/shader memory, command buffers).
-const GUARD_HEADROOM: u64 = 256 * 1024 * 1024;
+/// The generic default of the two `memory.*` VRAM reserves (`memory.guard_headroom_mib` and
+/// `memory.post_kv_reserve_mib`), in bytes: what [`VramInfo::default`] carries and what each of
+/// those parameters resolves to where no row or override sizes it. A device's table row can set
+/// either lower (or higher) from what it measured there.
+pub(crate) const GENERIC_RESERVE: u64 = 256 * 1024 * 1024;
 
 /// Smallest buffer [`VulkanBackend::make_buf_ex`] gives its own dedicated `VkDeviceMemory`; a
 /// smaller one is sub-allocated from one of gpu-allocator's shared blocks. KV cache buffers are
@@ -2756,8 +2781,7 @@ fn vram_info_from(
                 available: driver_avail,
                 live,
                 uma,
-                limited_from: None,
-                configured_limit: None,
+                ..VramInfo::default()
             }
             .capped(vram_limit);
             info.available = info.available.min(held_avail);
@@ -2768,8 +2792,7 @@ fn vram_info_from(
             available: held_avail,
             live,
             uma,
-            limited_from: None,
-            configured_limit: None,
+            ..VramInfo::default()
         }
         .capped(vram_limit),
     }
@@ -2819,6 +2842,12 @@ fn vram_info(s: &VulkanShared, held: bool) -> VramInfo {
 fn vram_info_with_limit(s: &VulkanShared, held: bool, vram_limit: Option<SizeSpec>) -> VramInfo {
     let (mp, reading) = memory_reading(s);
     let uma = s.caps.unified_memory;
+    // The two reserves this backend resolved from its tuning, carried on every snapshot it hands
+    // out (the pure `vram_info_from` has no tuning of its own, so it fills only the generics).
+    let (guard_headroom, post_kv_reserve) = (
+        u64::from(s.tuning.guard_headroom_mib) << 20,
+        u64::from(s.tuning.post_kv_reserve_mib) << 20,
+    );
 
     // Discrete: device-local heaps only. UMA: every heap (they are one pool of DDR). The live
     // VK_EXT_memory_budget figure is used on BOTH — it is what accounts for other processes, and
@@ -2834,7 +2863,11 @@ fn vram_info_with_limit(s: &VulkanShared, held: bool, vram_limit: Option<SizeSpe
         })
         .collect();
     let ceiling = s.budget_ceiling.get().and_then(Option::as_ref);
-    vram_info_from(&heaps, s.has_mem_budget, uma, held, ceiling, vram_limit)
+    VramInfo {
+        guard_headroom,
+        post_kv_reserve,
+        ..vram_info_from(&heaps, s.has_mem_budget, uma, held, ceiling, vram_limit)
+    }
 }
 
 /// Raw live driver availability (`budget - usage`) on counted heaps with neither the backend's
@@ -6201,13 +6234,15 @@ impl VulkanBackend {
     }
 
     /// Bytes a new device-local allocation may still take before `check_vram_budget` REFUSES it:
-    /// [`vram`](Self::vram)'s free figure minus the guard's own `GUARD_HEADROOM`. The live-device
-    /// spelling of [`VramInfo::alloc_room`], which carries the full rationale.
+    /// [`vram`](Self::vram)'s free figure minus the guard headroom the snapshot carries
+    /// (`memory.guard_headroom_mib`). The live-device spelling of [`VramInfo::alloc_room`], which
+    /// carries the full rationale.
     ///
     /// Sizing math must budget against this, not against `vram().available` — the guard enforces
-    /// `used + want <= total - GUARD_HEADROOM`, so the last 256 MiB of "free" VRAM is reserved and
-    /// can never be handed out. A context/placement decision that plans into it produces a session
-    /// the allocator then refuses mid-prefill, which is the worst possible place to find out
+    /// `used + want <= total - guard_headroom`, so the headroom at the bottom of "free" VRAM is
+    /// reserved and can never be handed out. A context/placement decision that plans into it
+    /// produces a session the allocator then refuses mid-prefill, which is the worst possible
+    /// place to find out
     /// (observed on gemma-4-31B UD-Q5_K_XL: a clamped-but-exact 22610-token window died on a 2 MiB
     /// activation alloc at 23.86 GiB in use against a 23.73 GiB budget).
     ///
@@ -6322,8 +6357,9 @@ impl VulkanBackend {
     /// EVERY heap on a unified-memory part (where they are one pool of DDR — see its doc). Uses the
     /// LIVE per-heap budget when VK_EXT_memory_budget is present (it accounts for other processes
     /// and everything we already hold); otherwise falls back to this backend's tracked bytes
-    /// against the total heap. `GUARD_HEADROOM` absorbs allocation slop (alignment, gpu-allocator
-    /// block rounding) and driver-internal allocations. `INFR_NO_VRAM_GUARD=1` disables the check
+    /// against the total heap. The snapshot's `guard_headroom` (`memory.guard_headroom_mib`)
+    /// absorbs allocation slop (alignment, gpu-allocator block rounding) and driver-internal
+    /// allocations. `INFR_NO_VRAM_GUARD=1` disables the check
     /// (restoring the old fail-late behavior).
     ///
     /// Sub-MiB allocations skip the check (no per-tiny-alloc driver query; they cannot
@@ -6388,7 +6424,7 @@ impl VulkanBackend {
         };
         Err(be(format!(
             "{} budget exceeded: {requested} + {} already in use ({}) > {} budget ({} {heaps}{} \
-                 minus 256 MiB headroom). Refusing to over-commit: exceeding it doesn't fail \
+                 minus {} headroom). Refusing to over-commit: exceeding it doesn't fail \
                  cleanly — the driver evicts (weights get read back over the bus) or the device is \
                  lost (TDR) mid-inference. Use a smaller context (INFR_CTX), a smaller/more- \
                  quantized model, close other GPU processes, or run on the CPU backend \
@@ -6403,6 +6439,7 @@ impl VulkanBackend {
             fmt_bytes(budget),
             fmt_bytes(v.total),
             v.limit_note(),
+            fmt_bytes(v.guard_headroom),
         )))
     }
 
@@ -6436,19 +6473,38 @@ impl VulkanBackend {
     }
 
     /// The device memory snapshot the guard decides against, with the bytes it counts as used
-    /// (the live figure, or this backend's own tally without a live budget) and its budget (the
-    /// total less `GUARD_HEADROOM`).
+    /// (the live figure, or this backend's own tally without a live budget) and the budget that
+    /// `used` is charged against ([`budget_snapshot_of`](Self::budget_snapshot_of)).
     ///
     /// Runs under the pool's lock (the admit closure), so it reads the device as it is, held
     /// activation buffers counted as in use, and never gives them back, which takes that lock.
     fn budget_snapshot(&self) -> (VramInfo, u64, u64) {
-        let v = vram_info(&self.shared, true);
+        Self::budget_snapshot_of(
+            vram_info(&self.shared, true),
+            self.shared.device_used.load(Ordering::Relaxed),
+        )
+    }
+
+    /// [`budget_snapshot`](Self::budget_snapshot)'s arithmetic over a snapshot and this backend's
+    /// own byte tally, pure so it is testable without a device.
+    ///
+    /// The budget is the snapshot's [`alloc_room`](VramInfo::alloc_room) spelled as a whole figure
+    /// for [`pool::fits_budget`]: a live `used` is measured from the same free figure the headroom
+    /// is taken off, so it is added back on; without a live budget `used` is this backend's own
+    /// tally, which `fits_budget` subtracts from the ceiling itself. Either way the headroom is
+    /// subtracted exactly once, from the value the snapshot carries.
+    fn budget_snapshot_of(v: VramInfo, tracked_used: u64) -> (VramInfo, u64, u64) {
         let used = if v.live {
             v.total.saturating_sub(v.available)
         } else {
-            self.shared.device_used.load(Ordering::Relaxed)
+            tracked_used
         };
-        (v, used, v.total.saturating_sub(GUARD_HEADROOM))
+        let budget = if v.live {
+            used.saturating_add(v.alloc_room())
+        } else {
+            v.alloc_room()
+        };
+        (v, used, budget)
     }
 
     /// First device-local memory type compatible with `type_bits` (from a buffer's requirements).
@@ -7881,6 +7937,12 @@ impl Backend for VulkanBackend {
     /// footprint has a term for).
     fn device_alloc_room(&self) -> Option<u64> {
         Some(self.alloc_room())
+    }
+
+    /// The reserve this backend's snapshot carries (`memory.post_kv_reserve_mib`), so the seam's
+    /// post-load fit and every budget that follows the KV cache hold back the device's own value.
+    fn post_kv_reserve(&self) -> Option<u64> {
+        Some(self.vram().post_kv_reserve)
     }
 
     fn kv_spill_armed(&self) -> bool {
@@ -10212,8 +10274,7 @@ mod tests {
             available: 20 * GIB,
             live: true,
             uma: false,
-            limited_from: None,
-            configured_limit: None,
+            ..VramInfo::default()
         };
         let capped = |limit: SizeSpec| snap.capped(Some(limit));
 
@@ -10229,7 +10290,10 @@ mod tests {
             "the 4 GiB in use stay in use under the limit"
         );
         assert_eq!(six.device_total(), 24 * GIB);
-        assert_eq!(six.alloc_room(), 2 * GIB - GUARD_HEADROOM);
+        assert_eq!(
+            six.alloc_room(),
+            2 * GIB - VramInfo::default().guard_headroom
+        );
         assert_eq!((six.live, six.uma), (snap.live, snap.uma));
 
         let half = capped(SizeSpec::Percent(0.5));
@@ -11295,6 +11359,88 @@ mod tests {
             expected_cap - idle_usage,
             "a 22 GiB vram_limit on a 24 GiB WDDM card must still be capped at the 85% WDDM ceiling"
         );
+    }
+
+    /// The hard allocation guard and the VRAM-first KV placement decide against ONE budget. Every
+    /// shape of reading the backend can take — a live driver figure, no live budget (its own
+    /// tally), ANV's budget that grows with unwritten allocations, WDDM's idle `heapBudget` below
+    /// the heap — with a non-default `memory.guard_headroom_mib`, yields a guard budget whose
+    /// room is exactly the snapshot's [`VramInfo::alloc_room`], and [`kv_stays_in_vram`] admits a
+    /// cache one byte on either side of that boundary. Breaking either side's use of the headroom
+    /// (or letting one subtract a constant of its own) flips a case here.
+    #[test]
+    fn the_guard_and_the_kv_placement_read_one_budget() {
+        const GIB: u64 = 1 << 30;
+        const HEADROOM: u64 = 40 << 20;
+        let snap = |total: u64, available: u64, live: bool| VramInfo {
+            total,
+            available,
+            live,
+            uma: false,
+            guard_headroom: HEADROOM,
+            ..VramInfo::default()
+        };
+        let cases = [
+            // A live driver budget (the RX 7900 XTX under RADV): `available` is the free figure.
+            ("live", snap(24 * GIB, 20 * GIB, true)),
+            // No VK_EXT_memory_budget: `available` is the whole heap and the guard counts this
+            // backend's own tally as used.
+            ("no-live", snap(2 * GIB, 2 * GIB, false)),
+            // Mesa ANV on unified memory: the reported budget grows with unwritten allocations,
+            // so its free figure is above the physical one and is still what the ceiling is cut
+            // from.
+            ("anv", snap(21 * GIB, 17 * GIB, true)),
+            // A Windows discrete card: `heapBudget` starts near 97% of the heap.
+            (
+                "wddm",
+                snap(24 * GIB, ((24 * GIB) as u128 * 97 / 100) as u64, true),
+            ),
+        ];
+        let placed = SpillTally::default();
+        for (name, v) in cases {
+            // This backend's own tally, where it has no live budget; below the ceiling so the
+            // room stays positive.
+            let tracked = GIB;
+            let (_, used, budget) = VulkanBackend::budget_snapshot_of(v, tracked);
+            assert_eq!(
+                v.alloc_room(),
+                v.available - HEADROOM,
+                "{name}: the ceiling the fit and the placement size against"
+            );
+            // The room the guard leaves for a new allocation. A live `used` is measured from the
+            // same free figure `alloc_room` cuts the headroom from, so it cancels; without a live
+            // budget `used` is this backend's tally, which comes off the ceiling.
+            let room = budget - used;
+            let expect = if v.live {
+                v.alloc_room()
+            } else {
+                v.alloc_room() - tracked
+            };
+            assert_eq!(room, expect, "{name}: the guard's room is the ceiling's");
+            assert_eq!(
+                used,
+                if v.live {
+                    v.total - v.available
+                } else {
+                    tracked
+                }
+            );
+            // `kv_stays_in_vram` is the same `pool::fits_budget` over the same figures: a cache
+            // filling that room is placed in VRAM, one byte more goes to system RAM.
+            assert!(
+                kv_stays_in_vram(used, budget, 0, room, &placed, None, 0),
+                "{name}: a cache exactly filling the room must be placed"
+            );
+            assert!(
+                !kv_stays_in_vram(used, budget, 0, room + 1, &placed, None, 0),
+                "{name}: one byte past the room must not be placed"
+            );
+            // …and the guard's `pool::admits` over the same reading refuses that same byte.
+            assert!(pool::admits(pool::Commit::Own(room), || (used, budget)));
+            assert!(!pool::admits(pool::Commit::Own(room + 1), || (
+                used, budget
+            )));
+        }
     }
 
     /// An attempt's rounds are taken at their largest when they agree, and not at all when they

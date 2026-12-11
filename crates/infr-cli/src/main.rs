@@ -8692,7 +8692,7 @@ mod tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         let text = format_tune_show(&report, &unlimited);
         let lines: Vec<&str> = text.lines().collect();
@@ -8707,6 +8707,7 @@ mod tests {
             uma: false,
             limited_from: Some(24 * GIB),
             configured_limit: Some(6 * GIB),
+            ..Default::default()
         };
         let text = format_tune_show(&report, &capped);
         let lines: Vec<&str> = text.lines().collect();
@@ -8722,6 +8723,7 @@ mod tests {
             uma: false,
             limited_from: None,
             configured_limit: Some(32 * GIB),
+            ..Default::default()
         };
         let text = format_tune_show(&report, &non_binding);
         let lines: Vec<&str> = text.lines().collect();
@@ -8737,6 +8739,7 @@ mod tests {
             uma: true,
             limited_from: Some(32 * GIB),
             configured_limit: Some(8 * GIB),
+            ..Default::default()
         };
         let text = format_tune_show(&report, &static_uma_capped);
         let lines: Vec<&str> = text.lines().collect();
@@ -8751,7 +8754,7 @@ mod tests {
             live: false,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         let text = format_tune_show(&report, &static_only);
         let lines: Vec<&str> = text.lines().collect();
@@ -8774,7 +8777,7 @@ mod tests {
             live: true,
             uma: false,
             limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         let j = tune_json(&report, &unlimited);
         assert_eq!(
@@ -8796,6 +8799,7 @@ mod tests {
             uma: false,
             limited_from: Some(24 * GIB),
             configured_limit: Some(6 * GIB),
+            ..Default::default()
         };
         let j = tune_json(&report, &capped);
         assert_eq!(
@@ -8817,6 +8821,7 @@ mod tests {
             uma: true,
             limited_from: None,
             configured_limit: Some(32 * GIB),
+            ..Default::default()
         };
         let j = tune_json(&report, &non_binding);
         assert_eq!(

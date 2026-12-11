@@ -1090,7 +1090,7 @@ mod gpu_tests {
     use infr_core::SizeSpec;
 
     use super::*;
-    use crate::{test_config, VkBuffer, VulkanBackend, GUARD_HEADROOM};
+    use crate::{test_config, VkBuffer, VulkanBackend};
 
     /// The tests' configuration with the activation cache (`recycle.rs`) at `mb` MiB.
     fn recycling_config(mb: u64) -> Config {
@@ -1161,7 +1161,10 @@ mod gpu_tests {
             return None;
         }
         let used = v.total - v.available;
-        cfg.kernels.vulkan.vram_limit = Some(SizeSpec::Bytes(used + GUARD_HEADROOM + room));
+        // The probe resolved this device's own headroom (`memory.guard_headroom_mib`), which the
+        // limited backend keeps: sizing the limit with the generic default would leave a device
+        // whose row sets less that many bytes more room than the test asks for.
+        cfg.kernels.vulkan.vram_limit = Some(SizeSpec::Bytes(used + v.guard_headroom + room));
         Some(VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend under a limit"))
     }
 

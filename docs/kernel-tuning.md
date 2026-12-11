@@ -191,6 +191,27 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   `amd-proprietary-rdna4-wddm-budget-90` sets 90 for RDNA4 under the AMD Windows
   driver. The device log says at info level when the cap is below the driver's
   idle budget.
+- `memory.guard_headroom_mib` (0 to 4096) is the headroom, in MiB, below the
+  true heap that the allocation guard and the VRAM-first KV placement share. It
+  covers allocation slop (alignment, and gpu-allocator's block rounding where
+  the driver reports no live budget) and driver-internal memory; every
+  subtraction reads the one value the snapshot carries
+  (`VramInfo::guard_headroom`), so the guard and the placement cannot disagree.
+  Default: 256 on every device. The NVIDIA MX550 keeps the generic value: the
+  fit's held-activation optimism there reaches that cushion, and a smaller
+  headroom makes the placement back out of allocations it had priced (the
+  MX550's `vram_limit_tests`).
+- `memory.post_kv_reserve_mib` (0 to 4096) is the device memory, in MiB, a live
+  session commits after its KV cache: the compute pipelines, descriptor pools
+  and command buffers the driver builds while recording the first forwards. It
+  is held back from the post-load context re-clamp and every placement budget
+  that follows the cache, read from the snapshot's `VramInfo::post_kv_reserve`.
+  Default: 256, the 181 MiB measured on the RX 7900 XTX during a deep
+  gemma-4-31B prefill rounded up. No device row ships a smaller value yet: on
+  the NVIDIA MX550, whose driver's own later memory measured 8.1 to 8.5 MiB, a
+  32 MiB reserve exposes a whole-buffer placement overshoot and a fit/guard gap
+  that the `vram_limit_tests` catch (see `B-MX550-VRAM-RESERVES` in
+  `docs/backlog.md`).
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads, unless the `Readback`

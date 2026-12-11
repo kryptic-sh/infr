@@ -1184,8 +1184,8 @@ impl SeamModel {
         let (k_fmt, v_fmt) = self.kv_fit_fmts(auto_q8);
         // The snapshot goes in whole: `kv_fit_ctx_for` derives its budget from the allocator's OWN
         // ceiling (`VramInfo::alloc_room`), not from the raw free figure — the VRAM guard reserves
-        // a fixed headroom below it and refuses anything reaching into it. Budgeting against
-        // `vram.available` planned a context 256 MiB past what could ever be allocated, and — now
+        // the snapshot's `guard_headroom` below it and refuses anything reaching into it. Budgeting
+        // against `vram.available` planned a context past what could ever be allocated, and — now
         // that the rest of this math is exact rather than 5%-shy — that overhang landed as a
         // mid-prefill alloc failure. The placement sweeps derive from the same function, so the
         // context this validates is one placement will actually take (`seam`'s drift tests).
@@ -1220,7 +1220,7 @@ impl SeamModel {
         PreloadHeld {
             weights,
             staging,
-            reserve: crate::seam::POST_KV_DEVICE_RESERVE,
+            reserve: vk.vram().post_kv_reserve,
         }
     }
 
@@ -1240,7 +1240,7 @@ impl SeamModel {
         let held = PreloadHeld {
             weights,
             staging,
-            reserve: crate::seam::POST_KV_DEVICE_RESERVE,
+            reserve: vk.vram().post_kv_reserve,
         };
         // At the session's chunk only: the paged placement prices `moe_kv_and_act_at` there and
         // never walks the ladder, so a fit admitted at a shorter rung would be one the grant
@@ -1288,7 +1288,7 @@ impl SeamModel {
         let held = PreloadHeld {
             weights,
             staging,
-            reserve: crate::seam::POST_KV_DEVICE_RESERVE,
+            reserve: vk.vram().post_kv_reserve,
         };
         let (k_fmt, v_fmt) = self.kv_fit_fmts(false);
         let align = crate::seam::KvAlign::of(vk);
@@ -1353,6 +1353,7 @@ impl SeamModel {
             held.weights,
             held.staging,
             streamed,
+            vk.vram().post_kv_reserve,
         );
         (split, k_fmt, v_fmt)
     }

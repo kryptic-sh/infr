@@ -558,6 +558,12 @@ date = "2026-12-10"
 command = "infr bench --dev Vulkan1 <model> -p 0 -n N -d D --ctx C -r 3 --json --set kernels.vulkan.tune.attn_split.decode_gqa_heads=1|2|4|auto (3 alternated rounds per cell under gatr perf, release build of 3054550f, f16 KV, default llama-bench workload); attn_decode_gqa_heads_are_bit_identical on Vulkan1"
 evidence = "means [min-max] raw t/s: Qwen3-0.6B-Q4_K_M (2:1, hd=128) tg128@d0 1=153.19 [151.96-154.21], 2=149.26 [148.60-149.82], auto=152.67 [151.93-153.79] (+2.3% over 2); tg64@d4096 1=79.85 [79.67-80.17], 2=85.07 [84.93-85.26], auto=85.03 [84.99-85.08] (+6.5% over 1); tg64@d7168 1=58.11 [58.08-58.13], 2=63.88 [63.79-64.05], auto=63.93 [63.79-64.05] (+10.0% over 1); Ternary-Bonsai-4B-Q2_0_g64 (4:1, hd=128) tg128@d0 1=60.22 [60.20-60.23], 2=59.67 [59.66-59.68], 4=58.59 [58.54-58.65], auto=60.16 [60.09-60.21] (+0.8% over 2; 1 is +0.9%); tg64@d2048 (deepest resident f16 ctx on 2 GiB VRAM) 1=43.63 [43.48-43.81], 2=47.05 [47.04-47.07], 4=44.92 [44.88-44.96], auto=44.92 [44.88-44.95]. 1@0;2@1 takes the d0 win of 1 and the deep win of 2 while dropping auto's 4@4 step, which stepped to 4 at d2048 (8 MiB >= 4x swept ~1.2-1.3 MiB L2) and lost -4.5% vs 2. Output is bit-identical across 1, 2 and 4 (attn_decode_gqa_heads_are_bit_identical PASS on Vulkan1 across 11 shapes x 2 call paths); docs/perf/devices/mx550.md"
 
+# The 2.24 GiB device-local heap is where a smaller post-KV reserve matters most, and the
+# parameters exist for it, but no row ships one yet: at 32 MiB the MX550's vram_limit_tests show a
+# whole-buffer placement overshoot past the reserve (the explicit-window spill leaves 109.4 MiB
+# against 111.2 MiB) and a fit/guard gap that turns a planned q8_0 window into a guard refusal
+# (892 MiB of room). Both are recorded in docs/backlog.md (B-MX550-VRAM-RESERVES) with the runs.
+
 # The last-level cache figures below are AMD's published Infinity Cache sizes, which are binary
 # megabytes. A row per driver, like every other row, though the figure is the card's: PCI id
 # 0x744c is also the RX 7900 XT (84 CUs, a smaller cache) and 0x7590 the RX 9060 (28 CUs), so the

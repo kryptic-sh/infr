@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0"
-hash = "aa3f75c3"
+hash = "84353ceb"
 rows = []
 
 [params]
@@ -123,6 +123,8 @@ rows = []
 "moe_mmq.wide_bn_small_tile" = { value = "true", source = "default" }
 "queue.family" = { value = "auto", source = "default" }
 "memory.wddm_budget_pct" = { value = "85", source = "default" }
+"memory.guard_headroom_mib" = { value = "256", source = "default" }
+"memory.post_kv_reserve_mib" = { value = "256", source = "default" }
 "logits.decode_row" = { value = "auto", source = "default" }
 "submit.initial_dispatches" = { value = "0", source = "default" }
 "submit.budget_ms" = { value = "500", source = "default" }

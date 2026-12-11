@@ -1613,6 +1613,37 @@ pub(crate) static PARAMS: &[Param] = &[
         get: |t, _| Value::Uint(u64::from(t.wddm_budget_pct)),
         set: |t, _, v| t.wddm_budget_pct = v.u32(),
     },
+    Param {
+        family: "memory",
+        name: "guard_headroom_mib",
+        kind: Kind::Host,
+        ty: uint(0, 4096),
+        axis: Axis::None,
+        doc: "the headroom, in MiB, below the true heap that the allocation guard and the \
+              KV-first placement share, covering allocation slop and driver-internal memory \
+              where the driver reports no live budget; each subtraction reads the one resolved \
+              value",
+        rule: "256, the fixed headroom the guard and the placement held back before this \
+               parameter existed",
+        default: |_, _| Value::Uint(crate::GENERIC_RESERVE >> 20),
+        get: |t, _| Value::Uint(u64::from(t.guard_headroom_mib)),
+        set: |t, _, v| t.guard_headroom_mib = v.u32(),
+    },
+    Param {
+        family: "memory",
+        name: "post_kv_reserve_mib",
+        kind: Kind::Host,
+        ty: uint(0, 4096),
+        axis: Axis::None,
+        doc: "the device memory, in MiB, a live session commits after its KV cache \
+              (pipelines, descriptor pools, command buffers), held back from the re-clamp and \
+              the placement budgets",
+        rule: "256, the 181 MiB measured on the RX 7900 XTX rounded up and held since; a device \
+               row sizes it where the driver's own later memory was measured there",
+        default: |_, _| Value::Uint(crate::GENERIC_RESERVE >> 20),
+        get: |t, _| Value::Uint(u64::from(t.post_kv_reserve_mib)),
+        set: |t, _, v| t.post_kv_reserve_mib = v.u32(),
+    },
     // ── logits ───────────────────────────────────────────────────────────────
     Param {
         family: "logits",

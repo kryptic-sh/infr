@@ -1725,7 +1725,7 @@ pub(crate) fn generate_dense_backend_bound(
             v_fmt,
             "after the weights",
             || {
-                let budget = room?.saturating_sub(crate::seam::POST_KV_DEVICE_RESERVE);
+                let budget = room?.saturating_sub(crate::seam::backend_post_kv_reserve(be));
                 crate::seam::kv_fit_ctx_in_budget(
                     c,
                     ec,
@@ -1769,7 +1769,16 @@ pub(crate) fn generate_dense_backend_bound(
             }
         }
         let restore = spill
-            .then(|| crate::seam::kv_spill_reserve(c, ec, want_ctx, ubatch, be.dense_paged()))
+            .then(|| {
+                crate::seam::kv_spill_reserve(
+                    c,
+                    ec,
+                    want_ctx,
+                    ubatch,
+                    be.dense_paged(),
+                    crate::seam::backend_post_kv_reserve(be),
+                )
+            })
             .map(|reserve| {
                 be.set_kv_spill_reserve(if live.spilled { reserve } else { 0 });
                 RestoreReserve(be, reserve)

@@ -11186,6 +11186,54 @@ these gaps:
   route tests and by reading a live `/metrics` body, not by a Prometheus or
   `promtool check metrics` run (neither is installed here).
 
+### B-MX550-VRAM-RESERVES — the 2 GiB card's smaller reserves are blocked by two placement gaps (2026-12-11)
+
+**Tag:** vulkan · memory · **Blocked on:** the split/placement granularity and
+the fit/guard `act_held` asymmetry below
+
+`memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` now exist, default
+256 MiB, and the guard and the VRAM-first KV placement subtract one snapshot
+value (the slice landed 2026-12-11). The MX550 measured 8.1–8.5 MiB of
+driver-own memory after the fit and 4–8 MiB of open pool blocks (backlog,
+2026-12-09 S2a), so a 32 MiB post-KV reserve was tried there and did **not**
+land:
+`INFR_DEV=Vulkan1 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --run-ignored only --no-fail-fast -E 'test(vram_limit_tests)'`
+on 2026-12-11 (driver 620.85.02) failed two cases that pass at the generic
+reserves:
+
+- **`overflow_spills_an_explicit_ctx_that_does_not_fit`: one whole-buffer
+  placement past the price.** The run left 109,445,120 bytes free against a
+  111,232,512 reserve with 1,289,814,016 room after the weights; the split
+  priced 1,174,405,120 bytes in VRAM and the backend committed 1,180,368,896 —
+  one buffer more, because placement takes whole buffers while the reserve check
+  allows only `RESIDUAL_SLACK` (16 KiB) per buffer. The same case passes at 256
+  MiB because the larger reserve leaves the budget between two buffers. What
+  would fix it: hold one buffer back in `kv_vram_bytes` (or price the
+  placement's granularity in the reserve checks).
+- **`overflow_spills_the_minimum_when_nothing_fits` at 892 MiB of room: the fit
+  plans room the guard does not have.** The fit chose q8_0 at 542 tokens, then
+  the allocation was refused: "VRAM budget exceeded: 121.7 MiB requested +
+  1000.9 MiB already in use > 1014.9 MiB budget (1.24 GiB limited from 2.24 GiB
+  by INFR_VRAM_LIMIT minus 256.0 MiB headroom)". `vram()` adds `act_held` to the
+  free figure the fit sizes against, while the guard counts those buffers as
+  used (it releases them only after a refusal, and the second attempt still
+  failed). A smaller post-KV reserve widens the fit by enough to choose the
+  window; the asymmetry is the blocker, not the guard's 256 MiB (lowering the
+  guard too reproduced the same failure). What would fix it: plan the context
+  against the ceiling the guard enforces (do not count held activations as
+  room), or price the held set the placement cannot return.
+
+Not the reserves: `overflow_streams_weights_beside_a_wholly_spilled_cache`
+failed the same run on host memory (4.38 GiB of F16 cache against the 4.13 GiB
+the host offered of 8.26 GiB available, half kept for the machine; 0.00 GiB
+device), so it is the box's host load, not the row.
+
+Owed once the two gaps close: re-run the `vram_limit_tests` set, fill the 2 GiB
+to the new limit with no device loss or OOM on every model tested there, record
+the 32 MiB row with its runs, and re-measure `load@4k` at the default chunk. The
+row's comment in `tuning/table.toml` and `docs/kernel-tuning.md` name this entry
+until then.
+
 ## Whole-codebase correctness review 2026-08-30
 
 ### Decision — a deadline that fires during prefill returns HTTP 500

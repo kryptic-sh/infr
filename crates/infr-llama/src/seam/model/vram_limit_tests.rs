@@ -1201,6 +1201,7 @@ mod tests {
             kv.max_ctx,
             kv.ubatch,
             sess.be.dense_paged(),
+            vram.post_kv_reserve,
         );
         let measured = kv
             .room_after_weights
@@ -1758,7 +1759,14 @@ mod tests {
             want,
             Some(DType::F16),
             |model, vk, weights, _staging| {
-                let reserve = kv_spill_reserve(&model.cfg, &model.ecfg, want, SPILL_UBATCH, false);
+                let reserve = kv_spill_reserve(
+                    &model.cfg,
+                    &model.ecfg,
+                    want,
+                    SPILL_UBATCH,
+                    false,
+                    crate::seam::backend_post_kv_reserve(vk),
+                );
                 let cache = kv_bytes_estimate_fmt(
                     &model.cfg,
                     want,
@@ -1815,7 +1823,14 @@ mod tests {
                     .map_err(|e| format!("the two-slot engine did not open: {e}"))?;
             let be = engine.backend();
             let placed = be.kv_spill_counts();
-            let reserve = kv_spill_reserve(&cfg, &ecfg, want, SPILL_UBATCH, false);
+            let reserve = kv_spill_reserve(
+                &cfg,
+                &ecfg,
+                want,
+                SPILL_UBATCH,
+                false,
+                crate::seam::backend_post_kv_reserve(be),
+            );
             let left = be.alloc_room();
             eprintln!(
                 "two slots of {want}: {placed:?}; {left} left, reserve {reserve}, room {room}"
@@ -1872,9 +1887,17 @@ mod tests {
         reader: &infr_vulkan::VulkanBackend,
         want: usize,
     ) -> u64 {
-        room_for_need(path, reader, want, None, |model, _vk, held, staging| {
+        room_for_need(path, reader, want, None, |model, vk, held, staging| {
             let ubatch = crate::seam::spill_ubatch(&model.ecfg);
-            held + staging + kv_spill_reserve(&model.cfg, &model.ecfg, want, ubatch, false)
+            held + staging
+                + kv_spill_reserve(
+                    &model.cfg,
+                    &model.ecfg,
+                    want,
+                    ubatch,
+                    false,
+                    crate::seam::backend_post_kv_reserve(vk),
+                )
         }) / MIB
     }
 
@@ -2123,8 +2146,15 @@ mod tests {
         }
         let run = || -> Result<(), String> {
             let limit = settled_use(reader) + room;
-            let model = SeamModel::load_with(&path, None, overflow_cfg(limit, Some(want), None))
-                .expect("model load");
+            let mut cfg = overflow_cfg(limit, Some(want), None);
+            // This case is the whole cache in system RAM, as the test above says. The room a
+            // small-heap device's reserves leave can now hold a buffer or two, so pin the
+            // diagnostic cap at 0 (`kv.overflow_vram_mb`) and keep the cache off the device.
+            std::sync::Arc::get_mut(&mut cfg)
+                .expect("a fresh config")
+                .kv
+                .overflow_vram_mb = Some(0);
+            let model = SeamModel::load_with(&path, None, cfg).expect("model load");
             let ran = spilled_run(&model, |m| m.vulkan_session(want))?;
             ensure(ran.ctx == want, || {
                 format!("asked {want}, served {}", ran.ctx)
@@ -2218,6 +2248,7 @@ mod tests {
             uma: false,
             limited_from: Some(PAGED_ROOM),
             configured_limit: Some(PAGED_ROOM),
+            ..Default::default()
         };
         let fit = |held: u64| {
             crate::seam::kv_fit_ctx_for(
@@ -2232,7 +2263,7 @@ mod tests {
             .expect("an attention model")
         };
         // The upload staging a fit holds back beside the reserve (`staging_past_reserve`).
-        let staging = crate::seam::staging_past_reserve(cost.staging);
+        let staging = crate::seam::staging_past_reserve(cost.staging, reserve);
         // The resident fit: every tensor, as the arena commits them plus pre-load overhead, plus
         // staging and reserve.
         let resident_units =
@@ -2331,9 +2362,9 @@ mod tests {
             block_min: 64 << 20,
             staging: (4 * 32) << 20,
         };
-        // The upload staging a fit holds back beside the reserve (`staging_past_reserve`).
-        let staging = crate::seam::staging_past_reserve(cost.staging);
         let reserve = crate::seam::POST_KV_DEVICE_RESERVE;
+        // The upload staging a fit holds back beside the reserve (`staging_past_reserve`).
+        let staging = crate::seam::staging_past_reserve(cost.staging, reserve);
         let vram = infr_vulkan::VramInfo {
             total: STREAMED_ROOM,
             available: STREAMED_ROOM - MIB,
@@ -2341,6 +2372,7 @@ mod tests {
             uma: false,
             limited_from: Some(STREAMED_ROOM),
             configured_limit: Some(STREAMED_ROOM),
+            ..Default::default()
         };
         let fit = |held: u64| {
             crate::seam::kv_fit_ctx_for(
@@ -2691,8 +2723,7 @@ mod tests {
             available: room,
             live: false,
             uma: false,
-            limited_from: None,
-            configured_limit: None,
+            ..Default::default()
         };
         let fit = |room: u64| {
             crate::seam::paged_fit_ctx(&cfg, &ec, held, &vram_of(room), align, k_fmt, v_fmt)

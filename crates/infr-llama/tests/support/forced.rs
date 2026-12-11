@@ -997,7 +997,12 @@ fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
 pub fn settle(subject: &str, verdict: &gate::Verdict) {
     let harness = verdict.harness_failures();
     let bounds = verdict.bound_failures();
-    if !harness.is_empty() || !bounds.is_empty() {
+    let stale: Vec<String> = verdict
+        .stale_known_defects()
+        .into_iter()
+        .filter(|s| !harness.contains(s))
+        .collect();
+    if !harness.is_empty() || !bounds.is_empty() || !stale.is_empty() {
         let mut why = Vec::new();
         if !harness.is_empty() {
             why.push(format!(
@@ -1009,6 +1014,12 @@ pub fn settle(subject: &str, verdict: &gate::Verdict) {
             why.push(format!(
                 "outside the GPU tolerance of the CPU reference:\n  {}",
                 bounds.join("\n  ")
+            ));
+        }
+        if !stale.is_empty() {
+            why.push(format!(
+                "has stale known-defect entry(ies) (remove from KNOWN_DEFECTS):\n  {}",
+                stale.join("\n  ")
             ));
         }
         panic!("{subject} {}", why.join("\nand "));

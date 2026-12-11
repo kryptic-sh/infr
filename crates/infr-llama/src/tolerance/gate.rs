@@ -9,6 +9,7 @@
 //! not exercised come back in an [`Evaluation`].
 
 use super::greedy::{greedy, GreedyOutcome};
+use super::known_defects::RunEnv;
 use super::offsets::OffsetPhase;
 use super::oracle::{Emulated, Oracle, Query, RefCache};
 use super::shadow::{self, ShadowClass, ShadowRunOutcome, ShadowVerdict};
@@ -1256,9 +1257,11 @@ pub fn evaluate_with_emulation(
     let mut outcomes = Vec::with_capacity(runs.len());
     // Per run: an Int8-class run that went without the packed int8 dot on some prompt.
     let mut int8_off = vec![false; runs.len()];
-    // Per run: shadow verdicts per prompt and whether any prompt reported precision.
+    // Per run: shadow verdicts per prompt, whether any prompt reported precision, and the
+    // backend's device/capability environment for plan 23 S8 known-defect scoping.
     let mut shadow_prompts: Vec<Vec<(usize, ShadowVerdict)>> = vec![Vec::new(); runs.len()];
     let mut saw_precision = vec![false; runs.len()];
+    let mut run_env: Vec<Option<RunEnv>> = vec![None; runs.len()];
     let mut last_not_emulated: Vec<Option<String>> = vec![None; runs.len()];
     for &(name, class) in runs {
         outcomes.push(RunOutcome {
@@ -1299,6 +1302,7 @@ pub fn evaluate_with_emulation(
             int8_off[ri] |= on == ForcedOn::Vulkan && class == Int8 && !g.i8_dot;
             if let Some(om) = &g.precision {
                 saw_precision[ri] = true;
+                run_env[ri] = Some(RunEnv::from_forced(&g));
                 log(Event::Values(&format!(
                     "{key} {name} ({class:?}) prompt {pi} ({} tokens), precision:\n{om}",
                     ids.len()
@@ -1432,14 +1436,28 @@ pub fn evaluate_with_emulation(
     }
     if run_emulated {
         for (ri, o) in outcomes.iter_mut().enumerate() {
-            let shadow = ShadowRunOutcome::finalize(
+            // Known-defect matching and staleness apply only when the run reported precision (so
+            // Metal `precision: None` skips Vulkan defects cleanly) and is not a deep case (which
+            // skips emulation by design).
+            let check_known = saw_precision[ri] && reference.case.tail.is_none();
+            let shadow = ShadowRunOutcome::finalize_for(
+                table,
                 &o.name,
+                run_env[ri].as_ref(),
                 std::mem::take(&mut shadow_prompts[ri]),
                 reference.case.batched_prefill,
+                check_known,
             );
+            if let Some(lines) = shadow.format_known_defect_lines(&format!("{key} {}", o.name)) {
+                log(Event::Values(&lines));
+            }
             if gate_mode == GateMode::Emulated {
                 if shadow.emulated_prompts == 0 {
-                    if saw_precision[ri] && reference.case.tail.is_none() {
+                    if saw_precision[ri]
+                        && reference.case.tail.is_none()
+                        && (!shadow.known_defects.unexpected_not_emulated.is_empty()
+                            || shadow.known_defects.matched_known.is_empty())
+                    {
                         let why = last_not_emulated[ri]
                             .as_deref()
                             .unwrap_or("no emulated score produced");
@@ -1449,13 +1467,16 @@ pub fn evaluate_with_emulation(
                         ));
                     }
                 } else {
-                    for f in &shadow.bound_failures {
+                    for f in &shadow.known_defects.unexpected_bound_failures {
                         bound_failures.push(f.clone());
                         failures.push(f.clone());
                     }
                     for f in &shadow.vacuity_failures {
                         failures.push(f.clone());
                     }
+                }
+                for s in &shadow.known_defects.stale_defects {
+                    failures.push(s.summary());
                 }
             }
             o.shadow = Some(shadow);
@@ -1622,6 +1643,28 @@ impl Verdict {
         let mut n = self.forced.not_exercised.clone();
         n.extend(self.greedy.not_exercised.iter().cloned());
         n
+    }
+
+    /// Stale plan 23 S8 known-defect entries across every run of this verdict (entries applicable
+    /// to `(model, config, env)` whose run no longer mixed or no longer failed).
+    pub fn stale_known_defects(&self) -> Vec<String> {
+        self.forced
+            .runs
+            .iter()
+            .filter_map(|r| r.shadow.as_ref())
+            .flat_map(|s| s.known_defects.stale_defects.iter().map(|d| d.summary()))
+            .collect()
+    }
+
+    /// Unexpected plan 23 S7/S8 shadow failures across every run of this verdict (failures and
+    /// `NotEmulated` refusals not accounted for by any applicable entry in `KNOWN_DEFECTS`).
+    pub fn unexpected_shadow_failures(&self) -> Vec<String> {
+        self.forced
+            .runs
+            .iter()
+            .filter_map(|r| r.shadow.as_ref())
+            .flat_map(|s| s.known_defects.unexpected_failures.iter().cloned())
+            .collect()
     }
 }
 
@@ -1976,6 +2019,9 @@ mod tests {
             seq: Vec::new(),
             kernels: Vec::new(),
             i8_dot: false,
+            f16_coopmat: false,
+            device_arch: None,
+            device_driver: None,
             routing: None,
             chunk_starts,
             precision: None,

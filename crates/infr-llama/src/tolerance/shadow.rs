@@ -29,10 +29,11 @@
 //!   f32-router exemption).
 
 use super::gate::Scored;
+use super::known_defects::{self, KnownDefectReport, RunEnv};
 use super::metrics::{RouteScore, RunScore};
 use super::offsets::OffsetPhase;
 use super::table::{Check, Limit, MIN_TOP1_SCORED};
-use infr_core::precision::{MathClass, PhaseMath, PrecisionReport};
+use infr_core::precision::{Math, MathClass, PhaseMath, PrecisionReport};
 use infr_core::DType;
 use std::fmt::Write as _;
 
@@ -291,6 +292,43 @@ impl ShadowBound {
     }
 }
 
+/// Structured failure atom emitted by [`evaluate_prompt`] so [`super::known_defects`] matches
+/// exact mixing signatures and bounded numeric failures without parsing log strings.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShadowFailure {
+    /// Emulated offset itself was non-finite or negative (never excused by a known defect).
+    InvalidOffset {
+        phase: OffsetPhase,
+        metric: &'static str,
+        value: f64,
+        message: String,
+    },
+    /// A numeric shadow bound (`kl_max`, `kl_mean`, `top1`, or `route_flips`) was exceeded.
+    Numeric {
+        phase: &'static str,
+        metric: &'static str,
+        measured: f64,
+        message: String,
+    },
+    /// A phase's non-exempt Linear dispatches mixed data types.
+    MixedPhase {
+        phase: &'static str,
+        linear_math: Vec<Math>,
+        message: String,
+    },
+}
+
+impl ShadowFailure {
+    /// Human-readable description of this failure (matching [`ShadowVerdict::reasons`]).
+    pub fn message(&self) -> &str {
+        match self {
+            ShadowFailure::InvalidOffset { message, .. }
+            | ShadowFailure::Numeric { message, .. }
+            | ShadowFailure::MixedPhase { message, .. } => message,
+        }
+    }
+}
+
 /// Shadow gate evaluation of one phase (`first`, `prefill`, or `decode`) on one prompt.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShadowPhaseResult {
@@ -305,6 +343,8 @@ pub struct ShadowPhaseResult {
     pub top1_misses: Vec<usize>,
     pub widest_miss: f64,
     pub mixed: bool,
+    /// Sorted canonical `PhaseMath::linear` data types recorded for this phase.
+    pub linear_math: Vec<Math>,
     pub checks: Vec<Check>,
     pub failures: Vec<String>,
 }
@@ -322,6 +362,7 @@ pub enum ShadowVerdict {
         phases: Vec<ShadowPhaseResult>,
         routing: Option<RouteScore>,
         reasons: Vec<String>,
+        structured_failures: Vec<ShadowFailure>,
     },
     /// No emulated reference was produced for this prompt, and why.
     NotEmulated(String),
@@ -343,6 +384,16 @@ impl ShadowVerdict {
     pub fn reasons(&self) -> &[String] {
         match self {
             ShadowVerdict::Fail { reasons, .. } => reasons,
+            _ => &[],
+        }
+    }
+
+    pub fn structured_failures(&self) -> &[ShadowFailure] {
+        match self {
+            ShadowVerdict::Fail {
+                structured_failures,
+                ..
+            } => structured_failures,
             _ => &[],
         }
     }
@@ -378,6 +429,7 @@ impl ShadowVerdict {
                 phases,
                 routing,
                 reasons,
+                ..
             } => {
                 let mut out = format!("{label}, shadow: FAIL\n");
                 write_phase_lines(&mut out, phases, routing.as_ref());
@@ -444,6 +496,7 @@ pub fn evaluate_prompt(
 ) -> ShadowVerdict {
     let mut phases = Vec::with_capacity(3);
     let mut reasons = Vec::new();
+    let mut structured_failures = Vec::new();
     let mut reported_prefill_mixed = false;
 
     for (phase, gpu_s, off_s) in [
@@ -485,44 +538,79 @@ pub fn evaluate_prompt(
 
         let mut phase_failures = Vec::new();
         if !bound.offset_kl_max.is_finite() || bound.offset_kl_max < 0.0 {
-            phase_failures.push(format!(
+            let msg = format!(
                 "{phase} [{class}]: invalid emulated offset kl_max {:.4e} \
                  (must be finite and non-negative)",
                 bound.offset_kl_max
-            ));
+            );
+            phase_failures.push(msg.clone());
+            structured_failures.push(ShadowFailure::InvalidOffset {
+                phase,
+                metric: "kl_max",
+                value: bound.offset_kl_max,
+                message: msg,
+            });
         }
         if !bound.offset_kl_mean.is_finite() || bound.offset_kl_mean < 0.0 {
-            phase_failures.push(format!(
+            let msg = format!(
                 "{phase} [{class}]: invalid emulated offset kl_mean {:.4e} \
                  (must be finite and non-negative)",
                 bound.offset_kl_mean
-            ));
+            );
+            phase_failures.push(msg.clone());
+            structured_failures.push(ShadowFailure::InvalidOffset {
+                phase,
+                metric: "kl_mean",
+                value: bound.offset_kl_mean,
+                message: msg,
+            });
         }
         if !checks[0].pass {
-            phase_failures.push(format!(
+            let msg = format!(
                 "{phase} [{class}]: kl_max {:.4e} at pos {} over shadow bound {:.4e} \
                  (emulated offset {:.4e})",
                 gpu_s.kl.worst.value, gpu_s.kl.worst.pos, bound.kl_max, bound.offset_kl_max
-            ));
+            );
+            phase_failures.push(msg.clone());
+            structured_failures.push(ShadowFailure::Numeric {
+                phase: phase.name(),
+                metric: "kl_max",
+                measured: gpu_s.kl.worst.value,
+                message: msg,
+            });
         }
         if !checks[1].pass {
-            phase_failures.push(format!(
+            let msg = format!(
                 "{phase} [{class}]: kl_mean {:.4e} over shadow bound {:.4e} \
                  (emulated offset {:.4e})",
                 gpu_s.kl.mean(),
                 bound.kl_mean,
                 bound.offset_kl_mean
-            ));
+            );
+            phase_failures.push(msg.clone());
+            structured_failures.push(ShadowFailure::Numeric {
+                phase: phase.name(),
+                metric: "kl_mean",
+                measured: gpu_s.kl.mean(),
+                message: msg,
+            });
         }
         if !checks[2].pass {
-            phase_failures.push(format!(
+            let msg = format!(
                 "{phase} [{class}]: {} top-1 disagreement(s) at positions {:?} over {:.2}-nat \
                  near-tie margin (widest miss {:.3} nats)",
                 gpu_s.top1_misses.len(),
                 gpu_s.top1_misses,
                 bound.near_tie,
                 gpu_s.widest_miss
-            ));
+            );
+            phase_failures.push(msg.clone());
+            structured_failures.push(ShadowFailure::Numeric {
+                phase: phase.name(),
+                metric: "top1",
+                measured: gpu_s.widest_miss,
+                message: msg,
+            });
         }
         if mixed {
             // `first` and `prefill` both read `report.prefill`; report the prefill mixed failure
@@ -547,11 +635,17 @@ pub fn evaluate_prompt(
                     .into_iter()
                     .map(|(m, k)| format!("{k}={m}"))
                     .collect();
-                phase_failures.push(format!(
+                let msg = format!(
                     "{phase_label} [{class}]: mixed Linear data types ({}; kernels: {})",
                     dtypes.join(" "),
                     kernels.join(", ")
-                ));
+                );
+                phase_failures.push(msg.clone());
+                structured_failures.push(ShadowFailure::MixedPhase {
+                    phase: phase_label,
+                    linear_math: phase_math.linear.clone(),
+                    message: msg,
+                });
             }
         }
 
@@ -568,6 +662,7 @@ pub fn evaluate_prompt(
             top1_misses: gpu_s.top1_misses.clone(),
             widest_miss: gpu_s.widest_miss,
             mixed,
+            linear_math: phase_math.linear.clone(),
             checks,
             failures: phase_failures,
         });
@@ -575,7 +670,14 @@ pub fn evaluate_prompt(
 
     if let Some(rs) = &routing {
         for v in rs.violations() {
-            reasons.push(format!("routing: {v}"));
+            let msg = format!("routing: {v}");
+            reasons.push(msg.clone());
+            structured_failures.push(ShadowFailure::Numeric {
+                phase: "routing",
+                metric: "route_flips",
+                measured: rs.widest_flip(),
+                message: msg,
+            });
         }
     }
 
@@ -586,6 +688,7 @@ pub fn evaluate_prompt(
             phases,
             routing,
             reasons,
+            structured_failures,
         }
     }
 }
@@ -612,12 +715,19 @@ pub struct ShadowRouteTotals {
 /// Overall run-level status of the shadow gate across all prompts of a configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadowRunStatus {
-    /// At least one prompt was emulated, and every emulated prompt and anti-vacuity check passed.
+    /// At least one prompt was emulated, every emulated prompt and anti-vacuity check passed, and
+    /// no applicable known defect went stale.
     Pass,
-    /// At least one emulated prompt or run-level anti-vacuity check failed.
+    /// Every shadow failure and/or `NotEmulated` refusal in this run matched an applicable entry
+    /// in [`super::known_defects::KNOWN_DEFECTS`] (`known, B-...`), with zero unexpected failures
+    /// and zero stale defects.
+    KnownDefect,
+    /// At least one unexpected shadow failure, run-level anti-vacuity failure, or stale known
+    /// defect occurred.
     Fail,
-    /// No prompt of this run was emulated (e.g. Metal `precision: None`, deep case, or every
-    /// prompt refused by `Emulation::from_report`).
+    /// No prompt of this run was emulated and known-defect classification was not applied (e.g.
+    /// Metal `precision: None`, deep cases, or [`ShadowRunOutcome::finalize`] without
+    /// known-defect checking).
     NotEmulated,
 }
 
@@ -634,26 +744,43 @@ pub struct ShadowRunOutcome {
     pub decode: ShadowPhaseTotals,
     /// Merged MoE routing counts across emulated prompts, when routing is present.
     pub routing: Option<ShadowRouteTotals>,
-    /// Per-prompt bound/mixed/routing failures (for [`super::gate::Evaluation::bound_failures`]
-    /// when emulated gating is active).
+    /// Per-prompt bound/mixed/routing failures (raw, before known-defect classification).
     pub bound_failures: Vec<String>,
     /// Run-level vacuity failures (`top1_scored < MIN_TOP1_SCORED`,
     /// `route_scored < MIN_TOP1_SCORED`).
     pub vacuity_failures: Vec<String>,
-    /// All shadow failures (`bound_failures` + `vacuity_failures`).
+    /// All raw shadow failures (`bound_failures` + `vacuity_failures`).
     pub failures: Vec<String>,
+    /// Plan 23 S8 known-defect classification (`matched_known`, `unexpected_failures`,
+    /// `stale_defects`). Empty when known-defect evaluation was skipped (e.g., Metal
+    /// `precision: None` or deep cases).
+    pub known_defects: KnownDefectReport,
     /// Overall run-level status.
     pub status: ShadowRunStatus,
 }
 
 impl ShadowRunOutcome {
-    /// Fold per-prompt [`ShadowVerdict`]s into a run-level [`ShadowRunOutcome`], applying
-    /// [`MIN_TOP1_SCORED`] anti-vacuity checks on `prefill`, `decode`, and (when present) MoE
-    /// routing whenever at least one prompt was emulated.
+    /// Fold per-prompt [`ShadowVerdict`]s into a run-level [`ShadowRunOutcome`] without
+    /// known-defect classification (for callers/tests without a model/environment context).
     pub fn finalize(
         run_name: &str,
         prompts: Vec<(usize, ShadowVerdict)>,
         batched_prefill: bool,
+    ) -> Self {
+        Self::finalize_for("", run_name, None, prompts, batched_prefill, false)
+    }
+
+    /// Fold per-prompt [`ShadowVerdict`]s into a run-level [`ShadowRunOutcome`], applying
+    /// [`MIN_TOP1_SCORED`] anti-vacuity checks and — when `check_known_defects` is `true` —
+    /// classifying every shadow failure and `NotEmulated` prompt against
+    /// [`super::known_defects::KNOWN_DEFECTS`] (including staleness checks for `env`).
+    pub fn finalize_for(
+        model: &str,
+        run_name: &str,
+        env: Option<&RunEnv>,
+        prompts: Vec<(usize, ShadowVerdict)>,
+        batched_prefill: bool,
+        check_known_defects: bool,
     ) -> Self {
         let mut emulated_prompts = 0usize;
         let mut prefill = ShadowPhaseTotals::default();
@@ -725,7 +852,32 @@ impl ShadowRunOutcome {
         let mut failures = bound_failures.clone();
         failures.extend(vacuity_failures.iter().cloned());
 
-        let status = if emulated_prompts == 0 {
+        let known_defects = if check_known_defects {
+            let default_env = RunEnv::default();
+            known_defects::evaluate_default_run(
+                model,
+                run_name,
+                env.unwrap_or(&default_env),
+                &prompts,
+                &vacuity_failures,
+            )
+        } else {
+            KnownDefectReport::default()
+        };
+
+        let status = if check_known_defects {
+            if !known_defects.stale_defects.is_empty()
+                || !known_defects.unexpected_failures.is_empty()
+            {
+                ShadowRunStatus::Fail
+            } else if !known_defects.matched_known.is_empty() {
+                ShadowRunStatus::KnownDefect
+            } else if emulated_prompts == 0 {
+                ShadowRunStatus::NotEmulated
+            } else {
+                ShadowRunStatus::Pass
+            }
+        } else if emulated_prompts == 0 {
             ShadowRunStatus::NotEmulated
         } else if failures.is_empty() {
             ShadowRunStatus::Pass
@@ -742,8 +894,32 @@ impl ShadowRunOutcome {
             bound_failures,
             vacuity_failures,
             failures,
+            known_defects,
             status,
         }
+    }
+
+    /// Format plan 23 S8 known-defect matches, unexpected shadow failures, and stale known
+    /// defects for structured run logs (`None` when all three lists are empty).
+    pub fn format_known_defect_lines(&self, label: &str) -> Option<String> {
+        let kd = &self.known_defects;
+        if kd.matched_known.is_empty()
+            && kd.unexpected_failures.is_empty()
+            && kd.stale_defects.is_empty()
+        {
+            return None;
+        }
+        let mut out = String::new();
+        for m in &kd.matched_known {
+            let _ = writeln!(out, "{label} shadow: {}", m.summary());
+        }
+        for u in &kd.unexpected_failures {
+            let _ = writeln!(out, "{label} shadow: UNEXPECTED: {u}");
+        }
+        for s in &kd.stale_defects {
+            let _ = writeln!(out, "{label} shadow: STALE: {}", s.summary());
+        }
+        Some(out)
     }
 }
 
@@ -1274,5 +1450,64 @@ mod tests {
             .expect("prefill phase");
         assert!(!prefill_res.checks[0].pass, "NaN kl_max must fail");
         assert!(v_nan_max.reasons().iter().any(|r| r.contains("kl_max")));
+    }
+
+    #[test]
+    fn unmatched_not_emulated_prompt_sets_shadow_run_status_to_fail() {
+        let f32_rep = PrecisionReport::from_tags(
+            &[
+                linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+                linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            ],
+            &[],
+            &[],
+        );
+        let near = floor(F32, Prefill).near_tie;
+        let zero_off = make_scored(near, near, 0.0, true);
+        let pass_gpu = make_scored(near, near, 1.0e-6, true);
+        let pass = evaluate_prompt(&f32_rep, &pass_gpu, &zero_off, None);
+        assert!(pass.is_pass());
+
+        // 1. Unmatched NotEmulated alongside a passing prompt -> Fail.
+        let with_pass = ShadowRunOutcome::finalize_for(
+            "synthetic-f32",
+            "gpu",
+            Some(&RunEnv::coopmat()),
+            vec![
+                (0, pass),
+                (
+                    1,
+                    ShadowVerdict::NotEmulated("unexpected refusal reason".into()),
+                ),
+            ],
+            true,
+            true,
+        );
+        assert_eq!(with_pass.status, ShadowRunStatus::Fail);
+        assert_eq!(with_pass.known_defects.unexpected_not_emulated.len(), 1);
+        assert_eq!(with_pass.known_defects.unexpected_failures.len(), 1);
+
+        // 2. Unmatched NotEmulated alongside a matched-known NotEmulated prompt -> Fail.
+        let with_known = ShadowRunOutcome::finalize_for(
+            "synthetic-f16",
+            "gpu-ub32",
+            Some(&RunEnv::coopmat()),
+            vec![
+                (
+                    1,
+                    ShadowVerdict::NotEmulated("the report is refused: 13 conflicted ops".into()),
+                ),
+                (
+                    2,
+                    ShadowVerdict::NotEmulated("unexpected refusal reason".into()),
+                ),
+            ],
+            true,
+            true,
+        );
+        assert_eq!(with_known.status, ShadowRunStatus::Fail);
+        assert_eq!(with_known.known_defects.matched_known.len(), 1);
+        assert_eq!(with_known.known_defects.unexpected_not_emulated.len(), 1);
+        assert!(with_known.known_defects.stale_defects.is_empty());
     }
 }

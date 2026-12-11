@@ -8,6 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Plan 23 S8 known-defects and device-fact fields on tolerance/seam structs:**
+  `infr_llama::seam::ForcedLogits` gains `pub f16_coopmat: bool`,
+  `pub device_arch: Option<&'static str>`, and
+  `pub device_driver: Option<String>` (populated from Vulkan capabilities and
+  `DeviceFacts`; `false`/`None` on CPU runs).
+  `infr_llama::tolerance::shadow::ShadowPhaseResult` gains
+  `pub linear_math: Vec<Math>`, `ShadowVerdict::Fail` gains
+  `structured_failures: Vec<ShadowFailure>`, `ShadowRunStatus` gains
+  `ShadowRunStatus::KnownDefect`, and `ShadowRunOutcome` gains
+  `pub known_defects: KnownDefectReport`. Code constructing these structs field
+  by field or matching exhaustively on `ShadowVerdict` / `ShadowRunStatus` needs
+  the new fields and variants.
 - **Removed `infr_llama::tolerance::gate::RopeRuns::gating` and report-only YaRN
   gating (plan 23 S7, retiring `B-YARN-REPORT-ONLY`).** Under an opt-in YaRN
   override (`INFR_ROPE_*`), float runs (`Float` and `FloatNoCoopmat`) are now
@@ -29,6 +41,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Known-defects list and staleness enforcement for the shadow GPU tolerance
+  gate (plan 23 S8):**
+  - `infr_llama::tolerance::known_defects` (`KnownDefect`, `KNOWN_DEFECTS`,
+    `DeviceScope`, `RunEnv`, `DefectMatch`, `MatchedDefect`, `StaleDefect`,
+    `KnownDefectReport`, `evaluate_run`, `evaluate_default_run`,
+    `open_backlog_ids`, `validate_table`), keying every tracked defect by exact
+    `TABLE` model name, exact `GPU_CONFIGS` name, device/capability scope,
+    narrow failure signature (`MixedPhase` exact sorted canonical linear math,
+    `Numeric` bounded by `max_measured`, `NotEmulated` refusal substring), and
+    an open `### B-...` heading in `docs/backlog.md`.
+  - Integrated into `infr_llama::tolerance::shadow` (`ShadowFailure`,
+    `ShadowRunOutcome::finalize_for`,
+    `ShadowRunOutcome::format_known_defect_lines`) and
+    `infr_llama::tolerance::gate` (`Verdict::stale_known_defects`,
+    `Verdict::unexpected_shadow_failures`): matched defects log as
+    `known, <backlog> (<id>)` and do not fail `GateMode::Emulated`, while
+    unexpected failures, worse numeric regressions, wrong mixing signatures, and
+    stale known defects fail loudly (including `forced::settle` on live GPU
+    runs, while skipping Metal `precision: None` and deep cases cleanly).
+  - CI table-integrity and staleness tests in
+    `infr_llama::tolerance::known_defects::tests` and
+    `crates/infr-llama/tests/gpu_tolerance.rs`.
 - **Shadow whole-model GPU tolerance gate (plan 23 S7):**
   - `infr_llama::tolerance::shadow` (`ShadowClass`, `ShadowFloor`, `floor`,
     `SHADOW_FLOORS`, `SHADOW_KL_MULTIPLE`, `ShadowBound`, `ShadowPhaseResult`,

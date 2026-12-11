@@ -522,6 +522,219 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
     );
 }
 
+/// Plan 23 S8 end-to-end integration test on `synthetic-f16` (`gpu-ub32`):
+/// - On a coopmat device (`f16_coopmat = true`), a `conflicted op` refusal on prompt 1 matches
+///   `synthetic-f16-gpu-ub32-tail-conflict` (`known, B-EMULATION-S3B-GAPS`) with zero unexpected
+///   failures and zero stale defects, passing both `GateMode::Emulated` and `forced::settle`.
+/// - When that same coopmat run stops conflicting (the defect is fixed), staleness fails BOTH
+///   `GateMode::Emulated` AND `forced::settle` in `GateMode::TableWithShadow`, naming the stale
+///   entry.
+/// - On a non-coopmat device (`f16_coopmat = false`) or a Metal-like run (`precision: None`), the
+///   `CoopmatOnly` entry does not apply and is NOT flagged stale.
+#[test]
+fn known_defects_excuse_matched_entries_and_fail_when_stale() {
+    use infr_core::precision::{
+        Acc, Act, DispatchTag, OpRole, Part, Phase, Precision, PrecisionReport, Round, Weight,
+    };
+    use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+    use infr_llama::tolerance::gate::{self, Comparison, GateMode, Verdict};
+    use infr_llama::tolerance::shadow::ShadowRunStatus;
+
+    let clean = forced::open_case("synthetic-f16").expect("synthetic-f16");
+    let reference = forced::reference(&clean);
+    let runs = [("gpu-ub32", Float)];
+
+    let tag = |phase: Phase, index: u32, act: Act, kernel: &'static str| DispatchTag {
+        phase,
+        role: OpRole::Linear,
+        op: "Linear",
+        graph: 1,
+        index,
+        part: Part::Whole,
+        prec: Some(Precision::Linear {
+            act,
+            weight: Weight::Widened,
+            acc: Acc::F32,
+        }),
+        rounds: None,
+        kv: None,
+        kernel,
+        router_row: false,
+    };
+    let clean_report = PrecisionReport::from_tags(
+        &[
+            tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+        ],
+        &[],
+        &[],
+    );
+    let conflicted_report = PrecisionReport::from_tags(
+        &[
+            tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
+            tag(Phase::Prefill, 0, Act::F16, "native_gemm_warp_f16"),
+            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+        ],
+        &[],
+        &[],
+    );
+    let f32_emu = || {
+        Ok(Emulation::uniform(
+            LinearEmu {
+                act: ActEmu::None,
+                weight: Round::None,
+                min: infr_core::precision::MinSum::None,
+            },
+            Round::None,
+        ))
+    };
+
+    // 1. Coopmat run with prompt 1 conflicted -> matches `synthetic-f16-gpu-ub32-tail-conflict`.
+    let cmp_emu = Comparison {
+        key: "synthetic-f16",
+        table: "synthetic-f16",
+        reference: &reference,
+        test: &clean,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: true,
+        gate_mode: GateMode::Emulated,
+    };
+    let mut matched_log = String::new();
+    let eval_matched = gate::evaluate_with_emulation(
+        &cmp_emu,
+        &runs,
+        |_, _, _, _| {},
+        |pi, _, g| {
+            g.f16_coopmat = true;
+            g.precision = Some(if pi == 1 {
+                conflicted_report.clone()
+            } else {
+                clean_report.clone()
+            });
+        },
+        |rep| {
+            if rep.conflicts().next().is_some() {
+                Emulation::from_report(rep)
+            } else {
+                f32_emu()
+            }
+        },
+        &mut |ev| matched_log.push_str(&ev.to_string()),
+    )
+    .expect("matched evaluation ran");
+    assert!(
+        eval_matched.failures.is_empty(),
+        "matched known defect must not fail GateMode::Emulated: {:?}",
+        eval_matched.failures
+    );
+    let s = eval_matched.runs[0]
+        .shadow
+        .as_ref()
+        .expect("shadow outcome");
+    assert_eq!(s.status, ShadowRunStatus::KnownDefect);
+    assert_eq!(s.known_defects.matched_known.len(), 1);
+    assert!(s.known_defects.unexpected_failures.is_empty());
+    assert!(s.known_defects.stale_defects.is_empty());
+    assert!(
+        matched_log.contains("known, B-EMULATION-S3B-GAPS (synthetic-f16-gpu-ub32-tail-conflict)"),
+        "{matched_log}"
+    );
+    let verdict_ok = Verdict {
+        forced: eval_matched,
+        greedy: Default::default(),
+    };
+    assert!(!settle_fails(&verdict_ok));
+
+    // 2. Coopmat run where prompt 1 NO LONGER conflicts -> stale defect fails both
+    //    `GateMode::Emulated` and `forced::settle` in `GateMode::TableWithShadow`.
+    let mut stale_log = String::new();
+    let eval_stale_emu = gate::evaluate_with_emulation(
+        &cmp_emu,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| {
+            g.f16_coopmat = true;
+            g.precision = Some(clean_report.clone());
+        },
+        |_| f32_emu(),
+        &mut |ev| stale_log.push_str(&ev.to_string()),
+    )
+    .expect("stale emulated evaluation ran");
+    assert!(
+        eval_stale_emu
+            .failures
+            .iter()
+            .any(|f| f.contains("synthetic-f16-gpu-ub32-tail-conflict")),
+        "fixed coopmat run must fail staleness in GateMode::Emulated: {:?}",
+        eval_stale_emu.failures
+    );
+    assert!(stale_log.contains("STALE:"), "{stale_log}");
+
+    let cmp_shadow = Comparison {
+        gate_mode: GateMode::TableWithShadow,
+        ..cmp_emu
+    };
+    let eval_stale_shadow = gate::evaluate_with_emulation(
+        &cmp_shadow,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| {
+            g.f16_coopmat = true;
+            g.precision = Some(clean_report.clone());
+        },
+        |_| f32_emu(),
+        &mut |_| {},
+    )
+    .expect("stale shadow evaluation ran");
+    let verdict_stale = Verdict {
+        forced: eval_stale_shadow,
+        greedy: Default::default(),
+    };
+    let panic_msg = settle_panic(&verdict_stale).expect("stale defect must fail settle");
+    assert!(
+        panic_msg.contains("synthetic-f16-gpu-ub32-tail-conflict"),
+        "{panic_msg}"
+    );
+
+    // 3. Non-coopmat (`f16_coopmat = false`) and Metal (`precision: None`) runs are NOT stale.
+    let eval_nocoopmat = gate::evaluate_with_emulation(
+        &cmp_emu,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| {
+            g.f16_coopmat = false;
+            g.precision = Some(clean_report.clone());
+        },
+        |_| f32_emu(),
+        &mut |_| {},
+    )
+    .expect("no-coopmat evaluation ran");
+    assert!(
+        eval_nocoopmat.failures.is_empty(),
+        "CoopmatOnly defect must not be stale on NoCoopmat: {:?}",
+        eval_nocoopmat.failures
+    );
+
+    let eval_metal = gate::evaluate_with_emulation(
+        &cmp_shadow,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| {
+            g.f16_coopmat = true;
+            g.precision = None;
+        },
+        Emulation::from_report,
+        &mut |_| {},
+    )
+    .expect("metal evaluation ran");
+    let verdict_metal = Verdict {
+        forced: eval_metal,
+        greedy: Default::default(),
+    };
+    assert!(verdict_metal.stale_known_defects().is_empty());
+    assert!(!settle_fails(&verdict_metal));
+}
+
 /// The deep case's host-memory check refuses a host without the room and admits one with it, on
 /// a discrete device and more so on an integrated one, whose run holds a second copy.
 #[test]

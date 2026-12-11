@@ -374,8 +374,13 @@ fn unix_secs(t: SystemTime) -> u64 {
 /// none of these, and none is read back.
 fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     ensure!(
-        f.kernels.is_empty() && !f.i8_dot && f.precision.is_none(),
-        "a run that built kernels, used the int8 dot or reported its precision is not a CPU \
+        f.kernels.is_empty()
+            && !f.i8_dot
+            && !f.f16_coopmat
+            && f.device_arch.is_none()
+            && f.device_driver.is_none()
+            && f.precision.is_none(),
+        "a run that built kernels, used GPU capabilities or reported its precision is not a CPU \
          reference run"
     );
     let mut out = Vec::with_capacity(f.logits.len() * 4 + f.seq.len() * 4 + 64);
@@ -472,6 +477,9 @@ fn decode(b: &[u8]) -> Result<ForcedLogits> {
         seq,
         kernels: Vec::new(),
         i8_dot: false,
+        f16_coopmat: false,
+        device_arch: None,
+        device_driver: None,
         routing,
         chunk_starts,
         precision: None,

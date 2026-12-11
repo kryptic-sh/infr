@@ -69,8 +69,13 @@ whenever the state below changes.
    `GateMode::Emulated` retiring `B-YARN-REPORT-ONLY`, full 8-model shadow sweep
    on `Vulkan0` RX 7900 XTX and `Vulkan1` Raphael iGPU under RADV with findings
    filed in `B-PLAN23-S7-FINDINGS`; shadow runs still owed on Windows AMD, RX
-   9060 XT, Intel Xe1 ANV, and NVIDIA MX550), then S8 (known-defects list) and
-   S9, then S10.
+   9060 XT, Intel Xe1 ANV, and NVIDIA MX550), ~~S8~~ (**Done** 2026-12-11:
+   `tolerance::known_defects` with all 23 RADV S7 findings, narrow
+   exact-signature/bounded-numeric/`NotEmulated` matching, CI backlog &
+   staleness tests, and live GPU staleness enforcement verified with 0
+   unexpected shadow failures and 0 stale defects on both `Vulkan0` RX 7900 XTX
+   and `Vulkan1` Raphael iGPU), then S9 (switch-over once other machines finish
+   S7 runs) and S10.
 
 **Decided by the owner, not yet in the code:**
 
@@ -157,9 +162,10 @@ The highest-priority work, in this order; everything else below comes after it:
    build, which moved to `B-KERNEL-SHAPE-BUILDS` after the queue.
 2. Plan 23, tolerance by data type — per-op precision descriptors, an emulated
    CPU reference and per-data-type offsets. The owner's order (2026-12-06): it
-   lands before any work that measures against tolerance. S1–S6 shipped and S7
-   is implemented & verified on RADV (`B-PLAN23-S7-FINDINGS`; other-device
-   shadow runs owed); next, S8.
+   lands before any work that measures against tolerance. S1–S6 and S8
+   (known-defects list + staleness tests) shipped, and S7 is implemented &
+   verified on RADV (`B-PLAN23-S7-FINDINGS`; other-device shadow runs owed);
+   next, S9 (switch-over once other machines finish S7) and S10.
 3. `B-ROPE-SCALING` YaRN — shipped for qwen2 / qwen3 / qwen3moe on the shared
    path DeepSeek's divisors now use; what is owed is its GPU verification and
    the Bonsai tolerance row's re-measure (see the entry's "Owed").

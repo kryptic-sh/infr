@@ -478,14 +478,50 @@ test verdict:
   `B-PLAN23-S7-FINDINGS`.
 - `GateMode::Emulated` (selected automatically by `gate::check_cached` when
   `rope.scaling != RopeScaling::File`, i.e., opt-in YaRN): holds the run
-  directly to the S7 shadow gate instead of `TABLE` rows. Any KL, top-1,
-  routing, mixing, or `MIN_TOP1_SCORED` violation fails the verdict. A
+  directly to the S7 shadow gate instead of `TABLE` rows. Any unexpected KL,
+  top-1, routing, mixing, or `MIN_TOP1_SCORED` violation, or any stale
+  known-defect entry, fails the verdict; failures matched by an applicable
+  known-defect entry are reported as `known, B-…` and do not fail the run. A
   `NotEmulated` prompt whose precision report had inconsistent or untagged
   dispatches fails immediately, as does a Vulkan run where zero prompts were
-  emulated (on non-deep runs with precision reports); Metal (`precision: None`),
-  deep cases (which do not run emulation), and an isolated conflicted prompt
-  when other prompts clear `MIN_TOP1_SCORED` are recorded in `not_exercised`
-  rather than crashing.
+  emulated (unless all `NotEmulated` prompts matched a known defect, or the run
+  is Metal `precision: None` or a deep case); Metal (`precision: None`), deep
+  cases (which do not run emulation), and an isolated conflicted prompt when
+  other prompts clear `MIN_TOP1_SCORED` are recorded in `not_exercised` rather
+  than crashing.
+
+**Known defects and staleness enforcement** (plan 23 S8,
+`crates/infr-llama/src/tolerance/known_defects.rs`). `KNOWN_DEFECTS` lists
+observed shadow failures and `NotEmulated` gaps keyed by exact `TABLE` model
+name, exact `GPU_CONFIGS` configuration name, device/capability scope
+(`DeviceScope`: `Any`, `CoopmatOnly`, `NoCoopmatOnly`, or `Targeted` on
+capability/architecture/driver facts from `RunEnv`), and a narrow `DefectMatch`
+predicate naming its open `docs/backlog.md` `### B-…` heading:
+
+- `DefectMatch::MixedPhase { phase, linear_math }` matches only when `phase`
+  (`"prefill"` or `"decode"`) is mixed **and** its sorted canonical
+  `PhaseMath::linear` math names equal `linear_math` exactly (a new or wider mix
+  never matches).
+- `DefectMatch::Numeric { phase, metric, max_measured }` matches only when the
+  named phase and metric (`"kl_max"`, `"kl_mean"`, `"top1"` widest miss in nats,
+  or `"route_flips"`) failed shadow **and** the measured value stays finite and
+  `<= max_measured` (worse regressions still fail loudly).
+- `DefectMatch::NotEmulated { reason_contains }` matches only when a
+  `NotEmulated` refusal contains the exact `reason_contains` substring (never
+  broken `inconsistent` or `untagged` precision reports).
+
+Every run's `ShadowRunOutcome::known_defects` (`KnownDefectReport`) partitions
+shadow findings into `matched_known` (logged as `known, <backlog> (<id>)`),
+`unexpected_failures` (logged as `UNEXPECTED: …`), and `stale_defects` (logged
+as `STALE: …`). Any entry applicable to `(model, config, env)` that matched zero
+times during the run is reported stale and fails both `GateMode::Emulated` and
+`forced::settle` on live GPU runs, so entries are removed as soon as a path
+stops mixing or stops failing. Runs with `precision: None` (Metal) and deep
+cases (`Case::tail.is_some()`) skip Vulkan known-defect staleness cleanly. CI
+tests (`known_defects_table_is_valid_and_references_open_backlog_entries` and
+its unit/integration companions) hold every entry to valid `TABLE`/`GPU_CONFIGS`
+names, canonical sorted math signatures, positive numeric ceilings, and an open
+`### B-…` heading in `docs/backlog.md`.
 
 Any failure of the emulated run that is not an `EmulatedOutcome::NotEmulated`
 refusal still fails the evaluation, `gate::check_cached` and `infr tune check`

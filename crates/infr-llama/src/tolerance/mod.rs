@@ -16,6 +16,7 @@
 
 pub mod gate;
 pub mod greedy;
+pub mod known_defects;
 pub mod metrics;
 pub mod offsets;
 pub mod oracle;

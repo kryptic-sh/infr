@@ -7010,6 +7010,16 @@ pub struct ForcedLogits {
     /// neither `kernels.vulkan.i8_dot` nor `device.i8_dot` turned it off); `false` on the CPU. A
     /// configuration meant to score the int8 kernels says nothing of them when this is `false`.
     pub i8_dot: bool,
+    /// The backend exposed live 16×16×16 f16 cooperative-matrix kernels
+    /// (`Capabilities::f16_coopmat`: `false` on non-coopmat GPUs, forced wave64,
+    /// `INFR_NO_COOPMAT`, and the CPU).
+    pub f16_coopmat: bool,
+    /// The GPU architecture bucket (`DeviceFacts::arch`, e.g. `"AmdRdna3"`, `"AmdRdna2"`); `None`
+    /// on the CPU or backends without a tuning device table.
+    pub device_arch: Option<&'static str>,
+    /// The Vulkan driver identifier (`DeviceFacts::driver`, e.g. `"MESA_RADV"`,
+    /// `"AMD_PROPRIETARY"`); `None` on the CPU or when the driver reports none.
+    pub device_driver: Option<String>,
     /// What the backend's own routers selected at every position the run fed, whether or not
     /// the run was forced along another run's selection; `None` for a model with no
     /// router-selected expert layer.
@@ -7223,6 +7233,9 @@ pub(crate) fn forced_run(
         seq,
         kernels: Vec::new(),
         i8_dot: false,
+        f16_coopmat: false,
+        device_arch: None,
+        device_driver: None,
         routing,
         chunk_starts,
         precision: None,
@@ -7332,6 +7345,9 @@ pub(crate) fn forced_run_vulkan(
     )?;
     out.kernels = vk.built_kernel_names();
     out.i8_dot = vk.capabilities().i8_dot;
+    out.f16_coopmat = vk.capabilities().f16_coopmat();
+    out.device_arch = Some(vk.tuning_report().device.arch);
+    out.device_driver = vk.tuning_report().device.driver.clone();
     out.precision = Some(vk.precision());
     Ok(out)
 }

@@ -245,8 +245,10 @@ first-row split).
 ## The precision report
 
 For every Vulkan run the gate scores, which data type each phase actually
-computed in: plan 23's first slice, the ground the data-type bounds will stand
-on. It is a report and nothing more: no bound, row or verdict reads it.
+computed in: plan 23's first slice, the ground the data-type bounds stand on.
+Plan 23 S7's shadow whole-model gate (`tolerance::shadow`, below) reads the
+report to classify each phase and check `mixed()`, alongside today's `TABLE`
+rows (and gates opt-in YaRN float runs directly).
 
 **Where the tags come from.** The Vulkan backend tags a dispatch where it
 chooses the kernel, never from a kernel name afterwards. The adapter opens each
@@ -407,53 +409,113 @@ reproduce (the order of each dot's sum; a flipped quantizer code, which the
 other formats' whole-model distances show), are in
 `docs/internals/cpu-activations.md`, "The emulated reference of production".
 
-**In the gate** (plan 23 S3d; a report, not a check). `gate::check_cached` (so
-the `gpu_seam_tolerance_*` tests and `infr tune check`) sets
-`Comparison::emulated`, and for each GPU run it makes the emulated reference of
-that run's own report (`Reference::emulated_outcome`), forced along the same
-tokens, routing and KV format pair as the f32 reference and built to the run's
-graph shape, and scores the GPU against it with the same row metrics and
-near-tie margins. The log gets, per configuration, prompt and phase, one block
-headed
-`distance from the GPU, f32 reference against emulated reference (report only, held to no bound)`
-with the KL divergence and the logit deviation, worst and mean, of each side by
-side. It changes no verdict and no bound; plan 23 S7 and S9 are what hold a run
-to it. Report only covers the distances and the refusals below: a failure of the
-emulated run that is not a refusal fails the check (below). A run the emulation
-cannot reproduce keeps today's rows and logs
+**In the gate** (plan 23 S3d and S7). `gate::check_cached` (so the
+`gpu_seam_tolerance_*` tests and `infr tune check`) sets `Comparison::emulated`,
+and for each GPU run it makes the emulated reference of that run's own report
+(`Reference::emulated_outcome`), forced along the same tokens, routing and KV
+format pair as the f32 reference and built to the run's graph shape. It scores
+two pairs: the GPU against the emulated reference
+(`EmulatedOutcome::Scored::scored`) and the emulated reference against the f32
+reference (`EmulatedOutcome::Scored::offset`, the emulated noise floor on that
+prompt), plus MoE routing (`EmulatedOutcome::Scored::routing`) when the model is
+routed, using per-phase fixed near-tie margins derived from the run's
+`PrecisionReport`. The log gets, per configuration, prompt and phase, one block
+headed `distance from the GPU, f32 reference against emulated reference:` with
+the KL divergence and the logit deviation, worst and mean, of each side by side,
+followed by the S7 shadow verdict block (`shadow: PASS`, `shadow: FAIL`, or
+`shadow: NOT_EMULATED`).
+
+**The shadow whole-model gate** (plan 23 S7,
+`crates/infr-llama/src/tolerance/shadow.rs`). On every emulated GPU run,
+`tolerance::shadow::evaluate_prompt` judges the GPU's distance from its emulated
+reference strictly by the data type the run actually computed in — derived from
+its `PrecisionReport` (`ShadowClass::for_phase`), never from its configuration
+name or model name:
+
+- `first` and `prefill` take `report.prefill`'s coarsest `MathClass` and whether
+  `report.prefill.kv` touched a quantized KV cache.
+- `decode` takes the coarsest `MathClass` across `report.prefill` and
+  `report.decode` (and whether either touched a quantized KV cache), because
+  decode reads the KV cache written during prefill.
+- `PhaseMath::mixed()` is checked strictly per phase (honoring S5i's declared
+  f32-router exemption): mixing Linear data types inside one phase is a shadow
+  failure (`mixed=true`).
+
+For each phase (`first`, `prefill`, `decode`), the KL bounds are the emulated
+noise floor times a single fixed multiple (`SHADOW_KL_MULTIPLE = 2.5`), clamped
+below by a device- and model-independent per-class floor (`SHADOW_FLOORS`):
+
+- `kl_max_bound = (offset_kl_max * 2.5).max(floor.kl_max)`
+- `kl_mean_bound = (offset_kl_mean * 2.5).max(floor.kl_mean)`
+
+| Class          | Phase   | `kl_max` floor | `kl_mean` floor | Top-1 near tie (nats) | MoE route margin (`× 1/n_experts`) |
+| -------------- | ------- | -------------- | --------------- | --------------------- | ---------------------------------- |
+| `F32`          | all     | `5.0e-5`       | `1.0e-5`        | `0.25`                | `0.10`                             |
+| `F16-operand`  | all     | `1.0e-4`       | `2.0e-5`        | `0.25`                | `0.25`                             |
+| `BF16-operand` | all     | `1.0e-3`       | `2.0e-4`        | `1.00`                | `0.50`                             |
+| `KV8`          | `first` | `1.0e-3`       | `5.0e-4`        | `1.00`                | `0.50`                             |
+| `KV8`          | steady  | `5.0e-3`       | `1.0e-3`        | `1.00`                | `0.50`                             |
+| `Int8`         | `first` | `1.0e-2`       | `5.0e-3`        | `1.50`                | `0.50`                             |
+| `Int8`         | steady  | `1.0e-2`       | `2.0e-3`        | `1.50`                | `0.50`                             |
+| `FP8` (resv.)  | `first` | `1.0e-2`       | `5.0e-3`        | `1.50`                | `0.50`                             |
+| `FP8` (resv.)  | steady  | `1.0e-2`       | `2.0e-3`        | `1.50`                | `0.50`                             |
+
+Alongside `kl_max`, `kl_mean`, and `PhaseMath::mixed()`, the shadow gate checks
+zero top-1 disagreements above the fixed per-class near-tie margin (with
+`MIN_TOP1_SCORED` anti-vacuity across emulated prompts on `prefill` and
+`decode`), and on routed-expert models zero routing flips above the uniform
+share margin `route_near_tie_share / n_experts` (also held to `MIN_TOP1_SCORED`
+anti-vacuity). Structured results live on `RunOutcome::shadow`
+(`Option<ShadowRunOutcome>`).
+
+Two gate modes (`gate::GateMode`) control whether shadow failures affect the
+test verdict:
+
+- `GateMode::TableWithShadow` (normal runs, until plan 23 S9): evaluates and
+  logs every shadow check beside today's `TABLE` rows without failing
+  `Evaluation::failures`. Real shadow failures and `NotEmulated` gaps on RX 7900
+  XTX and Raphael iGPU under RADV are filed in `docs/backlog.md`
+  `B-PLAN23-S7-FINDINGS`.
+- `GateMode::Emulated` (selected automatically by `gate::check_cached` when
+  `rope.scaling != RopeScaling::File`, i.e., opt-in YaRN): holds the run
+  directly to the S7 shadow gate instead of `TABLE` rows. Any KL, top-1,
+  routing, mixing, or `MIN_TOP1_SCORED` violation fails the verdict. A
+  `NotEmulated` prompt whose precision report had inconsistent or untagged
+  dispatches fails immediately, as does a Vulkan run where zero prompts were
+  emulated (on non-deep runs with precision reports); Metal (`precision: None`),
+  deep cases (which do not run emulation), and an isolated conflicted prompt
+  when other prompts clear `MIN_TOP1_SCORED` are recorded in `not_exercised`
+  rather than crashing.
+
+Any failure of the emulated run that is not an `EmulatedOutcome::NotEmulated`
+refusal still fails the evaluation, `gate::check_cached` and `infr tune check`
+(exit status 1, nothing scored): a cache I/O error, a `verify` or canary
+mismatch on an emulated entry, a defect in the CPU run, or a run that cannot be
+scored. A run the emulation cannot reproduce keeps today's rows (in
+`TableWithShadow`) and logs
 `no emulated reference, the f32 reference's rows above stand alone: <why>`, held
 in `RunOutcome::emulated` as `EmulatedOutcome::NotEmulated`: no report (Metal),
 a report `Emulation::from_report` refuses (a conflicted op such as `gpu-ub32`'s
 short last chunk, FP8), a deep case, or an op the table refuses when the CPU
 reaches it (`EmulationRefused`, which the CPU backend records and the run
-returns as that type). Any other failure of the emulated run fails the
-evaluation, `gate::check_cached` and so `infr tune check` (which returns it as
-an error, exit status 1, nothing scored): a cache I/O error, a `verify` or
-canary mismatch on an emulated entry, a defect in the CPU run, a run that cannot
-be scored. The emulated run goes through the reference cache like any other
-(`Oracle::run_emulated`), its key holding a digest of the table
-(`Emulation::fingerprint`, sorted entries as text, whose graph ids hash through
-`DefaultHasher`, which std does not keep stable across Rust releases: a
-toolchain change only misses the cache cold) and the graph shape, and nothing
-the plain reference's keys hold changing, so another table or shape misses and
-the plain entries are not touched; it has its own first-served canary. With the
-cache on, the first run pays one extra CPU reference run per configuration and
-prompt, and the cache gains one entry per prompt, configuration and table
-(tables differ by device and driver, so they are not shared across them). An
-entry holds every scored position's logits, positions times vocabulary times
-four bytes, against the cache's size cap (`Limits::DEFAULT`, evicting the least
-recently used past it, and entries unused for three days): whether a full gate's
-entries fit was not measured. Without a cache (`infr tune check`, which does not
-use one) every configuration and prompt costs one more CPU run, whose distances
-`infr tune check` logs at debug level only, with the other per-prompt values,
-and does not put in its `--json`. No CPU-only test reaches the `Scored` arm
-through `evaluate_with` (a CPU-only run carries no report); its parts (the
-scoring, the logging, the refusals and the cache) are each held by a CPU test,
-and the GPU run on Qwen3-0.6B and gemma-3-1b of 2026-12-07 took that arm on
-every run whose report it accepted, refusing two (Qwen3-0.6B `gpu-ub32` and
-`gpu-float-ub32` on prompt 1, where 169 ops declared two precisions in one run:
-the short last chunk of a 32-row prefill) (`docs/backlog.md`,
-B-EMULATION-S3B-GAPS, has its figures).
+returns as that type — for example EXL3 where Vulkan `Native` builds a
+Hadamard-rotated graph and the CPU reference builds `DenseF32`). The emulated
+run goes through the reference cache like any other (`Oracle::run_emulated`),
+its key holding a digest of the table (`Emulation::fingerprint`, sorted entries
+as text, whose graph ids hash through `DefaultHasher`, which std does not keep
+stable across Rust releases: a toolchain change only misses the cache cold) and
+the graph shape, and nothing the plain reference's keys hold changing, so
+another table or shape misses and the plain entries are not touched; it has its
+own first-served canary. With the cache on, the first run pays one extra CPU
+reference run per configuration and prompt, and the cache gains one entry per
+prompt, configuration and table (tables differ by device and driver, so they are
+not shared across them). An entry holds every scored position's logits,
+positions times vocabulary times four bytes, against the cache's size cap
+(`Limits::DEFAULT`, evicting the least recently used past it, and entries unused
+for three days): whether a full gate's entries fit was not measured. Without a
+cache (`infr tune check`, which does not use one) every configuration and prompt
+costs one more CPU run, whose distances `infr tune check` logs at debug level
+only, with the other per-prompt values, and does not put in its `--json`.
 
 The GPU's distance from the f32 reference and its distance from the emulated
 reference normally differ by a factor of one to three, in either direction (one
@@ -2225,33 +2287,41 @@ same three timing lines.
 
 ## Under YaRN
 
-**Report only until plan 23 S7** (owner, 2026-12-08). With
-`INFR_ROPE_SCALING=yarn` (and `INFR_ROPE_SCALE`, `INFR_ROPE_YARN_ORIG_CTX`;
-`docs/config.md`, `[rope]`) the gate and the deep gate make the runs of float
-compute on a float KV cache only (`gate::runs_under_rope`): the Float class
-(`gpu-float`, `gpu-float-ub32`, `gpu-float-static`) and the FloatNoCoopmat class
-(`gpu-float-nocoopmat*`). Those runs are scored and every figure is printed, but
-their bounds are not held. The gate prints each figure against the f32 reference
-and against the emulated reference (the report lines above); the deep gate
-prints the f32 reference only, with its `NotEmulated` line, since a deep case's
-emulated run is not made. Only the comparisons with a bound are report-only
-(`Verdict::bound_failures`): a metric past its row's limit (KL worst and mean,
-top-k cosine, logit deviation, rank, top-1 agreement), an expert selection off
-the reference's, and the greedy check's token comparison against the reference.
-Each is printed as a `report-only: ... under YaRN would fail` line instead of
-failing, and one `report-only:` line, printed after the `skip:` lines, says so.
-The harness checks still fail (`Verdict::harness_failures`): a run that errors
-or did not execute, a reference that could not be computed, a non-finite logit
-in the run or in the reference (a row that cannot be scored), a reference with
-no batched prefill, a vacuous check, and a greedy recording or chain failure, so
-a YaRN path that crashes or emits NaN does not pass. Every other run is skipped,
-one `skip:` line each: the Int8 runs (`gpu`, `gpu-ub32`, on a quantized model)
-and the KV-Q8 run (`gpu-kv-q8-float`). The bounds and the table are unchanged,
-and without the variables every run is held as before. `measure_gpu_tolerance`
-gates nothing and keeps printing every configuration. Plan 23 S7 gates the GPU
-against the emulated reference, which models the gain's precision cost where the
-rows cannot; YaRN's float runs are gated there and the report-only mode is
-removed then (`docs/backlog.md`, B-YARN-REPORT-ONLY).
+**Gated against the emulated reference since plan 23 S7** (retiring the pre-S7
+report-only mode). With `INFR_ROPE_SCALING=yarn` (and `INFR_ROPE_SCALE`,
+`INFR_ROPE_YARN_ORIG_CTX`; `docs/config.md`, `[rope]`) the gate and the deep
+gate make the runs of float compute on a float KV cache only
+(`gate::runs_under_rope`): the Float class (`gpu-float`, `gpu-float-ub32`,
+`gpu-float-static`) and the FloatNoCoopmat class (`gpu-float-nocoopmat*`). Every
+other run is skipped, one `skip:` line each: the Int8 runs (`gpu`, `gpu-ub32`,
+on a quantized model) and the KV-Q8 run (`gpu-kv-q8-float`).
+
+On the regular gate, `gate::check_cached` switches to `GateMode::Emulated`: each
+float run is held directly to the plan 23 S7 shadow bound against its emulated
+CPU reference (`(offset * 2.5).max(floor)`, fixed near-tie `top1` with
+`MIN_TOP1_SCORED` anti-vacuity, MoE `route_flips`, and `PhaseMath::mixed()`),
+together with the greedy check and every harness check (run error, non-finite
+logit, vacuity, greedy recording or chain failure). Because the emulated
+reference models f16/bf16 operand rounding under YaRN's attention gain, its
+offset automatically absorbs the gain's natural precision amplification without
+weakening the check against real kernel bugs. Runs without a precision report
+(Metal, `precision: None`) and deep cases (which skip emulation) record
+`NotEmulated` in `not_exercised` while still running the harness checks (and
+greedy checks on non-deep runs); on Vulkan regular runs, an inconsistent or
+untagged precision report or a run with zero emulated prompts fails the verdict.
+Without the `INFR_ROPE_*` variables every run uses `GateMode::TableWithShadow`
+as normal. `measure_gpu_tolerance` gates nothing and keeps printing every
+configuration.
+
+Verified gated on `Vulkan0` (AMD Radeon RX 7900 XTX, RADV NAVI31, Mesa
+`26.3.1-arch1.3`, `INFR_TOL_REFCACHE=on`) with
+`INFR_ROPE_SCALING=yarn INFR_ROPE_SCALE=4 INFR_ROPE_YARN_ORIG_CTX=1024` on
+`gpu_seam_tolerance_qwen3`: **PASS** (`gpu`, `gpu-ub32`, `gpu-kv-q8-float`
+skipped; `gpu-float` and `gpu-float-static` 3/3 prompts PASS, worst decode
+`kl_max = 6.3802e-5` vs `offset = 4.0068e-5` / `bound = 1.0017e-4`,
+`kl_mean = 4.2525e-6` vs `bound = 2.0000e-5`, `top1 = 29/29`; `gpu-float-ub32`
+2/2 PASS on prompts 0 and 2 with prompt 1's pre-existing 169-op tail-chunk
+conflict in `not_exercised`; greedy check passed).
 
 The quantized runs are skipped because YaRN folds an attention gain into the
 score, and the gain amplifies the error of the quantized paths past rows
@@ -2263,11 +2333,12 @@ same runs pass. llama.cpp's q8_0 KV cache lands in the same order of magnitude
 as infr's with or without YaRN (`docs/config.md`, `[rope]`), so this is
 arithmetic and not a defect.
 
-**Why the float runs are reported, not gated.** The float rows were calibrated
-without the gain, and a float run under YaRN can sit a little above them without
-a defect. Diagnosis on qwen3-0.6b Q4_K_M, RX 9060 XT (`Vulkan0`, AMD Windows
-driver 26.11.2), reference cache off, from a frozen tree taken before the commit
-(the exact-commit table is below):
+**Why YaRN float runs are gated against the emulated reference instead of
+`TABLE`.** The `TABLE` float rows were calibrated without the gain, and a float
+run under YaRN can sit a little above them without a defect. Diagnosis on
+qwen3-0.6b Q4_K_M, RX 9060 XT (`Vulkan0`, AMD Windows driver 26.11.2), reference
+cache off, from a frozen tree taken before the commit (the exact-commit table is
+below):
 
 - `gpu-float`, prompt 2, decode mean KL at scale 4 (original context 1024):
   7.3921e-6, against the row's 7.3e-6. Six reruns were bit-identical, so this is

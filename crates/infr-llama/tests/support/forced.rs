@@ -975,8 +975,8 @@ fn checked_device(key: &str, bytes: u64, resident: bool) -> Option<String> {
 }
 
 /// What the log says of a run list the environment's rope changed ([`gate::runs_under_rope`]):
-/// one line for each run left out, and one saying the rest are report-only. Silent with the
-/// file's own rope. [`measure`] gates nothing and keeps every run.
+/// one line for each run left out. Silent with the file's own rope. [`measure`] gates nothing
+/// and keeps every run.
 fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
     for run in &plan.skipped {
         eprintln!(
@@ -987,29 +987,17 @@ fn report_rope_plan(key: &str, plan: &gate::RopeRuns) {
             )
         );
     }
-    if !plan.gating {
-        eprintln!(
-            "report-only: {key} under YaRN: {}",
-            concat!(
-                "the rows were calibrated without its gain, so every figure is printed and ",
-                "no bound fails, though a harness fault still does ",
-                "(docs/testing/gpu-tolerance.md, \"Under YaRN\")"
-            )
-        );
-    }
 }
 
 /// The end of a gate: what `verdict` failed on. A fault of the harness or of the run
 /// ([`gate::Verdict::harness_failures`]: a row that could not be scored, a non-finite logit, a
-/// reference with no batched prefill, a greedy recording or chain failure) fails the test in
-/// every mode, so a path that crashes or emits NaN cannot pass. A comparison with a bound
-/// ([`gate::Verdict::bound_failures`]) fails it when `gating`, and is printed as a report line
-/// when not (an opt-in YaRN, [`gate::RopeRuns::gating`]). An `Err` from [`gate::check_cached`]
-/// panics before this. A run with both lists names both in its one panic.
-pub fn settle(subject: &str, verdict: &gate::Verdict, gating: bool) {
+/// reference with no batched prefill, a greedy recording or chain failure) and any comparison
+/// with a bound ([`gate::Verdict::bound_failures`]) both fail the test. An `Err` from
+/// [`gate::check_cached`] panics before this. A run with both lists names both in its one panic.
+pub fn settle(subject: &str, verdict: &gate::Verdict) {
     let harness = verdict.harness_failures();
     let bounds = verdict.bound_failures();
-    if !harness.is_empty() || (gating && !bounds.is_empty()) {
+    if !harness.is_empty() || !bounds.is_empty() {
         let mut why = Vec::new();
         if !harness.is_empty() {
             why.push(format!(
@@ -1018,17 +1006,12 @@ pub fn settle(subject: &str, verdict: &gate::Verdict, gating: bool) {
             ));
         }
         if !bounds.is_empty() {
-            let held = if gating {
-                "outside the GPU tolerance of the CPU reference"
-            } else {
-                "would fail its bounds under YaRN (report-only)"
-            };
-            why.push(format!("{held}:\n  {}", bounds.join("\n  ")));
+            why.push(format!(
+                "outside the GPU tolerance of the CPU reference:\n  {}",
+                bounds.join("\n  ")
+            ));
         }
         panic!("{subject} {}", why.join("\nand "));
-    }
-    for f in bounds {
-        eprintln!("report-only: {subject} under YaRN would fail: {f}");
     }
 }
 
@@ -1040,9 +1023,8 @@ pub fn settle(subject: &str, verdict: &gate::Verdict, gating: bool) {
 /// ([`resident_device_for`]). Fails a run that outlives [`GATE_TIMEOUT`]. Prints every measured
 /// value, so a new device's numbers can be read off the log.
 ///
-/// Under an opt-in YaRN in the environment ([`env_rope`]) only the float runs are made, and a
-/// comparison with a bound, the greedy check's token comparison included, is printed as a
-/// `report-only` line instead of failing; a harness fault still fails ([`settle`],
+/// Under an opt-in YaRN in the environment ([`env_rope`]) only the float runs are made and gated
+/// against the emulated CPU reference via plan 23 S7's data-type bounds ([`gate::GateMode::Emulated`],
 /// [`gate::runs_under_rope`], `docs/testing/gpu-tolerance.md`, "Under YaRN").
 pub fn gate(key: &str) {
     let _guard = watchdog(&format!("the {key} tolerance case"), GATE_TIMEOUT);
@@ -1070,7 +1052,7 @@ pub fn gate(key: &str) {
         "time {key}: {:.1}s on {device}",
         t_case.elapsed().as_secs_f64()
     );
-    settle(key, &verdict, plan.gating);
+    settle(key, &verdict);
 }
 
 /// The text of the deep case's prompt: a frozen concatenation of files of this repository, its
@@ -1252,7 +1234,7 @@ pub fn gate_deep(key: &str) {
         "time {key} deep: {:.1}s on {device}",
         t_case.elapsed().as_secs_f64()
     );
-    settle(&format!("{key} at depth"), &verdict, plan.gating);
+    settle(&format!("{key} at depth"), &verdict);
 }
 
 /// The engine configuration the gate's CPU reference loads under: the shipped defaults, plus
@@ -1453,6 +1435,7 @@ pub fn evaluate_with(
         test,
         on,
         emulated: false,
+        gate_mode: gate::GateMode::TableWithShadow,
     };
     gate::evaluate_with(&cmp, runs, seen, &mut |e| println!("{e}"))
         .unwrap_or_else(|e| panic!("{e:#}"))

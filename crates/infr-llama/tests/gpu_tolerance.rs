@@ -58,6 +58,7 @@ fn synthetic_verdict(
         test,
         on: infr_llama::seam::ForcedOn::CpuReference,
         emulated: false,
+        gate_mode: gate::GateMode::TableWithShadow,
     };
     infr_llama::tolerance::gate::Verdict {
         forced: gate::evaluate_with(&cmp, &runs, |_, _, _, _| {}, &mut |_| {})
@@ -67,9 +68,9 @@ fn synthetic_verdict(
 }
 
 /// What `settle` panics with, `None` when it does not.
-fn settle_panic(verdict: &infr_llama::tolerance::gate::Verdict, gating: bool) -> Option<String> {
+fn settle_panic(verdict: &infr_llama::tolerance::gate::Verdict) -> Option<String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        forced::settle("the model", verdict, gating)
+        forced::settle("the model", verdict)
     }))
     .err()
     .map(|p| {
@@ -79,15 +80,14 @@ fn settle_panic(verdict: &infr_llama::tolerance::gate::Verdict, gating: bool) ->
     })
 }
 
-fn settle_fails(verdict: &infr_llama::tolerance::gate::Verdict, gating: bool) -> bool {
-    settle_panic(verdict, gating).is_some()
+fn settle_fails(verdict: &infr_llama::tolerance::gate::Verdict) -> bool {
+    settle_panic(verdict).is_some()
 }
 
-/// `settle` is what makes an opt-in YaRN's tolerance runs report-only, and only on the bounds: a
-/// model past its rows fails a gating run and only prints on a report-only one; a model whose
-/// logits are NaN is a fault of the run and fails both.
+/// `settle` fails on bound failures and harness faults alike (report-only mode was retired with
+/// plan 23 S7), and names both in its one panic when both are present.
 #[test]
-fn a_report_only_run_prints_a_bound_failure_and_still_fails_a_harness_fault() {
+fn settle_fails_on_bound_and_harness_failures() {
     let clean = forced::open_case("synthetic-f32").expect("synthetic model");
     let scaled = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, RED_SCALE)))
         .expect("synthetic model");
@@ -96,7 +96,7 @@ fn a_report_only_run_prints_a_bound_failure_and_still_fails_a_harness_fault() {
 
     let green = synthetic_verdict(&clean, &clean);
     assert!(green.failures().is_empty(), "{:?}", green.failures());
-    assert!(!settle_fails(&green, true) && !settle_fails(&green, false));
+    assert!(!settle_fails(&green));
 
     // Past its rows, and nothing else wrong: a bound failure only.
     let over = synthetic_verdict(&clean, &scaled);
@@ -109,16 +109,9 @@ fn a_report_only_run_prints_a_bound_failure_and_still_fails_a_harness_fault() {
         "{:?}",
         over.harness_failures()
     );
-    assert!(
-        settle_fails(&over, true),
-        "a gating run passed past its rows"
-    );
-    assert!(
-        !settle_fails(&over, false),
-        "a report-only run failed on a bound"
-    );
+    assert!(settle_fails(&over), "a bound failure passed settle");
 
-    // Non-finite logits: scored as a row that cannot be, which is a harness fault, in either mode.
+    // Non-finite logits: scored as a row that cannot be, which is a harness fault.
     let broken = synthetic_verdict(&clean, &nan);
     assert!(
         broken.harness_failures().iter().any(|f| f.contains("NaN")),
@@ -130,28 +123,403 @@ fn a_report_only_run_prints_a_bound_failure_and_still_fails_a_harness_fault() {
         "{:?}",
         broken.bound_failures()
     );
-    assert!(
-        settle_fails(&broken, true),
-        "a gating run passed NaN logits"
-    );
-    assert!(
-        settle_fails(&broken, false),
-        "a report-only run passed NaN logits"
-    );
+    assert!(settle_fails(&broken), "NaN logits passed settle");
 
-    // A run with both a harness fault and a bound failure names both in its one panic, whether
-    // or not the bounds are held.
+    // A run with both a harness fault and a bound failure names both in its one panic.
     let mut both = over.clone();
     both.forced.failures.extend(broken.harness_failures());
-    for gating in [true, false] {
-        let why = settle_panic(&both, gating).expect("a harness fault passed");
-        assert!(why.contains("failed in the harness"), "{gating}: {why}");
-        assert!(why.contains("NaN"), "{gating}: {why}");
-        assert!(
-            why.contains(&over.bound_failures()[0]),
-            "gating {gating} hid the bound failures: {why}"
-        );
-    }
+    let why = settle_panic(&both).expect("a harness fault passed");
+    assert!(why.contains("failed in the harness"), "{why}");
+    assert!(why.contains("NaN"), "{why}");
+    assert!(
+        why.contains(&over.bound_failures()[0]),
+        "settle hid the bound failures: {why}"
+    );
+}
+
+/// Plan 23 S7: in [`gate::GateMode::TableWithShadow`], shadow gate failures (such as a mixed
+/// phase) are recorded on [`gate::RunOutcome::shadow`] and logged without failing the existing
+/// `TABLE` verdict. Under [`gate::GateMode::Emulated`] (opt-in YaRN), the shadow gate holds the
+/// verdict: an in-bound emulated run passes even when its f32 distance exceeds the non-YaRN
+/// `TABLE` row, while an over-bound emulated run, a mixed phase, or an unemulatable run that
+/// reported precision fails; a Metal-like run (`precision: None`) is gracefully marked
+/// `not_exercised`.
+#[test]
+fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
+    use infr_core::precision::{
+        Acc, Act, DispatchTag, OpRole, Part, Phase, Precision, PrecisionReport, Round, Untagged,
+        Weight,
+    };
+    use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+    use infr_llama::tolerance::gate::{self, Comparison, GateMode};
+    use infr_llama::tolerance::shadow::ShadowRunStatus;
+
+    let clean = forced::open_case("synthetic-f32").expect("synthetic model");
+    let scaled = forced::open_case_scaled("synthetic-f32", Some((RED_TENSOR, RED_SCALE)))
+        .expect("synthetic model");
+    let reference = forced::reference(&clean);
+    let runs = [("gpu", Float)];
+
+    let tag = |phase: Phase, index: u32, act: Act, kernel: &'static str| DispatchTag {
+        phase,
+        role: OpRole::Linear,
+        op: "Linear",
+        graph: 1,
+        index,
+        part: Part::Whole,
+        prec: Some(Precision::Linear {
+            act,
+            weight: Weight::Widened,
+            acc: Acc::F32,
+        }),
+        rounds: None,
+        kv: None,
+        kernel,
+        router_row: false,
+    };
+
+    let clean_f32_report = PrecisionReport::from_tags(
+        &[
+            tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+        ],
+        &[],
+        &[],
+    );
+    let mixed_report = PrecisionReport::from_tags(
+        &[
+            tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
+            tag(Phase::Prefill, 1, Act::F16, "native_gemm_warp_q4k"),
+            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+        ],
+        &[],
+        &[],
+    );
+    let f32_emu = || {
+        Ok(Emulation::uniform(
+            LinearEmu {
+                act: ActEmu::None,
+                weight: Round::None,
+                min: infr_core::precision::MinSum::None,
+            },
+            Round::None,
+        ))
+    };
+
+    // 1. TableWithShadow: a mixed phase fails the shadow verdict (`ShadowRunStatus::Fail`) and
+    //    logs `shadow: FAIL`, without failing the TABLE evaluation.
+    let cmp_shadow = Comparison {
+        key: "synthetic-f32",
+        table: "synthetic-f32",
+        reference: &reference,
+        test: &clean,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: true,
+        gate_mode: GateMode::TableWithShadow,
+    };
+    let mut shadow_log = String::new();
+    let eval_shadow = gate::evaluate_with_emulation(
+        &cmp_shadow,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| g.precision = Some(mixed_report.clone()),
+        |_| f32_emu(),
+        &mut |ev| shadow_log.push_str(&ev.to_string()),
+    )
+    .expect("shadow evaluation ran");
+    assert!(
+        eval_shadow.failures.is_empty(),
+        "shadow mode must not fail TABLE verdict: {:?}",
+        eval_shadow.failures
+    );
+    let s = eval_shadow.runs[0]
+        .shadow
+        .as_ref()
+        .expect("shadow outcome present");
+    assert_eq!(s.status, ShadowRunStatus::Fail);
+    assert!(s.failures.iter().any(|f| f.contains("mixed Linear")));
+    assert!(shadow_log.contains("shadow: FAIL"), "{shadow_log}");
+
+    // 2. Emulated gating (YaRN): when a run's logits match its emulated reference even though
+    //    its f32 distance exceeds the non-YaRN TABLE row, GateMode::Emulated PASSES.
+    //    Simulate a run whose logits are those of `bf16`-rounded activations (far past
+    //    `synthetic-f32`'s Float TABLE row against f32) while matching its own emulated reference.
+    let bf16_emu = || {
+        Ok(Emulation::uniform(
+            LinearEmu {
+                act: ActEmu::Round(Round::Bf16),
+                weight: Round::None,
+                min: infr_core::precision::MinSum::None,
+            },
+            Round::None,
+        ))
+    };
+    let bf16_report = PrecisionReport::from_tags(
+        &[
+            tag(Phase::Prefill, 0, Act::Bf16, "native_gemm_warp_bf16"),
+            tag(Phase::Decode, 0, Act::Bf16, "native_gemv_bf16"),
+        ],
+        &[],
+        &[],
+    );
+    // Precompute the emulated bf16 logits so the stand-in GPU run produces them directly.
+    let bf16_runs: Vec<_> = reference
+        .runs
+        .iter()
+        .zip(&clean.prompts)
+        .map(|(r, ids)| {
+            let emu = infr_llama::tolerance::oracle::Emulated {
+                emulation: std::sync::Arc::new(bf16_emu().unwrap()),
+                shape: r.shape,
+            };
+            let q = infr_llama::tolerance::oracle::Query::along(
+                r,
+                clean.head(ids),
+                r.routing.as_ref(),
+                None,
+            );
+            reference
+                .oracle()
+                .run_emulated(&q, &emu)
+                .expect("bf16 emulated run")
+        })
+        .collect();
+    // Confirm the bf16 run really exceeds `synthetic-f32`'s TABLE Float row against f32.
+    let row_entry = infr_llama::tolerance::lookup("synthetic-f32", Float).unwrap();
+    let f32_score_p2 = gate::try_score(
+        &reference.runs[2],
+        &bf16_runs[2],
+        row_entry.steady.near_tie,
+        row_entry.first.near_tie,
+    )
+    .unwrap();
+    assert!(
+        !row_entry.steady.violations(&f32_score_p2.decode).is_empty()
+            || !row_entry
+                .steady
+                .violations(&f32_score_p2.prefill)
+                .is_empty(),
+        "test setup must exceed non-YaRN TABLE row against f32: {:?}",
+        f32_score_p2
+    );
+    let cmp_emu_pass = Comparison {
+        key: "synthetic-f32",
+        table: "synthetic-f32",
+        reference: &reference,
+        test: &clean,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: true,
+        gate_mode: GateMode::Emulated,
+    };
+    let eval_yarn_pass = gate::evaluate_with_emulation(
+        &cmp_emu_pass,
+        &runs,
+        |_, _, _, _| {},
+        |pi, _, g| {
+            g.logits = bf16_runs[pi].logits.clone();
+            g.precision = Some(bf16_report.clone());
+        },
+        |_| bf16_emu(),
+        &mut |_| {},
+    )
+    .expect("emulated gating ran");
+    assert!(
+        eval_yarn_pass.failures.is_empty(),
+        "in-bound emulated run must pass GateMode::Emulated even past TABLE: {:?}",
+        eval_yarn_pass.failures
+    );
+    assert_eq!(
+        eval_yarn_pass.runs[0].shadow.as_ref().unwrap().status,
+        ShadowRunStatus::Pass
+    );
+
+    // 3. Emulated gating: an over-bound emulated run (`scaled` weights) FAILS the gating verdict.
+    let cmp_emu_over = Comparison {
+        key: "synthetic-f32",
+        table: "synthetic-f32",
+        reference: &reference,
+        test: &scaled,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: true,
+        gate_mode: GateMode::Emulated,
+    };
+    let eval_yarn_fail = gate::evaluate_with_emulation(
+        &cmp_emu_over,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| g.precision = Some(clean_f32_report.clone()),
+        |_| f32_emu(),
+        &mut |_| {},
+    )
+    .expect("emulated gating ran");
+    assert!(
+        !eval_yarn_fail.bound_failures.is_empty(),
+        "over-bound emulated run must fail GateMode::Emulated"
+    );
+    assert!(
+        eval_yarn_fail
+            .bound_failures
+            .iter()
+            .any(|f| f.contains("kl_max")),
+        "{:?}",
+        eval_yarn_fail.bound_failures
+    );
+
+    // 4. Emulated gating: a mixed phase FAILS the gating verdict.
+    let eval_yarn_mixed = gate::evaluate_with_emulation(
+        &cmp_emu_pass,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| g.precision = Some(mixed_report.clone()),
+        |_| f32_emu(),
+        &mut |_| {},
+    )
+    .expect("emulated gating ran");
+    assert!(
+        eval_yarn_mixed
+            .bound_failures
+            .iter()
+            .any(|f| f.contains("mixed Linear")),
+        "{:?}",
+        eval_yarn_mixed.bound_failures
+    );
+
+    // 5. Emulated gating: a run with precision reported whose emulation is refused on every prompt
+    //    FAILS, while a Metal-like run (`precision: None`) gracefully records `not_exercised`.
+    let eval_yarn_refused = gate::evaluate_with_emulation(
+        &cmp_emu_pass,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| g.precision = Some(clean_f32_report.clone()),
+        Emulation::from_report,
+        &mut |_| {},
+    )
+    .expect("emulated gating ran");
+    assert!(
+        eval_yarn_refused
+            .failures
+            .iter()
+            .any(|f| f.contains("no prompt could be emulated")),
+        "{:?}",
+        eval_yarn_refused.failures
+    );
+
+    let eval_yarn_metal = gate::evaluate_with_emulation(
+        &cmp_emu_pass,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| g.precision = None,
+        Emulation::from_report,
+        &mut |_| {},
+    )
+    .expect("emulated gating ran");
+    assert!(
+        eval_yarn_metal.failures.is_empty(),
+        "precision: None (Metal) must not fail GateMode::Emulated: {:?}",
+        eval_yarn_metal.failures
+    );
+    assert!(
+        eval_yarn_metal
+            .not_exercised
+            .iter()
+            .any(|n| n.contains("no precision")),
+        "{:?}",
+        eval_yarn_metal.not_exercised
+    );
+
+    // 6. Emulated gating, partial NotEmulated:
+    //    (a) 1 conflicted prompt + 2 emulated passing prompts (clearing MIN_TOP1_SCORED) PASSES
+    //        and records the conflicted prompt in `not_exercised`.
+    let conflicted_report = PrecisionReport::from_tags(
+        &[
+            tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
+            tag(Phase::Prefill, 0, Act::F16, "native_gemm_warp_q4k"),
+            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+        ],
+        &[],
+        &[],
+    );
+    assert!(!conflicted_report.prefill.conflicts.is_empty());
+    let eval_yarn_partial_conflict = gate::evaluate_with_emulation(
+        &cmp_emu_pass,
+        &runs,
+        |_, _, _, _| {},
+        |pi, _, g| {
+            g.precision = Some(if pi == 0 {
+                conflicted_report.clone()
+            } else {
+                clean_f32_report.clone()
+            });
+        },
+        |rep| {
+            if rep.conflicts().next().is_some() {
+                Emulation::from_report(rep)
+            } else {
+                f32_emu()
+            }
+        },
+        &mut |_| {},
+    )
+    .expect("emulated gating ran");
+    assert!(
+        eval_yarn_partial_conflict.failures.is_empty(),
+        "1 conflicted prompt with 2 passing emulated prompts should pass: {:?}",
+        eval_yarn_partial_conflict.failures
+    );
+    assert!(
+        eval_yarn_partial_conflict
+            .not_exercised
+            .iter()
+            .any(|n| n.contains("prompt 0") && n.contains("conflicted")),
+        "{:?}",
+        eval_yarn_partial_conflict.not_exercised
+    );
+
+    //    (b) 1 prompt with an untagged dispatch FAILS immediately even when the other 2 prompts
+    //        are emulated and pass.
+    let untagged_report = PrecisionReport::from_tags(
+        &[
+            tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+        ],
+        &[Untagged {
+            phase: Phase::Prefill,
+            role: OpRole::Linear,
+            op: "Linear",
+            kernel: Some("unmarked_linear"),
+        }],
+        &[],
+    );
+    let eval_yarn_untagged = gate::evaluate_with_emulation(
+        &cmp_emu_pass,
+        &runs,
+        |_, _, _, _| {},
+        |pi, _, g| {
+            g.precision = Some(if pi == 0 {
+                untagged_report.clone()
+            } else {
+                clean_f32_report.clone()
+            });
+        },
+        |rep| {
+            if rep.untagged().next().is_some() {
+                Emulation::from_report(rep)
+            } else {
+                f32_emu()
+            }
+        },
+        &mut |_| {},
+    )
+    .expect("emulated gating ran");
+    assert!(
+        eval_yarn_untagged
+            .failures
+            .iter()
+            .any(|f| f.contains("prompt 0")
+                && f.contains("emulation refused on broken precision report")),
+        "{:?}",
+        eval_yarn_untagged.failures
+    );
 }
 
 /// The deep case's host-memory check refuses a host without the room and admits one with it, on
@@ -271,6 +639,7 @@ fn tolerance_checks_go_red_with_the_evaluation_cpu() {
             test,
             on: infr_llama::seam::ForcedOn::CpuReference,
             emulated: false,
+            gate_mode: gate::GateMode::TableWithShadow,
         };
         gate::evaluate_with(&cmp, &runs, |_, _, _, _| {}, &mut |_| {}).expect("the evaluation ran")
     };
@@ -1231,6 +1600,12 @@ const PAGED_CACHE: u64 = 64 << 20;
 #[ignore = "needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]
 fn gpu_seam_tolerance_qwen3() {
     forced::gate("qwen3-0.6b");
+}
+
+#[test]
+#[ignore = "needs Qwen3-1.7B Q4_K_M and a Vulkan GPU"]
+fn gpu_seam_tolerance_qwen3_1_7b() {
+    forced::gate("qwen3-1.7b");
 }
 
 #[test]

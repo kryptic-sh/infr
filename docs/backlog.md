@@ -63,8 +63,14 @@ whenever the state below changes.
    emulation profiles, depth-invariant per-data-type `BUDGETS`, generated
    `crates/infr-llama/src/tolerance/offsets.toml` covering short + 16K across
    `Qwen3-0.6B-Q4_K_M`, `gemma-3-1b-it-Q4_K_M`, `Qwen3-1.7B-Q4_K_M`, and
-   `Bonsai-1.7B-Q1_0`, plus CI staleness/budget/synthetic tests), then S7 to S9,
-   then S10.
+   `Bonsai-1.7B-Q1_0`, plus CI staleness/budget/synthetic tests), **S7
+   implemented & verified on RADV** (2026-12-10/11: `tolerance::shadow`
+   whole-model shadow gate beside `TABLE`, opt-in YaRN float runs now gated via
+   `GateMode::Emulated` retiring `B-YARN-REPORT-ONLY`, full 8-model shadow sweep
+   on `Vulkan0` RX 7900 XTX and `Vulkan1` Raphael iGPU under RADV with findings
+   filed in `B-PLAN23-S7-FINDINGS`; shadow runs still owed on Windows AMD, RX
+   9060 XT, Intel Xe1 ANV, and NVIDIA MX550), then S8 (known-defects list) and
+   S9, then S10.
 
 **Decided by the owner, not yet in the code:**
 
@@ -151,8 +157,9 @@ The highest-priority work, in this order; everything else below comes after it:
    build, which moved to `B-KERNEL-SHAPE-BUILDS` after the queue.
 2. Plan 23, tolerance by data type — per-op precision descriptors, an emulated
    CPU reference and per-data-type offsets. The owner's order (2026-12-06): it
-   lands before any work that measures against tolerance. S3c2 shipped; next,
-   S3d.
+   lands before any work that measures against tolerance. S1–S6 shipped and S7
+   is implemented & verified on RADV (`B-PLAN23-S7-FINDINGS`; other-device
+   shadow runs owed); next, S8.
 3. `B-ROPE-SCALING` YaRN — shipped for qwen2 / qwen3 / qwen3moe on the shared
    path DeepSeek's divisors now use; what is owed is its GPU verification and
    the Bonsai tolerance row's re-measure (see the entry's "Owed").
@@ -160,10 +167,9 @@ The highest-priority work, in this order; everything else below comes after it:
    its GPU verification and gemma3 4B against llama.cpp (see the entry's "Owed,
    from the gemma3 linear slice").
 5. `B-ROPE-SCALING` opt-in YaRN — shipped for the extended context Qwen2.5,
-   Qwen3 and SmolLM3 document, every KV type and path allowed and its accuracy
-   reported, not gated, by the tolerance harness until plan 23 S7 (owner,
-   2026-12-08, `B-YARN-REPORT-ONLY`); what is owed is the llama.cpp comparison
-   at depth and a CLI flag (see the entry's slice 1).
+   Qwen3 and SmolLM3 document, every KV type and path allowed and its float runs
+   gated against the emulated CPU reference since plan 23 S7; what is owed is
+   the llama.cpp comparison at depth and a CLI flag (see the entry's slice 1).
 6. `B108` — CPU decode attention at depth: `infr` decodes at 0.75x of llama.cpp
    at d4096 and 0.67x at d16384 on a Ryzen 5 7600, and the QK dots and the
    attend body are the open cost (owner, 2026-12-07: its own line, ahead of
@@ -845,21 +851,111 @@ projector-path and image-token settings, the README's server section for
 #110 was closed with thanks on 2026-12-06 (owner's go), crediting korewaChino
 and Noxyntious and pointing at plan 29; their work is credited where it is used.
 
-### B-YARN-REPORT-ONLY — YaRN's tolerance runs are report-only until plan 23 S7 (owner, 2026-12-08)
+### B-PLAN23-S7-FINDINGS — ranked shadow whole-model gate findings from RADV RX 7900 XTX & Raphael iGPU (2026-12-11)
 
-Under an opt-in YaRN (`INFR_ROPE_*`) the tolerance gate and the deep gate make
-only the Float and FloatNoCoopmat runs, print every figure (against the f32 and
-the emulated reference; the deep gate has the f32 reference only, its emulated
-run is not made), and do not fail on a bound, the greedy check's token
-comparison included; a harness fault (a run that errors, a non-finite logit, a
-greedy recording or chain failure) still fails (`gate::runs_under_rope`,
-`RopeRuns::gating`, `Verdict::bound_failures` and `harness_failures`,
-`forced::settle`); the Int8 and KvQ8 runs are skipped. Reason: the rows were
-calibrated without YaRN's attention gain, and a float run can sit a little above
-them without a defect (diagnosis in `docs/testing/gpu-tolerance.md`, "Under
-YaRN"). **To do once plan 23 S7 lands:** gate YaRN's float runs against the
-emulated reference, then remove the report-only mode (`RopeRuns::gating`,
-`forced::settle`'s report branch, the `report-only` log lines and this entry).
+Measured with `INFR_TOL_REFCACHE=on` under Mesa RADV `26.3.1-arch1.3` on
+`Vulkan0` (AMD Radeon RX 7900 XTX, RADV NAVI31) and `Vulkan1` (AMD Ryzen 9
+9950X3D iGPU, RADV RAPHAEL_MENDOCINO) across all 8 cached/synthetic gate models
+(`bonsai-1.7b-q1_0`, `exl3-qwen3-0.6b-3.0bpw`, `gemma3-1b`, `qwen3-0.6b`,
+`qwen3-1.7b`, `synthetic-f16`, `synthetic-f32`, `synthetic-moe`), using S7's
+`SHADOW_KL_MULTIPLE = 2.5` and `SHADOW_FLOORS`
+(`crates/infr-llama/src/tolerance/shadow.rs`). Every clean unmixed float run
+(`F32` and `F16-operand`) passed on both GPUs (including `qwen3-0.6b`
+`gpu-float-ub32` prompt 2 on `Vulkan0`, which still misses today's `TABLE` row
+under `B-TOL-QWEN3-UB32-XTX` at `8.7249e-5 > 8.5e-5` but passes S7 cleanly at
+`kl_max = 3.545e-5` vs `bound = 1.026e-4`). Unmixed `qwen3-1.7b` `Int8` (`gpu`,
+`gpu-ub32`) and `KV8` (`gpu-kv-q8-float`) and `bonsai-1.7b-q1_0` `F32` all
+passed on `Vulkan1`.
+
+Every observed shadow failure and `NotEmulated` gap, ranked by severity (feeds
+plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
+
+1. **P1 (numeric top-1 disagreement) — `gemma3-1b` full-`Int8` prefill on
+   `Vulkan1` (Raphael iGPU, `gpu` and `gpu-ub32`, prompt 2, 180 tokens):**
+   - Measured: `prefill [Int8]` `top1 = 68/69` over `1.50`-nat near-tie margin
+     with **1 disagreement at position 156 (`widest miss = 1.682 nats`)**,
+     identical on `gpu` and `gpu-ub32`. KL itself is comfortably within bound
+     (`kl_max = 7.6234e-1` vs `offset = 7.5282e-1` / `bound = 1.8821e0`,
+     `0.41x`; `kl_mean = 6.8779e-2` vs `offset = 7.4261e-2` /
+     `bound = 1.8565e-1`, `0.37x`).
+   - Root cause: `gemma-3-1b`'s large activation outliers make plain 32-block
+     int8 activation quantization (`native_gemm_mmq_*` / `dp4a`, which runs on
+     no-coopmat devices like Raphael) extremely sensitive to summation-order
+     code flips across layers. (`Vulkan0` did not hit this because its coopmat
+     prefill runs `F16-operand` on prompts 1–2.) Needs either outlier-aware int8
+     prefill (`experts_hi`-style) / float prefill policy (plan 22) or a tracked
+     S8 known-defect entry until fixed.
+
+2. **P2 (numeric `kl_max` miss) — `qwen3-0.6b` `gpu-kv-q8-float` prompt 0 decode
+   (`KV8`) on `Vulkan0` (RX 7900 XTX):**
+   - Measured: `decode [KV8]` `kl_max = 6.0174e-3` at position 33 vs shadow
+     bound `5.6855e-3` (`offset = 2.2742e-3`, `2.65×` offset, `+5.8%`;
+     `kl_mean = 5.3192e-4` vs `bound = 1.0000e-3`, `top1 = 27/27`, unmixed).
+     Prompts 1 and 2 on `Vulkan0`, all 3 prompts of `qwen3-1.7b`
+     `gpu-kv-q8-float` on `Vulkan0`, and all 3 prompts of both models on
+     `Vulkan1` pass (`Vulkan1` `qwen3-0.6b` p0 decode `kl_max = 1.7958e-3` vs
+     `offset = 2.0649e-3` / `bound = 5.1622e-3`, `0.35x`).
+   - Root cause: on `Vulkan0`, prefill computes in `F16-operand` (RDNA3 WMMA
+     coopmat, which carries unmodelled RTZ / negative×zero accumulate noise per
+     `B-COOPMAT-F16-RTZ-NO-ENTRY` / `B-XTX-COOPMAT-ACCUM-NOISE`) before
+     quantizing K/V into `q8_0`; 1-ulp prefill perturbations flip `q8_0` KV
+     codes that amplify at decode position 33. Tracked for S8 / RDNA3 WMMA
+     whole-model emulation evaluation.
+
+3. **P2 (emulation coverage gap, `NotEmulated`) — `exl3-qwen3-0.6b-3.0bpw` on
+   BOTH `Vulkan0` and `Vulkan1` (`gpu`, `gpu-ub32`, `gpu-float-static`, all 3
+   prompts):**
+   - Refusal:
+     `the table refuses the run: cpu backend: the emulated GPU run filed no Linear at Prefill op 2 of graph 0b78df01b4bd5d0e: the CPU built another graph than the GPU ran`
+     (plus on `Vulkan0` `gpu-ub32` p1, `1 conflicted op` before graph
+     execution).
+   - Root cause: Vulkan exposes `Capabilities::exl3 = Exl3Weights::Native`
+     (emitting `Op::Hadamard` + packed EXL3 trellis ops), whereas
+     `CpuBackend::reference_emulating` exposes `Exl3Weights::DenseF32` (dense
+     dequantized `Op::Linear`, no `Op::Hadamard`), so their graph op indices
+     diverge. Emulating EXL3 runs needs graph-shape parity (or an EXL3 emulation
+     mode) before S9 switches EXL3 off `TABLE`.
+
+4. **P3 (mixed prefill, new finding) — `bonsai-1.7b-q1_0` (`gpu`, `gpu-ub32`,
+   `gpu-float-static`, all 3 prompts) on `Vulkan0` (RX 7900 XTX):**
+   - Measured:
+     `prefill [F16-operand]: mixed Linear data types (F32 F16-operand; kernels: native_q1_0=F32, native_gemm_q1_0=F16-operand)`
+     (and `native_q1_0_res=F32` on `gpu-ub32` p1). Numeric KL is tiny
+     (`kl_max <= 3.791e-6` vs `bound = 1.000e-4`, `0.04x`). On `Vulkan1` (no
+     coopmat), all 3 configs are unmixed `F32` and PASS cleanly (`<= 1.280e-6`,
+     `0.03x`).
+   - Root cause: on coopmat devices, some `Q1_0` prefill projections dispatch
+     `native_gemm_q1_0` (`F16-operand`) while others fall back to `native_q1_0`
+     (`F32`). Feeds `B-PRECISION-MIXED` and S8.
+
+5. **P3 (known mixed shipped Int8 phases, `B-PRECISION-MIXED`) — `gemma3-1b`,
+   `qwen3-0.6b`, and `qwen3-1.7b` (`gpu` and `gpu-ub32`):**
+   - `gemma3-1b` (`Vulkan0` & `Vulkan1`): `decode [Int8]` mixes `F32`
+     (`native_q4k_rm2_reg`, `native_q5_0`, `native_q8_0`) + `Int8/b32`
+     (`native_mmv_mrow_*`) on all 3 prompts; `Vulkan0` also mixes `prefill` p0
+     (`F16-operand` `native_gemm_warp_*` + `Int8/b32`
+     `native_mmv_mrow_q5_0_m16`). Numeric KL passes (`<= 0.59x` on `Vulkan0`,
+     `<= 0.56x` on `Vulkan1`; note P1 above for `Vulkan1` p2 prefill top-1).
+   - `qwen3-0.6b` (`Vulkan0` & `Vulkan1`): `decode [Int8]` mixes `F32`
+     (`native_q4k_rm2_reg`, `native_q6k` on small projections under 2 Mi
+     elements) + `Int8/b32` (`native_mmv_mrow_*`) on all emulated prompts.
+     Numeric KL passes (`<= 0.66x` on `Vulkan0`, `<= 0.55x` on `Vulkan1`).
+   - `qwen3-1.7b` (`Vulkan0` only): `prefill [Int8]` p0 mixes `F16-operand`
+     (`native_gemm_warp_*`) + `Int8/b32` (`native_mmv_mrow_*_m16`); `decode` is
+     unmixed `Int8` and passes (`0.52x`). On `Vulkan1`, all 3 prompts of both
+     `gpu` and `gpu-ub32` are completely unmixed `Int8` and PASS!
+
+6. **P4 (known `ub32` tail-chunk conflicts, `NotEmulated`,
+   `B-EMULATION-S3B-GAPS` / `B-PRECISION-MIXED`):**
+   - Prompt 1 (34 tokens = 32-row chunk + 2-row tail chunk) hits conflicted ops
+     sharing `(graph, op_index)` on `Vulkan0` (`qwen3-0.6b` `gpu-ub32` &
+     `gpu-float-ub32` 169 ops; `qwen3-1.7b` `gpu-ub32` & `gpu-float-ub32` 169
+     ops; `synthetic-f16` `gpu-ub32` 13 ops; `exl3-qwen3-0.6b-3.0bpw` `gpu-ub32`
+     1 op) and on `Vulkan1` (`qwen3-0.6b` `gpu-ub32` 56 ops). Every
+     `gpu-float-ub32` run on `Vulkan1` is conflict-free and passes.
+
+**Still owed for S7:** shadow runs on Windows AMD (RX 7900 XTX & Raphael), RX
+9060 XT (Linux & Windows), Intel Xe1 (ANV), and NVIDIA MX550.
 
 ### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
 
@@ -1025,11 +1121,13 @@ recorded decision.
 
 **Slices, in queue order:**
 
-1. **Run-time opt-in YaRN: shipped (2026-12-08), verification owed.**
-   `rope.scaling = yarn` with `rope.scale` and `rope.yarn_orig_ctx`
-   (`docs/config.md`, `[rope]`) for qwen2, qwen3, qwen3moe and smollm3. Every KV
-   type and path is allowed (owner, 2026-12-08); the tolerance harness runs only
-   its float runs under it, report-only (`B-YARN-REPORT-ONLY`). Owed:
+1. **Run-time opt-in YaRN: shipped (2026-12-08), float runs gated since plan 23
+   S7 (2026-12-11), llama.cpp verification owed.** `rope.scaling = yarn` with
+   `rope.scale` and `rope.yarn_orig_ctx` (`docs/config.md`, `[rope]`) for qwen2,
+   qwen3, qwen3moe and smollm3. Every KV type and path is allowed (owner,
+   2026-12-08); the tolerance harness runs only its float runs under it, gated
+   against the emulated CPU reference (`GateMode::Emulated`, verified passing on
+   `Vulkan0` RX 7900 XTX). Owed:
    - the comparison with llama.cpp at an extended context on the CPU and on
      Vulkan (`cpu_act_quant`'s `llama_cpp_last_row_against_the_reference` takes
      the `INFR_ROPE_*` variables), for qwen3 and for smollm3, whose per-layer

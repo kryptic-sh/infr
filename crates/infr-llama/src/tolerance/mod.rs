@@ -19,6 +19,7 @@ pub mod greedy;
 pub mod metrics;
 pub mod offsets;
 pub mod oracle;
+pub mod shadow;
 pub mod table;
 
 pub use metrics::{score_row, RouteFlip, RouteScore, RowError, RowScore, RunScore, TokenScore};

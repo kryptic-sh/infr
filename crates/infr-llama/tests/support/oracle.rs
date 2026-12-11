@@ -442,10 +442,10 @@ fn the_gate_scores_the_emulated_reference_beside_the_f32_one() {
     let near = (0.05, 0.05);
     let plain = gate::try_score(r, &g, near.0, near.1).unwrap();
     let scored = |table: Emulation| match reference
-        .emulated_scored(r, &g, table, None, near)
+        .emulated_scored(r, r, &g, table, None, (near.1, near.0, near.0), 0.25)
         .expect("an emulated run")
     {
-        EmulatedOutcome::Scored(s) => s,
+        EmulatedOutcome::Scored { scored, .. } => scored,
         EmulatedOutcome::NotEmulated(why) => panic!("not emulated: {why}"),
     };
     let none = scored(Emulation::uniform(LinearEmu::F32, Round::None));
@@ -457,11 +457,11 @@ fn the_gate_scores_the_emulated_reference_beside_the_f32_one() {
     );
 
     let not_emulated = |g: &ForcedLogits| match reference
-        .emulated_outcome(r, g, None, near)
+        .emulated_outcome(r, r, g, None)
         .expect("an outcome")
     {
         EmulatedOutcome::NotEmulated(why) => why,
-        EmulatedOutcome::Scored(_) => panic!("emulated"),
+        EmulatedOutcome::Scored { .. } => panic!("emulated"),
     };
     assert!(g.precision.is_none());
     assert!(not_emulated(&g).contains("no precision"));
@@ -504,6 +504,7 @@ fn the_gate_scores_the_emulated_reference_beside_the_f32_one() {
             test: &case,
             on: ForcedOn::CpuReference,
             emulated,
+            gate_mode: gate::GateMode::TableWithShadow,
         };
         let mut logged = String::new();
         let e = gate::evaluate_with(&cmp, &runs, |_, _, _, _| {}, &mut |ev| {
@@ -549,33 +550,40 @@ fn a_run_with_a_report_is_logged_with_both_distances() {
     let f32_scored = gate::try_score(r, &g, near.0, near.1).unwrap();
     let before = f32_scored.clone();
     let mut logged = String::new();
-    let outcome = reference
+    let (outcome, shadow_verdict) = reference
         .emulate_and_log(
             "synthetic prompt 1",
             r,
+            r,
             &g,
             None,
-            near,
             &f32_scored,
             |_| Ok(rounding_table(Round::F16)),
             &mut |e| logged.push_str(&e.to_string()),
         )
         .expect("an outcome");
-    let EmulatedOutcome::Scored(emulated) = outcome else {
+    let EmulatedOutcome::Scored {
+        scored: emulated, ..
+    } = outcome
+    else {
         panic!("not emulated")
     };
     assert_ne!(
         emulated.decode.logit_dev.worst.value, f32_scored.decode.logit_dev.worst.value,
         "the table moved nothing"
     );
-    for want in ["decode", "KL", "logit dev", "f32", "emulated", "no bound"] {
+    assert!(
+        !shadow_verdict.is_not_emulated(),
+        "a scored run must produce a shadow verdict: {shadow_verdict:?}"
+    );
+    for want in ["decode", "KL", "logit dev", "f32", "emulated", "shadow:"] {
         assert!(logged.contains(want), "{want}: {logged}");
     }
     assert_eq!(f32_scored.decode, before.decode);
 
     // A table the run's graphs do not fit is the emulation's refusal, not a failure of the run.
     let refused = reference
-        .emulated_outcome(r, &g, None, near)
+        .emulated_outcome(r, r, &g, None)
         .expect("a refusal is an outcome");
     assert!(
         matches!(&refused, EmulatedOutcome::NotEmulated(why) if why.contains("filed no")),
@@ -591,14 +599,14 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
     let root = Root::new("emulated-verify");
     let case = synthetic();
     let (cache, _) = open(&root, FP, Mode::On);
-    let near = (0.05, 0.05);
+    let near = (0.05, 0.05, 0.05);
     let table = || rounding_table(Round::F16);
     let reference = Reference::cached(&case, &cache).unwrap();
     let r = &reference.runs[1];
     let g = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
     let greedy: Vec<_> = cache.entries();
     reference
-        .emulated_scored(r, &g, table(), None, near)
+        .emulated_scored(r, r, &g, table(), None, near, 0.25)
         .expect("the entry is stored");
     let stored: Vec<_> = cache
         .entries()
@@ -608,7 +616,7 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
     assert_eq!(stored.len(), 1, "{stored:?}");
     tamper(&stored[0]);
     // On, the first served emulated entry is recomputed and compared: the canary fails too.
-    let canary = reference.emulated_scored(r, &g, table(), None, near);
+    let canary = reference.emulated_scored(r, r, &g, table(), None, near, 0.25);
     assert!(
         format!("{:#}", canary.expect_err("a tampered entry was served")).contains("canary"),
         "the canary"
@@ -616,7 +624,15 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
     let (verify, _) = open(&root, FP, Mode::Verify);
     let reference = Reference::cached(&case, &verify).unwrap();
     let e = reference
-        .emulated_scored(&reference.runs[1], &g, table(), None, near)
+        .emulated_scored(
+            &reference.runs[1],
+            &reference.runs[1],
+            &g,
+            table(),
+            None,
+            near,
+            0.25,
+        )
         .expect_err("verify let a tampered emulated entry through");
     assert!(format!("{e:#}").contains("verify"), "{e:#}");
 }

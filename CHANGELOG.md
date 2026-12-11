@@ -6,8 +6,49 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **Removed `infr_llama::tolerance::gate::RopeRuns::gating` and report-only YaRN
+  gating (plan 23 S7, retiring `B-YARN-REPORT-ONLY`).** Under an opt-in YaRN
+  override (`INFR_ROPE_*`), float runs (`Float` and `FloatNoCoopmat`) are now
+  gated against their emulated CPU reference (`GateMode::Emulated`) instead of
+  running report-only. `gate::Comparison` gains `pub gate_mode: GateMode`,
+  `gate::RunOutcome` gains `pub shadow: Option<ShadowRunOutcome>`, and
+  `gate::EmulatedOutcome::Scored` changes from a tuple variant to a struct
+  variant
+  `{ scored: Box<Scored>, offset: Box<Scored>, routing: Option<RouteScore> }`.
+  `Reference` emulation signatures changed to compute the emulated offset and
+  per-phase shadow evaluation: `Reference::emulated_outcome` and
+  `Reference::emulated_outcome_with` add `reference_run: &ForcedLogits` and
+  remove `near: (f64, f64)`; `Reference::emulate_and_log` adds
+  `reference_run: &ForcedLogits`, removes `near: (f64, f64)`, and returns
+  `Result<(EmulatedOutcome, ShadowVerdict)>` instead of
+  `Result<EmulatedOutcome>`; and `Reference::emulated_scored` adds
+  `reference_run: &ForcedLogits`, changes `near` from `(f64, f64)` to
+  `(f64, f64, f64)`, and adds `route_share: f64`.
+
 ### Added
 
+- **Shadow whole-model GPU tolerance gate (plan 23 S7):**
+  - `infr_llama::tolerance::shadow` (`ShadowClass`, `ShadowFloor`, `floor`,
+    `SHADOW_FLOORS`, `SHADOW_KL_MULTIPLE`, `ShadowBound`, `ShadowPhaseResult`,
+    `ShadowVerdict`, `ShadowPhaseTotals`, `ShadowRouteTotals`,
+    `ShadowRunOutcome`, `ShadowRunStatus`, `evaluate_prompt`), judging every
+    emulated GPU run against its emulated CPU reference by the data type derived
+    solely from its `PrecisionReport` (`kl_max` and `kl_mean` bounded by
+    `(offset * SHADOW_KL_MULTIPLE).max(floor)`, fixed per-class near-tie `top1`
+    agreement with `MIN_TOP1_SCORED` anti-vacuity, uniform-share MoE
+    `route_flips`, and unmixed `PhaseMath::mixed()` honoring S5i's declared
+    f32-router exemption).
+  - `infr_llama::tolerance::gate::GateMode` (`TableWithShadow` logs shadow
+    verdicts beside `TABLE` rows without altering the `TABLE` verdict;
+    `Emulated` gates directly on the S7 shadow check, used automatically by
+    `check_cached` when `rope.scaling != RopeScaling::File`) and
+    `infr_llama::tolerance::gate::try_score_phases`.
+  - `gpu_seam_tolerance_qwen3_1_7b` in
+    `crates/infr-llama/tests/gpu_tolerance.rs` plus CI unit tests covering
+    shadow bounds, anti-vacuity, mixing, `NotEmulated`, Metal `precision: None`,
+    and gated opt-in YaRN runs.
 - **Data-type offset report and per-data-type budgets (plan 23 S6):**
   - `infr_cpu::emulation::DataTypeProfile` (`f32`, `f16-operand`,
     `bf16-operand`, `int8`, `kv8`) and `Emulation::for_profile`, reusing

@@ -9,7 +9,9 @@
 //! not exercised come back in an [`Evaluation`].
 
 use super::greedy::{greedy, GreedyOutcome};
+use super::offsets::OffsetPhase;
 use super::oracle::{Emulated, Oracle, Query, RefCache};
+use super::shadow::{self, ShadowClass, ShadowRunOutcome, ShadowVerdict};
 use super::table::{lookup_in, DEEP_TABLE};
 use super::{
     lookup, Check, Entry, PathClass, RouteScore, RunScore, FIRST_ROWS, MIN_TOP1_SCORED, TABLE,
@@ -296,6 +298,19 @@ pub fn try_score(
     near_steady: f64,
     near_first: f64,
 ) -> Result<Scored, String> {
+    try_score_phases(reference, test, near_first, near_steady, near_steady)
+}
+
+/// [`try_score`] with independent near-tie thresholds for `first`, `prefill`, and `decode`:
+/// needed by the shadow gate (plan 23 S7), where a run's prefill and decode phases may compute in
+/// different data types with different near-tie exemptions.
+pub fn try_score_phases(
+    reference: &ForcedLogits,
+    test: &ForcedLogits,
+    near_first: f64,
+    near_prefill: f64,
+    near_decode: f64,
+) -> Result<Scored, String> {
     let v = reference.vocab;
     let decode = |run: &ForcedLogits| run.positions.get(run.prefill_rows..).map(<[usize]>::to_vec);
     if decode(test).is_none() || decode(test) != decode(reference) {
@@ -307,8 +322,8 @@ pub fn try_score(
     }
     let mut s = Scored {
         first: RunScore::new(near_first),
-        prefill: RunScore::new(near_steady),
-        decode: RunScore::new(near_steady),
+        prefill: RunScore::new(near_prefill),
+        decode: RunScore::new(near_decode),
     };
     for (r, &pos) in test.positions.iter().enumerate() {
         let k = reference
@@ -613,28 +628,23 @@ pub fn runs_for(table: &str) -> Option<Vec<(&'static str, PathClass)>> {
 /// attention gain amplifies the error of the quantized paths (int8 activations in
 /// [`PathClass::Int8`], the q8 KV cache in [`PathClass::KvQ8`]) past rows calibrated without it,
 /// so running those would score a calibration mismatch, not a defect. A class added later is left
-/// out until someone decides it belongs here. The classes that do run are reported, not gated
-/// ([`RopeRuns::gating`]).
+/// out until someone decides it belongs here. The classes that do run are gated against the
+/// emulated CPU reference via plan 23 S7's data-type bounds ([`GateMode::Emulated`]).
 const KEPT_UNDER_YARN: [PathClass; 2] = [Float, FloatNoCoopmat];
 
-/// Which of a model's runs the gate makes under a rope, and whether they are held to the rows.
+/// Which of a model's runs the gate makes under a rope.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RopeRuns<'a> {
     /// The runs to make.
     pub runs: Vec<(&'a str, PathClass)>,
     /// The names of the runs left out, each to be reported as skipped.
     pub skipped: Vec<&'a str>,
-    /// Whether a bound a run crosses ([`Verdict::bound_failures`]) fails the check. `false` under
-    /// an opt-in YaRN: the rows were calibrated without its gain, so the figures are printed and
-    /// no bound fails, until plan 23 S7 gates the GPU against the emulated reference
-    /// (`docs/testing/gpu-tolerance.md`, "Under YaRN"). A harness fault ([`Verdict::harness_failures`])
-    /// fails either way.
-    pub gating: bool,
 }
 
 /// The runs of `runs` the gate makes under `rope`. With the file's own rope every run stays and
-/// is held to its rows. Under an opt-in YaRN only the classes of `KEPT_UNDER_YARN` stay, the
-/// rest are named in [`RopeRuns::skipped`], and the ones that stay are report-only.
+/// is held to its rows (with S7 running in shadow beside them). Under an opt-in YaRN only the
+/// classes of `KEPT_UNDER_YARN` stay, the rest are named in [`RopeRuns::skipped`], and the ones
+/// that stay are gated against the emulated CPU reference ([`GateMode::Emulated`]).
 pub fn runs_under_rope<'a>(
     runs: &[(&'a str, PathClass)],
     rope: &infr_core::config::RopeCfg,
@@ -643,14 +653,12 @@ pub fn runs_under_rope<'a>(
         return RopeRuns {
             runs: runs.to_vec(),
             skipped: Vec::new(),
-            gating: true,
         };
     }
     let (kept, left): (Vec<_>, Vec<_>) = runs.iter().partition(|r| KEPT_UNDER_YARN.contains(&r.1));
     RopeRuns {
         runs: kept,
         skipped: left.into_iter().map(|r| r.0).collect(),
-        gating: false,
     }
 }
 
@@ -846,19 +854,20 @@ impl<'a> Reference<'a> {
 
     /// The emulated reference of the GPU run `g`, which was forced along `r`, scored against
     /// `g`: how far the GPU is from a CPU run that rounds as `g`'s precision report says its
-    /// kernels did. Report only: it holds `g` to no bound. A run the emulation cannot reproduce
-    /// (no report, a report [`Emulation::from_report`] refuses, a deep case, an op the table
-    /// refuses when the CPU reaches it) is [`EmulatedOutcome::NotEmulated`], with the reason,
-    /// and keeps the f32 reference alone. Any other failure is an error: a cache that fails or
-    /// disagrees with a recomputation, a defect in the emulated run, a run that cannot be scored.
+    /// kernels did, alongside `reference_run` vs the emulated reference (the emulated offset) and
+    /// any MoE routing comparison. A run the emulation cannot reproduce (no report, a report
+    /// [`Emulation::from_report`] refuses, a deep case, an op the table refuses when the CPU
+    /// reaches it) is [`EmulatedOutcome::NotEmulated`], with the reason. Any other failure is an
+    /// error: a cache that fails or disagrees with a recomputation, a defect in the emulated run,
+    /// a run that cannot be scored.
     pub fn emulated_outcome(
         &self,
         r: &ForcedLogits,
+        reference_run: &ForcedLogits,
         g: &ForcedLogits,
         kv: Option<(&str, &str)>,
-        near: (f64, f64),
     ) -> Result<EmulatedOutcome> {
-        self.emulated_outcome_with(r, g, kv, near, Emulation::from_report)
+        self.emulated_outcome_with(r, reference_run, g, kv, Emulation::from_report)
     }
 
     /// [`emulated_outcome`](Self::emulated_outcome) with the table made from `g`'s report by
@@ -867,9 +876,9 @@ impl<'a> Reference<'a> {
     pub fn emulated_outcome_with(
         &self,
         r: &ForcedLogits,
+        reference_run: &ForcedLogits,
         g: &ForcedLogits,
         kv: Option<(&str, &str)>,
-        near: (f64, f64),
         table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
     ) -> Result<EmulatedOutcome> {
         if self.case.tail.is_some() {
@@ -886,44 +895,70 @@ impl<'a> Reference<'a> {
                     .into(),
             ));
         };
+        let near = (
+            ShadowClass::near_tie_for_phase(report, OffsetPhase::First),
+            ShadowClass::near_tie_for_phase(report, OffsetPhase::Prefill),
+            ShadowClass::near_tie_for_phase(report, OffsetPhase::Decode),
+        );
+        let route_share = ShadowClass::route_near_tie_share(report);
         match table(report) {
-            Ok(e) => self.emulated_scored(r, g, e, kv, near),
+            Ok(e) => self.emulated_scored(r, reference_run, g, e, kv, near, route_share),
             Err(refusal) => Ok(EmulatedOutcome::NotEmulated(format!(
                 "the report is refused: {refusal}"
             ))),
         }
     }
 
-    /// [`emulated_outcome_with`](Self::emulated_outcome_with), its outcome logged under `label`
-    /// beside `f32_scored`, the f32 reference's score of the same run: what [`evaluate_with`]
-    /// does for each run under [`Comparison::emulated`].
+    /// [`emulated_outcome_with`](Self::emulated_outcome_with), its outcome and plan 23 S7 shadow
+    /// gate verdict logged under `label` beside `f32_scored`, the f32 reference's score of the
+    /// same run: what [`evaluate_with`] does for each run under [`Comparison::emulated`] or
+    /// [`GateMode::Emulated`].
     #[allow(clippy::too_many_arguments)]
     pub fn emulate_and_log(
         &self,
         label: &str,
         r: &ForcedLogits,
+        reference_run: &ForcedLogits,
         g: &ForcedLogits,
         kv: Option<(&str, &str)>,
-        near: (f64, f64),
         f32_scored: &Scored,
         table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
         log: Log,
-    ) -> Result<EmulatedOutcome> {
-        let outcome = self.emulated_outcome_with(r, g, kv, near, table)?;
+    ) -> Result<(EmulatedOutcome, ShadowVerdict)> {
+        let outcome = self.emulated_outcome_with(r, reference_run, g, kv, table)?;
+        let shadow_verdict = match (&outcome, &g.precision) {
+            (
+                EmulatedOutcome::Scored {
+                    scored,
+                    offset,
+                    routing,
+                },
+                Some(report),
+            ) => shadow::evaluate_prompt(report, scored, offset, routing.clone()),
+            (EmulatedOutcome::NotEmulated(why), _) => ShadowVerdict::NotEmulated(why.clone()),
+            (EmulatedOutcome::Scored { .. }, None) => {
+                ShadowVerdict::NotEmulated("the run reported no precision".into())
+            }
+        };
         log(Event::Values(&emulated_lines(label, f32_scored, &outcome)));
-        Ok(outcome)
+        log(Event::Values(&shadow_verdict.format_lines(label)));
+        Ok((outcome, shadow_verdict))
     }
 
     /// [`emulated_outcome`](Self::emulated_outcome) for the table `emulation`, run at `g`'s graph
-    /// shape through the oracle (so through the cache, keyed by the table). `near` is the steady
-    /// and the first rows' near-tie margins.
+    /// shape through the oracle (so through the cache, keyed by the table). `near` is
+    /// `(near_first, near_prefill, near_decode)` and `route_share` is the MoE routing near-tie
+    /// multiple of `1 / n_experts`.
+    #[allow(clippy::too_many_arguments)]
     pub fn emulated_scored(
         &self,
         r: &ForcedLogits,
+        reference_run: &ForcedLogits,
         g: &ForcedLogits,
         emulation: Emulation,
         kv: Option<(&str, &str)>,
-        (near_steady, near_first): (f64, f64),
+        (near_first, near_prefill, near_decode): (f64, f64, f64),
+        route_share: f64,
     ) -> Result<EmulatedOutcome> {
         let steps = r.positions.len() - r.prefill_rows;
         let head = self.case.head(&r.seq[..r.seq.len() - steps]);
@@ -936,9 +971,30 @@ impl<'a> Reference<'a> {
             Ok(run) => run,
             Err(e) => return classify_emulated_error(e),
         };
-        let scored = try_score(&run, g, near_steady, near_first)
+        let scored = try_score_phases(&run, g, near_first, near_prefill, near_decode)
             .map_err(|e| anyhow!("the emulated run cannot be scored: {e}"))?;
-        Ok(EmulatedOutcome::Scored(Box::new(scored)))
+        let offset = try_score_phases(reference_run, &run, near_first, near_prefill, near_decode)
+            .map_err(|e| anyhow!("the emulated reference offset cannot be scored: {e}"))?;
+        let routing = match (&run.routing, &g.routing) {
+            (Some(emu_r), Some(_)) => {
+                anyhow::ensure!(emu_r.n_expert > 0, "emulated routing reported 0 experts");
+                let near_route = route_share / emu_r.n_expert as f64;
+                score_routing(&run, g, near_route)
+                    .map_err(|e| anyhow!("the emulated routing cannot be scored: {e}"))?
+            }
+            (None, None) => None,
+            (Some(_), None) => {
+                anyhow::bail!("the emulated run reported routing but the GPU run did not")
+            }
+            (None, Some(_)) => {
+                anyhow::bail!("the GPU run reported routing but the emulated run did not")
+            }
+        };
+        Ok(EmulatedOutcome::Scored {
+            scored: Box::new(scored),
+            offset: Box::new(offset),
+            routing,
+        })
     }
 
     /// Hold the reference's prefill rows to what the case says of its model, adding to
@@ -986,10 +1042,31 @@ impl<'a> Reference<'a> {
 /// What the emulated reference of one GPU run came to ([`Reference::emulated_outcome`]).
 #[derive(Clone, Debug)]
 pub enum EmulatedOutcome {
-    /// The GPU run scored against the emulated reference, at the row's near-tie margins.
-    Scored(Box<Scored>),
+    /// The GPU run scored against the emulated reference (at the shadow data-type near-tie
+    /// margins), beside the emulated reference's own offset from the f32 reference and any MoE
+    /// routing comparison.
+    Scored {
+        scored: Box<Scored>,
+        offset: Box<Scored>,
+        routing: Option<RouteScore>,
+    },
     /// No emulated reference was made, and why: only the f32 reference's rows were taken.
     NotEmulated(String),
+}
+
+/// Which gate holds the forced runs' verdict in [`evaluate_with`] and [`check_cached`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GateMode {
+    /// Hold each run to its `TABLE` / `DEEP_TABLE` row; when [`Comparison::emulated`] is set,
+    /// evaluate and log plan 23 S7's shadow whole-model gate beside the rows without failing the
+    /// evaluation on shadow failures (switch-over is plan 23 S9).
+    #[default]
+    TableWithShadow,
+    /// Gate each run against its emulated CPU reference using plan 23 S7's data-type bounds
+    /// (used under opt-in YaRN, whose attention gain is not in `TABLE`). Non-YaRN `TABLE` row
+    /// bounds do not fail the verdict; S7 shadow failures, mixed phases, vacuous emulated checks,
+    /// and missing emulation when a precision report is present do.
+    Emulated,
 }
 
 /// What one run of an evaluation measured.
@@ -1016,9 +1093,12 @@ pub struct RunOutcome {
     /// What the run's dispatches computed in, per phase, merged over every prompt
     /// (`docs/testing/gpu-tolerance.md`, "The precision report"); `None` for a run on the CPU.
     pub precision: Option<PrecisionReport>,
-    /// With [`Comparison::emulated`], each scored prompt's index and what the emulated reference
-    /// came to beside the f32 reference's rows. A report only: no limit is held to it.
+    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`]), each scored prompt's index and
+    /// what the emulated reference came to beside the f32 reference's rows.
     pub emulated: Vec<(usize, EmulatedOutcome)>,
+    /// With [`Comparison::emulated`] (or [`GateMode::Emulated`]), the plan 23 S7 shadow
+    /// whole-model gate outcome across the run's prompts.
+    pub shadow: Option<ShadowRunOutcome>,
 }
 
 impl RunOutcome {
@@ -1113,9 +1193,12 @@ pub struct Comparison<'a> {
     pub reference: &'a Reference<'a>,
     pub test: &'a Case,
     pub on: ForcedOn,
-    /// Score each run against the CPU reference emulating the run's own precision report as
-    /// well ([`RunOutcome::emulated`]), logged beside the rows and held to no bound.
+    /// Score each run against the CPU reference emulating the run's own precision report and
+    /// evaluate plan 23 S7's shadow gate ([`RunOutcome::emulated`], [`RunOutcome::shadow`]).
+    /// Forced on whenever `gate_mode` is [`GateMode::Emulated`].
     pub emulated: bool,
+    /// Whether `TABLE` / `DEEP_TABLE` rows or S7's emulated gate decides the verdict.
+    pub gate_mode: GateMode,
 }
 
 /// Score each run of `cmp.test` (driven on `cmp.on`) against the CPU reference's runs, along
@@ -1139,7 +1222,22 @@ pub struct Comparison<'a> {
 pub fn evaluate_with(
     cmp: &Comparison,
     runs: &[(&str, PathClass)],
+    seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
+    log: Log,
+) -> Result<Evaluation> {
+    evaluate_with_emulation(cmp, runs, seen, |_, _, _| {}, Emulation::from_report, log)
+}
+
+/// [`evaluate_with`] with hooks to adjust each forced run (e.g., attaching a synthetic
+/// [`PrecisionReport`] in CPU-only tests) and supply a custom `table` builder in place of
+/// [`Emulation::from_report`].
+#[doc(hidden)]
+pub fn evaluate_with_emulation(
+    cmp: &Comparison,
+    runs: &[(&str, PathClass)],
     mut seen: impl FnMut(usize, &str, &ForcedLogits, Option<&Scored>),
+    mut adjust_run: impl FnMut(usize, &str, &mut ForcedLogits),
+    mut table_builder: impl FnMut(&PrecisionReport) -> Result<Emulation, Refusal>,
     log: Log,
 ) -> Result<Evaluation> {
     let Comparison {
@@ -1149,13 +1247,19 @@ pub fn evaluate_with(
         test,
         on,
         emulated,
+        gate_mode,
     } = *cmp;
+    let run_emulated = emulated || gate_mode == GateMode::Emulated;
     let mut failures = Vec::new();
     let mut bound_failures = Vec::new();
     let mut not_exercised = Vec::new();
     let mut outcomes = Vec::with_capacity(runs.len());
     // Per run: an Int8-class run that went without the packed int8 dot on some prompt.
     let mut int8_off = vec![false; runs.len()];
+    // Per run: shadow verdicts per prompt and whether any prompt reported precision.
+    let mut shadow_prompts: Vec<Vec<(usize, ShadowVerdict)>> = vec![Vec::new(); runs.len()];
+    let mut saw_precision = vec![false; runs.len()];
+    let mut last_not_emulated: Vec<Option<String>> = vec![None; runs.len()];
     for &(name, class) in runs {
         outcomes.push(RunOutcome {
             name: name.to_string(),
@@ -1168,6 +1272,7 @@ pub fn evaluate_with(
             routing: None,
             precision: None,
             emulated: Vec::new(),
+            shadow: None,
         });
     }
     for (pi, (ids, r)) in reference
@@ -1186,12 +1291,14 @@ pub fn evaluate_with(
                 None => r.clone(),
                 Some(kv) => reference.along_kv(r, kv)?,
             };
-            let g = forced_with(&test.model, on, edit, reference.case.head(ids), r)?;
+            let mut g = forced_with(&test.model, on, edit, reference.case.head(ids), r)?;
+            adjust_run(pi, name, &mut g);
             if let Some(line) = tail_without_boundary(name, pi, &g) {
                 not_exercised.push(line);
             }
             int8_off[ri] |= on == ForcedOn::Vulkan && class == Int8 && !g.i8_dot;
             if let Some(om) = &g.precision {
+                saw_precision[ri] = true;
                 log(Event::Values(&format!(
                     "{key} {name} ({class:?}) prompt {pi} ({} tokens), precision:\n{om}",
                     ids.len()
@@ -1213,10 +1320,12 @@ pub fn evaluate_with(
                         ids.len(),
                         rs.report()
                     )));
-                    for v in rs.violations() {
-                        let f = format!("{name} prompt {pi} routing: {v}");
-                        bound_failures.push(f.clone());
-                        failures.push(f);
+                    if gate_mode == GateMode::TableWithShadow {
+                        for v in rs.violations() {
+                            let f = format!("{name} prompt {pi} routing: {v}");
+                            bound_failures.push(f.clone());
+                            failures.push(f);
+                        }
                     }
                     match &mut outcomes[ri].routing {
                         Some(m) => m.merge(&rs),
@@ -1255,34 +1364,61 @@ pub fn evaluate_with(
                     ids.len(),
                     ps.report()
                 )));
-                let tol = if phase == "first" {
-                    &entry.first
-                } else {
-                    &entry.steady
-                };
-                for v in tol.violations(ps) {
-                    let f = format!("{name} prompt {pi} {phase}: {v}");
-                    bound_failures.push(f.clone());
-                    failures.push(f);
+                if gate_mode == GateMode::TableWithShadow {
+                    let tol = if phase == "first" {
+                        &entry.first
+                    } else {
+                        &entry.steady
+                    };
+                    for v in tol.violations(ps) {
+                        let f = format!("{name} prompt {pi} {phase}: {v}");
+                        bound_failures.push(f.clone());
+                        failures.push(f);
+                    }
                 }
             }
-            if emulated {
-                let near = (entry.steady.near_tie, entry.first.near_tie);
+            if run_emulated {
                 let label = format!(
                     "{key} {name} ({class:?}) prompt {pi} ({} tokens)",
                     ids.len()
                 );
-                let outcome = reference.emulate_and_log(
+                let (outcome, shadow_verdict) = reference.emulate_and_log(
                     &label,
                     r,
+                    &reference_run,
                     &g,
                     reference_kv,
-                    near,
                     &s,
-                    Emulation::from_report,
+                    &mut table_builder,
                     &mut *log,
                 )?;
+                if gate_mode == GateMode::Emulated {
+                    if let EmulatedOutcome::NotEmulated(why) = &outcome {
+                        last_not_emulated[ri] = Some(why.clone());
+                        if let Some(report) = &g.precision {
+                            if report.inconsistent().next().is_some()
+                                || report.untagged().next().is_some()
+                            {
+                                failures.push(format!(
+                                    "{name} prompt {pi}: emulation refused on broken precision \
+                                     report ({why})"
+                                ));
+                            } else {
+                                not_exercised.push(format!(
+                                    "{name} prompt {pi}: not emulated under emulated gating \
+                                     ({why})"
+                                ));
+                            }
+                        } else {
+                            not_exercised.push(format!(
+                                "{name} prompt {pi}: backend reported no precision, so emulated \
+                                 gating was not exercised"
+                            ));
+                        }
+                    }
+                }
                 outcomes[ri].emulated.push((pi, outcome));
+                shadow_prompts[ri].push((pi, shadow_verdict));
             }
             let o = &mut outcomes[ri];
             for (slot, ps) in [(&mut o.prefill, &s.prefill), (&mut o.decode, &s.decode)] {
@@ -1294,25 +1430,58 @@ pub fn evaluate_with(
             o.prompts.push(Some(s));
         }
     }
-    for o in &outcomes {
-        if let Some(rs) = o.routing.as_ref().filter(|rs| rs.scored < MIN_TOP1_SCORED) {
-            failures.push(format!(
-                "{} routing: only {} of {} selections clear the {:.3e} near tie (at least \
-                 {MIN_TOP1_SCORED} needed, or the routing check is vacuous)",
-                o.name, rs.scored, rs.calls, rs.near_tie
-            ));
+    if run_emulated {
+        for (ri, o) in outcomes.iter_mut().enumerate() {
+            let shadow = ShadowRunOutcome::finalize(
+                &o.name,
+                std::mem::take(&mut shadow_prompts[ri]),
+                reference.case.batched_prefill,
+            );
+            if gate_mode == GateMode::Emulated {
+                if shadow.emulated_prompts == 0 {
+                    if saw_precision[ri] && reference.case.tail.is_none() {
+                        let why = last_not_emulated[ri]
+                            .as_deref()
+                            .unwrap_or("no emulated score produced");
+                        failures.push(format!(
+                            "{}: no prompt could be emulated under emulated gating ({why})",
+                            o.name
+                        ));
+                    }
+                } else {
+                    for f in &shadow.bound_failures {
+                        bound_failures.push(f.clone());
+                        failures.push(f.clone());
+                    }
+                    for f in &shadow.vacuity_failures {
+                        failures.push(f.clone());
+                    }
+                }
+            }
+            o.shadow = Some(shadow);
         }
     }
-    for o in &outcomes {
-        for (phase, ps) in [("prefill", &o.prefill), ("decode", &o.decode)] {
-            // No score: every prompt's row of this run failed to score, each a failure above.
-            let Some(ps) = ps else { continue };
-            if ps.top1_scored < MIN_TOP1_SCORED {
+    if gate_mode == GateMode::TableWithShadow {
+        for o in &outcomes {
+            if let Some(rs) = o.routing.as_ref().filter(|rs| rs.scored < MIN_TOP1_SCORED) {
                 failures.push(format!(
-                    "{} {phase}: only {} of {} positions clear the {}-nat near-tie margin \
-                     (at least {MIN_TOP1_SCORED} needed, or the top-1 check is vacuous)",
-                    o.name, ps.top1_scored, ps.positions, ps.near_tie
+                    "{} routing: only {} of {} selections clear the {:.3e} near tie (at least \
+                     {MIN_TOP1_SCORED} needed, or the routing check is vacuous)",
+                    o.name, rs.scored, rs.calls, rs.near_tie
                 ));
+            }
+        }
+        for o in &outcomes {
+            for (phase, ps) in [("prefill", &o.prefill), ("decode", &o.decode)] {
+                // No score: every prompt's row of this run failed to score, each a failure above.
+                let Some(ps) = ps else { continue };
+                if ps.top1_scored < MIN_TOP1_SCORED {
+                    failures.push(format!(
+                        "{} {phase}: only {} of {} positions clear the {}-nat near-tie margin \
+                         (at least {MIN_TOP1_SCORED} needed, or the top-1 check is vacuous)",
+                        o.name, ps.top1_scored, ps.positions, ps.near_tie
+                    ));
+                }
             }
         }
     }
@@ -1351,7 +1520,7 @@ fn classify_emulated_error(e: anyhow::Error) -> Result<EmulatedOutcome> {
 /// divergence and of the logit deviation, both references' side by side.
 fn emulated_lines(label: &str, f32_scored: &Scored, outcome: &EmulatedOutcome) -> String {
     let scored = match outcome {
-        EmulatedOutcome::Scored(s) => s,
+        EmulatedOutcome::Scored { scored, .. } => scored,
         EmulatedOutcome::NotEmulated(why) => {
             return format!(
                 "{label}: no emulated reference, the f32 reference's rows above stand alone: \
@@ -1365,8 +1534,7 @@ fn emulated_lines(label: &str, f32_scored: &Scored, outcome: &EmulatedOutcome) -
             continue;
         }
         out.push_str(&format!(
-            "{label}, {phase}: distance from the GPU, f32 reference against emulated reference \
-             (report only, held to no bound):\n"
+            "{label}, {phase}: distance from the GPU, f32 reference against emulated reference:\n"
         ));
         for (name, f, e) in [
             ("KL", &f32_ps.kl, &emu_ps.kl),
@@ -1424,9 +1592,9 @@ impl Verdict {
     }
 
     /// The part of [`Verdict::failures`] that is a comparison with a bound: a metric of a run
-    /// past its row's limit, an expert selection off the reference's, a greedy token off the
-    /// reference's. These are the only failures a run whose rows do not apply (an opt-in YaRN,
-    /// [`RopeRuns::gating`]) may print instead of fail.
+    /// past its row's limit (or past plan 23 S7's emulated shadow bound under [`GateMode::Emulated`]),
+    /// a mixed phase under emulated gating, an expert selection off the reference's, or a greedy
+    /// token off the reference's.
     pub fn bound_failures(&self) -> Vec<String> {
         let mut f = self.forced.bound_failures.clone();
         f.extend(self.greedy.bound_failures.iter().cloned());
@@ -1502,6 +1670,12 @@ pub fn check_cached(
 ) -> Result<Verdict> {
     let t0 = std::time::Instant::now();
     let reference = Reference::with_cache(reference, cache)?;
+    let gate_mode =
+        if test.model.engine_config().rope.scaling == infr_core::config::RopeScaling::File {
+            GateMode::TableWithShadow
+        } else {
+            GateMode::Emulated
+        };
     let cmp = Comparison {
         key,
         table,
@@ -1509,6 +1683,7 @@ pub fn check_cached(
         test,
         on: ForcedOn::Vulkan,
         emulated: true,
+        gate_mode,
     };
     let mut forced = evaluate_with(&cmp, runs, |_, _, _, _| {}, &mut *log)?;
     let Evaluation {
@@ -1610,11 +1785,11 @@ mod tests {
         assert_eq!(runs_for("not-in-the-table.gguf"), None);
     }
 
-    /// Under an opt-in YaRN the float runs are made but not gated and the others are named as
-    /// skipped; with the file's own rope every run is made and gated, for every model's list,
-    /// short prompts and deep.
+    /// Under an opt-in YaRN the float runs are kept (and gated via [`GateMode::Emulated`]) and
+    /// the quantized runs are named as skipped; with the file's own rope every run is kept, for
+    /// every model's list, short prompts and deep.
     #[test]
-    fn under_yarn_the_float_runs_are_reported_and_the_rest_skipped() {
+    fn under_yarn_the_float_runs_are_kept_and_the_rest_skipped() {
         use infr_core::config::{RopeCfg, RopeScaling};
         let yarn = RopeCfg {
             scaling: RopeScaling::Yarn,
@@ -1633,13 +1808,10 @@ mod tests {
             let plain = runs_under_rope(&runs, &RopeCfg::default());
             assert_eq!(plain.runs, runs, "{model}: the file's rope keeps every run");
             assert!(plain.skipped.is_empty());
-            assert!(plain.gating, "{model}: the file's rope gates its runs");
             let RopeRuns {
                 runs: kept,
                 skipped: left,
-                gating,
             } = runs_under_rope(&runs, &yarn);
-            assert!(!gating, "{model}: YaRN runs are report-only");
             assert!(!kept.is_empty(), "{model}: YaRN leaves no run: {runs:?}");
             assert!(
                 kept.iter()

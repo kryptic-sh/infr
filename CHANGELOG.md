@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed the `device.i8_dot` tuning parameter.** `kernels.vulkan.i8_dot` /
+  `INFR_NO_I8DOT` is the only int8-dot switch now — a config capability mask
+  like `coopmat` and `f16`, applied in the probe so a masked device never
+  enables the integer-dot feature or extension. The old name is refused from
+  `INFR_TUNE`, a config file's tuning table and `--set`, with no alias or
+  fallback. The per-route switches `gemm.mmq`, `mmv_mrow.enabled`,
+  `moe.int8_experts` and `mmv_decode.enabled` cover perf turn-offs.
 - **`Backend` gains `moe_experts_int8(&self) -> Option<bool>`.** The default
   `None` reads as the `moe.int8_experts` parameter's default, on; a multi-device
   wrapper answers the AND over its ranks. The seam's prefill chunk cap uses it,

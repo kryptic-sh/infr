@@ -2327,17 +2327,16 @@ fn int8_route_switches_default_on_and_take_overrides() {
     assert_eq!(value(&r.tuning, "gemm.mmq"), Value::Bool(true));
 }
 
-/// `device.i8_dot` is on everywhere, and `gemm.mmq_lo` only on the class its table row names,
-/// integrated Xe1 (Xe-LP and Xe-LPG) under ANV, where one int8 code per activation failed
-/// gemma-3's tolerance rows. Every other fixture keeps one code, the RX 7900 XTX included: it
-/// fails that row on one code only with its cooperative matrices turned off (docs/backlog.md,
+/// `gemm.mmq_lo` is on only on the class its table row names, integrated
+/// Xe1 (Xe-LP and Xe-LPG) under ANV, where one int8 code per activation failed gemma-3's
+/// tolerance rows. Every other fixture keeps one code, the RX 7900 XTX included: it fails that
+/// row on one code only with its cooperative matrices turned off (docs/backlog.md,
 /// B-DP4A-GEMMA3-INT8). `rows = false` and `INFR_TUNE` turn it back off there.
 #[test]
 fn mmq_lo_is_on_only_on_the_class_its_row_names() {
     const IGPU: &str = "intel-rplu-igpu-anv";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
-        assert!(r.tuning.i8_dot, "{id}");
         assert_eq!(r.tuning.gemm_mmq_lo, id == IGPU, "{id}");
     }
     assert_eq!(
@@ -2354,6 +2353,57 @@ fn mmq_lo_is_on_only_on_the_class_its_row_names() {
     assert!(!resolve_fixture(IGPU, &cfg).tuning.gemm_mmq_lo);
     let r = resolve_fixture(IGPU, &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo=false")]));
     assert!(!r.tuning.gemm_mmq_lo);
+}
+
+/// `device.i8_dot` is deleted (plan 10's S13k step (d)): `kernels.vulkan.i8_dot` is the one
+/// int8-dot switch, a config capability mask like `kernels.vulkan.coopmat` and `.f16`, and the
+/// old tuning name is kept as no alias, deprecated path or fallback. The resolver must refuse it
+/// exactly as it refuses any unknown key, from the environment, a config file's tuning table and
+/// `--set` alike, and no parameter, built-in row or resolved report may carry it.
+#[test]
+fn the_removed_device_i8_dot_name_is_not_read() {
+    let facts = fixture("rx7900xtx-amdwin");
+    let refusals = [
+        ("INFR_TUNE", env_cfg(&[("INFR_TUNE", "device.i8_dot=true")])),
+        (
+            "config file",
+            Config::load_from_layers(&[file_layer(
+                "[kernels.vulkan.tune]\n\"device.i8_dot\" = false\n",
+            )]),
+        ),
+        (
+            "--set",
+            Config::load_from_layers(&[cli_layer(&["kernels.vulkan.tune.device.i8_dot=true"])]),
+        ),
+    ];
+    for (from, cfg) in refusals {
+        let e = resolve_with(&facts, &cfg, table::builtin(), None)
+            .expect_err("the removed name must not resolve");
+        assert!(
+            e.contains("device.i8_dot") && e.contains("not a tuning parameter"),
+            "{from}: {e}"
+        );
+    }
+    assert!(
+        families::find("device.i8_dot").is_none(),
+        "`device.i8_dot` is a tuning parameter again"
+    );
+    for row in table::builtin() {
+        assert!(
+            !row.params
+                .iter()
+                .any(|(k, _)| k.starts_with("device.i8_dot")),
+            "row {} names the removed parameter",
+            row.id
+        );
+    }
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        assert!(
+            !r.report.params.iter().any(|p| p.key.contains("i8_dot")),
+            "{id}: the report carries an int8-dot parameter"
+        );
+    }
 }
 
 /// `gemm.mmq_wide` defaults to `off` (`gemm.mmq_wide_min_m` = `65`) everywhere except on

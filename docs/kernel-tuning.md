@@ -19,14 +19,13 @@ $ infr tune show --dev Vulkan0
 device:  AMD Radeon RX 7900 XTX (AmdRdna3, AMD_PROPRIETARY)
 memory:  23.40 GiB available / 24.00 GiB total
 match:   vendor=amd arch=AmdRdna3 driver=AMD_PROPRIETARY integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x800161
-hash:    0d6200b5
+hash:    2eafd209
 rows:
   amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu
   amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled
   amd-proprietary-rx7900xtx-llc [device row, maintainer] sets device.llc_bytes
 
 device.sg_pref               32         default
-device.i8_dot                true       default
 device.llc_bytes             100663296  device row amd-proprietary-rx7900xtx-llc
 ...
 ```
@@ -34,10 +33,11 @@ device.llc_bytes             100663296  device row amd-proprietary-rx7900xtx-llc
 `--json` prints the same as a document (with a `"memory"` object carrying
 `total_bytes`, `available_bytes`, `device_total_bytes`, `limit_bytes`, `live`
 and `unified`, matching `GET /status`). The `hash` is also in the device banner
-(`tune:0d6200b5`), so a log says whether two runs tuned alike. It covers every
-value the facts, the rows and the settings decide, and leaves out a measured
-figure at its default (`device.llc_bytes`, below), so the same card, driver and
-settings hash alike however a measurement came out.
+(`tune:` followed by the same 8 hex digits — `tune:2eafd209` for this sample),
+so a log says whether two runs tuned alike. It covers every value the facts, the
+rows and the settings decide, and leaves out a measured figure at its default
+(`device.llc_bytes`, below), so the same card, driver and settings hash alike
+however a measurement came out.
 
 `infr tune check <model>` says whether the device, with the values in effect, is
 still within tolerance of the CPU reference on that model: run it after forcing
@@ -625,23 +625,18 @@ to re-record). The decode chunk (`attn_split.decode_min_chunk`), the prefill
 flash tile and the GEMM split-K picks can follow the same way; a parameter that
 adopts it names its axis and unit in its `rule` and `doc`.
 
-`device.i8_dot` lets the packed int8 dot kernels run: the dp4a decode GEMVs and
-prefill GEMMs, and every other kernel choice that needs the device's int8 dot.
-Off, the device runs what a device without the dot runs. `caps.i8_dot` requires
-hardware-accelerated 4x8 signed packed int8 dot
-(`integerDotProduct4x8BitPackedSignedAccelerated`), so software-emulated integer
-dot paths are treated as unavailable (`i8dot:n` in the banner). Default: on
-wherever the device has hardware-accelerated int8 dot. (An integrated Intel Xe1
-GPU under Mesa ANV had it off by a table row until two int8 codes per
-activation, `gemm.mmq_lo` below, replaced that row.) It narrows only what the
-backend uses, never what the device reports: `kernels.vulkan.i8_dot = false`
-(`INFR_NO_I8DOT`) still turns the dot off on every device, and either one off is
-enough. Unlike that switch, the parameter leaves the integer dot feature enabled
-on the device (and the `VK_KHR_shader_integer_dot_product` extension too, where
-the driver lists it: on Vulkan 1.3 or later the feature is core and the
-extension string is not needed). The device banner shows `i8dot:y(off)` where
-the device has hardware-accelerated int8 dot and either switch keeps the backend
-from using it.
+The packed int8 dot is a **config capability mask**, not a tuning parameter:
+`kernels.vulkan.i8_dot` (`INFR_NO_I8DOT`), like `kernels.vulkan.coopmat` and
+`kernels.vulkan.f16`. `caps.i8_dot` requires hardware-accelerated 4x8 signed
+packed int8 dot (`integerDotProduct4x8BitPackedSignedAccelerated`), so
+software-emulated integer dot paths are treated as unavailable (`i8dot:n` in the
+banner). Off, the probe leaves the integer dot feature off the device (and the
+`VK_KHR_shader_integer_dot_product` extension too, where the driver lists it: on
+Vulkan 1.3 or later the feature is core and the extension string is not needed),
+so the backend runs what a device without the dot runs; the banner shows
+`i8dot:y(off)` there. Turning one int8 route off without simulating a device is
+each route's own parameter: `gemm.mmq`, `mmv_mrow.enabled`, `moe.int8_experts`,
+`mmv_decode.enabled` and `mmv_mw.decode_int8@dtype`.
 
 `device.llc_bytes` is the GPU's last-level cache size in bytes, for the kernel
 choices that size their work by it; 0 means not known. On an RDNA2 or later

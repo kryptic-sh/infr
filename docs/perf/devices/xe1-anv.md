@@ -501,7 +501,9 @@ their topics absorb them.
 models Q4_K_M, `-r 3`, alternated over two rounds in a quiet window at load
 average 0.08 to 1.19; `llama-bench -p 512 -n 0` and `-p 0 -n 128`, and the same
 flags to `infr bench --dev Vulkan0 --json`. "infr i8" is one more round of infr
-with `INFR_TUNE=device.i8_dot=true` (load under 1).
+with the int8 dot on over that class row (`INFR_TUNE=device.i8_dot=true`, the
+tuning parameter plan 10's S13k has since deleted: the row no longer turns the
+dot off); load under 1.
 
 | model, test         | llama.cpp     | infr        | infr i8 |
 | ------------------- | ------------- | ----------- | ------- |
@@ -524,11 +526,12 @@ stated in the source. pp512 on two codes:
 ### gemma-3 decode gain from the RoPE table
 
 2026-11-28; Mesa ANV, version not stated in the source.
-`--set kernels.vulkan.tune.device.i8_dot=true`, quiet machine, builds
-alternated. gemma-3-1b-it Q4_K_M tg128 went from 15.2 to 18.2 t/s
-(`infr bench -p 0 -n 128 -r 3`, two rounds each); the build before the RoPE work
-ran at 15.0. Exec time per token went from 65.4 to 54.3 ms. In prefill,
-`qk_norm_rope` went from about 20 µs to 8 µs a dispatch.
+`--set kernels.vulkan.tune.device.i8_dot=true` (the tuning parameter since
+deleted, see above), quiet machine, builds alternated. gemma-3-1b-it Q4_K_M
+tg128 went from 15.2 to 18.2 t/s (`infr bench -p 0 -n 128 -r 3`, two rounds
+each); the build before the RoPE work ran at 15.0. Exec time per token went from
+65.4 to 54.3 ms. In prefill, `qk_norm_rope` went from about 20 µs to 8 µs a
+dispatch.
 
 ### Replay against static decode at depth
 
@@ -550,8 +553,9 @@ rounds under `agent-lock perf`: the static split at `c34d1e8c`
 
 ### `gemv.kq_fma` decode A/B
 
-Measured 2026-11-27; Mesa ANV, version not stated in the source. With the
-`device.i8_dot` row on, `-r 3`, alternated, load under 1.6:
+Measured 2026-11-27; Mesa ANV, version not stated in the source. With the dot on
+over that class row (`INFR_TUNE=device.i8_dot=true`, since deleted), `-r 3`,
+alternated, load under 1.6:
 
 - Qwen3-1.7B Q4_K_M tg128: 10.18/10.20 → 19.14/19.18 t/s.
 - gemma-3-1b tg128: 9.13/9.12 → 9.58/9.59 t/s.

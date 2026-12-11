@@ -7051,8 +7051,8 @@ pub struct ForcedLogits {
     /// can assert which kernel families a configuration actually reached.
     pub kernels: Vec<&'static str>,
     /// The backend ran with the packed int8 dot (`Capabilities::i8_dot`: the device has it and
-    /// neither `kernels.vulkan.i8_dot` nor `device.i8_dot` turned it off); `false` on the CPU. A
-    /// configuration meant to score the int8 kernels says nothing of them when this is `false`.
+    /// `kernels.vulkan.i8_dot` did not turn it off); `false` on the CPU. A configuration meant to
+    /// score the int8 kernels says nothing of them when this is `false`.
     pub i8_dot: bool,
     /// The backend exposed live 16×16×16 f16 cooperative-matrix kernels
     /// (`Capabilities::f16_coopmat`: `false` on non-coopmat GPUs, forced wave64,

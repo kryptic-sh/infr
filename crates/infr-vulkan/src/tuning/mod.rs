@@ -441,9 +441,6 @@ pub(crate) struct Tuning {
     /// `device.llc_bytes` as a setting or row gives it. Its default, 0, stands for the measured
     /// figure, which is settled on first read: read it through `VulkanBackend::llc`, not here.
     pub llc_bytes: u64,
-    /// `device.i8_dot`: the packed int8 dot kernels may run where the device has the dot. ANDed
-    /// into `Capabilities::i8_dot`, so every arm gated on it follows.
-    pub i8_dot: bool,
     /// `gemv.variant`: the multi-row decode GEMV build (`None` = the plain RM path).
     pub gemv_variant: Option<String>,
     /// `gemv.kq_fma`: the fp32 decode GEMVs for devices without an accelerated int8 dot

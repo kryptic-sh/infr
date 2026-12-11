@@ -490,9 +490,10 @@ pub fn line(tag: &str, s: &Scored) -> String {
 }
 
 /// Configurations for diagnosis, run by [`measure`] only when `INFR_TOL_ONLY` names them and
-/// scored by no gate. Each splits the int8 kernels, so each sets the packed int8 dot on
-/// ([`int8_on`]), so that a `device.i8_dot` override in the environment or a user's tuning
-/// cannot leave nothing int8 to split.
+/// scored by no gate. Each turns int8 on ([`int8_on`]: the `kernels.vulkan.i8_dot` mask set in
+/// code and the four route switches pinned), though the route masks (`kernels.vulkan.mmq`,
+/// `.mrow`, `.mmv`) and a device's fp32 decode GEMV (`gemv.kq_fma`) still decide which int8
+/// kernels run.
 pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
     // The shipped configuration without the dp4a K-quant prefill GEMM (`gemm.dp4a_kq`): its
     // weights then take the `mmq` GEMM, still on int8 activations.
@@ -522,10 +523,11 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
         reference_kv: None,
     },
     // The other half: the dense `Linear`s (attention, shared expert, dense FFN) off the int8
-    // kernels their own switches name, the routed experts' batched prefill GEMM on int8 (it is
-    // gated on `i8_dot` alone) with the plain quantizer (`quant_q8.experts_hi` off). A device
-    // without cooperative matrices keeps its dense prefill GEMM on int8 here too:
-    // `nc_gemm_choice` picks the int8 `mmq` tile on `i8_dot` and ignores `kernels.vulkan.mmq`;
+    // kernels their own switches name, the routed experts' batched prefill GEMM on int8 (it needs
+    // the device's dot and `moe.int8_experts`, which [`int8_on`] pins on) with the plain quantizer
+    // (`quant_q8.experts_hi` off). A device without cooperative matrices keeps its dense prefill
+    // GEMM on int8 here too: `nc_gemm_choice` picks the int8 `mmq` tile on `i8_dot` and
+    // `gemm.mmq` (the config `kernels.vulkan.mmq` turns only the coopmat tier's Q4_K arm off);
     // only `mmq_fallback` off takes that GEMM away (the last entry).
     GpuConfig {
         name: "gpu-ub32-dense-float",
@@ -608,10 +610,21 @@ fn no_experts_hi(c: &mut EngineConfig) {
     tune_off(c, "quant_q8.experts_hi");
 }
 
-/// The packed int8 dot on (`device.i8_dot`), over any lower layer that turns it off.
-/// `kernels.vulkan.i8_dot` keeps its own setting: either one off still turns the dot off.
+/// The packed int8 dot on: the config mask (`kernels.vulkan.i8_dot`) set in code over any lower
+/// layer, and the int8 routes' own tuning parameters (`gemm.mmq`, `mmv_mrow.enabled`,
+/// `moe.int8_experts`, `mmv_decode.enabled`) pinned on, which the mask alone cannot override. The
+/// per-format decode set (`mmv_mw.decode_int8@dtype`) is left to the configuration: a
+/// `dense_float` edit pins it off on purpose.
 pub fn int8_on(c: &mut EngineConfig) {
-    tune(c, "device.i8_dot", "true");
+    c.kernels.vulkan.i8_dot = true;
+    for key in [
+        "gemm.mmq",
+        "mmv_mrow.enabled",
+        "moe.int8_experts",
+        "mmv_decode.enabled",
+    ] {
+        tune(c, key, "true");
+    }
 }
 
 /// The boolean tuning parameter `key` off.

@@ -2044,11 +2044,14 @@ difference, one that stays is arithmetic. One configuration is for diagnosis
 only (`DIAGNOSIS_CONFIGS`): no gate scores it, and `measure_gpu_tolerance` runs
 it only when `INFR_TOL_ONLY` names it. `gpu-no-dp4a-kq` is the shipped
 configuration without the dp4a K-quant prefill GEMM. Every diagnosis
-configuration splits the int8 kernels, so each sets the packed int8 dot on
-(`device.i8_dot = true` pinned in code, over any config layer that turns it off;
-`forced::int8_on`): where the environment or a user's tuning turns it off, they
-score int8 kernels that a run with that setting does not take. The three
-`gpu-float-nocoopmat*` configurations (the Float ones with the whole
+configuration splits the int8 kernels, so each turns int8 on (`forced::int8_on`:
+the `kernels.vulkan.i8_dot` mask set in code over any config layer that turns it
+off, and `gemm.mmq`, `mmv_mrow.enabled`, `moe.int8_experts` and
+`mmv_decode.enabled` pinned on), though the route masks (`kernels.vulkan.mmq`,
+`.mrow`, `.mmv`) still apply and a device's fp32 decode GEMV (`gemv.kq_fma`)
+still decides its decode route: where the environment or a user's tuning turns
+them off, they score the int8 kernels a run with that setting does not take. The
+three `gpu-float-nocoopmat*` configurations (the Float ones with the whole
 cooperative-matrix tier off) were diagnosis too until 2026-11-23; they are gated
 now, for gemma-3, and a default measurement runs them for every model.
 
@@ -2707,11 +2710,14 @@ configuration's run allowed no chain (an integrated GPU, or a device whose
 submit splitter armed during the run) no chained decode exists to compare, and a
 PASS there says so right above itself, naming the bound and the splitter's cap;
 a model that takes no batched prefill, a routed-expert model's greedy tokens,
-and an Int8 run (`gpu`, `gpu-ub32`) on a device that uses no packed int8 dot
-(`caps.i8_dot` off: `kernels.vulkan.i8_dot`, the `device.i8_dot` tuning
-parameter, or the device; the integrated Intel Xe1 row turns it off), whose Int8
-row the float kernels then met, are named the same way (`not_exercised` in the
-JSON). The log goes to stderr; `RUST_LOG=debug` adds every prompt's values.
+and an Int8 run (`gpu`, `gpu-ub32`) that scored no int8-activation kernel in
+either phase — the dispatch report it records, where it records one, names none,
+either because `caps.i8_dot` is off (`kernels.vulkan.i8_dot`, or a device
+without the dot) or because every int8 route is off by tuning — whose Int8 row
+the float kernels then met, are named the same way (`not_exercised` in the
+JSON). The check is per run, not per phase: a run whose prefill scores int8 and
+whose decode scores float is not named. The log goes to stderr; `RUST_LOG=debug`
+adds every prompt's values.
 
 ```text
 row:      Qwen3-0.6B-Q4_K_M.gguf (matched by file name only)

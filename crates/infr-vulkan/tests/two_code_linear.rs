@@ -21,8 +21,8 @@ const OUT_F: usize = 128;
 const GAIN: f64 = 30.0;
 
 /// A backend on the non-coopmat tier with `gemm.mmq_lo` set to `lo`, on the device `INFR_DEV`
-/// names. The rest of the environment's tuning (`INFR_TUNE`, such as `device.i8_dot=true` on a
-/// device whose class row turns the dot off) still applies; this test's setting is added above it.
+/// names. The rest of the environment's tuning (`INFR_TUNE`) still applies; this test's setting is
+/// added above it.
 fn backend(lo: bool) -> Option<VulkanBackend> {
     let lo = lo.to_string();
     let mut cfg = infr_testkit::gpu_env::env_config_with_tune(&[("gemm.mmq_lo", lo.as_str())]);
@@ -100,7 +100,7 @@ fn mmq_lo_runs_two_codes_through_the_adapter() {
         return;
     };
     if !probe.capabilities().i8_dot {
-        eprintln!("skip: no int8 dot here (or `device.i8_dot` off), so no int8 GEMM runs");
+        eprintln!("skip: no int8 dot here (or `kernels.vulkan.i8_dot` off), so no int8 GEMM runs");
         return;
     }
     drop(probe);

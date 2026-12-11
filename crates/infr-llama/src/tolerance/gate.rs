@@ -21,7 +21,7 @@ use crate::seam::{EmulationRefused, ForcedLogits, ForcedOn, PrefillHead, Routing
 use crate::{EngineConfig, SeamModel};
 use anyhow::{anyhow, Context, Result};
 use infr_core::config::tune::split_key;
-use infr_core::precision::PrecisionReport;
+use infr_core::precision::{MathClass, PrecisionReport};
 use infr_cpu::emulation::{Emulation, Refusal};
 use std::sync::Arc;
 
@@ -1255,7 +1255,7 @@ pub fn evaluate_with_emulation(
     let mut bound_failures = Vec::new();
     let mut not_exercised = Vec::new();
     let mut outcomes = Vec::with_capacity(runs.len());
-    // Per run: an Int8-class run that went without the packed int8 dot on some prompt.
+    // Per run: an Int8-class run that scored no int8-activation kernel.
     let mut int8_off = vec![false; runs.len()];
     // Per run: shadow verdicts per prompt, whether any prompt reported precision, and the
     // backend's device/capability environment for plan 23 S8 known-defect scoping.
@@ -1299,7 +1299,7 @@ pub fn evaluate_with_emulation(
             if let Some(line) = tail_without_boundary(name, pi, &g) {
                 not_exercised.push(line);
             }
-            int8_off[ri] |= on == ForcedOn::Vulkan && class == Int8 && !g.i8_dot;
+            int8_off[ri] |= without_int8_kernels(on, class, &g);
             if let Some(om) = &g.precision {
                 saw_precision[ri] = true;
                 run_env[ri] = Some(RunEnv::from_forced(&g));
@@ -1506,13 +1506,17 @@ pub fn evaluate_with_emulation(
             }
         }
     }
-    // A device or setting that turns the packed int8 dot off runs such a configuration on the
-    // float kernels, so its Int8 row is met without one int8 kernel being scored.
+    // A device or a setting that leaves a run without one int8-activation kernel scores such a
+    // configuration on the float kernels, so its Int8 row is met without one int8 kernel being
+    // scored.
     for (o, _) in outcomes.iter().zip(&int8_off).filter(|&(_, &off)| off) {
         not_exercised.push(format!(
-            "{}: ran without the packed int8 dot (`caps.i8_dot` off: `kernels.vulkan.i8_dot`, \
-             the `device.i8_dot` tuning parameter or the device), so its Int8 row scored the \
-             float kernels, not the int8 ones",
+            "{}: ran without an int8-activation kernel (the dispatch report it records, where it \
+             records one, names none: `caps.i8_dot` off — `kernels.vulkan.i8_dot`, or a device \
+             without the dot — or every int8 route off by tuning, `gemm.mmq` and \
+             `mmv_mrow.enabled` and `moe.int8_experts` and `mmv_decode.enabled` and \
+             `mmv_mw.decode_int8@dtype`), so its \
+             Int8 row scored the float kernels, not the int8 ones",
             o.name
         ));
     }
@@ -1594,6 +1598,26 @@ fn tail_without_boundary(name: &str, pi: usize, g: &ForcedLogits) -> Option<Stri
             .rev()
             .collect::<Vec<_>>()
     ))
+}
+
+/// Whether run `g` of `class` on `on` scored no int8-activation kernel, so that its Int8 row was
+/// met on the float kernels. The dispatch report a Vulkan forced run records says directly what its
+/// Linear dispatches computed in, so every way of losing the int8 kernels is reported: the config
+/// mask (`caps.i8_dot`, and a device without the dot) and each per-route tuning switch
+/// (`gemm.mmq`, `mmv_mrow.enabled`, `moe.int8_experts`, `mmv_decode.enabled`,
+/// `mmv_mw.decode_int8@dtype`). A run with no report falls back on the capability, which is the
+/// only evidence there is. The test is per RUN, not per phase: any Int8 Linear in either the
+/// prefill or the decode phase keeps the run from being reported, so a run whose prefill is int8
+/// and whose decode is float (a device whose fp32 decode GEMV outranks the int8 one) is not
+/// named here.
+fn without_int8_kernels(on: ForcedOn, class: PathClass, g: &ForcedLogits) -> bool {
+    let has_int8 = match &g.precision {
+        Some(p) => [&p.prefill, &p.decode]
+            .iter()
+            .any(|ph| ph.linear.iter().any(|m| m.class() == MathClass::Int8)),
+        None => g.i8_dot,
+    };
+    on == ForcedOn::Vulkan && class == Int8 && !has_int8
 }
 
 /// What [`check`] found: the teacher-forced evaluation and the greedy check.
@@ -2005,6 +2029,78 @@ mod tests {
             );
         }
         assert_eq!(deep_runs_for("synthetic-f32"), None);
+    }
+
+    /// An Int8-class run that scored no int8-activation kernel is reported as not exercising its
+    /// row: the config mask off, and every int8 route turned off by tuning while the dot stays on
+    /// (what the run's dispatch report says). A run that did score int8 kernels, another class and
+    /// another backend are not that report.
+    #[test]
+    fn an_int8_run_without_an_int8_kernel_is_reported() {
+        use infr_core::precision::{Int8Act, Math, PhaseMath};
+        let run = |precision: Option<PrecisionReport>, i8_dot: bool| ForcedLogits {
+            positions: Vec::new(),
+            logits: Vec::new(),
+            vocab: 0,
+            prefill_rows: 0,
+            seq: Vec::new(),
+            kernels: Vec::new(),
+            i8_dot,
+            f16_coopmat: false,
+            device_arch: None,
+            device_driver: None,
+            routing: None,
+            chunk_starts: Vec::new(),
+            precision,
+            shape: crate::seam::GraphShape::default(),
+        };
+        // What a run with an int8 route on reports: an int8 Linear in its prefill phase.
+        let int8 = {
+            let mut prefill = PhaseMath::default();
+            prefill.linear.push(Math::Int8(Int8Act::Block32));
+            PrecisionReport {
+                prefill,
+                decode: Default::default(),
+            }
+        };
+        assert!(!without_int8_kernels(
+            ForcedOn::Vulkan,
+            Int8,
+            &run(Some(int8), true)
+        ));
+        // The dot on and the report float-only: every int8 route was tuned off.
+        assert!(without_int8_kernels(
+            ForcedOn::Vulkan,
+            Int8,
+            &run(Some(Default::default()), true)
+        ));
+        // The mask off, with and without a report to read.
+        assert!(without_int8_kernels(
+            ForcedOn::Vulkan,
+            Int8,
+            &run(Some(Default::default()), false)
+        ));
+        assert!(without_int8_kernels(
+            ForcedOn::Vulkan,
+            Int8,
+            &run(None, false)
+        ));
+        assert!(!without_int8_kernels(
+            ForcedOn::Vulkan,
+            Int8,
+            &run(None, true)
+        ));
+        // A float run and a CPU run are scored against other rows, or on no int8 kernel at all.
+        assert!(!without_int8_kernels(
+            ForcedOn::Vulkan,
+            Float,
+            &run(None, false)
+        ));
+        assert!(!without_int8_kernels(
+            ForcedOn::Cpu,
+            Int8,
+            &run(None, false)
+        ));
     }
 
     /// A tail with a chunk boundary inside it is exercised, one without is reported, and a run that

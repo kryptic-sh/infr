@@ -4938,9 +4938,7 @@ impl VulkanBackend {
             coopmat_f8,
             f4_coopmat: has_f4_coopmat,
             i8: has_int8,
-            // The tuning was resolved from facts that do not include this capability
-            // (`DeviceFacts::dot_accelerated` is the driver's report), so no cycle.
-            i8_dot: i8_dot_in_use(has_i8_dot, &tuned),
+            i8_dot: has_i8_dot,
             coopmat_i8,
             bf16: has_bf16,
             bf16_dot: has_bf16_dot,
@@ -5010,7 +5008,7 @@ impl VulkanBackend {
         // `INFR_MTP=1` run prints exactly one banner again without needing this dedup.
         let yn = |b: bool| if b { "y" } else { "n" };
         // `y(off)`: the device has the packed int8 dot and the backend does not use it
-        // (`kernels.vulkan.i8_dot` or the `device.i8_dot` tuning parameter).
+        // (`kernels.vulkan.i8_dot`, the config mask that leaves the dot off in the probe).
         let i8_dot_banner = match (i8_dot_detected, caps.i8_dot) {
             (true, false) => "y(off)",
             (_, used) => yn(used),
@@ -8507,15 +8505,6 @@ pub(crate) fn test_gpus() -> Option<Vec<DeviceInfo>> {
     })
 }
 
-/// `Capabilities::i8_dot`: the device has the packed int8 dot (`enabled`: detected, and not masked
-/// by `kernels.vulkan.i8_dot`) and the `device.i8_dot` tuning parameter lets the kernels use it.
-/// The parameter gates use only: the tuning is resolved after the device is created, so the
-/// device keeps the integer dot feature (and the extension, where listed) enabled either way.
-/// Pure, so the rule is testable without a GPU.
-fn i8_dot_in_use(enabled: bool, tuned: &tuning::Tuning) -> bool {
-    enabled && tuned.i8_dot
-}
-
 /// Whether the initial submit cap protects prefill only (`VulkanShared::split_prefill_only`): only
 /// when it is the slow-class seed — the derived default of `submit.initial_dispatches` on a
 /// discrete slow-class device, with `device.submit_dispatches` unset — and splits at all. Any cap
@@ -10089,8 +10078,8 @@ mod tests {
     /// probe result. Clearing `kernels.vulkan.f16` must drop `caps.f16` AND `caps.f16_coopmat()`
     /// (f16 is a coopmat prerequisite — the AND `INFR_NO_F16` has always implied); clearing
     /// `coopmat` alone must drop the coopmat tiers while LEAVING `caps.f16` up; clearing `i8_dot`
-    /// must drop `caps.i8_dot` alone, and so must the `device.i8_dot` tuning parameter. Each
-    /// backend is built from a VALUE — no env, no `EnvGuard`, no ordering hazard (R7).
+    /// must drop `caps.i8_dot` alone. Each backend is built from a VALUE — no env, no `EnvGuard`,
+    /// no ordering hazard (R7).
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn config_masks_the_capability_probe() {
@@ -10127,46 +10116,18 @@ mod tests {
         );
         drop(no_cm);
 
-        // `device.i8_dot` set at the command line's level, over any table row, so neither check
-        // below passes because a row already turned the dot off at the defaults.
-        let tune_dot = |c: &mut Config, on: bool| {
-            c.kernels
-                .vulkan
-                .tune
-                .entries
-                .push(infr_core::config::TuneEntry {
-                    key: "device.i8_dot".into(),
-                    value: on.to_string(),
-                    level: infr_core::config::TuneLevel::Cli,
-                })
-        };
-        let has_dot = build(&|c| tune_dot(c, true)).caps().i8_dot;
+        // The baseline's own report says the device has the dot; without it the mask below cannot
+        // be seen to clear anything.
         assert!(
-            has_dot,
-            "the device reports no packed int8 dot, so neither switch below can be seen to clear it"
+            i8dot,
+            "the device reports no packed int8 dot, so the mask below cannot be seen to clear it"
         );
-
-        let no_i8 = build(&|c| {
-            tune_dot(c, true);
-            c.kernels.vulkan.i8_dot = false;
-        });
+        let no_i8 = build(&|c| c.kernels.vulkan.i8_dot = false);
         assert!(
             !no_i8.caps().i8_dot,
             "`i8_dot = false` must clear caps.i8_dot"
         );
         assert_eq!(no_i8.caps().f16, f16, "i8_dot must not perturb f16");
-        drop(no_i8);
-
-        let tuned_off = build(&|c| tune_dot(c, false));
-        assert!(
-            !tuned_off.caps().i8_dot,
-            "`device.i8_dot = false` must clear caps.i8_dot"
-        );
-        assert_eq!(
-            tuned_off.caps().f16,
-            f16,
-            "device.i8_dot must not perturb f16"
-        );
     }
 
     /// The `device.sg_pref` tuning parameter reaches `caps.sg_pref`, and a value the kernel set has
@@ -10603,20 +10564,6 @@ mod tests {
         assert!(!prefill_only_seed(None, true, true, true, 128));
         assert!(!prefill_only_seed(None, true, false, false, 64));
         assert!(!prefill_only_seed(None, true, false, true, 0));
-    }
-
-    /// `caps.i8_dot` needs both the device's dot (after `kernels.vulkan.i8_dot`'s mask) and
-    /// `device.i8_dot`: either one off turns it off. No built-in row sets `device.i8_dot` now,
-    /// so the parameter is set off here directly, on a fixture whose dot is otherwise on.
-    #[test]
-    fn device_i8_dot_false_clears_caps_i8_dot() {
-        let on = crate::tuning::tests::fixture_tuning("intel-rplu-igpu-anv");
-        let mut off = on.clone();
-        off.i8_dot = false;
-        assert!(i8_dot_in_use(true, &on));
-        assert!(!i8_dot_in_use(true, &off));
-        assert!(!i8_dot_in_use(false, &on));
-        assert!(!i8_dot_in_use(false, &off));
     }
 
     #[test]

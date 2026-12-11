@@ -302,25 +302,6 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "device",
-        name: "i8_dot",
-        kind: Kind::Variant,
-        ty: Ty::Bool,
-        axis: Axis::None,
-        doc: "the packed int8 dot kernels (the dp4a decode GEMVs and prefill GEMMs, and every \
-              other kernel choice that needs the int8 dot); false runs what a device without \
-              the int8 dot runs. caps.i8_dot requires hardware-accelerated 4x8 signed packed \
-              int8 dot (integerDotProduct4x8BitPackedSignedAccelerated), and \
-              kernels.vulkan.i8_dot = false turns them off too",
-        rule: "true wherever the device has hardware-accelerated 4x8 signed packed int8 dot \
-               (integerDotProduct4x8BitPackedSignedAccelerated); no built-in row turns it off (a \
-               class whose int8 runs fail the tolerance gate on one code takes gemm.mmq_lo \
-               instead)",
-        default: |_, _| Value::Bool(true),
-        get: |t, _| Value::Bool(t.i8_dot),
-        set: |t, _, v| t.i8_dot = v.flag(),
-    },
-    Param {
-        family: "device",
         name: "llc_bytes",
         kind: Kind::Host,
         ty: uint(0, u64::MAX),

@@ -68,8 +68,9 @@ whenever the state below changes.
    whole-model shadow gate beside `TABLE`, opt-in YaRN float runs now gated via
    `GateMode::Emulated` retiring `B-YARN-REPORT-ONLY`, full 8-model shadow sweep
    on `Vulkan0` RX 7900 XTX and `Vulkan1` Raphael iGPU under RADV with findings
-   filed in `B-PLAN23-S7-FINDINGS`; shadow runs still owed on Windows AMD, RX
-   9060 XT, Intel Xe1 ANV, and NVIDIA MX550), ~~S8~~ (**Done** 2026-12-11:
+   filed in `B-PLAN23-S7-FINDINGS`; the Intel Xe1 ANV and NVIDIA MX550 runs
+   landed 2026-12-11/12 with their findings there too; shadow runs still owed on
+   Windows AMD and the RX 9060 XT), ~~S8~~ (**Done** 2026-12-11:
    `tolerance::known_defects` with all 23 RADV S7 findings, narrow
    exact-signature/bounded-numeric/`NotEmulated` matching, CI backlog &
    staleness tests, and live GPU staleness enforcement verified with 0
@@ -98,6 +99,32 @@ both GPUs). Work still owed in the backlog: `B-MX550-BONSAI2-UB32-DECODE`
 remaining prioritized Bonsai perf queue (Slices B–E under `B-BONSAI-GPU-OPT`,
 Slice F under `B-BONSAI-CPU-OPT`). This machine has the RX 7900 XTX (`Vulkan0`)
 and the Raphael iGPU (`Vulkan1`) under RADV.
+
+**office-infr landed (2026-12-11/12):**
+
+- The VRAM-reserve slice (`5ba5a243`): `memory.guard_headroom_mib` and
+  `memory.post_kv_reserve_mib`, one snapshot value for the guard and the KV
+  placement, and the seam reading the backend's post-KV reserve. The MX550 32
+  MiB row did **not** land: two placement gaps (a whole-buffer placement past
+  the reserve, and a fit/guard `act_held` gap) are recorded with their runs in
+  `B-MX550-VRAM-RESERVES`.
+- Plan 10 S13k (`a270a89f` route map, `fb374853` the per-route switches,
+  `dc7c1144` the `device.i8_dot` deletion): `kernels.vulkan.i8_dot` is the only
+  int8-dot switch; the four routes have `gemm.mmq`, `mmv_mrow.enabled`,
+  `moe.int8_experts` and `mmv_decode.enabled`; Intel rows resolve the same
+  kernels as before.
+- The Xe1 and MX550 S7 shadow runs: 26/26 and 25/26 tests passed with their
+  findings in `B-PLAN23-S7-FINDINGS` (the MX550's one test failure is the
+  tracked `B-MX550-BONSAI2-UB32-DECODE`).
+- The MX550 `load@4k` re-measure at the default chunk: 1,261 vs 1,463 t/s (-14%)
+  on the first two reps, the third in the card's slow mode; the old -59% was the
+  128-row chunk before S2a. The `load@8k` cell is owed the same.
+
+Left for this machine: S8 known-defect entries for the two new device findings
+(`gemma3-1b`'s Int8 mixed signature on non-coopmat devices, and the Xe1-only
+Float `ub32` prefill miss), S9/S10 once the other machines' S7 runs land, the
+`B-MX550-VRAM-RESERVES` blockers, the paged MoE arm's missing behavioural test,
+and the Bonsai queue.
 
 **Still open from handoff:**
 
@@ -4422,6 +4449,13 @@ submits work to it when the model is resident.
   at a pinned 128 rows; at 512 rows it never was. `llama-bench` at `-ub 128` hit
   it in 1 of 3. So it is the card or driver, and the re-clamp lowering the chunk
   is what reaches it (`B-XE1-MX550-BEAT-LLAMA`).
+- **At the default chunk, one rep in three still meets it (2026-12-12, driver
+  620.85.02, release `dc7c1144`):**
+  `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p 4096 -n 0 -r 3` at
+  the `ubatch 1024` the default config now picks gave 1,263.36 / 1,259.63 /
+  388.78 t/s; the third is the slow mode, and the submit splitter armed in that
+  process (533 dispatches, 1186 ms). Bounded, not gone: `load@4k` at the default
+  chunk is 1,261 vs `llama.cpp`'s 1,463 (-14%, `docs/perf/devices/mx550.md`).
 - **`gemm.kq_fma_split_k`** was first written to avoid this. One slice stalls
   too, so it does not fix the slow mode. It landed anyway, default on
   everywhere, as the one-slice variant behind its parameter for hardware where
@@ -11226,6 +11260,27 @@ these gaps:
 - **Not verified:** a real Prometheus scrape. The format was checked by the
   route tests and by reading a live `/metrics` body, not by a Prometheus or
   `promtool check metrics` run (neither is installed here).
+
+### B-SERVER-SLOT-GAUGE-FLAKE — `streaming_panic_is_reported_as_a_failure` races the slot gauge (2026-12-12)
+
+**Tag:** server · flaky test · **Blocked on:** nothing
+
+On CI run 48851164718 (`dc7c1144`, ubuntu-26.04),
+`infr_server::tests:: streaming_panic_is_reported_as_a_failure` failed in 0.016
+s with "assertion `left == right` failed: the slot gauge must be released by the
+unwind, left: 1, right: 0" (`crates/infr-server/src/lib.rs:6037`). The same test
+passes in this tree locally
+(`cargo nextest run -p infr-server -E 'test(=tests:: streaming_panic_is_reported_as_a_failure)'`)
+and the change under it (`dc7c1144`) touches no server code. The generator's
+deliberate panic is caught and reported, and the assertion reads the gauge that
+a Drop on the blocking thread decrements; the failure is that the read wins the
+race with the release, or the blocking task had not unwound when the error
+reached the test. Not investigated further: it is one observed failure, and the
+run was rerun.
+
+What would settle it: make the release happen before the error is observable (a
+guard dropped in the same scope that sends the error), or poll the gauge with a
+short bound in the test and fail only if it never reaches zero.
 
 ### B-MX550-VRAM-RESERVES — the 2 GiB card's smaller reserves are blocked by two placement gaps (2026-12-11)
 

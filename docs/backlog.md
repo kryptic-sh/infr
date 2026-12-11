@@ -960,8 +960,49 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
      1 op) and on `Vulkan1` (`qwen3-0.6b` `gpu-ub32` 56 ops). Every
      `gpu-float-ub32` run on `Vulkan1` is conflict-free and passes.
 
-**Still owed for S7:** shadow runs on Windows AMD (RX 7900 XTX & Raphael), RX
-9060 XT (Linux & Windows), Intel Xe1 (ANV), and NVIDIA MX550.
+#### office-infr: Intel Xe1 ANV and NVIDIA MX550 (2026-12-11)
+
+Run:
+`INFR_DEV=VulkanN INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 --no-capture --no-fail-fast -E 'test(gpu_seam_tolerance)'`
+on the office laptop (i7-1355U), release at `5ba5a243`. Xe1 (`Vulkan0`, Mesa ANV
+26.3.1): 26/26 tests passed, **74 PASS / 8 FAIL / 71 NOT_EMULATED**, 4392 s.
+MX550 (`Vulkan1`, 620.85.02): 25/26 passed, **76 PASS / 6 FAIL / 71
+NOT_EMULATED**, 3219 s; the one test failure is `gpu_seam_tolerance_bonsai2`
+with the figures `B-MX550-BONSAI2-UB32-DECODE` already records (`gpu-ub32`
+prompt 2 decode KL 9.2740e-3 over 5.9e-3, mean 3.6126e-4 over 3.4e-4), not a new
+finding.
+
+New on these devices:
+
+- **`gemma3-1b` `Int8` decode mixes F32 and Int8 on both, with a signature
+  unlike RADV's** (P3 above): `native_gemv_kq_warp_q4k/q6k` (F32) +
+  `native_mmv_mrow_q5_0_o4_m4`/`q8_0_o4_m4` (Int8), on `gpu` and `gpu-ub32`, all
+  3 prompts, both devices. Numeric on the MX550: p0 decode kl_max 1.5125e-2 over
+  1.0e-2 (2 configs); p1 decode kl_max 6.3592e-2 over 1.7367e-2, mean 9.6546e-3
+  over 3.7666e-3; p2 first kl_max 8.7616e-1 over 7.1135e-1, mean 6.2322e-1 over
+  4.8146e-1, plus one top-1 disagreement each in first (pos 0) and prefill (pos
+  156, 1.682 nats). On the Xe1 the same mixing fails all 3 prompts, with the
+  numeric miss only on p1 (decode kl_max 6.3592e-2 over 1.7367e-2, mean
+  9.6546e-3 over 3.7666e-3). Needs S8 entries: the mixed signature plus bounded
+  numeric ceilings, scoped to the non-coopmat devices that produce it.
+- **`gemma3-1b` `Float`/`FloatNoCoopmat` `ub32` prompt 2 prefill on the Xe1
+  alone (P5):** kl_max 7.7389e-5 at pos 115 over the 6.3913e-5 shadow bound
+  (emulated offset 2.5565e-5, 3.03x). A clean F32 run over its bound; both
+  configs give identical numbers (the Xe1 has no coopmat tier). The MX550's
+  float `ub32` runs pass, so this is ANV-specific and needs an S8 entry or an
+  investigation of which op under-emulates on ANV.
+- **`NotEmulated` (71 on each):** the same device-independent family as above —
+  qwen35's `GraphShape`/`gated_rmsnorm` mismatch (43), EXL3's dense-vs-native
+  graph indices (23), and `ub32` conflicted tails (5) — none matched by an S8
+  entry on these devices. S9 cannot switch qwen35/EXL3 off `TABLE` here until
+  the graph-shape parity lands (`B-MX550-BONSAI2-UB32-DECODE` for qwen35; item 3
+  above for EXL3).
+
+No `STALE:` or matched `known,` lines were logged on either device: the RADV
+entries' scopes do not cover them.
+
+**Still owed for S7:** shadow runs on Windows AMD (RX 7900 XTX & Raphael) and RX
+9060 XT (Linux & Windows).
 
 ### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
 

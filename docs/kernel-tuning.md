@@ -257,8 +257,56 @@ and BF16 through the quantised-weight route) take the cooperative-matrix GEMMs
 K-quant and int8 coopmat GEMMs stay on coopmat. It exists because the RDNA4
 (RADV) coopmat accumulate carries a one-signed error that the fma GEMMs do not
 (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`), so the switch gives a clean accuracy and
-speed A/B of the two routes. No device row sets it yet: every device runs the
-default.
+speed A/B of the two routes. One row sets it:
+
+**Row (2026-12-12): `radv-rdna4-float-coopmat-off` sets it to `false` on RDNA4
+under RADV** (`vendor = amd`, `arch = AmdRdna4`, `driver = MESA_RADV`), the
+owner's choice of accuracy: RDNA4's coopmat accumulate floors every term toward
+minus infinity, a one-signed bias that LFM3-F16 failed the tolerance gate on
+(`B-RDNA4-COOPMAT-ACCUM`, `B-LFM3-F16-COOPMAT-PREFILL-FIRST`). The AMD Windows
+driver on the same card is unmeasured and keeps `true`; set the key to `true` to
+get the coopmat GEMMs back on RADV. Every figure below is from F16 models; BF16
+takes the same route and is unmeasured.
+
+Setup: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel 7.3.7-arch1-1), `Vulkan0`,
+release build of `c5ea4e31`, `--config` an empty file,
+`INFR_TUNE=gemm.float_coopmat=true|false`, runs alternated ON OFF OFF ON,
+`infr bench <model> -p P -n 0 [-d D] -r 3 (-r 2 at depth) --dev Vulkan0 --json`,
+1-minute load 0.28 to 0.93 at the start, 2026-12-12. The two ERNIE ON runs at
+pp512 and pp2048 spread widely, so those ratios are loose. One-row decode is
+unchanged (it takes the GEMV path), but multi-row F16 Linears (such as an MTP
+verify, `m` of 2 or more) take the fma GEMM too (`float_linear` and
+`float_route_caps` in `adapter.rs`); for BF16, small `m` takes the multi-row arm
+first. Decode throughput was not measured.
+
+The speed it costs, prefill t/s per run, ON (coopmat) then OFF (fma):
+
+| Model, cell                        | ON (coopmat) t/s   | OFF (fma) t/s    | Mean ON  | Mean OFF | OFF / ON |
+| ---------------------------------- | ------------------ | ---------------- | -------- | -------- | -------- |
+| LFM3-1.7B-F16 pp512                | 2401.22, 2200.45   | 1520.39, 1522.39 | 2300.84  | 1521.39  | 0.661    |
+| LFM3-1.7B-F16 pp2048               | 2346.78, 2344.69   | 1602.11, 1600.81 | 2345.74  | 1601.46  | 0.683    |
+| LFM3-1.7B-F16 pp512@d16384         | 2326.55, 2322.58   | 1532.42, 1534.70 | 2324.57  | 1533.56  | 0.660    |
+| ERNIE-4.5-0.3B-PT-F16 pp512        | 12841.42, 10658.61 | 6238.98, 6066.02 | 11750.01 | 6152.50  | 0.524    |
+| ERNIE-4.5-0.3B-PT-F16 pp2048       | 13080.50, 16475.12 | 8595.00, 9219.51 | 14777.81 | 8907.26  | 0.603    |
+| ERNIE-4.5-0.3B-PT-F16 pp512@d16384 | 7124.33, 7092.72   | 5388.13, 5373.61 | 7108.52  | 5380.87  | 0.757    |
+
+Accuracy, GPU against the plain f32 reference, max KL over positions, config
+`gpu`, ON then OFF per phase:
+
+| Model, prompt            | First, ON | First, OFF | Prefill, ON | Prefill, OFF |
+| ------------------------ | --------- | ---------- | ----------- | ------------ |
+| LFM3-1.7B-F16 p0         | 1.3794e-4 | 3.8309e-7  | 2.8058e-5   | 3.4986e-7    |
+| LFM3-1.7B-F16 p1         | 1.9099e-4 | 6.6130e-7  | 1.0537e-5   | 7.2119e-7    |
+| LFM3-1.7B-F16 p2         | 5.3191e-5 | 1.2305e-7  | 2.5402e-5   | 1.6784e-6    |
+| ERNIE-4.5-0.3B-PT-F16 p0 | 2.8803e-6 | 7.9442e-7  | 3.4242e-6   | 1.8385e-6    |
+| ERNIE-4.5-0.3B-PT-F16 p1 | 1.2655e-5 | 1.0156e-6  | 1.8213e-5   | 4.6233e-6    |
+| ERNIE-4.5-0.3B-PT-F16 p2 | 9.2532e-5 | 6.3805e-7  | 1.6033e-5   | 3.3368e-5    |
+
+The Q4_K_M models' KL is equal to the digits shown: `float_route_caps` does not
+reroute K-quant dtypes, so the switch does not reach their GEMMs. ERNIE-F16
+prompt 2 prefill is the one cell that worsens (2.1x). The row goes when a
+coopmat variant lands within the fma GEMM's accuracy class
+(`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).
 
 `gemm.cm8` (default `false`) selects the 8x8x16 f16 cooperative-matrix tile, and
 with it the `native_gemm_warp` `_cm8` prefill GEMM, on a device whose only

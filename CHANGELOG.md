@@ -6,10 +6,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **Known-defect scoping sees `gemm.float_coopmat`.**
+  `infr_llama::seam::ForcedLogits` gains `pub float_coopmat: bool` (the
+  backend's resolved `gemm.float_coopmat` value; `false` on CPU runs),
+  `infr_llama::tolerance::known_defects::RunEnv` gains
+  `pub float_coopmat: bool`, and `DeviceScope::Targeted` gains
+  `float_coopmat: Option<bool>`. Code that builds these by field, or matches
+  `Targeted` without `..`, needs the new field.
+  `synthetic-f16-gpu-ub32-tail-conflict` now applies only where the float GEMMs
+  run on coopmat, so it no longer applies on RDNA4 under RADV.
+
+### Changed
+
+- **RDNA4 under RADV: F16 and BF16 prefill GEMMs run the fma GEMM.** The tuning
+  row `radv-rdna4-float-coopmat-off` sets `gemm.float_coopmat = false` for
+  `AmdRdna4` on `MESA_RADV`, because RDNA4's cooperative-matrix accumulate
+  floors every term toward minus infinity and the one-signed bias failed
+  LFM3-F16 against the f32 reference (first-position KL up to 1.9099e-4, now
+  6.6130e-7). The cost, measured on the RX 9060 XT with F16 models only: prefill
+  LFM3-1.7B-F16 pp512 2300.84 to 1521.39 t/s (0.66x), pp512@d16384 2324.57 to
+  1533.56 t/s; ERNIE-4.5-0.3B-PT-F16 pp512 11750.01 to 6152.50 t/s (0.52x). BF16
+  takes the same route and is unmeasured. One-row decode is unchanged, but
+  multi-row float Linears (such as an MTP verify, `m` of 2 or more) take the fma
+  GEMM too; for BF16, small `m` takes the multi-row arm first. K-quant models
+  are unchanged. Set `gemm.float_coopmat=true` to restore the coopmat GEMMs; the
+  AMD Windows driver on RDNA4 keeps them (unmeasured).
+
 ### Added
 
-- **`gemm.float_coopmat` tuning parameter** (default `true` on every device).
-  Set to `false`, float-weight prefill Linears (F16 and BF16) take the
+- **`gemm.float_coopmat` tuning parameter** (default `true`, except where the
+  built-in row `radv-rdna4-float-coopmat-off` sets it `false`: RDNA4 under
+  RADV). Set to `false`, float-weight prefill Linears (F16 and BF16) take the
   non-coopmat fma GEMM (`native_gemm_fma_f16` / `native_gemm_fma_bf16`) instead
   of the cooperative-matrix GEMMs; attention, K-quant and int8 coopmat GEMMs are
   unchanged.

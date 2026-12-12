@@ -25,6 +25,7 @@ mod classes;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use families::parse_bool;
 pub use report::{ParamReport, RowReport, TuningReport};
 pub use table::{audit_builtin_table, DefaultAuditCandidate, RedundantDefault, TableAudit};
 

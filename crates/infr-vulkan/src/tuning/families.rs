@@ -33,6 +33,17 @@ impl Kind {
     }
 }
 
+/// A boolean tuning value as every setting spells it: `true`/`false`, `1`/`0`, `yes`/`no`,
+/// `on`/`off`. Public so a reader of a pinned value (the tolerance gate's known-defect scoping)
+/// parses it the way the resolver does.
+pub fn parse_bool(raw: &str) -> Result<bool, String> {
+    match raw {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(format!("expected true or false (got {other:?})")),
+    }
+}
+
 /// A parameter's type and declared range.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Ty {
@@ -90,11 +101,7 @@ impl Ty {
                 }
                 Ok(Value::Uint(v))
             }
-            Ty::Bool => match raw {
-                "1" | "true" | "yes" | "on" => Ok(Value::Bool(true)),
-                "0" | "false" | "no" | "off" => Ok(Value::Bool(false)),
-                other => Err(format!("expected true or false (got {other:?})")),
-            },
+            Ty::Bool => parse_bool(raw).map(Value::Bool),
             Ty::Set(set) => {
                 let v = raw
                     .parse::<u64>()

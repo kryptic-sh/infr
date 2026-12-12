@@ -28,6 +28,11 @@ pub struct RunEnv {
     /// (`Capabilities::f16_coopmat`: `false` on non-coopmat GPUs, forced wave64, and
     /// `INFR_NO_COOPMAT`).
     pub has_f16_coopmat: bool,
+    /// Whether the backend's resolved `gemm.float_coopmat` tuning value was on: F16 and BF16
+    /// prefill GEMMs run on the cooperative matrices where the device has them. Read from the
+    /// backend's tuning, so a device row that turns it off (`radv-rdna4-float-coopmat-off`) shows
+    /// here; it is not implied by `has_f16_coopmat`.
+    pub float_coopmat: bool,
     /// Whether the backend ran with packed int8 dot products (`Capabilities::i8_dot`).
     pub has_i8_dot: bool,
     /// Optional GPU architecture bucket (`DeviceFacts::arch`, e.g. `"AmdRdna3"`, `"AmdRdna2"`).
@@ -41,6 +46,7 @@ impl RunEnv {
     pub fn coopmat() -> Self {
         Self {
             has_f16_coopmat: true,
+            float_coopmat: true,
             has_i8_dot: true,
             arch: None,
             driver: None,
@@ -51,6 +57,7 @@ impl RunEnv {
     pub fn no_coopmat() -> Self {
         Self {
             has_f16_coopmat: false,
+            float_coopmat: true,
             has_i8_dot: true,
             arch: None,
             driver: None,
@@ -61,6 +68,7 @@ impl RunEnv {
     pub fn from_forced(g: &ForcedLogits) -> Self {
         Self {
             has_f16_coopmat: g.f16_coopmat,
+            float_coopmat: g.float_coopmat,
             has_i8_dot: g.i8_dot,
             arch: g.device_arch,
             driver: g.device_driver.clone(),
@@ -86,6 +94,9 @@ pub enum DeviceScope {
     Targeted {
         coopmat: Option<bool>,
         i8_dot: Option<bool>,
+        /// The resolved `gemm.float_coopmat` setting ([`RunEnv::float_coopmat`]), for a defect
+        /// that lives in the float coopmat GEMMs and so vanishes where a tuning row turns them off.
+        float_coopmat: Option<bool>,
         arch: Option<&'static str>,
         driver: Option<&'static str>,
     },
@@ -101,11 +112,13 @@ impl DeviceScope {
             DeviceScope::Targeted {
                 coopmat,
                 i8_dot,
+                float_coopmat,
                 arch,
                 driver,
             } => {
                 coopmat.is_none_or(|want| env.has_f16_coopmat == want)
                     && i8_dot.is_none_or(|want| env.has_i8_dot == want)
+                    && float_coopmat.is_none_or(|want| env.float_coopmat == want)
                     && arch.is_none_or(|want| env.arch == Some(want))
                     && driver.is_none_or(|want| env.driver.as_deref() == Some(want))
             }
@@ -160,6 +173,7 @@ pub struct KnownDefect {
 const RDNA4_RADV: DeviceScope = DeviceScope::Targeted {
     coopmat: Some(true),
     i8_dot: Some(true),
+    float_coopmat: None,
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
 };
@@ -169,6 +183,7 @@ const RDNA4_RADV: DeviceScope = DeviceScope::Targeted {
 const RDNA4_RADV_FLOAT: DeviceScope = DeviceScope::Targeted {
     coopmat: Some(true),
     i8_dot: Some(false),
+    float_coopmat: None,
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
 };
@@ -190,6 +205,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("AmdRdna2"),
             driver: Some("MESA_RADV"),
         },
@@ -209,6 +225,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("AmdRdna2"),
             driver: Some("MESA_RADV"),
         },
@@ -229,6 +246,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(true),
             i8_dot: None,
+            float_coopmat: None,
             arch: Some("AmdRdna3"),
             driver: Some("MESA_RADV"),
         },
@@ -338,6 +356,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: None,
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -356,6 +375,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: None,
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -374,6 +394,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(true),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -392,6 +413,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(true),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -410,6 +432,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: None,
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -428,6 +451,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: None,
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -446,6 +470,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(true),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -464,6 +489,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(true),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -483,6 +509,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: None,
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -512,6 +539,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(true),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -538,12 +566,19 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         backlog: "B-EMULATION-S3B-GAPS",
         model: "synthetic-f16",
         config: "gpu-ub32",
-        scope: DeviceScope::CoopmatOnly,
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: None,
+            float_coopmat: Some(true),
+            arch: None,
+            driver: None,
+        },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
         note: "synthetic-f16 gpu-ub32 prompt 1 (32+2 chunks) hits 13 conflicted ops on coopmat \
-               devices",
+               devices whose float GEMMs run on coopmat; RDNA4 RADV runs them on the fma GEMM \
+               (`radv-rdna4-float-coopmat-off`) and does not conflict",
     },
     // ── B-PLAN23-S7-FINDINGS P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
     //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12). The Targeted
@@ -558,6 +593,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -576,6 +612,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -595,6 +632,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -615,6 +653,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -633,6 +672,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -653,6 +693,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -674,6 +715,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(false),
+            float_coopmat: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -694,6 +736,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(false),
+            float_coopmat: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -716,6 +759,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -734,6 +778,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -753,6 +798,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -772,6 +818,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -791,6 +838,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -810,6 +858,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -829,6 +878,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -847,6 +897,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -866,6 +917,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -885,6 +937,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -904,6 +957,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -923,6 +977,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         scope: DeviceScope::Targeted {
             coopmat: Some(false),
             i8_dot: Some(true),
+            float_coopmat: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -1175,140 +1230,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "LFM3-1.7B Q4_K_M gpu-float-static prefill on RDNA4 RADV mixes F32 native_q4k with \
                F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Other \
                devices unverified: this model has never been run on another device.",
-    },
-    KnownDefect {
-        id: "lfm3-f16-gpu-first-kl-max-rdna4",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
-        model: "LFM3-1.7B-F16.gguf",
-        config: "gpu",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_max",
-            max_measured: 2.05e-4,
-        },
-        note: "LFM3-1.7B F16 gpu prompt 0 first kl_max 1.9181e-4 at pos 0 over the 1.0000e-4 \
-               shadow bound (emulated offset 1.6801e-5) on RDNA4 RADV; cause not investigated. \
-               Other devices unverified: this model has never been run on another device.",
-    },
-    KnownDefect {
-        id: "lfm3-f16-gpu-first-kl-mean-rdna4",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
-        model: "LFM3-1.7B-F16.gguf",
-        config: "gpu",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_mean",
-            max_measured: 1.08e-4,
-        },
-        note: "LFM3-1.7B F16 gpu prompt 0 first kl_mean 1.0126e-4 over the 2.3032e-5 shadow bound \
-               (emulated offset 9.2127e-6) on RDNA4 RADV; cause not investigated. Other devices \
-               unverified: this model has never been run on another device.",
-    },
-    KnownDefect {
-        id: "lfm3-f16-gpu-prefill-mixed-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "LFM3-1.7B-F16.gguf",
-        config: "gpu",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::MixedPhase {
-            phase: "prefill",
-            linear_math: &["F32", "F16-operand"],
-        },
-        note: "LFM3-1.7B F16 gpu prefill on RDNA4 RADV mixes F32 linear_f16 with F16-operand \
-               gemm_proj and native_gemm_warp_f16_sk on all 3 prompts. Other devices unverified: \
-               this model has never been run on another device.",
-    },
-    KnownDefect {
-        id: "lfm3-f16-gpu-ub32-first-kl-max-rdna4",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
-        model: "LFM3-1.7B-F16.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_max",
-            max_measured: 2.05e-4,
-        },
-        note: "LFM3-1.7B F16 gpu-ub32 prompt 0 first kl_max 1.9181e-4 at pos 0 over the 1.0000e-4 \
-               shadow bound (emulated offset 1.6801e-5) on RDNA4 RADV; cause not investigated. \
-               Other devices unverified: this model has never been run on another device.",
-    },
-    KnownDefect {
-        id: "lfm3-f16-gpu-ub32-first-kl-mean-rdna4",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
-        model: "LFM3-1.7B-F16.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_mean",
-            max_measured: 1.08e-4,
-        },
-        note: "LFM3-1.7B F16 gpu-ub32 prompt 0 first kl_mean 1.0126e-4 over the 2.3032e-5 shadow \
-               bound (emulated offset 9.2127e-6) on RDNA4 RADV; cause not investigated. Prompt 2 \
-               first kl_mean 3.4098e-5 over 3.1757e-5 on gpu-ub32 also lands here. Other devices \
-               unverified: this model has never been run on another device.",
-    },
-    KnownDefect {
-        id: "lfm3-f16-gpu-ub32-prefill-mixed-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "LFM3-1.7B-F16.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_RADV,
-        matcher: DefectMatch::MixedPhase {
-            phase: "prefill",
-            linear_math: &["F32", "F16-operand"],
-        },
-        note: "LFM3-1.7B F16 gpu-ub32 prefill on RDNA4 RADV mixes F32 linear_f16 with F16-operand \
-               gemm_proj and native_gemm_warp_f16_sk on all 3 prompts. Other devices unverified: \
-               this model has never been run on another device.",
-    },
-    KnownDefect {
-        id: "lfm3-f16-gpu-float-static-first-kl-max-rdna4",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
-        model: "LFM3-1.7B-F16.gguf",
-        config: "gpu-float-static",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_max",
-            max_measured: 2.05e-4,
-        },
-        note: "LFM3-1.7B F16 gpu-float-static prompt 0 first kl_max 1.9181e-4 at pos 0 over the \
-               1.0000e-4 shadow bound (emulated offset 1.6801e-5) on RDNA4 RADV; cause not \
-               investigated. Other devices unverified: this model has never been run on another \
-               device.",
-    },
-    KnownDefect {
-        id: "lfm3-f16-gpu-float-static-first-kl-mean-rdna4",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
-        model: "LFM3-1.7B-F16.gguf",
-        config: "gpu-float-static",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_mean",
-            max_measured: 1.08e-4,
-        },
-        note: "LFM3-1.7B F16 gpu-float-static prompt 0 first kl_mean 1.0126e-4 over the 2.3032e-5 \
-               shadow bound (emulated offset 9.2127e-6) on RDNA4 RADV; cause not investigated. \
-               Other devices unverified: this model has never been run on another device.",
-    },
-    KnownDefect {
-        id: "lfm3-f16-gpu-float-static-prefill-mixed-rdna4",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "LFM3-1.7B-F16.gguf",
-        config: "gpu-float-static",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::MixedPhase {
-            phase: "prefill",
-            linear_math: &["F32", "F16-operand"],
-        },
-        note: "LFM3-1.7B F16 gpu-float-static prefill on RDNA4 RADV mixes F32 linear_f16 with \
-               F16-operand gemm_proj and native_gemm_warp_f16_sk on all 3 prompts. Other devices \
-               unverified: this model has never been run on another device.",
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-graph-mismatch-rdna4",
@@ -2531,18 +2452,21 @@ mod tests {
         // RDNA4.
         let xe1 = RunEnv {
             has_f16_coopmat: false,
+            float_coopmat: true,
             has_i8_dot: true,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
         };
         let win_rdna3 = RunEnv {
             has_f16_coopmat: true,
+            float_coopmat: true,
             has_i8_dot: true,
             arch: Some("AmdRdna3"),
             driver: Some("AMD_PROPRIETARY".into()),
         };
         let rdna4 = RunEnv {
             has_f16_coopmat: true,
+            float_coopmat: false,
             has_i8_dot: true,
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV".into()),
@@ -2629,12 +2553,14 @@ mod tests {
         let model = "gemma-3-1b-it-Q4_K_M.gguf";
         let xe1 = RunEnv {
             has_f16_coopmat: false,
+            float_coopmat: true,
             has_i8_dot: true,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
         };
         let mx550 = RunEnv {
             has_f16_coopmat: false,
+            float_coopmat: true,
             has_i8_dot: true,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY".into()),
@@ -2740,6 +2666,7 @@ mod tests {
     fn the_office_machine_entries_stay_scoped_to_their_devices() {
         let xe1 = RunEnv {
             has_f16_coopmat: false,
+            float_coopmat: true,
             has_i8_dot: true,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
@@ -2750,6 +2677,7 @@ mod tests {
         };
         let mx550 = RunEnv {
             has_f16_coopmat: false,
+            float_coopmat: true,
             has_i8_dot: true,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY".into()),
@@ -2761,6 +2689,7 @@ mod tests {
                 "RDNA3 XTX RADV",
                 RunEnv {
                     has_f16_coopmat: true,
+                    float_coopmat: true,
                     has_i8_dot: true,
                     arch: Some("AmdRdna3"),
                     driver: Some("MESA_RADV".into()),
@@ -2770,6 +2699,7 @@ mod tests {
                 "RDNA2 Raphael RADV",
                 RunEnv {
                     has_f16_coopmat: false,
+                    float_coopmat: true,
                     has_i8_dot: true,
                     arch: Some("AmdRdna2"),
                     driver: Some("MESA_RADV".into()),
@@ -2779,6 +2709,7 @@ mod tests {
                 "RDNA3 AMD Windows",
                 RunEnv {
                     has_f16_coopmat: true,
+                    float_coopmat: true,
                     has_i8_dot: true,
                     arch: Some("AmdRdna3"),
                     driver: Some("AMD_PROPRIETARY".into()),
@@ -2788,6 +2719,7 @@ mod tests {
                 "RDNA4 RADV",
                 RunEnv {
                     has_f16_coopmat: true,
+                    float_coopmat: false,
                     has_i8_dot: true,
                     arch: Some("AmdRdna4"),
                     driver: Some("MESA_RADV".into()),
@@ -2797,6 +2729,7 @@ mod tests {
                 "Xe2 ANV",
                 RunEnv {
                     has_f16_coopmat: false,
+                    float_coopmat: true,
                     has_i8_dot: true,
                     arch: Some("IntelXe2"),
                     driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
@@ -2806,6 +2739,7 @@ mod tests {
                 "Xe1 Windows proprietary",
                 RunEnv {
                     has_f16_coopmat: false,
+                    float_coopmat: true,
                     has_i8_dot: true,
                     arch: Some("IntelXe1"),
                     driver: Some("INTEL_PROPRIETARY_WINDOWS".into()),
@@ -2815,6 +2749,7 @@ mod tests {
                 "Ampere proprietary",
                 RunEnv {
                     has_f16_coopmat: true,
+                    float_coopmat: true,
                     has_i8_dot: true,
                     arch: Some("NvidiaAmpere"),
                     driver: Some("NVIDIA_PROPRIETARY".into()),
@@ -2828,6 +2763,7 @@ mod tests {
                 i8_dot,
                 arch,
                 driver,
+                ..
             } = defect.scope
             else {
                 continue;
@@ -2897,12 +2833,14 @@ mod tests {
 
     /// The environment a live run of gate configuration `config` reports on a device with
     /// `device`'s capabilities: the configuration's own edit applied to a default engine
-    /// configuration, read back through the switches the backend folds into the two flags,
+    /// configuration, read back through the switches the backend folds into the three flags,
     /// never guessed from the name. `has_f16_coopmat` needs `kernels.vulkan.f16`,
     /// `kernels.vulkan.coopmat` and not `kernels.vulkan.force_wave64` (the backend's
-    /// `f16_coopmat_usable`); `has_i8_dot` needs `kernels.vulkan.i8_dot`. The `gemm.cm8` tuning
-    /// pin, which picks the coopmat tile shape, is not mirrored: no gate configuration sets it.
-    /// A device that is natively wave64 is already in `device`'s flags.
+    /// `f16_coopmat_usable`); `has_i8_dot` needs `kernels.vulkan.i8_dot`. `float_coopmat` is the
+    /// device's resolved tuning value unless the configuration pins `gemm.float_coopmat`, read
+    /// with the resolver's own boolean parser. The `gemm.cm8` tuning pin, which picks the coopmat
+    /// tile shape, is not mirrored: no gate configuration sets it. A device that is natively
+    /// wave64 is already in `device`'s flags.
     fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
         let mut engine = EngineConfig::default();
         (gpu_config(config).expect("a GPU_CONFIGS name").edit)(&mut engine);
@@ -2912,6 +2850,14 @@ mod tests {
                 && vulkan.f16
                 && vulkan.coopmat
                 && !vulkan.force_wave64,
+            // A configuration that pins `gemm.float_coopmat` wins over the device's tuning row,
+            // as in the backend; otherwise the device's resolved value (false on RDNA4 RADV).
+            float_coopmat: vulkan
+                .tune
+                .value_for("gemm.float_coopmat")
+                .map_or(device.float_coopmat, |v| {
+                    infr_vulkan::tuning::parse_bool(v).expect("a boolean pin")
+                }),
             has_i8_dot: device.has_i8_dot && vulkan.i8_dot,
             ..device.clone()
         }
@@ -2936,10 +2882,14 @@ mod tests {
     /// every cell must match an entry and every entry applicable to it must match a cell. Every
     /// other entry that applies to the card must also have been hit, except those of a model
     /// the run skipped, or the replay is missing a run.
+    /// The `lfm3-f16` and `synthetic-f16` cells are not replayed: on RDNA4 RADV the
+    /// `radv-rdna4-float-coopmat-off` tuning row runs F16 prefill on the fma GEMM, which is F32
+    /// linear math and passes.
     #[test]
     fn the_rx_9060_xt_cells_are_all_accounted_for() {
         let rdna4 = RunEnv {
             has_f16_coopmat: true,
+            float_coopmat: false,
             has_i8_dot: true,
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV".into()),
@@ -2948,7 +2898,6 @@ mod tests {
         let ernie = "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf";
         let gemma3 = "gemma-3-1b-it-Q4_K_M.gguf";
         let lfm3_q4 = "LFM3-1.7B-Q4_K_M.gguf";
-        let lfm3_f16 = "LFM3-1.7B-F16.gguf";
         let qwen3_06 = "Qwen3-0.6B-Q4_K_M.gguf";
         let qwen3_17 = "Qwen3-1.7B-Q4_K_M.gguf";
         let qwen35 = "Qwen3.5-0.8B-Q4_K_M.gguf";
@@ -3035,11 +2984,6 @@ mod tests {
                 "gpu-ub32",
                 vec![(0, pre_dec(F16_INT8)), (1, dec()), (2, dec())],
             ),
-            (
-                "synthetic-f16",
-                "gpu-ub32",
-                vec![(1, Cell::NotEmulated("13 conflicted ops"))],
-            ),
         ];
         for config in ["gpu", "gpu-ub32", "gpu-float-static"] {
             runs.push((
@@ -3062,30 +3006,6 @@ mod tests {
                     ),
                     (1, pre(F32_F16)),
                     (2, pre(F32_F16)),
-                ],
-            ));
-        }
-        for (config, p2_kl_mean) in [
-            ("gpu", None),
-            ("gpu-ub32", Some(3.4098e-5)),
-            ("gpu-float-static", None),
-        ] {
-            let mut p2 = vec![mixed_failure("prefill", F32_F16)];
-            p2.extend(p2_kl_mean.map(|v| numeric("first", "kl_mean", v)));
-            runs.push((
-                lfm3_f16,
-                config,
-                vec![
-                    (
-                        0,
-                        Cell::Fail(vec![
-                            numeric("first", "kl_max", 1.9181e-4),
-                            numeric("first", "kl_mean", 1.0126e-4),
-                            mixed_failure("prefill", F32_F16),
-                        ]),
-                    ),
-                    (1, pre(F32_F16)),
-                    (2, Cell::Fail(p2)),
                 ],
             ));
         }
@@ -3158,43 +3078,86 @@ mod tests {
         }
     }
 
+    /// `synthetic-f16-gpu-ub32-tail-conflict` lives in the float coopmat GEMMs: it applies where
+    /// those run on coopmat, and not on RDNA4 RADV, whose tuning row turns `gemm.float_coopmat`
+    /// off so the F16 GEMM is the fma one.
+    #[test]
+    fn the_synthetic_f16_tail_conflict_follows_the_float_coopmat_setting() {
+        let defect = KNOWN_DEFECTS
+            .iter()
+            .find(|d| d.id == "synthetic-f16-gpu-ub32-tail-conflict")
+            .expect("the entry exists");
+        let env = |coopmat, float_coopmat, arch, driver: &str| RunEnv {
+            has_f16_coopmat: coopmat,
+            float_coopmat,
+            has_i8_dot: true,
+            arch: Some(arch),
+            driver: Some(driver.into()),
+        };
+        for (label, env) in [
+            ("RDNA3 XTX RADV", env(true, true, "AmdRdna3", "MESA_RADV")),
+            (
+                "RDNA4 AMD Windows",
+                env(true, true, "AmdRdna4", "AMD_PROPRIETARY"),
+            ),
+        ] {
+            assert!(defect.scope.matches(&env), "must apply on {label}");
+        }
+        for (label, env) in [
+            (
+                "RDNA4 RADV, float coopmat off",
+                env(true, false, "AmdRdna4", "MESA_RADV"),
+            ),
+            (
+                "no coopmat",
+                env(false, true, "IntelXe1", "INTEL_OPEN_SOURCE_MESA"),
+            ),
+        ] {
+            assert!(!defect.scope.matches(&env), "must not apply on {label}");
+        }
+    }
+
     /// The RX 9060 XT entries are keyed to RDNA4 RADV. Dropping `arch`, `driver` or `coopmat`
     /// from one scope would excuse the same cells on a device whose runs this table does not
     /// replay, where the live gate only logs an unexpected line.
     #[test]
     fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
-        let env = |coopmat, i8_dot, arch, driver: &str| RunEnv {
+        let env = |coopmat, i8_dot, float_coopmat, arch, driver: &str| RunEnv {
             has_f16_coopmat: coopmat,
+            float_coopmat,
             has_i8_dot: i8_dot,
             arch: Some(arch),
             driver: Some(driver.into()),
         };
-        let own = env(true, true, "AmdRdna4", "MESA_RADV");
+        let own = env(true, true, false, "AmdRdna4", "MESA_RADV");
         let foreign = [
-            ("RDNA3 XTX RADV", env(true, true, "AmdRdna3", "MESA_RADV")),
+            (
+                "RDNA3 XTX RADV",
+                env(true, true, true, "AmdRdna3", "MESA_RADV"),
+            ),
             (
                 "RDNA2 Raphael RADV",
-                env(false, true, "AmdRdna2", "MESA_RADV"),
+                env(false, true, true, "AmdRdna2", "MESA_RADV"),
             ),
             (
                 "RDNA3 AMD Windows",
-                env(true, true, "AmdRdna3", "AMD_PROPRIETARY"),
+                env(true, true, true, "AmdRdna3", "AMD_PROPRIETARY"),
             ),
             (
                 "RDNA4 AMD Windows",
-                env(true, true, "AmdRdna4", "AMD_PROPRIETARY"),
+                env(true, true, true, "AmdRdna4", "AMD_PROPRIETARY"),
             ),
             (
                 "RDNA4 RADV without coopmat",
-                env(false, true, "AmdRdna4", "MESA_RADV"),
+                env(false, true, false, "AmdRdna4", "MESA_RADV"),
             ),
             (
                 "Xe1 ANV",
-                env(false, true, "IntelXe1", "INTEL_OPEN_SOURCE_MESA"),
+                env(false, true, true, "IntelXe1", "INTEL_OPEN_SOURCE_MESA"),
             ),
             (
                 "MX550",
-                env(false, true, "NvidiaPreTuring", "NVIDIA_PROPRIETARY"),
+                env(false, true, true, "NvidiaPreTuring", "NVIDIA_PROPRIETARY"),
             ),
         ];
         let mut checked = 0;
@@ -3204,6 +3167,7 @@ mod tests {
                 i8_dot,
                 arch: Some("AmdRdna4"),
                 driver,
+                ..
             } = defect.scope
             else {
                 continue;
@@ -3236,6 +3200,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(checked, 34, "every RX 9060 XT entry must be checked");
+        assert_eq!(checked, 25, "every RX 9060 XT entry must be checked");
     }
 }

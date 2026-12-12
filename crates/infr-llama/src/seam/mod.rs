@@ -7110,6 +7110,11 @@ pub struct ForcedLogits {
     /// (`Capabilities::f16_coopmat`: `false` on non-coopmat GPUs, forced wave64,
     /// `INFR_NO_COOPMAT`, and the CPU).
     pub f16_coopmat: bool,
+    /// The backend's resolved `gemm.float_coopmat` tuning value, whichever level set it (a device
+    /// row such as `radv-rdna4-float-coopmat-off`, the config, or `INFR_TUNE`): F16 and BF16
+    /// prefill Linears take the cooperative-matrix GEMMs where the device has them. `false` on
+    /// the CPU.
+    pub float_coopmat: bool,
     /// The GPU architecture bucket (`DeviceFacts::arch`, e.g. `"AmdRdna3"`, `"AmdRdna2"`); `None`
     /// on the CPU or backends without a tuning device table.
     pub device_arch: Option<&'static str>,
@@ -7330,6 +7335,7 @@ pub(crate) fn forced_run(
         kernels: Vec::new(),
         i8_dot: false,
         f16_coopmat: false,
+        float_coopmat: false,
         device_arch: None,
         device_driver: None,
         routing,
@@ -7442,6 +7448,13 @@ pub(crate) fn forced_run_vulkan(
     out.kernels = vk.built_kernel_names();
     out.i8_dot = vk.capabilities().i8_dot;
     out.f16_coopmat = vk.capabilities().f16_coopmat();
+    out.float_coopmat = vk
+        .tuning_report()
+        .params
+        .iter()
+        .find(|p| p.key == "gemm.float_coopmat")
+        .ok_or_else(|| anyhow!("the tuning report lists no gemm.float_coopmat"))
+        .and_then(|p| infr_vulkan::tuning::parse_bool(&p.value).map_err(|e| anyhow!(e)))?;
     out.device_arch = Some(vk.tuning_report().device.arch);
     out.device_driver = vk.tuning_report().device.driver.clone();
     out.precision = Some(vk.precision());

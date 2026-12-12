@@ -495,8 +495,9 @@ test verdict:
 observed shadow failures and `NotEmulated` gaps keyed by exact `TABLE` model
 name, exact `GPU_CONFIGS` configuration name, device/capability scope
 (`DeviceScope`: `Any`, `CoopmatOnly`, `NoCoopmatOnly`, or `Targeted` on
-capability/architecture/driver facts from `RunEnv`), and a narrow `DefectMatch`
-predicate naming its open `docs/backlog.md` `### B-…` heading:
+capability/architecture/driver facts and the resolved `gemm.float_coopmat`
+tuning value from `RunEnv`), and a narrow `DefectMatch` predicate naming its
+open `docs/backlog.md` `### B-…` heading:
 
 - `DefectMatch::MixedPhase { phase, linear_math }` matches only when `phase`
   (`"prefill"` or `"decode"`) is mixed **and** its sorted canonical

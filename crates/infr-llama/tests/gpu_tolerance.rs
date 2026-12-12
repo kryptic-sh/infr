@@ -523,14 +523,16 @@ fn shadow_gate_and_yarn_emulated_gating_behave_as_specified() {
 }
 
 /// Plan 23 S8 end-to-end integration test on `synthetic-f16` (`gpu-ub32`):
-/// - On a coopmat device (`f16_coopmat = true`), a `conflicted op` refusal on prompt 1 matches
+/// - On a device whose float GEMMs run on coopmat (`f16_coopmat` and `float_coopmat` both true), a
+///   `conflicted op` refusal on prompt 1 matches
 ///   `synthetic-f16-gpu-ub32-tail-conflict` (`known, B-EMULATION-S3B-GAPS`) with zero unexpected
 ///   failures and zero stale defects, passing both `GateMode::Emulated` and `forced::settle`.
 /// - When that same coopmat run stops conflicting (the defect is fixed), staleness fails BOTH
 ///   `GateMode::Emulated` AND `forced::settle` in `GateMode::TableWithShadow`, naming the stale
 ///   entry.
 /// - On a non-coopmat device (`f16_coopmat = false`) or a Metal-like run (`precision: None`), the
-///   `CoopmatOnly` entry does not apply and is NOT flagged stale.
+///   entry (scoped to coopmat devices with `float_coopmat` on) does not apply and is NOT flagged
+///   stale.
 #[test]
 fn known_defects_excuse_matched_entries_and_fail_when_stale() {
     use infr_core::precision::{
@@ -606,6 +608,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
         |_, _, _, _| {},
         |pi, _, g| {
             g.f16_coopmat = true;
+            g.float_coopmat = true;
             g.precision = Some(if pi == 1 {
                 conflicted_report.clone()
             } else {
@@ -654,6 +657,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
         |_, _, _, _| {},
         |_, _, g| {
             g.f16_coopmat = true;
+            g.float_coopmat = true;
             g.precision = Some(clean_report.clone());
         },
         |_| f32_emu(),
@@ -680,6 +684,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
         |_, _, _, _| {},
         |_, _, g| {
             g.f16_coopmat = true;
+            g.float_coopmat = true;
             g.precision = Some(clean_report.clone());
         },
         |_| f32_emu(),
@@ -721,6 +726,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
         |_, _, _, _| {},
         |_, _, g| {
             g.f16_coopmat = true;
+            g.float_coopmat = true;
             g.precision = None;
         },
         Emulation::from_report,

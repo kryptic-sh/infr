@@ -3492,7 +3492,10 @@ fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
         assert_eq!(t.gemv_f32_mo_tpo_log2, None, "{id}");
         assert!(!t.mmv_mw_fuse_quant, "{id}");
         assert!(!t.gemm_i8_coopmat_q8, "{id}");
-        assert!(t.gemm_float_coopmat, "{id}");
+        // Only RDNA4 under RADV runs the fma GEMM for float weights
+        // (`radv-rdna4-float-coopmat-off`); the AMD Windows driver on the same card is
+        // unmeasured and keeps the default.
+        assert_eq!(t.gemm_float_coopmat, id != "rx9060xt-radv", "{id}");
         for &(_, dt) in super::MMV_MW_DTYPES {
             assert!(t.mmv_prefill_int8(dt), "{id} {dt:?}");
         }
@@ -3522,6 +3525,10 @@ fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
     assert!(t.gemm_i8_coopmat_q8);
     assert!(
         !fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.float_coopmat=false")])
+            .gemm_float_coopmat
+    );
+    assert!(
+        fixture_tuning_env("rx9060xt-radv", &[("INFR_TUNE", "gemm.float_coopmat=true")])
             .gemm_float_coopmat
     );
     assert!(!t.mmv_prefill_int8(infr_core::DType::Q6K));

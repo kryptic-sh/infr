@@ -478,6 +478,7 @@ fn decode(b: &[u8]) -> Result<ForcedLogits> {
         kernels: Vec::new(),
         i8_dot: false,
         f16_coopmat: false,
+        float_coopmat: false,
         device_arch: None,
         device_driver: None,
         routing,

@@ -377,6 +377,58 @@ Raw t/s per run, in run order, with the 1-minute load:
 - **tg64 d32768:** A 65.75 (load 0.68), B 65.70 (0.65), B 65.67 (0.71), A 65.81
   (0.67), A 65.76 (0.59), B 65.64 (0.50).
 
+### Float GEMMs: coopmat against the fma GEMM, `gemm.float_coopmat` (2026-12-12)
+
+The row `radv-rdna4-float-coopmat-off` sets `gemm.float_coopmat = false` on this
+card under RADV: F16 and BF16 prefill Linears take the fma GEMM
+(`native_gemm_fma_f16`, `native_gemm_fma_bf16`) instead of the coopmat GEMMs,
+whose accumulate floors every term toward minus infinity (a one-signed bias,
+`B-RDNA4-COOPMAT-ACCUM`). It was the owner's choice of accuracy over speed.
+Every figure here is from F16 models; BF16 takes the same route and is
+unmeasured.
+
+Setup: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel 7.3.7-arch1-1), `Vulkan0`,
+release build of `c5ea4e31`, `--config` an empty file,
+`INFR_TUNE=gemm.float_coopmat=true|false`, runs alternated ON OFF OFF ON,
+`infr bench <model> -p P -n 0 [-d D] -r 3 (-r 2 at depth) --dev Vulkan0 --json`,
+1-minute load 0.28 to 0.93 at the start, 2026-12-12. The two ERNIE ON runs at
+pp512 and pp2048 spread widely, so those ratios are loose. One-row decode is
+unchanged (it takes the GEMV path), but multi-row F16 Linears (such as an MTP
+verify, `m` of 2 or more) take the fma GEMM too; for BF16, small `m` takes the
+multi-row arm first. Decode throughput was not measured.
+
+Prefill t/s per run, ON (coopmat, the old default) against OFF (fma, the row):
+
+| Model, cell                        | ON (coopmat) t/s   | OFF (fma) t/s    | Mean ON  | Mean OFF | OFF / ON |
+| ---------------------------------- | ------------------ | ---------------- | -------- | -------- | -------- |
+| LFM3-1.7B-F16 pp512                | 2401.22, 2200.45   | 1520.39, 1522.39 | 2300.84  | 1521.39  | 0.661    |
+| LFM3-1.7B-F16 pp2048               | 2346.78, 2344.69   | 1602.11, 1600.81 | 2345.74  | 1601.46  | 0.683    |
+| LFM3-1.7B-F16 pp512@d16384         | 2326.55, 2322.58   | 1532.42, 1534.70 | 2324.57  | 1533.56  | 0.660    |
+| ERNIE-4.5-0.3B-PT-F16 pp512        | 12841.42, 10658.61 | 6238.98, 6066.02 | 11750.01 | 6152.50  | 0.524    |
+| ERNIE-4.5-0.3B-PT-F16 pp2048       | 13080.50, 16475.12 | 8595.00, 9219.51 | 14777.81 | 8907.26  | 0.603    |
+| ERNIE-4.5-0.3B-PT-F16 pp512@d16384 | 7124.33, 7092.72   | 5388.13, 5373.61 | 7108.52  | 5380.87  | 0.757    |
+
+Prefill falls by a quarter to a half on these F16 models.
+
+Accuracy, GPU against the plain f32 reference, max KL over positions, config
+`gpu` (the tolerance harness; `gpu-float-static` reads the same, `gpu-ub32`
+differs only at prompt 2), ON then OFF per phase:
+
+| Model, prompt            | First, ON | First, OFF | Prefill, ON | Prefill, OFF |
+| ------------------------ | --------- | ---------- | ----------- | ------------ |
+| LFM3-1.7B-F16 p0         | 1.3794e-4 | 3.8309e-7  | 2.8058e-5   | 3.4986e-7    |
+| LFM3-1.7B-F16 p1         | 1.9099e-4 | 6.6130e-7  | 1.0537e-5   | 7.2119e-7    |
+| LFM3-1.7B-F16 p2         | 5.3191e-5 | 1.2305e-7  | 2.5402e-5   | 1.6784e-6    |
+| ERNIE-4.5-0.3B-PT-F16 p0 | 2.8803e-6 | 7.9442e-7  | 3.4242e-6   | 1.8385e-6    |
+| ERNIE-4.5-0.3B-PT-F16 p1 | 1.2655e-5 | 1.0156e-6  | 1.8213e-5   | 4.6233e-6    |
+| ERNIE-4.5-0.3B-PT-F16 p2 | 9.2532e-5 | 6.3805e-7  | 1.6033e-5   | 3.3368e-5    |
+
+Five of six ERNIE-F16 cells and all six LFM3-F16 cells improve, by 14x to 432x
+on LFM3-F16; ERNIE-F16 prompt 2 prefill worsens 2.1x. The Q4_K_M LFM3 and ERNIE
+models' KL is equal to the digits shown (`float_route_caps` does not reroute
+K-quant dtypes). Mitigation and flip-back criteria: `docs/backlog.md`
+`B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
+
 ## Earlier point measurements
 
 All on Mesa RADV 25.3.5.

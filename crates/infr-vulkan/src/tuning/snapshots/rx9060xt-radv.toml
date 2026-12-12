@@ -1,10 +1,11 @@
 device = "AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna4 driver=MESA_RADV integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x6403005"
-hash = "7cf9e0e6"
+hash = "7bc09f45"
 rows = [
   "radv-rdna4-flash-bm32 [class row, maintainer] sets attn_flash.force_bm32",
   "radv-rdna4-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
   "radv-rdna4-q4k-decode-float [class row, maintainer] sets mmv_mw.decode_int8@q4_k",
+  "radv-rdna4-float-coopmat-off [class row, maintainer] sets gemm.float_coopmat",
   "radv-rx9060xt-llc [device row, maintainer] sets device.llc_bytes",
   "radv-rx9060xt-decode-gqa-ladder [device row, maintainer] sets attn_split.decode_gqa_heads",
 ]
@@ -157,7 +158,7 @@ rows = [
 "gemm_kq_fma.split_k_per_cu" = { value = "8", source = "default" }
 "gemm_proj.warp_min_m" = { value = "768", source = "default" }
 "gemm.i8_coopmat_q8" = { value = "false", source = "default" }
-"gemm.float_coopmat" = { value = "true", source = "default" }
+"gemm.float_coopmat" = { value = "false", source = "row radv-rdna4-float-coopmat-off" }
 "gemm.cm8" = { value = "false", source = "default" }
 "gemm.mmq_lo" = { value = "false", source = "default" }
 "gemm.mmq_wide" = { value = "off", source = "default" }

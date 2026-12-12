@@ -1112,7 +1112,12 @@ here): `bonsai2-2b`, `bonsai2-2b-pq2_0`, `bonsai2-2b-ptq1_0`,
 S8 entries and 50 were not; the S8 entries below account for the 50 new ones (34
 entries scoped to RDNA4 RADV), and `the_rx_9060_xt_cells_are_all_accounted_for`
 replays all 75 non-PASS cells, the 25 already-matched ones included, against the
-real table.
+real table. **Since 2026-12-12** the `radv-rdna4-float-coopmat-off` tuning row
+sends RDNA4 RADV's F16 and BF16 prefill to the fma GEMM, so the 9 `lfm3-f16`
+entries (every config) are removed: 25 entries are scoped to RDNA4 RADV and the
+replay no longer carries the `lfm3-f16` runs. The 75 and 50 above are the sweep
+as it ran, before the row. The row's effect on those cells is measured in
+`B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
 
 **ERNIE, LFM3 and Qwen3.5 have never been run on any other device**, so whether
 each cell below is RDNA4-specific is **other devices unverified**. Their entries
@@ -1212,8 +1217,9 @@ about 2.7x on `lfm3-f16` `gpu-ub32` prompt 2 (3.4098e-5 against 1.2703e-5), in
 the `first` phase only; the other phases of these runs stay inside their bounds
 (only the mixed-phase failures, recorded separately, fail there). **Localised
 (2026-12-12), not yet confirmed:** the per-kernel cases below point at the
-coopmat GEMMs, and the `gemm.float_coopmat` A/B on LFM3 will confirm it (the
-whole-model mask below also masked attention coopmat).
+coopmat GEMMs. **Confirmed (2026-12-12)** by the `gemm.float_coopmat` A/B on
+LFM3, which leaves attention on coopmat: see the Decision below (the whole-model
+mask below also masked attention coopmat).
 
 **Coopmat masked.** `INFR_NO_COOPMAT=1`,
 `INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 --no-capture --no-fail-fast -E 'test(=gpu_seam_tolerance_lfm3)'`
@@ -1265,16 +1271,41 @@ attention):
 - p2: kl_max 5.319119e-5 → 1.627132e-7.
 - lfm3-q4 gpu-float-static p1 first: kl_max 3.273888e-4 → 2.389575e-6.
 
-**Next.** This is an owner decision: model the bias in the emulation (as RDNA3
-was), route float prefill to the fma GEMM, or a tuning switch with one of them
-as the default. Inputs for it:
+**Decision (owner, 2026-12-12): accuracy.** On RDNA4 under RADV, F16 and BF16
+float GEMMs take the fma GEMM by default: the tuning row
+`radv-rdna4-float-coopmat-off` (`crates/infr-vulkan/src/tuning/table.toml`) sets
+`gemm.float_coopmat = false` for
+`vendor = amd, arch = AmdRdna4, driver = MESA_RADV`. The AMD Windows driver on
+RDNA4 is unmeasured and keeps the default. Measured on the RX 9060 XT (release
+build of `c5ea4e31`, `INFR_TUNE` ON and OFF alternated ON OFF OFF ON; the full
+table is in the row, in `docs/kernel-tuning.md` and in
+`docs/perf/devices/rx9060xt-radv.md`): prefill drops to 0.66x (LFM3-F16 pp512),
+0.52x (ERNIE-F16 pp512), and 0.76x (ERNIE-F16 pp512@d16384); GPU-vs-f32
+first-position KL max falls from 1.9099e-4 (LFM3-F16 p1) to 6.6130e-7, and every
+LFM3-F16 cell and five of six ERNIE-F16 cells improve. One ERNIE-F16 cell
+worsens (prompt 2 prefill, 1.6033e-5 to 3.3368e-5, 2.1x). The Q4_K_M models' KL
+is equal to the digits measured (`float_route_caps` does not reroute K-quant
+dtypes), so the `lfm3-q4` `gpu-float*` entries of this backlog item stay. All
+speed and accuracy figures are from F16 models; BF16 takes the same route and is
+unmeasured. One-row decode is unchanged, but multi-row float Linears (an MTP
+verify, `m` of 2 or more) take the fma GEMM too, and decode throughput was not
+measured. The nine `lfm3-f16-*-rdna4` `KNOWN_DEFECTS` entries are removed.
 
-- the clean A/B through `gemm.float_coopmat`: accuracy and speed;
-- the bit-exact fit of `CoopmatUnit::Rdna4` in the per-kernel harness is done
-  (`B-RDNA4-COOPMAT-ACCUM`); what remains is putting that rule in the
-  whole-model emulation.
+**What remains**, in the owner's order:
 
-The `lfm3-*-first-kl-*-rdna4` S8 entries stay until this entry ships.
+1. **K-quant coopmat switch.** Measure turning the K-quant coopmat GEMMs off on
+   LFM3-Q4 and a Q6_K model, accuracy and speed, before changing any K-quant
+   default: the row does not reach K-quant GEMMs (`gemm.float_coopmat` covers
+   F16 and BF16 only), and the `lfm3-q4` `gpu-float*` first-position entries are
+   this item's open K-quant half. Putting the RDNA4 rule in the whole-model
+   emulation (infr-cpu) is the other way to close that half.
+2. **Win the speed back with the bias contained.** Split-K or shorter
+   accumulation runs (the XTX's `native_gemm_warp_f16_sk` sits closest to its
+   floor), or another kernel mitigation, judged by GPU-vs-f32 KL on LFM3-F16 and
+   ERNIE-F16 plus prefill speed. Flip the row back (delete it) only when a
+   coopmat variant lands within the fma path's accuracy class. The bit-exact fit
+   of `CoopmatUnit::Rdna4` is the tool to judge a candidate in the per-kernel
+   harness (`B-RDNA4-COOPMAT-ACCUM`).
 
 ### B-RDNA4-COOPMAT-ACCUM — RDNA4's WMMA accumulate, fitted bit for bit; modelled as `CoopmatUnit::Rdna4` (2026-12-12)
 
@@ -1353,6 +1384,12 @@ of the rule above.
   5719 of 8192 for RDNA4 and 7964 of 8192 for RDNA3, so the test's threshold is
   per unit (`min_coopmat_rne_disagreement_percent`: RDNA3 90, RDNA4 60).
 - nextest: `3 tests run: 3 passed`.
+
+**Consequence (2026-12-12):** the owner chose accuracy over the prefill speed,
+so RDNA4 RADV runs F16 and BF16 GEMMs on the fma path by default
+(`radv-rdna4-float-coopmat-off`); a mitigation that contains the floor bias in
+the coopmat GEMMs is what flips it back (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`,
+"What remains").
 
 ### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
 

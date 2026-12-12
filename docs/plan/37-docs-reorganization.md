@@ -2,8 +2,14 @@
 
 **Status:** in progress. S0 (the backlog prune) is running in batches, top to
 bottom; batch 1 landed as `29789791`. S1 (plan-index status corrections), S2,
-S3, S4, S10 and S11 are done. S5 to S9 and S12 to S15 are not started. S15a and
-S15b go ahead unless the owner vetoes them.
+S3, S4, S10 and S11 are done. S14 is partly done: `docs/server.md`, the
+`docs/README.md` organization section, `AGENTS.md`'s "How the docs are
+organized", the declined model families move and the `perf/benchmarking.md`
+headings landed; its backends hub (`backends/vulkan.md`, `backends/cpu.md`) is
+still open. S5 to S9, S12, S13 and S15 are not started. S14 ran ahead of S12 and
+S13 because its files carry little conflict risk while other machines edit the
+gpu-tolerance and kernel-tuning docs. S15a and S15b go ahead unless the owner
+vetoes them.
 
 Source: a read-only audit of `docs/`, `README.md`, `AGENTS.md` and
 `CHANGELOG.md` on 2026-12-13. About 45 findings; every actionable one is in the
@@ -34,8 +40,8 @@ The owner's rules, stated once; every slice below serves one of them.
   are updated in the same commit.
 
 The doc-set rules (backlog is open work only, plan lifecycle, device-page
-ownership) are not written down in `docs/README.md` or `AGENTS.md` today; S14
-adds them to `docs/README.md`.
+ownership) are written down in `docs/README.md`'s "How these docs are organized"
+and summarized in `AGENTS.md`.
 
 ## Slices
 

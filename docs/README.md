@@ -4,6 +4,30 @@ The index of everything under `docs/`. The project overview, install steps and
 headline numbers are in the root [`README.md`](../README.md); these pages are
 the deeper reference.
 
+## How these docs are organized
+
+- **A topic has one owner.** Facts, measurements, decisions and declined ideas
+  live in the doc that owns the topic; other docs link to it. They do not live
+  in the backlog or in a plan.
+- **`backlog.md` holds only open work:** what was raised and not done, and the
+  decisions waiting on the owner. A shipped or closed item is deleted, not
+  annotated; `git log` is the history.
+- **A plan is deleted when it ships.** What it left undone goes to the backlog,
+  what it established goes to the owning reference doc, and its line in
+  `plan/00-index.md` is marked done without a link. A reference doc does not
+  depend on a plan's slice ids.
+- **Device pages are owned by the machine they describe.** Only that machine
+  edits a page under `perf/devices/`, and only a measurement from it goes there.
+- **Moves are kept apart from content edits.** A move-only commit changes no
+  wording; links and indexes are updated in the same commit.
+
+Where things live: `models/` (one doc per model family and the recipe for a new
+one), `backends/` (the Metal and integrated-GPU pages), `perf/` (measurements,
+benchmarking and the per-device pages), `internals/` (machinery shared across
+backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
+(phases still to build) and, at the top level, `setup.md`, `architecture.md`,
+`config.md`, `kernel-tuning.md` and `server.md` (user-facing reference).
+
 ## Getting started
 
 - [setup.md](setup.md): build and run infr on Linux, macOS and Windows,
@@ -12,6 +36,8 @@ the deeper reference.
   (defaults, config file, `INFR_*` env, CLI flags) and what each section tunes.
 - [kernel-tuning.md](kernel-tuning.md): the Vulkan kernel tuning parameters, how
   their values resolve, and `infr tune`.
+- [server.md](server.md): the HTTP server reference, covering routes, request
+  fields, `logprobs`, status codes, authentication, `/metrics` and `/status`.
 - [architecture.md](architecture.md): the whole-system shape, with the seams,
   the crate layout, the CLI surface and the standing risks.
 
@@ -36,8 +62,6 @@ the deeper reference.
 
 ## Backends
 
-- [server.md](server.md): the HTTP server reference, covering routes, request
-  fields, `logprobs`, status codes, authentication, `/metrics` and `/status`.
 - Vulkan is the default backend on every OS: the CLI picks the first discrete
   Vulkan GPU unless `--dev` or `INFR_DEV` says otherwise. Its tuning is in
   [kernel-tuning.md](kernel-tuning.md); its performance analyses are the
@@ -88,5 +112,5 @@ the deeper reference.
 
 - [plan/00-index.md](plan/00-index.md): the phase plans, one file per phase,
   grouped by track, in build order within each.
-- [backlog.md](backlog.md): work raised and not done, with the reason, plus
-  decisions waiting on the owner and ideas considered and declined.
+- [backlog.md](backlog.md): open work only: what was raised and not done, with
+  the reason, plus decisions waiting on the owner.

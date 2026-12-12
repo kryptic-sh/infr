@@ -19,6 +19,20 @@
   to keep malware out. Never load pickle files (`.bin`, `.pt`, `.pth`, `.ckpt`)
   or run code a model repo ships.
 
+## How the docs are organized
+
+`docs/README.md` indexes every doc, maps the folders, and its "How these docs
+are organized" section states the rules; read it before moving or adding a doc.
+
+- `docs/backlog.md` is open work only. Delete an item when it ships or is
+  closed.
+- Facts, measurements, decisions and declined ideas go in the doc that owns the
+  topic, not in the backlog or a plan.
+- A plan is deleted when it ships: leftovers to the backlog, what it established
+  to the owning doc.
+- A page under `docs/perf/devices/` is edited only by the machine it describes.
+- A move changes no wording and lands apart from content edits.
+
 ## Common commands
 
 `infr <cmd> --help` is the flag reference; `docs/config.md` maps each flag to
@@ -77,11 +91,12 @@ on every command. Run GPU commands one at a time.
 - Keep the docs up to date in the same commit as the change, whether it lands on
   `main` directly or through a pull request. Every doc that describes what
   changed is updated: `README.md`, `docs/config.md`, `infr.example.toml`,
-  `docs/kernel-tuning.md`, `docs/perf/`, `docs/testing/gpu-tolerance.md`, the
-  plans under `docs/plan/`, and code doc comments. A doc that no longer matches
-  the code is a defect, the same as a failing test; grep the docs for the names
-  a change touches before committing. The list in "Changelog and docs, in the
-  same pull request" below applies to direct commits too.
+  `docs/kernel-tuning.md`, `docs/server.md`, `docs/perf/`,
+  `docs/testing/gpu-tolerance.md`, the plans under `docs/plan/`, and code doc
+  comments. A doc that no longer matches the code is a defect, the same as a
+  failing test; grep the docs for the names a change touches before committing.
+  The list in "Changelog and docs, in the same pull request" below applies to
+  direct commits too.
 - Run what CI runs before pushing: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets --locked -- -D warnings`,
   `cargo nextest run --workspace --locked`, and
@@ -182,9 +197,9 @@ on every command. Run GPU commands one at a time.
   kernel that passes its accuracy checks (bit identity, or the tolerance rows)
   lands behind its tuning parameter, off by default where it does not win, so
   users on hardware we do not have can try it and report back. Record what was
-  measured and on which devices, in the parameter's docs and the backlog. A
-  kernel is removed only once the hardware it could serve is well covered and it
-  is known for a fact to be of no use there.
+  measured and on which devices in the parameter's docs; the backlog holds only
+  what is still open. A kernel is removed only once the hardware it could serve
+  is well covered and it is known for a fact to be of no use there.
 - Make kernel shapes and tiers tunable per hardware. Every new GPU kernel
   variant, tile geometry, split-K / chunking policy, or dispatch threshold must
   be exposed through `crates/infr-vulkan/src/tuning/` (`families.rs` +

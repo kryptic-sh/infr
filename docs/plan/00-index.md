@@ -79,10 +79,10 @@ reference to judge tuned values against.
 
 ## Other
 
-| Phase | What                                             | Status                                           |
-| ----- | ------------------------------------------------ | ------------------------------------------------ |
-| 34    | [Training](34-training.md)                       | not started                                      |
-| 37    | [Docs reorganization](37-docs-reorganization.md) | in progress: S0 (backlog prune) running, S1 done |
+| Phase | What                                             | Status                                                                            |
+| ----- | ------------------------------------------------ | --------------------------------------------------------------------------------- |
+| 34    | [Training](34-training.md)                       | not started                                                                       |
+| 37    | [Docs reorganization](37-docs-reorganization.md) | in progress: S0 (backlog prune) running; S1 to S4, S10, S11 done; S14 partly done |
 
 ## Notes on the model phases
 
@@ -94,24 +94,8 @@ Phase 02's dense GGUF and its 21B-A3B MoE GGUF, and phase 03's LFM3 1.7B, have
 been dumped and run; no GGUF of any other open phase's family has been yet: step
 0 of the recipe comes first in each phase and may change its estimate.
 
-Considered and declined, with the reason, so they are not re-proposed:
-
-- **`gemma2`, `phi3` (Phi-3 / Phi-4-mini), `glm4`:** older lines, and none is
-  cheap. Gemma 2 needs a soft-cap inside the attention kernels on three
-  backends; Phi-3 and GLM-4 need a fused SwiGLU FFN that nothing else here uses.
-  Gemma 3 and 4 are already supported. Scoped on 2026-11-13 and dropped the same
-  day on the rule above; the scoping is in `git log` for
-  `docs/plan/03-gemma2.md` and `docs/plan/04-phi3-glm4.md`.
-- **`exaone4`, `olmo2`:** post-norm blocks with QK-norm, each with its own RoPE
-  override; not recent, not requested.
-- **`granite`** (Granite 3.x / 4.0): llama-shaped plus four scale factors and a
-  deepstack embedding mapping that was not read through. Revisit only if it
-  turns out to be config-only once dumped.
-- **`glm4-moe`** (GLM-4.7-Flash, a ~30B MoE): superseded as a target by
-  `glm5-next`, which is in phase 04's table. Scoped as mostly a standard MoE FFN
-  (infr's batched-expert path) with minor quirks (post-norm, partial RoPE); some
-  GLM variants ship native MTP heads, which infr parks
-  ([`../models/mtp.md`](../models/mtp.md)).
+Families considered and declined are recorded in
+[`../models/adding-an-architecture.md`](../models/adding-an-architecture.md#families-considered-and-declined).
 
 ## Candidates with no phase yet
 

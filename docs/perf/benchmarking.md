@@ -17,9 +17,11 @@ infr bench "$M" -p 0 -n 64 -d 2048      # decode at context depth 2048 (-d warms
 infr bench "$M" -p 0 -n 64 --workload text   # decode after real text, the model's own tokens
 ```
 
-**The model set.** Measure each change across a _set_, not one model: the
-decisions are shape-driven (`nh/nkv`, `hd`, `n_embd`/`n_ff`, dense vs MoE), so
-one family covers one corner of the grid.
+## The model set
+
+Measure each change across a _set_, not one model: the decisions are
+shape-driven (`nh/nkv`, `hd`, `n_embd`/`n_ff`, dense vs MoE), so one family
+covers one corner of the grid.
 
 - **Qwen3** (the reference shapes): 0.6B and 1.7B Q4_K_M (small, the fast loop),
   8B Q6_K (the 4:1 GQA ratio and the deep-context decode cell), 30B-A3B Q4_K_M
@@ -38,8 +40,10 @@ One model at pp512 does not make a tuning decision — the `fixed_grid`
 128/256/512 run was one model, which is why it is a revisit — so exercise the
 shape a decision branches on, on every device it ships to.
 
-**Workloads.** `--workload` says what a run feeds the model, and every result
-line ends with it (`[workload llama-bench]`; `"workload"` in `--json`):
+## Workloads
+
+`--workload` says what a run feeds the model, and every result line ends with it
+(`[workload llama-bench]`; `"workload"` in `--json`):
 
 - **`llama-bench`** (the default) is `llama-bench`'s workload: the prefill, the
   depth fill and every decode step feed random token ids, so no decode step's
@@ -122,21 +126,24 @@ Qwen3-1.7B and +1.6% on Qwen3-8B: the default workload's GPU decode figure
 understates `infr run`'s decode by that much (`docs/backlog.md`,
 B-BENCH-FED-DECODE-CHAIN). Not measured: the iGPU, Metal, and depth.
 
-**Short runs can measure clock ramping, not kernels.** On the RX 9060 XT under
-Mesa RADV 25.3.5 (Qwen3-1.7B Q4_K_M, sclk read from `pp_dpm_sclk` after each
-run), a roughly one-second `-p 512 -n 0 -r 3` run never reached full clocks:
-eight such runs at a 1-min load of 0.86–0.94 read 1302–1519 MHz, the reps of one
-run spread 7–17%, and the four runs of one build ranged from 6536.5 to 7553.7
-t/s. Eight `-p 2048 -n 0 -r 10` runs of the same build read 2569–2642 MHz.
-Twelve runs at depth on another build (`14549709`; `-p 512 -d 8192` and
-`-d 32768`, `-r 2`, `INFR_PROF_OPS=1`, half of them with
+## Short runs can measure clock ramping, not kernels
+
+On the RX 9060 XT under Mesa RADV 25.3.5 (Qwen3-1.7B Q4_K_M, sclk read from
+`pp_dpm_sclk` after each run), a roughly one-second `-p 512 -n 0 -r 3` run never
+reached full clocks: eight such runs at a 1-min load of 0.86–0.94 read 1302–1519
+MHz, the reps of one run spread 7–17%, and the four runs of one build ranged
+from 6536.5 to 7553.7 t/s. Eight `-p 2048 -n 0 -r 10` runs of the same build
+read 2569–2642 MHz. Twelve runs at depth on another build (`14549709`;
+`-p 512 -d 8192` and `-d 32768`, `-r 2`, `INFR_PROF_OPS=1`, half of them with
 `attn_flash.force_bm32=true`), run back to back with no cooldown, read 2954–3278
 MHz. The reps of a pp2048 `-r 10` run still spread 22–26%, but the four runs of
 one build agreed within 0.2%. So on that card and driver, compare kernels with
 pp2048 and more reps, or at a depth, and read sclk after each run; this was
 measured on no other card.
 
-**Profile** per-op GPU time (timestamp queries) with `INFR_PROF_OPS=1`. Every
+## Profiling per-op time
+
+Profile per-op GPU time (timestamp queries) with `INFR_PROF_OPS=1`. Every
 dispatch is timestamped and labeled **automatically with its kernel name** (plus
 a few role overrides like `expert_gateup`/`expert_down`); no manual stamping. It
 prints one `[prof:vulkan]` block per submit and ONE aggregate at process exit,
@@ -169,7 +176,9 @@ the `--pg` turn when set, else decode when `-n` is above 0 (`-p` is then
 ignored), else prefill of `-p` tokens. So profile prefill and decode in separate
 runs, as above.
 
-**GPU micro-benches** (`crates/infr-vulkan/tests/`: `decode_gemv_bw`,
+## GPU micro-benches
+
+GPU micro-benches (`crates/infr-vulkan/tests/`: `decode_gemv_bw`,
 `float_gemv_bw`, `kq_fma_gemv`, `logits_tail`) time their reps through
 [`infr_vulkan::bench::run`](../../crates/infr-vulkan/src/bench.rs), never
 through a raw `Recorder` they submit once. A recorder never closes a submit
@@ -195,8 +204,8 @@ decision the forwards use, and returns a
   without timestamps is an error, not a fallback.
 - **Warm up first.** The probe assumes steady clocks and built pipelines; one
   untimed `run` before the timed ones keeps pipeline creation, first touch and
-  clock ramp out of it (the same ramping the paragraph above measures for
-  `infr bench`).
+  clock ramp out of it (the same ramping the "Short runs can measure clock
+  ramping, not kernels" section measures for `infr bench`).
 - **Pick a window and say which.** `BenchReport::host_ns` is the wall time
   around the run, recording and submission included; `gpu_ns` is the sum of the
   segments' GPU time. The benches above print the host window per op
@@ -212,18 +221,19 @@ file, the function name and the reason; an entry that no longer matches also
 fails, so the list cannot go stale. The guard's header lists what a text scan
 misses.
 
-**Why the runner exists.** `kq_fma_mrow_bw` reset the Raphael integrated GPU
-(RADV, a hang watchdog of about 2 s). It recorded 32 dispatches of
-`native_mrow_q4k` on the 2560x262144 `lm_head` shape at m=2 into one
-raw-recorder submit. Measured on Vulkan1 (9950X3D Raphael, Mesa 26.3.1): 1, 2, 4
-and 8 dispatches took 90.0, 174.1, 347.3 and 693.6 ms, so time is linear in
-dispatches and nothing hangs at those counts; 32 take about 2.77 s. `kq_fma`
-mrow costs 35.5 ms per dispatch at m=2 and 136.7 ms at m=8. Production was not
-exposed (`gemv.kq_fma` defaults to `!dot_accelerated`, off on this device). The
-cause was that each GPU benchmark decided for itself how much work goes into one
-submit, and nothing checked it, while production solved the same problem in
-`adapter::execute_static` with no shared code
-([how it splits](../internals/dispatch.md)).
+### Why the runner exists
+
+`kq_fma_mrow_bw` reset the Raphael integrated GPU (RADV, a hang watchdog of
+about 2 s). It recorded 32 dispatches of `native_mrow_q4k` on the 2560x262144
+`lm_head` shape at m=2 into one raw-recorder submit. Measured on Vulkan1
+(9950X3D Raphael, Mesa 26.3.1): 1, 2, 4 and 8 dispatches took 90.0, 174.1, 347.3
+and 693.6 ms, so time is linear in dispatches and nothing hangs at those counts;
+32 take about 2.77 s. `kq_fma` mrow costs 35.5 ms per dispatch at m=2 and 136.7
+ms at m=8. Production was not exposed (`gemv.kq_fma` defaults to
+`!dot_accelerated`, off on this device). The cause was that each GPU benchmark
+decided for itself how much work goes into one submit, and nothing checked it,
+while production solved the same problem in `adapter::execute_static` with no
+shared code ([how it splits](../internals/dispatch.md)).
 
 Benches outside the runner, and why they are safe:
 
@@ -264,9 +274,11 @@ shape what a bench can share:
 - `submit_cap_from_measurement` clamps to at least `MIN_CAP` (16), which is
   wrong for a bench whose dispatches take 60 ms or more.
 
-**The design choice** (owner, 2026-12-09: option (d) on top of (a), on one
-shared core). The question was whether benchmarks and production share one
-segmenting core or stay separate. The options, with what each guarantees:
+### The runner's design choice
+
+The owner chose option (d) on top of (a), on one shared core, on 2026-12-09. The
+question was whether benchmarks and production share one segmenting core or stay
+separate. The options, with what each guarantees:
 
 - **(a) A shared test-side harness in `infr-testkit`** (policy, stats, GB/s,
   best-of-N, `reps_for`): one copy of the duplicated loops, one place to fix
@@ -300,12 +312,14 @@ and does not recommend making `execute_static` itself reusable. The runner
 shares `segment_cut`, `MAX_INFLIGHT` and the budget lookup; no `Segmenter` type
 exists (`docs/backlog.md`, B-DISPATCH-SEGMENTER-EXTRACT).
 
-**Validate Vulkan work** — any change touching `infr-vulkan` (kernels, recorder,
-adapter, pager) must run its GPU tests and at least one end-to-end generation
-under the Khronos validation layer, and fix every error AND warning it reports
-before landing (validation silence is the bar, not "it produces the right
-tokens" — robust-access reads, missing barriers, and binding-range overflows can
-return plausible garbage instead of crashing):
+## Validating Vulkan work
+
+Any change touching `infr-vulkan` (kernels, recorder, adapter, pager) must run
+its GPU tests and at least one end-to-end generation under the Khronos
+validation layer, and fix every error AND warning it reports before landing
+(validation silence is the bar, not "it produces the right tokens" —
+robust-access reads, missing barriers, and binding-range overflows can return
+plausible garbage instead of crashing):
 
 ```bash
 VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation cargo test -p infr-vulkan -- --ignored
@@ -315,15 +329,19 @@ VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation infr run "$M" "smoke prompt"
 The layer ships with the `vulkan-validation-layers` package. It slows GPU work
 noticeably — use it for correctness passes, never inside timed benches.
 
-**Compare to llama.cpp** — `infr compare` shells out to `infr bench` and the
-system `llama-bench` with matching flags on coding-agent-shaped workloads
-(prefill, decode-at-depth, whole turns). `--ctx` is comma-delimited:
+## Comparing to llama.cpp
+
+`infr compare` shells out to `infr bench` and the system `llama-bench` with
+matching flags on coding-agent-shaped workloads (prefill, decode-at-depth, whole
+turns). `--ctx` is comma-delimited:
 
 ```bash
 infr compare "$M" --ctx 8000,16000 --gen 256 --turn 2048,256 --reps 2
 ```
 
-**DiffusionGemma** has no upstream-merged `llama-bench` support, so
+### DiffusionGemma
+
+DiffusionGemma has no upstream-merged `llama-bench` support, so
 `infr compare`/`infr compare --sweep` route `arch=diffusion-gemma` models to a
 different oracle: the reference fork's `llama-diffusion-cli` (the author's
 checkout of llama.cpp PR #24423, resolved via `INFR_LLAMA_DIFFUSION_CLI` >
@@ -340,8 +358,10 @@ Useful knobs: `--temp` / `--top-k` / `--top-p` (sampling; `--temp 0` → greedy)
 `--max-new`, `--ctx` — or the `sampling.*` / `device.*` config paths, or their
 `INFR_*` twins. See [`config.md`](../config.md).
 
-**Paging and streaming** (`INFR_CACHE`, `INFR_PAGER_STATS`, the size grammar):
-the settings are in [`config.md`](../config.md#what-is-tunable) under
-`[paging]`; how MoE expert paging, dense layer streaming and the resident-BDA
-arena work, and what streaming costs in throughput, is in
+## Paging and streaming
+
+Paging and streaming (`INFR_CACHE`, `INFR_PAGER_STATS`, the size grammar): the
+settings are in [`config.md`](../config.md#what-is-tunable) under `[paging]`;
+how MoE expert paging, dense layer streaming and the resident-BDA arena work,
+and what streaming costs in throughput, is in
 [`internals/disk-streaming.md`](../internals/disk-streaming.md#13-the-vram-tier-moe-expert-paging-dense-layer-streaming-and-the-resident-bda-arena).

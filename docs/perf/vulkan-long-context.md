@@ -450,6 +450,20 @@ B (97.4 MiB).
   128 (generic) 13,056 t/s, 256 13,347 t/s, 512 13,368 t/s. So 256 and 512 both
   beat 128 by ≈ 2.2%, and 512 is +0.2% over 256; 64 (an earlier run) was 11,780
   t/s.
+- The Raphael iGPU (`llc` 410,528 B = 0.4 MiB), same cell and flags:
+  `split_k.scale_by_cu` is flat (559.3 against 559.3); `split_k.fixed_grid` 128
+  = 558.5, 256 = 559.3, 512 = 559.4, so 256 and 512 are best-or-tied there and
+  256 against 512 is flat. At this measurement a generic default of 256 (or 512)
+  would beat 128 on the XTX and be best-or-tied on the Raphael, so the same
+  values win at both cache sizes and the choice is not an `llc_bytes`-derived
+  rule. No separate GEMM tile parameter exists (the tile is chosen by the kernel
+  and the shape), so there is nothing tunable to derive from `llc` for the "tile
+  defaults" half.
+- One model, pp512, no accuracy check yet. Owner decision (2026-12-02): do not
+  move the 128/256/512 default now, since the choice may get better or worse as
+  other kernel work lands; re-measure it once the current kernel work is in,
+  then decide. Any move needs the tolerance gate, because split-K reorders the
+  reduction and the output bits move.
 
 ### DeepSeek-V2-Lite MLA scalar tier (`backlog.md` B-DSHW-MLA-SCALAR-TIER)
 

@@ -549,6 +549,20 @@ before waiting for it.
 Where no probe exists — Windows, which CI does not build (B30) — an explicit
 budget is required and the absence is reported, never guessed. See §7.
 
+**Fit pricing under `INFR_VRAM_LIMIT`.** The fit prices exactly the chunk the
+placement runs: the paged fit (`paged_load_held` on the fit's refuse rung, with
+`paged_fit_ctx` over `paged_fit_candidates`), and for dense streaming
+(`dense_stream_load_held`) one predicate (`dense_stream_fits_at`) shared with
+the tallest rung the admitted window fits at (`dense_stream_fit_rung`), which
+`streamed_preload_fit` pins. A fit pin pre-empts the streaming sweep's taller
+choice, so the sweep's `pin_ubatch` is `repin_ubatch_lower` (it may lower, never
+raise). The `Spill` arm hands `preload_spill_split` the `PreloadHeld` the retake
+computed and whether that retake streams, so a paged or streamed model under
+`INFR_KV_OVERFLOW` is priced from its own footprint and its reserve carries the
+layer-major prefill exactly when the dense pager runs (`spill_split_held`);
+`refuse_explicit_ctx` keeps the resident pricing, and the `Resident` retake is
+byte-identical to before.
+
 ## 4. Configuration
 
 Two new keys in the `paging` section of `infr-core/src/config/manifest.rs`,

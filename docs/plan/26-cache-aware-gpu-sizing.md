@@ -116,9 +116,9 @@ recording.
 
 **The A/B model set** is not one family: Qwen3 (0.6B, 1.7B, 8B, 30B-A3B),
 gemma-3 (1b, 4b) for a second shape, and Bonsai/ternary models for the ternary
-path (`docs/perf/benchmarking.md`, "The model set"; `B-PERF-MODEL-SET`). The
-decisions here branch on `nh/nkv`, `hd`, `n_embd`/`n_ff` and the quant, so a
-Qwen3-only A/B covers one corner.
+path (`docs/perf/benchmarking.md`, "The model set"). The decisions here branch
+on `nh/nkv`, `hd`, `n_embd`/`n_ff` and the quant, so a Qwen3-only A/B covers one
+corner.
 
 ## S1, as built
 

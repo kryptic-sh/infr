@@ -482,4 +482,20 @@ element for a slice function) of its run:
 
 ## Earlier point measurements
 
-None recorded on this page.
+### LLC sweep
+
+Measured 2026-12-02 with the rows bypassed (`llc::tests::llc_sweep`), Mesa RADV
+26.3.1 (commit `96b75260`).
+
+- Knee at 100.26 MiB; the row is the published 96 MiB, and the AMD Windows
+  driver's sweep read 98.7 to 100.5 MiB, so the three agree within the step.
+- 3399 GB/s in cache against 846 GB/s from memory.
+- 57 sizes from 0.06 to 1024 MiB in 0.07 s.
+- The knee sits between two steps of the sweep (90.5 and 107.6 MiB), so a step
+  finer than four to a doubling would place it closer.
+
+### Streaming under `INFR_VRAM_LIMIT`
+
+Measured 2026-12-02 under Mesa RADV 26.3.1 (commit `a38dcb82`), Qwen3-8B Q6_K at
+`INFR_VRAM_LIMIT=3g`, no `--ctx`: the default context opened at 4144 tokens,
+streaming, and four tokens decoded (before the fix the run was refused).

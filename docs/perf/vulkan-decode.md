@@ -267,10 +267,11 @@ one `-r 1` `auto` run did not finish inside 30 minutes and was killed.
 
 ### Not measured
 
-The Intel Xe1 and the NVIDIA MX550 cells are owed (B-LLC-DECODE-GQA-CELLS). The
-RX 9060 XT under RADV (32 MiB) was measured on 2026-12-07, and a ladder
-`2@0;4@4` replaced the built-in one on that card (see the update under "RX 9060
-XT under RADV" above).
+The Intel Xe1 and the NVIDIA MX550 cells were measured on 2026-12-10 and each
+ships a `1@0;2@1` row (`devices/xe1-anv.md`, `devices/mx550.md`). The RX 9060 XT
+under RADV (32 MiB) was measured on 2026-12-07, and a ladder `2@0;4@4` replaced
+the built-in one on that card (see the update under "RX 9060 XT under RADV"
+above).
 
 ### The tape re-records as depth grows
 

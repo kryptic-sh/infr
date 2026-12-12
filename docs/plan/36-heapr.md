@@ -20,9 +20,10 @@ the resolved gpu-allocator 0.28.0 source.
 development. Once it is mature it moves to its own kryptic-sh repository under
 the same name. It serves infr first and crcbl (the kryptic-sh GPU engine) later.
 
-`docs/backlog.md` B-POOL-GROWING-BLOCKS records "replacing the allocator is the
-owner's call" as considered and not taken. The owner has now made that call, so
-the entry's open question is closed by this plan.
+The owner has made the call to replace the allocator, which settles the question
+`docs/backlog.md` B-POOL-GROWING-BLOCKS raised (own pooling of small buffers or
+dedicated allocations in place of gpu-allocator's sub-allocation); the entry's
+remaining items are listed under "pain points" below.
 
 The pain points today, each in the backlog under the id given:
 

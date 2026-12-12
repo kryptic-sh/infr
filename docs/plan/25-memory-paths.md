@@ -192,8 +192,9 @@ adds:
 
   Refused at load by the context fit or the allocation guard, on both builds
   alike: every run with the limit and no `INFR_CACHE`, the XTX dense at 3g, and
-  the Raphael MoE at 8g and dense at 3g and 4g. Why a model past the limit is
-  refused at the default settings is open: B-VRAM-LIMIT-REFUSES-STREAM.
+  the Raphael MoE at 8g and dense at 3g and 4g. That refusal is fixed for
+  streaming at the default context (`docs/config.md`,
+  `kernels.vulkan.vram_limit`); what is left is in B-VRAM-LIMIT-REFUSES-STREAM.
 
 - **Decode cost** of the `HOST` barrier and the ring settle: tg64 at d0
   (`infr bench -p 0 -n 64 -r 3`, the default llama-bench workload), `main` and

@@ -27,14 +27,14 @@ covers one corner of the grid.
   8B Q6_K (the 4:1 GQA ratio and the deep-context decode cell), 30B-A3B Q4_K_M
   (the MoE/pager cell).
 - **Gemma-3** (a second family shape): `gemma-3-1b-it Q4_K_M` (cached) — a
-  different head ratio, head dim and GEMM dims; `gemma-3-4b-it` (pull it) for
-  the deep-context cell. It also pairs the perf number with the model the
-  accuracy harness uses.
+  different head ratio, head dim and GEMM dims; `gemma-3-4b-it` for the
+  deep-context cell (`vulkan-long-context.md`). It also pairs the perf number
+  with the model the accuracy harness uses.
 - **Bonsai / ternary** (small ternary models, which must run fast as well as
   correctly): the `Ternary-Bonsai-1.7B/4B/8B` GGUFs in the `Q2_0_g64` layout
   `docs/backends/igpu.md` lists as supported; the `TQ1_0`/`TQ2_0` and `Q2_0_g64`
-  kernels exist, but none is cached here yet. `bitnet-b1.58` is untested
-  (`docs/testing/synthetic-models.md`).
+  kernels exist, and the models are cached and benched (`devices/`).
+  `bitnet-b1.58` is untested (`docs/testing/synthetic-models.md`).
 
 One model at pp512 does not make a tuning decision — the `fixed_grid`
 128/256/512 run was one model, which is why it is a revisit — so exercise the

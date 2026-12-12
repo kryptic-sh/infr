@@ -2012,17 +2012,34 @@ devices. The model is `qwen3` with YaRN rope scaling in its file, which infr did
 not apply when the row was measured: the CPU reference and the GPU runs both
 left it out, so the row holds the GPU to infr's CPU and says nothing about the
 distance to llama.cpp. infr applies it now, on the CPU reference and the GPU
-alike, and the row stands unchanged with it: re-measured (`B-ROPE-SCALING`), the
-first run put the RX 7900 XTX at KL 1.5855e-5, past the row, and the Raphael
-iGPU at 1.22e-6, inside it. With the flash prefill taking YaRN's score scale the
-XTX's worst is KL 4.1278e-6 and logit deviation 4.1921e-4 (`gpu-ub32`, prompt 2,
-prefill): most of its rise is gone, consistent with the non-flash route being
-the main cause there, and a residual above the figure below remains. The iGPU
-never takes flash and its fourfold rise is unexplained. The gate passes on both
-GPUs. The RX 7900 XTX set every worst value (KL 3.543e-6, `gpu`, prompt 2,
-prefill); the integrated GPU measured at most 3.2e-7. Before YaRN applied,
-`gpu_seam_tolerance_bonsai_q1_0` passed on both GPUs, its greedy check included
-(101 of 101 tokens the reference's). No planted bug was run against this row.
+alike, and the row stands unchanged with it. Re-measured 2026-12-07
+(`measure_gpu_tolerance` with YaRN applied, release build of `7aa9925e`,
+reference cache refreshed for the model, RADV Mesa 26.3.1), the first run moved
+the worst GPU-against-reference values over the Float configurations up about
+fourfold on both GPUs. RX 7900 XTX: KL 1.5855e-5, mean 1.295e-6, cosine
+0.999992, logit deviation 1.0100e-3 (`gpu`, prompt 2, prefill), against the
+unapplied row's source figures KL 3.543e-6 and deviation 4.54e-4 and its bounds
+KL 7.1e-6 and deviation 6.9e-4, so `gpu_seam_tolerance_bonsai_q1_0` failed
+there. Raphael iGPU: KL 1.2164e-6, mean 1.50e-7, logit deviation 2.279e-4
+(`gpu`, prompt 2, decode), from 3.2e-7 unapplied, inside the row. No top-1 miss
+and no rank above 0 on either device; the first rows measure at most KL 5.18e-7
+(XTX). After the flash prefill took YaRN's score scale (same command, reference
+cache `on`), the XTX's worst is KL 4.1278e-6, mean 3.6657e-7, cosine 0.999995,
+logit deviation 4.1921e-4 (`gpu-ub32`, prompt 2, prefill; `gpu`'s own worst is
+KL 3.5577e-6, deviation 3.5029e-4), no top-1 miss, no rank above 0. That removes
+most of the XTX's rise, consistent with the non-flash route being its main cause
+there; a residual above the unapplied figure (3.543e-6) remains. The iGPU never
+takes flash, so this change cannot move it: its fourfold rise is unexplained.
+Both gates pass: `gpu_seam_tolerance_bonsai_q1_0` on `Vulkan0` and on `Vulkan1`
+(greedy check included), the row unchanged. Prism's qwen3 Bonsai-1.7B (`Q1_0`)
+and Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`), YaRN factor 4, load with YaRN
+applied; no cached file was refused by the new rope checks.
+
+The row's source figures: the RX 7900 XTX set every worst value (KL 3.543e-6,
+`gpu`, prompt 2, prefill); the integrated GPU measured at most 3.2e-7. Before
+YaRN applied, `gpu_seam_tolerance_bonsai_q1_0` passed on both GPUs, its greedy
+check included (101 of 101 tokens the reference's). No planted bug was run
+against this row.
 
 For every row but Qwen3-0.6B's, gemma-3's, the synthetic MoE's and
 Ternary-Bonsai-2-2B's (one planted bug, above), the gap is unmeasured: the
@@ -2569,6 +2586,45 @@ INFR_ROPE_SCALING=yarn INFR_ROPE_SCALE=4 INFR_ROPE_YARN_ORIG_CTX=1024 INFR_DEV=V
   cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all \
   --test-threads 1 --no-capture -E 'test(=gpu_seam_tolerance_qwen3)'
 ```
+
+## Against llama.cpp: rope scaling a file declares
+
+Both checks are one prompt and one row, scored by `cpu_act_quant`'s
+`llama_cpp_last_row_against_the_reference`; neither is a sweep.
+
+- **Bonsai-1.7B YaRN, against the Prism fork (2026-12-07).** The fork at
+  `ba8becb` (`ref/llama.cpp-bonsai`, Vulkan build), whose loader reports `yarn`,
+  `freq_scale_train` 0.25 and `n_ctx_orig_yarn` 8192, dumped the logits of a
+  13-token prompt (`llama-debug --save-logits`, `-ngl 0` and `-ngl 99` on the RX
+  7900 XTX under RADV). Scored against infr's CPU at `9d07fade`'s YaRN (release
+  build of `7aa9925e`): fork CPU against infr's reference KL 1.891e-4, logit
+  deviation 0.0042; infr's production CPU against the fork's CPU KL 3.024e-4,
+  deviation 0.0047; fork Vulkan against infr's reference KL 4.582e-4, deviation
+  0.0083; infr's production CPU against the fork's Vulkan KL 5.509e-4, deviation
+  0.0090; the top-1 token agrees in all six. The fork's own CPU and Vulkan
+  differ by up to 0.274 in a logit.
+- **gemma-3 4B `linear` factor 8, against llama.cpp (2026-12-07).**
+  `unsloth/gemma-3-4b-it-GGUF` `Q4_K_M` (blob sha256 `04a43a22…7a7d19`,
+  verified), a 1487-token prompt (the first 6500 bytes of `README.md`, past the
+  1024-token sliding window, so global and local layers both matter), at
+  `fbbf2f56` (release), on the token ids llama.cpp used (identical in every
+  dump). llama.cpp CPU (`ref/llama.cpp`, `llama-debug` build 556 `030ebb5`)
+  against infr's reference: KL 1.757e-2, logit deviation 0.0305; llama.cpp
+  Vulkan on the RX 7900 XTX (the Prism fork's Vulkan build at `ba8becb`, RADV
+  Mesa 26.3.1; `ref/llama.cpp`'s build has no GPU): KL 8.020e-3, deviation
+  0.0159; infr's production CPU against its reference: KL 3.240e-3, deviation
+  0.0229; infr production against llama.cpp CPU 1.373e-2, against its Vulkan
+  1.340e-2. Top-1 agrees in all five. Control: the same CPU dump with
+  `--rope-scaling none` sits KL 1.242 (deviation 0.1361) from infr's reference,
+  about 70 times farther, so infr applies the file's `linear` factor rather than
+  ignoring it. The 1.8e-2 between llama.cpp's CPU and infr's reference at this
+  depth is not attributed (its own CPU and Vulkan differ by about as much as
+  either does from infr). The table has gemma-3-1b rows only (no rope scaling in
+  its file), so no existing row reads a `linear` file.
+
+The `llama-debug` in `ref/llama.cpp/build/bin` was built older than the checkout
+(`version: 556 (030ebb5)` while the tree is at `89a6a470`); each fixture's
+header names the build.
 
 ## A model directory as a subject
 
@@ -3794,10 +3850,16 @@ outlier quantizer in their batched expert GEMMs and the dequantizing float GEMVs
 for every one-row `Linear`. A dense model reaches neither: the switch is read
 only by the `Op::MoeFfn` lowering (`quant_q8.experts_hi`) and by
 `moe_decode_float`, which asks `Graph::has_routed_experts` (`mmv_mw.moe_float`).
-Measured 2026-11-26 on Qwen3-0.6B: the shipped run and `gpu-moe-switches-off`
-build the same kernel list on every prompt and score the same per-position KL on
-both GPUs, and `gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`
-holds the dense model's shipped logits bit for bit to the parameter-off run's.
+`mmv_mw.moe_float` stays the default under the accuracy-first rule: it halves
+the forced mean KL on `Qwen3-30B-A3B` and the worst unforced KL on
+`ERNIE-4.5-21B-A3B`, at a measured +5.1% `tg128@d0` on `Qwen3-30B-A3B Q4_K_M`
+(3-round ABBAAB, RX 7900 XTX `Vulkan0`, AMD Windows `2.0.353`: `true` against
+`false` 163.4 to 171.8 t/s, commit `ac2dc4a6`; `tg64@d16384` 105.5 to 109.9 t/s,
++4.2%; `pp512@d0` 3217.2 to 3213.8 t/s, -0.1%, flat). Measured 2026-11-26 on
+Qwen3-0.6B: the shipped run and `gpu-moe-switches-off` build the same kernel
+list on every prompt and score the same per-position KL on both GPUs, and
+`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only` holds the dense
+model's shipped logits bit for bit to the parameter-off run's.
 
 `DIAGNOSIS_CONFIGS` now holds the off side: `gpu-no-experts-hi` and
 `gpu-ub32-no-experts-hi` (`quant_q8.experts_hi` off), `gpu-moe-decode-int8`

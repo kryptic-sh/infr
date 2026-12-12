@@ -182,8 +182,8 @@ blocks.
    against the fork run with `--rope-scaling none`, 0.99989 and 0.180 on the
    CPU, 0.99987 and 0.112 on Vulkan. Same top-5 ids everywhere. Its Float
    tolerance row holds the GPU to infr's own CPU (worst KL 3.543e-6, RX 7900
-   XTX), so it does not cover the YaRN gap; the `B-ROPE-SCALING` re-measure with
-   YaRN applied is owed.
+   XTX), so it does not cover the YaRN gap; the re-measure with YaRN applied was
+   done 2026-12-07 and the row stands (`docs/testing/gpu-tolerance.md`).
 8. **S6 — `PQ2_0M` KV cache,** as a KV data type beside f16 / q8.
 9. **S7, optional and each its own decision:** MTP draft head, K-cache
    mean-centering, and the reasoning-effort fallback in `infr serve`.

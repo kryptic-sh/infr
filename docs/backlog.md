@@ -1445,127 +1445,17 @@ kernel**, which is `gemm.coopmat_fresh_acc` (item 2 of "What remains" in
 Owed, a separate small slice: the `kq_fma` plan does not cover m = 12, so the
 short-prompt (p0) cells of KQ run int8.
 
-### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
+### B-ROPE-SCALING — what is left of applying every rope scaling our architectures' models declare (owner, 2026-12-06)
 
-**The owner's rules (2026-12-06):** flat out refuse at load any rope format a
-model declares that infr does not apply, never running it on plain RoPE; and
-support every rope format that real models of the architectures infr lists
-actually use. The gap is big, so the owner put it ahead of Bonsai and right
-after plan 23 (2026-12-06).
-
-**How llama.cpp applies it:** one generic path for every arch
-(`llama_model::load_hparams` → `cparams` → `ggml_rope_ext`). `yarn` stretches
-the low-frequency pairs by the factor and scales q·k by `1 + 0.1·ln(factor)`;
-`linear` divides every angle by the factor. Both apply at every position, short
-prompts included. Per layer, `llama_model::get_rope_freq_scale` uses
-`rope_freq_scale_train_swa` (default 1) on sliding-window layers, so gemma3's
-local layers stay unscaled.
-
-**Survey, 2026-12-06** (official `config.json` files, gated ones through the
-unsloth mirrors, llama.cpp's converter and loaders, cached and range-read GGUF
-headers; not every size of every family):
-
-| Arch                                                       | Declares                                                  | infr          |
-| ---------------------------------------------------------- | --------------------------------------------------------- | ------------- |
-| qwen2, qwen3, qwen3moe (Prism Bonsai)                      | `yarn` factor 4, original ctx 8192 / 16384                | applied       |
-| gemma3 4B / 12B / 27B                                      | `linear` factor 8 (global layers)                         | applied       |
-| llama, llama4                                              | `llama3` scaling, converted to `rope_freqs.weight`        | applied       |
-| gemma4, lfm3                                               | partial rope as `rope_freqs.weight`, sliding-window theta | applied       |
-| qwen35 / qwen35moe                                         | interleaved sections, no scaling                          | text correct  |
-| deepseek2 / 32 / 4                                         | `yarn` (V4 on compressed layers only)                     | applied       |
-| smollm3, ernie4_5, qwen2, official qwen3, bitnet, deepseek | none (bitnet: `linear` factor 1)                          | nothing to do |
-
-**Refused at load** (`refuse_unapplied_rope` in
-`crates/infr-llama/src/config.rs`, with a test per rule), each error naming the
-arch and the key, type or factor, until a slice below applies it:
-
-- a declared scaling that changes an angle on an arch that does not apply it: an
-  absent `rope.scaling.type` reads as `linear`, as in llama.cpp, and `none` or
-  an absent, zero or unit factor (`rope.scaling.factor`, else
-  `rope.scale_linear`) scales nothing, so bitnet's `linear` 1 loads. `yarn` is
-  applied on qwen2 / qwen3 / qwen3moe (`yarn::Yarn::declared`) and refused on
-  every other arch but deepseek2 / deepseek32 / deepseek4, and so is a `yarn`
-  whose `rope.scaling.yarn_ext_factor` is 0 (plain `linear` to llama.cpp) or
-  whose rope is narrower than the head (the magnitude reaches the attention
-  score, exact only when the rope covers the head). deepseek2 / deepseek32 apply
-  `yarn` only, so a `linear` factor there is refused too; it would need the
-  angle divisor and `deepseek2.cpp`'s score scale:
-  `attn_factor_org = attn_factor·(1 + 0.1·ln f)`,
-  `mscale = attn_factor_org·(1 + 0.1·log_mul·ln f)` and
-  `kq_scale = mscale² / √d`, where infr's non-YaRN `mla_scale` is
-  `rope_attn_factor² / √d`. deepseek4 keeps its own check (none, linear and yarn
-  on its compressed tiers);
-- `longrope`, a type llama.cpp does not know, and the `rope_factors_long` /
-  `rope_factors_short` tensors, on any arch;
-- `rope.scaling.attn_factor` other than 1 outside deepseek2 / 32 / 4 and the
-  YaRN archs above (llama.cpp multiplies every rope's cos and sin by it);
-- `rope.dimension_count_swa` other than the rope dimension outside gemma4 (the
-  only arch infr reads it for; `get_rope_params` ropes sliding-window layers
-  over it).
-- `rope.freq_base_swa` other than `rope.freq_base` where llama.cpp reads it and
-  infr does not: llama4's chunked layers, and gemma files without a sliding
-  window (infr reads it for gemma's sliding-window files and lfm3);
-- qwen35 / qwen35moe `rope.dimension_sections` that is missing, holds a
-  non-integer or a length other than four (llama.cpp's required
-  `get_key_or_arr`), or leaves a rotary pair to the fourth interleaved M-RoPE
-  stream, which llama.cpp never rotates for text (`imrope_unrotated_pair`; the
-  real `[11, 11, 10, 0]` over 32 pairs loads);
-- a `rope.scaling.type` that is not a string (llama.cpp's typed read throws).
-
-deepseek2 / deepseek32 now take their factor where llama.cpp does
-(`rope.scaling.factor`, else `rope.scale_linear`, zero as none), so the refusal
-and the parse read the same value.
-
-Files this refuses that loaded before: none that is cached here. Prism's qwen3
-Bonsai-1.7B (`Q1_0`) and Ternary-Bonsai-1.7B / 8B (`Q2_0_g64`), YaRN factor 4,
-load again with YaRN applied; Bonsai-1.7B's tolerance row stands with it applied
-(below).
-
-**Verification of the shipped YaRN:**
-
-- **Bonsai-1.7B against the fork: done 2026-12-07.** The Prism fork at `ba8becb`
-  (`ref/llama.cpp-bonsai`, Vulkan build), whose loader reports `yarn`,
-  `freq_scale_train` 0.25 and `n_ctx_orig_yarn` 8192, dumped the logits of a
-  13-token prompt (`llama-debug --save-logits`, `-ngl 0` and `-ngl 99` on the RX
-  7900 XTX under RADV); `cpu_act_quant`'s
-  `llama_cpp_last_row_against_the_reference` scored its last row against infr's
-  CPU at `9d07fade`'s YaRN (release build of `7aa9925e`): fork CPU against
-  infr's reference KL 1.891e-4, logit deviation 0.0042; infr's production CPU
-  against the fork's CPU KL 3.024e-4, deviation 0.0047; fork Vulkan against
-  infr's reference KL 4.582e-4, deviation 0.0083; infr's production CPU against
-  the fork's Vulkan KL 5.509e-4, deviation 0.0090; the top-1 token agrees in all
-  six. The fork's own CPU and Vulkan differ by up to 0.274 in a logit. One
-  prompt, one row: not a sweep.
-- **Bonsai-1.7B's tolerance row stands unchanged with YaRN applied (re-measured
-  2026-12-07).** `measure_gpu_tolerance` with YaRN applied, release build of
-  `7aa9925e`, reference cache refreshed for the model, RADV (Mesa 26.3.1). The
-  first run moved the worst GPU-against-reference values over the Float
-  configurations up about fourfold on both GPUs. RX 7900 XTX: KL 1.5855e-5, mean
-  1.295e-6, cosine 0.999992, logit deviation 1.0100e-3 (`gpu`, prompt 2,
-  prefill), against the unapplied row's source figures KL 3.543e-6 and deviation
-  4.54e-4 and its bounds KL 7.1e-6 and deviation 6.9e-4, so
-  `gpu_seam_tolerance_bonsai_q1_0` failed there. Raphael iGPU: KL 1.2164e-6,
-  mean 1.50e-7, logit deviation 2.279e-4 (`gpu`, prompt 2, decode), from 3.2e-7
-  unapplied, inside the row. No top-1 miss and no rank above 0 on either device;
-  the first rows measure at most KL 5.18e-7 (XTX). **After the flash prefill
-  took YaRN's score scale** (same command, reference cache `on`), the XTX's
-  worst is KL 4.1278e-6, mean 3.6657e-7, cosine 0.999995, logit deviation
-  4.1921e-4 (`gpu-ub32`, prompt 2, prefill; `gpu`'s own worst is KL 3.5577e-6,
-  deviation 3.5029e-4), no top-1 miss, no rank above 0. That removes most of the
-  XTX's rise, consistent with the non-flash route being its main cause there; a
-  residual above the unapplied figure (3.543e-6) remains. The iGPU never takes
-  flash, so this change cannot move it: its fourfold rise is unexplained. Both
-  gates pass: `gpu_seam_tolerance_bonsai_q1_0` on `Vulkan0` and on `Vulkan1`
-  (greedy check included), the row unchanged. Not a pending decision.
-- **Not checked:** how the gap grows with depth (the ramp touches the
-  low-frequency pairs, which matter more as positions grow); one more YaRN model
-  of another arch (qwen2 and qwen3moe share the path and have only the config
-  tests; no real file of either declaring YaRN is cached); Metal on a YaRN file
-  at all (Vulkan is checked above; the divisors ride the `rope_freqs` Input,
-  which gemma4 and llama already exercise on both).
-- **The oracle's llama.cpp is older than `ref/llama.cpp`'s source**: the
-  `llama-debug` in `ref/llama.cpp/build/bin` reports `version: 556 (030ebb5)`,
-  while the tree is at `89a6a470`. The fixture header names the build.
+The owner put this ahead of Bonsai and right after plan 23 (2026-12-06). The
+loader refuses, and the archs apply, the rope formats real models declare; the
+survey and the refusal rules are in `docs/config.md` ("Rope scaling a model file
+declares"), the checks against llama.cpp in `docs/testing/gpu-tolerance.md`
+("Against llama.cpp: rope scaling a file declares"). Code cites this id
+(`refuse_unapplied_rope` and its errors in `crates/infr-llama/src/config.rs`),
+so the heading stays while any refusal names it. Owner's rule (2026-12-06):
+refuse flat out any rope format infr does not apply, and support every format
+real models of the listed architectures use.
 
 **Decision, for the owner: DeepSeek and the keys llama.cpp now reads for every
 arch.** `llama_model_base::load_hparams` at `89a6a470` (upstream #33032) reads
@@ -1573,57 +1463,37 @@ arch.** `llama_model_base::load_hparams` at `89a6a470` (upstream #33032) reads
 for every arch, deepseek2 and deepseek32 included; B160's "llama.cpp ignores the
 betas on deepseek2" held for the older loaders it was read from, and
 `deepseek2_yarn_knobs_match_the_reference` pins the old behaviour. infr's
-DeepSeek path still ignores them (corners 32 / 1, full ramp), so it differs from
-the current reference only for a file declaring them, which B160 says exist
-(Mistral-converted `deepseek2`). Following the new reference means
-`Config::from_gguf` reading them for deepseek2 / deepseek32 through
-`Yarn::declared`'s helpers and that test changing; not done, because it flips a
-recorded decision.
+DeepSeek path still ignores them (corners 32 / 1, full ramp, `Config`'s
+`rope_yarn_beta_fast` / `_slow`), so it differs from the current reference only
+for a file declaring them, which B160 says exist (Mistral-converted
+`deepseek2`). Following the new reference means `Config::from_gguf` reading them
+for deepseek2 / deepseek32 through `Yarn::declared`'s helpers and that test
+changing; not done, because it flips a recorded decision.
 
-**Verification of the shipped gemma3 `linear`:**
+**Owed:**
 
-- **gemma3 4B against llama.cpp: done 2026-12-07.** `unsloth/gemma-3-4b-it-GGUF`
-  `Q4_K_M` (blob sha256 `04a43a22…7a7d19`, verified), a 1487-token prompt (the
-  first 6500 bytes of `README.md`, past the 1024-token sliding window, so global
-  and local layers both matter), last row scored by `cpu_act_quant`'s
-  `llama_cpp_last_row_against_the_reference` at `fbbf2f56` (release), on the
-  token ids llama.cpp used (identical in every dump). llama.cpp CPU
-  (`ref/llama.cpp`, `llama-debug` build 556 `030ebb5`) against infr's reference:
-  KL 1.757e-2, logit deviation 0.0305; llama.cpp Vulkan on the RX 7900 XTX (the
-  Prism fork's Vulkan build at `ba8becb`, RADV Mesa 26.3.1; `ref/llama.cpp`'s
-  build has no GPU): KL 8.020e-3, deviation 0.0159; infr's production CPU
-  against its reference: KL 3.240e-3, deviation 0.0229; infr production against
-  llama.cpp CPU 1.373e-2, against its Vulkan 1.340e-2. Top-1 agrees in all five.
-  Control: the same CPU dump with `--rope-scaling none` sits KL 1.242 (deviation
-  0.1361) from infr's reference, about 70 times farther, so infr applies the
-  file's `linear` factor rather than ignoring it. One prompt, one row: not a
-  sweep; the 1.8e-2 between llama.cpp's CPU and infr's reference at this depth
-  is not attributed (its own CPU and Vulkan differ by about as much as either
-  does from infr).
-- **Tolerance rows:** the table has gemma-3-1b rows only (no rope scaling in its
-  file), so no existing row reads a `linear` file. The next measurement run adds
-  `gemma-3-4b-it-Q4_K_M.gguf` (`measure_gpu_tolerance`,
-  `docs/testing/gpu-tolerance.md`) on Vulkan0 and Vulkan1 and a gate for it.
-- **Not checked:** Metal on a `linear` file at all; how the gap grows with depth
-  (the global layers see the full context).
-
-**Slices, in queue order:**
-
-1. **Run-time opt-in YaRN: shipped (2026-12-08), float runs gated since plan 23
-   S7 (2026-12-11), llama.cpp verification owed.** `rope.scaling = yarn` with
-   `rope.scale` and `rope.yarn_orig_ctx` (`docs/config.md`, `[rope]`) for qwen2,
-   qwen3, qwen3moe and smollm3. Every KV type and path is allowed (owner,
-   2026-12-08); the tolerance harness runs only its float runs under it, gated
-   against the emulated CPU reference (`GateMode::Emulated`, verified passing on
-   `Vulkan0` RX 7900 XTX). Owed:
-   - the comparison with llama.cpp at an extended context on the CPU and on
-     Vulkan (`cpu_act_quant`'s `llama_cpp_last_row_against_the_reference` takes
-     the `INFR_ROPE_*` variables), for qwen3 and for smollm3, whose per-layer
-     gain has been checked against `smollm3.cpp` and `get_rope_params` by
-     reading only;
-   - a dedicated `--rope-scaling` / `--rope-scale` / `--yarn-orig-ctx` CLI flag,
-     deferred because `crates/infr-cli/src/main.rs` is held by another session;
-     `--set rope.…` covers it meanwhile.
+- **Run-time opt-in YaRN against llama.cpp** (`rope.scaling = yarn`,
+  `docs/config.md`, `[rope]`): the comparison at an extended context on the CPU
+  and on Vulkan (`cpu_act_quant`'s `llama_cpp_last_row_against_the_reference`
+  takes the `INFR_ROPE_*` variables), for qwen3 and for smollm3, whose per-layer
+  gain has been checked against `smollm3.cpp` and `get_rope_params` by reading
+  only.
+- **A dedicated `--rope-scaling` / `--rope-scale` / `--yarn-orig-ctx` CLI flag**
+  (none in `crates/infr-cli/src` today; `--set rope.…` covers it).
+- **The gemma-3 4B tolerance row:** the next `measure_gpu_tolerance` run adds
+  `gemma-3-4b-it-Q4_K_M.gguf` on Vulkan0 and Vulkan1 and a gate for it (no row
+  reads a `linear` file today).
+- **Not checked for YaRN files:** how the gap grows with depth (the ramp touches
+  the low-frequency pairs, which matter more as positions grow); one more YaRN
+  model of another arch (qwen2 and qwen3moe share the path and have only the
+  config tests; no real file of either declaring YaRN is cached); Metal on a
+  YaRN file or a `linear` file at all (Vulkan is checked; the divisors ride the
+  `rope_freqs` Input, which gemma4 and llama already exercise on both). For
+  gemma-3's `linear`, how the gap grows with depth (the global layers see the
+  full context).
+- **The Raphael iGPU's fourfold rise** under YaRN on the Bonsai-1.7B tolerance
+  row is unexplained (the iGPU never takes flash, so the score-scale change
+  cannot move it); the row stands (`docs/testing/gpu-tolerance.md`).
 
 ### B-TOL-QWEN3-UB32-XTX — `gpu_seam_tolerance_qwen3` misses one prefill KL bound on the RX 7900 XTX (2026-12-07)
 
@@ -1750,61 +1620,43 @@ from the XTX session on request.
 
 ### B-POOL-GROWING-BLOCKS — what gpu-allocator 0.28's growing blocks leave open (2026-12-07)
 
-gpu-allocator 0.28 now sizes each memory type's next shared block from
-`MIN_DEVICE_BLOCK` / `MIN_HOST_BLOCK`, doubling with the type's open blocks up
-to `MAX_DEVICE_BLOCK` / `MAX_HOST_BLOCK` (`crates/infr-vulkan/src/pool.rs`), and
-the ledger mirrors it. Measured with
-`INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1`, Qwen3-0.6B and
-gemma-3-1b-it Q4_K_M: open pool blocks went from 320 to 8 MiB on the MX550
+gpu-allocator 0.28 sizes each memory type's next shared block from
+`MIN_DEVICE_BLOCK` / `MIN_HOST_BLOCK`, doubling up to `MAX_DEVICE_BLOCK` /
+`MAX_HOST_BLOCK` (`crates/infr-vulkan/src/pool.rs`); the activation cache that
+keeps the churn away is `kernels.vulkan.act_recycle_mb`
+(`crates/infr-vulkan/src/recycle.rs`, `docs/config.md`). Plan 36 (heapr)
+replaces the allocator; the pain points it cites from here stay below until it
+lands.
+
+Measured with `INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1`, Qwen3-0.6B
+and gemma-3-1b-it Q4_K_M: open pool blocks went from 320 to 8 MiB on the MX550
 (`Vulkan1`, NVIDIA 620.85.02) and from 384 to 12 MiB on the Xe1 (`Vulkan0`,
-ANV), the sub-allocated bytes unchanged.
+ANV), the sub-allocated bytes unchanged. Without the cache a forward opened and
+destroyed 5 blocks on Qwen3.5-0.8B and 3 on gemma3-1b on the Xe1 (2 to 5% of
+prefill).
 
-Behaviour that is new and not a bug: gpu-allocator gives a request its own block
-when it is larger than the type's current block size, so while few blocks are
-open a pooled buffer below `DEDICATED_MIN` but above the current block gets its
-own `VkDeviceMemory`, freed when it drops. The ledger charges it as
-`Commit::Own`.
+Open:
 
-Not measured: the RX 7900 XTX and Raphael (where the old blocks were a far
-smaller share of the heap) and any Windows driver; and whether a workload that
-allocates many such mid-size pooled buffers at once comes near
-`maxMemoryAllocationCount` or pays for the extra allocations in time.
-
-gpu-allocator 0.28 also destroys a shared block when its last allocation is
-freed, unless it is the type's last open block, and has no call to keep one. A
-forward whose transient `Activations` buffers fill several growing blocks
-therefore opened and destroyed them every forward (measured on the Xe1: 5 blocks
-a forward on Qwen3.5-0.8B, 3 on gemma3-1b; 2 to 5% of prefill). The backend now
-holds a dropped `Activations` buffer in a shared block instead of freeing it
-(`crates/infr-vulkan/src/recycle.rs`: `Recycler`, keyed by exact size, byte
-budget `kernels.vulkan.act_recycle_mb` of 64 MiB, oldest first out) and gives
-all of it back when `make_buf_ex`, `check_vram_budget` or the KV allocation
-count refuses, when the UMA spill decision counts on them, and in
-`VulkanShared`'s drop. `VulkanBackend::vram` (so `alloc_room` and
-`Backend::device_alloc_room`) and `kv_stays_in_vram` add the held bytes to the
-room they report and drain nothing, so a `/status` poll costs the next forward
-nothing. A held buffer stays in `device_used`, `pooled_allocations` and the
-ledger (it is still allocated) and leaves `act_live`. The throughput effect was
-measured on the Xe1 and the MX550 (figures in the commit that lands it) and is
-not measured on any other device. The unit tests of the pool run with the cache
-off (`test_config`) so they keep counting frees; only the tests in `pool.rs`'s
-`gpu_tests` that name it run with it on, so a GPU test elsewhere in
-`infr-vulkan` does not exercise it.
-
-Not held, and so not covered by any test of the cache: a buffer with an
-allocation of its own (a dedicated one, or a pooled request larger than the
-block its type would open), since it holds a whole `VkDeviceMemory` and the
-budget is for the small transient set; and every non-`Activations` usage. A
-unified-memory spill decision with held bytes in a retained block (the case
-where freeing the cache returns no memory) has no test: `device_local_room`
-ignores `kernels.vulkan.vram_limit`, so forcing the decision means filling the
-device-local heap.
-
-Considered and not taken, separately from the cache above: replacing
-gpu-allocator's sub-allocation with our own pooling of small buffers, or giving
-them dedicated allocations (replacing the allocator is the owner's call, and the
-upgrade made it unnecessary for the heaps measured). The cache keeps
-gpu-allocator and only holds on to its buffers.
+- **Behaviour that is new and not a bug:** gpu-allocator gives a request its own
+  block when it is larger than the type's current block size, so while few
+  blocks are open a pooled buffer below `DEDICATED_MIN` but above the current
+  block gets its own `VkDeviceMemory`, freed when it drops. The ledger charges
+  it as `Commit::Own`.
+- **Not measured:** the RX 7900 XTX and Raphael (where the old blocks were a far
+  smaller share of the heap) and any Windows driver; and whether a workload that
+  allocates many such mid-size pooled buffers at once comes near
+  `maxMemoryAllocationCount` or pays for the extra allocations in time. The
+  cache's throughput effect is measured on the Xe1 and the MX550 only.
+- **Not covered by any test of the cache:** a buffer with an allocation of its
+  own (a dedicated one, or a pooled request larger than the block its type would
+  open; the cache does not hold them, since each holds a whole `VkDeviceMemory`
+  and the budget is for the small transient set), and every non-`Activations`
+  usage. A unified-memory spill decision with held bytes in a retained block
+  (where freeing the cache returns no memory) has no test: `device_local_room`
+  ignores `kernels.vulkan.vram_limit`, so forcing the decision means filling the
+  device-local heap. The pool's unit tests run with the cache off
+  (`test_config`) so they keep counting frees; only the tests in `pool.rs`'s
+  `gpu_tests` that name it run with it on.
 
 ### B-ACT-RECYCLE-MX550-CHURN — the activation cache at its 64 MiB default still churns blocks on the MX550 (2026-12-08)
 
@@ -2400,13 +2252,10 @@ default behind tuning parameters where unmeasured, per `AGENTS.md`).
 
 From the 2026-12-05 `infr-vulkan` capability audit:
 
-**Landed (2026-12-05 and 2026-12-06):** the structural cleanups (the `bf16` and
-`f8` extension enablement decoupled from the coopmat shapes,
-`gemm_bf16cm.enabled` and `gemm_f8cm.enabled` in the tuning layer), the
-capability probes (`bf16_dot`, `coopmat2`, `coopvec`, `subgroup_rotate`,
-`f4_coopmat`, the NVIDIA post-Turing `DeviceArch` split) and the opt-in kernels
-`gemv.bf16_dot`, `gemv.subgroup_rotate`, `gemm_f8cm.coopmat2` and
-`gemv.coopvec`, all default off, compile-checked and `spirv-val`-validated.
+The capability probes and the opt-in kernels `gemv.bf16_dot`,
+`gemv.subgroup_rotate`, `gemm_f8cm.coopmat2`, `attn_flash.coopmat2`,
+`gemv.coopvec` and `moe.coopvec` are on `main`, default off
+(`docs/kernel-tuning.md`); what is owed is hardware validation.
 
 **Working rule (owner, 2026-12-06):** one writer at a time on these opt-in
 kernels. Build them all here, compile-checked and `spirv-val`-validated with
@@ -2500,13 +2349,10 @@ Raphael iGPU (`Vulkan1`) that need A/B verification on **Intel Xe1 (ANV)** and
 `crates/infr-vulkan/src/tuning/families.rs` and redundant per-device rows
 removed from `crates/infr-vulkan/src/tuning/table.toml`:
 
-- The wins that held on every class were promoted to defaults on 2026-12-05
-  (`mmv_mw.decode_int8` per format, `mmv_mrow.q4k_packed_meta`,
-  `attn_nc_fa.gqa_heads`, `mmv_mrow.wide_out_f_max` and `m16_wide_out_f_max`;
-  the defaults are in `crates/infr-vulkan/src/tuning/families.rs`, the figures
-  in `docs/perf/devices/` and `docs/perf/vulkan-q4k-packed-meta.md`), and
-  `mmv_mw.decode_int8@q2_0` and `split_k.scale_by_cu` were checked on the Xe1
-  and the MX550.
+- The wins that held on every class are already defaults
+  (`crates/infr-vulkan/src/tuning/families.rs`; figures in `docs/perf/devices/`
+  and `docs/perf/vulkan-q4k-packed-meta.md`), and `mmv_mw.decode_int8@q2_0` and
+  `split_k.scale_by_cu` were checked on the Xe1 and the MX550.
 - **Intel Xe1 finding:** `q4k_packed_meta` `true` against `false` is 100%
   bit-identical on the Xe1 and the MX550, but on ANV `OUTS4` `m4` (`MR=4`,
   SIMD16 `subgroupClusteredAdd(acc, 16)`) against `m8` (`MR=8`, spills to SIMD8
@@ -2533,106 +2379,50 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
 ### B-LLC-SWEEP-LEFT — what `device.llc_bytes` (plan 26 S1) leaves (2026-12-02)
 
 **Kind:** measurements owed by other machines, and coverage gaps of S1
-(`crates/infr-vulkan/src/llc.rs`; results in
-`plan/26-cache-aware-gpu-sizing.md`, "S1, as built").
+(`crates/infr-vulkan/src/llc.rs`; the design and results are in
+`plan/26-cache-aware-gpu-sizing.md`, "S1, as built"; the Xe1 and MX550 sweeps of
+2026-12-10 are in `docs/perf/devices/xe1-anv.md` and
+`docs/perf/devices/mx550.md`).
 
-- **Sweep runs owed, with the rows bypassed.** Run `llc::tests::llc_sweep`
+- **Sweep runs owed, with the rows bypassed:** the RX 9060 XT under RADV (the
+  Linux 9060 XT box) and under the AMD Windows driver (the Windows 9060 XT box),
+  the knee against the published 32 MiB. Run `llc::tests::llc_sweep`
   (`INFR_DEV=VulkanN cargo test -p infr-vulkan --release --lib llc::tests::llc_sweep -- --ignored --nocapture`),
   which bypasses every row giving the figure and turns the store off, so it
-  always measures:
-  - RX 9060 XT under RADV (the Linux 9060 XT box) and under the AMD Windows
-    driver (the Windows 9060 XT box): the knee against the published 32 MiB. Its
-    rows are the published figure only.
-- **Intel Xe1 under ANV and NVIDIA MX550, swept 2026-12-10** (release `3054550f`
-  under `gatr perf`, load < 0.5: 5 runs / 10 sweeps on Xe1 ANV and 1 pre-fix run
-  on MX550 that panicked on `full = false`, plus 1 post-fix confirmation run / 2
-  sweeps on each device; full tables in `docs/perf/devices/xe1-anv.md` and
-  `docs/perf/devices/mx550.md`):
-  - **Intel Xe1 (`Vulkan0`, RPL-U, Mesa ANV 26.3.1, i7-1355U 12 MiB CPU L3 +
-    Xe-LP L3):** clear knee across all 5 runs (`be.llc()` 29.46–32.10 MiB,
-    `sweep_llc()` 28.38–29.32 MiB; ~29.3 MiB typical), 292–332 GB/s in cache on
-    the warm sweep (flat ~334–357 GB/s through 13.45 MiB, rolling off from 16.00
-    MiB) against 23.0 GB/s from memory (57 sizes, 0.06–1024.00 MiB, 1.63–1.74 s,
-    `full = true`). Post-fix check passed with `sweep_llc()` knee 28.70 MiB (340
-    vs 23 GB/s, `full = true`).
-  - **NVIDIA MX550 (`Vulkan1`, TU117 1 MiB L2, driver 620.85.02):** pre-fix
-    (`HEAP_SHARE = 4`) measured a clear knee at 1.20 MiB (248 vs 94 GB/s, 52
-    sizes, 0.06–430.54 MiB, 0.51 s), but panicked in `llc_sweep` with
-    `full = false` and never persisted to disk: `Caps::fixed = heap / 4` (512
-    MiB) always exceeded `Caps::live = available / 4` (`501,317,632 B` = 478.1
-    MiB, quantizing down on the quarter-octave grid to the 430.54 MiB step below
-    512.00 MiB) on any `<= 4 GiB` discrete GPU because `VK_EXT_memory_budget`
-    always reports `available < heap` due to OS/driver reserve. Fixed in
-    `crates/infr-vulkan/src/llc.rs` by splitting `FIXED_HEAP_SHARE = 5` on
-    `Caps::fixed` and `LIVE_HEAP_SHARE = 4` on `Caps::live` (leaving 20% idle
-    headroom on `<= 4 GiB` GPUs; `SWEEP_MAX = 1 GiB` is unchanged on `>= 5 GiB`
-    GPUs). Post-fix `llc_sweep` passes on `Vulkan1` with
-    `Caps { fixed: 429496729, live: 501317632 }` (`full = true`), 51 sizes
-    (0.06–362.04 MiB), `be.llc()` knee 1.26 MiB (248 vs 94 GB/s, 0.44 s) and
-    `sweep_llc()` knee 1.36 MiB (402 vs 94 GB/s, 0.39 s).
-- **RX 7900 XTX under RADV, swept 2026-12-02** with the rows bypassed: knee at
-  100.26 MiB, 3399 GB/s in cache against 846 GB/s from memory, 57 sizes from
-  0.06 to 1024 MiB in 0.07 s. Its row is the published 96 MiB, and the AMD
-  Windows driver's sweep read 98.7 to 100.5 MiB, so the three agree within the
-  step.
+  always measures. Its rows are the published figure only.
+- **Waiting for `docs/perf/devices/xe1-anv.md` (office-infr):** the Xe1 sweep
+  time range (57 sizes, 0.06–1024.00 MiB, `full = true`): ask office-infr to
+  confirm the range against its page (`bc26efcd` shows 1.62–1.65 s); delete this
+  bullet once it does.
 - **Few runs per device.** The run-to-run spread is from five XTX runs (98.67 to
   100.50 MiB) and six Raphael runs, no more (the Raphael figures are in
-  `perf/devices/raphael-radv-ddr5-6000-64gb.md`). The XTX knee sits between two
-  steps of the sweep (90.5 and 107.6 MiB), so a step finer than four to a
-  doubling would place it closer.
+  `perf/devices/raphael-radv-ddr5-6000-64gb.md`).
 - **No forcing switch.** Measuring again means deleting the kept file
   (`vk-llc-<vendor>-<device>-<name-hash>.bin` in the infr cache directory);
   there is no `INFR_TUNE`-style switch to force a sweep. A new driver version
   measures again on its own.
-- **With the store off, every reading process sweeps.** With
-  `kernels.vulkan.pipeline_cache_disk = false` nothing is kept, so each process
-  that reads the figure sweeps (about 1 s on the Raphael iGPU, 0.1 s on the XTX
-  with its row bypassed). Since S2 the first decode forward reads it (settled
-  before recording), so a run with the store off pays this at its first decode;
-  before S2 only `infr tune show` read it. Reading the kept figure while writing
-  nothing was considered and not done, to keep the switch's meaning (no cache
-  file touched) whole.
-- **Sweeps that keep nothing.** A sweep refused for memory that is not
-  device-local, one the free memory cut short of its fixed limits, and one that
-  found no knee each give a figure for that process only (`Sweep::to_keep`), so
-  every later process that reads the figure sweeps again. Not seen on the
-  devices measured so far (XTX, Raphael, Xe1 ANV, and MX550 after
-  `FIXED_HEAP_SHARE = 5` all show clear knees and reach `full = true`); an
-  unmeasured device that never shows a knee would pay the sweep in every such
-  process.
+- **With the store off, every reading process sweeps** (about 1 s on the Raphael
+  iGPU, 0.1 s on the XTX with its row bypassed), and since S2 the first decode
+  forward reads the figure, so a run with
+  `kernels.vulkan.pipeline_cache_disk = false` pays this at its first decode.
+  Reading the kept figure while writing nothing was considered and not done, to
+  keep the switch's meaning (no cache file touched) whole.
+- **Sweeps that keep nothing** (refused for memory that is not device-local, cut
+  short of the fixed limits by free memory, or no knee; `Sweep::to_keep`) repeat
+  in every later process. Not seen on the devices measured so far (XTX, Raphael,
+  Xe1 ANV, and MX550 after `FIXED_HEAP_SHARE = 5` all show clear knees and reach
+  `full = true`); an unmeasured device that never shows a knee would pay the
+  sweep in every such process.
 - **`infr tune check` and `infr multi` repeat the file-level warning.** The
   listing warns once for the whole listing, but `infr tune check` opens a
   backend (which warns) and then lists devices (which warns again), so a
   conflicting tuning-file row prints twice; `infr multi` prints it once plus
-  once per hosted model. Both counts are below what they were before the listing
-  change (2 and 2N). Process-wide once needs `check_file` lifted to the listing
-  command and dropped from `enumerate_devices`; not done, as the listing itself
-  is now exactly once.
+  once per hosted model. Process-wide once needs `check_file` lifted to the
+  listing command and dropped from `enumerate_devices`; not done.
 - **The warning-count fix has no test.** Nothing in the suite observes it: the
   workspace has no tracing capture (`tracing_subscriber` is only installed in
   the CLI), so a later change could reintroduce a per-device warning with every
   test still green. Stated as unverified rather than covered.
-- **Quiet-point constraint (still applies to any new `VulkanBackend::llc`
-  caller).** `VulkanBackend::llc` may sweep, and the sweep submits its own
-  command buffers without waiting for a forward's pipelined segments, so it
-  would time them too; while it runs (up to about 1 s on the Raphael iGPU) its
-  `OnceLock` blocks every other reader. S2 already landed via
-  `adapter::settle_llc_for_decode`, which settles the figure before recording;
-  any new caller reading `VulkanBackend::llc` must likewise read it after open
-  or before or between forwards, never with segments in flight, and settle it
-  before recording.
-- **`infr devices` resolves from partial facts.** It reads the facts a row can
-  match on from the physical device without opening it (`listing_facts`), but
-  the subgroup range as the properties report it, where an open takes it only
-  with the subgroup-size-control feature enabled; it leaves `matrix_units` false
-  and `wave64` at the forced setting, which no row can match on. No built-in row
-  that sets the figure matches on the subgroup range
-  (`llc::tests::rows_giving_the_figure_match_only_on_listed_facts`), so the
-  listed figure is exact for them; a user tuning file's row that does could list
-  another figure than an open settles.
-- **A shared card.** The sweep measures the whole cache with nothing else
-  running; the share a model can count on with other models or processes on the
-  card is the design's concern (plan 26, "A shared card"), not S1's.
 
 ### B-LLC-DECODE-GQA-CELLS — the cache-aware decode ladder's cells owed (2026-12-02)
 
@@ -2640,43 +2430,18 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
 (`plan/26-cache-aware-gpu-sizing.md`, "S2, as built";
 `docs/perf/vulkan-decode.md`, "Cache-aware decode grouping").
 
-`attn_split.decode_gqa_heads` now defaults to `2` across all devices (promoted
-from `auto` on 2026-12-05 after proving a bit-identical cross-tier win, with the
-four fixed-2 rows removed from `table.toml`); `auto` selects the built-in ladder
-`1@0;2@1;4@4` over a layer's K and V bytes against `device.llc_bytes`, with the
-G=4 step at four caches (`DECODE_GQA_G4_AT_LLC`). Because the default is now
-`2`, testing `auto` on any device requires
+`attn_split.decode_gqa_heads` defaults to `2` across all devices (promoted from
+`auto` on 2026-12-05 after a bit-identical cross-tier win); `auto` selects the
+built-in ladder `1@0;2@1;4@4` over a layer's K and V bytes against
+`device.llc_bytes`, with the G=4 step at four caches (`DECODE_GQA_G4_AT_LLC`),
+so testing `auto` on any device requires
 `INFR_TUNE=attn_split.decode_gqa_heads=auto`. The RX 7900 XTX, RX 9060 XT RADV,
-Intel Xe1 ANV, NVIDIA MX550, and the Raphael iGPU at depth 0 are measured; what
-remains owed is listed below:
+Intel Xe1 ANV, NVIDIA MX550 and the Raphael iGPU at depth 0 are measured (the
+Xe1 and MX550 cells of 2026-12-10, which ship the `1@0;2@1` rows
+`intel-xe-lp-anv-integrated-decode-gqa-ladder` and
+`nvidia-mx550-decode-gqa-ladder`, are in `docs/perf/devices/xe1-anv.md` and
+`docs/perf/devices/mx550.md`). Owed:
 
-- **Intel Xe1 under ANV and NVIDIA MX550 — measured 2026-12-10; shipped
-  `1@0;2@1` rows** (`intel-xe-lp-anv-integrated-decode-gqa-ladder` and
-  `nvidia-mx550-decode-gqa-ladder`, release `3054550f`, 3 alternated rounds per
-  cell under `gatr perf`, f16 KV; full tables in `docs/perf/devices/xe1-anv.md`
-  and `docs/perf/devices/mx550.md`):
-  - **Intel Xe1 (`Vulkan0`, Mesa ANV 26.3.1):** `Qwen3-0.6B-Q4_K_M` (2:1)
-    `tg128@d0` `1=47.40`, `2=45.87`, `auto=47.55` (+3.7% over `2`; `1` is
-    +3.3%), `tg64@d16384` `1=8.22`, `2=9.53`, `auto=9.55` (+16.2% over `1`; `2`
-    is +15.9%); `Ternary-Bonsai-4B-Q2_0_g64` (4:1) `tg128@d0` `1=17.37`,
-    `2=16.97`, `4=15.09`, `auto=17.26` (+1.7% over `2`; `1` is +2.4%),
-    `tg64@d16384` `1=5.36`, `2=5.51`, `4=1.97` (-64%), `auto=5.52`,
-    `tg32@d32768` `1=3.27`, `2=3.41` (r2 `3.38`), `4=1.12` (-67%), `auto=3.41`.
-    Because `4` regresses -64% to -67% and a freshly swept ~29.3 MiB LLC
-    triggers `auto`'s `4@4` step at d32768 (128 MiB layer KV >= 4x29.3 MiB), Xe1
-    ships `"1@0;2@1"` (dropping `4@4`).
-  - **NVIDIA MX550 (`Vulkan1`, driver 620.85.02):** `Qwen3-0.6B-Q4_K_M` (2:1)
-    `tg128@d0` `1=153.19`, `2=149.26`, `auto=152.67` (+2.3% over `2`; `1` is
-    +2.6%), `tg64@d4096` `1=79.85`, `2=85.07`, `auto=85.03` (+6.5% over `1`),
-    `tg64@d7168` `1=58.11`, `2=63.88`, `auto=63.93` (+10.0% over `1`; `2` is
-    +9.9%); `Ternary-Bonsai-4B-Q2_0_g64` (4:1) `tg128@d0` `1=60.22`, `2=59.67`,
-    `4=58.59`, `auto=60.16` (+0.8% over `2`; `1` is +0.9%), `tg64@d2048`
-    (deepest resident f16 ctx on 2 GiB VRAM) `1=43.63`, `2=47.05`, `4=44.92`,
-    `auto=44.92` (`auto` stepped to `4` at 8 MiB >= 4x swept ~1.2–1.3 MiB L2 and
-    lost -4.5% vs `2`). MX550 therefore also ships `"1@0;2@1"`.
-  - Bit-identity verified on both GPUs:
-    `attn_decode_gqa_heads_are_bit_identical` passes on both `Vulkan0` and
-    `Vulkan1` (11 shapes x 2 call paths).
 - **Raphael iGPU at d32768.** Not measured: one `-r 1` `auto` run did not finish
   inside 30 minutes on the Windows box. The depth-0 cells are level between 1
   and 2 (19.5 t/s for Qwen3-1.7B, 3.2–3.4 for Qwen3-8B across the run's spread),
@@ -2685,20 +2450,14 @@ remains owed is listed below:
 - **Ignored probe/bench tests record a decode attention without settling the
   figure.** `attn_decode_parity.rs` (both recorders), `attn_ktile_probe.rs`,
   `gemm_bench.rs` and `kv_q8_roundtrip.rs` call `attn_kv_split*` /
-  `attn_live_prologue` without `let _ = be.llc();` first. Because `82100dd7`
-  made `"2"` (`Schedule::Fixed(2)`) the generic default, `attn_ktile_probe.rs`
-  and `kv_q8_roundtrip.rs` do not trigger a sweep under default settings on
-  devices without a ladder row — they sweep inside an open recording there only
-  when invoked with a ladder-valued setting (e.g.
-  `INFR_TUNE=attn_split.decode_gqa_heads=auto`) and no kept figure or row —
-  while on Intel Xe1 ANV and NVIDIA MX550 (which now ship built-in `"1@0;2@1"`
-  ladder rows with no `device.llc_bytes` row), those two tests will trigger a
-  sweep inside an open recording under default settings whenever no kept LLC
-  file exists; `attn_decode_parity.rs` and `gemm_bench.rs` pin fixed integer
-  values so they bypass `be.llc()` regardless. All four omit settling before
-  recording, so any ladder-valued `decode_gqa_heads` settles (and, with no kept
-  figure or row, sweeps) inside the open recording, charging the sweep to it and
-  skewing a timing probe. The production path settles in
+  `attn_live_prologue` without `let _ = be.llc();` first (read in the code
+  2026-12-13: none of the four calls `llc()`). Where a ladder value is in force
+  with no kept figure or row (`INFR_TUNE=attn_split.decode_gqa_heads=auto`, or
+  the built-in `"1@0;2@1"` rows on Intel Xe1 ANV and NVIDIA MX550, which have no
+  `device.llc_bytes` row), the figure is settled, and so swept, inside the open
+  recording, charging the sweep to it and skewing a timing probe;
+  `attn_decode_parity.rs` and `gemm_bench.rs` pin fixed integer values so they
+  bypass `be.llc()` regardless. The production path settles in
   `execute`/`execute_chain` (`adapter::settle_llc_for_decode`); the fix is to
   settle before recording, as `attn_split_host`, `kv_addr_parity` and
   `attn_dsplit_probe.rs` already do.
@@ -2707,11 +2466,12 @@ remains owed is listed below:
   covers the per-token `execute` re-record; the chain branch (`execute_chain`'s
   `stale_gqa` → `Ok(None)`) has no test, and the new test ran on the RX 7900 XTX
   only, not the Raphael.
-- **The ladder as a shared mechanism.** `attn_nc_fa.gqa_heads` is the named next
-  adopter (prefill; the prefix length and layer dims are known before recording,
-  and a prefill forward has no replay tape to re-record). Wiring it is the proof
-  that the mechanism is generic, and then the decode chunk and the GEMM split-K
-  picks can follow (plan 10 §3.7).
+- **The ladder as a shared mechanism.** `attn_nc_fa.gqa_heads` (still a fixed
+  `Set(&[1, 2, 4])` default of 2, no ladder) is the named next adopter (prefill;
+  the prefix length and layer dims are known before recording, and a prefill
+  forward has no replay tape to re-record). Wiring it is the proof that the
+  mechanism is generic, and then the decode chunk and the GEMM split-K picks can
+  follow (plan 10 §3.7).
 
 ### B-RX9060XT-GQA-LADDER-OTHER-RDNA4 — the 9060 XT decode ladder is one card's (2026-12-07)
 
@@ -2740,10 +2500,9 @@ tg64 at d32768, +2.7% over `2` (`perf/devices/rx9060xt-radv.md`).
   recorded; the depth evidence is the bit-identity of `attn_decode_g4` at
   Qwen3-8B's d32768 shape (`attn_decode_gqa_heads_are_bit_identical`).
 
-### B-LLC-S3-S5-LEFT — plan 26 S3 needs a profile; S5 is measurable with the rows off (2026-12-02)
+### B-LLC-S3-S5-LEFT — plan 26 S3 has no profile to size against; S5's `fixed_grid` default is a revisit (2026-12-02)
 
-**Kind:** plan 26 slices using `device.llc_bytes`; not started. S3 needs a depth
-profile this box has not produced; S5's default is measurable here (below).
+**Kind:** plan 26 slices using `device.llc_bytes`; not started.
 
 - **S3, the decode attention chunk sized from `llc_bytes`.** Its premise is that
   the chunk matters at depth, but the one depth finding we have says it does
@@ -2753,32 +2512,14 @@ profile this box has not produced; S5's default is measurable here (below).
   against and no way to measure a win on the XTX or Raphael. Revisit if a depth
   profile (an ignored probe or `INFR_PROF_OPS`) shows the chunk moving the rate
   at depth on a device we have, or if the Xe1 finding is fixed and re-probed.
-- **S5, GEMM split-K and tile defaults for an unknown card from `llc_bytes`.**
-  Tested 2026-12-02 with `INFR_TUNE_NO_ROWS=1` (rows off → the generic defaults
-  an untuned card gets), Qwen3-0.6B Q4_K_M pp512, under `agent-lock perf`, on
-  the XTX (`llc` 102,112,680 B = 97.4 MiB) and the Raphael (`llc` 410,528 B =
-  0.4 MiB). **The llc-derived premise is not supported — the same values win at
-  both cache sizes:**
-  - `split_k.scale_by_cu`: the generic `false` beats `true` on the XTX (the
-    figures are in `perf/devices/rx7900xtx-radv.md`); the Raphael is flat (559.3
-    vs 559.3). No cache size wants it on, so an llc rule that turned it on would
-    lose on the big card.
-  - `split_k.fixed_grid` (Qwen3-0.6B pp512, interleaved in one window): the XTX
-    figures are in `perf/devices/rx7900xtx-radv.md`; Raphael 128 = 558.5, 256 =
-    559.3, 512 = 559.4. So 256 and 512 are best-or-tied on the Raphael, and 256
-    against 512 is flat there; 64 (an earlier run) was 11,780, far worse. So at
-    this measurement a generic default of 256 (or 512) would beat 128 on both
-    cards — but it is a revisit (below), not a change now, and it is not an
-    llc-derived rule.
-  - No separate GEMM tile parameter exists (the tile is chosen by the kernel and
-    the shape), so the "tile defaults" half has nothing tunable to derive from
-    `llc`.
-
-  One model, pp512, no accuracy check yet. **Revisit later (owner,
-  2026-12-02):** the 128/256/512 choice may get better or worse as other
-  optimizations land, so do not move the default now — re-measure it once the
-  current kernel work is in, then decide. Any move needs the tolerance gate:
-  split-K reorders the reduction, so the output bits move.
+- **S5, GEMM split-K and tile defaults from `llc_bytes`: not supported by the
+  measurement** (figures in `docs/perf/vulkan-long-context.md`, "Split-K window
+  and tile defaults"). The same values win at both cache sizes, so no
+  llc-derived rule is worth building. What is left is the owner's revisit
+  (2026-12-02): once the current kernel work is in, re-measure
+  `split_k.fixed_grid` 128 / 256 / 512 (256 or 512 beat the generic 128 on the
+  XTX and are best-or-tied on the Raphael, 558.5 against 559.3 / 559.4, at
+  pp512), on more than one model, and decide; any move needs the tolerance gate.
 
 ### B-SWEEP-9060XT-IGPU-AMDWIN-OWED — the 2026-12-08 sweep of the RX 9060 XT and 7600 iGPU under AMD Windows, figures not yet on the device pages (2026-12-09)
 
@@ -2927,24 +2668,16 @@ both ends of the context range").
 
 ### B-SHORT-TURN-DEPTH — a 2–4-row turn at 32k depth is still 0.47–0.62× of llama.cpp (2026-12-03)
 
-**Kind:** the policy fixes and flash-tier kernel upgrades are in; the rows below
-the flash tier's floor and the remaining MoE gap are open.
+**Kind:** the rows below the flash tier's floor and the remaining MoE gap are
+open.
 
 The 2026-12-02/03 deep sweep found a 4/8/16-row suffix prefill at 32k running at
 0.27–0.58× of llama.cpp on every dense model, with 92% of the device time in
-`attn_partial_bda`. Changes since, recorded with their raw t/s in
-`docs/perf/devices/rx7900xtx-radv.md` and
-`docs/perf/devices/rx7900xtx-amdwin.md`:
-
-- the split-K chunk ceiling is the kernel's stage bound instead of 512 keys;
-- 8–23 rows take the coopmat flash prefill (Vulkan KV rows now align to the
-  attention tile, and `attn_flash.min_rows` is 8 with a `rows × KV heads ≥ 64`
-  term), which took pp16@32k from 288 to 594 t/s on Qwen3-1.7B;
-- `14430f2a` admitted `attn_partial_mrows` at 8 rows for `rows * nkv < 64`
-  (lifting Qwen3-30B-A3B `pp8@d32000` on RADV from `0.49×` to `0.60×`, 113.8 →
-  140.0/138.9 t/s);
-- `attn_flash_own`, `attn_flash_sg`, and `attn_flash.gqa_fold` have since landed
-  for flash-admitted shapes (`B-PLAN27-S5-GQA-FOLD`, `B-FLASH-SG-ROWS`).
+`attn_partial_bda`. The policy fixes (the split-K chunk ceiling, the coopmat
+flash prefill from 8 rows, `14430f2a`'s 8-row `attn_partial_mrows` admission,
+`attn_flash_own` / `attn_flash_sg` / `attn_flash.gqa_fold`) are recorded with
+their raw t/s in `docs/perf/vulkan-long-context.md` and
+`docs/perf/devices/rx7900xtx-radv.md` / `rx7900xtx-amdwin.md`.
 
 **What is left, and it is not a policy lever any more:**
 
@@ -2998,33 +2731,18 @@ refuses it), so its depth cells rest on the deep gate only.
 change to this tier is held only by its perf numbers and a unit test of the
 predicate.
 
-### B-PLAN27-S5-GQA-FOLD — GQA-folded flash tile landed on `main` (2026-12-04)
+### B-PLAN27-S5-GQA-FOLD — Linux RADV A/B of the GQA-folded flash tile, and the sub-64 `rows * nkv` shapes (2026-12-04)
 
-**Kind:** landed on `main` (enabled on discrete AMD RDNA3 Windows via
-`amd-proprietary-rdna3-flash-gqa-fold`); Linux RADV A/B and follow-up queue
-still open.
-
-**Constraints the landed change keeps (the work is in `git log`: `a89f1df7`
-ported, `317f208c`):**
-
-- `flash_geom` is gated on `flash_row_gate` (`rows * nkv >= 64`), so
-  `rows * nkv < 64` stays on `attn_partial` (the fold costs -23% on `8B pp2@32k`
-  and -15% on `30B pp8@16k`); unfolded prefill stays on `attn_flash_sg`.
-- `mmv_mw.moe_float = true` stays the default under the accuracy-first rule (it
-  halves forced mean KL on `Qwen3-30B-A3B` and worst unforced KL on
-  `ERNIE-4.5-21B-A3B`, `docs/testing/gpu-tolerance.md`), at a measured +5.1%
-  `tg128@d0` on the RX 7900 XTX.
-- `attn_split.decode_gqa_heads = 2` is the global default (`82100dd7`).
-
-**What is pending:**
+**Kind:** the fold landed on `main` (`amd-proprietary-rdna3-flash-gqa-fold`;
+`docs/plan/27-attention-at-depth.md` S5, `docs/perf/vulkan-long-context.md`).
+Open:
 
 1. A/B `attn_flash.gqa_fold` (and `attn_flash.sg_rows`, see `B-FLASH-SG-ROWS`)
    on Linux Mesa RADV.
 2. Consider a GQA-grouped non-coopmat split-K kernel for `rows * nkv < 64` (e.g.
-   `8B pp2@32k`; also tracked in `B-XE1-MX550-BEAT-LLAMA` Slice 16).
-
-**Read next:** `docs/plan/27-attention-at-depth.md` S4/S5, and
-`docs/perf/devices/rx7900xtx-amdwin.md`.
+   `8B pp2@32k`), where the fold costs -23% on `8B pp2@32k` and -15% on
+   `30B pp8@16k` and so stays on `attn_partial`; also tracked in
+   `B-XE1-MX550-BEAT-LLAMA` Slice 16.
 
 ### B-TUNABLE-KERNEL-SHAPES — expose remaining hardcoded GPU kernel shapes and dispatch thresholds to the tuning table (2026-12-05)
 
@@ -3206,35 +2924,16 @@ bound is not widened.
 
 ### B-FLASH-SG-ROWS — A/B `attn_flash.sg_rows` against `row_own` on RADV RDNA3 (2026-12-04)
 
-**Kind:** tuning follow-up on Linux RADV RDNA3; the kernel and Windows RDNA3 /
-Linux RDNA4 rows are landed on `main`.
+**Kind:** tuning follow-up on Linux RADV RDNA3. The kernel and the two built-in
+rows (`radv-rdna4-flash-sg-rows`, `amd-proprietary-rdna3-flash-sg-rows`) are on
+`main` (`docs/plan/27-attention-at-depth.md` S4,
+`docs/perf/vulkan-long-context.md`).
 
-**Status on `main`:** `attn_flash_sg.comp` (`attn_flash.sg_rows`, ported from
-`rdna4-linux/flash-sg-rows` `63e6006b`) and `attn_flash_softmax.glsl` (with
-`precise float fs_s` so LLPC does not contract `raw * scale - fs_rmax`
-differently between register-held and shared-memory scores) are landed on `main`
-and bit-identical to `attn_flash_warp`, `attn_flash_warp_bm32` and
-`attn_flash_own` (`attn_flash_sg_matches_warp_bitwise`, all 13 ignored flash
-tests passing with 0 validation errors on RX 7900 XTX AMD Windows). Two built-in
-rows enable it:
-
-- `radv-rdna4-flash-sg-rows`: AMD RDNA4 under RADV (RX 9060 XT Mesa 25.3.5,
-  +44.5% on 1.7B and +46.0% on 8B `pp512@d32768` over `attn_flash_warp_bm32`).
-  Re-measured on Mesa 26.3.1 on 2026-12-07 and it holds: +77.2% on 1.7B (1860.76
-  → 3297.83 t/s) and +61.7% on 8B (616.74 → 997.13) at `pp512@d32768`
-  (`perf/devices/rx9060xt-radv.md`, "Three RDNA4 RADV tuning rows re-measured on
-  Mesa 26.3.1").
-- `amd-proprietary-rdna3-flash-sg-rows`: discrete AMD RDNA3 under AMD Windows
-  driver 2.0.353 (RX 7900 XTX, 3-round ABBAAB vs `attn_flash_own_bm32`: +16.5% /
-  +18.1% on 1.7B pp512@d16384/d32768, +10.0% / +8.3% on 8B pp512@d16384/d32768,
-  +26.7% / +25.3% on 8B pp8/pp16@d32768, +2.8% on 8B pp32000, -4.4% shallow
-  trade-off on 1.7B pp512@d0; `docs/perf/vulkan-long-context.md`).
-
-**What is still owed:** A/B `INFR_TUNE=attn_flash.sg_rows=false|true` against
+**Owed:** A/B `INFR_TUNE=attn_flash.sg_rows=false|true` against
 `attn_flash.row_own=true` (`attn_flash_own` 64-row tile) on the RX 7900 XTX
 under Mesa RADV (Linux) at d0, d16384 and d32768 (including `pp8`/`pp16` at
 depth and `pp32000`), and add `radv-rdna3-flash-sg-rows` if it wins (or record
-the loss here and close).
+the loss in `docs/perf/vulkan-long-context.md` and close).
 
 ### B-SHADER-NAMING-CLEANUP — normalize legacy Vulkan shader filenames (2026-12-04)
 
@@ -3248,28 +2947,6 @@ pattern still drifts from the current conventions (`AGENTS.md`, "Naming"):
 - **Float GEMV/GEMM prefixes:** older float kernels use `linear_*.comp`,
   `matmul_f32.comp`, and `gemm_*.comp` alongside the newer `native_gemv*.comp` /
   `native_mmv*.comp` / `native_gemm*.comp` families.
-
-### B-PERF-MODEL-SET — the perf A/B set must cover gemma and ternary models (owner, 2026-12-02)
-
-**Kind:** coverage gap in the perf testing; not started. The tuning decisions
-are shape-driven, so a Qwen3-only set covers one corner. Recorded in
-`docs/perf/benchmarking.md`, "The model set".
-
-- **Gemma-3, a second family shape.** `gemma-3-1b-it Q4_K_M` (cached) has a
-  different head ratio, head dim and GEMM dims, so it lands in different
-  decode-ladder and split-K cells; `gemma-3-4b-it` (pull it) for the
-  deep-context cell `docs/backends/igpu.md` used. It also puts perf on the model
-  the accuracy harness uses.
-- **Bonsai (ternary), which must run fast.** The small ternary models are a real
-  performance target, not only a correctness one. `Ternary-Bonsai-1.7B/4B/8B` in
-  the `Q2_0_g64` layout (`docs/backends/igpu.md`) — the `TQ1_0`/`TQ2_0` and
-  `Q2_0_g64` kernels exist in `native_gemv`/`_id`/`_idm` and their paged builds.
-  The 1.7B `Q2_0_g64` is now pulled and benched (B-TERNARY-Q2_0-GAP); pull the
-  4B/8B too and bench them. `bitnet-b1.58` is untested
-  (`docs/testing/synthetic-models.md`).
-- **Do not read one model as the answer.** The `fixed_grid` 128/256/512 result
-  (B-LLC-S3-S5-LEFT) is one model at pp512; a change is measured on the shape it
-  branches on, across the set and every device.
 
 ### B-TERNARY-Q2_0-GAP — remaining Bonsai Q2_0 gaps on Raphael iGPU and Intel Xe1 / MX550 (2026-12-02)
 
@@ -3290,60 +2967,12 @@ baselines and each slice's before and after figures are in
 - Intel Xe1 short turns and the MX550 `B17 tg128` remaining ~2%
   (`B-XE1-MX550-BEAT-LLAMA` Slice 17).
 
-### B-UMA-PROBE-LEFT — what the placement probe decides and leaves (2026-12-01)
+### B-UMA-PROBE-LEFT — what the placement probe leaves (2026-12-01)
 
-**Kind:** decision input for plan 25 (S3, S4, S5) and coverage gaps of its S0
-probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
+**Kind:** open items of plan 25's S0 probe (`uma_probe.rs`). The measurements,
+the decision they support (add both parameters, every path kept, rows from this
+probe) and the zero-copy requirements are in `perf/vulkan-uma-memory.md`.
 
-- **Decision it supports: add both parameters with every path kept; rows from
-  this probe.** Placement (`device_local` / `system`, integrated GPUs) and
-  upload mode (`direct` / `staged`, any device-local placement), each `auto` by
-  detection plus tuning-table rows, each forceable. Measured under the AMD
-  Windows driver and, since 2026-12-02, RADV:
-  - Raphael iGPU: `device_local` stays the default. The int8 decode GEMV is 2.0
-    to 3.4 times slower from allocated or imported anonymous system memory and
-    1.6 to 2.1 times slower from an imported file mapping; no `system` arm
-    matches device-local within the spread on any shape. `direct` into the 256
-    MiB window fills 2.4 times faster than `staged` but fits only small buffers;
-    a production `direct` checks the heap's size and budget before allocating
-    (allocating past a heap is out of spec) and falls back to `staged`.
-  - RX 7900 XTX (Resizable BAR on): `direct` fills 24% to 30% faster than either
-    staged ring and reads at device speed afterwards (int8 GEMV within 8%,
-    inside the spread). A row for `direct` where Resizable BAR is detected
-    follows.
-  - Raphael iGPU under RADV: system memory reads as fast as device-local and
-    every allocated-`system` GEMV is within about 1%, so `system` costs no speed
-    there. It is capped by the 5.24 GiB system heap (half the device-local one),
-    and file-mapping imports are refused, so there is no zero copy.
-  - RX 9060 XT under RADV (Resizable BAR on): system memory over PCIe is 3.0 to
-    4.9 times slower; `direct` fills fastest.
-  - Intel Xe1 under Mesa ANV (2026-12-07): one device-local heap holds every
-    type, so there is no placement to choose. `direct` fills twice as fast as
-    today's ring (6.77 against 3.34 GB/s). Imported anonymous memory reads at
-    device speed.
-  - NVIDIA MX550, proprietary driver, no Resizable BAR (2026-12-07): system
-    memory over PCIe reads at 6.1 GB/s and the int8 GEMVs are 14.6 to 17.0 times
-    slower. `direct` was not measured: today's 128 MiB staging ring sits in the
-    0.24 GiB window, and the probe's sizing rule left 56 MiB for the arm; about
-    118 MiB of the window is free beside the ring.
-- **What the zero-copy refactor needs:** `VK_EXT_external_memory_host` (offered
-  on every device measured, alignment 4096; types 1 and 3 importable under the
-  AMD Windows driver, type 5 only under RADV, 0 to 2 under ANV, 3 and 4 under
-  NVIDIA). Under the AMD Windows driver and RADV the loader's read-only
-  `Mmap::map` is refused (`ERROR_INVALID_EXTERNAL_HANDLE`, both host handle
-  types); a copy-on-write mapping imports at about 0.5 s per GiB under the AMD
-  Windows driver and in 0.0 ms under ANV (Intel Xe1; int8 GEMVs 3.7% to 6.3%
-  slower than device-local, f32 level), and is refused under RADV and NVIDIA.
-  **ANV accepts the read-only mapping and then loses the device at the next
-  submit**, even one whose command buffer does not reference the import, so a
-  production import must never offer a read-only mapping there; the probe runs
-  that import on a throwaway backend (`read_only_import_reads`). Whether that
-  pins private copies of the pages (doubling memory) is not measured. Fallback
-  per allocation: allocated `system` plus a memcpy.
-- **Today's UMA spill pays the system rate under the AMD Windows driver.**
-  `probe_uma_overflow_type` picks type 1 on the Raphael iGPU, the
-  `system/uncached` arm. Only a model past the 31.56 GiB device-local heap
-  spills there on this box; S4 folds the spill into the placement.
 - **Unexplained: the MX550's `device_local/staged_today` arm reads at 68.3 GB/s
   inside the timed rounds**, against 86.6 to 91.5 in the workgroup sweep on the
   same arm before them and 88.5 for the same buffer kind in
@@ -3354,9 +2983,10 @@ probe (`uma_probe.rs`; results in `perf/vulkan-uma-memory.md`).
   GiB of weights first changed nothing, so it is not arena-block order. The int8
   path decode takes on that card is not affected. Not investigated further.
 - **Owed:** an NVIDIA integrated GPU; Intel under its Windows driver or the `xe`
-  kernel driver; other RADV integrated GPUs (one Raphael measured). A discrete
-  card without Resizable BAR is now measured (the MX550). The XTX drives the
-  desktop, so its read spreads reached 49%.
+  kernel driver; other RADV integrated GPUs (one Raphael measured); whether
+  importing a copy-on-write mapping pins private copies of its pages, doubling
+  the model's memory (not measured). The XTX drives the desktop, so its read
+  spreads reached 49%.
 
 ### B-MULTI-GPU-GAPS — multi-GPU modes infr does not have yet (2026-12-02)
 
@@ -3438,52 +3068,28 @@ the upload, not the readback. Never seen on the RX 7900 XTX.
   one-shot round trip (20 of 20 right) were clean on Raphael, so the trigger
   depends on state the probe does not set up.
 
-### B-VRAM-LIMIT-REFUSES-STREAM — minor spill/rung-pin follow-ups and AMD Windows Raphael rows after fixing `INFR_VRAM_LIMIT` streaming (2026-12-02)
+### B-VRAM-LIMIT-REFUSES-STREAM — spill/rung-pin follow-ups and AMD Windows Raphael rows after `INFR_VRAM_LIMIT` streaming (2026-12-02)
 
-**Kind:** both MoE and dense streaming at default context are fixed; only the
-two minor spill/rung-pin follow-ups below and the AMD Windows Raphael
-verification rows remain open.
+**Kind:** MoE and dense streaming at the default context are fixed
+(`docs/config.md`, `kernels.vulkan.vram_limit`;
+`docs/internals/disk-streaming.md`, "3.8 Placement"); the tests that cite this
+id are in `crates/infr-llama/src/seam/model/vram_limit_tests.rs`. Open: the two
+minor follow-ups below and the AMD Windows driver's Raphael rows (the streaming
+fix is measured under RADV only).
 
-Streaming any model on any hardware is a standing goal, so a model that does not
-fit should stream with the default settings.
-
-- **Fixed (2026-12-02):** under `INFR_VRAM_LIMIT` a model larger than the limit
-  is paged (MoE: `paged_load_held` on the fit's refuse rung) or streamed (dense:
-  `streamed_preload_fit`, `dense_stream_load_held`) at its default context
-  instead of being refused. Measured under RADV with Qwen3-8B Q6_K at
-  `INFR_VRAM_LIMIT=3g`: the RX 7900 XTX opened 4144 tokens and the Raphael iGPU
-  3592, both streaming and decoding. **Owed: the AMD Windows driver's Raphael
-  rows.**
-- **Pager/fit follow-ups: fixed 2026-12-02.** Both were priced wrong and are now
-  priced from one source; what they leave is below.
-  - _Fixed: the fit admitted a context at a shorter prefill rung than placement
-    then priced._ The paged fit now prices exactly the chunk the paged placement
-    runs (`paged_fit_ctx` over `paged_fit_candidates`), and the streamed fit
-    shares one predicate (`dense_stream_fits_at`) with a "tallest rung the
-    admitted window fits at" (`dense_stream_fit_rung`) that
-    `streamed_preload_fit` pins. Because a fit pin pre-empts the streaming
-    sweep's taller choice, the sweep's `pin_ubatch` became `repin_ubatch_lower`
-    (it may lower, never raise).
-  - _Fixed: the `Spill` rung was priced with the resident footprint._ The
-    `Spill` arm hands `preload_spill_split` the `PreloadHeld` the retake
-    computed and whether that retake streams, so a paged or streamed model under
-    `INFR_KV_OVERFLOW` is priced from its own footprint, and its reserve carries
-    the layer-major prefill exactly when the dense pager runs
-    (`spill_split_held`). `refuse_explicit_ctx` keeps the resident pricing, and
-    the `Resident` retake is byte-identical to before.
-  - **Left: a `StreamedLayers` retake that reaches `Spill` is priced
-    optimistically.** It prices the streamed footprint, but dense placement
-    tries its resident-spill rung first and its residency predicate is weaker
-    than the fit's (it omits the staging, the reserve and the arena rounding),
-    so placement can still keep the weights resident. The post-load re-clamp
-    re-checks against the measured room and refuses before any KV buffer is
-    allocated, so the cost is a wasted weight load, never a wrong session.
-  - **Left: the fit's rung pin pre-empts the residency sweeps' chunk.** A
-    session that placement could otherwise keep resident at a taller chunk now
-    runs at the fit's rung; a shorter rung is always admissible, so this is
-    throughput, not correctness. Related: a context admitted by the _resident_
-    fit can still end paged when the arena-floor rounding is the deciding byte —
-    narrow and safe in the same direction, the paged footprint being smaller.
+- **A `StreamedLayers` retake that reaches `Spill` is priced optimistically.**
+  It prices the streamed footprint, but dense placement tries its resident-spill
+  rung first and its residency predicate is weaker than the fit's (it omits the
+  staging, the reserve and the arena rounding), so placement can still keep the
+  weights resident. The post-load re-clamp re-checks against the measured room
+  and refuses before any KV buffer is allocated, so the cost is a wasted weight
+  load, never a wrong session.
+- **The fit's rung pin pre-empts the residency sweeps' chunk.** A session that
+  placement could otherwise keep resident at a taller chunk now runs at the
+  fit's rung; a shorter rung is always admissible, so this is throughput, not
+  correctness. Related: a context admitted by the _resident_ fit can still end
+  paged when the arena-floor rounding is the deciding byte — narrow and safe in
+  the same direction, the paged footprint being smaller.
 
 ### B-MEMPATH-S1-LEFT — what plan 25 S1 leaves (2026-12-01)
 

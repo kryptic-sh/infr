@@ -132,6 +132,12 @@ The ranges do not overlap at either shape. The row's own evidence (2026-12-03,
 
 ## Earlier point measurements
 
+### Streaming under `INFR_VRAM_LIMIT`
+
+Measured 2026-12-02 under Mesa RADV 26.3.1 (commit `a38dcb82`), Qwen3-8B Q6_K at
+`INFR_VRAM_LIMIT=3g`, no `--ctx`: the default context opened at 3592 tokens,
+streaming, and four tokens decoded (before the fix the run was refused).
+
 ### LLC sweep
 
 Measured 2026-12-02; Mesa RADV, driver version not stated in the source.

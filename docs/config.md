@@ -485,6 +485,11 @@ device's real total) and `limit_bytes` (the configured limit in bytes, or `null`
 when unset); `infr tune show` prints a `memory:` line (and a `"memory"` object
 under `--json`) with the same figures.
 
+A model larger than the limit is not refused at its default context: it is paged
+(an MoE, on the fit's refuse rung) or streamed (a dense model) instead, as it
+would be on a device that small (`docs/internals/disk-streaming.md`, "3.8
+Placement").
+
 **`kernels.vulkan.act_recycle_mb`** (`INFR_ACT_RECYCLE_MB`, a MiB count, default
 64; `0` turns it off) is how much device memory the Vulkan backend keeps back,
 allocated, for the per-forward activation buffers. A forward allocates the same
@@ -756,21 +761,21 @@ qwen3 file with no scaling and `rope.scale = 4`, `rope.yarn_orig_ctx = M` gives
 the same logits, bit for bit on the CPU, as that file declaring `yarn` with
 factor 4 and original context `M`.
 
-Every KV type and compute path is allowed under YaRN, as in llama.cpp. YaRN
-folds an attention gain into the score (mscale², about 1.14× at scale 2 and
-1.30× at scale 4, with mscale = 0.1·ln(scale) + 1), which amplifies arithmetic
-error: infr's quantized paths, a quantized KV cache (`kv.type_k` / `kv.type_v` =
-`q8_0`) and int8 activations, carry more error under YaRN than without it, while
-its float path stays tight. With a q8_0 KV cache the two engines are of the same
-order of magnitude, with or without YaRN (llama.cpp's own prefill error grows
-under YaRN and its decode error does not), and infr's float path is far tighter
-than llama.cpp's default on both sides. Measured on Qwen3-0.6B Q4_K_M, RX 9060
-XT (`Vulkan0`, AMD driver 26.11.2), llama.cpp `b3dceab`, the tolerance gate's
-three prompts with 32 forced decode steps, worst KL against infr's CPU f32
-reference, YaRN scale 4 with original context 1024 (the llama.cpp row with f16,
-coopmat and int-dot off and an f32 KV cache gives 2.7e-5 under YaRN and 7.5e-6
-without, so both engines compute the same model and every other gap is
-precision):
+Every KV type and compute path is allowed under YaRN, as in llama.cpp (owner,
+2026-12-08). YaRN folds an attention gain into the score (mscale², about 1.14×
+at scale 2 and 1.30× at scale 4, with mscale = 0.1·ln(scale) + 1), which
+amplifies arithmetic error: infr's quantized paths, a quantized KV cache
+(`kv.type_k` / `kv.type_v` = `q8_0`) and int8 activations, carry more error
+under YaRN than without it, while its float path stays tight. With a q8_0 KV
+cache the two engines are of the same order of magnitude, with or without YaRN
+(llama.cpp's own prefill error grows under YaRN and its decode error does not),
+and infr's float path is far tighter than llama.cpp's default on both sides.
+Measured on Qwen3-0.6B Q4_K_M, RX 9060 XT (`Vulkan0`, AMD driver 26.11.2),
+llama.cpp `b3dceab`, the tolerance gate's three prompts with 32 forced decode
+steps, worst KL against infr's CPU f32 reference, YaRN scale 4 with original
+context 1024 (the llama.cpp row with f16, coopmat and int-dot off and an f32 KV
+cache gives 2.7e-5 under YaRN and 7.5e-6 without, so both engines compute the
+same model and every other gap is precision):
 
 | KV cache | Run                     | YaRN, prefill / decode | No YaRN, prefill / decode |
 | -------- | ----------------------- | ---------------------- | ------------------------- |
@@ -779,9 +784,8 @@ precision):
 | f16      | llama.cpp, default      | 6.7e-3 / 1.1e-2        | 5.6e-3 / 4.5e-3           |
 | f16      | infr, `gpu-float`       | 3.2e-5 / 6.2e-5        | 3.9e-5 / 9.4e-6           |
 
-The tolerance harness reports YaRN's float runs and does not gate them, and
-skips the quantized ones, until plan 23 S7 (`docs/testing/gpu-tolerance.md`,
-"Under YaRN").
+The tolerance harness gates YaRN's float runs against the emulated reference and
+skips the quantized ones (`docs/testing/gpu-tolerance.md`, "Under YaRN").
 
 Refused when the model loads, each error naming the key:
 
@@ -808,6 +812,69 @@ already scales its rope, is refused.
 smollm3 rotates three layers in four; every fourth is NoPE, which llama.cpp
 ropes with `n_rot = 0`, so YaRN's magnitude never reaches it. infr gives that
 layer the plain score scale and no divisors, and the rope layers the YaRN ones.
+
+**Rope scaling a model file declares.** llama.cpp applies it in one generic path
+for every arch (`llama_model::load_hparams` to `cparams` to `ggml_rope_ext`):
+`yarn` stretches the low-frequency pairs by the factor and scales q·k by
+`1 + 0.1·ln(factor)`; `linear` divides every angle by the factor. Both apply at
+every position, short prompts included. Per layer,
+`llama_model::get_rope_freq_scale` uses `rope_freq_scale_train_swa` (default 1)
+on sliding-window layers, so gemma3's local layers stay unscaled. A file that
+declares a rope format infr does not apply is refused at load, never run on
+plain RoPE. What the real models of each arch declare, surveyed 2026-12-06
+(official `config.json` files, gated ones through the unsloth mirrors,
+llama.cpp's converter and loaders, cached and range-read GGUF headers; not every
+size of every family):
+
+| Arch                                                       | Declares                                                  | infr          |
+| ---------------------------------------------------------- | --------------------------------------------------------- | ------------- |
+| qwen2, qwen3, qwen3moe (Prism Bonsai)                      | `yarn` factor 4, original ctx 8192 / 16384                | applied       |
+| gemma3 4B / 12B / 27B                                      | `linear` factor 8 (global layers)                         | applied       |
+| llama, llama4                                              | `llama3` scaling, converted to `rope_freqs.weight`        | applied       |
+| gemma4, lfm3                                               | partial rope as `rope_freqs.weight`, sliding-window theta | applied       |
+| qwen35 / qwen35moe                                         | interleaved sections, no scaling                          | text correct  |
+| deepseek2 / 32 / 4                                         | `yarn` (V4 on compressed layers only)                     | applied       |
+| smollm3, ernie4_5, qwen2, official qwen3, bitnet, deepseek | none (bitnet: `linear` factor 1)                          | nothing to do |
+
+Refused at load (`refuse_unapplied_rope` in `crates/infr-llama/src/config.rs`,
+with a test per rule), each error naming the arch and the key, type or factor:
+
+- a declared scaling that changes an angle on an arch that does not apply it: an
+  absent `rope.scaling.type` reads as `linear`, as in llama.cpp, and `none` or
+  an absent, zero or unit factor (`rope.scaling.factor`, else
+  `rope.scale_linear`) scales nothing, so bitnet's `linear` 1 loads. `yarn` is
+  applied on qwen2 / qwen3 / qwen3moe (`yarn::Yarn::declared`) and refused on
+  every other arch but deepseek2 / deepseek32 / deepseek4, and so is a `yarn`
+  whose `rope.scaling.yarn_ext_factor` is 0 (plain `linear` to llama.cpp) or
+  whose rope is narrower than the head (the magnitude reaches the attention
+  score, exact only when the rope covers the head). deepseek2 / deepseek32 apply
+  `yarn` only, so a `linear` factor there is refused too; it would need the
+  angle divisor and `deepseek2.cpp`'s score scale:
+  `attn_factor_org = attn_factor·(1 + 0.1·ln f)`,
+  `mscale = attn_factor_org·(1 + 0.1·log_mul·ln f)` and
+  `kq_scale = mscale² / √d`, where infr's non-YaRN `mla_scale` is
+  `rope_attn_factor² / √d`. deepseek4 keeps its own check (none, linear and yarn
+  on its compressed tiers);
+- `longrope`, a type llama.cpp does not know, and the `rope_factors_long` /
+  `rope_factors_short` tensors, on any arch;
+- `rope.scaling.attn_factor` other than 1 outside deepseek2 / 32 / 4 and the
+  YaRN archs above (llama.cpp multiplies every rope's cos and sin by it);
+- `rope.dimension_count_swa` other than the rope dimension outside gemma4 (the
+  only arch infr reads it for; `get_rope_params` ropes sliding-window layers
+  over it).
+- `rope.freq_base_swa` other than `rope.freq_base` where llama.cpp reads it and
+  infr does not: llama4's chunked layers, and gemma files without a sliding
+  window (infr reads it for gemma's sliding-window files and lfm3);
+- qwen35 / qwen35moe `rope.dimension_sections` that is missing, holds a
+  non-integer or a length other than four (llama.cpp's required
+  `get_key_or_arr`), or leaves a rotary pair to the fourth interleaved M-RoPE
+  stream, which llama.cpp never rotates for text (`imrope_unrotated_pair`; the
+  real `[11, 11, 10, 0]` over 32 pairs loads);
+- a `rope.scaling.type` that is not a string (llama.cpp's typed read throws).
+
+deepseek2 / deepseek32 now take their factor where llama.cpp does
+(`rope.scaling.factor`, else `rope.scale_linear`, zero as none), so the refusal
+and the parse read the same value.
 
 **`[debug]`** — poison/barrier/dump switches: `coopmat` (print the enumerated
 and chosen coopmat shapes — useful on Intel Arc), `bda_chunk`, `wide_dispatch`,

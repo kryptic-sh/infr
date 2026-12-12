@@ -890,11 +890,22 @@ when the tuning file does. It resolves the tuning per device as an open does: a
 conflicting tuning-file row and an unmatched `disable` id are a property of the
 file and the config, so it warns about each once for the whole listing, and a
 dropped row value or a contributed row in use once per device, where it applies.
-To measure a card that has a row, bypass the row
-(`--set kernels.vulkan.tuning.disable=<row id>`). The tuning hash leaves the
-measured figure out (see above). The sweep reads the whole device's cache while
-nothing else runs, so on a card shared with other work the cache a model can
-count on is smaller; a fixed value is the override for that.
+The listing reads the subgroup range as the properties report it, where an open
+takes it only with the subgroup-size-control feature enabled, and leaves
+`matrix_units` false and `wave64` at the forced setting, which no row can match
+on. No built-in row that sets the figure matches on the subgroup range
+(`llc::tests::rows_giving_the_figure_match_only_on_listed_facts`), so the listed
+figure is exact for them; a user tuning file's row that does could list another
+figure than an open settles. Any code that reads `VulkanBackend::llc` must read
+it after open or before or between forwards, never with segments in flight (the
+sweep submits its own command buffers and may block every other reader for up to
+about a second), and settle it before recording, as
+`adapter::settle_llc_for_decode` does for the decode ladder. To measure a card
+that has a row, bypass the row (`--set kernels.vulkan.tuning.disable=<row id>`).
+The tuning hash leaves the measured figure out (see above). The sweep reads the
+whole device's cache while nothing else runs, so on a card shared with other
+work the cache a model can count on is smaller; a fixed value is the override
+for that.
 
 `gemm.mmq` (default `true`) is the non-coopmat tier's dense dp4a prefill GEMM
 (the `native_gemm_mmq_*` tile, `NcGemm::Mmq`) and the coopmat tier's Q4_K

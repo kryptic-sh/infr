@@ -40,22 +40,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `memory.staging_ring = auto` the MX550 (driver 620.85.02), whose 246 MiB BAR
   heap's budget the driver lowers by what is allocated there, no longer places
   the four 32 MiB ring slots in the BAR, where the guard charged them twice (222
-  MiB of room for a 128 MiB ring). The fit prices the ring at 0, so a 32 MiB
-  `memory.post_kv_reserve_mib` no longer fails the two cases whose premise was
-  the ring's charge. Filling the ring is slower there (3.74 GB/s in system
-  memory against 5.03 GB/s in the BAR, `uma_probe`, 479 MiB, 7 rounds); the
-  whole `infr run` load of Qwen3-1.7B `Q4_K_M` took 0.780, 0.783, 0.792, 0.857,
-  0.787 s with the ring in the BAR and 0.836, 0.834, 0.825, 0.847, 0.820 s with
-  it in system memory (6 alternated reps per arm, the first dropped).
-  `memory.staging_ring = bar` restores the BAR ring. `auto` moves the ring to
-  system memory wherever its predicate holds (the price doubles, and a separate,
-  smaller staging heap's raw `heapBudget` is below its size); the MX550 is the
-  device that was measured, not the only one it can apply to.
-- **NVIDIA MX550: `memory.post_kv_reserve_mib` is 32** (the row
-  `nvidia-mx550-post-kv-reserve`, driver 620.85.02), down from 256, so a
-  minimum-context session keeps more of the card's 2 GiB. The serial
-  `vram_limit_tests` set ran 20 tests and passed all 20 with it (17 of 19 with
-  the upload ring in the BAR heap). Every other device keeps 256.
+  MiB of room for a 128 MiB ring). The fit prices the ring at 0. Filling the
+  ring is slower there (3.74 GB/s in system memory against 5.03 GB/s in the BAR,
+  `uma_probe`, 479 MiB, 7 rounds); the whole `infr run` load of Qwen3-1.7B
+  `Q4_K_M` took 0.780, 0.783, 0.792, 0.857, 0.787 s with the ring in the BAR and
+  0.836, 0.834, 0.825, 0.847, 0.820 s with it in system memory (6 alternated
+  reps per arm, the first dropped). `memory.staging_ring = bar` restores the BAR
+  ring. `auto` moves the ring to system memory wherever its predicate holds (the
+  price doubles, and a separate, smaller staging heap's raw `heapBudget` is
+  below its size); the MX550 is the device that was measured, not the only one
+  it can apply to.
 - **RDNA4 under RADV: F16 and BF16 prefill GEMMs run the fma GEMM.** The tuning
   row `radv-rdna4-float-coopmat-off` sets `gemm.float_coopmat = false` for
   `AmdRdna4` on `MESA_RADV`, because RDNA4's cooperative-matrix accumulate

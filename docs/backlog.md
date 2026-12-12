@@ -47,8 +47,6 @@ an in-kernel fix is judged (`gemm.coopmat_fresh_acc`, `fa312854`; the owner's
 
 **In flight.**
 
-- office-infr: the MX550 staging-ring placement in system RAM where the driver
-  doubles the BAR charge (`B-MX550-VRAM-RESERVES`, `B-PAGER-RING-HEAP-CHARGE`).
 - linux-9060xt: the fresh-acc judgement, then the full S7 rerun.
 - windows-9060xt: the S8 port (its AMD Windows known-defects work), then the
   infr-hub Windows flake
@@ -11500,16 +11498,17 @@ What would settle it: fail `TableWithShadow` on `unexpected_failures` too, or
 carry them into the run outcome so `infr tune check` and CI see them. The
 switch-over is tracked in `B-PLAN23-S9-SWITCH-OVER`.
 
-### B-MX550-VRAM-RESERVES — the 32 MiB reserve row ships; its fill and `load@4k` runs are owed (2026-12-11, updated 2026-12-13)
+### B-MX550-VRAM-RESERVES — the 32 MiB reserve row was removed after a deep fill; the reserve is unsized (2026-12-11, updated 2026-12-13)
 
-**Tag:** vulkan · memory · **Blocked on:** the MX550 fill and `load@4k` runs
-(below)
+**Tag:** vulkan · memory · **Blocked on:** a reserve sized from what it guards,
+then the MX550 fill and `load@4k` runs (below)
 
 `memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` exist (default 256
 MiB) and the guard, the fit and the VRAM-first KV placement read one snapshot
 value. A 32 MiB post-KV reserve on the MX550 was tried again on 2026-12-12 after
-the two placement defects it exposed were fixed; the reserve still does not
-ship, now for a measured reason of its own.
+the two placement defects it exposed were fixed; the row shipped on 2026-12-13
+and was removed the same day after a deep fill (below), so the MX550 uses the
+generic 256.
 
 Run:
 `INFR_DEV=Vulkan1 INFR_TUNE=memory.post_kv_reserve_mib=32 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --run-ignored only --no-fail-fast --test-threads 1 -E 'test(vram_limit_tests)'`
@@ -11578,11 +11577,86 @@ Bonsai-8B did not fit and no MoE was cached, so none was measured. The row
 device keeps 200. A MoE measurement (Qwen3-30B-A3B) is still owed before that
 row is trusted for paged loads.
 
-**The 32 MiB row, 2026-12-13:** with the system ring and the 31 row, the whole
-`vram_limit_tests` set, run serially on the MX550 (Vulkan1, driver 620.85.02)
-with `memory.post_kv_reserve_mib=32`, ran 20 tests and passed all 20, the probe
-included. The row `nvidia-mx550-post-kv-reserve` sets 32 (it was 256 on every
-device before).
+**The 32 MiB row, shipped and removed 2026-12-13:** with the system ring and the
+31 row, the whole `vram_limit_tests` set, run serially on the MX550 (Vulkan1,
+driver 620.85.02) with `memory.post_kv_reserve_mib=32`, ran 20 tests and passed
+all 20, the probe included, and the row `nvidia-mx550-post-kv-reserve` set 32.
+
+That set is shallow, and a deep fill then showed 32 MiB undercuts real use. The
+row was removed; the MX550 is back at the generic 256.
+
+Verification of the removal, 2026-12-13: on the MX550 (Vulkan1, driver
+620.85.02) with the row removed (`memory.post_kv_reserve_mib` at the default
+256), the `vram_limit_tests` set ran 20 tests and passed all 20. Command:
+`INFR_DEV=Vulkan1 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --locked --run-ignored only --no-fail-fast --test-threads 1 -E 'test(vram_limit_tests)'`.
+
+The fill:
+`INFR_DEV=Vulkan1 INFR_PROF_VRAM=1 infr bench <model> -p 512 -n 16 -d 16384 -r 1`
+on the MX550, driver 620.85.02, release build of 7ec7fa86.
+
+- With the row, Qwen3-0.6B-Q4_K_M and Ternary-Bonsai-1.7B-Q2_0_g64 both get past
+  the context fit (q8_0 KV, resident) and then fail mid-prefill. The error is
+  "VRAM budget exceeded: 128.0 MiB requested (the new shared block a 24.0 MiB
+  buffer opens) + 1.89 GiB already in use (live driver budget) > 1.99 GiB
+  budget" for Qwen3-0.6B, and 1.98 GiB in use (26.5 MiB buffer) for Bonsai-1.7B.
+- The VRAM checkpoints for Qwen3-0.6B show three things during the deep prefill:
+  the driver's own memory (usage − device_used) grew from 26.9 MiB after session
+  init to 85.3 MiB at its high, at forward 16; activations peaked at 115.5 MiB,
+  served from a 128 MiB pool block; and the driver budget fell from 1928.8 to
+  1886.9 MiB. Highest usage was 1525.8 MiB at forward 16. These reconcile with
+  the error: the guard's "already in use" is the device-local total minus the
+  free figure the driver's budget reports (`budget_snapshot_of` in
+  `crates/infr-vulkan/src/lib.rs`), so a fall in the budget counts as use. The
+  2294.0 MiB is both device-local heaps summed (the 2.00 GiB VRAM heap plus the
+  246 MiB BAR heap), and 2294.0 − 1886.9 + 1525.8 ≈ 1932.9 MiB ≈ 1.89 GiB.
+- With `INFR_TUNE=memory.post_kv_reserve_mib=256`, the same two cells are
+  refused cleanly up front: "prompt 16385 + gen 0 exceeds the session KV
+  capacity" of 15360 and 13312 tokens.
+- Six other cells (Qwen3.5-0.8B, gemma-3-1b-it, Ternary-Bonsai-2-2B, each at
+  d16384 and d32768) ran to completion with no error, with the 32 MiB row in
+  place; only the two failing cells were re-run at 256.
+- Every remaining cell was refused up front with "context N does not fit this
+  device" under both reserves: Qwen3-1.7B, Bonsai-4B and Bonsai-8B at both
+  depths, plus Qwen3-0.6B and Bonsai-1.7B at d32768.
+
+**Finding, unexamined: the up-front "context N does not fit this device"
+refusals.** At 16k and 32k on dense models whose KV exceeds the card, the fit
+gives up on weight streaming. The message reads "context N does not fit this
+device: after its KV cache (...) and the activation reserve, 0.00 GB is left for
+streaming the X GB of dense weights, below the streaming floor". It is seen
+under both 32 and 256, so it predates the row.
+
+What the code shows (read in `crates/infr-llama/src/seam/mod.rs`, the dense
+placement in `vulkan_moe_binder`): the resident auto-q8 rung tries a q8_0
+resident placement; it calls `pin_kv_auto_q8` as soon as `dense_resident_rung`
+returns a candidate, and only then re-checks `fits`. If the re-check fails,
+which the code's comment allows only under a race, q8 stays pinned and the
+streaming refusal would price q8. The rung runs only when the weights did not
+already fit resident, streaming is not forced (`!forced_stream`), there is no
+`INFR_CACHE` override (`cache_override.is_none()`), q8 is not already pinned,
+the user set no KV format, and the q8 layout gate holds. The streaming refusal
+prices `kv_fmts(kv_auto_q8())`, so F16/F16 unless that rung pinned q8. The
+streaming branch never tries q8 for itself: it does not price a q8 cache beside
+streamed weights, and it spills KV to host only where `kv.overflow` is armed.
+
+The same placement does auto-quantize where the weights stay resident:
+Qwen3-0.6B and Bonsai-1.7B at d16384 logged "kv auto-quant: q8_0 KV cache — an
+f16 cache would not fit resident". It logs at `warn`, so it is not silent; the
+tension is that it is automatic rather than opt-in.
+
+The orchestrator's position, 2026-12-13: automatic KV precision lowering is not
+meant to happen silently, and KV-to-host (`kv.overflow` / `INFR_KV_OVERFLOW`) is
+opt-in by design. Whether a warning is enough, and whether the resident and
+streaming branches should agree (auto-quantize, spill, or neither), are owner
+questions the orchestrator is raising; nothing here decides them. They cover
+every `kv auto-quant` site: `SeamModel::clamp_default_ctx` (two sites) and
+`SeamModel::fit_explicit_ctx` in `seam/model.rs`, `reclamp_ctx_with_host` (the
+"measured" rung) and the dense placement in `vulkan_moe_binder` in
+`seam/mod.rs`.
+
+Separate small owed fix: the refusal message names `--ctx` / `INFR_CTX`,
+`INFR_KV_TYPE_K/V=q8_0` and `INFR_DEV=cpu`, but not `kv.overflow` /
+`INFR_KV_OVERFLOW`.
 
 **Premise cases, as found before the ring lever:** with the ring held back, the
 room a minimum-context session needs to load is above the room at which its
@@ -11593,12 +11667,14 @@ minimum now runs whole in f16 VRAM — 56 buffers resident, 0 host) and
 56 buffers in VRAM, 167,772,160 bytes, where the test wants a whole spill). The
 lever was the ring's placement, which landed (above).
 
-Still owed: fill the 2 GiB to the new limit with no device loss on every model
-tested there, re-measure `load@4k` at the default chunk, the Qwen3-30B-A3B
-paged-model measurement above, and a check that `auto` leaves the ring alone on
-a Windows discrete device (it keys on the raw `heapBudget` of a separate small
-BAR heap, measured on the MX550 only). `tuning/table.toml` and
-`docs/kernel-tuning.md` name this entry until then.
+Still owed: the reserve sized from what it guards (the driver's own growth,
+activation peaks at depth and the pool's block granularity, plus the budget
+drift); a test that goes red when the reserve undercuts real use, which the
+shallow `vram_limit_tests` set did not do; then the deep fill again and the
+`load@4k` re-measure at the default chunk. Also the Qwen3-30B-A3B paged-model
+measurement above, and a check that `auto` leaves the ring alone on a Windows
+discrete device (it keys on the raw `heapBudget` of a separate small BAR heap,
+measured on the MX550 only). `docs/kernel-tuning.md` names this entry.
 
 ### B-PAGER-RING-HEAP-CHARGE — the paged and streamed ring prices are routed; the paged load is unmeasured (2026-12-12)
 

@@ -1905,27 +1905,22 @@ fn wddm_budget_pct_is_85_except_on_rdna4_under_the_amd_windows_driver() {
 }
 
 /// `memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` are the generic 256 MiB
-/// (`VramInfo::default`'s reserves) on every device, except the MX550's post-KV reserve, which its
-/// row sets to 32. `INFR_TUNE` overrides them.
+/// (`VramInfo::default`'s reserves) on every device. `INFR_TUNE` overrides them.
 #[test]
-fn memory_reserves_are_generic_but_the_mx550_post_kv_reserve() {
+fn memory_reserves_are_generic_on_every_device() {
     let generic = crate::GENERIC_RESERVE >> 20;
-    for id in [
-        "rx7900xtx-amdwin",
-        "rx9060xt-radv",
-        "mx550-nvidia",
-        "unknown",
-        "nvidia-rtx2080ti",
-    ] {
-        let t = fixture_tuning(id);
+    for (id, _) in fixtures() {
+        let t = fixture_tuning(&id);
         assert_eq!(u64::from(t.guard_headroom_mib), generic, "{id}");
-        // The MX550's row (`nvidia-mx550-post-kv-reserve`) is the one device that sizes it.
-        let want = if id == "mx550-nvidia" { 32 } else { generic };
-        assert_eq!(u64::from(t.post_kv_reserve_mib), want, "{id}");
+        assert_eq!(u64::from(t.post_kv_reserve_mib), generic, "{id}");
     }
     let r = resolve_fixture("mx550-nvidia", &Config::default());
     assert_eq!(
         value_of(&r, "memory.guard_headroom_mib"),
+        (generic.to_string(), "default".into())
+    );
+    assert_eq!(
+        value_of(&r, "memory.post_kv_reserve_mib"),
         (generic.to_string(), "default".into())
     );
     assert_eq!(

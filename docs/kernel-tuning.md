@@ -207,15 +207,9 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   is held back from the post-load context re-clamp and every placement budget
   that follows the cache, read from the snapshot's `VramInfo::post_kv_reserve`.
   Default: 256, the 181 MiB measured on the RX 7900 XTX during a deep
-  gemma-4-31B prefill rounded up. The NVIDIA MX550 (driver 620.85.02) is the one
-  device with a smaller value, 32, from the row `nvidia-mx550-post-kv-reserve`:
-  its driver's own memory after the KV cache measured 8.1 to 8.5 MiB, and the
-  whole `vram_limit_tests` set, run serially on Vulkan1 with 32, ran 20 tests
-  and passed all 20 (17 of 19 before the upload ring left that device's small
-  BAR heap, which `memory.staging_ring`, below, did). Owed on that device:
-  filling its 2 GiB to the new limit with no device loss on every model tested
-  there, the `load@4k` re-measure, and a paged-MoE measurement
-  (`B-MX550-VRAM-RESERVES` in `docs/backlog.md`).
+  gemma-4-31B prefill rounded up. Every device uses the default: a 32 MiB value
+  on the NVIDIA MX550 was tried and removed, because a deep prefill there
+  outgrew it (`B-MX550-VRAM-RESERVES` in `docs/backlog.md`).
 - `memory.weight_overhead_bp` (0 to 10000) is the share, in parts per ten
   thousand, that every pre-load fit and placement adds to the bytes the weight
   arena commits (`weight_arena_floor`) for first-fit tails past the floor and

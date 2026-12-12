@@ -140,14 +140,19 @@ and the Raphael iGPU (`Vulkan1`) under RADV.
   fixed point (the old BAR-crossing clamp was wrong once the price doubled).
   Inert on this machine by default: the MX550's default pager ring exceeds its
   246 MiB staging heap, and the Xe1 is unified memory.
+- The MX550's 200 MiB dense-streaming cache measured to fit (38 slots cached,
+  `pp512` 906.06 t/s), and the four dense-stream tests now run their streamed
+  legs held to the CPU reference where the resident leg does not fit. The
+  holding test's Qwen leg still skips there (its ring is priced as VRAM where
+  the stream places it in host memory); the entry carries the numbers.
 
 Left for this machine: S9/S10 once the other machines' S7 runs land, the
 ring-placement lever behind `B-MX550-VRAM-RESERVES`, the paged-model load
 `B-PAGER-RING-HEAP-CHARGE` owes, the paged MoE arm's missing behavioural test,
-the 200 MiB cache-leg measurement `B-SMALL-CARD-COVERAGE` asks for, and the
-Bonsai queue. The under-emulating op on ANV behind the Xe1 float `ub32` prefill
-miss is recorded in `B-XE1-UB32-FLOAT-PREFILL`; the KV granularity cost is the
-XTX machine's (`B-KV-GRANULARITY-COST`).
+the holding test's ring pricing and the two test nits `B-SMALL-CARD-COVERAGE`
+records, and the Bonsai queue. The under-emulating op on ANV behind the Xe1
+float `ub32` prefill miss is recorded in `B-XE1-UB32-FLOAT-PREFILL`; the KV
+granularity cost is the XTX machine's (`B-KV-GRANULARITY-COST`).
 
 **Still open from handoff:**
 

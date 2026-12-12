@@ -673,9 +673,10 @@ mod tests {
     /// weights load, and no run keeps less than [`MIN_SESSION_CTX`].
     ///
     /// The other direction is bounded too: the room the fit priced and the load did not take may
-    /// not exceed the staging ring's size as the backend reports it. The load frees the ring
-    /// before the re-clamp reads the room, so a fit that still held the ring back beside the
-    /// reserve is past it.
+    /// not exceed the staging ring's price as the backend reports it (`weight_load_cost`'s
+    /// `staging`: the ring's bytes, or twice them where the guard charges the ring's heap twice
+    /// them). The load frees the ring before the re-clamp reads the room, so a fit that still held
+    /// the ring back beside the reserve is past it.
     ///
     /// A room that fails while the device's memory in use moved across its run (another process
     /// on the GPU: observed once on the RX 7900 XTX, 77 MB taken during one run and kept) is run

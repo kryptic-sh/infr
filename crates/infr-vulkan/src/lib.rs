@@ -580,6 +580,18 @@ pub struct VramInfo {
     /// the device's real total whenever a limit is set, even if it is at or above that total and
     /// therefore did not cap `total`; `None` when no limit is configured.
     pub configured_limit: Option<u64>,
+    /// Activation memory this backend holds for reuse (`recycle.rs`), which
+    /// [`available`](Self::available) counts as room but the allocation guard counts as in use: a
+    /// held buffer is still allocated, and the guard releases the set only when an allocation
+    /// needs it (and only the blocks every buffer of which is free come back). [`alloc_room`]
+    /// therefore leaves it out — a plan that counted it as room plans memory the guard refuses.
+    /// Zero until the backend has held something; non-zero, it can shrink a repeated fit by up to
+    /// `kernels.vulkan.act_recycle_mb` (64 MiB default). [`VulkanBackend::vram`] sets it; a
+    /// snapshot built without one carries zero.
+    ///
+    /// [`alloc_room`]: Self::alloc_room
+    /// [`VulkanBackend::vram`]: VulkanBackend::vram
+    pub held: u64,
     /// The headroom below the true heap that the allocation guard and the KV-first placement
     /// share (`memory.guard_headroom_mib`), as this backend resolved it. The one value every
     /// headroom subtraction reads: [`alloc_room`](Self::alloc_room) and the guard's own budget.
@@ -602,6 +614,7 @@ impl Default for VramInfo {
             uma: false,
             limited_from: None,
             configured_limit: None,
+            held: 0,
             guard_headroom: GENERIC_RESERVE,
             post_kv_reserve: GENERIC_RESERVE,
         }
@@ -615,7 +628,8 @@ impl VramInfo {
     }
 
     /// Bytes a new device-local allocation may still take before `VulkanBackend::check_vram_budget`
-    /// REFUSES it: this snapshot's free figure minus the headroom it carries
+    /// REFUSES it: this snapshot's free figure minus the activation memory it reports as held
+    /// ([`held`](Self::held)) and minus the headroom it carries
     /// ([`guard_headroom`](Self::guard_headroom), resolved from `memory.guard_headroom_mib`).
     ///
     /// **The ONE ceiling every sizing decision budgets against** — the context-fit math
@@ -629,7 +643,9 @@ impl VramInfo {
     /// are unit-testable without a GPU (they take a `VramInfo` and derive the ceiling themselves);
     /// [`VulkanBackend::alloc_room`] is the live-device spelling of the same thing.
     pub fn alloc_room(&self) -> u64 {
-        self.available.saturating_sub(self.guard_headroom)
+        self.available
+            .saturating_sub(self.held)
+            .saturating_sub(self.guard_headroom)
     }
 
     /// This snapshot as a device with `limit` bytes would report it: `total` becomes the limit and
@@ -1717,10 +1733,19 @@ pub fn kv_overflow_vram_cap(cfg: &infr_core::config::Config) -> Option<u64> {
 /// `INFR_KV_OVERFLOW`'s placement rule for one KV buffer of `bytes`: it goes to device memory when
 /// the diagnostic cap ([`kv_overflow_vram_cap`]) admits it beside the KV bytes `placed` there
 /// already ([`SpillTally::admits`]), and, with `used` of the guard's `budget` taken, the
-/// `committed` bytes it takes there (`Backend::kv_alloc_cost`) still leave `reserve` free; to
-/// system RAM otherwise. The allocation decides each buffer with it against the live budget and
-/// this backend's tally; [`kv_vram_bytes`] applies it to a whole cache before anything is
-/// allocated.
+/// `committed` bytes it takes there (`Backend::kv_alloc_cost`) leave `reserve` free **and one more
+/// buffer of that size free beyond it**; to system RAM otherwise.
+///
+/// The second buffer is the placement's granularity: a cache places whole buffers, so the last one
+/// that fits takes the room right up to the line, and whatever the device commits past a buffer's
+/// price (a host-mapped buffer's GPU page tables, a driver that rounds or re-budgets — docs/backlog.md
+/// B13) comes out of the reserve instead. Holding one buffer of room past the reserve absorbs it;
+/// the MX550's measured overshoot is recorded with its run in `docs/backlog.md`
+/// (`B-MX550-VRAM-RESERVES`). A cache whose whole extent fits with one buffer to spare still
+/// places every buffer.
+///
+/// The allocation decides each buffer with it against the live budget and this backend's tally;
+/// [`kv_vram_bytes`] applies it to a whole cache before anything is allocated.
 pub fn kv_stays_in_vram(
     used: u64,
     budget: u64,
@@ -1730,13 +1755,15 @@ pub fn kv_stays_in_vram(
     cap: Option<u64>,
     bytes: u64,
 ) -> bool {
-    placed.admits(cap, bytes) && pool::fits_budget(used, committed.saturating_add(reserve), budget)
+    let want = committed.saturating_mul(2).saturating_add(reserve);
+    placed.admits(cap, bytes) && pool::fits_budget(used, want, budget)
 }
 
 /// The device-memory bytes, as committed, of a KV cache whose buffers ask for `bytes` and commit
 /// `committed` each (`(bytes, committed)`, in the order they are allocated) that
 /// `INFR_KV_OVERFLOW`'s placement keeps in device memory when `room` is free before the first,
-/// `reserve` must stay free and `cap` bounds the KV bytes it places there
+/// `reserve` must stay free, one more buffer of a placed buffer's size must stay free past it
+/// ([`kv_stays_in_vram`]) and `cap` bounds the KV bytes it places there
 /// ([`kv_stays_in_vram`], buffer by buffer: one that does not fit goes to system RAM, and a
 /// smaller one after it can still fit). The rest of the cache is what spills. The cap is counted
 /// from this cache's first buffer, where the allocation counts it over the backend's life: a cache
@@ -2559,7 +2586,9 @@ pub struct WeightLoadCost {
     pub block_min: u64,
     /// The upload staging ring's bytes where the memory it is allocated in counts against the
     /// budget [`VulkanBackend::vram`] reports, else `0`. It is allocated at the first weight upload
-    /// and freed when the weight-load scope (`Backend::weight_progress`) ends.
+    /// and freed when the weight-load scope (`Backend::weight_progress`) ends. Priced at what the
+    /// guard charges for it, which is twice the ring's bytes where its heap's reported budget is
+    /// below the heap's size (`staging_ring_price`).
     pub staging: u64,
 }
 
@@ -2603,6 +2632,26 @@ fn staging_ring_vram_bytes_from(cap: u64, slots: u64, slot_bytes: u64) -> u64 {
         return 0;
     }
     (cap / slot_bytes).min(slots).saturating_mul(slot_bytes)
+}
+
+/// The device memory the upload ring costs the room the guard reports, from the `counted` bytes
+/// its slots occupy on a counted heap and whether the driver reports that heap's `heapBudget`
+/// below the heap's own size.
+///
+/// The guard reads a heap's free figure as `min(heapBudget, ceiling) - heapUsage`, saturated at
+/// zero. Where the budget is the whole heap it falls by what is allocated in it, so the ring costs
+/// its own bytes. Where the driver reports the budget below the heap's size it also lowers the
+/// budget by what is allocated there, so the figure falls by twice the ring's bytes while
+/// `budget - usage` stays positive; twice the counted bytes is the upper bound on that fall, and
+/// the MX550's reading is recorded in `docs/backlog.md` (`B-MX550-VRAM-RESERVES`). The pager and
+/// dense-streaming rings land on the same heap and are not routed through this price yet
+/// (`B-PAGER-RING-HEAP-CHARGE`).
+fn staging_ring_price(counted: u64, budget_below_size: bool) -> u64 {
+    if budget_below_size {
+        counted.saturating_mul(2)
+    } else {
+        counted
+    }
 }
 
 /// One [`BdaWeightArena`] block: the shared keepalive handle plus its live bump cursor. Split apart
@@ -2745,12 +2794,12 @@ struct HeapSnapshot {
 /// - [`BudgetCeiling::WddmPhysical`]: [`VramInfo::capped`] runs on the raw driver reading so a
 ///   small `vram_limit` sees real driver usage instead of treating the WDDM headroom as
 ///   already-used VRAM; `available` is then clamped to the `memory.wddm_budget_pct` physical
-///   ceiling when `held` is true.
+///   ceiling when `apply_ceiling` is true.
 fn vram_info_from(
     heaps: &[HeapSnapshot],
     live: bool,
     uma: bool,
-    held: bool,
+    apply_ceiling: bool,
     budget_ceiling: Option<&BudgetCeiling>,
     vram_limit: Option<SizeSpec>,
 ) -> VramInfo {
@@ -2763,7 +2812,7 @@ fn vram_info_from(
             let (raw_free, capped_free) = match heap.reading {
                 Some((budget, usage)) => {
                     let raw = heap_free(budget, usage, heap.size, None);
-                    let ceil = held
+                    let ceil = apply_ceiling
                         .then(|| budget_ceiling.and_then(|c| c.ceilings().get(i).copied()))
                         .flatten();
                     (raw, heap_free(budget, usage, heap.size, ceil))
@@ -2774,7 +2823,7 @@ fn vram_info_from(
             held_avail += capped_free;
         }
     }
-    match (held, budget_ceiling) {
+    match (apply_ceiling, budget_ceiling) {
         (true, Some(BudgetCeiling::WddmPhysical(_))) => {
             let mut info = VramInfo {
                 total,
@@ -2832,14 +2881,18 @@ fn vram_info_from(
 /// is the same on both classes (the driver oversubscribes and starts evicting), which is why the
 /// guard exists at all — it just now guards the right number on each.
 ///
-/// `held` applies the device's budget ceiling ([`VulkanShared::budget_ceiling`]), as every
+/// `apply_ceiling` selects the device's budget ceiling ([`VulkanShared::budget_ceiling`]), as every
 /// admission and sizing decision does; without it the snapshot is the driver's reading as it is.
-fn vram_info(s: &VulkanShared, held: bool) -> VramInfo {
-    vram_info_with_limit(s, held, s.vram_limit)
+fn vram_info(s: &VulkanShared, apply_ceiling: bool) -> VramInfo {
+    vram_info_with_limit(s, apply_ceiling, s.vram_limit)
 }
 
 /// [`vram_info`] with an explicit `vram_limit` override (`None` ignores `s.vram_limit`).
-fn vram_info_with_limit(s: &VulkanShared, held: bool, vram_limit: Option<SizeSpec>) -> VramInfo {
+fn vram_info_with_limit(
+    s: &VulkanShared,
+    apply_ceiling: bool,
+    vram_limit: Option<SizeSpec>,
+) -> VramInfo {
     let (mp, reading) = memory_reading(s);
     let uma = s.caps.unified_memory;
     // The two reserves this backend resolved from its tuning, carried on every snapshot it hands
@@ -2866,12 +2919,19 @@ fn vram_info_with_limit(s: &VulkanShared, held: bool, vram_limit: Option<SizeSpe
     VramInfo {
         guard_headroom,
         post_kv_reserve,
-        ..vram_info_from(&heaps, s.has_mem_budget, uma, held, ceiling, vram_limit)
+        ..vram_info_from(
+            &heaps,
+            s.has_mem_budget,
+            uma,
+            apply_ceiling,
+            ceiling,
+            vram_limit,
+        )
     }
 }
 
 /// Raw live driver availability (`budget - usage`) on counted heaps with neither the backend's
-/// budget ceiling (`held = false`) nor `vram_limit` (`None`) applied.
+/// budget ceiling (`apply_ceiling = false`) nor `vram_limit` (`None`) applied.
 ///
 /// Both clamps must stay off here: a tight `INFR_VRAM_LIMIT` saturating `available` at `0` would
 /// hide a post-free reclaim, and on Mesa ANV (`BudgetCeiling::AnvTracked`), raw `heapBudget` sits
@@ -6209,14 +6269,17 @@ impl VulkanBackend {
     /// The held activation buffers (`recycle.rs`) are added to `available`, as an upper bound on
     /// the room they give: memory nothing is using that an allocation which needs it gives back
     /// first, though a block returns to the device only once all of it is free, so a block shared
-    /// with a live buffer gives none. A reading changes nothing, so a poll (`infr serve`'s
+    /// with a live buffer gives none. They are carried as [`VramInfo::held`] as well, so
+    /// [`VramInfo::alloc_room`] — the ceiling every sizing decision budgets against — leaves them
+    /// out, exactly as the guard counts them. A reading changes nothing, so a poll (`infr serve`'s
     /// `/status`) does not cost the next forward its reuse. The guard reads `vram_info` without
     /// them, since it must see the device as it is, and the allocation that finds the room short
     /// gives the buffers back and asks again.
     pub fn vram(&self) -> VramInfo {
-        let mut v = vram_info(&self.shared, true);
         let held = self.shared.act_held.load(Ordering::Relaxed);
+        let mut v = vram_info(&self.shared, true);
         v.available = v.available.saturating_add(held).min(v.total);
+        v.held = held;
         v
     }
 
@@ -6232,7 +6295,8 @@ impl VulkanBackend {
     }
 
     /// Bytes a new device-local allocation may still take before `check_vram_budget` REFUSES it:
-    /// [`vram`](Self::vram)'s free figure minus the guard headroom the snapshot carries
+    /// [`vram`](Self::vram)'s free figure minus the activation memory it reports as held
+    /// ([`VramInfo::held`]) and the guard headroom the snapshot carries
     /// (`memory.guard_headroom_mib`). The live-device spelling of [`VramInfo::alloc_room`], which
     /// carries the full rationale.
     ///
@@ -6308,12 +6372,42 @@ impl VulkanBackend {
         WeightLoadCost {
             align: BDA_WEIGHT_ALIGN,
             block_min: BDA_BLOCK_MIN.min(self.shared.max_mem_alloc_size),
-            staging: staging_ring_vram_bytes_from(
-                self.staging_vram_cap(),
-                RING_SLOTS as u64,
-                RING_SLOT_BYTES as u64,
+            staging: staging_ring_price(
+                staging_ring_vram_bytes_from(
+                    self.staging_vram_cap(),
+                    RING_SLOTS as u64,
+                    RING_SLOT_BYTES as u64,
+                ),
+                // The ring is placed on the one device-local host-visible type on a discrete card
+                // ([`staging_vram_cap`]); on unified memory it is not a heap of its own and the
+                // free figure is charged once.
+                !self.shared.caps.unified_memory && self.staging_heap_budget_below_size(),
             ),
         }
+    }
+
+    /// Whether the driver reports the device-local staging heap's `heapBudget` below that heap's
+    /// own size, which is where it lowers the budget by what is allocated there and the free
+    /// figure the guard reads falls by twice what is placed in it ([`staging_ring_price`]).
+    fn staging_heap_budget_below_size(&self) -> bool {
+        let mp = unsafe {
+            self.shared
+                .instance
+                .get_physical_device_memory_properties(self.shared.physical_device)
+        };
+        let staging = vk::MemoryPropertyFlags::HOST_VISIBLE
+            | vk::MemoryPropertyFlags::HOST_COHERENT
+            | vk::MemoryPropertyFlags::DEVICE_LOCAL;
+        let Some(ty) = (0..mp.memory_type_count as usize)
+            .find(|&i| mp.memory_types[i].property_flags.contains(staging))
+        else {
+            return false;
+        };
+        let heap = mp.memory_types[ty].heap_index as usize;
+        memory_reading(&self.shared)
+            .1
+            .get(heap)
+            .is_some_and(|&(budget, _)| budget < mp.memory_heaps[heap].size)
     }
 
     /// Live `VkDeviceMemory` objects this backend holds, exactly: every gpu-allocator block
@@ -6445,17 +6539,14 @@ impl VulkanBackend {
     /// memory: [`kv_stays_in_vram`] over the used/budget figures
     /// [`check_vram_budget`](Self::check_vram_budget) reads, this backend's KV tally and cap, the
     /// buffer priced at what `Backend::kv_alloc_cost` says the device commits for it, and the
-    /// session's spill reserve held free. It prices the buffer at that commitment where the guard
+    /// session's spill reserve held free (with one buffer of room past it, the placement's
+    /// granularity). It prices the buffer at that commitment where the guard
     /// checks the driver's `requirements.size` for it, and it ignores `INFR_NO_VRAM_GUARD` and the
     /// sub-MiB skip — a placement decision, not a safety gate — so a `true` with a zero reserve is
     /// the guard's admission only as far as the two sizes agree (B13: the driver can take a few KB
     /// more), and a VRAM allocation the guard then refuses goes to system RAM instead.
     fn kv_stays_in_vram(&self, bytes: u64) -> bool {
         let (_, used, budget) = self.budget_snapshot();
-        // Held activation buffers count as room, an upper bound on it (see `vram`): the allocation
-        // that follows gives them back (`make_buf_ex`), and the guard refuses what still does not
-        // fit.
-        let used = used.saturating_sub(self.shared.act_held.load(Ordering::Relaxed));
         let committed = self.shared.kv_alloc_cost().0.committed(bytes);
         let reserve = self.shared.kv_spill_reserve.load(Ordering::Relaxed);
         let cap = kv_overflow_vram_cap(&self.cfg);
@@ -11319,8 +11410,9 @@ mod tests {
     /// tally), ANV's budget that grows with unwritten allocations, WDDM's idle `heapBudget` below
     /// the heap — with a non-default `memory.guard_headroom_mib`, yields a guard budget whose
     /// room is exactly the snapshot's [`VramInfo::alloc_room`], and [`kv_stays_in_vram`] admits a
-    /// cache one byte on either side of that boundary. Breaking either side's use of the headroom
-    /// (or letting one subtract a constant of its own) flips a case here.
+    /// buffer one byte on either side of the boundary its own granularity leaves. Breaking either
+    /// side's use of the headroom (or letting one subtract a constant of its own) flips a case
+    /// here.
     #[test]
     fn the_guard_and_the_kv_placement_read_one_budget() {
         const GIB: u64 = 1 << 30;
@@ -11378,22 +11470,113 @@ mod tests {
                     tracked
                 }
             );
-            // `kv_stays_in_vram` is the same `pool::fits_budget` over the same figures: a cache
-            // filling that room is placed in VRAM, one byte more goes to system RAM.
+            // `kv_stays_in_vram` is the same `pool::fits_budget` over the same figures: a buffer
+            // that leaves the reserve and its own size free is placed, one byte larger is not, and
+            // every buffer it places is one the guard admits.
             assert!(
-                kv_stays_in_vram(used, budget, 0, room, &placed, None, 0),
-                "{name}: a cache exactly filling the room must be placed"
+                kv_stays_in_vram(used, budget, 0, room / 2, &placed, None, 0),
+                "{name}: a buffer leaving room for another of its size must be placed"
             );
             assert!(
-                !kv_stays_in_vram(used, budget, 0, room + 1, &placed, None, 0),
-                "{name}: one byte past the room must not be placed"
+                !kv_stays_in_vram(used, budget, 0, room / 2 + 1, &placed, None, 0),
+                "{name}: one byte past that must not be placed"
             );
-            // …and the guard's `pool::admits` over the same reading refuses that same byte.
-            assert!(pool::admits(pool::Commit::Own(room), || (used, budget)));
+            for want in [0, room / 4, room / 2] {
+                assert!(
+                    pool::admits(pool::Commit::Own(want), || (used, budget)),
+                    "{name}: the guard must admit every buffer the placement takes"
+                );
+            }
             assert!(!pool::admits(pool::Commit::Own(room + 1), || (
                 used, budget
             )));
         }
+    }
+
+    /// A snapshot's held activation buffers are room `available` reports and the guard does not
+    /// have: [`VramInfo::alloc_room`] leaves them out, so a plan that sizes against it is one
+    /// `pool::admits` takes. Pricing the plan against the free figure, as the seam did while it
+    /// counted held activations as room, prices one the guard refuses — the MX550 failure this
+    /// pins.
+    #[test]
+    fn held_activations_are_not_room_a_plan_may_count() {
+        const GIB: u64 = 1 << 30;
+        const HEADROOM: u64 = 40 << 20;
+        const HELD: u64 = 64 << 20;
+        let driver_free = GIB;
+        // The free figure `vram()` reports: the driver's free bytes plus what the recycler holds.
+        let v = VramInfo {
+            total: 2 * GIB,
+            available: driver_free + HELD,
+            live: true,
+            held: HELD,
+            guard_headroom: HEADROOM,
+            ..VramInfo::default()
+        };
+        // The guard's own figures: the live used excludes nothing (held buffers are allocated),
+        // and its budget is the driver's free figure less the headroom.
+        let used = v.total - driver_free;
+        let budget = used + (driver_free - HEADROOM);
+        assert_eq!(
+            v.alloc_room(),
+            driver_free - HEADROOM,
+            "the ceiling is the driver's free figure minus the headroom, without the held bytes"
+        );
+        assert_eq!(
+            v.alloc_room(),
+            v.available - HELD - HEADROOM,
+            "…which is the free figure less the held activations and the headroom"
+        );
+        assert!(
+            pool::admits(pool::Commit::Own(v.alloc_room()), || (used, budget)),
+            "a plan filling the ceiling is one the guard admits"
+        );
+        assert!(
+            !pool::admits(pool::Commit::Own(v.alloc_room() + 1), || (used, budget)),
+            "one byte past it is refused"
+        );
+        let counting_held = v.available - HEADROOM;
+        assert!(
+            counting_held > v.alloc_room(),
+            "a plan counting the held activations as room prices past the ceiling: \
+             {counting_held} vs {}",
+            v.alloc_room()
+        );
+        assert!(
+            !pool::admits(pool::Commit::Own(counting_held), || (used, budget)),
+            "…and the guard refuses it, which is the failure this pins"
+        );
+    }
+
+    /// The upload ring is priced at what the guard charges for it: its own bytes where the driver
+    /// reports the staging heap's budget as the whole heap, twice them where it reports the budget
+    /// below the heap's size and lowers it by what is allocated there (measured on the MX550,
+    /// driver 620.85.02).
+    #[test]
+    fn the_upload_ring_is_priced_at_what_the_guard_charges_for_it() {
+        let counted =
+            staging_ring_vram_bytes_from(256 << 20, RING_SLOTS as u64, RING_SLOT_BYTES as u64);
+        assert_eq!(counted, 4 * 32 * (1 << 20));
+        assert_eq!(
+            staging_ring_price(counted, false),
+            counted,
+            "a budget at the heap's size charges the ring its bytes"
+        );
+        assert_eq!(
+            staging_ring_price(counted, true),
+            2 * counted,
+            "a budget below the heap's size, lowered by what is allocated, charges twice"
+        );
+        assert_eq!(
+            staging_ring_price(0, true),
+            0,
+            "no counted ring costs nothing"
+        );
+        assert_eq!(
+            staging_ring_price(u64::MAX, true),
+            u64::MAX,
+            "saturates, never wraps"
+        );
     }
 
     /// An attempt's rounds are taken at their largest when they agree, and not at all when they

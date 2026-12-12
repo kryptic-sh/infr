@@ -199,20 +199,23 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   the driver reports no live budget) and driver-internal memory; every
   subtraction reads the one value the snapshot carries
   (`VramInfo::guard_headroom`), so the guard and the placement cannot disagree.
-  Default: 256 on every device. The NVIDIA MX550 keeps the generic value: the
-  fit's held-activation optimism there reaches that cushion, and a smaller
-  headroom makes the placement back out of allocations it had priced (the
-  MX550's `vram_limit_tests`).
+  Default: 256 on every device. The NVIDIA MX550 keeps the generic value: a
+  smaller headroom was not measured on it, and its fit already holds back the
+  upload ring's doubled heap charge (see `memory.post_kv_reserve_mib` below), so
+  the room the guard hands out is thin before any placement runs.
 - `memory.post_kv_reserve_mib` (0 to 4096) is the device memory, in MiB, a live
   session commits after its KV cache: the compute pipelines, descriptor pools
   and command buffers the driver builds while recording the first forwards. It
   is held back from the post-load context re-clamp and every placement budget
   that follows the cache, read from the snapshot's `VramInfo::post_kv_reserve`.
   Default: 256, the 181 MiB measured on the RX 7900 XTX during a deep
-  gemma-4-31B prefill rounded up. No device row ships a smaller value yet: on
-  the NVIDIA MX550, whose driver's own later memory measured 8.1 to 8.5 MiB, a
-  32 MiB reserve exposes a whole-buffer placement overshoot and a fit/guard gap
-  that the `vram_limit_tests` catch (see `B-MX550-VRAM-RESERVES` in
+  gemma-4-31B prefill rounded up. No device row ships a smaller value: on the
+  NVIDIA MX550, whose driver's own later memory measured 8.1 to 8.5 MiB, the 128
+  MiB upload staging ring takes 232,783,872 bytes (222 MiB) off that heap's free
+  figure while the weights load (the driver lowers its staging heap's reported
+  budget by what is allocated there), so the room a minimum-context session
+  needs to load is above the room at which its cache would spill — a 32 MiB
+  reserve serves the minimum whole or not at all (see `B-MX550-VRAM-RESERVES` in
   `docs/backlog.md`).
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer

@@ -20,9 +20,9 @@
 //! They are given back to gpu-allocator ([`VulkanShared::release_recycled`]) when an allocation
 //! is refused or fails (`make_buf_ex`, `check_vram_budget`), when a KV buffer is refused for the
 //! allocation count, when a unified-memory spill decision needs them, and at teardown. A reading
-//! of the free memory (`VulkanBackend::vram`, `kv_stays_in_vram`) adds them to what it reports,
-//! as an upper bound on the room they give (a block is returned only once all of it is free),
-//! and drains nothing.
+//! of the free memory (`VulkanBackend::vram`) carries them in `VramInfo::held`, and the ceiling a
+//! plan budgets against (`VramInfo::alloc_room`) leaves them out, exactly as the allocation guard
+//! counts them as in use; a reading drains nothing.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::Ordering;

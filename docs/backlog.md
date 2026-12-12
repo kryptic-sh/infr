@@ -128,11 +128,17 @@ and the Raphael iGPU (`Vulkan1`) under RADV.
   Xe1-only Float `ub32` prefill miss), scoped by arch and driver, with a replay
   test of every captured failing cell and a scope test that keeps them off other
   devices.
+- `B-MX550-VRAM-RESERVES`' two placement defects fixed: `VramInfo::held` so
+  every plan sees the guard's ceiling, one buffer of placement granularity held
+  past the spill reserve, and the upload ring priced at what the guard charges
+  for it. The 32 MiB row still cannot ship — the ring's doubled heap charge puts
+  the load room above the spill room — recorded in the entry, with
+  `B-PAGER-RING-HEAP-CHARGE` and `B-KV-GRANULARITY-COST` as the follow-ups.
 
 Left for this machine: S9/S10 once the other machines' S7 runs land, the
-`B-MX550-VRAM-RESERVES` blockers, the paged MoE arm's missing behavioural test,
-and the Bonsai queue. The under-emulating op on ANV behind the Xe1 float `ub32`
-prefill miss is recorded in `B-XE1-UB32-FLOAT-PREFILL`.
+ring-placement lever behind `B-MX550-VRAM-RESERVES`, the paged MoE arm's missing
+behavioural test, and the Bonsai queue. The under-emulating op on ANV behind the
+Xe1 float `ub32` prefill miss is recorded in `B-XE1-UB32-FLOAT-PREFILL`.
 
 **Still open from handoff:**
 
@@ -11293,53 +11299,94 @@ remains for every other `(model, config)` an entry does not cover.
 What would settle it: fail `TableWithShadow` on `unexpected_failures` too, or
 carry them into the run outcome so `infr tune check` and CI see them.
 
-### B-MX550-VRAM-RESERVES — the 2 GiB card's smaller reserves are blocked by two placement gaps (2026-12-11)
+### B-MX550-VRAM-RESERVES — the 32 MiB reserve is blocked by the upload ring's doubled heap charge (2026-12-11, updated 2026-12-12)
 
-**Tag:** vulkan · memory · **Blocked on:** the split/placement granularity and
-the fit/guard `act_held` asymmetry below
+**Tag:** vulkan · memory · **Blocked on:** the upload ring's placement (below)
 
-`memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` now exist, default
-256 MiB, and the guard and the VRAM-first KV placement subtract one snapshot
-value (the slice landed 2026-12-11). The MX550 measured 8.1–8.5 MiB of
-driver-own memory after the fit and 4–8 MiB of open pool blocks (backlog,
-2026-12-09 S2a), so a 32 MiB post-KV reserve was tried there and did **not**
-land:
-`INFR_DEV=Vulkan1 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --run-ignored only --no-fail-fast -E 'test(vram_limit_tests)'`
-on 2026-12-11 (driver 620.85.02) failed two cases that pass at the generic
-reserves:
+`memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` exist (default 256
+MiB) and the guard, the fit and the VRAM-first KV placement read one snapshot
+value. A 32 MiB post-KV reserve on the MX550 was tried again on 2026-12-12 after
+the two placement defects it exposed were fixed; the reserve still does not
+ship, now for a measured reason of its own.
 
-- **`overflow_spills_an_explicit_ctx_that_does_not_fit`: one whole-buffer
-  placement past the price.** The run left 109,445,120 bytes free against a
-  111,232,512 reserve with 1,289,814,016 room after the weights; the split
-  priced 1,174,405,120 bytes in VRAM and the backend committed 1,180,368,896 —
-  one buffer more, because placement takes whole buffers while the reserve check
-  allows only `RESIDUAL_SLACK` (16 KiB) per buffer. The same case passes at 256
-  MiB because the larger reserve leaves the budget between two buffers. What
-  would fix it: hold one buffer back in `kv_vram_bytes` (or price the
-  placement's granularity in the reserve checks).
-- **`overflow_spills_the_minimum_when_nothing_fits` at 892 MiB of room: the fit
-  plans room the guard does not have.** The fit chose q8_0 at 542 tokens, then
-  the allocation was refused: "VRAM budget exceeded: 121.7 MiB requested +
-  1000.9 MiB already in use > 1014.9 MiB budget (1.24 GiB limited from 2.24 GiB
-  by INFR_VRAM_LIMIT minus 256.0 MiB headroom)". `vram()` adds `act_held` to the
-  free figure the fit sizes against, while the guard counts those buffers as
-  used (it releases them only after a refusal, and the second attempt still
-  failed). A smaller post-KV reserve widens the fit by enough to choose the
-  window; the asymmetry is the blocker, not the guard's 256 MiB (lowering the
-  guard too reproduced the same failure). What would fix it: plan the context
-  against the ceiling the guard enforces (do not count held activations as
-  room), or price the held set the placement cannot return.
+Run:
+`INFR_DEV=Vulkan1 INFR_TUNE=memory.post_kv_reserve_mib=32 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --run-ignored only --no-fail-fast --test-threads 1 -E 'test(vram_limit_tests)'`
+(driver 620.85.02): 17/19 at 32 MiB; 19/19 at the default 256 MiB on the MX550
+(`Vulkan1`) and 19/19 on the Xe1 (`Vulkan0`). Run the set serially — parallel
+nextest on this box loses cross-test GPU contention (15/19 parallel, 19/19
+serial).
 
-Not the reserves: `overflow_streams_weights_beside_a_wholly_spilled_cache`
-failed the same run on host memory (4.38 GiB of F16 cache against the 4.13 GiB
-the host offered of 8.26 GiB available, half kept for the machine; 0.00 GiB
-device), so it is the box's host load, not the row.
+**The two gaps that blocked it, closed 2026-12-12:**
 
-Owed once the two gaps close: re-run the `vram_limit_tests` set, fill the 2 GiB
-to the new limit with no device loss or OOM on every model tested there, record
-the 32 MiB row with its runs, and re-measure `load@4k` at the default chunk. The
-row's comment in `tuning/table.toml` and `docs/kernel-tuning.md` name this entry
-until then.
+- **A whole-buffer placement past the price.**
+  `overflow_spills_an_explicit_ctx_that_does_not_fit` left 109,445,120 bytes
+  free against a 111,232,512 reserve: the split priced 1,174,405,120 bytes and
+  the backend committed 1,180,368,896. The 5,963,776 bytes are the 42 spilled KV
+  buffers' GPU page tables — host-mapped but device-addressed, so the driver
+  charges device heap 0 for them. Nothing priced it. `kv_stays_in_vram` now
+  keeps one more buffer's commitment free past the reserve, which is the
+  placement's granularity; the case passes at 32 MiB.
+- **The fit planned room the guard did not have.** Not `act_held`, which read 0
+  at the refusal. The 128 MiB upload staging ring is allocated on the device's
+  small device-local host-visible heap, and that driver lowers `heapBudget` by
+  what is allocated there, so the guard's free figure for that heap fell by
+  232,783,872 bytes (222 MiB) while the ring stood. The weight load is now
+  priced at twice the ring's bytes where the driver reports the heap's budget
+  below its size (`staging_ring_price`), and `VramInfo::held` keeps held
+  activations out of every plan; the 892 MiB case now loads instead of being
+  refused mid-way.
+
+**Still blocking a 32 MiB row:** with the ring held back, the room a
+minimum-context session needs to load is above the room at which its cache would
+spill, so two cases fail on their premise rather than on the placement:
+`overflow_spills_the_minimum_when_nothing_fits` (the 1024-token minimum now runs
+whole in f16 VRAM — 56 buffers resident, 0 host) and
+`overflow_streams_weights_beside_a_wholly_spilled_cache` (the split keeps 2 of
+56 buffers in VRAM, 167,772,160 bytes, where the test wants a whole spill). The
+lever is the ring's placement (system RAM, or a ring sized to the reserve), a
+design decision not taken.
+
+Owed once it lands: re-run the set, fill the 2 GiB to the new limit with no
+device loss on every model tested there, record the 32 MiB row with its runs,
+and re-measure `load@4k` at the default chunk. `tuning/table.toml` and
+`docs/kernel-tuning.md` name this entry until then.
+
+### B-PAGER-RING-HEAP-CHARGE — the pager and dense-streaming rings are priced at their bytes (2026-12-12)
+
+**Tag:** vulkan · memory · **Blocked on:** nothing
+
+`staging_ring_price` doubles the weight-load ring's price where the driver
+reports the staging heap's budget below the heap's size
+(`B-MX550-VRAM-RESERVES`), but the pager and dense-streaming upload rings
+(`pager_ring_vram_bytes`/`pager_ring_vram_over`, used by `paged_load_held` and
+`dense_stream_load_held`) are still priced at 1x. They are allocated as
+`CpuToGpu` on the same `DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT` type, so a
+paged or streamed model on the MX550 is priced optimistically by the same
+mechanism; not measured on a paged model yet. The predicate
+(`staging_heap_budget_below_size`) also reads the raw `heapBudget`, not the
+guard's `min(budget, ceiling)` — where the ceiling binds (the Windows WDDM 85%
+cap) twice the ring is a conservative upper bound, which is the safe direction.
+
+What would settle it: route every counted staging price through
+`staging_ring_price`, re-run `vram_limit_tests` and a paged-model load on
+`Vulkan1`, and read the budget the guard reads.
+
+### B-KV-GRANULARITY-COST — one KV buffer of placement granularity, unmeasured on large-buffer devices (2026-12-12)
+
+**Tag:** vulkan · perf · **Blocked on:** nothing
+
+`kv_stays_in_vram` holds one buffer's commitment free past the spill reserve, so
+a device that commits more than a buffer's price cannot eat it
+(`B-MX550-VRAM-RESERVES`). On the MX550 a KV buffer is small; on the RX 7900 XTX
+and the iGPUs it is tens of MiB, so the rule costs up to one whole KV buffer of
+device placement per cache and moves that much attention traffic to PCIe per
+token. Nothing was measured on those devices, and the MX550's measured overshoot
+is ~426 KiB per buffer, so a whole buffer is a large margin.
+
+What would settle it: the `kv.overflow` `tg` cells at depth on the XTX and an
+iGPU, alternated against a build where the rule is a fixed small slack, with
+both tools' raw t/s; if the buffer-sized rule loses, price the overshoot as a
+constant instead.
 
 ## Whole-codebase correctness review 2026-08-30
 

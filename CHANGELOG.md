@@ -25,6 +25,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `VramInfo::default()`), and `infr_core::backend::Backend` gains
   `post_kv_reserve(&self) -> Option<u64>` (default `None`). Struct literals and
   exhaustive constructions need the new fields.
+- **`VramInfo` gains `held`.** The activation memory the recycler keeps back
+  (`kernels.vulkan.act_recycle_mb`), which `available` counts as room but the
+  allocation guard counts as used; `alloc_room` now leaves it out, so a plan no
+  longer budgets memory the guard refuses. Struct literals and exhaustive
+  constructions need the field (`VramInfo::default()` supplies 0).
 - **Plan 23 S8 known-defects and device-fact fields on tolerance/seam structs:**
   `infr_llama::seam::ForcedLogits` gains `pub f16_coopmat: bool`,
   `pub device_arch: Option<&'static str>`, and
@@ -136,6 +141,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The KV placement holds one buffer of room past the spill reserve, and the
+  upload ring is priced at what the guard charges for it.** A cache places whole
+  buffers, so the room one more buffer needs now stays free past the reserve —
+  what a device that commits more than a buffer's price (the MX550 measured)
+  takes out of it otherwise. Where a driver reports its staging heap's budget
+  below the heap's size, the ring is priced at twice its bytes, the upper bound
+  on what the guard's free figure loses to it.
 - **The VRAM reserves that were fixed at 256 MiB are device parameters
   (`memory.guard_headroom_mib`, `memory.post_kv_reserve_mib`).** The allocation
   guard's headroom and the memory a live session commits after its KV cache are

@@ -4052,7 +4052,8 @@ pub(crate) struct KvSplit {
 /// memory are free before the first buffer, `reserve` ([`kv_spill_reserve`]) must stay free and
 /// `cap` ([`kv_spill_cap`]) bounds what the cache places in device memory:
 /// every buffer of [`kv_slot_allocs`], slot after slot, in the order the runner allocates them,
-/// through the backend's own placement rule ([`infr_vulkan::kv_vram_bytes`]). The one answer to
+/// through the backend's own placement rule ([`infr_vulkan::kv_vram_bytes`]), which keeps one
+/// more buffer's commitment free past the reserve (the placement's granularity). The one answer to
 /// "how much of this cache goes to VRAM" for the fit before the load, placement and the re-clamp
 /// after it, each passing the room as it knows it; the allocation applies the same rule to the
 /// live budget, buffer by buffer.
@@ -10721,16 +10722,18 @@ mod seam_helper_tests {
         assert_eq!(resident.vram, 0, "the resident footprint leaves no room");
         assert_eq!(resident.host, cache, "the whole cache spills");
         admit(resident).expect_err("a host with no spare bytes cannot seat the spill");
-        // A streamed footprint too heavy for its own reserve: 16 MiB of the cache stay in VRAM and
-        // the other 16 MiB spill, which the host still cannot spare.
+        // A streamed footprint too heavy for its own reserve: 12 MiB of the cache stay in VRAM
+        // (the placement keeps one buffer's room free past the reserve, so three of the eight fit
+        // where four filled the room exactly) and the other 20 MiB spill, which the host still
+        // cannot spare.
         let tight = split(room - reserve_streamed - (16 << 20), true);
-        assert_eq!(tight.vram, 16 << 20, "four of the eight cache buffers fit");
-        assert_eq!(tight.host, cache - (16 << 20), "the rest spills");
+        assert_eq!(tight.vram, 12 << 20, "three of the eight cache buffers fit");
+        assert_eq!(tight.host, cache - (12 << 20), "the rest spills");
         admit(tight).expect_err("the tighter streamed footprint still cannot spill");
         // The same split is admitted once the host has room for it: the spill, not the footprint,
         // is what the check refuses on.
         super::refuse_unhostable_kv(ctx, tight, Some(2 << 30), 0, DType::F16, DType::F16)
-            .expect("2 GiB of host seats a 16 MiB spill");
+            .expect("2 GiB of host seats a 20 MiB spill");
     }
 
     /// Placement's streaming budget and the streamed default-context fit hold back the same bytes,
@@ -12221,10 +12224,11 @@ mod seam_helper_tests {
     }
 
     /// The backend's placement rule, buffer by buffer: a buffer stays in device memory exactly when
-    /// it and the reserve fit what is left, so at the boundary it stays and one byte past it does
-    /// not; one that does not fit goes to system RAM and a smaller one after it can still stay; a
-    /// reserve past the room keeps nothing. Exhaustive over small rooms, reserves and buffer lists,
-    /// against the rule written out longhand.
+    /// it, the reserve and one more buffer of its own size fit what is left (the placement's
+    /// granularity, [`infr_vulkan::kv_stays_in_vram`]), so at the boundary it stays and one byte
+    /// past it does not; one that does not fit goes to system RAM and a smaller one after it can
+    /// still stay; a reserve past the room keeps nothing. Exhaustive over small rooms, reserves and
+    /// buffer lists, against the rule written out longhand.
     #[test]
     fn kv_vram_bytes_keeps_the_reserve_free() {
         let none = infr_core::budget::SpillTally::default();
@@ -12234,11 +12238,11 @@ mod seam_helper_tests {
         let vram = |list: &[u64], room, reserve| {
             infr_vulkan::kv_vram_bytes(list.iter().map(|&b| (b, b)), room, reserve, None)
         };
-        assert!(stays(10, 100, 30, 60));
-        assert!(!stays(10, 100, 30, 61));
+        assert!(stays(10, 100, 30, 30));
+        assert!(!stays(10, 100, 30, 31));
         assert!(!stays(0, 100, u64::MAX, 1));
         assert!(!stays(u64::MAX, 100, 0, 1));
-        assert_eq!(vram(&[60, 50, 10], 100, 30), 70);
+        assert_eq!(vram(&[60, 50, 10], 100, 30), 10);
         assert_eq!(vram(&[10, 20], 5, 10), 0);
         let sizes = [0u64, 1, 2, 3, 5];
         let mut lists: Vec<Vec<u64>> = vec![vec![]];
@@ -12262,16 +12266,20 @@ mod seam_helper_tests {
                 for reserve in 0..=6u64 {
                     let mut left = room;
                     let mut kept = 0;
+                    let mut last = 0;
                     for &b in list {
-                        if b + reserve <= left {
+                        if 2 * b + reserve <= left {
                             left -= b;
                             kept += b;
+                            last = b;
                         }
                     }
                     let got = vram(list, room, reserve);
                     assert_eq!(got, kept, "{list:?}, room {room}, reserve {reserve}");
+                    // Each buffer kept leaves the reserve and its own size free; a later, smaller
+                    // one kept after it leaves its own size instead.
                     assert!(
-                        got == 0 || room - got >= reserve,
+                        got == 0 || room - got >= reserve + last,
                         "{list:?}, room {room}, reserve {reserve}: {got} kept"
                     );
                     checked += 1;
@@ -12282,9 +12290,10 @@ mod seam_helper_tests {
     }
 
     /// A spilled cache's split: device memory and system RAM add up to the cache as the device
-    /// commits it, a room with the reserve and the whole cache spare spills nothing, a room at or
-    /// below the reserve keeps nothing in device memory, every room in between keeps the reserve
-    /// free, and n slots split as n caches one after another.
+    /// commits it, a room with the reserve, the whole cache and one more buffer spare spills
+    /// nothing, a room at or below the reserve keeps nothing in device memory, every room in
+    /// between keeps the reserve and one buffer free, and n slots split as n caches one after
+    /// another.
     #[test]
     fn kv_spill_split_divides_the_cache_it_prices() {
         let cfg = gemma3_12b();
@@ -12297,13 +12306,25 @@ mod seam_helper_tests {
         let ub = 512;
         let total =
             |slots: u64| slots * super::kv_bytes_estimate_fmt(&cfg, ctx, true, ub, align, k, v);
+        // The largest buffer's commitment: the room a placement keeps past the reserve for its
+        // own granularity (`kv_stays_in_vram`).
+        let largest = super::kv_slot_allocs(&cfg, ctx, true, ub, KvRowAlign::always(1), k, v)
+            .map(|(a, b)| {
+                align
+                    .commit
+                    .committed(a as u64)
+                    .max(align.commit.committed(b as u64))
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(largest > 0);
         let reserve = 300 << 20;
         let split = |slots: usize, room: u64| {
             super::kv_spill_split(&cfg, ctx, true, ub, align, k, v, slots, room, reserve, None)
         };
         for slots in [1usize, 2, 3] {
             let whole = total(slots as u64);
-            let all = split(slots, whole + reserve);
+            let all = split(slots, whole + reserve + largest);
             assert_eq!(
                 all,
                 super::KvSplit {
@@ -12311,6 +12332,11 @@ mod seam_helper_tests {
                     host: 0
                 },
                 "{slots} slots"
+            );
+            assert!(
+                split(slots, whole + reserve).host > 0,
+                "{slots} slots: without the one buffer of placement granularity the last buffer \
+                 must spill"
             );
             assert!(split(slots, whole + reserve - 1).host > 0, "{slots} slots");
             for room in [0, 1, reserve - 1, reserve] {
@@ -12363,7 +12389,13 @@ mod seam_helper_tests {
                 .collect();
         let raw: u64 = buffers.iter().sum();
         let whole: u64 = buffers.iter().map(|&b| align.commit.committed(b)).sum();
-        let room = whole + reserve;
+        // One buffer of room past the reserve: the placement's granularity (`kv_stays_in_vram`).
+        let largest = buffers
+            .iter()
+            .map(|&b| align.commit.committed(b))
+            .max()
+            .unwrap_or(0);
+        let room = whole + reserve + largest;
         let split =
             |cap| super::kv_spill_split(&cfg, ctx, true, ub, align, k, v, 1, room, reserve, cap);
         assert_eq!(split(None).vram, whole);

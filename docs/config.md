@@ -243,14 +243,15 @@ beside the weights keeps its window with the part of the cache that does not fit
 in system RAM, and an auto-sized one is clamped first and spills only at the
 1024-token minimum; a window that fits is sized exactly as without the flag. A
 spilled cache leaves free the device memory the rest of the run is priced to
-need, plus `overflow_reserve_mb` (unset: nothing extra), and runs at the
-shortest prefill chunk unless `INFR_UBATCH` pins one. `overflow_vram_mb` caps
-the cache's device memory, to force a spill on a model that fits. `overflow`
-does nothing on a unified-memory GPU, which counts system RAM in the same
-budget, nor on a driver without `VK_EXT_memory_budget`, where the free memory
-measured after the load does not see what infr has allocated (on a discrete GPU
-without `VK_EXT_memory_budget`, startup logs a one-line warning that the flag
-has no effect and why).
+need, plus one more cache buffer (the placement's granularity) and
+`overflow_reserve_mb` (unset: nothing extra), and runs at the shortest prefill
+chunk unless `INFR_UBATCH` pins one. `overflow_vram_mb` caps the cache's device
+memory, to force a spill on a model that fits. `overflow` does nothing on a
+unified-memory GPU, which counts system RAM in the same budget, nor on a driver
+without `VK_EXT_memory_budget`, where the free memory measured after the load
+does not see what infr has allocated (on a discrete GPU without
+`VK_EXT_memory_budget`, startup logs a one-line warning that the flag has no
+effect and why).
 
 **`[paging]`** — the MoE expert cache and dense layer streaming: `cache` sizes
 the paged VRAM budget (and forces paging even when the weights would have fit),
@@ -387,12 +388,14 @@ back to gpu-allocator when an allocation is refused or fails (it is then tried
 once more), when a KV buffer is refused for the allocation count, when a
 unified-memory spill decision needs the room, and when the backend is torn down.
 Readings of the device's free memory (`VulkanBackend::vram`, so `infr serve`'s
-`/status`, the context fit and the placement planners) add them to what they
-report, as an upper bound on the room they give, and change nothing. KV,
-weights, staging, readback and the buffers large enough to be dedicated
-allocations are never held. The default covers the per-forward transient set of
-most of the models it was measured on, not every one (the exception that is
-known is recorded as B-ACT-RECYCLE-MX550-CHURN in `docs/backlog.md`).
+`/status`) report them as `VramInfo::held`, and the ceiling a plan budgets
+against (`VramInfo::alloc_room`) subtracts that field: the allocation guard
+counts the held buffers as in use, so a plan that counted them as room would
+plan memory the guard refuses. Reading changes nothing. KV, weights, staging,
+readback and the buffers large enough to be dedicated allocations are never
+held. The default covers the per-forward transient set of most of the models it
+was measured on, not every one (the exception that is known is recorded as
+B-ACT-RECYCLE-MX550-CHURN in `docs/backlog.md`).
 
 ### Vulkan kernel tuning
 

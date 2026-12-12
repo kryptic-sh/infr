@@ -324,9 +324,32 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// The order an emulated reference sums each Linear's dot over K in. Both orders are equally
+/// valid f32 summations of the same rounded operands: neither changes a rounding the table asks
+/// for, only which f32 additions happen first, as two GPUs (or two kernels) may legitimately
+/// differ.
+///
+/// [`Self::Reversed`] reverses the emulated Linear dots only (the Linears the emulating CPU
+/// backend computes through its reference arm), not attention, norms or routed-expert Linears.
+/// That is enough to move f16 roundings downstream: the Linear outputs differ in the last f32
+/// bits, and any value that is then rounded to f16 (a Q, K or V store, a KV cache write) lands on
+/// the other side of a rounding boundary wherever the f32 value sat within an ulp of one, which
+/// is the effect a GPU's own summation order has on its run (plan 23 S9).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SumOrder {
+    /// The CPU's order: ascending K.
+    #[default]
+    Forward,
+    /// Both operands of each dot reversed along K, so each of the dot's lanes and its chain of
+    /// additions meet the elements in another order.
+    Reversed,
+}
+
 /// The roundings an emulated reference applies, by op.
 #[derive(Clone, Debug, Default)]
 pub struct Emulation {
+    /// The order of every emulated Linear's sum over K: [`Self::with_sum_order`].
+    sum_order: SumOrder,
     /// Each Linear's, and each part of a routed-expert FFN's, emulation.
     linears: HashMap<(Phase, u64, u32, Part), LinearEmu>,
     /// Each KV store's source rounding.
@@ -457,6 +480,11 @@ impl Emulation {
         if let Some(a) = &self.uniform_attention {
             lines.push(format!("uniform attention {a:?}"));
         }
+        // Only the non-default order is written, so a table's fingerprint (and every cache entry
+        // keyed by it) stays what it was before the order existed.
+        if self.sum_order != SumOrder::Forward {
+            lines.push(format!("sum_order {:?}", self.sum_order));
+        }
         lines.sort();
         lines.join("\n")
     }
@@ -542,6 +570,19 @@ impl Emulation {
                 .copied()
                 .unwrap_or(Round::None),
         }
+    }
+
+    /// This table with every emulated Linear's dot summed in `order` ([`SumOrder`]).
+    pub fn with_sum_order(self, order: SumOrder) -> Emulation {
+        Emulation {
+            sum_order: order,
+            ..self
+        }
+    }
+
+    /// The order the emulated Linears sum in.
+    pub fn sum_order(&self) -> SumOrder {
+        self.sum_order
     }
 
     /// [`Self::uniform`] and the like, with `attention` emulating every attention op.
@@ -1316,6 +1357,34 @@ mod tests {
     /// Every field a table's fingerprint must tell apart: each case changes one thing about the
     /// report the table is made from, and the fingerprint must change with it; the accumulator
     /// is the one thing a Linear declares that the table does not hold, so it must not.
+    /// The sum order is part of a table's identity, but the default order adds nothing to its
+    /// fingerprint: a cache entry keyed before the order existed stays valid.
+    #[test]
+    fn the_reversed_sum_order_has_its_own_fingerprint_and_forward_keeps_the_old_one() {
+        let plain = Emulation::uniform(LinearEmu::F32, Round::None);
+        assert_eq!(
+            plain.fingerprint(),
+            "uniform ExpertsDown LinearEmu { act: None, weight: None, min: None }\n\
+             uniform ExpertsGateUp LinearEmu { act: None, weight: None, min: None }\n\
+             uniform Router LinearEmu { act: None, weight: None, min: None }\n\
+             uniform Whole LinearEmu { act: None, weight: None, min: None }\n\
+             uniform kv None",
+            "the pre-order fingerprint of an all-f32 uniform table"
+        );
+        assert_eq!(
+            plain
+                .clone()
+                .with_sum_order(SumOrder::Forward)
+                .fingerprint(),
+            plain.fingerprint()
+        );
+        assert_eq!(Emulation::default().fingerprint(), "");
+        let reversed = plain.clone().with_sum_order(SumOrder::Reversed);
+        assert_ne!(reversed.fingerprint(), plain.fingerprint());
+        assert_eq!(reversed.sum_order(), SumOrder::Reversed);
+        assert_eq!(plain.sum_order(), SumOrder::Forward);
+    }
+
     #[test]
     fn two_tables_have_two_fingerprints_and_one_table_has_one() {
         let f16 = linear(Act::F16, Weight::F16 { exact: false });

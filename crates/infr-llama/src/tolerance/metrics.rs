@@ -344,6 +344,10 @@ pub struct RunScore {
     /// agreement is not counted there.
     pub near_tie: f64,
     pub kl: Agg,
+    /// Each scored row's KL and the position it was measured at, in scoring order: what a
+    /// per-row limit (the shadow gate's spread floor) reads. After a [`Self::merge`] a position
+    /// can appear once per merged run.
+    pub kl_rows: Vec<(usize, f64)>,
     pub topk_cos: Agg,
     pub logit_dev: Agg,
     pub ref_top1_rank: Agg,
@@ -366,6 +370,7 @@ impl RunScore {
         RunScore {
             near_tie,
             kl: Agg::new(0.0),
+            kl_rows: Vec::new(),
             topk_cos: Agg::new(1.0),
             logit_dev: Agg::new(0.0),
             ref_top1_rank: Agg::new(0.0),
@@ -382,6 +387,7 @@ impl RunScore {
         let higher = |a: f64, b: f64| a > b;
         let lower = |a: f64, b: f64| a < b;
         self.kl.add(s.kl, pos, higher);
+        self.kl_rows.push((pos, s.kl));
         self.topk_cos.add(s.topk_cos, pos, lower);
         self.logit_dev.add(s.logit_dev, pos, higher);
         self.ref_top1_rank.add(s.ref_top1_rank as f64, pos, higher);
@@ -440,6 +446,7 @@ impl RunScore {
         fold(&mut self.topk_cos, &o.topk_cos, |a, b| a < b);
         fold(&mut self.logit_dev, &o.logit_dev, |a, b| a > b);
         fold(&mut self.ref_top1_rank, &o.ref_top1_rank, |a, b| a > b);
+        self.kl_rows.extend_from_slice(&o.kl_rows);
         self.positions += o.positions;
         self.top1_scored += o.top1_scored;
         self.top1_misses.extend_from_slice(&o.top1_misses);

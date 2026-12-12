@@ -1588,7 +1588,7 @@ mod tests {
             &[],
         );
         let scores = make_scored(1.50, 1.50, 1.50, 1e-4, 1e-4, 1e-4, None);
-        let verdict = evaluate_prompt(&exact_mix_report, &scores, &scores, None);
+        let verdict = evaluate_prompt(&exact_mix_report, &scores, &scores, None, None);
         assert!(verdict.is_fail());
 
         let rep = evaluate_run(
@@ -1622,7 +1622,7 @@ mod tests {
             &[],
             &[],
         );
-        let verdict_diff = evaluate_prompt(&different_mix_report, &scores, &scores, None);
+        let verdict_diff = evaluate_prompt(&different_mix_report, &scores, &scores, None, None);
         let rep_diff = evaluate_run(
             &table,
             "Qwen3-0.6B-Q4_K_M.gguf",
@@ -1709,7 +1709,7 @@ mod tests {
         // 5e-4 < measured 6.0e-3!
         let mut off_kv = off.clone();
         off_kv.decode = make_run_score(20, 2.0e-4, 0.25, None);
-        let v_in = evaluate_prompt(&f32_report, &gpu_in, &off_kv, None);
+        let v_in = evaluate_prompt(&f32_report, &gpu_in, &off_kv, None, None);
         let rep_in = evaluate_run(
             &table,
             "Qwen3-0.6B-Q4_K_M.gguf",
@@ -1753,7 +1753,7 @@ mod tests {
                 },
             );
         }
-        let v_worse = evaluate_prompt(&f32_report, &gpu_worse, &off_kv, None);
+        let v_worse = evaluate_prompt(&f32_report, &gpu_worse, &off_kv, None, None);
         let rep_worse = evaluate_run(
             &table,
             "Qwen3-0.6B-Q4_K_M.gguf",
@@ -1788,7 +1788,7 @@ mod tests {
         );
         let off_i8 = make_scored(1.50, 1.50, 1.50, 1e-3, 1e-3, 1e-3, None);
         let gpu_t1_ok = make_scored(1.50, 1.50, 1.50, 1e-3, 1e-3, 1e-3, Some(1.682));
-        let v_t1_ok = evaluate_prompt(&int8_report, &gpu_t1_ok, &off_i8, None);
+        let v_t1_ok = evaluate_prompt(&int8_report, &gpu_t1_ok, &off_i8, None, None);
         let rep_t1_ok = evaluate_run(
             &table,
             "gemma-3-1b-it-Q4_K_M.gguf",
@@ -1802,7 +1802,7 @@ mod tests {
         assert!(rep_t1_ok.stale_defects.is_empty());
 
         let gpu_t1_worse = make_scored(1.50, 1.50, 1.50, 1e-3, 1e-3, 1e-3, Some(2.10));
-        let v_t1_worse = evaluate_prompt(&int8_report, &gpu_t1_worse, &off_i8, None);
+        let v_t1_worse = evaluate_prompt(&int8_report, &gpu_t1_worse, &off_i8, None, None);
         let rep_t1_worse = evaluate_run(
             &table,
             "gemma-3-1b-it-Q4_K_M.gguf",
@@ -1925,7 +1925,7 @@ mod tests {
             &[],
         );
         let scores = make_scored(0.25, 0.25, 0.25, 1e-6, 1e-6, 1e-6, None);
-        let pass = evaluate_prompt(&clean_report, &scores, &scores, None);
+        let pass = evaluate_prompt(&clean_report, &scores, &scores, None, None);
         assert!(pass.is_pass());
 
         let rep = evaluate_run(
@@ -1982,7 +1982,7 @@ mod tests {
             &[],
         );
         let scores = make_scored(0.25, 0.25, 0.25, 1e-6, 1e-6, 1e-6, None);
-        let pass = evaluate_prompt(&clean_report, &scores, &scores, None);
+        let pass = evaluate_prompt(&clean_report, &scores, &scores, None, None);
 
         // On NoCoopmat: CoopmatOnly is NOT stale, only NoCoopmatOnly is stale.
         let rep_nc = evaluate_run(
@@ -2028,7 +2028,7 @@ mod tests {
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV".into()),
         };
-        let pass_clean = evaluate_prompt(&clean_report, &scores, &scores, None);
+        let pass_clean = evaluate_prompt(&clean_report, &scores, &scores, None, None);
         let rep_xe1 = evaluate_default_run(
             "gemma-3-1b-it-Q4_K_M.gguf",
             "gpu",

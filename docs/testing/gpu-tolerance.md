@@ -460,6 +460,29 @@ below by a device- and model-independent per-class floor (`SHADOW_FLOORS`):
 | `FP8` (resv.)  | `first` | `1.0e-2`       | `5.0e-3`        | `1.50`                | `0.50`                             |
 | `FP8` (resv.)  | steady  | `1.0e-2`       | `2.0e-3`        | `1.50`                | `0.50`                             |
 
+**The per-row `kl_max` floor** (plan 23 S9). A single emulated run cannot
+predict a one-ulp f16 rounding flip at an ill-conditioned row, which the GPU's
+own f32 summation order causes. So the emulated reference is run twice, once per
+`infr_cpu::emulation::SumOrder` (`Forward`, the default, and `Reversed`), and
+`spread_r` is the gate's own KL between the two runs' logits at row `r`. A row
+passes the `kl_max` check when
+
+- `kl_r <= max(kl_max_bound, SHADOW_KL_MULTIPLE * spread_r)`.
+
+`Reversed` reverses both operands of each emulated Linear's dot along K: the
+same roundings, another order of f32 additions. It reverses the emulated Linear
+dots only, not attention, norms or routed-expert Linears; that is enough to move
+f16 roundings downstream, because a Linear's last-bit f32 change decides the f16
+rounding of a Q, K or V store or a KV write where the value sat within an ulp of
+a rounding boundary. The existing bounds and the multiple are not refit; the
+floor only raises a row's limit, and it depends on the emulation alone, never
+the GPU run, so a GPU defect cannot raise its own limit. The order is part of
+the reference-cache key; `Forward` leaves the key as it was, so existing entries
+stay valid. A cold cache costs a second emulated reference run per prompt.
+`kl_mean`, top-1, mixed phases and routing are not changed. Each phase's verdict
+line shows the worst row's `spread=` and `floor=used` (some row passes only on
+the floor) or `floor=unused`.
+
 Alongside `kl_max`, `kl_mean`, and `PhaseMath::mixed()`, the shadow gate checks
 zero top-1 disagreements above the fixed per-class near-tie margin (with
 `MIN_TOP1_SCORED` anti-vacuity across emulated prompts on `prefill` and

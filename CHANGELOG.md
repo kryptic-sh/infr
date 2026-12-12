@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The shadow gate's `kl_max` has a per-row floor from the emulation's own
+  spread.** The emulated reference now runs in two equally valid summation
+  orders (new `infr_cpu::emulation::SumOrder`, with `Emulation::with_sum_order`;
+  `Reversed` reverses each emulated Linear's dot along K, and nothing else), and
+  a row passes `kl_max` when it is at most
+  `max(kl_max bound, 2.5 x the KL between the two runs at that row)`. The floor
+  never lowers a bound and cannot be raised by the GPU run. Verdict lines gain
+  `spread=` and `floor=used|unused`. A cold reference cache makes a second
+  emulated run per prompt; existing cache entries stay valid.
+- **`tolerance::shadow::evaluate_prompt` takes the spread** as a new last
+  argument (`Option<&Scored>`), and `EmulatedOutcome::Scored` carries it as
+  `spread`.
+
 ## [0.7.0] - 2026-12-12
 
 ### Breaking

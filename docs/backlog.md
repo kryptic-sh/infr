@@ -984,15 +984,12 @@ replay no longer carries the `lfm3-f16` runs. The 75 and 50 above are the sweep
 as it ran, before the row. The row's effect on those cells is measured in
 `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
 
-**ERNIE, LFM3 and Qwen3.5 have never been run on any other device on Linux**, so
-whether each cell below is RDNA4-specific is **other devices unverified**. Their
-entries are scoped to RDNA4 RADV and carry the same caveat in their `note`; the
-orchestrator will run them on the RX 7900 XTX and the Raphael iGPU, and the
-scope widens in a follow-up if they fail there too. The one exception is
-`qwen35-0.8b`: windows-9060xt's AMD Windows sweeps (the RX 9060 XT and the Ryzen
-7600 iGPU) hit the same graph-mismatch refusal, so it is likely
-device-independent (the CPU builds a different graph than the GPU), pending the
-orchestrator's cross-check on Linux RADV (XTX, Raphael iGPU).
+**ERNIE, LFM3 and Qwen3.5 were run on the RX 7900 XTX and the Raphael iGPU on
+2026-12-13** (below, "linux-xtx"). The entries here stay scoped to RDNA4 RADV,
+so those runs log the same families as unmatched on the XTX and the iGPU; the
+scope has not been widened. `qwen35-0.8b` is device-independent: its refusal
+("the CPU built another graph than the GPU ran") is the same on the XTX, the
+iGPU and windows-9060xt's AMD Windows sweeps.
 
 New on this device, ranked (accuracy first):
 
@@ -1057,13 +1054,86 @@ The two non-shadow test failures of the run:
   for the clean and planted copies open together. The planted demonstrations
   were not run on the GPU.
 
-**Still owed for S7:** the RX 9060 XT Linux run is done (above); shadow runs on
-Windows AMD (RX 7900 XTX & Raphael) and RX 9060 XT Windows remain, plus
-ERNIE/LFM3/Qwen3.5 on the RX 7900 XTX and Raphael iGPU on Linux. The full live
-RX 9060 XT rerun with the new S8 entries, expecting 0 `UNEXPECTED` and 0 `STALE`
-lines in the log, was to follow office-infr's S9 per-row order floor, which has
-landed on `main` (`66199bc8`): one rerun covering the new S8 entries and the
-floor is still owed (orchestrator's decision, 2026-12-12).
+#### linux-xtx: RX 7900 XTX and Raphael iGPU, ERNIE, LFM3 and Qwen3.5 (2026-12-13)
+
+Run, one test per device in turn:
+`INFR_DEV=VulkanN INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture --no-fail-fast -E 'test(=gpu_seam_tolerance_<model>)'`
+on `main` at `8b9589ae`, Mesa RADV 26.3.1-arch1.3, `Vulkan0` = RX 7900 XTX
+(RDNA3, float coopmat on by default), `Vulkan1` = Raphael iGPU. All six tests
+passed, because the shadow is report-only. Nextest summary times:
+
+| Test                        | `Vulkan0` (RX 7900 XTX) | `Vulkan1` (Raphael) |
+| --------------------------- | ----------------------- | ------------------- |
+| `gpu_seam_tolerance_ernie`  | 359.944s                | 383.316s            |
+| `gpu_seam_tolerance_lfm3`   | 897.590s                | 995.935s            |
+| `gpu_seam_tolerance_qwen35` | 43.540s                 | 135.217s            |
+
+Every summary line reads `1 test run: 1 passed` (every run except the XTX's
+Qwen3.5 also `(1 slow)`). Shadow verdicts per run, PASS / FAIL / NOT_EMULATED:
+ERNIE 18 / 5 / 1 on both devices, LFM3 0 / 23 / 1 on `Vulkan0` and 18 / 5 / 1 on
+`Vulkan1`, Qwen3.5 0 / 0 / 15 on both. No S8 entry covers the XTX or the iGPU
+for these models, so the logs print every failure as `UNEXPECTED` (8, 41 and 15
+lines on `Vulkan0`; 6, 11 and 15 on `Vulkan1`, in the order ERNIE, LFM3,
+Qwen3.5). Nothing was widened or added to `KNOWN_DEFECTS`.
+
+New on these devices, ranked (accuracy first):
+
+- **Open, to diagnose on the XTX: ERNIE-Q4 decode `Int8` `kl_max` over its limit
+  (`Vulkan0` only).** `ernie-0.3b-q4` `gpu` and `gpu-ub32`, prompt 0 (12
+  tokens), decode `[Int8]`: kl_max 2.6301e-2 at pos 36 over its row limit
+  1.6860e-2 (emulated offset 6.7440e-3). The GPU's own distance to the f32
+  reference is 1.012516e-2, below the limit: the emulation sits farther from the
+  GPU (2.630125e-2) than f32 does. The top-1 check passes (20/20, widest miss
+  0.662 nats against a near-tie margin of 1.50). The phase is mixed (F32
+  `native_q4k_rm2_reg`, `native_q6k`; Int8/b32 `native_mmv_mrow_q4k_m4_res`,
+  `native_mmv_mrow_q4k_o4_m4_packed_meta`, `native_mmv_mrow_q6k_m4_res`,
+  `native_mmv_mrow_q6k_o4_m4`), so the mixed-phase failure comes with it. The
+  Raphael iGPU has no such overrun: prompt 0 decode kl_max 1.0047e-2 against a
+  bound of 1.1888e-2. `ernie-0.3b-f16` is clean on both devices (all 9 cells
+  PASS). Not yet known: whether the emulation or a kernel is at fault; the next
+  step is to find which Linear kernel's emulation drifts at that position.
+- **Mixed phases, the RX 9060 XT's families, plus one on the iGPU.**
+  `ernie-0.3b-q4` `Int8` decode (`gpu`, `gpu-ub32`) and `lfm3-q4` `Int8` decode
+  mix F32 and Int8/b32 on both devices, as on the RX 9060 XT (above). `lfm3-q4`
+  prefill mixes F32 `native_q4k` with F16-operand coopmat GEMMs on the XTX, as
+  there; on the Raphael iGPU, which has no coopmat, it mixes F32 `native_q4k`
+  with Int8/b32 `native_gemm_mmq_*_streamed` (and `native_gemm_dp4a_*` once),
+  and on prompt 0 also with Int8/b32 `native_mmv_mrow_q4k_m16` and
+  `native_mmv_mrow_q6k_m16`. `lfm3-f16` prefill mixes F32 `linear_f16` with
+  F16-operand `gemm_proj` and `native_gemm_warp_f16_sk` on the XTX only, as on
+  the RX 9060 XT.
+- **`NotEmulated`, same as the RX 9060 XT's.** `qwen35-0.8b` is refused on every
+  config on both devices (the graph-shape gap, above). `gpu-ub32` prompt 1 hits
+  conflicted ops from the short tail chunk: `ernie-0.3b-q4` 109 ops and
+  `lfm3-q4` 119 ops on both devices, `qwen35-0.8b` 127 ops on the XTX (also
+  `gpu-float-ub32`) and 12 ops on the iGPU (`gpu-ub32` only).
+- **`lfm3-f16` first-position KL on the XTX
+  (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).** The excess found on the RX 9060 XT
+  appears on RDNA3 too, so the symptom is not RDNA4-only; whether the cause is
+  shared is not diagnosed (that entry). The `lfm3-q4` first-position miss does
+  not reproduce on the XTX. The Raphael iGPU has none.
+
+**Still scoped to RDNA4 RADV:** the S8 entries for ERNIE, LFM3-Q4 and Qwen3.5
+(`KNOWN_DEFECTS` in `crates/infr-llama/src/tolerance/known_defects.rs`).
+Widening them to the XTX and the iGPU (the mixed-phase and `NotEmulated`
+families above) is a follow-up, not done. When it is done, rewrite those
+entries' `note` strings: they say the model has never been run on another device
+and wait on a cross-check on Linux RADV (XTX, Raphael iGPU), which the
+2026-12-13 runs answered.
+
+**Still owed for S7:**
+
+- Shadow runs on Windows AMD (RX 7900 XTX & Raphael) and the RX 9060 XT on
+  Windows. The RX 9060 XT Linux run and ERNIE, LFM3 and Qwen3.5 on the RX 7900
+  XTX and Raphael iGPU on Linux are done.
+- Widening the RDNA4 S8 entries for ERNIE, LFM3-Q4 and Qwen3.5 to the XTX and
+  the Raphael iGPU, with their `note` strings rewritten (above).
+- Diagnosing the ERNIE-Q4 decode `Int8` kl_max overrun on the XTX (above).
+- The full live RX 9060 XT rerun with the new S8 entries, expecting 0
+  `UNEXPECTED` and 0 `STALE` lines in the log, was to follow office-infr's S9
+  per-row order floor, which has landed on `main` (`66199bc8`): one rerun
+  covering the new S8 entries and the floor is still owed (orchestrator's
+  decision, 2026-12-12).
 
 ### B-LFM3-F16-COOPMAT-PREFILL-FIRST — LFM3 first-position KL far past the emulated offset on F16-operand prefill (2026-12-12)
 
@@ -1091,6 +1161,46 @@ the `first` phase only; the other phases of these runs stay inside their bounds
 coopmat GEMMs. **Confirmed (2026-12-12)** by the `gemm.float_coopmat` A/B on
 LFM3, which leaves attention on coopmat: see the Decision below (the whole-model
 mask below also masked attention coopmat).
+
+**Also on RDNA3 (RX 7900 XTX, 2026-12-13).** The S7 run on the XTX (`Vulkan0`,
+Mesa RADV 26.3.1, `main` at `8b9589ae`, `INFR_TOL_REFCACHE=on`; see
+`B-PLAN23-S7-FINDINGS`, "linux-xtx") shows the same first-position excess on
+`lfm3-f16` (`lfm3-q4` does not repeat it, below), so the symptom is not
+RDNA4-only; whether the cause is shared is not diagnosed (below). Prompt 0 first
+kl_max is 1.7203e-4 at pos 0 over the 1.0000e-4 limit (about 10.2x the emulated
+offset, against about 11x on the RX 9060 XT), and first kl_mean is 9.1058e-5
+over 2.3032e-5; prompt 2 first kl_mean is 4.3115e-5 over 3.1631e-5 (`gpu`,
+`gpu-float-static`) and 3.3222e-5 over 3.1757e-5 (`gpu-ub32`). The prefill
+excess on prompt 0 is smaller (kl_max 2.3303e-5 against an offset of 6.7531e-6,
+inside its bound). Prompt 1 decode is also over its limit: kl_max 2.5843e-4 at
+pos 43 over 2.0920e-4, where the GPU sits closer to f32 (5.1191e-5) than to the
+emulation (2.5843e-4; offset 8.3681e-5). The Raphael iGPU (`Vulkan1`, no
+coopmat) has no overrun: every `lfm3-f16` cell is inside its bounds, with
+GPU-vs-emulated kl_max at most 2.4585e-6 (`gpu-ub32` prompt 2 decode). `gpu`,
+`lfm3-f16`, KL max, in order first, prefill, decode:
+
+| Prompt | Phase   | GPU vs f32 | Emulated offset | GPU vs emulated | GPU vs f32 / offset | GPU vs emulated / offset |
+| ------ | ------- | ---------- | --------------- | --------------- | ------------------- | ------------------------ |
+| p0     | first   | 1.2284e-4  | 1.6801e-5       | 1.7203e-4       | 7.3x                | 10.2x                    |
+| p0     | prefill | 1.1512e-5  | 6.7531e-6       | 2.3303e-5       | 1.7x                | 3.5x                     |
+| p0     | decode  | 2.9418e-6  | 1.2037e-6       | 5.6330e-6       | 2.4x                | 4.7x                     |
+| p1     | first   | 1.4898e-4  | 1.8629e-4       | 2.4267e-5       | 0.8x                | 0.1x                     |
+| p1     | prefill | 2.9820e-5  | 9.7053e-6       | 2.1849e-5       | 3.1x                | 2.3x                     |
+| p1     | decode  | 5.1191e-5  | 8.3681e-5       | 2.5843e-4       | 0.6x                | 3.1x                     |
+| p2     | first   | 2.1848e-5  | 2.3180e-5       | 7.9801e-5       | 0.9x                | 3.4x                     |
+| p2     | prefill | 1.5441e-5  | 5.9164e-6       | 2.0092e-5       | 2.6x                | 3.4x                     |
+| p2     | decode  | 1.3679e-5  | 8.7485e-6       | 1.2520e-5       | 1.6x                | 1.4x                     |
+
+On `lfm3-q4`, the RX 9060 XT's first-position miss does not reproduce on the
+XTX: `gpu-float`, `gpu-float-ub32` and `gpu-float-static` prompt 0 first kl_mean
+is 3.9621e-6 (offset 4.5143e-6, bound 2.0000e-5) and kl_max 6.1438e-6, both
+inside their bounds. Those runs fail only on the mixed prefill.
+
+The `radv-rdna4-float-coopmat-off` row is scoped to RDNA4, so this device keeps
+float coopmat on. No S8 entry covers the XTX (the RDNA4-scoped `lfm3-f16` ones
+were removed with that row), so its cells log as unmatched. Whether the cause is
+the same accumulate bias (RDNA3's unit measured zero-mean in
+`B-XTX-COOPMAT-ACCUM-NOISE`) or another unmodelled effect is not diagnosed.
 
 **Coopmat masked.** `INFR_NO_COOPMAT=1`,
 `INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 --no-capture --no-fail-fast -E 'test(=gpu_seam_tolerance_lfm3)'`
@@ -1129,9 +1239,10 @@ XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in
 B-XTX-COOPMAT-ACCUM-NOISE). RDNA4's accumulate is now fitted and modelled as
 `CoopmatUnit::Rdna4` in the per-kernel harness (`B-RDNA4-COOPMAT-ACCUM`, the
 one-signed bias is its plain floor on every addend); the whole-model emulation
-(infr-cpu) still models no coopmat unit. Inferred, not measured: a bias adds up
-across layers where zero-mean noise averages out, which fits RDNA4 failing
-LFM3's first position while the XTX passed its float runs.
+(infr-cpu) still models no coopmat unit. The earlier inference, that a bias adds
+up across layers where zero-mean noise averages out, no longer explains the XTX
+result: the XTX fails `lfm3-f16`'s first position too ("Also on RDNA3" above),
+and its unit is zero-mean.
 
 **GPU distance to the plain f32 reference.** First phase, lfm3-f16 `gpu`,
 coopmat on → masked (confounded, because the global mask also changes

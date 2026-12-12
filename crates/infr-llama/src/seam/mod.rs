@@ -2878,10 +2878,11 @@ pub(crate) fn dense_stream_max_slot(pools: &[(DType, usize, usize)]) -> u64 {
 /// allocator's ceiling like every other budget here, with [`net_of_preload_weight_overhead`]
 /// netted out so the expert banks or pager arenas do not over-commit past the arena-tail and
 /// driver-memory overhead. The pager's upload ring is not charged here: a paged placement takes
-/// it out of this budget before splitting the arenas, and the fit holds it ([`paged_load_held`]),
-/// so a grant spent whole leaves exactly what the fit held back. `None` when those bytes and the
-/// cache do not fit, which is not a paging decision but a hard error (dense layer streaming does
-/// not cover an MoE model's dense part).
+/// it out of this budget before splitting the arenas (at the price the guard charges for it,
+/// [`staging_ring_vram_charge`]), and the fit holds it ([`paged_load_held`]), so a grant spent
+/// whole leaves exactly what the fit held back. `None` when those bytes and the cache do not fit,
+/// which is not a paging decision but a hard error (dense layer streaming does not cover an MoE
+/// model's dense part).
 pub(crate) fn moe_expert_budget(
     vram: &infr_vulkan::VramInfo,
     resident: u64,
@@ -3559,7 +3560,7 @@ pub(crate) fn moe_page_floor(g: &Gguf, cfg: &Config) -> Option<u64> {
 
 /// The per-expert bytes of the largest slot among the pools a pager over every expert layer holds
 /// ([`moe_pool_blocks`]): what `MoePagerSession::new` floors each of its ring's two halves at, so
-/// the ring [`pager_ring_over`] prices must be `max(ring_bytes, 2 * max_slot)`.
+/// the ring [`pager_ring_vram_over`] prices must be `max(ring_bytes, 2 * max_slot)`.
 pub(crate) fn moe_max_slot(g: &Gguf, cfg: &Config) -> u64 {
     moe_pool_blocks(g, cfg, cfg.n_layer)
         .iter()
@@ -3656,8 +3657,12 @@ pub(crate) fn pager_ring_bytes(
 /// The upload ring a MoE pager allocates beside its expert arenas when its grant leaves `arena`
 /// bytes for the arenas: [`pager_ring_bytes`] of the grant itself (`arena + ring`), because
 /// placement takes the ring out of the grant before splitting the arena shares. The fixed point of
-/// `ring = pager_ring_bytes(arena + ring)`, so the bytes a paged fit holds back for the ring are
-/// the ones the pager will actually allocate.
+/// `ring = pager_ring_bytes(arena + ring)`.
+///
+/// A fit's holdback is the ring's *charge* at its own fixed point ([`pager_ring_vram_over`]),
+/// which is these bytes on a device the guard charges staging once and above them where it charges
+/// twice; the tests that price a fit by hand state the ring the pager allocates with this.
+#[cfg(test)]
 pub(crate) fn pager_ring_over(arena: u64, ring: Option<infr_core::SizeSpec>, max_slot: u64) -> u64 {
     let mut held = 0u64;
     loop {
@@ -3669,68 +3674,96 @@ pub(crate) fn pager_ring_over(arena: u64, ring: Option<infr_core::SizeSpec>, max
     }
 }
 
-/// Counted VRAM bytes of a pager's upload ring at `budget`: [`pager_ring_bytes`] when the ring
+/// Counted, priced VRAM bytes an upload `ring` of `ring_bytes` charges against the room the guard
+/// reports: `0` when the ring exceeds `staging_vram_cap` and `gpu-allocator` falls back to
+/// uncounted host RAM, else [`infr_vulkan::staging_ring_charge_from`] of its bytes at
+/// `staging_ring_doubled` — [`infr_vulkan::VulkanBackend::staging_ring_doubled`], the one place the
+/// heap test is decided.
+fn staging_ring_vram_charge(
+    ring_bytes: u64,
+    staging_vram_cap: u64,
+    staging_ring_doubled: bool,
+) -> u64 {
+    infr_vulkan::staging_ring_charge_from(staging_vram_cap, ring_bytes, staging_ring_doubled)
+}
+
+/// Counted VRAM bytes a pager's upload ring at `budget` charges: [`pager_ring_bytes`] when the ring
 /// fits the device's `DEVICE_LOCAL | HOST_VISIBLE` BAR (or any heap on UMA, where
-/// `staging_vram_cap == u64::MAX`), and `0` when it exceeds `staging_vram_cap` and `gpu-allocator`
-/// falls back to uncounted host RAM.
+/// `staging_vram_cap == u64::MAX`), priced by [`staging_ring_vram_charge`]; and `0` when it
+/// exceeds `staging_vram_cap` and `gpu-allocator` falls back to uncounted host RAM.
 pub(crate) fn pager_ring_vram_bytes(
     budget: u64,
     ring: Option<infr_core::SizeSpec>,
     max_slot: u64,
     staging_vram_cap: u64,
+    staging_ring_doubled: bool,
 ) -> u64 {
-    let r = pager_ring_bytes(budget, ring, max_slot);
-    if r <= staging_vram_cap {
-        r
-    } else {
-        0
-    }
+    staging_ring_vram_charge(
+        pager_ring_bytes(budget, ring, max_slot),
+        staging_vram_cap,
+        staging_ring_doubled,
+    )
 }
 
 /// Smallest extra VRAM holdback `over` above `arena` such that a pager grant `grant = arena +
-/// over` leaves at least `arena` bytes for its arenas once its VRAM upload ring
-/// ([`pager_ring_vram_bytes`]) is subtracted.
+/// over` leaves at least `arena` bytes for its arenas once its upload ring's charge
+/// ([`pager_ring_vram_bytes`], twice the ring's bytes where the device charges staging twice) is
+/// subtracted.
 ///
-/// A naive fixed-point loop over `pager_ring_vram_bytes` oscillates when
-/// `pager_ring_bytes(arena) <= staging_vram_cap < pager_ring_over(arena)`. Solving the three
+/// A naive fixed-point loop over `pager_ring_vram_bytes` oscillates when the charge at `grant =
+/// arena` exceeds the holdback it would take, and the ring still spills to host RAM at the
+/// charge's own fixed point (so the next step prices nothing and returns to zero). Solving the
 /// regimes directly avoids oscillation:
 /// - `pager_ring_bytes(arena) > staging_vram_cap`: the ring already spills to host RAM at
 ///   `grant = arena`, so `0` extra VRAM is needed.
-/// - `full <= staging_vram_cap`: the ring stays in VRAM at the fixed point `full`, so `full`.
-/// - `r0 <= staging_vram_cap < full` (possible only with an unset `ring`, where `grant / 8`
-///   crosses `staging_vram_cap`): [`pager_ring_bytes`] rounds to an even byte count
+/// - the charge reaches a fixed point `over = charge(pager_ring_bytes(arena + over))` before the
+///   ring crosses `staging_vram_cap`: that fixed point, which is the least `over` the charge
+///   covers, since the ring grows no faster than one byte per `8` of grant (and not at all with an
+///   explicit `ring`), so every smaller `over` falls short.
+/// - the ring crosses `staging_vram_cap` first (possible only with an unset `ring`, where
+///   `grant / 8` crosses `staging_vram_cap`): [`pager_ring_bytes`] rounds to an even byte count
 ///   (`2 * (total / 2)`), so the least ring strictly above `staging_vram_cap` is
 ///   `2 * (staging_vram_cap / 2 + 1)`, reached at `8` times that ring. Returning that crossing
-///   minus `arena` (clamped by `full`) is the exact minimal extra VRAM at which the ring moves to
-///   host RAM.
+///   minus `arena` is the exact minimal extra VRAM at which the ring moves to host RAM and its
+///   charge is `0`: every smaller `over` still has the ring counted, and there its charge exceeds
+///   `over` (which is why the loop walked past it). The crossing is NOT clamped by the ring's
+///   unpriced fixed point (`pager_ring_over`, test-only): a doubled charge can take the loop past
+///   that point before the ring crosses, and at a holdback of one unpriced ring a doubled charge
+///   is not covered.
 pub(crate) fn pager_ring_vram_over(
     arena: u64,
     ring: Option<infr_core::SizeSpec>,
     max_slot: u64,
     staging_vram_cap: u64,
+    staging_ring_doubled: bool,
 ) -> u64 {
     if pager_ring_bytes(arena, ring, max_slot) > staging_vram_cap {
         return 0;
     }
-    let full = pager_ring_over(arena, ring, max_slot);
-    if full <= staging_vram_cap {
-        return full;
+    let mut held = 0u64;
+    loop {
+        let bytes = pager_ring_bytes(arena.saturating_add(held), ring, max_slot);
+        if bytes > staging_vram_cap {
+            break;
+        }
+        let next = staging_ring_vram_charge(bytes, staging_vram_cap, staging_ring_doubled);
+        if next == held {
+            return held;
+        }
+        held = next;
     }
     let target_ring = (staging_vram_cap / 2).saturating_add(1).saturating_mul(2);
-    target_ring
-        .saturating_mul(8)
-        .saturating_sub(arena)
-        .min(full)
+    target_ring.saturating_mul(8).saturating_sub(arena)
 }
 
 /// [`resident_load_held`] for a model whose expert banks page instead of staying resident: the
 /// weights that DO stay in device memory (every tensor the binder does not page, at the arena
 /// floor plus pre-load overhead, plus the pager's arena floor [`moe_page_floor`] and counted VRAM
-/// upload ring [`pager_ring_vram_over`] with pre-load overhead) and the upload staging past the
-/// reserve ([`staging_past_reserve`]). `None` when no expert bank can page. The fit that uses this
-/// prices the experts as streamed through their host tier, which is what placement does when the
-/// banks do not fit — so a default context too large for the whole footprint is still servable,
-/// where pricing every expert resident refused it.
+/// upload ring [`pager_ring_vram_over`] at the price the guard charges for it, with pre-load
+/// overhead) and the upload staging past the reserve ([`staging_past_reserve`]). `None` when no
+/// expert bank can page. The fit that uses this prices the experts as streamed through their host
+/// tier, which is what placement does when the banks do not fit — so a default context too large
+/// for the whole footprint is still servable, where pricing every expert resident refused it.
 pub(crate) fn paged_load_held(
     vk: &infr_vulkan::VulkanBackend,
     g: &Gguf,
@@ -3745,6 +3778,7 @@ pub(crate) fn paged_load_held(
         ec.paging.ring,
         max_slot,
         vk.staging_vram_cap(),
+        vk.staging_ring_doubled(),
     ));
     Some((
         resident.saturating_add(with_preload_weight_overhead(pager_min)),
@@ -3789,9 +3823,10 @@ fn dense_stream_resident_held(
 /// [`resident_load_held`] for a model whose per-layer dense weights stream instead of staying
 /// resident: the weights that DO stay in device memory (every tensor no streamable group covers,
 /// at the arena floor plus pre-load overhead, plus the streaming arenas' slot floor
-/// [`dense_stream_floor`] and their counted VRAM upload ring [`pager_ring_vram_over`] with
-/// pre-load overhead, widened to the largest slot as `DensePagerSession::new` sizes it) and the
-/// upload staging past the reserve ([`staging_past_reserve`]).
+/// [`dense_stream_floor`] and their counted VRAM upload ring [`pager_ring_vram_over`] at the price
+/// the guard charges for it, with pre-load overhead, widened to the largest slot as
+/// `DensePagerSession::new` sizes it) and the upload staging past the reserve
+/// ([`staging_past_reserve`]).
 /// `None` when the model has no streamable group. The fit that uses this prices the streamed
 /// layers through their arena, which is what placement does when the resident footprint does not
 /// fit — so a default context too large for it is still servable. The twin of
@@ -3814,6 +3849,7 @@ pub(crate) fn dense_stream_load_held(
         ec.paging.ring,
         dense_stream_max_slot(&pools),
         vk.staging_vram_cap(),
+        vk.staging_ring_doubled(),
     ));
     Some((
         resident.saturating_add(with_preload_weight_overhead(stream_min)),
@@ -5195,18 +5231,23 @@ pub(crate) fn vulkan_moe_binder<'a>(
             let n_blocks = n_paged * n_expert;
             // Subtract the session's pinned upload ring (two fence-rotated halves — see
             // `MoePagerSession`'s `ring` doc) from the VRAM budget BEFORE splitting arena shares
-            // ONLY when it fits a counted heap (`vk.staging_vram_bytes`): on a non-ReBAR discrete
-            // card whose BAR is smaller than the ring, `gpu-allocator` falls back to uncounted
-            // host RAM. The pager widens the ring to hold its largest slot, so the grant is priced
-            // the same way.
+            // ONLY when it fits a counted heap ([`staging_ring_vram_charge`]): on a non-ReBAR
+            // discrete card whose BAR is smaller than the ring, `gpu-allocator` falls back to
+            // uncounted host RAM. The pager widens the ring to hold its largest slot, so the grant
+            // is priced the same way, at what the guard charges for it — the bytes
+            // [`paged_load_held`] holds back for it.
             let max_slot = pool_blocks
                 .iter()
                 .map(|&(_, sb, _)| sb as u64)
                 .max()
                 .unwrap_or(0);
             let ring_bytes = pager_ring_bytes(pager_budget_bytes, vk.cfg().paging.ring, max_slot);
-            pager_budget_bytes =
-                pager_budget_bytes.saturating_sub(vk.staging_vram_bytes(ring_bytes));
+            let ring_vram = staging_ring_vram_charge(
+                ring_bytes,
+                vk.staging_vram_cap(),
+                vk.staging_ring_doubled(),
+            );
+            pager_budget_bytes = pager_budget_bytes.saturating_sub(ring_vram);
             // No per-pool arena ceiling: each MoE pool is a `bufferDeviceAddress` buffer read by
             // pointer, so it is NOT capped by one SSBO binding's maxStorageBufferRange (~4 GiB on
             // RADV) the way it was when the arena was a bound SSBO. A pool now holds as many experts
@@ -5463,14 +5504,19 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // `dense_stream_load_held` prices for the fit, not the configured fraction alone.
         let max_slot = dense_stream_max_slot(&pools);
         let staging_vram_cap = vk.staging_vram_cap();
+        // The price the guard charges for each counted staging byte here, read once: the sweep
+        // below prices a ring per candidate chunk.
+        let staging_ring_doubled = vk.staging_ring_doubled();
         // Whether a streaming budget holds the floor once its own VRAM upload ring (0 when the
-        // ring exceeds a discrete GPU's BAR and falls back to uncounted host RAM) is out of it.
+        // ring exceeds a discrete GPU's BAR and falls back to uncounted host RAM) is out of it, at
+        // the price the guard charges for it — the bytes `dense_stream_load_held` holds back.
         let holds_floor = |b: u64| {
             b.saturating_sub(pager_ring_vram_bytes(
                 b,
                 ec.paging.ring,
                 max_slot,
                 staging_vram_cap,
+                staging_ring_doubled,
             )) >= stream_floor
         };
         // The weights that stay resident beside the streamed ones and the upload staging past the
@@ -5527,13 +5573,14 @@ pub(crate) fn vulkan_moe_binder<'a>(
                             infr_vulkan::linear::dense_stream_slot_stride(grp.dtype, grp.raw) as u64
                         })
                         .sum();
-                    // "Covers": the budget minus its own VRAM upload-ring share holds every block.
+                    // "Covers": the budget minus its own VRAM upload-ring charge holds every block.
                     let covers = |b: u64| {
                         b.saturating_sub(pager_ring_vram_bytes(
                             b,
                             ec.paging.ring,
                             max_slot,
                             staging_vram_cap,
+                            staging_ring_doubled,
                         )) >= need
                     };
                     let ub_now = ubatch_rows(ec);
@@ -5583,12 +5630,15 @@ pub(crate) fn vulkan_moe_binder<'a>(
         };
         if let (Some(mut budget), false) = (budget, groups.is_empty()) {
             // Subtract the pinned upload ring from the VRAM arena budget only when it fits a
-            // counted heap (`vk.staging_vram_bytes`): on a non-ReBAR discrete GPU whose BAR is
-            // smaller than the ring, `gpu-allocator` falls back to uncounted host RAM. Widened to
-            // `max(ring_bytes, 2 * max_slot)` exactly as `DensePagerSession::new` allocates it and
-            // as `dense_stream_load_held` prices it for the fit.
+            // counted heap ([`staging_ring_vram_charge`]): on a non-ReBAR discrete GPU whose BAR
+            // is smaller than the ring, `gpu-allocator` falls back to uncounted host RAM. Widened
+            // to `max(ring_bytes, 2 * max_slot)` exactly as `DensePagerSession::new` allocates it
+            // and as `dense_stream_load_held` prices it for the fit, at the price the guard charges
+            // for it.
             let ring_bytes = pager_ring_bytes(budget, ec.paging.ring, max_slot);
-            let ring_vram = vk.staging_vram_bytes(ring_bytes);
+            let ring_vram =
+                staging_ring_vram_charge(ring_bytes, staging_vram_cap, staging_ring_doubled);
+            let grant = budget;
             budget = budget.saturating_sub(ring_vram);
             // The tier below VRAM, sized before the pools so a `Host` source can name it. Pool
             // order is preserved, so pool `i`'s host tier is `dense_host[i]`.
@@ -5686,6 +5736,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
                         ec.paging.ring,
                         max_slot,
                         staging_vram_cap,
+                        staging_ring_doubled,
                     ));
                     let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
                     return Err(anyhow!(
@@ -5728,7 +5779,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 specs.len(),
                 alloc as f64 / 1e9,
                 ring_bytes as f64 / 1e9,
-                (budget + ring_vram) as f64 / 1e9,
+                grant as f64 / 1e9,
                 ubatch_rows(ec).min(want_ctx),
             );
             vk.init_dense_pager(infr_vulkan::pager::DensePagerLayout {
@@ -11199,6 +11250,40 @@ mod seam_helper_tests {
         );
     }
 
+    /// The holdback [`super::pager_ring_vram_over`] returns for `arena`, and the two properties it
+    /// must have at its price (`doubled`): the grant leaves the arena exactly `arena` once the
+    /// ring's charge is out of it, and one byte less does not.
+    fn assert_ring_holdback_minimal(
+        arena: u64,
+        ring: Option<infr_core::SizeSpec>,
+        max_slot: u64,
+        cap: u64,
+        doubled: bool,
+        label: &str,
+    ) -> u64 {
+        let over = super::pager_ring_vram_over(arena, ring, max_slot, cap, doubled);
+        let grant = arena.saturating_add(over);
+        let left = grant.saturating_sub(super::pager_ring_vram_bytes(
+            grant, ring, max_slot, cap, doubled,
+        ));
+        assert!(
+            left >= arena,
+            "{label}: grant {grant} (arena {arena} + over {over}) leaves {left} < {arena}"
+        );
+        if over > 0 {
+            let prev = grant - 1;
+            let prev_left = prev.saturating_sub(super::pager_ring_vram_bytes(
+                prev, ring, max_slot, cap, doubled,
+            ));
+            assert!(
+                prev_left < arena,
+                "{label}: over {over} is not minimal; grant-1 ({prev}) still leaves \
+                 {prev_left} >= {arena}"
+            );
+        }
+        over
+    }
+
     /// `pager_ring_vram_bytes` and `pager_ring_vram_over` price the ring against VRAM only when
     /// it fits `staging_vram_cap`, and find the exact minimal holdback across the BAR crossover
     /// without oscillating.
@@ -11206,36 +11291,19 @@ mod seam_helper_tests {
     fn pager_ring_vram_holdback_respects_bar_cap_and_minimality() {
         const MIB: u64 = 1 << 20;
         const GIB: u64 = 1 << 30;
+        // A device whose guard charges the ring its own bytes, once.
         let assert_minimal = |arena: u64,
                               ring: Option<infr_core::SizeSpec>,
                               max_slot: u64,
                               cap: u64,
                               label: &str| {
-            let over = super::pager_ring_vram_over(arena, ring, max_slot, cap);
-            let grant = arena + over;
-            let left =
-                grant.saturating_sub(super::pager_ring_vram_bytes(grant, ring, max_slot, cap));
-            assert!(
-                left >= arena,
-                "{label}: grant {grant} (arena {arena} + over {over}) leaves {left} < {arena}"
-            );
-            if over > 0 {
-                let prev = grant - 1;
-                let prev_left =
-                    prev.saturating_sub(super::pager_ring_vram_bytes(prev, ring, max_slot, cap));
-                assert!(
-                    prev_left < arena,
-                    "{label}: over {over} is not minimal; grant-1 ({prev}) still leaves \
-                     {prev_left} >= {arena}"
-                );
-            }
-            over
+            assert_ring_holdback_minimal(arena, ring, max_slot, cap, false, label)
         };
 
         // UMA (`u64::MAX`): matches `pager_ring_bytes` and `pager_ring_over`.
         let uma_floor = 4 * GIB;
         assert_eq!(
-            super::pager_ring_vram_bytes(uma_floor, None, 4, u64::MAX),
+            super::pager_ring_vram_bytes(uma_floor, None, 4, u64::MAX, false),
             super::pager_ring_bytes(uma_floor, None, 4)
         );
         assert_eq!(
@@ -11246,7 +11314,7 @@ mod seam_helper_tests {
         // MX550 (246 MiB BAR): default 256 MiB ring spills to host RAM -> 0 VRAM cost/holdback.
         let mx550_cap = 246 * MIB;
         assert_eq!(
-            super::pager_ring_vram_bytes(512 * MIB, None, 4, mx550_cap),
+            super::pager_ring_vram_bytes(512 * MIB, None, 4, mx550_cap, false),
             0
         );
         assert_eq!(
@@ -11258,7 +11326,7 @@ mod seam_helper_tests {
         let ring_128 = Some(infr_core::SizeSpec::Bytes(128 * MIB));
         let ring_256 = Some(infr_core::SizeSpec::Bytes(256 * MIB));
         assert_eq!(
-            super::pager_ring_vram_bytes(512 * MIB, ring_128, 4, mx550_cap),
+            super::pager_ring_vram_bytes(512 * MIB, ring_128, 4, mx550_cap, false),
             128 * MIB
         );
         assert_eq!(
@@ -11266,7 +11334,7 @@ mod seam_helper_tests {
             128 * MIB
         );
         assert_eq!(
-            super::pager_ring_vram_bytes(512 * MIB, ring_256, 4, mx550_cap),
+            super::pager_ring_vram_bytes(512 * MIB, ring_256, 4, mx550_cap, false),
             0
         );
         assert_eq!(
@@ -11276,7 +11344,7 @@ mod seam_helper_tests {
 
         // Wide `max_slot > cap` (e.g. 200 MiB slot -> 400 MiB ring on a 246 MiB BAR): spills.
         assert_eq!(
-            super::pager_ring_vram_bytes(512 * MIB, ring_128, 200 * MIB, mx550_cap),
+            super::pager_ring_vram_bytes(512 * MIB, ring_128, 200 * MIB, mx550_cap, false),
             0
         );
         assert_eq!(
@@ -11300,7 +11368,7 @@ mod seam_helper_tests {
                 "{label}: {over} strictly between 0 and {full}"
             );
             assert_eq!(
-                super::pager_ring_vram_bytes(mid_arena + over, None, 4, cap),
+                super::pager_ring_vram_bytes(mid_arena + over, None, 4, cap, false),
                 0,
                 "{label}: at arena + over the ring must have crossed into host RAM"
             );
@@ -11313,6 +11381,101 @@ mod seam_helper_tests {
         assert_eq!(
             assert_minimal(small_arena, None, 4, 512 * MIB, "mid-BAR below crossover"),
             small_full
+        );
+    }
+
+    /// A device whose driver lowers the staging heap's budget by what is placed in it charges
+    /// twice for every counted ring byte ([`infr_vulkan::VulkanBackend::staging_ring_doubled`]),
+    /// so a paged or dense-streaming fit holds back twice the ring the pager allocates. The
+    /// holdback is that charge at its own fixed point, not twice the single price: the ring grows
+    /// with the grant, so doubling moves the grant the charge settles at.
+    #[test]
+    fn a_doubled_staging_ring_is_held_at_twice_its_bytes() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1 << 30;
+        let mx550_cap = 246 * MIB;
+        // An explicit ring is the same bytes at any grant, so the charge is its price outright.
+        let ring_128 = Some(infr_core::SizeSpec::Bytes(128 * MIB));
+        assert_eq!(
+            super::pager_ring_vram_bytes(512 * MIB, ring_128, 4, mx550_cap, false),
+            128 * MIB
+        );
+        assert_eq!(
+            super::pager_ring_vram_bytes(512 * MIB, ring_128, 4, mx550_cap, true),
+            256 * MIB,
+            "a counted ring on a heap the driver charges twice costs twice"
+        );
+        assert_eq!(
+            assert_ring_holdback_minimal(512 * MIB, ring_128, 4, mx550_cap, false, "single charge"),
+            128 * MIB
+        );
+        assert_eq!(
+            assert_ring_holdback_minimal(512 * MIB, ring_128, 4, mx550_cap, true, "doubled charge"),
+            256 * MIB,
+            "the paged fit holds back the doubled ring, and one byte less does not cover it"
+        );
+
+        // A ring that spills to host RAM is uncounted, so there is nothing on the heap to charge.
+        let ring_256 = Some(infr_core::SizeSpec::Bytes(256 * MIB));
+        assert_eq!(
+            super::pager_ring_vram_bytes(512 * MIB, ring_256, 4, mx550_cap, true),
+            0
+        );
+        assert_eq!(
+            assert_ring_holdback_minimal(512 * MIB, ring_256, 4, mx550_cap, true, "spilled ring"),
+            0
+        );
+
+        // An unset ring is its grant's eighth (above a 2 GiB grant): `over = charge(ring(arena +
+        // over))` has the fixed point `arena / 7` at one charge and `arena / 3` at two, so the
+        // doubled holdback is above twice the single one rather than equal to it.
+        let arena = 2 * GIB;
+        let cap = 8 * GIB;
+        let single =
+            assert_ring_holdback_minimal(arena, None, 4, cap, false, "unset ring, single charge");
+        let doubled =
+            assert_ring_holdback_minimal(arena, None, 4, cap, true, "unset ring, doubled charge");
+        assert!(
+            single.abs_diff(arena / 7) < MIB,
+            "the single charge settles at {single}, not the {}-byte fixed point",
+            arena / 7
+        );
+        assert!(
+            doubled.abs_diff(arena / 3) < MIB,
+            "the doubled charge settles at {doubled}, not the {}-byte fixed point",
+            arena / 3
+        );
+        assert!(
+            doubled > 2 * single,
+            "the doubled holdback {doubled} is not above twice the single one ({single})"
+        );
+
+        // Just below the crossover (`full <= cap < doubled`) the doubled charge walks past the
+        // unpriced fixed point before the ring crosses, so the holdback is the crossing and not
+        // that fixed point: at one ring's bytes a doubled charge is not covered.
+        let cap = 512 * MIB;
+        let arena = 6 * cap + cap / 2;
+        let full = super::pager_ring_over(arena, None, 4);
+        assert!(
+            full <= cap && super::pager_ring_bytes(arena, None, 4) <= cap,
+            "the test's arena must start inside the BAR: {full} against {cap}"
+        );
+        let doubled = assert_ring_holdback_minimal(
+            arena,
+            None,
+            4,
+            cap,
+            true,
+            "crossing past the fixed point",
+        );
+        assert!(
+            doubled > full,
+            "the doubled holdback {doubled} is not past the {full}-byte unpriced ring"
+        );
+        assert_eq!(
+            super::pager_ring_vram_bytes(arena + doubled, None, 4, cap, true),
+            0,
+            "at the holdback the ring must have crossed into host RAM"
         );
     }
 

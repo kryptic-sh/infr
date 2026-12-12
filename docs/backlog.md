@@ -133,7 +133,13 @@ and the Raphael iGPU (`Vulkan1`) under RADV.
   past the spill reserve, and the upload ring priced at what the guard charges
   for it. The 32 MiB row still cannot ship — the ring's doubled heap charge puts
   the load room above the spill room — recorded in the entry, with
-  `B-PAGER-RING-HEAP-CHARGE` and `B-KV-GRANULARITY-COST` as the follow-ups.
+  `B-PAGER-RING-HEAP-CHARGE` (the paged-model measurement) and
+  `B-KV-GRANULARITY-COST` as the follow-ups.
+- The pager and dense-streaming rings share that one price: the predicate reads
+  the budget the guard reads, and `pager_ring_vram_over` computes the priced
+  fixed point (the old BAR-crossing clamp was wrong once the price doubled).
+  Inert on this machine by default: the MX550's default pager ring exceeds its
+  246 MiB staging heap, and the Xe1 is unified memory.
 
 Left for this machine: S9/S10 once the other machines' S7 runs land, the
 ring-placement lever behind `B-MX550-VRAM-RESERVES`, the paged MoE arm's missing
@@ -11351,25 +11357,36 @@ device loss on every model tested there, record the 32 MiB row with its runs,
 and re-measure `load@4k` at the default chunk. `tuning/table.toml` and
 `docs/kernel-tuning.md` name this entry until then.
 
-### B-PAGER-RING-HEAP-CHARGE — the pager and dense-streaming rings are priced at their bytes (2026-12-12)
+### B-PAGER-RING-HEAP-CHARGE — the paged and streamed ring prices are routed; the paged load is unmeasured (2026-12-12)
 
-**Tag:** vulkan · memory · **Blocked on:** nothing
+**Tag:** vulkan · memory · **Blocked on:** a paged MoE model that fits 15 GiB
+host
 
-`staging_ring_price` doubles the weight-load ring's price where the driver
-reports the staging heap's budget below the heap's size
-(`B-MX550-VRAM-RESERVES`), but the pager and dense-streaming upload rings
-(`pager_ring_vram_bytes`/`pager_ring_vram_over`, used by `paged_load_held` and
-`dense_stream_load_held`) are still priced at 1x. They are allocated as
-`CpuToGpu` on the same `DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT` type, so a
-paged or streamed model on the MX550 is priced optimistically by the same
-mechanism; not measured on a paged model yet. The predicate
-(`staging_heap_budget_below_size`) also reads the raw `heapBudget`, not the
-guard's `min(budget, ceiling)` — where the ceiling binds (the Windows WDDM 85%
-cap) twice the ring is a conservative upper bound, which is the safe direction.
+The code part landed: `staging_ring_charge_from` is the one price rule for the
+weight-load ring and the seam's pager and dense-streaming rings; the predicate
+reads the budget the guard reads (`min(heapBudget, ceiling)`, via
+`heap_budget`); and `pager_ring_vram_over` computes the priced fixed point
+rather than doubling an unpriced one — the old BAR-crossing clamp was wrong once
+the price doubled. The fit and every placement carve use the same charge, and a
+test pins that relation at 1x and 2x.
 
-What would settle it: route every counted staging price through
-`staging_ring_price`, re-run `vram_limit_tests` and a paged-model load on
-`Vulkan1`, and read the budget the guard reads.
+The measurement is still owed: no paged MoE model is cached here, so nothing ran
+on `Vulkan1`. The MX550's default pager ring is
+`(budget / 8).clamp(256 MiB, 2 GiB)`, above its 246 MiB staging heap, so the
+charge is 0 there by default; the price moves for an explicit `paging.ring` at
+or below the cap, and on a Windows ReBAR card whose staging heap holds the
+default ring.
+
+Not pinned by a test: the UMA mask that keeps the ring at 1x on unified memory
+(`staging_ring_doubled`'s `!caps.unified_memory`) is an argument from two code
+paths, not a property a test asserts; a pure
+`doubled_from(unified, properties, reading, ceiling)` would pin it. The
+`max_slot`-widened ring is also not exercised at 2x.
+
+What would settle it: a paged-model load on `Vulkan1` with an explicit
+`paging.ring` at or below 246 MiB, the `vram_limit_tests` set on both GPUs, and
+the pure UMA-mask test above, recording that the fit's held bytes and the
+placement's carve agree at the doubled price.
 
 ### B-KV-GRANULARITY-COST — one KV buffer of placement granularity, unmeasured on large-buffer devices (2026-12-12)
 

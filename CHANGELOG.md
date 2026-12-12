@@ -141,6 +141,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The pager and dense-streaming upload rings are priced at what the guard
+  charges for them.** A ring that fits a device's staging heap is held at twice
+  its bytes where the driver's budget for that heap, as the guard reads it, is
+  below the heap's size — the rule the weight-load ring already follows — so a
+  streamed or paged load plans the room the guard will really lack. A device the
+  guard charges once is unaffected. On a device it charges twice, a streamed
+  load can now choose the wholly-spilled cache where it previously kept part of
+  it in VRAM.
 - **The KV placement holds one buffer of room past the spill reserve, and the
   upload ring is priced at what the guard charges for it.** A cache places whole
   buffers, so the room one more buffer needs now stays free past the reserve —

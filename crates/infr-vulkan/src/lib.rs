@@ -1922,16 +1922,19 @@ fn heap_ceiling(s: &VulkanShared, i: usize) -> Option<u64> {
     s.budget_ceiling.get()?.as_ref()?.ceilings().get(i).copied()
 }
 
+/// The budget one heap's reading gives the guard: `heapBudget` held at or below `ceiling` (see
+/// [`VulkanShared::budget_ceiling`]). What the free figure and every price derived from it read.
+fn heap_budget(budget: u64, ceiling: Option<u64>) -> u64 {
+    budget.min(ceiling.unwrap_or(u64::MAX))
+}
+
 /// The free bytes one heap's budget reading leaves: `budget` less `usage`, with the budget held at
-/// or below `ceiling` (see [`VulkanShared::budget_ceiling`]) and the result at or below the heap's
-/// `size`. The budget is a ceiling on what the process may hold, not free bytes; the clamp to the
-/// heap size keeps a driver that reports usage past the heap (RADV on an APU, once something has
-/// oversubscribed the synthetic split) from handing back a bogus figure.
+/// or below `ceiling` ([`heap_budget`]) and the result at or below the heap's `size`. The budget is
+/// a ceiling on what the process may hold, not free bytes; the clamp to the heap size keeps a
+/// driver that reports usage past the heap (RADV on an APU, once something has oversubscribed the
+/// synthetic split) from handing back a bogus figure.
 fn heap_free(budget: u64, usage: u64, size: u64, ceiling: Option<u64>) -> u64 {
-    budget
-        .min(ceiling.unwrap_or(u64::MAX))
-        .saturating_sub(usage)
-        .min(size)
+    heap_budget(budget, ceiling).saturating_sub(usage).min(size)
 }
 
 /// The per-heap ceilings to hold the budget readings at, or `None` when the driver's free figure
@@ -2587,8 +2590,8 @@ pub struct WeightLoadCost {
     /// The upload staging ring's bytes where the memory it is allocated in counts against the
     /// budget [`VulkanBackend::vram`] reports, else `0`. It is allocated at the first weight upload
     /// and freed when the weight-load scope (`Backend::weight_progress`) ends. Priced at what the
-    /// guard charges for it, which is twice the ring's bytes where its heap's reported budget is
-    /// below the heap's size (`staging_ring_price`).
+    /// guard charges for it ([`staging_ring_price_from`]), which is twice the ring's bytes where
+    /// the budget the guard reads for its heap is below the heap's size.
     pub staging: u64,
 }
 
@@ -2634,24 +2637,65 @@ fn staging_ring_vram_bytes_from(cap: u64, slots: u64, slot_bytes: u64) -> u64 {
     (cap / slot_bytes).min(slots).saturating_mul(slot_bytes)
 }
 
-/// The device memory the upload ring costs the room the guard reports, from the `counted` bytes
-/// its slots occupy on a counted heap and whether the driver reports that heap's `heapBudget`
-/// below the heap's own size.
+/// Whether the budget the guard reads ([`heap_budget`]) for the device-local staging heap is below
+/// that heap's own size, from the device's memory properties, one `VK_EXT_memory_budget` reading and
+/// the ceilings the guard holds its readings at (`ceiling` is [`heap_ceiling`]).
+///
+/// The heap is the one the first `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` memory type is in:
+/// the type `gpu-allocator` places a `CpuToGpu` staging allocation on, the same one
+/// [`staging_vram_cap_from`] sizes. `false` when the device has no such type or the reading has no
+/// heap for it (a device without the extension): there is no such heap, or no budget figure saying
+/// the driver lowers it.
+fn staging_heap_budget_below_size_from(
+    mp: &vk::PhysicalDeviceMemoryProperties,
+    reading: &[(u64, u64)],
+    ceiling: impl Fn(usize) -> Option<u64>,
+) -> bool {
+    let staging = vk::MemoryPropertyFlags::HOST_VISIBLE
+        | vk::MemoryPropertyFlags::HOST_COHERENT
+        | vk::MemoryPropertyFlags::DEVICE_LOCAL;
+    let Some(ty) = (0..mp.memory_type_count as usize)
+        .find(|&i| mp.memory_types[i].property_flags.contains(staging))
+    else {
+        return false;
+    };
+    let heap = mp.memory_types[ty].heap_index as usize;
+    reading
+        .get(heap)
+        .is_some_and(|&(budget, _)| heap_budget(budget, ceiling(heap)) < mp.memory_heaps[heap].size)
+}
+
+/// The device memory the upload staging a load copies through costs the room the guard reports:
+/// the price of its `counted` bytes, which is what [`WeightLoadCost::staging`] carries for the
+/// weight-load ring. The pager and dense-streaming rings are allocated on the same heap, so they
+/// are priced by the same function.
 ///
 /// The guard reads a heap's free figure as `min(heapBudget, ceiling) - heapUsage`, saturated at
-/// zero. Where the budget is the whole heap it falls by what is allocated in it, so the ring costs
+/// zero. Where the budget is the whole heap it falls by what is allocated in it, so a ring costs
 /// its own bytes. Where the driver reports the budget below the heap's size it also lowers the
 /// budget by what is allocated there, so the figure falls by twice the ring's bytes while
 /// `budget - usage` stays positive; twice the counted bytes is the upper bound on that fall, and
-/// the MX550's reading is recorded in `docs/backlog.md` (`B-MX550-VRAM-RESERVES`). The pager and
-/// dense-streaming rings land on the same heap and are not routed through this price yet
-/// (`B-PAGER-RING-HEAP-CHARGE`).
-fn staging_ring_price(counted: u64, budget_below_size: bool) -> u64 {
+/// the MX550's reading is recorded in `docs/backlog.md` (`B-MX550-VRAM-RESERVES`).
+///
+/// Where the ceiling binds (`memory.wddm_budget_pct` of a device-local heap on Windows WDDM) the
+/// budget the guard reads is below the heap's size whatever the driver does with the ring, so the
+/// price doubles there too. That is an over-reservation of about one ring's bytes (a little more
+/// where the ring is a fraction of the grant), and it is the direction a fit can afford:
+/// over-pricing refuses a load the device might have taken, where under-pricing plans into room
+/// the guard does not have and strands the load mid-way.
+pub fn staging_ring_price_from(counted: u64, budget_below_size: bool) -> u64 {
     if budget_below_size {
         counted.saturating_mul(2)
     } else {
         counted
     }
+}
+
+/// Counted VRAM bytes of a `bytes`-sized upload staging ring at `cap` (`staging_vram_bytes_from`)
+/// at the price the guard charges for it ([`staging_ring_price_from`]): the seam's pager and
+/// dense-streaming rings and the weight-load ring all read this one rule.
+pub fn staging_ring_charge_from(cap: u64, bytes: u64, budget_below_size: bool) -> u64 {
+    staging_ring_price_from(staging_vram_bytes_from(cap, bytes), budget_below_size)
 }
 
 /// One [`BdaWeightArena`] block: the shared keepalive handle plus its live bump cursor. Split apart
@@ -6365,6 +6409,28 @@ impl VulkanBackend {
         staging_vram_bytes_from(self.staging_vram_cap(), bytes)
     }
 
+    /// Device memory `counted` bytes of counted upload staging cost against
+    /// [`alloc_room`](Self::alloc_room): [`staging_ring_price_from`] at this device's price
+    /// ([`staging_ring_doubled`](Self::staging_ring_doubled)). The price of the weight-load ring.
+    fn staging_ring_price(&self, counted: u64) -> u64 {
+        staging_ring_price_from(counted, self.staging_ring_doubled())
+    }
+
+    /// Whether the guard charges twice for each byte counted on this device's device-local
+    /// host-visible staging heap ([`staging_ring_price_from`]): the driver reports that heap's
+    /// budget, as the guard reads it, below the heap's size, so placing the ring there lowers the
+    /// budget by its bytes on top of the usage they add. `false` on unified memory, where the ring
+    /// is not a heap of its own and the free figure is charged once.
+    ///
+    /// A caller that prices a ring it sizes itself reads this: the seam's pager and
+    /// dense-streaming holdback is a fixed point of the price (`pager_ring_vram_over` in
+    /// `infr-llama`), so it applies the price itself rather than pricing one counted figure.
+    pub fn staging_ring_doubled(&self) -> bool {
+        // On unified memory the staging allocation is not on a heap of its own: the free figure is
+        // charged once, by the usage it adds.
+        !self.shared.caps.unified_memory && self.staging_heap_budget_below_size()
+    }
+
     /// What a resident weight load takes from [`alloc_room`](Self::alloc_room) besides the
     /// tensors' own bytes, as this backend can say before the load: how the resident-BDA arena
     /// places them (see [`WeightLoadCost`]) and the upload staging ring live while they are copied.
@@ -6372,42 +6438,21 @@ impl VulkanBackend {
         WeightLoadCost {
             align: BDA_WEIGHT_ALIGN,
             block_min: BDA_BLOCK_MIN.min(self.shared.max_mem_alloc_size),
-            staging: staging_ring_price(
-                staging_ring_vram_bytes_from(
-                    self.staging_vram_cap(),
-                    RING_SLOTS as u64,
-                    RING_SLOT_BYTES as u64,
-                ),
-                // The ring is placed on the one device-local host-visible type on a discrete card
-                // ([`staging_vram_cap`]); on unified memory it is not a heap of its own and the
-                // free figure is charged once.
-                !self.shared.caps.unified_memory && self.staging_heap_budget_below_size(),
-            ),
+            staging: self.staging_ring_price(staging_ring_vram_bytes_from(
+                self.staging_vram_cap(),
+                RING_SLOTS as u64,
+                RING_SLOT_BYTES as u64,
+            )),
         }
     }
 
-    /// Whether the driver reports the device-local staging heap's `heapBudget` below that heap's
-    /// own size, which is where it lowers the budget by what is allocated there and the free
-    /// figure the guard reads falls by twice what is placed in it ([`staging_ring_price`]).
+    /// Whether the driver reports the staging heap's budget, as the guard reads it, below that
+    /// heap's own size, which is where it lowers the budget by what is allocated there and the free
+    /// figure the guard reads falls by twice what is placed in it
+    /// ([`staging_ring_price_from`]).
     fn staging_heap_budget_below_size(&self) -> bool {
-        let mp = unsafe {
-            self.shared
-                .instance
-                .get_physical_device_memory_properties(self.shared.physical_device)
-        };
-        let staging = vk::MemoryPropertyFlags::HOST_VISIBLE
-            | vk::MemoryPropertyFlags::HOST_COHERENT
-            | vk::MemoryPropertyFlags::DEVICE_LOCAL;
-        let Some(ty) = (0..mp.memory_type_count as usize)
-            .find(|&i| mp.memory_types[i].property_flags.contains(staging))
-        else {
-            return false;
-        };
-        let heap = mp.memory_types[ty].heap_index as usize;
-        memory_reading(&self.shared)
-            .1
-            .get(heap)
-            .is_some_and(|&(budget, _)| budget < mp.memory_heaps[heap].size)
+        let (mp, reading) = memory_reading(&self.shared);
+        staging_heap_budget_below_size_from(&mp, &reading, |heap| heap_ceiling(&self.shared, heap))
     }
 
     /// Live `VkDeviceMemory` objects this backend holds, exactly: every gpu-allocator block
@@ -11558,24 +11603,84 @@ mod tests {
             staging_ring_vram_bytes_from(256 << 20, RING_SLOTS as u64, RING_SLOT_BYTES as u64);
         assert_eq!(counted, 4 * 32 * (1 << 20));
         assert_eq!(
-            staging_ring_price(counted, false),
+            staging_ring_price_from(counted, false),
             counted,
             "a budget at the heap's size charges the ring its bytes"
         );
         assert_eq!(
-            staging_ring_price(counted, true),
+            staging_ring_price_from(counted, true),
             2 * counted,
             "a budget below the heap's size, lowered by what is allocated, charges twice"
         );
         assert_eq!(
-            staging_ring_price(0, true),
+            staging_ring_price_from(0, true),
             0,
             "no counted ring costs nothing"
         );
         assert_eq!(
-            staging_ring_price(u64::MAX, true),
+            staging_ring_price_from(u64::MAX, true),
             u64::MAX,
             "saturates, never wraps"
+        );
+    }
+
+    /// The price follows the budget the guard reads — `min(heapBudget, ceiling)` — and not the
+    /// driver's raw `heapBudget`: a heap whose reported budget is its whole size still prices a
+    /// ring at twice its bytes where the ceiling binds below the size (the Windows WDDM cap), and
+    /// at its bytes once where nothing is clamped. Each arm is a synthetic (memory properties,
+    /// reading) pair.
+    #[test]
+    fn the_staging_ring_price_follows_the_budget_the_guard_reads() {
+        const MIB: u64 = 1 << 20;
+        use vk::MemoryPropertyFlags as F;
+        let bar = F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT;
+        let heap = 246 * MIB;
+        let mut mp = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: 2,
+            memory_heap_count: 2,
+            ..Default::default()
+        };
+        mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        mp.memory_heaps[0].size = heap;
+        mp.memory_heaps[1].size = 16 << 30;
+        mp.memory_types[0] = vk::MemoryType {
+            property_flags: bar,
+            heap_index: 0,
+        };
+        mp.memory_types[1] = vk::MemoryType {
+            property_flags: F::HOST_VISIBLE | F::HOST_COHERENT,
+            heap_index: 1,
+        };
+        let counted = 128 * MIB;
+        let price = |reading: &[(u64, u64)], ceiling: Option<u64>| {
+            staging_ring_price_from(
+                counted,
+                staging_heap_budget_below_size_from(&mp, reading, |_| ceiling),
+            )
+        };
+        // The budget is the whole heap and the guard holds no ceiling: the ring costs its bytes.
+        assert_eq!(price(&[(heap, 0)], None), counted);
+        // The budget is below the heap's size: the driver lowers it by what is allocated there.
+        assert_eq!(price(&[(heap - 64 * MIB, 0)], None), 2 * counted);
+        // The ceiling binds below the heap's size (the WDDM cap): the budget the guard reads is
+        // the ceiling, so the ring is priced at twice its bytes — the conservative direction.
+        let wddm = heap * 85 / 100;
+        assert_eq!(heap_budget(heap, Some(wddm)), wddm);
+        assert_eq!(
+            heap_free(heap, 0, heap, Some(wddm)),
+            wddm,
+            "the ceiling, not the heap, is the guard's budget here"
+        );
+        assert_eq!(price(&[(heap, 0)], Some(wddm)), 2 * counted);
+        // A reading with no figure for the heap (a device without VK_EXT_memory_budget) says
+        // nothing about the budget, and a budget above the heap's size is not below it.
+        assert_eq!(price(&[], None), counted);
+        assert_eq!(price(&[(heap + MIB, 0)], None), counted);
+        // No DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT type: no counted staging heap at all.
+        mp.memory_types[0].property_flags = F::DEVICE_LOCAL;
+        assert!(
+            !staging_heap_budget_below_size_from(&mp, &[(MIB, 0)], |_| None),
+            "a device with no counted staging heap has no budget to read"
         );
     }
 

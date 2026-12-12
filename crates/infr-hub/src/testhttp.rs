@@ -26,22 +26,35 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a request occupies a body slot before its bytes are written.
 const BODY_DELAY: Duration = Duration::from_millis(25);
 
-/// The longest any body stays parked at a gate: past it, [`park`] lifts that file's hold on its
-/// own, so a test that dies before opening its gates cannot leave a download (and the scope
-/// joining it) waiting. Tests also use it to bound their own waits, so one whose client never does
-/// what it is waiting for FAILS instead of hanging the suite. It is sized for a badly starved
-/// runner, not for how long a healthy wait takes.
+/// How long a test waits for something to happen while nothing is moving. A parked body lifts its
+/// file's hold on its own once the hub is asked for no body, of any file, for this long, so a test
+/// that dies before opening its gates cannot leave a download (and the scope joining it) waiting;
+/// tests also use it to bound their own waits on a download's progress (see `wait_linked` in
+/// `pull`), so one whose client stops doing what it is waiting for FAILS instead of hanging the
+/// suite. It bounds standing still, never total time: a download that keeps asking for bodies is
+/// slow, not stuck. It is sized for a badly starved runner, not for how long a healthy wait takes.
 ///
-/// It must stay under the download client's read timeout (`reqwest`'s blocking default, 30 s): a
-/// body parked past that is abandoned and retried on a new connection, and the abandoned one,
-/// still parked, would be counted alongside its own retry. Because [`park`] enforces it per body,
-/// that holds however many waits a test strings together while a body stays parked.
+/// The lift is checked once per [`HEARTBEAT`], so it comes between this and this plus one
+/// `HEARTBEAT` after the last body was asked.
+///
+/// A parked body is kept alive for the download client's read timeout by [`HEARTBEAT`], so how
+/// long a gate stays shut does not depend on that timeout, for as long as the body has bytes to
+/// spare for it (see [`park`]).
 pub(crate) const GATE_DEADLINE: Duration = Duration::from_secs(20);
+
+/// How often a parked body sends the client a byte of its payload. A client that waits on a silent
+/// connection gives up after its read timeout (`reqwest`'s blocking default is 30 s, applied to the
+/// wait for headers and to each read), so a body parked past that would be abandoned and retried;
+/// a byte at this interval keeps every read returning. It stays far under that default so a read
+/// that is late on a starved runner still gets its byte in time. A body has only so many
+/// bytes to give: the last one is never sent early, so a body of `n` bytes is kept alive for
+/// `(n - 1) x HEARTBEAT`, and one of a single byte not at all.
+const HEARTBEAT: Duration = Duration::from_secs(5);
 
 /// The `ETag` a freshly registered file is served with, and the `If-Range` value a resume must
 /// present to be honoured. [`TestHub::reupload`] moves a file to a new one, which is what a
@@ -125,6 +138,29 @@ struct State {
     /// every change to them.
     holds: Mutex<HashMap<String, Hold>>,
     gate: Condvar,
+    /// Files whose bodies are slowed, one at a time. See [`TestHub::slow_down`].
+    slowed: Mutex<HashMap<String, Arc<Slowdown>>>,
+}
+
+/// One slowed file: every body of it waits `delay` while holding `turn`, so the file's bodies go
+/// out one after another whatever its fan-out.
+struct Slowdown {
+    delay: Duration,
+    turn: Mutex<()>,
+}
+
+impl State {
+    /// GET bodies asked of `names` (every file when `None`), counted when the request arrives.
+    fn bodies_asked(&self, names: Option<&[&str]>) -> usize {
+        let served = self.served.lock().unwrap();
+        match names {
+            Some(names) => names
+                .iter()
+                .map(|n| served.get(*n).map_or(0, Vec::len))
+                .sum(),
+            None => served.values().map(Vec::len).sum(),
+        }
+    }
 }
 
 /// One held file's gate.
@@ -422,8 +458,8 @@ impl TestHub {
     }
 
     /// Hold every body of `name` in the counted window (after its [`BODY_DELAY`]) until
-    /// [`release`](Self::release) or [`open`](Self::open). A body parked for [`GATE_DEADLINE`]
-    /// lifts the hold itself.
+    /// [`release`](Self::release) or [`open`](Self::open). A body parked while no body is asked
+    /// of the hub, for any file, for [`GATE_DEADLINE`] lifts the hold itself.
     pub(crate) fn hold(&self, name: &str) {
         self.state
             .holds
@@ -528,6 +564,28 @@ impl TestHub {
             .collect()
     }
 
+    /// How many GET bodies have been asked of the files `names` so far: it only grows, and a
+    /// download that is advancing keeps raising it. This is the one meaning of "progress" here: a
+    /// wait that must tell a slow download from a stuck one bounds how long this stays put rather
+    /// than how long the wait takes, and so does [`park`], over every file.
+    pub(crate) fn bodies_asked(&self, names: &[&str]) -> usize {
+        self.state.bodies_asked(Some(names))
+    }
+
+    /// Make every body of `name` take `delay` more, one body at a time, from now on: the file
+    /// downloads slowly but steadily, as on a starved runner, and its total time is the number of
+    /// bodies times `delay` however many connections it has. The extra time is spent after the
+    /// body leaves the counted window, so peaks and gates are unaffected.
+    pub(crate) fn slow_down(&self, name: &str, delay: Duration) {
+        self.state.slowed.lock().unwrap().insert(
+            name.to_string(),
+            Arc::new(Slowdown {
+                delay,
+                turn: Mutex::new(()),
+            }),
+        );
+    }
+
     /// Every GET body served for `name`, in order.
     pub(crate) fn served_bodies(&self, name: &str) -> Vec<Served> {
         self.state
@@ -586,8 +644,17 @@ fn take_one(counter: &AtomicUsize) -> bool {
 }
 
 /// If `file` is held, wait at its gate until the generation this body parked in is released, the
-/// hold is lifted, or [`GATE_DEADLINE`] passes — which lifts the hold.
-fn park(state: &State, file: &str) {
+/// hold is lifted, or the hub is asked for no body of ANY file for [`GATE_DEADLINE`] — which lifts
+/// the hold. A body asked elsewhere meanwhile is a download advancing, so the test is not
+/// abandoned, only slow. The check runs once per [`HEARTBEAT`], so the hold lifts between
+/// [`GATE_DEADLINE`] and `GATE_DEADLINE + HEARTBEAT` after the last arrival.
+///
+/// Every [`HEARTBEAT`] of waiting calls `beat`, which sends the client a byte of the parked body, so
+/// a client that times out a silent read does not. It has bytes for that only while the body has
+/// them: `beat` stops one byte short of the end, so a body of `n` bytes is kept alive for
+/// `(n - 1) x HEARTBEAT`, and a body of one byte not at all. `beat` runs with the gate lock
+/// released, so a slow socket write cannot stall another file's gate.
+fn park(state: &State, file: &str, beat: &mut dyn FnMut()) {
     let mut holds = state.holds.lock().unwrap();
     let Some(hold) = holds.get_mut(file) else {
         return;
@@ -595,13 +662,32 @@ fn park(state: &State, file: &str) {
     hold.parked += 1;
     let generation = hold.generation;
     state.gate.notify_all();
-    let (mut holds, waited) = state
-        .gate
-        .wait_timeout_while(holds, GATE_DEADLINE, |h| {
-            h.get(file).is_some_and(|h| h.generation == generation)
-        })
-        .unwrap();
-    if waited.timed_out() {
+    let mut asked = state.bodies_asked(None);
+    let mut quiet_since = Instant::now();
+    let abandoned = loop {
+        let (held, waited) = state
+            .gate
+            .wait_timeout_while(holds, HEARTBEAT, |h| {
+                h.get(file).is_some_and(|h| h.generation == generation)
+            })
+            .unwrap();
+        holds = held;
+        if !waited.timed_out() {
+            break false;
+        }
+        let now = state.bodies_asked(None);
+        if now != asked {
+            asked = now;
+            quiet_since = Instant::now();
+        } else if quiet_since.elapsed() >= GATE_DEADLINE {
+            break true;
+        }
+        drop(holds);
+        beat();
+        // A release that came meanwhile ends the next wait at once: its condition is already false.
+        holds = state.holds.lock().unwrap();
+    };
+    if abandoned {
         // Nobody came back for it: the test has abandoned this gate, so lift the whole hold rather
         // than park the file's next body for another full deadline.
         holds.remove(file);
@@ -859,10 +945,29 @@ fn serve(state: &State, stream: TcpStream) {
     let now = state.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
     state.peak.fetch_max(now, Ordering::SeqCst);
     std::thread::sleep(BODY_DELAY);
-    park(state, &file);
+    // A byte of the payload at a time, never the last one: the chunk stays incomplete until the gate
+    // opens, but the client's read keeps returning.
+    let mut sent = 0;
+    park(state, &file, &mut || {
+        if sent + 1 < slice.len() && out.write_all(&slice[sent..=sent]).is_ok() {
+            let _ = out.flush();
+            sent += 1;
+        }
+    });
     state.in_flight.fetch_sub(1, Ordering::SeqCst);
-    state.per_file.lock().unwrap().entry(file).or_default().0 -= 1;
-    let _ = out.write_all(slice);
+    state
+        .per_file
+        .lock()
+        .unwrap()
+        .entry(file.clone())
+        .or_default()
+        .0 -= 1;
+    let slowed = state.slowed.lock().unwrap().get(&file).cloned();
+    if let Some(slowed) = slowed {
+        let _turn = slowed.turn.lock().unwrap();
+        std::thread::sleep(slowed.delay);
+    }
+    let _ = out.write_all(&slice[sent..]);
     let _ = out.flush();
     // `shutdown` (unlike a hard close) still delivers what is already in the send buffer, then
     // sends FIN — which is the `Connection: close` the header promised.

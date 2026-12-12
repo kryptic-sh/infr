@@ -2492,6 +2492,7 @@ mod tests {
             (three, pull.join().unwrap())
         });
         pulled.unwrap();
+        assert_no_cell_asked_twice(&hub, &files);
         assert!(three, "three bodies never parked together");
 
         let peak = hub.peak_concurrent_bodies();
@@ -2548,44 +2549,99 @@ mod tests {
         );
     }
 
+    /// Fail if any cell of `files` was asked of the hub twice, a cell being named by where its range
+    /// starts. A retry (a body the client gave up on, say) leaves the old body counted beside the
+    /// new one, so a test of fan-out or hand-over must not pass over it: it would pass on stale
+    /// bodies, or blame the bound.
+    fn assert_no_cell_asked_twice(hub: &TestHub, files: &[String]) {
+        for f in files {
+            let mut seen = std::collections::HashSet::new();
+            for served in hub.served_bodies(f) {
+                assert!(
+                    seen.insert(served.range.map(|(start, _)| start)),
+                    "{f}: the cell at {:?} was asked twice",
+                    served.range
+                );
+            }
+        }
+    }
+
     /// Release the parked bodies of the held `files` until `want` of them are parked at once, and
-    /// say whether that happened within [`GATE_DEADLINE`](crate::testhttp::GATE_DEADLINE).
+    /// say whether that happened. It gives up when the files' downloads stand still for
+    /// [`GATE_DEADLINE`](crate::testhttp::GATE_DEADLINE): a download that keeps asking for bodies
+    /// is advancing, however slowly the runner carries it.
     ///
     /// A download grows only at a chunk boundary, and a parked worker is not at one: each release
     /// lets the workers reach their next boundary with whatever permits have come free since, and
     /// park again. One round is not always enough — a file worker drops its permit only after its
     /// file is linked and logged, so released workers can reach their boundary first — hence the
-    /// rounds, each spending one cell per released worker.
+    /// rounds, each spending one cell per released worker. A file has finitely many cells, so the
+    /// rounds end even while every one of them progresses; the price is that a hand-over which
+    /// never happens fails only once the cells run out, after about `REGRANT_AFTER` per round for
+    /// as many rounds as the file has cells divided by the workers each round releases, not at a
+    /// fixed time.
     fn regrant(hub: &TestHub, files: &[&str], want: usize) -> bool {
         use crate::testhttp::GATE_DEADLINE;
         /// How long to wait for `want`, once the released workers are back, before releasing
         /// them again.
         const REGRANT_AFTER: Duration = Duration::from_secs(2);
-        let deadline = Instant::now() + GATE_DEADLINE;
+        let mut progress = Progress::new(hub, files);
         loop {
             let released: usize = files.iter().map(|f| hub.release(f)).sum::<usize>().max(1);
             // Every released worker back first: releasing again while one of them is still between
-            // chunks would split it from the rest, and they might never line up.
-            let left = deadline.saturating_duration_since(Instant::now());
-            if !hub.wait_parked_total(files, released, left) {
+            // chunks would split it from the rest, and they might never line up. A worker that
+            // returns has finished a chunk, which is the progress this waits on.
+            if !hub.wait_parked_total(files, released, GATE_DEADLINE) {
                 return false;
             }
             if hub.wait_parked_total(files, want, REGRANT_AFTER) {
                 return true;
             }
-            if Instant::now() >= deadline {
+            if progress.stalled(hub, GATE_DEADLINE) {
                 return false;
             }
         }
     }
 
-    /// Wait for `file` to be linked into `cache`'s snapshot, and say whether it was within `limit`
-    /// of now. A limit, not a deadline: each wait is meant to get the whole bound, so a test that
-    /// strings several together cannot have a later one inherit what an earlier one left.
-    fn wait_linked(cache: &TempRepo, file: &str, limit: Duration) -> bool {
-        let deadline = Instant::now() + limit;
+    /// How long the bodies asked of some files have stood still, for a wait that fails on no
+    /// progress instead of on the wall clock.
+    struct Progress {
+        files: Vec<String>,
+        asked: usize,
+        since: Instant,
+    }
+
+    impl Progress {
+        fn new(hub: &TestHub, files: &[&str]) -> Self {
+            Progress {
+                files: files.iter().map(|f| f.to_string()).collect(),
+                asked: hub.bodies_asked(files),
+                since: Instant::now(),
+            }
+        }
+
+        /// Whether no body was asked of the files for `limit`, counted from the last one.
+        fn stalled(&mut self, hub: &TestHub, limit: Duration) -> bool {
+            let files: Vec<&str> = self.files.iter().map(String::as_str).collect();
+            let asked = hub.bodies_asked(&files);
+            if asked != self.asked {
+                self.asked = asked;
+                self.since = Instant::now();
+            }
+            self.since.elapsed() >= limit
+        }
+    }
+
+    /// Wait for `file` to be linked into `cache`'s snapshot, and say whether it was, failing once
+    /// `file`'s download has asked the hub for nothing for `stall`. Not a bound on the wall clock:
+    /// a file of many chunks, each fsynced, can take longer than any fixed time on a starved
+    /// runner, and what the callers claim is that it was never stuck. Each wait gets its own
+    /// `stall`, so a test that strings several together cannot have a later one inherit what an
+    /// earlier one left.
+    fn wait_linked(hub: &TestHub, cache: &TempRepo, file: &str, stall: Duration) -> bool {
         let link = cache.snapshot().join(file);
-        while !link.exists() && Instant::now() < deadline {
+        let mut progress = Progress::new(hub, &[file]);
+        while !link.exists() && !progress.stalled(hub, stall) {
             std::thread::sleep(Duration::from_millis(1));
         }
         link.exists()
@@ -2627,7 +2683,7 @@ mod tests {
             let started = hub.wait_parked(&large, 2, GATE_DEADLINE);
             hub.open(&small);
             // Linked is the last thing the small file's worker does before giving its permit back.
-            let linked = wait_linked(&cache, &small, GATE_DEADLINE);
+            let linked = wait_linked(&hub, &cache, &small, GATE_DEADLINE);
             // Every large-file chunk is still parked, so no worker of it has reached a boundary
             // yet and this is still the fan-out it STARTED with — read as late as possible, to
             // give a third starting worker every chance to have arrived.
@@ -2639,6 +2695,7 @@ mod tests {
             (started, linked, start_peak, grew, pull.join().unwrap())
         });
         pulled.unwrap();
+        assert_no_cell_asked_twice(&hub, &files);
         assert!(started, "the large file never had two chunks in flight");
         assert!(linked, "the small file was never linked");
         assert_eq!(
@@ -2743,7 +2800,9 @@ mod tests {
             // The other two go, and their workers find the queue empty.
             hub.open(smalls[1]);
             hub.open(smalls[2]);
-            let linked = smalls.iter().all(|f| wait_linked(&cache, f, GATE_DEADLINE));
+            let linked = smalls
+                .iter()
+                .all(|f| wait_linked(&hub, &cache, f, GATE_DEADLINE));
             let grew = regrant(&hub, &[&last], 3);
             hub.open(&last);
             (
@@ -2756,6 +2815,7 @@ mod tests {
             )
         });
         pulled.unwrap();
+        assert_no_cell_asked_twice(&hub, &files);
         assert!(busy, "the small files never all had a connection");
         assert!(started, "the last file never started");
         assert_eq!(
@@ -2782,12 +2842,42 @@ mod tests {
     /// multiset of fan-outs, and the hand-over as connections held between the survivors.
     #[test]
     fn files_starting_together_share_the_spare_connections() {
+        share_the_spare_connections(None);
+    }
+
+    /// The same claims when the first file is slow but steady: its chunks take, between them, longer
+    /// than [`GATE_DEADLINE`](crate::testhttp::GATE_DEADLINE) to land, as on a starved runner, and
+    /// it must still count as going. A wait bounded by the wall clock fails here; one bounded by
+    /// the download standing still does not.
+    #[test]
+    fn a_slow_first_file_still_hands_over_its_connections() {
+        use crate::testhttp::GATE_DEADLINE;
+        // One body at a time, so the file takes `bodies x SLOW_BODY` whatever its fan-out.
+        const SLOW_BODY: Duration = Duration::from_millis(400);
+        // How far past the deadline the whole file must run, so scheduling noise cannot bring it
+        // back under the wall-clock bound the old wait had.
+        const OVER_DEADLINE: Duration = Duration::from_secs(3);
+        // A body takes at most this fraction of the deadline: the file is slow because it has many
+        // bodies, not because any one of them is stuck.
+        const SLOW_BODY_SHARE: u32 = 10;
+        let bodies = (bigger() as u64 / parts::chunk_bytes()) as u32;
+        assert!(SLOW_BODY * bodies > GATE_DEADLINE + OVER_DEADLINE);
+        assert!(SLOW_BODY * SLOW_BODY_SHARE < GATE_DEADLINE);
+        share_the_spare_connections(Some(SLOW_BODY));
+    }
+
+    /// The body of [`files_starting_together_share_the_spare_connections`], with `slow_first` the
+    /// extra time each body of the first file takes, if any.
+    fn share_the_spare_connections(slow_first: Option<Duration>) {
         use crate::testhttp::GATE_DEADLINE;
 
         let hub = TestHub::start();
         let files = hub.add_shards("m-share", 3, bigger());
         let names: Vec<&str> = files.iter().map(String::as_str).collect();
         let cache = TempRepo::new();
+        if let Some(delay) = slow_first {
+            hub.slow_down(names[0], delay);
+        }
         for f in &names {
             hub.hold(f);
         }
@@ -2802,10 +2892,10 @@ mod tests {
                 // The first file goes; the other two take its connections at their boundaries. Its
                 // link is the last thing its worker does before giving them back.
                 hub.open(names[0]);
-                let first_done = wait_linked(&cache, names[0], GATE_DEADLINE);
+                let first_done = wait_linked(&hub, &cache, names[0], GATE_DEADLINE);
                 let two_left = first_done && regrant(&hub, &names[1..], 8);
                 hub.open(names[1]);
-                let second_done = wait_linked(&cache, names[1], GATE_DEADLINE);
+                let second_done = wait_linked(&hub, &cache, names[1], GATE_DEADLINE);
                 let one_left = second_done && regrant(&hub, &names[2..], 8);
                 hub.open(names[2]);
                 (
@@ -2819,6 +2909,7 @@ mod tests {
                 )
             });
         pulled.unwrap();
+        assert_no_cell_asked_twice(&hub, &files);
         assert!(started, "the three files never had eight chunks in flight");
         fan_outs.sort_unstable();
         assert_eq!(fan_outs, [2, 3, 3], "the spare five were not shared");

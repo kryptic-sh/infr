@@ -26,18 +26,18 @@ tree has moved (AGENTS.md, "Performance claims").
 
 ## Devices
 
-| device                      | driver             | file                                                                                   | latest sweep |
-| --------------------------- | ------------------ | -------------------------------------------------------------------------------------- | ------------ |
-| RX 7900 XTX (RDNA3, 24 GB)  | Mesa RADV 26.3.1   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)                               | 2026-12-02   |
-| RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md)                           | 2026-12-05   |
-| RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)                                 | no sweep     |
-| RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | no sweep     |
-| Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | no sweep     |
-| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05   |
-| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | no sweep     |
-| Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep     |
-| Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2026-12-05   |
-| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.73.04   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-05   |
+| device                      | driver             | file                                                                                   | latest sweep                   |
+| --------------------------- | ------------------ | -------------------------------------------------------------------------------------- | ------------------------------ |
+| RX 7900 XTX (RDNA3, 24 GB)  | Mesa RADV 26.3.1   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)                               | 2026-12-12                     |
+| RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md)                           | 2026-12-05                     |
+| RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)                                 | no sweep                       |
+| RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | no sweep                       |
+| Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | 2026-12-12 (0.6B shallow only) |
+| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05                     |
+| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | no sweep                       |
+| Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                       |
+| Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2026-12-05                     |
+| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.73.04   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-05                     |
 
 **Deep cells taken 2026-12-03 for all four models** (16384 and 32768). They
 exposed `B-SHORT-TURN-DEPTH` — a 2–16-row turn at 32k depth at 0.27–0.58× of
@@ -48,10 +48,21 @@ ceiling raised to the kernel's stage bound): pp2/pp4/pp8 at 32k went 179/184/186
 → 270/328/317 t/s on Qwen3-0.6B and 164/178/179 → 253/301/290 on 1.7B, with the
 iGPU unchanged. Rows ≥ 16 take the rows-batched tier and stay at 0.37–0.59×.
 
-RX 7900 XTX / RADV, headline from its latest sweep (2026-12-02, llama.cpp
-`89a6a470`): dense models ahead on prefill (`pp512` +7% to +48%) and short-turn
-(`pp4@d4096` +29% to +42%), decode roughly level (`tg128` -8% to +3%), and the
-Qwen3-30B-A3B MoE behind on every ar-shaped metric (-11% to -6%).
+RX 7900 XTX / RADV, headline from its latest sweep (2026-12-12, infr release
+`c3367895`, llama.cpp `89a6a470`, Mesa 26.3.1-arch1.3, `-r 3`): dense models
+ahead on prefill (`pp512` +5% to +58%) and short-turn (`pp4@d4096` +28% to
++29%), decode roughly level (`tg128` -9% to +2%), and the Qwen3-30B-A3B MoE
+behind on nearly every shape (-40% to -6%; `pp4@d4096` +3% and `pp16@d0` +11%
+are the exceptions). The weakest family is the short suffix at 32k depth
+(`pp8@32k` -44% to -35% on the dense models, -40% on the MoE). The `Qwen3-0.6B`
+depth rows were taken at a 1-minute load of 9.95 and are to be re-measured; the
+page has the raw `t/s`, the load of every run and the commands.
+
+Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU, 64 GB DDR5-6000 MT/s) / Mesa RADV
+26.3.1, headline from its 2026-12-12 run (same builds as above, `-r 3`): only
+the `Qwen3-0.6B` shallow cells exist: `pp512` 555 vs 640 t/s (-13%), `tg128` 69
+vs 67 (+3%), `tg64@d4096` 38 vs 41 (-7%) and `pp4@d4096` 24 vs 91 (-74%), the
+large gap. The other three models and every depth cell were not measured.
 
 RX 7900 XTX / AMD Windows driver 2.0.353, headline from its 2026-12-05 sweeps
 (`4c3febe3` 4-model depth sweep and `e22018c0` 10-quant `Qwen3-1.7B` sweep,

@@ -180,12 +180,11 @@ cost is the XTX machine's (`B-KV-GRANULARITY-COST`).
 **Still open from handoff:**
 
 - **Backlog pruning.** The owner wants it pruned by section, then discussed.
-- **RADV device pages & fresh sweep (`B-TUNABLE-KERNEL-SHAPES`).** Still owed
-  after the 2026-12-10 work: record the `b6092a70` EXL3 `exl3_mmv.fuse_had` RX
-  7900 XTX & Raphael iGPU A/B numbers on `docs/perf/devices/rx7900xtx-radv.md`
-  and `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`, and run a fresh
-  `infr compare` sweep vs `llama-bench` on both RADV GPUs (updating those pages
-  and `docs/perf/results.md`).
+- **RADV sweep leftovers (`B-TUNABLE-KERNEL-SHAPES`).** The 2026-12-12 sweep and
+  the `exl3_mmv.fuse_had` rows are on both RADV device pages and in
+  `docs/perf/results.md`. Still owed, listed in that entry: the Raphael iGPU
+  runs beyond the 0.6B shallow cells, and the XTX 0.6B deep rerun at load
+  below 1.
 
 ### Owner decisions pending
 
@@ -222,6 +221,278 @@ or overrule.
   unauthenticated API allows 60 requests an hour, which `gh run watch` exceeds.
   So the linux-9060xt and windows-9060xt sessions send the orchestrator the sha
   they pushed, and the orchestrator watches its CI run.
+
+### B-MAC-PARITY — the Metal backend's gaps against Vulkan, as one index (2026-12-12)
+
+**Kind:** index of Mac work · **Blocked on:** a Mac on the project. Nobody runs
+one today (the `test-macos` comment in `.github/workflows/ci.yml`, and
+`docs/setup.md`), so every item here that needs hardware evidence waits for one.
+CI's `macos-15` runner does have a Metal device and runs `infr-metal`'s tests on
+it, so correctness items that a test can check (parity, kernel names) do not
+wait for a Mac; timings and whole-model runs there are not trustworthy enough to
+replace one.
+
+This is the map of what the Metal backend (`crates/infr-metal`) lacks compared
+with Vulkan, collected on 2026-12-12 from a read of the code and the docs. Each
+gap has its own entry: the new ones below, and the older entries named here.
+When an entry ships, delete it and its line here.
+
+**Owner priority (2026-12-12):** accuracy and performance first, features after.
+In that order:
+
+- **Accuracy, verification:** `B-METAL-TOLERANCE-GATE`, `B-METAL-ROPE-BUILTINS`,
+  `B-METAL-PRECISION`, `B-METAL-CMDBUF-ERROR-UNCHECKED`, `B-MASKED-V-NAN` (its
+  Metal part), `B-METAL-WHOLE-MODEL-CI`, `B125`, `B150`,
+  `B-METAL-SHADER-REVIEW`, `B100`.
+- **Performance:** `B-METAL-PERF-SWEEP` (first, since every other perf item
+  needs its numbers), `B-METAL-INT8-PATH`, `B-METAL-PREFILL-TILE-FLOOR`,
+  `B-METAL-KV-QUANT-NATIVE`, `B-METAL-SHADER-FRONTEND-CACHE`,
+  `B-METAL-TENSOR-OPS`, `B-PROF-METAL-TAPE`, `B-BONSAI-GPU-OPT` (its Metal
+  part).
+- **Features, after the above:** `B-METAL-MOE-COVERAGE`, `B50`,
+  `B-METAL-DSV4-COMPRESSED-ATTN`, `B35` (Metal paging, phase 4),
+  `B-METAL-SWA-RING`, `B-METAL-HEAD-DIM-256`, `B-METAL-ARGMAX-ROWS`, EXL3 on
+  Metal (plan 31 S7e), the Metal dispatch driver (plan 35 S7),
+  `B-MACOS-DEFAULT-BACKEND`, `B68`.
+- **CI and housekeeping:** `B-METAL-F16-PROBE-FLAKE` (it failed the v0.7.0 tag
+  run once; the rerun passed; merged with the former
+  `B-METAL-F16-PROBE-WORKING-SET`, the same defect filed twice),
+  `B-METAL-DEQUANT-CACHE-MESSAGE`, `B37`, `B143`, `B196`, `B103` (its macOS
+  x86_64 part), `B-METAL-DOC-PROVENANCE`.
+
+**Declined:** multi-GPU (tensor, expert or pipeline parallel) on Metal. Apple
+Silicon has one GPU per machine, so `tp*.rs`, `ep.rs` and `p2p.rs` have nothing
+to serve there.
+
+### B-METAL-TOLERANCE-GATE — plan 23's accuracy gate has never run on Metal (2026-12-12)
+
+**Tag:** metal · accuracy · **Blocked on:** a Mac
+
+The whole-model tolerance gate (`crates/infr-llama/tests/gpu_tolerance.rs`,
+`tolerance::shadow`) is Vulkan-only. `docs/testing/gpu-tolerance.md` says the
+harness drives the CPU and Vulkan seams only ("Not measured", Metal), and that a
+Metal run reports `precision: None`. A Metal run needs a `ForcedOn::Metal` arm,
+and the gate's routing readback, `Op::MoeRoute`, is refused by Metal's executor
+(`exec.rs`, "the tolerance comparison's routing readback"), so MoE models need
+that op first. Metal also files no precision report (`B-METAL-PRECISION`), so
+the shadow gate cannot build its emulated reference for a Metal run. Do the two
+together. Done when the S7 shadow sweep runs on a Mac with its findings filed in
+`B-PLAN23-S7-FINDINGS`, as the other devices' runs were.
+
+### B-METAL-WHOLE-MODEL-CI — no whole model runs on Metal in CI (2026-12-12)
+
+**Tag:** metal · ci · accuracy
+
+CI's `test-macos` job runs
+`cargo test -p infr-metal --locked -- --include-ignored --nocapture`: per-op
+parity against the CPU reference (`tests/parity.rs`) plus the crate's other
+tests (`kernel_names.rs`, `pcache.rs`, the bandwidth probes). It downloads no
+model, so no forward pass of any family is checked end to end on Metal (`B125`
+and `B142` note there is no llama-family model test; this entry owns it, and
+theirs now point here). The other macOS legs run CPU goldens, not Metal. Add a
+small-model run on the macOS runner: one small GGUF from the listed sources,
+scored against the CPU reference within a stated bound, not a golden hash. Mind
+the runner's GPU working set (`B-METAL-F16-PROBE-FLAKE`: its budget was 4.67 GiB
+when that probe failed): pick a model well under it. Doable on CI without a Mac,
+so it is the one Mac accuracy item no hardware blocks.
+
+### B-METAL-PERF-SWEEP — Metal's only numbers are from July, with no device page (2026-12-12)
+
+**Tag:** metal · perf · **Blocked on:** a Mac
+
+The only Metal figures are in `docs/backends/metal.md` ("Numbers (M3 Pro
+18-core, `infr compare --sweep --dev MTL0`)", state as of 2026-07-05): decode
+about 0.89–1.00× of llama.cpp's Metal backend, prefill 0.80–0.92×. They carry no
+per-row date, there is no Mac page under `docs/perf/devices/` and no Metal row
+in `docs/perf/results.md`, and five months of changes have landed since. Owed:
+an `infr compare --sweep` on a Mac against llama.cpp Metal, with the 16k and 32k
+depth cells and both tools' raw t/s, recorded on a new device page and in
+`results.md`. The goal (beat llama.cpp on every supported model) cannot be
+judged on Metal without it.
+
+### B-METAL-INT8-PATH — Metal has no integer-dot path (2026-12-12)
+
+**Tag:** metal · perf · **Blocked on:** a Mac
+
+Metal's `Capabilities` set `i8_dot: false` and `coopmat_i8: None`
+(`crates/infr-metal/src/lib.rs`). Every quantized GEMV and GEMM runs float,
+where Vulkan has the dp4a and int8-coopmat families (`native_gemm_dp4a_kq`,
+`native_gemm_mmq_*`, `native_gemm_i8cm_*`), which carry much of its prefill and
+decode speed. Whether Apple hardware has an instruction that makes a
+quantized-activation path pay (read what `ref/llama.cpp/ggml/src/ggml-metal`
+does, and check `simdgroup_matrix` int8 support) is the first question; the
+float path may win. Measure before building. Needs `B-METAL-PERF-SWEEP` first.
+
+### B-METAL-PREFILL-TILE-FLOOR — Metal prefill sits at about 53% of f16 simdgroup peak (2026-12-12)
+
+**Tag:** metal · perf · **Blocked on:** a Mac
+
+`docs/backends/metal.md` records prefill (pp512) at 0.80–0.92× of llama.cpp
+(Qwen3.5-4B 0.80×, gemma3-1b 0.82×) and decomposes it by ablation to a tile
+floor of about 6.9 TFLOPS, about 53% of the f16 `simdgroup_matrix` peak, for the
+`linear_*_cmm` / `_hmm` GEMMs. The doc calls that about llama.cpp's own
+effective rate, so "what remains is MMA/tile scheduling margin, not an
+addressable component", and names Xcode's per-line shader profiler (not
+installed on the dev box) as the next instrument for the last 10-15%. These are
+the biggest recorded Metal gaps. Re-measure first (`B-METAL-PERF-SWEEP`), then
+profile the GEMM with that instrument against llama.cpp's Metal `mul_mm`
+kernels.
+
+### B-METAL-TENSOR-OPS — Metal 4 tensor ops are unused (2026-12-12)
+
+**Tag:** metal · perf · **Blocked on:** a Mac with an M5 (or later) GPU
+
+`docs/backends/metal.md` lists Metal 4 tensor operations as a remaining lever,
+likely M5-only (the doc: `has tensor = false` on M3). Nothing uses them. Like
+Vulkan's coopmat tiers, it would be a capability-gated path with the
+`simdgroup_matrix` GEMM kept as the fallback, chosen by the selection logic in
+`policy.rs`.
+
+### B-METAL-DEQUANT-CACHE-MESSAGE — the working-set error names the wrong cause and a stale list of quantizations (2026-12-12)
+
+**Tag:** metal · diagnostics
+
+`weight_buf` in `crates/infr-metal/src/exec.rs` refuses to dequant-cache a
+weight at f32 when it would pass the GPU working set, with a message that says
+"{dtype} has no native Metal kernel" and recommends "a natively-supported
+quantization (Q4_K_M / Q6_K / Q8_0 / Q5_0 / Q4_0 / Q5_1 / Q4_1 / MXFP4 / NVFP4 /
+Q2_0 / PQ2_0 / TQ1_0 / PTQ1_0 / TQ2_0 / Q1_0 / PQ1_0)". Two defects, both read
+from the code on 2026-12-12:
+
+- The list omits formats that run natively through `weight_qui`'s `native_kern`
+  table: Q5_K, Q2_K and Q3_K (unless `kernels.metal.kquant_native` is off),
+  IQ4_XS, IQ4_NL, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ1_S and IQ1_M.
+- F16, BF16 and F32 weights do have native linear kernels (`linear_f16`,
+  `linear_bf16`, `linear_f32`, with `_cmm` and `_rt` variants), on by default
+  (`kernels.metal.f16_native`, `bf16_native`, `f32_native`). The f32 dequant
+  cache is what runs when one of those switches is off, which is how
+  `f16_native_probe`'s baseline arm trips the guard (`B-METAL-F16-PROBE-FLAKE`),
+  and the message then says the opposite of the truth. Which other dtypes can
+  still reach `weight_buf` for a Linear was not traced; read that first.
+
+Derive the list from `native_kern` so it cannot drift, and make the cause
+accurate. Writable and testable without a Mac. (This replaces a draft entry that
+proposed native float-weight kernels: they already exist.)
+
+### B-METAL-KV-QUANT-NATIVE — Q4_1, Q5_0 and Q5_1 KV prefill has no in-kernel decode on Metal; the decode prepass is slow on both backends (2026-12-12)
+
+**Tag:** metal · perf · **Blocked on:** a Mac for the measurement
+
+Metal reads f16, f32, Q8_0 and the coupled Q4_0 / IQ4_NL KV caches natively.
+Q4_1, Q5_0, Q5_1, bf16, turbo2/3/4 and any mixed K/V pair go through a
+dequant-to-f16 prepass (`docs/backends/metal.md`, which calls it "the Vulkan
+model"), measured there at about 3× slower than f16 at d4096.
+
+Vulkan uses the same prepass model, so most of this is not a Metal-only gap:
+turbo2/3/4 expand through `dequant_turbo_f16.comp`, and Q4_1/Q5_0/Q5_1 take
+`dequant_kv_f16` for token decode as well (`crates/infr-vulkan/src/adapter.rs`,
+the attention KV expansion, `rec.dequant_kv_f16`). The one difference is in
+PREFILL: Vulkan's coopmat flash prefill decodes Q4_0/Q4_1/Q5_0/Q5_1 in-kernel
+when the flash geometry holds, K and V share the format and `attn_flash.dequant`
+is on (`flash_dequant_fmt`), skipping the prepass. So the parity gap is that
+prefill decode, for Q4_1, Q5_0 and Q5_1 (Q4_0 is already native on Metal).
+Whether Metal's `attnflash2` kernels can take it, and what it is worth, needs a
+measurement at d16384 and d32768 (the doc's figure is at d4096 and is for
+decode); start from `B-METAL-PERF-SWEEP`. The decode cost of the prepass, which
+re-expands the whole prefix every token, is a lever for both backends, not a
+parity gap. Vulkan already built that lever as an opt-in, `kv.inline_decode`
+(`INFR_KV_INLINE`, gated by `is_kv_inline_decode` for Q4_0/Q4_1/Q5_0/Q5_1), and
+it does not win. Commit `633a4864` replaced the per-element decode with a
+coalesced, block-amortized vec4 decoder (`dqv4`) and measured it on the RX 7900
+XTX, Qwen3-8B, inline against prepass: Q4_0 0.98x / 1.00x / 1.00x and Q5_0 0.97x
+/ 0.97x / 0.95x at d1024 / d4096 / d8192. It erased the earlier per-element
+regression (0.52-0.86x) but ties the prepass at best, which is why the switch
+stays off. So block-at-a-time in-kernel decode is not a known win on RDNA3, and
+for Metal an in-kernel decode of these formats is not a known win either;
+measure before building one. (The comment in the `decode_inline` gate in
+`adapter.rs`, which still describes the per-element 0.86x / 0.72x / 0.61x
+regression, is inconsistent with the dqv4 decoder added in the same commit
+(`633a4864` added this comment too); fixing that code comment belongs to a later
+code change, not to this entry.) The doc also says turbo2/3/4 destroy small
+models on every backend, so they are not a target.
+
+### B-METAL-SHADER-FRONTEND-CACHE — every launch recompiles the MSL front end (2026-12-12)
+
+**Tag:** metal · startup perf · **Blocked on:** a Mac to measure
+
+Metal caches pipeline states in an `MTLBinaryArchive` (`src/pcache.rs`), but the
+MSL source is compiled to a library again on every launch
+(`newLibraryWithSource:` over the assembled `msl_source()`).
+`docs/backends/metal.md` ("Shader compilation and the on-disk pipeline cache")
+says an `MTLLibrary` cannot be serialized, and the only supported way to persist
+a `.metallib` is `xcrun metal` ahead of time, which would make Xcode's
+command-line tools a runtime dependency; the fix it names is a build-time
+`.metallib` shipped in the release artifact, and only if the front end dominates
+a warm start. CI's `tests/pcache.rs` prints a cold-vs-warm table that times the
+front-end compile against pipeline creation on the macOS runner, into the CI
+log. Nobody has recorded what it printed, and the front end's share of a real
+launch on real hardware is unmeasured. Read that log first; build the
+`.metallib` only if the front end dominates a warm start.
+
+### B-METAL-MOE-COVERAGE — Metal runs MoE on the device only for Q4_K/Q6_K experts of one shape (2026-12-12)
+
+**Tag:** metal · feature (after accuracy/perf)
+
+`moe_ffn_on_device` (`crates/infr-metal/src/exec.rs`) takes the device path only
+when every expert bank is Q4_K or Q6_K (`moe_expert_kerns`), `n_used <= 16`,
+`ne` and `n_ff_exp` are multiples of 256, the router reads the same activation
+as the experts (`router_x == x`), gate and up are separate banks, there is no
+per-expert down scale, and the `moe` switch (`INFR_METAL_NOMOE`) is not set.
+Everything else runs the experts on the host, and such a graph is also kept off
+the replay tape. Also refused outright: `Op::MoeSharedExpertAdd` (qwen35moe's
+shared expert, so Qwen3.6-MoE cannot run on Metal at all). DeepSeek's routing is
+`B50`. Owed: expert kernels for the other quant formats, the fused gate_up and
+down-scale shapes (DiffusionGemma, `B100`), and the shared-expert op.
+
+### B-METAL-DSV4-COMPRESSED-ATTN — DeepSeek V4's compressed attention is refused on Metal (2026-12-12)
+
+**Tag:** metal · feature (after accuracy/perf)
+
+`Op::Attention` with a compressed key segment (`comp`) has no Metal kernel
+(`exec.rs`), and `Op::GatherI32` (V4's `ffn_gate_tid2eid` hash routing) is
+refused too. So DeepSeek V4 cannot run on Metal, on top of `B50`'s MoE gap. Port
+the Vulkan kernels. Low priority unless someone asks for V4 on a Mac.
+
+### B-METAL-SWA-RING — Metal allocates full-context KV for sliding-window layers (2026-12-12)
+
+**Tag:** metal · memory · feature
+
+Metal's `Capabilities` set `kv_swa_ring: false` (`lib.rs`), so SWA layers (Gemma
+3, Gemma 4) get a full-context KV cache where Vulkan keeps a window-sized ring.
+That wastes memory on long contexts on exactly the models that use SWA. Teach
+the Metal attention and KV-write kernels the ring wrap, then flip the
+capability.
+
+### B-METAL-HEAD-DIM-256 — Metal attention refuses head_dim above 256 (2026-12-12)
+
+**Tag:** metal · feature
+
+The Metal attention kernels cap `head_dim` at `MAX_HD` (256), the size of their
+`acc[]` array, and refuse larger heads ("exceeds MAX_HD 256"). No supported
+family needs more today (not checked against every family's `head_dim`; check
+how the Vulkan kernels bound it before lifting). Lift it when one does, and keep
+the loud refusal until then.
+
+### B-METAL-ARGMAX-ROWS — Metal has no multi-row argmax or argmax-with-probability (2026-12-12)
+
+**Tag:** metal · feature · perf
+
+`argmax_rows: false` and `argmax_prob: false` (`lib.rs`). The runner never
+builds a multi-row argmax for Metal, and the MTP driver never builds
+`ArgmaxProb`, so both ops are refused (`exec.rs`). MTP is parked on every
+backend (`docs/models/mtp.md`), and the doc puts it net-negative on Metal
+(acceptance 0.82 there, against about 0.95 on Vulkan). Add both ops when MTP is
+revisited; they are small kernels and parity-testable in CI.
+
+### B-METAL-DOC-PROVENANCE — `docs/backends/metal.md` does not say where its numbers came from (2026-12-12)
+
+**Tag:** docs
+
+`docs/backends/metal.md` carries M3 Pro sweep numbers under "State as of
+2026-07-05", while the CI workflow, `docs/setup.md` and several backlog entries
+say nobody on the project has a Mac. Say in the doc who measured them, on what
+commit, and that they predate later changes, so a reader does not take them as
+current. Fold this into `B-METAL-PERF-SWEEP` once fresh numbers exist.
 
 ### Priority queue (owner, 2026-12-06; B108 moved up 2026-12-07)
 
@@ -2653,20 +2924,6 @@ profile this box has not produced; S5's default is measurable here (below).
   current kernel work is in, then decide. Any move needs the tolerance gate:
   split-K reorders the reduction, so the output bits move.
 
-### B-METAL-F16-PROBE-WORKING-SET — `f16_native_probe` can exceed a CI runner's GPU working set (2026-12-07)
-
-`crates/infr-metal/tests/gemv_bw.rs`'s ignored `f16_native_probe`, run by CI's
-`cargo test (macOS / Metal)` job with `--include-ignored`, failed on `07c88437`
-in `bench_chained_m`: "dequant-cached f32 weight would exceed the GPU working
-set: 4.54 GiB allocated + 0.28 GiB for this F16 tensor > 4.67 GiB budget". The
-same job passed on `b0a4cbc1` the same hour, and nothing between the two touches
-Metal allocation, so the budget the runner reports varies between runs. F16 has
-no native Metal kernel, so its chained weights are dequant-cached as f32 and the
-probe's working set is several times the F16 bytes. Fix: size the probe's chain
-from the backend's reported working set (fewer chained copies when it is small),
-or skip the cell with a printed reason when it cannot fit; never by widening the
-guard. Not reproduced locally (no Mac here).
-
 ### B-SWEEP-9060XT-IGPU-AMDWIN-OWED — the 2026-12-08 sweep of the RX 9060 XT and 7600 iGPU under AMD Windows, figures not yet on the device pages (2026-12-09)
 
 **Kind:** owed work, parked at a wrap-up. The figures below are measured; the
@@ -2915,20 +3172,77 @@ ported, `317f208c`):**
 
 ### B-TUNABLE-KERNEL-SHAPES — expose remaining hardcoded GPU kernel shapes and dispatch thresholds to the tuning table (2026-12-05)
 
-**Owed (from the 2026-12-06 Windows → Linux handoff):**
+**Owed (from the 2026-12-06 Windows → Linux handoff, updated after the
+2026-12-12 sweep):**
 
-1. A fresh **RX 7900 XTX** sweep after three stacked XTX perf changes since
-   `e22018c0`: `9c47268e` (`wide_out_f_max=65536`), `317f208c` (`attn_flash_own`
-   `Ps` reuse and CU-aligned `fold_count`) and `8bf7adb8` (`IQ4_XS`/`IQ4_NL` LDS
-   LUT). Record plain signed `%` and raw `t/s`. No later XTX sweep was found:
-   `docs/perf/results.md` lists the RADV page at 2026-12-02 and the AMD Windows
-   page at 2026-12-05, and the git log of the device pages shows only
-   reformatting and decode-row and math-bench records since.
-2. The biggest-gap-first targets on the XTX and the Raphael iGPU, with a full
-   sweep and `docs/perf/` update after every 3 perf changes: Raphael
-   `Qwen3-30B-A3B` `-41%` to `-23%`; Raphael `Bonsai-1.7B Q2_0`
-   `pp2@8k`/`pp8@8k`/`tg` (and testing `706a435c` there); XTX `Qwen3-30B-A3B`
-   cold `pp4`/`pp8` `-28%`/`-31%`; XTX `Qwen3-8B` cold `pp2`/`pp8`.
+1. The biggest-gap-first targets on the XTX and the Raphael iGPU, with a full
+   sweep and `docs/perf/` update after every 3 perf changes. The list below is
+   every cell of the 2026-12-12 sweep (`docs/perf/devices/rx7900xtx-radv.md`,
+   `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`) at or below -10% against
+   llama.cpp by the diff `infr compare` prints, computed by script over the raw
+   `*.sweep.txt` and `*.deep.txt` files and ordered by the exact ratio of the
+   two t/s, worst first. Each line is infr t/s vs llama.cpp t/s (`-r 3`, Mesa
+   RADV 26.3.1); XTX unless marked Raphael:
+
+   - Raphael Qwen3-0.6B `pp4@d4096`: 24 vs 91 (-74%)
+   - Qwen3-8B `pp8@32k`: 136 vs 241 (-44%)
+   - MoE (Qwen3-30B-A3B) `pp8@32k`: 138 vs 231 (-40%)
+   - Qwen3-8B `pp4@32k`: 107 vs 176 (-39%)
+   - MoE (Qwen3-30B-A3B) `pp4@32k`: 103 vs 169 (-39%)
+   - Qwen3-0.6B `pp8@32k`: 402 vs 657 (-39%) (under load, to be re-measured)
+   - MoE (Qwen3-30B-A3B) `pp4@d0`: 277 vs 440 (-37%)
+   - MoE (Qwen3-30B-A3B) `pp2@32k`: 84 vs 131 (-35%)
+   - Qwen3-1.7B `pp8@32k`: 376 vs 575 (-35%)
+   - MoE (Qwen3-30B-A3B) `tg256@32k`: 79 vs 119 (-33%)
+   - MoE (Qwen3-30B-A3B) `turn pg8192,512@32k`: 469 vs 653 (-28%)
+   - MoE (Qwen3-30B-A3B) `pp16@32k`: 177 vs 246 (-28%)
+   - MoE (Qwen3-30B-A3B) `pp8@16k`: 213 vs 283 (-25%)
+   - MoE (Qwen3-30B-A3B) `pp4@16k`: 159 vs 208 (-24%)
+   - MoE (Qwen3-30B-A3B) `turn pg2048,256@32k`: 411 vs 536 (-23%)
+   - Qwen3-8B `turn pg8192,512@32k`: 429 vs 551 (-22%)
+   - Qwen3-8B `turn pg2048,256@32k`: 325 vs 417 (-22%)
+   - MoE (Qwen3-30B-A3B) `tg256@16k`: 120 vs 153 (-22%)
+   - MoE (Qwen3-30B-A3B) `pp2@d0`: 224 vs 284 (-21%)
+   - MoE (Qwen3-30B-A3B) `pp8@d0`: 435 vs 548 (-21%)
+   - Qwen3-8B `pp2@32k`: 81 vs 102 (-21%)
+   - Qwen3-1.7B `pp8@16k`: 619 vs 774 (-20%)
+   - Qwen3-0.6B `pp8@16k`: 716 vs 892 (-20%) (under load, to be re-measured)
+   - Qwen3-1.7B `pp2@d0`: 479 vs 583 (-18%)
+   - MoE (Qwen3-30B-A3B) `turn pg2048,256@16k`: 637 vs 774 (-18%)
+   - Qwen3-8B `tg256@32k`: 60 vs 72 (-16%; listed before the next line because
+     the order is by exact ratio, 0.833 against 0.838)
+   - Qwen3-8B `pp2@d0`: 165 vs 197 (-17%)
+   - MoE (Qwen3-30B-A3B) `pp2@16k`: 131 vs 156 (-16%)
+   - MoE (Qwen3-30B-A3B) `turn pg8192,512@16k`: 783 vs 928 (-16%)
+   - Qwen3-0.6B `pp4@d0`: 1,247 vs 1,466 (-15%) (under load, to be re-measured)
+   - Raphael Qwen3-0.6B `pp512`: 555 vs 640 (-13%)
+   - Qwen3-0.6B `pp8@d0`: 1,880 vs 2,161 (-13%) (under load, to be re-measured)
+   - MoE (Qwen3-30B-A3B) `load@32k`: 1,517 vs 1,728 (-12%)
+   - Qwen3-0.6B `pp4@32k`: 323 vs 366 (-12%) (under load, to be re-measured)
+   - MoE (Qwen3-30B-A3B) `tg128`: 214 vs 242 (-12%)
+   - Qwen3-0.6B `pp16@32k`: 732 vs 826 (-11%) (under load, to be re-measured)
+   - MoE (Qwen3-30B-A3B) `pp16@16k`: 258 vs 287 (-10%)
+   - Qwen3-1.7B `pp4@32k`: 300 vs 332 (-10%)
+   - Qwen3-0.6B `pp2@d0`: 742 vs 820 (-10%) (under load, to be re-measured)
+
+   The 2026-12-06 list's other targets (Raphael `Qwen3-30B-A3B` `-41%` to
+   `-23%`; Raphael `Bonsai-1.7B Q2_0` `pp2@8k`/`pp8@8k`/`tg`, testing `706a435c`
+   there) are not in this sweep and were not re-measured.
+
+**Still owed from the 2026-12-12 sweep** (the raw files and the commands are in
+the two device pages' 2026-12-12 sections):
+
+- The Raphael iGPU runs for `Qwen3-1.7B`, `Qwen3-8B` and `Qwen3-30B-A3B`, and
+  the `Qwen3-0.6B` deep cells. Only the 0.6B shallow cells exist. The queue's
+  Raphael runs after the 0.6B shallow one gave up waiting for the `gatr perf`
+  lock to drain (exit 4: other sessions' jobs were still running), so they never
+  started; the 30B-A3B was never queued. Run the 0.6B deep cells at 16k only,
+  with `-r 1`: a 32k run is reported to have timed out on the iGPU (that report
+  is not in the raw files).
+- The XTX `Qwen3-0.6B` deep cells (`load`, `tg256`, short turns and whole turns
+  at 16k and 32k) rerun at a 1-minute load below 1: the recorded run started at
+  load 9.95 (the shallow sweep before it, 16.40), so those rows are marked as
+  taken under load.
 
 **Kind:** tuning-table coverage audit across `crates/infr-vulkan/` (`build.rs`,
 `src/adapter.rs`, `src/recorder.rs`, `src/lib.rs`, `src/caps.rs`, `shaders/`),
@@ -6684,29 +6998,49 @@ the free at once while the free figure came back about 2 s later. Left:
 
 ### B-METAL-F16-PROBE-FLAKE — `f16_native_probe` fills the macOS runner's GPU working set (2026-11-27)
 
-**Kind:** flaky CI test, not fixed.
+**Kind:** flaky CI test, not fixed; assigned to office-infr (orchestrator
+assignment, 2026-12-13). Merged 2026-12-12 with `B-METAL-F16-PROBE-WORKING-SET`,
+the same defect filed a second time on 2026-12-07.
 
-`crates/infr-metal/tests/gemv_bw.rs` `f16_native_probe` failed in
-`cargo test (macOS / Metal)` on `91cc4df8`, on `14aa555d` (a docs-only commit)
-and on `0006fdb3` (a tuning-table change), the last two on 2026-11-28. Each time
-it failed with "dequant-cached f32 weight would exceed the GPU working set: 4.64
-GiB allocated + 0.28 GiB for this F16 tensor > 4.67 GiB budget". None of those
-commits touched Metal code. A re-run of the job on the same commit passed the
-first two times. It struck again on 2026-11-30, in run 46340560445 on `60285977`
-(the RDNA4 float Q4_K decode row, no Metal code), with the same 4.64 + 0.28
-GiB > 4.67 GiB message; a re-run of the job on the same commit passed.
+`crates/infr-metal/tests/gemv_bw.rs` `f16_native_probe`, an ignored test run by
+CI's `cargo test (macOS / Metal)` job with `--include-ignored`, fails in
+`bench_chained_m` with "dequant-cached f32 weight would exceed the GPU working
+set: 4.64 GiB allocated + 0.28 GiB for this F16 tensor > 4.67 GiB budget" (4.54
+GiB allocated on `07c88437`, 4.65 GiB on `66199bc8`). It has failed on
+`91cc4df8`, on `14aa555d` (a docs-only commit) and on `0006fdb3` (a tuning-table
+change), the last two on 2026-11-28; on `60285977` (the RDNA4 float Q4_K decode
+row, run 46340560445) on 2026-11-30; on `07c88437` on 2026-12-07; in the v0.7.0
+tag run (run 48958626005, on `c3367895`, 2026-12-12), attempt 1; and again on
+`66199bc8` (run 48997691345). None of those commits touched Metal code. What the
+record shows about repeats: a re-run of the job passed on `91cc4df8`,
+`14aa555d`, `60285977` and the v0.7.0 tag run; for `07c88437` it is a different
+commit, `b0a4cbc1`, that passed the same hour; no re-run is recorded for
+`0006fdb3` or `66199bc8`. So the budget the runner reports varies between runs.
 
-The likely cause (suspected, not shown): the CI step runs
+The arm that overruns is the probe's baseline, not the code under test: it sets
+`f16_native = false` (`metal_off`) so the weights are dequant-cached as f32, and
+its chain holds eight 65536 x 1152 f32 weights, about 2.25 GiB, beside the eight
+F16 copies it uploaded (about 1.1 GiB). The native F16 kernel is on by default
+(`kernels.metal.f16_native`, `linear_f16`), so the message's "F16 has no native
+Metal kernel" is wrong when the switch is the cause; see
+`B-METAL-DEQUANT-CACHE-MESSAGE`.
+
+A second suspected cause (not shown): the CI step runs
 `cargo test -p infr-metal --locked -- --include-ignored` with no
-`--test-threads`, so libtest runs this file's bandwidth probes in parallel.
-`f16_native_probe`'s cached-f32 arm alone holds eight 65536 × 1152 f32 weights,
-about 2.25 GiB. Two or three probes at once would pass the runner's 4.67 GiB
-working set, which fits the "4.64 GiB allocated" before its last tensor. Fixes,
-cheapest first:
+`--test-threads`, so libtest runs this file's bandwidth probes in parallel. Two
+or three probes at once would pass the runner's 4.67 GiB working set, which fits
+the "4.64 GiB allocated" before this probe's last tensor.
 
+Fixes, cheapest first; never by widening the guard:
+
+- size the probe's chain from the backend's reported working set (fewer chained
+  copies when it is small), or skip the cell with a printed reason when it
+  cannot fit;
 - serialise the probes in `gemv_bw.rs` behind one static `Mutex`;
 - run that test binary with `--test-threads=1`;
 - shrink the probe shapes.
+
+Not reproduced locally (no Mac here).
 
 ### B-GEMMA-DECODE-ROPE-GAIN — gemma-3 decode got 19% faster from the RoPE table, and why is unknown (2026-11-28)
 
@@ -9041,9 +9375,18 @@ tier under BOTH dense streaming and the paged MoE cache — numbers in
 
 - **Phase 4, Metal / UMA collapse.** Unbuilt and **unverifiable here**: no Apple
   hardware, and `infr-metal` does not compile on this box. Writing it blind
-  would produce code whose only evidence is that it type-checks in CI. Its own
-  precondition is the `qui_cache` gate below. The options and their trade-off
-  are written out in the plan's §7 as an open question for the user — do not
+  would produce code whose only evidence is that it type-checks in CI. Today the
+  Metal backend has no pager and does not mmap: every weight is a
+  `StorageModeShared` `MTLBuffer` (wired anonymous memory), so a model larger
+  than RAM cannot load. Unified memory removes the VRAM/DRAM split but not the
+  working-set limit. Its own precondition is the `qui_cache` gate below: the
+  cache keys on `MTLBuffer::id()`, but the factored arm copies the transformed
+  weight out and retains it unboundedly, while the arm for formats in
+  `weight_qui`'s `native_kern` table reads the bound buffer directly
+  (`docs/internals/disk-streaming.md` still says Q4_K/Q6_K for that arm; the
+  table is wider now). Streaming is a standing project goal, and this is its
+  Metal half; `B-MAC-PARITY` lists it. The options and their trade-off are
+  written out in the plan's §7 as an open question for the user — do not
   re-derive them.
 - **Prefetch is deprioritized, and that reversal is the useful part.** It is
   still unbuilt on every backend (`HostPager::pin` reads synchronously, and on
@@ -12496,9 +12839,9 @@ KV-store kernel on RADV after the subgroup pin.
 The Metal slice was written on Linux, cross-linted for `aarch64-apple-darwin`
 and first compiled and run by the macOS CI jobs. Left:
 
-- **No test samples a llama-family model on Metal** (the B142 gap): it needs a
-  model file. `a_step_uniform_reaches_both_sampler_slots` covers the runner side
-  on any OS.
+- **No test samples a llama-family model on Metal** (the B142 gap): now tracked
+  by `B-METAL-WHOLE-MODEL-CI`. `a_step_uniform_reaches_both_sampler_slots`
+  covers the runner side on any OS.
 - **Scratch buffers never shrink** while the backend lives; each tag keeps a
   buffer under twice its largest request.
 - **A chain that returns fewer ids than asked** (reachable only when two threads
@@ -12898,6 +13241,7 @@ fixed with tests, as have B122 and B123, and the remaining one is:
 
 - B125 (Metal sampling on a llama-family model): the sampling test uses Qwen3
   and compares Metal with Metal; the Llama test is greedy; neither runs in CI.
+  Now tracked by `B-METAL-WHOLE-MODEL-CI`, which owns the missing test.
 
 This is the reviewer's answer from reading the tests, not re-checked. It is the
 test to write first when the entry is picked up.

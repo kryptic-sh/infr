@@ -142,9 +142,12 @@ and the Raphael iGPU (`Vulkan1`) under RADV.
   246 MiB staging heap, and the Xe1 is unified memory.
 
 Left for this machine: S9/S10 once the other machines' S7 runs land, the
-ring-placement lever behind `B-MX550-VRAM-RESERVES`, the paged MoE arm's missing
-behavioural test, and the Bonsai queue. The under-emulating op on ANV behind the
-Xe1 float `ub32` prefill miss is recorded in `B-XE1-UB32-FLOAT-PREFILL`.
+ring-placement lever behind `B-MX550-VRAM-RESERVES`, the paged-model load
+`B-PAGER-RING-HEAP-CHARGE` owes, the paged MoE arm's missing behavioural test,
+the 200 MiB cache-leg measurement `B-SMALL-CARD-COVERAGE` asks for, and the
+Bonsai queue. The under-emulating op on ANV behind the Xe1 float `ub32` prefill
+miss is recorded in `B-XE1-UB32-FLOAT-PREFILL`; the KV granularity cost is the
+XTX machine's (`B-KV-GRANULARITY-COST`).
 
 **Still open from handoff:**
 
@@ -11390,7 +11393,8 @@ placement's carve agree at the doubled price.
 
 ### B-KV-GRANULARITY-COST — one KV buffer of placement granularity, unmeasured on large-buffer devices (2026-12-12)
 
-**Tag:** vulkan · perf · **Blocked on:** nothing
+**Tag:** vulkan · perf · **Blocked on:** an RX 7900 XTX machine (not measurable
+on office-infr)
 
 `kv_stays_in_vram` holds one buffer's commitment free past the spill reserve, so
 a device that commits more than a buffer's price cannot eat it
@@ -11400,9 +11404,14 @@ device placement per cache and moves that much attention traffic to PCIe per
 token. Nothing was measured on those devices, and the MX550's measured overshoot
 is ~426 KiB per buffer, so a whole buffer is a large margin.
 
-What would settle it: the `kv.overflow` `tg` cells at depth on the XTX and an
-iGPU, alternated against a build where the rule is a fixed small slack, with
-both tools' raw t/s; if the buffer-sized rule loses, price the overshoot as a
+Not measurable on office-infr: the Xe1 is unified memory, where `kv.overflow`
+does nothing, and the MX550's buffers are small enough that the margin is
+uninteresting there — the entry needs the XTX (or another discrete card with
+large KV buffers).
+
+What would settle it: the `kv.overflow` `tg` cells at depth on the XTX,
+alternated against a build where the rule is a fixed small slack, with both
+tools' raw t/s; if the buffer-sized rule loses, price the overshoot as a
 constant instead.
 
 ## Whole-codebase correctness review 2026-08-30

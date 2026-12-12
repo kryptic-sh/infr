@@ -857,6 +857,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The release body is `CHANGELOG.md` at the tag, so the repo is needed
+      # here, not just the artifacts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: infr-*
@@ -875,11 +880,34 @@ jobs:
       - name: Aggregate checksums
         working-directory: dist
         run: sha256sum $(ls infr-* | grep -v '\.sha256$') > SHA256SUMS
+      - name: Extract the version's changelog
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          headings=$(awk -v ver="$version" 'index($0, "## [" ver "]") == 1 { n++ } END { print n + 0 }' CHANGELOG.md)
+          if [ "$headings" -ne 1 ]; then
+            echo "::error::CHANGELOG.md has $headings sections for ${GITHUB_REF_NAME}; it needs exactly one"
+            exit 1
+          fi
+          awk -v ver="$version" '
+            index($0, "## [" ver "]") == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found && /^\[[^]]*\]:/ { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          sed -i '/./,$!d' release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has no non-empty section for ${GITHUB_REF_NAME}; add one before tagging"
+            exit 1
+          fi
+      # The body is the curated changelog section: GitHub's generated notes
+      # only list merged pull requests, so they miss commits pushed straight
+      # to `main`.
       - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
+          body_path: release-notes.md
           files: dist/*
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          generate_release_notes: false
           prerelease: ${{ contains(github.ref_name, '-') }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

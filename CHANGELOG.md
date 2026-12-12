@@ -141,6 +141,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **GitHub releases now use the version's `CHANGELOG.md` section as the release
+  body.** `publish-github-release` extracts the tagged version's section and
+  fails the release when it is missing, empty, or duplicated, replacing GitHub's
+  generated notes, which list only merged pull requests and therefore omit
+  changes pushed directly to `main`. The heading must match the tag's version
+  without the leading `v` (a prerelease tag needs its suffix in the heading).
 - **The pager and dense-streaming upload rings are priced at what the guard
   charges for them.** A ring that fits a device's staging heap is held at twice
   its bytes where the driver's budget for that heap, as the guard reads it, is

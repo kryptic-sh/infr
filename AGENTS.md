@@ -138,7 +138,11 @@ on every command. Run GPU commands one at a time.
 - Releases. The orchestrating session decides when to cut one: after big
   progress (a large perf win, a new model family or format, a fix users want),
   once it has safely landed. Other sessions hold their pushes to `main` from the
-  cut until the release run is confirmed published.
+  cut until the release run is confirmed published. The GitHub release body is
+  the version's `CHANGELOG.md` section, extracted by `publish-github-release`;
+  the heading must match the tag's version without the leading `v` (so
+  `v0.7.0-rc1` needs `## [0.7.0-rc1]`), and a tag whose section is missing,
+  empty, or duplicated fails the release.
 - Models and disk. Test models from the sources listed above may be downloaded
   without asking while the disk has room: check the free space and the file
   size, run big downloads under `gatr job`, and `sha256sum` the blob against its

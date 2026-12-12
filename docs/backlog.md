@@ -11413,6 +11413,27 @@ Once the per-row floor lands, the S8 entries for this miss are widened to every
 device on this float path, the MX550 included, or deleted if the floor makes
 them unnecessary.
 
+**The per-row floor did not hold (2026-12-12).** Built and parked on the branch
+`office/s9-row-floor` (not for main): a second emulated run reverses K order in
+the emulated Linear dots, and each row's kl_max limit becomes
+`max(bound, SHADOW_KL_MULTIPLE × spread_r)`. On the Xe1 the `ub32` cell still
+fails. At row 115 the two emulated orders are `1.375e-6` apart (KL), while the
+floor would need `3.1e-5`, and other F32 prefill rows sit at 1–3e-6. Linear
+summation order is therefore not the dominant source, and the premise behind the
+floor did not hold. Two review blockers stay open on the branch:
+
+- with per-row limits, a known defect can match while another row failed with a
+  higher KL than the defect's `max_measured` (`kl_max_row` picks by ratio);
+- the CHANGELOG files public API changes under `Changed` instead of `Breaking`,
+  and claims that existing refcache entries stay valid, which is false because
+  `infr-cpu` and `infr-llama` are in `REFERENCE_CRATES`.
+
+Next (orchestrator, 2026-12-12): localize the dominant source at layers 0–1 with
+the taps: after rmsnorm, after gelu, Q and K before and after the f16 rounding,
+and the attention output, under both emulation orders. If it is a native
+transcendental the emulation does not model, the choice between modelling it and
+changing the kernel goes to the owner.
+
 Not checked: the split path with the f64 attention check, and the XTX with
 coopmat off (the orchestrator offered that cross-check).
 

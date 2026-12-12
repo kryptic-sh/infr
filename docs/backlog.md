@@ -12023,19 +12023,52 @@ Qwen3-0.6B and Bonsai-1.7B at d16384 logged "kv auto-quant: q8_0 KV cache — an
 f16 cache would not fit resident". It logs at `warn`, so it is not silent; the
 tension is that it is automatic rather than opt-in.
 
-The orchestrator's position, 2026-12-13: automatic KV precision lowering is not
-meant to happen silently, and KV-to-host (`kv.overflow` / `INFR_KV_OVERFLOW`) is
-opt-in by design. Whether a warning is enough, and whether the resident and
-streaming branches should agree (auto-quantize, spill, or neither), are owner
-questions the orchestrator is raising; nothing here decides them. They cover
-every `kv auto-quant` site: `SeamModel::clamp_default_ctx` (two sites) and
-`SeamModel::fit_explicit_ctx` in `seam/model.rs`, `reclamp_ctx_with_host` (the
-"measured" rung) and the dense placement in `vulkan_moe_binder` in
-`seam/mod.rs`.
+**Finding, 2026-12-13: the pre-load check and the load price different KV
+formats (to check).** `vulkan_session(ctx)` on the MX550 accepted windows up to
+28160 for Qwen3-0.6B and Ternary-Bonsai-1.7B, and the load then refused them, at
+either reserve, with the message the "Finding, unexamined" paragraph above
+quotes: "context 28160 does not fit this device: after its KV cache (3.29 GB in
+F16/F16 ...) ... 0.00 GB is left for streaming the 0.39 GB of dense weights,
+below the streaming floor". A 3.29 GB F16 cache cannot pass a 1.99 GiB budget,
+so the pre-load check did not price F16. What the code shows (read, not stepped
+through): `fit_explicit_ctx` has a `ServeQ8` rung that pins a q8_0 cache
+(`pin_kv_auto_q8`), and `refuse_explicit_ctx` then prices
+`kv_fit_fmts(kv_auto_q8())`; the load's streaming refusal prices
+`kv_fmts(kv_auto_q8())` but printed F16/F16. Most likely the pre-load accepts
+through the q8 pin and the load prices without it, a pin or pricing mismatch,
+not a clean late refusal. Which pin state the load sees is unverified. Re-check
+it after the KV fit slice; if it survives, it is a defect and gets its own test.
+The search in `vram_fill_tests.rs` now loads each probe (a one-token generate)
+so it only counts what the full fit accepts.
 
-Separate small owed fix: the refusal message names `--ctx` / `INFR_CTX`,
-`INFR_KV_TYPE_K/V=q8_0` and `INFR_DEV=cpu`, but not `kv.overflow` /
-`INFR_KV_OVERFLOW`.
+**Decided 2026-12-13 (owner, through the orchestrator).**
+
+- **No automatic q8 KV.** The automatic q8 KV rung is removed at all five
+  `kv auto-quant` sites: `SeamModel::clamp_default_ctx` (two sites),
+  `SeamModel::fit_explicit_ctx`, `reclamp_ctx_with_host` and the dense rung in
+  `vulkan_moe_binder`. A q8 KV happens only when the user sets
+  `INFR_KV_TYPE_K/V`.
+- **KV spill on by default.** `kv.overflow` stays a bool and its default flips
+  to true (env `INFR_KV_OVERFLOW`, Flag grammar unchanged; `0` turns it off).
+- **Why no enum.** Every reader of `kv_spill_armed` already spills only what
+  does not fit: the plan 13 ladder `preload_ctx`/`post_load_ctx`, which clamps a
+  session-chosen window first; `refuse_unallocatable_kv`;
+  `refuse_unhostable_forks`; the dense placement after `!resident`; and the
+  VRAM-first KV placement. A separate `auto` mode would have no behaviour of its
+  own.
+- **Spill warnings** name the slowdown and `INFR_KV_OVERFLOW=0`.
+- **Where the default changes nothing:** `kv_spill_armed` keeps the spill off on
+  unified memory and without `VK_EXT_memory_budget`.
+- **Who does it:** an office-infr slice after the reserve sizing; its refusal
+  text names an explicit q8 KV, a smaller `--ctx` and the CPU backend. The
+  deep-fill test in `vram_fill_tests.rs` pins `kv.overflow` off, so it keeps
+  exercising the VRAM post-KV reserve after the default flips (a cache spilled
+  to host would bypass it). The KV fit slice adds a separate deep-fill case for
+  the spill path.
+- **Still owed until that slice lands:** the missing `kv.overflow` hint in the
+  streaming refusal (the refusal names `--ctx` / `INFR_CTX`,
+  `INFR_KV_TYPE_K/V=q8_0` and `INFR_DEV=cpu`, not `kv.overflow` /
+  `INFR_KV_OVERFLOW`).
 
 **Premise cases, as found before the ring lever:** with the ring held back, the
 room a minimum-context session needs to load is above the room at which its
@@ -12046,14 +12079,39 @@ minimum now runs whole in f16 VRAM — 56 buffers resident, 0 host) and
 56 buffers in VRAM, 167,772,160 bytes, where the test wants a whole spill). The
 lever was the ring's placement, which landed (above).
 
-Still owed: the reserve sized from what it guards (the driver's own growth,
+**The red test exists, 2026-12-13:**
+`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal`
+(`seam/model/vram_fill_tests.rs`, ignored). It searches the largest explicit ctx
+that opens and survives a one-token load (512-token steps, auto ctx to the
+trained ctx, acceptance assumed monotone; the device's memory in use is settled
+before every session), fills the capacity the session serves, decodes 4 tokens,
+and asserts at least one token decoded and at least the prompt's rows cached. On
+the MX550 (Vulkan1), driver 620.85.02, Qwen3-0.6B and Bonsai-1.7B, both on q8_0
+KV: at `INFR_TUNE=memory.post_kv_reserve_mib=32` it FAILS with the guard
+refusal. Qwen3-0.6B: ctx 20992 requested, 19200 served, filling 19195 tokens:
+"VRAM budget exceeded: 64.0 MiB requested (the new shared block a 16.0 MiB
+buffer opens) + 1.95 GiB already in use (live driver budget) > 1.99 GiB budget".
+Bonsai-1.7B: 16896 requested, 16896 served, filling 16891 tokens: 128.0 MiB
+requested (a 22.5 MiB buffer) + 1.98 GiB. At the default 256 it PASSES:
+Qwen3-0.6B 20992 requested, 15360 served, 15355 tokens filled (15358 rows
+cached); Bonsai-1.7B 16896 requested, 13312 served, 13307 tokens filled (13310
+rows cached). The Xe1 (Vulkan0, unified memory) was tried before the skip and
+passed in 1209 s: the fit accepts the whole trained window (Qwen3-0.6B 40952 of
+40960 tokens, Bonsai-1.7B 32760 of 32768, f16 KV), so there is no boundary
+search and no reserve to undercut. The test now skips there, printing why.
+
+Still owed: the KV fit slice the 2026-12-13 decision orders (the "Decided"
+paragraph above): remove the automatic q8 KV rung at all five sites, flip
+`kv.overflow` to default on (spilling only what does not fit, with a warning
+naming the slowdown and `INFR_KV_OVERFLOW=0`), name the remaining ways out in
+the refusals, and add the spill-path deep-fill case the "Who does it" bullet
+names. Also the reserve sized from what it guards (the driver's own growth,
 activation peaks at depth and the pool's block granularity, plus the budget
-drift); a test that goes red when the reserve undercuts real use, which the
-shallow `vram_limit_tests` set did not do; then the deep fill again and the
-`load@4k` re-measure at the default chunk. Also the Qwen3-30B-A3B paged-model
-measurement above, and a check that `auto` leaves the ring alone on a Windows
-discrete device (it keys on the raw `heapBudget` of a separate small BAR heap,
-measured on the MX550 only). `docs/kernel-tuning.md` names this entry.
+drift); then the deep fill again and the `load@4k` re-measure at the default
+chunk. Also the Qwen3-30B-A3B paged-model measurement above, and a check that
+`auto` leaves the ring alone on a Windows discrete device (it keys on the raw
+`heapBudget` of a separate small BAR heap, measured on the MX550 only).
+`docs/kernel-tuning.md` names this entry.
 
 ### B-PAGER-RING-HEAP-CHARGE — the paged and streamed ring prices are routed; the paged load is unmeasured (2026-12-12)
 

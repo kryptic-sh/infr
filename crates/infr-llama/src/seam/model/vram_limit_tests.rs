@@ -15,7 +15,7 @@ mod vram_settle;
 // Wrapped in its own `#[cfg(test)]` module, like every in-crate test, so the bare-print guard
 // (`infr-core/tests/no_bare_print.rs`) reads its per-run notices as test output.
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use infr_core::backend::Backend;
@@ -59,7 +59,7 @@ mod tests {
     }
 
     /// [`limited_cfg`] with `edit` applied last.
-    fn limited_cfg_with(
+    pub(in crate::seam::model) fn limited_cfg_with(
         limit: u64,
         ctx: Option<usize>,
         edit: impl FnOnce(&mut EngineConfig),
@@ -80,7 +80,7 @@ mod tests {
     /// skip line printed) when no backend opens on the test environment's device. Opened once and
     /// never dropped, so every reading and every session counts it alike, and no reader's own
     /// release lands in a later reading.
-    fn reader() -> Option<&'static infr_vulkan::VulkanBackend> {
+    pub(in crate::seam::model) fn reader() -> Option<&'static infr_vulkan::VulkanBackend> {
         static READER: std::sync::OnceLock<Option<infr_vulkan::VulkanBackend>> =
             std::sync::OnceLock::new();
         READER
@@ -98,7 +98,7 @@ mod tests {
     /// [`settled_use`] on the process's [`reader`], or `None` (with the skip line printed) when no
     /// backend opens on the test environment's device. Every session a test opens is preceded by
     /// one, so what the session before it freed has landed.
-    fn in_use() -> Option<u64> {
+    pub(in crate::seam::model) fn in_use() -> Option<u64> {
         Some(settled_use(reader()?))
     }
 
@@ -222,7 +222,7 @@ mod tests {
         }
     }
 
-    fn qwen3_06b() -> Option<std::path::PathBuf> {
+    pub(in crate::seam::model) fn qwen3_06b() -> Option<std::path::PathBuf> {
         crate::util::test_qwen3_06b()
     }
 

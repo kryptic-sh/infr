@@ -3781,6 +3781,9 @@ mod pick_continuation_tests {
 mod vram_limit_tests;
 
 #[cfg(test)]
+mod vram_fill_tests;
+
+#[cfg(test)]
 mod explicit_ctx_q8_tests {
     use super::explicit_ctx_rung;
     use crate::seam::CtxRung::{Serve, ServeQ8, Spill};

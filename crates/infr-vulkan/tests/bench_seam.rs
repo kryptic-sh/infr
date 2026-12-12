@@ -2,7 +2,7 @@
 //! between ops, so a bench that records N dispatches into one and times the submit puts all of
 //! them in one submit: past about two seconds the Raphael iGPU's watchdog resets the device
 //! (`kq_fma_mrow_bw` did). `infr_vulkan::bench::run` cuts the ops into segments by measured GPU
-//! time, the way a forward is cut; a bench goes through it (`docs/plan/35-dispatch-seam.md`).
+//! time, the way a forward is cut; a bench goes through it (`docs/perf/benchmarking.md`).
 //!
 //! **What it matches.** Every `.rs` file under this crate's `tests/` and `examples/`, split into
 //! top-level items (a column-0 `}` or a column-0 line ending in `;` ends one). An item is a raw
@@ -14,7 +14,7 @@
 //!
 //! **Known gaps** (a text scan, not an analysis; nothing in the tree has either shape today):
 //! - The three signs must sit in one item. A clock read in a separate helper from the one that
-//!   builds and submits the recorder (the interim `time_gbps` of plan 35 had that split) is missed.
+//!   builds and submits the recorder (the old interim `time_gbps` had that split) is missed.
 //! - An item nested in a `mod` block is not split out: the whole block is one item, named after
 //!   its first `fn`, so a match inside `mod tests { .. }` is reported under that name and its
 //!   allow-list entry must use it. A raw bench in a helper module is still found.

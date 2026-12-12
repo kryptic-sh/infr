@@ -51,7 +51,7 @@ reference to judge tuned values against.
 | 21    | CPU prefill cache blocking on every CPU                                                            | done 2026-12-01; per-CPU and per-format settings left in `docs/backlog.md` B235 and B-CPU-TUNING-TABLE                                                                       |
 | 22    | [The right precision per op, format and model](22-precision-by-model.md)                           | parked until the current GPU kernel work is done (plan 21 is done)                                                                                                           |
 | 23    | [GPU tolerance bounds by data type, generated from the CPU](23-tolerance-by-data-type.md)          | in progress: S1 to S6 and S8 done; S7 partly done (other-device runs owed); S9's per-row `kl_max` floor landed, the switch-over next; S10 in progress (rows 1 and 2 removed) |
-| 24    | [GPU math on every driver](24-gpu-math-on-every-driver.md)                                         | done 2026-12-08: custom math library removed for the built-ins; kept as the design record                                                                                    |
+| 24    | GPU math on every driver                                                                           | done 2026-12-08: custom math library removed for the built-ins; the design record is `docs/internals/math.md`, "On the GPU"                                                  |
 
 ## Vulkan backend
 
@@ -66,7 +66,7 @@ reference to judge tuned values against.
 | 26    | [GPU work sized by the last-level cache](26-cache-aware-gpu-sizing.md)                                  | S1 and S2 done                                                                                                                                                                                |
 | 27    | [Attention at depth: the coopmat prefill and the small-m suffix](27-attention-at-depth.md)              | S1, S2, S4 and S5 done; S3, S6 and S7 not built                                                                                                                                               |
 | 32    | [A shader language that catches memory bugs](32-shader-language.md)                                     | S0 (sanitizer run, debug bounds checks, host lifetimes in types) not started, behind the accuracy and perf fixes in `B-HANDOFF`; the language question (S1 to S4) deferred, kernels stay GLSL |
-| 35    | [One dispatch seam for GPU benchmarks and production](35-dispatch-seam.md)                              | decided 2026-12-09: (d) on (a), shared core; S1-S6 and S8 done, S7 waits on a Mac                                                                                                             |
+| 35    | One dispatch seam for GPU benchmarks and production                                                     | done 2026-12-09: (d) on (a), `docs/perf/benchmarking.md`; the Metal driver left in `docs/backlog.md` B-METAL-BENCH-DRIVER                                                                     |
 | 36    | [heapr, a GPU memory allocator crate](36-heapr.md)                                                      | proposed, awaiting approval                                                                                                                                                                   |
 
 ## Caps, refusals and open decisions

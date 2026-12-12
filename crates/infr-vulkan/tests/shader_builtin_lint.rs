@@ -1,5 +1,6 @@
-//! Shader source lints. The old built-in lint (plan 24), which banned the loose GLSL built-ins
-//! outside `math.glsl`, is gone with that library: the shaders use the driver's built-ins now.
+//! Shader source lints. The old built-in lint (`docs/internals/math.md`), which banned the loose
+//! GLSL built-ins outside `math.glsl`, is gone with that library: the shaders use the driver's
+//! built-ins now.
 //! What remains guards two real rules: no raw `tanh` outside `safe_tanh.glsl` (a driver may return
 //! NaN for a large argument, which the clamp there prevents), and no `dotPacked4x8AccSatEXT`. A
 //! third keeps the quantizers' float divides on `exact_div`.

@@ -73,6 +73,8 @@ the deeper reference.
   activation quantization and the first-token defect it fixed.
 - [internals/math.md](internals/math.md): `infr_core::math`, the correctly
   rounded math functions that give the same bits on every platform.
+- [internals/dispatch.md](internals/dispatch.md): how the Vulkan backend cuts a
+  forward into submits under the watchdog and the work budget.
 - [internals/infr-plat.md](internals/infr-plat.md): the platform seam, the one
   crate allowed to touch the operating system directly.
 

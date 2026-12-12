@@ -153,9 +153,9 @@ found where today's rows are weak:
    the GPU run's report. The int8 emulation is the GPU quantizer with a
    correctly rounded division and ties to even (f16 `dact`/`sact`,
    `f16_read_ceil`, the HI/LO variants). Every divide that sets a scale or a
-   reciprocal in the shaders is `exact_div` (plan 24, 2026-12-08), correctly
-   rounded like the emulation's, so the GPU's scales and codes equal the
-   emulation's (`quant_emulation_parity.rs` holds them to equality).
+   reciprocal in the shaders is `exact_div` (`docs/internals/math.md`, "On the
+   GPU"), correctly rounded like the emulation's, so the GPU's scales and codes
+   equal the emulation's (`quant_emulation_parity.rs` holds them to equality).
 3. **Two measurements:**
    - **GPU against the emulated reference.** Per op this is gated near-ulp and
      catches kernel bugs that hide inside today's wide rows. Per whole model it
@@ -237,12 +237,14 @@ key gains the profile).
 - **The F32 class needs a floor.** It has no rounding to simulate, so its
   simulated distance is zero and "distance × margin" gives a zero bound. The
   floor must absorb what still differs between correct drivers: reduction order,
-  contraction into fma, and the driver's own math (plan 24).
+  contraction into fma, and the driver's own math (`docs/internals/math.md`, "On
+  the GPU").
 - **The int8 simulation assumes the GPU's int8 codes are the CPU's.** They are
   on the devices tested: the scale and reciprocal divides are `exact_div` and
-  `roundEven` is exact (plan 24, 2026-12-08), and the parity tests hold the
-  codes and scales to equality. A device whose multiplies and adds round
-  differently from the host's would break that, and those tests would say so.
+  `roundEven` is exact (`docs/internals/math.md`, "On the GPU"), and the parity
+  tests hold the codes and scales to equality. A device whose multiplies and
+  adds round differently from the host's would break that, and those tests would
+  say so.
 
 ### S5, the per-op GPU gate, in sub-slices (planned 2026-12-09)
 

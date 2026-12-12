@@ -175,9 +175,9 @@ runs, as above.
 through a raw `Recorder` they submit once. A recorder never closes a submit
 between ops, so N reps recorded into one put all N in a single submit, and a
 slow kernel at a large N passes the hang watchdog of an integrated GPU (about 2
-s on RADV; `kq_fma_mrow_bw` reset the Raphael iGPU this way). `run` probes a few
-ops, packs as many into a segment as fit the budget (`submit.budget_ms`, never
-above `infr_core::SUBMIT_BUDGET_NS`), submits the segments through the same cut
+s on RADV; "Why the runner exists", below). `run` probes a few ops, packs as
+many into a segment as fit the budget (`submit.budget_ms`, never above
+`infr_core::SUBMIT_BUDGET_NS`), submits the segments through the same cut
 decision the forwards use, and returns a
 [`BenchReport`](../../crates/infr-vulkan/src/bench.rs). Writing a new one:
 
@@ -211,6 +211,94 @@ dispatch per submit, say) adds an entry to the guard's `ALLOWED` list with the
 file, the function name and the reason; an entry that no longer matches also
 fails, so the list cannot go stale. The guard's header lists what a text scan
 misses.
+
+**Why the runner exists.** `kq_fma_mrow_bw` reset the Raphael integrated GPU
+(RADV, a hang watchdog of about 2 s). It recorded 32 dispatches of
+`native_mrow_q4k` on the 2560x262144 `lm_head` shape at m=2 into one
+raw-recorder submit. Measured on Vulkan1 (9950X3D Raphael, Mesa 26.3.1): 1, 2, 4
+and 8 dispatches took 90.0, 174.1, 347.3 and 693.6 ms, so time is linear in
+dispatches and nothing hangs at those counts; 32 take about 2.77 s. `kq_fma`
+mrow costs 35.5 ms per dispatch at m=2 and 136.7 ms at m=8. Production was not
+exposed (`gemv.kq_fma` defaults to `!dot_accelerated`, off on this device). The
+cause was that each GPU benchmark decided for itself how much work goes into one
+submit, and nothing checked it, while production solved the same problem in
+`adapter::execute_static` with no shared code
+([how it splits](../internals/dispatch.md)).
+
+Benches outside the runner, and why they are safe:
+
+- **Through the production seam**: `dispatch_budget_probe.rs`,
+  `work_split_parity.rs`, and `infr bench` (`seam/model.rs::bench_vulkan`,
+  `bench_metal`) go through `execute_static`. `infr compare` shells out to
+  llama-bench.
+- **`tests/bench_support/mod.rs`**, a bounded harness of its own (`time`,
+  `submit`, `measure`, `batch_operations`, `Timing`, `Outcome`) that several
+  micro-benches share (grep `mod bench_support`). It uses the host clock,
+  `BATCH_BUDGET` 50 ms, `MAX_DISPATCHES` 16, `MAX_OPERATIONS` 16, and one op per
+  batch on integrated GPUs. Its cold first op is unguarded, its window includes
+  CPU recording, and it is per-binary (`mod bench_support;`). It is on the
+  guard's allow-list, as is `bw_scan` (one dispatch per submit).
+- **Transfer and system probes** (`bandwidth_probe`, `interconnect_probe`,
+  `many_backends`, `uma_probe`, `llc`): no bulk compute, not a watchdog concern.
+- **Metal** (`gemv_bw`, `moe_bw`, `deltanet_bw`, `dispatch_overhead`): one graph
+  execute per rep, host clock, no splitter, no observed hang.
+- `examples/coopmat2_test.rs` is raw ash with per-dispatch timestamps, the only
+  per-dispatch GPU timing in the tree, and has no budget.
+
+The timing helpers live in `infr-testkit` (`reps_for`, `best_of`, `gbps`); the
+runner lives in `infr-vulkan` because a `testkit -> infr-vulkan` edge would be a
+dev-dependency cycle. `Recorder::finish_timed() -> Result<Option<u64>>` and
+`PendingSegment::wait_timed` give the closing segment's GPU time to the caller
+(`Recorder::finish() -> Result<()>` discards it); `None` is a queue without
+timestamps. Three facts of the production side (`../internals/dispatch.md`)
+shape what a bench can share:
+
+- The work estimate covers only multi-row GEMM and GEMV and
+  `attention_prefill_nc_fa` (`tag_gemm*` for m>1, `work_next`); `work.rs` says a
+  decode step is never split, timed or cut by it. The work budget therefore
+  cannot protect m=1 GEMV benches, `quant_q8` or any untagged kernel.
+- A raw `Recorder` range-cuts one heavy tagged dispatch (`record_dispatch` in
+  `recorder/work_cut.rs`, when not persistent and splitting is enabled) but
+  never closes a submit between ops. `segment_cut` is called from
+  `adapter::execute_static` and from the runner (`infr_vulkan::bench::run`).
+- `submit_cap_from_measurement` clamps to at least `MIN_CAP` (16), which is
+  wrong for a bench whose dispatches take 60 ms or more.
+
+**The design choice** (owner, 2026-12-09: option (d) on top of (a), on one
+shared core). The question was whether benchmarks and production share one
+segmenting core or stay separate. The options, with what each guarantees:
+
+- **(a) A shared test-side harness in `infr-testkit`** (policy, stats, GB/s,
+  best-of-N, `reps_for`): one copy of the duplicated loops, one place to fix
+  them, cheap, and fits Metal as is. It does not guarantee a bench stays under
+  the watchdog: it is a convention.
+- **(b) The raw `Recorder` guards itself.** Guarantees structurally that a
+  recorder submit stays bounded, but only for tagged dispatches. Declined: it
+  changes semantics for every raw-recorder user (parity tests,
+  `rec.dispatches()` accounting) and injects barriers into timed windows, high
+  risk for a test problem; Metal has no recorder, so nothing carries over.
+- **(c) A bench API on the `Backend` trait.** Guarantees the same bound on every
+  backend through one entry. Metal fits naturally. Declined: a pre-1.0 breaking
+  change to the trait, and it either loses direct control over the kernel
+  variant or is Vulkan-only.
+- **(d) A segmented runner owned by the backend crate, `infr_vulkan::bench`**,
+  the one built, with the `bench_seam` source-scan guard and both timing windows
+  offered and labelled (the host window the default, so device-page history
+  holds). A bench through the runner cannot put more than the budget into one
+  submit, and a raw-recorder bench is a test failure. Metal gets a sibling
+  driver over the shared policy (open: `docs/backlog.md`, B-METAL-BENCH-DRIVER).
+
+The intent behind (d) is one shared `Segmenter` core: the budget, the cut
+decision (`segment_cut`, `submit_cap_from_measurement`, `SUBMIT_BUDGET_NS`, the
+`WorkModel` math), per-segment GPU time, and a "close and continue" step in the
+style of `Recorder::rollover`. Production keeps its estimate, calibrate and
+ratchet front-end; benchmarks get a thin measured-time front-end. Two
+independent reviews (a survey of every GPU benchmark and a review of production
+dispatch handling, on `main` at `cbc06bf3`) reached this: the survey recommends
+(d) on (a), and the production review recommends sharing the pure decision core
+and does not recommend making `execute_static` itself reusable. The runner
+shares `segment_cut`, `MAX_INFLIGHT` and the budget lookup; no `Segmenter` type
+exists (`docs/backlog.md`, B-DISPATCH-SEGMENTER-EXTRACT).
 
 **Validate Vulkan work** — any change touching `infr-vulkan` (kernels, recorder,
 adapter, pager) must run its GPU tests and at least one end-to-end generation

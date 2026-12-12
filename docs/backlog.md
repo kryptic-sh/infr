@@ -125,7 +125,7 @@ In that order:
 - **Features, after the above:** `B-METAL-MOE-COVERAGE`, `B50`,
   `B-METAL-DSV4-COMPRESSED-ATTN`, `B35` (Metal paging, phase 4),
   `B-METAL-SWA-RING`, `B-METAL-HEAD-DIM-256`, `B-METAL-ARGMAX-ROWS`, EXL3 on
-  Metal (plan 31 S7e), the Metal dispatch driver (plan 35 S7),
+  Metal (plan 31 S7e), the Metal bench driver (`B-METAL-BENCH-DRIVER`),
   `B-MACOS-DEFAULT-BACKEND`, `B68`.
 - **CI and housekeeping:** `B-METAL-DEQUANT-CACHE-MESSAGE`, `B37`, `B143`,
   `B196`, `B103` (its macOS x86_64 part), `B-METAL-DOC-PROVENANCE`.
@@ -3555,11 +3555,11 @@ attention with GQA groups").
 
 ### B-GPU-MATH-LEFT — what the native-math decision leaves open (2026-12-08)
 
-**Kind:** open questions after plan 24's custom math library was removed for the
+**Kind:** open questions after the custom GPU math library was removed for the
 hardware built-ins (owner, 2026-12-08; the tolerance gate and the quantizer and
 RoPE bit-exact tests passed on the native version, and so did NVFP4's `ldexp`
 decode parity tests on every device and driver we have; see
-`docs/plan/24-gpu-math-on-every-driver.md`).
+`docs/internals/math.md`, "On the GPU").
 
 - **Loose operations never covered:** `dot` and `mix` (a driver may order and
   contract their multiplies and adds), and the f16 conversions (`packHalf2x16`,
@@ -17702,8 +17702,8 @@ and replay never calls `observe_forward`. When the cap later ratchets down
 - **Proposed test (not written):** record a replay, feed `observe_forward` a
   slow sample, assert the next replay is re-segmented or the recording is
   dropped. Expected to fail today.
-- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
-  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+- **Origin:** found by the production dispatch review (2026-12-08, `main` at
+  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
 ### B-CHAINED-DECODE-UNBOUNDED — chained decode has no time bound before the splitter arms, and one recorded step has none ever (2026-12-08)
@@ -17726,8 +17726,8 @@ segmentation is frozen at record time (`B-DECODE-REPLAY-FROZEN-CAP`).
 - **Proposed test (not written):** a mock cap-0 backend with a measured step
   time; `execute_chain` declines when n times the step exceeds the danger
   threshold (`SUBMIT_DANGER_NS`). Expected to fail today.
-- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
-  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+- **Origin:** found by the production dispatch review (2026-12-08, `main` at
+  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
 ### B-WORKMODEL-PRIOR-NEVER-RAISES — the lower-only `calibrate` leaves a too-optimistic prior uncorrected on discrete GPUs (2026-12-08)
@@ -17750,8 +17750,8 @@ rates is a decision, not a defect.
   true time is 10x the estimate; after `calibrate`, assert the rate rises or the
   kernel gets timed. This contradicts the documented design, so it is the test
   for the changed design, and it would fail against today's.
-- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
-  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+- **Origin:** found by the production dispatch review (2026-12-08, `main` at
+  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
 ### B-UNTAGGED-DISPATCH-UNBOUNDED — what B226 leaves for untagged dispatches on a cap-0 device, and a test (2026-12-08)
@@ -17770,8 +17770,8 @@ an op.
 - **Proposed test (not written):** a forced-slow-prior prefill of an
   `Op::MoeFfn` graph, asserting a cut inside the op or work cuts greater than 0.
   Expected to fail today.
-- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
-  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+- **Origin:** found by the production dispatch review (2026-12-08, `main` at
+  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
 ### B-DISPATCH-BASE-TWIN-PANIC — `dispatch_base_pipeline` panics when the `DISPATCH_BASE` twin cannot be built (2026-12-08)
@@ -17786,8 +17786,8 @@ traced.
   inferred.
 - **Proposed test (not written):** force the twin build to fail and assert the
   forward returns an `Err`.
-- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
-  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+- **Origin:** found by the production dispatch review (2026-12-08, `main` at
+  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
 ### B-WATCHDOG-CEILING-NO-MARGIN — `floor_submit_ceiling_ns(false)` is `WATCHDOG_NS` with no margin (2026-12-08)
@@ -17804,8 +17804,8 @@ TDR value is unverified here.
 - **Proposed test (not written):** a unit test that the ceiling for a
   non-reset-prone device is below `WATCHDOG_NS`; expected to fail today, and
   whether that margin is wanted is the owner's call.
-- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
-  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+- **Origin:** found by the production dispatch review (2026-12-08, `main` at
+  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
 ### B-SUBMIT-CAP-RATCHET-ONE-WAY — the dispatch-cap ratchet is one-way and arms on one sample (2026-12-08)
@@ -17824,8 +17824,8 @@ performance cliff. Whether to add recovery is the owner's call.
 - **Proposed test (not written):** only for a changed design: drive
   `observe_forward` with one slow sample followed by many fast ones and assert
   the cap recovers. It contradicts today's design.
-- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
-  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+- **Origin:** found by the production dispatch review (2026-12-08, `main` at
+  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
 ### B-INDIRECT-STALE-WORK-TAG — an indirect dispatch discards a stale work tag with only a `debug_assert` (2026-12-08)
@@ -17840,8 +17840,8 @@ the work model is inferred from the `.take()`.
   inferred.
 - **Proposed test (not written):** a release-profile test that records a tagged
   indirect dispatch and asserts the tag is cleared or an error returned.
-- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
-  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+- **Origin:** found by the production dispatch review (2026-12-08, `main` at
+  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
 ### B-METAL-CMDBUF-ERROR-UNCHECKED — Metal never checks a command buffer's status after `wait_until_completed` (2026-12-08)
@@ -17857,8 +17857,8 @@ reviewed").
   run; the severity is unknown.
 - **Proposed test (not written):** a Metal test with a command buffer forced to
   error, asserting the error is surfaced; needs a Mac.
-- **Plan:** [plan 35](plan/35-dispatch-seam.md). Found by the production
-  dispatch review (2026-12-08, `main` at `cbc06bf3`); the plan does not change
+- **Origin:** found by the production dispatch review (2026-12-08, `main` at
+  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
 ### B222 — what the bounded GPU waits did not verify (2026-11-18)
@@ -17942,8 +17942,7 @@ reviewed").
   `gpu_wait_timeout_poisons_the_backend_and_drops_cleanly` could be extended to
   read `infr_vulkan::any_backend_poisoned()`). That flag is never reset, so a
   GPU test that asserts it must run in its own process, or gain a `#[cfg(test)]`
-  reset first. Verified by reading; not run. See
-  [plan 35](plan/35-dispatch-seam.md).
+  reset first. Verified by reading; not run.
 - **Teardown after a timeout leaks the device** (`VulkanShared::drop` skips
   every destroy once poisoned). Process exit was checked on Windows (the
   reproduction exits and `infr devices` lists both GPUs afterwards); a
@@ -18728,3 +18727,94 @@ The order the plan set:
 `cfg(target_os = "macos")` when neither is set, with a test of
 `resolve_backend`'s default. Unverified on Mac hardware: CI's `macos-15` job
 runs the Metal tests but has no GPU path through the CLI default.
+
+### B-METAL-BENCH-DRIVER — Metal's benches have no segmented runner (2026-12-09)
+
+**Tag:** metal · bench · **Kind:** deferred work · **Blocked on:** a Mac to run
+it on (none here)
+
+The Vulkan benches go through `infr_vulkan::bench::run`, which cuts their ops
+into segments by measured GPU time against the submit budget, and the
+`bench_seam` guard fails a raw-recorder bench (`docs/perf/benchmarking.md`, "Why
+the runner exists"). Metal has neither. Its benches (`crates/infr-metal/tests/`:
+`gemv_bw`, `moe_bw`, `deltanet_bw`, `dispatch_overhead`) run one graph execute
+per rep on the host clock, with no splitter; no hang has been observed there, so
+this is a missing guarantee, not a known defect.
+
+**What is left:** a Metal sibling of the runner over the shared policy
+(`infr_testkit::bench`'s `reps_for`, `best_of`, `gbps`, and the budget and cut
+decision the Vulkan runner takes from `segment_cut` and
+`infr_core::SUBMIT_BUDGET_NS`), reporting per-segment GPU time. `segment_cut` is
+`pub(crate)` in `infr-vulkan`, so reuse from `infr-metal` means lifting it into
+`infr-core`. The GB/s arithmetic is also duplicated in `bandwidth_probe::gbs`,
+`interconnect_probe::gbs`, `bw_scan` and the Metal benches;
+`infr_testkit::bench` has `gbps`, which those could call.
+
+**New requirement beyond the original plan:** a guard test that fails a raw
+Metal bench outside an allow-list, shown to fail on a planted one (the original
+plan had a guard for Vulkan only).
+
+**Why it waits:** it needs a Metal device to time anything, and macOS compute
+timeouts are unknown (`B-DISPATCH-SEAM-UNKNOWNS`), so the budget has nothing to
+be checked against here. **What would settle it:** a Metal bench that reports
+per-segment GPU time through the driver, run on a Mac.
+
+### B-DISPATCH-SEGMENTER-EXTRACT — the shared `Segmenter` core was decided and not built (2026-12-08)
+
+**Tag:** vulkan · dispatch · **Kind:** decided, not done
+
+The dispatch-seam decision (owner, 2026-12-09, `docs/perf/benchmarking.md`, "The
+design choice") was one shared `Segmenter` core: the budget, the cut decision
+(`segment_cut`, `submit_cap_from_measurement`, `SUBMIT_BUDGET_NS`, the
+`WorkModel` math), per-segment GPU time, and a "close and continue" step in the
+style of `Recorder::rollover`. No `Segmenter` type exists: the bench runner
+shares `segment_cut`, `MAX_INFLIGHT` and the budget lookup only. Settle
+`B-WORKMODEL-PRIOR-NEVER-RAISES` and `B-SUBMIT-CAP-RATCHET-ONE-WAY` first, since
+a shared core carries their behaviour into benchmarks.
+
+Notes for the extraction, from a static reading at `cbc06bf3` (not measured):
+
+- `execute_static` is about 385 lines inside an `adapter.rs` of about 18k lines:
+  one loop mixing the shutdown poll, the cut decision, submit-and-continue,
+  `lower_e2b_gate`, paged streaming and abort.
+- The cut logic exists in four places: `execute_static`, `Recorder::rollover`,
+  `rotate_stream` and `record_decode_replay`. `segment_cut` is already a pure
+  seam, and a `Segmenter` (budgets plus a "close and continue" helper) is
+  cleanly extractable; the production review did not recommend making
+  `execute_static` itself reusable.
+- Hard parts: per-recorder hazard tracking (why `seed_barrier` is mandatory),
+  pager state keyed by recorder serial, transient buffers outliving pending
+  segments, `ForwardClock` diffing backend-wide atomics (contamination by
+  parallel forwards is inferred, unconfirmed), and decode replay using a
+  different mechanism.
+- Also fix: the doc comment near line 918 of `crates/infr-vulkan/src/lib.rs`
+  says the dispatch cap is "unlimited on discrete", which misses the
+  slow-discrete 64 that `infr_core::initial_submit_dispatch_cap` returns.
+
+### B-DISPATCH-SEAM-UNKNOWNS — dispatch-seam questions that were never measured (2026-12-08)
+
+**Tag:** vulkan · metal · macos · dispatch · **Kind:** open questions ·
+**Evidence:** none; each is unmeasured, listed so a later session need not
+rediscover them
+
+- Whether parallel forwards on one backend corrupt `ForwardClock` (it diffs
+  backend-wide atomics; contamination is inferred, unconfirmed). Settled by:
+  running two forwards on one backend and comparing the clock's diff against
+  each forward's own timestamps.
+- The real hang limits on ANV and on other discrete GPUs (`WATCHDOG_NS` is 2 s,
+  measured only on RADV, 2.06 s, and AMD Windows TDR). Settled by: the existing
+  `crates/infr-vulkan/tests/dispatch_budget_probe.rs` (`INFR_PROBE_ROWS`,
+  `INFR_PROBE_PIECES`) run per driver; it deliberately resets the GPU.
+- macOS compute timeouts. Settled by: a Metal equivalent of that probe, which
+  does not exist yet.
+- Decode replay with KV overflow to host on a discrete GPU. Settled by: a replay
+  run on a discrete GPU with `INFR_KV_OVERFLOW=1`. Replay records no timestamps,
+  so time it with `INFR_PROF_OPS=1` plus `INFR_SEAM_NO_REPLAY=1` (that run takes
+  the static walk with the live cap, so its per-op times are a stand-in, summed
+  over the segments the replay would use, not replay's frozen-cap submits
+  measured directly), or by host timing.
+- Whether a 70B decode on an integrated GPU stays under 2 s. A Q4 70B is about
+  40 GB and the Raphael boxes have 32 or 64 GB of DDR5. Settled by: timing one
+  decode submit against `WATCHDOG_NS` on the 64 GB machine
+  (`raphael-radv-ddr5-6000-64gb`, the Linux box), or on the 32 GB one with
+  weight streaming.

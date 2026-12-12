@@ -108,13 +108,14 @@ t/s), and `tg256@16k` (8.88 vs 8.80 t/s) on `Qwen3-0.6B`. Larger Q4_K_M models
 
 `†` Re-measured at `706a435c` (`infr bench --dev Vulkan0`, cold `pp8`/`pp16`
 `r=3`, depth `r=1`, f16 KV) after Slice 12 raised both `mmv_mrow.wide_out_f_max`
-and `mmv_mrow.m16_wide_out_f_max` to `65536`
-(`intel-xe-lp-anv-integrated-mrow-wide-out-f`), against the `e723a3e3` sweep's
-`llama.cpp` `d8c5a344f` numbers; the `e723a3e3` baseline values were
-`Qwen3-1.7B` `pp8@d0` `57` (`-32%`), `pp16@d0` `112` (`+5%`), `pp8@8k` `28`
-(`-32%`), `pp16@8k` `55` (`+19%`), and `gemma-3-1b-it` `pp8@d0` `108` (`-1%`),
-`pp16@d0` `220` (`+43%`), `pp8@8k` `61` (`-34%`), `pp16@8k` `123` (`-1%`),
-`pp8@16k` `46` (`-46%`). All unmarked rows are from `e723a3e3`.
+and `mmv_mrow.m16_wide_out_f_max` to `65536` (first through the
+`intel-xe-lp-anv-integrated-mrow-wide-out-f` row, which `9c47268e` removed
+before this re-measure when both ceilings became the `65536` defaults), against
+the `e723a3e3` sweep's `llama.cpp` `d8c5a344f` numbers; the `e723a3e3` baseline
+values were `Qwen3-1.7B` `pp8@d0` `57` (`-32%`), `pp16@d0` `112` (`+5%`),
+`pp8@8k` `28` (`-32%`), `pp16@8k` `55` (`+19%`), and `gemma-3-1b-it` `pp8@d0`
+`108` (`-1%`), `pp16@d0` `220` (`+43%`), `pp8@8k` `61` (`-34%`), `pp16@8k` `123`
+(`-1%`), `pp8@16k` `46` (`-46%`). All unmarked rows are from `e723a3e3`.
 
 Not recorded for the sweep: the spread between rounds.
 
@@ -420,13 +421,14 @@ Command (the `intel-xe-lp-anv-integrated-mmv-q2-warp` row's `command` in
 
 Measured 2026-12-05 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, `--config` empty
 file, f16 KV, 3-round ABBAAB under `agent-lock perf`) raising the multi-row GEMV
-wide-output ceiling from `8192` to `65536`
-(`intel-xe-lp-anv-integrated-mrow-wide-out-f` sets both
-`mmv_mrow.wide_out_f_max = 65536` and `mmv_mrow.m16_wide_out_f_max = 65536`),
-keeping fused `gate+up` projections (`out_f = 12288` on
-`Bonsai-1.7B`/`Qwen3-1.7B`, `out_f = 13824` on `gemma-3-1b-it`) on
-`native_mmv_mrow` at `pp8` and `pp16` instead of falling onto 64×64
-`native_gemm_mmq`. `infr tune check --dev Vulkan0` PASS on both
+wide-output ceiling from `8192` to `65536` (the
+`intel-xe-lp-anv-integrated-mrow-wide-out-f` row set both
+`mmv_mrow.wide_out_f_max = 65536` and `mmv_mrow.m16_wide_out_f_max = 65536`; it
+was removed in `9c47268e` when both ceilings became the `65536` defaults, so Xe1
+now takes `65536` from the defaults), keeping fused `gate+up` projections
+(`out_f = 12288` on `Bonsai-1.7B`/`Qwen3-1.7B`, `out_f = 13824` on
+`gemma-3-1b-it`) on `native_mmv_mrow` at `pp8` and `pp16` instead of falling
+onto 64×64 `native_gemm_mmq`. `infr tune check --dev Vulkan0` PASS on both
 `gemma-3-1b-it-Q4_K_M.gguf` and `Qwen3-0.6B-Q4_K_M.gguf` (0 greedy token misses;
 `gemma-3-1b-it` `gpu`/`gpu-ub32` prefill `kl_max` improved `0.036882 → 0.016361`
 [bound `0.520`], `kl_mean` `0.006090 → 0.005545` [`0.027`], and `topk_cos_min`

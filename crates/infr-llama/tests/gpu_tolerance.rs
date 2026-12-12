@@ -1101,7 +1101,7 @@ fn gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only() {
             eprintln!("SKIPPED, the whole test: {key} is needed for its half of the check");
             return;
         };
-        if forced::device_for(key, case.bytes).is_none() {
+        if forced::resident_device_for(key, case.bytes).is_none() {
             eprintln!("SKIPPED, the whole test: {key} cannot run on this device");
             return;
         }
@@ -1209,7 +1209,7 @@ fn gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm() {
     let Some(case) = forced::open_or_skip("gemma3-1b") else {
         return;
     };
-    if forced::device_for("gemma3-1b", case.bytes).is_none() {
+    if forced::resident_device_for("gemma3-1b", case.bytes).is_none() {
         return;
     }
     let r = forced::forced_reference(&case.model, &case.prompts[1], 4);
@@ -1334,7 +1334,7 @@ fn gpu_seam_tolerance_precision_float_runs_compute_in_no_int8() {
     let Some(case) = forced::open_or_skip("qwen3-0.6b") else {
         return;
     };
-    let Some(device) = forced::device_for("qwen3-0.6b", case.bytes) else {
+    let Some(device) = forced::resident_device_for("qwen3-0.6b", case.bytes) else {
         return;
     };
     let int8_kernel = |k: &&str| INT8_KERNEL_MARKERS.iter().any(|m| k.contains(m));
@@ -1390,7 +1390,7 @@ fn gpu_seam_tolerance_precision_nocoopmat_reports_no_f16_operand() {
     let Some(case) = forced::open_or_skip("gemma3-1b") else {
         return;
     };
-    let Some(device) = forced::device_for("gemma3-1b", case.bytes) else {
+    let Some(device) = forced::resident_device_for("gemma3-1b", case.bytes) else {
         return;
     };
     let f16 = |p: &PhaseMath| {
@@ -1443,7 +1443,7 @@ fn gpu_seam_tolerance_precision_reports_a_mixed_decode() {
     let Some(case) = forced::open_or_skip("gemma3-1b") else {
         return;
     };
-    let Some(device) = forced::device_for("gemma3-1b", case.bytes) else {
+    let Some(device) = forced::resident_device_for("gemma3-1b", case.bytes) else {
         return;
     };
     let (r, _) = precision_runs(
@@ -1484,7 +1484,7 @@ fn gpu_seam_tolerance_precision_router_is_not_mixed() {
     let Some(case) = forced::open_or_skip("qwen3-30b-moe") else {
         return;
     };
-    let Some(device) = forced::device_for("qwen3-30b-moe", case.bytes) else {
+    let Some(device) = forced::resident_device_for("qwen3-30b-moe", case.bytes) else {
         return;
     };
     let (r, _) = precision_runs(
@@ -1571,7 +1571,7 @@ fn measure_precision() {
         let Some(case) = forced::open_or_skip(key) else {
             continue;
         };
-        let Some(device) = forced::device_for(key, case.bytes) else {
+        let Some(device) = forced::resident_device_for(key, case.bytes) else {
             continue;
         };
         let table = forced::table_name(key);

@@ -427,7 +427,7 @@ fn demonstrate(t: &Target, on: ForcedOn, runs: &[(&str, PathClass)], bugs: &[Bug
         return;
     };
     let device = match on {
-        ForcedOn::Vulkan => match forced::device_for(t.key, 2 * clean.bytes) {
+        ForcedOn::Vulkan => match forced::resident_device_beside_copy_for(t.key, clean.bytes) {
             Some(d) => d,
             None => return,
         },

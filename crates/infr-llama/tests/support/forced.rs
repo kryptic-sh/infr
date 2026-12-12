@@ -951,32 +951,38 @@ fn not_downloaded(key: &str) {
     eprintln!("skip: {key} not in the HF cache (or the directory its variable names)");
 }
 
-/// The device the `key` model's `bytes` of model files will run on, named; `None`, with a printed
-/// `skip:` line, without a Vulkan device or on an integrated device without the host memory for
-/// them.
-pub fn device_for(key: &str, bytes: u64) -> Option<String> {
-    checked_device(key, bytes, false)
+/// The device the `key` model's `bytes` of model files will run on, named, for a run that is
+/// resident, one backend at a time, as the gate's runs are; `None`, with a printed `skip:` line,
+/// without a Vulkan device, on an integrated device without the host memory for them, or on a
+/// discrete device without the room for a resident run of it (`placement_room::resident_floor`).
+pub fn resident_device_for(key: &str, bytes: u64) -> Option<String> {
+    checked_device(key, bytes, bytes)
 }
 
-/// [`device_for`] for one model of `bytes` that runs resident, one backend at a time, as the
-/// gate's runs do: also `None`, with a printed `skip:` line, on a discrete device without the room
-/// for a resident run of it (`placement_room::resident_floor`).
-fn resident_device_for(key: &str, bytes: u64) -> Option<String> {
-    checked_device(key, bytes, true)
+/// [`resident_device_for`] for a test that holds a second CPU copy of the model beside the run, as
+/// the planted-defect tests do (the clean model and the planted one are open together, but only
+/// one of them runs on the device): the host room is priced for both copies, the device room for
+/// the one that runs.
+#[cfg(feature = "mutations")]
+pub fn resident_device_beside_copy_for(key: &str, bytes: u64) -> Option<String> {
+    checked_device(key, 2 * bytes, bytes)
 }
 
-/// [`device_for`] on `bytes`, and when `resident` on a discrete device the resident run's floor
-/// (`hostroom::resident_device_verdict`, read on the backend [`test_device`] opens).
-fn checked_device(key: &str, bytes: u64, resident: bool) -> Option<String> {
+/// The device a resident run of `device_bytes` of model files will run on, named, with
+/// `host_bytes` held in host memory beside it; `None`, with a printed `skip:` line, without a
+/// Vulkan device, without the host room for `host_bytes` (`hostroom::host_room`), or on a discrete
+/// device below the resident floor for `device_bytes` (`hostroom::resident_device_verdict`, read
+/// on the backend [`test_device`] opens).
+fn checked_device(key: &str, host_bytes: u64, device_bytes: u64) -> Option<String> {
     let Some((integrated, device, vk)) = test_device() else {
         eprintln!("skip: no Vulkan device");
         return None;
     };
-    let verdict = hostroom::host_room(integrated, bytes).and_then(|()| {
-        if resident && !integrated {
-            hostroom::resident_device_verdict(&vk, bytes)
-        } else {
+    let verdict = hostroom::host_room(integrated, host_bytes).and_then(|()| {
+        if integrated {
             Ok(())
+        } else {
+            hostroom::resident_device_verdict(&vk, device_bytes)
         }
     });
     drop(vk);

@@ -58,7 +58,7 @@ fn recording_bug_fails_the_greedy_check(bug: Bug, says: &str, never: &str) {
     let Some(clean) = open_clean(t) else {
         return;
     };
-    let Some(device) = forced::device_for(t.key, 2 * clean.bytes) else {
+    let Some(device) = forced::resident_device_beside_copy_for(t.key, clean.bytes) else {
         return;
     };
     let _guard = forced::watchdog("a recording bug's red path", forced::GATE_TIMEOUT);
@@ -173,7 +173,7 @@ fn gpu_planted_greedy_tokens() {
     let Some(clean) = open_clean(t) else {
         return;
     };
-    let Some(device) = forced::device_for(t.key, 2 * clean.bytes) else {
+    let Some(device) = forced::resident_device_beside_copy_for(t.key, clean.bytes) else {
         return;
     };
     let _guard = forced::watchdog("the greedy token demonstration", forced::GATE_TIMEOUT);

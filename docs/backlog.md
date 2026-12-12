@@ -1164,15 +1164,24 @@ The two non-shadow test failures of the run:
   `gpu-float prompt 2 first: mean KL 7.2124e-6 over 7.0000e-6`, and the same for
   `gpu-float-static`. Its shadow verdicts PASS. The row is not widened (rows
   never are; S9 retires `TABLE`).
-- **`gpu_seam_tolerance_precision_router_is_not_mixed` fails deterministically
-  on this 16 GB card**: Qwen3-30B-A3B Q4_K_M is refused with "VRAM budget
+- **`gpu_seam_tolerance_precision_router_is_not_mixed` failed deterministically
+  on this 16 GB card**: Qwen3-30B-A3B Q4_K_M was refused with "VRAM budget
   exceeded: 108.0 MiB requested + 15.58 GiB already in use (live driver
-  budget) > 15.67 GiB budget"; a re-run alone gave the same in 1.05 s, so it is
-  not the known drop-lag refusal. The test gates on `forced::device_for` (host
-  room only) rather than the resident check (`resident_device_for` in
-  `crates/infr-llama/tests/support/forced.rs`), so it runs instead of skipping
-  on a card without room. A test-harness defect to fix in its own slice; not
-  fixed here.
+  budget) > 15.67 GiB budget"; a re-run alone gave the same in 1.05 s, so it was
+  not the known drop-lag refusal. The test gated on `forced::device_for` (host
+  room only) rather than the resident check. Fixed: it and every other
+  `gpu_tolerance.rs` test that runs a resident forced Vulkan run now gate on
+  `forced::resident_device_for` (`crates/infr-llama/tests/support/forced.rs`),
+  so on a device without room for a resident run they skip with a printed
+  `skip:` line. Re-run on the RX 9060 XT on 2026-12-12, the router test skipped
+  with
+  `skip: qwen3-30b-moe needs up to 19.23 GB of device memory; the device can still allocate 16.75 GB, on Vulkan0 (AMD Radeon RX 9060 XT (RADV GFX1200))`;
+  the nextest summary was `1 test run: 1 passed, 56 skipped`. The planted-bug
+  demonstrations' device gate changed too: on discrete cards they now also check
+  the resident floor for 1x the model
+  (`forced::resident_device_beside_copy_for`); the host room stays priced at 2x
+  for the clean and planted copies open together. The planted demonstrations
+  were not run on the GPU.
 
 **Still owed for S7:** the RX 9060 XT Linux run is done (above); shadow runs on
 Windows AMD (RX 7900 XTX & Raphael) and RX 9060 XT Windows remain, plus

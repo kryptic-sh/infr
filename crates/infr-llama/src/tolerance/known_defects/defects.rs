@@ -1,0 +1,1157 @@
+//! The [`KNOWN_DEFECTS`](super::KNOWN_DEFECTS) table: one entry per defect observed by plan 23 S7 shadow runs.
+
+use super::{DefectMatch, DeviceScope, KnownDefect};
+
+/// RDNA4 RADV (RX 9060 XT) with the shipped configuration: f16 coopmat and the packed int8 dot.
+const RDNA4_RADV: DeviceScope = DeviceScope::Targeted {
+    coopmat: Some(true),
+    i8_dot: Some(true),
+    float_coopmat: None,
+    arch: Some("AmdRdna4"),
+    driver: Some("MESA_RADV"),
+};
+
+/// RDNA4 RADV under the `gpu-float*` configurations, which turn `kernels.vulkan.i8_dot` off, so the
+/// run's environment reports it false.
+const RDNA4_RADV_FLOAT: DeviceScope = DeviceScope::Targeted {
+    coopmat: Some(true),
+    i8_dot: Some(false),
+    float_coopmat: None,
+    arch: Some("AmdRdna4"),
+    driver: Some("MESA_RADV"),
+};
+
+/// Current known defects observed by plan 23 S7 shadow runs on `Vulkan0` (AMD Radeon RX 7900 XTX,
+/// RADV NAVI31), `Vulkan1` (AMD Ryzen 9 9950X3D iGPU, RADV RAPHAEL_MENDOCINO), the office
+/// machine's Intel Xe1 iGPU (Mesa ANV) and NVIDIA MX550 (proprietary driver), and `Vulkan0` on the
+/// linux-9060xt machine (AMD Radeon RX 9060 XT, RADV GFX1200).
+///
+/// Every entry is checked for staleness on applicable runs: when a path stops mixing or stops
+/// failing, the staleness check fails until the entry is removed.
+pub const KNOWN_DEFECTS: &[KnownDefect] = &[
+    // ── P1: gemma-3-1b plain 32-block Int8 prefill top-1 disagreement on Raphael iGPU ───────────
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-prefill-top1-rdna2",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("AmdRdna2"),
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "prefill",
+            metric: "top1",
+            max_measured: 1.80,
+        },
+        note: "gemma-3-1b prompt 2 plain 32-block Int8 prefill top-1 miss at pos 156 \
+               (widest 1.682 nats over 1.50-nat margin) on RADV Raphael iGPU",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-prefill-top1-rdna2",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("AmdRdna2"),
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "prefill",
+            metric: "top1",
+            max_measured: 1.80,
+        },
+        note: "gemma-3-1b prompt 2 plain 32-block Int8 ub32 prefill top-1 miss at pos 156 \
+               (widest 1.682 nats over 1.50-nat margin) on RADV Raphael iGPU",
+    },
+    // ── P2: Qwen3-0.6B KV8 decode kl_max slight miss on RDNA3 WMMA coopmat ────────────────────
+    KnownDefect {
+        id: "qwen3-0.6b-kv-q8-float-decode-kl-rdna3",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-kv-q8-float",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: None,
+            float_coopmat: None,
+            arch: Some("AmdRdna3"),
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 7.0e-3,
+        },
+        note: "Qwen3-0.6B prompt 0 KV8 decode kl_max 6.0174e-3 vs 5.6855e-3 bound (+5.8%) \
+               from unmodelled RDNA3 WMMA f16 prefill accumulate noise flipping q8_0 KV codes",
+    },
+    // ── P2: EXL3 native Hadamard graph mismatch vs CPU DenseF32 emulation ─────────────────────
+    KnownDefect {
+        id: "exl3-qwen3-gpu-graph-mismatch",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu",
+        scope: DeviceScope::Any,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "the CPU built another graph than the GPU ran",
+        },
+        note: "Vulkan Exl3Weights::Native emits Op::Hadamard + packed trellis ops while \
+               CpuBackend::reference_emulating builds Exl3Weights::DenseF32",
+    },
+    KnownDefect {
+        id: "exl3-qwen3-gpu-ub32-graph-mismatch",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu-ub32",
+        scope: DeviceScope::Any,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "the CPU built another graph than the GPU ran",
+        },
+        note: "Vulkan Exl3Weights::Native emits Op::Hadamard + packed trellis ops while \
+               CpuBackend::reference_emulating builds Exl3Weights::DenseF32",
+    },
+    KnownDefect {
+        id: "exl3-qwen3-gpu-ub32-tail-conflict",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu-ub32",
+        scope: DeviceScope::CoopmatOnly,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+               tail chunk takes a different Linear kernel than the 32-row chunk",
+    },
+    KnownDefect {
+        id: "exl3-qwen3-gpu-float-static-graph-mismatch",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu-float-static",
+        scope: DeviceScope::Any,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "the CPU built another graph than the GPU ran",
+        },
+        note: "Vulkan Exl3Weights::Native emits Op::Hadamard + packed trellis ops while \
+               CpuBackend::reference_emulating builds Exl3Weights::DenseF32",
+    },
+    // ── P3: Bonsai-1.7B Q1_0 mixed F32 + F16-operand prefill on coopmat devices ───────────────
+    KnownDefect {
+        id: "bonsai-1.7b-q1_0-gpu-prefill-mixed",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Bonsai-1.7B-Q1_0.gguf",
+        config: "gpu",
+        scope: DeviceScope::CoopmatOnly,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "F16-operand"],
+        },
+        note: "Q1_0 prefill mixes native_gemm_q1_0 (F16-operand) with native_q1_0 (F32) on \
+               coopmat devices",
+    },
+    KnownDefect {
+        id: "bonsai-1.7b-q1_0-gpu-ub32-prefill-mixed",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Bonsai-1.7B-Q1_0.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::CoopmatOnly,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "F16-operand"],
+        },
+        note: "Q1_0 ub32 prefill mixes native_gemm_q1_0 (F16-operand) with native_q1_0* (F32) \
+               on coopmat devices",
+    },
+    KnownDefect {
+        id: "bonsai-1.7b-q1_0-gpu-float-static-prefill-mixed",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Bonsai-1.7B-Q1_0.gguf",
+        config: "gpu-float-static",
+        scope: DeviceScope::CoopmatOnly,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "F16-operand"],
+        },
+        note: "Q1_0 static prefill mixes native_gemm_q1_0 (F16-operand) with native_q1_0 (F32) \
+               on coopmat devices",
+    },
+    // ── P3: shipped Int8 mixed phases on RADV (B-PRECISION-MIXED) ─────────────────────────────
+    KnownDefect {
+        id: "gemma3-1b-gpu-decode-mixed",
+        backlog: "B-PRECISION-MIXED",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: None,
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: None,
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "gemma-3-1b shipped decode under RADV default tuning mixes F32 GEMVs (Q8_0 / small \
+               projections) with Int8/b32 native_mmv_mrow_*",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-decode-mixed",
+        backlog: "B-PRECISION-MIXED",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: None,
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: None,
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "gemma-3-1b shipped ub32 decode under RADV default tuning mixes F32 GEMVs with \
+               Int8/b32 native_mmv_mrow_*",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-prefill-mixed-coopmat",
+        backlog: "B-PRECISION-MIXED",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: None,
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F16-operand", "Int8/b32"],
+        },
+        note: "gemma-3-1b prompt 0 prefill on RADV coopmat devices mixes F16-operand \
+               native_gemm_warp_* with Int8/b32 native_mmv_mrow_q5_0_m16",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-prefill-mixed-coopmat",
+        backlog: "B-PRECISION-MIXED",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: None,
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F16-operand", "Int8/b32"],
+        },
+        note: "gemma-3-1b prompt 0 ub32 prefill on RADV coopmat devices mixes F16-operand \
+               native_gemm_warp_* with Int8/b32 native_mmv_mrow_q5_0_m16",
+    },
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-decode-mixed-radv",
+        backlog: "B-PRECISION-MIXED",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: None,
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: None,
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3-0.6B shipped decode under RADV default tuning mixes F32 GEMVs (projections \
+               under 2 Mi elements) with Int8/b32 native_mmv_mrow_*",
+    },
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-ub32-decode-mixed-radv",
+        backlog: "B-PRECISION-MIXED",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: None,
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: None,
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3-0.6B shipped ub32 decode under RADV default tuning mixes F32 GEMVs with \
+               Int8/b32 native_mmv_mrow_*",
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-prefill-mixed-coopmat",
+        backlog: "B-PRECISION-MIXED",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: None,
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F16-operand", "Int8/b32"],
+        },
+        note: "Qwen3-1.7B prompt 0 prefill on RADV coopmat devices mixes F16-operand \
+               native_gemm_warp_* with Int8/b32 native_mmv_mrow_*_m16",
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-ub32-prefill-mixed-coopmat",
+        backlog: "B-PRECISION-MIXED",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: None,
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F16-operand", "Int8/b32"],
+        },
+        note: "Qwen3-1.7B prompt 0 ub32 prefill on RADV coopmat devices mixes F16-operand \
+               native_gemm_warp_* with Int8/b32 native_mmv_mrow_*_m16",
+    },
+    // ── P4: ub32 prompt-1 tail-chunk conflicted ops (B-EMULATION-S3B-GAPS) ────────────────────
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-ub32-tail-conflict-radv",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: None,
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: None,
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+2 chunks) hits conflicted ops on RADV \
+               (169 ops on coopmat XTX, 56 ops on Raphael iGPU)",
+    },
+    KnownDefect {
+        id: "qwen3-0.6b-gpu-float-ub32-tail-conflict",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-0.6B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: DeviceScope::CoopmatOnly,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Qwen3-0.6B gpu-float-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on \
+               coopmat devices (32-row coopmat GEMM vs 2-row F32 GEMV)",
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-ub32-tail-conflict",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: None,
+            driver: Some("MESA_RADV"),
+        },
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Qwen3-1.7B gpu-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on RADV coopmat \
+               devices",
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-float-ub32-tail-conflict",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: DeviceScope::CoopmatOnly,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Qwen3-1.7B gpu-float-ub32 prompt 1 (32+2 chunks) hits 169 conflicted ops on \
+               coopmat devices",
+    },
+    KnownDefect {
+        id: "synthetic-f16-gpu-ub32-tail-conflict",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "synthetic-f16",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: None,
+            float_coopmat: Some(true),
+            arch: None,
+            driver: None,
+        },
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "synthetic-f16 gpu-ub32 prompt 1 (32+2 chunks) hits 13 conflicted ops on coopmat \
+               devices whose float GEMMs run on coopmat; RDNA4 RADV runs them on the fma GEMM \
+               (`radv-rdna4-float-coopmat-off`) and does not conflict",
+    },
+    // ── B-PLAN23-S7-FINDINGS P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
+    //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12). The Targeted
+    //    scope is the driver's Xe1 bucket, so every Xe1 ANV part is held to these ceilings; the
+    //    numbers are the RPL-U iGPU's. The MX550 half is the `NvidiaPreTuring` bucket, which is
+    //    every NVIDIA part without the cooperative-matrix extension, not just this card.
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-decode-mixed-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "gemma-3-1b gpu decode on Intel Xe1 ANV mixes F32 native_gemv_kq_warp_q4k/q6k with \
+               Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-decode-kl-max-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 6.8e-2,
+        },
+        note: "gemma-3-1b gpu prompt 1 decode kl_max 6.3592e-2 over the 1.7367e-2 shadow bound on \
+               Intel Xe1 ANV",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-decode-kl-mean-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_mean",
+            max_measured: 1.02e-2,
+        },
+        note:
+            "gemma-3-1b gpu prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow bound on \
+               Intel Xe1 ANV",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-decode-mixed-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "gemma-3-1b gpu-ub32 decode on Intel Xe1 ANV mixes F32 native_gemv_kq_warp_q4k/q6k \
+               with Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 6.8e-2,
+        },
+        note:
+            "gemma-3-1b gpu-ub32 prompt 1 decode kl_max 6.3592e-2 over the 1.7367e-2 shadow bound \
+               on Intel Xe1 ANV",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-decode-kl-mean-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_mean",
+            max_measured: 1.02e-2,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow \
+               bound on Intel Xe1 ANV",
+    },
+    // ── B-PLAN23-S7-FINDINGS P3: the same mixing on the NVIDIA MX550, whose first/prefill cells
+    //    also miss (office-infr, 2026-12-12) ───────────────────────────────────────────────────
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-decode-mixed-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "gemma-3-1b gpu decode on NVIDIA MX550 mixes F32 native_gemv_kq_warp_q4k/q6k with \
+               Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-decode-kl-max-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 1.6e-2,
+        },
+        note: "gemma-3-1b gpu prompt 0 decode kl_max 1.5125e-2 over the 1.0e-2 shadow bound on \
+               NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-first-kl-max-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_max",
+            max_measured: 9.3e-1,
+        },
+        note: "gemma-3-1b gpu prompt 2 first kl_max 8.7616e-1 at pos 0 over the 7.1135e-1 shadow \
+               bound on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-first-kl-mean-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 6.6e-1,
+        },
+        note: "gemma-3-1b gpu prompt 2 first kl_mean 6.2322e-1 over the 4.8146e-1 shadow bound on \
+               NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-first-top1-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "top1",
+            max_measured: 1.7,
+        },
+        note: "gemma-3-1b gpu prompt 2 first top-1 miss at pos 0, widest 1.586 nats over the \
+               1.50-nat near-tie margin, on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-prefill-top1-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "prefill",
+            metric: "top1",
+            max_measured: 1.8,
+        },
+        note: "gemma-3-1b gpu prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats over the \
+               1.50-nat near-tie margin, on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-decode-mixed-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "gemma-3-1b gpu-ub32 decode on NVIDIA MX550 mixes F32 native_gemv_kq_warp_q4k/q6k \
+               with Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 1.6e-2,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 0 decode kl_max 1.5125e-2 over the 1.0e-2 shadow bound \
+               on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-first-kl-max-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_max",
+            max_measured: 9.3e-1,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 2 first kl_max 8.7616e-1 at pos 0 over the 7.1135e-1 \
+               shadow bound on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-first-kl-mean-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 6.6e-1,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 2 first kl_mean 6.2322e-1 over the 4.8146e-1 shadow \
+               bound on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-first-top1-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "top1",
+            max_measured: 1.7,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 2 first top-1 miss at pos 0, widest 1.586 nats over the \
+               1.50-nat near-tie margin, on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-prefill-top1-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            float_coopmat: None,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "prefill",
+            metric: "top1",
+            max_measured: 1.8,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats over \
+               the 1.50-nat near-tie margin, on NVIDIA MX550",
+    },
+    // ── B-PLAN23-S7-FINDINGS: the RX 9060 XT (RDNA4 RADV, Mesa 26.3.1) cells, linux-9060xt run of
+    //    2026-12-12. ERNIE, LFM3 and Qwen3.5 have never run on another device, so their entries are
+    //    scoped here and widen only once other devices' runs show the same cells.
+    KnownDefect {
+        id: "ernie-0.3b-q4-gpu-decode-mixed-rdna4",
+        backlog: "B-PRECISION-MIXED",
+        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        config: "gpu",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu decode on RDNA4 RADV mixes F32 native_q4k_rm2_reg* (the \
+               radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
+               Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4_res/o4_m4). Some Q6_K decode \
+               (native_q6k) is F32. Other devices unverified: this model has never been run on \
+               another device.",
+    },
+    KnownDefect {
+        id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna4",
+        backlog: "B-PRECISION-MIXED",
+        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 decode on RDNA4 RADV mixes F32 native_q4k_rm2_reg* \
+               (the radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) \
+               with Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4_res/o4_m4). Some Q6_K decode \
+               (native_q6k) is F32. Other devices unverified: this model has never been run on \
+               another device.",
+    },
+    KnownDefect {
+        id: "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna4",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+4 chunks) hits 109 conflicted ops on \
+               RDNA4 RADV when the short tail chunk takes a different Linear kernel than the \
+               32-row chunk. Other devices unverified: this model has never been run on another \
+               device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-prefill-mixed-3way-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "F16-operand", "Int8/b32"],
+        },
+        note: "LFM3-1.7B Q4_K_M gpu prompt 0 prefill on RDNA4 RADV mixes F32 native_q4k with \
+               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs and Int8/b32 \
+               native_mmv_mrow_q4k_m16 and native_mmv_mrow_q6k_m16. Other devices unverified: \
+               this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-prefill-mixed-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "F16-operand"],
+        },
+        note: "LFM3-1.7B Q4_K_M gpu prefill (prompts 1 and 2) on RDNA4 RADV mixes F32 native_q4k \
+               with F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs. Other devices \
+               unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-decode-mixed-rdna4",
+        backlog: "B-PRECISION-MIXED",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "LFM3-1.7B Q4_K_M gpu decode on RDNA4 RADV mixes F32 native_q4k_rm2_reg* (the \
+               radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
+               Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4). Some Q6_K decode (native_q6k) is \
+               F32. Other devices unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-ub32-prefill-mixed-3way-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "F16-operand", "Int8/b32"],
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 0 prefill on RDNA4 RADV mixes F32 native_q4k with \
+               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs and Int8/b32 \
+               native_mmv_mrow_q4k_m16 and native_mmv_mrow_q6k_m16. Other devices unverified: \
+               this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-ub32-prefill-mixed-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "F16-operand"],
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-ub32 prefill (prompt 2 only; prompt 1 is refused) on RDNA4 \
+               RADV mixes F32 native_q4k with F16-operand native_gemm_warp_q4k/q6k_* coopmat \
+               GEMMs. Other devices unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-ub32-decode-mixed-rdna4",
+        backlog: "B-PRECISION-MIXED",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-ub32 decode on RDNA4 RADV mixes F32 native_q4k_rm2_reg* (the \
+               radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
+               Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4). Some Q6_K decode (native_q6k) is \
+               F32. Other devices unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-ub32-tail-conflict-rdna4",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-ub32 prompt 1 (32+3 chunks) hits 119 conflicted ops on RDNA4 \
+               RADV. Other devices unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-float-first-kl-mean-rdna4",
+        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 3.0e-5,
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-float prompt 0 first kl_mean 2.8232e-5 over the 2.0000e-5 \
+               shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV: F16-operand coopmat \
+               prefill sits farther from the reference than the emulation predicts, cause not \
+               investigated. Other devices unverified: this model has never been run on another \
+               device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-float-prefill-mixed-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "F16-operand"],
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-float prefill on RDNA4 RADV mixes F32 native_q4k with \
+               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Other \
+               devices unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-float-ub32-first-kl-mean-rdna4",
+        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 3.0e-5,
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-float-ub32 prompt 0 first kl_mean 2.8232e-5 over the \
+               2.0000e-5 shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV: F16-operand \
+               coopmat prefill sits farther from the reference than the emulation predicts, cause \
+               not investigated. Other devices unverified: this model has never been run on \
+               another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-float-ub32-prefill-mixed-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "F16-operand"],
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-float-ub32 prefill on RDNA4 RADV mixes F32 native_q4k with \
+               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Other \
+               devices unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-float-static-first-kl-mean-rdna4",
+        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-static",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 3.0e-5,
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-float-static prompt 0 first kl_mean 2.8232e-5 over the \
+               2.0000e-5 shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV: F16-operand \
+               coopmat prefill sits farther from the reference than the emulation predicts, cause \
+               not investigated. Other devices unverified: this model has never been run on \
+               another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-float-static-prefill-mixed-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-static",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::MixedPhase {
+            phase: "prefill",
+            linear_math: &["F32", "F16-operand"],
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-float-static prefill on RDNA4 RADV mixes F32 native_q4k with \
+               F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Other \
+               devices unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op",
+        },
+        note: "Qwen3.5-0.8B gpu is refused on RDNA4 RADV: the emulated GPU run filed no \
+               Linear at Prefill op 2, the CPU built another graph than the GPU ran \
+               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
+               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
+               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
+               Raphael iGPU).",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-ub32-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op",
+        },
+        note: "Qwen3.5-0.8B gpu-ub32 is refused on RDNA4 RADV: the emulated GPU run filed no \
+               Linear at Prefill op 2, the CPU built another graph than the GPU ran \
+               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
+               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
+               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
+               Raphael iGPU).",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-float-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu-float",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op",
+        },
+        note: "Qwen3.5-0.8B gpu-float is refused on RDNA4 RADV: the emulated GPU run filed no \
+               Linear at Prefill op 2, the CPU built another graph than the GPU ran \
+               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
+               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
+               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
+               Raphael iGPU).",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-float-ub32-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op",
+        },
+        note: "Qwen3.5-0.8B gpu-float-ub32 is refused on RDNA4 RADV: the emulated GPU run \
+               filed no Linear at Prefill op 2, the CPU built another graph than the GPU ran \
+               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
+               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
+               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
+               Raphael iGPU).",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-float-static-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu-float-static",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op",
+        },
+        note: "Qwen3.5-0.8B gpu-float-static is refused on RDNA4 RADV: the emulated GPU run \
+               filed no Linear at Prefill op 2, the CPU built another graph than the GPU ran \
+               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
+               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
+               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
+               Raphael iGPU).",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna4",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Qwen3.5-0.8B gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV when the \
+               short tail chunk takes a different Linear kernel than the 32-row chunk. Other \
+               devices unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "qwen35-0.8b-gpu-float-ub32-tail-conflict-rdna4",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Qwen3.5-0.8B gpu-float-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV when \
+               the short tail chunk takes a different Linear kernel than the 32-row chunk. Other \
+               devices unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-decode-mixed-rdna4",
+        backlog: "B-PRECISION-MIXED",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3-1.7B gpu decode on RDNA4 RADV mixes F32 native_q4k_rm2_reg* (the \
+               radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
+               Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4(_res)).",
+    },
+    KnownDefect {
+        id: "qwen3-1.7b-gpu-ub32-decode-mixed-rdna4",
+        backlog: "B-PRECISION-MIXED",
+        model: "Qwen3-1.7B-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "Qwen3-1.7B gpu-ub32 decode on RDNA4 RADV mixes F32 native_q4k_rm2_reg* (the \
+               radv-rdna4-q4k-decode-float tuning row sets mmv_mw.decode_int8@q4_k=false) with \
+               Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4(_res)).",
+    },
+];

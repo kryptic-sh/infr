@@ -585,13 +585,14 @@ test verdict:
   than crashing.
 
 **Known defects and staleness enforcement** (plan 23 S8,
-`crates/infr-llama/src/tolerance/known_defects.rs`). `KNOWN_DEFECTS` lists
-observed shadow failures and `NotEmulated` gaps keyed by exact `TABLE` model
-name, exact `GPU_CONFIGS` configuration name, device/capability scope
-(`DeviceScope`: `Any`, `CoopmatOnly`, `NoCoopmatOnly`, or `Targeted` on
-capability/architecture/driver facts and the resolved `gemm.float_coopmat`
-tuning value from `RunEnv`), and a narrow `DefectMatch` predicate naming its
-open `docs/backlog.md` `### B-…` heading:
+`crates/infr-llama/src/tolerance/known_defects/mod.rs`; the table is
+`defects.rs` beside it). `KNOWN_DEFECTS` lists observed shadow failures and
+`NotEmulated` gaps keyed by exact `TABLE` model name, exact `GPU_CONFIGS`
+configuration name, device/capability scope (`DeviceScope`: `Any`,
+`CoopmatOnly`, `NoCoopmatOnly`, or `Targeted` on capability/architecture/driver
+facts and the resolved `gemm.float_coopmat` tuning value from `RunEnv`), and a
+narrow `DefectMatch` predicate naming its open `docs/backlog.md` `### B-…`
+heading:
 
 - `DefectMatch::MixedPhase { phase, linear_math }` matches only when `phase`
   (`"prefill"` or `"decode"`) is mixed **and** its sorted canonical

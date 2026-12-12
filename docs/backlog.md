@@ -169,9 +169,14 @@ Left for this machine: S9/S10 once the other machines' S7 runs land, the
 ring-placement lever behind `B-MX550-VRAM-RESERVES`, the paged-model load
 `B-PAGER-RING-HEAP-CHARGE` owes, the paged MoE arm's missing behavioural test,
 the holding test's ring pricing and the two test nits `B-SMALL-CARD-COVERAGE`
-records, and the Bonsai queue. The under-emulating op on ANV behind the Xe1
-float `ub32` prefill miss is recorded in `B-XE1-UB32-FLOAT-PREFILL`; the KV
-granularity cost is the XTX machine's (`B-KV-GRANULARITY-COST`).
+records, and the Bonsai queue. The Xe1 float `ub32` prefill miss was diagnosed
+2026-12-12 (`B-XE1-UB32-FLOAT-PREFILL`): it reaches the MX550 too, the one-chunk
+attention kernel is ruled out, and the leading hypothesis is unreproduced GPU
+f32 arithmetic flipping f16 roundings of Q, K and V at a sensitive layer. The
+owner decided (2026-12-12): a per-row kl_max floor from the emulation's own
+spread, as S9 work, now (office-infr); emulating the GPU's arithmetic later
+(`B-EMU-GPU-REDUCTION-ORDERS`). The KV granularity cost is the XTX machine's
+(`B-KV-GRANULARITY-COST`).
 
 **Still open from handoff:**
 
@@ -1080,10 +1085,14 @@ New on these devices:
   alone (P5):** kl_max 7.7389e-5 at pos 115 over the 6.3913e-5 shadow bound
   (emulated offset 2.5565e-5, 3.03x). A clean F32 run over its bound; both
   configs give identical numbers (the Xe1 has no coopmat tier). The MX550's
-  float `ub32` runs pass, so this is ANV-specific. S8 entries
+  float `ub32` runs pass. It is not ANV-specific after all: the MX550's
+  one-chunk float run sits at 99.2% of the same bound at the same position
+  (`B-XE1-UB32-FLOAT-PREFILL` has the diagnosis). S8 entries
   `gemma3-1b-gpu-float-ub32-prefill-kl-max-xe1` and its
-  `gpu-float-nocoopmat-ub32` twin bound it; which op under-emulates on ANV is
-  still not identified (`B-XE1-UB32-FLOAT-PREFILL`).
+  `gpu-float-nocoopmat-ub32` twin bound it. The one-chunk attention kernel is
+  ruled out; the leading hypothesis is unreproduced GPU f32 arithmetic flipping
+  f16 roundings of Q, K and V into a sensitive layer
+  (`B-XE1-UB32-FLOAT-PREFILL`; the split path was not checked).
 - **`NotEmulated` (71 on each):** the same device-independent family as above —
   qwen35's `GraphShape`/`gated_rmsnorm` mismatch (43), EXL3's dense-vs-native
   graph indices (23), and `ub32` conflicted tails (5) — none matched by an S8
@@ -11318,22 +11327,136 @@ these gaps:
   route tests and by reading a live `/metrics` body, not by a Prometheus or
   `promtool check metrics` run (neither is installed here).
 
-### B-XE1-UB32-FLOAT-PREFILL — which op under-emulates in the Xe1's clean F32 `ub32` prefill? (2026-12-12)
+### B-XE1-UB32-FLOAT-PREFILL — gemma3-1b's float prefill misses its shadow bound on f16 roundings the emulation does not land with (2026-12-12, diagnosed 2026-12-12)
 
-**Tag:** tolerance · accuracy · **Blocked on:** nothing
+**Tag:** tolerance · accuracy · plan 23 S9 · **Blocked on:** nothing (the
+per-row floor below, decided; office-infr)
 
 The Xe1's `gemma3-1b` `gpu-float-ub32` and `gpu-float-nocoopmat-ub32` prompt 2
-prefill miss at kl_max `7.7389e-5` over the `6.3913e-5` shadow bound
-(`emulated offset 2.5565e-5`, 3.03x). It is a clean, unmixed F32 run — no int8
-kernel and no coopmat tier — and the MX550's identical configs pass, so the
-emulated CPU reference or one ANV kernel is off. The S8 entries
+prefill miss at kl_max `7.7389e-5` at position 115 over the `6.3913e-5` shadow
+bound (2.5 × the canonical F32 offset `2.5565e-5`). The S8 entries
 `gemma3-1b-gpu-float-ub32-prefill-kl-max-xe1` and its `gpu-float-nocoopmat-ub32`
-twin bound it meanwhile.
+twin bound it.
 
-What would settle it: the per-op position-115 comparison on `Vulkan0` with
-`INFR_PROF_OPS=1` plus the emulated graph for the same prompt, naming the op
-whose logits move at that position (the `attn_partial` inline dequant and the
-post-attention RMSNorm are the first candidates).
+**It is not ANV-specific.** Measured with the gemma3 gate on both devices
+(refcache `on`), prompt 2 prefill, worst position. The `ub32` columns share one
+emulated reference file (`e-cab2e5…`, stored by the Xe1 run, a hit on the
+MX550); the one-chunk columns each have their own (`e-f5ed5f…` on the Xe1,
+`e-97b253…` on the MX550):
+
+| config    | Xe1 GPU vs f32 | Xe1 GPU vs emulated | MX550 GPU vs f32 | MX550 GPU vs emulated |
+| --------- | -------------- | ------------------- | ---------------- | --------------------- |
+| one chunk | 5.311e-5 @115  | 3.366e-5 @115       | 5.529e-5 @91     | 6.343e-5 @115         |
+| `ub32`    | 5.340e-5 @115  | 7.739e-5 @115       | 1.287e-5 @105    | 2.240e-5 @91          |
+
+The MX550's one-chunk run passes by 0.8% at the same position 115. At that row
+the emulated reference is `4.8976e-6` (KL) from f32 under both chunkings; the
+Xe1 is about 11 times that under both, the MX550 one-chunk run 7.8 times
+(`3.8270e-5`), and the MX550 `ub32` run closer than the emulation (`1.186e-6`).
+
+**Where it comes from.** A per-layer tap probe (`INFR_TOL_TAPS`, on the local
+branch `office/xe1-ub32-tap-probe`) compares the residual after attention and
+after the FFN, the attention output, and Q, K and V at chosen rows, across the
+GPU run, its emulated reference and the f32 reference. Its tapped logits were
+bit-identical to the untapped run's in every config it ran (Xe1 one-chunk and
+`ub32`, MX550 one-chunk):
+
+- **Drift builds up through layers 0–10:** at row 115 the residual's GPU vs
+  emulated relative distance grows from `3.05e-6` (layer 0) to about `1.07e-4`
+  (layer 10). By layers 9 and 10, the f16 Q, K and V already differ GPU vs
+  emulated by 3–6e-4 relative, about one f16 ulp (Xe1 layer 10, row 115:
+  `3.41e-4`, `3.23e-4`, `6.09e-4`).
+- **Layer 11's attention is sensitive to it at some rows.** At row 115 its
+  output is `4.64e-3` from f32 on the Xe1 and `4.56e-3` on the MX550, against
+  `1.74e-3` for the emulation. On the Xe1 the same jump shows at rows 141 and
+  155 (the next-worst one-chunk GPU-vs-f32 rows) but not at 91, which has the
+  same size of input gap. On the MX550, row 91, its own worst row, jumps too
+  (`2.03e-3` against `1.05e-3`). Layer 11 is a global layer (layers 5, 11, 17
+  and 23 under gemma3's default pattern), but the prompt is shorter than the
+  512-key window, so here only its RoPE base differs. Layer 5, also global, does
+  not jump.
+- **The one-chunk attention kernel computes what its inputs say.** Recomputed in
+  f64 from each run's own tapped f16 Q, K and V, layer 11's output at row 115
+  matches the GPU's to `1.27e-6` (Xe1) and `1.37e-6` (MX550), and the
+  emulation's to `2.7e-7`. This ran on the one-chunk config
+  (`attn_nc_fa_hd256_g2`) only. The split `ub32` path (`attn_kv_bda`,
+  `attn_partial_bda`, `attn_combine`), which is the config that fails, was not
+  checked this way. The GPU's K tap is a second, identical norm+RoPE dispatch
+  ahead of the fused `qk_norm_rope`→`WriteKv`, not the value the kernel stored.
+  The f32 run's own check sits at 1e-4 to 6e-4 because its KV cache is f16 and
+  the check does not round it (from the code: the CPU `Op::WriteKv` casts to f16
+  on an f16 cache; not re-run with rounding), which says nothing about the GPU
+  and emulated rows.
+- **The emulation is chunking-blind.** Its taps are identical under both
+  chunkings (layer 11 attention output `1.7444e-3` from f32 in both), consistent
+  with `attn_emu.rs` listing split boundaries among what it does not reproduce
+  (it names the flash kernels' split-K; the prefill chunk path is the same kind
+  of gap).
+
+**Reading (a hypothesis, not isolated per op):** the GPU's f32 arithmetic that
+the emulation does not reproduce (summation order most likely, also `exp`, the
+reciprocal and fma contraction, per `attn_emu.rs`'s "Not reproduced") drifts the
+residual, f16 rounding of Q, K and V turns that drift into one-ulp differences,
+and rows where layer 11's attention is ill-conditioned amplify them. At row 115
+the attention output's GPU-vs-emulated gap is 5–6 times its input gap on the Xe1
+(`3.36e-3`) and about 9 times on the MX550 (`5.89e-3`). Both GPUs run the same
+kernel list here and land about `4.6e-3` from f32 at layer 11; whether their
+summation orders agree is not measured.
+
+**Decided (owner, 2026-12-12): the per-row floor now, emulating the GPU's
+arithmetic later.** The owner's reasoning: the GPU's order cannot be pinned to
+the CPU's without serializing its reductions. The bound is not widened or refit
+from this row.
+
+1. **A per-row kl_max floor from the emulation's own spread** (plan 23 S9;
+   office-infr): two emulated runs that differ only in summation order give each
+   row the distance a one-ulp f16 flip moves it, with no fitting and the
+   existing bounds untouched. The method goes into plan 23's S9 section and
+   `docs/testing/gpu-tolerance.md`.
+2. **Emulating the GPU's arithmetic** is a later fidelity slice:
+   `B-EMU-GPU-REDUCTION-ORDERS`.
+
+Once the per-row floor lands, the S8 entries for this miss are widened to every
+device on this float path, the MX550 included, or deleted if the floor makes
+them unnecessary.
+
+Not checked: the split path with the f64 attention check, and the XTX with
+coopmat off (the orchestrator offered that cross-check).
+
+### B-EMU-GPU-REDUCTION-ORDERS — reproduce the GPU's reduction orders in the emulated reference (2026-12-12)
+
+**Tag:** tolerance · accuracy · plan 23 · **Blocked on:** nothing (a later
+fidelity slice, after the S9 per-row floor; owner, 2026-12-12)
+
+The emulated reference rounds what each kernel declares but sums in the CPU's
+order (`attn_emu.rs`, "Not reproduced"). `B-XE1-UB32-FLOAT-PREFILL` traced a
+shadow-gate miss to that: unreproduced GPU f32 arithmetic drifts the residual,
+f16 rounding of Q, K and V turns the drift into one-ulp differences, and a
+sensitive attention row amplifies them. Reproducing the orders would make the
+emulation's f16 roundings land with the GPU's.
+
+Start with the f32 float GEMV family (`native_gemv`: `native_q4k`, `native_q6k`,
+`native_q5_0`, `native_q8_0`, declared `F32_LINEAR`), which gemma3-1b's float
+prefill runs. Nothing models it today: it has no precision case and no `Order`
+class (`precision_table.rs`, `pending!("S5d", …)`), and the `Order` models that
+exist are private, test-only floor models in `infr-vulkan`'s `kernel_precision`,
+which the CPU emulation (`infr-cpu`) cannot call. The work is: model its order
+(64 lanes, each taking the 32-element sub-blocks strided by 64 into one
+accumulator, each sub-block's 32 terms summed in order before it is added, then
+a fixed 64-lane shared-memory halving tree), measure it bit for bit on each
+driver the way `measure_reduction_orders` does, and move the model where the
+emulation can use it. The tree is fixed by the source; only the inner loop's
+association and fma contraction are the compiler's, so a per-driver variant is
+needed only for those.
+
+What would still flip after that, so it cannot reach bit parity: the GPU's `exp`
+and reciprocal (the emulation's are correctly rounded), a multiply and add the
+driver contracts into an fma, the attention kernels' own orders (subgroup
+reductions, split-K boundaries and the combine), the decode K-quant GEMV
+`native_gemv_kq_warp_*` (a `subgroupAdd` whose order follows the subgroup size),
+the norms' own row sums (`rmsnorm`, the norm inside `qk_norm_rope`), RoPE's sin
+and cos, and the activations' transcendental functions. The S9 per-row floor
+stays the gate's answer to those.
 
 ### B-TABLESHADOW-UNEXPECTED-SILENT — an unmatched shadow failure passes in `GateMode::TableWithShadow` (2026-12-12)
 

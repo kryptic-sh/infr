@@ -1678,8 +1678,8 @@ mod tokenizer_tests {
 
     // Checks only the library's `set_encode_special_tokens(true)`: a tokenizer with it on does not
     // match `<|im_end|>` in text as the special id. infr never calls it, so no production path
-    // encodes user content as literal text yet, by design: infr matches llama.cpp (see the README's
-    // server section).
+    // encodes user content as literal text yet, by design: infr matches llama.cpp (see
+    // docs/server.md).
     #[test]
     fn library_literal_mode_does_not_match_special_token_text() {
         let Some(gguf) = crate::test_qwen3_06b() else {

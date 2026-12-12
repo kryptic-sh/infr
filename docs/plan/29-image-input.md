@@ -148,7 +148,7 @@ Every comparison with llama.cpp states the tool, the input and the tolerance.
   (budgeted by the rows it holds), KV reuse past an image whose content hash
   matches. Carries over the parts of PR #110 the owner named, with credit. Docs:
   CHANGELOG (Breaking for the new request field and the new 400s),
-  `docs/config.md`, `infr.example.toml`, the README's server section.
+  `docs/config.md`, `infr.example.toml`, `docs/server.md`.
 - **S6 — non-causal spans** (after S7, owner 2026-12-06). The policy value, the
   span-in-one-chunk rule, the larger Gemma 4 models on sliding-window layers.
 - **S7 — the Qwen line.** The `qwen3vl_merger` encoder (vision rope, the 2×2
@@ -169,8 +169,8 @@ Every comparison with llama.cpp states the tool, the input and the tolerance.
   client resends from an earlier turn does not count again.
 - **EXIF orientation:** decided (owner, 2026-12-06): honoured in normal use, so
   a phone photo arrives the right way up. llama.cpp ignores it, so this is a
-  known divergence: documented as one in the user-facing image docs (the
-  README's server section and `infr run --image`'s help) in the slice that adds
+  known divergence: documented as one in the user-facing image docs
+  (`docs/server.md` and `infr run --image`'s help) in the slice that adds
   decoding, with the reference comparison keeping the stored pixels
   (`decode_stored`, or the stb JPEG mode; stb_image ignores EXIF).
 
@@ -261,8 +261,7 @@ every Bonsai 2 model), each its own slice.
 
 **Docs it owes:** CHANGELOG (Breaking for the new `GenParams` field and the new
 `400` responses), `docs/config.md` and `infr.example.toml` for the
-projector-path and image-token settings, the README's server section for
-`image_url` parts.
+projector-path and image-token settings, `docs/server.md` for `image_url` parts.
 
 #110 was closed with thanks on 2026-12-06 (owner's go), crediting korewaChino
 and Noxyntious and pointing at plan 29; their work is credited where it is used.

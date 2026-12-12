@@ -18427,7 +18427,8 @@ non-streaming drop paths should log and account for them.
 - **Skimmed:** `generate_dense_vulkan_session`, the prefix-reuse block of
   `generate_dense_backend_bound`, the `SeamKv` record methods, `ChatStream`, the
   grammar `Constraint`, the template's `raise_exception`, the `ServeCfg` docs,
-  the README's server section and `docs/config.md`'s `[serve]` block.
+  the README's server section (now `docs/server.md`) and `docs/config.md`'s
+  `[serve]` block.
 - **Not read:** infr-server's tests, except the `flatten_content` tests; the
   runner's decode loop and cancel poll (taken on trust from their docs and B82's
   hang-up tests); hyper's disconnect detection; `ChatStream`'s emit internals;
@@ -18699,13 +18700,12 @@ refused, not guessed; BPE's prefix space and NFC handling match llama.cpp (both
 differ from HF on decomposed input); the SPM prefix after specials and
 user-defined tokens, empty stretches, and Phi-3 / jina `lstrip`/`rstrip` match;
 special-token parsing is on in chat, completions, the REPL and token counting
-alike (the README's server section records the policy); byte fallback and the
-streaming window across split characters are right; UNKNOWN and CONTROL tokens
-are hidden on decode as llama.cpp's `token_to_piece` does; NaN scores, merges
-naming an unknown token and encode errors are handled without a panic; BPE
-merging is not quadratic. B166's opening line, that nothing reads
-`add_bos_token`, is stale: `OaiRenderer::with_bos` reads it for
-`/v1/completions`.
+alike (`docs/server.md` records the policy); byte fallback and the streaming
+window across split characters are right; UNKNOWN and CONTROL tokens are hidden
+on decode as llama.cpp's `token_to_piece` does; NaN scores, merges naming an
+unknown token and encode errors are handled without a panic; BPE merging is not
+quadratic. B166's opening line, that nothing reads `add_bos_token`, is stale:
+`OaiRenderer::with_bos` reads it for `/v1/completions`.
 
 **Not read:** `infr-chat` template rendering, `hf/tests.rs`, llama.cpp's SPM
 session internals (score tie-breaks), and `tokenizer_st_partition`'s match order

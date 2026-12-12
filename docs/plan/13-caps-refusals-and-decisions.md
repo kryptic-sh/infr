@@ -257,8 +257,8 @@ the split too, as does its Q6_K twin `matmul_mmq_q6k`, which only tests call.
   warning — done 2026-12-07 (`c0975df1`).
 - **B1:** `dn_chunk_scan` superseded by `deltanet.prefill_mode` — closed
   2026-12-07 (`c0975df1`).
-- **B88:** control-token parity with llama.cpp documented in the README server
-  section — done 2026-12-07 (`c0975df1`).
+- **B88:** control-token parity with llama.cpp documented in `docs/server.md` —
+  done 2026-12-07 (`c0975df1`).
 - **B152 (CPU Q5_0 decode/prefill mismatch):** one-row Q5_0 `Linear` runs on the
   int8 kernel and the gemma3 golden is re-blessed — done 2026-11-17 (`2fcb3d2b`;
   unrelated low-priority items remain in backlog B152).

@@ -597,8 +597,8 @@ On the command line `infr serve A B C` declares models by their file stems, as
 `infr multi` names them today. A single model behaves exactly as now: pinned,
 loaded at startup, the same banner. The model set is read at startup only; a
 config reload or `SIGHUP` changes nothing (decision 13). Each change of keys
-updates `docs/config.md`, `infr.example.toml` and the README's server section in
-the same slice.
+updates `docs/config.md`, `infr.example.toml` and `docs/server.md` in the same
+slice.
 
 ## Verification
 

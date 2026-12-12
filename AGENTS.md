@@ -36,7 +36,7 @@ on every command. Run GPU commands one at a time.
   output, `--no-think` for `<think>` models.
 - `infr serve <model> [--addr 127.0.0.1:8080] [-n <slots>] [--ctx <tokens>]`:
   the OpenAI-compatible server. `-n` divides the context window by the slot
-  count. Routes and request fields are in the README's server section.
+  count. Routes and request fields are in `docs/server.md`.
 - `infr bench <model> -p 512 -n 0` (prefill) or `-p 0 -n 128` (decode), with
   `-d <depth>`, `-r <reps>`, `--ctx`, `--pg P,G`, `--json`. The default workload
   is random ids, as `llama-bench` feeds, so figures compare; `--workload text`
@@ -325,8 +325,8 @@ missed in a pull request we then had to correct by hand:
 - A changed public API is a `Breaking` entry: a new enum variant, a new public
   struct field, a changed signature.
 - A new config key updates `docs/config.md` and `infr.example.toml`; a new
-  server route or request field updates the README's server section; a new
-  tuning parameter updates `docs/kernel-tuning.md`.
+  server route or request field updates `docs/server.md`; a new tuning parameter
+  updates `docs/kernel-tuning.md`.
 - Markdown goes through `npx prettier --write`.
 
 **Tests**

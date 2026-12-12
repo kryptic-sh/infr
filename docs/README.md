@@ -36,6 +36,8 @@ the deeper reference.
 
 ## Backends
 
+- [server.md](server.md): the HTTP server reference, covering routes, request
+  fields, `logprobs`, status codes, authentication, `/metrics` and `/status`.
 - Vulkan is the default backend on every OS: the CLI picks the first discrete
   Vulkan GPU unless `--dev` or `INFR_DEV` says otherwise. Its tuning is in
   [kernel-tuning.md](kernel-tuning.md); its performance analyses are the

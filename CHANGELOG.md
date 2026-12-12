@@ -42,6 +42,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   non-coopmat fma GEMM (`native_gemm_fma_f16` / `native_gemm_fma_bf16`) instead
   of the cooperative-matrix GEMMs; attention, K-quant and int8 coopmat GEMMs are
   unchanged.
+- **`gemm.quant_coopmat` tuning parameter** (default `true` on every device; no
+  row sets it). Set to `false`, quantized-weight prefill Linears (K-quants, Q8_0
+  and the other native block formats) take the non-coopmat tier (the dp4a mmq
+  GEMM, the fp32 K-quant tile under `gemm.kq_fma`, else the scalar GEMV) instead
+  of the cooperative-matrix GEMMs; attention and float-weight GEMMs are
+  unchanged. It exists to measure the RDNA4 coopmat accumulate bias on K-quant
+  GEMMs on its own.
 
 ## [0.7.0] - 2026-12-12
 

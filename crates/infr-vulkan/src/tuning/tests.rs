@@ -3496,6 +3496,8 @@ fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
         // (`radv-rdna4-float-coopmat-off`); the AMD Windows driver on the same card is
         // unmeasured and keeps the default.
         assert_eq!(t.gemm_float_coopmat, id != "rx9060xt-radv", "{id}");
+        // No row moves it: the default keeps every device's routing.
+        assert!(t.gemm_quant_coopmat, "{id}");
         for &(_, dt) in super::MMV_MW_DTYPES {
             assert!(t.mmv_prefill_int8(dt), "{id} {dt:?}");
         }
@@ -3530,6 +3532,13 @@ fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
     assert!(
         fixture_tuning_env("rx9060xt-radv", &[("INFR_TUNE", "gemm.float_coopmat=true")])
             .gemm_float_coopmat
+    );
+    assert!(
+        !fixture_tuning_env(
+            "rx9060xt-radv",
+            &[("INFR_TUNE", "gemm.quant_coopmat=false")]
+        )
+        .gemm_quant_coopmat
     );
     assert!(!t.mmv_prefill_int8(infr_core::DType::Q6K));
     assert!(t.mmv_prefill_int8(infr_core::DType::Q4K));

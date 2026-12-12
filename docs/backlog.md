@@ -1125,9 +1125,11 @@ The two non-shadow test failures of the run:
 
 **Still owed for S7:** the RX 9060 XT Linux run is done (above); shadow runs on
 Windows AMD (RX 7900 XTX & Raphael) and RX 9060 XT Windows remain, plus
-ERNIE/LFM3/Qwen3.5 on the RX 7900 XTX and Raphael iGPU on Linux, and a live RX
-9060 XT re-run with the new S8 entries, expecting 0 `UNEXPECTED` and 0 `STALE`
-lines in the log.
+ERNIE/LFM3/Qwen3.5 on the RX 7900 XTX and Raphael iGPU on Linux. The full live
+RX 9060 XT rerun with the new S8 entries, expecting 0 `UNEXPECTED` and 0 `STALE`
+lines in the log, is owed after office-infr's S9 per-row order floor (branch
+`office/s9-order-floor`) lands on `main`: one rerun covering both
+(orchestrator's decision, 2026-12-12).
 
 ### B-LFM3-F16-COOPMAT-PREFILL-FIRST — LFM3 first-position KL far past the emulated offset on F16-operand prefill (2026-12-12)
 
@@ -1219,7 +1221,7 @@ table is in the row, in `docs/kernel-tuning.md` and in
 first-position KL max falls from 1.9099e-4 (LFM3-F16 p1) to 6.6130e-7, and every
 LFM3-F16 cell and five of six ERNIE-F16 cells improve. One ERNIE-F16 cell
 worsens (prompt 2 prefill, 1.6033e-5 to 3.3368e-5, 2.1x). The Q4_K_M models' KL
-is equal to the digits measured (`float_route_caps` does not reroute K-quant
+is equal to the digits measured (`gemm.float_coopmat` does not reroute K-quant
 dtypes), so the `lfm3-q4` `gpu-float*` entries of this backlog item stay. All
 speed and accuracy figures are from F16 models; BF16 takes the same route and is
 unmeasured. One-row decode is unchanged, but multi-row float Linears (an MTP
@@ -1228,12 +1230,21 @@ measured. The nine `lfm3-f16-*-rdna4` `KNOWN_DEFECTS` entries are removed.
 
 **What remains**, in the owner's order:
 
-1. **K-quant coopmat switch.** Measure turning the K-quant coopmat GEMMs off on
-   LFM3-Q4 and a Q6_K model, accuracy and speed, before changing any K-quant
-   default: the row does not reach K-quant GEMMs (`gemm.float_coopmat` covers
-   F16 and BF16 only), and the `lfm3-q4` `gpu-float*` first-position entries are
-   this item's open K-quant half. Putting the RDNA4 rule in the whole-model
-   emulation (infr-cpu) is the other way to close that half.
+1. **K-quant coopmat switch (exists; measurement is next).** The tuning
+   parameter `gemm.quant_coopmat` (default `true`, no row) sends
+   quantized-weight prefill Linears to the non-coopmat tier when `false`, with
+   attention and float weights unchanged (`gemm_route_caps` in `adapter.rs`;
+   `INFR_TUNE=gemm.quant_coopmat=false`, ignored GPU test
+   `adapter::tests::quant_coopmat_switch_flips_the_quant_gemm`, model
+   `qwen3-1.7b-q6k` in `forced::MODELS`). Still to do: measure accuracy and
+   speed with it off on LFM3-Q4 and a Q6_K model before changing any K-quant
+   default. `gemm.float_coopmat` covers F16 and BF16 only, and the `lfm3-q4`
+   `gpu-float*` first-position entries are this item's open K-quant half. The
+   known-defect scoping does not carry the new switch (`RunEnv` has only
+   `float_coopmat`): a run with it off will report those entries stale, so a
+   measurement uses `measure_gpu_tolerance`, and a default that turns it off
+   needs the scoping first. Putting the RDNA4 rule in the whole-model emulation
+   (infr-cpu) is the other way to close that half.
 2. **Win the speed back with the bias contained.** Split-K or shorter
    accumulation runs (the XTX's `native_gemm_warp_f16_sk` sits closest to its
    floor), or another kernel mitigation, judged by GPU-vs-f32 KL on LFM3-F16 and

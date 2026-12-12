@@ -425,7 +425,7 @@ differs only at prompt 2), ON then OFF per phase:
 
 Five of six ERNIE-F16 cells and all six LFM3-F16 cells improve, by 14x to 432x
 on LFM3-F16; ERNIE-F16 prompt 2 prefill worsens 2.1x. The Q4_K_M LFM3 and ERNIE
-models' KL is equal to the digits shown (`float_route_caps` does not reroute
+models' KL is equal to the digits shown (`gemm.float_coopmat` does not reroute
 K-quant dtypes). Mitigation and flip-back criteria: `docs/backlog.md`
 `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
 

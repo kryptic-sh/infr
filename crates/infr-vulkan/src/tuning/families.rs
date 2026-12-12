@@ -2053,6 +2053,24 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "gemm",
+        name: "quant_coopmat",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the cooperative-matrix f16 prefill GEMMs (native_gemm_warp*, and the int8 and fp8 \
+              coopmat tiers beside them, among them gemm_i8cm_kq, on by default on AMD Windows \
+              outside RDNA4) for quantized-weight Linears (K-quants, Q8_0 and \
+              the other native block formats); off, those Linears take the non-coopmat tier a \
+              device without f16 coopmat takes (the dp4a mmq GEMM, the fp32 K-quant tile under \
+              gemm.kq_fma, else the scalar GEMV). Attention and float-weight Linears are \
+              unaffected",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.gemm_quant_coopmat),
+        set: |t, _, v| t.gemm_quant_coopmat = v.flag(),
+    },
+    Param {
+        family: "gemm",
         name: "cm8",
         kind: Kind::Variant,
         ty: Ty::Bool,

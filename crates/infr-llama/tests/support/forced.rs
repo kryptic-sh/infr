@@ -69,6 +69,11 @@ pub const MODELS: &[(&str, &str, &str)] = &[
         "Qwen3-1.7B-Q4_K_M.gguf",
     ),
     (
+        "qwen3-1.7b-q6k",
+        "unsloth--Qwen3-1.7B-GGUF",
+        "Qwen3-1.7B-Q6_K.gguf",
+    ),
+    (
         "gemma3-1b",
         "unsloth--gemma-3-1b-it-GGUF",
         "gemma-3-1b-it-Q4_K_M.gguf",

@@ -276,7 +276,7 @@ release build of `c5ea4e31`, `--config` an empty file,
 pp512 and pp2048 spread widely, so those ratios are loose. One-row decode is
 unchanged (it takes the GEMV path), but multi-row F16 Linears (such as an MTP
 verify, `m` of 2 or more) take the fma GEMM too (`float_linear` and
-`float_route_caps` in `adapter.rs`); for BF16, small `m` takes the multi-row arm
+`gemm_route_caps` in `adapter.rs`); for BF16, small `m` takes the multi-row arm
 first. Decode throughput was not measured.
 
 The speed it costs, prefill t/s per run, ON (coopmat) then OFF (fma):
@@ -302,11 +302,34 @@ Accuracy, GPU against the plain f32 reference, max KL over positions, config
 | ERNIE-4.5-0.3B-PT-F16 p1 | 1.2655e-5 | 1.0156e-6  | 1.8213e-5   | 4.6233e-6    |
 | ERNIE-4.5-0.3B-PT-F16 p2 | 9.2532e-5 | 6.3805e-7  | 1.6033e-5   | 3.3368e-5    |
 
-The Q4_K_M models' KL is equal to the digits shown: `float_route_caps` does not
-reroute K-quant dtypes, so the switch does not reach their GEMMs. ERNIE-F16
-prompt 2 prefill is the one cell that worsens (2.1x). The row goes when a
-coopmat variant lands within the fma GEMM's accuracy class
-(`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).
+The Q4_K_M models' KL is equal to the digits shown: `gemm.float_coopmat` does
+not reroute K-quant dtypes, so the switch does not reach their GEMMs (that is
+`gemm.quant_coopmat`, below). ERNIE-F16 prompt 2 prefill is the one cell that
+worsens (2.1x). The row goes when a coopmat variant lands within the fma GEMM's
+accuracy class (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).
+
+`gemm.quant_coopmat` (default `true` everywhere, no row) is the same switch for
+quantized-weight prefill Linears: the K-quants (Q4_K, Q5_K, Q6_K and the rest),
+Q8_0 and every other native block format; BF16 follows `gemm.float_coopmat`.
+Off, those Linears see the device as one without f16 coopmat, so they leave the
+cooperative-matrix GEMMs (`native_gemm_warp*`, and the int8 and fp8 coopmat
+tiers beside them, `gemm_i8cm_kq` among them: it is on by default on AMD Windows
+outside RDNA4, where this switch turns it off) for the non-coopmat tier: the
+dp4a int8 mmq GEMM where the device has the packed int8 dot (Q4_K, Q5_K, Q6_K,
+Q8_0 and the other `MOE_MMQ_DTYPES`), the fp32 K-quant tile first where
+`gemm.kq_fma` is on and covers the shape, and the scalar GEMV for a format with
+neither build (the TQ, 1-bit and the larger grid i-quant formats outside that
+list, or any format on a device without the packed int8 dot). Attention,
+float-weight Linears, EXL3 weights (they dequantize to F16 and run through
+`float_linear`, which `exl3.prefill_coopmat` governs, so they do not follow this
+switch), decode and `gemm.cm8` (the Intel Arc tile, which is not the 16x16x16
+tile) are unaffected. It exists to measure the RDNA4 coopmat accumulate bias on
+K-quant GEMMs (`B-RDNA4-COOPMAT-ACCUM`; masking coopmat for the whole model took
+LFM3-Q4 prompt 1's first-position KL from 3.27e-4 to 2.39e-6, but that also
+changes attention) with attention untouched. Unmeasured as yet: the accuracy and
+speed numbers come later (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`, "What remains"),
+and until they do no row sets it and no default moves.
+`INFR_TUNE=gemm.quant_coopmat=false` switches it for a run.
 
 `gemm.cm8` (default `false`) selects the 8x8x16 f16 cooperative-matrix tile, and
 with it the `native_gemm_warp` `_cm8` prefill GEMM, on a device whose only

@@ -26,6 +26,25 @@ Provenance tags point at the finding that opened the item:
 
 ## Open
 
+### B-RELEASE-0-7-0 — v0.7.0 is cut on `main`; the tag is not pushed yet (2026-12-12)
+
+**Kind:** release in progress, parked during a wrap-up. Nothing broken.
+
+The bump is on `main`: `9e914bd8` (`build(deps)`, nine patch updates) and
+`73f7b905` (`chore: bump version`, 0.7.0 and the `CHANGELOG.md` move). The local
+full gate on the rebased tree was green (fmt, prettier, clippy, Apple and
+Windows cross-target clippy, rustdoc, nextest 2857/2857, release build). The
+release-body workflow landed in `96b1149c`; PR #135 was merged as `e82c0c9c`.
+
+`main` moved again before the tag: `46420a28` and `8860cd08` (docs only), so the
+bump commit's CI run (`48954006580`) was cancelled by those pushes. The run for
+`8860cd08` (`48954979259`) was still in progress when this was parked. **Owed:**
+a green CI run on the then-current `main` (a tag needs every macOS job too),
+then tag that commit `v0.7.0`, push the tag, watch the tag run to completion,
+and confirm the GitHub release body is the `## [0.7.0]` section and the
+artifacts published. Do not re-bump, and never move or reuse a tag that already
+exists.
+
 ### B-HANDOFF — where the work stands, for the next session or model (2026-12-10)
 
 Read this first when picking up the project. Replace it, don't append to it,

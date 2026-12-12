@@ -110,6 +110,44 @@ entry or doc it concerns and the line here is deleted.
   at compile for a schema that accepts nothing, `finish_reason: "length"` when
   the token budget runs out. Revisit: confirm (delete the line) or overrule.
 
+### B-REFCACHE-FINGERPRINT-CHURN — every edit to infr-llama cold-starts the tolerance gate's reference cache, and the S9 floor's working set overflows its cap (2026-12-13)
+
+On windows-9060xt-infr (RX 9060 XT, AMD Windows), the full `gpu_seam_tolerance`
+gate on `Vulkan0` with `INFR_TOL_REFCACHE=on` took `Summary [2171.521s]` on the
+S8 port before the S9 order floor and `Summary [8133.857s]` on the same port
+rebased onto it (`66199bc8`), 3.7× as long. The canary was bit-identical both
+times, so the cache worked as designed; it was cold, and the floor gives it far
+more to compute:
+
+- **The fingerprint churns.** `build.rs` hashes every source under `src/` of the
+  `REFERENCE_CRATES` (infr-core, infr-cpu, infr-gguf, infr-llama, infr-chat,
+  infr-plat, infr-prof, infr-prof-rt) into the generation name. So an edit that
+  cannot change a reference value — the `KNOWN_DEFECTS` table under
+  `tolerance/known_defects/`, the gate's bounds and verdict code — still opens a
+  new, empty generation. After one table edit a `gpu_seam_tolerance_gemma3`-only
+  rerun logged 36 `refcache hit` against 106 `refcache stored` and took
+  `Summary [1805.586s]`, against 1816.81 s for the same test inside the cold
+  full run.
+- **The floor multiplies the stores.** The pre-floor `Vulkan0` run stored 89
+  emulated references (`refcache stored … (emulated, …)`); the post-floor run
+  stored 504, plus 36 with forced routing. `Vulkan1` (Ryzen 5 7600 iGPU)
+  stored 387.
+- **The cap evicts the working set.** Afterwards the current generation held 371
+  files, 15 GB, against `Limits::DEFAULT.size_cap` of 16 GB, and single cleanup
+  passes in the two post-floor runs removed 198 and 191 files. A warm rerun of
+  the full gate on both devices would likely miss on what was evicted. Not
+  measured: a warm full rerun.
+
+**Direction (agreed with the orchestrator):** the rule is "the fingerprint
+covers what computes the reference". Sources that cannot change a reference
+value (`tolerance/known_defects/`, the gate's bounds and verdict code) leave the
+hash; the emulation, the CPU backend, the graph builder and its offsets stay in.
+A test must go red when a reference-computing source is left out (for example,
+edit an emulation constant and expect a new generation). Second part: size
+`size_cap` to the floor's working set across the devices a machine gates on, and
+measure a warm rerun's hit rate and time. Owner: windows-9060xt-infr, after the
+infr-hub flake fix.
+
 ### B-STALE-CONFIG-CODE-COMMENTS — code comments that contradict the config docs (2026-12-13)
 
 **Kind:** comment fixes, plus one code defect (below) · **Found by:** the S10

@@ -324,13 +324,14 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// The order an emulated reference sums each Linear's dot over K in. Both orders are equally
-/// valid f32 summations of the same rounded operands: neither changes a rounding the table asks
+/// The order an emulated reference sums each Linear's dot over K in. Every order is an equally
+/// valid f32 summation of the same rounded operands: neither changes a rounding the table asks
 /// for, only which f32 additions happen first, as two GPUs (or two kernels) may legitimately
 /// differ.
 ///
-/// [`Self::Reversed`] reverses the emulated Linear dots only (the Linears the emulating CPU
-/// backend computes through its reference arm), not attention, norms or routed-expert Linears.
+/// Every order but [`Self::Forward`] applies to the emulated Linear dots only (the Linears the emulating CPU
+/// backend computes through its reference arm; [`Self::Reversed`] reverses their operands, the
+/// rest sum through [`Self::explicit_dot`]), not attention, norms or routed-expert Linears.
 /// That is enough to move f16 roundings downstream: the Linear outputs differ in the last f32
 /// bits, and any value that is then rounded to f16 (a Q, K or V store, a KV cache write) lands on
 /// the other side of a rounding boundary wherever the f32 value sat within an ulp of one, which
@@ -343,6 +344,106 @@ pub enum SumOrder {
     /// Both operands of each dot reversed along K, so each of the dot's lanes and its chain of
     /// additions meet the elements in another order.
     Reversed,
+    /// Recursive pairwise (tree) summation of the K products: the range halves down to one
+    /// product, and the halves' sums are added.
+    Pairwise,
+    /// The `native_gemv` shape: 64 lanes, lane `t` takes the 32-element sub-blocks `t`, `t + 64`,
+    /// ... into one accumulator (each sub-block's terms summed in order first), then a halving tree
+    /// over the lanes (stride 32 down to 1).
+    LaneTree64,
+    /// Each 32-element sub-block summed in order, then the sub-block totals summed sequentially.
+    Blocked32,
+    /// Eight accumulators over `k mod 8`, then added left to right.
+    Strided8,
+    /// Kahan compensated summation in K order: a more exact order.
+    Kahan,
+}
+
+/// Elements of one `native_gemv` sub-block ([`SumOrder::LaneTree64`], [`SumOrder::Blocked32`]).
+const SUB_BLOCK: usize = 32;
+/// Lanes of [`SumOrder::LaneTree64`].
+const LANES: usize = 64;
+/// Accumulators of [`SumOrder::Strided8`].
+const STRIDES: usize = 8;
+
+impl SumOrder {
+    /// Every order but [`Self::Forward`] and [`Self::Reversed`], which the probe compares beside
+    /// them.
+    pub const VARIANTS: [SumOrder; 5] = [
+        Self::Pairwise,
+        Self::LaneTree64,
+        Self::Blocked32,
+        Self::Strided8,
+        Self::Kahan,
+    ];
+
+    /// Whether [`Self::explicit_dot`] computes this order's dot (every order but the two the
+    /// emulating backend's own dot serves).
+    pub fn is_explicit(self) -> bool {
+        !matches!(self, Self::Forward | Self::Reversed)
+    }
+
+    /// `sum(a[i] * b[i])` in this order, in plain f32: each product is rounded to f32 on its own
+    /// (a separate `*`, then `+`; Rust never contracts the pair into an FMA), then the products
+    /// are added in the order's shape. `None` for [`Self::Forward`] and [`Self::Reversed`], which
+    /// the emulating backend computes with its own dot (the second over reversed operands).
+    pub fn explicit_dot(self, a: &[f32], b: &[f32]) -> Option<f32> {
+        debug_assert_eq!(a.len(), b.len());
+        let prod = |i: usize| a[i] * b[i];
+        let block = |s: usize| {
+            let end = ((s + 1) * SUB_BLOCK).min(a.len());
+            (s * SUB_BLOCK..end).fold(0f32, |acc, i| acc + prod(i))
+        };
+        let blocks = a.len().div_ceil(SUB_BLOCK);
+        Some(match self {
+            Self::Forward | Self::Reversed => return None,
+            Self::Pairwise => pairwise(a, b),
+            Self::LaneTree64 => {
+                let mut lane = [0f32; LANES];
+                for s in 0..blocks {
+                    lane[s % LANES] += block(s);
+                }
+                let mut stride = LANES / 2;
+                while stride > 0 {
+                    for i in 0..stride {
+                        lane[i] += lane[i + stride];
+                    }
+                    stride /= 2;
+                }
+                lane[0]
+            }
+            Self::Blocked32 => (0..blocks).fold(0f32, |acc, s| acc + block(s)),
+            Self::Strided8 => {
+                let mut acc = [0f32; STRIDES];
+                for i in 0..a.len() {
+                    acc[i % STRIDES] += prod(i);
+                }
+                acc.iter().skip(1).fold(acc[0], |t, &x| t + x)
+            }
+            Self::Kahan => {
+                let (mut sum, mut comp) = (0f32, 0f32);
+                for i in 0..a.len() {
+                    let y = prod(i) - comp;
+                    let t = sum + y;
+                    comp = (t - sum) - y;
+                    sum = t;
+                }
+                sum
+            }
+        })
+    }
+}
+
+/// [`SumOrder::Pairwise`]: the products of `a` and `b` summed as a balanced tree.
+fn pairwise(a: &[f32], b: &[f32]) -> f32 {
+    match a.len() {
+        0 => 0.0,
+        1 => a[0] * b[0],
+        n => {
+            let h = n / 2;
+            pairwise(&a[..h], &b[..h]) + pairwise(&a[h..], &b[h..])
+        }
+    }
 }
 
 /// The roundings an emulated reference applies, by op.
@@ -1383,6 +1484,114 @@ mod tests {
         assert_ne!(reversed.fingerprint(), plain.fingerprint());
         assert_eq!(reversed.sum_order(), SumOrder::Reversed);
         assert_eq!(plain.sum_order(), SumOrder::Forward);
+    }
+
+    /// Every explicit order sums the same products: each is close to the f64 sum, `Kahan` is
+    /// within one f32 rounding of it, and the orders differ from each other (a test that all were
+    /// one order would pass the first two).
+    #[test]
+    fn the_explicit_sum_orders_all_sum_the_products_and_differ_from_each_other() {
+        // 5000 terms of mixed magnitude (a fixed LCG, four decades) and sign, not a multiple of 32, so every order meets a
+        // partial sub-block.
+        let mut seed = 0x9E37_79B9u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        let a: Vec<f32> = (0..5000).map(|i| next() * 10f32.powi(i % 4 - 1)).collect();
+        let b: Vec<f32> = (0..5000).map(|_| next()).collect();
+        let exact: f64 = a.iter().zip(&b).map(|(&x, &y)| x as f64 * y as f64).sum();
+        let orders = [
+            SumOrder::Pairwise,
+            SumOrder::LaneTree64,
+            SumOrder::Blocked32,
+            SumOrder::Strided8,
+            SumOrder::Kahan,
+        ];
+        let sums: Vec<f32> = orders
+            .iter()
+            .map(|o| o.explicit_dot(&a, &b).expect("an explicit order"))
+            .collect();
+        for (o, &v) in orders.iter().zip(&sums) {
+            assert!(
+                ((v as f64 - exact) / exact).abs() < 1e-5,
+                "{o:?}: {v} vs {exact}"
+            );
+        }
+        let kahan = sums[4] as f64;
+        assert!(
+            ((kahan - exact) / exact).abs() < 2e-7,
+            "Kahan {kahan} vs {exact}"
+        );
+        // Kahan is left out: it can land on the correctly rounded sum, which another order may
+        // also reach.
+        for i in 0..sums.len() - 1 {
+            for j in i + 1..sums.len() - 1 {
+                assert_ne!(
+                    sums[i].to_bits(),
+                    sums[j].to_bits(),
+                    "{:?} and {:?} summed in the same order",
+                    orders[i],
+                    orders[j]
+                );
+            }
+        }
+        // Every variant has its own fingerprint line.
+        let plain = Emulation::uniform(LinearEmu::F32, Round::None);
+        let mut prints: Vec<String> = orders
+            .iter()
+            .map(|&o| plain.clone().with_sum_order(o).fingerprint())
+            .collect();
+        prints.push(plain.fingerprint());
+        prints.sort();
+        prints.dedup();
+        assert_eq!(prints.len(), orders.len() + 1);
+        assert!(SumOrder::Forward.explicit_dot(&a, &b).is_none());
+        assert!(SumOrder::Reversed.explicit_dot(&a, &b).is_none());
+    }
+
+    /// Small hand-computed cases pin each order's shape: with the magnitudes chosen so f32
+    /// absorbs the small terms, only the right grouping returns the right value.
+    #[test]
+    fn each_explicit_order_groups_its_terms_as_documented() {
+        let big = 16_777_216f32; // 2^24: adding 1.0 to it is absorbed in f32
+        let ones = |n: usize| vec![1f32; n];
+        // Pairwise of [big, 1, 1, 1]: (big + 1) + (1 + 1) = big + 2 (the pair's 2 survives);
+        // sequential gives big.
+        let a = [big, 1.0, 1.0, 1.0];
+        assert_eq!(
+            SumOrder::Pairwise.explicit_dot(&a, &ones(4)),
+            Some(big + 2.0)
+        );
+        // Strided8 over [1 x 7, big, 1 x 8]: every lane holds two ones except lane 7, whose
+        // second one is absorbed into big; the left-to-right lane sum is 14 + big. A sequential
+        // sum reaches big after 7 and ends elsewhere.
+        let mut a = vec![1f32; 7];
+        a.push(big);
+        a.extend(ones(8));
+        assert_eq!(
+            SumOrder::Strided8.explicit_dot(&a, &ones(16)),
+            Some(big + 14.0)
+        );
+        // Blocked32 of [big, 1 x 63]: block 0 = big (31 ones absorbed), block 1 = 32.
+        let mut a = vec![big];
+        a.extend(ones(63));
+        assert_eq!(
+            SumOrder::Blocked32.explicit_dot(&a, &ones(64)),
+            Some(big + 32.0)
+        );
+        // Kahan recovers every absorbed one of [big, 1 x 62]: big + 62 exactly.
+        let mut a = vec![big];
+        a.extend(ones(62));
+        assert_eq!(
+            SumOrder::Kahan.explicit_dot(&a, &ones(63)),
+            Some(big + 62.0)
+        );
+        // LaneTree64 of 64 sub-blocks of ones: each lane holds 32, the tree makes 64 * 32.
+        assert_eq!(
+            SumOrder::LaneTree64.explicit_dot(&ones(64 * 32), &ones(64 * 32)),
+            Some(2048.0)
+        );
     }
 
     #[test]

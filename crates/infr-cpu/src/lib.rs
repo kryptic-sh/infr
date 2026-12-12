@@ -2085,15 +2085,18 @@ impl CpuBackend {
                     // greedy tokens at Q2_K. The float dtypes already take an exact dot, so they
                     // stay on their (identical, faster) production arms.
                     // An emulated reference (`CpuBackend::reference_emulating`) takes this arm for
-                    // every dtype its table rounds anything for, and for every dtype under
-                    // `SumOrder::Reversed`.
+                    // every dtype its table rounds anything for, and for every dtype under a
+                    // non-default `SumOrder`.
                     let lemu = linear_emu(op_idx, Part::Whole)?;
-                    let reversed =
-                        emu.is_some_and(|(e, ..)| e.sum_order() == emulation::SumOrder::Reversed);
+                    let order = emu.map(|(e, ..)| e.sum_order());
+                    let reversed = order == Some(emulation::SumOrder::Reversed);
+                    // Any other non-default order sums through `SumOrder::explicit_dot`.
+                    let explicit = order.filter(|o| o.is_explicit());
                     if reference
                         && (!matches!(dt, DType::F32 | DType::F16 | DType::Bf16)
                             || !lemu.is_identity(dt)
-                            || reversed)
+                            || reversed
+                            || explicit.is_some())
                     {
                         let emu_xs = lemu.activations(dt, in_f, xs).map_err(emu_err)?;
                         let xd: &[f32] = emu_xs.as_deref().unwrap_or(xs);
@@ -2116,7 +2119,11 @@ impl CpuBackend {
                                 wf.reverse();
                             }
                             for r in 0..m {
-                                chunk[r] = dots.dot(&wf, &xd[r * in_f..r * in_f + in_f]);
+                                let xr = &xd[r * in_f..r * in_f + in_f];
+                                chunk[r] = match explicit {
+                                    Some(o) => o.explicit_dot(&wf, xr).expect("an explicit order"),
+                                    None => dots.dot(&wf, xr),
+                                };
                             }
                             if let Some(c) = &min_corr {
                                 emulation::add_min_term(dt, row, in_f, c, chunk);

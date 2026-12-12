@@ -4,6 +4,7 @@
 //! the one `infr tune check` runs too; the functions of the same names here call it, print what
 //! it logs, and panic where it returns an error.
 
+use infr_cpu::emulation::SumOrder;
 use infr_llama::seam::{
     set_diag_taps, take_diag_taps, DiagTap, DiagTapKind, ForcedLogits, ForcedOn, PrefillHead,
     Routing, DIAG_NEW_TAP_LAYERS,
@@ -1037,39 +1038,30 @@ fn tap_report(
         .unwrap_or_else(|| panic!("INFR_TOL_TAPS: {tag} reported no precision to emulate"));
     let emulation = infr_cpu::emulation::Emulation::from_report(report)
         .unwrap_or_else(|e| panic!("INFR_TOL_TAPS: {tag} cannot be emulated: {e}"));
-    let emulation_forward = emulation.clone();
-    let (emu, emu_taps) = tapped("emulated", n_layer, positions, || {
-        model
-            .forced_logits_emulated(
-                std::sync::Arc::new(emulation),
-                gpu.shape,
-                |_| {},
-                &r.seq[..p],
-                steps,
-                head,
-                route,
-                |s, _| r.seq[p + s],
-            )
-            .unwrap_or_else(|e| panic!("emulated run: {e:#}"))
-    });
+    // One emulated run of the tapped graph with every Linear summed in `order`, and its wall time
+    // (cold when its reference is not cached: the emulated runs here never use the cache).
+    let emulated_in = |order: SumOrder| {
+        let t0 = std::time::Instant::now();
+        let (run, taps) = tapped("emulated", n_layer, positions, || {
+            model
+                .forced_logits_emulated(
+                    std::sync::Arc::new(emulation.clone().with_sum_order(order)),
+                    gpu.shape,
+                    |_| {},
+                    &r.seq[..p],
+                    steps,
+                    head,
+                    route,
+                    |s, _| r.seq[p + s],
+                )
+                .unwrap_or_else(|e| panic!("emulated run ({order:?}): {e:#}"))
+        });
+        (run, taps, t0.elapsed().as_secs_f64())
+    };
+    let (emu, emu_taps, emu_secs) = emulated_in(SumOrder::Forward);
     // The same table summed in the other order: its distance from `emu` is the emulation's own
     // order noise at each tap.
-    let (_, emu_r_taps) = tapped("emulated-reversed", n_layer, positions, || {
-        model
-            .forced_logits_emulated(
-                std::sync::Arc::new(
-                    emulation_forward.with_sum_order(infr_cpu::emulation::SumOrder::Reversed),
-                ),
-                gpu.shape,
-                |_| {},
-                &r.seq[..p],
-                steps,
-                head,
-                route,
-                |s, _| r.seq[p + s],
-            )
-            .unwrap_or_else(|e| panic!("emulated (reversed) run: {e:#}"))
-    });
+    let (emu_r, emu_r_taps, emu_r_secs) = emulated_in(SumOrder::Reversed);
     let (f32run, f32_taps) = tapped("f32", n_layer, positions, || {
         forced_along(model, ForcedOn::CpuReference, |_| {}, head, r, route)
     });
@@ -1081,6 +1073,27 @@ fn tap_report(
             kl_at(&emu, &gpu, pos),
         );
     }
+    order_report(
+        tag,
+        positions,
+        &f32run,
+        &gpu,
+        vec![
+            (SumOrder::Forward, emu.clone(), emu_secs),
+            (SumOrder::Reversed, emu_r, emu_r_secs),
+        ]
+        .into_iter()
+        .chain(
+            SumOrder::VARIANTS
+                .iter()
+                .map(|&o| {
+                    let (run, _, secs) = emulated_in(o);
+                    (o, run, secs)
+                })
+                .collect::<Vec<_>>(),
+        )
+        .collect(),
+    );
     attn_check(
         model,
         tag,
@@ -1128,6 +1141,45 @@ fn tap_report(
         }
     }
     op_gaps(&runs, tag, positions, n_layer);
+}
+
+/// `ORDERTIME`, `ORDERKL` and `ORDERMAX` lines for the emulated reference run once per
+/// [`SumOrder`]. KLs are [`kl_at`]`(reference, test)`: against the f32 run the reference is the
+/// f32 run (as `TAPLOGITS` prints it), against the GPU run the reference is the variant (the gate
+/// scores the GPU against the emulation), and between two variants the reference is `a`, the
+/// earlier of the pair. `ORDERMAX` is the largest variant-pair KL at the position.
+fn order_report(
+    tag: &str,
+    positions: &[usize],
+    f32run: &ForcedLogits,
+    gpu: &ForcedLogits,
+    variants: Vec<(SumOrder, ForcedLogits, f64)>,
+) {
+    for (o, _, secs) in &variants {
+        println!("ORDERTIME {tag} variant={o:?} secs={secs:.1}");
+    }
+    for &pos in positions {
+        let mut max_pair = 0f64;
+        for (i, (a, ra, _)) in variants.iter().enumerate() {
+            for (b, rb, _) in &variants[i + 1..] {
+                let kl = kl_at(ra, rb, pos);
+                max_pair = max_pair.max(kl);
+                println!("ORDERKL {tag} pos={pos} a={a:?} b={b:?} kl={kl:.4e}");
+            }
+            println!(
+                "ORDERKL {tag} pos={pos} a={a:?} b=f32 kl={:.4e}",
+                kl_at(f32run, ra, pos)
+            );
+            println!(
+                "ORDERKL {tag} pos={pos} a={a:?} b=gpu kl={:.4e}",
+                kl_at(ra, gpu, pos)
+            );
+        }
+        println!(
+            "ORDERMAX {tag} pos={pos} max_pair_kl={max_pair:.4e} variants={}",
+            variants.len()
+        );
+    }
 }
 
 /// The four runs' taps `tap_report` compares: the tapped GPU run, the emulated reference

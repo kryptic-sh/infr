@@ -4,7 +4,10 @@
 //! the one `infr tune check` runs too; the functions of the same names here call it, print what
 //! it logs, and panic where it returns an error.
 
-use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
+use infr_llama::seam::{
+    set_diag_taps, take_diag_taps, DiagTap, DiagTapKind, ForcedLogits, ForcedOn, PrefillHead,
+    Routing,
+};
 use infr_llama::tolerance::gate;
 pub use infr_llama::tolerance::gate::{
     argmax, kv_types, try_score, vulkan_float, vulkan_float_nocoopmat, GpuConfig, Reference,
@@ -715,6 +718,12 @@ pub fn measure(key: &str) {
     let split = count("INFR_TOL_SPLIT", std::env::var("INFR_TOL_SPLIT").ok());
     let rows = std::env::var_os("INFR_TOL_ROWS").is_some();
     let own_routing = std::env::var_os("INFR_TOL_OWN_ROUTING").is_some();
+    // Diagnosis: per-layer taps at these prompt positions, three runs compared (`tap_report`).
+    let tap_positions: Option<Vec<usize>> = std::env::var("INFR_TOL_TAPS").ok().map(|v| {
+        v.split(',')
+            .map(|p| p.trim().parse().expect("INFR_TOL_TAPS position"))
+            .collect()
+    });
     let model = &case.model;
     for (pi, ids) in case.prompts.iter().enumerate() {
         if prompts.as_ref().is_some_and(|p| !p.contains(&pi)) {
@@ -811,19 +820,20 @@ pub fn measure(key: &str) {
                 ),
             };
             let t0 = std::time::Instant::now();
+            let gpu_edit = |c: &mut EngineConfig| {
+                edit(c);
+                c.kernels.vulkan.no_replay |= no_replay;
+                if submit.is_some() {
+                    c.device.submit_dispatches = submit;
+                }
+                if ubatch.is_some() {
+                    c.device.ubatch = ubatch;
+                }
+            };
             let g = forced_along(
                 model,
                 ForcedOn::Vulkan,
-                |c| {
-                    edit(c);
-                    c.kernels.vulkan.no_replay |= no_replay;
-                    if submit.is_some() {
-                        c.device.submit_dispatches = submit;
-                    }
-                    if ubatch.is_some() {
-                        c.device.ubatch = ubatch;
-                    }
-                },
+                gpu_edit,
                 head,
                 &r,
                 r.routing.as_ref().filter(|_| !own_routing),
@@ -855,6 +865,18 @@ pub fn measure(key: &str) {
                 );
                 println!("KERNELS {} {:?}", tag(&format!("pair={name}")), g.kernels);
             }
+            if let Some(positions) = &tap_positions {
+                tap_report(
+                    model,
+                    &tag(&format!("cfg={name}")),
+                    positions,
+                    &r,
+                    &g,
+                    head,
+                    r.routing.as_ref().filter(|_| !own_routing),
+                    gpu_edit,
+                );
+            }
             eprintln!("time {key} prompt {pi} {name}: {:.1}s", t_gpu.as_secs_f64());
         }
         eprintln!(
@@ -862,6 +884,321 @@ pub fn measure(key: &str) {
             t_ref.as_secs_f64(),
             t_prod.as_secs_f64()
         );
+    }
+}
+
+/// `run` with the diagnostic taps on, and the taps it downloaded. Panics when the run produced no
+/// tap for some layer and kind, or too few rows to cover `positions`: a run that built its graphs
+/// on another thread would otherwise print nothing and look fine.
+fn tapped(
+    what: &str,
+    n_layer: usize,
+    positions: &[usize],
+    run: impl FnOnce() -> ForcedLogits,
+) -> (ForcedLogits, Vec<DiagTap>) {
+    set_diag_taps(true);
+    let out = run();
+    let taps = take_diag_taps();
+    set_diag_taps(false);
+    let need = positions.iter().max().map_or(0, |p| p + 1);
+    for layer in 0..n_layer {
+        for kind in [
+            DiagTapKind::AttnResid,
+            DiagTapKind::FfnResid,
+            DiagTapKind::AttnOut,
+            DiagTapKind::QPost,
+            DiagTapKind::KPost,
+            DiagTapKind::VPost,
+        ] {
+            let tap = taps
+                .iter()
+                .find(|t| (t.layer, t.kind) == (layer, kind))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "INFR_TOL_TAPS: the {what} run returned no {kind:?} tap for layer {layer}"
+                    )
+                });
+            assert!(
+                tap.width > 0 && tap.rows.len() / tap.width >= need,
+                "INFR_TOL_TAPS: the {what} run's {kind:?} tap for layer {layer} has {} rows, \
+                 fewer than the {need} the positions {positions:?} need",
+                tap.rows.len().checked_div(tap.width).unwrap_or(0)
+            );
+        }
+    }
+    (out, taps)
+}
+
+/// `(‖a-b‖ / ‖b‖, max |a-b|)` of two equal-length rows.
+fn row_distance(a: &[f32], b: &[f32]) -> (f64, f64) {
+    let (mut d2, mut b2, mut mx) = (0f64, 0f64, 0f64);
+    for (&x, &y) in a.iter().zip(b) {
+        let d = x as f64 - y as f64;
+        d2 += d * d;
+        b2 += y as f64 * y as f64;
+        mx = mx.max(d.abs());
+    }
+    (d2.sqrt() / b2.sqrt().max(f64::MIN_POSITIVE), mx)
+}
+
+/// The one-row run `run` holds at `position`, for scoring a single position.
+fn one_row(run: &ForcedLogits, position: usize) -> ForcedLogits {
+    let k = run
+        .positions
+        .iter()
+        .position(|&q| q == position)
+        .unwrap_or_else(|| panic!("INFR_TOL_TAPS: no logits row at position {position}"));
+    let v = run.vocab;
+    ForcedLogits {
+        positions: vec![position],
+        logits: run.logits[k * v..(k + 1) * v].to_vec(),
+        prefill_rows: 1,
+        ..run.clone()
+    }
+}
+
+/// The KL of `test`'s row at `position` from `reference`'s.
+fn kl_at(reference: &ForcedLogits, test: &ForcedLogits, position: usize) -> f64 {
+    let s = score(
+        &one_row(reference, position),
+        &one_row(test, position),
+        0.0,
+        0.0,
+    );
+    s.phases()
+        .iter()
+        .find(|(_, r)| r.positions > 0)
+        .map(|(_, r)| r.kl.worst.value)
+        .expect("one scored row")
+}
+
+/// `INFR_TOL_TAPS`: for one GPU configuration `g` (run with `gpu_edit` along `r`), runs the Vulkan
+/// graph again with the per-layer taps on (and checks its logits are bit for bit the untapped
+/// run's), the emulated CPU reference built from `g`'s precision report, and the f32 CPU
+/// reference, and prints `TAP` lines (relative L2 distance and max |diff| of each pair per layer,
+/// tap kind and position) and `TAPLOGITS` lines (the KL of each pair's logits at the position).
+#[allow(clippy::too_many_arguments)]
+fn tap_report(
+    model: &SeamModel,
+    tag: &str,
+    positions: &[usize],
+    r: &ForcedLogits,
+    g: &ForcedLogits,
+    head: PrefillHead,
+    route: Option<&Routing>,
+    gpu_edit: impl Fn(&mut EngineConfig),
+) {
+    let n_layer = model.config().n_layer;
+    let steps = r.positions.len() - r.prefill_rows;
+    let p = r.seq.len() - steps;
+    let (gpu, gpu_taps) = tapped("vulkan", n_layer, positions, || {
+        forced_along(model, ForcedOn::Vulkan, &gpu_edit, head, r, route)
+    });
+    let identical = gpu.logits.len() == g.logits.len()
+        && gpu
+            .logits
+            .iter()
+            .zip(&g.logits)
+            .all(|(a, b)| a.to_bits() == b.to_bits());
+    let max_abs = gpu
+        .logits
+        .iter()
+        .zip(&g.logits)
+        .fold(0f64, |m, (&a, &b)| m.max((a as f64 - b as f64).abs()));
+    println!("TAPCHECK {tag} logits_identical={identical} max_abs={max_abs:.4e}");
+    // The emulation is keyed by graph hash and op index, and the tapped graphs differ from the
+    // untapped ones: it comes from the tapped Vulkan run's report and shape.
+    let report = gpu
+        .precision
+        .as_ref()
+        .unwrap_or_else(|| panic!("INFR_TOL_TAPS: {tag} reported no precision to emulate"));
+    let emulation = infr_cpu::emulation::Emulation::from_report(report)
+        .unwrap_or_else(|e| panic!("INFR_TOL_TAPS: {tag} cannot be emulated: {e}"));
+    let (emu, emu_taps) = tapped("emulated", n_layer, positions, || {
+        model
+            .forced_logits_emulated(
+                std::sync::Arc::new(emulation),
+                gpu.shape,
+                |_| {},
+                &r.seq[..p],
+                steps,
+                head,
+                route,
+                |s, _| r.seq[p + s],
+            )
+            .unwrap_or_else(|e| panic!("emulated run: {e:#}"))
+    });
+    let (f32run, f32_taps) = tapped("f32", n_layer, positions, || {
+        forced_along(model, ForcedOn::CpuReference, |_| {}, head, r, route)
+    });
+    for &pos in positions {
+        println!(
+            "TAPLOGITS {tag} pos={pos} kl_gpu_f32={:.4e} kl_emu_f32={:.4e} kl_gpu_emu={:.4e}",
+            kl_at(&f32run, &gpu, pos),
+            kl_at(&f32run, &emu, pos),
+            kl_at(&emu, &gpu, pos),
+        );
+    }
+    attn_check(
+        model,
+        tag,
+        positions,
+        &[
+            ("gpu", &gpu_taps, true),
+            ("emu", &emu_taps, true),
+            ("f32", &f32_taps, false),
+        ],
+    );
+    for t in &f32_taps {
+        let find = |taps: &[DiagTap]| {
+            taps.iter()
+                .find(|x| (x.layer, x.kind) == (t.layer, t.kind))
+                .expect("checked by `tapped`")
+                .clone()
+        };
+        let (gt, et) = (find(&gpu_taps), find(&emu_taps));
+        let w = t.width;
+        for &pos in positions {
+            let row = |x: &DiagTap| x.rows[pos * w..(pos + 1) * w].to_vec();
+            let (a, e, f) = (row(&gt), row(&et), row(t));
+            let (gf, gf_max) = row_distance(&a, &f);
+            let (ef, ef_max) = row_distance(&e, &f);
+            let (ge, ge_max) = row_distance(&a, &e);
+            println!(
+                "TAP {tag} layer={} kind={:?} pos={pos} rel_gpu_f32={gf:.4e} rel_emu_f32={ef:.4e} \
+                 rel_gpu_emu={ge:.4e} maxabs_gpu_f32={gf_max:.4e} maxabs_emu_f32={ef_max:.4e} \
+                 maxabs_gpu_emu={ge_max:.4e}",
+                t.layer, t.kind
+            );
+        }
+    }
+}
+
+/// The tap of `kind` at `layer` in `taps`.
+fn tap_of(taps: &[DiagTap], layer: usize, kind: DiagTapKind) -> &DiagTap {
+    taps.iter()
+        .find(|t| (t.layer, t.kind) == (layer, kind))
+        .expect("checked by `tapped`")
+}
+
+/// Round to the nearest even f16 and back.
+fn f16_rne(x: f32) -> f32 {
+    half::f16::from_f32(x).to_f32()
+}
+
+/// Attention at `pos` for one layer in f64 from tapped `q` (`[nh * hd]`) and `k`, `v` (rows
+/// `0..=pos` of `[nkv * hd]`): causal over the keys the layer's `window` (0: none) leaves, GQA
+/// head `h / (nh / nkv)`, scores scaled by `scale`, softmax and P.V in f64. Returns `[nh * hd]`.
+#[allow(clippy::too_many_arguments)]
+fn attention_f64(
+    q: &[f64],
+    k: &[f64],
+    v: &[f64],
+    pos: usize,
+    (nh, nkv, hd): (usize, usize, usize),
+    window: usize,
+    scale: f64,
+) -> Vec<f64> {
+    let group = nh / nkv;
+    let lo = if window > 0 && pos + 1 > window {
+        pos + 1 - window
+    } else {
+        0
+    };
+    let mut out = vec![0f64; nh * hd];
+    for h in 0..nh {
+        let kvh = h / group;
+        let qh = &q[h * hd..(h + 1) * hd];
+        let score = |j: usize| {
+            let kj = &k[(j * nkv + kvh) * hd..(j * nkv + kvh + 1) * hd];
+            scale * qh.iter().zip(kj).map(|(a, b)| a * b).sum::<f64>()
+        };
+        let scores: Vec<f64> = (lo..=pos).map(score).collect();
+        let max = scores.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let w: Vec<f64> = scores.iter().map(|s| (s - max).exp()).collect();
+        let z: f64 = w.iter().sum();
+        for (wi, j) in w.iter().zip(lo..=pos) {
+            let vj = &v[(j * nkv + kvh) * hd..(j * nkv + kvh + 1) * hd];
+            for d in 0..hd {
+                out[h * hd + d] += wi / z * vj[d];
+            }
+        }
+    }
+    out
+}
+
+/// `ATTNCHECK` and `ATTNIN` lines: for every layer and position, each run's own `AttnOut` tap
+/// against attention recomputed in f64 from that run's own Q, K and V taps (isolating the
+/// attention op's arithmetic from its inputs), and the runs' Q, K and V taps against each other.
+/// `runs` is `(name, taps, round)`: `round` puts Q, K and V through f16 first, as the GPU's f16
+/// Q and KV cache do, and for the f32 reference's unrounded attention is `false`.
+fn attn_check(
+    model: &SeamModel,
+    tag: &str,
+    positions: &[usize],
+    runs: &[(&str, &[DiagTap], bool)],
+) {
+    let c = model.config();
+    // Only plain scaled dot-product attention is recomputed: no score softcap or bias, no gate.
+    assert!(
+        c.gemma && !c.gemma4 && !c.deepseek4 && !c.attn_out_gate && c.head_dim > 0,
+        "INFR_TOL_TAPS: ATTNCHECK covers a plain gemma3-style attention only"
+    );
+    let dims = (c.n_head, c.n_kv, c.head_dim);
+    let as64 = |t: &DiagTap, rows: usize, round: bool| -> Vec<f64> {
+        t.rows[..rows * t.width]
+            .iter()
+            .map(|&x| if round { f16_rne(x) } else { x } as f64)
+            .collect()
+    };
+    for layer in 0..c.n_layer {
+        let window = if c.is_swa_layer(layer) {
+            c.swa_window
+        } else {
+            0
+        };
+        // The graph's scale for this layer (`build`: 1/sqrt(head_dim) times the YaRN score gain).
+        let scale = (1.0 / (c.head_dim as f32).sqrt() * c.yarn_score_gain_for(layer)) as f64;
+        for &pos in positions {
+            let mut ins: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)> = Vec::new();
+            for &(name, taps, round) in runs {
+                let (qt, kt, vt) = (
+                    tap_of(taps, layer, DiagTapKind::QPost),
+                    tap_of(taps, layer, DiagTapKind::KPost),
+                    tap_of(taps, layer, DiagTapKind::VPost),
+                );
+                let q = as64(qt, pos + 1, round)[pos * qt.width..].to_vec();
+                let k = as64(kt, pos + 1, round);
+                let v = as64(vt, pos + 1, round);
+                let want = attention_f64(&q, &k, &v, pos, dims, window, scale);
+                let ot = tap_of(taps, layer, DiagTapKind::AttnOut);
+                let got = &ot.rows[pos * ot.width..(pos + 1) * ot.width];
+                let want32: Vec<f32> = want.iter().map(|&x| x as f32).collect();
+                let (rel, maxabs) = row_distance(got, &want32);
+                println!(
+                    "ATTNCHECK {tag} layer={layer} pos={pos} run={name} rounded={} \
+                     rel_tap_vs_f64={rel:.4e} maxabs={maxabs:.4e}",
+                    if round { "f16" } else { "none" }
+                );
+                ins.push((q, k, v));
+            }
+            let rel = |a: &[f64], b: &[f64]| {
+                let (a32, b32): (Vec<f32>, Vec<f32>) = (
+                    a.iter().map(|&x| x as f32).collect(),
+                    b.iter().map(|&x| x as f32).collect(),
+                );
+                row_distance(&a32, &b32).0
+            };
+            // The runs are gpu, emu, f32 in that order; the rounded gpu and emu rows compare.
+            let (g, e) = (&ins[0], &ins[1]);
+            println!(
+                "ATTNIN {tag} layer={layer} pos={pos} rel_q_gpu_emu={:.4e} rel_k_gpu_emu={:.4e} \
+                 rel_v_gpu_emu={:.4e}",
+                rel(&g.0, &e.0),
+                rel(&g.1, &e.1),
+                rel(&g.2, &e.2)
+            );
+        }
     }
 }
 

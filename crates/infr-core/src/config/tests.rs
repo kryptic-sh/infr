@@ -918,6 +918,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_TOL_HEAD",
         "INFR_TOL_NO_REPLAY",
         "INFR_TOL_ROWS",
+        "INFR_TOL_TAPS",
         "INFR_TOL_SPLIT",
         "INFR_TOL_DEPTH",
         "INFR_TOL_OWN_ROUTING",

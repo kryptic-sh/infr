@@ -1086,8 +1086,11 @@ fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -> AttnOrder
 
 /// The f32 Q·K of `stem`'s shape, before the scale.
 fn qk_f32(order: QkOrder, unit: CoopmatUnit, q: &[f32], k: &[f32]) -> f32 {
+    // RDNA4's accumulate is fitted on the GEMM tiles only (`coopmat_rdna4_dot`): an attention tile
+    // on it is floored as sequential, like an unmodelled unit.
     match (order, unit) {
-        (QkOrder::Sequential, _) | (QkOrder::Coopmat, CoopmatUnit::Unmodelled) => {
+        (QkOrder::Sequential, _)
+        | (QkOrder::Coopmat, CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4) => {
             q.iter().zip(k).fold(0.0f32, |acc, (a, b)| acc + a * b)
         }
         (QkOrder::Coopmat, CoopmatUnit::Rdna3) => coopmat_rdna3_dot(q, k, 1),
@@ -1201,7 +1204,7 @@ fn floor_row(
                                         coopmat_rdna3_step(a, [at(0), at(1)])
                                     })
                                 }
-                                CoopmatUnit::Unmodelled => {
+                                CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4 => {
                                     (0..pr.len()).fold(start, |a, i| a + term(i))
                                 }
                             }
@@ -1742,8 +1745,10 @@ fn run_attention_family(id: &str) {
         match score_run(&case, &inp, &r, &r.got) {
             Ok(score) => {
                 let verdict = score.verdict();
-                let unit = if r.unit == CoopmatUnit::Unmodelled && id == "attn_flash" {
-                    "; coopmat unit unmodelled, its tiles floored as sequential"
+                let unit = if matches!(r.unit, CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4)
+                    && id == "attn_flash"
+                {
+                    "; attention tiles are not modelled on this coopmat unit, floored as sequential"
                 } else {
                     ""
                 };
@@ -2419,7 +2424,11 @@ fn the_host_shapes_pass_the_bound() {
         }
         let prec = row_of(TABLE, case.stem).unwrap().allowed[0];
         let inp = case_inputs(&case, 0x5f);
-        for unit in [CoopmatUnit::Rdna3, CoopmatUnit::Unmodelled] {
+        for unit in [
+            CoopmatUnit::Rdna3,
+            CoopmatUnit::Rdna4,
+            CoopmatUnit::Unmodelled,
+        ] {
             let run = AttnRun {
                 got: Vec::new(),
                 tags: Vec::new(),

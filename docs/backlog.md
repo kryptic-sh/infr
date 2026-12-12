@@ -1249,11 +1249,12 @@ their floor.
 **Reading.** RDNA4's coopmat accumulate error is one-signed: the mean is −0.63
 (`gemm_proj` m=4) to −0.97 (`native_gemm_warp_f16_sk`) of the RMS. The RX 7900
 XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in
-B-XTX-COOPMAT-ACCUM-NOISE). RDNA4 is still `CoopmatUnit::Unmodelled`, held to
-the sequential placeholder, and the whole-model emulation (infr-cpu) models no
-coopmat unit. Inferred, not measured: a bias adds up across layers where
-zero-mean noise averages out, which fits RDNA4 failing LFM3's first position
-while the XTX passed its float runs.
+B-XTX-COOPMAT-ACCUM-NOISE). RDNA4's accumulate is now fitted and modelled as
+`CoopmatUnit::Rdna4` in the per-kernel harness (`B-RDNA4-COOPMAT-ACCUM`, the
+one-signed bias is its plain floor on every addend); the whole-model emulation
+(infr-cpu) still models no coopmat unit. Inferred, not measured: a bias adds up
+across layers where zero-mean noise averages out, which fits RDNA4 failing
+LFM3's first position while the XTX passed its float runs.
 
 **GPU distance to the plain f32 reference.** First phase, lfm3-f16 `gpu`,
 coopmat on → masked (confounded, because the global mask also changes
@@ -1269,11 +1270,89 @@ was), route float prefill to the fma GEMM, or a tuning switch with one of them
 as the default. Inputs for it:
 
 - the clean A/B through `gemm.float_coopmat`: accuracy and speed;
-- a bit-exact fit of `CoopmatUnit::Rdna4` in the per-kernel harness, with the
-  probe rebuilt from 645403b9's method (the XTX probe file was lost in a disk
-  cleanup).
+- the bit-exact fit of `CoopmatUnit::Rdna4` in the per-kernel harness is done
+  (`B-RDNA4-COOPMAT-ACCUM`); what remains is putting that rule in the
+  whole-model emulation.
 
 The `lfm3-*-first-kl-*-rdna4` S8 entries stay until this entry ships.
+
+### B-RDNA4-COOPMAT-ACCUM — RDNA4's WMMA accumulate, fitted bit for bit; modelled as `CoopmatUnit::Rdna4` (2026-12-12)
+
+Follow-up to `B-LFM3-F16-COOPMAT-PREFILL-FIRST`, which localised the bias to the
+coopmat GEMMs, and sibling of `B-XTX-COOPMAT-ACCUM-NOISE` (RDNA3). Fitted on the
+RX 9060 XT (RADV GFX1200, Mesa 26.3.1); the harness models it as
+`CoopmatUnit::Rdna4` (selected for the `AmdRdna4` architecture bucket),
+`coopmat_rdna4_group` / `coopmat_rdna4_step` / `coopmat_rdna4_dot`, and
+`Order::CoopmatRdna4`, which is the floor of `float_gemm_coopmat` on such a
+device (the same `coopmat_split_k_sum` split-K form as RDNA3).
+
+**The rule.** One K = 16 WMMA step takes its four 4-wide K groups in the order K
+offsets 0..3, 8..11, 4..7, 12..15 (not K order). A group, given the accumulator:
+
+1. is two pairs, (k, k+1) and (k+2, k+3). A pair's `Ep` is the largest of its
+   nonzero products' operand-exponent sums (f16 exponents, a subnormal or zero
+   read at −14, as on RDNA3) plus 2; each product is floored toward −∞ to a
+   multiple of `2^(Ep−26)` and the pair sum is the exact sum of those;
+2. `E` is the largest `Ep` and, when the accumulator is not zero, its own
+   exponent; the two pair sums and the accumulator are each floored toward −∞ to
+   a multiple of `Q = 2^(E−26)`, and their exact sum is rounded once to f32,
+   nearest even;
+3. a group with no nonzero product leaves the accumulator unchanged.
+
+Against RDNA3: a plain floor everywhere (RDNA3 put one's-complement offsets on
+negatives, which made its error zero-mean; this one is one-signed, down), groups
+of 4 as two levels of pairs, and the 0, 8, 4, 12 group order. The accumulator
+error being a floor is the bias seen in `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
+
+**Measured (bit for bit, m = 64, n = 128, 8192 outputs per dump): the rule
+matches all 8192 on 32 of the 34 dumps, and 8191 of 8192 on the other two,
+`p331_f16` and `p331_bf16` (the unresolved edge below). Experiments:**
+`gemm_proj` f16 with single pairs; products at K distance 2, 4, 8 and 16; 3 and
+4 products in one group; one product in each of a step's 4 groups; all-positive;
+all-negative; accumulator-then-pair; single products; random full k = 32, 64
+and 512. bf16 weights through `native_gemm_bf16` (k ≤ 32) and
+`native_gemm_warp_bf16_n128` (k = 64, 512) matched too, except the same output
+in `p331_bf16`; the bf16 inputs were also exact f16 values, so whether bf16 is
+converted to f16 first is not distinguished by that probe (the harness converts,
+as for RDNA3).
+
+**Unresolved edge:** 1 output of the 139264 in the f16 dumps (`p331_f16`; row 8,
+column 119) did not match, and the same output in its bf16 twin `p331_bf16`: a
+2^22 product at K = 31 after an accumulator of −0.01068 left by K = 3, 31
+binades below `E`. The GPU dropped the accumulator to 0 where the rule floors it
+to −Q. One sample, not fitted; it may be a limit on how far the accumulator is
+shifted.
+
+**Not probed:** f16 overflow, f32-subnormal accumulators (the model asserts a
+normal f32 or zero accumulator), −0 operands, other drivers (keyed on the
+architecture, not the driver), other tiles (`gemm_proj_warp`, `gemm_coopmat_*`,
+`native_gemm_warp_bf16cm`, the staged K-quant `native_gemm_*` tiles) and the
+attention coopmat tiles (`attn_flash` on RDNA4 is still floored as sequential
+and says so). A coopmat device of any other architecture is still unmodelled.
+
+**The probe** lives outside the repository, on the linux-9060xt machine, in
+`~/.cache/infr-coopmat-diag/`: `rdna4_dump.rs` (wired into `kernel_precision.rs`
+through a `#[path]` mod line beside `mod moe_mmq;` while probing, not kept),
+`read.py`, the `out/*.json` dumps, and the fit scripts, `rdna4d.py` with
+`rdna4b.py` and `rdna4.py` being the final model and the reference transcription
+of the rule above.
+
+**Harness run on the RX 9060 XT (RADV GFX1200, Mesa 26.3.1, `AmdRdna4`):**
+
+- `float_gemm_coopmat_matches_its_emulation`: 7 of 7 PASS at 1.00x the floor,
+  floor order `CoopmatRdna4`: `gemm_proj` F16 k = 512 at m = 4, 64 and 130,
+  `native_gemm_warp_f16_sk` k = 4096 (split-K), and `native_gemm_warp_bf16_n128`
+  at k = 512 (m = 64, 130) and k = 4096. Summary:
+  `RAN float_gemm_coopmat on AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV): 7 cases, worst ratio to the bound 0.0311, worst RMS over its floor 1.000`.
+- `measure_reduction_orders`: "matches bit for bit" for every coopmat class
+  (`gemm_proj` k = 512, `native_gemm_warp_bf16_n128` k = 512 and 4096, and the
+  split-K `native_gemm_warp_f16_sk` k = 4096). That settles the split-K form the
+  probe did not cover.
+- The planted round-to-nearest test: `gemm_proj` modelled as a plain f32 sum
+  differs on 5719 of 8192 outputs, PASS; its host margin test measures the same
+  5719 of 8192 for RDNA4 and 7964 of 8192 for RDNA3, so the test's threshold is
+  per unit (`min_coopmat_rne_disagreement_percent`: RDNA3 90, RDNA4 60).
+- nextest: `3 tests run: 3 passed`.
 
 ### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
 
@@ -3862,11 +3941,11 @@ with the RMS unchanged. A CPU test pins the hand-worked cases.
 
 - Other devices. The model applies on every `AmdRdna3` device
   (`CoopmatUnit::of`), but has run only on the XTX under RADV: not on AMD's
-  proprietary driver, not on an RDNA3 iGPU, and not on the RX 9060 XT (RDNA4,
-  `AmdRdna4`, which is held to the sequential placeholder and prints that its
-  unit is unmodelled). The Raphael iGPU has no cooperative matrices, so it skips
-  these cases. No non-AMD coopmat device has run them, so the "unmodelled" path
-  has not printed on hardware.
+  proprietary driver, not on an RDNA3 iGPU. The RX 9060 XT (RDNA4, `AmdRdna4`)
+  is its own modelled unit now (`CoopmatUnit::Rdna4`, `B-RDNA4-COOPMAT-ACCUM`).
+  The Raphael iGPU has no cooperative matrices, so it skips these cases. No
+  non-AMD coopmat device has run them, so the "unmodelled" path has not printed
+  on hardware.
 - Other tiles: `gemm_proj_warp`, `gemm_coopmat_*`, `gemm_warp`, the bf16-operand
   `native_gemm_warp_bf16cm` tiles and the staged K-quant `native_gemm_*` tiles
   have no case, and their accumulate is assumed to be the same unit's.

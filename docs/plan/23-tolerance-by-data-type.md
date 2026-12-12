@@ -339,8 +339,8 @@ which the diff message makes reviewable.
 The shadow gate holds a GPU run to its emulated reference at `kl_max` bound =
 offset x `SHADOW_KL_MULTIPLE`. One emulated run cannot say where a legitimate
 GPU accumulation puts an f16 rounding flip at an ill-conditioned row, and
-`gemma3-1b`'s float prefill on the Xe1 misses its bound there
-(`B-XE1-UB32-FLOAT-PREFILL`).
+`gemma3-1b`'s float prefill on the Xe1 missed its bound there (`ub32` prompt 2,
+position 115; the diagnosis is evidence in `B-EMU-GPU-REDUCTION-ORDERS`).
 
 **Method.** The emulated reference is run once per accumulation order of the
 Linear dots (`infr_cpu::emulation::SumOrder::ALL`: `Forward`, `Reversed`,

@@ -169,14 +169,13 @@ Left for this machine: S9/S10 once the other machines' S7 runs land, the
 ring-placement lever behind `B-MX550-VRAM-RESERVES`, the paged-model load
 `B-PAGER-RING-HEAP-CHARGE` owes, the paged MoE arm's missing behavioural test,
 the holding test's ring pricing and the two test nits `B-SMALL-CARD-COVERAGE`
-records, and the Bonsai queue. The Xe1 float `ub32` prefill miss was diagnosed
-2026-12-12 (`B-XE1-UB32-FLOAT-PREFILL`): it reaches the MX550 too, the one-chunk
-attention kernel is ruled out, and the leading hypothesis is unreproduced GPU
-f32 arithmetic flipping f16 roundings of Q, K and V at a sensitive layer. The
-owner decided (2026-12-12): a per-row kl_max floor from the emulation's own
-spread, as S9 work, now (office-infr); emulating the GPU's arithmetic later
-(`B-EMU-GPU-REDUCTION-ORDERS`). The KV granularity cost is the XTX machine's
-(`B-KV-GRANULARITY-COST`).
+records, and the Bonsai queue. The Xe1 float `ub32` prefill miss is fixed by the
+S9 per-row `kl_max` floor (six emulated sum orders, float classes only; landed
+on `main` as `66199bc8`); its diagnosis lives on as evidence in
+`B-EMU-GPU-REDUCTION-ORDERS`, emulating the GPU's arithmetic being the later
+slice. The Int8 floor is deferred (`B-INT8-ORDER-FLOOR`) and the switch-over
+that makes `UNEXPECTED` binding is `B-PLAN23-S9-SWITCH-OVER`. The KV granularity
+cost is the XTX machine's (`B-KV-GRANULARITY-COST`).
 
 **Still open from handoff:**
 
@@ -1009,18 +1008,6 @@ New on these devices:
   capture. Those entries landed (`gemma3-1b-gpu-int8-decode-mixed-xe1` with its
   `kl-max`/`kl-mean` twins, the `gpu-ub32` set, and the twelve `mx550` entries
   after them), scoped to the non-coopmat Xe1/ANV and NVIDIA buckets.
-- **`gemma3-1b` `Float`/`FloatNoCoopmat` `ub32` prompt 2 prefill on the Xe1
-  alone (P5):** kl_max 7.7389e-5 at pos 115 over the 6.3913e-5 shadow bound
-  (emulated offset 2.5565e-5, 3.03x). A clean F32 run over its bound; both
-  configs give identical numbers (the Xe1 has no coopmat tier). The MX550's
-  float `ub32` runs pass. It is not ANV-specific after all: the MX550's
-  one-chunk float run sits at 99.2% of the same bound at the same position
-  (`B-XE1-UB32-FLOAT-PREFILL` has the diagnosis). S8 entries
-  `gemma3-1b-gpu-float-ub32-prefill-kl-max-xe1` and its
-  `gpu-float-nocoopmat-ub32` twin bound it. The one-chunk attention kernel is
-  ruled out; the leading hypothesis is unreproduced GPU f32 arithmetic flipping
-  f16 roundings of Q, K and V into a sensitive layer
-  (`B-XE1-UB32-FLOAT-PREFILL`; the split path was not checked).
 - **`NotEmulated` (71 on each):** the same device-independent family as above —
   qwen35's `GraphShape`/`gated_rmsnorm` mismatch (43), EXL3's dense-vs-native
   graph indices (23), and `ub32` conflicted tails (5) — none matched by an S8
@@ -1127,9 +1114,9 @@ The two non-shadow test failures of the run:
 Windows AMD (RX 7900 XTX & Raphael) and RX 9060 XT Windows remain, plus
 ERNIE/LFM3/Qwen3.5 on the RX 7900 XTX and Raphael iGPU on Linux. The full live
 RX 9060 XT rerun with the new S8 entries, expecting 0 `UNEXPECTED` and 0 `STALE`
-lines in the log, is owed after office-infr's S9 per-row order floor (branch
-`office/s9-order-floor`) lands on `main`: one rerun covering both
-(orchestrator's decision, 2026-12-12).
+lines in the log, was to follow office-infr's S9 per-row order floor, which has
+landed on `main` (`66199bc8`): one rerun covering the new S8 entries and the
+floor is still owed (orchestrator's decision, 2026-12-12).
 
 ### B-LFM3-F16-COOPMAT-PREFILL-FIRST — LFM3 first-position KL far past the emulated offset on F16-operand prefill (2026-12-12)
 
@@ -11557,134 +11544,73 @@ these gaps:
   route tests and by reading a live `/metrics` body, not by a Prometheus or
   `promtool check metrics` run (neither is installed here).
 
-### B-XE1-UB32-FLOAT-PREFILL — gemma3-1b's float prefill misses its shadow bound on f16 roundings the emulation does not land with (2026-12-12, diagnosed 2026-12-12)
-
-**Tag:** tolerance · accuracy · plan 23 S9 · **Blocked on:** nothing (the
-per-row floor below, decided; office-infr)
-
-The Xe1's `gemma3-1b` `gpu-float-ub32` and `gpu-float-nocoopmat-ub32` prompt 2
-prefill miss at kl_max `7.7389e-5` at position 115 over the `6.3913e-5` shadow
-bound (2.5 × the canonical F32 offset `2.5565e-5`). The S8 entries
-`gemma3-1b-gpu-float-ub32-prefill-kl-max-xe1` and its `gpu-float-nocoopmat-ub32`
-twin bound it.
-
-**It is not ANV-specific.** Measured with the gemma3 gate on both devices
-(refcache `on`), prompt 2 prefill, worst position. The `ub32` columns share one
-emulated reference file (`e-cab2e5…`, stored by the Xe1 run, a hit on the
-MX550); the one-chunk columns each have their own (`e-f5ed5f…` on the Xe1,
-`e-97b253…` on the MX550):
-
-| config    | Xe1 GPU vs f32 | Xe1 GPU vs emulated | MX550 GPU vs f32 | MX550 GPU vs emulated |
-| --------- | -------------- | ------------------- | ---------------- | --------------------- |
-| one chunk | 5.311e-5 @115  | 3.366e-5 @115       | 5.529e-5 @91     | 6.343e-5 @115         |
-| `ub32`    | 5.340e-5 @115  | 7.739e-5 @115       | 1.287e-5 @105    | 2.240e-5 @91          |
-
-The MX550's one-chunk run passes by 0.8% at the same position 115. At that row
-the emulated reference is `4.8976e-6` (KL) from f32 under both chunkings; the
-Xe1 is about 11 times that under both, the MX550 one-chunk run 7.8 times
-(`3.8270e-5`), and the MX550 `ub32` run closer than the emulation (`1.186e-6`).
-
-**Where it comes from.** A per-layer tap probe (`INFR_TOL_TAPS`, on the local
-branch `office/xe1-ub32-tap-probe`) compares the residual after attention and
-after the FFN, the attention output, and Q, K and V at chosen rows, across the
-GPU run, its emulated reference and the f32 reference. Its tapped logits were
-bit-identical to the untapped run's in every config it ran (Xe1 one-chunk and
-`ub32`, MX550 one-chunk):
-
-- **Drift builds up through layers 0–10:** at row 115 the residual's GPU vs
-  emulated relative distance grows from `3.05e-6` (layer 0) to about `1.07e-4`
-  (layer 10). By layers 9 and 10, the f16 Q, K and V already differ GPU vs
-  emulated by 3–6e-4 relative, about one f16 ulp (Xe1 layer 10, row 115:
-  `3.41e-4`, `3.23e-4`, `6.09e-4`).
-- **Layer 11's attention is sensitive to it at some rows.** At row 115 its
-  output is `4.64e-3` from f32 on the Xe1 and `4.56e-3` on the MX550, against
-  `1.74e-3` for the emulation. On the Xe1 the same jump shows at rows 141 and
-  155 (the next-worst one-chunk GPU-vs-f32 rows) but not at 91, which has the
-  same size of input gap. On the MX550, row 91, its own worst row, jumps too
-  (`2.03e-3` against `1.05e-3`). Layer 11 is a global layer (layers 5, 11, 17
-  and 23 under gemma3's default pattern), but the prompt is shorter than the
-  512-key window, so here only its RoPE base differs. Layer 5, also global, does
-  not jump.
-- **The one-chunk attention kernel computes what its inputs say.** Recomputed in
-  f64 from each run's own tapped f16 Q, K and V, layer 11's output at row 115
-  matches the GPU's to `1.27e-6` (Xe1) and `1.37e-6` (MX550), and the
-  emulation's to `2.7e-7`. This ran on the one-chunk config
-  (`attn_nc_fa_hd256_g2`) only. The split `ub32` path (`attn_kv_bda`,
-  `attn_partial_bda`, `attn_combine`), which is the config that fails, was not
-  checked this way. The GPU's K tap is a second, identical norm+RoPE dispatch
-  ahead of the fused `qk_norm_rope`→`WriteKv`, not the value the kernel stored.
-  The f32 run's own check sits at 1e-4 to 6e-4 because its KV cache is f16 and
-  the check does not round it (from the code: the CPU `Op::WriteKv` casts to f16
-  on an f16 cache; not re-run with rounding), which says nothing about the GPU
-  and emulated rows.
-- **The emulation is chunking-blind.** Its taps are identical under both
-  chunkings (layer 11 attention output `1.7444e-3` from f32 in both), consistent
-  with `attn_emu.rs` listing split boundaries among what it does not reproduce
-  (it names the flash kernels' split-K; the prefill chunk path is the same kind
-  of gap).
-
-**Reading (a hypothesis, not isolated per op):** the GPU's f32 arithmetic that
-the emulation does not reproduce (summation order most likely, also `exp`, the
-reciprocal and fma contraction, per `attn_emu.rs`'s "Not reproduced") drifts the
-residual, f16 rounding of Q, K and V turns that drift into one-ulp differences,
-and rows where layer 11's attention is ill-conditioned amplify them. At row 115
-the attention output's GPU-vs-emulated gap is 5–6 times its input gap on the Xe1
-(`3.36e-3`) and about 9 times on the MX550 (`5.89e-3`). Both GPUs run the same
-kernel list here and land about `4.6e-3` from f32 at layer 11; whether their
-summation orders agree is not measured.
-
-**Decided (owner, 2026-12-12): the per-row floor now, emulating the GPU's
-arithmetic later.** The owner's reasoning: the GPU's order cannot be pinned to
-the CPU's without serializing its reductions. The bound is not widened or refit
-from this row.
-
-1. **A per-row kl_max floor from the emulation's own spread** (plan 23 S9;
-   office-infr): two emulated runs that differ only in summation order give each
-   row the distance a one-ulp f16 flip moves it, with no fitting and the
-   existing bounds untouched. The method goes into plan 23's S9 section and
-   `docs/testing/gpu-tolerance.md`.
-2. **Emulating the GPU's arithmetic** is a later fidelity slice:
-   `B-EMU-GPU-REDUCTION-ORDERS`.
-
-Once the per-row floor lands, the S8 entries for this miss are widened to every
-device on this float path, the MX550 included, or deleted if the floor makes
-them unnecessary.
-
-**The per-row floor did not hold (2026-12-12).** Built and parked on the branch
-`office/s9-row-floor` (not for main): a second emulated run reverses K order in
-the emulated Linear dots, and each row's kl_max limit becomes
-`max(bound, SHADOW_KL_MULTIPLE × spread_r)`. On the Xe1 the `ub32` cell still
-fails. At row 115 the two emulated orders are `1.375e-6` apart (KL), while the
-floor would need `3.1e-5`, and other F32 prefill rows sit at 1–3e-6. Linear
-summation order is therefore not the dominant source, and the premise behind the
-floor did not hold. Two review blockers stay open on the branch:
-
-- with per-row limits, a known defect can match while another row failed with a
-  higher KL than the defect's `max_measured` (`kl_max_row` picks by ratio);
-- the CHANGELOG files public API changes under `Changed` instead of `Breaking`,
-  and claims that existing refcache entries stay valid, which is false because
-  `infr-cpu` and `infr-llama` are in `REFERENCE_CRATES`.
-
-Next (orchestrator, 2026-12-12): localize the dominant source at layers 0–1 with
-the taps: after rmsnorm, after gelu, Q and K before and after the f16 rounding,
-and the attention output, under both emulation orders. If it is a native
-transcendental the emulation does not model, the choice between modelling it and
-changing the kernel goes to the owner.
-
-Not checked: the split path with the f64 attention check, and the XTX with
-coopmat off (the orchestrator offered that cross-check).
-
 ### B-EMU-GPU-REDUCTION-ORDERS — reproduce the GPU's reduction orders in the emulated reference (2026-12-12)
 
 **Tag:** tolerance · accuracy · plan 23 · **Blocked on:** nothing (a later
-fidelity slice, after the S9 per-row floor; owner, 2026-12-12)
+fidelity slice; the S9 per-row floor it follows has landed; owner, 2026-12-12)
 
 The emulated reference rounds what each kernel declares but sums in the CPU's
-order (`attn_emu.rs`, "Not reproduced"). `B-XE1-UB32-FLOAT-PREFILL` traced a
-shadow-gate miss to that: unreproduced GPU f32 arithmetic drifts the residual,
-f16 rounding of Q, K and V turns the drift into one-ulp differences, and a
-sensitive attention row amplifies them. Reproducing the orders would make the
-emulation's f16 roundings land with the GPU's.
+order (`attn_emu.rs`, "Not reproduced"). Reproducing the GPU's orders would make
+the emulation's f16 roundings land with the GPU's.
+
+**Evidence from the Xe1 float `ub32` prefill miss** (the former
+`B-XE1-UB32-FLOAT-PREFILL`, fixed by the S9 floor): gemma3-1b `gpu-float-ub32`
+and `gpu-float-nocoopmat-ub32` prompt 2 prefill missed at kl_max `7.7389e-5` at
+position 115 over the `6.3913e-5` bound (2.5 x the F32 offset `2.5565e-5`); it
+is not ANV-specific (the MX550 one-chunk run sat at 99.2% of the same bound at
+the same position). The emulation is chunking-blind, and the one-chunk attention
+kernel computes what its inputs say (an f64 recompute from its own tapped f16 Q,
+K, V matches to `1.27e-6`). Drift builds through layers 0 to 10 (row 115, GPU vs
+emulated relative distance `3.05e-6` at layer 0 to about `1.07e-4` at layer 10),
+and layer 11's attention amplifies it at some rows (5 to 6 times its input gap
+on the Xe1, about 9 times on the MX550).
+
+**Per-op localization, measured** (Xe1, gemma3-1b `gpu-float`, prompt 2;
+relative gaps, GPU vs emulated, with the emulation's own order noise, `Forward`
+vs `Reversed`, beside them):
+
+- Layer 0, row 115: attention rmsnorm `7.95e-8` (its input is exact); the q/k/v
+  projections about `1.7` to `2.0e-7` against order noise `2.0` to `2.3e-7`;
+  `qk_norm_rope`'s Q after the f16 rounding `3.8e-6` against `9.3e-7` (about one
+  flipped f16 element of 1024); the ffn steps carry their input gap at 2 to 5
+  times the residual's order noise and add nothing of their own.
+- Layer 0 attention output: `1.33e-5` against order noise `2.34e-6` (5.7 x). The
+  GPU attention kernel is exact on its own inputs: `1.8e-7` against an f64
+  recompute.
+- Swap attribution (f64 attention on mixed inputs against all-emulated, row
+  115): GPU V alone `1.34e-5` (the reversed-order emulation's V: `2.2e-6`), GPU
+  K `1.0e-6` (`8.2e-7`), GPU Q `3.8e-7` (`1.7e-7`). V carries it. But V's f32
+  values sit at order-noise level: GPU vs emulated `2.0e-7` (row 115) and
+  `4.4e-7` (row 91), against forward vs reversed emulation `2.3e-7` and
+  `2.7e-7`. The f16-rounded V over rows 0 to pos flips more (`2.08e-5` against
+  `9.7e-6`).
+- Layer 1: `qk_norm_rope`'s Q `6.2e-5` (order noise `1.09e-5`), attention output
+  `5.5e-5` (order noise `2.67e-5`).
+- RoPE's sin and cos are the precise Cephes polynomial (`rope_angle.glsl`,
+  `rope_sincos`), not native built-ins.
+
+Reading, a guess and not a proof: consistent with f32 accumulation-order noise
+quantized by the f16 stores; the six-order floor spans it at row 115. No native
+math function measurably adds error at layers 0 and 1; native `inversesqrt` in
+`qk_norm_rope` was not isolated on its own. Two emulated orders `1.375e-6` apart
+did not span the effect; six (accumulation order and product contraction) do
+(`docs/plan/23-tolerance-by-data-type.md`, S9). Not checked: the split `ub32`
+attention path (`attn_kv_bda`, `attn_partial_bda`, `attn_combine`) with the f64
+recompute, and the XTX with coopmat off. The probe code is on
+`origin/office/xe1-localize` (`62183715` op taps and swap, `efce0b74` seven
+orders), diagnosis only.
+
+**Declined (owner, 2026-12-12):** pinning the GPU's order to the CPU's would
+mean serializing its reductions, so the GPU's own order stays; and the bound is
+not widened or refit from this row (the floor, not a wider bound, is the
+answer).
+
+**Superseded diagnosis branches, a decision for the user: delete?**
+`office/s9-row-floor` (the parked two-order attempt),
+`office/xe1-ub32-tap-probe` (the first tap probe) and `office/xe1-localize` (the
+localization probe above). The numbers they produced are recorded here, but
+deleting `office/xe1-localize` drops the probe code in `62183715` and
+`efce0b74`, which the evidence above cites.
 
 Start with the f32 float GEMV family (`native_gemv`: `native_q4k`, `native_q6k`,
 `native_q5_0`, `native_q8_0`, declared `F32_LINEAR`), which gemma3-1b's float
@@ -11709,6 +11635,69 @@ the norms' own row sums (`rmsnorm`, the norm inside `qk_norm_rope`), RoPE's sin
 and cos, and the activations' transcendental functions. The S9 per-row floor
 stays the gate's answer to those.
 
+### B-INT8-ORDER-FLOOR — an order floor for the Int8, Kv8 and FP8 classes is deferred (2026-12-13)
+
+**Tag:** tolerance · accuracy · plan 23 S9 · **Blocked on:** an analysis (below)
+
+The S9 per-row `kl_max` floor (`tolerance::order_floor`) applies to the float
+shadow classes only (`ShadowClass::takes_order_floor`: `F32`, `F16-operand`,
+`BF16-operand`). `Int8`, `Kv8` and `FP8` are held to the bound alone and print
+`floor=n/a`; a decode after an Int8 or q8-KV prefill inherits that class.
+
+Why: the emulated Int8 reference is chaotic under order flips. Its Linear dots
+are f32 over decoded values, and reordering them moves quantized activations
+across code boundaries. With a seventh, Kahan, order in the set, the Xe1 gemma3
+Int8 decode floor reached 8.61 x the bound (`lifted=9/32 saved=8`, KL about
+0.15); without Kahan, prompt 1 position 53 still fails (`3.6062e-2` against a
+row limit of `3.2494e-2`, bound `1.7367e-2`) on `gpu` and `gpu-ub32`, which is
+why the two Int8 decode `kl_max` S8 entries
+(`gemma3-1b-gpu-int8-decode-kl-max-xe1` and its `gpu-ub32` twin) stay. Kv8 was
+left out on the conservative reading (its KV codes flip on rounding boundaries);
+no floor was measured on it. FP8 is refused by the emulation today.
+
+What would settle it: a derivation of what an Int8 emulated spread means (the
+GPU's integer dot is exact within a block, but the per-block scale products are
+summed in f32, so the orders reorder the f32 dot of decoded values, which the
+GPU does not do), then a measurement of the spread on the Int8 and Kv8 cells
+that fail today (the Xe1 and MX550 Int8 decode rows, the RDNA3
+`qwen3-0.6b-kv-q8-float-decode-kl-rdna3` entry) against what those entries need,
+with a planted error still failing. If the spread is as wide as the failures it
+excuses, the floor cannot separate a defect from noise there and the answer is
+no floor.
+
+### B-PLAN23-S9-SWITCH-OVER — make UNEXPECTED shadow verdicts binding in `forced::settle` (2026-12-13)
+
+**Tag:** tolerance · gate · plan 23 S9 · **Assigned:** office-infr · **Blocked
+on:** every machine's default-tuning sweep having its `UNEXPECTED` cells fixed
+or entered as known defects (cells from forced overrides, such as
+`gemm.float_coopmat=true` on RADV, do not count)
+
+Under `GateMode::TableWithShadow` the shadow verdicts are advisory:
+`forced::settle` (`crates/infr-llama/tests/support/forced.rs`) fails on harness,
+bound and stale known-defect failures only, and an `UNEXPECTED` line is logged,
+not failed (`B-TABLESHADOW-UNEXPECTED-SILENT` has the gap). The switch-over
+makes the unexpected shadow failures fail the test.
+
+Work: fail `settle` on `gate::Verdict::unexpected_shadow_failures` (it exists
+already and is not read by `settle`); add a test that an `UNEXPECTED` verdict
+fails the test (and that a matched known defect does not); update plan 23 S9,
+`docs/testing/gpu-tolerance.md` (the `TableWithShadow` paragraph and the
+known-defects section) and the CHANGELOG. Do it once the blocker holds, or the
+first run on a machine goes red on cells nobody entered.
+
+Known limit to carry into it: the bound is `SHADOW_KL_MULTIPLE` x the emulated
+offset, so a bias smaller than the emulation's own offset at a prompt passes
+there (LFM3-F16 prompts 1 and 2 `first` on the RX 9060 XT: prompt 1's offset
+`1.8629e-4` lifts the bound to `4.6573e-4`, while prompt 0 fails). The floor
+does not change this, and it does not hide the bias where the offset is small
+(`docs/plan/23-tolerance-by-data-type.md`, S9).
+
+Still owed under the floor: the MX550 known-defect entries have not been
+re-judged on a live run with the floor. The gemma3 run on the MX550 with the S9
+floor slice's tree, before its rebase onto main (now `66199bc8`), was clean,
+with no `STALE`, but entries the floor newly passes only show on the prompts and
+configs the run covers.
+
 ### B-TABLESHADOW-UNEXPECTED-SILENT — an unmatched shadow failure passes in `GateMode::TableWithShadow` (2026-12-12)
 
 **Tag:** tolerance · gate gap · **Blocked on:** nothing
@@ -11725,7 +11714,8 @@ by the replay and scope tests in `tolerance::known_defects::tests`; the gap
 remains for every other `(model, config)` an entry does not cover.
 
 What would settle it: fail `TableWithShadow` on `unexpected_failures` too, or
-carry them into the run outcome so `infr tune check` and CI see them.
+carry them into the run outcome so `infr tune check` and CI see them. The
+switch-over is tracked in `B-PLAN23-S9-SWITCH-OVER`.
 
 ### B-MX550-VRAM-RESERVES — the 32 MiB reserve is blocked by the upload ring's doubled heap charge (2026-12-11, updated 2026-12-12)
 

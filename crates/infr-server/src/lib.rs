@@ -6034,7 +6034,20 @@ mod tests {
             w.completed, 1,
             "a failure is still a completed request for the interval line"
         );
-        assert_eq!(w.active, 0, "the slot gauge must be released by the unwind");
+        // The slot is released by the blocking task's unwind, which can land after the last
+        // stream frame reaches this task; poll the gauge instead of racing it. A panic still has
+        // to release it, so a gauge that never reaches zero fails the test.
+        let wait = Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut active = stats.active.load(Ordering::Relaxed);
+        while active != 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the slot gauge must be released by the unwind (active = {active} after {wait:?})"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            active = stats.active.load(Ordering::Relaxed);
+        }
     }
 
     /// The abort-on-disconnect decision, unit-tested without a socket: when the SSE `send` returns

@@ -4846,17 +4846,18 @@ passed on every rerun, both times under heavy concurrent CPU load from an
 
 The test names were not captured: the output went to a pipe that kept only the
 summary. Whether it was the same test both times is unknown; the first run's
-crates include infr-server, so B-SERVER-PANIC-GAUGE-FLAKE is one candidate
-there, but the second run was infr-llama's own tests. The likely class is a
-timing- or watchdog-sensitive test that a loaded CPU pushes past a bound. Next
-time, write the full output to a file and keep it, so the failing test's name
-and message survive.
+crates include infr-server, so the server slot-gauge flake (since fixed) is one
+candidate there, but the second run was infr-llama's own tests. The second's
+likely class is a timing- or watchdog-sensitive test that a loaded CPU pushes
+past a bound. Next time, write the full output to a file and keep it, so the
+failing test's name and message survive.
 
-The first is probably B-SERVER-PANIC-GAUGE-FLAKE: the first failure was in the
-same suite (`cargo nextest run --workspace --exclude infr-llama`), and on
-2026-11-30 a run of that suite named
+The first was almost certainly the server slot-gauge flake, since fixed: the
+first failure was in the same suite
+(`cargo nextest run --workspace --exclude infr-llama`), and on 2026-11-30 a run
+of that suite named
 `infr-server tests::streaming_panic_is_reported_as_a_failure` failing once, then
-passing 5 of 5 reruns alone. Not merged with that entry until a run names it.
+passing 5 of 5 reruns alone.
 
 ### B-GREEDY-CHAIN-SPLITTER — the greedy check compares no chain on a device whose submit splitter arms (2026-11-30)
 
@@ -6741,41 +6742,6 @@ creation is worth it:
 which removes most repeated pipeline creation within a process and so changes
 how much this is worth; and before the float lineup's kernel slices (plan 16, S3
 on), which edit shaders in every slice.
-
-### B-SERVER-PANIC-GAUGE-FLAKE — `streaming_panic_is_reported_as_a_failure` fails now and then (2026-11-27)
-
-**Kind:** flaky test, not diagnosed. In a full
-`INFR_DEV=Vulkan1 cargo nextest run --workspace --locked`, the infr-server test
-`tests::streaming_panic_is_reported_as_a_failure` failed once on its assertion
-that the slot gauge is released by the unwind (gauge 1, expected 0). It passed
-five times alone and in the next full run (1814 of 1814). The guess, untested:
-the assertion reads the gauge before the panicking stream task's unwind has
-dropped its slot, a race with the runtime's worker thread. The change under test
-that day touched only Vulkan kernels. It failed the same way again on
-2026-11-28, in a full run under load during plan 19 S5's checks (a tuning-table
-change), and passed in three re-runs of its own. On a Linux box (Ryzen 5 7600)
-on 2026-11-29 it failed in at least 3 full-workspace runs across three worktrees
-(`cargo nextest run --workspace`), made while GPU tests or other cargo jobs
-loaded the machine, and passed when run alone and within `-p infr-server`, which
-fits the load-dependent race guessed above.
-
-It failed once more on 2026-11-30, in
-`cargo nextest run --workspace --locked --exclude infr-llama --no-fail-fast` on
-the Linux laptop (nvidia/shared-instance's gate), and passed five of five reruns
-alone.
-
-On 2026-12-07 it failed once in a full workspace run on the RX 7900 XTX machine
-(tree at `9d63c0c8` plus a `serde_json` lockfile bump), assertion not captured,
-then passed on the rerun and 60 of 60 alone. On 2026-12-08 it failed in a full
-workspace run on the Intel laptop (B115's gate) on the same assertion, "the slot
-gauge must be released by the unwind", and passed five of five alone and 156 of
-156 in `-p infr-server`.
-
-The likely mechanism, from reading only: the test reads `stats.drain` right
-after the body completes, but the failure tally and the slot gauge are updated
-by the generator task's unwind, which can finish after the terminal frame
-reaches the client. A fix would wait for the tally (or write the stream's
-terminal frame only after it), not widen the assertions.
 
 ### B-TOL-DROP-LAG — the tolerance gate's back-to-back runs on a 16 GB card (2026-11-29)
 
@@ -11279,27 +11245,6 @@ these gaps:
 - **Not verified:** a real Prometheus scrape. The format was checked by the
   route tests and by reading a live `/metrics` body, not by a Prometheus or
   `promtool check metrics` run (neither is installed here).
-
-### B-SERVER-SLOT-GAUGE-FLAKE — `streaming_panic_is_reported_as_a_failure` races the slot gauge (2026-12-12)
-
-**Tag:** server · flaky test · **Blocked on:** nothing
-
-On CI run 48851164718 (`dc7c1144`, ubuntu-26.04),
-`infr_server::tests:: streaming_panic_is_reported_as_a_failure` failed in 0.016
-s with "assertion `left == right` failed: the slot gauge must be released by the
-unwind, left: 1, right: 0" (`crates/infr-server/src/lib.rs:6037`). The same test
-passes in this tree locally
-(`cargo nextest run -p infr-server -E 'test(=tests:: streaming_panic_is_reported_as_a_failure)'`)
-and the change under it (`dc7c1144`) touches no server code. The generator's
-deliberate panic is caught and reported, and the assertion reads the gauge that
-a Drop on the blocking thread decrements; the failure is that the read wins the
-race with the release, or the blocking task had not unwound when the error
-reached the test. Not investigated further: it is one observed failure, and the
-run was rerun.
-
-What would settle it: make the release happen before the error is observable (a
-guard dropped in the same scope that sends the error), or poll the gauge with a
-short bound in the test and fail only if it never reaches zero.
 
 ### B-MX550-VRAM-RESERVES — the 2 GiB card's smaller reserves are blocked by two placement gaps (2026-12-11)
 

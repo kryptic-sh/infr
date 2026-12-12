@@ -2797,6 +2797,32 @@ pub(crate) fn gemm_proj_warp_spv() -> &'static [u32] {
     static S: OnceLock<Vec<u32>> = OnceLock::new();
     S.get_or_init(|| spv_words(BYTES))
 }
+/// The `gemm.coopmat_fresh_acc` twin of `gemm_proj` (`-DFRESH_ACC`: each k-tile accumulates from
+/// zero and is added into the running accumulators in f32).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn gemm_proj_fa_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gemm_proj_fa.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
+/// The `gemm.coopmat_fresh_acc` twin of `gemm_proj_warp`, as [`gemm_proj_fa_spv`] is of `gemm_proj`.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn gemm_proj_warp_fa_spv() -> &'static [u32] {
+    const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gemm_proj_warp_fa.spv"));
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    S.get_or_init(|| spv_words(BYTES))
+}
+/// The dense-GEMM tile `name` as `gemm.coopmat_fresh_acc` (`fresh_acc`) routes it: its `_fa` twin
+/// where the switch is on and the tile has one (the F16, BF16 and K-quant coopmat warp tiles),
+/// otherwise `name` itself. A tile of any other format keeps its plain accumulate with the switch
+/// on.
+pub(crate) fn native_gemm_routed_name(name: &str, fresh_acc: bool) -> &str {
+    if fresh_acc {
+        native_gemm_fresh_acc_name(name).unwrap_or(name)
+    } else {
+        name
+    }
+}
 /// SPIR-V for the subgroup-reduction flash-decoding pass-1 (split-K) kernel. Used by the recorder.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_partial_spv() -> &'static [u32] {
@@ -5031,6 +5057,85 @@ impl VulkanBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every tile name the dense warp GEMM family can pick for `dtype`: the plain, narrow,
+    /// A_GLOBAL, split-K and A_DIRECT tiles of each row-tile height.
+    fn warp_tile_names(dtype: infr_core::DType) -> Vec<&'static str> {
+        [
+            native_gemm_warp_kernel_name(dtype),
+            native_gemm_warp_n128_kernel_name(dtype),
+            native_gemm_warp_ag_kernel_name(dtype),
+            native_gemm_warp_n128_ag_kernel_name(dtype),
+            native_gemm_warp_sk_ag_kernel_name(dtype),
+            native_gemm_warp_sk_kernel_name(dtype),
+            native_gemm_warp_n128_ag_bm32_kernel_name(dtype),
+            native_gemm_warp_n128_ag_bm16_kernel_name(dtype),
+            native_gemm_warp_n128_direct_kernel_name(dtype),
+            native_gemm_warp_n128_direct_bm32_kernel_name(dtype),
+            native_gemm_warp_n128_direct_bm16_kernel_name(dtype),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The generated list of fresh-accumulator builds is every `_fa` stem the build emits (so
+    /// `every_fresh_acc_twin_builds` cannot skip one), and each is the twin of a built plain
+    /// stem, the dense-GEMM ones by the name map `native_gemm_routed_name` reads.
+    #[test]
+    fn the_fresh_acc_stem_list_is_every_built_twin() {
+        let built: Vec<&str> = crate::precision_table::BUILT_STEMS
+            .iter()
+            .copied()
+            .filter(|s| s.ends_with("_fa"))
+            .collect();
+        assert!(!built.is_empty());
+        assert_eq!(FRESH_ACC_STEMS, built.as_slice());
+        for stem in FRESH_ACC_STEMS {
+            let plain = stem.strip_suffix("_fa").expect("an `_fa` stem");
+            assert!(
+                crate::precision_table::BUILT_STEMS.contains(&plain),
+                "{stem}"
+            );
+            if stem.starts_with("native_gemm") {
+                assert_eq!(native_gemm_fresh_acc_name(plain), Some(*stem));
+            }
+        }
+    }
+
+    /// `gemm.coopmat_fresh_acc` routes each dense warp tile of an F16, BF16 or K-quant weight to
+    /// its built `_fa` twin and every other format's tile to itself, and off routes every tile to
+    /// itself.
+    #[test]
+    fn fresh_acc_routes_the_float_and_k_quant_warp_tiles_to_their_twins() {
+        use infr_core::DType::*;
+        let mut twinned = 0;
+        for dtype in [F16, Bf16, Q2K, Q3K, Q4K, Q5K, Q6K] {
+            for name in warp_tile_names(dtype) {
+                assert_eq!(native_gemm_routed_name(name, false), name);
+                let twin = native_gemm_routed_name(name, true);
+                assert_eq!(twin, format!("{name}_fa"), "{dtype:?}");
+                assert!(
+                    crate::precision_table::BUILT_STEMS.contains(&twin),
+                    "`{twin}` is not built"
+                );
+                twinned += 1;
+            }
+        }
+        assert!(twinned > 0, "no tile was routed");
+        for dtype in [Q4_0, Q5_0, Q5_1, Q8_0, Iq4Nl, Iq4Xs] {
+            let names = warp_tile_names(dtype);
+            assert!(!names.is_empty(), "{dtype:?} has no warp tile");
+            for name in names {
+                assert_eq!(native_gemm_routed_name(name, true), name, "{dtype:?}");
+            }
+        }
+        // The 64x64 tile of a format has no twin either.
+        assert_eq!(
+            native_gemm_routed_name(crate::linear::native_gemm_kernel_name(Q4K), true),
+            crate::linear::native_gemm_kernel_name(Q4K)
+        );
+    }
 
     /// `attn_nc_fa.gqa_heads` narrows to a head count dividing the heads per kv head, so a GQA
     /// tile never spans two kv heads, and every count it can return has a build at every head

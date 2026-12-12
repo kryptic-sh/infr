@@ -12,6 +12,8 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_EXT_control_flow_attributes : require
 #include "wave64.glsl"
+// -DFRESH_ACC (the `_fa` build, `gemm.coopmat_fresh_acc`): each BK k-tile accumulates into zeroed
+// tile accumulators added into `acc` in f32 after the tile; see native_gemm_warp.comp's FRESH_ACC.
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -75,6 +77,14 @@ void main() {
             Bs[cc * SBK + kk] = float16_t(wf((wgCol + cc) * pc.k + (k0 + kk)));
         }
         barrier();
+#ifdef FRESH_ACC
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> t[CMS_M][CMS_N];
+        [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
+            [[unroll]] for (uint j = 0u; j < CMS_N; j++) {
+                t[i][j] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+            }
+        }
+#endif
         [[unroll]] for (uint kf = 0u; kf < BK; kf += 16u) {
             coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> af[CMS_M];
             [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
@@ -86,10 +96,21 @@ void main() {
                 coopMatLoad(bf, Bs, (warp_c * WN + j * 16u) * SBK + kf, SBK,
                             gl_CooperativeMatrixLayoutColumnMajor);
                 [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
+#ifdef FRESH_ACC
+                    t[i][j] = coopMatMulAdd(af[i], bf, t[i][j]);
+#else
                     acc[i][j] = coopMatMulAdd(af[i], bf, acc[i][j]);
+#endif
                 }
             }
         }
+#ifdef FRESH_ACC
+        [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
+            [[unroll]] for (uint j = 0u; j < CMS_N; j++) {
+                acc[i][j] = acc[i][j] + t[i][j];
+            }
+        }
+#endif
         barrier();
     }
 

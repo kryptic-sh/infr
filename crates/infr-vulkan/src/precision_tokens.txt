@@ -970,6 +970,16 @@ native_gemm_tq2_0
   3 ctor float16_t
   2 type float16_t
 
+gemm_proj_fa
+  1 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=64u
+  10 coopmat float
+  4 coopmat float16_t
+  3 ctor float16_t
+  2 type float16_t
+
 gemm_proj_warp
   1 call unpackHalf2x16
   1 const BK=16u
@@ -979,6 +989,19 @@ gemm_proj_warp
   1 const WM=32u
   1 const WN=64u
   2 coopmat float
+  2 coopmat float16_t
+  3 ctor float16_t
+  2 type float16_t
+
+gemm_proj_warp_fa
+  1 call unpackHalf2x16
+  1 const BK=16u
+  1 const BM=64u
+  1 const BN=256u
+  1 const THREADS=256u
+  1 const WM=32u
+  1 const WN=64u
+  4 coopmat float
   2 coopmat float16_t
   3 ctor float16_t
   2 type float16_t
@@ -1796,6 +1819,24 @@ native_gemm_warp_q8_0
   3 ctor float16_t
   2 type float16_t
 
+native_gemm_warp_bf16_fa
+native_gemm_warp_q2k_fa
+native_gemm_warp_q3k_fa
+native_gemm_warp_q4k_fa
+native_gemm_warp_q5k_fa
+native_gemm_warp_q6k_fa
+  1 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=256u
+  1 const THREADS=256
+  1 const WM=32u
+  1 const WN=64u
+  4 coopmat float
+  2 coopmat float16_t
+  3 ctor float16_t
+  2 type float16_t
+
 native_gemm_warp_bf16_n128
 native_gemm_warp_f16_sk
 native_gemm_warp_iq4nl_n128
@@ -1830,6 +1871,33 @@ native_gemm_warp_q8_0_sk
   1 const WM=32u
   1 const WN=32u
   2 coopmat float
+  2 coopmat float16_t
+  3 ctor float16_t
+  2 type float16_t
+
+native_gemm_warp_bf16_n128_fa
+native_gemm_warp_f16_sk_fa
+native_gemm_warp_q2k_n128_fa
+native_gemm_warp_q2k_sk_fa
+native_gemm_warp_q3k_n128_fa
+native_gemm_warp_q3k_sk_fa
+native_gemm_warp_q4k_n128_direct_fa
+native_gemm_warp_q4k_n128_fa
+native_gemm_warp_q4k_sk_fa
+native_gemm_warp_q5k_n128_direct_fa
+native_gemm_warp_q5k_n128_fa
+native_gemm_warp_q5k_sk_fa
+native_gemm_warp_q6k_n128_direct_fa
+native_gemm_warp_q6k_n128_fa
+native_gemm_warp_q6k_sk_fa
+  1 call unpackHalf2x16
+  1 const BK=64u
+  1 const BM=64u
+  1 const BN=128u
+  1 const THREADS=256
+  1 const WM=32u
+  1 const WN=32u
+  4 coopmat float
   2 coopmat float16_t
   3 ctor float16_t
   2 type float16_t
@@ -1910,6 +1978,44 @@ native_gemm_warp_q8_0_sk_ag
   1 ctor float16_t
   2 type float16_t
 
+native_gemm_warp_q2k_ag_fa
+native_gemm_warp_q3k_ag_fa
+native_gemm_warp_q5k_ag_fa
+native_gemm_warp_q6k_ag_fa
+  1 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=256u
+  1 const THREADS=256
+  1 const WM=32u
+  1 const WN=64u
+  4 coopmat float
+  2 coopmat float16_t
+  1 ctor float16_t
+  2 type float16_t
+
+native_gemm_warp_q2k_n128_ag_fa
+native_gemm_warp_q2k_sk_ag_fa
+native_gemm_warp_q3k_n128_ag_fa
+native_gemm_warp_q3k_sk_ag_fa
+native_gemm_warp_q4k_n128_ag_fa
+native_gemm_warp_q4k_sk_ag_fa
+native_gemm_warp_q5k_n128_ag_fa
+native_gemm_warp_q5k_sk_ag_fa
+native_gemm_warp_q6k_n128_ag_fa
+native_gemm_warp_q6k_sk_ag_fa
+  1 call unpackHalf2x16
+  1 const BK=64u
+  1 const BM=64u
+  1 const BN=128u
+  1 const THREADS=256
+  1 const WM=32u
+  1 const WN=32u
+  4 coopmat float
+  2 coopmat float16_t
+  1 ctor float16_t
+  2 type float16_t
+
 native_gemm_warp_q4k_ag
   1 call unpackHalf2x16
   1 const BK=64u
@@ -1919,6 +2025,19 @@ native_gemm_warp_q4k_ag
   1 const WM=32u
   1 const WN=64u
   2 coopmat float
+  2 coopmat float16_t
+  1 ctor float16_t
+  2 type float16_t
+
+native_gemm_warp_q4k_ag_fa
+  1 call unpackHalf2x16
+  1 const BK=64u
+  1 const BM=64u
+  1 const BN=256u
+  1 const THREADS=256
+  1 const WM=32u
+  1 const WN=64u
+  4 coopmat float
   2 coopmat float16_t
   1 ctor float16_t
   2 type float16_t
@@ -1951,6 +2070,19 @@ native_gemm_warp_q4k_n128_ag_bk32
   1 ctor float16_t
   2 type float16_t
 
+native_gemm_warp_q4k_n128_ag_bk32_fa
+  1 call unpackHalf2x16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=128u
+  1 const THREADS=256
+  1 const WM=32u
+  1 const WN=32u
+  4 coopmat float
+  2 coopmat float16_t
+  1 ctor float16_t
+  2 type float16_t
+
 native_gemm_warp_q4k_n128_ag_bm16
 native_gemm_warp_q5k_n128_ag_bm16
 native_gemm_warp_q6k_n128_ag_bm16
@@ -1963,6 +2095,21 @@ native_gemm_warp_q8_0_n128_ag_bm16
   1 const WM=16u
   1 const WN=16u
   2 coopmat float
+  2 coopmat float16_t
+  1 ctor float16_t
+  2 type float16_t
+
+native_gemm_warp_q4k_n128_ag_bm16_fa
+native_gemm_warp_q5k_n128_ag_bm16_fa
+native_gemm_warp_q6k_n128_ag_bm16_fa
+  1 call unpackHalf2x16
+  1 const BK=64u
+  1 const BM=16u
+  1 const BN=128u
+  1 const THREADS=256
+  1 const WM=16u
+  1 const WN=16u
+  4 coopmat float
   2 coopmat float16_t
   1 ctor float16_t
   2 type float16_t
@@ -1983,6 +2130,21 @@ native_gemm_warp_q8_0_n128_ag_bm32
   1 ctor float16_t
   2 type float16_t
 
+native_gemm_warp_q4k_n128_ag_bm32_fa
+native_gemm_warp_q5k_n128_ag_bm32_fa
+native_gemm_warp_q6k_n128_ag_bm32_fa
+  1 call unpackHalf2x16
+  1 const BK=64u
+  1 const BM=32u
+  1 const BN=128u
+  1 const THREADS=256
+  1 const WM=16u
+  1 const WN=32u
+  4 coopmat float
+  2 coopmat float16_t
+  1 ctor float16_t
+  2 type float16_t
+
 native_gemm_warp_q4k_n128_direct_bm16
 native_gemm_warp_q5k_n128_direct_bm16
 native_gemm_warp_q6k_n128_direct_bm16
@@ -1999,6 +2161,21 @@ native_gemm_warp_q8_0_n128_direct_bm16
   3 ctor float16_t
   2 type float16_t
 
+native_gemm_warp_q4k_n128_direct_bm16_fa
+native_gemm_warp_q5k_n128_direct_bm16_fa
+native_gemm_warp_q6k_n128_direct_bm16_fa
+  1 call unpackHalf2x16
+  1 const BK=64u
+  1 const BM=16u
+  1 const BN=128u
+  1 const THREADS=256
+  1 const WM=16u
+  1 const WN=16u
+  4 coopmat float
+  2 coopmat float16_t
+  3 ctor float16_t
+  2 type float16_t
+
 native_gemm_warp_q4k_n128_direct_bm32
 native_gemm_warp_q5k_n128_direct_bm32
 native_gemm_warp_q6k_n128_direct_bm32
@@ -2011,6 +2188,21 @@ native_gemm_warp_q8_0_n128_direct_bm32
   1 const WM=16u
   1 const WN=32u
   2 coopmat float
+  2 coopmat float16_t
+  3 ctor float16_t
+  2 type float16_t
+
+native_gemm_warp_q4k_n128_direct_bm32_fa
+native_gemm_warp_q5k_n128_direct_bm32_fa
+native_gemm_warp_q6k_n128_direct_bm32_fa
+  1 call unpackHalf2x16
+  1 const BK=64u
+  1 const BM=32u
+  1 const BN=128u
+  1 const THREADS=256
+  1 const WM=16u
+  1 const WN=32u
+  4 coopmat float
   2 coopmat float16_t
   3 ctor float16_t
   2 type float16_t

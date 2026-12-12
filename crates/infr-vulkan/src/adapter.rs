@@ -12058,10 +12058,14 @@ mod tests {
         }
     }
 
-    /// A backend on the `INFR_DEV` device with `gemm.float_coopmat` and `gemm.quant_coopmat` set
-    /// as given; `None` without a GPU, or on a device without f16 coopmat (where the switches have
-    /// nothing to turn off).
-    fn coopmat_switch_backend(float_on: bool, quant_on: bool) -> Option<VulkanBackend> {
+    /// A backend on the `INFR_DEV` device with `gemm.float_coopmat`, `gemm.quant_coopmat` and
+    /// `gemm.coopmat_fresh_acc` set as given; `None` without a GPU, or on a device without f16
+    /// coopmat (where the switches have nothing to turn off).
+    fn coopmat_switch_backend(
+        float_on: bool,
+        quant_on: bool,
+        fresh_acc: bool,
+    ) -> Option<VulkanBackend> {
         let mut cfg = crate::test_config();
         let tune = &mut cfg.kernels.vulkan.tune;
         tune.pin(
@@ -12071,6 +12075,10 @@ mod tests {
         tune.pin(
             "gemm.quant_coopmat",
             if quant_on { "true" } else { "false" },
+        );
+        tune.pin(
+            "gemm.coopmat_fresh_acc",
+            if fresh_acc { "true" } else { "false" },
         );
         let be_ =
             infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
@@ -12093,15 +12101,16 @@ mod tests {
         out
     }
 
-    /// The kernels a fresh backend with the two switches set as given builds for one prefill
+    /// The kernels a fresh backend with the switches set as given builds for one prefill
     /// `Op::Linear` of `dt` weights; `None` where no coopmat device is available.
     fn coopmat_switch_kernels(
         float_on: bool,
         quant_on: bool,
+        fresh_acc: bool,
         dt: DType,
     ) -> Option<Vec<&'static str>> {
         let (m, in_f, out_f) = (64usize, 256usize, 256usize);
-        let be_ = coopmat_switch_backend(float_on, quant_on)?;
+        let be_ = coopmat_switch_backend(float_on, quant_on, fresh_acc)?;
         let x: Vec<f32> = (0..m * in_f)
             .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
             .collect();
@@ -12166,10 +12175,10 @@ mod tests {
             (DType::F16, "native_gemm_fma_f16"),
             (DType::Bf16, "native_gemm_fma_bf16"),
         ] {
-            let Some(on) = coopmat_switch_kernels(true, true, dt) else {
+            let Some(on) = coopmat_switch_kernels(true, true, false, dt) else {
                 return;
             };
-            let off = coopmat_switch_kernels(false, true, dt).expect("same device");
+            let off = coopmat_switch_kernels(false, true, false, dt).expect("same device");
             assert!(
                 on.iter().any(is_coopmat_gemm),
                 "{dt:?} default built {on:?}"
@@ -12183,8 +12192,8 @@ mod tests {
         }
         // Which Q4_K kernel this shape takes depends on the device, so only that the switch moves
         // none of them is asserted.
-        let q_on = coopmat_switch_kernels(true, true, DType::Q4K).expect("same device");
-        let q_off = coopmat_switch_kernels(false, true, DType::Q4K).expect("same device");
+        let q_on = coopmat_switch_kernels(true, true, false, DType::Q4K).expect("same device");
+        let q_off = coopmat_switch_kernels(false, true, false, DType::Q4K).expect("same device");
         assert_eq!(q_on, q_off, "a K-quant Linear must not follow the switch");
     }
 
@@ -12196,10 +12205,10 @@ mod tests {
     #[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
     fn quant_coopmat_switch_flips_the_quant_gemm() {
         for dt in [DType::Q4K, DType::Q6K] {
-            let Some(on) = coopmat_switch_kernels(true, true, dt) else {
+            let Some(on) = coopmat_switch_kernels(true, true, false, dt) else {
                 return;
             };
-            let off = coopmat_switch_kernels(true, false, dt).expect("same device");
+            let off = coopmat_switch_kernels(true, false, false, dt).expect("same device");
             assert!(
                 on.iter().any(is_coopmat_gemm),
                 "{dt:?} default built {on:?}"
@@ -12214,9 +12223,88 @@ mod tests {
                 "{dt:?} switch off built {off:?}"
             );
         }
-        let f_on = coopmat_switch_kernels(true, true, DType::F16).expect("same device");
-        let f_off = coopmat_switch_kernels(true, false, DType::F16).expect("same device");
+        let f_on = coopmat_switch_kernels(true, true, false, DType::F16).expect("same device");
+        let f_off = coopmat_switch_kernels(true, false, false, DType::F16).expect("same device");
         assert_eq!(f_on, f_off, "a float Linear must not follow the switch");
+    }
+
+    /// `gemm.coopmat_fresh_acc` reaches the dispatch: by default F16, BF16, Q4_K and Q6_K prefill
+    /// Linears build a cooperative-matrix GEMM with no `_fa` twin among them; with it on they build
+    /// coopmat GEMMs that are all `_fa` twins of those, and every other kernel they build is the
+    /// same. Reads which kernels were built, not the output values
+    /// (`float_gemm_coopmat_matches_its_emulation` and `measure_reduction_orders` read those, with
+    /// the parameter pinned).
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+    fn coopmat_fresh_acc_switch_flips_the_coopmat_gemm_to_its_twin() {
+        for dt in [DType::F16, DType::Bf16, DType::Q4K, DType::Q6K] {
+            let Some(plain) = coopmat_switch_kernels(true, true, false, dt) else {
+                return;
+            };
+            let fresh = coopmat_switch_kernels(true, true, true, dt).expect("same device");
+            let split = |built: &[&'static str]| -> (Vec<&'static str>, Vec<&'static str>) {
+                let (mut gemms, mut rest): (Vec<_>, Vec<_>) =
+                    built.iter().copied().partition(is_coopmat_gemm);
+                gemms.sort_unstable();
+                rest.sort_unstable();
+                (gemms, rest)
+            };
+            let ((plain_gemms, plain_rest), (fresh_gemms, fresh_rest)) =
+                (split(&plain), split(&fresh));
+            assert!(!plain_gemms.is_empty(), "{dt:?} default built {plain:?}");
+            assert!(
+                plain_gemms.iter().all(|k| !k.ends_with("_fa")),
+                "{dt:?} default built {plain:?}"
+            );
+            let mut twins: Vec<String> = plain_gemms.iter().map(|k| format!("{k}_fa")).collect();
+            twins.sort_unstable();
+            assert_eq!(fresh_gemms, twins, "{dt:?} switch on built {fresh:?}");
+            assert_eq!(
+                fresh_rest, plain_rest,
+                "{dt:?}: the switch moved a kernel that is not a coopmat GEMM"
+            );
+        }
+    }
+
+    /// Every fresh-accumulator build the crate emits creates its compute pipeline, through the
+    /// path the recorder dispatches by (`VulkanBackend::kernel_sg`, three buffers, the push block
+    /// of its family, subgroup size 32): a driver that refuses a twin, or runs out of registers
+    /// building it, fails here (`kernel_sg` panics on a failed build, and each name must then be in
+    /// the backend's built set). The names come from the generated `FRESH_ACC_STEMS`, held equal to
+    /// the `_fa` stems of `BUILT_STEMS` and non-empty, so a skipped or missing twin cannot pass. Run it under
+    /// `RADV_DEBUG=shaderstats` with `INFR_NO_PIPELINE_CACHE=1 MESA_SHADER_CACHE_DISABLE=true`
+    /// to read each shader's VGPRs, spills and scratch.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+    fn every_fresh_acc_twin_builds() {
+        let Some(be_) = coopmat_switch_backend(true, true, true) else {
+            return;
+        };
+        let built: Vec<&str> = crate::precision_table::BUILT_STEMS
+            .iter()
+            .copied()
+            .filter(|s| s.ends_with("_fa"))
+            .collect();
+        assert!(!built.is_empty(), "no `_fa` stem is built");
+        assert_eq!(crate::gemm::FRESH_ACC_STEMS, built.as_slice());
+        for &stem in crate::gemm::FRESH_ACC_STEMS {
+            let (spv, push): (&[u32], u32) = match stem {
+                "gemm_proj_fa" => (crate::gemm::gemm_proj_fa_spv(), 20),
+                "gemm_proj_warp_fa" => (crate::gemm::gemm_proj_warp_fa_spv(), 20),
+                // The split-K tiles carry the splits and mpad fields in their push block.
+                _ if stem.contains("_sk") => (crate::gemm::native_gemm_spv(stem).1, 32),
+                _ => (crate::gemm::native_gemm_spv(stem).1, 24),
+            };
+            be_.kernel_sg(stem, spv, 3, push, 32);
+        }
+        let names = be_.built_kernel_names();
+        for stem in crate::gemm::FRESH_ACC_STEMS {
+            assert!(names.contains(stem), "`{stem}` has no built pipeline");
+        }
+        eprintln!(
+            "every_fresh_acc_twin_builds: {} pipelines created",
+            crate::gemm::FRESH_ACC_STEMS.len()
+        );
     }
 
     /// The fp32 K-quant tile's bound against the host, as a fraction of the output RMS.

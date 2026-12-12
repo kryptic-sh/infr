@@ -29,6 +29,16 @@
 #endif
 #include "wave64.glsl"
 
+// -DFRESH_ACC (the `_fa` builds, selected at runtime by `gemm.coopmat_fresh_acc`): each BK k-tile
+// multiply-accumulates into zero-initialised tile accumulators `t`, which are then added into the
+// running accumulators `acc` with an elementwise f32 add after the tile's kf loop, so the matrix
+// unit's accumulate runs over BK elements of K at a time, not over the whole K range. That bounds
+// the one-signed bias RDNA4's WMMA accumulate adds per run (it floors every term, a bias that grows
+// with the run length; `B-RDNA4-COOPMAT-ACCUM`) at the price of a second accumulator set (the
+// tile's CMS_M x CMS_N fragments are live twice) and one f32 add per fragment per tile. Everything
+// else (staging, tiling, split-K, the epilogue) is untouched, and a build without it is
+// byte-identical to the kernel before the define existed.
+
 // Cooperative-matrix FRAGMENT shape (the coopmat<> template dims), default 16x16x16 — the shape
 // every desktop RADV/NVIDIA device enumerates. -DCM_M=8 -DCM_N=8 (the `_cm8` builds, selected at
 // runtime only when the device enumerates 8x8x16 f16 AND gemm.cm8=true — Intel Arc/ANV XMX, which
@@ -231,6 +241,14 @@ void main() {
             }
         }
         barrier();
+#ifdef FRESH_ACC
+        coopmat<float, gl_ScopeSubgroup, CM_M, CM_N, gl_MatrixUseAccumulator> t[CMS_M][CMS_N];
+        [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
+            [[unroll]] for (uint j = 0u; j < CMS_N; j++) {
+                t[i][j] = coopmat<float, gl_ScopeSubgroup, CM_M, CM_N, gl_MatrixUseAccumulator>(0.0);
+            }
+        }
+#endif
         [[unroll]] for (uint kf = 0u; kf < BK; kf += CM_K) {
             coopmat<CMTYPE, gl_ScopeSubgroup, CM_M, CM_K, gl_MatrixUseA> af[CMS_M];
             [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
@@ -250,10 +268,21 @@ void main() {
                 coopMatLoad(bf, Bs, (warp_c * WN + j * CM_N) * SBK + kf, SBK,
                             gl_CooperativeMatrixLayoutColumnMajor);
                 [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
+#ifdef FRESH_ACC
+                    t[i][j] = coopMatMulAdd(af[i], bf, t[i][j]);
+#else
                     acc[i][j] = coopMatMulAdd(af[i], bf, acc[i][j]);
+#endif
                 }
             }
         }
+#ifdef FRESH_ACC
+        [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
+            [[unroll]] for (uint j = 0u; j < CMS_N; j++) {
+                acc[i][j] = acc[i][j] + t[i][j];
+            }
+        }
+#endif
         barrier();
     }
 

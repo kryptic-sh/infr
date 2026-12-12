@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0"
-hash = "3f6ab5b2"
+hash = "f1b66e85"
 rows = []
 
 [params]
@@ -153,6 +153,7 @@ rows = []
 "gemm.i8_coopmat_q8" = { value = "false", source = "default" }
 "gemm.float_coopmat" = { value = "true", source = "default" }
 "gemm.quant_coopmat" = { value = "true", source = "default" }
+"gemm.coopmat_fresh_acc" = { value = "false", source = "default" }
 "gemm.cm8" = { value = "false", source = "default" }
 "gemm.mmq_lo" = { value = "false", source = "default" }
 "gemm.mmq_wide" = { value = "off", source = "default" }

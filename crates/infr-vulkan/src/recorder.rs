@@ -1403,6 +1403,17 @@ fn gemm_proj_warp(t: &crate::tuning::Tuning, m: usize, n: usize) -> bool {
     m >= t.gemm_proj_warp_min_m && n.is_multiple_of(256)
 }
 
+/// The f16 projection GEMM kernel `matmul_proj_at` dispatches for `m` rows over `n` columns: the
+/// tile [`gemm_proj_warp`] picks, in its `gemm.coopmat_fresh_acc` twin where that switch is on.
+fn gemm_proj_kernel(t: &crate::tuning::Tuning, m: usize, n: usize) -> &'static str {
+    match (gemm_proj_warp(t, m, n), t.gemm_coopmat_fresh_acc) {
+        (true, false) => "gemm_proj_warp",
+        (true, true) => "gemm_proj_warp_fa",
+        (false, false) => "gemm_proj",
+        (false, true) => "gemm_proj_fa",
+    }
+}
+
 /// Rows per workgroup of the fp32 K-quant decode GEMV (`native_gemv_kq_fma`) on a device with `cu`
 /// compute units: `gemv_kq_fma.rows` when it names 4 or 8, else the heuristic. A workgroup runs
 /// `nr/4 * in_f/256` items over 8 slots; 8 rows only when that fills the last pass clearly better
@@ -2955,11 +2966,13 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let warp = gemm_proj_warp(self.tuning(), m, n);
-        let (name, spv, tiles_n) = if warp {
-            ("gemm_proj_warp", crate::gemm::gemm_proj_warp_spv(), n / 256)
-        } else {
-            ("gemm_proj", crate::gemm::gemm_proj_spv(), n / 64)
+        let name = gemm_proj_kernel(self.tuning(), m, n);
+        let (spv, tiles_n) = match name {
+            "gemm_proj_warp" => (crate::gemm::gemm_proj_warp_spv(), n / 256),
+            "gemm_proj_warp_fa" => (crate::gemm::gemm_proj_warp_fa_spv(), n / 256),
+            "gemm_proj" => (crate::gemm::gemm_proj_spv(), n / 64),
+            "gemm_proj_fa" => (crate::gemm::gemm_proj_fa_spv(), n / 64),
+            other => unreachable!("gemm_proj_kernel named `{other}`"),
         };
         self.label_gemm(name, m, k, n);
         let kern = self.be.kernel_sg(name, spv, 3, 20, 32);
@@ -3140,6 +3153,7 @@ impl<'a> Recorder<'a> {
             (Some(_), infr_core::DType::Q8_0) => "native_gemm_warp_q8_0_n128",
             _ => crate::linear::native_gemm_kernel_name(dtype),
         };
+        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
         self.label_gemm(name, m, k, n);
         // The weight is read by its 64-bit address (`w_addr`): the SAME tile the name pick chose,
         // arena base appended to the push, `a` bound as the binding-1 filler (the kernel reads the
@@ -3279,6 +3293,7 @@ impl<'a> Recorder<'a> {
                 64,
             )
         };
+        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
         self.label_gemm(name, m, k, n);
         // Weight read by its 64-bit address (`w_addr`): the picked A_GLOBAL tile, arena base
         // appended to the push, `a16` doubles as the binding-1 filler.
@@ -3347,6 +3362,7 @@ impl<'a> Recorder<'a> {
                 64,
             )
         };
+        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
         self.label_gemm(name, m, k, n);
         let (kname, kspv) = crate::gemm::native_gemm_spv(name);
         let push_size: u32 = 24;
@@ -3413,6 +3429,7 @@ impl<'a> Recorder<'a> {
         } else {
             crate::gemm::native_gemm_warp_sk_kernel_name(dtype).expect("split-k name")
         };
+        let name = crate::gemm::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
         self.label_gemm(name, m, k, n);
         // Weight read by its 64-bit address (`w_addr`): the picked split-K tile, arena base
         // appended AFTER the splits/mpad fields, `a` doubles as the binding-1 filler.
@@ -19488,6 +19505,30 @@ mod tests {
         assert!(!flash_warp_on(&off));
         assert!(!nonfa_qk_warp(&off));
         assert!(!nonfa_pv_warp(&off, 128));
+    }
+
+    /// `gemm.coopmat_fresh_acc` picks the `_fa` twin of the f16 projection GEMM `matmul_proj_at`
+    /// dispatches and leaves the tile pick alone: off (the default) is `gemm_proj` and
+    /// `gemm_proj_warp`, on is their twins, at each shape, and every name is a built kernel.
+    #[test]
+    fn fresh_acc_picks_the_twin_of_the_projection_gemm() {
+        use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+        let off = fixture_tuning("unknown");
+        let on = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.coopmat_fresh_acc=true")]);
+        // Under `gemm_proj.warp_min_m`, at it, and a width that is not whole 256 tiles.
+        for (m, n, plain) in [
+            (64, 4096, "gemm_proj"),
+            (768, 4096, "gemm_proj_warp"),
+            (768, 4160, "gemm_proj"),
+        ] {
+            assert_eq!(gemm_proj_kernel(&off, m, n), plain, "m={m} n={n} off");
+            let twin = format!("{plain}_fa");
+            assert_eq!(gemm_proj_kernel(&on, m, n), twin, "m={m} n={n} on");
+            assert!(
+                crate::precision_table::BUILT_STEMS.contains(&twin.as_str()),
+                "`{twin}` is not built"
+            );
+        }
     }
 
     /// The GEMV and projection-GEMM shape picks read their tuning parameters: at the defaults they

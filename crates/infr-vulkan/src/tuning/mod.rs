@@ -662,6 +662,10 @@ pub(crate) struct Tuning {
     /// `gemm.quant_coopmat`: the cooperative-matrix f16 prefill GEMMs for quantized-weight
     /// Linears; off, they take the non-coopmat tier.
     pub gemm_quant_coopmat: bool,
+    /// `gemm.coopmat_fresh_acc`: the `_fa` twins of the cooperative-matrix f16 prefill GEMMs
+    /// float and K-quant weights take, which accumulate each k-tile from zero and add the tile
+    /// into the running accumulators in f32.
+    pub gemm_coopmat_fresh_acc: bool,
     /// `gemm.cm8`: the 8x8x16 f16 cooperative-matrix tile, and with it the `native_gemm_warp`
     /// `_cm8` prefill GEMM, on a device whose only usable f16 tile it is (Intel Arc / ANV XMX).
     /// The device probe reads it to pick the f16 tile, so the adapter sees it as

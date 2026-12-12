@@ -2071,6 +2071,26 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "gemm",
+        name: "coopmat_fresh_acc",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the fresh-accumulator twins (`_fa`) of the cooperative-matrix f16 prefill GEMMs \
+              float and K-quant weights take (gemm_proj, gemm_proj_warp, \
+              native_gemm_warp_f16_sk, native_gemm_warp_bf16* and the Q2_K to Q6_K \
+              native_gemm_warp_* tiles): each BK k-tile accumulates into zeroed accumulators that \
+              are then added into the running ones in f32, so the matrix unit's accumulate runs \
+              over BK elements of K at a time and not over the whole K range. It bounds the \
+              one-signed bias RDNA4's WMMA accumulate grows with that run length, at the cost of a \
+              second accumulator set and one f32 add per fragment per tile. Other formats keep \
+              the plain accumulate",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_coopmat_fresh_acc),
+        set: |t, _, v| t.gemm_coopmat_fresh_acc = v.flag(),
+    },
+    Param {
+        family: "gemm",
         name: "cm8",
         kind: Kind::Variant,
         ty: Ty::Bool,

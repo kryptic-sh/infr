@@ -10,6 +10,9 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_KHR_shader_subgroup_basic : require
 #include "wave64.glsl"
+// -DFRESH_ACC (the `_fa` build, `gemm.coopmat_fresh_acc`): each BK k-tile accumulates into zeroed
+// tile accumulators added into acc00..acc11 in f32 after the tile; see native_gemm_warp.comp's
+// FRESH_ACC.
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
@@ -64,6 +67,13 @@ void main() {
         }
         barrier();
 
+#ifdef FRESH_ACC
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> t00 =
+            coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> t01 = t00;
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> t10 = t00;
+        coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> t11 = t00;
+#endif
         for (uint kf = 0u; kf < BK; kf += 16u) {
             coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a0;
             coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a1;
@@ -73,11 +83,24 @@ void main() {
             coopMatLoad(a1, As, (sgRow + 16u) * BK + kf, BK, gl_CooperativeMatrixLayoutRowMajor);
             coopMatLoad(b0, Bs, (sgCol + 0u) * BK + kf, BK, gl_CooperativeMatrixLayoutColumnMajor);
             coopMatLoad(b1, Bs, (sgCol + 16u) * BK + kf, BK, gl_CooperativeMatrixLayoutColumnMajor);
+#ifdef FRESH_ACC
+            t00 = coopMatMulAdd(a0, b0, t00);
+            t01 = coopMatMulAdd(a0, b1, t01);
+            t10 = coopMatMulAdd(a1, b0, t10);
+            t11 = coopMatMulAdd(a1, b1, t11);
+#else
             acc00 = coopMatMulAdd(a0, b0, acc00);
             acc01 = coopMatMulAdd(a0, b1, acc01);
             acc10 = coopMatMulAdd(a1, b0, acc10);
             acc11 = coopMatMulAdd(a1, b1, acc11);
+#endif
         }
+#ifdef FRESH_ACC
+        acc00 = acc00 + t00;
+        acc01 = acc01 + t01;
+        acc10 = acc10 + t10;
+        acc11 = acc11 + t11;
+#endif
         barrier();
     }
 

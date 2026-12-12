@@ -94,6 +94,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of the cooperative-matrix GEMMs; attention and float-weight GEMMs are
   unchanged. It exists to measure the RDNA4 coopmat accumulate bias on K-quant
   GEMMs on its own.
+- **`gemm.coopmat_fresh_acc` tuning parameter** (default `false` on every
+  device; no row sets it). Set to `true`, the cooperative-matrix f16 prefill
+  GEMMs that F16, BF16 and K-quant (Q2_K to Q6_K) weights take run their `_fa`
+  twins (`gemm_proj_fa`, `gemm_proj_warp_fa`, `native_gemm_warp_f16_sk_fa`,
+  `native_gemm_warp_bf16*_fa`, `native_gemm_warp_q2k` to `q6k` `*_fa`): each BK
+  k-tile multiply-accumulates into zeroed accumulators that are added into the
+  running ones in f32, so the matrix unit's accumulate runs over BK elements of
+  K at a time rather than the whole K range. RDNA4's accumulate floors every
+  term toward minus infinity, a bias that grows with that run length; this
+  variant exists to win back the speed of the coopmat GEMMs `gemm.float_coopmat`
+  gave up with the bias contained. It holds a second accumulator set per tile
+  and adds one f32 add per fragment per tile. Other formats keep the plain
+  accumulate. Its prefill speed is unmeasured; the per-kernel error against the
+  host model is measured on the RX 9060 XT (RMS 0.86 to 1.01 u·Σ|t| against 2.60
+  to 8.10 for the plain tiles in the harness cases). The default build of every
+  kernel is unchanged.
 
 ## [0.7.0] - 2026-12-12
 

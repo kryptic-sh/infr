@@ -1312,11 +1312,15 @@ replay no longer carries the `lfm3-f16` runs. The 75 and 50 above are the sweep
 as it ran, before the row. The row's effect on those cells is measured in
 `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
 
-**ERNIE, LFM3 and Qwen3.5 have never been run on any other device**, so whether
-each cell below is RDNA4-specific is **other devices unverified**. Their entries
-are scoped to RDNA4 RADV and carry the same caveat in their `note`; the
+**ERNIE, LFM3 and Qwen3.5 have never been run on any other device on Linux**, so
+whether each cell below is RDNA4-specific is **other devices unverified**. Their
+entries are scoped to RDNA4 RADV and carry the same caveat in their `note`; the
 orchestrator will run them on the RX 7900 XTX and the Raphael iGPU, and the
-scope widens in a follow-up if they fail there too.
+scope widens in a follow-up if they fail there too. The one exception is
+`qwen35-0.8b`: windows-9060xt's AMD Windows sweeps (the RX 9060 XT and the Ryzen
+7600 iGPU) hit the same graph-mismatch refusal, so it is likely
+device-independent (the CPU builds a different graph than the GPU), pending the
+orchestrator's cross-check on Linux RADV (XTX, Raphael iGPU).
 
 New on this device, ranked (accuracy first):
 
@@ -1488,28 +1492,120 @@ measured. The nine `lfm3-f16-*-rdna4` `KNOWN_DEFECTS` entries are removed.
 
 **What remains**, in the owner's order:
 
-1. **K-quant coopmat switch (exists; measurement is next).** The tuning
-   parameter `gemm.quant_coopmat` (default `true`, no row) sends
-   quantized-weight prefill Linears to the non-coopmat tier when `false`, with
-   attention and float weights unchanged (`gemm_route_caps` in `adapter.rs`;
+1. **K-quant coopmat switch (exists; measured).** The tuning parameter
+   `gemm.quant_coopmat` (default `true`, no row) sends quantized-weight prefill
+   Linears to the non-coopmat tier when `false`, with attention and float
+   weights unchanged (`gemm_route_caps` in `adapter.rs`;
    `INFR_TUNE=gemm.quant_coopmat=false`, ignored GPU test
    `adapter::tests::quant_coopmat_switch_flips_the_quant_gemm`, model
-   `qwen3-1.7b-q6k` in `forced::MODELS`). Still to do: measure accuracy and
-   speed with it off on LFM3-Q4 and a Q6_K model before changing any K-quant
-   default. `gemm.float_coopmat` covers F16 and BF16 only, and the `lfm3-q4`
-   `gpu-float*` first-position entries are this item's open K-quant half. The
-   known-defect scoping does not carry the new switch (`RunEnv` has only
-   `float_coopmat`): a run with it off will report those entries stale, so a
-   measurement uses `measure_gpu_tolerance`, and a default that turns it off
-   needs the scoping first. Putting the RDNA4 rule in the whole-model emulation
-   (infr-cpu) is the other way to close that half.
-2. **Win the speed back with the bias contained.** Split-K or shorter
-   accumulation runs (the XTX's `native_gemm_warp_f16_sk` sits closest to its
-   floor), or another kernel mitigation, judged by GPU-vs-f32 KL on LFM3-F16 and
-   ERNIE-F16 plus prefill speed. Flip the row back (delete it) only when a
-   coopmat variant lands within the fma path's accuracy class. The bit-exact fit
-   of `CoopmatUnit::Rdna4` is the tool to judge a candidate in the per-kernel
-   harness (`B-RDNA4-COOPMAT-ACCUM`).
+   `qwen3-1.7b-q6k` in `forced::MODELS`). Measured on LFM3-Q4 and a Q6_K model
+   (2026-12-13, in `B-RDNA4-COOPMAT-ACCUM`): owner decision, keep coopmat as the
+   K-quant default and fix the bias in the kernel (item 2). `gemm.float_coopmat`
+   covers F16 and BF16 only, and the `lfm3-q4` `gpu-float*` first-position
+   entries are this item's open K-quant half. The known-defect scoping does not
+   carry the new switch (`RunEnv` has only `float_coopmat`): a run with it off
+   will report those entries stale, so a measurement uses
+   `measure_gpu_tolerance`, and a default that turns it off needs the scoping
+   first. Putting the RDNA4 rule in the whole-model emulation (infr-cpu) is the
+   other way to close that half.
+2. **Win the speed back with the bias contained (variant exists; speed and model
+   accuracy are next).** The tuning parameter `gemm.coopmat_fresh_acc` (default
+   `false`, no row) selects `_fa` twins of the F16, BF16 and K-quant (Q2_K to
+   Q6_K) coopmat GEMMs: each BK k-tile accumulates from zero and is added into
+   the running accumulators in f32, so the accumulation run is BK, not K
+   (`gemm_proj_fa`, `gemm_proj_warp_fa`, `native_gemm_warp_*_fa`; routing is
+   unchanged, the recorder swaps the name: `native_gemm_routed_name`,
+   `gemm_proj_kernel`). It is also the owner's chosen fix for the K-quant half
+   (decision 2026-12-13 in `B-RDNA4-COOPMAT-ACCUM`).
+
+   The run length below is a **model, not a measurement**: the fitted rule
+   (`rdna4d.py`) over f16-rounded `N(0,1)` activations times `0.02 N(0,1)`
+   weights, K = 4096, N = 4096 outputs, rng seed 7, from
+   `~/.cache/infr-coopmat-diag/runlen.py` on the linux-9060xt machine; the fma
+   row is a sequential f32 round-to-nearest loop on the same data. Mean and RMS
+   of the error in u·Σ|t|:
+
+   | Run length     | Mean  | RMS  |
+   | -------------- | ----- | ---- |
+   | one run over K | −1.51 | 1.91 |
+   | 512            | −0.36 | 0.39 |
+   | 128            | −0.14 | 0.16 |
+   | 64             | −0.10 | 0.12 |
+   | fma GEMM       | ≈ 0   | 0.46 |
+
+   The tiles' runs are 32 (`gemm_proj`), 16 (`gemm_proj_warp`), 64 (the narrow
+   `native_gemm_warp` tiles, split-K included; 32 under `BK32`) and 32 (the wide
+   ones; 64 under `BK64W`).
+
+   **Measured (2026-12-13)** on the RX 9060 XT with
+   `INFR_TUNE=gemm.coopmat_fresh_acc=true,gemm.float_coopmat=true`, the
+   per-kernel harness: `float_gemm_coopmat_matches_its_emulation` ran 13 cases
+   at a worst RMS over its floor of 1.000, and every fresh-accumulator class of
+   `measure_reduction_orders` matches its model bit for bit. RMS / mean in
+   u·Σ|t|, fresh against the plain coopmat tile (the table of
+   `B-LFM3-F16-COOPMAT-PREFILL-FIRST`, run at `9d93d266`):
+
+   | Kernel, case                            | Fresh (`_fa`)    | Plain            |
+   | --------------------------------------- | ---------------- | ---------------- |
+   | gemm_proj, F16 m=4 k=512                | 0.9499 / −0.8055 | 5.8067 / −3.6705 |
+   | gemm_proj, F16 m=64 k=512               | 0.8604 / −0.7882 | 3.1004 / −2.5394 |
+   | gemm_proj, F16 m=130 k=512              | 0.8650 / −0.7922 | 3.0695 / −2.5377 |
+   | native_gemm_warp_f16_sk, m=64 k=4096    | 1.0128 / −1.0011 | 2.5968 / −2.5110 |
+   | native_gemm_warp_bf16_n128, m=64 k=512  | 0.9479 / −0.8655 | 2.9222 / −2.3427 |
+   | native_gemm_warp_bf16_n128, m=130 k=512 | 0.9665 / −0.8866 | 2.8263 / −2.3120 |
+   | native_gemm_warp_bf16_n128, m=64 k=4096 | 0.8992 / −0.8708 | 8.0985 / −6.6295 |
+
+   Register budget, on the RX 9060 XT (Vulkan0, RADV, Mesa 26.3.1, release build
+   of this tree, `INFR_NO_PIPELINE_CACHE=1`, `MESA_SHADER_CACHE_DISABLE=true`,
+   `RADV_DEBUG=shaderstats,nocache`; blocks are counted by the
+   `*** SHADER STATS ***` header; logs in `~/infr-logs/qcm/` on the linux-9060xt
+   machine):
+
+   - **Every twin** (`fa-every-nocache.log`): the ignored test
+     `adapter::tests::every_fresh_acc_twin_builds` creates the pipeline of every
+     `_fa` build (the generated `FRESH_ACC_STEMS`, so the plain and wide BN=256
+     tiles, the bm16 and bm32 row tiles, the bk32 tiles and the BF16 twins too):
+     `51 pipelines created`, `1 test run: 1 passed`. 52 stat blocks, every twin
+     plus one 12-VGPR helper; 49 distinct driver pipeline hashes, against 48
+     distinct SPIR-V binaries plus the helper. No spilled VGPRs, no spilled
+     SGPRs, no scratch. VGPR histogram, count x VGPRs: 1 x 12, 4 x 72, 10 x 96,
+     10 x 120, 14 x 144, 2 x 168, 10 x 192, 1 x 240. One shader reaches 240
+     VGPRs, which costs occupancy but does not spill; the stats do not name
+     shaders, so the 240 is unattributed to a twin. An earlier run without
+     `nocache` printed 41 blocks, because RADV's in-memory cache skipped
+     repeats. So every built `_fa` twin compiles without spills on RDNA4 RADV.
+   - **Real prefills** (the `spill-*.log` files, `RADV_DEBUG=shaderstats`
+     without `nocache`, pp512 and pp2048 on LFM3-F16, ERNIE-0.3B-F16,
+     LFM3-Q4_K_M and Qwen3-1.7B-Q6_K, eight logs): 26 to 50 stat blocks per run,
+     no spills, no scratch, and a highest VGPR count of 192 in all eight. The
+     `_fa` kernels that ran were `gemm_proj_fa`, `gemm_proj_warp_fa`,
+     `native_gemm_warp_f16_sk_fa`, `native_gemm_warp_{q4k,q6k}_n128_ag_fa` and
+     `_sk_ag_fa`.
+   - **`gemm_warp.direct_a=true`** (`spill2-direct-q4.log`,
+     `spill2-direct-q6.log`; fresh on, p512, LFM3-Q4_K_M and Qwen3-1.7B-Q6_K):
+     48 and 29 blocks, no spills, no scratch. The `_fa` kernels it added were
+     `native_gemm_warp_{q4k,q6k}_n128_direct_fa` and
+     `native_gemm_warp_{q4k,q6k}_sk_fa`.
+   - **Fresh off against on**, p2048, `gemm.float_coopmat=true`
+     (`spill2-q4-fafalse.log` against `spill2-q4-fatrue.log`, and
+     `spill2-f16-fafalse.log` against `spill2-f16-fatrue.log`): LFM3-Q4_K_M has
+     51 blocks in both and identical histograms (13 x 12, 16 x 24, 4 x 48, 3 x
+     60, 1 x 72, 2 x 84, 4 x 96, 5 x 120, 1 x 144, 2 x 192); LFM3-F16 has 40
+     blocks in both and one shader moves from 120 to 168 VGPRs (off 2 x 120 and
+     1 x 168, on 1 x 120 and 2 x 168). The two 192-VGPR shaders are present with
+     fresh off too. No spills anywhere.
+   - An earlier `RADV_DEBUG=shaders` check over the 20 shaders the flip test
+     builds (one m=64, 256x256 Linear) found no `scratch_store` or
+     `scratch_load` and a highest VGPR index of v135.
+
+   Still to do: prefill speed of the twins against the fma GEMM and the plain
+   coopmat GEMM; GPU-vs-f32 KL on LFM3-F16, ERNIE-F16 and the K-quant models of
+   `B-RDNA4-COOPMAT-ACCUM`, which is what decides the row. Flip the row back
+   (delete `radv-rdna4-float-coopmat-off`) only when a coopmat variant lands
+   within the fma path's accuracy class: the harness error above is still
+   one-signed (means −0.79 to −1.00 against the fma GEMM's about 0). Other
+   formats (Q4_0, Q5_0, Q5_1, Q8_0, the i-quants) and the `_cm8` and `_bf16cm`
+   tiles have no twin.
 
 ### B-RDNA4-COOPMAT-ACCUM — RDNA4's WMMA accumulate, fitted bit for bit; modelled as `CoopmatUnit::Rdna4` (2026-12-12)
 
@@ -1594,6 +1690,86 @@ so RDNA4 RADV runs F16 and BF16 GEMMs on the fma path by default
 (`radv-rdna4-float-coopmat-off`); a mitigation that contains the floor bias in
 the coopmat GEMMs is what flips it back (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`,
 "What remains").
+
+**K-quant three-arm measurement (2026-12-13).** RX 9060 XT, RADV, Mesa 26.3.1.
+Arms: ON (the default: coopmat K-quant GEMMs), OFF (`gemm.quant_coopmat=false`:
+the int8 dp4a mmq GEMMs) and KQ (`gemm.quant_coopmat=false,gemm.kq_fma=true`:
+the fp32 K-quant tile). Accuracy is `acc-table3.txt`, from the tolerance run at
+tree `7a6f2047` plus a local diff (`29ebf381d23b`), release build; speed is
+`speed-results.txt`, a release build of `5fec828b`
+(`cargo build --release -p infr-cli`), `infr bench`, ABBA `ON OFF KQ KQ OFF ON`,
+the script launched inside one
+`gatr perf --what "quant_coopmat 3-arm speed A/B"` call (the kernel lists ran
+inside it too), `-r 3` at depth 0 and `-r 2` at depth, the warm-up kept, load
+0.05 to 0.94; the dispatched kernels are `kernels.txt` (`INFR_PROF_OPS=1`). The
+logs are on the linux-9060xt machine in `~/infr-logs/qcm/` (not in the
+repository).
+
+GPU vs the f32 reference, config `gpu`, kl_max (the `first` phase is the first
+position; the other columns are the prefill phase). Prompts p0 to p2 are the
+tolerance prompts: p0 is 12 tokens, which takes the int8 mmq GEMMs in both OFF
+and KQ (below), so those two columns are equal at p0.
+
+| Model, phase           | ON           | OFF (int8 dp4a) | KQ           |
+| ---------------------- | ------------ | --------------- | ------------ |
+| lfm3-q4 first          | p0 6.4004e-3 | p0 2.6836e-2    | p0 2.6836e-2 |
+|                        | p1 3.2739e-4 | p1 1.1088e-2    | p1 2.9897e-7 |
+|                        | p2 9.6261e-6 | p2 1.9878e-2    | p2 5.1910e-8 |
+| lfm3-q4 prefill        | p0 1.3751e-3 | p0 3.6567e-3    | p0 3.6567e-3 |
+|                        | p1 1.9411e-5 | p1 3.7514e-3    | p1 5.3810e-7 |
+|                        | p2 7.9258e-6 | p2 8.3213e-3    | p2 1.5865e-6 |
+| qwen3-1.7b-q6k first   | p0 1.2257e-3 | p0 1.2685e-3    | p0 1.2685e-3 |
+|                        | p1 6.0594e-6 | p1 2.0433e-3    | p1 8.9421e-8 |
+|                        | p2 4.9944e-6 | p2 1.7926e-3    | p2 2.3589e-8 |
+| qwen3-1.7b-q6k prefill | p0 1.1149e-3 | p0 2.1710e-3    | p0 2.1710e-3 |
+|                        | p1 8.7538e-6 | p1 4.7703e-3    | p1 3.0323e-6 |
+|                        | p2 4.8347e-5 | p2 1.6969e-2    | p2 1.1561e-5 |
+
+On `gpu-float` (float activations, so the int8 arms are not int8) OFF and KQ
+span 2.3169e-8 to 2.3896e-6 over the first-position cells, 2.0858e-7 to
+1.1561e-5 over the prefill cells and 2.8931e-7 to 4.2626e-6 over the decode
+cells (2.3169e-8 to 1.1561e-5 overall; the top is qwen3-1.7b-q6k p2 prefill, KQ
+1.1561e-5, OFF 8.4183e-6, ON 4.8347e-5), while ON keeps the bias at the first
+position: lfm3-q4 first p0 5.6931e-5 and p1 3.2739e-4 against OFF 5.1837e-8 and
+2.3896e-6 and KQ 6.9259e-8 and 2.9897e-7; qwen3-1.7b-q6k first p0 6.6497e-6
+against 2.5450e-7 and 2.3594e-7. `gpu-float-nocoopmat` is the arms' common
+floor.
+
+Speed, prefill t/s, the mean of the two runs of each arm (raw per-run figures
+are in `speed-results.txt`), ratio to ON. LFM3 pp512's two OFF runs were 4205.28
+and 5334.72 t/s, 27% apart, and that spread sits behind its 0.56x:
+
+| Model, cell             | ON (t/s) | OFF (t/s) | OFF/ON | KQ (t/s) | KQ/ON |
+| ----------------------- | -------- | --------- | ------ | -------- | ----- |
+| LFM3 pp512              | 8545.05  | 4770.00   | 0.56x  | 2844.43  | 0.33x |
+| LFM3 pp2048             | 8891.40  | 5719.48   | 0.64x  | 3009.14  | 0.34x |
+| LFM3 pp512@d16384       | 7267.48  | 4814.69   | 0.66x  | 2707.43  | 0.37x |
+| LFM3 pp512@d32768       | 6288.69  | 4356.93   | 0.69x  | 2557.11  | 0.41x |
+| Qwen3-Q6_K pp512        | 5953.24  | 4038.49   | 0.68x  | 2504.32  | 0.42x |
+| Qwen3-Q6_K pp2048       | 6529.29  | 5440.60   | 0.83x  | 2973.76  | 0.46x |
+| Qwen3-Q6_K pp512@d16384 | 4135.24  | 3494.76   | 0.85x  | 2263.44  | 0.55x |
+| Qwen3-Q6_K pp512@d32768 | 2951.81  | 2598.64   | 0.88x  | 1849.28  | 0.63x |
+
+Kernels (`kernels.txt`): ON runs `native_gemm_warp_q4k_n128_ag`,
+`native_gemm_warp_q6k_n128_ag` and the `_sk_ag` tiles; OFF runs
+`native_gemm_dp4a_q4k` and `native_gemm_dp4a_q6k` at 512 tokens; KQ runs
+`native_gemm_kq_fma_q4k_t128`, `_q6k_t128` and the `t64` tiles. At 12 tokens
+both OFF and KQ run `native_gemm_mmq_q4k_streamed` and
+`native_gemm_mmq_q6k_streamed` (int8) because the `kq_fma` plan does not cover m
+= 12; ON runs `native_gemm_warp_q4k_sk_ag` and `q6k_sk_ag`.
+
+Reading: at p1 and p2 of config `gpu`, KQ is 68x to 1095x closer to the
+reference than ON in the first-position cells (lfm3-q4 p1 3.2739e-4 over
+2.9897e-7 is 1095x; qwen3-1.7b-q6k p1 6.0594e-6 over 8.9421e-8 is 68x) and 2.9x
+to 36x closer in the prefill cells (lfm3-q4 p1 1.9411e-5 over 5.3810e-7 is 36x;
+qwen3-1.7b-q6k p1 8.7538e-6 over 3.0323e-6 is 2.9x), ratios of the kl_max values
+above, but it runs at 0.33 to 0.63x of ON, and OFF alone is both slower and far
+worse than ON at p1 and p2 (its int8 activations). **Decision (owner,
+2026-12-13): keep coopmat as the RDNA4 K-quant default and fix the bias in the
+kernel**, which is `gemm.coopmat_fresh_acc` (item 2 of "What remains" in
+`B-LFM3-F16-COOPMAT-PREFILL-FIRST`); no K-quant default moves to OFF or KQ.
+Owed, a separate small slice: the `kq_fma` plan does not cover m = 12, so the
+short-prompt (p0) cells of KQ run int8.
 
 ### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
 

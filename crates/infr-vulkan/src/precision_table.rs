@@ -475,6 +475,7 @@ pub(crate) static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Exact("gemm_proj"),
+            Stem::Exact("gemm_proj_fa"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
@@ -486,6 +487,7 @@ pub(crate) static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Exact("gemm_proj_warp"),
+            Stem::Exact("gemm_proj_warp_fa"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_EXACT,
@@ -564,7 +566,10 @@ pub(crate) static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
-        stems: &[Stem::Prefix("native_gemm_warp_bf16_")],
+        stems: &[
+            Stem::Exact("native_gemm_warp_bf16_n128"),
+            Stem::Exact("native_gemm_warp_bf16_n128_fa"),
+        ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_STAGED,
         narrow: &[],
@@ -585,6 +590,7 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Prefix("native_gemm_warp_q6k"),
             Stem::Prefix("native_gemm_warp_q8_"),
             Stem::Exact("native_gemm_warp_bf16"),
+            Stem::Exact("native_gemm_warp_bf16_fa"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: F16_STAGED,

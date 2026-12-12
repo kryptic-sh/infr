@@ -1196,10 +1196,12 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "filed no Linear at Prefill op",
         },
-        note: "Qwen3.5-0.8B gpu is refused on RDNA4 RADV: the emulated GPU run filed no Linear at \
-               Prefill op 2, the CPU built another graph than the GPU ran (graph-shape parity gap \
-               like EXL3's). Other devices unverified: this model has never been run on another \
-               device.",
+        note: "Qwen3.5-0.8B gpu is refused on RDNA4 RADV: the emulated GPU run filed no \
+               Linear at Prefill op 2, the CPU built another graph than the GPU ran \
+               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
+               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
+               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
+               Raphael iGPU).",
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-graph-mismatch-rdna4",
@@ -1211,9 +1213,11 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "filed no Linear at Prefill op",
         },
         note: "Qwen3.5-0.8B gpu-ub32 is refused on RDNA4 RADV: the emulated GPU run filed no \
-               Linear at Prefill op 2, the CPU built another graph than the GPU ran (graph-shape \
-               parity gap like EXL3's). Other devices unverified: this model has never been run \
-               on another device.",
+               Linear at Prefill op 2, the CPU built another graph than the GPU ran \
+               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
+               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
+               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
+               Raphael iGPU).",
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-float-graph-mismatch-rdna4",
@@ -1225,9 +1229,11 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "filed no Linear at Prefill op",
         },
         note: "Qwen3.5-0.8B gpu-float is refused on RDNA4 RADV: the emulated GPU run filed no \
-               Linear at Prefill op 2, the CPU built another graph than the GPU ran (graph-shape \
-               parity gap like EXL3's). Other devices unverified: this model has never been run \
-               on another device.",
+               Linear at Prefill op 2, the CPU built another graph than the GPU ran \
+               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
+               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
+               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
+               Raphael iGPU).",
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-float-ub32-graph-mismatch-rdna4",
@@ -1238,10 +1244,12 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "filed no Linear at Prefill op",
         },
-        note: "Qwen3.5-0.8B gpu-float-ub32 is refused on RDNA4 RADV: the emulated GPU run filed \
-               no Linear at Prefill op 2, the CPU built another graph than the GPU ran \
-               (graph-shape parity gap like EXL3's). Other devices unverified: this model has \
-               never been run on another device.",
+        note: "Qwen3.5-0.8B gpu-float-ub32 is refused on RDNA4 RADV: the emulated GPU run \
+               filed no Linear at Prefill op 2, the CPU built another graph than the GPU ran \
+               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
+               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
+               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
+               Raphael iGPU).",
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-float-static-graph-mismatch-rdna4",
@@ -1252,10 +1260,12 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "filed no Linear at Prefill op",
         },
-        note: "Qwen3.5-0.8B gpu-float-static is refused on RDNA4 RADV: the emulated GPU run filed \
-               no Linear at Prefill op 2, the CPU built another graph than the GPU ran \
-               (graph-shape parity gap like EXL3's). Other devices unverified: this model has \
-               never been run on another device.",
+        note: "Qwen3.5-0.8B gpu-float-static is refused on RDNA4 RADV: the emulated GPU run \
+               filed no Linear at Prefill op 2, the CPU built another graph than the GPU ran \
+               (graph-shape parity gap like EXL3's). windows-9060xt's AMD Windows sweeps (the \
+               RX 9060 XT and the Ryzen 7600 iGPU) hit the same refusal, so it is likely \
+               device-independent, pending the orchestrator's cross-check on Linux RADV (XTX, \
+               Raphael iGPU).",
     },
     KnownDefect {
         id: "qwen35-0.8b-gpu-ub32-tail-conflict-rdna4",

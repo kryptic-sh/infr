@@ -331,6 +331,52 @@ speed numbers come later (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`, "What remains"),
 and until they do no row sets it and no default moves.
 `INFR_TUNE=gemm.quant_coopmat=false` switches it for a run.
 
+`gemm.coopmat_fresh_acc` (default `false` everywhere, no row) selects the
+fresh-accumulator twins (suffix `_fa`) of the cooperative-matrix f16 prefill
+GEMMs that float and K-quant weights take: `gemm_proj` and `gemm_proj_warp`, the
+`native_gemm_warp` F16 split-K and BF16 tiles, and the Q2_K, Q3_K, Q4_K, Q5_K
+and Q6_K tiles of every variant (plain, narrow, A_GLOBAL, split-K, direct and
+the bm32 and bm16 row tiles). Tiles of the other formats (Q4_0, Q5_0, Q5_1, Q8_0
+and the i-quants), the opt-in `_cm8` and `_bf16cm` tiles and the int8 and fp8
+coopmat tiers have no twin and keep their accumulate with the switch on. In a
+twin each BK k-tile multiply-accumulates into zero-initialised tile
+accumulators, and after the tile's k loop they are added into the running
+accumulators with an elementwise f32 add (round to nearest even); split-K
+applies it within each split. Everything else about the kernel is the same, and
+a default build is byte-identical to what it was before the variant existed.
+
+Why: RDNA4's WMMA accumulate floors every term toward minus infinity relative to
+the accumulator's exponent (`B-RDNA4-COOPMAT-ACCUM`), and the bias grows with
+the length of the accumulation run, which in the plain tile is the whole K. A
+twin cuts the run to the tile's BK. The run-length model (a model, not a
+measurement) and the harness error measured on the RX 9060 XT are in
+`B-LFM3-F16-COOPMAT-PREFILL-FIRST`, "What remains" (`docs/backlog.md`). The
+tiles' BK is 32 (`gemm_proj`), 16 (`gemm_proj_warp`), 64 for the narrow
+`native_gemm_warp` tiles (split-K included; 32 under `BK32`) and 32 for the wide
+ones (64 under `BK64W`). The cost is a second accumulator set live per tile (the
+tile's accumulator fragments twice) and one f32 add per fragment per tile. No
+build uses the bm128 row tile; its accumulator set would be expected not to fit
+alongside the second one. On the RX 9060 XT (RADV, release build,
+`RADV_DEBUG=shaderstats,nocache`, pipeline and shader caches off; logs in
+`~/infr-logs/qcm/`) every built twin compiles without spills: the ignored test
+`every_fresh_acc_twin_builds` created all 51 `_fa` pipelines
+(`fa-every-nocache.log`) and its 52 stat blocks (every twin plus one 12-VGPR
+helper) show no spilled VGPRs or SGPRs and no scratch. VGPR counts (count x
+VGPRs): 1 x 12, 4 x 72, 10 x 96, 10 x 120, 14 x 144, 2 x 168, 10 x 192, 1 x 240;
+the one 240-VGPR shader costs occupancy, does not spill, and is unattributed to
+a twin because the stats do not name shaders. Real prefills (pp512 and pp2048 on
+LFM3-F16, ERNIE-0.3B-F16, LFM3-Q4_K_M and Qwen3-1.7B-Q6_K, 26 to 50 blocks per
+run, `spill-*.log`) and the `gemm_warp.direct_a` runs (`spill2-direct-q4.log`,
+`spill2-direct-q6.log`) also show no spills, with a highest VGPR count of 192.
+At p2048 with the parameter off and on (`spill2-q4-fafalse.log` and
+`spill2-q4-fatrue.log`, `spill2-f16-fafalse.log` and `spill2-f16-fatrue.log`)
+the LFM3-Q4_K_M histograms are identical, and in LFM3-F16 one shader goes from
+120 to 168 VGPRs. Its speed against the fma GEMM and the plain coopmat GEMM, and
+its accuracy on a model, are not measured yet, so no row sets it and no default
+moves. The per-kernel harness takes the matching order for each twin
+(`kernel_precision`, `Order::CoopmatRdna4 { fresh_bk }`), and
+`INFR_TUNE=gemm.coopmat_fresh_acc=true` switches it for a run.
+
 `gemm.cm8` (default `false`) selects the 8x8x16 f16 cooperative-matrix tile, and
 with it the `native_gemm_warp` `_cm8` prefill GEMM, on a device whose only
 trusted f16 tile it is and that can pin a subgroup of 16 (Intel Arc / ANV XMX).

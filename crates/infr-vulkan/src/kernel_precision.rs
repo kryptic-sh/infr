@@ -128,6 +128,58 @@ const NO_KQ_FMA: &[(&str, &str)] = &[
     ("gemv.coopvec", "false"),
 ];
 
+/// `gemm.coopmat_fresh_acc` on, with the pins every float case holds ([`NO_KQ_FMA`]) and
+/// `gemm.float_coopmat` on, which RDNA4 under RADV turns off by default
+/// (`radv-rdna4-float-coopmat-off`): the case then reaches the coopmat `_fa` tile on every
+/// coopmat device, not the fma GEMM.
+const FRESH_ACC: &[(&str, &str)] = &[
+    ("gemv.kq_fma", "false"),
+    ("gemv.bf16_dot", "false"),
+    ("gemv.subgroup_rotate", "false"),
+    ("gemv.coopvec", "false"),
+    ("gemm.float_coopmat", "true"),
+    (FRESH_ACC_KEY, "true"),
+];
+
+/// [`FRESH_ACC`] is [`NO_KQ_FMA`] and the two pins the fresh-accumulator cases add, so the
+/// float-case pins cannot drift apart from it.
+#[test]
+fn the_fresh_accumulator_pins_extend_the_float_case_pins() {
+    assert!(FRESH_ACC.starts_with(NO_KQ_FMA));
+    assert_eq!(
+        &FRESH_ACC[NO_KQ_FMA.len()..],
+        [("gemm.float_coopmat", "true"), (FRESH_ACC_KEY, "true")]
+    );
+}
+
+/// The tuning key of the fresh-accumulator twins.
+const FRESH_ACC_KEY: &str = "gemm.coopmat_fresh_acc";
+
+/// Whether a run with the tuning `tune` pinned takes the fresh-accumulator twins: its own pin of
+/// [`FRESH_ACC_KEY`], else the test environment's (`INFR_TUNE=gemm.coopmat_fresh_acc=true`), else
+/// off, the parameter's default.
+fn fresh_acc_of(tune: &[(&str, &str)]) -> bool {
+    let env = infr_testkit::env_config();
+    let value = tune
+        .iter()
+        .rev()
+        .find(|(key, _)| *key == FRESH_ACC_KEY)
+        .map(|&(_, value)| value)
+        .or_else(|| env.kernels.vulkan.tune.value_for(FRESH_ACC_KEY));
+    value.is_some_and(|v| crate::tuning::parse_bool(v).expect("a boolean tuning value"))
+}
+
+/// The fresh-accumulator twin of the coopmat GEMM `stem` that has a case, or `stem` itself for any
+/// other kernel (which has none).
+fn fresh_acc_twin(stem: &'static str) -> &'static str {
+    match stem {
+        "gemm_proj" => "gemm_proj_fa",
+        "native_gemm_warp_bf16_n128" => "native_gemm_warp_bf16_n128_fa",
+        "native_gemm_warp_f16_sk" => "native_gemm_warp_f16_sk_fa",
+        other => other,
+    }
+}
+
 /// One Linear to run.
 #[derive(Clone, Copy, Debug)]
 struct Case {
@@ -169,14 +221,20 @@ impl Case {
         self.tune.contains(&("gemv.kq_fma", "true"))
     }
 
+    /// Whether the run takes the fresh-accumulator twins of the coopmat GEMMs ([`fresh_acc_of`]).
+    fn fresh_acc(&self) -> bool {
+        fresh_acc_of(self.tune)
+    }
+
     fn label(&self) -> String {
         format!(
-            "{:?} m={} k={}{}{}",
+            "{:?} m={} k={}{}{}{}",
             self.dtype,
             self.m,
             self.k,
             if self.no_coopmat { " no-coopmat" } else { "" },
-            if self.kq_fma() { " kq_fma" } else { "" }
+            if self.kq_fma() { " kq_fma" } else { "" },
+            if self.fresh_acc() { " fresh-acc" } else { "" }
         )
     }
 }
@@ -210,6 +268,15 @@ fn cases(coopmat: bool) -> Vec<Case> {
     }
     out.push(Case::new(DType::F32, 1, 512).tuned(KQ_FMA));
     out.push(Case::new(DType::Bf16, 1, 512).tuned(KQ_FMA));
+    // The fresh-accumulator twins of the coopmat GEMMs, on the shapes that reach one: a whole
+    // tile, a ragged one and the long dot product (F16's split-K tile).
+    if coopmat {
+        for dtype in [DType::F16, DType::Bf16] {
+            for (m, k) in [(64, 512), (130, 512), (64, LONG_K)] {
+                out.push(Case::new(dtype, m, k).tuned(FRESH_ACC));
+            }
+        }
+    }
     out
 }
 
@@ -218,9 +285,21 @@ fn cases(coopmat: bool) -> Vec<Case> {
 /// (`float_linear`, `nc_gemm_choice`, the multi-row bands, `Recorder::linear_f32_kernel` and
 /// `Recorder::linear_native_routed_at` for one row, which `gemv.kq_fma` steers and every case
 /// pins) and confirmed on the RX 7900 XTX and the Raphael iGPU; a device that routes differently
-/// fails the case, and is told which kernel it ran.
+/// fails the case, and is told which kernel it ran. With `gemm.coopmat_fresh_acc` on for the case
+/// ([`Case::fresh_acc`]) a coopmat GEMM is its `_fa` twin.
 fn expected_stem(case: &Case, coopmat: bool) -> &'static str {
     let coopmat = coopmat && !case.no_coopmat;
+    let stem = plain_expected_stem(case, coopmat);
+    if coopmat && case.fresh_acc() {
+        fresh_acc_twin(stem)
+    } else {
+        stem
+    }
+}
+
+/// [`expected_stem`] before `gemm.coopmat_fresh_acc` picks the twin of a coopmat GEMM; `coopmat`
+/// is after the case's own masking.
+fn plain_expected_stem(case: &Case, coopmat: bool) -> &'static str {
     let kq = case.kq_fma();
     match (case.dtype, case.m, case.k) {
         (DType::F32, 1, _) if kq => "linear_f32_mo",
@@ -438,11 +517,20 @@ enum Order {
     /// RDNA3's WMMA accumulate over f16 operands, [`coopmat_rdna3_dot`]: K cut into `splits`
     /// ranges as the split-K tile cuts it (1 for a tile without split-K), each accumulated from
     /// zero, then the partials added in f32 first to last. It needs the operands, not the
-    /// products, so it is summed by [`dot_in_order`].
-    CoopmatRdna3 { splits: usize },
-    /// RDNA4's WMMA accumulate over f16 operands, [`coopmat_rdna4_dot`], split as
-    /// [`Order::CoopmatRdna3`] is.
-    CoopmatRdna4 { splits: usize },
+    /// products, so it is summed by [`dot_in_order`]. A fresh-accumulator tile (`fresh_bk`,
+    /// `gemm.coopmat_fresh_acc`) cuts each range further into runs of that many K, each
+    /// accumulated from zero and added into the range's running sum in f32 first to last
+    /// ([`coopmat_fresh_acc_dot`]); `None` is one run per range.
+    CoopmatRdna3 {
+        splits: usize,
+        fresh_bk: Option<usize>,
+    },
+    /// RDNA4's WMMA accumulate over f16 operands, [`coopmat_rdna4_dot`], split and cut into
+    /// fresh-accumulator runs as [`Order::CoopmatRdna3`] is.
+    CoopmatRdna4 {
+        splits: usize,
+        fresh_bk: Option<usize>,
+    },
 }
 
 /// The cooperative-matrix unit of the device that ran a case, which decides the floor of a coopmat
@@ -484,9 +572,16 @@ impl CoopmatUnit {
 /// guessed class.
 fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
     let lane_tree = |lanes, vec, split2| Order::LaneTree { lanes, vec, split2 };
+    // A fresh-accumulator twin is its plain tile with each k-tile accumulated from zero
+    // (`gemm.coopmat_fresh_acc`): the plain tile's order, in runs of the tile's BK.
+    let (stem, fresh) = match stem.strip_suffix(FRESH_ACC_SUFFIX) {
+        Some(plain) => (plain, true),
+        None => (stem, false),
+    };
+    let fresh_bk = fresh.then(|| fresh_acc_bk(stem));
     let coopmat = |splits| match unit {
-        CoopmatUnit::Rdna3 => Order::CoopmatRdna3 { splits },
-        CoopmatUnit::Rdna4 => Order::CoopmatRdna4 { splits },
+        CoopmatUnit::Rdna3 => Order::CoopmatRdna3 { splits, fresh_bk },
+        CoopmatUnit::Rdna4 => Order::CoopmatRdna4 { splits, fresh_bk },
         CoopmatUnit::Unmodelled => Order::Sequential,
     };
     match stem {
@@ -503,6 +598,30 @@ fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
         "linear_bf16" | "native_bf16" | "native_mrow_bf16" => Order::Dot8,
         other => panic!("no reduction order for `{other}`: read its shader and add it"),
     }
+}
+
+/// The suffix of a kernel's fresh-accumulator twin (`gemm.coopmat_fresh_acc`).
+const FRESH_ACC_SUFFIX: &str = "_fa";
+
+/// The K one fresh accumulator run covers in each coopmat tile that has a case: the tile's `BK`,
+/// which [`the_fresh_accumulator_runs_are_the_built_kernels_bk`] reads back from the preprocessed
+/// source of each twin.
+const FRESH_ACC_BK: &[(&str, usize)] = &[
+    ("gemm_proj", 32),
+    ("native_gemm_warp_bf16_n128", 64),
+    ("native_gemm_warp_f16_sk", SPLIT_K_TILE_BK),
+];
+
+/// The K of one fresh-accumulator run of the plain tile `stem`; a tile with no entry panics, so a
+/// case for another twin cannot run with a guessed run length.
+fn fresh_acc_bk(stem: &str) -> usize {
+    FRESH_ACC_BK
+        .iter()
+        .find(|(s, _)| *s == stem)
+        .unwrap_or_else(|| {
+            panic!("no fresh-accumulator run length for `{stem}`: read its BK and add it")
+        })
+        .1
 }
 
 /// The halving tree over lane values: `red[t] += red[t + stride]` for `stride = n/2 .. 1`.
@@ -618,8 +737,14 @@ fn dot_in_order(order: Order, x: &[f32], w: &[f32]) -> f32 {
                     total + partial
                 })
         }
-        Order::CoopmatRdna3 { splits } => coopmat_rdna3_dot(x, w, splits),
-        Order::CoopmatRdna4 { splits } => coopmat_rdna4_dot(x, w, splits),
+        Order::CoopmatRdna3 { splits, fresh_bk } => match fresh_bk {
+            None => coopmat_rdna3_dot(x, w, splits),
+            Some(bk) => coopmat_fresh_acc_dot(coopmat_rdna3_dot, x, w, splits, bk),
+        },
+        Order::CoopmatRdna4 { splits, fresh_bk } => match fresh_bk {
+            None => coopmat_rdna4_dot(x, w, splits),
+            Some(bk) => coopmat_fresh_acc_dot(coopmat_rdna4_dot, x, w, splits, bk),
+        },
         other => {
             let terms: Vec<f32> = x.iter().zip(w).map(|(a, b)| a * b).collect();
             sum_in_order(other, &terms)
@@ -868,6 +993,31 @@ fn coopmat_split_k_sum(
     x.chunks(chunk)
         .zip(w.chunks(chunk))
         .fold(0.0f32, |total, (x, w)| total + partial(x, w))
+}
+
+/// The dot product of a fresh-accumulator coopmat tile (`gemm.coopmat_fresh_acc`): each of the
+/// `splits` K ranges, cut as [`coopmat_split_k_sum`] cuts them, is accumulated in runs of `bk` K
+/// (the tile's `BK`), every run from a zero accumulator by the unit's own accumulate (`unit_dot`:
+/// [`coopmat_rdna3_dot`] or [`coopmat_rdna4_dot`], one range), and the runs' results are added into
+/// the range's running sum in f32, to nearest even, first to last (`acc = acc + t` after each
+/// tile). The unit's bias therefore grows over `bk` K at a time, not over the range.
+fn coopmat_fresh_acc_dot(
+    unit_dot: fn(&[f32], &[f32], usize) -> f32,
+    x: &[f32],
+    w: &[f32],
+    splits: usize,
+    bk: usize,
+) -> f32 {
+    coopmat_split_k_sum(x, w, splits, |x, w| {
+        assert!(
+            x.len().is_multiple_of(bk),
+            "a K range of {} is not whole runs of {bk}",
+            x.len()
+        );
+        x.chunks(bk)
+            .zip(w.chunks(bk))
+            .fold(0.0f32, |acc, (x, w)| acc + unit_dot(x, w, 1))
+    })
 }
 
 /// The case's noise floor for an `n`-column output: the RMS ratio, against `want` and `mag`, of a
@@ -1727,7 +1877,7 @@ const ORDER_KS: &[usize] = &[512, LONG_K];
 /// One kernel per reduction order class, with the case that dispatches it on any device that has
 /// it and the K lengths it is measured at (a coopmat stem's own: another K routes to another
 /// tile): `(class, stem, case, ks)`.
-fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 8] {
+fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 11] {
     [
         (
             "sequential",
@@ -1777,6 +1927,24 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 8] 
             Case::new(DType::F16, 64, LONG_K),
             &[LONG_K],
         ),
+        (
+            "coopmat, fresh accumulators",
+            "gemm_proj",
+            Case::new(DType::F16, 64, 512).tuned(FRESH_ACC),
+            &[512],
+        ),
+        (
+            "coopmat, fresh accumulators",
+            "native_gemm_warp_bf16_n128",
+            Case::new(DType::Bf16, 64, 512).tuned(FRESH_ACC),
+            ORDER_KS,
+        ),
+        (
+            "coopmat, split-K, fresh accumulators",
+            "native_gemm_warp_f16_sk",
+            Case::new(DType::F16, 64, LONG_K).tuned(FRESH_ACC),
+            &[LONG_K],
+        ),
     ]
 }
 
@@ -1816,7 +1984,14 @@ fn order_classes() -> [(&'static str, &'static str, Case, &'static [usize]); 8] 
 fn measure_reduction_orders() {
     let classes = order_classes();
     let (mut ran, mut skipped) = (0, 0);
-    for (class, expect, case, ks) in classes {
+    for (class, plain, case, ks) in classes {
+        // The twin of a coopmat GEMM where the case, or the environment, turns
+        // `gemm.coopmat_fresh_acc` on.
+        let expect = if case.fresh_acc() {
+            fresh_acc_twin(plain)
+        } else {
+            plain
+        };
         for &k in ks {
             let case = Case { k, ..case };
             // The unit only steers the coopmat stems; an unmodelled one is measured as RDNA3's.
@@ -1932,16 +2107,16 @@ fn min_coopmat_rne_disagreement_percent(unit: CoopmatUnit) -> Option<usize> {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn a_planted_round_to_nearest_model_disagrees_with_a_modelled_coopmat_unit() {
-    let Some(measured) = order_disagreements(Case::new(DType::F16, 64, 512), "gemm_proj", &|_| {
-        Order::Sequential
-    }) else {
+    let case = Case::new(DType::F16, 64, 512);
+    let stem = expected_stem(&case, true);
+    let Some(measured) = order_disagreements(case, stem, &|_| Order::Sequential) else {
         say!("SKIPPED the planted round-to-nearest model: no Vulkan device");
         return;
     };
     let d = match measured {
         Ok(d) => d,
         Err(why) => {
-            say!("SKIPPED the planted round-to-nearest model: this device does not run `gemm_proj` ({why})");
+            say!("SKIPPED the planted round-to-nearest model: this device does not run `{stem}` ({why})");
             return;
         }
     };
@@ -1953,7 +2128,7 @@ fn a_planted_round_to_nearest_model_disagrees_with_a_modelled_coopmat_unit() {
         return;
     }
     say!(
-        "gemm_proj modelled as a plain f32 sum on {}: {} of {} outputs differ",
+        "{stem} modelled as a plain f32 sum on {}: {} of {} outputs differ",
         d.device,
         d.differ,
         d.n
@@ -2003,12 +2178,18 @@ fn plain_f32_and_the_coopmat_accumulates_disagree_on_most_exact_inputs() {
         (
             "RDNA3",
             CoopmatUnit::Rdna3,
-            Order::CoopmatRdna3 { splits: 1 },
+            Order::CoopmatRdna3 {
+                splits: 1,
+                fresh_bk: None,
+            },
         ),
         (
             "RDNA4",
             CoopmatUnit::Rdna4,
-            Order::CoopmatRdna4 { splits: 1 },
+            Order::CoopmatRdna4 {
+                splits: 1,
+                fresh_bk: None,
+            },
         ),
     ] {
         let mut differ = 0;
@@ -2376,15 +2557,17 @@ fn every_expected_stem_has_a_reduction_order_and_the_orders_are_sums() {
         let naturals: Vec<f32> = (0..k).map(|i| (i % 7) as f32).collect();
         let ones = vec![1.0f32; k];
         for splits in [1, 8] {
-            for order in [
-                Order::CoopmatRdna3 { splits },
-                Order::CoopmatRdna4 { splits },
-            ] {
-                assert_eq!(
-                    dot_in_order(order, &naturals, &ones),
-                    naturals.iter().sum::<f32>(),
-                    "{order:?} k={k}"
-                );
+            for fresh_bk in [None, Some(16), Some(SPLIT_K_TILE_BK)] {
+                for order in [
+                    Order::CoopmatRdna3 { splits, fresh_bk },
+                    Order::CoopmatRdna4 { splits, fresh_bk },
+                ] {
+                    assert_eq!(
+                        dot_in_order(order, &naturals, &ones),
+                        naturals.iter().sum::<f32>(),
+                        "{order:?} k={k}"
+                    );
+                }
             }
             let fma_order = Order::SequentialFma { splits };
             assert_eq!(
@@ -2613,28 +2796,166 @@ fn the_rdna4_coopmat_accumulate_follows_its_rule_on_hand_worked_steps() {
     assert_eq!(coopmat_exponent(f16::from_bits(1)), -14);
 }
 
-/// [`SPLIT_K_TILE_BK`] is the `BK` the split-K stem is compiled with: its source preprocessed with
-/// the arguments `build.rs` builds it with, so the defines that pick the tile are the build's.
-#[test]
-fn the_split_k_tile_bk_is_the_built_kernels() {
-    const STEM: &str = "native_gemm_warp_f16_sk";
+/// The `BK` declarations of the built stem `stem`: its source preprocessed with the arguments
+/// `build.rs` builds it with, so the defines that pick the tile are the build's.
+fn built_bk_decls(stem: &str) -> Vec<String> {
     let args = crate::precision_table::BUILT_ARGS
         .iter()
-        .find(|(s, _)| *s == STEM)
-        .unwrap_or_else(|| panic!("no built stem {STEM}"))
+        .find(|(s, _)| *s == stem)
+        .unwrap_or_else(|| panic!("no built stem {stem}"))
         .1;
     let text = crate::shader_scan::preprocess(args);
     let code = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let decls: Vec<&str> = code
-        .match_indices("const uint BK =")
+    code.match_indices("const uint BK =")
         .map(|(at, decl)| {
             let value = &code[at + decl.len()..];
-            value[..value.find(';').expect("a declaration ends")].trim()
+            value[..value.find(';').expect("a declaration ends")]
+                .trim()
+                .to_string()
         })
-        .collect();
+        .collect()
+}
+
+/// [`SPLIT_K_TILE_BK`] is the `BK` the split-K stem is compiled with.
+#[test]
+fn the_split_k_tile_bk_is_the_built_kernels() {
+    const STEM: &str = "native_gemm_warp_f16_sk";
     assert_eq!(
-        decls,
+        built_bk_decls(STEM),
         [format!("{SPLIT_K_TILE_BK}u")],
-        "`{STEM}` declares BK as {decls:?}"
+        "`{STEM}` declares another BK"
     );
+}
+
+/// Each [`FRESH_ACC_BK`] entry is the `BK` its `_fa` twin is compiled with (and the plain tile's
+/// own): the run length the fresh-accumulator model cuts K by is the built kernel's tile.
+#[test]
+fn the_fresh_accumulator_runs_are_the_built_kernels_bk() {
+    for &(stem, bk) in FRESH_ACC_BK {
+        for built in [stem.to_string(), format!("{stem}{FRESH_ACC_SUFFIX}")] {
+            assert_eq!(
+                built_bk_decls(&built),
+                [format!("{bk}u")],
+                "`{built}` declares another BK than the model's {bk}"
+            );
+        }
+    }
+}
+
+/// RDNA4's fresh-accumulator run on hand-worked steps (K = 32, runs of 16): step 0 leaves the
+/// accumulator at 1 (one product, `Ep = 2`, so `Q = 2^-24` and 1 is exact), and step 1's group
+/// holds `-1.125Q'` and `-0.75Q'` in two pairs, `Q' = 2^-26` (operand exponents sum to -26 and
+/// -27). One run over both steps aligns to the accumulator's exponent, so `Q = Q'` and the pair
+/// sums floor to `-2Q'` and `-Q'`: 1 - 3Q' = 1 - 0.75 ulp, which rounds to 1 - 2^-24. A fresh
+/// run takes step 1 from zero, where `Ep` is -24, `Q = 2^-50` keeps both products and their sum
+/// `-1.875Q'` is exact; added to 1 in f32 it is under half an ulp below 1, so the total is 1. A
+/// plain f32 sum also lands on 1; the run over the whole K is the plain unit's.
+#[test]
+fn the_fresh_accumulator_run_follows_its_rule_on_hand_worked_steps() {
+    let (mut x, mut w) = ([0.0f32; 32], [0.0f32; 32]);
+    (x[0], w[0]) = (1.0, 1.0);
+    (x[16], w[16]) = (-1.125 * 2f32.powi(-13), 2f32.powi(-13));
+    (x[18], w[18]) = (-1.5 * 2f32.powi(-14), 2f32.powi(-13));
+    let u = 2f32.powi(-24);
+    assert_eq!(coopmat_rdna4_dot(&x, &w, 1), 1.0 - u);
+    let fresh = |bk| coopmat_fresh_acc_dot(coopmat_rdna4_dot, &x, &w, 1, bk);
+    assert_eq!(fresh(16), 1.0);
+    assert_eq!(
+        fresh(32),
+        1.0 - u,
+        "one run over the whole K is the unit's plain dot"
+    );
+    assert_eq!(dot_in_order(Order::Sequential, &x, &w), 1.0);
+    let order = |fresh_bk| Order::CoopmatRdna4 {
+        splits: 1,
+        fresh_bk,
+    };
+    assert_eq!(dot_in_order(order(Some(16)), &x, &w), 1.0);
+    assert_eq!(dot_in_order(order(None), &x, &w), 1.0 - u);
+}
+
+/// A fresh-accumulator dot product is each run's plain dot from zero, the runs added in f32 first
+/// to last within a split-K range and the ranges' sums added in order, on both units: checked
+/// against that sum written out over slices, on inputs whose runs differ.
+#[test]
+fn the_fresh_accumulator_dot_sums_its_runs_in_order() {
+    let k = 4 * SPLIT_K_TILE_BK;
+    let mut rng = Lcg(0xfa);
+    let x: Vec<f32> = (0..k).map(|_| rng.value(false, 3.0)).collect();
+    let w: Vec<f32> = (0..k).map(|_| rng.value(false, 3.0)).collect();
+    for (unit, dot) in [
+        (
+            "RDNA3",
+            coopmat_rdna3_dot as fn(&[f32], &[f32], usize) -> f32,
+        ),
+        ("RDNA4", coopmat_rdna4_dot),
+    ] {
+        for (splits, bk) in [(1, 16), (1, 32), (2, 32), (4, 64)] {
+            let range = k / splits;
+            let by_hand = (0..splits).fold(0.0f32, |total, s| {
+                let runs = (s * range..(s + 1) * range)
+                    .step_by(bk)
+                    .fold(0.0f32, |acc, at| {
+                        acc + dot(&x[at..at + bk], &w[at..at + bk], 1)
+                    });
+                total + runs
+            });
+            assert_eq!(
+                coopmat_fresh_acc_dot(dot, &x, &w, splits, bk).to_bits(),
+                by_hand.to_bits(),
+                "{unit} splits={splits} bk={bk}"
+            );
+        }
+        // Runs of 16 differ from the unit's plain dot on these inputs, so the cut is not a no-op.
+        assert_ne!(
+            coopmat_fresh_acc_dot(dot, &x, &w, 1, 16).to_bits(),
+            dot(&x, &w, 1).to_bits(),
+            "{unit}"
+        );
+    }
+}
+
+/// A fresh-accumulator twin of a coopmat GEMM takes the order of its plain tile in runs of the
+/// tile's BK, on each modelled unit, and a unit with no model stays sequential; a twin of a kernel
+/// with no run length is refused.
+#[test]
+fn a_fresh_accumulator_twin_takes_its_plain_tiles_order_in_runs_of_its_bk() {
+    for &(stem, bk) in FRESH_ACC_BK {
+        let twin = format!("{stem}{FRESH_ACC_SUFFIX}");
+        for device_splits in [1, 8] {
+            // Only the split-K tile reads the device's split count.
+            let splits = if stem.ends_with("_sk") {
+                device_splits
+            } else {
+                1
+            };
+            assert_eq!(
+                order_of(&twin, CoopmatUnit::Rdna3, device_splits),
+                Order::CoopmatRdna3 {
+                    splits,
+                    fresh_bk: Some(bk)
+                }
+            );
+            assert_eq!(
+                order_of(&twin, CoopmatUnit::Rdna4, device_splits),
+                Order::CoopmatRdna4 {
+                    splits,
+                    fresh_bk: Some(bk)
+                }
+            );
+            assert_eq!(
+                order_of(stem, CoopmatUnit::Rdna4, device_splits),
+                Order::CoopmatRdna4 {
+                    splits,
+                    fresh_bk: None
+                },
+                "{stem}"
+            );
+        }
+        assert_eq!(
+            order_of(&twin, CoopmatUnit::Unmodelled, 1),
+            Order::Sequential
+        );
+    }
+    assert!(std::panic::catch_unwind(|| order_of("linear_f16_fa", CoopmatUnit::Rdna4, 1)).is_err());
 }

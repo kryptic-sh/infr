@@ -595,4 +595,6 @@ pub fn validate_table(table: &[KnownDefect], backlog_md: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
+mod amd_windows_tests;
+#[cfg(test)]
 mod tests;

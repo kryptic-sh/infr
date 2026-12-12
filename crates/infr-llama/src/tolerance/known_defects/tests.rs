@@ -892,17 +892,7 @@ fn the_office_machine_cells_are_all_accounted_for() {
                 )
             })
             .collect();
-        let report = evaluate_default_run(model, config, env, &verdicts, &[]);
-        assert!(
-            report.unexpected_failures.is_empty(),
-            "{config} on {env:?}: an observed cell matched no entry: {:?}",
-            report.unexpected_failures
-        );
-        assert!(
-            report.stale_defects.is_empty(),
-            "{config} on {env:?}: an applicable entry never matched: {:?}",
-            report.stale_defects
-        );
+        accounted_verdicts(model, config, env, &verdicts);
     }
 
     for config in ["gpu", "gpu-ub32"] {
@@ -1087,7 +1077,29 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
     assert_eq!(checked, 18, "every office-infr entry must be checked");
 }
 
-fn numeric(phase: &'static str, metric: &'static str, measured: f64) -> ShadowFailure {
+/// Replays `verdicts` of one `(model, config)` run through the real table and asserts every
+/// observed cell matched an entry and no applicable entry went stale; returns the report.
+pub(super) fn accounted_verdicts(
+    model: &str,
+    config: &str,
+    env: &RunEnv,
+    verdicts: &[(usize, ShadowVerdict)],
+) -> KnownDefectReport {
+    let report = evaluate_default_run(model, config, env, verdicts, &[]);
+    assert!(
+        report.unexpected_failures.is_empty(),
+        "{model} {config} on {env:?}: an observed cell matched no entry: {:?}",
+        report.unexpected_failures
+    );
+    assert!(
+        report.stale_defects.is_empty(),
+        "{model} {config} on {env:?}: an applicable entry never matched: {:?}",
+        report.stale_defects
+    );
+    report
+}
+
+pub(super) fn numeric(phase: &'static str, metric: &'static str, measured: f64) -> ShadowFailure {
     ShadowFailure::Numeric {
         phase,
         metric,
@@ -1096,7 +1108,7 @@ fn numeric(phase: &'static str, metric: &'static str, measured: f64) -> ShadowFa
     }
 }
 
-fn mixed_failure(phase: &'static str, linear_math: &[Math]) -> ShadowFailure {
+pub(super) fn mixed_failure(phase: &'static str, linear_math: &[Math]) -> ShadowFailure {
     ShadowFailure::MixedPhase {
         phase,
         linear_math: linear_math.to_vec(),
@@ -1104,10 +1116,11 @@ fn mixed_failure(phase: &'static str, linear_math: &[Math]) -> ShadowFailure {
     }
 }
 
-const F32_INT8: &[Math] = &[Math::F32, Math::Int8(Int8Act::Block32)];
-const F32_F16: &[Math] = &[Math::F32, Math::F16Operand];
-const F16_INT8: &[Math] = &[Math::F16Operand, Math::Int8(Int8Act::Block32)];
-const F32_F16_INT8: &[Math] = &[Math::F32, Math::F16Operand, Math::Int8(Int8Act::Block32)];
+pub(super) const F32_INT8: &[Math] = &[Math::F32, Math::Int8(Int8Act::Block32)];
+pub(super) const F32_F16: &[Math] = &[Math::F32, Math::F16Operand];
+pub(super) const F16_INT8: &[Math] = &[Math::F16Operand, Math::Int8(Int8Act::Block32)];
+pub(super) const F32_F16_INT8: &[Math] =
+    &[Math::F32, Math::F16Operand, Math::Int8(Int8Act::Block32)];
 
 /// The environment a live run of gate configuration `config` reports on a device with
 /// `device`'s capabilities: the configuration's own edit applied to a default engine
@@ -1119,7 +1132,7 @@ const F32_F16_INT8: &[Math] = &[Math::F32, Math::F16Operand, Math::Int8(Int8Act:
 /// with the resolver's own boolean parser. The `gemm.cm8` tuning pin, which picks the coopmat
 /// tile shape, is not mirrored: no gate configuration sets it. A device that is natively
 /// wave64 is already in `device`'s flags.
-fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
+pub(super) fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
     let mut engine = EngineConfig::default();
     (gpu_config(config).expect("a GPU_CONFIGS name").edit)(&mut engine);
     let vulkan = &engine.kernels.vulkan;
@@ -1141,8 +1154,10 @@ fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
     }
 }
 
-/// The refusal every `qwen35-0.8b` run printed on the RX 9060 XT.
-const NO_LINEAR: &str = "the table refuses the run: cpu backend: the emulated GPU run filed no \
+/// The refusal every `qwen35-0.8b` run printed on the RX 9060 XT (RADV and AMD Windows) and the
+/// Ryzen 5 7600 iGPU.
+pub(super) const NO_LINEAR: &str =
+    "the table refuses the run: cpu backend: the emulated GPU run filed no \
      Linear at Prefill op 2 of graph fe8b76e00a54f0fa: the CPU built another graph than the \
      GPU ran";
 
@@ -1449,6 +1464,10 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
         else {
             continue;
         };
+        // The AMD Windows RDNA4 entries (`amd_windows_tests`) have their own scope test.
+        if driver == Some("AMD_PROPRIETARY") {
+            continue;
+        }
         checked += 1;
         assert_eq!(
             coopmat,

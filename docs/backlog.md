@@ -1114,18 +1114,168 @@ New on these devices, ranked (accuracy first):
   not reproduce on the XTX. The Raphael iGPU has none.
 
 **Still scoped to RDNA4 RADV:** the S8 entries for ERNIE, LFM3-Q4 and Qwen3.5
-(`KNOWN_DEFECTS` in `crates/infr-llama/src/tolerance/known_defects.rs`).
+(`KNOWN_DEFECTS` in `crates/infr-llama/src/tolerance/known_defects/defects.rs`).
 Widening them to the XTX and the iGPU (the mixed-phase and `NotEmulated`
 families above) is a follow-up, not done. When it is done, rewrite those
 entries' `note` strings: they say the model has never been run on another device
 and wait on a cross-check on Linux RADV (XTX, Raphael iGPU), which the
 2026-12-13 runs answered.
 
+#### windows-9060xt-infr: RX 9060 XT and Ryzen 5 7600 iGPU, AMD Windows (2026-12-12)
+
+Run:
+`INFR_DEV=VulkanN INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 --no-capture --no-fail-fast -E 'test(gpu_seam_tolerance)'`,
+release at `c3367895`, AMD Windows driver `26.11.2`, logs at
+`%LOCALAPPDATA%/infr-logs/s7-shadow-v{0,1}-c3367895.log`. The counts are the
+logs' per-prompt `shadow:` lines, counted with `grep`. RX 9060 XT (`Vulkan0`,
+RDNA4, driverVersion `2.0.416`): 26/26 tests passed, **80 PASS / 54 FAIL / 22
+NOT_EMULATED**, 2227.013 s. Ryzen 5 7600 iGPU (`Vulkan1`, Raphael, RDNA2,
+driverVersion `2.0.353`): 26/26 passed, **112 PASS / 26 FAIL / 18
+NOT_EMULATED**, 3570.422 s. Both logged 0 `STALE:` lines; `Vulkan0` logged 79
+`UNEXPECTED:` lines and `Vulkan1` 51, before the entries below. The entries
+scoped to `MESA_RADV` and to the office devices did not apply here. The 12
+`known,` lines on `Vulkan0` came from older entries scoped to coopmat devices:
+`bonsai-1.7b-q1_0-gpu-prefill-mixed`, `bonsai-1.7b-q1_0-gpu-ub32-prefill-mixed`
+and `bonsai-1.7b-q1_0-gpu-float-static-prefill-mixed` (3 prompts each), and
+`qwen3-0.6b-gpu-float-ub32-tail-conflict`,
+`qwen3-1.7b-gpu-float-ub32-tail-conflict` and
+`synthetic-f16-gpu-ub32-tail-conflict` (prompt 1 each); `Vulkan1` logged none.
+
+The `RunEnv` strings these devices report, read from the code (the logs do not
+print them): `arch` is `AmdRdna4` on the 9060 XT (`device_architecture` in
+`crates/infr-vulkan/src/caps.rs` checks `VK_EXT_shader_float8` first) and
+`AmdRdna2` on Raphael (no float8, no mixed-signedness dot), `driver` is
+`AMD_PROPRIETARY` (`tuning::driver_name`, the `DriverId` enumerant). Live f16
+coopmat: yes on `Vulkan0` (`coopmat_trust` believes the proprietary driver on
+RDNA3 and newer, and the `F16-operand` prefill kernels run in its logs); no on
+`Vulkan1` (the same function refuses coopmat on RDNA2 under this driver, and its
+logs hold no `F16-operand` kernel). The float configs turn `i8_dot` off, and the
+`nocoopmat` ones the coopmat tier, so the entries' scopes follow the
+configuration.
+
+New on these devices, ranked:
+
+1. **`gemma3-1b` clean F32 prefill, prompt 2, over its bound on both (P5-shaped:
+   the former `B-XE1-UB32-FLOAT-PREFILL`, fixed on the Xe1 by the S9 order
+   floor, `66199bc8`, which landed after this sweep).** `Vulkan1`: `gpu-float`,
+   `gpu-float-static`, `gpu-float-nocoopmat` and `gpu-float-nocoopmat-static`
+   all give kl_max `1.1768e-4` at pos 115 over the `6.3913e-5` shadow bound
+   (1.84x; offset `2.5565e-5`); the `ub32` pair passes, the opposite of the Xe1,
+   where only `ub32` misses. `Vulkan0`: only the three `nocoopmat` configs miss
+   (`7.3260e-5` on `gpu-float-nocoopmat` and `-static`, 1.15x; `1.3496e-4` on
+   `gpu-float-nocoopmat-ub32`, 2.11x), while the coopmat float configs pass
+   prefill. After the S9 floor only the `ub32` one still fails there. So the F32
+   GEMM path under this driver is what under-emulates, on RDNA2 and RDNA4 alike.
+   Position 115 is the Xe1's too.
+2. **`ernie-0.3b-q4` `Int8` decode kl_max `3.1501e-2` at pos 36 over `1.6860e-2`
+   (1.87x), `Vulkan0` prompt 0, `gpu` and `gpu-ub32`.** `Vulkan1` passes the
+   same cells numerically (only the mixed failure).
+3. **`lfm3` first-token kl_mean on `Vulkan0`'s coopmat float runs.** `lfm3-q4`
+   `gpu-float`, `gpu-float-ub32`, `gpu-float-static` prompt 0: `3.3415e-5` over
+   `2.0000e-5` (1.67x); `lfm3-f16` `gpu`, `gpu-ub32`, `gpu-float-static`:
+   `2.6760e-5` over `2.3032e-5` (1.16x). Every one of those runs also mixes F32
+   and `F16-operand` in prefill (item 5). The `lfm3-f16` cells ran the float
+   coopmat GEMMs (`gemm_proj`, `native_gemm_warp_f16_sk`), the path
+   `B-LFM3-F16-COOPMAT-PREFILL-FIRST` and `B-RDNA4-COOPMAT-ACCUM` trace to
+   RDNA4's one-signed WMMA accumulate under RADV; whether the Windows driver's
+   RDNA4 shows the same bias is not measured. Those six entries
+   (`lfm3-f16-*-rdna4-win`, the first-token `kl_mean` and the prefill mixing)
+   are scoped `float_coopmat = Some(true)`, no AMD Windows row sets
+   `gemm.float_coopmat` (its default is on), and a row that turns it off then
+   stops them applying instead of leaving them stale. The `lfm3-q4` cells ran
+   K-quant coopmat GEMMs, which the setting does not touch, so their entries do
+   not carry it.
+4. **`gemma3-1b` `Int8` on `Vulkan1`:** prompt 2 prefill top-1 miss at pos 156,
+   widest `1.682` nats over the 1.50-nat margin, `gpu` and `gpu-ub32` (the cell
+   `gemma3-1b-gpu-int8-prefill-top1-rdna2` records under RADV on the same
+   silicon, with the same position and figure); prompt 0 first-token kl_max
+   `1.2392e-2` at pos 1 over `1.2146e-2` (1.02x), both configs. Two smaller
+   misses: `gemma3-1b` `gpu-float-ub32` prompt 2 decode kl_max `2.4197e-4` at
+   pos 179 over `2.1558e-4` (1.12x, `F16-operand`, `Vulkan0`), and `qwen3-1.7b`
+   `gpu-ub32` prompt 2 decode kl_max `1.6712e-2` at pos 203 over `1.6536e-2`
+   (1.01x, `Vulkan1`).
+5. **Mixing, new signatures.** `ernie-0.3b-q4`, `lfm3-q4` and `qwen3-0.6b`
+   `Int8` decode mix F32 `native_q4k_rm2_reg`/`native_q6k` with Int8/b32
+   `native_mmv_mrow_*` on both devices, as `gemma3-1b` does (`gemma3-1b`'s also
+   takes `native_q5_0`/`native_q8_0`); `lfm3` prefill mixes F32 `native_q4k`
+   with `F16-operand` `native_gemm_warp_*` on `Vulkan0` (plus Int8/b32
+   `native_mmv_mrow_*_m16` on prompt 0 of the quantized configs; `lfm3-f16`
+   mixes `linear_f16` with `gemm_proj`), and with Int8/b32 `native_gemm_mmq_*`
+   and `native_gemm_dp4a_*` on `Vulkan1` (`gpu` prompts 1 and 2, `gpu-ub32`
+   prompt 2). `gemma3-1b` and `qwen3-1.7b` prefill prompt 0 mix `F16-operand`
+   with Int8/b32 on `Vulkan0`, as under RADV coopmat.
+6. **`ub32` tail-chunk conflicts** (`B-EMULATION-S3B-GAPS`): `Vulkan0` prompt 1,
+   `ernie-0.3b-q4` 109 ops, `lfm3-q4` 119, `qwen3-0.6b` 169, `qwen3-1.7b` 169;
+   `Vulkan1`, `ernie-0.3b-q4` 1, `lfm3-q4` 12, `qwen3-0.6b` 56.
+
+Entries landed: 71 `known_defects` entries scoped `Targeted` to
+`AMD_PROPRIETARY` and the arch, `AmdRdna4` (43) and `AmdRdna2` (28), each with
+`coopmat`, `i8_dot` and `float_coopmat` as the configuration ran: mixing under
+`B-PRECISION-MIXED` (22 and 10), numeric under this entry (10 and 9; the two
+`Vulkan0` `gemma3-1b` `gpu-float-nocoopmat` and `-static` prefill ones were
+removed after the live re-run, the S9 floor (`66199bc8`) clearing those cells),
+conflicts under `B-EMULATION-S3B-GAPS` (6 and 4) and the `qwen35-0.8b` graph
+mismatches (5 and 5). Mixed entries match the exact math signature the log
+shows; `kl` ceilings sit 6.2% to 6.7% over the measured figure (three
+significant digits), which each note records; the two top-1 entries
+(`gemma3-1b-gpu-prefill-top1-rdna2-win` and its `ub32` twin) follow the existing
+1.8 ceiling (+7.0% over the 1.682-nat widest miss).
+`the_amd_windows_cells_are_all_accounted_for` replays the cells of the two logs
+that the older entries did not cover (the 77 and 51 `UNEXPECTED:` cells that
+remain after the two floor-cleared `Vulkan0` cells were dropped; not the 12
+`known,` cells above, which the coopmat-scoped entries already matched) through
+the table, with each run's environment derived from its configuration by the
+shared `run_env_for`: no unexpected cell, no stale entry, every AMD Windows
+entry exercised. `the_amd_windows_entries_stay_scoped_to_their_devices` holds
+each entry off the other AMD Windows device, the other `i8_dot` class, a run
+with `gemm.float_coopmat` off, RADV (RDNA2, 3, 4), AMDVLK, RDNA3 under Windows,
+Xe1, the MX550 and a generic env. The scopes are the `AmdRdna4` and `AmdRdna2`
+buckets under this driver, so they hold every RDNA4 and RDNA2 part under it
+(other RDNA4 cards, discrete RX 6000, other Raphael iGPUs), not only these two;
+three entries sit within about 2% of their shadow bound and could go stale on
+another part: `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win` (1.01x),
+`gemma3-1b-gpu-first-kl-max-rdna2-win` and its `gpu-ub32` twin (1.02x).
+
+**Live re-run:** the AMD Windows entries ran live on a tree carrying the port's
+entries, including the two since-removed STALE ones, on top of the S9 order
+floor (`66199bc8`): `Vulkan0` (RX 9060 XT)
+`Summary [8133.857s] 26 tests run: 25 passed (6 slow), 1 failed, 34 skipped`, 89
+`shadow: known`, 0 `UNEXPECTED:`, 2 `STALE:`
+(`gemma3-1b-gpu-float-nocoopmat-prefill-kl-max-rdna4-win` and
+`gemma3-1b-gpu-float-nocoopmat-static-prefill-kl-max-rdna4-win`, cleared by the
+S9 floor and removed; the one failure was `gpu_seam_tolerance_gemma3` panicking
+on them); `Vulkan1` (Ryzen 5 7600 iGPU)
+`Summary [8226.111s] 26 tests run: 26 passed (7 slow), 34 skipped`, 51 `known`,
+0 `UNEXPECTED:`, 0 `STALE:` (logs `s8-floor-verify-v{0,1}.log`). `Vulkan0`'s
+`gemma3` confirmation on the tree with the two entries removed
+(`cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only -E 'test(=gpu_seam_tolerance_gemma3)'`,
+`INFR_TOL_REFCACHE=on`):
+`Summary [1805.586s] 1 test run: 1 passed (1 slow), 59 skipped`, 10
+`shadow: known`, 0 `UNEXPECTED:`, 0 `STALE:`.
+
+**`qwen35-0.8b` is matched too**, with 13 more entries: per configuration the
+"the CPU built another graph than the GPU ran" refusal (5 per device), plus the
+`ub32` prompt 1 conflicts (127 ops on `Vulkan0` `gpu-ub32` and `gpu-float-ub32`,
+12 on `Vulkan1` `gpu-ub32`). The office machine left its qwen35 cells unmatched,
+but the RX 9060 XT RADV entries (`qwen35-0.8b-*-graph-mismatch-rdna4`) set the
+precedent that the table takes them, one per configuration and device. Each
+still describes a graph-shape parity gap no device causes
+(`B-MX550-BONSAI2-UB32-DECODE`).
+
+**EXL3 (`exl3-qwen3-0.6b-3.0bpw`) was skipped by the sweep**
+(`gpu_seam_tolerance_exl3_qwen3` ran 0.011 s there on `Vulkan0`, 0.019 s on
+`Vulkan1`) and run alone at `0b914563` on both devices
+(`s7-exl3-v{0,1}-0b914563.log`): 1/1 passed (`Vulkan0` 200.054 s, `Vulkan1`
+229.661 s), 9 NOT_EMULATED cells each, all 9 logged `known,` on both devices
+against the existing `exl3-qwen3-*` entries (graph mismatch on `gpu`, `gpu-ub32`
+and `gpu-float-static`; on `Vulkan0` `gpu-ub32` prompt 1 is the `tail-conflict`
+entry), 0 `UNEXPECTED:` and 0 `STALE:`. EXL3 needs no new entry.
+
 **Still owed for S7:**
 
-- Shadow runs on Windows AMD (RX 7900 XTX & Raphael) and the RX 9060 XT on
-  Windows. The RX 9060 XT Linux run and ERNIE, LFM3 and Qwen3.5 on the RX 7900
-  XTX and Raphael iGPU on Linux are done.
+- Shadow runs on the RX 7900 XTX under Windows. The RX 9060 XT Linux run, ERNIE,
+  LFM3 and Qwen3.5 on the RX 7900 XTX and Raphael iGPU on Linux, and the AMD
+  Windows RX 9060 XT and Raphael runs (windows-9060xt-infr, above) are done.
 - Widening the RDNA4 S8 entries for ERNIE, LFM3-Q4 and Qwen3.5 to the XTX and
   the Raphael iGPU, with their `note` strings rewritten (above).
 - Diagnosing the ERNIE-Q4 decode `Int8` kl_max overrun on the XTX (above).

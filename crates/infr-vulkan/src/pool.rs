@@ -475,6 +475,9 @@ pub(crate) enum MemKind {
     /// The same, not charged to `device_used`: the unified-memory spill or a `kv.overflow` host KV
     /// buffer.
     MappedSpill,
+    /// The same, not charged to `device_used`: a host-memory upload staging slot the backend
+    /// placed itself (`memory.staging_ring` = `system` on a discrete device).
+    MappedStaging,
 }
 
 /// Bytes in one memory type, of one kind: a single live allocation in [`Pool`]'s record of them,

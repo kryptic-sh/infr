@@ -1716,6 +1716,15 @@ pub(crate) fn generate_dense_backend_bound(
         .collect();
         let kv_sizes = &guarded[..c.n_layer];
         let room = be.device_alloc_room();
+        // The heap readings behind `room`, taken beside it, for the test that compares the fit
+        // with what the load took.
+        #[cfg(test)]
+        let heaps_after_weights = fresh
+            .as_ref()
+            .map(|f| &f.0)
+            .or(prebound.map(|p| &p.weights.wbufs))
+            .and_then(|w| w.first())
+            .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
         let spill = be.kv_spill_armed();
         crate::seam::refuse_unallocatable_kv(
             ec,
@@ -1923,6 +1932,8 @@ pub(crate) fn generate_dense_backend_bound(
             room_after_weights: room,
             #[cfg(test)]
             staging_ring,
+            #[cfg(test)]
+            heaps_after_weights,
             kv_ring,
             ubatch,
             cached: Vec::new(),
@@ -1959,6 +1970,8 @@ pub(crate) fn generate_dense_backend_bound(
             room_after_weights: _,
         #[cfg(test)]
             staging_ring: _,
+        #[cfg(test)]
+            heaps_after_weights: _,
         cached,
         written_end,
         denoise_cache,

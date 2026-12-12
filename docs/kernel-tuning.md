@@ -200,23 +200,85 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   subtraction reads the one value the snapshot carries
   (`VramInfo::guard_headroom`), so the guard and the placement cannot disagree.
   Default: 256 on every device. The NVIDIA MX550 keeps the generic value: a
-  smaller headroom was not measured on it, and its fit already holds back the
-  upload ring's doubled heap charge (see `memory.post_kv_reserve_mib` below), so
-  the room the guard hands out is thin before any placement runs.
+  smaller headroom was not measured on it.
 - `memory.post_kv_reserve_mib` (0 to 4096) is the device memory, in MiB, a live
   session commits after its KV cache: the compute pipelines, descriptor pools
   and command buffers the driver builds while recording the first forwards. It
   is held back from the post-load context re-clamp and every placement budget
   that follows the cache, read from the snapshot's `VramInfo::post_kv_reserve`.
   Default: 256, the 181 MiB measured on the RX 7900 XTX during a deep
-  gemma-4-31B prefill rounded up. No device row ships a smaller value: on the
-  NVIDIA MX550, whose driver's own later memory measured 8.1 to 8.5 MiB, the 128
-  MiB upload staging ring takes 232,783,872 bytes (222 MiB) off that heap's free
-  figure while the weights load (the driver lowers its staging heap's reported
-  budget by what is allocated there), so the room a minimum-context session
-  needs to load is above the room at which its cache would spill — a 32 MiB
-  reserve serves the minimum whole or not at all (see `B-MX550-VRAM-RESERVES` in
-  `docs/backlog.md`).
+  gemma-4-31B prefill rounded up. The NVIDIA MX550 (driver 620.85.02) is the one
+  device with a smaller value, 32, from the row `nvidia-mx550-post-kv-reserve`:
+  its driver's own memory after the KV cache measured 8.1 to 8.5 MiB, and the
+  whole `vram_limit_tests` set, run serially on Vulkan1 with 32, ran 20 tests
+  and passed all 20 (17 of 19 before the upload ring left that device's small
+  BAR heap, which `memory.staging_ring`, below, did). Owed on that device:
+  filling its 2 GiB to the new limit with no device loss on every model tested
+  there, the `load@4k` re-measure, and a paged-MoE measurement
+  (`B-MX550-VRAM-RESERVES` in `docs/backlog.md`).
+- `memory.weight_overhead_bp` (0 to 10000) is the share, in parts per ten
+  thousand, that every pre-load fit and placement adds to the bytes the weight
+  arena commits (`weight_arena_floor`) for first-fit tails past the floor and
+  the driver's own memory during the load: the dense and paged fits, the
+  streaming and paged arena grants, and the spill budgets all read the one value
+  the snapshot carries (`VramInfo::weight_overhead_bp`), so they cannot
+  disagree. Parts per ten thousand express a share below one percent exactly
+  (the RX 7900 XTX's measured 0.8% is 80; a driver whose overhead is a few
+  hundredths of a percent is a few). The arena commits at least its floor, so 0
+  prices exactly the floor and under-prices any load that commits past it.
+  Default: 200 (2%) on every device but the MX550 (31, below). Reading the room
+  hides part of a load: on the MX550 the device-local heap's usage rose
+  396,361,728 bytes over the load of Qwen3-0.6B, the floor (396,061,696) plus
+  300,032 of the driver's own, while its `heapBudget` rose 983,040, so the room
+  fell by 395,378,688, less than the floor. `weight_commit_over_floor_by_model`
+  (`crates/infr-llama/src/seam/model/vram_limit_tests.rs`, ignored) prints that
+  commitment over the floor per cached model, in parts per ten thousand of the
+  floor, to size a device's row from the models it runs.
+
+  Measured on the NVIDIA MX550 (Vulkan1, driver 620.85.02), three runs,
+  byte-identical, with `weight_commit_over_floor_by_model`: the device-local
+  heap's usage between the session open and the cold init's room reading, less
+  the arena floor (`weight_arena_floor`), and as parts per ten thousand of the
+  floor:
+
+  | model                        | over the floor (bytes) | bp    |
+  | ---------------------------- | ---------------------- | ----- |
+  | Qwen3-0.6B `Q4_K_M`          | +300,032               | 7.58  |
+  | Qwen3-1.7B `Q4_K_M`          | +600,064               | 5.32  |
+  | Qwen3.5-0.8B `Q4_K_M`        | +1,126,400             | 20.70 |
+  | Ternary-Bonsai-1.7B Q2_0_g64 | +718,848               | 14.67 |
+  | Ternary-Bonsai-4B Q2_0_g64   | +1,947,136             | 16.46 |
+  | Ternary-Bonsai-2-2B Q2_0     | +1,671,168             | 30.63 |
+
+  `heapBudget` of that heap rose 983,040 bytes during every load. Ternary-Bonsai
+  8B did not fit and Qwen3-30B-A3B is not cached, so no MoE and no model past 2
+  GiB was measured. The row `nvidia-mx550-weight-overhead` sets 31, the largest
+  value rounded up; every other device keeps the default 200.
+
+- `memory.staging_ring` chooses the memory the weight-load upload staging ring
+  (four 32 MiB slots) lives in: `auto`, `bar` or `system`. `bar` is the
+  device-local host-visible heap (the BAR); a ring that does not fit it lands in
+  system memory regardless. `system` is host-visible system memory outside
+  device-local memory, which no counted heap holds on a discrete device (on
+  unified memory the guard counts every heap, so a pinned `system` ring is
+  priced and admitted like the BAR ring), so the context fit prices the ring at
+  0 and a load fails, naming the setting, on a device with no such memory type.
+  `auto` (the default) takes `system` only where the driver itself reports a
+  small separate BAR heap's budget (the raw `heapBudget`, no ceiling applied)
+  below the heap's size and the guard prices the ring at twice its bytes (the
+  NVIDIA MX550, 246 MiB BAR, driver 620.85.02), and `bar` everywhere else, so
+  the Windows `memory.wddm_budget_pct` cap alone never moves it and a ReBAR
+  staging type in the card's own heap never does either. That is a proxy
+  measured on the MX550 only: another device with a separate BAR heap whose
+  driver reports its budget below its size would move too, and `bar` pins it.
+  The BAR ring fills faster: filling the ring measured 5.03 GB/s in the BAR
+  against 3.74 GB/s in system memory there. A whole Qwen3-1.7B `Q4_K_M` load on
+  the MX550 took 0.780, 0.783, 0.792, 0.857, 0.787 s with the ring in the BAR
+  and 0.836, 0.834, 0.825, 0.847, 0.820 s with it in system memory (about 4%
+  longer, 6 alternated reps per arm with the first dropped). The placement is
+  resolved once per device, so the price a fit reads and the ring the load
+  allocates agree. It does not move the pager's and the dense stream's rings,
+  which have their own allocations.
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads, unless the `Readback`

@@ -600,12 +600,17 @@ pub struct VramInfo {
     /// command buffers), as this backend resolved `memory.post_kv_reserve_mib`. The seam holds it
     /// back from the post-load re-clamp and every placement budget that follows the cache.
     pub post_kv_reserve: u64,
+    /// The share of a weight or pager-arena commitment the pre-load fit adds for first-fit arena
+    /// tails and the driver's own memory, in parts per ten thousand
+    /// (`memory.weight_overhead_bp`), as this backend resolved it. Every fit and placement that
+    /// prices a weight load reads it from here.
+    pub weight_overhead_bp: u32,
 }
 
 impl Default for VramInfo {
-    /// A zero snapshot carrying the generic reserves (`memory.guard_headroom_mib` and
-    /// `memory.post_kv_reserve_mib` at their defaults), for code that has no live reading of its
-    /// own and for tests.
+    /// A zero snapshot carrying the generic reserves (`memory.guard_headroom_mib`,
+    /// `memory.post_kv_reserve_mib` and `memory.weight_overhead_bp` at their defaults), for code
+    /// that has no live reading of its own and for tests.
     fn default() -> Self {
         Self {
             total: 0,
@@ -617,6 +622,7 @@ impl Default for VramInfo {
             held: 0,
             guard_headroom: GENERIC_RESERVE,
             post_kv_reserve: GENERIC_RESERVE,
+            weight_overhead_bp: GENERIC_WEIGHT_OVERHEAD_BP,
         }
     }
 }
@@ -993,6 +999,10 @@ struct VulkanShared {
     /// Reused staging ring for weight uploads (see [`StagingRing`]). Built lazily on
     /// the first staged weight upload of a load and torn down with the weight scope.
     staging_ring: Mutex<Option<StagingRing>>,
+    /// Where the weight-load staging ring lives on this device, resolved on first use
+    /// ([`VulkanBackend::weight_ring_placement`]) so the price a fit reads and the ring the load
+    /// allocates are one answer even if the driver's budget reading moves between them.
+    ring_placement: OnceLock<RingPlacement>,
     /// The bound on every host wait for GPU work, and the poisoned state a failed wait leaves
     /// (see `gpu_wait`).
     gpu_wait: gpu_wait::GpuWait,
@@ -1225,14 +1235,28 @@ impl Drop for VulkanShared {
 
 // ── VkBuffer ──────────────────────────────────────────────────────────────────
 
+/// What a dedicated mapped allocation ([`VulkanBackend::alloc_vram_mapped`]) is for, which decides
+/// whether it counts against the device-local tally and what the memory ledger calls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MappedUse {
+    /// Counted like any other device allocation: charged to `device_used`, and admitted by the
+    /// guard where the caller asks for it.
+    Device,
+    /// The unified-memory overflow spill or a `kv.overflow` host KV buffer: off the device-local
+    /// heap, not charged.
+    Spill,
+    /// An upload staging slot the backend placed in system memory itself, not charged.
+    HostStaging,
+}
+
 /// How a `VkBuffer`'s device memory is owned.
 enum Backing {
     /// A gpu-allocator sub-allocation — freed back to the allocator on drop (transient buffers,
     /// host-visible staging/readback).
     Pooled(ManuallyDrop<Allocation>),
-    /// A DEDICATED `VkDeviceMemory` this buffer owns outright, PERSISTENTLY MAPPED — today only the
-    /// UNIFIED-MEMORY overflow spill (`spilled: true`, see `probe_uma_overflow_type`): a GpuOnly
-    /// buffer placed on the non-device-local heap once the synthetic device-local heap is full.
+    /// A DEDICATED `VkDeviceMemory` this buffer owns outright, PERSISTENTLY MAPPED
+    /// ([`MappedUse`]): the unified-memory overflow spill (`spilled: true`, see
+    /// `probe_uma_overflow_type`), a host KV buffer, or an upload staging slot in system memory.
     /// `upload` memcpys straight through the mapped pointer. Freed (unmapped + `vkFreeMemory`) on
     /// drop.
     Vram {
@@ -1388,10 +1412,12 @@ impl Drop for VkBuffer {
                     let alloc = ManuallyDrop::take(alloc);
                     self.shared.free_pooled(alloc, self.location);
                 }
-                // A dedicated VkDeviceMemory we own outright — today only the UMA overflow spill
-                // (`spilled: true`). Only a device-local mapped buffer (`spilled: false`) is charged
-                // to `device_used` at allocation (see `make_buf_ex`) — a UMA spill lives off the
-                // device-local heap and is never counted there — so balance that same charge here.
+                // A dedicated VkDeviceMemory we own outright, from `alloc_vram_mapped`
+                // (`MappedUse`): the UMA overflow spill, a host KV buffer and a system-memory
+                // upload staging slot are all `spilled: true`, off the device-local heap and never
+                // counted there. Only `MappedUse::Device` (`spilled: false`: a counted mapped
+                // buffer, such as the staging ring on unified memory) is charged to `device_used`
+                // at allocation, so balance that same charge here.
                 Backing::Vram {
                     memory, spilled, ..
                 } => {
@@ -1567,6 +1593,33 @@ pub fn staging_ring_bytes(buf: &dyn Buffer) -> Option<u64> {
         ring.as_ref()
             .map_or(0, |r| r.bufs.iter().map(|b| b.mem_size).sum()),
     )
+}
+
+/// [`VulkanBackend::heap_readings`] of the Vulkan device that owns `buf`, or `None` for a buffer of
+/// another backend or a multi-device wrapper's buffer. For `infr-llama`'s tests that show which
+/// heap a change in the room came from, at the point the cold init reads it; hidden because it is
+/// a test hook, not an API.
+#[doc(hidden)]
+pub fn heap_readings_of(buf: &dyn Buffer) -> Option<Vec<(u64, bool, u64, u64)>> {
+    let vk_buf = buf.as_any().downcast_ref::<VkBuffer>()?;
+    Some(heap_readings_from(&vk_buf.shared))
+}
+
+/// Each heap's `(size, device-local, heapBudget, heapUsage)`, `0` and `0` without the extension.
+fn heap_readings_from(s: &VulkanShared) -> Vec<(u64, bool, u64, u64)> {
+    let (mp, reading) = memory_reading(s);
+    (0..mp.memory_heap_count as usize)
+        .map(|i| {
+            let (budget, usage) = reading.get(i).copied().unwrap_or((0, 0));
+            let heap = mp.memory_heaps[i];
+            (
+                heap.size,
+                heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL),
+                budget,
+                usage,
+            )
+        })
+        .collect()
 }
 
 /// Refuse a host-accessed allocation in memory with `flags` that [`host_mappable`] rejects.
@@ -1790,6 +1843,11 @@ pub fn kv_vram_bytes(
 /// those parameters resolves to where no row or override sizes it. A device's table row can set
 /// either lower (or higher) from what it measured there.
 pub(crate) const GENERIC_RESERVE: u64 = 256 * 1024 * 1024;
+
+/// The generic default of `memory.weight_overhead_bp`, in parts per ten thousand (2%): what
+/// [`VramInfo::default`] carries and what the parameter resolves to where no row or override sizes
+/// it.
+pub const GENERIC_WEIGHT_OVERHEAD_BP: u32 = 200;
 
 /// Smallest buffer [`VulkanBackend::make_buf_ex`] gives its own dedicated `VkDeviceMemory`; a
 /// smaller one is sub-allocated from one of gpu-allocator's shared blocks. KV cache buffers are
@@ -2528,6 +2586,59 @@ struct StagingRing {
 const RING_SLOTS: usize = 4;
 const RING_SLOT_BYTES: usize = 32 * 1024 * 1024;
 
+/// Where the weight-load staging ring's slots are allocated, as `memory.staging_ring` resolves for
+/// a device ([`resolve_ring_placement`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RingPlacement {
+    /// `MemoryLocation::CpuToGpu`: the device-local host-visible heap (the BAR) where the slots
+    /// fit it, else system memory.
+    Bar,
+    /// Host-visible system memory outside device-local memory ([`system_ring_type`]), which no
+    /// counted heap holds.
+    System,
+}
+
+/// The placement `memory.staging_ring` (`setting`) gives a device. `lowers_budget` is
+/// [`staging_heap_lowers_budget_from`] and the guard's price for the ring doubles
+/// ([`VulkanBackend::staging_ring_doubled`]); `has_system_type` is whether the device has a memory
+/// type for [`RingPlacement::System`]. `Auto` takes system memory only where the driver lowers
+/// the staging heap's budget and the device has such a type, so a device without one keeps the BAR
+/// ring it loads with today; `System` is taken as asked, and the load fails naming the setting
+/// where there is no type.
+fn resolve_ring_placement(
+    setting: tuning::StagingRing,
+    lowers_budget: bool,
+    has_system_type: bool,
+) -> RingPlacement {
+    match setting {
+        tuning::StagingRing::Bar => RingPlacement::Bar,
+        tuning::StagingRing::System => RingPlacement::System,
+        tuning::StagingRing::Auto if lowers_budget && has_system_type => RingPlacement::System,
+        tuning::StagingRing::Auto => RingPlacement::Bar,
+    }
+}
+
+/// The memory type the system-placed ring's slots go in: host-visible and host-coherent, in a
+/// heap and a type that are not device-local, and not one of the AMD-only coherent or uncached
+/// types (they need `deviceCoherentMemory`, which the backend does not enable). The first type
+/// without `HOST_CACHED` is preferred, the write-combined one the CPU fills fastest; a device that
+/// offers only a cached type gets that one. `type_bits` is what a storage buffer accepts.
+fn system_ring_type(mp: &vk::PhysicalDeviceMemoryProperties, type_bits: u32) -> Option<u32> {
+    use vk::MemoryPropertyFlags as F;
+    let amd = F::DEVICE_COHERENT_AMD | F::DEVICE_UNCACHED_AMD;
+    let pick = |avoid: F| {
+        (0..mp.memory_type_count).find(|&i| {
+            let t = mp.memory_types[i as usize];
+            let heap = mp.memory_heaps[t.heap_index as usize];
+            type_bits & (1 << i) != 0
+                && host_mappable(t.property_flags)
+                && !t.property_flags.intersects(F::DEVICE_LOCAL | amd | avoid)
+                && !heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+        })
+    };
+    pick(F::HOST_CACHED).or_else(|| pick(F::empty()))
+}
+
 // ── resident-BDA weight arena ──────────────────────────────────────────────────
 //
 // Allocation-side plumbing for resident weights: they live in big BDA arena blocks addressed by
@@ -2628,6 +2739,19 @@ fn staging_vram_bytes_from(cap: u64, bytes: u64) -> u64 {
     }
 }
 
+/// Counted VRAM bytes of the weight-load ring at `placement` given a BAR / staging capacity `cap`:
+/// what its geometry takes of `cap` in the BAR; in system memory none on a discrete device, but
+/// the whole ring on a unified-memory one (`unified`), where the guard counts every heap.
+fn weight_ring_counted_bytes(placement: RingPlacement, cap: u64, unified: bool) -> u64 {
+    match placement {
+        RingPlacement::System if !unified => 0,
+        RingPlacement::System => RING_SLOTS as u64 * RING_SLOT_BYTES as u64,
+        RingPlacement::Bar => {
+            staging_ring_vram_bytes_from(cap, RING_SLOTS as u64, RING_SLOT_BYTES as u64)
+        }
+    }
+}
+
 /// Counted VRAM bytes of a multi-slot staging ring (`slots` separate `slot_bytes` `CpuToGpu`
 /// buffers, as `make_staging_ring` allocates) given a BAR / staging capacity `cap`.
 fn staging_ring_vram_bytes_from(cap: u64, slots: u64, slot_bytes: u64) -> u64 {
@@ -2663,6 +2787,40 @@ fn staging_heap_budget_below_size_from(
     reading
         .get(heap)
         .is_some_and(|&(budget, _)| heap_budget(budget, ceiling(heap)) < mp.memory_heaps[heap].size)
+}
+
+/// Whether the driver itself lowers the budget of a small staging heap, which is what the
+/// MX550's driver (620.85.02) does and what `memory.staging_ring = auto` moves the ring for:
+/// the heap the first `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` type is in is a heap of its
+/// own, smaller than the largest device-local heap (a BAR window, not the card's memory), and the
+/// driver's RAW `heapBudget` for it, with no ceiling applied, is below its size. The ceilings the
+/// guard holds its readings at (`memory.wddm_budget_pct` on Windows) are left out on purpose: under
+/// WDDM they put every device-local heap's budget below its size whatever the driver does, which
+/// says nothing about the ring. A staging type in the card's own heap (ReBAR) is never this case.
+fn staging_heap_lowers_budget_from(
+    mp: &vk::PhysicalDeviceMemoryProperties,
+    reading: &[(u64, u64)],
+) -> bool {
+    let staging = vk::MemoryPropertyFlags::HOST_VISIBLE
+        | vk::MemoryPropertyFlags::HOST_COHERENT
+        | vk::MemoryPropertyFlags::DEVICE_LOCAL;
+    let Some(ty) = (0..mp.memory_type_count as usize)
+        .find(|&i| mp.memory_types[i].property_flags.contains(staging))
+    else {
+        return false;
+    };
+    let heap = mp.memory_types[ty].heap_index as usize;
+    let largest_local = (0..mp.memory_heap_count as usize)
+        .filter(|&h| {
+            mp.memory_heaps[h]
+                .flags
+                .contains(vk::MemoryHeapFlags::DEVICE_LOCAL)
+        })
+        .map(|h| mp.memory_heaps[h].size)
+        .max()
+        .unwrap_or(0);
+    mp.memory_heaps[heap].size < largest_local
+        && staging_heap_budget_below_size_from(mp, reading, |_| None)
 }
 
 /// The device memory the upload staging a load copies through costs the room the guard reports:
@@ -2963,6 +3121,7 @@ fn vram_info_with_limit(
     VramInfo {
         guard_headroom,
         post_kv_reserve,
+        weight_overhead_bp: s.tuning.weight_overhead_bp,
         ..vram_info_from(
             &heaps,
             s.has_mem_budget,
@@ -3300,6 +3459,7 @@ fn mem_kind_order_and_name(kind: pool::MemKind) -> ((u8, u8), String) {
         K::Own(l) => ((1, loc(l)), format!("{l:?} own blocks")),
         K::Mapped => ((2, 0), "mapped by the backend".to_string()),
         K::MappedSpill => ((3, 0), "mapped spill (uncharged)".to_string()),
+        K::MappedStaging => ((4, 0), "mapped host staging (uncharged)".to_string()),
     }
 }
 
@@ -5415,6 +5575,7 @@ impl VulkanBackend {
                 kv_spill: SpillTally::default(),
                 kv_spill_reserve: AtomicU64::new(0),
                 staging_ring: Mutex::new(None),
+                ring_placement: OnceLock::new(),
                 gpu_wait,
             }),
         };
@@ -6338,6 +6499,14 @@ impl VulkanBackend {
         vram_info(&self.shared, false)
     }
 
+    /// Each heap's `(size, device-local, heapBudget, heapUsage)` as the driver reports it now,
+    /// in heap order; budget and usage are `0` without `VK_EXT_memory_budget`. For a test that
+    /// shows which heap a change in the room came from. Hidden: only a test calls it.
+    #[doc(hidden)]
+    pub fn heap_readings(&self) -> Vec<(u64, bool, u64, u64)> {
+        heap_readings_from(&self.shared)
+    }
+
     /// Bytes a new device-local allocation may still take before `check_vram_budget` REFUSES it:
     /// [`vram`](Self::vram)'s free figure minus the activation memory it reports as held
     /// ([`VramInfo::held`]) and the guard headroom the snapshot carries
@@ -6438,12 +6607,66 @@ impl VulkanBackend {
         WeightLoadCost {
             align: BDA_WEIGHT_ALIGN,
             block_min: BDA_BLOCK_MIN.min(self.shared.max_mem_alloc_size),
-            staging: self.staging_ring_price(staging_ring_vram_bytes_from(
+            staging: self.staging_ring_price(weight_ring_counted_bytes(
+                self.weight_ring_placement(),
                 self.staging_vram_cap(),
-                RING_SLOTS as u64,
-                RING_SLOT_BYTES as u64,
+                self.shared.caps.unified_memory,
             )),
         }
+    }
+
+    /// Where the weight-load staging ring is allocated on this device: `memory.staging_ring`
+    /// resolved by [`resolve_ring_placement`], once. [`weight_load_cost`](Self::weight_load_cost)
+    /// prices the ring at this placement and [`make_staging_ring`](Self::make_staging_ring)
+    /// allocates it there.
+    fn weight_ring_placement(&self) -> RingPlacement {
+        *self.shared.ring_placement.get_or_init(|| {
+            let setting = self.shared.tuning.staging_ring;
+            let auto = setting == tuning::StagingRing::Auto;
+            resolve_ring_placement(
+                setting,
+                auto && self.staging_ring_doubled() && self.staging_heap_lowers_budget(),
+                auto && self.system_ring_memory_type().is_some(),
+            )
+        })
+    }
+
+    /// [`staging_heap_lowers_budget_from`] on this device's live reading.
+    fn staging_heap_lowers_budget(&self) -> bool {
+        let (mp, reading) = memory_reading(&self.shared);
+        staging_heap_lowers_budget_from(&mp, &reading)
+    }
+
+    /// The memory type of the system-placed ring ([`system_ring_type`]) on this device, if it has
+    /// one.
+    fn system_ring_memory_type(&self) -> Option<u32> {
+        let mp = unsafe {
+            self.shared
+                .instance
+                .get_physical_device_memory_properties(self.shared.physical_device)
+        };
+        let ci = vk::BufferCreateInfo::default()
+            .size(4096)
+            .usage(BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let bits = unsafe {
+            let b = self.shared.device.create_buffer(&ci, None).ok()?;
+            let bits = self
+                .shared
+                .device
+                .get_buffer_memory_requirements(b)
+                .memory_type_bits;
+            self.shared.device.destroy_buffer(b, None);
+            bits
+        };
+        system_ring_type(&mp, bits)
+    }
+
+    /// `memory.weight_overhead_bp` as this backend resolved it, in parts per ten thousand: the
+    /// share the pre-load fit adds to a weight or pager-arena commitment (`VramInfo::
+    /// weight_overhead_bp` carries the same value). Read without a driver query.
+    pub fn weight_overhead_bp(&self) -> u32 {
+        self.shared.tuning.weight_overhead_bp
     }
 
     /// Whether the driver reports the staging heap's budget, as the guard reads it, below that
@@ -6655,13 +6878,14 @@ impl VulkanBackend {
     }
 
     /// Bind `buffer` to a fresh, PERSISTENTLY MAPPED dedicated allocation of memory type `ty`. The
-    /// UNIFIED-MEMORY overflow spill (`spilled == true` — the non-device-local heap of a UMA part),
-    /// the sole caller today. See [`Backing::Vram`]. (`spilled == false` is still threaded for the
-    /// budget-accounting split described below, in case a device-local mapped caller returns.)
+    /// Its callers are the unified-memory overflow spill, the host KV buffers (`alloc_kv_host`) and
+    /// the system-placed upload staging ring (`alloc_host_mapped`), each named by `usage`. See
+    /// [`Backing::Vram`].
     ///
-    /// The caller owns `buffer` and must destroy it if this returns `Err`. Budget-guarded and
-    /// charged to `device_used` like any other allocation UNLESS `spilled` (a UMA-overflow buffer
-    /// lives off the device-local heap and is deliberately not counted against it).
+    /// The caller owns `buffer` and must destroy it if this returns `Err`. Charged to `device_used`
+    /// like any other allocation for [`MappedUse::Device`], and not for the others (they live off
+    /// the device-local heap and are deliberately not counted against it); `budget_check` asks the
+    /// guard to admit the size first, as it does for any counted allocation.
     ///
     /// `device_address` must mirror the buffer's `SHADER_DEVICE_ADDRESS` usage: when the buffer was
     /// created with that usage (a paged-MoE `alloc_arena_bda` / resident-BDA `bda_weight_alloc`
@@ -6676,10 +6900,11 @@ impl VulkanBackend {
         size: usize,
         requirements: &vk::MemoryRequirements,
         ty: u32,
-        spilled: bool,
+        usage: MappedUse,
         device_address: bool,
         budget_check: bool,
     ) -> Result<VkBuffer> {
+        let spilled = usage != MappedUse::Device;
         // The KV-overflow path (`alloc_kv_host`) places bytes in SYSTEM RAM across PCIe, not VRAM,
         // so it opts out of the device-local budget guard entirely (`budget_check == false`). The
         // UMA spill keeps it: on a unified part every heap IS the same DDR pool and the guard
@@ -6734,10 +6959,10 @@ impl VulkanBackend {
         self.shared
             .raw_memory_allocations
             .fetch_add(1, Ordering::Relaxed);
-        let kind = if spilled {
-            pool::MemKind::MappedSpill
-        } else {
-            pool::MemKind::Mapped
+        let kind = match usage {
+            MappedUse::Device => pool::MemKind::Mapped,
+            MappedUse::Spill => pool::MemKind::MappedSpill,
+            MappedUse::HostStaging => pool::MemKind::MappedStaging,
         };
         self.shared
             .pool
@@ -6823,11 +7048,19 @@ impl VulkanBackend {
                     .to_string(),
             ));
         }
-        // spilled=true (NOT charged to device_used), device_address=true,
+        // MappedUse::Spill (NOT charged to device_used), device_address=true,
         // budget_check=false (this is system RAM). On Err, `alloc_vram_mapped` leaves the buffer
         // to us.
-        self.alloc_vram_mapped(buffer, size, &requirements, ty, true, true, false)
-            .inspect_err(|_| unsafe { self.shared.device.destroy_buffer(buffer, None) })
+        self.alloc_vram_mapped(
+            buffer,
+            size,
+            &requirements,
+            ty,
+            MappedUse::Spill,
+            true,
+            false,
+        )
+        .inspect_err(|_| unsafe { self.shared.device.destroy_buffer(buffer, None) })
     }
 
     /// Provision the `W_hat` scratch of the native EXL3 path to at least `bytes`: the one buffer
@@ -7145,7 +7378,7 @@ impl VulkanBackend {
                 size,
                 &requirements,
                 ty,
-                true,
+                MappedUse::Spill,
                 device_address,
                 // budget_check=false: the guard above already charged this GpuOnly buffer
                 // its size — don't repeat it (and its memory-property driver round-trip)
@@ -7560,9 +7793,54 @@ impl VulkanBackend {
 
     /// Allocate the staging ring's slots, command buffers and fences — ONCE per load.
     fn make_staging_ring(&self) -> Result<StagingRing> {
-        self.staging_ring_with(|| {
-            self.make_buf(RING_SLOT_BYTES, MemoryLocation::CpuToGpu, "upload_staging")
-        })
+        match self.weight_ring_placement() {
+            RingPlacement::Bar => self.staging_ring_with(|| {
+                self.make_buf(RING_SLOT_BYTES, MemoryLocation::CpuToGpu, "upload_staging")
+            }),
+            RingPlacement::System => {
+                let ty = self.system_ring_memory_type().ok_or_else(|| {
+                    be(
+                        "memory.staging_ring = system: this device has no host-visible, \
+                        host-coherent memory type outside device-local memory for a storage \
+                        buffer; set memory.staging_ring to bar or auto"
+                            .to_string(),
+                    )
+                })?;
+                let counted = self.shared.caps.unified_memory;
+                self.staging_ring_with(|| self.alloc_host_mapped(RING_SLOT_BYTES, ty, counted))
+            }
+        }
+    }
+
+    /// A dedicated, persistently mapped, device-addressed buffer of `bytes` in memory type `ty`,
+    /// through [`Self::alloc_vram_mapped`]. It is uncounted by the VRAM guard unless `counted`
+    /// (a unified-memory device, where every heap is the guard's): then it is charged to
+    /// `device_used` and admitted by the guard like any other allocation. The location is
+    /// `CpuToGpu`, host memory the CPU fills. The system-placed staging ring and the placement
+    /// probe (`uma_probe.rs`) share it.
+    fn alloc_host_mapped(&self, bytes: usize, ty: u32, counted: bool) -> Result<VkBuffer> {
+        let ci = vk::BufferCreateInfo::default()
+            .size(bytes as u64)
+            .usage(BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let buffer = unsafe { self.shared.device.create_buffer(&ci, None) }
+            .map_err(|e| be(format!("create_buffer: {e}")))?;
+        let req = unsafe { self.shared.device.get_buffer_memory_requirements(buffer) };
+        let made = if req.memory_type_bits & (1 << ty) == 0 {
+            Err(be(format!("type {ty} does not accept a storage buffer")))
+        } else {
+            let usage = if counted {
+                MappedUse::Device
+            } else {
+                MappedUse::HostStaging
+            };
+            self.alloc_vram_mapped(buffer, bytes, &req, ty, usage, true, counted)
+        };
+        made.inspect_err(|_| unsafe { self.shared.device.destroy_buffer(buffer, None) })
+            .map(|mut buf| {
+                buf.location = MemoryLocation::CpuToGpu;
+                buf
+            })
     }
 
     /// [`Self::make_staging_ring`] with each slot's buffer made by `slot`, so the placement probe
@@ -9091,8 +9369,12 @@ mod tests {
             let ty = type_of(&buf);
             (buf, ty, Own(MemoryLocation::GpuOnly))
         });
-        for spilled in [false, true] {
-            check(&format!("a mapped buffer, spilled {spilled}"), &|| {
+        for (usage, kind) in [
+            (MappedUse::Device, Mapped),
+            (MappedUse::Spill, MappedSpill),
+            (MappedUse::HostStaging, pool::MemKind::MappedStaging),
+        ] {
+            check(&format!("a mapped buffer, {usage:?}"), &|| {
                 let size = 1 << 20;
                 let ci = vk::BufferCreateInfo::default()
                     .size(size as u64)
@@ -9108,9 +9390,8 @@ mod tests {
                     })
                     .expect("a host-mappable memory type");
                 let buf = be
-                    .alloc_vram_mapped(buffer, size, &req, ty, spilled, false, false)
+                    .alloc_vram_mapped(buffer, size, &req, ty, usage, false, false)
                     .expect("mapped buffer");
-                let kind = if spilled { MappedSpill } else { Mapped };
                 (buf, ty as usize, kind)
             });
         }
@@ -10507,6 +10788,207 @@ mod tests {
         for ok in [None, Some(SizeSpec::Bytes(1)), Some(SizeSpec::Percent(0.5))] {
             assert!(check_vram_limit(ok).is_ok(), "{ok:?}");
         }
+    }
+
+    /// `memory.staging_ring = auto` puts the weight-load ring in system memory only where the
+    /// driver lowers the small BAR heap's budget and the device has a type for it; `bar` and
+    /// `system` pin it whatever the device says.
+    #[test]
+    fn the_staging_ring_setting_resolves_to_a_placement() {
+        use tuning::StagingRing::{Auto, Bar, System};
+        use RingPlacement::{Bar as InBar, System as InSystem};
+        // (setting, lowers_budget, has_system_type, placement)
+        for (setting, doubled, has_type, want) in [
+            (Auto, true, true, InSystem),
+            (Auto, false, true, InBar),
+            // No system type: auto keeps the ring that loads today.
+            (Auto, true, false, InBar),
+            (Auto, false, false, InBar),
+            (Bar, true, true, InBar),
+            (Bar, false, false, InBar),
+            (System, false, true, InSystem),
+            // Asked for: the load fails naming the setting, rather than a quiet BAR ring.
+            (System, false, false, InSystem),
+        ] {
+            assert_eq!(
+                resolve_ring_placement(setting, doubled, has_type),
+                want,
+                "{setting:?} doubled={doubled} has_type={has_type}"
+            );
+        }
+    }
+
+    /// The weight-load ring prices 0 in system memory, at either price, and what its geometry
+    /// takes of the BAR otherwise.
+    #[test]
+    fn a_system_ring_prices_nothing_and_a_bar_ring_its_geometry() {
+        const MIB: u64 = 1 << 20;
+        let cap = 246 * MIB;
+        let bar = weight_ring_counted_bytes(RingPlacement::Bar, cap, false);
+        assert_eq!(
+            bar,
+            staging_ring_vram_bytes_from(cap, RING_SLOTS as u64, RING_SLOT_BYTES as u64)
+        );
+        assert_eq!(bar, 4 * 32 * MIB);
+        assert_eq!(
+            weight_ring_counted_bytes(RingPlacement::System, cap, false),
+            0
+        );
+        assert_eq!(
+            weight_ring_counted_bytes(RingPlacement::System, u64::MAX, false),
+            0
+        );
+        for doubled in [false, true] {
+            assert_eq!(
+                staging_ring_price_from(
+                    weight_ring_counted_bytes(RingPlacement::System, cap, false),
+                    doubled
+                ),
+                0
+            );
+        }
+        // On unified memory the guard counts every heap, so a pinned system ring costs its whole
+        // size there, as a BAR ring does.
+        assert_eq!(
+            weight_ring_counted_bytes(RingPlacement::System, u64::MAX, true),
+            bar
+        );
+        assert_eq!(
+            weight_ring_counted_bytes(RingPlacement::Bar, u64::MAX, true),
+            bar
+        );
+        assert_eq!(staging_ring_price_from(bar, true), 2 * bar);
+        assert_eq!(staging_ring_price_from(bar, false), bar);
+    }
+
+    /// The system ring type skips device-local types and heaps and prefers the uncached one.
+    #[test]
+    fn the_system_ring_type_is_host_memory_preferring_uncached() {
+        use vk::MemoryPropertyFlags as F;
+        let host = F::HOST_VISIBLE | F::HOST_COHERENT;
+        let mut mp = vk::PhysicalDeviceMemoryProperties {
+            memory_heap_count: 2,
+            ..Default::default()
+        };
+        mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        let types = [
+            (F::DEVICE_LOCAL | host, 0),
+            (host | F::HOST_CACHED, 1),
+            (host, 1),
+        ];
+        mp.memory_type_count = types.len() as u32;
+        for (i, (flags, heap)) in types.iter().enumerate() {
+            mp.memory_types[i].property_flags = *flags;
+            mp.memory_types[i].heap_index = *heap;
+        }
+        assert_eq!(system_ring_type(&mp, !0), Some(2));
+        assert_eq!(system_ring_type(&mp, 0b011), Some(1));
+        assert_eq!(system_ring_type(&mp, 0b001), None);
+
+        // The AMD-only coherent and uncached types need `deviceCoherentMemory`, which the backend
+        // does not enable, and a type that is not DEVICE_LOCAL but sits in a device-local heap is
+        // not system memory: none of them is taken, in either preference pass.
+        let mut mp = vk::PhysicalDeviceMemoryProperties {
+            memory_heap_count: 2,
+            ..Default::default()
+        };
+        mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        let types = [
+            (host, 0),
+            (host | F::DEVICE_COHERENT_AMD, 1),
+            (host | F::DEVICE_UNCACHED_AMD, 1),
+            (host | F::HOST_CACHED | F::DEVICE_COHERENT_AMD, 1),
+        ];
+        mp.memory_type_count = types.len() as u32;
+        for (i, (flags, heap)) in types.iter().enumerate() {
+            mp.memory_types[i].property_flags = *flags;
+            mp.memory_types[i].heap_index = *heap;
+        }
+        assert_eq!(system_ring_type(&mp, !0), None);
+        mp.memory_types[3].property_flags = host | F::HOST_CACHED;
+        assert_eq!(system_ring_type(&mp, !0), Some(3));
+    }
+
+    /// `memory.staging_ring = auto` keys on what the driver does to a small separate staging
+    /// heap's budget, read raw, and not on the ceilings the guard holds its readings at. The
+    /// MX550-like layout (a 246 MiB BAR heap beside the card's 2 GiB, its budget below its size)
+    /// resolves to system memory; the WDDM-ceiling-only case (a budget that is the heap's whole
+    /// size, which the 85% cap alone puts below it) and a ReBAR staging type in the card's own
+    /// heap resolve to the BAR.
+    #[test]
+    fn auto_moves_the_ring_only_where_the_driver_lowers_the_small_bar_budget() {
+        use tuning::StagingRing::Auto;
+        const MIB: u64 = 1 << 20;
+        use vk::MemoryPropertyFlags as F;
+        let bar = F::DEVICE_LOCAL | F::HOST_VISIBLE | F::HOST_COHERENT;
+        let host = F::HOST_VISIBLE | F::HOST_COHERENT;
+        // Heaps: 0 the card's, 1 system, 2 the BAR window; the staging type is in `staging_heap`.
+        let layout = |staging_heap: u32| {
+            let mut mp = vk::PhysicalDeviceMemoryProperties {
+                memory_type_count: 2,
+                memory_heap_count: 3,
+                ..Default::default()
+            };
+            mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+            mp.memory_heaps[0].size = 2048 * MIB;
+            mp.memory_heaps[1].size = 16 << 30;
+            mp.memory_heaps[2].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+            mp.memory_heaps[2].size = 246 * MIB;
+            mp.memory_types[0] = vk::MemoryType {
+                property_flags: bar,
+                heap_index: staging_heap,
+            };
+            mp.memory_types[1] = vk::MemoryType {
+                property_flags: host,
+                heap_index: 1,
+            };
+            mp
+        };
+        let resolved = |mp: &vk::PhysicalDeviceMemoryProperties,
+                        reading: &[(u64, u64)],
+                        ceiling: Option<u64>| {
+            let price_doubles = staging_heap_budget_below_size_from(mp, reading, |_| ceiling);
+            resolve_ring_placement(
+                Auto,
+                price_doubles && staging_heap_lowers_budget_from(mp, reading),
+                true,
+            )
+        };
+        // Readings by heap: the card's, system, the BAR window's `(budget, usage)`.
+        let idle = |bar_budget: u64| [(2000 * MIB, 0), (8 << 30, 0), (bar_budget, 0)];
+
+        let mx550 = layout(2);
+        assert_eq!(
+            resolved(&mx550, &idle(246 * MIB - 12 * MIB), None),
+            RingPlacement::System,
+            "the MX550's driver lowers the BAR heap's budget"
+        );
+        // The WDDM cap binds every device-local heap below its size: the price doubles (the
+        // existing rule), the driver's own budget is the whole heap, and the ring stays put.
+        let wddm = 246 * MIB * 85 / 100;
+        assert!(staging_heap_budget_below_size_from(
+            &mx550,
+            &idle(246 * MIB),
+            |_| Some(wddm)
+        ));
+        assert_eq!(
+            resolved(&mx550, &idle(246 * MIB), Some(wddm)),
+            RingPlacement::Bar,
+            "a ceiling alone does not move the ring"
+        );
+        // ReBAR: the staging type is in the card's own heap, whose budget the driver reads below
+        // its size under a ceiling or not: never a small BAR window.
+        let rebar = layout(0);
+        assert_eq!(
+            resolved(&rebar, &idle(246 * MIB), Some(wddm)),
+            RingPlacement::Bar
+        );
+        let mut low = idle(246 * MIB);
+        low[0].0 = 1900 * MIB;
+        assert!(staging_heap_budget_below_size_from(&rebar, &low, |_| None));
+        assert_eq!(resolved(&rebar, &low, None), RingPlacement::Bar);
+        // No reading (no VK_EXT_memory_budget): nothing says the driver lowers it.
+        assert_eq!(resolved(&mx550, &[], None), RingPlacement::Bar);
     }
 
     /// `staging_vram_cap_from` and `staging_vram_bytes_from` across UMA, ReBAR discrete,

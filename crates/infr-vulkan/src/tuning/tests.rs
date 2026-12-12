@@ -1282,6 +1282,7 @@ fn values_past_each_bound_are_refused() {
         ("memory.wddm_budget_pct", "101", "1..=100"),
         ("memory.guard_headroom_mib", "4097", "0..=4096"),
         ("memory.post_kv_reserve_mib", "4097", "0..=4096"),
+        ("memory.weight_overhead_bp", "10001", "0..=10000"),
         ("device.sg_pref", "64", "16 or 32"),
         ("mmv_mw.decode_int8", "2", "true or false"),
         ("mmv_mw.decode_int8@q4_k", "maybe", "true or false"),
@@ -1904,10 +1905,10 @@ fn wddm_budget_pct_is_85_except_on_rdna4_under_the_amd_windows_driver() {
 }
 
 /// `memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` are the generic 256 MiB
-/// (`VramInfo::default`'s reserves) on every device: no device row ships a smaller one yet.
-/// `INFR_TUNE` overrides them.
+/// (`VramInfo::default`'s reserves) on every device, except the MX550's post-KV reserve, which its
+/// row sets to 32. `INFR_TUNE` overrides them.
 #[test]
-fn memory_reserves_are_generic_on_every_device() {
+fn memory_reserves_are_generic_but_the_mx550_post_kv_reserve() {
     let generic = crate::GENERIC_RESERVE >> 20;
     for id in [
         "rx7900xtx-amdwin",
@@ -1918,7 +1919,9 @@ fn memory_reserves_are_generic_on_every_device() {
     ] {
         let t = fixture_tuning(id);
         assert_eq!(u64::from(t.guard_headroom_mib), generic, "{id}");
-        assert_eq!(u64::from(t.post_kv_reserve_mib), generic, "{id}");
+        // The MX550's row (`nvidia-mx550-post-kv-reserve`) is the one device that sizes it.
+        let want = if id == "mx550-nvidia" { 32 } else { generic };
+        assert_eq!(u64::from(t.post_kv_reserve_mib), want, "{id}");
     }
     let r = resolve_fixture("mx550-nvidia", &Config::default());
     assert_eq!(
@@ -1944,6 +1947,28 @@ fn memory_reserves_are_generic_on_every_device() {
         .post_kv_reserve_mib,
         32
     );
+}
+
+/// `memory.weight_overhead_bp` is the generic 2% on every fixture device but the MX550, whose row
+/// sets 31, takes a share below one percent exactly, and refuses a share past the whole.
+#[test]
+fn weight_overhead_bp_is_two_percent_but_the_mx550_row_and_takes_sub_percent_shares() {
+    // 200 everywhere but the MX550, whose row (`nvidia-mx550-weight-overhead`) measured 31.
+    for (id, _) in fixtures() {
+        let want = if id == "mx550-nvidia" { 31 } else { 200 };
+        assert_eq!(fixture_tuning(&id).weight_overhead_bp, want, "{id}");
+    }
+    assert_eq!(crate::GENERIC_WEIGHT_OVERHEAD_BP, 200);
+    for (word, want) in [("8", 8), ("0", 0), ("10000", 10_000)] {
+        assert_eq!(
+            fixture_tuning_env(
+                "mx550-nvidia",
+                &[("INFR_TUNE", &format!("memory.weight_overhead_bp={word}"))]
+            )
+            .weight_overhead_bp,
+            want
+        );
+    }
 }
 
 /// `queue.family` is `auto` by default on every discrete device, so inference leaves the ring
@@ -2038,6 +2063,35 @@ fn queue_family_is_set_from_config_env_and_command_line() {
         "{:?}",
         value_of(&r, "queue.family")
     );
+}
+
+/// `memory.staging_ring` takes exactly `auto`, `bar` and `system`: each parses to its value and
+/// prints back as itself, defaults to `auto` on every fixture device, and anything else is an
+/// error that names the setting and the three words.
+#[test]
+fn staging_ring_takes_its_three_words_only() {
+    let facts = fixture("mx550-nvidia");
+    for (id, _) in fixtures() {
+        let r = resolve_fixture(&id, &Config::default());
+        assert_eq!(r.tuning.staging_ring, super::StagingRing::Auto, "{id}");
+    }
+    for (word, value) in super::StagingRing::ALL {
+        let cfg = env_cfg(&[("INFR_TUNE", &format!("memory.staging_ring={word}"))]);
+        let r = resolve_with(&facts, &cfg, &[], None).unwrap();
+        assert_eq!(r.tuning.staging_ring, value, "{word}");
+        assert_eq!(value_of(&r, "memory.staging_ring").0, word);
+        assert_eq!(value.name(), word);
+        assert_eq!(super::StagingRing::from_name(word), Some(value));
+    }
+    assert_eq!(super::StagingRing::from_name("host"), None);
+    for bad in ["true", "on", "host", "Auto", "BAR"] {
+        let cfg = env_cfg(&[("INFR_TUNE", &format!("memory.staging_ring={bad}"))]);
+        let e = resolve_with(&facts, &cfg, &[], None).unwrap_err();
+        assert!(
+            e.contains("memory.staging_ring") && e.contains("auto|bar|system"),
+            "{bad}: {e}"
+        );
+    }
 }
 
 /// `queue.family` takes exactly its three words: every one parses to its value and prints back

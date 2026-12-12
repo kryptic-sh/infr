@@ -355,6 +355,45 @@ impl LogitsDecodeRow {
     }
 }
 
+/// `memory.staging_ring`: which memory the weight-load upload staging ring lives in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StagingRing {
+    /// System memory where the driver lowers the budget of a small separate host-visible
+    /// device-local heap (a BAR window) below its size and the guard charges the ring twice for it
+    /// (`staging_heap_lowers_budget_from` and `VulkanBackend::staging_ring_doubled`), the
+    /// device-local host-visible heap elsewhere.
+    #[default]
+    Auto,
+    /// The device-local host-visible heap (the BAR); a ring that does not fit it lands in system
+    /// memory regardless.
+    Bar,
+    /// Host-visible system memory outside device-local memory.
+    System,
+}
+
+impl StagingRing {
+    /// Every value with its spelling, in the order `infr tune list` prints them.
+    pub(crate) const ALL: [(&'static str, StagingRing); 3] = [
+        ("auto", StagingRing::Auto),
+        ("bar", StagingRing::Bar),
+        ("system", StagingRing::System),
+    ];
+    /// The spellings alone, for the parameter's declared range.
+    pub(crate) const NAMES: &'static [&'static str] = &["auto", "bar", "system"];
+
+    pub(crate) fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, v)| *v == self)
+            .map(|(n, _)| *n)
+            .expect("every value is listed")
+    }
+
+    pub(crate) fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+}
+
 /// `attn_mrows.mode`: when static attention takes the rows-batched split-K tier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AttnMrowsMode {
@@ -732,6 +771,13 @@ pub(crate) struct Tuning {
     /// KV cache, held back from the context re-clamp and the placement budgets
     /// (`VramInfo::post_kv_reserve`).
     pub post_kv_reserve_mib: u32,
+    /// `memory.weight_overhead_bp`: the share, in parts per ten thousand, a pre-load fit adds to
+    /// a weight or pager-arena commitment for first-fit arena tails and the driver's own memory
+    /// (`VramInfo::weight_overhead_bp`).
+    pub weight_overhead_bp: u32,
+    /// `memory.staging_ring`: which memory the weight-load upload staging ring lives in
+    /// (`VulkanBackend::weight_ring_placement`).
+    pub staging_ring: StagingRing,
     /// `logits.decode_row`: where the LM head writes a session's decode logits row.
     pub logits_decode_row: LogitsDecodeRow,
     /// `submit.initial_dispatches`: the submit splitter's cap before any forward has been

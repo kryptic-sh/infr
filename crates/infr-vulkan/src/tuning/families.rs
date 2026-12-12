@@ -1677,6 +1677,48 @@ pub(crate) static PARAMS: &[Param] = &[
         get: |t, _| Value::Uint(u64::from(t.post_kv_reserve_mib)),
         set: |t, _, v| t.post_kv_reserve_mib = v.u32(),
     },
+    Param {
+        family: "memory",
+        name: "weight_overhead_bp",
+        kind: Kind::Host,
+        ty: uint(0, 10_000),
+        axis: Axis::None,
+        doc: "the share, in parts per ten thousand (200 = 2%), that a pre-load fit and every \
+              placement that prices a weight load or a pager or streaming arena add to the \
+              arena's committed bytes, for first-fit tails past the arena floor and the driver's \
+              own memory during the load. The load commits at least the floor, so 0 prices \
+              exactly the floor and a load whose commitment passes it is under-priced by the \
+              difference",
+        rule: "200 (the 0.8% of heapUsage measured on the RX 7900 XTX on a 17.28 GiB load, \
+               rounded up to a margin that held on every model tried); a device row sets a \
+               smaller share where its driver's overhead was measured to be smaller",
+        default: |_, _| Value::Uint(u64::from(crate::GENERIC_WEIGHT_OVERHEAD_BP)),
+        get: |t, _| Value::Uint(u64::from(t.weight_overhead_bp)),
+        set: |t, _, v| t.weight_overhead_bp = v.u32(),
+    },
+    Param {
+        family: "memory",
+        name: "staging_ring",
+        kind: Kind::Host,
+        ty: Ty::Choice(super::StagingRing::NAMES),
+        axis: Axis::None,
+        doc: "which memory the weight-load upload staging ring lives in. auto: system memory \
+              where the driver itself reports a small separate device-local host-visible heap's \
+              budget (no ceiling applied) below its size, so that the ring costs the guard twice \
+              its bytes (the NVIDIA MX550), the device-local heap elsewhere, where it fills \
+              faster; the Windows budget cap alone does not move it. \
+              bar: always the device-local host-visible heap (a ring that does not fit it falls \
+              back to system memory). system: always host-visible system memory outside \
+              device-local memory, priced at 0 in the context fit; a device with no such memory \
+              type fails the load",
+        rule: "auto",
+        default: |_, _| Value::Text(super::StagingRing::Auto.name().to_string()),
+        get: |t, _| Value::Text(t.staging_ring.name().to_string()),
+        set: |t, _, v| {
+            t.staging_ring =
+                super::StagingRing::from_name(v.text()).expect("validated as a staging ring");
+        },
+    },
     // ── logits ───────────────────────────────────────────────────────────────
     Param {
         family: "logits",

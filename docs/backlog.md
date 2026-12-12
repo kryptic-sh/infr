@@ -11894,9 +11894,10 @@ What would settle it: fail `TableWithShadow` on `unexpected_failures` too, or
 carry them into the run outcome so `infr tune check` and CI see them. The
 switch-over is tracked in `B-PLAN23-S9-SWITCH-OVER`.
 
-### B-MX550-VRAM-RESERVES — the 32 MiB reserve is blocked by the upload ring's doubled heap charge (2026-12-11, updated 2026-12-12)
+### B-MX550-VRAM-RESERVES — the 32 MiB reserve row ships; its fill and `load@4k` runs are owed (2026-12-11, updated 2026-12-13)
 
-**Tag:** vulkan · memory · **Blocked on:** the upload ring's placement (below)
+**Tag:** vulkan · memory · **Blocked on:** the MX550 fill and `load@4k` runs
+(below)
 
 `memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` exist (default 256
 MiB) and the guard, the fit and the VRAM-first KV placement read one snapshot
@@ -11931,19 +11932,66 @@ serial).
   activations out of every plan; the 892 MiB case now loads instead of being
   refused mid-way.
 
-**Still blocking a 32 MiB row:** with the ring held back, the room a
-minimum-context session needs to load is above the room at which its cache would
-spill, so two cases fail on their premise rather than on the placement:
-`overflow_spills_the_minimum_when_nothing_fits` (the 1024-token minimum now runs
-whole in f16 VRAM — 56 buffers resident, 0 host) and
+**The ring lever, done 2026-12-13:** `memory.staging_ring` (`auto`, `bar`,
+`system`) places the weight-load ring in host-visible system memory, and `auto`
+does so where the driver itself reports a small separate BAR heap's budget (no
+ceiling) below its size and the guard prices the ring twice
+(`staging_heap_lowers_budget_from`, the MX550; the Windows budget cap alone does
+not move it), so `WeightLoadCost::staging` is 0 there and the fit,
+`staging_past_reserve` and the guard's held bytes agree. Measured on the MX550
+(driver 620.85.02): filling the ring runs 3.74 GB/s in system memory against
+5.03 GB/s in the BAR (`uma_probe`, 479 MiB, 7 rounds); a whole `infr run` load
+of Qwen3-1.7B `Q4_K_M` took 0.780, 0.783, 0.792, 0.857, 0.787 s with the BAR
+ring and 0.836, 0.834, 0.825, 0.847, 0.820 s with the system ring (6 alternated
+reps per arm, the first dropped), and 0.779, 0.793, 0.785, 0.823, 0.809 s with a
+32 MiB BAR ring. The 32 MiB set was 17/19 before, 18/19 with either alternative
+ring; with the system ring both premise cases below pass.
+
+**Finding, settled 2026-12-13 (the one remaining failure of the 32 MiB set):**
+`auto_ctx_before_the_load_is_the_ctx_after_it` bounded what the fit priced and
+the load did not take by the ring's price, which is 0 with a system ring. For
+Qwen3-0.6B it reported 8,604,242 bytes at every room. The diagnostic row showed
+what that figure was: the fit priced the arena floor (396,061,696) plus the 2%
+allowance (7,921,234); the load committed 396,361,728 bytes of heap usage on the
+device-local heap (the floor and 300,032 of the driver's own), and that heap's
+`heapBudget` rose 983,040 during the load. `alloc_room` reads `budget - usage`,
+so the room fell by 395,378,688, less than the floor: the 683,008-byte gap was
+the budget drift plus the driver's overhead, not an over-price in the floor. The
+test now measures the load as the usage delta and holds it to the fit (committed
+at most priced; priced at most committed plus the ring's price and the allowance
+the fit used), printing the budget drift. The allowance is now
+`memory.weight_overhead_bp` (default 200, 2%); the MX550's value comes from the
+`weight_commit_over_floor_by_model` probe (committed over floor, in parts per
+ten thousand, per cached model), which ran on the MX550 (Vulkan1, driver
+620.85.02) three times, byte-identical: over the floor, Qwen3-0.6B +300,032
+bytes (7.58 bp), Qwen3-1.7B +600,064 (5.32), Qwen3.5-0.8B +1,126,400 (20.70),
+Ternary-Bonsai-1.7B +718,848 (14.67), Ternary-Bonsai-4B +1,947,136 (16.46),
+Ternary-Bonsai-2-2B +1,671,168 (30.63); `heapBudget` +983,040 every time.
+Bonsai-8B did not fit and no MoE was cached, so none was measured. The row
+`nvidia-mx550-weight-overhead` sets 31 (the largest, rounded up); every other
+device keeps 200. A MoE measurement (Qwen3-30B-A3B) is still owed before that
+row is trusted for paged loads.
+
+**The 32 MiB row, 2026-12-13:** with the system ring and the 31 row, the whole
+`vram_limit_tests` set, run serially on the MX550 (Vulkan1, driver 620.85.02)
+with `memory.post_kv_reserve_mib=32`, ran 20 tests and passed all 20, the probe
+included. The row `nvidia-mx550-post-kv-reserve` sets 32 (it was 256 on every
+device before).
+
+**Premise cases, as found before the ring lever:** with the ring held back, the
+room a minimum-context session needs to load is above the room at which its
+cache would spill, so two cases fail on their premise rather than on the
+placement: `overflow_spills_the_minimum_when_nothing_fits` (the 1024-token
+minimum now runs whole in f16 VRAM — 56 buffers resident, 0 host) and
 `overflow_streams_weights_beside_a_wholly_spilled_cache` (the split keeps 2 of
 56 buffers in VRAM, 167,772,160 bytes, where the test wants a whole spill). The
-lever is the ring's placement (system RAM, or a ring sized to the reserve), a
-design decision not taken.
+lever was the ring's placement, which landed (above).
 
-Owed once it lands: re-run the set, fill the 2 GiB to the new limit with no
-device loss on every model tested there, record the 32 MiB row with its runs,
-and re-measure `load@4k` at the default chunk. `tuning/table.toml` and
+Still owed: fill the 2 GiB to the new limit with no device loss on every model
+tested there, re-measure `load@4k` at the default chunk, the Qwen3-30B-A3B
+paged-model measurement above, and a check that `auto` leaves the ring alone on
+a Windows discrete device (it keys on the raw `heapBudget` of a separate small
+BAR heap, measured on the MX550 only). `tuning/table.toml` and
 `docs/kernel-tuning.md` name this entry until then.
 
 ### B-PAGER-RING-HEAP-CHARGE — the paged and streamed ring prices are routed; the paged load is unmeasured (2026-12-12)
@@ -11958,6 +12006,10 @@ reads the budget the guard reads (`min(heapBudget, ceiling)`, via
 rather than doubling an unpriced one — the old BAR-crossing clamp was wrong once
 the price doubled. The fit and every placement carve use the same charge, and a
 test pins that relation at 1x and 2x.
+
+`memory.staging_ring` (2026-12-13) moves only the weight-load ring: the pager's
+and the dense stream's rings are their own `BufferUsage::Staging` allocations
+(not `VulkanShared::staging_ring`), so they stay in the BAR and keep this price.
 
 The measurement is still owed: no paged MoE model is cached here, so nothing ran
 on `Vulkan1`. The MX550's default pager ring is

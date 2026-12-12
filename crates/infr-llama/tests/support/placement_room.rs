@@ -13,8 +13,10 @@ pub const ACT_RESERVE_PAD: (u64, u64) = (3, 2);
 /// is refused when the device has less than the three left after the weights.
 pub const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
 
-/// `seam::PRELOAD_WEIGHT_OVERHEAD_DIV`: denominator of the 2% pre-load allowance for BDA
-/// first-fit arena tails and Vulkan driver memory overhead during weight/arena allocation.
+/// The 2% default of `memory.weight_overhead_bp` (`infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP`, parts
+/// per ten thousand) as a divisor: the pre-load allowance for BDA first-fit arena tails and Vulkan
+/// driver memory overhead during weight/arena allocation. `seam`'s tests hold it equal to the
+/// default; a device row that sets the parameter differently is not restated here.
 pub const PRELOAD_WEIGHT_OVERHEAD_DIV: u64 = 50;
 
 /// `seam::with_preload_weight_overhead`: `bytes` plus its 2% pre-load weight/driver allowance.
@@ -26,7 +28,7 @@ pub fn with_preload_weight_overhead(bytes: u64) -> u64 {
 /// Stated load-overhead margin that [`resident_floor`] adds on top of raw model file bytes for
 /// arena block rounding, first-fit tails and driver memory during the weight load (the pre-load
 /// fit in `SeamModel::preload_held` prices arena block rounding directly and adds a proportional
-/// allowance via [`PRELOAD_WEIGHT_OVERHEAD_DIV`]; this floor is a simpler lower bound for
+/// allowance via `memory.weight_overhead_bp`; this floor is a simpler lower bound for
 /// test-skip gating).
 pub const RESIDENT_LOAD_ALLOWANCE: u64 = 128 << 20;
 

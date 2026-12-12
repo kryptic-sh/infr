@@ -2517,7 +2517,7 @@ pub(crate) fn dense_stream_budget_at(
         .saturating_sub(lm)
         .saturating_sub(staging)
         .saturating_sub(vram.post_kv_reserve);
-    net_of_preload_weight_overhead(raw)
+    net_of_preload_weight_overhead(raw, vram.weight_overhead_bp)
 }
 
 /// What a streamed session's layer-major prefill holds beside the arenas. A streamed session
@@ -2683,7 +2683,7 @@ pub(crate) fn dense_stream_spill_budget_at(
             true,
             vram.post_kv_reserve,
         ));
-    net_of_preload_weight_overhead(raw)
+    net_of_preload_weight_overhead(raw, vram.weight_overhead_bp)
 }
 
 /// One streamable dense weight group: the tensors the runner uploads as ONE block (a fused qkv or
@@ -2895,8 +2895,12 @@ pub(crate) fn moe_expert_budget(
         .saturating_add(staging)
         .saturating_add(vram.post_kv_reserve)
         .saturating_add(kv);
-    (base <= room)
-        .then(|| net_of_preload_weight_overhead(room.saturating_sub(base.saturating_add(act))))
+    (base <= room).then(|| {
+        net_of_preload_weight_overhead(
+            room.saturating_sub(base.saturating_add(act)),
+            vram.weight_overhead_bp,
+        )
+    })
 }
 
 /// Plan 14 Q's safe-point promotion: the slack a promotion must leave beyond the layer's banks
@@ -3407,36 +3411,39 @@ pub(crate) fn weight_arena_floor(units: &[u64], cost: infr_vulkan::WeightLoadCos
     whole + shared.div_ceil(cost.block_min) * cost.block_min
 }
 
-/// Denominator of the pre-load weight/driver overhead allowance (`1 / 50` = 2%): covers both
-/// BDA first-fit arena tails past [`weight_arena_floor`] and the Vulkan driver's own memory
-/// overhead during weight/arena allocation (measured at +0.8% / +0.14 GiB of `heapUsage` on a
-/// 17.28 GiB load on RX 7900 XTX). Scaling proportionally keeps small models and models with
-/// ample headroom 100% resident while preventing near-ceiling loads from over-committing resident
-/// weights and forcing [`reclamp_ctx_to_live_room`] to clamp context below what paging could have
-/// served.
-pub(crate) const PRELOAD_WEIGHT_OVERHEAD_DIV: u64 = 50;
+/// Denominator of `memory.weight_overhead_bp`, the pre-load weight/driver overhead allowance: it is
+/// in parts per ten thousand, so a share below one percent is exact.
+pub(crate) const PRELOAD_WEIGHT_OVERHEAD_DENOM: u64 = 10_000;
 
-/// Pre-load allowance for arena fragmentation tails and Vulkan driver memory overhead on `bytes`
-/// of weight or pager-arena device allocations (`ceil(bytes / 50)`).
-pub(crate) fn preload_weight_overhead(bytes: u64) -> u64 {
-    bytes.div_ceil(PRELOAD_WEIGHT_OVERHEAD_DIV)
+/// The allowance the load of `bytes` of weight or pager-arena allocations is priced with
+/// beyond them, for both BDA first-fit arena tails past [`weight_arena_floor`] and the Vulkan
+/// driver's own memory during weight/arena allocation (`docs/kernel-tuning.md` has what was
+/// measured): `overhead_bp` parts per ten thousand of
+/// `bytes`, rounded up. `overhead_bp` is the backend's `memory.weight_overhead_bp`
+/// (`VramInfo::weight_overhead_bp`, `VulkanBackend::weight_overhead_bp`). Scaling proportionally
+/// keeps small models and models with ample headroom 100% resident while preventing near-ceiling
+/// loads from over-committing resident weights and forcing [`reclamp_ctx_to_live_room`] to clamp
+/// context below what paging could have served.
+pub(crate) fn preload_weight_overhead(bytes: u64, overhead_bp: u32) -> u64 {
+    // `overhead_bp` is at most the denominator, so the quotient is at most `bytes`.
+    (bytes as u128 * overhead_bp as u128).div_ceil(PRELOAD_WEIGHT_OVERHEAD_DENOM as u128) as u64
 }
 
 /// `bytes` plus its [`preload_weight_overhead`]: the pre-load VRAM cost of committing `bytes` of
-/// weight or pager-arena allocations. Exact inverse of [`net_of_preload_weight_overhead`]:
-/// `net_of_preload_weight_overhead(with_preload_weight_overhead(x)) == x` and
+/// weight or pager-arena allocations. Exact inverse of [`net_of_preload_weight_overhead`] at the
+/// same `overhead_bp`: `net_of_preload_weight_overhead(with_preload_weight_overhead(x)) == x` and
 /// `net_of_preload_weight_overhead(b) >= x` iff `b >= with_preload_weight_overhead(x)` at the
 /// exact byte for every `x, b`.
-pub(crate) fn with_preload_weight_overhead(bytes: u64) -> u64 {
-    bytes.saturating_add(preload_weight_overhead(bytes))
+pub(crate) fn with_preload_weight_overhead(bytes: u64, overhead_bp: u32) -> u64 {
+    bytes.saturating_add(preload_weight_overhead(bytes, overhead_bp))
 }
 
 /// The largest allocation `x` whose [`with_preload_weight_overhead`] fits in `budget` bytes: the
 /// exact inverse of [`with_preload_weight_overhead`] for sizing a pager or streaming arena grant
 /// without letting its driver overhead eat into the room reserved for KV and activations.
-pub(crate) fn net_of_preload_weight_overhead(budget: u64) -> u64 {
-    ((budget as u128 * PRELOAD_WEIGHT_OVERHEAD_DIV as u128)
-        / (PRELOAD_WEIGHT_OVERHEAD_DIV as u128 + 1)) as u64
+pub(crate) fn net_of_preload_weight_overhead(budget: u64, overhead_bp: u32) -> u64 {
+    ((budget as u128 * PRELOAD_WEIGHT_OVERHEAD_DENOM as u128)
+        / (PRELOAD_WEIGHT_OVERHEAD_DENOM as u128 + overhead_bp as u128)) as u64
 }
 
 /// What a dense model's resident weight load takes from the device's room besides the KV cache and
@@ -3461,7 +3468,7 @@ pub(crate) fn resident_load_held(
         vk.capabilities().exl3,
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost)),
+        with_preload_weight_overhead(weight_arena_floor(&units, cost), vk.weight_overhead_bp()),
         staging_past_reserve(cost.staging, vk.vram().post_kv_reserve),
     )
 }
@@ -3636,7 +3643,7 @@ fn moe_resident_load_held(
         |name| !moe_bank_pages(name, cfg),
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost)),
+        with_preload_weight_overhead(weight_arena_floor(&units, cost), vk.weight_overhead_bp()),
         staging_past_reserve(cost.staging, vk.vram().post_kv_reserve),
     )
 }
@@ -3781,7 +3788,10 @@ pub(crate) fn paged_load_held(
         vk.staging_ring_doubled(),
     ));
     Some((
-        resident.saturating_add(with_preload_weight_overhead(pager_min)),
+        resident.saturating_add(with_preload_weight_overhead(
+            pager_min,
+            vk.weight_overhead_bp(),
+        )),
         staging,
     ))
 }
@@ -3815,7 +3825,7 @@ fn dense_stream_resident_held(
         |name| !streamed.contains(name),
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost)),
+        with_preload_weight_overhead(weight_arena_floor(&units, cost), vk.weight_overhead_bp()),
         staging_past_reserve(cost.staging, vk.vram().post_kv_reserve),
     )
 }
@@ -3852,7 +3862,10 @@ pub(crate) fn dense_stream_load_held(
         vk.staging_ring_doubled(),
     ));
     Some((
-        resident.saturating_add(with_preload_weight_overhead(stream_min)),
+        resident.saturating_add(with_preload_weight_overhead(
+            stream_min,
+            vk.weight_overhead_bp(),
+        )),
         staging,
     ))
 }
@@ -9611,7 +9624,10 @@ mod seam_helper_tests {
         );
         assert_eq!(
             budget(exact - (1 << 30)),
-            super::net_of_preload_weight_overhead((1 << 30) - lm - staging - reserve),
+            super::net_of_preload_weight_overhead(
+                (1 << 30) - lm - staging - reserve,
+                infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP
+            ),
             "and it is exactly the room below the ceiling less the residual stream, the upload \
              staging and the re-clamp's reserve, net of the pre-load weight/driver overhead, not \
              the free figure"
@@ -9637,7 +9653,10 @@ mod seam_helper_tests {
                 f16.0,
                 f16.1
             ),
-            super::net_of_preload_weight_overhead((1 << 30) - staging - reserve),
+            super::net_of_preload_weight_overhead(
+                (1 << 30) - staging - reserve,
+                infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP
+            ),
             "paging.layer_major = false takes the residual-stream reserve back off the budget"
         );
 
@@ -9649,13 +9668,15 @@ mod seam_helper_tests {
         assert_eq!(
             super::moe_expert_budget(&vram, 0, 0, 0, act),
             Some(super::net_of_preload_weight_overhead(
-                xtx_room() - held - act
+                xtx_room() - held - act,
+                infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP
             ))
         );
         assert_eq!(
             super::moe_expert_budget(&vram, 0, 1 << 20, 0, act),
             Some(super::net_of_preload_weight_overhead(
-                xtx_room() - held - (1 << 20) - act
+                xtx_room() - held - (1 << 20) - act,
+                infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP
             )),
             "the upload staging is held back beside the weights"
         );
@@ -10092,7 +10113,13 @@ mod seam_helper_tests {
         let (dense, experts) = (2 * (1u64 << 30), 12 * (1u64 << 30));
         let need = |ub| {
             let (kv, act) = super::moe_kv_and_act_at(&cfg, &ec, ctx, ub, align);
-            dense + kv + act + super::with_preload_weight_overhead(experts)
+            dense
+                + kv
+                + act
+                + super::with_preload_weight_overhead(
+                    experts,
+                    infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP,
+                )
         };
         assert!(
             need(short) < need(tall),
@@ -10175,8 +10202,9 @@ mod seam_helper_tests {
         let ec = EngineConfig::default();
         let align = super::KvAlign::NONE;
         let (dense, experts) = (2 * (1u64 << 30), 12 * (1u64 << 30));
-        let weights =
-            dense + super::with_preload_weight_overhead(experts) + super::POST_KV_DEVICE_RESERVE;
+        let weights = dense
+            + super::with_preload_weight_overhead(experts, infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP)
+            + super::POST_KV_DEVICE_RESERVE;
         for gib in [16u64, 20, 24, 32] {
             let free = gib << 30;
             let vram = infr_vulkan::VramInfo {
@@ -10239,7 +10267,10 @@ mod seam_helper_tests {
         let ring = super::pager_ring_over(floor, ec.paging.ring, max_slot);
         assert!(ring > 0, "the pager's ring is a real holdback");
         let held = resident
-            + super::with_preload_weight_overhead(floor + ring)
+            + super::with_preload_weight_overhead(
+                floor + ring,
+                infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP,
+            )
             + staging
             + super::POST_KV_DEVICE_RESERVE;
         let fit = super::kv_fit_ctx_for(&cfg, &ec, held, &vram, align, DType::F16, DType::F16)
@@ -10317,7 +10348,10 @@ mod seam_helper_tests {
         // A room that holds the minimum window at the session's chunk and not one token more.
         let (kv, act) = super::moe_kv_and_act_at(&cfg, &ec, super::MIN_SESSION_CTX, ub, align);
         let held = vram.alloc_room() - (kv + act);
-        let pager_cost = super::with_preload_weight_overhead(floor + ring);
+        let pager_cost = super::with_preload_weight_overhead(
+            floor + ring,
+            infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP,
+        );
         assert!(
             held > pager_cost + staging + driver,
             "the test's resident half must be a real footprint"
@@ -10543,7 +10577,10 @@ mod seam_helper_tests {
         );
         // The room the fit leaves is exactly what the shortest rung needs, no more.
         let held = vram.alloc_room() - req_short;
-        let stream_cost = super::with_preload_weight_overhead(floor + ring);
+        let stream_cost = super::with_preload_weight_overhead(
+            floor + ring,
+            infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP,
+        );
         assert!(
             held > stream_cost + staging + driver,
             "the test's resident half must be a real footprint"
@@ -10848,7 +10885,10 @@ mod seam_helper_tests {
             "the widening is not exercised: {ring} vs a configured {configured}"
         );
         let held = resident
-            + super::with_preload_weight_overhead(floor + ring)
+            + super::with_preload_weight_overhead(
+                floor + ring,
+                infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP,
+            )
             + staging
             + super::POST_KV_DEVICE_RESERVE;
         let fit =
@@ -10936,24 +10976,40 @@ mod seam_helper_tests {
             16_350 * (1 << 20),
             17_340 * (1 << 20),
         ]);
-        for &x in &samples {
-            let gross = super::with_preload_weight_overhead(x);
-            assert_eq!(
-                super::net_of_preload_weight_overhead(gross),
-                x,
-                "round-trip failed for x={x} (gross={gross})"
-            );
-            if x > 0 {
+        // The generic 2%, a sub-percent share, the share nothing is added at, and the whole.
+        for bp in [infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP, 8, 80, 0, 10_000] {
+            for &x in &samples {
+                let gross = super::with_preload_weight_overhead(x, bp);
+                assert_eq!(
+                    super::net_of_preload_weight_overhead(gross, bp),
+                    x,
+                    "round-trip failed for x={x} bp={bp} (gross={gross})"
+                );
+                if x > 0 {
+                    assert!(
+                        super::net_of_preload_weight_overhead(gross - 1, bp) < x,
+                        "one byte short of gross={gross} still admitted x={x} at bp={bp}"
+                    );
+                }
                 assert!(
-                    super::net_of_preload_weight_overhead(gross - 1) < x,
-                    "one byte short of gross={gross} still admitted x={x}"
+                    super::with_preload_weight_overhead(
+                        super::net_of_preload_weight_overhead(x, bp),
+                        bp
+                    ) <= x,
+                    "net budget {x} overdrew itself when overhead was added back at bp={bp}"
                 );
             }
-            assert!(
-                super::with_preload_weight_overhead(super::net_of_preload_weight_overhead(x)) <= x,
-                "net budget {x} overdrew itself when overhead was added back"
+        }
+        // 2% of a byte count is `ceil(bytes / 50)`, as before the share was a setting.
+        for x in [0u64, 1, 25, 26, 51, 1 << 30] {
+            assert_eq!(
+                super::preload_weight_overhead(x, infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP),
+                x.div_ceil(50)
             );
         }
+        // A share below one percent is exact: 8 parts per ten thousand of 396,061,696 bytes.
+        assert_eq!(super::preload_weight_overhead(396_061_696, 8), 316_850);
+        assert_eq!(super::preload_weight_overhead(396_061_696, 0), 0);
     }
 
     /// The weight-upload staging ring is freed before the post-load re-clamp reads the room, so a
@@ -11000,7 +11056,10 @@ mod seam_helper_tests {
         // Qwen3-30B-A3B Q4_K_M footprint: ~0.93 GiB always-resident (~0.99 GiB arena floor),
         // 16.35 GiB stacked expert banks, 128 MiB staging ring.
         let resident_floor = 1014 * MIB;
-        let resident_held = super::with_preload_weight_overhead(resident_floor);
+        let resident_held = super::with_preload_weight_overhead(
+            resident_floor,
+            infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP,
+        );
         let experts = 16_742 * MIB; // ~16.35 GiB
         let staging = 128 * MIB;
         // 24 GiB RX 7900 XTX under Windows WDDM with desktop running: ~21.05 GiB allocatable room
@@ -13935,14 +13994,19 @@ mod placement_room_tests {
             super::POST_KV_DEVICE_RESERVE,
             infr_vulkan::VramInfo::default().post_kv_reserve
         );
+        // The restated 2% is the generic `memory.weight_overhead_bp`.
         assert_eq!(
-            restated::PRELOAD_WEIGHT_OVERHEAD_DIV,
-            super::PRELOAD_WEIGHT_OVERHEAD_DIV
+            super::PRELOAD_WEIGHT_OVERHEAD_DENOM / restated::PRELOAD_WEIGHT_OVERHEAD_DIV,
+            u64::from(infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP)
+        );
+        assert_eq!(
+            infr_vulkan::VramInfo::default().weight_overhead_bp,
+            infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP
         );
         for bytes in [0u64, 1, 25, 26, 1 << 20, 17_340 * (1 << 20)] {
             assert_eq!(
                 restated::with_preload_weight_overhead(bytes),
-                super::with_preload_weight_overhead(bytes)
+                super::with_preload_weight_overhead(bytes, infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP)
             );
         }
         // Each at the same vocabulary, which the reserve prices as the decode logits row.

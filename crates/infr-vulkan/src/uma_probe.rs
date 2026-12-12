@@ -183,20 +183,7 @@ mod tests {
     /// A dedicated, persistently mapped, device-addressed buffer in memory type `ty`, through the
     /// backend's own mapped path (`alloc_vram_mapped`, as the UMA spill uses it).
     fn mapped(be: &VulkanBackend, bytes: usize, ty: u32) -> Result<VkBuffer> {
-        let sh = &be.shared;
-        let ci = vk::BufferCreateInfo::default()
-            .size(bytes as u64)
-            .usage(BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        let buffer = unsafe { sh.device.create_buffer(&ci, None) }
-            .map_err(|e| err(format!("create_buffer: {e}")))?;
-        let req = unsafe { sh.device.get_buffer_memory_requirements(buffer) };
-        let made = if req.memory_type_bits & (1 << ty) == 0 {
-            Err(err(format!("type {ty} does not accept a storage buffer")))
-        } else {
-            be.alloc_vram_mapped(buffer, bytes, &req, ty, true, true, false)
-        };
-        made.inspect_err(|_| unsafe { sh.device.destroy_buffer(buffer, None) })
+        be.alloc_host_mapped(bytes, ty, false)
     }
 
     // ── host import ───────────────────────────────────────────────────────────────────────────

@@ -572,12 +572,38 @@ date = "2026-12-10"
 command = "infr bench --dev Vulkan1 <model> -p 0 -n N -d D --ctx C -r 3 --json --set kernels.vulkan.tune.attn_split.decode_gqa_heads=1|2|4|auto (3 alternated rounds per cell under gatr perf, release build of 3054550f, f16 KV, default llama-bench workload); attn_decode_gqa_heads_are_bit_identical on Vulkan1"
 evidence = "means [min-max] raw t/s: Qwen3-0.6B-Q4_K_M (2:1, hd=128) tg128@d0 1=153.19 [151.96-154.21], 2=149.26 [148.60-149.82], auto=152.67 [151.93-153.79] (+2.3% over 2); tg64@d4096 1=79.85 [79.67-80.17], 2=85.07 [84.93-85.26], auto=85.03 [84.99-85.08] (+6.5% over 1); tg64@d7168 1=58.11 [58.08-58.13], 2=63.88 [63.79-64.05], auto=63.93 [63.79-64.05] (+10.0% over 1); Ternary-Bonsai-4B-Q2_0_g64 (4:1, hd=128) tg128@d0 1=60.22 [60.20-60.23], 2=59.67 [59.66-59.68], 4=58.59 [58.54-58.65], auto=60.16 [60.09-60.21] (+0.8% over 2; 1 is +0.9%); tg64@d2048 (deepest resident f16 ctx on 2 GiB VRAM) 1=43.63 [43.48-43.81], 2=47.05 [47.04-47.07], 4=44.92 [44.88-44.96], auto=44.92 [44.88-44.95]. 1@0;2@1 takes the d0 win of 1 and the deep win of 2 while dropping auto's 4@4 step, which stepped to 4 at d2048 (8 MiB >= 4x swept ~1.2-1.3 MiB L2) and lost -4.5% vs 2. Output is bit-identical across 1, 2 and 4 (attn_decode_gqa_heads_are_bit_identical PASS on Vulkan1 across 11 shapes x 2 call paths); docs/perf/devices/mx550.md"
 
-# The 2.24 GiB device-local heap is where a smaller post-KV reserve matters most, and the
-# parameters exist for it, but no row ships one: the 128 MiB upload staging ring takes 232,783,872
-# bytes (222 MiB) off that heap's free figure while the weights load, so at 32 MiB the room a
-# minimum-context session needs to load is above the room at which its cache would spill. The
-# measured runs and the two remaining premise mismatches are in docs/backlog.md
-# (B-MX550-VRAM-RESERVES).
+[[row]]
+id = "nvidia-mx550-weight-overhead"
+match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }
+verified = "maintainer"
+params = { "memory.weight_overhead_bp" = 31 }
+
+[row.source]
+by = "infr maintainers"
+device = "NVIDIA GeForce MX550 (TU117, 16 SMs, no tensor cores)"
+driver = "NVIDIA proprietary 620.85.02 (NVIDIA_PROPRIETARY)"
+date = "2026-12-13"
+command = "weight_commit_over_floor_by_model (crates/infr-llama/src/seam/model/vram_limit_tests.rs, ignored) on Vulkan1, three runs, byte-identical: each cached model that fits is loaded under no limit and the device-local heap's heapUsage between the session open and where the cold init reads the room is printed less weight_arena_floor"
+evidence = "committed over the arena floor, bytes and parts per ten thousand of the floor: Qwen3-0.6B Q4_K_M +300,032 (7.58), Qwen3-1.7B Q4_K_M +600,064 (5.32), Qwen3.5-0.8B Q4_K_M +1,126,400 (20.70), Ternary-Bonsai-1.7B Q2_0_g64 +718,848 (14.67), Ternary-Bonsai-4B Q2_0_g64 +1,947,136 (16.46), Ternary-Bonsai-2-2B Q2_0 +1,671,168 (30.63); the largest, 30.63, rounded up is 31. heapBudget rose 983,040 during every load. Skipped: Ternary-Bonsai-8B (does not fit), Qwen3-30B-A3B (not cached): no MoE and no model past 2 GiB was measured; the default 200 stays on every other device; docs/kernel-tuning.md"
+
+# The 2.24 GiB device-local heap is where a smaller post-KV reserve matters most. With the upload
+# staging ring in the BAR heap the driver charged the ring twice, so at 32 MiB the room a
+# minimum-context session needs to load was above the room at which its cache would spill;
+# `memory.staging_ring = auto` keeps the ring in system memory on this device, which is what makes
+# this row possible (B-MX550-VRAM-RESERVES in docs/backlog.md has the figures and what is owed).
+[[row]]
+id = "nvidia-mx550-post-kv-reserve"
+match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }
+verified = "maintainer"
+params = { "memory.post_kv_reserve_mib" = 32 }
+
+[row.source]
+by = "infr maintainers"
+device = "NVIDIA GeForce MX550 (TU117, 16 SMs, no tensor cores)"
+driver = "NVIDIA proprietary 620.85.02 (NVIDIA_PROPRIETARY)"
+date = "2026-12-13"
+command = "INFR_DEV=Vulkan1 INFR_TUNE=memory.post_kv_reserve_mib=32 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --run-ignored only --no-fail-fast --test-threads 1 -E 'test(vram_limit_tests)', with memory.staging_ring = auto (the ring in system memory) and memory.weight_overhead_bp = 31"
+evidence = "20 tests run, 20 passed, the weight_commit_over_floor_by_model probe included (17 of 19 passed at 32 MiB with the ring in the BAR heap, 19 of 19 at the default 256 MiB); the driver's own memory after the KV cache measured 8.1 to 8.5 MiB on this device (docs/backlog.md); the 2 GiB fill to the new limit with no device loss and the load@4k re-measure are still owed (B-MX550-VRAM-RESERVES); docs/kernel-tuning.md"
 
 # The last-level cache figures below are AMD's published Infinity Cache sizes, which are binary
 # megabytes. A row per driver, like every other row, though the figure is the card's: PCI id

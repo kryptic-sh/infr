@@ -180,6 +180,20 @@ act_recycle_mb = 64
 # Default: 85; 90 on RDNA4 under the AMD Windows driver
 # (amd-proprietary-rdna4-wddm-budget-90).
 # "memory.wddm_budget_pct" = 85
+# The share, in parts per ten thousand (0 to 10000; 200 = 2%), that a pre-load
+# fit adds to the weight arena's committed bytes for first-fit tails and the
+# driver's own memory during the load. 0 prices exactly the arena floor, which
+# under-prices any load that commits past it. Default: 200; 31 on the NVIDIA MX550
+# (nvidia-mx550-weight-overhead).
+# "memory.weight_overhead_bp" = 200
+# Which memory the weight-load upload staging ring lives in: bar (the
+# device-local host-visible heap), system (host-visible system memory, priced
+# at 0 in the context fit; a device without such memory fails the load), or
+# auto (system only where the driver itself reports a small separate BAR heap's
+# budget below its size, as on the NVIDIA MX550; bar elsewhere, where it is
+# faster; the Windows budget cap alone does not move it).
+# Default: auto.
+# "memory.staging_ring" = "auto"
 # Where the LM head writes a session's decode logits row: auto (a device-local
 # buffer copied to the host once per row the host reads, unless the host buffer
 # is itself mapped device-local memory, as on the Intel Xe1 iGPU; the Raphael

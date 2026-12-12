@@ -1098,8 +1098,119 @@ device: the RADV entries' scopes do not cover them. With the S8 entries above,
 both devices log `known, B-PLAN23-S7-FINDINGS` for every `gemma3-1b` cell above
 and no `STALE:`.
 
-**Still owed for S7:** shadow runs on Windows AMD (RX 7900 XTX & Raphael) and RX
-9060 XT (Linux & Windows).
+#### linux-9060xt: RX 9060 XT RADV (2026-12-12)
+
+Run:
+`INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 --no-capture --no-fail-fast -E 'test(gpu_seam_tolerance)'`
+on `main` at `c3367895`, `Vulkan0` = AMD Radeon RX 9060 XT (RDNA4, gfx1200,
+`AmdRdna4`, f16 coopmat and i8 dot), Mesa RADV 26.3.1-arch1.3 (`MESA_RADV`),
+kernel 7.3.7.
+`Summary [1885.865s] 26 tests run: 24 passed (6 slow), 2 failed, 31 skipped`;
+shadow verdicts **81 PASS / 53 FAIL / 22 NOT_EMULATED**. Skipped (not cached
+here): `bonsai2-2b`, `bonsai2-2b-pq2_0`, `bonsai2-2b-ptq1_0`,
+`exl3-qwen3-0.6b-3.0bpw`. Of the 75 non-PASS cells, 25 were matched by existing
+S8 entries and 50 were not; the S8 entries below account for the 50 new ones (34
+entries scoped to RDNA4 RADV), and `the_rx_9060_xt_cells_are_all_accounted_for`
+replays all 75 non-PASS cells, the 25 already-matched ones included, against the
+real table.
+
+**ERNIE, LFM3 and Qwen3.5 have never been run on any other device**, so whether
+each cell below is RDNA4-specific is **other devices unverified**. Their entries
+are scoped to RDNA4 RADV and carry the same caveat in their `note`; the
+orchestrator will run them on the RX 7900 XTX and the Raphael iGPU, and the
+scope widens in a follow-up if they fail there too.
+
+New on this device, ranked (accuracy first):
+
+- **Numeric misses on F16-operand (coopmat) prefill, first position
+  (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).** `lfm3-f16` prompt 0, `gpu`, `gpu-ub32`
+  and `gpu-float-static`: first kl_max 1.9181e-4 at pos 0 over 1.0000e-4
+  (emulated offset 1.6801e-5) and first kl_mean 1.0126e-4 over 2.3032e-5
+  (emulated offset 9.2127e-6); `gpu-ub32` prompt 2 first kl_mean 3.4098e-5 over
+  3.1757e-5 (offset 1.2703e-5). `lfm3-q4` prompt 0, `gpu-float`,
+  `gpu-float-ub32` and `gpu-float-static`: first kl_mean 2.8232e-5 over
+  2.0000e-5 (offset 4.5143e-6). Against the emulated offset the GPU sits about
+  11x farther at position 0 on `lfm3-f16` prompt 0 (1.9181e-4 against 1.6801e-5,
+  and 1.0126e-4 against 9.2127e-6), about 6x on `lfm3-q4` prompt 0 (2.8232e-5
+  against 4.5143e-6) and about 2.7x on `lfm3-f16` `gpu-ub32` prompt 2 (3.4098e-5
+  against 1.2703e-5): an unmodelled error in F16-operand prefill to investigate.
+- **Mixed phases, by model:**
+  - `ernie-0.3b-q4`, `qwen3-1.7b` and `lfm3-q4` `Int8` decode (`gpu`,
+    `gpu-ub32`) mix F32 and Int8/b32: the `radv-rdna4-q4k-decode-float` tuning
+    row (`crates/infr-vulkan/src/tuning/table.toml`,
+    `mmv_mw.decode_int8@q4_k = false`) makes Q4_K decode F32
+    (`native_q4k_rm2_reg`, `_res`), while Q6_K decode stays Int8
+    (`native_mmv_mrow_q6k_m4`, `_m4_res`, `_o4_m4`); ernie and lfm3 also run
+    some Q6_K decode as F32 (`native_q6k`). Every prompt on `gpu`; on `gpu-ub32`
+    every prompt except prompt 1, which is a conflicted-ops refusal for
+    `ernie-0.3b-q4`, `lfm3-q4` and `qwen3-1.7b` (below).
+  - `lfm3-q4` prefill mixes F32 (`native_q4k`) with F16-operand coopmat GEMMs
+    (`native_gemm_warp_q4k_*`, `native_gemm_warp_q6k_*`): on `Int8` `gpu` and
+    `gpu-ub32` prompt 0 also with Int8/b32 `native_mmv_mrow_q4k_m16` and
+    `native_mmv_mrow_q6k_m16`; on the three `gpu-float*` configs, every prompt.
+  - `lfm3-f16` prefill mixes F32 `linear_f16` with F16-operand `gemm_proj` and
+    `native_gemm_warp_f16_sk` on `gpu`, `gpu-ub32` and `gpu-float-static`, every
+    prompt.
+- **`NotEmulated`:** `qwen35-0.8b` is refused on every config ("the emulated GPU
+  run filed no Linear at Prefill op 2 of graph fe8b76e00a54f0fa: the CPU built
+  another graph than the GPU ran"), a graph-shape parity gap like EXL3's. Beyond
+  that, `gpu-ub32` prompt 1 hits conflicted ops from the short tail chunk on
+  `ernie-0.3b-q4` (109 ops), `lfm3-q4` (119 ops) and `qwen35-0.8b` (127 ops,
+  also on `gpu-float-ub32`).
+
+The two non-shadow test failures of the run:
+
+- **`gpu_seam_tolerance_qwen3_1_7b` misses its `TABLE` row**:
+  `gpu-float prompt 2 first: mean KL 7.2124e-6 over 7.0000e-6`, and the same for
+  `gpu-float-static`. Its shadow verdicts PASS. The row is not widened (rows
+  never are; S9 retires `TABLE`).
+- **`gpu_seam_tolerance_precision_router_is_not_mixed` fails deterministically
+  on this 16 GB card**: Qwen3-30B-A3B Q4_K_M is refused with "VRAM budget
+  exceeded: 108.0 MiB requested + 15.58 GiB already in use (live driver
+  budget) > 15.67 GiB budget"; a re-run alone gave the same in 1.05 s, so it is
+  not the known drop-lag refusal. The test gates on `forced::device_for` (host
+  room only) rather than the resident check (`resident_device_for` in
+  `crates/infr-llama/tests/support/forced.rs`), so it runs instead of skipping
+  on a card without room. A test-harness defect to fix in its own slice; not
+  fixed here.
+
+**Still owed for S7:** the RX 9060 XT Linux run is done (above); shadow runs on
+Windows AMD (RX 7900 XTX & Raphael) and RX 9060 XT Windows remain, plus
+ERNIE/LFM3/Qwen3.5 on the RX 7900 XTX and Raphael iGPU on Linux, and a live RX
+9060 XT re-run with the new S8 entries, expecting 0 `UNEXPECTED` and 0 `STALE`
+lines in the log.
+
+### B-LFM3-F16-COOPMAT-PREFILL-FIRST — LFM3 first-position KL far past the emulated offset on F16-operand prefill (2026-12-12)
+
+Found by the S7 shadow sweep on the RX 9060 XT (RADV, Mesa 26.3.1, `main` at
+`c3367895`; see `B-PLAN23-S7-FINDINGS`, "linux-9060xt"). The numbers, from the
+run's log:
+
+- `lfm3-f16` prompt 0, `gpu`, `gpu-ub32`, `gpu-float-static`: first kl_max
+  1.9181e-4 at pos 0 over the 1.0000e-4 shadow bound (emulated offset
+  1.6801e-5); first kl_mean 1.0126e-4 over 2.3032e-5 (emulated offset
+  9.2127e-6).
+- `lfm3-f16` `gpu-ub32` prompt 2: first kl_mean 3.4098e-5 over 3.1757e-5
+  (emulated offset 1.2703e-5).
+- `lfm3-q4` prompt 0, `gpu-float`, `gpu-float-ub32`, `gpu-float-static`: first
+  kl_mean 2.8232e-5 over 2.0000e-5 (emulated offset 4.5143e-6).
+
+**Measured:** on F16-operand (coopmat) prefill the GPU sits farther from the
+reference than the emulation predicts at position 0: about 11x on `lfm3-f16`
+prompt 0 (kl_max 1.9181e-4 against offset 1.6801e-5, kl_mean 1.0126e-4 against
+9.2127e-6), about 6x on `lfm3-q4` prompt 0 (2.8232e-5 against 4.5143e-6) and
+about 2.7x on `lfm3-f16` `gpu-ub32` prompt 2 (3.4098e-5 against 1.2703e-5), in
+the `first` phase only; the other phases of these runs stay inside their bounds
+(only the mixed-phase failures, recorded separately, fail there). **Inferred,
+not investigated:** an error the F16-operand emulation does not model (the cause
+is unknown; nothing here says which kernel or op). This is a real accuracy
+defect, not noise at a bound. Only RDNA4 RADV has run these models: other
+devices unverified.
+
+**Next:** a diagnosis slice. Localise the position-0 error to an op (per-op
+comparison of the GPU run against the emulated reference on `lfm3-f16` prompt
+0), then fix the kernel or the emulation. The `lfm3-*-first-kl-*-rdna4` S8
+entries excuse the cells until then; they go when this entry ships.
 
 ### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
 

@@ -47,19 +47,28 @@ an in-kernel fix is judged (`gemm.coopmat_fresh_acc`, `fa312854`; the owner's
 
 **In flight.**
 
-- linux-9060xt: the fresh-acc judgement, then the full S7 rerun.
-- windows-9060xt: the S8 port (its AMD Windows known-defects work), then the
-  infr-hub Windows flake
-  (`pull::tests::files_starting_together_share_the_spare_connections`, failing
-  on the windows-2025 runner), then the `float_coopmat` measurement under AMD
-  Windows.
-- This machine: the remaining sweep cells are listed in
-  `B-TUNABLE-KERNEL-SHAPES`; the backlog prune is in progress. Owed here: the
-  ERNIE, LFM3 and Qwen3.5 shadow cross-check and office-infr's tap probe on the
-  XTX (both after low compute mode); the Windows AMD S7 runs on this machine's
-  Windows boot (XTX and Raphael); the 9950X3D NaN re-run
-  (`B-WIN-IGPU-NAN-BUDGET`); and the docs reorganization (the audit's slices, to
-  be written up as a plan).
+- linux-9060xt: the fresh-acc arm of the two-arm S7 gate, then diagnosing a new
+  Qwen3-1.7B gpu-float prompt 2 first `kl_mean` miss (7.2124e-6 over the 7.0e-6
+  row, under default tuning; linux-9060xt files its entry). Then the RDNA4 RADV
+  `gemm.coopmat_fresh_acc` row slice, with the update to
+  `B-LFM3-F16-COOPMAT-PREFILL-FIRST`, then the small-m `kq_fma` slice.
+- windows-9060xt: the S8 port landed (`066da464`). Next: the infr-hub Windows
+  flake (`pull::tests::files_starting_together_share_the_spare_connections`,
+  failing on the windows-2025 runner), then the reference-cache churn that made
+  its full gate about 3.7x slower (its own backlog entry, being filed by that
+  machine), then the WDDM budget probe for the planned redesign, then the
+  `float_coopmat` measurement under AMD Windows.
+- office-infr: sizing the post-KV VRAM reserve from what it guards
+  (`B-MX550-VRAM-RESERVES`), then the KV fit change the owner decided (below).
+- This machine (RX 7900 XTX + Raphael, Linux):
+  - done: the ERNIE, LFM3 and Qwen3.5 shadow runs (results in
+    `B-PLAN23-S7-FINDINGS`) and plan 38;
+  - owed when the GPU is free: diagnosing the ERNIE-Q4 Int8 decode overrun on
+    the XTX, office-infr's tap probe on the XTX, the remaining sweep cells
+    (`B-TUNABLE-KERNEL-SHAPES`), the Windows AMD S7 runs on this machine's
+    Windows boot (XTX and Raphael), the 9950X3D NaN re-run
+    (`B-WIN-IGPU-NAN-BUDGET`);
+  - in progress: the docs reorganization (plan 37).
 
 **Decided by the owner, not yet in the code:**
 
@@ -70,6 +79,20 @@ an in-kernel fix is judged (`gemm.coopmat_fresh_acc`, `fa312854`; the owner's
 - **Remove the old accuracy hacks after plan 23** (S10): double computing, Kahan
   sums, f32/f64 promotion and slow-path routing. Removal is the default, judged
   per item.
+- **KV fit (2026-12-13):** never lower KV precision automatically. The auto-q8
+  rung goes from every `kv auto-quant` site. `kv.overflow` stays a bool but
+  defaults to on: a context whose KV doesn't fit in VRAM spills the part that
+  doesn't fit to host memory, with a warning naming the slowdown and
+  `INFR_KV_OVERFLOW=0`. office-infr implements it after the reserve sizing and
+  records the decision in `B-MX550-VRAM-RESERVES`.
+- **WDDM budget (2026-12-13):** replace the fixed `memory.wddm_budget_pct` with
+  a budget read from DXGI (`IDXGIAdapter3::QueryVideoMemoryInfo`), with
+  `SetVideoMemoryReservation` and the budget-change notification, the adapter
+  matched by LUID. windows-9060xt probes first; a plan follows the probe. Until
+  then `memory.wddm_budget_pct` stays in effect (85, or 90 on the RDNA4 AMD
+  Windows row); NVIDIA and Intel in `B-WDDM-CAP-NVIDIA-INTEL`.
+- **PQ2_0M KV cache (2026-12-13):** support it, scheduled after the accuracy
+  fixes. The plan is `docs/plan/38-pq2_0m-kv-cache.md`.
 
 ### Owner decisions pending
 
@@ -82,12 +105,6 @@ entry or doc it concerns and the line here is deleted.
   replacing external dependencies with bespoke crates: tokenizer, then the
   allocator (`docs/plan/36-heapr.md`), then `llguidance`, then Metal bindings.
   Waiting on owner confirmation.
-- **Provisional: the Windows VRAM cap (2026-12-08, in effect).** The WDDM budget
-  is the tuning parameter `memory.wddm_budget_pct`, 85 by default for every
-  driver, with the row `amd-proprietary-rdna4-wddm-budget-90` setting 90 for
-  RDNA4 on the AMD Windows driver (where it was measured). Alternative: keep one
-  fixed constant. NVIDIA and Intel rows wait on measurements
-  (`B-WDDM-CAP-NVIDIA-INTEL`). Revisit: confirm (delete the line) or overrule.
 - **Provisional: the stuck-grammar status codes (2026-12-08, in effect).** Kept
   what shipped in `c7a2b623`: 500 when a grammar gets stuck mid-generation, 400
   at compile for a schema that accepts nothing, `finish_reason: "length"` when

@@ -340,62 +340,8 @@ Useful knobs: `--temp` / `--top-k` / `--top-p` (sampling; `--temp 0` → greedy)
 `--max-new`, `--ctx` — or the `sampling.*` / `device.*` config paths, or their
 `INFR_*` twins. See [`config.md`](../config.md).
 
-**MoE expert placement**: resident when the expert banks fit VRAM (zero config,
-zero change); otherwise every layer pages through a VRAM-resident LRU expert
-cache (`infr_vulkan::pager`) sized to the remaining VRAM. `INFR_CACHE=<size>`
-forces every layer through the pager with that budget regardless of fit (useful
-for testing, or to free VRAM for a larger context). Every bank shape pages:
-split gate/up (llama4/Qwen3-MoE/Qwen3.6-MoE), fused gate_up (DiffusionGemma,
-Gemma-4 MoE — one double-width slot per expert), and mixed-dtype roles
-(unsloth-dynamic quants bumping a subset of layers' banks to a wider K-quant —
-one arena pool per (role, byte size)). `INFR_PAGER_STATS=1` prints each pool's
-hit/miss/eviction counts.
-
-**Dense layer streaming**: DENSE models bigger than VRAM stream their per-layer
-projection weights (attn q/k/v/o + FFN gate/up/down, as the same fused
-qkv/gate_up groups the loader uploads) through the same paged VRAM machinery —
-but schedule-driven, not LRU: a dense forward visits layers in one fixed order,
-so residency uses an exact cyclic-sweep policy (Belady-parity — a stable
-resident prefix plus one churn slot per pool) and there are NO readbacks
-anywhere (every "miss" is known in advance; misses ride recorded ring→arena
-copies on the same pipelined fenced-half staging ring the MoE path uses, so CPU
-memcpys for later layers overlap GPU execution of earlier ones). Streamed
-dispatches are the ordinary dense kernels reading the pool arena at a slot
-element offset (the `w_off` convention) — no kernel variants, so streamed output
-is token-identical to the resident run. Embeddings, lm_head, norms and biases
-stay resident (lm_head is read at every token edge — streaming it adds its full
-bytes to every token's PCIe bill with zero locality to exploit). Placement is
-automatic (resident when everything fits — zero change); `INFR_CACHE=<size>`
-forces streaming with that budget. A cache that holds every block decodes
-through the record-once replay like a resident model (re-recorded whenever a
-placement changes), so its decode steps stage nothing and `INFR_PAGER_STATS`
-counts no hits for them; one that evicts re-records every token. Honest
-expectations: prefill amortizes uploads across the whole batch (Qwen3-14B Q8_0,
-~15.7 GB, at `INFR_CACHE=8g`: pp512 987 t/s vs 1505 resident = 0.66×); decode
-has no locality to exploit, so it is capped at PCIe_bw ÷ overflow_bytes per
-token — physics, not a bug (same setup: ~7.0 GB re-uploaded per token ÷ ~22 GB/s
-≈ 3.1 t/s ceiling, measured 3.1 t/s; the CPU backend does 4.4 t/s at that ~45%
-overflow, so streaming only beats CPU when the overflow is smaller — measured
-crossover on this box is around a quarter of the model overflowing). An MoE
-model whose DENSE part also doesn't fit is out of scope and errors clearly.
-
-**Size grammar** — `paging.cache` / `INFR_CACHE` and `device.ctx` / `INFR_CTX` /
-`--ctx` share one value grammar (`infr_core::parse_size`): a plain number is the
-base unit (bytes for `INFR_CACHE`, tokens for `INFR_CTX`), `k`/`m`/`g`/`t`
-suffixes scale by 1024 (`INFR_CACHE=19g`, `INFR_CTX=256k`), and `%` resolves
-against the device-appropriate base — allocatable VRAM (what the allocation
-guard would admit) for the expert cache, the free-VRAM KV capacity for the
-Vulkan context (`INFR_CACHE=80%`, `INFR_CTX=50%`; on the CPU/Metal chat paths a
-ctx-`%` resolves against the model's trained context).
-
-**Resident-BDA weight arena** — always on; it is the only weight path. Routes
-every weight allocation into one `bufferDeviceAddress` arena and has the kernels
-read their weights by 64-bit device address instead of through per-tensor SSBO
-descriptor bindings — dense projection weights and MoE expert banks read via
-`-DSTREAMED` kernel twins, sub-tensors via sub-range descriptor binds, and the
-paged expert cache composes on top unchanged. The addressing is
-bitwise-identical to the retired u32-SSBO descriptor path across the whole model
-zoo (dense, MoE, qwen35/DeltaNet, DiffusionGemma, and the paged Scout experts —
-proven by the `gpu_seam` goldens and the streamed-parity suites), and runs
-at-or-faster than that path on RDNA3 (7900 XTX) on the dense and qwen3-MoE
-paths.
+**Paging and streaming** (`INFR_CACHE`, `INFR_PAGER_STATS`, the size grammar):
+the settings are in [`config.md`](../config.md#what-is-tunable) under
+`[paging]`; how MoE expert paging, dense layer streaming and the resident-BDA
+arena work, and what streaming costs in throughput, is in
+[`internals/disk-streaming.md`](../internals/disk-streaming.md#13-the-vram-tier-moe-expert-paging-dense-layer-streaming-and-the-resident-bda-arena).

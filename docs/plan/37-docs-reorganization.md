@@ -1,9 +1,9 @@
 # 37 — Docs reorganization
 
 **Status:** in progress. S0 (the backlog prune) is running in batches, top to
-bottom; batch 1 landed as `29789791`. S1 (plan-index status corrections), S2, S3
-and S4 are done. S5 to S15 are not started. S15a and S15b go ahead unless the
-owner vetoes them.
+bottom; batch 1 landed as `29789791`. S1 (plan-index status corrections), S2,
+S3, S4 and S10 are done. S5 to S9 and S11 to S15 are not started. S15a and S15b
+go ahead unless the owner vetoes them.
 
 Source: a read-only audit of `docs/`, `README.md`, `AGENTS.md` and
 `CHANGELOG.md` on 2026-12-13. About 45 findings; every actionable one is in the

@@ -114,6 +114,63 @@ RSS.
 - **The mmap fast path must survive untouched.** When the model fits, we keep
   zero-copy mmap views and pay nothing — no arena, no copies, no worker threads.
 
+### 1.3 The VRAM tier: MoE expert paging, dense layer streaming and the resident-BDA arena
+
+The settings that choose among these (`paging.cache`, the size grammar,
+`paging.stats`) are in [`config.md`](../config.md#what-is-tunable) under
+`[paging]`. This section is what the mechanisms do.
+
+**MoE expert placement.** The experts are resident when the expert banks fit
+VRAM. Otherwise every layer pages through a VRAM-resident LRU expert cache
+(`infr_vulkan::pager`) sized to the remaining VRAM, and `paging.cache` forces
+that path with a given budget whatever the fit. Every bank shape pages: split
+gate/up (llama4, Qwen3-MoE, Qwen3.6-MoE), fused gate_up (DiffusionGemma, Gemma-4
+MoE, one double-width slot per expert) and mixed-dtype roles (unsloth-dynamic
+quants that bump a subset of layers' banks to a wider K-quant, one arena pool
+per (role, byte size)).
+
+**Dense layer streaming.** A dense model bigger than VRAM streams its per-layer
+projection weights (attn q/k/v/o and FFN gate/up/down, as the same fused
+qkv/gate_up groups the loader uploads) through the same paged VRAM machinery,
+but schedule-driven instead of LRU: a dense forward visits layers in one fixed
+order, so residency follows the cyclic-sweep policy of `Pager::schedule` (§1)
+and nothing is read back. Every miss is known in advance and rides a recorded
+ring-to-arena copy on the pipelined, fenced-half staging ring the MoE path uses,
+so the host's memcpys for later layers overlap the GPU's execution of earlier
+ones. Streamed dispatches are the ordinary dense kernels reading the pool arena
+at a slot element offset (the `w_off` convention), with no kernel variants, so
+streamed output is token-identical to the resident run. Embeddings, lm_head,
+norms and biases stay resident: lm_head is read at every token edge, so
+streaming it would add its full bytes to every token's PCIe bill with no
+locality to exploit. An MoE model whose dense part does not fit is out of scope
+and errors clearly.
+
+A cache that holds every block decodes through the record-once replay like a
+resident model, re-recorded whenever a placement changes, so its decode steps
+stage nothing and `paging.stats` counts no hits for them. A cache that evicts
+re-records every token.
+
+**What streaming costs.** Prefill amortizes the uploads across the whole batch:
+Qwen3-14B Q8_0 (~15.7 GB) at `INFR_CACHE=8g` ran pp512 at 987 t/s against 1505
+t/s resident, 0.66x. Decode has no locality to exploit, so it is capped at
+PCIe_bw ÷ overflow_bytes per token: on the same setup ~7.0 GB is re-uploaded per
+token at ~22 GB/s, a ~3.1 t/s ceiling, and 3.1 t/s was measured. The CPU backend
+did 4.4 t/s at that ~45% overflow, so streaming beats the CPU only when less of
+the model overflows; the measured crossover is around a quarter of the model
+overflowing. These figures come from the README section written on 2026-07-11
+(`9bfd76df`), which does not name the device.
+
+**Resident-BDA weight arena.** Always on, and the only weight path. Every weight
+allocation goes into one `bufferDeviceAddress` arena and the kernels read their
+weights by 64-bit device address instead of through per-tensor SSBO descriptor
+bindings: dense projection weights and MoE expert banks through `-DSTREAMED`
+kernel twins, sub-tensors through sub-range descriptor binds, with the paged
+expert cache composing on top unchanged. The addressing is bitwise-identical to
+the retired u32-SSBO descriptor path across the whole model zoo (dense, MoE,
+qwen35/DeltaNet, DiffusionGemma and the paged Scout experts, proven by the
+`gpu_seam` goldens and the streamed-parity suites), and runs at or faster than
+that path on RDNA3 (7900 XTX) on the dense and qwen3-MoE paths.
+
 ## 2. Physics — what this can and cannot deliver
 
 Per forward pass, with each block assigned one home tier (§3.5):

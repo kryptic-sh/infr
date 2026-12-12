@@ -96,7 +96,9 @@ slots = 4
 # The sliding-window ring cache (INFR_NO_KV_RING inverted).
 ring = true
 
-# Decode-time inline KV write.
+# Decode attention decodes a Q4_0/Q4_1/Q5_0/Q5_1 KV cache in the shader, a block
+# at a time, instead of in an f16 prepass (INFR_KV_INLINE). Opt-in: it ties or
+# slightly loses.
 inline_decode = false
 
 # Spill the KV cache to host RAM when VRAM runs out (VRAM-first, Vulkan). An

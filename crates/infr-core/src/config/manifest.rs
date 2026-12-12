@@ -502,6 +502,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "tolerance gate: runs the Vulkan decode on the per-token static path instead of a replay (infr-llama/tests/support/forced.rs).",
     ),
     (
+        "INFR_TOL_TAPS",
+        "tolerance gate: prints per-layer residual/attention taps at these prompt positions for the Vulkan, emulated and f32 runs (infr-llama/tests/support/forced.rs).",
+    ),
+    (
         "INFR_TOL_ROWS",
         "tolerance gate: prints per-row comparison lines (infr-llama/tests/support/forced.rs).",
     ),

@@ -29,6 +29,7 @@ mod weights;
 pub(crate) mod wshape;
 
 pub use routing::Routing;
+pub use runner::{set_diag_taps, take_diag_taps, DiagTap, DiagTapKind};
 pub(crate) use runner::generate_dense_backend;
 pub(crate) use runner::{is_norm_weight, widen_to_f32_bytes};
 pub(crate) use sc::DenoiseReq;

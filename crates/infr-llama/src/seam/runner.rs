@@ -512,7 +512,133 @@ pub(super) struct DecodeHandles {
     // The teacher-forced harness's routing handles (`RouteTap`), one per router-selected layer
     // the graph holds, in layer order. Empty on every other build.
     route: Vec<RouteHandles>,
+    // Diagnostic per-layer taps (`diag_taps`): empty on every build the diagnostic did not ask for.
+    taps: Vec<DiagTapOut>,
     weights: Vec<TensorId>, // flat, in declaration == upload order
+}
+
+/// Which intermediate tensor of a layer a diagnostic tap copies out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DiagTapKind {
+    /// The residual stream after the attention block's residual add (`[rows, n_embd]`).
+    AttnResid,
+    /// The residual stream after the FFN block's residual add (`[rows, n_embd]`).
+    FfnResid,
+    /// The attention op's output before the output projection (`[rows, n_head * head_dim]`).
+    AttnOut,
+    /// Q after its norm and RoPE, the tensor the attention op reads (`[rows, n_head * head_dim]`).
+    QPost,
+    /// K after its norm and RoPE, as the KV store reads it (`[rows, n_kv_head * head_dim]`).
+    KPost,
+    /// V after its projection, bias and norm, as the KV store reads it (`[rows, n_kv_head *
+    /// head_dim]`).
+    VPost,
+}
+
+/// One tap Output of a built graph.
+struct DiagTapOut {
+    layer: usize,
+    kind: DiagTapKind,
+    id: TensorId,
+    width: usize,
+    /// The Output's declared dtype: `F16` for Q and K, which the attention path keeps in f16.
+    dtype: DType,
+}
+
+/// One diagnostic tap downloaded over a whole prefill: `rows` is `[positions, width]`, the chunks'
+/// rows concatenated in position order.
+#[derive(Clone, Debug)]
+pub struct DiagTap {
+    pub layer: usize,
+    pub kind: DiagTapKind,
+    pub width: usize,
+    pub rows: Vec<f32>,
+}
+
+thread_local! {
+    /// Set by a diagnostic driver: the chunked prefill graphs built on this thread also copy each
+    /// layer's tap tensors into Outputs, which the prefill downloads into [`DIAG_TAP_RESULT`].
+    /// Local diagnostic only; every ordinary run leaves it `false`.
+    static DIAG_TAPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `DIAG_TAPS` as seen by ONE `build` call: raised around the batched-prefill build alone, so
+    /// the decode and verify builds never declare unbound tap Outputs.
+    static DIAG_TAPS_NOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DIAG_TAP_RESULT: std::cell::RefCell<Vec<DiagTap>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Turn the diagnostic taps on (or off) for the runs this thread makes next, clearing any taps
+/// left from before.
+pub fn set_diag_taps(on: bool) {
+    DIAG_TAPS.with(|t| t.set(on));
+    DIAG_TAP_RESULT.with(|r| r.borrow_mut().clear());
+}
+
+/// The taps the runs since [`set_diag_taps`] downloaded, one per (layer, kind), ordered by layer
+/// then kind; empty when none ran (the caller must treat that as a failure).
+pub fn take_diag_taps() -> Vec<DiagTap> {
+    let mut v = DIAG_TAP_RESULT.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    v.sort_by_key(|t| (t.layer, t.kind));
+    v
+}
+
+/// Copy `src` (`rows * width` floats) into a fresh Output recorded as a diagnostic tap.
+fn push_diag_tap(
+    g: &mut Graph,
+    taps: &mut Vec<DiagTapOut>,
+    layer: usize,
+    kind: DiagTapKind,
+    src: TensorId,
+    rows: usize,
+    width: usize,
+) {
+    let dtype = g.desc(src).dtype;
+    let id = g.output(TensorDesc::new(vec![rows * width], dtype));
+    g.push(Op::Copy {
+        src,
+        src_off: 0,
+        dst: id,
+        dst_off: 0,
+        n: (rows * width) as u32,
+    });
+    taps.push(DiagTapOut {
+        layer,
+        kind,
+        id,
+        width,
+        dtype,
+    });
+}
+
+/// Bytes per element of a tap Output of `dtype` in `be`'s buffer: the CPU backend holds every
+/// Output as f32, any other keeps the declared width.
+fn tap_elem_bytes(be: &dyn Backend, dtype: DType) -> usize {
+    if be.name() == "cpu" {
+        4
+    } else {
+        dtype.dense_bytes(1).unwrap_or(4)
+    }
+}
+
+/// An Output of `dtype` for a tap whose producing op the caller pushes itself.
+fn declare_diag_tap(
+    g: &mut Graph,
+    taps: &mut Vec<DiagTapOut>,
+    layer: usize,
+    kind: DiagTapKind,
+    dtype: DType,
+    rows: usize,
+    width: usize,
+) -> TensorId {
+    let id = g.output(TensorDesc::new(vec![rows * width], dtype));
+    taps.push(DiagTapOut {
+        layer,
+        kind,
+        id,
+        width,
+        dtype,
+    });
+    id
 }
 
 /// The longest context whose every RoPE angle stays within [`infr_core::math::ROPE_ANGLE_MAX`].
@@ -2487,6 +2613,8 @@ pub(crate) fn generate_dense_backend_bound(
         // declares (`super::dsv4_emit::Dsv4Tiers`).
         let mut step_i32: Vec<(TensorId, Vec<i32>)> = Vec::new();
         let mut route_h: Vec<RouteHandles> = Vec::new();
+        let tap_now = DIAG_TAPS_NOW.with(|t| t.get());
+        let mut diag_taps: Vec<DiagTapOut> = Vec::new();
         // The positions the query rope reads: `positions`, unless a test planted a bug there.
         #[cfg(feature = "mutations")]
         let q_positions =
@@ -4546,6 +4674,63 @@ pub(crate) fn generate_dense_backend_bound(
                             x_stride: 0,
                         });
                     }
+                    if tap_now {
+                        push_diag_tap(
+                            &mut g,
+                            &mut diag_taps,
+                            l,
+                            DiagTapKind::VPost,
+                            v,
+                            batch,
+                            kvrow,
+                        );
+                    }
+                    // K tap: a second, identical K norm+RoPE into its own f16 Output, BEFORE the real
+                    // op, so the real one stays adjacent to its `WriteKv` (the `Rope→WriteKv` fusion
+                    // only fuses an adjacent pair, and fusing redirects the output into the cache,
+                    // leaving no tensor to copy).
+                    if tap_now {
+                        let kt = declare_diag_tap(
+                            &mut g,
+                            &mut diag_taps,
+                            l,
+                            DiagTapKind::KPost,
+                            DType::F16,
+                            batch,
+                            kvrow,
+                        );
+                        match (aw.k_norm, nope, l2norm) {
+                            (Some(kn), _, _) => g.push(Op::QkNormRope {
+                                x: k,
+                                weight: kn,
+                                positions,
+                                dst: kt,
+                                rows: batch as u32,
+                                n_head: nkv as u32,
+                                head_dim: hd as u32,
+                                rope_dim: rope_dim as u32,
+                                theta,
+                                eps,
+                                freq_factors: layer_ff,
+                                x_stride: 0,
+                            }),
+                            (None, false, None) => g.push(Op::Rope {
+                                x: k,
+                                positions,
+                                dst: kt,
+                                rows: batch as u32,
+                                n_head: nkv as u32,
+                                head_dim: hd as u32,
+                                rope_dim: rope_dim as u32,
+                                theta,
+                                freq_factors: layer_ff,
+                                x_stride: 0,
+                                neox: false,
+                                backward: false,
+                            }),
+                            _ => panic!("INFR_TOL_TAPS: no KPost tap for this layer's K path"),
+                        }
+                    }
                     // K: fused QkNorm+RoPE (qwen3/gemma) → f16 `k16`, else RoPE alone (llama) in-place f32.
                     let k_write = match aw.k_norm {
                         Some(kn) => {
@@ -4706,6 +4891,17 @@ pub(crate) fn generate_dense_backend_bound(
                         q16
                     }
                 };
+                if tap_now {
+                    push_diag_tap(
+                        &mut g,
+                        &mut diag_taps,
+                        l,
+                        DiagTapKind::QPost,
+                        q_attn,
+                        batch,
+                        nh * hd,
+                    );
+                }
                 #[cfg(feature = "mutations")]
                 let (attn_pos, kv_len) = crate::mutation::attention_span(c, start_pos, batch);
                 #[cfg(not(feature = "mutations"))]
@@ -4780,6 +4976,17 @@ pub(crate) fn generate_dense_backend_bound(
                         eps,
                     });
                 }
+                if tap_now {
+                    push_diag_tap(
+                        &mut g,
+                        &mut diag_taps,
+                        l,
+                        DiagTapKind::AttnOut,
+                        attn,
+                        batch,
+                        qrow,
+                    );
+                }
                 let out_x = match &hadamard {
                     Some(h) if hfold(Site::MixerOut) => h.forward(&mut g, attn, batch, qrow),
                     _ => attn,
@@ -4835,6 +5042,17 @@ pub(crate) fn generate_dense_backend_bound(
                         dst: hidden,
                         n: (batch * ne) as u32,
                     });
+                }
+                if tap_now {
+                    push_diag_tap(
+                        &mut g,
+                        &mut diag_taps,
+                        l,
+                        DiagTapKind::AttnResid,
+                        hidden,
+                        batch,
+                        ne,
+                    );
                 }
                 // ffn
                 g.push(Op::RmsNorm {
@@ -5324,6 +5542,17 @@ pub(crate) fn generate_dense_backend_bound(
                     dst: hidden,
                     n: (batch * ne) as u32,
                 });
+                if tap_now {
+                    push_diag_tap(
+                        &mut g,
+                        &mut diag_taps,
+                        l,
+                        DiagTapKind::FfnResid,
+                        hidden,
+                        batch,
+                        ne,
+                    );
+                }
             }
             // gemma4 E2B per-layer input embedding (gemma3n): mix this layer's input vector into
             // `hidden` after the FFN residual. `g = gelu(inp_gate·hidden) * inp_per_layer[l]`,
@@ -5560,6 +5789,7 @@ pub(crate) fn generate_dense_backend_bound(
                 hc_resid: hc_carry.then_some(hcr[0]),
                 step_i32,
                 route: route_h,
+                taps: diag_taps,
                 weights,
             },
         )
@@ -6573,6 +6803,7 @@ pub(crate) fn generate_dense_backend_bound(
                     {
                         tap.chunk_starts.push(cstart);
                     }
+                    DIAG_TAPS_NOW.with(|t| t.set(DIAG_TAPS.with(|d| d.get())));
                     let (mut pf_g, pf_h) = build(
                         ch.m,
                         cstart,
@@ -6589,6 +6820,7 @@ pub(crate) fn generate_dense_backend_bound(
                         false, // mtp_verify: ordinary chunked prefill, not MTP verify
                         Some(span.clone()),
                     );
+                    DIAG_TAPS_NOW.with(|t| t.set(false));
                     // Layer-major: the next chunk of this segment reads this span's weights again, and
                     // after the segment's last chunk nothing in this prefill does. A weight cache keeps
                     // them for the one and lets them go first after the other (`WeightReuse`).
@@ -6664,9 +6896,54 @@ pub(crate) fn generate_dense_backend_bound(
                     if let Some((lg, out)) = &pf_logits {
                         pf_b.bind(*lg, out.target());
                     }
+                    let tap_bufs = pf_h
+                        .taps
+                        .iter()
+                        .map(|t| {
+                            // Vulkan keeps an f16 Output at half width; the CPU holds every Output
+                            // as f32.
+                            be.alloc(
+                                ch.m * t.width * tap_elem_bytes(be, t.dtype),
+                                BufferUsage::Readback,
+                            )
+                            .map_err(|e| anyhow!("{e}"))
+                        })
+                        .collect::<AResult<Vec<_>>>()?;
+                    for (t, buf) in pf_h.taps.iter().zip(&tap_bufs) {
+                        pf_b.bind(t.id, buf.as_ref());
+                    }
                     *written_end = (*written_end).max(cstart + ch.m);
                     be.execute(pf_plan.as_ref(), &pf_b)
                         .map_err(|e| anyhow!("{e}"))?;
+                    for (t, buf) in pf_h.taps.iter().zip(&tap_bufs) {
+                        let mut rows = vec![0f32; ch.m * t.width];
+                        if tap_elem_bytes(be, t.dtype) == 2 {
+                            let mut half_rows = vec![0u16; rows.len()];
+                            be.download(buf.as_ref(), bytemuck::cast_slice_mut(&mut half_rows))
+                                .map_err(|e| anyhow!("{e}"))?;
+                            for (r, h) in rows.iter_mut().zip(&half_rows) {
+                                *r = half::f16::from_bits(*h).to_f32();
+                            }
+                        } else {
+                            be.download(buf.as_ref(), bytemuck::cast_slice_mut(&mut rows))
+                                .map_err(|e| anyhow!("{e}"))?;
+                        }
+                        DIAG_TAP_RESULT.with(|r| {
+                            let mut r = r.borrow_mut();
+                            match r
+                                .iter_mut()
+                                .find(|d| (d.layer, d.kind) == (t.layer, t.kind))
+                            {
+                                Some(d) => d.rows.extend_from_slice(&rows),
+                                None => r.push(DiagTap {
+                                    layer: t.layer,
+                                    kind: t.kind,
+                                    width: t.width,
+                                    rows,
+                                }),
+                            }
+                        });
+                    }
                     if let (Some(bufs), Some(tap)) = (&pf_route, route.as_deref_mut()) {
                         bufs.download(be, tap, cstart)?;
                     }

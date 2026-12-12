@@ -249,6 +249,17 @@ the 8-warp `BN=256` f16 projection GEMM (`gemm_proj_warp`) over the 64x64
 prefill GEMM (`native_gemm_i8cm_q8_0`) where `caps.i8_coopmat` holds and the
 accumulator-layout probe recognised the driver's layout.
 
+`gemm.float_coopmat` (default `true`) lets float-weight prefill Linears (F16,
+and BF16 through the quantised-weight route) take the cooperative-matrix GEMMs
+(`gemm_proj`, `gemm_proj_warp`, `native_gemm_warp_f16_sk`,
+`native_gemm_warp_bf16*`). Off, those Linears take the non-coopmat fma GEMM
+(`native_gemm_fma_f16`, `native_gemm_fma_bf16`) instead, while attention,
+K-quant and int8 coopmat GEMMs stay on coopmat. It exists because the RDNA4
+(RADV) coopmat accumulate carries a one-signed error that the fma GEMMs do not
+(`B-LFM3-F16-COOPMAT-PREFILL-FIRST`), so the switch gives a clean accuracy and
+speed A/B of the two routes. No device row sets it yet: every device runs the
+default.
+
 `gemm.cm8` (default `false`) selects the 8x8x16 f16 cooperative-matrix tile, and
 with it the `native_gemm_warp` `_cm8` prefill GEMM, on a device whose only
 trusted f16 tile it is and that can pin a subgroup of 16 (Intel Arc / ANV XMX).

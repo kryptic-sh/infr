@@ -2031,6 +2031,21 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "gemm",
+        name: "float_coopmat",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the cooperative-matrix f16 and bf16 prefill GEMMs (gemm_proj, gemm_proj_warp, \
+              native_gemm_warp_f16_sk, native_gemm_warp_bf16*) for float-weight Linears; off, \
+              those Linears take the non-coopmat fma GEMM (native_gemm_fma_f16 / \
+              native_gemm_fma_bf16). Attention, K-quant and int8 coopmat GEMMs are unaffected",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.gemm_float_coopmat),
+        set: |t, _, v| t.gemm_float_coopmat = v.flag(),
+    },
+    Param {
+        family: "gemm",
         name: "cm8",
         kind: Kind::Variant,
         ty: Ty::Bool,

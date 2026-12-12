@@ -6945,6 +6945,39 @@ impl<'a> NcTier<'a> {
             max_x: be_.kernel_limits().workgroup_count_x,
         }
     }
+
+    /// `of(be_)`, seeing `caps` instead of the device's own where a route changed them
+    /// (`float_route_caps`).
+    fn with_caps(
+        be_: &'a VulkanBackend,
+        caps: &'a Option<infr_core::backend::Capabilities>,
+    ) -> Self {
+        match caps {
+            Some(caps) => Self {
+                caps,
+                ..Self::of(be_)
+            },
+            None => Self::of(be_),
+        }
+    }
+}
+
+/// The capabilities a `dt` Linear's route choice sees, or `None` where the device's own apply: the
+/// device without f16 coopmat, when the caller turned the coopmat tier off (`coopmat`), or when
+/// `gemm.float_coopmat` is off and the weight is F16 or BF16. A device seen that way sends the
+/// Linear to the non-coopmat tier (`nc_gemm_choice`), the fma GEMM for a float weight. K-quant and
+/// F32 weights have no float coopmat GEMM to switch and only follow `coopmat`.
+fn float_route_caps(
+    caps: &infr_core::backend::Capabilities,
+    dt: infr_core::DType,
+    float_coopmat: bool,
+    coopmat: bool,
+) -> Option<infr_core::backend::Capabilities> {
+    let float_gemm = matches!(dt, infr_core::DType::F16 | infr_core::DType::Bf16);
+    (!coopmat || (!float_coopmat && float_gemm)).then(|| infr_core::backend::Capabilities {
+        coopmat_f16: None,
+        ..caps.clone()
+    })
 }
 
 /// Whether the fp32 K-quant prefill tile can serve a `Linear` of `dt` at
@@ -7520,12 +7553,20 @@ fn quant_linear(
         && out_f.is_multiple_of(128)
         && in_f.is_multiple_of(64)
         && crate::gemm::native_gemm_warp_cm8_build_spv(dt).is_some();
-    let is_gemm = cm8_ok || (gemm_ok && be_.caps().f16_coopmat() && native_dense_supported(dt));
-    // ── NON-COOPMAT prefill GEMM tier (never taken when `caps.f16_coopmat` — zero effect
-    // on coopmat-capable defaults). The Intel Arc A770 (Mesa ANV) enumerates f16 coopmat
-    // only at M=8,N=8,K=16 — `caps.f16_coopmat()` is false there (see lib.rs) — but HAS
-    // packed int8 dot, and prefill GEMMs previously fell all the way to the per-row
-    // scalar GEMVs (the field-measured 10-30x prefill gap; decode was already at parity).
+    // `gemm.float_coopmat` off sees a bf16 weight's device as one without f16 coopmat, so the
+    // non-coopmat fma GEMM takes it (`nc_gemm_choice`); every other dtype keeps the real caps.
+    let route_caps = float_route_caps(be_.caps(), dt, be_.tuning().gemm_float_coopmat, true);
+    let is_gemm = cm8_ok
+        || (gemm_ok
+            && route_caps.is_none()
+            && be_.caps().f16_coopmat()
+            && native_dense_supported(dt));
+    // ── NON-COOPMAT prefill GEMM tier (never taken when `caps.f16_coopmat`, except for a bf16
+    // weight with `gemm.float_coopmat` off — zero effect on coopmat-capable defaults). The
+    // Intel Arc A770 (Mesa ANV) enumerates f16 coopmat only at M=8,N=8,K=16 —
+    // `caps.f16_coopmat()` is false there (see lib.rs) — but HAS packed int8 dot, and prefill
+    // GEMMs previously fell all the way to the per-row scalar GEMVs (the field-measured 10-30x
+    // prefill gap; decode was already at parity).
     // This tier remains the Arc DEFAULT; the opt-in `cm8_ok` XMX tier above takes only
     // the Linears it covers, and only under `gemm.cm8`.
     // Three arms (`nc_gemm_choice`), same padded-dst convention as `is_gemm`:
@@ -7546,7 +7587,16 @@ fn quant_linear(
     // Exercisable on coopmat hardware via INFR_NO_COOPMAT=1 (lib.rs's force-disable test
     // knob — drops the device feature itself, a faithful simulation). INFR_NO_MMQ_FALLBACK=1
     // disables the WHOLE tier (every arm) for A/B against the scalar floor.
-    let nc = nc_gemm_choice(NcTier::of(be_), graph, dt, gemm_ok, m, in_f, out_f, w_off);
+    let nc = nc_gemm_choice(
+        NcTier::with_caps(be_, &route_caps),
+        graph,
+        dt,
+        gemm_ok,
+        m,
+        in_f,
+        out_f,
+        w_off,
+    );
     // A `>= 2^32`-element weight (a big-vocab lm_head/embed) can only take the CHUNKED GEMV
     // (decode m=1, or the per-input-row GEMV) — the tiled coopmat/nc GEMMs below decode a
     // 64-row weight tile that can't be split into single input rows, so a breach on this
@@ -8352,12 +8402,13 @@ fn mmq_wide_ok(
 /// an element offset (`w_off`) on top of it; the GEMVs and `gemm_proj` take none.
 ///
 /// Routing, in order:
-///  • f16 prefill on a coopmat device (`m > 1`, `out_f % 64`, `in_f % 32`): the narrow-grid
-///    split-K warptile where `split_k_plan` asks for it (the DiffusionGemma SC soft-embedding,
-///    m=256, k=262144, n=2816: 58 ms/step on the BN=64 `gemm_proj` tile at ~6.5 TFLOPS against
-///    llama.cpp's 14.1 ms; the F16 decode is exact, see native_decode.glsl FMT_F16), else the
-///    coopmat `matmul_proj`.
-///  • any float prefill without coopmat: the non-coopmat fma warptile (`nc_gemm_choice`).
+///  • f16 prefill on a coopmat device with `gemm.float_coopmat` on (`m > 1`, `out_f % 64`,
+///    `in_f % 32`): the narrow-grid split-K warptile where `split_k_plan` asks for it (the
+///    DiffusionGemma SC soft-embedding, m=256, k=262144, n=2816: 58 ms/step on the BN=64
+///    `gemm_proj` tile at ~6.5 TFLOPS against llama.cpp's 14.1 ms; the F16 decode is exact, see
+///    native_decode.glsl FMT_F16), else the coopmat `matmul_proj`.
+///  • any float prefill without coopmat, or with `gemm.float_coopmat` off: the non-coopmat fma
+///    warptile (`nc_gemm_choice`).
 ///  • everything else: the f32 GEMV (`linear_f32r` family) or the f16 GEMV (`linear_f16`, or
 ///    `linear_f16_noext` on a device without `shaderFloat16`).
 ///
@@ -8407,21 +8458,22 @@ fn float_linear(
     let gemm_ok = m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
     // Only f16 has a coopmat GEMM (`gemm_proj` stages the weight as f16 for the matrix cores);
     // an f32 prefill on a coopmat device keeps the row-tiled f32 GEMV.
-    let is_gemm = is_f16 && gemm_ok && coopmat && be_.caps().f16_coopmat();
-    // A caller that turned the coopmat tier off sees the device as one without it, so the
-    // non-coopmat tier (the f32-activation fma GEMM for f16) takes the rows.
-    let no_coopmat_caps = (!coopmat).then(|| infr_core::backend::Capabilities {
-        coopmat_f16: None,
-        ..be_.caps().clone()
-    });
-    let tier = match &no_coopmat_caps {
-        Some(caps) => NcTier {
-            caps,
-            ..NcTier::of(be_)
-        },
-        None => NcTier::of(be_),
-    };
-    let nc = nc_gemm_choice(tier, graph, dt, gemm_ok, m, in_f, out_f, w_off);
+    //
+    // A caller that turned the coopmat tier off, or `gemm.float_coopmat` off for an f16 weight,
+    // sees the device as one without it, so the non-coopmat tier (the f32-activation fma GEMM for
+    // f16) takes the rows.
+    let route_caps = float_route_caps(be_.caps(), dt, be_.tuning().gemm_float_coopmat, coopmat);
+    let is_gemm = is_f16 && gemm_ok && route_caps.is_none() && be_.caps().f16_coopmat();
+    let nc = nc_gemm_choice(
+        NcTier::with_caps(be_, &route_caps),
+        graph,
+        dt,
+        gemm_ok,
+        m,
+        in_f,
+        out_f,
+        w_off,
+    );
     // The tiled GEMMs decode a 64-row weight tile that cannot be split into single input rows, so a
     // `>= 2^32`-element weight fails loudly there rather than wrap (issue #77).
     if (is_gemm || nc.is_some())
@@ -11056,7 +11108,8 @@ mod tests {
     }
 
     /// The tuning profile with `gemm.kq_fma` on and the host dispatch thresholds at their shipped
-    /// defaults (`Tuning::default()` leaves every field zeroed).
+    /// defaults (`Tuning::default()` leaves every field zeroed, so `gemm_float_coopmat` is off
+    /// here, unlike the resolved default).
     fn kq_tuning() -> crate::tuning::Tuning {
         crate::tuning::Tuning {
             gemm_kq_fma: true,
@@ -11106,6 +11159,46 @@ mod tests {
             });
         }
         g
+    }
+
+    /// `gemm.float_coopmat` and the caller's coopmat flag decide the capabilities a Linear's route
+    /// choice sees: F16 and BF16 lose f16 coopmat only when the switch is off (and so resolve to
+    /// the fma GEMM on a coopmat device), K-quant and F32 weights never follow the switch, and a
+    /// caller that turned coopmat off drops it for every dtype.
+    #[test]
+    fn float_coopmat_off_sends_f16_and_bf16_to_the_fma_gemm() {
+        let caps = infr_core::backend::Capabilities {
+            coopmat_f16: Some(infr_core::backend::COOPMAT_TILE_16),
+            ..nc_caps(true)
+        };
+        assert!(caps.f16_coopmat());
+        let (vk, tuning) = (infr_core::config::VulkanCfg::default(), kq_tuning());
+        let choice = |dt: DType, float_coopmat: bool, coopmat: bool| {
+            let seen = float_route_caps(&caps, dt, float_coopmat, coopmat);
+            let t = NcTier {
+                caps: seen.as_ref().unwrap_or(&caps),
+                ..nc_tier(&caps, &vk, &tuning)
+            };
+            let g = prefill_graph(&[(dt, 64, 256, 256)]);
+            (
+                seen.as_ref().is_some_and(|c| !c.f16_coopmat()),
+                nc_gemm_choice(t, &g, dt, true, 64, 256, 256, 0),
+            )
+        };
+        for dt in [DType::F16, DType::Bf16] {
+            assert_eq!(choice(dt, true, true), (false, None), "{dt:?} default");
+            assert_eq!(
+                choice(dt, false, true),
+                (true, Some(NcGemm::Fma)),
+                "{dt:?} switch off"
+            );
+        }
+        for dt in [DType::Q4K, DType::F32] {
+            assert_eq!(choice(dt, false, true), (false, None), "{dt:?} switch off");
+        }
+        for dt in [DType::F16, DType::Bf16, DType::Q4K, DType::F32] {
+            assert!(choice(dt, true, false).0, "{dt:?} caller off");
+        }
     }
 
     /// `gemm.kq_fma` may be chosen only when the whole prefill is f32: a graph of Q4_K Linears the
@@ -11875,6 +11968,100 @@ mod tests {
                 "limit {limit}: {off:.2e} of the output RMS off the host"
             );
         }
+    }
+
+    /// A backend on the `INFR_DEV` device with `gemm.float_coopmat` set to `on`; `None` without a
+    /// GPU, or on a device without f16 coopmat (where the switch has nothing to turn off).
+    fn float_coopmat_backend(on: bool) -> Option<VulkanBackend> {
+        let mut cfg = crate::test_config();
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("gemm.float_coopmat", if on { "true" } else { "false" });
+        let be_ =
+            infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
+        if !be_.caps().f16_coopmat() {
+            eprintln!("skip: this device has no f16 cooperative matrix");
+            return None;
+        }
+        Some(be_)
+    }
+
+    /// The kernels a fresh backend with `gemm.float_coopmat = on` builds for one prefill
+    /// `Op::Linear` of `dt` weights; `None` where no coopmat device is available.
+    fn float_coopmat_kernels(on: bool, dt: DType) -> Option<Vec<&'static str>> {
+        let (m, in_f, out_f) = (64usize, 256usize, 256usize);
+        let be_ = float_coopmat_backend(on)?;
+        let x: Vec<f32> = (0..m * in_f)
+            .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
+            .collect();
+        let w: Vec<f32> = (0..out_f * in_f)
+            .map(|i| (i as f32 * 0.031).sin() * 0.4)
+            .collect();
+        let wb: Vec<u8> = match dt {
+            DType::F16 => w
+                .iter()
+                .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+                .collect(),
+            DType::Bf16 => w
+                .iter()
+                .flat_map(|&v| half::bf16::from_f32(v).to_le_bytes())
+                .collect(),
+            _ => q4k(&w),
+        };
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+        let wi = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+        let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+        g.push(Op::Linear {
+            x: xi,
+            weight: wi,
+            dst: yi,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        infr_testkit::run_graph(
+            &be_,
+            &g,
+            &[(xi, infr_testkit::f32_bytes(&x)), (wi, wb)],
+            yi,
+            m * out_f,
+        );
+        Some(be_.built_kernel_names())
+    }
+
+    /// `gemm.float_coopmat` reaches the dispatch: by default an F16 and a BF16 prefill Linear
+    /// build a cooperative-matrix GEMM (`gemm_proj*`, `native_gemm_warp_*`); with it off they build
+    /// the non-coopmat fma GEMM (`native_gemm_fma_f16` / `native_gemm_fma_bf16`) and no coopmat
+    /// one; a Q4_K Linear builds the same kernels either way. Reads which kernels were built,
+    /// not the output values.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+    fn float_coopmat_switch_flips_the_float_gemm() {
+        let is_coopmat = |k: &&str| k.starts_with("gemm_proj") || k.starts_with("native_gemm_warp");
+        for (dt, fma) in [
+            (DType::F16, "native_gemm_fma_f16"),
+            (DType::Bf16, "native_gemm_fma_bf16"),
+        ] {
+            let Some(on) = float_coopmat_kernels(true, dt) else {
+                return;
+            };
+            let off = float_coopmat_kernels(false, dt).expect("same device");
+            assert!(on.iter().any(is_coopmat), "{dt:?} default built {on:?}");
+            assert!(!on.contains(&fma), "{dt:?} default built {on:?}");
+            assert!(off.contains(&fma), "{dt:?} switch off built {off:?}");
+            assert!(
+                !off.iter().any(is_coopmat),
+                "{dt:?} switch off built {off:?}"
+            );
+        }
+        // Which Q4_K kernel this shape takes depends on the device, so only that the switch moves
+        // none of them is asserted.
+        let q_on = float_coopmat_kernels(true, DType::Q4K).expect("same device");
+        let q_off = float_coopmat_kernels(false, DType::Q4K).expect("same device");
+        assert_eq!(q_on, q_off, "a K-quant Linear must not follow the switch");
     }
 
     /// The fp32 K-quant tile's bound against the host, as a fraction of the output RMS.

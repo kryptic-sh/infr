@@ -1210,16 +1210,70 @@ prompt 0 (kl_max 1.9181e-4 against offset 1.6801e-5, kl_mean 1.0126e-4 against
 9.2127e-6), about 6x on `lfm3-q4` prompt 0 (2.8232e-5 against 4.5143e-6) and
 about 2.7x on `lfm3-f16` `gpu-ub32` prompt 2 (3.4098e-5 against 1.2703e-5), in
 the `first` phase only; the other phases of these runs stay inside their bounds
-(only the mixed-phase failures, recorded separately, fail there). **Inferred,
-not investigated:** an error the F16-operand emulation does not model (the cause
-is unknown; nothing here says which kernel or op). This is a real accuracy
-defect, not noise at a bound. Only RDNA4 RADV has run these models: other
-devices unverified.
+(only the mixed-phase failures, recorded separately, fail there). **Localised
+(2026-12-12), not yet confirmed:** the per-kernel cases below point at the
+coopmat GEMMs, and the `gemm.float_coopmat` A/B on LFM3 will confirm it (the
+whole-model mask below also masked attention coopmat).
 
-**Next:** a diagnosis slice. Localise the position-0 error to an op (per-op
-comparison of the GPU run against the emulated reference on `lfm3-f16` prompt
-0), then fix the kernel or the emulation. The `lfm3-*-first-kl-*-rdna4` S8
-entries excuse the cells until then; they go when this entry ships.
+**Coopmat masked.** `INFR_NO_COOPMAT=1`,
+`INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 --no-capture --no-fail-fast -E 'test(=gpu_seam_tolerance_lfm3)'`
+at 45341d0b:
+
+- Summary: `Summary [ 317.038s] 1 test run: 1 passed (1 slow), 56 skipped`.
+- Every LFM3 float cell's shadow verdict is PASS. lfm3-f16 prompt 0 first kl_max
+  is 3.8309e-7 with coopmat masked, against 1.9181e-4 with coopmat on (the
+  shadow line, scored against the emulated reference; the like-for-like f32
+  distance is 1.379423e-4 → 3.830911e-7 below). The Int8 configs still fail on
+  their mixed phases, and `lfm3-q4 gpu-ub32` (Int8) prompt 1 is NOT_EMULATED
+  ("119 conflicted ops").
+
+**Per-kernel S5 cases.**
+`INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --release --locked --run-ignored all --test-threads 1 --no-capture --no-fail-fast -E 'test(matches_its_emulation)'`
+gave `Summary [  22.572s] 30 tests run: 29 passed, 1 failed, 968 skipped`. The
+one failure is `float_gemm_coopmat_matches_its_emulation`. RMS / floor / mean,
+in u·Σ|t|:
+
+| Kernel                     | Case            | RMS    | Floor  | Mean                    |
+| -------------------------- | --------------- | ------ | ------ | ----------------------- |
+| gemm_proj                  | F16 m=4 k=512   | 5.8067 | 2.6812 | −3.6705                 |
+| gemm_proj                  | F16 m=64 k=512  | 3.1004 | 1.4184 | −2.5394                 |
+| gemm_proj                  | F16 m=130 k=512 | 3.0695 | 1.4259 | −2.5377                 |
+| native_gemm_warp_f16_sk    | F16 m=64 k=4096 | 2.5968 | 1.4351 | −2.5110 (passes, 1.81x) |
+| native_gemm_warp_bf16_n128 | m=64 k=512      | 2.9222 | 1.3857 | −2.3427                 |
+| native_gemm_warp_bf16_n128 | m=130 k=512     | 2.8263 | 1.3726 | −2.3120                 |
+| native_gemm_warp_bf16_n128 | m=64 k=4096     | 8.0985 | 1.4116 | −6.6295                 |
+
+The fma GEMMs (`float_gemm_fma_matches_its_emulation`) sit at 0.98 to 1.005x
+their floor.
+
+**Reading.** RDNA4's coopmat accumulate error is one-signed: the mean is −0.63
+(`gemm_proj` m=4) to −0.97 (`native_gemm_warp_f16_sk`) of the RMS. The RX 7900
+XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in
+B-XTX-COOPMAT-ACCUM-NOISE). RDNA4 is still `CoopmatUnit::Unmodelled`, held to
+the sequential placeholder, and the whole-model emulation (infr-cpu) models no
+coopmat unit. Inferred, not measured: a bias adds up across layers where
+zero-mean noise averages out, which fits RDNA4 failing LFM3's first position
+while the XTX passed its float runs.
+
+**GPU distance to the plain f32 reference.** First phase, lfm3-f16 `gpu`,
+coopmat on → masked (confounded, because the global mask also changes
+attention):
+
+- p0: kl_max 1.379423e-4 → 3.830911e-7; kl_mean 7.308972e-5 → 2.315413e-7.
+- p1: kl_max 1.909852e-4 → 6.613001e-7.
+- p2: kl_max 5.319119e-5 → 1.627132e-7.
+- lfm3-q4 gpu-float-static p1 first: kl_max 3.273888e-4 → 2.389575e-6.
+
+**Next.** This is an owner decision: model the bias in the emulation (as RDNA3
+was), route float prefill to the fma GEMM, or a tuning switch with one of them
+as the default. Inputs for it:
+
+- the clean A/B through `gemm.float_coopmat`: accuracy and speed;
+- a bit-exact fit of `CoopmatUnit::Rdna4` in the per-kernel harness, with the
+  probe rebuilt from 645403b9's method (the XTX probe file was lost in a disk
+  cleanup).
+
+The `lfm3-*-first-kl-*-rdna4` S8 entries stay until this entry ships.
 
 ### B-ROPE-SCALING — refuse, then apply, every rope scaling our architectures' models declare (owner, 2026-12-06)
 

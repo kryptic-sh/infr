@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`gemm.float_coopmat` tuning parameter** (default `true` on every device).
+  Set to `false`, float-weight prefill Linears (F16 and BF16) take the
+  non-coopmat fma GEMM (`native_gemm_fma_f16` / `native_gemm_fma_bf16`) instead
+  of the cooperative-matrix GEMMs; attention, K-quant and int8 coopmat GEMMs are
+  unchanged.
+
 ## [0.7.0] - 2026-12-12
 
 ### Breaking

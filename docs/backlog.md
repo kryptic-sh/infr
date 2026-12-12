@@ -254,11 +254,8 @@ In that order:
   `B-METAL-SWA-RING`, `B-METAL-HEAD-DIM-256`, `B-METAL-ARGMAX-ROWS`, EXL3 on
   Metal (plan 31 S7e), the Metal dispatch driver (plan 35 S7),
   `B-MACOS-DEFAULT-BACKEND`, `B68`.
-- **CI and housekeeping:** `B-METAL-F16-PROBE-FLAKE` (it failed the v0.7.0 tag
-  run once; the rerun passed; merged with the former
-  `B-METAL-F16-PROBE-WORKING-SET`, the same defect filed twice),
-  `B-METAL-DEQUANT-CACHE-MESSAGE`, `B37`, `B143`, `B196`, `B103` (its macOS
-  x86_64 part), `B-METAL-DOC-PROVENANCE`.
+- **CI and housekeeping:** `B-METAL-DEQUANT-CACHE-MESSAGE`, `B37`, `B143`,
+  `B196`, `B103` (its macOS x86_64 part), `B-METAL-DOC-PROVENANCE`.
 
 **Declined:** multi-GPU (tensor, expert or pipeline parallel) on Metal. Apple
 Silicon has one GPU per machine, so `tp*.rs`, `ep.rs` and `p2p.rs` have nothing
@@ -292,9 +289,10 @@ and `B142` note there is no llama-family model test; this entry owns it, and
 theirs now point here). The other macOS legs run CPU goldens, not Metal. Add a
 small-model run on the macOS runner: one small GGUF from the listed sources,
 scored against the CPU reference within a stated bound, not a golden hash. Mind
-the runner's GPU working set (`B-METAL-F16-PROBE-FLAKE`: its budget was 4.67 GiB
-when that probe failed): pick a model well under it. Doable on CI without a Mac,
-so it is the one Mac accuracy item no hardware blocks.
+the runner's GPU working set (4.67 GiB when `f16_native_probe` hit the
+working-set guard, most likely because its sibling probes ran beside it): pick a
+model well under it. Doable on CI without a Mac, so it is the one Mac accuracy
+item no hardware blocks.
 
 ### B-METAL-PERF-SWEEP — Metal's only numbers are from July, with no device page (2026-12-12)
 
@@ -366,9 +364,10 @@ from the code on 2026-12-12:
   `linear_bf16`, `linear_f32`, with `_cmm` and `_rt` variants), on by default
   (`kernels.metal.f16_native`, `bf16_native`, `f32_native`). The f32 dequant
   cache is what runs when one of those switches is off, which is how
-  `f16_native_probe`'s baseline arm trips the guard (`B-METAL-F16-PROBE-FLAKE`),
-  and the message then says the opposite of the truth. Which other dtypes can
-  still reach `weight_buf` for a Linear was not traced; read that first.
+  `f16_native_probe`'s baseline arm tripped the guard, most likely because its
+  sibling probes ran beside it, and the message then says the opposite of the
+  truth. Which other dtypes can still reach `weight_buf` for a Linear was not
+  traced; read that first.
 
 Derive the list from `native_kern` so it cannot drift, and make the cause
 accurate. Writable and testable without a Mac. (This replaces a draft entry that
@@ -7172,52 +7171,6 @@ the free at once while the free figure came back about 2 s later. Left:
   against a total that counts every heap. Found while reading for this fix, not
   reproduced; no such device is known.
 
-### B-METAL-F16-PROBE-FLAKE — `f16_native_probe` fills the macOS runner's GPU working set (2026-11-27)
-
-**Kind:** flaky CI test, not fixed; assigned to office-infr (orchestrator
-assignment, 2026-12-13). Merged 2026-12-12 with `B-METAL-F16-PROBE-WORKING-SET`,
-the same defect filed a second time on 2026-12-07.
-
-`crates/infr-metal/tests/gemv_bw.rs` `f16_native_probe`, an ignored test run by
-CI's `cargo test (macOS / Metal)` job with `--include-ignored`, fails in
-`bench_chained_m` with "dequant-cached f32 weight would exceed the GPU working
-set: 4.64 GiB allocated + 0.28 GiB for this F16 tensor > 4.67 GiB budget" (4.54
-GiB allocated on `07c88437`, 4.65 GiB on `66199bc8`). It has failed on
-`91cc4df8`, on `14aa555d` (a docs-only commit) and on `0006fdb3` (a tuning-table
-change), the last two on 2026-11-28; on `60285977` (the RDNA4 float Q4_K decode
-row, run 46340560445) on 2026-11-30; on `07c88437` on 2026-12-07; in the v0.7.0
-tag run (run 48958626005, on `c3367895`, 2026-12-12), attempt 1; and again on
-`66199bc8` (run 48997691345). None of those commits touched Metal code. What the
-record shows about repeats: a re-run of the job passed on `91cc4df8`,
-`14aa555d`, `60285977` and the v0.7.0 tag run; for `07c88437` it is a different
-commit, `b0a4cbc1`, that passed the same hour; no re-run is recorded for
-`0006fdb3` or `66199bc8`. So the budget the runner reports varies between runs.
-
-The arm that overruns is the probe's baseline, not the code under test: it sets
-`f16_native = false` (`metal_off`) so the weights are dequant-cached as f32, and
-its chain holds eight 65536 x 1152 f32 weights, about 2.25 GiB, beside the eight
-F16 copies it uploaded (about 1.1 GiB). The native F16 kernel is on by default
-(`kernels.metal.f16_native`, `linear_f16`), so the message's "F16 has no native
-Metal kernel" is wrong when the switch is the cause; see
-`B-METAL-DEQUANT-CACHE-MESSAGE`.
-
-A second suspected cause (not shown): the CI step runs
-`cargo test -p infr-metal --locked -- --include-ignored` with no
-`--test-threads`, so libtest runs this file's bandwidth probes in parallel. Two
-or three probes at once would pass the runner's 4.67 GiB working set, which fits
-the "4.64 GiB allocated" before this probe's last tensor.
-
-Fixes, cheapest first; never by widening the guard:
-
-- size the probe's chain from the backend's reported working set (fewer chained
-  copies when it is small), or skip the cell with a printed reason when it
-  cannot fit;
-- serialise the probes in `gemv_bw.rs` behind one static `Mutex`;
-- run that test binary with `--test-threads=1`;
-- shrink the probe shapes.
-
-Not reproduced locally (no Mac here).
-
 ### B-GEMMA-DECODE-ROPE-GAIN — gemma-3 decode got 19% faster from the RoPE table, and why is unknown (2026-11-28)
 
 Plan 19 S2c made the rotary shaders read the CPU's frequency table from a
@@ -13914,16 +13867,8 @@ on any OS, and first compiled and run by the macOS CI jobs. Left:
   that was estimated, not measured, for the lossiest format.
 - **In the macOS test job the bandwidth benches are most of the test time**
   (`gemv_bw` about 48 s of about 81 s summed in run 43212953975). They assert
-  nothing and run because the job passes `--include-ignored`. They also fail the
-  job: on 2026-11-13 run 43369452255 failed once in `f16_native_probe`
-  (`crates/infr-metal/tests/gemv_bw.rs`) with "dequant-cached f32 weight would
-  exceed the GPU working set: 4.64 GiB allocated + 0.28 GiB … > 4.67 GiB
-  budget", and passed on a re-run with no code change (the same failure, at 4.54
-  GiB allocated, on 2026-11-25, passing on the next push), so the probe's memory
-  use depends on the runner it lands on. The allocation total suggests buffers
-  accumulating across the probes in that test binary (not verified). The fix is
-  to stop running assert-nothing probes in the CI test job, or to bound their
-  allocations.
+  nothing and run because the job passes `--include-ignored`. The fix is to stop
+  running assert-nothing probes in the CI test job.
 - Not read by any pass: `kv_cache.metal`'s first f16 / f32 writers, the
   `topk_mask` and lightning-indexer tail of `attention.metal`, the rest of
   `elementwise_norms.metal`, most of `tests/parity.rs`, and

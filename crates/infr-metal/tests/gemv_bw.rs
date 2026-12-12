@@ -3,13 +3,24 @@
 //! `cargo test -p infr-metal --release --test gemv_bw -- --ignored --nocapture`.
 #![cfg(target_os = "macos")]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::config::{Config, MetalCfg};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc};
 use infr_metal::MetalBackend;
+
+/// Held for a whole probe. libtest runs this binary's probes on parallel threads, and
+/// `current_allocated_size` (what the dequant-cache working-set guard reads) counts every live
+/// buffer on the device, so concurrent probes add up and can push one past the budget. One probe at
+/// a time keeps each judged against its own allocations; the guard stays as it is.
+static GPU_PROBE: Mutex<()> = Mutex::new(());
+
+fn gpu_serial() -> MutexGuard<'static, ()> {
+    // A probe that failed poisons the lock; the next one must still run.
+    GPU_PROBE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A backend on an EXPLICIT `MetalCfg`. Every kill-switch these probes A/B is a config field
 /// now, so each arm builds its own backend from a VALUE — no `EnvGuard`, no process-wide lock, no
@@ -131,6 +142,7 @@ fn bench(
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn gemv_bandwidth() {
+    let _gpu = gpu_serial();
     // lm_head shape (Qwen3-0.6B): 151936x1024 Q6K -> quik6, 8.125 bpw
     let m = MetalCfg::default();
     bench(
@@ -167,6 +179,7 @@ fn gemv_bandwidth() {
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn q5k_swar_probe() {
+    let _gpu = gpu_serial();
     let wq5k = synth_q5k(65536 * 1152, 4);
     bench_chained(
         &MetalCfg::default(),
@@ -182,6 +195,7 @@ fn q5k_swar_probe() {
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn f16_native_probe() {
+    let _gpu = gpu_serial();
     let (in_f, out_f) = (1152usize, 65536usize);
     let wf: Vec<f32> = (0..out_f * in_f).map(|i| (i % 13) as f32 * 0.01).collect();
     let w16: Vec<u8> = wf
@@ -198,6 +212,7 @@ fn f16_native_probe() {
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn bf16_native_probe() {
+    let _gpu = gpu_serial();
     let (in_f, out_f) = (1152usize, 65536usize);
     let w16: Vec<u8> = (0..out_f * in_f)
         .flat_map(|i| {
@@ -223,6 +238,7 @@ fn bf16_native_probe() {
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn bf16_rt_probe() {
+    let _gpu = gpu_serial();
     let (in_f, out_f) = (1152usize, 8192usize);
     let w16: Vec<u8> = (0..out_f * in_f)
         .flat_map(|i| {
@@ -264,6 +280,7 @@ fn bf16_rt_probe() {
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn bf16_cmm_probe() {
+    let _gpu = gpu_serial();
     let (in_f, out_f) = (1152usize, 8192usize);
     let w16: Vec<u8> = (0..out_f * in_f)
         .flat_map(|i| {
@@ -329,6 +346,7 @@ fn bench_f32_cold(wbytes: &[u8], in_f: usize, out_f: usize, force_cache: bool, l
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn f32_native_cold_probe() {
+    let _gpu = gpu_serial();
     let (in_f, out_f) = (1024usize, 16384usize);
     let wf: Vec<f32> = (0..out_f * in_f).map(|i| (i % 13) as f32 * 0.01).collect();
     let wbytes = bytemuck::cast_slice(&wf);
@@ -339,6 +357,7 @@ fn f32_native_cold_probe() {
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn f32_rt_probe() {
+    let _gpu = gpu_serial();
     let (in_f, out_f) = (1152usize, 8192usize);
     let w32: Vec<u8> = (0..out_f * in_f)
         .flat_map(|i| ((i % 13) as f32 * 0.01).to_le_bytes())
@@ -364,6 +383,7 @@ fn f32_rt_probe() {
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn f32_cmm_probe() {
+    let _gpu = gpu_serial();
     let (in_f, out_f) = (1152usize, 8192usize);
     let w32: Vec<u8> = (0..out_f * in_f)
         .flat_map(|i| ((i % 13) as f32 * 0.01).to_le_bytes())
@@ -394,6 +414,7 @@ fn f32_cmm_probe() {
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn f16_cmm_probe() {
+    let _gpu = gpu_serial();
     let (in_f, out_f) = (1152usize, 8192usize);
     let w16: Vec<u8> = (0..out_f * in_f)
         .flat_map(|i| half::f16::from_f32((i % 13) as f32 * 0.01).to_le_bytes())
@@ -424,6 +445,7 @@ fn f16_cmm_probe() {
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn f16_rt_probe() {
+    let _gpu = gpu_serial();
     let (in_f, out_f) = (1152usize, 8192usize);
     let w16: Vec<u8> = (0..out_f * in_f)
         .flat_map(|i| half::f16::from_f32((i % 13) as f32 * 0.01).to_le_bytes())
@@ -570,6 +592,7 @@ fn bench_chained(
 #[test]
 #[ignore = "requires a Metal GPU; evidence probe, not a correctness test"]
 fn gemv_bandwidth_gemma_shapes() {
+    let _gpu = gpu_serial();
     // gemma3-1b decode shapes, chained (in-decode-chain cost, cb overhead amortized). Shipping
     // defaults throughout — this probe measures the DEFAULT tier, it does not A/B a kill-switch.
     let d = MetalCfg::default();

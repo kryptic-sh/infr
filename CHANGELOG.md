@@ -63,6 +63,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Windows release smoke check in `docs/setup.md`:** a short path to verify a
+  prebuilt Windows ZIP's Vulkan device selection and run a local GGUF without
+  building from source.
 - **Per-route int8 switches for the kernels `caps.i8_dot` gates (plan 10 S13k
   step (b)):** `gemm.mmq` (the non-coopmat dense dp4a tile and the coopmat
   tier's Q4_K `matmul_mmq_q4k` arm), `mmv_mrow.enabled` (the int8 multi-row GEMV

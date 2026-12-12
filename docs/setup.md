@@ -25,6 +25,36 @@ and runs one end-to-end CPU generation on Windows
 ([testing/ci-matrix.md](testing/ci-matrix.md)); CI has no GPU, so the Vulkan
 path is verified only on developer machines.
 
+## Quick check with a Windows release
+
+If you only want to check that infr runs on Windows x86_64, use the
+[prebuilt Windows ZIP](https://github.com/kryptic-sh/infr/releases) instead of
+building from source. Pick the `infr-v<version>-x86_64-pc-windows-msvc.zip`
+asset for your release and download the matching
+`infr-v<version>-x86_64-pc-windows-msvc.zip.sha256` beside it (the release also
+carries a `SHA256SUMS` file covering every archive). From Git Bash in the
+download directory, verify the ZIP before extracting it with
+`sha256sum -c infr-v<version>-x86_64-pc-windows-msvc.zip.sha256`, then extract
+it with `unzip infr-v<version>-x86_64-pc-windows-msvc.zip -d infr`. The prebuilt
+binary links the CRT dynamically, so on a machine that has never had the VC++
+2015-2022 redistributable it may fail to start until that is installed
+(`VCRUNTIME140.dll`). A Vulkan-capable GPU driver is still needed for GPU
+inference; Rust, the C++ build tools and the Vulkan SDK are not needed for this
+check.
+
+From Git Bash in the extracted `infr` directory:
+
+```bash
+./infr.exe --version
+./infr.exe devices
+./infr.exe run --dev Vulkan0 C:/models/model.gguf 'What is the capital of France?'
+```
+
+Use the `VulkanN` index printed for your GPU and the path to a supported local
+GGUF file. Check that the startup log names the selected GPU and that the model
+returns a reply. `devices` on its own confirms enumeration, not inference. See
+[Picking a GPU](#picking-a-gpu) for device selection details.
+
 ## Prerequisites
 
 ### All platforms

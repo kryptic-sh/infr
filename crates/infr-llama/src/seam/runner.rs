@@ -533,7 +533,32 @@ pub enum DiagTapKind {
     /// V after its projection, bias and norm, as the KV store reads it (`[rows, n_kv_head *
     /// head_dim]`).
     VPost,
+    /// The embedding output (scaled by sqrt(n_embd) on gemma), the residual stream entering layer 0
+    /// (`[rows, n_embd]`). Tapped on layer 0 only.
+    Embed,
+    /// The pre-attention RMSNorm's output, the q/k/v projections' input (`[rows, n_embd]`).
+    AttnNormOut,
+    /// Q right after its projection, before its norm and RoPE (`[rows, n_head * head_dim]`, f32).
+    QLin,
+    /// K right after its projection, before its norm and RoPE (`[rows, n_kv_head * head_dim]`,
+    /// f32).
+    KLin,
+    /// The post-attention RMSNorm's output, before the residual add (`[rows, n_embd]`).
+    PostAttnNorm,
+    /// The pre-FFN RMSNorm's output (`[rows, n_embd]`).
+    FfnNormOut,
+    /// The activation the down projection reads, `act(gate) * up` (`[rows, n_ff]`).
+    GeluMul,
+    /// The down projection's output, before the post-FFN norm (`[rows, n_embd]`).
+    DownOut,
+    /// The post-FFN RMSNorm's output, before the residual add (`[rows, n_embd]`).
+    PostFfnNorm,
 }
+
+/// The layers `0..DIAG_NEW_TAP_LAYERS` carry the op-isolation taps ([`DiagTapKind::Embed`] to
+/// [`DiagTapKind::PostFfnNorm`]); the first six kinds are tapped on every layer. The wide ones
+/// (`GeluMul` is `n_ff` wide) on every layer would hold gigabytes across the diagnostic's runs.
+pub const DIAG_NEW_TAP_LAYERS: usize = 2;
 
 /// One tap Output of a built graph.
 struct DiagTapOut {
@@ -3668,6 +3693,18 @@ pub(crate) fn generate_dense_backend_bound(
             } else {
                 hidden
             };
+            let tap_new = tap_now && l < DIAG_NEW_TAP_LAYERS;
+            if tap_new && l == 0 && l_first == 0 {
+                push_diag_tap(
+                    &mut g,
+                    &mut diag_taps,
+                    l,
+                    DiagTapKind::Embed,
+                    hidden,
+                    batch,
+                    ne,
+                );
+            }
             g.push(Op::RmsNorm {
                 x: attn_in,
                 weight: lw.attn_norm,
@@ -3676,6 +3713,17 @@ pub(crate) fn generate_dense_backend_bound(
                 dim: ne as u32,
                 eps,
             });
+            if tap_new {
+                push_diag_tap(
+                    &mut g,
+                    &mut diag_taps,
+                    l,
+                    DiagTapKind::AttnNormOut,
+                    hn,
+                    batch,
+                    ne,
+                );
+            }
             // gemma4 E2B KV-layer sharing: shared layers compute Q only and attend to an earlier
             // layer's cache. `own_kv`/`kv_src` are `true`/`l` for every layer of a non-sharing model.
             let own_kv = c.has_own_kv(l);
@@ -4674,6 +4722,18 @@ pub(crate) fn generate_dense_backend_bound(
                             x_stride: 0,
                         });
                     }
+                    if tap_new {
+                        // `k` is still the raw projection here (the K norm+RoPE writes `k16`).
+                        push_diag_tap(
+                            &mut g,
+                            &mut diag_taps,
+                            l,
+                            DiagTapKind::KLin,
+                            k,
+                            batch,
+                            kvrow,
+                        );
+                    }
                     if tap_now {
                         push_diag_tap(
                             &mut g,
@@ -4817,6 +4877,10 @@ pub(crate) fn generate_dense_backend_bound(
                         row_stride: kvrow as u32,
                         pos: start_pos as u32,
                     });
+                }
+                if tap_new && !c.attn_out_gate {
+                    // `q` is still the raw projection here (the Q norm+RoPE writes `q16`).
+                    push_diag_tap(&mut g, &mut diag_taps, l, DiagTapKind::QLin, q, batch, qrow);
                 }
                 // Q: fused QkNorm+RoPE (qwen3/gemma) → f16 `q16`, else RoPE alone (llama) in-place f32.
                 let q_attn = match aw.q_norm {
@@ -5003,6 +5067,17 @@ pub(crate) fn generate_dense_backend_bound(
                     dim: ne as u32,
                     eps,
                 });
+                if tap_new {
+                    push_diag_tap(
+                        &mut g,
+                        &mut diag_taps,
+                        l,
+                        DiagTapKind::PostAttnNorm,
+                        sub,
+                        batch,
+                        ne,
+                    );
+                }
             }
             // DeepSeek V4: `x = x + f(x)` is replaced by the hyper-connection POST, which writes
             // the sublayer output back across ALL `hc_mult` streams while mixing them among
@@ -5063,6 +5138,17 @@ pub(crate) fn generate_dense_backend_bound(
                     dim: ne as u32,
                     eps,
                 });
+                if tap_new {
+                    push_diag_tap(
+                        &mut g,
+                        &mut diag_taps,
+                        l,
+                        DiagTapKind::FfnNormOut,
+                        hn,
+                        batch,
+                        ne,
+                    );
+                }
             }
             // Prism `prism.hadamard`: the FFN's folded projections read their inputs transformed.
             let ffn_x = match &hadamard {
@@ -5092,6 +5178,17 @@ pub(crate) fn generate_dense_backend_bound(
                         act,
                         swiglu_clamp: None,
                     });
+                    if tap_new {
+                        push_diag_tap(
+                            &mut g,
+                            &mut diag_taps,
+                            l,
+                            DiagTapKind::GeluMul,
+                            actbuf,
+                            batch,
+                            nff_l,
+                        );
+                    }
                     // bitnet SubLN: RMSNorm the FFN intermediate (`actbuf`, width `nff_l`) BEFORE
                     // the down projection — matches llama.cpp `build_bitnet`'s `ffn_sub_norm`.
                     if let Some(fsn) = lw.ffn_sub_norm {
@@ -5131,6 +5228,17 @@ pub(crate) fn generate_dense_backend_bound(
                         gate_block_width: 0,
                         swiglu_clamp: None,
                     });
+                    if tap_new {
+                        push_diag_tap(
+                            &mut g,
+                            &mut diag_taps,
+                            l,
+                            DiagTapKind::GeluMul,
+                            actbuf,
+                            batch,
+                            nff_l,
+                        );
+                    }
                     // bitnet SubLN: RMSNorm the FFN intermediate BEFORE the down projection (see the
                     // `FfnW::DenseFused` arm above; same `ffn_sub_norm` from llama.cpp `build_bitnet`).
                     if let Some(fsn) = lw.ffn_sub_norm {
@@ -5512,6 +5620,17 @@ pub(crate) fn generate_dense_backend_bound(
                     });
                 }
             }
+            if tap_new {
+                push_diag_tap(
+                    &mut g,
+                    &mut diag_taps,
+                    l,
+                    DiagTapKind::DownOut,
+                    sub,
+                    batch,
+                    ne,
+                );
+            }
             if let Some(pf) = lw.post_ffw {
                 g.push(Op::RmsNorm {
                     x: sub,
@@ -5521,6 +5640,17 @@ pub(crate) fn generate_dense_backend_bound(
                     dim: ne as u32,
                     eps,
                 });
+                if tap_new {
+                    push_diag_tap(
+                        &mut g,
+                        &mut diag_taps,
+                        l,
+                        DiagTapKind::PostFfnNorm,
+                        sub,
+                        batch,
+                        ne,
+                    );
+                }
             }
             if lw.hc.is_some() {
                 // Close the FFN wrap, ping-ponging back to `hcr[0]` — the stream the NEXT layer's

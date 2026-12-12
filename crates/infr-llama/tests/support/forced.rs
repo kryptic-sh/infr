@@ -6,7 +6,7 @@
 
 use infr_llama::seam::{
     set_diag_taps, take_diag_taps, DiagTap, DiagTapKind, ForcedLogits, ForcedOn, PrefillHead,
-    Routing,
+    Routing, DIAG_NEW_TAP_LAYERS,
 };
 use infr_llama::tolerance::gate;
 pub use infr_llama::tolerance::gate::{
@@ -902,14 +902,18 @@ fn tapped(
     set_diag_taps(false);
     let need = positions.iter().max().map_or(0, |p| p + 1);
     for layer in 0..n_layer {
-        for kind in [
+        let mut kinds = vec![
             DiagTapKind::AttnResid,
             DiagTapKind::FfnResid,
             DiagTapKind::AttnOut,
             DiagTapKind::QPost,
             DiagTapKind::KPost,
             DiagTapKind::VPost,
-        ] {
+        ];
+        if layer < DIAG_NEW_TAP_LAYERS {
+            kinds.extend(op_tap_kinds(layer));
+        }
+        for kind in kinds {
             let tap = taps
                 .iter()
                 .find(|t| (t.layer, t.kind) == (layer, kind))
@@ -927,6 +931,25 @@ fn tapped(
         }
     }
     (out, taps)
+}
+
+/// The op-isolation tap kinds `layer` carries (`DIAG_NEW_TAP_LAYERS` layers hold them): the
+/// embedding output only on layer 0.
+fn op_tap_kinds(layer: usize) -> Vec<DiagTapKind> {
+    let mut kinds = vec![
+        DiagTapKind::AttnNormOut,
+        DiagTapKind::QLin,
+        DiagTapKind::KLin,
+        DiagTapKind::PostAttnNorm,
+        DiagTapKind::FfnNormOut,
+        DiagTapKind::GeluMul,
+        DiagTapKind::DownOut,
+        DiagTapKind::PostFfnNorm,
+    ];
+    if layer == 0 {
+        kinds.push(DiagTapKind::Embed);
+    }
+    kinds
 }
 
 /// `(‖a-b‖ / ‖b‖, max |a-b|)` of two equal-length rows.
@@ -1014,6 +1037,7 @@ fn tap_report(
         .unwrap_or_else(|| panic!("INFR_TOL_TAPS: {tag} reported no precision to emulate"));
     let emulation = infr_cpu::emulation::Emulation::from_report(report)
         .unwrap_or_else(|e| panic!("INFR_TOL_TAPS: {tag} cannot be emulated: {e}"));
+    let emulation_forward = emulation.clone();
     let (emu, emu_taps) = tapped("emulated", n_layer, positions, || {
         model
             .forced_logits_emulated(
@@ -1027,6 +1051,24 @@ fn tap_report(
                 |s, _| r.seq[p + s],
             )
             .unwrap_or_else(|e| panic!("emulated run: {e:#}"))
+    });
+    // The same table summed in the other order: its distance from `emu` is the emulation's own
+    // order noise at each tap.
+    let (_, emu_r_taps) = tapped("emulated-reversed", n_layer, positions, || {
+        model
+            .forced_logits_emulated(
+                std::sync::Arc::new(
+                    emulation_forward.with_sum_order(infr_cpu::emulation::SumOrder::Reversed),
+                ),
+                gpu.shape,
+                |_| {},
+                &r.seq[..p],
+                steps,
+                head,
+                route,
+                |s, _| r.seq[p + s],
+            )
+            .unwrap_or_else(|e| panic!("emulated (reversed) run: {e:#}"))
     });
     let (f32run, f32_taps) = tapped("f32", n_layer, positions, || {
         forced_along(model, ForcedOn::CpuReference, |_| {}, head, r, route)
@@ -1046,30 +1088,208 @@ fn tap_report(
         &[
             ("gpu", &gpu_taps, true),
             ("emu", &emu_taps, true),
+            ("emuR", &emu_r_taps, true),
             ("f32", &f32_taps, false),
         ],
     );
+    let runs = TapRuns {
+        gpu: &gpu_taps,
+        emu: &emu_taps,
+        emu_r: &emu_r_taps,
+        f32: &f32_taps,
+    };
     for t in &f32_taps {
-        let find = |taps: &[DiagTap]| {
-            taps.iter()
-                .find(|x| (x.layer, x.kind) == (t.layer, t.kind))
-                .expect("checked by `tapped`")
-                .clone()
-        };
-        let (gt, et) = (find(&gpu_taps), find(&emu_taps));
-        let w = t.width;
         for &pos in positions {
-            let row = |x: &DiagTap| x.rows[pos * w..(pos + 1) * w].to_vec();
-            let (a, e, f) = (row(&gt), row(&et), row(t));
-            let (gf, gf_max) = row_distance(&a, &f);
-            let (ef, ef_max) = row_distance(&e, &f);
-            let (ge, ge_max) = row_distance(&a, &e);
-            println!(
-                "TAP {tag} layer={} kind={:?} pos={pos} rel_gpu_f32={gf:.4e} rel_emu_f32={ef:.4e} \
-                 rel_gpu_emu={ge:.4e} maxabs_gpu_f32={gf_max:.4e} maxabs_emu_f32={ef_max:.4e} \
-                 maxabs_gpu_emu={ge_max:.4e}",
-                t.layer, t.kind
-            );
+            // Q and K reach the attention as f16 on the GPU and the CPU runs hold them in f32:
+            // those two kinds print once raw and once with every run rounded to f16.
+            let variants: &[bool] = if matches!(t.kind, DiagTapKind::QPost | DiagTapKind::KPost) {
+                &[false, true]
+            } else {
+                &[false]
+            };
+            for &round in variants {
+                let d = runs.rel(t.layer, t.kind, pos, round);
+                println!(
+                    "TAP {tag} layer={} kind={:?} pos={pos} rounded={} rel_gpu_f32={:.4e} \
+                     rel_emu_f32={:.4e} rel_gpu_emu={:.4e} rel_emuF_emuR={:.4e} \
+                     maxabs_gpu_f32={:.4e} maxabs_emu_f32={:.4e} maxabs_gpu_emu={:.4e}",
+                    t.layer,
+                    t.kind,
+                    if round { "f16" } else { "none" },
+                    d.gpu_f32.0,
+                    d.emu_f32.0,
+                    d.gpu_emu.0,
+                    d.emu_emu_r.0,
+                    d.gpu_f32.1,
+                    d.emu_f32.1,
+                    d.gpu_emu.1,
+                );
+            }
+        }
+    }
+    op_gaps(&runs, tag, positions, n_layer);
+}
+
+/// The four runs' taps `tap_report` compares: the tapped GPU run, the emulated reference
+/// (forward order), the same table summed in reverse, and the f32 reference.
+struct TapRuns<'a> {
+    gpu: &'a [DiagTap],
+    emu: &'a [DiagTap],
+    emu_r: &'a [DiagTap],
+    f32: &'a [DiagTap],
+}
+
+/// One tap's distances at one position, each `(relative L2, max |diff|)`.
+struct TapRel {
+    gpu_f32: (f64, f64),
+    emu_f32: (f64, f64),
+    gpu_emu: (f64, f64),
+    emu_emu_r: (f64, f64),
+}
+
+impl TapRuns<'_> {
+    /// The distances between the runs' rows of `kind` at `layer` and `pos`; `round` puts every
+    /// run's row through f16 first.
+    fn rel(&self, layer: usize, kind: DiagTapKind, pos: usize, round: bool) -> TapRel {
+        let row = |taps: &[DiagTap]| {
+            let t = tap_of(taps, layer, kind);
+            t.rows[pos * t.width..(pos + 1) * t.width]
+                .iter()
+                .map(|&x| if round { f16_rne(x) } else { x })
+                .collect::<Vec<f32>>()
+        };
+        let (g, e, er, f) = (row(self.gpu), row(self.emu), row(self.emu_r), row(self.f32));
+        TapRel {
+            gpu_f32: row_distance(&g, &f),
+            emu_f32: row_distance(&e, &f),
+            gpu_emu: row_distance(&g, &e),
+            emu_emu_r: row_distance(&e, &er),
+        }
+    }
+}
+
+/// One op of the `OPGAP` table: its name, its input taps as `(layer, kind, rounded to f16)`, and
+/// its output tap as `(kind, rounded to f16)`.
+type OpTaps = (
+    &'static str,
+    Vec<(usize, DiagTapKind, bool)>,
+    (DiagTapKind, bool),
+);
+
+/// `OPGAP` lines: for each op of layers `0..DIAG_NEW_TAP_LAYERS` at each position, the GPU-vs-
+/// emulated relative distance of the op's input tap(s) and output tap, and the emulation's own
+/// order noise (`rel_emuF_emuR`) at the output. An op whose `out_gap` is far above both its
+/// `in_gap` and its `order_noise` is where the GPU adds error the emulation does not model.
+/// Q and K are compared as f16 (every run rounded), as the attention reads them; the attention's
+/// input gap is the largest of Q, K and V (V as f16, the cache's width).
+fn op_gaps(runs: &TapRuns, tag: &str, positions: &[usize], n_layer: usize) {
+    use DiagTapKind as K;
+    for layer in 0..DIAG_NEW_TAP_LAYERS.min(n_layer) {
+        // The residual entering the layer: the embedding, or the layer before's FFN residual.
+        let (prev, prev_name) = if layer == 0 {
+            (K::Embed, 0)
+        } else {
+            (K::FfnResid, layer - 1)
+        };
+        // (op, input taps as (layer, kind, rounded), output tap).
+        let ops: Vec<OpTaps> = vec![
+            (
+                "attn_norm",
+                vec![(prev_name, prev, false)],
+                (K::AttnNormOut, false),
+            ),
+            (
+                "q_proj",
+                vec![(layer, K::AttnNormOut, false)],
+                (K::QLin, false),
+            ),
+            (
+                "k_proj",
+                vec![(layer, K::AttnNormOut, false)],
+                (K::KLin, false),
+            ),
+            (
+                "v_proj",
+                vec![(layer, K::AttnNormOut, false)],
+                (K::VPost, false),
+            ),
+            (
+                "qk_norm_rope_q",
+                vec![(layer, K::QLin, false)],
+                (K::QPost, true),
+            ),
+            (
+                "qk_norm_rope_k",
+                vec![(layer, K::KLin, false)],
+                (K::KPost, true),
+            ),
+            (
+                "attention",
+                vec![
+                    (layer, K::QPost, true),
+                    (layer, K::KPost, true),
+                    (layer, K::VPost, true),
+                ],
+                (K::AttnOut, false),
+            ),
+            (
+                "o_proj+post_attn_norm",
+                vec![(layer, K::AttnOut, false)],
+                (K::PostAttnNorm, false),
+            ),
+            (
+                "attn_resid_add",
+                vec![(layer, K::PostAttnNorm, false), (prev_name, prev, false)],
+                (K::AttnResid, false),
+            ),
+            (
+                "ffn_norm",
+                vec![(layer, K::AttnResid, false)],
+                (K::FfnNormOut, false),
+            ),
+            (
+                "gate_up+gelu",
+                vec![(layer, K::FfnNormOut, false)],
+                (K::GeluMul, false),
+            ),
+            (
+                "down",
+                vec![(layer, K::GeluMul, false)],
+                (K::DownOut, false),
+            ),
+            (
+                "post_ffn_norm",
+                vec![(layer, K::DownOut, false)],
+                (K::PostFfnNorm, false),
+            ),
+            (
+                "ffn_resid_add",
+                vec![(layer, K::PostFfnNorm, false), (layer, K::AttnResid, false)],
+                (K::FfnResid, false),
+            ),
+        ];
+        for &pos in positions {
+            for (name, ins, (out_kind, out_round)) in &ops {
+                // The largest input gap, and each input's own.
+                let gaps: Vec<f64> = ins
+                    .iter()
+                    .map(|&(l, k, rd)| runs.rel(l, k, pos, rd).gpu_emu.0)
+                    .collect();
+                let in_gap = gaps.iter().cloned().fold(0f64, f64::max);
+                let out = runs.rel(layer, *out_kind, pos, *out_round);
+                let each: Vec<String> = ins
+                    .iter()
+                    .zip(&gaps)
+                    .map(|(&(_, k, _), g)| format!("{k:?}={g:.4e}"))
+                    .collect();
+                println!(
+                    "OPGAP {tag} layer={layer} op={name} pos={pos} in_gap={in_gap:.4e} \
+                     out_gap={:.4e} order_noise={:.4e} inputs=[{}]",
+                    out.gpu_emu.0,
+                    out.emu_emu_r.0,
+                    each.join(" ")
+                );
+            }
         }
     }
 }
@@ -1189,8 +1409,8 @@ fn attn_check(
                 );
                 row_distance(&a32, &b32).0
             };
-            // The runs are gpu, emu, f32 in that order; the rounded gpu and emu rows compare.
-            let (g, e) = (&ins[0], &ins[1]);
+            // The runs are gpu, emu, emuR, f32 in that order; the first three are f16-rounded.
+            let (g, e, er) = (&ins[0], &ins[1], &ins[2]);
             println!(
                 "ATTNIN {tag} layer={layer} pos={pos} rel_q_gpu_emu={:.4e} rel_k_gpu_emu={:.4e} \
                  rel_v_gpu_emu={:.4e}",
@@ -1198,6 +1418,39 @@ fn attn_check(
                 rel(&g.1, &e.1),
                 rel(&g.2, &e.2)
             );
+            println!(
+                "ATTNIN_ORDER {tag} layer={layer} pos={pos} rel_q_emuF_emuR={:.4e} \
+                 rel_k_emuF_emuR={:.4e} rel_v_emuF_emuR={:.4e}",
+                rel(&er.0, &e.0),
+                rel(&er.1, &e.1),
+                rel(&er.2, &e.2)
+            );
+            // ATTNSWAP: the f64 attention on inputs mixed from two runs, against the all-emu
+            // result, attributing the AttnOut gap to Q, K or V. `other` is the GPU, then emuR
+            // (whose rows give the order-noise baseline for each attribution).
+            if layer < DIAG_NEW_TAP_LAYERS {
+                let attn = |q: &[f64], k: &[f64], v: &[f64]| {
+                    let out = attention_f64(q, k, v, pos, dims, window, scale);
+                    out.iter().map(|&x| x as f32).collect::<Vec<f32>>()
+                };
+                let base = attn(&e.0, &e.1, &e.2);
+                for (other_name, o) in [("gpu", g), ("emuR", er)] {
+                    let mixes = [
+                        ("Q", attn(&o.0, &e.1, &e.2)),
+                        ("K", attn(&e.0, &o.1, &e.2)),
+                        ("V", attn(&e.0, &e.1, &o.2)),
+                        ("QKV", attn(&o.0, &o.1, &o.2)),
+                        ("none", attn(&e.0, &e.1, &e.2)),
+                    ];
+                    for (swapped, out) in &mixes {
+                        println!(
+                            "ATTNSWAP {tag} layer={layer} pos={pos} other={other_name} \
+                             swapped={swapped} rel_vs_all_emu={:.4e}",
+                            row_distance(out, &base).0
+                        );
+                    }
+                }
+            }
         }
     }
 }

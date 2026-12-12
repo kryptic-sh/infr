@@ -1,9 +1,8 @@
 # 30 — Image generation: diffusion pipelines and models that emit images
 
 **Status:** not started. The owner's request (2026-12-06): models that can
-generate images should be able to do it in infr. Backlog entry
-`B-IMAGE-GENERATION`. Its sibling is plan 29 (image input), and the two share
-the image-side ops.
+generate images should be able to do it in infr. Its sibling is plan 29 (image
+input), and the two share the image-side ops.
 
 Surveyed on 2026-12-06, by reading `ref/llama.cpp` (`5676dfbe0`) and
 `ref/llama.cpp-bonsai` and the Hugging Face repos named below. Nothing has been

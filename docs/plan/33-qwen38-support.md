@@ -112,6 +112,17 @@ Add the golden as a self-skipping case keyed on the HF cache directory, matching
 the existing `find_gguf(...)` helpers, so it runs where the model exists and
 skips where it does not.
 
+**File sizes and repos (read on Hugging Face 2026-12-06).**
+`ggml-org/Qwen3.8-27B-GGUF` Q4_K_M is 18.07 GiB, which fits the RX 7900 XTX.
+`Qwen/Qwen3.8-27B` and `Qwen/Qwen3.8-Flash-Next` each have an FP8 twin (the
+safetensors route, plan 31). `unsloth/Qwen3.8-Flash-Next-GGUF` UD-Q2_K_XL is
+74.12 GiB and UD-Q4_K_XL 103.69 GiB, so Flash-Next runs through the streaming
+tiers here. The 27B repo also ships `mtp-*`, `dflash-*` and `mmproj-*` files:
+those follow `B-MTP-UNPARK`, the DFlash entry and plan 29.
+
+**Stage A's check:** pull the Q4_K_M, compare logits with llama.cpp on CPU and
+Vulkan, add tolerance rows, and measure against llama.cpp at the usual depths.
+
 ### Two gaps that are real but out of scope for "it runs"
 
 - **MTP is a sidecar file.** `mtp-Qwen3.8-27B-Q4_0.gguf` is a standalone GGUF
@@ -320,6 +331,10 @@ full-model run as the last step rather than the development loop.
   `llm_arch_supports_rs_rollback`, unlike `qwen35`/`qwen35moe`, so `n_rs_seq` is
   silently clamped to 0 there. Whether infr's own DeltaNet state snapshotting
   has an equivalent limitation for this arch is unexamined.
+- **The `engram` directory.** `unsloth/Qwen3.8-Flash-Next-GGUF` also holds an
+  `engram` directory (BF16, IQ4_NL, Q5_1 and Q8_0 files named `*.gguf_file`,
+  208.62 GiB together, read on Hugging Face 2026-12-06) whose role is unknown.
+  Find out whether the model needs it before planning Stage C.
 
 ## References
 

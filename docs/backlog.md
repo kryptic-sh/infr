@@ -6,100 +6,62 @@ cold.
 Everything here has been triaged: it is either blocked on something, scoped out
 of the slice that surfaced it, or waiting on hardware. Items that were merely
 _unfinished_ do not belong here — they get done. An item leaves this file when
-it lands or when it is withdrawn (with the reason recorded, so it is not
-rediscovered).
+it lands or when it is withdrawn; anything still worth knowing moves to the doc
+that owns its topic first, and `git log` is the history.
 
-Provenance tags point at the finding that opened the item:
-
-- `CR-*` — the whole-tree correctness reviews. Their report lived at
-  `docs/code-review.md` and was **deleted on 2026-08-03, folded into this
-  file**: the eight findings of the 2026-08-03 pass were re-verified against the
-  code and became B19–B26, all eight of which have since been fixed and deleted
-  from here (`git log -S'### B19' -- docs/backlog.md` finds them). That pass's
-  cleared / hardening / coverage lists survive as B27–B29. The tags on B2–B5
-  come from the earlier 2026-08-01 pass, whose text the file had already stopped
-  carrying (`6ab8b1c` overwrote it with the later review). A `CR-*` tag is
-  therefore a historical marker for where an item came from, not a link to
-  anything.
+A `**Tag:**` line names where an item came from. `CR-*` tags are the whole-tree
+correctness reviews (2026-08); the tag is a historical marker, not a link.
 
 ---
 
 ## Open
 
-### B-RELEASE-0-7-0 — v0.7.0 is cut on `main`; the tag is not pushed yet (2026-12-12)
-
-**Kind:** release in progress, parked during a wrap-up. Nothing broken.
-
-The bump is on `main`: `9e914bd8` (`build(deps)`, nine patch updates) and
-`73f7b905` (`chore: bump version`, 0.7.0 and the `CHANGELOG.md` move). The local
-full gate on the rebased tree was green (fmt, prettier, clippy, Apple and
-Windows cross-target clippy, rustdoc, nextest 2857/2857, release build). The
-release-body workflow landed in `96b1149c`; PR #135 was merged as `e82c0c9c`.
-
-`main` moved again before the tag: `46420a28` and `8860cd08` (docs only), so the
-bump commit's CI run (`48954006580`) was cancelled by those pushes. The run for
-`8860cd08` (`48954979259`) was still in progress when this was parked. **Owed:**
-a green CI run on the then-current `main` (a tag needs every macOS job too),
-then tag that commit `v0.7.0`, push the tag, watch the tag run to completion,
-and confirm the GitHub release body is the `## [0.7.0]` section and the
-artifacts published. Do not re-bump, and never move or reuse a tag that already
-exists.
-
-### B-HANDOFF — where the work stands, for the next session or model (2026-12-10)
+### B-HANDOFF — where the work stands, for the next session or model (2026-12-13)
 
 Read this first when picking up the project. Replace it, don't append to it,
 whenever the state below changes.
 
-**Order of work, agreed with the owner:**
+**Owner priority (2026-12-12).** Accuracy and perf fixes only, until infr beats
+llama.cpp on every supported model, shallow (`pp512`/`tg128`) and deep (16k and
+32k). Planned features (image input and generation, Qwen3.8, more model formats,
+and the like) wait.
 
-1. ~~Put the EXL3 decode fold (`9a96868c`) behind a tuning switch
-   (`B-EXL3-NATIVE-SPEED`).~~ **Done** (2026-12-10): added `exl3_mmv.fuse_had`
-   (default `false`, safe on Xe1 ANV, MX550, and Raphael iGPU RADV which all
-   lose 4 to 12% decode) and built-in row `radv-rdna3-exl3-fuse-had` (`true` on
-   discrete RDNA3 under RADV, where RX 7900 XTX wins +4.6 to +6.1% across d0,
-   d4096, and d16384). See `B-EXL3-NATIVE-SPEED` for the raw `t/s` tables.
-2. ~~Cut v0.6.0. Below 1.0, the `Breaking` entries under `[Unreleased]` make it
-   a minor bump. Wait for a green `main` first. Start nothing new before the
-   cut.~~ **Done** (2026-12-11): released `v0.6.0` at `4242ea2b` (preceded by
-   `e20355fd` `build(deps): update dependencies`); tag run `48621223013` passed
-   all 19 build/test/package jobs and published the GitHub Release (all 12
-   assets), all 14 workspace crates on crates.io, AUR (`infr-bin`), Scoop, and
-   Homebrew.
-3. ~~Right after the release, take `B-DEEP-DECODE-DIVERGES` first. It is the
-   most serious open accuracy defect, it reproduces on the RX 7900 XTX here, and
-   it shipped in v0.5.0, so it does not block the cut. If it's real, release
-   v0.6.1 with the fix.~~ **Done** (2026-12-10): already fixed before v0.5.0 by
-   `afafc120` (`fix(vulkan): cap decode split-K chunk at SC_MAX (512)`), which
-   fixed the same `5b2206d3` past-16k `sc[GQA_G * 512]` LDS overrun that caused
-   `B-MX550-GEMMA3-16K-LOST` on NVIDIA and silent LDS clobbering on RADV. Both
-   `gpu_deep_tolerance_qwen3` (worst decode KL `7.89e-5` Float / `2.53e-3` Int8
-   / `6.72e-2` KvQ8) and `gpu_deep_tolerance_gemma3` (worst decode KL `9.74e-5`
-   Float / `2.59e-5` FloatNoCoopmat / `6.06e-4` Int8) pass on `Vulkan0` (RX 7900
-   XTX, RADV Mesa 26.3.1-arch1.3) on both replay and `INFR_SEAM_NO_REPLAY=1`; no
-   v0.6.1 fix cut is needed for this item.
-4. Then plan 23: ~~S5i~~ (**Done** 2026-12-10: router exemption by declaration,
-   completing S5), ~~S6~~ (**Done** 2026-12-10: canonical `DataTypeProfile`
-   emulation profiles, depth-invariant per-data-type `BUDGETS`, generated
-   `crates/infr-llama/src/tolerance/offsets.toml` covering short + 16K across
-   `Qwen3-0.6B-Q4_K_M`, `gemma-3-1b-it-Q4_K_M`, `Qwen3-1.7B-Q4_K_M`, and
-   `Bonsai-1.7B-Q1_0`, plus CI staleness/budget/synthetic tests), **S7
-   implemented & verified on RADV** (2026-12-10/11: `tolerance::shadow`
-   whole-model shadow gate beside `TABLE`, opt-in YaRN float runs now gated via
-   `GateMode::Emulated` retiring `B-YARN-REPORT-ONLY`, full 8-model shadow sweep
-   on `Vulkan0` RX 7900 XTX and `Vulkan1` Raphael iGPU under RADV with findings
-   filed in `B-PLAN23-S7-FINDINGS`; the Intel Xe1 ANV and NVIDIA MX550 runs
-   landed 2026-12-11/12 with their findings there too; shadow runs still owed on
-   Windows AMD and the RX 9060 XT), ~~S8~~ (**Done** 2026-12-11:
-   `tolerance::known_defects` with the 23 RADV S7 findings and, from 2026-12-12,
-   the 20 office-infr Xe1/MX550 ones, narrow
-   exact-signature/bounded-numeric/`NotEmulated` matching, CI backlog &
-   staleness tests, and live GPU staleness enforcement verified with 0
-   unexpected shadow failures and 0 stale defects on both `Vulkan0` RX 7900 XTX
-   and `Vulkan1` Raphael iGPU), then S9 (switch-over once other machines finish
-   S7 runs). S10 is in progress ahead of it: rows 1 & 2 (`kahanStep` in
-   `native_gemm_kq_fma.comp` and `splitk_reduce_kahan`) were removed and
-   verified 2026-12-11 under `B-ACCURACY-HACKS-AFTER-PLAN-23`; the remaining
-   workarounds are judged per item as their kernel's case lands.
+**Machines and owners.** Each takes the work its hardware needs.
+
+- This machine (RX 7900 XTX `Vulkan0` and the Raphael iGPU `Vulkan1`, RADV)
+  orchestrates.
+- office-infr: Intel Xe1 (Mesa ANV) and NVIDIA MX550.
+- linux-9060xt-infr: RX 9060 XT and the Ryzen 5 7600 iGPU (RADV).
+- windows-9060xt-infr: RX 9060 XT and the Ryzen 5 7600 iGPU (AMD Windows).
+
+**Shipped.** v0.7.0 (2026-12-12). Plan 23 S9's per-row order floor landed
+(`66199bc8`, Float classes only). The S9 switch-over, where `UNEXPECTED` shadow
+verdicts become binding (`B-PLAN23-S9-SWITCH-OVER`), is next, once every
+machine's default-tuning `UNEXPECTED` cells are fixed or entered as known
+defects.
+
+**RDNA4 coopmat bias** (`B-RDNA4-COOPMAT-ACCUM`). F16 and BF16 prefill run on
+the fma GEMM by default under RADV (`7a6f2047`). K-quant stays on coopmat while
+an in-kernel fix is judged (`gemm.coopmat_fresh_acc`, `fa312854`; the owner's
+2026-12-13 decision is in that entry). AMD Windows is not yet measured.
+
+**In flight.**
+
+- office-infr: the MX550 staging-ring placement in system RAM where the driver
+  doubles the BAR charge (`B-MX550-VRAM-RESERVES`, `B-PAGER-RING-HEAP-CHARGE`).
+- linux-9060xt: the fresh-acc judgement, then the full S7 rerun.
+- windows-9060xt: the S8 port (its AMD Windows known-defects work), then the
+  infr-hub Windows flake
+  (`pull::tests::files_starting_together_share_the_spare_connections`, failing
+  on the windows-2025 runner), then the `float_coopmat` measurement under AMD
+  Windows.
+- This machine: the remaining sweep cells are listed in
+  `B-TUNABLE-KERNEL-SHAPES`; the backlog prune is in progress. Owed here: the
+  ERNIE, LFM3 and Qwen3.5 shadow cross-check and office-infr's tap probe on the
+  XTX (both after low compute mode); the Windows AMD S7 runs on this machine's
+  Windows boot (XTX and Raphael); the 9950X3D NaN re-run
+  (`B-WIN-IGPU-NAN-BUDGET`); and the docs reorganization (the audit's slices, to
+  be written up as a plan).
 
 **Decided by the owner, not yet in the code:**
 
@@ -111,116 +73,27 @@ whenever the state below changes.
   sums, f32/f64 promotion and slow-path routing. Removal is the default, judged
   per item.
 
-**Coordination.** The second machine ("office-infr": the Intel Xe1 iGPU under
-Mesa ANV, the NVIDIA MX550 on the proprietary driver, and the i7-1355U) finished
-step 1 and Bonsai Perf Slice A (`PQ2_0` full int8 `dp4a` Vulkan tier,
-2026-12-10: MX550 `pp512` `9.89 → 1156.46`, `pp2048` `9.89 → 1104.53`, `tg128`
-`7.12 → 111.11 t/s`; Xe1 `pp512` `15.30 → 366.19`, `pp2048` `16.30 → 376.13`,
-`tg128` `8.43 → 28.32 t/s`; `Int8` + `KvQ8` tolerance rows added and passing on
-both GPUs). Work still owed in the backlog: `B-MX550-BONSAI2-UB32-DECODE`
-(diagnosed 2026-12-09: no kernel defect, blocked on plan 23 S7/S9) and the
-remaining prioritized Bonsai perf queue (Slices B–E under `B-BONSAI-GPU-OPT`,
-Slice F under `B-BONSAI-CPU-OPT`). This machine has the RX 7900 XTX (`Vulkan0`)
-and the Raphael iGPU (`Vulkan1`) under RADV.
-
-**office-infr landed (2026-12-11/12):**
-
-- The VRAM-reserve slice (`5ba5a243`): `memory.guard_headroom_mib` and
-  `memory.post_kv_reserve_mib`, one snapshot value for the guard and the KV
-  placement, and the seam reading the backend's post-KV reserve. The MX550 32
-  MiB row did **not** land: two placement gaps (a whole-buffer placement past
-  the reserve, and a fit/guard `act_held` gap) are recorded with their runs in
-  `B-MX550-VRAM-RESERVES`.
-- Plan 10 S13k (`a270a89f` route map, `fb374853` the per-route switches,
-  `dc7c1144` the `device.i8_dot` deletion): `kernels.vulkan.i8_dot` is the only
-  int8-dot switch; the four routes have `gemm.mmq`, `mmv_mrow.enabled`,
-  `moe.int8_experts` and `mmv_decode.enabled`; Intel rows resolve the same
-  kernels as before.
-- The Xe1 and MX550 S7 shadow runs: 26/26 and 25/26 tests passed with their
-  findings in `B-PLAN23-S7-FINDINGS` (the MX550's one test failure is the
-  tracked `B-MX550-BONSAI2-UB32-DECODE`).
-- The MX550 `load@4k` re-measure at the default chunk: 1,261 vs 1,463 t/s (-14%)
-  on the first two reps, the third in the card's slow mode; the old -59% was the
-  128-row chunk before S2a. The `load@8k` cell is owed the same.
-- S8 known-defect entries for the two device findings: twenty entries in
-  `KNOWN_DEFECTS` (`gemma3-1b`'s Int8 mixing on the Xe1 and MX550, and the
-  Xe1-only Float `ub32` prefill miss), scoped by arch and driver, with a replay
-  test of every captured failing cell and a scope test that keeps them off other
-  devices.
-- `B-MX550-VRAM-RESERVES`' two placement defects fixed: `VramInfo::held` so
-  every plan sees the guard's ceiling, one buffer of placement granularity held
-  past the spill reserve, and the upload ring priced at what the guard charges
-  for it. The 32 MiB row still cannot ship — the ring's doubled heap charge puts
-  the load room above the spill room — recorded in the entry, with
-  `B-PAGER-RING-HEAP-CHARGE` (the paged-model measurement) and
-  `B-KV-GRANULARITY-COST` as the follow-ups.
-- The pager and dense-streaming rings share that one price: the predicate reads
-  the budget the guard reads, and `pager_ring_vram_over` computes the priced
-  fixed point (the old BAR-crossing clamp was wrong once the price doubled).
-  Inert on this machine by default: the MX550's default pager ring exceeds its
-  246 MiB staging heap, and the Xe1 is unified memory.
-- The MX550's 200 MiB dense-streaming cache measured to fit (38 slots cached,
-  `pp512` 906.06 t/s), and the four dense-stream tests now run their streamed
-  legs held to the CPU reference where the resident leg does not fit. The
-  holding test's Qwen leg still skips there (its ring is priced as VRAM where
-  the stream places it in host memory); the entry carries the numbers.
-
-Left for this machine: S9/S10 once the other machines' S7 runs land, the
-ring-placement lever behind `B-MX550-VRAM-RESERVES`, the paged-model load
-`B-PAGER-RING-HEAP-CHARGE` owes, the paged MoE arm's missing behavioural test,
-the holding test's ring pricing and the two test nits `B-SMALL-CARD-COVERAGE`
-records, and the Bonsai queue. The Xe1 float `ub32` prefill miss is fixed by the
-S9 per-row `kl_max` floor (six emulated sum orders, float classes only; landed
-on `main` as `66199bc8`); its diagnosis lives on as evidence in
-`B-EMU-GPU-REDUCTION-ORDERS`, emulating the GPU's arithmetic being the later
-slice. The Int8 floor is deferred (`B-INT8-ORDER-FLOOR`) and the switch-over
-that makes `UNEXPECTED` binding is `B-PLAN23-S9-SWITCH-OVER`. The KV granularity
-cost is the XTX machine's (`B-KV-GRANULARITY-COST`).
-
-**Still open from handoff:**
-
-- **Backlog pruning.** The owner wants it pruned by section, then discussed.
-- **RADV sweep leftovers (`B-TUNABLE-KERNEL-SHAPES`).** The 2026-12-12 sweep and
-  the `exl3_mmv.fuse_had` rows are on both RADV device pages and in
-  `docs/perf/results.md`. Still owed, listed in that entry: the Raphael iGPU
-  runs beyond the 0.6B shallow cells, and the XTX 0.6B deep rerun at load
-  below 1.
-
 ### Owner decisions pending
 
 The owner's rule (2026-12-06): a question that would block the session is
 recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
-entry it concerns and the line here is deleted.
+entry or doc it concerns and the line here is deleted.
 
 - **Bespoke-crate ranking (undecided, 2026-12-09).** Proposed priority order for
   replacing external dependencies with bespoke crates: tokenizer, then the
   allocator (`docs/plan/36-heapr.md`), then `llguidance`, then Metal bindings.
   Waiting on owner confirmation.
-
-**Provisional picks to come back to (2026-12-08).** The owner asked the
-orchestrator to decide these on its recommendation and to list them here for a
-later look. Each is in effect now; revisit and either confirm (delete the line)
-or overrule.
-
-- **Windows VRAM cap.** Decided and in effect: the WDDM budget is the tuning
-  parameter `memory.wddm_budget_pct`, 85 by default for every driver, with the
-  row `amd-proprietary-rdna4-wddm-budget-90` setting 90 for RDNA4 on the AMD
-  Windows driver (where it was measured). Alternative: keep one fixed constant.
-  NVIDIA and Intel rows wait on measurements (B-WDDM-CAP-NVIDIA-INTEL).
-- **Stuck-grammar status codes.** Picked: keep what shipped in `c7a2b623` — 500
-  when a grammar gets stuck mid-generation, 400 at compile for a schema that
-  accepts nothing, `finish_reason: "length"` when the token budget runs out.
-- **Mesa `fma` report — declined (owner, 2026-12-08).** RADV 26.3.1 runs GLSL
-  `fma()` unfused when its product has another use (spec-allowed; NIR's
-  `ffma_weak` split in `nir_opt_algebraic.py`, then `~fadd(fneg(a), a) → 0`).
-  RoPE's angle reduction uses a Dekker product instead. A drafted upstream
-  request is not to be filed.
-- **CI watching on the RX 9060 XT box (owner, 2026-12-08): no login needed.**
-  `gh` has no anonymous mode even for this public repository, and the
-  unauthenticated API allows 60 requests an hour, which `gh run watch` exceeds.
-  So the linux-9060xt and windows-9060xt sessions send the orchestrator the sha
-  they pushed, and the orchestrator watches its CI run.
+- **Provisional: the Windows VRAM cap (2026-12-08, in effect).** The WDDM budget
+  is the tuning parameter `memory.wddm_budget_pct`, 85 by default for every
+  driver, with the row `amd-proprietary-rdna4-wddm-budget-90` setting 90 for
+  RDNA4 on the AMD Windows driver (where it was measured). Alternative: keep one
+  fixed constant. NVIDIA and Intel rows wait on measurements
+  (`B-WDDM-CAP-NVIDIA-INTEL`). Revisit: confirm (delete the line) or overrule.
+- **Provisional: the stuck-grammar status codes (2026-12-08, in effect).** Kept
+  what shipped in `c7a2b623`: 500 when a grammar gets stuck mid-generation, 400
+  at compile for a schema that accepts nothing, `finish_reason: "length"` when
+  the token budget runs out. Revisit: confirm (delete the line) or overrule.
 
 ### B-MAC-PARITY — the Metal backend's gaps against Vulkan, as one index (2026-12-12)
 
@@ -493,60 +366,6 @@ say nobody on the project has a Mac. Say in the doc who measured them, on what
 commit, and that they predate later changes, so a reader does not take them as
 current. Fold this into `B-METAL-PERF-SWEEP` once fresh numbers exist.
 
-### Priority queue (owner, 2026-12-06; B108 moved up 2026-12-07)
-
-The highest-priority work, in this order; everything else below comes after it:
-
-1. `B-TUNABLE-KERNEL-SHAPES` — the deferred knobs (see the entry). Slices 1 to
-   3d and `gemm.cm8` shipped; what is left waits on other work
-   (`attn_flash_reg.force_br64` on a production caller) or needs a new kernel
-   build, which moved to `B-KERNEL-SHAPE-BUILDS` after the queue.
-2. Plan 23, tolerance by data type — per-op precision descriptors, an emulated
-   CPU reference and per-data-type offsets. The owner's order (2026-12-06): it
-   lands before any work that measures against tolerance. S1–S6 and S8
-   (known-defects list + staleness tests) shipped, and S7 is implemented &
-   verified on RADV (`B-PLAN23-S7-FINDINGS`; other-device shadow runs owed);
-   next, S9 (switch-over once other machines finish S7) and S10.
-3. `B-ROPE-SCALING` YaRN — shipped for qwen2 / qwen3 / qwen3moe on the shared
-   path DeepSeek's divisors now use; what is owed is its GPU verification and
-   the Bonsai tolerance row's re-measure (see the entry's "Owed").
-4. `B-ROPE-SCALING` linear — shipped for gemma3's global layers; what is owed is
-   its GPU verification and gemma3 4B against llama.cpp (see the entry's "Owed,
-   from the gemma3 linear slice").
-5. `B-ROPE-SCALING` opt-in YaRN — shipped for the extended context Qwen2.5,
-   Qwen3 and SmolLM3 document, every KV type and path allowed and its float runs
-   gated against the emulated CPU reference since plan 23 S7; what is owed is
-   the llama.cpp comparison at depth and a CLI flag (see the entry's slice 1).
-6. `B108` — CPU decode attention at depth: `infr` decodes at 0.75x of llama.cpp
-   at d4096 and 0.67x at d16384 on a Ryzen 5 7600, and the QK dots and the
-   attend body are the open cost (owner, 2026-12-07: its own line, ahead of
-   EXL3).
-7. EXL3 — plan 31 S7, lifted ahead of the rest of plan 31 (owner, 2026-12-06:
-   after the rope and correctness items). It needs only S1's safetensors
-   container, which shipped.
-8. `B-BONSAI-FULL-SUPPORT` — every Bonsai format and feature the Prism fork
-   supports.
-9. `B-QWEN38` — Qwen3.8: the 27B on the `qwen35` path, then Flash-Next's new
-   `qwen4_exp` architecture.
-10. `B-BONSAI-CPU-OPT` — the CPU path for every Bonsai / ternary format.
-11. `B-BONSAI-GPU-OPT` — the Vulkan and Metal kernels for every Bonsai format.
-12. `B-SHORT-TURN-DEPTH` — `attn_partial.comp`'s 2- and 4-row turns at depth (RX
-    7900 XTX).
-13. `B-AMDWIN-Q4K-GEMV` — the Q4_K decode GEMV's bandwidth under the AMD Windows
-    driver (RX 7900 XTX, Raphael).
-14. `B-IMAGE-INPUT` — image input, starting with Gemma 4 E2B / E4B.
-15. `B-IMAGE-GENERATION` — image generation, Bonsai Image first.
-16. `B-MODEL-FORMATS` — the rest of plan 31: more archs as safetensors
-    directories, FP8, NVFP4 / MXFP4, MLX, GPTQ / AWQ.
-
-After the queue, one writer at a time (owner, 2026-12-06): the opt-in kernels
-for every math feature the capability probes detect (`B-NEXTGEN-VULKAN-CAPS`
-remaining ports, and `B-RDNA4-NEW-MATH`'s FP8 kernels). The owner's call
-(2026-12-06): build them all here, compile-checked and `spirv-val`-validated
-with gating and parity tests, off by default, and test and tune them on the real
-hardware later. Also a measurement of `gemv.bf16_dot` / `gemv.subgroup_rotate`
-on the RX 7900 XTX, which reports both.
-
 ### B-EXL3-CPU-NATIVE — the EXL3 CPU path keeps a dense F16 copy of every weight (2026-12-08)
 
 Plan 31 S7c dequantizes each EXL3 linear once at load (`seam/exl3.rs`, `wload`),
@@ -574,66 +393,35 @@ no real padded EXL3 model was run. Also open: the padded weight's price in
 Plan 31 S7d-3 landed the native path (`exl3.native`, default on): the packed
 trellis stays in VRAM, `exl3_mmv` serves one row, `exl3_dequant` plus the f16
 GEMM serve more, the rotations are graph ops (`seam::exl3::Rotations`), and the
-LM head stays a dense F16 weight. What it leaves:
+LM head stays a dense F16 weight. The measured dispatch cost, the VRAM fit, the
+`exl3.prefill_coopmat` finding and the dense fallback's looser bound are in
+`docs/plan/31-model-formats.md` (S7d-3, "Measurements and gaps"). What is left:
 
-- **Decode dispatch cost, measured.** Every projection is `Hadamard`, `Linear`
-  (`exl3_mmv`, plus a `splitk_reduce` while `exl3_mmv.split_k` is above 1),
-  `Hadamard`: up to four dispatches where the dense path's one GEMV was one
-  (gate and up, q, k and v also lose their fusion), so a layer's seven
-  projections are up to 28 dispatches against 5 to 7. Decode on the Xe1,
-  Qwen3-0.6B EXL3 3.0 bpw, `infr bench -p 0 -n 128 -r 3`, alternated, under
-  `gatr perf` (load 1.06 at the start, Linux, Mesa ANV), native against dense
-  `t/s`: 17.19 and 17.05 against 16.32 and 16.53 (d0), 12.68 and 12.67 against
-  12.11 and 12.12 (d4096), so the native path decodes 3 to 5 percent faster on
-  this bandwidth-bound device in spite of the extra dispatches. Prefill is
-  slower: the dequantization of every projection's `W_hat` into the scratch runs
-  before the fma GEMM (the figures are in item (c) of `B-EXL3-NATIVE-SPEED`).
-  MX550 (native alone, the dense weights do not fit): pp512 780.24 and 775.17,
-  tg128 49.29 and 49.29, tg128 at d1024 46.04 and at d2048 43.42 (`-u 128`). The
-  rotations are folded into the GEMV and its reduce since
-  (`B-EXL3-NATIVE-SPEED`); these figures predate that. `-d 4096` on the MX550 is
-  refused by the VRAM guard in `infr bench` while `infr run` holds 0.92 GiB at a
-  context of 1024; the gap is not investigated.
 - **The LM head is dense.** Its trellis (117 MB for this model) would need a
   `W_hat` scratch as large as the dense head (311 MB) at every multi-row
   dispatch, and chunking by output columns takes `exl3_dequant` a tile-range
   parameter (a trellis tile index is `kt * tn + nt`, so a column chunk is
   strided across tiles); no GEMM writes a dst column slice either. The
-  tile-range parameter of `exl3_dequant` (a first and a count of tile columns,
-  with the matching `exl3_mmv` window) was not built; a column-chunked head with
-  it, one scratch of a chunk's `W_hat` instead of the head's, is the way to put
-  the trellis head back. Not measured against a column-chunked head. The dense
-  head costs about 194 MB more than the packed one.
-- **Fit.** The Qwen3-0.6B EXL3 model prices at the trellis 165,150,720 bytes,
-  the sign vectors 2,523,136 bytes (f32), the largest `W_hat` scratch 6,291,456
-  bytes, the dense head 311,164,928 bytes and the F16 embedding table; the MX550
-  holds 0.92 GiB of it at a context of 1024 (`INFR_PROF_VRAM=1`, after the
-  session init). The VRAM saving against the dense route, from those figures
-  (the dense projections are the trellis times 16 / 3 bits, derived, not
-  measured): dense 880,803,840 + 311,164,928 (head) + 311,164,928 (embedding) =
-  1,503,133,696 bytes; native 165,150,720 + 2,523,136 + 6,291,456 +
-  311,164,928 + 311,164,928 = 796,295,168 bytes, so about 1.9 times smaller for
-  this model (1.89), the projections alone about 5 times (880,803,840 against
-  173,965,312). The head and embedding stay F16 on both routes.
+  tile-range parameter (a first and a count of tile columns, with the matching
+  `exl3_mmv` window) was not built; a column-chunked head with it is the way to
+  put the trellis head back. Not measured against a column-chunked head.
 - **Open from S7d-2.** `exl3_mmv` still reads each position's window with two
-  word loads. The trellis is a plain storage-buffer binding (a resident weight's
-  own sub-range), and `exl3_linear` refuses a trellis past
-  `maxStorageBufferRange` rather than chunking it; no trellis of this model
-  comes near it (the largest projection's is 1.2 MB). The decode GEMV parameters
-  `exl3_mmv.warps`, `exl3_mmv.split_k` and `exl3_dequant.tiles` are guesses,
-  unmeasured. `exl3_mmv` takes one activation row with no offset, so there is no
-  row-count threshold: more than one row dequantizes, and a row-batched GEMV
-  (spec-verify at two to eight rows) is a new kernel.
+  word loads. `exl3_linear` refuses a trellis past `maxStorageBufferRange`
+  rather than chunking it; no trellis of this model comes near it (the largest
+  projection's is 1.2 MB). The decode GEMV parameters `exl3_mmv.warps`,
+  `exl3_mmv.split_k` and `exl3_dequant.tiles` are guesses, unmeasured.
+  `exl3_mmv` takes one activation row with no offset, so there is no row-count
+  threshold: more than one row dequantizes, and a row-batched GEMV (spec-verify
+  at two to eight rows) is a new kernel.
 - **The `W_hat` scratch is allocated at the first compile of a multi-row graph,
   not at load.** `adapter::compile` provisions it
   (`VulkanBackend::provision_exl3_scratch`), and the runner compiles each
   prefill chunk's graph (`pf_plan = be.compile(&pf_g)` in the chunk loop of
-  `seam/runner.rs`, after the chunk takes its baton turn), so an allocation
-  failure is an error before any recording, but after the model has loaded. The
-  fit already prices the scratch, so it is not expected to fail; allocating it
-  at load needs a backend hook the runner calls after placement, which does not
-  exist. It is freed when the backend drops (each loaded model owns its
-  backend); it never shrinks while the model lives. Nothing else holds it.
+  `seam/runner.rs`), so an allocation failure is an error before any recording,
+  but after the model has loaded. The fit already prices the scratch, so it is
+  not expected to fail; allocating it at load needs a backend hook the runner
+  calls after placement, which does not exist. It is freed when the backend
+  drops and never shrinks while the model lives.
 - **Padded widths on the GPU.** Refused (`seam::exl3::refuse_padded`), though
   the dense path could slice them. The native path needs a zero pad of the
   activations before the left rotation and a slice after the right one. No real
@@ -646,35 +434,16 @@ LM head stays a dense F16 weight. What it leaves:
 - **Multi-device wrappers refuse EXL3** (`Exl3Weights::Refused`): sharding a
   trellis or a rotated activation across ranks is untested, and no multi-GPU
   machine is available here.
-- **Dense fallback not gated.** The model's one Float row holds the native path
-  on the Xe1 and the MX550 and the dense fallback on the Xe1 (the MX550 cannot
-  hold the dense weights), and the gate runs the native path only: it has no
-  per-model configuration, and a dense run would have to skip on a device
-  without the room. The fallback's last measurement (2026-12-08, the same tree)
-  reproduced the S7d-1 values to every digit. The dense route needs about twice
-  the native path's KL bound (2.6057e-5 against 1.2979e-5, the dense weight's
-  f16 rounding of `W` after the rotations), so the row is about twice as loose
-  as the native path needs: an accuracy gap of the fallback, not hidden.
-- **The native prefill GEMM on an f16-coopmat GPU (fixed by default,
-  2026-12-09).** The coopmat GEMM (`gemm_proj`, `native_gemm_warp_f16_sk`)
-  rounds the activations to f16, which fails the row at prefill position 0 on
-  the RX 7900 XTX (Vulkan0, RADV: Qwen3's first token carries a massive
-  activation that the `suh` rotation spreads over every lane; prompt 2's
-  first-row KL is 1.9458e-4 at position 0 with the coopmat GEMM and 3.9369e-7 at
-  worst, at position 1, with the fma one, both from
-  `gpu_seam_tolerance_exl3_qwen3` runs on Vulkan0 on 2026-12-09).
-  `exl3.prefill_coopmat` (default off) now sends the native linear to
-  `native_gemm_fma_f16`, which is what the Xe1 and the MX550 always ran. The RX
-  9060 XT under AMD Windows 26.11.2 failed one cell (`gpu-ub32` prompt 2
-  prefill, top-k cosine 0.999958 at position 40 against 0.99997) on the same
-  kernel; it takes the same route now, pending a confirming run on
-  windows-9060xt. Open: the prefill cost of the fma GEMM on the RDNA cards (not
-  measured here; the orchestrator's A/B), and plan 23 S7 (the f16-operand tier
-  against the emulated reference) for the opt-in coopmat route.
-- **Weight-side precision mark.** `exl3_dequant` is neutral and the GEMM reading
-  its scratch declares `Weight::F16 { exact: true }`. If plan 23's emulation
-  needs the dequant's f16 store held to its reader, that needs a
-  `WeightF16`-style `Rounds` variant in `infr-core`; decide then.
+- **The dense fallback is not gated.** The gate runs the native path only, so
+  the fallback's looser bound (about twice the native path's) is an accuracy gap
+  that is not checked by a test of its own.
+- **Prefill cost of the fma GEMM on the RDNA cards** (the route
+  `exl3.prefill_coopmat` off sends the native linear to) is not measured here;
+  the orchestrator's A/B owes it. The opt-in coopmat route waits on plan 23 S7's
+  f16-operand tier against the emulated reference. The RX 9060 XT under AMD
+  Windows takes the fma route pending a confirming run on windows-9060xt.
+- **`infr bench -d 4096` on the MX550** is refused by the VRAM guard while
+  `infr run` holds 0.92 GiB at a context of 1024; the gap is not investigated.
 
 ### B-EXL3-NATIVE-SPEED — win back the native EXL3 path's prefill and decode dispatch cost (2026-12-08)
 
@@ -984,154 +753,6 @@ Read clean: the profiler's nesting and self-time accounting and its threading,
 `settle.rs`, `run_headless`, and the GGUF writer's layout against the v3 spec.
 Not read: `infr_core::decode_spec` and the `infr_gguf` internals the test kit
 calls, and the `#[infr_prof::instrument]` call sites beyond a grep.
-
-### B-IMAGE-GENERATION — image generation, diffusion pipelines first (owner, 2026-12-06)
-
-**The plan is `docs/plan/30-image-generation.md`.** llama.cpp generates no
-images (its generation stage is audio only, and the converters drop the image
-heads of Chameleon, Janus-Pro and SenseNova-U1), so each family's reference is
-its upstream implementation. The first target is Bonsai Image (Prism's ternary
-FLUX.2 Klein 4B: a Qwen3-4B text encoder, an MMDiT and a VAE, shipped as
-diffusers safetensors and MLX / gemlite packs, with no GGUF from Prism). Its
-ternary weights are per-128, which `PTQ1_0` / `PQ2_0` should hold losslessly
-(inferred from the layouts; the plan's S1 checks it). Formats come through plan
-31 (`B-MODEL-FORMATS`). Then the language models that emit images, Janus-Pro
-first, which runs on `llama`.
-
-### B-QWEN38 — Qwen3.8 support (owner, 2026-12-06)
-
-**Kind:** new model support; the owner put it third in the queue. Official
-repos, read on Hugging Face 2026-12-06: `Qwen/Qwen3.8-27B`,
-`Qwen/Qwen3.8-Flash-Next` (each with an FP8 twin) and `Qwen/Qwen3.8-2.4T-A95B`
-(out of reach here, out of scope).
-
-**Qwen3.8-27B is `qwen35`.** Its `config.json` names
-`Qwen3_5ForConditionalGeneration` / `qwen3_5`, and the header of
-`ggml-org/Qwen3.8-27B-GGUF` reads `general.architecture = qwen35` with the
-`qwen35.*` keys infr already loads (64 layers, `n_embd` 5120, full attention
-every 4th layer, DeltaNet between). So it probably runs today; not yet tried.
-Slice 1: pull the Q4_K_M (18.07 GiB, fits the RX 7900 XTX), compare logits with
-llama.cpp on CPU and Vulkan, add tolerance rows, measure against llama.cpp at
-the usual depths, and fix what does not match. The repo also ships `mtp-*`,
-`dflash-*` and `mmproj-*` files: those follow `B-MTP-UNPARK`, the DFlash entry
-and `B-IMAGE-INPUT`.
-
-**Qwen3.8-Flash-Next is a new architecture, `qwen4_exp`.** Its config names
-`Qwen4ExpForConditionalGeneration`: 48 layers, `n_embd` 2560, DeltaNet layers
-with full attention every 4th, 512 routed experts with 10 active, and an
-attention indexer (`indexer_n_heads`, `indexer_kv_heads`, `indexer_head_dim`,
-`indexer_compress_ratio`, `indexer_budget`) that looks like a sparse selection
-in the style of DeepSeek V3.2's lightning indexer, from the key names only, not
-yet compared. The reference is `src/models/qwen4exp.cpp` in `ref/llama.cpp`
-(1,505 lines at `5676dfbe0`). The files are large
-(`unsloth/Qwen3.8-Flash-Next-GGUF` UD-Q2_K_XL 74.12 GiB, UD-Q4_K_XL 103.69 GiB),
-so here it runs through the streaming tiers. That repo also has an `engram`
-directory (BF16, IQ4_NL, Q5_1 and Q8_0 files named `*.gguf_file`, 208.62 GiB
-together) whose role is unknown: find out whether the model needs it before
-planning. Slice 2 is the port, from a plan under `docs/plan/`: the CPU reference
-against llama.cpp first, then Vulkan and Metal through the seam, a tolerance
-row, and `Op::LightningIndexer` reused where the math is the same.
-
-### B-IMAGE-INPUT — image input on the seam, starting with Gemma 4 (owner, 2026-12-06)
-
-**The plan is `docs/plan/29-image-input.md`**, generic across projector
-families; what follows is the history and the Gemma 4 specifics it builds on.
-
-**Kind:** new feature. infr has no image input for any model: no `mmproj`
-loading, no vision encoder, no image parts in `infr serve`. The owner put it in
-the queue on 2026-12-06.
-
-**History and credit.** PR #110 (korewaChino, "feat(gemma4): image input for
-infr serve (gemma4v mmproj)", opened 2026-11-25, last updated 2026-11-28) built
-Gemma 4 image input from Noxyntious's encoder in the closed PR #96. The owner's
-review declined it in that shape: the encoder was a separate CPU forward pass
-using `gemm`, not a graph on the seam. The review then gave a design and asked
-whether the author would rework it, saying that without an answer the work would
-continue here, crediting both authors for the parts it reuses. There has been no
-answer, so the work is ours. The review comments on #110 are the detailed
-record; what binds this work is below.
-
-**Design (from the #110 review, as corrected on 2026-11-28 against
-`ggml-org/llama.cpp` `5676dfbe0`):**
-
-- **The vision encoder is a graph on the seam**, built from ops the backends
-  already have, so it runs on CPU, Vulkan and Metal, has a CPU reference, and
-  has a place in the memory budget. No `gemm` dependency and no new crate for
-  the model math. #110's `vision.rs` header (the op-by-op description) and
-  `Gemma4Vision::open`'s tensor checks map almost one to one onto a graph
-  builder and loader; its CPU encoder, with the out-scale added, can serve as a
-  test reference while the graph is brought up.
-- **The per-layer output scale:** `v.blk.N.out_scale.weight` (`ls_out_w`) is
-  applied after the second residual in llama.cpp's `build_vit`. #110 missed it,
-  and its loader did not reject unused tensors, so nothing pointed at the
-  omission. The loader here refuses a projector tensor it does not use.
-- **Splice only the image rows:** placeholder ids above every vocabulary, with
-  the embedding rows written at the image positions only, rather than switching
-  the chunk to the host-embed path. KV prefix reuse then continues past an image
-  whose content hash matches. Never dequantise the whole token-embedding table
-  for this.
-- **Causality depends on the model.** For gemma4v, `mtmd_decode_use_non_causal`
-  is true only when `n_embd` is neither 1536 nor 2560: E2B and E4B decode image
-  spans causally. The larger Gemma 4 models attend bidirectionally on
-  sliding-window layers only, dense layers staying causal
-  (`LLAMA_NON_CAUSAL_TYPE_SWA_ONLY` in `src/models/gemma4.cpp`), and a
-  non-causal span must fit in one ubatch.
-- **Preprocessing as llama.cpp does it:** image tokens limited to 70..=1120
-  (`set_limit_image_tokens`, default ceiling 1120), resized directly to the
-  target size without letterboxing.
-- **Decoding through `crcbl-image`** (our crate; 0.21.0 has what this needs)
-  behind an optional `vision` cargo feature, so `image`, `gemm` and `base64` are
-  not needed. For parity with llama.cpp, in order: `jpeg::decode_as_stb_image`
-  (bit-exact with stb_image v2.30) or `png`/`webp::decode_stored`, then
-  `tensor::opaque`, then `resize::resize_pillow(.., PillowFilter::Bicubic, ..)`,
-  then `tensor::normalised_rgb` (Gemma 4: mean 0, std 1). `format::sniff` and
-  the header-only `dimensions` refuse or size an upload before it is decoded;
-  `ImageError::TooMuchWork` is a rejected input. The aspect-preserving size
-  calculation stays here, and llama.cpp's input tensor is planar, so transpose
-  at upload.
-- **Keep from #110:** the validation-before-headers hook and its tests, the
-  request limits and the preflight structure, the cancellation checks between
-  images and between encoder layers, base64 `data:` URIs only (remote URLs never
-  fetched), and the compact media tag never serving as an image's identity.
-- **Open points from the review:** the image and token limits counted the whole
-  conversation, which clients resend every turn; the encoder cache counted input
-  bytes but not the rows it holds.
-
-**Gemma 4 preprocessing details**, from the crcbl session's reading of llama.cpp
-(not yet checked here; the steps are infr's, not the crate's):
-
-- Target size: `mtmd_image_preprocessor_dyn_size` with
-  `calc_size_preserved_ratio`, aligned to patch size times merge factor (48),
-  within the token limits above, in f32 arithmetic with `round`, `floor`, `ceil`
-  and a square root. Reproduce it in f32, not f64. A source already at the
-  target size is used as it is.
-- The `2x - 1` scale is inside the vision graph (`ggml_scale_bias` in
-  `models/gemma4v.cpp`), which is why mean and std are 0 and 1: do not normalise
-  twice.
-- EXIF: stb_image ignores it, so the reference comparison uses the stored pixels
-  (`decode_stored`, or the stb JPEG mode). Normal use honours orientation
-  (owner, 2026-12-06), so phone photos arrive the right way up; that is a known
-  divergence from llama.cpp, documented as one in the user-facing image docs.
-- llama.cpp's arm64 builds use fast float flags and can differ by about one ulp
-  in normalisation; default x86 builds are exact.
-
-**Verification:** the projector's image embeddings against llama.cpp's
-`mtmd_encode` on the same pixels, then logits on image prompts, each within a
-stated tolerance; a GPU tolerance row for the encoder. Coherent output is not
-evidence.
-
-**Scope order:** Gemma 4 E2B and E4B (causal) first; then the larger Gemma 4
-models with the sliding-window non-causal rule; then other families with
-projectors people run (Qwen3.5 vision, and the `mmproj` files Prism ships beside
-every Bonsai 2 model), each its own slice.
-
-**Docs it owes:** CHANGELOG (Breaking for the new `GenParams` field and the new
-`400` responses), `docs/config.md` and `infr.example.toml` for the
-projector-path and image-token settings, the README's server section for
-`image_url` parts, and a plan under `docs/plan/` before the first slice.
-
-#110 was closed with thanks on 2026-12-06 (owner's go), crediting korewaChino
-and Noxyntious and pointing at plan 29; their work is credited where it is used.
 
 ### B-IGPU-FLOAT-PREFILL-SLOW — the Raphael iGPU's float prefill is about 19× slower than its int8 prefill, cause not found (2026-12-11)
 
@@ -1775,8 +1396,8 @@ short-prompt (p0) cells of KQ run int8.
 **The owner's rules (2026-12-06):** flat out refuse at load any rope format a
 model declares that infr does not apply, never running it on plain RoPE; and
 support every rope format that real models of the architectures infr lists
-actually use. The gap is big, so it sits third in the queue, after plan 23 and
-ahead of Bonsai.
+actually use. The gap is big, so the owner put it ahead of Bonsai and right
+after plan 23 (2026-12-06).
 
 **How llama.cpp applies it:** one generic path for every arch
 (`llama_model::load_hparams` → `cparams` → `ggml_rope_ext`). `yarn` stretches
@@ -2200,8 +1821,8 @@ score scale as a push constant (`0.0` = their own `1/√hd`), so a YaRN file's
 
 ### B-BONSAI-S6-PARKED — the pq2_0m KV cache, parked on a Vulkan two-width bug (2026-12-06)
 
-**Kind:** work in progress, parked to keep to one writer; resumes under queue
-item `B-BONSAI-FULL-SUPPORT`.
+**Kind:** work in progress, parked to keep to one writer; resumes with
+`B-BONSAI-FULL-SUPPORT`, once accuracy and perf work allows (`B-HANDOFF`).
 
 Plan 28 S6 (the `pq2_0m` KV cache with its attention rotation) is on the remote
 branch `xtx-win/s6-pq2_0m-kv-parked`: `5f00a01c` (the slice), `15671b8f` (review
@@ -2732,6 +2353,12 @@ capability probes (`bf16_dot`, `coopmat2`, `coopvec`, `subgroup_rotate`,
 `f4_coopmat`, the NVIDIA post-Turing `DeviceArch` split) and the opt-in kernels
 `gemv.bf16_dot`, `gemv.subgroup_rotate`, `gemm_f8cm.coopmat2` and
 `gemv.coopvec`, all default off, compile-checked and `spirv-val`-validated.
+
+**Working rule (owner, 2026-12-06):** one writer at a time on these opt-in
+kernels. Build them all here, compile-checked and `spirv-val`-validated with
+gating and parity tests, off by default, and test and tune them on the real
+hardware later. Also owed: a measurement of `gemv.bf16_dot` and
+`gemv.subgroup_rotate` on the RX 7900 XTX, which reports both.
 
 **Next-gen NVIDIA (Ada/Hopper/Blackwell) & AMD (RDNA4+) opt-in kernels, still
 owed:**
@@ -3466,9 +3093,9 @@ Open: where the cache lives so CI can keep it between runs.
 
 ### B-KERNEL-SHAPE-BUILDS — shapes that need a new kernel build before they can be tuned (2026-12-06)
 
-**Kind:** performance work, after the priority queue; split out of
-`B-TUNABLE-KERNEL-SHAPES`, where exposing a shape that has only one build would
-change nothing.
+**Kind:** performance work, behind the accuracy and perf fixes in `B-HANDOFF`;
+split out of `B-TUNABLE-KERNEL-SHAPES`, where exposing a shape that has only one
+build would change nothing.
 
 - **`attn_decode.{dsw, wg}` are `fixed`, not settable** (2026-12-06): every
   `attn_decode.comp` build reduces a key's dot over the whole 32-lane subgroup
@@ -6583,7 +6210,8 @@ turns it on.
 
 **Tag:** vulkan · amd · **Assigned:** the Linux RX 9060 XT session, after its
 attention-at-depth measurement (B-LONG-CONTEXT-AUDIT step 1). **Kind:** queued
-work, owner decision 2026-12-01.
+work, owner decision 2026-12-01. The one-writer rule for opt-in kernels (its FP8
+kernels too) now lives in `B-NEXTGEN-VULKAN-CAPS`.
 
 RDNA4 adds math RDNA3 lacks (the card reports `VK_EXT_shader_float8` with FP8
 cooperative matrices, native bf16 cooperative matrices, and faster matrix units
@@ -7288,7 +6916,7 @@ session whose whole cache goes to system RAM. Left and not verified:
   `systemd-run --user` to limit host memory and skips without it.
 
 PR #110 (Gemma 4 image input) had no answer to the rework request, so the work
-is ours (owner, 2026-12-06): B-IMAGE-INPUT.
+is ours (owner, 2026-12-06): `docs/plan/29-image-input.md`.
 
 Not verified in the follow-ups to PRs 113–116 (one KV format resolver,
 `seam::kv_ladder_fmts`; per-block `head_count_kv`; the eager rope grid): no
@@ -12782,10 +12410,10 @@ checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
 
 ### B108 — CPU decode attention at depth (2026-11-11)
 
-**Tag:** CPU perf · **Kind:** perf, open. **Priority queue item 6**, its own
-line (owner, 2026-12-07; it rode with `B-BONSAI-CPU-OPT` before). It costs every
-model on the CPU at depth, not only Bonsai. The full measurement (profile, A/B
-tables, method) is in `perf/cpu.md`, "Decode attention at depth (B108)".
+**Tag:** CPU perf · **Kind:** perf, open. Split out from `B-BONSAI-CPU-OPT` on
+2026-12-07. It costs every model on the CPU at depth, not only Bonsai. The full
+measurement (profile, A/B tables, method) is in `perf/cpu.md`, "Decode attention
+at depth (B108)".
 
 **The gap that is left.** On a Ryzen 5 7600 (6 threads, `Qwen3-0.6B` `Q4_K_M`,
 `gatr perf`, 2026-12-08) `infr` decodes at 0.75x of llama.cpp at d4096 (30.34

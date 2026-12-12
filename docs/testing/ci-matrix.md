@@ -159,3 +159,8 @@ because the toolchain action's `RUSTFLAGS` replaces `.cargo/config.toml`'s
 - **Runner cost.** Windows and macOS bill at higher multipliers than Linux. If
   the matrix ever needs trimming, `clippy` is the cheaper leg to keep and `test`
   the expensive one.
+- **Watching CI from a machine without a GitHub login (owner, 2026-12-08).** No
+  login is needed on the RX 9060 XT boxes. `gh` has no anonymous mode even for a
+  public repository, and the unauthenticated API allows 60 requests an hour,
+  which `gh run watch` exceeds. The secondary sessions send the orchestrator the
+  sha they pushed, and the orchestrator watches its CI run.

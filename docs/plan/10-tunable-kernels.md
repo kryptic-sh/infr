@@ -14,9 +14,11 @@ or run, **[I]** inferred, **[U]** unknown until measured.
 S13a, S13b and S13h shipped; S13k shipped 2026-12-12 (steps (a)-(d): the route
 map, the four per-route switches `gemm.mmq`, `mmv_mrow.enabled`,
 `moe.int8_experts` and `mmv_decode.enabled`, the Intel no-regression check, and
-the `device.i8_dot` deletion); S10 moved to plan 20. What remains is below. The
-slice write-ups are in `git log` for this file; `crates/infr-vulkan/src/tuning/`
-and `infr tune list` describe the tree.
+the `device.i8_dot` deletion); S10 moved to plan 20. Left from S13k: the paged
+`moe.int8_experts` arm is wired but not behaviourally tested, because the test
+needs a paged arena. What remains is below. The slice write-ups are in `git log`
+for this file; `crates/infr-vulkan/src/tuning/` and `infr tune list` describe
+the tree.
 
 ## 0. Constraints from the toolchain
 

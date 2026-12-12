@@ -1,11 +1,12 @@
 # 32 — A shader language that catches memory bugs
 
-**Status:** S0 not started, ordinary work after the priority queue; the language
-question (S1 to S4) deferred by the owner (2026-12-06). Raised by the owner the
-same day as a thought, prompted by the kinds of bugs the kernels have had: find
-a shader language that catches out-of-bounds and use-after-free bugs and switch
-to it, or, if none does, create our own. Until the question is taken up again,
-every kernel, new ones included, is written in GLSL.
+**Status:** S0 not started, ordinary work, behind the accuracy and perf fixes in
+the backlog's `B-HANDOFF`; the language question (S1 to S4) deferred by the
+owner (2026-12-06). Raised by the owner the same day as a thought, prompted by
+the kinds of bugs the kernels have had: find a shader language that catches
+out-of-bounds and use-after-free bugs and switch to it, or, if none does, create
+our own. Until the question is taken up again, every kernel, new ones included,
+is written in GLSL.
 
 ## Why
 

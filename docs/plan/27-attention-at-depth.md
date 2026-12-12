@@ -217,7 +217,15 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
   split counts.
 - S4, S5: `infr tune check` on Qwen3-0.6B and -1.7B at the DeepTable rows, plus
   the deep gate from `docs/testing/gpu-tolerance.md` (the earlier RADV deep
-  decode divergence, `B-DEEP-DECODE-DIVERGES`, was resolved by `afafc120`).
+  decode divergence, `B-DEEP-DECODE-DIVERGES`, was resolved by `afafc120`, which
+  capped the decode split-K chunk at `SC_MAX` (512). The cause was `5b2206d3`'s
+  past-16k `sc[GQA_G * 512]` LDS overrun, the same one behind
+  `B-MX550-GEMMA3-16K-LOST` on NVIDIA and silent LDS clobbering on RADV.
+  Verified 2026-12-10 on `Vulkan0` (RX 7900 XTX, RADV Mesa 26.3.1-arch1.3), on
+  both replay and `INFR_SEAM_NO_REPLAY=1`: `gpu_deep_tolerance_qwen3` worst
+  decode KL `7.89e-5` Float / `2.53e-3` Int8 / `6.72e-2` KvQ8, and
+  `gpu_deep_tolerance_gemma3` `9.74e-5` Float / `2.59e-5` FloatNoCoopmat /
+  `6.06e-4` Int8, all passing).
 - Qwen3-8B Q6_K has no `infr tune check` row; its depth cells rest on the deep
   gate, as they do today.
 

@@ -1,9 +1,8 @@
 # 28 — Bonsai: everything the Prism fork runs
 
 **Status:** in progress: S1, S2a, S2b, S3, S4 and S5 done. Owner's priority,
-after `B-TUNABLE-KERNEL-SHAPES` (see `../backlog.md`, "Priority queue"). Closes
-`B-BONSAI-FULL-SUPPORT`; the speed work that follows is `B-BONSAI-CPU-OPT` and
-`B-BONSAI-GPU-OPT`.
+after `B-TUNABLE-KERNEL-SHAPES`. Closes `B-BONSAI-FULL-SUPPORT`; the speed work
+that follows is `B-BONSAI-CPU-OPT` and `B-BONSAI-GPU-OPT`.
 
 The reference is the Prism ML fork at `ref/llama.cpp-bonsai` (branch `prism`,
 `ba8becb`, a shallow clone), built on the Windows box for CPU

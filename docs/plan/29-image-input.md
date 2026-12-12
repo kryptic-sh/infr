@@ -1,9 +1,10 @@
 # 29 — Image input: one pipeline, a family per projector
 
-**Status:** not started. Owner's queue item `B-IMAGE-INPUT` (see
-`../backlog.md`), which holds the history (PR #110, PR #96), the owner's review
-requirements and the Gemma 4 preprocessing details; this plan does not repeat
-them.
+**Status:** not started. The owner asked for image input on 2026-12-06; the
+history (PR #110, PR #96), the owner's review requirements and the Gemma 4
+preprocessing details are in "Carried over from the PR #110 review" at the end
+of this plan. infr has no image input for any model today: no `mmproj` loading,
+no vision encoder, no image parts in `infr serve`.
 
 The reference is llama.cpp's `tools/mtmd/` at `ref/llama.cpp` (`5676dfbe0`),
 surveyed on 2026-12-06 by reading, not running: nothing below has been checked
@@ -170,4 +171,98 @@ Every comparison with llama.cpp states the tool, the input and the tolerance.
   a phone photo arrives the right way up. llama.cpp ignores it, so this is a
   known divergence: documented as one in the user-facing image docs (the
   README's server section and `infr run --image`'s help) in the slice that adds
-  decoding, with the reference comparison keeping the stored pixels.
+  decoding, with the reference comparison keeping the stored pixels
+  (`decode_stored`, or the stb JPEG mode; stb_image ignores EXIF).
+
+## Carried over from the PR #110 review
+
+Moved here from the backlog entry `B-IMAGE-INPUT` (2026-12-13), which the plan
+replaces.
+
+**History and credit.** PR #110 (korewaChino, "feat(gemma4): image input for
+infr serve (gemma4v mmproj)", opened 2026-11-25, last updated 2026-11-28) built
+Gemma 4 image input from Noxyntious's encoder in the closed PR #96. The owner's
+review declined it in that shape: the encoder was a separate CPU forward pass
+using `gemm`, not a graph on the seam. The review then gave a design and asked
+whether the author would rework it, saying that without an answer the work would
+continue here, crediting both authors for the parts it reuses. There has been no
+answer, so the work is ours. The review comments on #110 are the detailed
+record; what binds this work is below.
+
+**Design (from the #110 review, as corrected on 2026-11-28 against
+`ggml-org/llama.cpp` `5676dfbe0`):**
+
+- **The vision encoder is a graph on the seam**, built from ops the backends
+  already have, so it runs on CPU, Vulkan and Metal, has a CPU reference, and
+  has a place in the memory budget. No `gemm` dependency and no new crate for
+  the model math. #110's `vision.rs` header (the op-by-op description) and
+  `Gemma4Vision::open`'s tensor checks map almost one to one onto a graph
+  builder and loader; its CPU encoder, with the out-scale added, can serve as a
+  test reference while the graph is brought up.
+- **The per-layer output scale:** `v.blk.N.out_scale.weight` (`ls_out_w`) is
+  applied after the second residual in llama.cpp's `build_vit`. #110 missed it,
+  and its loader did not reject unused tensors, so nothing pointed at the
+  omission. The loader here refuses a projector tensor it does not use.
+- **Splice only the image rows:** placeholder ids above every vocabulary, with
+  the embedding rows written at the image positions only, rather than switching
+  the chunk to the host-embed path. KV prefix reuse then continues past an image
+  whose content hash matches. Never dequantise the whole token-embedding table
+  for this.
+- **Causality depends on the model.** For gemma4v, `mtmd_decode_use_non_causal`
+  is true only when `n_embd` is neither 1536 nor 2560: E2B and E4B decode image
+  spans causally. The larger Gemma 4 models attend bidirectionally on
+  sliding-window layers only, dense layers staying causal
+  (`LLAMA_NON_CAUSAL_TYPE_SWA_ONLY` in `src/models/gemma4.cpp`), and a
+  non-causal span must fit in one ubatch.
+- **Preprocessing as llama.cpp does it:** image tokens limited to 70..=1120
+  (`set_limit_image_tokens`, default ceiling 1120), resized directly to the
+  target size without letterboxing.
+- **Decoding through `crcbl-image`** (our crate; 0.21.0 has what this needs)
+  behind an optional `vision` cargo feature, so `image`, `gemm` and `base64` are
+  not needed. For parity with llama.cpp, in order: `jpeg::decode_as_stb_image`
+  (bit-exact with stb_image v2.30) or `png`/`webp::decode_stored`, then
+  `tensor::opaque`, then `resize::resize_pillow(.., PillowFilter::Bicubic, ..)`,
+  then `tensor::normalised_rgb` (Gemma 4: mean 0, std 1). `format::sniff` and
+  the header-only `dimensions` refuse or size an upload before it is decoded;
+  `ImageError::TooMuchWork` is a rejected input. The aspect-preserving size
+  calculation stays here, and llama.cpp's input tensor is planar, so transpose
+  at upload.
+- **Keep from #110:** the validation-before-headers hook and its tests, the
+  request limits and the preflight structure, the cancellation checks between
+  images and between encoder layers, base64 `data:` URIs only (remote URLs never
+  fetched), and the compact media tag never serving as an image's identity.
+- **Open points from the review:** the image and token limits counted the whole
+  conversation, which clients resend every turn; the encoder cache counted input
+  bytes but not the rows it holds.
+
+**Gemma 4 preprocessing details**, from the crcbl session's reading of llama.cpp
+(not yet checked here; the steps are infr's, not the crate's):
+
+- Target size: `mtmd_image_preprocessor_dyn_size` with
+  `calc_size_preserved_ratio`, aligned to patch size times merge factor (48),
+  within the token limits above, in f32 arithmetic with `round`, `floor`, `ceil`
+  and a square root. Reproduce it in f32, not f64. A source already at the
+  target size is used as it is.
+- The `2x - 1` scale is inside the vision graph (`ggml_scale_bias` in
+  `models/gemma4v.cpp`), which is why mean and std are 0 and 1: do not normalise
+  twice.
+- llama.cpp's arm64 builds use fast float flags and can differ by about one ulp
+  in normalisation; default x86 builds are exact.
+
+**Verification:** the projector's image embeddings against llama.cpp's
+`mtmd_encode` on the same pixels, then logits on image prompts, each within a
+stated tolerance; a GPU tolerance row for the encoder. Coherent output is not
+evidence.
+
+**Scope order:** Gemma 4 E2B and E4B (causal) first; then the larger Gemma 4
+models with the sliding-window non-causal rule; then other families with
+projectors people run (Qwen3.5 vision, and the `mmproj` files Prism ships beside
+every Bonsai 2 model), each its own slice.
+
+**Docs it owes:** CHANGELOG (Breaking for the new `GenParams` field and the new
+`400` responses), `docs/config.md` and `infr.example.toml` for the
+projector-path and image-token settings, the README's server section for
+`image_url` parts.
+
+#110 was closed with thanks on 2026-12-06 (owner's go), crediting korewaChino
+and Noxyntious and pointing at plan 29; their work is credited where it is used.

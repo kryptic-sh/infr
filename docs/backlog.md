@@ -180,13 +180,6 @@ spread, as S9 work, now (office-infr); emulating the GPU's arithmetic later
 
 **Still open from handoff:**
 
-- **One parked branch on GitHub with no other pointer** (`park/reserves-s2a`
-  landed on `main`, retiring `B-MX550-AUTO-CTX-REFUSED-AFTER-LOAD` and
-  `B-MX550-FIT-SLACK`):
-  - `rdna4-linux/math-microbench-records` (`dd741edf`): docs-only, dated records
-    of the removed `math.glsl` microbenchmark on the RX 9060 XT and the Ryzen 5
-    7600 iGPU. Land it as history, or delete it. That machine owns those device
-    pages.
 - **Backlog pruning.** The owner wants it pruned by section, then discussed.
 - **RADV device pages & fresh sweep (`B-TUNABLE-KERNEL-SHAPES`).** Still owed
   after the 2026-12-10 work: record the `b6092a70` EXL3 `exl3_mmv.fuse_had` RX

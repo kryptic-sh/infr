@@ -28,6 +28,74 @@ Nothing yet; see the summary table.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-08: CPU math against std (`816ad00a`)
+
+Release build of `816ad00a`, 3 runs under `gatr perf`, each run the last of a
+round in one script (`~/infr-logs/mathbench/bench.sh`) that also ran GPU
+benchmarks. Before every run the script waited for the 1-minute load below 1.0,
+the RX 9060 XT junction below 50 C and the CPU Tctl below 60 C; that check ran
+before the run, and in round 1 the cpu run built after the check, before its
+timed test (one `Compiling` line, 5.86 s, in `cpu-r1.log`). Linux 7.3.7-arch1-1.
+All 3 runs exited 0 and passed (`1 passed`).
+
+Per-run 1-minute load, at the start and end of the run (from
+`~/infr-logs/mathbench/summary.txt`): round 1 0.97 and 1.69, round 2 0.79 and
+0.79, round 3 0.63 and 0.63. The round 1 end-load of 1.69 is likely that run's
+own rebuild (the load average is not read inside the test).
+
+`infr_core::math` against std
+([docs/internals/math.md](../../internals/math.md)) on this machine's CPU, an
+AMD Ryzen 5 7600 (6 cores, one thread), Linux 7.3.7, compiled-in features
+`sse4.2 avx avx2 fma avx512f avx512dq avx512vl avx512bw`, slice tiers
+`baseline`, `avx2` and `avx512`,
+`cargo nextest run -p infr-core --release --locked --run-ignored all --no-capture -E 'test(=measure_math_against_std)'`,
+with the test's default size (65536 inputs per case, 15 timed reps per arm after
+one warm-up each, arms alternated, one thread), the check "all 36 cases agree
+with their baselines" passing in every run. Each figure is the median ns per
+call (per element for a slice function) of its run; each cell lists runs 1/2/3.
+Run 1's `infr_core::math` ns are 0.82 to 0.94 times run 2's across the rows
+(3.13 against 3.79 ns for `exp`, whose baseline is 2.14 against 2.59 ns) while
+the ratios agree; the cause is not found.
+
+| Case                                            | `infr_core::math` ns (runs 1/2/3) | Baseline ns (runs 1/2/3) | Ratio (runs 1/2/3)    |
+| ----------------------------------------------- | --------------------------------- | ------------------------ | --------------------- |
+| exp (softmax, -20..0)                           | 3.13 / 3.79 / 3.79                | 2.14 / 2.59 / 2.61       | 1.46 / 1.46 / 1.45    |
+| ln (1e-6..4)                                    | 7.15 / 8.69 / 8.69                | 2.14 / 2.60 / 2.61       | 3.34 / 3.35 / 3.33    |
+| ln_1p (-0.9..4)                                 | 7.81 / 9.47 / 9.47                | 3.19 / 3.87 / 3.88       | 2.45 / 2.45 / 2.44    |
+| tanh (-6..6)                                    | 5.71 / 6.69 / 6.66                | 4.01 / 4.67 / 4.68       | 1.43 / 1.43 / 1.42    |
+| sin (RoPE angles)                               | 9.18 / 11.11 / 11.13              | 2.52 / 3.05 / 3.07       | 3.64 / 3.64 / 3.63    |
+| cos (RoPE angles)                               | 9.20 / 11.15 / 11.17              | 2.85 / 3.42 / 3.43       | 3.23 / 3.26 / 3.26    |
+| sin_cos (RoPE angles; two calls)                | 9.30 / 11.28 / 11.27              | 5.53 / 6.72 / 6.72       | 1.68 / 1.68 / 1.68    |
+| powf (RoPE theta^e)                             | 32.85 / 38.26 / 38.29             | 3.93 / 4.58 / 4.57       | 8.37 / 8.35 / 8.37    |
+| powf (0.01..100 ^ -8..8)                        | 33.92 / 39.49 / 39.50             | 3.97 / 4.64 / 4.63       | 8.55 / 8.52 / 8.54    |
+| sigmoid (-6..6)                                 | 3.78 / 4.59 / 4.58                | 2.18 / 2.65 / 2.64       | 1.74 / 1.73 / 1.74    |
+| silu (-6..6)                                    | 3.99 / 4.87 / 4.84                | 2.21 / 2.67 / 2.67       | 1.80 / 1.82 / 1.81    |
+| gelu_tanh (-6..6)                               | 8.48 / 9.88 / 9.87                | 5.49 / 6.41 / 6.40       | 1.54 / 1.54 / 1.54    |
+| softplus (-20..20)                              | 13.29 / 16.13 / 16.10             | 4.89 / 5.95 / 5.90       | 2.72 / 2.71 / 2.73    |
+| rope_sin_cos (pos, freq, divisor; two calls)    | 5.15 / 6.27 / 6.24                | 3.00 / 3.65 / 3.63       | 1.72 / 1.72 / 1.72    |
+| rope_freqs (theta, rope_dim 128; per row of 64) | 2090.67 / 2445.86 / 2444.88       | 203.09 / 236.60 / 236.54 | 10.29 / 10.34 / 10.34 |
+| exp_slice (-20..0) [baseline]                   | 0.89 / 1.09 / 1.09                | 1.85 / 2.24 / 2.24       | 0.48 / 0.49 / 0.48    |
+| exp_slice_to (-20..0) [baseline]                | 0.90 / 1.09 / 1.09                | 1.84 / 2.23 / 2.23       | 0.49 / 0.49 / 0.49    |
+| exp_sub_slice (-10..10, m = 3) [baseline]       | 0.94 / 1.15 / 1.14                | 1.84 / 2.23 / 2.23       | 0.51 / 0.52 / 0.51    |
+| tanh_slice (-6..6) [baseline]                   | 1.28 / 1.53 / 1.55                | 3.10 / 3.71 / 3.71       | 0.41 / 0.41 / 0.42    |
+| sigmoid_slice (-6..6) [baseline]                | 1.12 / 1.31 / 1.30                | 1.91 / 2.23 / 2.23       | 0.59 / 0.59 / 0.58    |
+| silu_slice (-6..6) [baseline]                   | 1.11 / 1.35 / 1.35                | 1.87 / 2.27 / 2.27       | 0.59 / 0.60 / 0.59    |
+| gelu_tanh_slice (-6..6) [baseline]              | 1.77 / 2.07 / 2.06                | 4.53 / 5.28 / 5.28       | 0.39 / 0.39 / 0.39    |
+| exp_slice (-20..0) [avx2]                       | 0.90 / 1.08 / 1.08                | 1.85 / 2.24 / 2.24       | 0.49 / 0.48 / 0.48    |
+| exp_slice_to (-20..0) [avx2]                    | 0.90 / 1.09 / 1.08                | 1.84 / 2.23 / 2.23       | 0.49 / 0.49 / 0.49    |
+| exp_sub_slice (-10..10, m = 3) [avx2]           | 0.94 / 1.14 / 1.14                | 1.84 / 2.23 / 2.23       | 0.51 / 0.51 / 0.51    |
+| tanh_slice (-6..6) [avx2]                       | 1.21 / 1.48 / 1.45                | 3.06 / 3.71 / 3.71       | 0.39 / 0.40 / 0.39    |
+| sigmoid_slice (-6..6) [avx2]                    | 1.06 / 1.23 / 1.22                | 1.91 / 2.23 / 2.23       | 0.55 / 0.55 / 0.55    |
+| silu_slice (-6..6) [avx2]                       | 1.02 / 1.23 / 1.23                | 1.87 / 2.27 / 2.27       | 0.54 / 0.54 / 0.54    |
+| gelu_tanh_slice (-6..6) [avx2]                  | 1.43 / 1.68 / 1.68                | 4.55 / 5.30 / 5.30       | 0.32 / 0.32 / 0.32    |
+| exp_slice (-20..0) [avx512]                     | 0.93 / 1.08 / 1.08                | 1.92 / 2.24 / 2.24       | 0.48 / 0.48 / 0.48    |
+| exp_slice_to (-20..0) [avx512]                  | 0.89 / 1.08 / 1.08                | 1.84 / 2.23 / 2.23       | 0.49 / 0.49 / 0.49    |
+| exp_sub_slice (-10..10, m = 3) [avx512]         | 0.94 / 1.12 / 1.14                | 1.84 / 2.20 / 2.23       | 0.51 / 0.51 / 0.51    |
+| tanh_slice (-6..6) [avx512]                     | 1.19 / 1.42 / 1.45                | 3.06 / 3.59 / 3.69       | 0.39 / 0.40 / 0.39    |
+| sigmoid_slice (-6..6) [avx512]                  | 1.06 / 1.20 / 1.19                | 1.91 / 2.11 / 2.17       | 0.55 / 0.57 / 0.55    |
+| silu_slice (-6..6) [avx512]                     | 1.02 / 1.18 / 1.18                | 1.87 / 2.12 / 2.18       | 0.54 / 0.56 / 0.54    |
+| gelu_tanh_slice (-6..6) [avx512]                | 1.44 / 1.54 / 1.57                | 4.55 / 4.87 / 5.00       | 0.32 / 0.32 / 0.32    |
+
 ### Flash row floor and `attn_nc_fa` GQA grouping on Mesa 26.3.1 (2026-12-07)
 
 Two tuning decisions on this iGPU (Vulkan1 on the RX 9060 XT box), both from one

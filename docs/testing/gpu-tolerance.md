@@ -474,8 +474,8 @@ test verdict:
 - `GateMode::TableWithShadow` (normal runs, until plan 23 S9): evaluates and
   logs every shadow check beside today's `TABLE` rows without failing
   `Evaluation::failures`. Real shadow failures and `NotEmulated` gaps on RX 7900
-  XTX and Raphael iGPU under RADV are filed in `docs/backlog.md`
-  `B-PLAN23-S7-FINDINGS`.
+  XTX and Raphael iGPU under RADV, and on the Intel Xe1 (ANV) and NVIDIA MX550,
+  are filed in `docs/backlog.md` `B-PLAN23-S7-FINDINGS`.
 - `GateMode::Emulated` (selected automatically by `gate::check_cached` when
   `rope.scaling != RopeScaling::File`, i.e., opt-in YaRN): holds the run
   directly to the S7 shadow gate instead of `TABLE` rows. Any unexpected KL,

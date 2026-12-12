@@ -71,7 +71,8 @@ whenever the state below changes.
    filed in `B-PLAN23-S7-FINDINGS`; the Intel Xe1 ANV and NVIDIA MX550 runs
    landed 2026-12-11/12 with their findings there too; shadow runs still owed on
    Windows AMD and the RX 9060 XT), ~~S8~~ (**Done** 2026-12-11:
-   `tolerance::known_defects` with all 23 RADV S7 findings, narrow
+   `tolerance::known_defects` with the 23 RADV S7 findings and, from 2026-12-12,
+   the 20 office-infr Xe1/MX550 ones, narrow
    exact-signature/bounded-numeric/`NotEmulated` matching, CI backlog &
    staleness tests, and live GPU staleness enforcement verified with 0
    unexpected shadow failures and 0 stale defects on both `Vulkan0` RX 7900 XTX
@@ -122,12 +123,16 @@ and the Raphael iGPU (`Vulkan1`) under RADV.
 - The MX550 `load@4k` re-measure at the default chunk: 1,261 vs 1,463 t/s (-14%)
   on the first two reps, the third in the card's slow mode; the old -59% was the
   128-row chunk before S2a. The `load@8k` cell is owed the same.
+- S8 known-defect entries for the two device findings: twenty entries in
+  `KNOWN_DEFECTS` (`gemma3-1b`'s Int8 mixing on the Xe1 and MX550, and the
+  Xe1-only Float `ub32` prefill miss), scoped by arch and driver, with a replay
+  test of every captured failing cell and a scope test that keeps them off other
+  devices.
 
-Left for this machine: S8 known-defect entries for the two new device findings
-(`gemma3-1b`'s Int8 mixed signature on non-coopmat devices, and the Xe1-only
-Float `ub32` prefill miss), S9/S10 once the other machines' S7 runs land, the
+Left for this machine: S9/S10 once the other machines' S7 runs land, the
 `B-MX550-VRAM-RESERVES` blockers, the paged MoE arm's missing behavioural test,
-and the Bonsai queue.
+and the Bonsai queue. The under-emulating op on ANV behind the Xe1 float `ub32`
+prefill miss is recorded in `B-XE1-UB32-FLOAT-PREFILL`.
 
 **Still open from handoff:**
 
@@ -1021,20 +1026,25 @@ New on these devices:
 - **`gemma3-1b` `Int8` decode mixes F32 and Int8 on both, with a signature
   unlike RADV's** (P3 above): `native_gemv_kq_warp_q4k/q6k` (F32) +
   `native_mmv_mrow_q5_0_o4_m4`/`q8_0_o4_m4` (Int8), on `gpu` and `gpu-ub32`, all
-  3 prompts, both devices. Numeric on the MX550: p0 decode kl_max 1.5125e-2 over
-  1.0e-2 (2 configs); p1 decode kl_max 6.3592e-2 over 1.7367e-2, mean 9.6546e-3
-  over 3.7666e-3; p2 first kl_max 8.7616e-1 over 7.1135e-1, mean 6.2322e-1 over
-  4.8146e-1, plus one top-1 disagreement each in first (pos 0) and prefill (pos
-  156, 1.682 nats). On the Xe1 the same mixing fails all 3 prompts, with the
-  numeric miss only on p1 (decode kl_max 6.3592e-2 over 1.7367e-2, mean
-  9.6546e-3 over 3.7666e-3). Needs S8 entries: the mixed signature plus bounded
-  numeric ceilings, scoped to the non-coopmat devices that produce it.
+  3 prompts, both devices. The MX550's numeric misses: p0 decode kl_max
+  1.5125e-2 over 1.0e-2 (both configs); p1 has the mixed failure only; p2 first
+  kl_max 8.7616e-1 over 7.1135e-1, mean 6.2322e-1 over 4.8146e-1, plus one top-1
+  disagreement each in first (pos 0, 1.586 nats) and prefill (pos 156, 1.682
+  nats). On the Xe1 the same mixing fails all 3 prompts, with the numeric miss
+  only on p1 (decode kl_max 6.3592e-2 over 1.7367e-2, mean 9.6546e-3 over
+  3.7666e-3). The first write of this section misattributed the p1 decode pair
+  to the MX550: its own capture has p1 mixed-only, and the S8 entries follow the
+  capture. Those entries landed (`gemma3-1b-gpu-int8-decode-mixed-xe1` with its
+  `kl-max`/`kl-mean` twins, the `gpu-ub32` set, and the twelve `mx550` entries
+  after them), scoped to the non-coopmat Xe1/ANV and NVIDIA buckets.
 - **`gemma3-1b` `Float`/`FloatNoCoopmat` `ub32` prompt 2 prefill on the Xe1
   alone (P5):** kl_max 7.7389e-5 at pos 115 over the 6.3913e-5 shadow bound
   (emulated offset 2.5565e-5, 3.03x). A clean F32 run over its bound; both
   configs give identical numbers (the Xe1 has no coopmat tier). The MX550's
-  float `ub32` runs pass, so this is ANV-specific and needs an S8 entry or an
-  investigation of which op under-emulates on ANV.
+  float `ub32` runs pass, so this is ANV-specific. S8 entries
+  `gemma3-1b-gpu-float-ub32-prefill-kl-max-xe1` and its
+  `gpu-float-nocoopmat-ub32` twin bound it; which op under-emulates on ANV is
+  still not identified (`B-XE1-UB32-FLOAT-PREFILL`).
 - **`NotEmulated` (71 on each):** the same device-independent family as above —
   qwen35's `GraphShape`/`gated_rmsnorm` mismatch (43), EXL3's dense-vs-native
   graph indices (23), and `ub32` conflicted tails (5) — none matched by an S8
@@ -1042,8 +1052,10 @@ New on these devices:
   the graph-shape parity lands (`B-MX550-BONSAI2-UB32-DECODE` for qwen35; item 3
   above for EXL3).
 
-No `STALE:` or matched `known,` lines were logged on either device: the RADV
-entries' scopes do not cover them.
+At capture time no `STALE:` or matched `known,` lines were logged on either
+device: the RADV entries' scopes do not cover them. With the S8 entries above,
+both devices log `known, B-PLAN23-S7-FINDINGS` for every `gemma3-1b` cell above
+and no `STALE:`.
 
 **Still owed for S7:** shadow runs on Windows AMD (RX 7900 XTX & Raphael) and RX
 9060 XT (Linux & Windows).
@@ -11245,6 +11257,41 @@ these gaps:
 - **Not verified:** a real Prometheus scrape. The format was checked by the
   route tests and by reading a live `/metrics` body, not by a Prometheus or
   `promtool check metrics` run (neither is installed here).
+
+### B-XE1-UB32-FLOAT-PREFILL — which op under-emulates in the Xe1's clean F32 `ub32` prefill? (2026-12-12)
+
+**Tag:** tolerance · accuracy · **Blocked on:** nothing
+
+The Xe1's `gemma3-1b` `gpu-float-ub32` and `gpu-float-nocoopmat-ub32` prompt 2
+prefill miss at kl_max `7.7389e-5` over the `6.3913e-5` shadow bound
+(`emulated offset 2.5565e-5`, 3.03x). It is a clean, unmixed F32 run — no int8
+kernel and no coopmat tier — and the MX550's identical configs pass, so the
+emulated CPU reference or one ANV kernel is off. The S8 entries
+`gemma3-1b-gpu-float-ub32-prefill-kl-max-xe1` and its `gpu-float-nocoopmat-ub32`
+twin bound it meanwhile.
+
+What would settle it: the per-op position-115 comparison on `Vulkan0` with
+`INFR_PROF_OPS=1` plus the emulated graph for the same prompt, naming the op
+whose logits move at that position (the `attn_partial` inline dequant and the
+post-attention RMSNorm are the first candidates).
+
+### B-TABLESHADOW-UNEXPECTED-SILENT — an unmatched shadow failure passes in `GateMode::TableWithShadow` (2026-12-12)
+
+**Tag:** tolerance · gate gap · **Blocked on:** nothing
+
+`evaluate_with` (called by `check_cached`) pushes an unmatched shadow failure
+into `failures` only under `GateMode::Emulated`
+(`crates/infr-llama/src/tolerance/gate.rs`); in the default `TableWithShadow` it
+is logged as `UNEXPECTED:`, and a cell the `TABLE` row itself allows still
+leaves the run green. The office-infr S7 sweeps therefore printed `UNEXPECTED:`
+cells while nextest reported the test `ok`, and a known-defect entry with a
+too-low ceiling or a too-narrow scope would be invisible (a too-wide scope is
+only caught when that device runs the gate). The office-infr entries are covered
+by the replay and scope tests in `tolerance::known_defects::tests`; the gap
+remains for every other `(model, config)` an entry does not cover.
+
+What would settle it: fail `TableWithShadow` on `unexpected_failures` too, or
+carry them into the run outcome so `infr tune check` and CI see them.
 
 ### B-MX550-VRAM-RESERVES — the 2 GiB card's smaller reserves are blocked by two placement gaps (2026-12-11)
 

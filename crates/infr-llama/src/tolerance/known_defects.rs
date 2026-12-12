@@ -157,7 +157,8 @@ pub struct KnownDefect {
 }
 
 /// Current known defects observed by plan 23 S7 shadow runs on `Vulkan0` (AMD Radeon RX 7900 XTX,
-/// RADV NAVI31) and `Vulkan1` (AMD Ryzen 9 9950X3D iGPU, RADV RAPHAEL_MENDOCINO).
+/// RADV NAVI31), `Vulkan1` (AMD Ryzen 9 9950X3D iGPU, RADV RAPHAEL_MENDOCINO), and the office
+/// machine's Intel Xe1 iGPU (Mesa ANV) and NVIDIA MX550 (proprietary driver).
 ///
 /// Every entry is checked for staleness on applicable runs: when a path stops mixing or stops
 /// failing, the staleness check fails until the entry is removed.
@@ -525,6 +526,395 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "synthetic-f16 gpu-ub32 prompt 1 (32+2 chunks) hits 13 conflicted ops on coopmat \
                devices",
+    },
+    // ── B-PLAN23-S7-FINDINGS P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
+    //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12). The Targeted
+    //    scope is the driver's Xe1 bucket, so every Xe1 ANV part is held to these ceilings; the
+    //    numbers are the RPL-U iGPU's. The MX550 half is the `NvidiaPreTuring` bucket, which is
+    //    every NVIDIA part without the cooperative-matrix extension, not just this card.
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-decode-mixed-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "gemma-3-1b gpu decode on Intel Xe1 ANV mixes F32 native_gemv_kq_warp_q4k/q6k with \
+               Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-decode-kl-max-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 6.8e-2,
+        },
+        note: "gemma-3-1b gpu prompt 1 decode kl_max 6.3592e-2 over the 1.7367e-2 shadow bound on \
+               Intel Xe1 ANV",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-decode-kl-mean-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_mean",
+            max_measured: 1.02e-2,
+        },
+        note:
+            "gemma-3-1b gpu prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow bound on \
+               Intel Xe1 ANV",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-decode-mixed-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "gemma-3-1b gpu-ub32 decode on Intel Xe1 ANV mixes F32 native_gemv_kq_warp_q4k/q6k \
+               with Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 6.8e-2,
+        },
+        note:
+            "gemma-3-1b gpu-ub32 prompt 1 decode kl_max 6.3592e-2 over the 1.7367e-2 shadow bound \
+               on Intel Xe1 ANV",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-decode-kl-mean-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_mean",
+            max_measured: 1.02e-2,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow \
+               bound on Intel Xe1 ANV",
+    },
+    // ── B-PLAN23-S7-FINDINGS P5: gemma3-1b's clean F32 `ub32` prompt 2 prefill misses on the Xe1
+    //    alone; the MX550's identical float configs pass (office-infr, 2026-12-12) ─────────────
+    KnownDefect {
+        id: "gemma3-1b-gpu-float-ub32-prefill-kl-max-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(false),
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "prefill",
+            metric: "kl_max",
+            max_measured: 8.2e-5,
+        },
+        note: "gemma-3-1b gpu-float-ub32 prompt 2 prefill kl_max 7.7389e-5 at pos 115 over the \
+               6.3913e-5 shadow bound on Intel Xe1 ANV; the MX550's float ub32 run passes. The \
+               float configs turn kernels.vulkan.i8_dot off, so the run's env has it false",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-float-nocoopmat-ub32-prefill-kl-max-xe1",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-float-nocoopmat-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(false),
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "prefill",
+            metric: "kl_max",
+            max_measured: 8.2e-5,
+        },
+        note: "gemma-3-1b gpu-float-nocoopmat-ub32 prompt 2 prefill kl_max 7.7389e-5 at pos 115 \
+               over the 6.3913e-5 shadow bound on Intel Xe1 ANV, identical to gpu-float-ub32 (no \
+               coopmat tier on the device)",
+    },
+    // ── B-PLAN23-S7-FINDINGS P3: the same mixing on the NVIDIA MX550, whose first/prefill cells
+    //    also miss (office-infr, 2026-12-12) ───────────────────────────────────────────────────
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-decode-mixed-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "gemma-3-1b gpu decode on NVIDIA MX550 mixes F32 native_gemv_kq_warp_q4k/q6k with \
+               Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-decode-kl-max-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 1.6e-2,
+        },
+        note: "gemma-3-1b gpu prompt 0 decode kl_max 1.5125e-2 over the 1.0e-2 shadow bound on \
+               NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-first-kl-max-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_max",
+            max_measured: 9.3e-1,
+        },
+        note: "gemma-3-1b gpu prompt 2 first kl_max 8.7616e-1 at pos 0 over the 7.1135e-1 shadow \
+               bound on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-first-kl-mean-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 6.6e-1,
+        },
+        note: "gemma-3-1b gpu prompt 2 first kl_mean 6.2322e-1 over the 4.8146e-1 shadow bound on \
+               NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-first-top1-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "top1",
+            max_measured: 1.7,
+        },
+        note: "gemma-3-1b gpu prompt 2 first top-1 miss at pos 0, widest 1.586 nats over the \
+               1.50-nat near-tie margin, on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-int8-prefill-top1-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "prefill",
+            metric: "top1",
+            max_measured: 1.8,
+        },
+        note: "gemma-3-1b gpu prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats over the \
+               1.50-nat near-tie margin, on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-decode-mixed-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "gemma-3-1b gpu-ub32 decode on NVIDIA MX550 mixes F32 native_gemv_kq_warp_q4k/q6k \
+               with Int8/b32 native_mmv_mrow_q5_0_o4_m4/q8_0_o4_m4 on all 3 prompts",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 1.6e-2,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 0 decode kl_max 1.5125e-2 over the 1.0e-2 shadow bound \
+               on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-first-kl-max-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_max",
+            max_measured: 9.3e-1,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 2 first kl_max 8.7616e-1 at pos 0 over the 7.1135e-1 \
+               shadow bound on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-first-kl-mean-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 6.6e-1,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 2 first kl_mean 6.2322e-1 over the 4.8146e-1 shadow \
+               bound on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-first-top1-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "top1",
+            max_measured: 1.7,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 2 first top-1 miss at pos 0, widest 1.586 nats over the \
+               1.50-nat near-tie margin, on NVIDIA MX550",
+    },
+    KnownDefect {
+        id: "gemma3-1b-gpu-ub32-int8-prefill-top1-mx550",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "gemma-3-1b-it-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(false),
+            i8_dot: Some(true),
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::Numeric {
+            phase: "prefill",
+            metric: "top1",
+            max_measured: 1.8,
+        },
+        note: "gemma-3-1b gpu-ub32 prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats over \
+               the 1.50-nat near-tie margin, on NVIDIA MX550",
     },
 ];
 
@@ -957,8 +1347,8 @@ mod tests {
     use crate::tolerance::metrics::{RowScore, RunScore};
     use crate::tolerance::shadow::{evaluate_prompt, ShadowRunOutcome};
     use infr_core::precision::{
-        Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
-        Precision, PrecisionReport, QRound, ScaleType, Weight,
+        Acc, Act, DispatchTag, Int8Act, Int8Block, Int8Quant, Int8Variant, Math, MinSum, OpRole,
+        Part, Phase, Precision, PrecisionReport, QRound, ScaleType, Weight,
     };
 
     const Q8_PLAIN: Int8Quant = Int8Quant {
@@ -1646,9 +2036,20 @@ mod tests {
             &[(0, pass_clean.clone())],
             &[],
         );
-        assert!(
-            rep_xe1.stale_defects.is_empty(),
-            "RADV-scoped gemma-3-1b Int8 entries must not be stale on Intel Xe1 ANV: {:?}",
+        // The Xe1 run passes, so exactly the entries scoped to it are applicable and stale; a
+        // RADV-scoped entry leaking in, or a `gpu`-config Xe1 entry going missing, both change
+        // this list.
+        let mut stale_xe1: Vec<&str> = rep_xe1.stale_defects.iter().map(|s| s.id).collect();
+        stale_xe1.sort_unstable();
+        assert_eq!(
+            stale_xe1,
+            [
+                "gemma3-1b-gpu-int8-decode-kl-max-xe1",
+                "gemma3-1b-gpu-int8-decode-kl-mean-xe1",
+                "gemma3-1b-gpu-int8-decode-mixed-xe1",
+            ],
+            "staleness on Intel Xe1 ANV must cover exactly its own entries, never the \
+             RADV-scoped ones: {:?}",
             rep_xe1.stale_defects
         );
         let rep_win_rdna3 = evaluate_default_run(
@@ -1698,5 +2099,270 @@ mod tests {
             "{:?}",
             metal.known_defects.unexpected_failures
         );
+    }
+
+    /// The cells the office machine's two GPUs actually reported (B-PLAN23-S7-FINDINGS,
+    /// office-infr, 2026-12-12), replayed through the real table. Every cell must match its
+    /// entry: a ceiling below the measurement, a mistyped scope string or a missing entry fails
+    /// here, where the table-with-shadow gate mode would only log an `UNEXPECTED:` line.
+    #[test]
+    fn the_office_machine_cells_are_all_accounted_for() {
+        let model = "gemma-3-1b-it-Q4_K_M.gguf";
+        let xe1 = RunEnv {
+            has_f16_coopmat: false,
+            has_i8_dot: true,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
+        };
+        let mx550 = RunEnv {
+            has_f16_coopmat: false,
+            has_i8_dot: true,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY".into()),
+        };
+        // The float configs turn `kernels.vulkan.i8_dot` off, so their runs report it false.
+        let float_xe1 = RunEnv {
+            has_i8_dot: false,
+            ..xe1.clone()
+        };
+
+        fn numeric(phase: &'static str, metric: &'static str, measured: f64) -> ShadowFailure {
+            ShadowFailure::Numeric {
+                phase,
+                metric,
+                measured,
+                message: format!("{phase} {metric} {measured:e}"),
+            }
+        }
+        fn mixed_decode() -> ShadowFailure {
+            ShadowFailure::MixedPhase {
+                phase: "decode",
+                linear_math: vec![Math::F32, Math::Int8(Int8Act::Block32)],
+                message: "decode mixes F32 with Int8/b32".into(),
+            }
+        }
+        fn accounted(
+            model: &str,
+            config: &str,
+            env: &RunEnv,
+            prompts: &[(usize, Vec<ShadowFailure>)],
+        ) {
+            let verdicts: Vec<(usize, ShadowVerdict)> = prompts
+                .iter()
+                .map(|(pi, structured_failures)| {
+                    (
+                        *pi,
+                        ShadowVerdict::Fail {
+                            phases: Vec::new(),
+                            routing: None,
+                            reasons: Vec::new(),
+                            structured_failures: structured_failures.clone(),
+                        },
+                    )
+                })
+                .collect();
+            let report = evaluate_default_run(model, config, env, &verdicts, &[]);
+            assert!(
+                report.unexpected_failures.is_empty(),
+                "{config} on {env:?}: an observed cell matched no entry: {:?}",
+                report.unexpected_failures
+            );
+            assert!(
+                report.stale_defects.is_empty(),
+                "{config} on {env:?}: an applicable entry never matched: {:?}",
+                report.stale_defects
+            );
+        }
+
+        for config in ["gpu", "gpu-ub32"] {
+            accounted(
+                model,
+                config,
+                &xe1,
+                &[
+                    (0, vec![mixed_decode()]),
+                    (
+                        1,
+                        vec![
+                            numeric("decode", "kl_max", 6.3592e-2),
+                            numeric("decode", "kl_mean", 9.6546e-3),
+                            mixed_decode(),
+                        ],
+                    ),
+                    (2, vec![mixed_decode()]),
+                ],
+            );
+            accounted(
+                model,
+                config,
+                &mx550,
+                &[
+                    (
+                        0,
+                        vec![numeric("decode", "kl_max", 1.5125e-2), mixed_decode()],
+                    ),
+                    (1, vec![mixed_decode()]),
+                    (
+                        2,
+                        vec![
+                            numeric("first", "kl_max", 8.7616e-1),
+                            numeric("first", "kl_mean", 6.2322e-1),
+                            numeric("first", "top1", 1.586),
+                            numeric("prefill", "top1", 1.682),
+                            mixed_decode(),
+                        ],
+                    ),
+                ],
+            );
+        }
+        for config in ["gpu-float-ub32", "gpu-float-nocoopmat-ub32"] {
+            accounted(
+                model,
+                config,
+                &float_xe1,
+                &[(2, vec![numeric("prefill", "kl_max", 7.7389e-5)])],
+            );
+        }
+    }
+
+    /// The office-infr entries are keyed to their own hardware. Widening one scope — to `Any`,
+    /// or by dropping `coopmat`/`arch`/`driver` — would excuse the same mixing on a device whose
+    /// cells the replay test does not replay, where the live gate only logs an unexpected line.
+    /// Every new entry must apply to its own device and to none of the foreign ones.
+    #[test]
+    fn the_office_machine_entries_stay_scoped_to_their_devices() {
+        let xe1 = RunEnv {
+            has_f16_coopmat: false,
+            has_i8_dot: true,
+            arch: Some("IntelXe1"),
+            driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
+        };
+        let float_xe1 = RunEnv {
+            has_i8_dot: false,
+            ..xe1.clone()
+        };
+        let mx550 = RunEnv {
+            has_f16_coopmat: false,
+            has_i8_dot: true,
+            arch: Some("NvidiaPreTuring"),
+            driver: Some("NVIDIA_PROPRIETARY".into()),
+        };
+        // The same vendors' other parts, and the RADV/Windows devices whose own cells other
+        // entries cover.
+        let foreign = [
+            (
+                "RDNA3 XTX RADV",
+                RunEnv {
+                    has_f16_coopmat: true,
+                    has_i8_dot: true,
+                    arch: Some("AmdRdna3"),
+                    driver: Some("MESA_RADV".into()),
+                },
+            ),
+            (
+                "RDNA2 Raphael RADV",
+                RunEnv {
+                    has_f16_coopmat: false,
+                    has_i8_dot: true,
+                    arch: Some("AmdRdna2"),
+                    driver: Some("MESA_RADV".into()),
+                },
+            ),
+            (
+                "RDNA3 AMD Windows",
+                RunEnv {
+                    has_f16_coopmat: true,
+                    has_i8_dot: true,
+                    arch: Some("AmdRdna3"),
+                    driver: Some("AMD_PROPRIETARY".into()),
+                },
+            ),
+            (
+                "RDNA4 RADV",
+                RunEnv {
+                    has_f16_coopmat: true,
+                    has_i8_dot: true,
+                    arch: Some("AmdRdna4"),
+                    driver: Some("MESA_RADV".into()),
+                },
+            ),
+            (
+                "Xe2 ANV",
+                RunEnv {
+                    has_f16_coopmat: false,
+                    has_i8_dot: true,
+                    arch: Some("IntelXe2"),
+                    driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
+                },
+            ),
+            (
+                "Xe1 Windows proprietary",
+                RunEnv {
+                    has_f16_coopmat: false,
+                    has_i8_dot: true,
+                    arch: Some("IntelXe1"),
+                    driver: Some("INTEL_PROPRIETARY_WINDOWS".into()),
+                },
+            ),
+            (
+                "Ampere proprietary",
+                RunEnv {
+                    has_f16_coopmat: true,
+                    has_i8_dot: true,
+                    arch: Some("NvidiaAmpere"),
+                    driver: Some("NVIDIA_PROPRIETARY".into()),
+                },
+            ),
+        ];
+        let mut checked = 0;
+        for defect in KNOWN_DEFECTS {
+            let DeviceScope::Targeted {
+                coopmat,
+                i8_dot,
+                arch,
+                driver,
+            } = defect.scope
+            else {
+                continue;
+            };
+            let Some(arch) = arch else { continue };
+            if !matches!(arch, "IntelXe1" | "NvidiaPreTuring") {
+                continue;
+            }
+            checked += 1;
+            // The arch+driver pair is what keys these entries to a device: a dropped field
+            // silently widens the entry to a whole vendor, which no live run here would show.
+            assert_eq!(
+                coopmat,
+                Some(false),
+                "{} must keep its coopmat class",
+                defect.id
+            );
+            assert!(i8_dot.is_some(), "{} must keep its i8_dot class", defect.id);
+            assert!(driver.is_some(), "{} must keep its driver", defect.id);
+            let own = if arch == "IntelXe1" {
+                if defect.config.starts_with("gpu-float") {
+                    &float_xe1
+                } else {
+                    &xe1
+                }
+            } else {
+                &mx550
+            };
+            assert!(
+                defect.scope.matches(own),
+                "{} must apply to its own device",
+                defect.id
+            );
+            for (label, env) in &foreign {
+                assert!(
+                    !defect.scope.matches(env),
+                    "{} must not apply on {label}: {:?}",
+                    defect.id,
+                    defect.scope
+                );
+            }
+        }
+        assert_eq!(checked, 20, "every office-infr entry must be checked");
     }
 }

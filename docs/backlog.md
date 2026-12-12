@@ -110,6 +110,22 @@ entry or doc it concerns and the line here is deleted.
   at compile for a schema that accepts nothing, `finish_reason: "length"` when
   the token budget runs out. Revisit: confirm (delete the line) or overrule.
 
+### B-HUB-CLIENT-READ-TIMEOUT-DOC — the hub's download client has reqwest's 30 s blocking timeout, which its docs say it lacks (2026-12-13)
+
+`crates/infr-hub/src/http.rs`'s module doc says the body-transfer client has "No
+total timeout" and that reqwest's default is "NO timeout". The clients are
+`reqwest::blocking`, whose `ClientBuilder` default is `Timeout(Some(30 s))`
+(reqwest 0.12.28, `src/blocking/client.rs`, `impl Default for Timeout`),
+documented as "a timeout for connect, read and write operations". It bounds the
+wait for the response headers and each `Read::read` of the body
+(`src/blocking/response.rs`, `impl Read for Response`), not the whole transfer.
+So a multi-GB download is not cut off, but a server that sends no byte for 30 s
+fails the read (the partial is kept and resumed). Read from the source, not
+tested. To do: correct the doc, then decide whether 30 s per read is the
+intended stall bound for the download client and set it explicitly
+(`.timeout(...)`) so it does not depend on reqwest's default. Found while
+reviewing the infr-hub pull flake fix, whose test hub parks bodies mid-read.
+
 ### B-REFCACHE-FINGERPRINT-CHURN — every edit to infr-llama cold-starts the tolerance gate's reference cache, and the S9 floor's working set overflows its cap (2026-12-13)
 
 On windows-9060xt-infr (RX 9060 XT, AMD Windows), the full `gpu_seam_tolerance`

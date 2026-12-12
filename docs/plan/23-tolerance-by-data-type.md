@@ -334,6 +334,117 @@ kernels' online rescale is not a plain sum, so S5f derives its bound before
 using it. A refactor that renames a type alias moves many stems' tokens at once,
 which the diff message makes reviewable.
 
+### S9, the per-row `kl_max` floor (2026-12-12)
+
+The shadow gate holds a GPU run to its emulated reference at `kl_max` bound =
+offset x `SHADOW_KL_MULTIPLE`. One emulated run cannot say where a legitimate
+GPU accumulation puts an f16 rounding flip at an ill-conditioned row, and
+`gemma3-1b`'s float prefill on the Xe1 misses its bound there
+(`B-XE1-UB32-FLOAT-PREFILL`).
+
+**Method.** The emulated reference is run once per accumulation order of the
+Linear dots (`infr_cpu::emulation::SumOrder::ALL`: `Forward`, `Reversed`,
+`Pairwise`, `LaneTree64`, `Blocked32`, `Strided8`), each through the oracle
+under its own cache key. At each scored row the floor is the largest KL between
+any two of the six runs (each pair scored in one direction). A row passes
+`kl_max` when its KL is at most `max(bound, floor_row)`; the rest of the gate is
+unchanged. `Forward` and `Reversed` use the CPU backend's `Dots::dot` (eight
+accumulators, each product fused into its add); the other four round each
+product first, so the set spans accumulation orders and product contraction, not
+summation order alone. A compensated (Kahan) order was measured and dropped: it
+is a different algorithm, not a freedom a GPU kernel uses. The orders apply to
+the emulated Linear dots only (not attention, norms, the MoE router Linear, the
+routed-expert Linears or the MLA, DeltaNet and indexer dots).
+
+**Float classes only (owner's decision, 2026-12-12).** The floor applies to the
+phases whose shadow class is `F32`, `F16-operand` or `BF16-operand`
+(`ShadowClass::takes_order_floor`; the no-coopmat and other kernel variants of
+them are the same classes). The quantized-KV, `Int8` and `FP8` classes keep
+plain `kl_max` against the bound, and their verdict line reads `floor=n/a`. A
+run none of whose phases takes the floor computes the `Forward` reference alone,
+so those runs cost nothing extra. Decode takes the class of the coarser of the
+prefill and decode math and of a quantized KV cache in either
+(`ShadowClass::for_phase`), so a float decode after an Int8 or q8-KV prefill
+gets no floor and prints `n/a`. The `Int8` emulated reference is chaotic under
+order flips: its Linear dots are f32 over decoded values, and reordering them
+moves quantized activations across code boundaries, so an Int8 floor needs its
+own analysis and is deferred.
+
+**Derivation.** A GPU kernel is one more valid accumulation of the same rounded
+operands: it picks which f32 additions happen first, and its compiler contracts
+`a * b + c` into an FMA unless told not to. If the orders spread a row by `F`, a
+GPU row that sits `F` from the `Forward` run is no further than two of the valid
+choices already are from each other; past that, nothing in the set explains it.
+So the floor is the spread itself, with no multiple and no fitted constant, read
+only from the emulated runs: a GPU defect cannot raise its own limit, a small
+spread never lowers the bound, and a planted error past the spread still fails.
+An earlier try, two orders (`Forward` and `Reversed`) with the multiple on their
+spread, did not hold: at row 115 of prompt 2 the pair's KL was `1.375e-6`
+against the `3.1e-5` the row needed. More orders, spanning contraction too, is
+what widens the spread to the size of the effect.
+
+**Evidence** (Xe1, gemma3-1b). Prompt 2, row 115, `ub32`: the bound is
+`6.3913e-5`, 2.5 x the canonical F32 offset `2.5565e-5`; the GPU run's KL
+against the `Forward` emulation is `7.739e-5` (`3.366e-5` with one chunk). With
+seven orders (the six plus Kahan) the largest KL between any two at that row was
+`1.27e-4`. With the final six the gate's floor at the row is `1.0666e-4` (`1.67`
+x the bound), so the failing cell passes at `0.73` x its floor: the warm third
+run reports `lifted=1/177 saved=1 max_floor/bound=1.67`. The Int8 decode rows of
+the same device, with a seventh (Kahan) order in the set, reported
+`lifted=9/32 saved=8 max_floor/bound=8.61` (KL about `0.15`), and without it
+prompt 1 at position 53 still failed at `3.6062e-2` against its row limit
+`3.2494e-2`: the evidence that an Int8 floor is chaotic in the set of orders, so
+the floor is Float-only and the two Int8 decode `kl_max` S8 entries
+(`gemma3-1b-gpu-int8-decode-kl-max-xe1`,
+`gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1`) stay as they were. Only the two
+float `ub32` prefill entries are retired.
+
+**Cost.** Six emulated runs per prompt on a cold cache instead of one (one for a
+run with no Float phase), and every cached reference is recomputed once:
+`infr-cpu` and `infr-llama` are in the reference cache's code fingerprint, so
+this change is a new fingerprint for every entry. Measured on one prompt:
+`Forward` 22.5 s, `Reversed` 22.5 s, `LaneTree64` 28.8 s, `Blocked32` 20.1 s,
+`Strided8` 29.9 s; `Pairwise` is iterative (its recursive form took 138 s) and
+not yet timed. All six runs' logits are held while the pairs are scored (about
+1.3 GB at gemma3's vocabulary and ~200 rows, from rows x vocab x 4 bytes, not
+measured), and the refcache holds one entry per order. A cold gate outran the
+watchdog's 20 minutes, so the watchdog no longer counts CPU reference compute.
+
+**Visibility.** Each phase's verdict line reports how many rows the floor lifted
+above the bound, how many passed only because of it, the largest floor over
+bound, and the pair of orders that set the largest lifted floor, so a floor
+doing the passing shows in the log (`docs/testing/gpu-tolerance.md`).
+
+**Not done.** An Int8-class floor (deferred, above). The floor is a bound on the
+emulation's own spread, so a defect smaller than that spread at a row is not
+seen at that row; it is held at every other row. Reproducing the GPU's actual
+orders is `B-EMU-GPU-REDUCTION-ORDERS`. Other devices' `kl_max` known defects
+have not been re-judged against the floor: the MX550 ones still need re-checking
+on their own machine, and an entry the floor now passes goes stale and fails the
+gate. The floor is Float-only, so Int8-class entries are unaffected, and so are
+quantized-KV ones such as the RDNA3 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3`
+(the Kv8 class takes no floor). The RDNA4 coopmat accumulate bias on LFM3-F16 is
+the real-data check of whether a GPU bias can hide under the floor. RADV now
+runs F16 prefill on the fma GEMM by default, so the check forced
+`gemm.float_coopmat=true` (the coopmat GEMMs confirmed dispatched) on the RX
+9060 XT on the S9 floor slice, and the floor does not hide the bias: every
+LFM3-F16 `first` and prefill row has `lifted=0 saved=0`; prompt 0 `first` fails
+`UNEXPECTED` `kl_max` `1.9181e-4` over a row limit of `1.0e-4` (floor
+`5.3089e-5`) and `kl_mean` `1.0126e-4` over `2.3032e-5`, and prefill reports
+`UNEXPECTED` mixed.
+
+**Known limit (the offset-scaled bound's, not the floor's).** On LFM3-F16
+prompts 1 and 2 `first`, the same bias passes `kl_max` because the emulated
+offset there is about as large as the GPU's distance (prompt 1: offset
+`1.8629e-4` lifts the bound to `4.6573e-4`). That is the existing bound,
+`SHADOW_KL_MULTIPLE` x offset, so a bias smaller than the emulation's own offset
+at a prompt is not seen at that prompt; it is seen at prompt 0.
+
+**Advisory until switch-over.** Under `GateMode::TableWithShadow` the shadow
+verdicts are advisory: `forced::settle` fails on harness, bound and stale
+known-defect failures only, and an `UNEXPECTED` shadow line is logged, not
+failed. It becomes binding at the S9 switch-over, a later slice.
+
 ## Slices, in order
 
 | #   | Slice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Verified by                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |

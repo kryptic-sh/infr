@@ -20,6 +20,7 @@ pub mod known_defects;
 pub mod metrics;
 pub mod offsets;
 pub mod oracle;
+pub mod order_floor;
 pub mod shadow;
 pub mod table;
 

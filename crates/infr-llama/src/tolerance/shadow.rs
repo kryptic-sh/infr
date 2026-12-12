@@ -13,6 +13,15 @@
 //! - `kl_max_bound = (offset_kl_max * SHADOW_KL_MULTIPLE).max(floor.kl_max)`
 //! - `kl_mean_bound = (offset_kl_mean * SHADOW_KL_MULTIPLE).max(floor.kl_mean)`
 //!
+//! A row's `kl_max` limit is `max(kl_max_bound, floor_r)`, where `floor_r` is the largest KL
+//! between any two of the emulated reference's valid summation orders and product contractions
+//! ([`infr_cpu::emulation::SumOrder::ALL`]) at that row ([`OrderFloor`]): a GPU is one more valid
+//! choice of both, so a row may sit as far from the emulation as the farthest pair of valid
+//! emulated choices, and no further. It applies to the float classes only
+//! ([`ShadowClass::takes_order_floor`]): the `Int8` classes keep the bound alone. The floor takes
+//! no multiple, reads only the emulated runs (a GPU defect cannot raise its own limit) and never
+//! lowers the bound.
+//!
 //! where `offset` is the emulated CPU reference's own distance from the f32 reference on the same
 //! model, prompt, and KV configuration. A quiet model keeps a tight bound near the class floor
 //! while a sensitive model (such as `gemma-3-1b`'s activation outliers) automatically scales with
@@ -32,6 +41,7 @@ use super::gate::Scored;
 use super::known_defects::{self, KnownDefectReport, RunEnv};
 use super::metrics::{RouteScore, RunScore};
 use super::offsets::OffsetPhase;
+use super::order_floor::{judge_kl_max, FloorUse, OrderFloor};
 use super::table::{Check, Limit, MIN_TOP1_SCORED};
 use infr_core::precision::{Math, MathClass, PhaseMath, PrecisionReport};
 use infr_core::DType;
@@ -111,6 +121,26 @@ impl ShadowClass {
             }
         };
         Self::from_math_and_kv(compute, kv_quant)
+    }
+
+    /// Whether the per-row `kl_max` floor from the emulated summation orders ([`OrderFloor`])
+    /// applies to this class: the float classes (`F32`, `F16-operand`, `BF16-operand`), which
+    /// include the no-coopmat and other kernel variants of them. Not the quantized-KV class, whose
+    /// KV codes flip on rounding boundaries, nor `Int8` or `FP8`, whose emulated reference is
+    /// chaotic under order flips (plan 23 S9).
+    pub const fn takes_order_floor(self) -> bool {
+        matches!(
+            self,
+            ShadowClass::F32 | ShadowClass::F16Operand | ShadowClass::Bf16Operand
+        )
+    }
+
+    /// Whether any phase of `report` is of a class that [takes the order
+    /// floor](Self::takes_order_floor): when none is, the emulated orders are not worth computing.
+    pub fn report_takes_order_floor(report: &PrecisionReport) -> bool {
+        OffsetPhase::ALL
+            .iter()
+            .any(|&p| Self::for_phase(report, p).takes_order_floor())
     }
 
     /// Combine a phase's coarsest [`MathClass`] with whether its KV cache is quantized.
@@ -337,6 +367,8 @@ pub struct ShadowPhaseResult {
     pub positions: usize,
     pub kl_max: f64,
     pub kl_max_pos: usize,
+    /// What the per-row floor did to this phase's `kl_max` check ([`FloorUse`]).
+    pub floor: FloorUse,
     pub kl_mean: f64,
     pub top1_agree: usize,
     pub top1_scored: usize,
@@ -444,9 +476,29 @@ impl ShadowVerdict {
 
 fn write_phase_lines(out: &mut String, phases: &[ShadowPhaseResult], routing: Option<&RouteScore>) {
     for p in phases {
+        // `n/a`: the phase's class takes no floor (or the run had none), so the bound alone held.
+        let floor = if p.floor.active {
+            format!(
+                "floor={:.4e}) floor_rows: lifted={}/{} saved={} max_floor/bound={:.2}{}",
+                p.floor.at_worst,
+                p.floor.lifted,
+                p.floor.rows,
+                p.floor.saved,
+                p.floor.max_ratio,
+                match p.floor.worst_lifted {
+                    Some((pos, f)) => format!(
+                        " worst_lifted=pos {pos} floor={:.4e} set_by={:?}/{:?}",
+                        f.kl, f.pair.0, f.pair.1
+                    ),
+                    None => String::new(),
+                },
+            )
+        } else {
+            "floor=n/a)".to_string()
+        };
         let _ = writeln!(
             out,
-            "  {:<8} [{}] kl_max={:.4e} (pos {}, offset={:.4e}, bound={:.4e}) \
+            "  {:<8} [{}] kl_max={:.4e} (pos {}, offset={:.4e}, bound={:.4e}, {} \
              kl_mean={:.4e} (offset={:.4e}, bound={:.4e}) top1={}/{} (near={:.2}, \
              widest={:.3}) mixed={}",
             p.phase.name(),
@@ -455,6 +507,7 @@ fn write_phase_lines(out: &mut String, phases: &[ShadowPhaseResult], routing: Op
             p.kl_max_pos,
             p.bound.offset_kl_max,
             p.bound.kl_max,
+            floor,
             p.kl_mean,
             p.bound.offset_kl_mean,
             p.bound.kl_mean,
@@ -484,6 +537,12 @@ fn write_phase_lines(out: &mut String, phases: &[ShadowPhaseResult], routing: Op
 /// [`ShadowClass::near_tie_for_phase`] for `report`, and `routing` (when present on MoE models)
 /// with `ShadowClass::route_near_tie_share(report) / n_experts`.
 ///
+/// `floor`, when given, is the per-row spread of the emulated reference's summation orders and
+/// product contractions ([`OrderFloor`]); it raises each row's `kl_max` limit to the floor there
+/// when that is above the bound, in the phases whose class [takes
+/// it](ShadowClass::takes_order_floor). `None`, and any other class, leaves every row at the
+/// bound.
+///
 /// # Panics
 ///
 /// Panics if `gpu_vs_emu`'s near-tie threshold for any non-empty phase disagrees with `report`'s
@@ -493,6 +552,7 @@ pub fn evaluate_prompt(
     gpu_vs_emu: &Scored,
     ref_vs_emu: &Scored,
     routing: Option<RouteScore>,
+    floor: Option<&OrderFloor>,
 ) -> ShadowVerdict {
     let mut phases = Vec::with_capacity(3);
     let mut reasons = Vec::new();
@@ -530,8 +590,16 @@ pub fn evaluate_prompt(
             limit: Limit::AtMost(limit),
             pass: measured.is_finite() && measured <= limit,
         };
+        // Only the float classes take the floor; the others are held to the bound alone.
+        let row = judge_kl_max(
+            gpu_s,
+            bound.kl_max,
+            floor
+                .filter(|_| class.takes_order_floor())
+                .map(|f| f.phase(phase)),
+        );
         let checks = vec![
-            finite_at_most("kl_max", gpu_s.kl.worst.value, bound.kl_max),
+            finite_at_most("kl_max", row.kl, row.limit),
             finite_at_most("kl_mean", gpu_s.kl.mean(), bound.kl_mean),
             Check::at_most("top1_misses", gpu_s.top1_misses.len() as f64, 0.0),
         ];
@@ -567,15 +635,15 @@ pub fn evaluate_prompt(
         }
         if !checks[0].pass {
             let msg = format!(
-                "{phase} [{class}]: kl_max {:.4e} at pos {} over shadow bound {:.4e} \
-                 (emulated offset {:.4e})",
-                gpu_s.kl.worst.value, gpu_s.kl.worst.pos, bound.kl_max, bound.offset_kl_max
+                "{phase} [{class}]: kl_max {:.4e} at pos {} over its row limit {:.4e} \
+                 (shadow bound {:.4e}, emulated offset {:.4e})",
+                row.kl, row.pos, row.limit, bound.kl_max, bound.offset_kl_max
             );
             phase_failures.push(msg.clone());
             structured_failures.push(ShadowFailure::Numeric {
                 phase: phase.name(),
                 metric: "kl_max",
-                measured: gpu_s.kl.worst.value,
+                measured: row.kl,
                 message: msg,
             });
         }
@@ -656,6 +724,7 @@ pub fn evaluate_prompt(
             positions: gpu_s.positions,
             kl_max: gpu_s.kl.worst.value,
             kl_max_pos: gpu_s.kl.worst.pos,
+            floor: row.floor,
             kl_mean: gpu_s.kl.mean(),
             top1_agree: gpu_s.top1_scored - gpu_s.top1_misses.len(),
             top1_scored: gpu_s.top1_scored,
@@ -932,6 +1001,7 @@ mod tests {
         Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
         Precision, QRound, ScaleType, Weight,
     };
+    use infr_cpu::emulation::SumOrder;
 
     fn linear_tag(phase: Phase, index: u32, act: Act, kernel: &'static str) -> DispatchTag {
         DispatchTag {
@@ -1143,6 +1213,7 @@ mod tests {
             &make_scored(near, near, 5.0e-6, true),
             &zero_off,
             None,
+            None,
         );
         assert!(ok.is_pass(), "{ok:?}");
 
@@ -1154,12 +1225,14 @@ mod tests {
             &make_scored(near, near, 3.0e-4, true),
             &sensitive_off,
             None,
+            None,
         );
         assert!(ok_sens.is_pass(), "{ok_sens:?}");
         let fail_sens = evaluate_prompt(
             &f32_rep,
             &make_scored(near, near, 6.0e-4, true),
             &sensitive_off,
+            None,
             None,
         );
         assert!(fail_sens.is_fail());
@@ -1179,7 +1252,7 @@ mod tests {
                 ref_top1_rank: 0,
             },
         );
-        let fail_max = evaluate_prompt(&f32_rep, &spike, &zero_off, None);
+        let fail_max = evaluate_prompt(&f32_rep, &spike, &zero_off, None, None);
         assert!(fail_max.is_fail());
         assert!(fail_max.reasons().iter().any(|r| r.contains("kl_max")));
         assert!(!fail_max.reasons().iter().any(|r| r.contains("kl_mean")));
@@ -1189,6 +1262,7 @@ mod tests {
             &f32_rep,
             &make_scored(near, near, 1.0e-6, false),
             &zero_off,
+            None,
             None,
         );
         assert!(fail_top1.is_fail());
@@ -1208,6 +1282,7 @@ mod tests {
             &mixed_rep,
             &make_scored(near, near, 0.0, true),
             &zero_off,
+            None,
             None,
         );
         assert!(fail_mixed.is_fail());
@@ -1248,9 +1323,381 @@ mod tests {
             &make_scored(near, near, 1.0e-6, true),
             &zero_off,
             Some(rs),
+            None,
         );
         assert!(fail_route.is_fail());
         assert!(fail_route.reasons().iter().any(|r| r.contains("routing:")));
+    }
+
+    /// A prefill-only [`Scored`] whose row `i` has KL `kls[i]`, every top-1 in agreement.
+    fn prefill_rows(near: f64, kls: &[f64]) -> Scored {
+        let mut prefill = RunScore::new(near);
+        for (i, &kl) in kls.iter().enumerate() {
+            prefill.add(
+                i,
+                &RowScore {
+                    kl,
+                    topk_cos: 1.0,
+                    logit_dev: 0.0,
+                    margin: 1.0,
+                    top1_agrees: true,
+                    ref_top1_rank: 0,
+                },
+            );
+        }
+        Scored {
+            first: RunScore::new(near),
+            prefill,
+            decode: RunScore::new(near),
+        }
+    }
+
+    /// The rows of a floor test's prefill phase: enough that one row over the bound still leaves
+    /// kl_mean, which the floor never changes, inside its bound.
+    const ROWS: usize = 64;
+
+    fn f32_prefill_report() -> PrecisionReport {
+        PrecisionReport::from_tags(
+            &[
+                linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+                linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            ],
+            &[],
+            &[],
+        )
+    }
+
+    /// The prefill rows of a run with KL `at[i].1` at row `at[i].0` and zero elsewhere: a GPU run,
+    /// or one pair of emulated orders scored against each other.
+    fn gpu_rows(near: f64, at: &[(usize, f64)]) -> Scored {
+        let mut kls = [0.0; ROWS];
+        for &(row, kl) in at {
+            kls[row] = kl;
+        }
+        prefill_rows(near, &kls)
+    }
+
+    /// The floor of `pairs`, the `i`th scored as `Forward` against the `i + 1`th order.
+    fn floor_of(pairs: &[Scored]) -> OrderFloor {
+        OrderFloor::from_pairs(
+            pairs
+                .iter()
+                .enumerate()
+                .map(|(i, s)| ((SumOrder::Forward, SumOrder::ALL[i + 1]), s)),
+        )
+    }
+
+    fn prefill_phase(v: &ShadowVerdict) -> ShadowPhaseResult {
+        match v {
+            ShadowVerdict::Pass { phases, .. } | ShadowVerdict::Fail { phases, .. } => {
+                phases[0].clone()
+            }
+            ShadowVerdict::NotEmulated(why) => panic!("{why}"),
+        }
+    }
+
+    #[test]
+    fn the_floor_is_the_largest_pairwise_spread_per_row_and_sets_that_rows_limit_exactly() {
+        let report = f32_prefill_report();
+        let near = floor(ShadowClass::F32, OffsetPhase::Prefill).near_tie;
+        let bound = floor(ShadowClass::F32, OffsetPhase::Prefill).kl_max;
+        let zero_off = prefill_rows(near, &[0.0; ROWS]);
+        // Three order pairs: row 3's largest KL is 4 bounds (the middle pair's); row 7 moves a
+        // thousandth of a bound in every pair.
+        let pairs = [
+            gpu_rows(near, &[(3, bound), (7, bound * 1.0e-3)]),
+            gpu_rows(near, &[(3, bound * 4.0), (7, bound * 1.0e-4)]),
+            gpu_rows(near, &[(3, bound * 2.0), (7, bound * 5.0e-4)]),
+        ];
+        let order_floor = floor_of(&pairs);
+        let row_3 = order_floor.phase(OffsetPhase::Prefill)[&3];
+        assert_eq!(row_3.kl, bound * 4.0);
+        // The middle pair set it.
+        assert_eq!(row_3.pair, (SumOrder::Forward, SumOrder::Pairwise));
+        let verdict = |at: &[(usize, f64)]| {
+            evaluate_prompt(
+                &report,
+                &gpu_rows(near, at),
+                &zero_off,
+                None,
+                Some(&order_floor),
+            )
+        };
+
+        // Over the bound, under the floor: the floor passes the row, and the phase says so.
+        let saved = verdict(&[(3, bound * 3.0)]);
+        assert!(saved.is_pass(), "{:?}", saved.reasons());
+        let used = prefill_phase(&saved).floor;
+        assert_eq!((used.lifted, used.saved, used.max_ratio), (1, 1, 4.0));
+        // The same row with no floor is over the bound: the floor is what passed it.
+        assert!(evaluate_prompt(
+            &report,
+            &gpu_rows(near, &[(3, bound * 3.0)]),
+            &zero_off,
+            None,
+            None
+        )
+        .is_fail());
+        // Exactly at the floor passes; just over it fails.
+        assert!(verdict(&[(3, bound * 4.0)]).is_pass());
+        assert!(verdict(&[(3, bound * 4.0 * 1.001)]).is_fail());
+        // The raise is that row's alone: row 5 has no floor, so over the bound it fails.
+        assert!(verdict(&[(5, bound * 3.0)]).is_fail());
+        // A planted error far past the spread fails with the floor present.
+        assert!(verdict(&[(3, bound * 40.0)]).is_fail());
+        assert!(verdict(&[(3, 1.0e-2)]).is_fail());
+        // A row with a small spread is held to the bound, not to the spread: it passes under the
+        // bound and fails over it.
+        let held = verdict(&[(7, bound * 0.9)]);
+        assert!(held.is_pass());
+        assert_eq!(prefill_phase(&held).floor.saved, 0);
+        assert!(verdict(&[(7, bound * 1.1)]).is_fail());
+        // A non-finite GPU row fails whatever the floor.
+        assert!(verdict(&[(3, f64::NAN)]).is_fail());
+    }
+
+    #[test]
+    fn only_the_float_classes_take_the_floor_and_the_others_are_held_to_the_bound() {
+        use Phase::{Decode, Prefill};
+        let int8 = PrecisionReport::from_tags(
+            &[
+                linear_tag(Prefill, 0, int8_act(), "native_mmq"),
+                linear_tag(Decode, 0, int8_act(), "native_mmv"),
+            ],
+            &[],
+            &[],
+        );
+        for (name, report, class, applies) in [
+            ("f32", f32_prefill_report(), ShadowClass::F32, true),
+            ("int8", int8, ShadowClass::Int8, false),
+        ] {
+            assert_eq!(class.takes_order_floor(), applies, "{name}");
+            assert_eq!(
+                ShadowClass::report_takes_order_floor(&report),
+                applies,
+                "{name}"
+            );
+            let near = floor(class, OffsetPhase::Prefill).near_tie;
+            let bound = floor(class, OffsetPhase::Prefill).kl_max;
+            let zero_off = prefill_rows(near, &[0.0; ROWS]);
+            // Row 3 moves four bounds between two emulated orders; the GPU is three bounds off.
+            let order_floor = floor_of(&[gpu_rows(near, &[(3, bound * 4.0)])]);
+            let gpu = gpu_rows(near, &[(3, bound * 3.0)]);
+            let v = evaluate_prompt(&report, &gpu, &zero_off, None, Some(&order_floor));
+            let phase = prefill_phase(&v);
+            assert_eq!(v.is_pass(), applies, "{name}: {:?}", v.reasons());
+            assert_eq!(phase.floor.active, applies, "{name}");
+            assert_eq!(phase.floor.lifted, usize::from(applies), "{name}");
+            let line = v.format_lines("run");
+            assert_eq!(line.contains("floor=n/a"), !applies, "{name}: {line}");
+            if !applies {
+                assert!(v.reasons().iter().any(|r| r.contains("kl_max")), "{name}");
+            }
+        }
+    }
+
+    /// Decode takes the class of the coarser of the prefill and decode math, and of a quantized KV
+    /// cache in either, so the floor follows the class of each phase, not of its own tags alone.
+    #[test]
+    fn a_mixed_report_gives_each_phase_the_floor_of_its_own_class() {
+        use Phase::{Decode, Prefill};
+        let linears = |prefill: Act, decode: Act| {
+            PrecisionReport::from_tags(
+                &[
+                    linear_tag(Prefill, 0, prefill, "k"),
+                    linear_tag(Decode, 0, decode, "k"),
+                ],
+                &[],
+                &[],
+            )
+        };
+        let q8_kv_prefill = PrecisionReport::from_tags(
+            &[
+                linear_tag(Prefill, 0, Act::F32, "k"),
+                kv_tag(Prefill, DType::Q8_0),
+                linear_tag(Decode, 0, Act::F32, "k"),
+            ],
+            &[],
+            &[],
+        );
+        // (name, report, prefill class, decode class, prefill takes the floor, decode takes it)
+        let cases = [
+            (
+                "float prefill, int8 decode",
+                linears(Act::F32, int8_act()),
+                ShadowClass::F32,
+                ShadowClass::Int8,
+                true,
+                false,
+            ),
+            (
+                "int8 prefill, float decode",
+                linears(int8_act(), Act::F32),
+                ShadowClass::Int8,
+                ShadowClass::Int8,
+                false,
+                false,
+            ),
+            (
+                "q8 kv prefill, float decode",
+                q8_kv_prefill,
+                ShadowClass::Kv8,
+                ShadowClass::Kv8,
+                false,
+                false,
+            ),
+        ];
+        for (name, report, prefill_class, decode_class, prefill_floor, decode_floor) in cases {
+            assert_eq!(
+                ShadowClass::for_phase(&report, OffsetPhase::Prefill),
+                prefill_class,
+                "{name}"
+            );
+            assert_eq!(
+                ShadowClass::for_phase(&report, OffsetPhase::Decode),
+                decode_class,
+                "{name}"
+            );
+            // Each phase: row 3 moves four of its own bounds between two emulated orders, and the
+            // GPU is three bounds off, so only a floor can pass it.
+            let phase_rows =
+                |phase: OffsetPhase, class: ShadowClass, kl_of: &dyn Fn(f64) -> f64| {
+                    let f = floor(class, phase);
+                    (f.near_tie, gpu_rows(f.near_tie, &[(3, kl_of(f.kl_max))]))
+                };
+            let (near_p, gpu_p) = phase_rows(OffsetPhase::Prefill, prefill_class, &|b| b * 3.0);
+            let (near_d, gpu_d) = phase_rows(OffsetPhase::Decode, decode_class, &|b| b * 3.0);
+            let (_, spread_p) = phase_rows(OffsetPhase::Prefill, prefill_class, &|b| b * 4.0);
+            let (_, spread_d) = phase_rows(OffsetPhase::Decode, decode_class, &|b| b * 4.0);
+            let two = |p: &Scored, d: &Scored, near_p, near_d| Scored {
+                first: RunScore::new(near_p),
+                prefill: p.prefill.clone(),
+                decode: RunScore {
+                    near_tie: near_d,
+                    ..d.prefill.clone()
+                },
+            };
+            let gpu = two(&gpu_p, &gpu_d, near_p, near_d);
+            let zero = two(
+                &prefill_rows(near_p, &[0.0; ROWS]),
+                &prefill_rows(near_d, &[0.0; ROWS]),
+                near_p,
+                near_d,
+            );
+            let order_floor = floor_of(&[two(&spread_p, &spread_d, near_p, near_d)]);
+            let v = evaluate_prompt(&report, &gpu, &zero, None, Some(&order_floor));
+            let phases = match &v {
+                ShadowVerdict::Pass { phases, .. } | ShadowVerdict::Fail { phases, .. } => phases,
+                ShadowVerdict::NotEmulated(why) => panic!("{why}"),
+            };
+            for (phase, takes) in [
+                (OffsetPhase::Prefill, prefill_floor),
+                (OffsetPhase::Decode, decode_floor),
+            ] {
+                let p = phases
+                    .iter()
+                    .find(|p| p.phase == phase)
+                    .unwrap_or_else(|| panic!("{name}: no {phase:?} phase"));
+                assert_eq!(p.floor.active, takes, "{name} {phase:?}");
+                assert_eq!(
+                    p.checks[0].pass, takes,
+                    "{name} {phase:?}: the kl_max check"
+                );
+            }
+            let line = v.format_lines("run");
+            let n_a = line.matches("floor=n/a").count();
+            let want = usize::from(!prefill_floor) + usize::from(!decode_floor);
+            assert_eq!(n_a, want, "{name}: {line}");
+        }
+    }
+
+    #[test]
+    fn a_non_finite_floor_lifts_nothing() {
+        let report = f32_prefill_report();
+        let near = floor(ShadowClass::F32, OffsetPhase::Prefill).near_tie;
+        let bound = floor(ShadowClass::F32, OffsetPhase::Prefill).kl_max;
+        let zero_off = prefill_rows(near, &[0.0; ROWS]);
+        let order_floor = floor_of(&[
+            gpu_rows(near, &[(3, f64::INFINITY)]),
+            gpu_rows(near, &[(3, f64::NAN)]),
+        ]);
+        let gpu = gpu_rows(near, &[(3, bound * 3.0)]);
+        let v = evaluate_prompt(&report, &gpu, &zero_off, None, Some(&order_floor));
+        assert!(v.is_fail());
+        let used = prefill_phase(&v).floor;
+        assert_eq!((used.lifted, used.saved), (0, 0));
+    }
+
+    #[test]
+    fn the_phase_counts_what_the_floor_lifted_and_what_it_saved_and_logs_them() {
+        let report = f32_prefill_report();
+        let near = floor(ShadowClass::F32, OffsetPhase::Prefill).near_tie;
+        let bound = floor(ShadowClass::F32, OffsetPhase::Prefill).kl_max;
+        let zero_off = prefill_rows(near, &[0.0; ROWS]);
+        // Three rows lifted (floors 2, 3 and 6 bounds), one below the bound (never lifted).
+        let order_floor = floor_of(&[gpu_rows(
+            near,
+            &[
+                (2, bound * 2.0),
+                (4, bound * 3.0),
+                (9, bound * 6.0),
+                (6, bound * 0.5),
+            ],
+        )]);
+        // Row 2 passes only on its floor; row 4 is lifted and passes on the bound anyway; row 6
+        // is under the bound. Row 9 is lifted and unmeasured by the GPU (zero).
+        let gpu = gpu_rows(
+            near,
+            &[(2, bound * 1.5), (4, bound * 0.5), (6, bound * 0.9)],
+        );
+        let v = evaluate_prompt(&report, &gpu, &zero_off, None, Some(&order_floor));
+        assert!(v.is_pass(), "{:?}", v.reasons());
+        let used = prefill_phase(&v).floor;
+        assert_eq!(used.rows, ROWS);
+        assert_eq!(used.lifted, 3);
+        assert_eq!(used.saved, 1);
+        assert_eq!(used.max_ratio, 6.0);
+        // Row 2 is the worst GPU row, with a floor of 2 bounds.
+        assert_eq!(used.at_worst, bound * 2.0);
+        let line = v.format_lines("run");
+        assert!(line.contains("lifted=3/64 saved=1"), "{line}");
+        assert!(line.contains("max_floor/bound=6.00"), "{line}");
+        // The worst lifted row is row 9, and the log names the pair that set its floor.
+        assert_eq!(used.worst_lifted.map(|(pos, _)| pos), Some(9));
+        assert!(line.contains("worst_lifted=pos 9"), "{line}");
+        assert!(line.contains("set_by=Forward/Reversed"), "{line}");
+    }
+
+    #[test]
+    fn two_failing_rows_report_the_largest_failing_kl_not_the_largest_ratio() {
+        let report = f32_prefill_report();
+        let near = floor(ShadowClass::F32, OffsetPhase::Prefill).near_tie;
+        let bound = floor(ShadowClass::F32, OffsetPhase::Prefill).kl_max;
+        let zero_off = prefill_rows(near, &[0.0; ROWS]);
+        // Row 5 has no floor and fails at 3 bounds (ratio 3); row 8 has a floor of 5 bounds and
+        // fails at 6 (ratio 1.2) with the larger KL.
+        let order_floor = floor_of(&[gpu_rows(near, &[(8, bound * 5.0)])]);
+        let gpu = gpu_rows(near, &[(5, bound * 3.0), (8, bound * 6.0)]);
+        let v = evaluate_prompt(&report, &gpu, &zero_off, None, Some(&order_floor));
+        let ShadowVerdict::Fail {
+            structured_failures,
+            ..
+        } = &v
+        else {
+            panic!("{v:?}");
+        };
+        let measured: Vec<f64> = structured_failures
+            .iter()
+            .filter_map(|f| match f {
+                ShadowFailure::Numeric {
+                    metric: "kl_max",
+                    measured,
+                    ..
+                } => Some(*measured),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(measured, vec![bound * 6.0]);
     }
 
     #[test]
@@ -1272,7 +1719,7 @@ mod tests {
             prefill: make_phase_score(near, 5, 0.0, 1.0, true),
             decode: make_phase_score(near, 5, 0.0, 1.0, true),
         };
-        let v = evaluate_prompt(&f32_rep, &vacuous_scores, &zero_off, None);
+        let v = evaluate_prompt(&f32_rep, &vacuous_scores, &zero_off, None, None);
         assert!(v.is_pass());
         let run = ShadowRunOutcome::finalize("gpu-float", vec![(0, v)], true);
         assert_eq!(run.status, ShadowRunStatus::Fail);
@@ -1308,7 +1755,7 @@ mod tests {
             prefill: RunScore::new(near),
             decode: make_phase_score(near, MIN_TOP1_SCORED, 1.0e-6, 1.0, true),
         };
-        let v_no_pf = evaluate_prompt(&f32_rep, &no_prefill_scores, &zero_off, None);
+        let v_no_pf = evaluate_prompt(&f32_rep, &no_prefill_scores, &zero_off, None, None);
         assert!(v_no_pf.is_pass());
         let run_no_pf = ShadowRunOutcome::finalize("gpu-float", vec![(0, v_no_pf)], false);
         assert_eq!(run_no_pf.status, ShadowRunStatus::Pass, "{run_no_pf:?}");
@@ -1332,6 +1779,7 @@ mod tests {
             &make_scored(near, near, 1.0e-6, true),
             &zero_off,
             Some(rs_small),
+            None,
         );
         assert!(v_route_vac.is_pass());
         let run_route_vac = ShadowRunOutcome::finalize("gpu-float", vec![(0, v_route_vac)], true);
@@ -1378,7 +1826,7 @@ mod tests {
                 b.kl_mean
             );
             let bad_off = make_scored(near, near, bad_offset, true);
-            let verdict = evaluate_prompt(&f32_rep, &clean_gpu, &bad_off, None);
+            let verdict = evaluate_prompt(&f32_rep, &clean_gpu, &bad_off, None, None);
             assert!(
                 verdict.is_fail(),
                 "bad offset {bad_offset:?} must fail shadow gate: {verdict:?}"
@@ -1408,7 +1856,7 @@ mod tests {
                     ref_top1_rank: 0,
                 },
             );
-            let verdict = evaluate_prompt(&f32_rep, &bad_gpu, &zero_off, None);
+            let verdict = evaluate_prompt(&f32_rep, &bad_gpu, &zero_off, None, None);
             assert!(
                 verdict.is_fail(),
                 "non-finite GPU KL {bad_gpu_kl:?} must fail shadow gate: {verdict:?}"
@@ -1441,7 +1889,7 @@ mod tests {
         // rows were added first): a phase whose `kl_max` itself is NaN must also fail `kl_max`.
         let mut nan_max_gpu = make_scored(near, near, 1.0e-6, true);
         nan_max_gpu.prefill.kl.worst.value = f64::NAN;
-        let v_nan_max = evaluate_prompt(&f32_rep, &nan_max_gpu, &zero_off, None);
+        let v_nan_max = evaluate_prompt(&f32_rep, &nan_max_gpu, &zero_off, None, None);
         assert!(v_nan_max.is_fail());
         let prefill_res = v_nan_max
             .phases()
@@ -1465,7 +1913,7 @@ mod tests {
         let near = floor(F32, Prefill).near_tie;
         let zero_off = make_scored(near, near, 0.0, true);
         let pass_gpu = make_scored(near, near, 1.0e-6, true);
-        let pass = evaluate_prompt(&f32_rep, &pass_gpu, &zero_off, None);
+        let pass = evaluate_prompt(&f32_rep, &pass_gpu, &zero_off, None, None);
         assert!(pass.is_pass());
 
         // 1. Unmatched NotEmulated alongside a passing prompt -> Fail.

@@ -705,50 +705,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "gemma-3-1b gpu-ub32 prompt 1 decode kl_mean 9.6546e-3 over the 3.7666e-3 shadow \
                bound on Intel Xe1 ANV",
     },
-    // ── B-PLAN23-S7-FINDINGS P5: gemma3-1b's clean F32 `ub32` prompt 2 prefill misses on the Xe1
-    //    alone; the MX550's identical float configs pass (office-infr, 2026-12-12) ─────────────
-    KnownDefect {
-        id: "gemma3-1b-gpu-float-ub32-prefill-kl-max-xe1",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(false),
-            float_coopmat: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "prefill",
-            metric: "kl_max",
-            max_measured: 8.2e-5,
-        },
-        note: "gemma-3-1b gpu-float-ub32 prompt 2 prefill kl_max 7.7389e-5 at pos 115 over the \
-               6.3913e-5 shadow bound on Intel Xe1 ANV; the MX550's float ub32 run passes. The \
-               float configs turn kernels.vulkan.i8_dot off, so the run's env has it false",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-float-nocoopmat-ub32-prefill-kl-max-xe1",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float-nocoopmat-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(false),
-            float_coopmat: None,
-            arch: Some("IntelXe1"),
-            driver: Some("INTEL_OPEN_SOURCE_MESA"),
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "prefill",
-            metric: "kl_max",
-            max_measured: 8.2e-5,
-        },
-        note: "gemma-3-1b gpu-float-nocoopmat-ub32 prompt 2 prefill kl_max 7.7389e-5 at pos 115 \
-               over the 6.3913e-5 shadow bound on Intel Xe1 ANV, identical to gpu-float-ub32 (no \
-               coopmat tier on the device)",
-    },
     // ── B-PLAN23-S7-FINDINGS P3: the same mixing on the NVIDIA MX550, whose first/prefill cells
     //    also miss (office-infr, 2026-12-12) ───────────────────────────────────────────────────
     KnownDefect {
@@ -2028,7 +1984,7 @@ mod tests {
             &[],
         );
         let scores = make_scored(1.50, 1.50, 1.50, 1e-4, 1e-4, 1e-4, None);
-        let verdict = evaluate_prompt(&exact_mix_report, &scores, &scores, None);
+        let verdict = evaluate_prompt(&exact_mix_report, &scores, &scores, None, None);
         assert!(verdict.is_fail());
 
         let rep = evaluate_run(
@@ -2062,7 +2018,7 @@ mod tests {
             &[],
             &[],
         );
-        let verdict_diff = evaluate_prompt(&different_mix_report, &scores, &scores, None);
+        let verdict_diff = evaluate_prompt(&different_mix_report, &scores, &scores, None, None);
         let rep_diff = evaluate_run(
             &table,
             "Qwen3-0.6B-Q4_K_M.gguf",
@@ -2074,6 +2030,97 @@ mod tests {
         assert!(rep_diff.matched_known.is_empty());
         assert_eq!(rep_diff.unexpected_failures.len(), 1);
         assert_eq!(rep_diff.stale_defects.len(), 1);
+    }
+
+    /// With per-row limits the failing row with the largest ratio is not always the one with the
+    /// largest KL: a defect's `max_measured` must hold the largest failing KL, so the larger
+    /// failure cannot hide behind a row that merely failed by more of its own limit.
+    #[test]
+    fn known_numeric_defect_is_held_to_the_largest_failing_row_under_per_row_floors() {
+        use crate::tolerance::order_floor::OrderFloor;
+        use infr_cpu::emulation::SumOrder;
+        let table = [KnownDefect {
+            id: "test-decode-kl",
+            backlog: "B-PLAN23-S7-FINDINGS",
+            model: "Qwen3-0.6B-Q4_K_M.gguf",
+            config: "gpu-kv-q8-float",
+            scope: DeviceScope::CoopmatOnly,
+            matcher: DefectMatch::Numeric {
+                phase: "decode",
+                metric: "kl_max",
+                max_measured: 7.0e-3,
+            },
+            note: "bounded kl_max",
+        }];
+        let f32_report = PrecisionReport::from_tags(
+            &[
+                linear_tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+                linear_tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+            ],
+            &[],
+            &[],
+        );
+        let rows = |kls: &[(usize, f64)]| {
+            let mut rs = RunScore::new(0.25);
+            for i in 0..20 {
+                let kl = kls.iter().find(|&&(p, _)| p == i).map_or(0.0, |&(_, k)| k);
+                rs.add(
+                    i,
+                    &RowScore {
+                        kl,
+                        topk_cos: 1.0,
+                        logit_dev: 0.0,
+                        top1_agrees: true,
+                        margin: 1.0,
+                        ref_top1_rank: 0,
+                    },
+                );
+            }
+            rs
+        };
+        let scored = |kls: &[(usize, f64)]| Scored {
+            first: make_run_score(2, 0.0, 0.25, None),
+            prefill: make_run_score(20, 0.0, 0.25, None),
+            decode: rows(kls),
+        };
+        let off = scored(&[]);
+        // Row 0 has no floor and fails at 6.0e-3 (the larger ratio); row 1's floor is 8.0e-3 and
+        // it fails at `row_1`, the larger KL.
+        let order_floor = OrderFloor::from_pairs([(
+            (SumOrder::Forward, SumOrder::Reversed),
+            &scored(&[(1, 8.0e-3)]),
+        )]);
+        let report = |row_1: f64| {
+            let gpu = scored(&[(0, 6.0e-3), (1, row_1)]);
+            let v = evaluate_prompt(&f32_report, &gpu, &off, None, Some(&order_floor));
+            evaluate_run(
+                &table,
+                "Qwen3-0.6B-Q4_K_M.gguf",
+                "gpu-kv-q8-float",
+                &RunEnv::coopmat(),
+                &[(0, v)],
+                &[],
+            )
+        };
+        // 9.0e-3 is over the defect's 7.0e-3 ceiling and over row 1's floor: not excused.
+        let worse = report(9.0e-3);
+        assert!(worse.matched_known.is_empty(), "{:?}", worse.matched_known);
+        assert!(
+            worse
+                .unexpected_failures
+                .iter()
+                .any(|f| f.contains("kl_max")),
+            "{:?}",
+            worse.unexpected_failures
+        );
+        // Row 1 at 6.5e-3 passes on its floor, so only row 0 fails, at 6.0e-3: within the ceiling.
+        let within = report(6.5e-3);
+        assert_eq!(
+            within.matched_known.len(),
+            1,
+            "{:?}",
+            within.unexpected_failures
+        );
     }
 
     #[test]
@@ -2149,7 +2196,7 @@ mod tests {
         // 5e-4 < measured 6.0e-3!
         let mut off_kv = off.clone();
         off_kv.decode = make_run_score(20, 2.0e-4, 0.25, None);
-        let v_in = evaluate_prompt(&f32_report, &gpu_in, &off_kv, None);
+        let v_in = evaluate_prompt(&f32_report, &gpu_in, &off_kv, None, None);
         let rep_in = evaluate_run(
             &table,
             "Qwen3-0.6B-Q4_K_M.gguf",
@@ -2193,7 +2240,7 @@ mod tests {
                 },
             );
         }
-        let v_worse = evaluate_prompt(&f32_report, &gpu_worse, &off_kv, None);
+        let v_worse = evaluate_prompt(&f32_report, &gpu_worse, &off_kv, None, None);
         let rep_worse = evaluate_run(
             &table,
             "Qwen3-0.6B-Q4_K_M.gguf",
@@ -2228,7 +2275,7 @@ mod tests {
         );
         let off_i8 = make_scored(1.50, 1.50, 1.50, 1e-3, 1e-3, 1e-3, None);
         let gpu_t1_ok = make_scored(1.50, 1.50, 1.50, 1e-3, 1e-3, 1e-3, Some(1.682));
-        let v_t1_ok = evaluate_prompt(&int8_report, &gpu_t1_ok, &off_i8, None);
+        let v_t1_ok = evaluate_prompt(&int8_report, &gpu_t1_ok, &off_i8, None, None);
         let rep_t1_ok = evaluate_run(
             &table,
             "gemma-3-1b-it-Q4_K_M.gguf",
@@ -2242,7 +2289,7 @@ mod tests {
         assert!(rep_t1_ok.stale_defects.is_empty());
 
         let gpu_t1_worse = make_scored(1.50, 1.50, 1.50, 1e-3, 1e-3, 1e-3, Some(2.10));
-        let v_t1_worse = evaluate_prompt(&int8_report, &gpu_t1_worse, &off_i8, None);
+        let v_t1_worse = evaluate_prompt(&int8_report, &gpu_t1_worse, &off_i8, None, None);
         let rep_t1_worse = evaluate_run(
             &table,
             "gemma-3-1b-it-Q4_K_M.gguf",
@@ -2365,7 +2412,7 @@ mod tests {
             &[],
         );
         let scores = make_scored(0.25, 0.25, 0.25, 1e-6, 1e-6, 1e-6, None);
-        let pass = evaluate_prompt(&clean_report, &scores, &scores, None);
+        let pass = evaluate_prompt(&clean_report, &scores, &scores, None, None);
         assert!(pass.is_pass());
 
         let rep = evaluate_run(
@@ -2422,7 +2469,7 @@ mod tests {
             &[],
         );
         let scores = make_scored(0.25, 0.25, 0.25, 1e-6, 1e-6, 1e-6, None);
-        let pass = evaluate_prompt(&clean_report, &scores, &scores, None);
+        let pass = evaluate_prompt(&clean_report, &scores, &scores, None, None);
 
         // On NoCoopmat: CoopmatOnly is NOT stale, only NoCoopmatOnly is stale.
         let rep_nc = evaluate_run(
@@ -2471,7 +2518,7 @@ mod tests {
             arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV".into()),
         };
-        let pass_clean = evaluate_prompt(&clean_report, &scores, &scores, None);
+        let pass_clean = evaluate_prompt(&clean_report, &scores, &scores, None, None);
         let rep_xe1 = evaluate_default_run(
             "gemma-3-1b-it-Q4_K_M.gguf",
             "gpu",
@@ -2565,11 +2612,6 @@ mod tests {
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY".into()),
         };
-        // The float configs turn `kernels.vulkan.i8_dot` off, so their runs report it false.
-        let float_xe1 = RunEnv {
-            has_i8_dot: false,
-            ..xe1.clone()
-        };
 
         fn mixed_decode() -> ShadowFailure {
             mixed_failure("decode", F32_INT8)
@@ -2648,14 +2690,6 @@ mod tests {
                 ],
             );
         }
-        for config in ["gpu-float-ub32", "gpu-float-nocoopmat-ub32"] {
-            accounted(
-                model,
-                config,
-                &float_xe1,
-                &[(2, vec![numeric("prefill", "kl_max", 7.7389e-5)])],
-            );
-        }
     }
 
     /// The office-infr entries are keyed to their own hardware. Widening one scope — to `Any`,
@@ -2670,10 +2704,6 @@ mod tests {
             has_i8_dot: true,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
-        };
-        let float_xe1 = RunEnv {
-            has_i8_dot: false,
-            ..xe1.clone()
         };
         let mx550 = RunEnv {
             has_f16_coopmat: false,
@@ -2783,15 +2813,7 @@ mod tests {
             );
             assert!(i8_dot.is_some(), "{} must keep its i8_dot class", defect.id);
             assert!(driver.is_some(), "{} must keep its driver", defect.id);
-            let own = if arch == "IntelXe1" {
-                if defect.config.starts_with("gpu-float") {
-                    &float_xe1
-                } else {
-                    &xe1
-                }
-            } else {
-                &mx550
-            };
+            let own = if arch == "IntelXe1" { &xe1 } else { &mx550 };
             assert!(
                 defect.scope.matches(own),
                 "{} must apply to its own device",
@@ -2806,7 +2828,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(checked, 20, "every office-infr entry must be checked");
+        assert_eq!(checked, 18, "every office-infr entry must be checked");
     }
 
     fn numeric(phase: &'static str, metric: &'static str, measured: f64) -> ShadowFailure {

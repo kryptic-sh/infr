@@ -5,12 +5,15 @@
 
 use super::forced::{self, Case};
 use infr_core::precision::{
-    Acc, Act, DispatchTag, MinSum, OpRole, Part, Phase, Precision, PrecisionReport, Round, Weight,
+    Acc, Act, DispatchTag, Int8Block, Int8Quant, Int8Variant, MinSum, OpRole, Part, Phase,
+    Precision, PrecisionReport, QRound, Round, ScaleType, Weight,
 };
-use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu, SumOrder};
 use infr_llama::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead};
 use infr_llama::tolerance::gate::{self, EmulatedOutcome, Reference, N_DECODE};
+use infr_llama::tolerance::offsets::OffsetPhase;
 use infr_llama::tolerance::oracle::{Emulated, Limits, Mode, Oracle, Query, RefCache};
+use infr_llama::tolerance::shadow::ShadowVerdict;
 use infr_llama::{EngineConfig, SeamModel};
 use infr_testkit::gguf::TempGguf;
 use std::path::{Path, PathBuf};
@@ -591,6 +594,151 @@ fn a_run_with_a_report_is_logged_with_both_distances() {
     );
 }
 
+/// `Reference::emulated_scored`'s wiring, on a small synthetic model: it runs the table in every
+/// order of [`SumOrder::ALL`] (each its own cache entry), scores the GPU run against the
+/// `Forward` one only, gives every scored row a floor, and the floor is what the shadow verdict
+/// reads.
+#[test]
+fn the_emulated_reference_runs_every_order_and_its_floor_reaches_the_verdict() {
+    let root = Root::new("emulated-floor");
+    let case = synthetic();
+    let (cache, lines) = open(&root, FP, Mode::On);
+    let reference = Reference::cached(&case, &cache).unwrap();
+    let r = &reference.runs[1];
+    let cpu = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
+    let g = with_a_report(&cpu);
+    let near = (0.05, 0.05, 0.05);
+    let table = || rounding_table(Round::F16);
+    let EmulatedOutcome::Scored { scored, floor, .. } = reference
+        .emulated_scored(r, r, &g, table(), None, near, 0.25)
+        .expect("an emulated run")
+    else {
+        panic!("not emulated");
+    };
+
+    // Every order was computed under its own key: a lookup of each now hits.
+    let steps = r.positions.len() - r.prefill_rows;
+    let head = case.head(&r.seq[..r.seq.len() - steps]);
+    let q = Query::along(r, head, r.routing.as_ref(), None);
+    let oracle = reference.oracle();
+    let run_of = |order: SumOrder| {
+        let e = emulated_by(table().with_sum_order(order), g.shape);
+        let run = oracle.run_emulated(&q, &e).expect("a cached order");
+        assert_eq!(last(&lines), "hit", "{order:?} was not computed");
+        run
+    };
+    let runs: Vec<ForcedLogits> = SumOrder::ALL.iter().map(|&o| run_of(o)).collect();
+    assert!(
+        runs.iter().skip(1).any(|run| bits(run) != bits(&runs[0])),
+        "no order moved the logits, so the floor below says nothing"
+    );
+
+    // The GPU run is scored against the Forward run alone, not another order.
+    let forward = gate::try_score_phases(&runs[0], &g, near.0, near.1, near.2).unwrap();
+    assert_eq!(scored.first, forward.first);
+    assert_eq!(scored.prefill, forward.prefill);
+    assert_eq!(scored.decode, forward.decode);
+    let reversed = gate::try_score_phases(&runs[1], &g, near.0, near.1, near.2).unwrap();
+    assert_ne!(
+        scored.decode.kl_rows, reversed.decode.kl_rows,
+        "the reversed order scores the same, so the check above cannot tell them apart"
+    );
+
+    // Every scored row has a floor, and it is the largest KL over all pairs of the runs, scored
+    // here from the runs themselves, and the pair it names is a pair with that KL.
+    let mut pairs = Vec::new();
+    for (i, a) in runs.iter().enumerate() {
+        for (j, b) in runs.iter().enumerate().skip(i + 1) {
+            let s = gate::try_score_phases(a, b, near.0, near.1, near.2).unwrap();
+            pairs.push(((SumOrder::ALL[i], SumOrder::ALL[j]), s));
+        }
+    }
+    assert_eq!(
+        pairs.len(),
+        SumOrder::ALL.len() * (SumOrder::ALL.len() - 1) / 2
+    );
+    let kl_at = |run: &infr_llama::tolerance::RunScore, pos: usize| {
+        run.kl_rows
+            .iter()
+            .find(|&&(p, _)| p == pos)
+            .map(|&(_, kl)| kl)
+    };
+    let mut rows = 0;
+    let mut widest = 0.0f64;
+    for (phase, run) in [
+        (OffsetPhase::First, &scored.first),
+        (OffsetPhase::Prefill, &scored.prefill),
+        (OffsetPhase::Decode, &scored.decode),
+    ] {
+        let of = |s: &gate::Scored| match phase {
+            OffsetPhase::First => s.first.clone(),
+            OffsetPhase::Prefill => s.prefill.clone(),
+            OffsetPhase::Decode => s.decode.clone(),
+        };
+        for &(pos, _) in &run.kl_rows {
+            let row = floor
+                .phase(phase)
+                .get(&pos)
+                .unwrap_or_else(|| panic!("{phase:?}: no floor at position {pos}"));
+            let largest = pairs
+                .iter()
+                .filter_map(|(_, s)| kl_at(&of(s), pos))
+                .fold(0.0f64, f64::max);
+            assert_eq!(row.kl, largest, "{phase:?} position {pos}");
+            let named = pairs
+                .iter()
+                .find(|(p, _)| *p == row.pair)
+                .unwrap_or_else(|| panic!("{phase:?} position {pos}: unknown pair {:?}", row.pair));
+            assert_eq!(
+                kl_at(&of(&named.1), pos),
+                Some(largest),
+                "{phase:?} position {pos}: {:?} did not set the floor",
+                row.pair
+            );
+            widest = widest.max(row.kl);
+            rows += 1;
+        }
+    }
+    assert!(
+        rows > 0 && widest > 0.0,
+        "{rows} rows, widest floor {widest}"
+    );
+
+    // The floor is what the verdict reads: its worst-row floor is the outcome's, and the log
+    // carries the counts.
+    let mut logged = String::new();
+    let (outcome, verdict) = reference
+        .emulate_and_log(
+            "floor wiring",
+            r,
+            r,
+            &g,
+            None,
+            &forward,
+            |_| Ok(table()),
+            &mut |e| logged.push_str(&e.to_string()),
+        )
+        .expect("an emulated run");
+    let EmulatedOutcome::Scored { floor, .. } = outcome else {
+        panic!("not emulated")
+    };
+    let (ShadowVerdict::Pass { phases, .. } | ShadowVerdict::Fail { phases, .. }) = &verdict else {
+        panic!("{verdict:?}");
+    };
+    let mut worst_floors = 0;
+    for p in phases {
+        let at = floor
+            .phase(p.phase)
+            .get(&p.kl_max_pos)
+            .map_or(0.0, |f| f.kl);
+        assert_eq!(p.floor.at_worst, at, "{:?}", p.phase);
+        assert!(p.floor.rows > 0, "{:?}", p.phase);
+        worst_floors += usize::from(at > 0.0);
+    }
+    assert!(worst_floors > 0, "no phase's worst row has a floor");
+    assert!(logged.contains("floor_rows: lifted="), "{logged}");
+}
+
 /// What the emulated entry of a cache is not allowed to hide: under verify, an entry that no
 /// longer matches what the emulated reference computes fails the run instead of reading as a run
 /// that was not emulated.
@@ -613,8 +761,11 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
         .into_iter()
         .filter(|p| !greedy.contains(p))
         .collect();
-    assert_eq!(stored.len(), 1, "{stored:?}");
-    tamper(&stored[0]);
+    // One entry per summation order.
+    assert_eq!(stored.len(), SumOrder::ALL.len(), "{stored:?}");
+    for entry in &stored {
+        tamper(entry);
+    }
     // On, the first served emulated entry is recomputed and compared: the canary fails too.
     let canary = reference.emulated_scored(r, r, &g, table(), None, near, 0.25);
     assert!(
@@ -635,6 +786,142 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
         )
         .expect_err("verify let a tampered emulated entry through");
     assert!(format!("{e:#}").contains("verify"), "{e:#}");
+}
+
+/// A run none of whose phases takes the order floor (an Int8 class) computes the `Forward`
+/// reference alone and gets an empty floor, where a float-class run computes every order.
+#[test]
+fn an_int8_run_computes_no_extra_orders_and_a_float_run_computes_all_of_them() {
+    let case = synthetic();
+    let near = (0.05, 0.05, 0.05);
+    let table = || rounding_table(Round::F16);
+    let int8_tag = |phase| DispatchTag {
+        phase,
+        role: OpRole::Linear,
+        op: "Linear",
+        graph: 1,
+        index: 0,
+        part: Part::Whole,
+        prec: Some(Precision::Linear {
+            act: Act::Int8 {
+                quant: Int8Quant {
+                    block: Int8Block::B32,
+                    variant: Int8Variant::Plain,
+                    scale: ScaleType::F16,
+                    rounding: QRound::TiesEven,
+                },
+                fused: false,
+            },
+            weight: Weight::Int8Codes {
+                min: MinSum::Stored,
+            },
+            acc: Acc::I32,
+        }),
+        rounds: None,
+        kv: None,
+        kernel: "k",
+        router_row: false,
+    };
+    let int8_report = PrecisionReport::from_tags(
+        &[int8_tag(Phase::Prefill), int8_tag(Phase::Decode)],
+        &[],
+        &[],
+    );
+    // (a report, how many emulated entries it stores, whether its floor has rows)
+    for (name, report, entries, has_floor) in [
+        (
+            "float",
+            PrecisionReport::default(),
+            SumOrder::ALL.len(),
+            true,
+        ),
+        ("int8", int8_report, 1, false),
+    ] {
+        let root = Root::new(&format!("emulated-class-{name}"));
+        let (cache, lines) = open(&root, FP, Mode::On);
+        let reference = Reference::cached(&case, &cache).unwrap();
+        let r = &reference.runs[1];
+        let cpu = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
+        let g = ForcedLogits {
+            precision: Some(report),
+            ..cpu
+        };
+        let EmulatedOutcome::Scored { floor, .. } = reference
+            .emulated_scored(r, r, &g, table(), None, near, 0.25)
+            .expect("an emulated run")
+        else {
+            panic!("not emulated");
+        };
+        let stored = lines
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.starts_with("refcache stored") && l.contains("emulated, "))
+            .count();
+        assert_eq!(stored, entries, "{name}");
+        let rows = floor.phase(OffsetPhase::Prefill).len() + floor.phase(OffsetPhase::Decode).len();
+        assert_eq!(rows > 0, has_floor, "{name}: {rows} floor rows");
+    }
+}
+
+/// Verify checks every order's entry, not only the `Forward` one: with one other order's entry
+/// tampered with behind its checksum, a verify run fails, and the same run before the tampering
+/// passes.
+#[test]
+fn verify_fails_on_a_tampered_entry_of_a_non_forward_order() {
+    let root = Root::new("emulated-verify-order");
+    let case = synthetic();
+    let (cache, lines) = open(&root, FP, Mode::On);
+    let near = (0.05, 0.05, 0.05);
+    let table = || rounding_table(Round::F16);
+    let reference = Reference::cached(&case, &cache).unwrap();
+    let r = &reference.runs[1];
+    let g = gate::forced(&case.model, ForcedOn::Cpu, |_| {}, r).expect("a forced cpu run");
+    reference
+        .emulated_scored(r, r, &g, table(), None, near, 0.25)
+        .expect("every order is stored");
+    // The emulated entries were stored in `SumOrder::ALL` order, after the greedy ones.
+    let stored: Vec<String> = lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.starts_with("refcache stored") && l.contains("emulated, "))
+        .map(|l| {
+            l.split_whitespace()
+                .nth(2)
+                .expect("an entry name")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(stored.len(), SumOrder::ALL.len(), "{stored:?}");
+    let pairwise = SumOrder::ALL
+        .iter()
+        .position(|&o| o == SumOrder::Pairwise)
+        .expect("Pairwise is an order");
+    let entry = cache
+        .entries()
+        .into_iter()
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy() == stored[pairwise])
+        })
+        .expect("the Pairwise entry is on disk");
+
+    let verify = |expect_ok: bool| {
+        let (cache, _) = open(&root, FP, Mode::Verify);
+        let reference = Reference::cached(&case, &cache).unwrap();
+        let r = &reference.runs[1];
+        let out = reference.emulated_scored(r, r, &g, table(), None, near, 0.25);
+        if expect_ok {
+            out.expect("an untouched cache verifies");
+        } else {
+            let e = out.expect_err("verify let a tampered Pairwise entry through");
+            assert!(format!("{e:#}").contains("verify"), "{e:#}");
+        }
+    };
+    verify(true);
+    tamper(&entry);
+    verify(false);
 }
 
 /// [`forced::synthetic_llama`] as a qwen3 (the arch that takes run-time YaRN): the keys under

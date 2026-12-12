@@ -324,9 +324,155 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// The f32 accumulation order, and for some orders the product contraction, of each emulated
+/// Linear's dot over K. A GPU driver is free in both: it picks which f32 additions happen first,
+/// and GLSL contracts `a * b + c` into an FMA unless the variable is `precise`. Every order here
+/// is one such choice made on the same rounded operands: none changes a rounding the table asks
+/// for.
+///
+/// Contraction differs between the two kinds. [`Self::Forward`] and [`Self::Reversed`] go through
+/// the emulating backend's own dot (`Dots::dot`), which fuses each product into its accumulator
+/// with an FMA; every other order goes through [`Self::explicit_dot`], which rounds each product
+/// to f32 before it is added. So the set spans fused and unfused multiply-adds as well as
+/// accumulation orders.
+///
+/// An order applies to the emulated Linear dots only: the Linears the emulating CPU backend
+/// computes through its reference arm. Attention, the norms, the MoE router Linear
+/// (`moe_router_emu`), the routed-expert Linears and the MLA, DeltaNet and indexer dots keep their
+/// own sums. That is enough to move f16 roundings downstream: the Linear outputs differ in the
+/// last f32 bits, and any value then rounded to f16 (a Q, K or V store, a KV cache write) lands
+/// on the other side of a rounding boundary wherever the f32 value sat within an ulp of one, which
+/// is the effect a GPU's own accumulation has on its run (plan 23 S9).
+///
+/// Where a table declares Int8 activations the dot is still over decoded f32 values, as every
+/// emulated Linear's is, so the orders reorder that f32 dot and not the GPU's integer one. The
+/// emulated reference is chaotic under such reorderings, so the shadow gate takes no order floor
+/// for the Int8 classes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SumOrder {
+    /// What the emulating backend computes by default. For a quantized dtype, or a table that
+    /// rounds anything, that is the reference arm's `Dots::dot`: eight independent accumulators
+    /// over K, each lane's multiply fused into its add (`mul_add`), the lanes added at the end.
+    /// For F32, F16 and BF16 weights under an identity table the Linear takes the production
+    /// float arm instead, not the reference arm.
+    #[default]
+    Forward,
+    /// The same `Dots::dot` over both operands reversed along K, so each lane and its chain of
+    /// additions meet the elements in another order.
+    Reversed,
+    /// Pairwise (tree) summation of the K products, each rounded first: aligned balanced trees of
+    /// the products, their partial sums added smallest block first (see `pairwise`).
+    Pairwise,
+    /// The `native_gemv` shape: 64 lanes, lane `t` takes the 32-element sub-blocks `t`, `t + 64`,
+    /// ... into one accumulator (each sub-block's terms summed in order first), then a halving tree
+    /// over the lanes (stride 32 down to 1).
+    LaneTree64,
+    /// Each 32-element sub-block summed in order, then the sub-block totals summed sequentially.
+    Blocked32,
+    /// Eight accumulators over `k mod 8`, then added left to right.
+    Strided8,
+}
+
+/// Elements of one `native_gemv` sub-block ([`SumOrder::LaneTree64`], [`SumOrder::Blocked32`]).
+const SUB_BLOCK: usize = 32;
+/// Lanes of [`SumOrder::LaneTree64`].
+const LANES: usize = 64;
+/// Accumulators of [`SumOrder::Strided8`].
+const STRIDES: usize = 8;
+
+impl SumOrder {
+    /// Every order, [`Self::Forward`] first: the set the shadow gate's per-row floor takes the
+    /// spread of.
+    pub const ALL: [SumOrder; 6] = [
+        Self::Forward,
+        Self::Reversed,
+        Self::Pairwise,
+        Self::LaneTree64,
+        Self::Blocked32,
+        Self::Strided8,
+    ];
+
+    /// Whether [`Self::explicit_dot`] computes this order's dot (every order but the two the
+    /// emulating backend's own dot serves).
+    pub fn is_explicit(self) -> bool {
+        !matches!(self, Self::Forward | Self::Reversed)
+    }
+
+    /// `sum(a[i] * b[i])` in this order, in plain f32: each product is rounded to f32 on its own
+    /// (a separate `*`, then `+`; Rust never contracts the pair into an FMA), then the products
+    /// are added in the order's shape. `None` for [`Self::Forward`] and [`Self::Reversed`], which
+    /// the emulating backend computes with its own dot (the second over reversed operands).
+    pub fn explicit_dot(self, a: &[f32], b: &[f32]) -> Option<f32> {
+        debug_assert_eq!(a.len(), b.len());
+        let prod = |i: usize| a[i] * b[i];
+        let block = |s: usize| {
+            let end = ((s + 1) * SUB_BLOCK).min(a.len());
+            (s * SUB_BLOCK..end).fold(0f32, |acc, i| acc + prod(i))
+        };
+        let blocks = a.len().div_ceil(SUB_BLOCK);
+        Some(match self {
+            Self::Forward | Self::Reversed => return None,
+            Self::Pairwise => pairwise(a, b),
+            Self::LaneTree64 => {
+                let mut lane = [0f32; LANES];
+                for s in 0..blocks {
+                    lane[s % LANES] += block(s);
+                }
+                let mut stride = LANES / 2;
+                while stride > 0 {
+                    for i in 0..stride {
+                        lane[i] += lane[i + stride];
+                    }
+                    stride /= 2;
+                }
+                lane[0]
+            }
+            Self::Blocked32 => (0..blocks).fold(0f32, |acc, s| acc + block(s)),
+            Self::Strided8 => {
+                let mut acc = [0f32; STRIDES];
+                for i in 0..a.len() {
+                    acc[i % STRIDES] += prod(i);
+                }
+                acc.iter().skip(1).fold(acc[0], |t, &x| t + x)
+            }
+        })
+    }
+}
+
+/// [`SumOrder::Pairwise`]: the products of `a` and `b` summed as aligned balanced trees, with no
+/// allocation. Product `i` is added to its left neighbour whenever `i` is odd, the pair's sum to
+/// its own neighbour whenever `i >> 1` is odd, and so on, so each aligned block of `2^l` products
+/// is a balanced tree; the blocks left over (one per set bit of the length, the largest first)
+/// are then added from the last, smallest block back to the first: `b_0 + (b_1 + (... + b_last))`.
+/// For a power-of-two length this is the one balanced tree.
+fn pairwise(a: &[f32], b: &[f32]) -> f32 {
+    // One partial sum per level; a length below `2^usize::BITS` never uses more.
+    let mut level = [0f32; usize::BITS as usize];
+    for i in 0..a.len() {
+        let mut v = a[i] * b[i];
+        let mut l = 0;
+        let mut done = i;
+        while done & 1 == 1 {
+            v += level[l];
+            done >>= 1;
+            l += 1;
+        }
+        level[l] = v;
+    }
+    let mut total: Option<f32> = None;
+    for (l, &partial) in level.iter().enumerate() {
+        if (a.len() >> l) & 1 == 1 {
+            total = Some(total.map_or(partial, |t| partial + t));
+        }
+    }
+    total.unwrap_or(0.0)
+}
+
 /// The roundings an emulated reference applies, by op.
 #[derive(Clone, Debug, Default)]
 pub struct Emulation {
+    /// The order of every emulated Linear's sum over K: [`Self::with_sum_order`].
+    sum_order: SumOrder,
     /// Each Linear's, and each part of a routed-expert FFN's, emulation.
     linears: HashMap<(Phase, u64, u32, Part), LinearEmu>,
     /// Each KV store's source rounding.
@@ -457,6 +603,11 @@ impl Emulation {
         if let Some(a) = &self.uniform_attention {
             lines.push(format!("uniform attention {a:?}"));
         }
+        // Only the non-default order is written, so a table's fingerprint (and every cache entry
+        // keyed by it) stays what it was before the order existed.
+        if self.sum_order != SumOrder::Forward {
+            lines.push(format!("sum_order {:?}", self.sum_order));
+        }
         lines.sort();
         lines.join("\n")
     }
@@ -542,6 +693,19 @@ impl Emulation {
                 .copied()
                 .unwrap_or(Round::None),
         }
+    }
+
+    /// This table with every emulated Linear's dot summed in `order` ([`SumOrder`]).
+    pub fn with_sum_order(self, order: SumOrder) -> Emulation {
+        Emulation {
+            sum_order: order,
+            ..self
+        }
+    }
+
+    /// The order the emulated Linears sum in.
+    pub fn sum_order(&self) -> SumOrder {
+        self.sum_order
     }
 
     /// [`Self::uniform`] and the like, with `attention` emulating every attention op.
@@ -1311,6 +1475,175 @@ mod tests {
                 .to_string();
             assert!(err.contains(&format!("filed no {missing:?}")), "{err}");
         }
+    }
+
+    /// The sum order is part of a table's identity, but the default order adds nothing to its
+    /// fingerprint: the table's own key is what it was before the order existed.
+    #[test]
+    fn the_reversed_sum_order_has_its_own_fingerprint_and_forward_keeps_the_old_one() {
+        let plain = Emulation::uniform(LinearEmu::F32, Round::None);
+        assert_eq!(
+            plain.fingerprint(),
+            "uniform ExpertsDown LinearEmu { act: None, weight: None, min: None }\n\
+             uniform ExpertsGateUp LinearEmu { act: None, weight: None, min: None }\n\
+             uniform Router LinearEmu { act: None, weight: None, min: None }\n\
+             uniform Whole LinearEmu { act: None, weight: None, min: None }\n\
+             uniform kv None",
+            "the pre-order fingerprint of an all-f32 uniform table"
+        );
+        assert_eq!(
+            plain
+                .clone()
+                .with_sum_order(SumOrder::Forward)
+                .fingerprint(),
+            plain.fingerprint()
+        );
+        assert_eq!(Emulation::default().fingerprint(), "");
+        let reversed = plain.clone().with_sum_order(SumOrder::Reversed);
+        assert_ne!(reversed.fingerprint(), plain.fingerprint());
+        assert_eq!(reversed.sum_order(), SumOrder::Reversed);
+        assert_eq!(plain.sum_order(), SumOrder::Forward);
+    }
+
+    /// Every explicit order sums the same products: each is close to the f64 sum, and the orders
+    /// differ from each other (a test that all were one order would pass the first check alone).
+    #[test]
+    fn the_explicit_sum_orders_all_sum_the_products_and_differ_from_each_other() {
+        // 5000 terms of mixed magnitude (a fixed LCG, four decades) and sign, not a multiple of
+        // 32, so every order meets a partial sub-block.
+        let mut seed = 0x9E37_79B9u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        let a: Vec<f32> = (0..5000).map(|i| next() * 10f32.powi(i % 4 - 1)).collect();
+        let b: Vec<f32> = (0..5000).map(|_| next()).collect();
+        let exact: f64 = a.iter().zip(&b).map(|(&x, &y)| x as f64 * y as f64).sum();
+        let orders = [
+            SumOrder::Pairwise,
+            SumOrder::LaneTree64,
+            SumOrder::Blocked32,
+            SumOrder::Strided8,
+        ];
+        let sums: Vec<f32> = orders
+            .iter()
+            .map(|o| o.explicit_dot(&a, &b).expect("an explicit order"))
+            .collect();
+        for (o, &v) in orders.iter().zip(&sums) {
+            assert!(
+                ((v as f64 - exact) / exact).abs() < 1e-5,
+                "{o:?}: {v} vs {exact}"
+            );
+        }
+        for i in 0..sums.len() {
+            for j in i + 1..sums.len() {
+                assert_ne!(
+                    sums[i].to_bits(),
+                    sums[j].to_bits(),
+                    "{:?} and {:?} summed in the same order",
+                    orders[i],
+                    orders[j]
+                );
+            }
+        }
+        assert!(SumOrder::Forward.explicit_dot(&a, &b).is_none());
+        assert!(SumOrder::Reversed.explicit_dot(&a, &b).is_none());
+    }
+
+    /// Every order has its own fingerprint, and the default one keeps the fingerprint the table
+    /// had before orders existed.
+    #[test]
+    fn every_sum_order_has_its_own_fingerprint_and_forward_adds_none() {
+        let plain = Emulation::uniform(LinearEmu::F32, Round::None);
+        let prints: Vec<String> = SumOrder::ALL
+            .iter()
+            .map(|&o| plain.clone().with_sum_order(o).fingerprint())
+            .collect();
+        let mut distinct = prints.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), SumOrder::ALL.len());
+        assert_eq!(SumOrder::ALL[0], SumOrder::Forward);
+        assert_eq!(prints[0], plain.fingerprint());
+        assert!(!prints[0].contains("sum_order"));
+        for p in &prints[1..] {
+            assert!(p.contains("sum_order"), "{p}");
+        }
+    }
+
+    /// `pairwise` against a plain recursive tree: on a power-of-two length they are one tree, on
+    /// any other length the leftover blocks add smallest first, which these cases pin.
+    #[test]
+    fn the_iterative_pairwise_sum_is_the_documented_tree() {
+        fn tree(p: &[f32]) -> f32 {
+            match p.len() {
+                0 => 0.0,
+                1 => p[0],
+                n => tree(&p[..n / 2]) + tree(&p[n / 2..]),
+            }
+        }
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let ones = |n: usize| vec![1f32; n];
+        for n in [0usize, 1, 2, 4, 64, 1024] {
+            let a: Vec<f32> = (0..n).map(|_| next() * 1000.0).collect();
+            let want = tree(&a);
+            let got = SumOrder::Pairwise.explicit_dot(&a, &ones(n)).unwrap();
+            assert_eq!(got.to_bits(), want.to_bits(), "n = {n}");
+        }
+        // [big, 1, 1]: the block {big, 1} is big (the 1 is absorbed), then + the lone 1 is big
+        // again; the other grouping, big + (1 + 1), would be big + 2.
+        let big = 16_777_216f32;
+        assert_eq!(
+            SumOrder::Pairwise.explicit_dot(&[big, 1.0, 1.0], &ones(3)),
+            Some(big)
+        );
+        // [1, big, 1, 1, 1]: the block of four is (1 + big) + (1 + 1) = big + 2, then the lone 1
+        // makes a tie between big + 2 and big + 4 that rounds to the even one.
+        assert_eq!(
+            SumOrder::Pairwise.explicit_dot(&[1.0, big, 1.0, 1.0, 1.0], &ones(5)),
+            Some(big + 4.0)
+        );
+    }
+
+    /// Small hand-computed cases pin each order's shape: with the magnitudes chosen so f32
+    /// absorbs the small terms, only the right grouping returns the right value.
+    #[test]
+    fn each_explicit_order_groups_its_terms_as_documented() {
+        let big = 16_777_216f32; // 2^24: adding 1.0 to it is absorbed in f32
+        let ones = |n: usize| vec![1f32; n];
+        // Pairwise of [big, 1, 1, 1]: (big + 1) + (1 + 1) = big + 2 (the pair's 2 survives);
+        // sequential gives big.
+        let a = [big, 1.0, 1.0, 1.0];
+        assert_eq!(
+            SumOrder::Pairwise.explicit_dot(&a, &ones(4)),
+            Some(big + 2.0)
+        );
+        // Strided8 over [1 x 7, big, 1 x 8]: every lane holds two ones except lane 7, whose
+        // second one is absorbed into big; the left-to-right lane sum is 14 + big. A sequential
+        // sum reaches big after 7 and ends elsewhere.
+        let mut a = vec![1f32; 7];
+        a.push(big);
+        a.extend(ones(8));
+        assert_eq!(
+            SumOrder::Strided8.explicit_dot(&a, &ones(16)),
+            Some(big + 14.0)
+        );
+        // Blocked32 of [big, 1 x 63]: block 0 = big (31 ones absorbed), block 1 = 32.
+        let mut a = vec![big];
+        a.extend(ones(63));
+        assert_eq!(
+            SumOrder::Blocked32.explicit_dot(&a, &ones(64)),
+            Some(big + 32.0)
+        );
+        // LaneTree64 of 64 sub-blocks of ones: each lane holds 32, the tree makes 64 * 32.
+        assert_eq!(
+            SumOrder::LaneTree64.explicit_dot(&ones(64 * 32), &ones(64 * 32)),
+            Some(2048.0)
+        );
     }
 
     /// Every field a table's fingerprint must tell apart: each case changes one thing about the

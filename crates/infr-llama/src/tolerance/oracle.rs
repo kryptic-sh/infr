@@ -55,6 +55,7 @@ use std::cell::Cell;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -681,6 +682,15 @@ impl<'a> Query<'a> {
     }
 }
 
+/// Nanoseconds this process has spent computing CPU reference runs (every [`Oracle`]'s misses and
+/// canaries), for a test watchdog that must not count them against a GPU run's deadline.
+static REFERENCE_COMPUTE_NANOS: AtomicU64 = AtomicU64::new(0);
+
+/// Time this process has spent computing CPU reference runs so far.
+pub fn reference_compute_time() -> Duration {
+    Duration::from_nanos(REFERENCE_COMPUTE_NANOS.load(Ordering::Relaxed))
+}
+
 /// A model's CPU reference runs, served from a [`RefCache`] when it has one and computed
 /// otherwise, with the seconds spent on each.
 pub struct Oracle<'a> {
@@ -864,7 +874,10 @@ impl<'a> Oracle<'a> {
         let run = q
             .compute_with(self.model, emulated)
             .context("cpu reference run");
-        self.computed.set(self.computed.get() + t0.elapsed());
+        let dt = t0.elapsed();
+        self.computed.set(self.computed.get() + dt);
+        let nanos = u64::try_from(dt.as_nanos()).unwrap_or(u64::MAX);
+        REFERENCE_COMPUTE_NANOS.fetch_add(nanos, Ordering::Relaxed);
         run
     }
 

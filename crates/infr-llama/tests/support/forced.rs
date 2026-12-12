@@ -872,10 +872,11 @@ pub fn measure(key: &str) {
 
 /// The longest one [`gate`] call may run. A forced run that stops making progress (the integrated
 /// GPU's long Float runs did, B207) fails the test with a message saying so, rather than holding
-/// the gate until someone notices. About 4.5 times the slowest test measured (LFM3, both files, on
-/// the integrated GPU), so a slower device has room. The bound is per call: a test that calls
-/// `gate` twice can run twice as long, and with the test process ended the tests after it in the
-/// same process do not run (each nextest test is its own process; plain `cargo test` is one).
+/// the gate until someone notices (CPU reference compute does not count: [`watchdog`]). About 4.5
+/// times the slowest test measured (LFM3, both files, on the integrated GPU), so a slower device
+/// has room. The bound is per call: a test that calls `gate` twice can run twice as long, and with
+/// the test process ended the tests after it in the same process do not run (each nextest test is
+/// its own process; plain `cargo test` is one).
 pub const GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 
 /// Fails the whole test process with a message if it is still alive when the deadline passes;
@@ -890,23 +891,42 @@ impl Drop for Watchdog {
     }
 }
 
-/// Arm a [`Watchdog`] for `what` with the deadline `limit`.
+/// Arm a [`Watchdog`] for `what` with the deadline `limit`, plus every second this process spends
+/// computing CPU reference runs after it is armed, credited as each run finishes
+/// ([`reference_compute_time`](infr_llama::tolerance::oracle::reference_compute_time); a single
+/// run longer than the time left is not excused until it ends): a cold gate computes an emulated
+/// reference per summation order and prompt, which is CPU work that cannot be the GPU hang this
+/// guards against, while a hung GPU run computes nothing and so earns no extra time. Under plain
+/// `cargo test` the tests of one process share the credit.
 pub fn watchdog(what: &str, limit: std::time::Duration) -> Watchdog {
+    use infr_llama::tolerance::oracle::reference_compute_time;
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let what = what.to_string();
-    std::thread::spawn(move || {
-        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(limit) {
+    let armed = std::time::Instant::now();
+    let baseline = reference_compute_time();
+    std::thread::spawn(move || loop {
+        let credit = reference_compute_time().saturating_sub(baseline);
+        let remaining = (limit + credit).saturating_sub(armed.elapsed());
+        if remaining.is_zero() {
             // Straight to the process's stderr: this thread inherits libtest's output capture,
             // which `eprintln!` would write into and `exit` would then discard.
             use std::io::Write;
             let msg = format!(
-                "FAIL: {what} still running after {} s: a hang, not a tolerance result; \
-                 stopping the test process (docs/backlog.md B207)\n",
-                limit.as_secs()
+                "FAIL: {what} still running after {} s ({} s of CPU reference compute excused): \
+                 a hang, not a tolerance result; stopping the test process \
+                 (docs/backlog.md B207)\n",
+                armed.elapsed().as_secs(),
+                credit.as_secs()
             );
             // A failed write leaves the exit status as the only report; nothing else can carry it.
             let _ = std::io::stderr().write_all(msg.as_bytes());
             std::process::exit(1);
+        }
+        // Wake when the deadline would pass without more credit, or at once on disarm; a second's
+        // cap picks up credit earned meanwhile.
+        match rx.recv_timeout(remaining.min(std::time::Duration::from_secs(1))) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            _ => return,
         }
     });
     Watchdog(Some(tx))

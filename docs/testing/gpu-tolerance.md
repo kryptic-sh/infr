@@ -460,6 +460,100 @@ below by a device- and model-independent per-class floor (`SHADOW_FLOORS`):
 | `FP8` (resv.)  | `first` | `1.0e-2`       | `5.0e-3`        | `1.50`                | `0.50`                             |
 | `FP8` (resv.)  | steady  | `1.0e-2`       | `2.0e-3`        | `1.50`                | `0.50`                             |
 
+**The per-row `kl_max` floor** (plan 23 S9). A GPU accumulates each Linear's dot
+over K in an order of its own, and its compiler may or may not contract each
+multiply-add into an FMA (GLSL contracts `a * b + c` unless the variable is
+`precise`). Both are freedoms a valid kernel has, on the same rounded operands.
+At an ill-conditioned row the last f32 bits of a Linear output decide an f16
+rounding downstream, so two valid choices land a row that far apart, and one
+emulated order cannot predict where the GPU's will. So the emulated reference is
+run once in each order of `infr_cpu::emulation::SumOrder::ALL`, each cached
+under its own key:
+
+- `Forward`, the CPU's default, which the GPU run is scored against: for a
+  quantized dtype or a table that rounds anything, the reference arm's
+  `Dots::dot` (eight accumulators over K, each product fused into its add); for
+  F32, F16 and BF16 weights under an identity table, the production float arm;
+- `Reversed`, the same `Dots::dot` over operands reversed along K;
+- four unfused orders that round each product to f32 before adding it:
+  `Pairwise` (aligned balanced trees, smallest block added first), `LaneTree64`
+  (the `native_gemv` shape), `Blocked32` and `Strided8`.
+
+The set therefore spans accumulation orders and product contraction, not
+summation order alone. Compensated (Kahan) summation is not in it: no GPU kernel
+here uses it. The floor at row `r` is the largest KL between any two of the runs
+at `r`, by the gate's own KL metric, phase by phase (each pair scored in one
+direction, the earlier order as the reference). A row passes the `kl_max` check
+when
+
+- `kl_r <= max(kl_max_bound, floor_r)`.
+
+A GPU row may sit as far from the emulation as the farthest pair of valid
+emulated choices at that row, and no further. There is no multiple and no fitted
+constant: `SHADOW_KL_MULTIPLE` stays on the bound only. The orders apply to the
+emulated Linear dots the emulating CPU backend computes through its reference
+arm; attention, the norms, the MoE router Linear (`moe_router_emu`), the
+routed-expert Linears and the MLA, DeltaNet and indexer dots keep their own
+sums. That is enough to move f16 roundings downstream.
+
+The floor applies to the float classes only: a phase whose shadow class is
+`F32`, `F16-operand` or `BF16-operand` (`ShadowClass::takes_order_floor`, the
+no-coopmat and other kernel variants of them included). The quantized-KV, `Int8`
+and `FP8` classes are held to the bound alone, their verdict line reads
+`floor=n/a`, and a run none of whose phases takes the floor computes the
+`Forward` reference only, so it costs nothing extra. Decode takes the coarser
+class of the prefill and decode math and of a quantized KV cache in either
+(`ShadowClass::for_phase`), so a float decode after an Int8 or q8-KV prefill has
+that class, gets no floor and prints `floor=n/a`. The `Int8` emulated reference
+is chaotic under order flips (the dot is f32 over decoded values, and a reorder
+moves quantized activations across code boundaries): with a seventh, compensated
+(Kahan) order in the set the Xe1's Int8 decode floor reached 8.61 times the
+bound (`lifted=9/32 saved=8`, KL about 0.15), and without it prompt 1 position
+53 still failed at `3.6062e-2` against a row limit of `3.2494e-2`. An Int8 floor
+needs its own analysis and is deferred. The floor depends on the emulated runs
+alone, never the GPU run, so a GPU defect cannot raise its own limit; it only
+raises a row's limit, never lowers the bound. `kl_mean`, top-1, mixed phases and
+routing are not changed. A known defect's `max_measured` is held to the largest
+KL among the failing rows.
+
+Each float-class phase's verdict line shows `floor=` at its worst row and
+`floor_rows: lifted=L/N saved=S max_floor/bound=R worst_lifted=pos P floor=F set_by=A/B`:
+`L` of the `N` scored rows had a floor above the bound, `S` rows passed only
+because of it, `R` is the largest floor over bound, and `worst_lifted` names the
+lifted row with the largest floor and the pair of orders that set it. A floor
+that does the passing is visible in the log.
+
+Real-data check (RX 9060 XT, RDNA4 RADV, LFM3-F16, `gemm.float_coopmat=true`
+forced with the coopmat GEMMs confirmed dispatched, on the S9 floor slice): the
+floor does not hide the coopmat accumulate bias. Every `first` and prefill row
+has `lifted=0 saved=0`; prompt 0 `first` fails `UNEXPECTED` (the shadow verdict,
+advisory under `TableWithShadow`) `kl_max` `1.9181e-4` over a row limit of
+`1.0e-4` (floor `5.3089e-5`) and `kl_mean` `1.0126e-4` over `2.3032e-5`, and
+prefill reports `UNEXPECTED` mixed. Known limit, the bound's and not the
+floor's: on prompts 1 and 2 `first` the bias passes `kl_max` because the
+emulated offset there is about as large as the GPU's distance (prompt 1: offset
+`1.8629e-4` lifts the bound to `4.6573e-4`), so a bias smaller than the
+emulation's own offset at a prompt is not seen there; it is seen at prompt 0.
+
+Cost. The orders are part of each emulated run's cache key (`Forward` keeps its
+table's fingerprint), but `infr-cpu` and `infr-llama` are in the reference
+cache's code fingerprint (`crates/infr-llama/build.rs`, `REFERENCE_CRATES`), so
+this change makes every cached reference a new entry, and a cold cache then
+costs six emulated runs per prompt where it cost one (for a run with a
+float-class phase; a run with none computes `Forward` alone). Measured on one
+prompt (gemma3-1b, prompt 2): `Forward` 22.5 s, `Reversed` 22.5 s, `LaneTree64`
+28.8 s, `Blocked32` 20.1 s, `Strided8` 29.9 s, five summing to 123.8 s.
+`Pairwise` is the iterative aligned-block form (no allocation); its recursive
+form took 138 s against `Forward`'s 22 s, and the iterative one has not been
+timed. A warm cache reads six entries and scores 15 pairs (for such a run).
+Memory: all six runs' logits are held while the pairs are scored, one run being
+rows x vocab x 4 bytes (about 210 MB at ~200 rows of gemma3's 262k vocabulary,
+so about 1.3 GB for six; computed from that product, not measured). Disk: each
+order is its own refcache entry, so the emulated references take up to six times
+the room they did. The test watchdog (`GATE_TIMEOUT`, `DEEP_GATE_TIMEOUT`) does
+not count the time spent computing CPU reference runs, so a cold cache does not
+trip it.
+
 Alongside `kl_max`, `kl_mean`, and `PhaseMath::mixed()`, the shadow gate checks
 zero top-1 disagreements above the fixed per-class near-tie margin (with
 `MIN_TOP1_SCORED` anti-vacuity across emulated prompts on `prefill` and
@@ -510,6 +604,11 @@ open `docs/backlog.md` `### B-…` heading:
 - `DefectMatch::NotEmulated { reason_contains }` matches only when a
   `NotEmulated` refusal contains the exact `reason_contains` substring (never
   broken `inconsistent` or `untagged` precision reports).
+
+Under `GateMode::TableWithShadow` the shadow verdicts are advisory:
+`forced::settle` fails on harness, bound and stale known-defect failures only,
+and an `UNEXPECTED` line is logged, not failed. It becomes binding at the plan
+23 S9 switch-over, a later slice.
 
 Every run's `ShadowRunOutcome::known_defects` (`KnownDefectReport`) partitions
 shadow findings into `matched_known` (logged as `known, <backlog> (<id>)`),

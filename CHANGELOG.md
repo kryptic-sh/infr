@@ -17,6 +17,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Targeted` without `..`, needs the new field.
   `synthetic-f16-gpu-ub32-tail-conflict` now applies only where the float GEMMs
   run on coopmat, so it no longer applies on RDNA4 under RADV.
+- **`tolerance::shadow::evaluate_prompt` takes the floor** as a new last
+  argument (`Option<&OrderFloor>`), and the shadow verdicts' public types
+  changed with it: `EmulatedOutcome::Scored` gains `floor: Box<OrderFloor>`,
+  `ShadowPhaseResult` gains `floor: FloorUse`, the new `tolerance::order_floor`
+  module holds `OrderFloor`, and `RunScore` gains `kl_rows: Vec<(usize, f64)>`
+  (each scored row's KL by position). Pass `None` to keep every row at the
+  bound.
+- **`infr_cpu::emulation` gains `SumOrder`** (`Forward`, `Reversed`, `Pairwise`,
+  `LaneTree64`, `Blocked32`, `Strided8`; `SumOrder::ALL`), with
+  `Emulation::with_sum_order` and `Emulation::sum_order`. `Emulation` gains a
+  field, so a struct-literal construction no longer compiles.
 
 ### Changed
 
@@ -33,6 +44,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   GEMM too; for BF16, small `m` takes the multi-row arm first. K-quant models
   are unchanged. Set `gemm.float_coopmat=true` to restore the coopmat GEMMs; the
   AMD Windows driver on RDNA4 keeps them (unmeasured).
+- **The shadow gate's `kl_max` has a per-row floor from the emulation's own
+  spread of accumulation orders.** A GPU accumulates each Linear's dot in an
+  order of its own, and its compiler may or may not contract each multiply-add
+  into an FMA; both are freedoms a valid kernel has. The emulated reference now
+  runs once per `SumOrder::ALL` (six: the CPU's fused-FMA dot forward and
+  reversed, then four unfused orders that round each product first; the GPU run
+  is still scored against the `Forward` one), and at each scored row the floor
+  is the largest KL between any two of those runs (each pair scored in one
+  direction). A row passes `kl_max` when it is at most
+  `max(kl_max bound, floor at that row)`: no multiple, no fitted constant. The
+  floor reads only the emulated runs, so a GPU defect cannot raise its own
+  limit, and it never lowers a bound, `kl_mean`, top-1 or routing check. A known
+  defect's `max_measured` is held to the largest KL among the failing rows. The
+  floor applies to the float classes only (`F32`, `F16-operand`,
+  `BF16-operand`); the quantized-KV, `Int8` and `FP8` classes keep plain
+  `kl_max` against the bound, print `floor=n/a`, and a run with no float phase
+  computes the `Forward` reference alone. Every float-class verdict line gains
+  `floor=` (at the worst row) and
+  `floor_rows: lifted=L/N saved=S max_floor/bound=R worst_lifted=pos P ... set_by=A/B`:
+  how many rows the floor raised above the bound, how many passed only because
+  of it, the largest floor over bound, and which pair of orders set the largest
+  lifted floor. On the Xe1 it passes gemma3-1b's `gpu-float-ub32` and
+  `gpu-float-nocoopmat-ub32` prompt 2 prefill row, so the two S8 entries for
+  them (`gemma3-1b-gpu-float-ub32-prefill-kl-max-xe1`,
+  `gemma3-1b-gpu-float-nocoopmat-ub32-prefill-kl-max-xe1`) are removed. The
+  orders are part of each emulated run's cache key (`Forward` keeps its table's
+  fingerprint), but `infr-cpu` and `infr-llama` are part of the reference
+  cache's code fingerprint, so every cached reference is recomputed once, and
+  each prompt with a float-class phase then costs five more emulated runs and
+  cache entries on a cold cache (`docs/testing/gpu-tolerance.md`).
+- **The tolerance gate's watchdog excuses CPU reference compute.** The 20-minute
+  `GATE_TIMEOUT` no longer counts the time the process spends computing CPU
+  reference runs (`tolerance::oracle::reference_compute_time`), so a cold cache
+  can fill without tripping it while a hung GPU run still does.
 
 ### Added
 

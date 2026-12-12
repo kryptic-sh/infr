@@ -2085,14 +2085,28 @@ impl CpuBackend {
                     // greedy tokens at Q2_K. The float dtypes already take an exact dot, so they
                     // stay on their (identical, faster) production arms.
                     // An emulated reference (`CpuBackend::reference_emulating`) takes this arm for
-                    // every dtype its table rounds anything for.
+                    // every dtype its table rounds anything for, and for every dtype under a
+                    // non-default `SumOrder`.
                     let lemu = linear_emu(op_idx, Part::Whole)?;
+                    let order = emu.map(|(e, ..)| e.sum_order());
+                    let reversed = order == Some(emulation::SumOrder::Reversed);
+                    // Any other non-default order sums through `SumOrder::explicit_dot`.
+                    let explicit = order.filter(|o| o.is_explicit());
                     if reference
                         && (!matches!(dt, DType::F32 | DType::F16 | DType::Bf16)
-                            || !lemu.is_identity(dt))
+                            || !lemu.is_identity(dt)
+                            || reversed
+                            || explicit.is_some())
                     {
                         let emu_xs = lemu.activations(dt, in_f, xs).map_err(emu_err)?;
                         let xd: &[f32] = emu_xs.as_deref().unwrap_or(xs);
+                        // `SumOrder::Reversed`: the same dot over both operands reversed along K.
+                        let xd_rev: Option<Vec<f32>> = reversed.then(|| {
+                            xd.chunks_exact(in_f)
+                                .flat_map(|x| x.iter().rev().copied())
+                                .collect()
+                        });
+                        let xd: &[f32] = xd_rev.as_deref().unwrap_or(xd);
                         let min_corr = lemu
                             .min_corrections(dt, in_f, xs)
                             .map_err(min_err(op_idx))?;
@@ -2101,8 +2115,15 @@ impl CpuBackend {
                             let row = &wbytes[o * bpr..o * bpr + bpr];
                             let mut wf = bytes_to_f32(row, dt);
                             lemu.round_weights(&mut wf);
+                            if reversed {
+                                wf.reverse();
+                            }
                             for r in 0..m {
-                                chunk[r] = dots.dot(&wf, &xd[r * in_f..r * in_f + in_f]);
+                                let xr = &xd[r * in_f..r * in_f + in_f];
+                                chunk[r] = match explicit {
+                                    Some(o) => o.explicit_dot(&wf, xr).expect("an explicit order"),
+                                    None => dots.dot(&wf, xr),
+                                };
                             }
                             if let Some(c) = &min_corr {
                                 emulation::add_min_term(dt, row, in_f, c, chunk);

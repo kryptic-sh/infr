@@ -12,6 +12,7 @@ use super::greedy::{greedy, GreedyOutcome};
 use super::known_defects::RunEnv;
 use super::offsets::OffsetPhase;
 use super::oracle::{Emulated, Oracle, Query, RefCache};
+use super::order_floor::OrderFloor;
 use super::shadow::{self, ShadowClass, ShadowRunOutcome, ShadowVerdict};
 use super::table::{lookup_in, DEEP_TABLE};
 use super::{
@@ -22,7 +23,7 @@ use crate::{EngineConfig, SeamModel};
 use anyhow::{anyhow, Context, Result};
 use infr_core::config::tune::split_key;
 use infr_core::precision::{MathClass, PrecisionReport};
-use infr_cpu::emulation::{Emulation, Refusal};
+use infr_cpu::emulation::{Emulation, Refusal, SumOrder};
 use std::sync::Arc;
 
 /// One thing an evaluation reports while it runs.
@@ -932,10 +933,11 @@ impl<'a> Reference<'a> {
                 EmulatedOutcome::Scored {
                     scored,
                     offset,
+                    floor,
                     routing,
                 },
                 Some(report),
-            ) => shadow::evaluate_prompt(report, scored, offset, routing.clone()),
+            ) => shadow::evaluate_prompt(report, scored, offset, routing.clone(), Some(floor)),
             (EmulatedOutcome::NotEmulated(why), _) => ShadowVerdict::NotEmulated(why.clone()),
             (EmulatedOutcome::Scored { .. }, None) => {
                 ShadowVerdict::NotEmulated("the run reported no precision".into())
@@ -950,6 +952,17 @@ impl<'a> Reference<'a> {
     /// shape through the oracle (so through the cache, keyed by the table). `near` is
     /// `(near_first, near_prefill, near_decode)` and `route_share` is the MoE routing near-tie
     /// multiple of `1 / n_experts`.
+    ///
+    /// `emulation` is run in every [`SumOrder`] (each cached under its own key; `emulation`'s own
+    /// order is replaced). The [`Forward`](SumOrder::Forward) run is the one the GPU run is
+    /// scored against. Every pair of orders is scored against each other, and the largest KL of
+    /// any pair at each row is the outcome's `floor`: how far one valid summation order and product
+    /// contraction sits from another there, which the shadow gate allows a GPU row
+    /// ([`OrderFloor`]). It costs an emulated reference run per order and prompt on a cold cache,
+    /// and holds every order's logits until the pairs are scored.
+    ///
+    /// The floor applies to the float classes only ([`ShadowClass::takes_order_floor`]), so a GPU
+    /// run none of whose phases is of one runs [`SumOrder::Forward`] alone and has an empty floor.
     #[allow(clippy::too_many_arguments)]
     pub fn emulated_scored(
         &self,
@@ -963,24 +976,43 @@ impl<'a> Reference<'a> {
     ) -> Result<EmulatedOutcome> {
         let steps = r.positions.len() - r.prefill_rows;
         let head = self.case.head(&r.seq[..r.seq.len() - steps]);
-        let emulated = Emulated {
-            emulation: Arc::new(emulation),
-            shape: g.shape,
-        };
         let q = Query::along(r, head, r.routing.as_ref(), kv);
-        let run = match self.oracle.run_emulated(&q, &emulated) {
-            Ok(run) => run,
-            Err(e) => return classify_emulated_error(e),
+        // The other orders only feed the floor, which the float classes alone take: a run with no
+        // such phase computes the `Forward` reference alone, and its floor is empty.
+        let orders: &[SumOrder] = match &g.precision {
+            Some(report) if !ShadowClass::report_takes_order_floor(report) => &SumOrder::ALL[..1],
+            _ => &SumOrder::ALL,
         };
-        let scored = try_score_phases(&run, g, near_first, near_prefill, near_decode)
+        let mut runs = Vec::with_capacity(orders.len());
+        for &order in orders {
+            let emulated = Emulated {
+                emulation: Arc::new(emulation.clone().with_sum_order(order)),
+                shape: g.shape,
+            };
+            match self.oracle.run_emulated(&q, &emulated) {
+                Ok(run) => runs.push(run),
+                Err(e) => return classify_emulated_error(e),
+            }
+        }
+        let mut pairs = Vec::with_capacity(runs.len() * (runs.len() - 1) / 2);
+        for (i, a) in runs.iter().enumerate() {
+            for (j, b) in runs.iter().enumerate().skip(i + 1) {
+                let scored = try_score_phases(a, b, near_first, near_prefill, near_decode)
+                    .map_err(|e| anyhow!("the emulated summation orders cannot be scored: {e}"))?;
+                pairs.push(((orders[i], orders[j]), scored));
+            }
+        }
+        let floor = OrderFloor::from_pairs(pairs.iter().map(|(pair, s)| (*pair, s)));
+        let run = &runs[0];
+        let scored = try_score_phases(run, g, near_first, near_prefill, near_decode)
             .map_err(|e| anyhow!("the emulated run cannot be scored: {e}"))?;
-        let offset = try_score_phases(reference_run, &run, near_first, near_prefill, near_decode)
+        let offset = try_score_phases(reference_run, run, near_first, near_prefill, near_decode)
             .map_err(|e| anyhow!("the emulated reference offset cannot be scored: {e}"))?;
         let routing = match (&run.routing, &g.routing) {
             (Some(emu_r), Some(_)) => {
                 anyhow::ensure!(emu_r.n_expert > 0, "emulated routing reported 0 experts");
                 let near_route = route_share / emu_r.n_expert as f64;
-                score_routing(&run, g, near_route)
+                score_routing(run, g, near_route)
                     .map_err(|e| anyhow!("the emulated routing cannot be scored: {e}"))?
             }
             (None, None) => None,
@@ -994,6 +1026,7 @@ impl<'a> Reference<'a> {
         Ok(EmulatedOutcome::Scored {
             scored: Box::new(scored),
             offset: Box::new(offset),
+            floor: Box::new(floor),
             routing,
         })
     }
@@ -1049,6 +1082,9 @@ pub enum EmulatedOutcome {
     Scored {
         scored: Box<Scored>,
         offset: Box<Scored>,
+        /// Each row's largest KL between any two of the emulated summation orders and product
+        /// contractions: the shadow gate's `kl_max` floor.
+        floor: Box<OrderFloor>,
         routing: Option<RouteScore>,
     },
     /// No emulated reference was made, and why: only the f32 reference's rows were taken.

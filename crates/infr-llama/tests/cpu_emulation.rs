@@ -14,7 +14,7 @@ use infr_core::precision::{
 };
 use infr_core::simd::SimdTier;
 use infr_core::DType;
-use infr_cpu::emulation::{ActEmu, AttnEmu, Emulation, LinearEmu};
+use infr_cpu::emulation::{ActEmu, AttnEmu, Emulation, LinearEmu, SumOrder};
 use infr_cpu::linear_tap::{self, ActSim};
 use infr_llama::seam::{ForcedLogits, ForcedOn, GraphShape, PrefillHead};
 use infr_llama::tolerance::score_row;
@@ -172,6 +172,38 @@ fn every_rounding_moves_the_output() {
         Round::None,
     ));
     assert!(!same_bits(&weights, &r), "bf16 weights");
+}
+
+/// The reversed summation order changes only the order of each emulated Linear's f32 sum: the
+/// forward order is the default's bits, and the reversed run is another set of bits, close to it,
+/// on quantized weights and on float ones (which the reference arm otherwise leaves to the
+/// production dots).
+#[test]
+fn the_reversed_sum_order_moves_the_logits_a_few_ulps_and_the_forward_order_none() {
+    for (tag, weights) in [
+        ("emu-sum-q8", Fill::Quant(DType::Q8_0)),
+        ("emu-sum-f32", Fill::Rand(0.05)),
+    ] {
+        let (_f, model) = open(tag, &synthetic_llama(weights));
+        let r = reference(&model, no_edit);
+        let table = || Emulation::uniform(LinearEmu::F32, Round::None).with_attention(AttnEmu::F32);
+        let run = |e: Emulation| emulated(&model, e, r.shape, no_edit, &r).unwrap();
+        let forward = run(table());
+        assert!(
+            same_bits(&run(table().with_sum_order(SumOrder::Forward)), &forward),
+            "{tag}: naming the forward order moved the output"
+        );
+        let reversed = run(table().with_sum_order(SumOrder::Reversed));
+        assert!(
+            !same_bits(&reversed, &forward),
+            "{tag}: the reversed order left every logit's bits alone"
+        );
+        let (dev, scale) = (max_dev(&reversed, &forward), largest_logit(&forward));
+        assert!(
+            dev > 0.0 && dev < scale * 1.0e-3,
+            "{tag}: reversed order is {dev:e} from forward on logits of {scale:e}"
+        );
+    }
 }
 
 /// Q4_K weights' min term against GPU int8 activations: read from the stored block sum it

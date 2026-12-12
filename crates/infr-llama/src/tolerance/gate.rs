@@ -22,7 +22,7 @@ use crate::{EngineConfig, SeamModel};
 use anyhow::{anyhow, Context, Result};
 use infr_core::config::tune::split_key;
 use infr_core::precision::{MathClass, PrecisionReport};
-use infr_cpu::emulation::{Emulation, Refusal};
+use infr_cpu::emulation::{Emulation, Refusal, SumOrder};
 use std::sync::Arc;
 
 /// One thing an evaluation reports while it runs.
@@ -932,10 +932,11 @@ impl<'a> Reference<'a> {
                 EmulatedOutcome::Scored {
                     scored,
                     offset,
+                    spread,
                     routing,
                 },
                 Some(report),
-            ) => shadow::evaluate_prompt(report, scored, offset, routing.clone()),
+            ) => shadow::evaluate_prompt(report, scored, offset, routing.clone(), Some(spread)),
             (EmulatedOutcome::NotEmulated(why), _) => ShadowVerdict::NotEmulated(why.clone()),
             (EmulatedOutcome::Scored { .. }, None) => {
                 ShadowVerdict::NotEmulated("the run reported no precision".into())
@@ -950,6 +951,12 @@ impl<'a> Reference<'a> {
     /// shape through the oracle (so through the cache, keyed by the table). `near` is
     /// `(near_first, near_prefill, near_decode)` and `route_share` is the MoE routing near-tie
     /// multiple of `1 / n_experts`.
+    ///
+    /// `emulation` sums its Linears in [`SumOrder::Forward`]; the table is run a second time with
+    /// [`SumOrder::Reversed`] (cached under its own key) and the first run scored against it is
+    /// the outcome's `spread`: the distance a legitimate change of summation order moves each
+    /// row, which the shadow gate raises its per-row `kl_max` limit by. It costs a second
+    /// emulated reference run per prompt on a cold cache.
     #[allow(clippy::too_many_arguments)]
     pub fn emulated_scored(
         &self,
@@ -963,6 +970,10 @@ impl<'a> Reference<'a> {
     ) -> Result<EmulatedOutcome> {
         let steps = r.positions.len() - r.prefill_rows;
         let head = self.case.head(&r.seq[..r.seq.len() - steps]);
+        let reversed = Emulated {
+            emulation: Arc::new(emulation.clone().with_sum_order(SumOrder::Reversed)),
+            shape: g.shape,
+        };
         let emulated = Emulated {
             emulation: Arc::new(emulation),
             shape: g.shape,
@@ -972,6 +983,14 @@ impl<'a> Reference<'a> {
             Ok(run) => run,
             Err(e) => return classify_emulated_error(e),
         };
+        let run_reversed = match self.oracle.run_emulated(&q, &reversed) {
+            Ok(run) => run,
+            Err(e) => return classify_emulated_error(e),
+        };
+        let spread = try_score_phases(&run, &run_reversed, near_first, near_prefill, near_decode)
+            .map_err(|e| {
+            anyhow!("the emulated summation-order spread cannot be scored: {e}")
+        })?;
         let scored = try_score_phases(&run, g, near_first, near_prefill, near_decode)
             .map_err(|e| anyhow!("the emulated run cannot be scored: {e}"))?;
         let offset = try_score_phases(reference_run, &run, near_first, near_prefill, near_decode)
@@ -994,6 +1013,7 @@ impl<'a> Reference<'a> {
         Ok(EmulatedOutcome::Scored {
             scored: Box::new(scored),
             offset: Box::new(offset),
+            spread: Box::new(spread),
             routing,
         })
     }
@@ -1049,6 +1069,9 @@ pub enum EmulatedOutcome {
     Scored {
         scored: Box<Scored>,
         offset: Box<Scored>,
+        /// The emulated reference scored against the same table summed in the other order
+        /// ([`SumOrder::Reversed`]): each row's spread, the shadow gate's `kl_max` floor.
+        spread: Box<Scored>,
         routing: Option<RouteScore>,
     },
     /// No emulated reference was made, and why: only the f32 reference's rows were taken.

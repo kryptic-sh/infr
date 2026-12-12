@@ -13,6 +13,13 @@
 //! - `kl_max_bound = (offset_kl_max * SHADOW_KL_MULTIPLE).max(floor.kl_max)`
 //! - `kl_mean_bound = (offset_kl_mean * SHADOW_KL_MULTIPLE).max(floor.kl_mean)`
 //!
+//! A row's `kl_max` limit is `max(kl_max_bound, SHADOW_KL_MULTIPLE * spread_r)`, where `spread_r`
+//! is the KL between two emulated references that differ only in the order of their Linear
+//! sums ([`infr_cpu::emulation::SumOrder`]) at that row: the distance one legitimate summation
+//! order moves it (an f16 rounding flip at an ill-conditioned row). The floor reads only the
+//! emulation, never the GPU run, so a GPU defect cannot raise its own limit; it only ever raises
+//! a row's limit, never lowers the bound.
+//!
 //! where `offset` is the emulated CPU reference's own distance from the f32 reference on the same
 //! model, prompt, and KV configuration. A quiet model keeps a tight bound near the class floor
 //! while a sensitive model (such as `gemma-3-1b`'s activation outliers) automatically scales with
@@ -45,6 +52,49 @@ use std::fmt::Write as _;
 /// `F16-operand`, `KV8`, and `Int8`, giving ~1.8×–2.5× headroom above real code-flip fluctuation
 /// while keeping fine bugs red.
 pub const SHADOW_KL_MULTIPLE: f64 = 2.5;
+
+/// The row a phase's `kl_max` check is decided on: the one nearest (or furthest past) its limit.
+struct KlMaxRow {
+    pos: usize,
+    kl: f64,
+    limit: f64,
+}
+
+/// `spread`'s KL at position `pos`: zero where it has no such row, which leaves the row at the
+/// bound without the floor.
+fn spread_at(spread: Option<&RunScore>, pos: usize) -> f64 {
+    spread
+        .and_then(|s| s.kl_rows.iter().find(|&&(p, _)| p == pos))
+        .map_or(0.0, |&(_, v)| v)
+}
+
+/// The limit on a row at `pos` of a phase whose bound is `kl_max`, and the spread there: the
+/// bound, raised to [`SHADOW_KL_MULTIPLE`] times the emulation's own spread at the row. A
+/// non-finite or negative spread raises nothing.
+fn row_limit(kl_max: f64, spread: Option<&RunScore>, pos: usize) -> (f64, f64) {
+    let spread = spread_at(spread, pos);
+    (kl_max.max(spread * SHADOW_KL_MULTIPLE), spread)
+}
+
+/// The row of `gpu_s` (its worst row and every scored row) that is furthest past its limit, or
+/// least inside it; a non-finite KL is that row at once. With no spread this is the worst row.
+fn kl_max_row(gpu_s: &RunScore, kl_max: f64, spread: Option<&RunScore>) -> KlMaxRow {
+    let worst = (gpu_s.kl.worst.pos, gpu_s.kl.worst.value);
+    let mut best: Option<(KlMaxRow, f64)> = None;
+    for (pos, kl) in std::iter::once(worst).chain(gpu_s.kl_rows.iter().copied()) {
+        let (limit, _) = row_limit(kl_max, spread, pos);
+        let ratio = if kl.is_finite() {
+            kl / limit
+        } else {
+            f64::INFINITY
+        };
+        if best.as_ref().is_none_or(|(_, r)| ratio > *r) {
+            best = Some((KlMaxRow { pos, kl, limit }, ratio));
+        }
+    }
+    best.map(|(row, _)| row)
+        .expect("the chain holds the worst row")
+}
 
 /// Effective arithmetic data type of a phase, derived solely from a [`PrecisionReport`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -337,6 +387,11 @@ pub struct ShadowPhaseResult {
     pub positions: usize,
     pub kl_max: f64,
     pub kl_max_pos: usize,
+    /// The emulation's own spread (two summation orders) at the worst row; `0.0` with no spread.
+    pub kl_max_spread: f64,
+    /// Whether some row passes `kl_max` only on the spread floor: over the bound, under
+    /// [`SHADOW_KL_MULTIPLE`] times its spread.
+    pub floor_used: bool,
     pub kl_mean: f64,
     pub top1_agree: usize,
     pub top1_scored: usize,
@@ -446,7 +501,7 @@ fn write_phase_lines(out: &mut String, phases: &[ShadowPhaseResult], routing: Op
     for p in phases {
         let _ = writeln!(
             out,
-            "  {:<8} [{}] kl_max={:.4e} (pos {}, offset={:.4e}, bound={:.4e}) \
+            "  {:<8} [{}] kl_max={:.4e} (pos {}, offset={:.4e}, bound={:.4e}, spread={:.4e}, floor={}) \
              kl_mean={:.4e} (offset={:.4e}, bound={:.4e}) top1={}/{} (near={:.2}, \
              widest={:.3}) mixed={}",
             p.phase.name(),
@@ -455,6 +510,8 @@ fn write_phase_lines(out: &mut String, phases: &[ShadowPhaseResult], routing: Op
             p.kl_max_pos,
             p.bound.offset_kl_max,
             p.bound.kl_max,
+            p.kl_max_spread,
+            if p.floor_used { "used" } else { "unused" },
             p.kl_mean,
             p.bound.offset_kl_mean,
             p.bound.kl_mean,
@@ -484,6 +541,11 @@ fn write_phase_lines(out: &mut String, phases: &[ShadowPhaseResult], routing: Op
 /// [`ShadowClass::near_tie_for_phase`] for `report`, and `routing` (when present on MoE models)
 /// with `ShadowClass::route_near_tie_share(report) / n_experts`.
 ///
+/// `spread`, when given, is the emulated reference scored against a second emulated reference
+/// that sums its Linears in the other order ([`infr_cpu::emulation::SumOrder`]); it raises each
+/// row's `kl_max` limit to [`SHADOW_KL_MULTIPLE`] times its spread there. `None` leaves every row
+/// at the bound.
+///
 /// # Panics
 ///
 /// Panics if `gpu_vs_emu`'s near-tie threshold for any non-empty phase disagrees with `report`'s
@@ -493,20 +555,32 @@ pub fn evaluate_prompt(
     gpu_vs_emu: &Scored,
     ref_vs_emu: &Scored,
     routing: Option<RouteScore>,
+    spread: Option<&Scored>,
 ) -> ShadowVerdict {
     let mut phases = Vec::with_capacity(3);
     let mut reasons = Vec::new();
     let mut structured_failures = Vec::new();
     let mut reported_prefill_mixed = false;
 
-    for (phase, gpu_s, off_s) in [
-        (OffsetPhase::First, &gpu_vs_emu.first, &ref_vs_emu.first),
+    for (phase, gpu_s, off_s, spread_s) in [
+        (
+            OffsetPhase::First,
+            &gpu_vs_emu.first,
+            &ref_vs_emu.first,
+            spread.map(|s| &s.first),
+        ),
         (
             OffsetPhase::Prefill,
             &gpu_vs_emu.prefill,
             &ref_vs_emu.prefill,
+            spread.map(|s| &s.prefill),
         ),
-        (OffsetPhase::Decode, &gpu_vs_emu.decode, &ref_vs_emu.decode),
+        (
+            OffsetPhase::Decode,
+            &gpu_vs_emu.decode,
+            &ref_vs_emu.decode,
+            spread.map(|s| &s.decode),
+        ),
     ] {
         if gpu_s.positions == 0 {
             continue;
@@ -530,8 +604,17 @@ pub fn evaluate_prompt(
             limit: Limit::AtMost(limit),
             pass: measured.is_finite() && measured <= limit,
         };
+        let row = kl_max_row(gpu_s, bound.kl_max, spread_s);
+        let (_, kl_max_spread) = row_limit(bound.kl_max, spread_s, gpu_s.kl.worst.pos);
+        // The floor decided the phase when a row sits over the bound and under its raised limit.
+        let floor_used = std::iter::once((gpu_s.kl.worst.pos, gpu_s.kl.worst.value))
+            .chain(gpu_s.kl_rows.iter().copied())
+            .any(|(pos, kl)| {
+                let (limit, _) = row_limit(bound.kl_max, spread_s, pos);
+                kl > bound.kl_max && kl <= limit
+            });
         let checks = vec![
-            finite_at_most("kl_max", gpu_s.kl.worst.value, bound.kl_max),
+            finite_at_most("kl_max", row.kl, row.limit),
             finite_at_most("kl_mean", gpu_s.kl.mean(), bound.kl_mean),
             Check::at_most("top1_misses", gpu_s.top1_misses.len() as f64, 0.0),
         ];
@@ -568,14 +651,14 @@ pub fn evaluate_prompt(
         if !checks[0].pass {
             let msg = format!(
                 "{phase} [{class}]: kl_max {:.4e} at pos {} over shadow bound {:.4e} \
-                 (emulated offset {:.4e})",
-                gpu_s.kl.worst.value, gpu_s.kl.worst.pos, bound.kl_max, bound.offset_kl_max
+                 (emulated offset {:.4e}, row limit {:.4e})",
+                row.kl, row.pos, bound.kl_max, bound.offset_kl_max, row.limit
             );
             phase_failures.push(msg.clone());
             structured_failures.push(ShadowFailure::Numeric {
                 phase: phase.name(),
                 metric: "kl_max",
-                measured: gpu_s.kl.worst.value,
+                measured: row.kl,
                 message: msg,
             });
         }
@@ -656,6 +739,8 @@ pub fn evaluate_prompt(
             positions: gpu_s.positions,
             kl_max: gpu_s.kl.worst.value,
             kl_max_pos: gpu_s.kl.worst.pos,
+            kl_max_spread,
+            floor_used,
             kl_mean: gpu_s.kl.mean(),
             top1_agree: gpu_s.top1_scored - gpu_s.top1_misses.len(),
             top1_scored: gpu_s.top1_scored,
@@ -1143,6 +1228,7 @@ mod tests {
             &make_scored(near, near, 5.0e-6, true),
             &zero_off,
             None,
+            None,
         );
         assert!(ok.is_pass(), "{ok:?}");
 
@@ -1154,12 +1240,14 @@ mod tests {
             &make_scored(near, near, 3.0e-4, true),
             &sensitive_off,
             None,
+            None,
         );
         assert!(ok_sens.is_pass(), "{ok_sens:?}");
         let fail_sens = evaluate_prompt(
             &f32_rep,
             &make_scored(near, near, 6.0e-4, true),
             &sensitive_off,
+            None,
             None,
         );
         assert!(fail_sens.is_fail());
@@ -1179,7 +1267,7 @@ mod tests {
                 ref_top1_rank: 0,
             },
         );
-        let fail_max = evaluate_prompt(&f32_rep, &spike, &zero_off, None);
+        let fail_max = evaluate_prompt(&f32_rep, &spike, &zero_off, None, None);
         assert!(fail_max.is_fail());
         assert!(fail_max.reasons().iter().any(|r| r.contains("kl_max")));
         assert!(!fail_max.reasons().iter().any(|r| r.contains("kl_mean")));
@@ -1189,6 +1277,7 @@ mod tests {
             &f32_rep,
             &make_scored(near, near, 1.0e-6, false),
             &zero_off,
+            None,
             None,
         );
         assert!(fail_top1.is_fail());
@@ -1208,6 +1297,7 @@ mod tests {
             &mixed_rep,
             &make_scored(near, near, 0.0, true),
             &zero_off,
+            None,
             None,
         );
         assert!(fail_mixed.is_fail());
@@ -1248,9 +1338,104 @@ mod tests {
             &make_scored(near, near, 1.0e-6, true),
             &zero_off,
             Some(rs),
+            None,
         );
         assert!(fail_route.is_fail());
         assert!(fail_route.reasons().iter().any(|r| r.contains("routing:")));
+    }
+
+    /// A prefill-only [`Scored`] whose row `i` has KL `kls[i]`, every top-1 in agreement.
+    fn prefill_rows(near: f64, kls: &[f64]) -> Scored {
+        let mut prefill = RunScore::new(near);
+        for (i, &kl) in kls.iter().enumerate() {
+            prefill.add(
+                i,
+                &RowScore {
+                    kl,
+                    topk_cos: 1.0,
+                    logit_dev: 0.0,
+                    margin: 1.0,
+                    top1_agrees: true,
+                    ref_top1_rank: 0,
+                },
+            );
+        }
+        Scored {
+            first: RunScore::new(near),
+            prefill,
+            decode: RunScore::new(near),
+        }
+    }
+
+    #[test]
+    fn the_spread_floor_raises_a_rows_limit_by_the_multiple_of_its_own_spread() {
+        use Phase::{Decode, Prefill};
+        let f32_rep = PrecisionReport::from_tags(
+            &[
+                linear_tag(Prefill, 0, Act::F32, "native_gemm_fma"),
+                linear_tag(Decode, 0, Act::F32, "native_q4k"),
+            ],
+            &[],
+            &[],
+        );
+        let near = floor(ShadowClass::F32, OffsetPhase::Prefill).near_tie;
+        let bound = floor(ShadowClass::F32, OffsetPhase::Prefill).kl_max;
+        // Enough rows that one row over the bound leaves kl_mean (unchanged by the floor) inside.
+        const ROWS: usize = 64;
+        let zero_off = prefill_rows(near, &[0.0; ROWS]);
+        // Row 3 of the emulation moves 2 bounds' worth between its two summation orders; no
+        // other row moves at all.
+        let spread_3 = bound * 2.0;
+        let mut spreads = [0.0; ROWS];
+        spreads[3] = spread_3;
+        let spread = prefill_rows(near, &spreads);
+        let limit_3 = SHADOW_KL_MULTIPLE * spread_3;
+        let verdict = |gpu_row_3: f64, gpu_row_5: f64, spread: Option<&Scored>| {
+            let mut kls = [0.0; ROWS];
+            kls[3] = gpu_row_3;
+            kls[5] = gpu_row_5;
+            evaluate_prompt(&f32_rep, &prefill_rows(near, &kls), &zero_off, None, spread)
+        };
+        let phase = |v: &ShadowVerdict| match v {
+            ShadowVerdict::Pass { phases, .. } | ShadowVerdict::Fail { phases, .. } => {
+                phases[0].clone()
+            }
+            ShadowVerdict::NotEmulated(why) => panic!("{why}"),
+        };
+
+        // Over the bound, under 2.5 x its own spread: the floor passes the row, and says so.
+        let over_bound = bound * 3.0;
+        assert!(over_bound > bound && over_bound < limit_3);
+        let used = verdict(over_bound, 0.0, Some(&spread));
+        assert!(used.is_pass(), "{:?}", used.reasons());
+        assert!(phase(&used).floor_used);
+        assert_eq!(
+            phase(&used).kl_max_spread,
+            spread_3,
+            "the worst row is row 3"
+        );
+        // The same row without the spread is over the bound: the floor is what passed it.
+        assert!(verdict(over_bound, 0.0, None).is_fail());
+        // Just over 2.5 x the spread fails, whatever the floor.
+        let over_limit = limit_3 * 1.001;
+        let failed = verdict(over_limit, 0.0, Some(&spread));
+        assert!(failed.is_fail());
+        assert!(!phase(&failed).floor_used);
+        // The raise is that row's alone: row 5 has no spread, so over the bound it fails.
+        assert!(verdict(0.0, over_bound, Some(&spread)).is_fail());
+        // A GPU row far past any limit fails with a spread present (a planted error).
+        assert!(verdict(1.0e-2, 0.0, Some(&spread)).is_fail());
+        // A tiny spread never lowers the bound: a row under the bound still passes, unused.
+        let mut tiny = [0.0; ROWS];
+        tiny[3] = bound * 1.0e-3;
+        let under = verdict(bound * 0.9, 0.0, Some(&prefill_rows(near, &tiny)));
+        assert!(under.is_pass());
+        assert!(!phase(&under).floor_used);
+        // The log line carries the spread and whether the floor decided it.
+        let line = used.format_lines("run");
+        assert!(line.contains("floor=used"), "{line}");
+        assert!(line.contains("spread="), "{line}");
+        assert!(under.format_lines("run").contains("floor=unused"));
     }
 
     #[test]
@@ -1272,7 +1457,7 @@ mod tests {
             prefill: make_phase_score(near, 5, 0.0, 1.0, true),
             decode: make_phase_score(near, 5, 0.0, 1.0, true),
         };
-        let v = evaluate_prompt(&f32_rep, &vacuous_scores, &zero_off, None);
+        let v = evaluate_prompt(&f32_rep, &vacuous_scores, &zero_off, None, None);
         assert!(v.is_pass());
         let run = ShadowRunOutcome::finalize("gpu-float", vec![(0, v)], true);
         assert_eq!(run.status, ShadowRunStatus::Fail);
@@ -1308,7 +1493,7 @@ mod tests {
             prefill: RunScore::new(near),
             decode: make_phase_score(near, MIN_TOP1_SCORED, 1.0e-6, 1.0, true),
         };
-        let v_no_pf = evaluate_prompt(&f32_rep, &no_prefill_scores, &zero_off, None);
+        let v_no_pf = evaluate_prompt(&f32_rep, &no_prefill_scores, &zero_off, None, None);
         assert!(v_no_pf.is_pass());
         let run_no_pf = ShadowRunOutcome::finalize("gpu-float", vec![(0, v_no_pf)], false);
         assert_eq!(run_no_pf.status, ShadowRunStatus::Pass, "{run_no_pf:?}");
@@ -1332,6 +1517,7 @@ mod tests {
             &make_scored(near, near, 1.0e-6, true),
             &zero_off,
             Some(rs_small),
+            None,
         );
         assert!(v_route_vac.is_pass());
         let run_route_vac = ShadowRunOutcome::finalize("gpu-float", vec![(0, v_route_vac)], true);
@@ -1378,7 +1564,7 @@ mod tests {
                 b.kl_mean
             );
             let bad_off = make_scored(near, near, bad_offset, true);
-            let verdict = evaluate_prompt(&f32_rep, &clean_gpu, &bad_off, None);
+            let verdict = evaluate_prompt(&f32_rep, &clean_gpu, &bad_off, None, None);
             assert!(
                 verdict.is_fail(),
                 "bad offset {bad_offset:?} must fail shadow gate: {verdict:?}"
@@ -1408,7 +1594,7 @@ mod tests {
                     ref_top1_rank: 0,
                 },
             );
-            let verdict = evaluate_prompt(&f32_rep, &bad_gpu, &zero_off, None);
+            let verdict = evaluate_prompt(&f32_rep, &bad_gpu, &zero_off, None, None);
             assert!(
                 verdict.is_fail(),
                 "non-finite GPU KL {bad_gpu_kl:?} must fail shadow gate: {verdict:?}"
@@ -1441,7 +1627,7 @@ mod tests {
         // rows were added first): a phase whose `kl_max` itself is NaN must also fail `kl_max`.
         let mut nan_max_gpu = make_scored(near, near, 1.0e-6, true);
         nan_max_gpu.prefill.kl.worst.value = f64::NAN;
-        let v_nan_max = evaluate_prompt(&f32_rep, &nan_max_gpu, &zero_off, None);
+        let v_nan_max = evaluate_prompt(&f32_rep, &nan_max_gpu, &zero_off, None, None);
         assert!(v_nan_max.is_fail());
         let prefill_res = v_nan_max
             .phases()
@@ -1465,7 +1651,7 @@ mod tests {
         let near = floor(F32, Prefill).near_tie;
         let zero_off = make_scored(near, near, 0.0, true);
         let pass_gpu = make_scored(near, near, 1.0e-6, true);
-        let pass = evaluate_prompt(&f32_rep, &pass_gpu, &zero_off, None);
+        let pass = evaluate_prompt(&f32_rep, &pass_gpu, &zero_off, None, None);
         assert!(pass.is_pass());
 
         // 1. Unmatched NotEmulated alongside a passing prompt -> Fail.

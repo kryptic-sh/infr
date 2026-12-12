@@ -17,19 +17,19 @@ run now:** the CPU backend (`--dev cpu`), RAM for its weights (the shipped
 V4-Flash Q2_K_S is 98.6 GB, which this machine's 64 GB cannot hold; a run pages
 it from disk through the host weight arena, one routed expert at a time). The
 CPU prefills a V4 prompt in chunks of many positions per graph, as it does every
-other model (see "Batched prefill" below); the GPU backends prefill one position
-per graph. The shipped file runs on the CPU since 2026-11-16: with a 12 GB arena
-it prefills a 5-token prompt in 16.2 s and decodes at 1.28 s a token, nearly all
-of it expert reads from disk, and it answered two prompts coherently
-(`docs/backlog.md` § B-DSV4-REAL has the measurements). No number it computes
-has been checked by any oracle: llama.cpp cannot load it on this machine. The
-compressed caches default to f16 (what the oracle checks); a quantized KV format
-is an explicit opt-in, unverified against the reference, which Hadamard-rotates
-those rows before quantizing them. See "Slice A — ratio 0" below for what that
-covers, "Slice A2 — hash routing" for the `ffn_gate_tid2eid` gather, and
-`docs/backlog.md` § B-DSV4-WIRING for what is left. Note that no layer of the
-SHIPPED V4-Flash file is both ratio-0 and bias-routed — see `docs/backlog.md` §
-B-DSV4-REAL.
+other model (see `deepseek-v4-prefill.md`, "Batched prefill"); the GPU backends
+prefill one position per graph. The shipped file runs on the CPU since
+2026-11-16: with a 12 GB arena it prefills a 5-token prompt in 16.2 s and
+decodes at 1.28 s a token, nearly all of it expert reads from disk, and it
+answered two prompts coherently (`docs/backlog.md` § B-DSV4-REAL has the
+measurements). No number it computes has been checked by any oracle: llama.cpp
+cannot load it on this machine. The compressed caches default to f16 (what the
+oracle checks); a quantized KV format is an explicit opt-in, unverified against
+the reference, which Hadamard-rotates those rows before quantizing them. See
+"Slice A — ratio 0" below for what that covers, "Slice A2 — hash routing" for
+the `ffn_gate_tid2eid` gather, and `docs/backlog.md` § B-DSV4-WIRING for what is
+left. Note that no layer of the SHIPPED V4-Flash file is both ratio-0 and
+bias-routed — see `docs/backlog.md` § B-DSV4-REAL.
 
 The 2026-08-10 read slice that preceded it was a read, not a port:
 `llama-kv-cache-dsv4.cpp` had never been read in full, which made this section's
@@ -275,25 +275,6 @@ above for why it is a separate op rather than a mode of `Op::EmbedGather`, and
 `docs/backlog.md` § B-DSV4-HASH for what it still does not cover (Metal, the
 paged MoE path, perf).
 
-## llama.cpp over the synthetic file (2026-11-16, slice S5a)
-
-The ratio-0 tier is now checked against llama.cpp itself, in CI, with no
-download: `crates/infr-llama/tests/synthetic_deepseek4_llama_cpp.rs` scores
-infr's CPU prefill of a synthetic V4 file against `llama-debug --save-logits`
-over the same file at prompts of 7 to 520 tokens. The largest gap is
-1.5926361e-4, at 520 tokens (the `ratio0` fixture header records every length),
-so the ratio-0 emit had no bug for this oracle to find. llama.cpp's data for
-three compressed layouts (mixed, all ratio 4, all ratio 128) is checked in
-beside it for slices S6 and S7, with per-tensor sums of the compressors, the
-indexer and each layer for bisecting; only the all-ratio-4 case lets the
-indexer's top-k drop blocks, and only to 131 tokens, because longer prompts
-always held a top-k near-tie that f16 rounding of the keys can flip. Getting
-llama.cpp to load the file took four fixture changes and one workaround for a
-llama.cpp crash on any V4 file without a ratio-4 layer; "The synthetic llama.cpp
-oracle" below lists them with the numbers, the indexer-precision note for S7 and
-the regeneration command. The fixture builder is
-`crates/infr-llama/tests/dsv4_fixture/mod.rs`, shared by both test binaries.
-
 ## The HCA tier (2026-11-16, slices S5 and S6)
 
 A ratio-128 layer now runs on the CPU, and the synthetic all-HCA file matches
@@ -361,8 +342,8 @@ none; the CSA and LID compressors read block 0's previous window as the
 sentinel, which the gather writes from its fill: value 0, score `-inf`). That is
 why the reset zeroes the rings but not the compressed caches. Speculative
 verify, layer-major prefill and the record-once tape never see V4 (MoE, or
-excluded by name); batched prefill does since "Batched prefill" below, on the
-CPU.
+excluded by name); batched prefill does since `deepseek-v4-prefill.md`, "Batched
+prefill", on the CPU.
 
 What the tests found when the code was broken on purpose ("Buffers, rewind and
 breaks" below has the full table): ropes at position 0 are the identity, so a
@@ -379,7 +360,7 @@ from 7 to 520 tokens (at most 9.35e-5) and the all-CSA `csa` file from 7 to 131
 tokens at `top_k` 5 (at most 7.95e-5), where the indexer's top-k drops blocks
 from 24 tokens on. `synthetic_dsv4_csa_cpu_matches_llama_cpp` and
 `synthetic_dsv4_mixed_cpu_matches_llama_cpp` hold both at the ratio-0 bound in
-CI; "Slice S7" below has the tables.
+CI; `deepseek-v4-oracle.md`, "Slice S7", has the tables.
 
 **The emit** (`seam/dsv4_emit/`) shares the HCA tier's compressor
 (`Dsv4Tier::compress`) and runs it twice per CSA layer, with the overlapping
@@ -446,13 +427,13 @@ regenerator's robustness check could not see it. The `csa` oracle file now has
 16 indexer heads (the real file has 64), which left no exact zero among the
 scores that decide a selection over the whole run.
 
-**What breaking it showed** ("Slice S7" below has the full table): every break
-of the emit turned a test red except three that are equivalent to the correct
-code by construction (the window's slot order, which the per-channel softmax
-ignores; a nonzero sentinel value, which a `-inf` score weighs 0; the indexer
-weight scale, which keeps the order). Two are visible only in graphs of several
-tokens, which the runner never builds for V4 (`block_ratio` 1 in the indexer,
-and persisting before compressing); the stand-alone tests in
+**What breaking it showed** (`deepseek-v4-oracle.md`, "Slice S7", has the full
+table): every break of the emit turned a test red except three that are
+equivalent to the correct code by construction (the window's slot order, which
+the per-channel softmax ignores; a nonzero sentinel value, which a `-inf` score
+weighs 0; the indexer weight scale, which keeps the order). Two are visible only
+in graphs of several tokens, which the runner never builds for V4 (`block_ratio`
+1 in the indexer, and persisting before compressing); the stand-alone tests in
 `seam/dsv4_emit/tests/compressor.rs` hold them.
 
 ## The CSA tier's CPU cost (2026-11-16)
@@ -504,410 +485,6 @@ token by token) is unchanged within noise: 512 tokens in 1724 / 1699 ms before
 and 1683 / 1702 ms after. Its indexer took 16.4 ms of the run before and 0.8 ms
 after (`INFR_PROF_OPS=1`); a first cut split its tiny keys over the pool and
 took 223 ms, which is why a scoring task now has a minimum amount of work.
-
-## Batched prefill (2026-11-16)
-
-The CPU prefills a V4 prompt in chunks: every position but the last in graphs of
-`INFR_UBATCH` rows (`crate::seam::ubatch_rows`, the height every model's batched
-prefill uses, the default of the backend the session opened,
-`PlacementPins::for_caps`), the last in the decode loop, as on every other
-model. Two caps apply: no model's chunk is taller than the height its session's
-sliding-window rings were sized for (below), and on a file with a CSA layer the
-chunk shrinks as the context grows (`dsv4_emit::prefill_chunk_rows`, below).
-Chunk boundaries need not align to blocks of either tier. `INFR_UBATCH=1` keeps
-one position per graph, which is what the comparison tests use as the reference.
-Decode stays one token per graph. The gate is `dsv4_emit::batched_prefill_ok`:
-the CPU only, since a GPU backend refuses the compressed layers and a ratio-0 V4
-graph of several rows has not run on one, and the CPU's `Op::MoeFfn` routes any
-expert dtype at any row count (the other backends' batched expert path needs
-`MOE_MMQ_DTYPES` banks, which the synthetic file's f32 banks are not). Since
-2026-11-17 a prompt of several chunks prefills LAYER-MAJOR when the experts
-stream from disk through the host arena (§ "Layer-major prefill on the CPU"
-below); everywhere else the order is chunk-major as described here.
-
-**Why a chunk's rows see exactly what one position per graph shows them.** The
-emits were already written for any row count; the runner only fed one row.
-
-- Compressed blocks: every compressor of the graph commits every block the chunk
-  completes before the layer's attention runs, and the attention's segment shows
-  row `t` only key `j < (pos + t + 1) / ratio` (`comp_visible`). A block
-  completed by row `t` has index `(pos + t + 1) / ratio - 1`, so row `t` and
-  every later row see it; an earlier row `u < t` sees at most
-  `(pos + u + 1) / ratio` blocks, which excludes it. A block completed by a
-  later row can therefore never be read, even though it is in the cache when the
-  attention runs.
-- Rings: the compressor's source is `[ring | this chunk's rows]`, so a block
-  pools ring rows earlier graphs persisted and this chunk's own rows in one
-  gather; the ring is written after the commit has read it, and when several of
-  the chunk's rows land on one ring row the latest wins
-  (`build_dsv4_comp_plan`'s persist dedup), which is what one position per graph
-  leaves there.
-- Indexer: `Op::LightningIndexer` scores each row over its own visible blocks
-  only (`(pos + t + 1) / ratio`, the `block_ratio` S7 added) and keeps
-  `top_k = min(n_visible_max, index_topk)` per row, filling a row that sees
-  fewer blocks than that with indices past its visible count, which
-  `Op::TopkMask` marks kept and the segment's own rule masks. A row that sees at
-  most `top_k` blocks therefore keeps all of them, as one position per graph
-  does with its own `min(visible, index_topk)`; a row that sees more keeps its
-  own best `top_k`, the same count. The reference pads the width for the whole
-  ubatch the same way (`build_lid_top_k`, `build_top_k_mask`). A row that sees
-  no block yet in a chunk whose later rows do is scored over nothing and attends
-  its raw window and the sink.
-- Hash routing reads each row's own token id (`Op::GatherI32` over the chunk's
-  ids). When the embedding is gathered on the host (a `token_embd` dtype with no
-  gather kernel, such as the fixture's f32), the chunk uploads the ids into a
-  buffer of their own (`PfChunk::ids`), since its main input then holds the
-  embedded rows.
-- The hyper-connection ops mix each row's streams alone; the model head runs on
-  the last position only, in the decode loop.
-
-**Verified** (`seam/dsv4_emit/tests/prefill.rs`), bit for bit, not to a
-tolerance: on the four oracle layouts (`ratio0`, `hca`, `csa`, `mixed`, at four
-streams and the oracle's indexer) and the canonical two-stream file, prompts of
-70 and 300 tokens (and 520 with an HCA tier, 200 on `csa`, past where the top-k
-drops blocks) prefilled at chunk heights 3, 37, 150 and the whole prompt give
-the same last-position logits, the same kept blocks at every (position, layer)
-row (`infr_cpu::indexer_tap`, which now numbers the ops so rows of one graph can
-be told apart by layer), the same bytes in every compressed cache and ring, and
-the same greedy decode after, with its logits and buffers, as one position per
-graph; also with the embedding gathered in the graph (an f16 table) at
-height 37. Every run also checks how it ran, through `infr_cpu::op_tap` (each
-`Op::Attention`'s row count and each `Op::EmbedGather`'s table dtype): every
-layer's attention at each expected graph height, and the f16 table gathered in
-the graph exactly in the gathered case, so a run that fell back to one position
-per graph, on any layout, cannot pass. Bit-exact because the CPU computes a row
-the same way whatever the row count for every op this f32 file runs. One
-position per graph through the batched prefill equals the decode loop fed one
-turn per token. Session tests: an extending turn prefills only its suffix in
-chunks, completing an HCA block from ring rows the turn before persisted; a turn
-sharing nothing resets the rings; a prefill cancelled between chunks is not
-reused, and the state the cancel leaves is asserted for each of the two
-deliberately redundant guards (the session records no prompt while a turn runs;
-`written_end` is raised before each chunk executes). The CPU's execute has no
-abort check, so a cancel always lands between chunks; an execute that failed
-part way would leave the same state.
-
-**Quantized expert banks: chunked prefill is close, not equal.** `Op::MoeFfn` on
-the CPU feeds a Q4_K, Q5_K, Q6_K or Q8_0 expert bank int8-quantized activations
-once the op has two rows or more (`int8_ok = rows >= 2 && !reference`, then
-`expert_acts_kind`), and f32 activations at one row; Q2_K, Q3_K and every other
-bank dtype stay on f32 activations at any row count. So on a file with such
-banks a chunked prefill and one position per graph differ by the int8 rounding
-of the expert activations, which reaches everything downstream: the router of
-the next layer, the indexer's scores (a selection at a near-tie can flip between
-`INFR_UBATCH=1` and the default) and the logits. Every MoE model's CPU batched
-prefill makes the same trade. `Op::Linear` is not part of it: it quantizes the
-activations of a quantized weight at one row too, and its batched kernels equal
-its one-row ones bit for bit on every weight dtype (below).
-`quantized_banks_chunked_prefill_is_close_and_reference_is_exact` gives the
-canonical file Q8_0 expert banks (`infr_testkit`'s new `Fill::Quant`) and pins
-it at 300 tokens: chunked against one position per graph, max |logit diff|
-1.71e-4 at the prompt's last position and 2.37e-4 at the first decoded one (held
-at 1e-3), 87 of 594 indexer selections different (the canonical indexer's four
-heads leave many near-ties), every chunk height bit-identical to every other
-(each row is quantized alone); in reference mode (`kernels.cpu.reference`)
-chunked and one-position prefill are bit-identical again, and its one-position
-run equals the production one.
-
-**The shipped file's dtypes** (`ggml-org/DeepSeek-V4-Flash-0731-GGUF` Q2_K_S,
-read from the tensor-info header of its second shard, which holds every tensor;
-the first holds metadata only): the routed expert banks are all Q2_K (43 each of
-`ffn_gate_exps`, `ffn_up_exps`, `ffn_down_exps`), so they keep f32 activations
-at every row count and the int8 trade above does not reach them; the shared
-experts are Q8_0 (129), the routers BF16 (43; the three hash tables I32, the 40
-`exp_probs_b` F32), attention 215 Q8_0 and 172 F32, the compressors 123 Q8_0
-(the APE tables among them) and 41 F32, the indexers 105 Q8_0 and 21 F32, the
-hyper-connections 86 Q8_0 and 172 F32, the norms F32, `token_embd` Q8_0,
-`output` Q6_K, `output_hc_fn` Q8_0 and the other head tensors F32. Every Q8_0
-tensor is an `Op::Linear` weight except `token_embd` and the APE tables, which
-are gathered a row at a time and so cannot depend on the row count. Whether
-chunked and one-position prefill are bit-identical on that file therefore rests
-on Q8_0 `Op::Linear` (and the BF16 router GEMM inside `Op::MoeFfn`, which stays
-on f32 activations).
-
-**`Op::Linear` at several rows equals it at one, on every dtype (2026-11-17).**
-`infr-cpu`'s `tests/linear_batch_identity.rs` runs every weight dtype (F32, F16,
-BF16 and every GGUF quant infr loads) through one `Op::Linear` of R rows and R
-of one row each, at R from 1 to 129 across the batched kernels' tile edges, at
-widths of one block, of an odd block count off the 256 boundary and (for the
-32-element formats) on it, at 1, 3, 15 and 16 outputs, with zero, one-spike,
-all-negative, subnormal, wide-range and exact int8 rounding-tie rows, in the
-production kernels and in reference mode: every value bit-identical, and every
-one inside a bound derived from the int8 quantizer against an f64 reference.
-`kernels::batch_tier_tests` checks each x86_64 tier pairing (scalar, AVX2,
-AVX-512BW, VNNI) directly, so one machine covers what the others dispatch. Q5_0
-was not identical: it took an f32-activation dot at one row and the int8 kernel
-at several (2.6e-3 of the output's scale on ordinary rows); its one row now runs
-the same int8 kernel, 2.2 to 8.8 times faster on the measured decode shapes and
-slightly further from llama.cpp's logits (`docs/backlog.md` B201). On the
-synthetic file stored in the shipped dtypes (every matmul above Q8_0, the head
-Q6_K, the routers BF16, the banks Q2_K, widened so each row is whole blocks),
-`shipped_dtypes_chunked_prefill_equals_one_position_per_graph` finds chunked
-prefill at heights 3, 37 and the whole prompt bit-identical to one position per
-graph over 200 tokens: logits, kept blocks, caches and rings, and the decode
-after. Breaking a Q8_0 batch kernel's summation order, dropping its last weight
-row, or rounding its activation ties to even turns that test red, as it does the
-op-level one; the first two also turn `infr-cpu`'s older Q8_0 tests red, the tie
-rounding only the new one (its tie rows), and an AVX2-only reorder only
-`batch_tier_tests`.
-
-**Memory per chunk.** A CSA layer's indexer scores every row of the chunk
-against every block its last row sees, and its top-k mask is a bias of the same
-shape: two `rows × (start + rows) / 4` f32 buffers per CSA layer per chunk. At a
-fixed 1024-row chunk that is 64 MiB each at 64k context, 160 MiB at 160k and 1
-GiB at 1M. `dsv4_emit::prefill_chunk_rows` shrinks the chunk until each fits
-`DSV4_PREFILL_SCORE_BYTES` (64 MiB): on any V4 file with a CSA layer (V4-Flash
-included; the bound depends only on the ratio) a chunk starting at 8k keeps 1024
-rows, at 64k 1008, at 160k 408 and at 1M 63
-(`prefill_chunk_rows_bound_the_csa_buffers` pins them, worked by hand). The CPU
-executor now recycles both buffers from one CSA layer to the next within a chunk
-(the indexer builds its scores in a buffer the executor's `Recycler` hands it,
-and `Op::TopkMask` takes its output from the same pool) instead of mapping fresh
-ones per layer. The attention's converted kept rows are at most
-`min(blocks, rows × top_k)` rows of the head width in f32, twice the f16
-compressed cache it reads at most (32 MiB at 64k on V4-Flash's 512-wide head, 80
-MiB at 160k), not bounded further.
-
-**The sliding-window ring caps every model's chunk.** A window layer's ring
-holds `window + chunk` rows for the chunk height the session was made with
-(`kv_rows_at`), but the prefill loop read `ubatch_rows` at call time, which
-answers for the placement scope current then; a session made under a pinned
-short chunk and extended outside that scope prefilled in taller chunks than its
-ring holds, overwriting rows its own earlier rows still attend — on every model
-with a window layer, before V4 too. The prefill chunk is now capped at the
-session's own height when it has a window ring;
-`prefill_chunk_never_outgrows_the_window_ring` (V4's window layers, a session
-made at an 8-row pin and extended at the default height) is red without the cap.
-The llama.cpp comparisons run on batched prefill and give the same numbers as
-the one-position runs, to the last digit printed.
-
-What breaking it on purpose showed (each alone, then reverted): a row seeing the
-blocks of the chunk's last row, or only those of its first, turned the chunked
-comparison, the extending-turn test, `split_prefill_equals_one_prefill`, the
-selection test and the `csa`, `hca` and `mixed` oracle cases red; ring rows
-persisted from the first row landing on them instead of the last turned the
-plan's literal tests, both compressor definition tests, the split session test,
-the chunked comparisons and the `mixed` oracle red; persisting before
-compressing turned the compressor definition tests, the split session test and
-the chunked comparisons red, but no oracle case (a prompt in one chunk never
-reads a ring row it persisted); every row scoring the graph's widest visible
-count turned the indexer definition test, the chunked comparisons, the split
-session test, the selection test and the `csa` oracle red; hash routing by row
-0's token and the hyper-connection pre-mix by row 0's weights turned every
-chunked comparison and every oracle case red; binding the host-embedded rows as
-the token ids failed every hash-routed run.
-
-**Measured** (32 threads, Ryzen 9 9950X3D, CPU load about 1% before,
-`crates/infr-llama/tests/dsv4_cpu_bench.rs`, two interleaved rounds, the same
-binary with `INFR_UBATCH=1` and without): the synthetic canonical file
-(`dsv4_cpu_fixture_bench`) prefills 64 / 256 / 512 tokens in 198.9 / 809.4 /
-1589.1 ms and 192.5 / 824.4 / 1620.2 ms one position per graph, and in 19.0 /
-22.7 / 27.9 ms and 17.6 / 21.8 / 27.5 ms batched (322 → 18 337 tokens/s at 512),
-with the same logits digests. That gain is almost all per-graph fixed cost (a
-build, a compile and an execute per position on a file whose weights are a few
-megabytes); it predicts nothing about the real file (those prompts fit in one
-chunk at the default height, so 512 or 1024 makes no difference to them). What
-does is one V4-Flash routed-expert layer (`dsv4_cpu_moe_prefill_bench`, run with
-`INFR_DSV4_MOE_BENCH=1`: `n_embd` 4096, 256 experts, 6 used, 2048 wide, Q2_K
-banks held in RAM; two rounds): one row costs 5.73 / 5.70 ms, a chunk of 64 rows
-2.81 / 2.82 ms per row, of 256 1.21 / 1.21, of 512 0.81 / 0.81 and of 1024, the
-default height, 0.63 / 0.62, so 9.1 / 9.2 times less per position at the default
-chunk. The one-row baseline repeats the same row, so its experts stay warm in
-L3, which a real prompt's distinct tokens do not: the ratio is conservative. On
-the real file the banks do not fit in RAM and stream from disk one routed expert
-at a time, where a chunk reads each routed expert once for all the rows that
-route to it instead of once per token; that saving was not measured on a long
-prompt (a 5-token one prefills in 16.2 s with a 12 GB arena, § B-DSV4-REAL).
-
-## Layer-major prefill on the CPU (2026-11-17)
-
-**Why.** On V4-Flash a chunk of more than about 43 rows routes to most of every
-layer's 256 experts, so a chunk-major prompt reads nearly all 90.9 GB of expert
-banks once PER CHUNK through a 12 GB arena that keeps about 5 GB of them. The
-fix is the order every streamed model already had on the GPU (plan 08): run
-every chunk of the prompt through layer L before any chunk reaches L+1, so each
-layer's experts are read once for the whole prompt.
-
-**What it is.** The runner's existing layer-major walk (`spans` × `chunks` in
-`generate_dense_backend`, one single-layer span graph per (layer, chunk)), now
-also taken by V4 on the CPU:
-
-- **The wide residual crosses spans.** A partial-span V4 build declares the
-  widened `[rows, hc_mult * n_embd]` stream (`hcr[0]`, where it stands at every
-  layer boundary) as a caller-owned Input, `DecodeHandles::hc_resid`; each chunk
-  owns one (`PfChunk::wide`). The span that starts the stack widens `hidden`
-  into it, every span advances it in place (the CPU writes a mutated f32 Input
-  back), and no partial span runs the hyper-connection head. A whole-model build
-  is unchanged: the stream stays graph scratch.
-- **The compressed state needs nothing new.** Every piece of it — the raw window
-  ring, both compressed caches, the rings, the indexer cache — belongs to one
-  layer, and within a layer the chunks still run in ascending order, so each
-  layer's state receives the same writes in the same order as chunk-major, and
-  every op the same rows. A row's block visibility (`comp_visible`), the
-  indexer's per-row top-k and the ring persists are per graph and unchanged.
-- **When.** `seam::layer_major_prefill`'s automatic rule (on when the weights
-  stream) now counts the CPU's host arena for V4 (`seam::host_layer_major`):
-  when the run's own weights stream through an arena that cannot hold them and
-  has slots (`Backend::host_streams`, asked about the model's bound buffers, not
-  the backend), for a sole request (not one sharing the backend with others, as
-  `infr serve --parallel` makes; nothing concurrent was measured), and when the
-  prompt's FIRST chunk is at least `seam::HOST_LAYER_MAJOR_MIN_ROWS` rows (the
-  measurements below are why). That first chunk's height comes from
-  `dsv4_emit::prefill_chunk_rows` at the prefill's start position, so a prompt
-  prefilled from position 0 at the default height qualifies at any length, and
-  an extending turn starting deep in the context may not
-  (`layer_major_gate_follows_the_first_chunk` pins the boundary).
-  `layer_major_this_prompt` still runs it only for more than one chunk. Other
-  families keep chunk-major on the host arena (none was checked bit for bit
-  there); `paging.layer_major` forces either order on any family, as before
-  (`INFR_LAYER_MAJOR=0` / `1`).
-- **Bounded memory.** Layer-major holds every chunk's residual between layers:
-  `seam::layer_major_row_bytes` per row, the four streams and the embedded input
-  row in f32 plus id and position (81 928 bytes at V4-Flash's geometry). A
-  prompt longer than `LAYER_MAJOR_CARRY_BYTES` (1 GiB) of that, 13 105 rows on
-  V4-Flash, runs as consecutive SEGMENTS of whole chunks
-  (`seam::layer_major_segments`), each layer-major, so the experts are read once
-  per segment. `paging.layer_major_rows` (config only) sets the cap; other
-  families carry the whole prompt as before. An automatic V4 arena too small for
-  the weights gives the carry up (`seam::layer_major_carry_bytes`); a model that
-  fits, or an explicit `paging.dram`, reserves nothing for it.
-- **Residency hints.** A span graph carries `Graph::weight_reuse`: `Again` while
-  more chunks of its layer follow, `Done` on the layer's last. On the CPU arena
-  `Again`/`Done` insert what a graph pins at the hot end
-  (`paged::expert_insert`, `paged::whole_insert`) — a cold-end insert, right for
-  an ordinary chunk's sweep, would make a chunk's misses evict the experts the
-  chunk before brought in — and after a `Done` graph every paged weight it read
-  is demoted to the cold end (`HostPager::demote`, `Pager::demote`), so the next
-  layer's misses take a finished layer before anything older — except, per bank,
-  the experts the layer's last row routed to and then its most-routed ones, up
-  to a share the pool has room for (`PagedWeights::done_keep_share`: its slots
-  beyond one op's pins over its banks, at most `paged::DONE_KEEP_EXPERTS`; 8 on
-  V4-Flash at 12 GB), which stay at the hot end for the decode that follows (its
-  first token continues from that row). On the CPU two live generations never
-  share a store (`SeamModel::with_cpu` opens a resident per concurrent
-  generation), so the demotions cannot reach another session's working set
-  today; a pinned block is never evicted whatever its place.
-
-**Verified** (`seam/dsv4_emit/tests/prefill.rs`, bit for bit): on the five
-layouts, at every prompt length of the chunked tests, layer-major in one segment
-at chunk heights 3, 37 and the whole prompt (one chunk, still run as one span
-per layer), in segments of two chunks (3 rows in 7, 37 in 80) and in segments
-shorter than a chunk (150 in 40), with the embedding on the host and gathered in
-the graph, equals one position per graph — logits, every row's kept blocks,
-every compressed cache and ring, and the decode after — and every run's op tap
-shows the layer-major order it names. An extending turn prefills its suffix
-layer-major from the turn before's state; a non-extending turn resets the rings
-(red without the reset); a cancel landing between layers 1 and 2 leaves layer
-1's state advanced and layers 2 and 3's not (asserted), records no prompt,
-raises `written_end` past the suffix and is not reused. With Q8_0 expert banks
-layer-major equals chunk-major at the same height bit for bit (int8 activations
-included), and in reference mode equals one position per graph. The llama.cpp
-oracle cases now also prefill layer-major in chunks of 64, asserted bit-equal to
-the chunk-major logits they score. Breaks that turned these red: widening the
-stream in every span (every layer-major test and the paging test), sweep
-(`Sweep`) hints in the layer-major walk (the paging test: 619 reads against a
-bound of 504), the V4 host gate off (the paging test), both cancel guards off
-(the cancel test).
-
-**Reads, synthetic** (counters, asserted): `infr_cpu`'s
-`layer_major_chunks_read_each_routed_expert_once` (six layers, top-4 of 32,
-eight 8-row chunks, a pool of one layer's experts) reads 546 blocks layer-major,
-exactly the blocks routed to, against 889 with sweep hints and 2177 chunk-major;
-`a_finished_layer_is_evicted_before_older_residents` reads 354 instead of 546 on
-a second prefill with the demotions. Through the runner
-(`dsv4_emit/tests/paging.rs`: the canonical layout with 32 experts of 32 KiB a
-bank, 480 expert blocks, a 600-token prompt in three chunks of 256): 456 reads
-with an arena holding every block, 502 layer-major with 120 slots (the prompt's
-reads plus at most the decode step's 60 misses), 1293 chunk-major with the same
-120 slots, and in chunks of 37 the automatic rule keeps chunk-major (5622
-reads); the logits are bit-identical.
-`the_last_rows_experts_survive_a_layer_major_prefill` (`infr_cpu`) replays the
-prompt's last row alone after a layer-major prefill and reads nothing (red with
-nothing kept).
-
-**Reads and time, real file** (V4-Flash Q2_K_S, `--dev cpu`,
-`INFR_DRAM_CACHE=12g` — 1904 expert slots of 2.75 MB, 5.24 GB, of 33 024 expert
-blocks — `INFR_PAGER_STATS`, `INFR_PAGER_TRACE`; 2026-11-17, the box shared with
-another session's GPU tests). Per-block read counts come from the pager trace,
-whose expert pool records every pin; a layer-major prefill ends at the pool's
-last demotion, so its reads are separable from the decode's. Before the first
-run the expected volume was at most about 87 GB (130 rows of 6-of-256 routing,
-if routing were uniform: about 244 experts a layer), about 83 s at the 1.05 GB/s
-this drive gave in 2026-11-16's bench.
-
-| run | prompt, chunks         | order       | expert reads in the prefill                 | prefill  |
-| --- | ---------------------- | ----------- | ------------------------------------------- | -------- |
-| 1   | 131 tok, 80 + 50       | layer-major | 16 881 (46.5 GB), 1 each                    | 104.3 s  |
-| 2   | 69 tok, 32 + 32 + 4    | layer-major | 13 122 (36.1 GB), 1 each                    | 98.96 s  |
-| 3   | 69 tok, 32 + 32 + 4    | chunk-major | 20 342 (56.0 GB) with the last token's pass | 91.59 s  |
-| 4   | 69 tok, as 3, after it | layer-major | 13 122 (36.1 GB), 1 each                    | 114.89 s |
-
-Run 1's prefill time is the sum of its span executes: the watchdog stopped it in
-the decode (available memory reached the 12 GB floor), so its counters were not
-printed; the trace up to then holds the whole prefill. Routing is far from
-uniform: 131 tokens touch about 131 of 256 experts a layer. Before run 3, the
-per-(layer, chunk) expert sets in run 2's trace, replayed chunk-major through a
-model of the pool, predicted 19 983 prefill reads (24 741 for run 1's prompt:
-68.1 GB, unrun); run 3 read 20 342 including the last prompt position's pass
-(774 pins), so the model holds: 1.55 times run 2's reads.
-
-**But it was not faster on these short prompts.** Chunk-major took 91.6 s
-against 99.0 and 114.9 s layer-major. Per read (2.75 MB, four lanes),
-chunk-major spent 13.7 ms of read time and layer-major 22.2 ms (run 4: 307.5 s
-for 13 851 reads; run 3: 278.5 s for 20 342). The likely reason, not
-established: reads are buffered, and chunk-major's second and third chunks
-re-read blocks it read seconds before, which the OS file cache (about 27 GB of
-standby between runs) still held, while every layer-major read is a block's
-first. Its non-wait time was also higher, 16.0 s against 8.8 s (129 span graphs
-against 3), not profiled. At the default chunk height (1024) the order only runs
-for a prompt of more than one chunk, which runs 5 to 7 below measured. The first
-decode-loop pass after runs 2 to 4's layer-major prefill missed 729 of its 774
-expert pins (run 4), before the last-row experts were kept (below). Decode after
-run 2's prefill: 6 tokens in 11.08 s.
-
-**The decisive case: a prompt of two default-height chunks** (same setup, with
-the last-row keep; a fixed 66-token English passage repeated 21 times and a
-question, 1443 tokens, so chunks of 1024 and 418; `--max-new 4 --ctx 2048`;
-`INFR_LAYER_MAJOR=0` for chunk-major). Predicted before each run: layer-major 20
-000 to 32 000 expert reads (55 to 88 GB) and 190 to 280 s, from runs 1 and 2's
-routed share and per-read wall time; chunk-major, from run 5's trace replayed
-chunk-major, 39 314 prefill reads (108.2 GB) and about 280 to 310 s.
-
-| run | order                | expert reads in the prefill | prefill             | min available |
-| --- | -------------------- | --------------------------- | ------------------- | ------------- |
-| 5   | layer-major          | 23 292 (64.1 GB), 1 each    | 206.83 s            | 20 295 MB     |
-| 6   | chunk-major          | 24 524 when stopped         | over 235 s, stopped | 11 501 MB     |
-| 7   | layer-major, after 6 | 23 292 (64.1 GB), 1 each    | 195.16 s            | 20 153 MB     |
-
-Run 6's watchdog stopped it at 11.5 GB available, 235 s in, with its first chunk
-done (209.5 s, more than either layer-major run's whole prefill) and 11 of the
-second chunk's 43 layers; at the rate of those 11 the rest would have taken
-about 75 s more, about 310 s in all, as predicted. So layer-major is at least
-12% faster on a measured lower bound, about 1.5 times by the estimate: the order
-stays on for chunks this tall. Read time against waiting: run 5 waited 113.2 s
-of 214.9 (prefill and decode), run 7 100.5 s of 207.6; the rest, about 100 s, is
-compute, mostly the 1443 rows' expert GEMMs (`INFR_PROF_OPS`: `Op::MoeFfn` 81%
-of a 1024-row span's time, its wave of pins included). The first decode-loop
-pass hit 470 of its 774 expert pins in both (304 misses, against 729 before the
-keep). Decode: 4 tokens in 8.09 s (run 5) and 12.45 s (run 7).
-
-**What the slowness of the short prompts was.** Not the span graphs: the
-synthetic file prefills 512 tokens in 229.3 ms chunk-major and 230.8 ms
-layer-major in 32-row chunks (16 graphs against 80, `dsv4_cpu_fixture_bench`,
-release), so a span's build, compile and execute setup cost about nothing, and
-nothing was changed there; the 16.0 s against 8.8 s of non-wait time in runs 4
-and 3 stays unexplained (the box was shared). The file-cache explanation was
-tested only indirectly: the pager now counts re-reads (`HostPagerStats::rereads`
-and `reread_ns`, printed by `INFR_PAGER_STATS`), but the only re-reads in runs 5
-and 7 are the decode's (1205, at 10.8 and 18.2 ms each against 15.8 and 13.5 ms
-for first reads: no signal), and run 6 was stopped before printing. At the
-default height chunk-major's second chunk took about 2.3 s a layer for about 300
-reads (run 6's trace holds its first 7 layers: 2069 reads of 3339 pins), about 5
-ms of wall time per read once a layer's compute (0.8 s at 418 rows) is taken
-off, against layer-major's 4.6 ms of waiting per read: a sweep of most of the
-experts does not fit the file cache, so its re-reads cost disk reads, which the
-32-row chunks' sweeps (about 20 GB each) did not need to be. Inferred from those
-timings, not measured per read.
 
 ## What the reference moved past earlier records (2026-11-16)
 
@@ -1086,8 +663,8 @@ reproduced all twelve exactly; the test was then deleted. No permanent lock was
 added, because `docs/testing/synthetic-models.md` rule 2 allows a synthetic
 golden only when it is blessed against an external oracle, and these values
 would be self-blessed. The oracle-blessed V4 lock came with S5a: llama.cpp's
-logits over the synthetic file, scored in CI ("The synthetic llama.cpp oracle"
-below).
+logits over the synthetic file, scored in CI (`deepseek-v4-oracle.md`, "The
+synthetic llama.cpp oracle").
 
 S4's "unchanged" check was the same kind of one-off: a temporary test wrote the
 output bits of twelve `Op::Attention` shapes (causal, sliding window and ring,
@@ -1206,406 +783,6 @@ compares the rings themselves with a fresh session's.
 **Not done here:** the one-layer `hc_mult = 1` file (§ B-DSV4-HC1-FIXTURE in
 `docs/backlog.md`); the from-definition row is checked on the compressor's ops
 alone instead.
-
-## Slice S7: what the oracle found, and what breaking it showed (2026-11-16)
-
-**Built.** `seam/dsv4_emit/` (split from `dsv4_emit.rs`: `mod.rs` the rope, the
-tiers and the one compressor emit both tiers share; `csa.rs` the CSA layer and
-its indexer; `tests/` the stand-alone and session tests). `Dsv4Tier::compress`
-is the HCA emit generalised: state rows `coff · width` wide, the overlapping
-window gathered by two `Op::GatherRows` (previous reads into slots `[0, 4)` from
-columns `[0, width)`, current reads into `[4, 8)` from `[width, 2·width)`, real
-blocks only, so the plan's dummy entries are cut from each half), `CompressPool`
-at window 8, the norm, the rope of the row's last `rope_dim` dims at any row
-width (`Dsv4Rope::with_head_dim`), one `WriteKv`, the persist. A CSA layer runs
-it for its own cache and for the LID cache off one plan, then the indexer ("What
-a compressed layer computes" above) and `TopkMask` into the segment's bias.
-`Dsv4Tiers` declares both tiers per graph; the runner calls `Dsv4Tiers::emit` at
-the HCA call site and lost its CSA refusal. The one new check there: an indexer
-key narrower than `rope_dim` is refused by name (`Config::from_gguf` already
-refuses zero indexer dimensions). `kv_turbo_align_ok` holds TurboQuant to every
-compressed row.
-
-**Oracle, first run: `mixed` matched, `csa` missed by 3.4e-3 at 131 tokens**
-(2.97e-5 / 1.39e-5 / 4.42e-4 / 3.39e-3 at 7 / 30 / 70 / 131). **Bisect:** the
-per-position selections (llama-debug's printed `lid_top_k` at `-ub 1` against a
-temporary dump of infr's indexer) differed at 9 of 432 rows where the top-k
-drops blocks; the earliest ones all had the kept and dropped scores exactly 0
-(every head's dot negative, so the ReLU zeroes the score). That tie is broken by
-`std::partial_sort`'s order in llama.cpp and toward the lower index in infr.
-Forcing infr to llama.cpp's choice at those tie rows only made all 432
-selections agree and the logits match (1.97e-5 at 70, 2.83e-5 at 131). The
-robustness check cannot see such a tie: noise on the weights leaves a negative
-dot negative. **Fixed in the oracle, not in infr:** `csa` now has 16 indexer
-heads (`BITING_INDEXER_HEADS`; four heads zero a block's score one time in
-sixteen, sixteen heads one time in 65536; the real file has 64), which changed
-its GGUF, so its data was regenerated. With prompt salt 0 the new file sat on a
-near-tie at 131 tokens; salts 1 to 4 too (at 70 or 131), salt 5 moved by 6.4e-5
-under the noise, salt 6 by exactly 0 at every biting point. `ratio0`, `hca` and
-`mixed` data did not change; `mixed` and `csa` gained `# infr CPU` lines, and
-the regenerator in compare mode reproduced every file.
-
-| case    | 7 tokens  | 30        | 70        | 131       | 300       | 520       |
-| ------- | --------- | --------- | --------- | --------- | --------- | --------- |
-| `csa`   | 7.9513e-5 | 5.1737e-5 | 6.9797e-5 | 4.2856e-5 | —         | —         |
-| `mixed` | 2.6226e-6 | 3.0220e-5 | 6.2346e-5 | 8.4937e-5 | 4.1604e-5 | 9.3460e-5 |
-
-Max |logit diff| against llama.cpp; probability cosine at least 0.9999999997
-(`csa`) and 0.9999999993 (`mixed`); top-1 agrees at every length. Both are held
-at 2e-3 in CI.
-
-**Selection agreement and the Hadamard rotation.** On the new `csa` run (131
-tokens, one token per step, 4 layers), the top-k drops blocks at 432 rows. infr
-and llama.cpp keep the same blocks at 430; the other 2 (layer 3, positions 111
-and 122) are near-ties in infr's scores (kept-versus-dropped margins 1.17e-4 and
-1.84e-4, relative 3.7e-4 and 4.1e-4, the scale of f16 rounding), and no exact
-zero is near any boundary. A temporary Hadamard rotation of the LID rows and the
-indexer queries in infr (the reference's `ggml_gen_hadamard`, 128 × 128) made
-all 432 agree, with those two margins 1.9e-5 and 3.6e-5 the other way: so
-skipping the rotation does change selections on this fixture, at f16-scale
-near-ties. Neither reaches the stored logits (a last-layer selection at an
-earlier position feeds nothing the last position reads), which is why the noise
-check at 131 tokens moved nothing. The emit keeps the plan's unrotated keys;
-porting the rotation is a decision recorded in the backlog (B-DSV4-ORACLE).
-infr's next smallest margin is 1.2e-3.
-
-**From-definition checks** (`seam/dsv4_emit/tests/`, none of them llama.cpp):
-
-- `csa_compressor_rows_match_their_definition_in_any_graphs`: one CSA layer's
-  two compressors (`head_dim` 16, LID 24, rope 8), 120 positions token by token
-  and in graphs of 10, 23 and 87 tokens; every committed row of both caches
-  against an f64 host computation (rows 0 and 1 included), row 0 untouched after
-  position 2 and written after position 3, and equal rings across the runs.
-- `csa_indexer_selects_by_its_definition_in_any_graphs`: the same run at `top_k`
-  3; every row's top-k bias against the definition's selection over the stored
-  LID rows, rows of one graph seeing different block counts; 111 of 117 rows
-  (token by token) and 114 of 120 (in graphs) are held to it, the rest skipped
-  as near-ties (relative margin under 1e-4), 105 dropping blocks.
-- `hca_compressor_rows_match_their_definition_in_any_graphs`: S6's, now through
-  the shared harness.
-- Session tests over a two-layer file (`[4, 0]` or `[128, 0]`): perturbing
-  `attn_compressor_kv` is bit-inert below the first block and moves the logits
-  from the token that completes it (both tiers; a uniform scale moved nothing at
-  4 tokens, because the pooled row is RMS-normed, so the test perturbs each
-  value); redrawing every indexer tensor is bit-inert up to 23 tokens and moves
-  the logits from 24 on (`top_k` 5); `top_k` 512 equals all-zero indexer tensors
-  bit for bit to 60 tokens; a turn split mid-block (CSA at 10 tokens, HCA
-  at 150) equals one prefill; a 6-token prompt after a 40-token one resets the
-  rings to a fresh session's bytes; a non-extending turn re-prefills.
-
-**Breaks** (each applied alone, then reverted). "oracle" is the `csa` and
-`mixed` comparisons (`hca` where shared code moved it); "rows" the compressor
-definition tests; "selects" the indexer definition test; session tests by
-subject.
-
-| break                                                   | caught by                                                                                        |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| previous/current reads swapped (gather `idx_off`)       | rows; oracle (`csa` 3.2 at 7 tokens, `mixed` 0.32)                                               |
-| channel halves swapped (gather `src_col`)               | rows; oracle (`csa` 3.2, `mixed` 0.32)                                                           |
-| window slot order swapped (gather `dst_row_off`)        | nothing: `CompressPool` is a per-channel softmax over the slots, invariant under their order     |
-| sentinel score 0 instead of `-inf`                      | rows; oracle (`csa` 2.09 at 7, `mixed` 5.5e-2)                                                   |
-| sentinel value 1 instead of 0                           | nothing: a `-inf` score weighs the slot exactly 0, whatever its value                            |
-| APE added after persisting                              | rows (both tiers); oracle (`csa` 0.73 at 7, `hca` from 131)                                      |
-| persist before compress                                 | rows (both tiers) only: one token per graph never reads the ring row it persists over            |
-| commit after attention                                  | compressor-inert, reset and rewind sessions; oracle (`csa` 0.41 at 7, `hca` from 131)            |
-| block roped at its last position                        | rows (both tiers); oracle (`csa` 3.0 at 7)                                                       |
-| plain rope on the indexer query                         | selects; oracle (`csa` from 30 tokens: 0.25, 3.8, 1.9)                                           |
-| indexer weight scale 1 instead of `1/sqrt(width·heads)` | nothing: a positive uniform factor keeps the order (`Op::LightningIndexer`'s doc)                |
-| `block_ratio` 1 in the indexer                          | selects only: in a one-token graph `len` is that row's visible count, so nothing else can see it |
-| top-k mask not applied (`bias: None`)                   | selects; indexer-inert session; oracle (`csa` from 30: 1.57, 1.96, 3.16)                         |
-| `top_k` not clamped to the visible count                | every CSA test (the indexer asserts `top_k <= kv_len`)                                           |
-| segment reads the LID cache                             | both inert sessions, zeroed-indexer, reset, rewind; oracle                                       |
-
-The three breaks nothing catches are each equivalent to the correct code by
-construction, so no test could catch them. `block_ratio` 1 and persisting before
-compressing are visible only in graphs of several tokens, which the runner never
-builds for V4 today; the stand-alone tests are what holds them.
-
-**Not done here:** the real file's oracle comparison (plan 09 S8; the file has
-since run on the CPU, but no oracle has checked a number it computes:
-B-DSV4-REAL); the one-layer `hc_mult = 1` file (B-DSV4-HC1-FIXTURE). Batched V4
-prefill came later ("Batched prefill" above).
-
-**Follow-up in the same slice (review).** Selection agreement is now a CI test,
-`synthetic_dsv4_indexer_keeps_what_llama_cpp_keeps`: the regenerator stores
-llama.cpp's kept blocks at every row of the one-token-per-step run
-(`..._top_k.txt`, read off the `lid_top_k` values llama-debug prints), and the
-test reads infr's through `infr_cpu::indexer_tap`. The regenerator fails on any
-row whose last kept and first dropped score, in infr's scores, tie or sit within
-1e-3 relative, unless the row is listed in `NEAR_TIES` with its measured margin
-(llama-debug prints only six values of a score row, so llama.cpp's own gaps
-cannot be read). Listed: `csa` positions 111 and 122, layer 3, at 3.70e-4 and
-4.10e-4. The compressed caches default to f16 on the CPU, and
-`compressed_caches_default_to_f16_on_the_cpu` holds it. The reviewer's two CPU
-performance findings were fixed next ("The CSA tier's CPU cost" above).
-
-Breaks for the follow-up (each alone, reverted): one row's selection forced to
-the sixth-best block (position 100, layer 3, the last layer, which no stored
-logit reads) turned only the selection test red, every logit comparison still
-green; the guard, run on the first `csa` file (4 heads, salt 0), named its nine
-exact ties and the 2.45e-4 near-tie; ties broken toward the higher index turned
-only `seam_op_parity`'s `lightning_indexer_parity` and
-`lightning_indexer_block_ratio_parity` red (the oracle data hold no tie, by the
-guard's design); auto-q8 honoured on the CPU turned
-`compressed_caches_default_to_f16_on_the_cpu` red.
-
-### Before the first block (notes for S6 and S7)
-
-`build_attention_impl` still has a raw-only branch (`build_raw_attention`) for a
-compressed layer, taken when the tier's compressed mask (`kq_mask`) is null.
-`dsv4_build_comp_inputs` creates that mask only when the plan's `n_kv > 0`, and
-`dsv4_build_comp_plan` ends with `n_kv = max(PAD(n_kv, 256), 256)`, so at this
-pin the branch is unreachable for any ubatch with tokens: the compressed half
-always runs, all `-inf` until a block completes ("What the reference moved",
-boundary condition 2 above). The two statements agree; the fallback is dead
-code, not the reference's behaviour. Numerically an all-masked compressed half
-adds nothing, so infr's emit is free to skip it:
-
-- **HCA:** when `n_visible_max` is 0, pass `comp: None` (a `len` 0 segment
-  computes the same bits on CPU, `attention_comp_segment_*`, but there is
-  nothing to bind it to).
-- **CSA:** when `n_visible_max` is 0, skip `Op::LightningIndexer` and
-  `Op::TopkMask` as well as the segment: both ops refuse `kv_len` or `top_k` 0
-  on every backend (`lightning_indexer_and_topk_mask_refuse_zero_keys`), since a
-  zero-length score or mask tensor has nothing to select. Otherwise
-  `kv_len = len = n_visible_max` and `top_k = min(len, index_topk)`, which is at
-  least 1.
-- Rows inside a ubatch with no visible block while others have some are the
-  segment's ordinary case (tested); their max is finite through the raw keys.
-
-Prefill one-batch against token-by-token equality is the best single test of the
-plan, state and sentinel logic; it arrived with batched V4 prefill ("Batched
-prefill" above), and holds bit for bit.
-
-## Batched prefill: oracle numbers and what breaking it showed (2026-11-16)
-
-**Oracle numbers, batched.** The oracle tests run batched and print the same max
-|logit diff| as the one-position runs, to the last digit printed: `ratio0`
-3.4570694e-6 / 5.376339e-5 / 2.771616e-5 / 8.420646e-5 / 4.518032e-5 /
-1.5926361e-4, `hca` 1.847744e-6 / 5.2452087e-6 / 1.9788742e-5 / 3.838539e-5 /
-2.0742416e-5 / 4.49121e-5, `mixed` 2.6226044e-6 / 3.0219555e-5 / 6.234646e-5 /
-8.493662e-5 / 4.1604042e-5 / 9.346008e-5 (7 to 520 tokens), `csa` 7.9512596e-5 /
-5.173683e-5 / 6.979704e-5 / 4.285574e-5 (7 to 131). The selection test holds
-too, its tap rows now told apart by an op ordinal (`IndexerRow::op`) since a
-graph holds many positions. Before the change, a one-off digest of each layout's
-logits, selections, buffers and decode under the old per-token prefill matched
-the new `ubatch = 1` run exactly.
-
-**Breaks** (each alone, reverted). "chunked" is the chunk-height comparison and
-the extending-turn test; "split" `split_prefill_equals_one_prefill`; "rows" and
-"selects" the compressor and indexer definition tests; "oracle" the cases named;
-"selection" `synthetic_dsv4_indexer_keeps_what_llama_cpp_keeps`.
-
-| break                                                      | caught by                                                      |
-| ---------------------------------------------------------- | -------------------------------------------------------------- |
-| a row sees the blocks of the graph's last row              | chunked, split, selection; oracle `csa`, `hca`, `mixed`        |
-| a row sees only the blocks of the graph's first row        | chunked, split, selection; oracle `csa`, `hca`, `mixed`        |
-| a ring row keeps the first row landing on it, not the last | the plan's literal tests, rows, chunked, split; oracle `mixed` |
-| persist before compress                                    | rows, chunked, split; no oracle case                           |
-| every indexer row eligible up to the graph's widest count  | selects, chunked, split, selection; oracle `csa`               |
-| hash routing by row 0's token id                           | chunked, split, selection; every oracle case                   |
-| hyper-connection pre-mix by row 0's weights                | chunked, split, selection; every oracle case                   |
-| host-embedded rows bound as the token ids                  | every hash-routed run (an id past the table)                   |
-
-Persist-before-compress is still invisible to the oracle: a prompt in one chunk
-never reads a ring row it persisted, so only graphs that start mid-prompt show
-it, which the chunked tests have.
-
-The breaks above were joined by (each alone, reverted): no ring cap (the ring
-test), each cancel guard alone (its own assertion in the cancel test), the V4
-gate off (every layout's chunked test, by its graph heights), no in-graph gather
-(the gathered-embedding case), no memory bound (the bound test), no int8
-activations (the quantized-bank test, which requires a difference).
-`infr_cpu::op_tap` shows every chunked run's graph heights and its in-graph
-embedding gather, so a run on any layout that fell back to one position per
-graph fails.
-
-**Left on one position per graph:** every GPU backend (a ratio-0 V4 file on
-Vulkan; the compressed tiers are refused there), decode, and a suffix of at most
-two positions (as on every model).
-
-## The synthetic llama.cpp oracle (2026-11-16)
-
-llama.cpp at the pin runs V4 on the CPU; `llama-debug` is built under `build/`
-and `build-vulkan/`. The harness for a real file is `read_llama_debug_dump` and
-`prefill_matches_llama_debug_dump` in `cpu_backend.rs` (`INFR_LLAMA_DUMP`,
-`INFR_LLAMA_DUMP_MODEL`, `INFR_LLAMA_DUMP_GEN`); add a `_dsv4` wrapper as LFM3
-has. For bisecting, `llama-debug --verbose` prints sums of `hca_state_compress`,
-`csa_state_compress`, `lid_top_k` and `attn_csa_lid`. The shipped file does not
-load in llama.cpp on the 64 GB machine (plan 09 S8 has the attempts), so the
-synthetic file is the oracle.
-
-**llama.cpp on the synthetic V4 file (slice S5a).**
-`crates/infr-llama/tests/synthetic_deepseek4_llama_cpp.rs` builds four cases
-from `dsv4_fixture`'s `dsv4_model` and checks in what llama.cpp computes for
-them. All four are at `hc_mult = 4`, with an indexer key width of 128, hash
-routing on the first layers, and YaRN keys (below):
-
-| case     | `compress_ratios`               | indexer `top_k` | prompt lengths           |
-| -------- | ------------------------------- | --------------- | ------------------------ |
-| `ratio0` | `[0,0,0,0,0]` + null tail       | 512             | 7, 30, 70, 131, 300, 520 |
-| `mixed`  | `[0,4,128,4,0]`                 | 512             | 7, 30, 70, 131, 300, 520 |
-| `csa`    | `[4,4,4,4]`                     | 5               | 7, 30, 70, 131           |
-| `hca`    | `[128,128,128,128]` + null tail | 512             | 7, 30, 70, 131, 300, 520 |
-
-`tests/fixtures/synthetic_dsv4_<case>_llama_cpp.txt` holds the last-position
-logits at each length (each prompt a prefix of one id sequence per case; 4.9 to
-8.9 KB a file). For the three compressed cases, `..._llama_cpp_sums.txt` (52 to
-66 KB) holds per-tensor sums at positions 3, 4, 22, 23, 127, 128 and the last of
-a run fed one token per ubatch, 300 tokens long (131 for `csa`). Each header
-names the llama.cpp build, the commands, the GGUF's byte length and FNV-1a
-digest, and generated measurements: the logit range per length, the indexer
-robustness per length, and for `ratio0` infr's own scores against the data.
-`synthetic_dsv4_llama_cpp_fixtures_match_their_gguf` fails, naming the command
-below, when the builder writes other bytes.
-
-The regenerator compares by default and writes only into a directory
-`INFR_LLAMA_FIXTURE_OUT` names, so the GPU gate (`--run-ignored all`) never
-rewrites the tree, with or without `INFR_LLAMA_DEBUG`; the LFM3 regenerator now
-works the same way (`infr_testkit::llama_cpp::write_or_compare_fixture`).
-Without `INFR_LLAMA_DEBUG` both return at once rather than fail: the gate runs
-every ignored test on machines with no llama.cpp build, and the checks that must
-run everywhere are the non-ignored ones. Run twice, the regenerator reproduced
-every file:
-
-```text
-INFR_LLAMA_DEBUG=ref/llama.cpp/build/bin/Release/llama-debug.exe \
-INFR_LLAMA_FIXTURE_OUT=crates/infr-llama/tests/fixtures \
-  cargo test -p infr-llama --test synthetic_deepseek4_llama_cpp -- --ignored \
-  synthetic_dsv4_regenerate_llama_cpp_fixtures
-```
-
-`synthetic_dsv4_write_oracle_ggufs` (`INFR_DSV4_GGUF_DIR`) writes both sides'
-files for bisecting by hand with `llama-eval-callback` or `llama-debug`.
-
-What llama.cpp at `5676dfbe0` demanded of the fixture, each a way the old
-fixture differed from the real file:
-
-1. `attention.value_length` (the real file has 512, its `key_length`):
-   `build_attention_impl` asserts the two are equal, and the default is
-   `n_embd / n_head`. infr reads no V width; added to the fixture.
-2. `hyper_connection.count = 4` (the real value): `build_hc_mixes` asserts
-   `hc == 4`. The canonical fixture keeps 2 for infr's own tests.
-3. An indexer key width of at least 64 (the real file has 128): the LID cache
-   forces a Hadamard rotation whose matrices exist only from 64 up, so 24 died
-   in `llama_kv_cache::init_rotation` with "invalid unordered_map key". The
-   oracle files use 128; the canonical fixture keeps 24, which no other
-   canonical dimension equals (128 would equal its `hc_dim`), now through a
-   per-dims `Dsv4Dims::indexer`.
-4. **At least one ratio-4 layer.** Without one the LID cache has no layers, and
-   `llama_kv_cache`'s constructor doubles `n_rot_k` from 64 until the `u32`
-   wraps to 0, then takes a remainder by it: exit `0xC0000094` (integer division
-   by zero) with no message. So no all-ratio-0 or all-HCA V4 file loads in
-   llama.cpp at this pin; the real file has CSA layers and is unaffected. Worked
-   around with a NULL tail layer: ratio 4 in llama.cpp's file, ratio 0 in
-   infr's, `attn_output_b` all zero in both, so that layer's attention adds
-   exactly zero on either side.
-5. A vocabulary llama.cpp can type a prompt in: the printable ASCII characters
-   from `!`, no merges, so a prompt string reads back as exactly its ids, and
-   `add_bos_token = false`, as the real file declares. Prompts skip `"`, `\` and
-   the EOS id.
-
-Items 1 and 5 changed the canonical fixture. A one-off bit comparison (ratio-0
-logits at two prompts, old metadata against new) showed no ratio-0 number moved:
-infr reads none of those keys on that path.
-
-**Indexer near-ties, and why `csa` stops at 131 tokens.** Where the top-k drops
-blocks, a row whose k-th and (k+1)-th scores nearly tie flips its selection
-under rounding, and a stored point that flips under rounding cannot judge S7.
-The regenerator measures it by perturbation at every such point: ±1e-3 relative
-noise on `indexer.attn_q_b` and `indexer_compressor_kv` (about twice the f16
-rounding of the keys), three draws; a kept selection moves the logits by exactly
-0, since the scores only choose blocks, and the bound is 1e-4. It fails the run
-on a near-tie, and also unless ±0.5 noise moves the logits by more than 1e-2, so
-the indexer stays load-bearing. With `top_k` 5 the near-ties are unavoidable on
-long prompts: 4 CSA layers × hundreds of rows × a selection among dozens of
-blocks. Measured with llama.cpp: none of 40 prompt sequences held at 300 tokens
-(moves 1.3e-4 to 1.2e-1) and none of 30 at 520 (9.0e-4 to 7.1e-2), and the first
-`mixed` sequence failed at 70 tokens (7.3e-3) when it used `top_k` 5. So only
-`csa` lets the top-k bite, and only to 131 tokens; there the noise moves nothing
-at 30, 70 and 131 tokens while ±0.5 moves 8.8e-2, 6.1e-1 and 6.5e-1. The other
-cases use the real file's `top_k` 512, which keeps every visible block (the
-reference keeps `min(width, top_k)` with the width padded to at least 256), so
-they can go to 520 tokens with nothing to tie.
-
-**Indexer precision, the question S7 had to answer.** llama.cpp scores the
-indexer on keys rotated by an orthonormal Walsh-Hadamard matrix
-(`ggml_gen_hadamard`, H² = I) and then stored as f16 in `kv_lid`, against a
-query rotated by the same matrix. infr's plan ("Contracts the emit keeps" above)
-stores unrotated keys as f16 and skips the query rotation. In exact arithmetic
-the two give the same scores; in f16 they do not, because rounding `Hk` and
-rounding `k` make different per-element errors of up to 2^-11 relative. That is
-below the ±1e-3 noise every stored biting point was checked against, so at those
-points the selections should agree **[I]** and the logits should meet the
-ratio-0 bound (2e-3); llama.cpp's own one-token-per-ubatch run differs from its
-batched run by at most 3.2e-4 over all cases and lengths, which is the scale of
-what remains. A gap of order 1e-1 at a biting point and not elsewhere means a
-flipped selection: compare `lid_top_k` in the sums file. S7 did not add biting
-points beyond what the regenerator's robustness check accepts, and ported no
-rotation (the outcome is in "Slice S7" above).
-
-**Ratio-0 result: infr's CPU matches llama.cpp; no infr bug found.** From the
-`ratio0` header, max |logit diff| at 7 / 30 / 70 / 131 / 300 / 520 tokens:
-3.4570694e-6 / 5.376339e-5 / 2.771616e-5 / 8.420646e-5 / 4.518032e-5 /
-1.5926361e-4; probability cosine at least 0.9999999980694658; top-1 agrees at
-every length. The logits span -2.9464645 to 2.3770182 at 7 tokens and -4.006359
-to 2.3026319 at 520 (`# logits at ... span` lines), so nothing is saturated.
-This is the first time the ratio-0 emit has been compared with llama.cpp on any
-file: hash and bias routing, four-stream hyper-connections, sinks, the grouped
-output projection, the de-rope, the sliding window past 64 tokens, and ratio-0
-layers ignoring the YaRN keys. `synthetic_dsv4_ratio0_cpu_matches_llama_cpp`
-holds it at 2e-3 in CI. Shown to fail: a window one token too wide gives
-2.0916581e-1 / 2.2315145e-1 / 1.2815297e-1 / 1.021879 from 70 tokens on (7 and
-30 unchanged, inside the window); dropped sinks give 3.8182247e-1 / 1.7681241e-1
-/ 7.642567e-2 / 5.416107e-2 / 5.1752746e-2 / 7.2669625e-2 at every length, with
-top-1 flipping at 30 and 70. Probability cosine stays at or above
-0.9320889705648777 and 0.9901684623372332 under those breaks, so max |diff| is
-what is asserted.
-
-**YaRN.** The oracle files declare type `yarn`, factor 16 and an original
-context of 512, not the real file's 65536. With the fixture's 16-dim rope at
-compress base 40000, 65536 leaves five of the eight pairs unscaled (divisors 1,
-1, 1, 1, 1, 1.4545456, 2.666667, 16), so the rotation only differs from an
-unscaled one slowly with position; 512 gives 1, 1.3061224, 1.882353, 3.368421,
-16, 16, 16, 16 (`synthetic_dsv4_oracle_yarn_ramp_varies` prints and checks
-this). Max |logit diff| that `--rope-scaling none` causes in llama.cpp, per
-length:
-
-| case     | original context 65536 (7 / 30 / 70 / 131 / 300 / 520)    | 512 (the files now)                                    |
-| -------- | --------------------------------------------------------- | ------------------------------------------------------ |
-| `ratio0` | 0 at every length                                         | 0 at every length                                      |
-| `mixed`  | 9.11e-4 / 3.94e-3 / 9.02e-3 / 7.58e-3 / 1.64e-2 / 4.50e-2 | 7.48e-2 / 3.02e-1 / 4.79e-1 / 4.63e-1 / 6.01e-1 / 1.34 |
-| `csa`    | 2.01e-3 / 3.44e-2 / 1.46e-2 / 8.55e-1 (to 131)            | 4.50e-1 / 1.73 / 1.16 / 2.67 (to 131)                  |
-| `hca`    | 2.30e-3 / 3.22e-2 / 1.82e-2 / 1.65e-2 / 1.62e-2 / 3.33e-2 | 5.82e-1 / 2.29 / 1.02 / 2.46 / 3.24 / 3.83             |
-
-At 65536 the effect at 7 tokens was 9.11e-4 to 2.30e-3, about the 2e-3 bound, so
-only the longer prompts could have caught a YaRN error; at 512 it is at least
-7.48e-2 at every length. (The 8.55e-1 for `csa` at 131 includes the indexer
-choosing other blocks under the other rope.) `ratio0` moving by exactly 0
-confirms that llama.cpp leaves ratio-0 layers unscaled.
-
-Every case is scored in CI since S7
-(`synthetic_dsv4_<case>_cpu_matches_llama_cpp`); "Slice S7" above has the `csa`
-case's changed indexer and prompt.
-
-The sums files keep every intermediate `build_overlap_compressed_kv_from_state`
-and `build_hca_compressed_kv_from_state` name with `cb` (`csa_state_compress`,
-`lid_state_compress` and its `_rot`, `hca_state_compress`: the gathered previous
-and current windows, the pooled row, the normed row, the roped row), then
-`lid_top_k`, `attn_csa_lid`, `attn_hca`, `attn_raw`, `attn_out` and `ffn_out`
-per layer, and `result_norm`; the four names this section gave for bisecting are
-the ones this commit prints. `# position: p` heads each position (the logits
-files use `# tokens:` for a prompt's ids, a different line). A bisect must allow
-for four things, each also said in the file headers: at `-ub 1` the reference
-runs every compressor on every step, a real commit or the dummy one (boundary
-conditions 2 to 4 above); `lid_top_k` is a sum of indices, meaningful only once
-more than `top_k` blocks are visible; sums are printed `%f`, six absolute
-decimals, so compare with an absolute tolerance; and `result_norm` has no rows
-(sum 0) except at the last position. In `hca` the null tail's `csa_*`/`lid_*`
-tensors and its zero `attn_out` exist only on llama.cpp's side.
-`synthetic_dsv4_llama_cpp_sums_files_parse` reads the checked-in files in CI and
-writes them back, and `synthetic_dsv4_sums_log_splits_into_positions` runs the
-log parser on a hand-written log, so neither can rot.
 
 ## `compress_ratio` is the master per-layer switch
 
@@ -1943,7 +1120,7 @@ detection for V4 is a stub where both branches return `UNKNOWN`. Treat the
 reference as possibly buggy rather than authoritative. Seen at `5676dfbe0`: a V4
 file with no ratio-4 layer kills the process with an integer division by zero
 while the lightning-indexer cache is built, and `hyper_connection.count` must be
-4 ("The synthetic llama.cpp oracle" below).
+4 (`deepseek-v4-oracle.md`, "The synthetic llama.cpp oracle").
 
 ## What was not covered
 
@@ -1951,3 +1128,12 @@ while the lightning-indexer cache is built, and `hyper_connection.count` must be
   `dspark_target_layer_ids`, `dspark_markov_rank`). It is a separate head over
   V4's last three layers and does not appear in the graph builder at all. `infr`
   has MTP machinery (`docs/models/mtp.md`) that may host it; not investigated.
+
+## Related pages
+
+- [deepseek-v4-oracle.md](deepseek-v4-oracle.md): "llama.cpp over the synthetic
+  file", "The synthetic llama.cpp oracle", "Slice S7: what the oracle found, and
+  what breaking it showed" and "Batched prefill: oracle numbers and what
+  breaking it showed".
+- [deepseek-v4-prefill.md](deepseek-v4-prefill.md): "Batched prefill" and
+  "Layer-major prefill on the CPU".

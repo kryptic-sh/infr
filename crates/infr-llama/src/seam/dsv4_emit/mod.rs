@@ -478,9 +478,9 @@ impl Dsv4Tier {
 
     /// Emit one HCA layer's compressor over `x` (the attention-normed layer input,
     /// `[tokens, n_embd]`) and return the compressed segment the layer's attention reads, or
-    /// `None` while no block is visible to any row (an all-masked segment adds nothing; `docs/models/deepseek-v4.md`
-    /// "Before the first block"). `bufs` are the layer's compressed-tier Inputs (cache, ring kv, ring
-    /// score).
+    /// `None` while no block is visible to any row (an all-masked segment adds nothing;
+    /// `docs/models/deepseek-v4-oracle.md` "Before the first block"). `bufs` are the layer's
+    /// compressed-tier Inputs (cache, ring kv, ring score).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_hca(
         &self,

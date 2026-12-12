@@ -760,9 +760,11 @@ row's softmax max is finite and `exp(-inf - max)` is 0 exactly.
 ## Stage 4 — `deepseek4` (V4-Flash / V4-Pro)
 
 Stage 4 has its own document: [deepseek-v4.md](deepseek-v4.md). It holds the
-progress summary, the slices (A, A2), the HCA and CSA tiers, batched and
-layer-major prefill, the hyper-connection and compressed-KV notes, and the
-V4-only open questions.
+progress summary, the slices (A, A2), the HCA and CSA tiers, the
+hyper-connection and compressed-KV notes, and the V4-only open questions. The
+llama.cpp oracle is in [deepseek-v4-oracle.md](deepseek-v4-oracle.md), and
+batched and layer-major prefill in
+[deepseek-v4-prefill.md](deepseek-v4-prefill.md).
 
 ## Open questions — check these before trusting the above
 

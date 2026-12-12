@@ -25,6 +25,10 @@ the deeper reference.
   (stages 0-3); V4 is in deepseek-v4.md.
 - [models/deepseek-v4.md](models/deepseek-v4.md): `deepseek4` (V4-Flash and
   V4-Pro), the stage 4 account.
+- [models/deepseek-v4-oracle.md](models/deepseek-v4-oracle.md): the llama.cpp
+  oracle for DeepSeek V4 and what it found.
+- [models/deepseek-v4-prefill.md](models/deepseek-v4-prefill.md): DeepSeek V4
+  batched and layer-major prefill.
 - [models/diffusion-gemma.md](models/diffusion-gemma.md): DiffusionGemma block
   text-diffusion on the unified seam.
 - [models/mtp.md](models/mtp.md): multi-token prediction speculative decoding

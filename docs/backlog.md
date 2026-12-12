@@ -9746,8 +9746,9 @@ tier's lightning indexer, the persistent caches and rings
 predicate (`Config::has_unrewindable_state`), matched to llama.cpp's logits on
 the synthetic all-HCA, all-CSA and every-tier files
 (`docs/models/deepseek-v4.md` § "The HCA tier" and "The CSA tier", and its
-"Buffers, rewind and breaks" and "Slice S7" sections for the numbers and the
-breaks). What is left:
+"Buffers, rewind and breaks" section, and `docs/models/deepseek-v4-oracle.md` §
+"Slice S7: what the oracle found, and what breaking it showed" for the numbers
+and the breaks). What is left:
 
 - **The shipped V4-Flash file's numbers.** It runs on the CPU since 2026-11-16
   and generated coherent text for two prompts (§ B-DSV4-REAL), but no oracle has
@@ -9768,13 +9769,13 @@ breaks). What is left:
   an f32 Input, and the two-segment attention all exist on Vulkan, but no
   GPU-vs-CPU test of the whole tier exists (plan 09 S9).
 - **Batched prefill is the CPU's only.** Since 2026-11-16 the CPU prefills a V4
-  prompt in chunks (`dsv4_emit::batched_prefill_ok`; the model doc's "Batched
-  prefill"), bit-identical to one position per graph on every synthetic layout.
-  A GPU backend still prefills one position per graph: the compressed tiers are
-  refused there anyway, and a multi-row ratio-0 V4 graph (the hyper-connection
-  ops, `Op::GatherI32`, the sinks attention at `rows > 1`) has never run on
-  Vulkan. Lifting it there is part of plan 09 S9, with a GPU-vs-CPU test of the
-  chunked graph.
+  prompt in chunks (`dsv4_emit::batched_prefill_ok`;
+  `docs/models/deepseek-v4-prefill.md`, "Batched prefill"), bit-identical to one
+  position per graph on every synthetic layout. A GPU backend still prefills one
+  position per graph: the compressed tiers are refused there anyway, and a
+  multi-row ratio-0 V4 graph (the hyper-connection ops, `Op::GatherI32`, the
+  sinks attention at `rows > 1`) has never run on Vulkan. Lifting it there is
+  part of plan 09 S9, with a GPU-vs-CPU test of the chunked graph.
 - **Chunked and one-position prefill differ on int8-path expert banks.** The
   CPU's `Op::MoeFfn` sets `int8_ok = rows >= 2 && !reference`, so a chunk feeds
   Q4_K, Q5_K, Q6_K and Q8_0 expert banks int8-quantized activations
@@ -9833,9 +9834,9 @@ breaks). What is left:
   gate does not consult on the CPU, whose `Op::MoeFfn` takes any dtype at any
   row count.
 - **A partial layer span carries the widened stream since 2026-11-17**
-  (`DecodeHandles::hc_resid`, `docs/models/deepseek-v4.md` § "Layer-major
-  prefill on the CPU"), so layer-major prefill serves V4 on the CPU. Not run on
-  any GPU backend: V4's batched prefill is the CPU's only.
+  (`DecodeHandles::hc_resid`, `docs/models/deepseek-v4-prefill.md` §
+  "Layer-major prefill on the CPU"), so layer-major prefill serves V4 on the
+  CPU. Not run on any GPU backend: V4's batched prefill is the CPU's only.
 - **Metal has never been executed** (no Apple hardware). The V4 emit is
   backend-generic, so Metal will take it as soon as its own gaps close — but its
   DEVICE MoE path asserts `MoeGating::Softmax` and V4's gating is mandatory
@@ -10271,12 +10272,13 @@ only its routed experts (`CpuBackend::moe_banks`). Left:
   over-prices it (conservative). The 1 GiB activation reserve is a reserve, not
   a measurement per model.
 - **A V4 prompt of several chunks now prefills layer-major and reads each routed
-  expert once (2026-11-17); what that left.** `docs/models/deepseek-v4.md` §
-  "Layer-major prefill on the CPU" has the design, the tests and the runs. On
-  the real file a 1443-token prompt in two default chunks (1024 + 418) read 23
-  292 expert blocks (64.1 GB), each exactly once by the pager trace, and
-  prefilled in 206.83 and 195.16 s; chunk-major had spent 209.5 s on its first
-  chunk alone when the run guard stopped it at 235 s. Left:
+  expert once (2026-11-17); what that left.**
+  `docs/models/deepseek-v4-prefill.md` § "Layer-major prefill on the CPU" has
+  the design, the tests and the runs. On the real file a 1443-token prompt in
+  two default chunks (1024 + 418) read 23 292 expert blocks (64.1 GB), each
+  exactly once by the pager trace, and prefilled in 206.83 and 195.16 s;
+  chunk-major had spent 209.5 s on its first chunk alone when the run guard
+  stopped it at 235 s. Left:
   - **Small chunks stay chunk-major, by measurement only.** In 32-row chunks a
     69-token prompt was slower layer-major (98.96 and 114.89 s against 91.59 s),
     so the default needs chunks of `seam::HOST_LAYER_MAJOR_MIN_ROWS` (256);
@@ -10389,8 +10391,8 @@ only its routed experts (`CpuBackend::moe_banks`). Left:
 **Tag:** deepseek · **Blocked on:** nothing (each gap names its own)
 
 `crates/infr-llama/tests/synthetic_deepseek4_llama_cpp.rs` and
-`docs/models/deepseek-v4.md` § "The synthetic llama.cpp oracle" have the design
-and the numbers. Open items:
+`docs/models/deepseek-v4-oracle.md` § "The synthetic llama.cpp oracle" have the
+design and the numbers. Open items:
 
 - **Two llama.cpp defects at `5676dfbe0`, not reported upstream.** A V4 file
   with no ratio-4 layer dies with an integer division by zero in
@@ -10445,12 +10447,12 @@ and the numbers. Open items:
 - **The indexer's top-k is oracle-checked only up to 131 tokens, on one case
   (`csa`).** Longer prompts with a biting `top_k` always held a near-tie that
   ±1e-3 noise on the indexer weights flips (40 prompt sequences tried at 300
-  tokens, 30 at 520; the model doc's "The synthetic llama.cpp oracle"; at 4
-  indexer heads). Covering long-context selection needs a fixture whose indexer
-  scores are decisive by construction (for example keys with a few strongly
-  separated levels) rather than random; not attempted. The robustness check is
-  by perturbation, not by reading the score gaps, which `llama-debug` prints
-  only as the first and last three values of each row.
+  tokens, 30 at 520; `docs/models/deepseek-v4-oracle.md`, "The synthetic
+  llama.cpp oracle"; at 4 indexer heads). Covering long-context selection needs
+  a fixture whose indexer scores are decisive by construction (for example keys
+  with a few strongly separated levels) rather than random; not attempted. The
+  robustness check is by perturbation, not by reading the score gaps, which
+  `llama-debug` prints only as the first and last three values of each row.
 
 ### B-DSV4-HC1-FIXTURE — a one-layer `hc_mult = 1` V4 fixture for from-definition checks (2026-12-08)
 
@@ -15737,9 +15739,9 @@ What it left:
   infinity and its codes to 0, so the block contributes NaN. Neither NaN nor
   infinity has a defined result there, so the identity tests do not feed them.
 - **Not reviewed:** `Op::MoeFfn`'s row-count behaviour beyond what the V4
-  fixtures pin (its int8 switch is documented in `docs/models/deepseek-v4.md`),
-  and the paged-weights route into `Op::Linear`, which reads the same bytes
-  through another path.
+  fixtures pin (its int8 switch is documented in
+  `docs/models/deepseek-v4-prefill.md`), and the paged-weights route into
+  `Op::Linear`, which reads the same bytes through another path.
 
 ### B201 — Q5_0 `Op::Linear` at one row: int8 activations chosen over f32 (decided 2026-11-17)
 

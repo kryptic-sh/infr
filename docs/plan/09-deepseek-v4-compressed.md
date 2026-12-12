@@ -4,8 +4,9 @@ What is left of `deepseek4`. Every V4 layer tier (ratio 0, 128 HCA, 4 CSA with
 the lightning indexer) generates on the CPU backend under either routing, and
 matches llama.cpp at `5676dfbe0` on synthetic files; batched and layer-major
 prefill are built on the CPU. All of that, with its numbers and what breaking it
-showed, is `docs/models/deepseek-v4.md` (slices S0 to S7, "Build record"). This
-plan holds what is not built, in build order. Statements marked **[U]** are
+showed, is `docs/models/deepseek-v4.md` (slices S0 to S7, "Build record"), with
+`docs/models/deepseek-v4-oracle.md` and `docs/models/deepseek-v4-prefill.md`.
+This plan holds what is not built, in build order. Statements marked **[U]** are
 unknown. Cite functions, not lines: the reference files move.
 
 ## 1. Slices
@@ -43,7 +44,7 @@ binaries, so stock llama.cpp presumably cannot read it (not tried).
 The harness is `read_llama_debug_dump` and `prefill_matches_llama_debug_dump` in
 `cpu_backend.rs` (`INFR_LLAMA_DUMP`, `INFR_LLAMA_DUMP_MODEL`,
 `INFR_LLAMA_DUMP_GEN`); add a `_dsv4` wrapper as LFM3 has. The bisect tools are
-in `docs/models/deepseek-v4.md` § "The synthetic llama.cpp oracle". The
+in `docs/models/deepseek-v4-oracle.md` § "The synthetic llama.cpp oracle". The
 `deepseek-v3` tokenizer question is closed (`deepseek_v4_tokenizes_as_llama_cpp`
 holds twelve strings to `llama-tokenize`'s ids; backlog B-DSV4-REAL).
 

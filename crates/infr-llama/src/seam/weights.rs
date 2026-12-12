@@ -195,7 +195,7 @@ pub(super) struct IndexerW {
     pub(super) attn_q_b: TensorId,
 }
 
-/// DeepSeek V4's attention-mixer weights. See `docs/models/deepseek-v4.md` § Stage 4.
+/// DeepSeek V4's attention-mixer weights. See `docs/models/deepseek-v4.md` § "What V4 changes".
 ///
 /// V4 is NOT MLA: there is no `kv_lora_rank`, no `wk_b`/`wv_b`, and one MQA KV head serves every
 /// query head. What it keeps from deepseek2 is the Q-LoRA triple; everything after it is its own.
@@ -214,7 +214,8 @@ pub(super) struct Dsv4W {
     /// head. Not a per-head bank, and not deepseek2's `wkv_a_mqa` (there is no latent to compress).
     pub(super) wkv: TensorId,
     /// `attn_kv_a_norm.weight` `[head_dim]` — RMSNorm over the whole KV row. Shares its on-disk
-    /// name with deepseek2's `attn_kv_a_norm` (`docs/models/deepseek.md` open question 8).
+    /// name with deepseek2's `attn_kv_a_norm` (`docs/models/deepseek.md`
+    /// § "Questions that were open", item 8).
     pub(super) wkv_norm: TensorId,
     /// Grouped low-rank output projection, replacing `attn_output`:
     /// `attn_output_a` `[n_head*head_dim / o_group_count, o_lora_rank * o_group_count]` read as

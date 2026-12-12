@@ -5931,7 +5931,7 @@ fn deepseek_v1_7b() -> Option<PathBuf> {
     // `general.architecture = "llama"` — TheBloke's does, so it loads and generates fine while
     // testing none of the `deepseek` path. This file carries the arch string, 64 experts, 2
     // shared and 1 dense-lead layer, so it also exercises the `n_expert_shared > 1` shared-expert
-    // width that docs/models/deepseek.md open question 4 flags as unverified.
+    // width that docs/models/deepseek.md § "Questions that were open", item 4 settled on V2-Lite.
     find_gguf(
         "mradermacher--deepseek-moe-16b-chat-GGUF",
         "deepseek-moe-16b-chat.Q4_K_M.gguf",

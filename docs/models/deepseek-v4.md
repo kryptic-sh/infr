@@ -1,45 +1,82 @@
-# DeepSeek V4 (`deepseek4`, V4-Flash / V4-Pro) — Stage 4
+# DeepSeek V4 (`deepseek4`, V4-Flash / V4-Pro)
 
-This is Stage 4 of the [DeepSeek support plan](deepseek.md), split out of it
-unchanged apart from heading levels and links. "This document" below means the
-DeepSeek plan as it stood when each passage was written; "stage 2" and "stage 3"
-are the stages in [deepseek.md](deepseek.md). The maths is read out of llama.cpp
-at the pin given there, and what is still to build for V4 (the real-file oracle,
-the GPU backends, the performance work) is
+The reference for the `deepseek4` architecture: what it computes, how infr emits
+it, what binds the emit, and what is verified against what. Stages 0 to 3 (V1 to
+V3.2) are [deepseek.md](deepseek.md); "stage 2" and "stage 3" below name those.
+The maths is read out of llama.cpp at the pin given there, and what is still to
+build for V4 (the real-file oracle, the GPU backends, the performance work) is
 [plan 09](../plan/09-deepseek-v4-compressed.md).
 
-**Progress: every V4 layer tier generates on the CPU backend, under either
-routing.** The ratio-0 tier is emitted end to end and runs on CPU and Vulkan;
-the ratio-128 (HCA) and ratio-4 (CSA) tiers run on the CPU and match llama.cpp
-there on synthetic files (see "The HCA tier" and "The CSA tier" below); a
-compressed layer on a GPU backend is refused by name. **What a V4 file needs to
-run now:** the CPU backend (`--dev cpu`), RAM for its weights (the shipped
-V4-Flash Q2_K_S is 98.6 GB, which this machine's 64 GB cannot hold; a run pages
-it from disk through the host weight arena, one routed expert at a time). The
-CPU prefills a V4 prompt in chunks of many positions per graph, as it does every
-other model (see `deepseek-v4-prefill.md`, "Batched prefill"); the GPU backends
-prefill one position per graph. The shipped file runs on the CPU since
-2026-11-16: with a 12 GB arena it prefills a 5-token prompt in 16.2 s and
-decodes at 1.28 s a token, nearly all of it expert reads from disk, and it
-answered two prompts coherently (`docs/backlog.md` § B-DSV4-REAL has the
-measurements). No number it computes has been checked by any oracle: llama.cpp
-cannot load it on this machine. The compressed caches default to f16 (what the
-oracle checks); a quantized KV format is an explicit opt-in, unverified against
-the reference, which Hadamard-rotates those rows before quantizing them. See
-"Slice A — ratio 0" below for what that covers, "Slice A2 — hash routing" for
-the `ffn_gate_tid2eid` gather, and `docs/backlog.md` § B-DSV4-WIRING for what is
-left. Note that no layer of the SHIPPED V4-Flash file is both ratio-0 and
-bias-routed — see `docs/backlog.md` § B-DSV4-REAL.
+## Status
 
-The 2026-08-10 read slice that preceded it was a read, not a port:
-`llama-kv-cache-dsv4.cpp` had never been read in full, which made this section's
-account of the compressed caches the least trustworthy part of the document. It
-has been, and "The compressed-KV state machine" below is rewritten off it — the
-real inventory, the per-ubatch index plan, four boundary conditions, and two
-corrections to what this document previously claimed about V4's indexer (its
-rope type and its head order were both stated backwards).
+Every V4 layer tier generates on the CPU backend, under either routing. The
+ratio-0 tier runs on CPU and Vulkan; the ratio-128 (HCA) and ratio-4 (CSA) tiers
+run on the CPU and match llama.cpp there on synthetic files
+([deepseek-v4-oracle.md](deepseek-v4-oracle.md)). A compressed layer on a GPU
+backend is refused by name.
 
-## Slice A — ratio 0 end to end (2026-08-10)
+**What a V4 file needs to run now:** the CPU backend (`--dev cpu`) and RAM for
+its weights. The shipped V4-Flash Q2_K_S is 98.6 GB, which a 64 GB machine
+cannot hold; a run pages it from disk through the host weight arena, one routed
+expert at a time. The CPU prefills a V4 prompt in chunks of many positions per
+graph, as it does every other model
+([deepseek-v4-prefill.md](deepseek-v4-prefill.md)); the GPU backends prefill one
+position per graph.
+
+The shipped file has run on the CPU since 2026-11-16 and answered two prompts
+coherently; nearly all of its decode time is expert reads from disk, and its
+timings are in [perf/cpu.md](../perf/cpu.md), "DeepSeek-V4-Flash Q2_K_S"
+(`docs/backlog.md` § B-DSV4-REAL has the run). No number it computes has been
+checked by any oracle: llama.cpp cannot load it on this machine.
+
+The compressed caches default to f16 (what the oracle checks); a quantized KV
+format is an explicit opt-in, unverified against the reference, which
+Hadamard-rotates those rows before quantizing them (see "What the Hadamard
+rotation actually gates"). `docs/backlog.md` § B-DSV4-WIRING says what is left.
+No layer of the SHIPPED V4-Flash file is both ratio-0 and bias-routed
+(`docs/backlog.md` § B-DSV4-REAL).
+
+## What V4 changes
+
+A genuinely different architecture, not an increment. Sharing with stage 2 is
+limited to the MoE block, the FFN, norms, and generic rope/embedding plumbing.
+
+**V4 is not MLA.** There is no `kv_lora_rank`, no `wk_b`/`wv_b`. Instead:
+
+1. **Single-head MQA KV** — `wkv` is `{n_embd, n_embd_head}`, one KV head for
+   all query heads. The Q path keeps its LoRA (`wq_a`/`q_a_norm`/`wq_b`) and
+   adds an **unweighted per-head RMS-norm on Q** with no analogue in V2/V3.2.
+2. **Low-rank grouped output projection** — `wo_a` + `wo_b` over
+   `attention.output_group_count` groups.
+3. **Attention sinks** — `attn_sinks {n_head}`.
+4. **De-roping of the attention output** — the rope slice of the output is
+   rotated _backwards_ by the query position before the output projection
+   (`ggml_rope_ext_back`). Nothing else in the family does this.
+5. **Hyper-connections** — `hc_mult` parallel residual streams with learned
+   Sinkhorn-normalised mixing, replacing `x = x + f(x)` everywhere.
+6. **Three-tier per-layer attention** keyed on
+   `compress_ratios[il] ∈ {0, 4, 128}`.
+7. **Compressor blocks** that softmax-pool blocks of tokens into single KV rows.
+8. **Hash-routed MoE** on the first `hash_layer_count` layers.
+9. **`sqrt(softplus)` gating**, mandatory (`MoeGating::SqrtSoftplus`, there
+   since stage 2).
+10. **Per-layer SwiGLU clamping**, with V4 clamping the gate **pre-SiLU** where
+    every other arch clamps post-SiLU.
+
+No dense-lead layers, no NextN.
+
+**Loading.** A `deepseek4` GGUF registers, parses into a `Config` — including
+the per-layer `compress_ratios` array, the per-layer SwiGLU clamps and the
+mandatory sqrt-softplus gating — and loads every tensor, with each layer's set
+chosen by its ratio and its hash/bias routing. `Config::deepseek2` is FALSE for
+V4 (unlike V3.2, which genuinely is V2 plus an indexer); every reader of that
+flag was enumerated and is MLA-specific. `wpush` declares every tensor `wload`
+uploads, the compressor's and the indexer's included (`Dsv4W::comp`, after the
+hyper-connection triples, in upload order). A hash-routed layer's
+`ffn_gate_tid2eid` occupies the SAME slot of the upload order that a bias-routed
+layer's `exp_probs_b` does, and `wpush` pushes exactly one of the two.
+
+## The ratio-0 layer emit
 
 `seam::runner`'s `MixerW::Dsv4` arm emits, per layer:
 
@@ -62,7 +99,7 @@ hc post (ffn)  : HyperConnectPost  res[1] -> res[0]
 ```
 
 then, once, `HyperConnectMix { gates: None }` + `HyperConnectPre` collapse the
-streams back into `hidden` for `output_norm`. Four resolved design points:
+streams back into `hidden` for `output_norm`. Design points:
 
 - **The residual PING-PONGS between two `[batch, hc_mult, n_embd]` buffers.**
   `Op::HyperConnectPost` cannot run in place — every output element reads every
@@ -80,78 +117,36 @@ streams back into `hidden` for `output_norm`. Four resolved design points:
   flow), so the normed+roped f32 query is `Op::Copy`d into `q16` exactly as
   llama4's NoPE layer casts its unroped one. The rope itself stays on the f32
   buffer.
+- **K and V are one cache.** `kv_row_elems` answers `(head_dim, 0)` for it and
+  the CPU attention takes one guard at a time, so the same id binds as both
+  `k_cache` and `v_cache`.
 
-Two things outside the emit had to move with it:
+Two things outside the emit move with it:
 
-- **Vulkan's `Op::Linear` now takes `w_off` on an F32 weight**, by shifting the
+- **Vulkan's `Op::Linear` takes `w_off` on an F32 weight**, by shifting the
   weight's `bufferDeviceAddress` base rather than adding a push field — every
   float GEMV here already addresses its weight by pointer, and `w_off` is
   row-aligned, so the slice IS a shifted pointer. F16 stays refused (four more
   call sites, an alignment obligation, and no caller). Without this the grouped
   output projection could not run on Vulkan at all with an f32 `wo_a`.
 - **V4 is excluded from the record-once decode replay tape**, exactly as
-  `deepseek2` already is. Its four new ops have no dyn twins, so the adapter's
-  `decode_eligible` is false and the tape would have been executed STATICALLY
-  with `pos = 0` baked into every `WriteKv` and `Attention` — every token
-  writing its KV to row 0 and attending only itself. Measured before the fix:
-  the CPU-vs-Vulkan cosine fell 1.0 → 0.95 → 0.67 over prompt lengths 1, 2, 3,
-  while a `sliding_window = 1` model (where attending only your own row IS
-  correct) stayed exact and hid it.
+  `deepseek2` is. Its ops have no dyn twins, so the adapter's `decode_eligible`
+  is false; were the tape taken, it would be executed STATICALLY with `pos = 0`
+  baked into every `WriteKv` and `Attention` — every token writing its KV to row
+  0 and attending only itself. Measured before the exclusion: the CPU-vs-Vulkan
+  cosine fell 1.0 → 0.95 → 0.67 over prompt lengths 1, 2, 3, while a
+  `sliding_window = 1` model (where attending only your own row IS correct)
+  stayed exact and hid it.
 
-What ratio 0 does NOT cover: compressed layers. Ratio 128 has generated on the
-CPU since slice S6 ("The HCA tier" below), ratio 4 since S7 ("The CSA tier").
+The GPU coverage is deliberately narrow, because each new capability lives in
+ONE kernel rather than across the whole tier ladder; `docs/backlog.md` § B-DSV4
+says exactly which shapes are refused and what a perf pass would need.
 
-## Slice A2 — hash routing end to end (2026-08-13)
+## Attention primitives
 
-A layer below `hash_layer_count` takes its experts from its own
-`blk.N.ffn_gate_tid2eid` — an i32 `{n_expert_used, n_vocab}` table indexed by
-TOKEN ID — instead of the router's top-k. The op that consumes the selection
-(`Op::MoeFfn::expert_ids`) already existed; what was missing was the gather that
-produces it, so the layer was refused by name. It now emits:
-
-- **`Op::GatherI32`** — `ggml_get_rows` on an integer table:
-  `dst[r, :] = table[ids[r], :]`, values copied, no dequant and no scale. CPU
-  interpreter arm plus `gather_i32.comp` on Vulkan; **Metal refuses it by name**
-  (its device MoE path already refuses V4's mandatory sqrt-softplus gating, so a
-  V4 MoE layer could not run there either way — `docs/backlog.md` §
-  B-DSV4-HASH).
-- **Not a mode of `Op::EmbedGather`.** That kernel walks the table in whole
-  32-element sub-blocks (`nsub = ne / 32`), so a row of `n_expert_used` integers
-  (6 on the shipped file) is narrower than one sub-block and gathers nothing —
-  since `c5f542a` a hard host-side assert rather than silent zeros. It also
-  dequantizes through `native_decode.glsl`, which has no I32 format, and scales
-  the result. Three semantics that do not belong on an integer lookup.
-- **The table is BOUND as a storage buffer**, not read through the resident-BDA
-  arena the way `embed_gather` reads `token_embd`: it is
-  `n_expert_used * n_vocab` dwords (3.1 MB on the shipped V4 file), far inside
-  `maxStorageBufferRange`, and one addressing mode is cheaper to reason about
-  than two.
-- **The token-id Input is declared for the gather's sake too.** It used to exist
-  only under `gpu_embed` (the on-device embed gather), which gates on a
-  `token_embd` dtype the gather kernels cover — a model can fail that and still
-  be hash-routed. `build` now declares the ids whenever a hash-routed layer is
-  in the span, and `hidden` stays an Input unless the EMBEDDING really is
-  gathered on-device. Both binds live in one place (`bind_step_input`) so the
-  per-token and record-once paths cannot drift.
-- **No host round trip is added.** V4 is excluded from the record-once replay
-  tape and from the chained decode, so every V4 step already goes through the
-  per-token loop, where the host has just fed `cur[pos]`; the gather's input is
-  the same 4-byte id upload that path already does (or, under `gpu_embed`, the
-  identical buffer the embed gather reads).
-- **The table's shape is validated, not clamped.** `generate_dense_backend`
-  refuses a `ffn_gate_tid2eid` that is not `expert_used_count * vocab` entries,
-  because the gather indexes it by token id with no bounds clamp — the same
-  contract `Op::EmbedGather` reads `token_embd` under.
-
-What the routing weights are is unchanged and was already pinned at the op
-level: `build_moe_ffn` takes them from `ggml_get_rows(probs, selected_experts)`,
-i.e. the router's own sqrt-softplus probability at each hash-chosen expert, so
-the router matmul still runs and only `argsort_top_k` (with `exp_probs_b` and
-the group masking that feed only it) is skipped.
-
-Slice 2 added the op-level pieces V4's attention needs, on CPU, Vulkan and
-Metal, with op-level parity tests in `crates/infr-llama/tests/seam_op_parity.rs`
-and `crates/infr-metal/tests/parity.rs`:
+The op-level pieces V4's attention needs, on CPU, Vulkan and Metal, with parity
+tests in `crates/infr-llama/tests/seam_op_parity.rs` and
+`crates/infr-metal/tests/parity.rs`:
 
 1. **Unweighted per-head RMS norm on Q** — `Op::QkNorm { weight: Option<_> }`.
    `None` is the bare `ggml_rms_norm` V4 calls after `wq_b`; a ones-vector
@@ -174,57 +169,9 @@ and `crates/infr-metal/tests/parity.rs`:
    is exactly `Op::Linear` over `wo_a` rows `[g·o_lora_rank, (g+1)·o_lora_rank)`
    — which `Op::Linear::w_off` already selects — over output columns
    `[g·o_group_dim, (g+1)·o_group_dim)`, which `Op::CopyStrided` already slices.
-   The Vulkan caveat this listed — `w_off` refused on the f32/f16 fallbacks — is
-   half resolved: F32 now rides a shifted device address (see "Slice A"), F16 is
-   still refused.
+   Vulkan's `w_off` is refused on the f16 fallback (the F32 case is above).
 
-The GPU coverage is deliberately narrow, because each new capability lives in
-ONE kernel rather than across the whole tier ladder — see `docs/backlog.md` (§
-B-DSV4) for exactly which shapes are refused and what a perf pass would need.
-
-**The LOAD path is complete.** A `deepseek4` GGUF registers, parses into a
-`Config` — including the per-layer `compress_ratios` array, the per-layer SwiGLU
-clamps and the mandatory sqrt-softplus gating — and loads every tensor, with
-each layer's set chosen by its ratio and its hash/bias routing.
-`Config::deepseek2` is FALSE for V4 (unlike V3.2, which genuinely is V2 plus an
-indexer); every reader of that flag was enumerated and is MLA-specific. `wpush`
-declares every tensor `wload` uploads, the compressor's and the indexer's
-included (`Dsv4W::comp`, after the hyper-connection triples, in upload order),
-so the build closure's old ratio-0-only `assert!` is gone; a ratio-4 layer is
-refused by name before the build. Hash-routed layers are no longer refused:
-their `ffn_gate_tid2eid` occupies the SAME slot of the upload order that a
-bias-routed layer's `exp_probs_b` does, and `wpush` pushes exactly one of the
-two.
-
-A genuinely different architecture, not an increment. Sharing with stage 2 is
-limited to the MoE block, the FFN, norms, and generic rope/embedding plumbing.
-
-**V4 is not MLA.** There is no `kv_lora_rank`, no `wk_b`/`wv_b`. Instead:
-
-1. **Single-head MQA KV** — `wkv` is `{n_embd, n_embd_head}`, one KV head for
-   all query heads. The Q path keeps its LoRA (`wq_a`/`q_a_norm`/`wq_b`) and
-   adds an **unweighted per-head RMS-norm on Q** with no analogue in V2/V3.2.
-2. **Low-rank grouped output projection** — `wo_a` + `wo_b` over
-   `attention.output_group_count` groups.
-3. **Attention sinks** — `attn_sinks {n_head}`.
-4. **De-roping of the attention output** — the rope slice of the output is
-   rotated _backwards_ by the query position before the output projection
-   (`ggml_rope_ext_back`). Nothing else in the family does this.
-5. **Hyper-connections** — `hc_mult` parallel residual streams with learned
-   Sinkhorn-normalised mixing, replacing `x = x + f(x)` everywhere.
-6. **Three-tier per-layer attention** keyed on
-   `compress_ratios[il] ∈ {0, 4, 128}`.
-7. **Compressor blocks** that softmax-pool blocks of tokens into single KV rows.
-8. **Hash-routed MoE** on the first `hash_layer_count` layers. ✓ emitted (see
-   "Slice A2").
-9. **`sqrt(softplus)` gating**, mandatory (`MoeGating::SqrtSoftplus`, already
-   there since stage 2).
-10. **Per-layer SwiGLU clamping**, with V4 clamping the gate **pre-SiLU** where
-    every other arch clamps post-SiLU. ✓ emitted.
-
-No dense-lead layers, no NextN.
-
-### ✓ LANDED (2026-08-10 at the op level, 2026-08-13 emitted) — items 8 and 10
+## Hash routing and the SwiGLU clamp
 
 **Per-layer SwiGLU clamping** is `swiglu_clamp: Option<f32>` on `Op::GatedAct`,
 `Op::GatedActFused` (the dense / shared-expert path, `swiglu_clamp_shexp[il]`)
@@ -254,270 +201,66 @@ out  = silu(gate) * up                // the gate clamp is BEFORE the activation
   llama4's `weight_before` (which would clamp the already-weighted values), are
   refused on every backend rather than silently approximated.
 
-**Hash-routed MoE** is `expert_ids: Option<TensorId>` on `Op::MoeFfn` — the
-`[rows, n_expert_used]` I32 selection already gathered from `ffn_gate_tid2eid`
-by TOKEN ID, i.e. llama.cpp's `selected_experts_in`. What supplying it changes,
-read off `build_moe_ffn`, is **only the selection**:
+**Hash-routed MoE.** A layer below `hash_layer_count` takes its experts from its
+own `blk.N.ffn_gate_tid2eid` — an i32 `{n_expert_used, n_vocab}` table indexed
+by TOKEN ID — instead of the router's top-k. `expert_ids: Option<TensorId>` on
+`Op::MoeFfn` is the `[rows, n_expert_used]` I32 selection already gathered from
+that table, i.e. llama.cpp's `selected_experts_in`. Supplying it changes, read
+off `build_moe_ffn`, **only the selection**:
 
 - The router matmul still runs and the gating function still produces `probs`.
   The routing WEIGHTS stay `ggml_get_rows(probs, selected_experts)` — the
-  router's own probability at each hash-chosen expert, then `norm_w` and
-  `w_scale` exactly as on a top-k layer. **They are not uniform**; the uniform
-  `1/n_used` reading is asserted to differ and shown to fail.
+  router's own sqrt-softplus probability at each hash-chosen expert, then
+  `norm_w` and `w_scale` exactly as on a top-k layer. **They are not uniform**;
+  the uniform `1/n_used` reading is asserted to differ and shown to fail.
 - `ggml_argsort_top_k` is skipped, and with it everything that only feeds
   `selection_probs`: `exp_probs_b` and the group masking. llama.cpp nulls
   `exp_probs_b` on a hash layer for the same reason, so the two are refused
   alongside `expert_ids` instead of being computed and discarded. Every backend
   branches around the selection rather than overwriting it.
 
-**The gather is `Op::GatherI32`** — see "Slice A2 — hash routing end to end"
-above for why it is a separate op rather than a mode of `Op::EmbedGather`, and
-`docs/backlog.md` § B-DSV4-HASH for what it still does not cover (Metal, the
+The gather that produces the selection is **`Op::GatherI32`** — `ggml_get_rows`
+on an integer table: `dst[r, :] = table[ids[r], :]`, values copied, no dequant
+and no scale. CPU interpreter arm plus `gather_i32.comp` on Vulkan; **Metal
+refuses it by name** (its device MoE path already refuses V4's mandatory
+sqrt-softplus gating, so a V4 MoE layer could not run there either way —
+`docs/backlog.md` § B-DSV4-HASH, which also lists what it does not cover: the
 paged MoE path, perf).
 
-## The HCA tier (2026-11-16, slices S5 and S6)
-
-A ratio-128 layer now runs on the CPU, and the synthetic all-HCA file matches
-llama.cpp at every stored length (max |logit diff| 1.85e-6 to 4.49e-5 from 7 to
-520 tokens, top-1 agreeing everywhere; "Buffers, rewind and breaks" below has
-the table). `synthetic_dsv4_hca_cpu_matches_llama_cpp` holds it at the ratio-0
-bound in CI.
-
-**The emit** (`seam/dsv4_emit/`, called by the runner's V4 arm between the raw
-cache write and the attention) follows `build_attention_impl`:
-
-- every rope of a compressed layer — query, raw kv row, the backward de-rope and
-  each compressed row — runs at `compress_rope_theta` with the YaRN divisors
-  (`Dsv4Rope::for_layer`; the divisors ride the `yarn_ff` Input, which V4 has no
-  other use for), while ratio-0 layers keep the plain rope;
-- `kv = attn_compressor_kv·x` and
-  `score = attn_compressor_gate·x + ape[pos % 128]`, the APE row gathered with
-  `Op::EmbedGather` by a per-step id input, so the scores carry it before
-  anything reads or persists them;
-- when the graph's positions complete a block: the source
-  `[ring | this graph's rows]` is assembled with two copies per half (the ring
-  is an f32 Input, and `Op::GatherRows` must read an op-produced tensor), each
-  block's 128 rows are gathered with the plan port's `gather_read_idxs()`,
-  pooled by `Op::CompressPool` (window 128), RMS-normed by
-  `attn_compressor_norm`, roped at the block's FIRST position
-  (`state_write_pos`) and written with ONE `WriteKv` (a contiguous sequence
-  commits consecutive rows). Real commits only: a step that completes no block
-  emits none of this, which changes no number, because the reference's dummy
-  commit writes a row no token can see before a real commit overwrites it;
-- the step's rows are then persisted into the ring (`state_persist_*`, in runs
-  consecutive on both sides), AFTER the commit has read it;
-- the attention gets `comp: Some { cache, len: n_visible_max, ratio: 128 }`, or
-  `None` while no block is visible to any row.
-
-The commit lands before the attention, so the token that completes a block
-attends it. Per-step i32 inputs (APE ids, gather indices, block positions) are
-declared by `Dsv4Tier` once per graph and uploaded at each bind site
-(`upload_step_i32`); the record-once decode tape never takes a graph that has
-any.
-
-**Buffers** (`seam::dsv4_comp_bufs`, one answer for allocation, declaration,
-fork, reset and every estimate): per HCA layer the compressed cache
-(`ceil(ctx/128)` rows of `head_dim`, in the raw cache's format, which the CPU
-attention requires) and the ring (128 rows of `head_dim`, f32, kv and score);
-per CSA layer the CSA and LID caches and rings (8 rows of twice the width). They
-live in `SeamKv::cbufs`, are forked with the slot, are priced in
-`kv_bytes_estimate_fmt` (so the VRAM/RAM fits and the `--ctx` clamp see them)
-and in the KV allocation guard, one entry each.
-
-**No partial rewind.** `Config::has_unrewindable_state` is true for a V4 file
-with a compressed layer, as for qwen35 and LFM3, and every caller that would
-truncate a session reads it: the runner's prefix reuse (a turn reuses the
-session only when its prompt extends exactly what the session holds, and
-otherwise zeroes the rings and re-prefills from position 0), `SeamKv::seed_from`
-(a no-op) and the SWA-ring fallback. The invariant this keeps: every ring row
-and compressed row a graph reads was written since the last reset by the one
-contiguous sequence the session holds. An extending turn does read rows earlier
-turns wrote — a block that straddles two turns pools ring rows the first one
-persisted — but every other turn resets first. Within the sequence a compressed
-row is read only once its block is committed (the segment's `len` is the graph's
-widest visible count, and the attention masks each row to its own
-`(pos+1)/ratio`), a block pools only positions from its first to the one that
-completes it, and a position below 0 is never read from a buffer (HCA reads
-none; the CSA and LID compressors read block 0's previous window as the
-sentinel, which the gather writes from its fill: value 0, score `-inf`). That is
-why the reset zeroes the rings but not the compressed caches. Speculative
-verify, layer-major prefill and the record-once tape never see V4 (MoE, or
-excluded by name); batched prefill does since `deepseek-v4-prefill.md`, "Batched
-prefill", on the CPU.
-
-What the tests found when the code was broken on purpose ("Buffers, rewind and
-breaks" below has the full table): ropes at position 0 are the identity, so a
-wrong rope on compressed rows is invisible until block 1 (the oracle catches it
-from 300 tokens, the compressor's from-definition test at once), and persisting
-before compressing is invisible when every graph holds one token — only the
-compressor test that feeds 50- and 150-token graphs catches it.
-
-## The CSA tier (2026-11-16, slice S7)
-
-A ratio-4 layer now runs on the CPU. On synthetic files llama.cpp runs, infr's
-CPU logits match llama.cpp's at every stored length: the every-tier `mixed` file
-from 7 to 520 tokens (at most 9.35e-5) and the all-CSA `csa` file from 7 to 131
-tokens at `top_k` 5 (at most 7.95e-5), where the indexer's top-k drops blocks
-from 24 tokens on. `synthetic_dsv4_csa_cpu_matches_llama_cpp` and
-`synthetic_dsv4_mixed_cpu_matches_llama_cpp` hold both at the ratio-0 bound in
-CI; `deepseek-v4-oracle.md`, "Slice S7", has the tables.
-
-**The emit** (`seam/dsv4_emit/`) shares the HCA tier's compressor
-(`Dsv4Tier::compress`) and runs it twice per CSA layer, with the overlapping
-window:
-
-- the CSA compressor at `head_dim` with `attn_compressor_*`, and the LID
-  compressor at `indexer_head_size` with `indexer_compressor_*`, each into its
-  own cache and ring, from one plan (the reference builds the two plans with
-  identical parameters, and the caches and rings have equal row counts);
-- a state row is twice the compressor's width: kv and score rows `kv·x` /
-  `gate·x + ape[pos % 4]`, both `2·width` wide, the APE added before anything
-  reads or persists them;
-- each block pools a window of 8 slots: its previous 4 positions' FIRST halves
-  (channels `[0, width)`), then its own 4 positions' SECOND halves (channels
-  `[width, 2·width)`), gathered by two `Op::GatherRows` into one window; a
-  position before the sequence start reads the sentinel (value 0, score `-inf`,
-  the gather's fill for the `-1` that `gather_read_idxs()` writes), so block 0
-  pools its own positions alone;
-- `Op::CompressPool` at window 8, the norm, the rope of the row's last
-  `rope_dim` dims at the block's first position (the reference's `n_rot()` is
-  the model's rope width for every head, the LID row's included: 64 of 128 on
-  V4-Flash, 16 of 128 on the oracle files), one `WriteKv` per cache;
-- the ring of 8 rows persisted after the commit has read it.
-
-Then, once some row of the graph sees a block (`n_visible_max > 0`):
-
-- the indexer query `indexer.attn_q_b · qr` (`qr` the normed low-rank query), no
-  norm, each head's tail roped at the token's position with the compressed-layer
-  rope; the per-head weights `indexer.proj · x`, scaled by
-  `1/sqrt(indexer_head_size · indexer_n_head)` inside `Op::LightningIndexer`;
-- `Op::LightningIndexer` over the LID cache with `block_ratio` 4,
-  `kv_len = n_visible_max` and `top_k = min(n_visible_max, index_topk)`, then
-  `Op::TopkMask` into the `[rows, len]` bias of the segment
-  `comp: Some { cache: CSA cache, len, ratio: 4, bias }`.
-
-While no block is visible the indexer, the mask and the segment are skipped (an
-all-masked compressed half adds nothing, and both ops refuse zero keys).
-
-**The Hadamard rotation is not ported.** llama.cpp rotates the LID row before
-storing it as f16, and the indexer query, by one orthonormal Walsh-Hadamard
-matrix (`llama_kv_cache` forces it on the LID cache, whose head width is the
-indexer's). In exact arithmetic it changes no score; it changes where the f16
-rounding of the stored row lands. Measured on the `csa` file over 131 tokens:
-with the rotation skipped, 2 of the 432 rows where the top-k drops blocks keep a
-different block than llama.cpp (both in the last layer, at positions 111 and
-122, with infr's kept-versus-dropped margins 1.2e-4 and 1.8e-4); a temporary
-rotation in infr made all 432 agree. Neither flip reaches the stored logits (a
-last-layer selection at an earlier position feeds nothing the last position
-reads). Porting the rotation is in `docs/backlog.md` § B-DSV4-ORACLE. Every
-row's selection is compared with llama.cpp's in CI
-(`synthetic_dsv4_indexer_keeps_what_llama_cpp_keeps`, reading infr's through
-`infr_cpu::indexer_tap`), those two rows listed as near-ties with their margins;
-the regenerator refuses data with any other row whose kept and dropped scores
-tie or come within 1e-3 relative.
-
-**Exact-zero indexer scores are an implementation-defined tie.** A block scores
-exactly 0 when every indexer head's dot with it is negative (the ReLU), which
-with the canonical fixture's 4 indexer heads happens to one block in sixteen;
-two such blocks competing for the last kept slot are a tie that llama.cpp breaks
-by `std::partial_sort`'s order and infr toward the lower index. On the first
-`csa` file this moved 9 selections in 131 tokens and, through them, the logits
-by 3.4e-3. No weight noise can expose it (a negative dot stays negative), so the
-regenerator's robustness check could not see it. The `csa` oracle file now has
-16 indexer heads (the real file has 64), which left no exact zero among the
-scores that decide a selection over the whole run.
-
-**What breaking it showed** (`deepseek-v4-oracle.md`, "Slice S7", has the full
-table): every break of the emit turned a test red except three that are
-equivalent to the correct code by construction (the window's slot order, which
-the per-channel softmax ignores; a nonzero sentinel value, which a `-inf` score
-weighs 0; the indexer weight scale, which keeps the order). Two are visible only
-in graphs of several tokens, which the runner never builds for V4 (`block_ratio`
-1 in the indexer, and persisting before compressing); the stand-alone tests in
-`seam/dsv4_emit/tests/compressor.rs` hold them.
-
-## The CSA tier's CPU cost (2026-11-16)
-
-The CPU's compressed layers now cost what they use. `Op::Attention` attends only
-the compressed keys whose top-k bias is finite — a key at `-inf` is skipped
-before its dot, as llama.cpp's
-`ggml_compute_forward_flash_attn_ext_f16_one_chunk` skips it — and converts to
-f32 only the cache rows some query keeps (at most `top_k` per row at f16 or f32;
-every visible row on an HCA layer, which has no bias). `Op::LightningIndexer`
-splits one row's keys across the pool, dots four query heads against four keys
-at a time (`dot_mn`), and keeps the top-k by a partial selection.
-
-**Output bits do not change.** A skipped key's exponential is exactly 0, so the
-max, the denominator (summed in key order) and the weighted sum are what they
-were; each kept key's dot is the same `dot` (`dot_n` and `dot_mn` equal it bit
-for bit); each indexer score sums the heads in the same order; and the selection
-keeps the same keys in the same order, ties to the lower index, a row with a NaN
-score handed to the old scan. The synthetic V4 file's logits after 64, 256 and
-512 tokens have the same digest before and after. Two inputs can differ: a NaN
-or infinity in a masked compressed row no longer reaches the output (it is never
-read, as in llama.cpp), and a weighted sum that was `-0.0` can now be `+0.0`.
-
-Measured with `crates/infr-llama/tests/dsv4_cpu_bench.rs` (one decode row of one
-layer at V4-Flash's geometry — 64 heads of 512, raw window 128, indexer 64 heads
-× 128, `top_k` 512 — over random f16 caches; median ms; 32 threads on a Ryzen 9
-9950X3D, total CPU load 0-3% before and after, no other build or bench running).
-Synthetic and op-level; the real file's per-token cost is disk-bound (§
-B-DSV4-REAL) and was not broken down by op. Two interleaved rounds, the commit
-before (`0be008dd`) then this change:
-
-| context | CSA blocks | indexer before | indexer after | CSA attention before | CSA attention after | CSA layer before | CSA layer after |
-| ------- | ---------- | -------------- | ------------- | -------------------- | ------------------- | ---------------- | --------------- |
-| 2k      | 512        | 1.24 / 1.15    | 0.063 / 0.061 | 0.73 / 0.62          | 0.69 / 0.72         | 1.88 / 1.78      | 0.75 / 0.78     |
-| 8k      | 2 048      | 4.82 / 4.86    | 0.079 / 0.080 | 2.53 / 2.28          | 0.69 / 0.68         | 7.34 / 7.12      | 0.77 / 0.76     |
-| 32k     | 8 192      | 19.36 / 19.33  | 0.201 / 0.196 | 7.79 / 9.44          | 0.63 / 0.71         | 27.07 / 28.75    | 0.83 / 0.91     |
-| 64k     | 16 384     | 38.78 / 38.61  | 0.389 / 0.355 | 18.85 / 18.82        | 0.77 / 0.71         | 57.51 / 57.21    | 1.15 / 1.05     |
-
-The CSA layer is the indexer, its top-k mask and the attention; the mask is a
-few microseconds at every size. The HCA layer's attention (16 to 512 compressed
-rows, no bias, all kept) did not change: 0.23-0.82 ms before, 0.23-0.70 after.
-At 64k context the compressed layers went from about 21 × 57 + 20 × 0.7 ≈ 1.2 s
-per token to about 21 × 1.1 + 20 × 0.7 ≈ 37 ms. What dominates now is the
-attention's 64 heads each reading the same kept rows (`docs/backlog.md` §
-B-DSV4-CPU-PERF).
-
-The synthetic file end to end (ratios `[0, 4, 128, 4, 0]`, `top_k` 5, prefill
-token by token) is unchanged within noise: 512 tokens in 1724 / 1699 ms before
-and 1683 / 1702 ms after. Its indexer took 16.4 ms of the run before and 0.8 ms
-after (`INFR_PROF_OPS=1`); a first cut split its tiny keys over the pool and
-took 223 ms, which is why a scoring task now has a minimum amount of work.
-
-## What the reference moved past earlier records (2026-11-16)
-
-Fixed in slice S0; boundary conditions 2 to 4 below carry items 1 to 3 of what
-moved at `5676dfbe0` (the padded compressed width, the HCA dummy commit, the CSA
-block padding under `split_equal`), and the LID plan's own call is in the
-inventory below. Three more:
-
-- `B-DSHW-FUSED-REF` was stale: the reference's Vulkan backend has
-  `dsv4_hc_{comb,pre,post}.comp` and `lightning_indexer.comp` (no top-k-mask
-  case), and its CPU and Metal backends implement the HC, indexer and top-k-mask
-  ops.
-- `docs/models/deepseek.md` said no public GGUF declares `deepseek32`. The HF
-  API reports that architecture for `sszymczyk/DeepSeek-V3.2-Exp-light-GGUF`
-  (Q4_K_M 404 GB; V3.2-Exp weights; tensor list not read). It cannot run on this
-  box. Corrected in `docs/models/deepseek.md`, the README, B102 and the
-  `cpu_backend.rs` V3.2 comment.
-- The CSA refusal of a sequence two or more blocks short ("DSV4 CSA sequence
-  positions are not contiguous") was unreachable under `split_simple`; under
-  `split_equal` the function can reach it, though `llama_batch_allocr::init`
-  rejects a sequence with non-continuous positions before `init_batch` runs, so
-  the port carries it as a guard, not as a path a real batch takes. Dummies only
-  land in the masked row `kv_size-1`, so no number changes **[I]**.
+- **Not a mode of `Op::EmbedGather`.** That kernel walks the table in whole
+  32-element sub-blocks (`nsub = ne / 32`), so a row of `n_expert_used` integers
+  (6 on the shipped file) is narrower than one sub-block and gathers nothing —
+  since `c5f542a` a hard host-side assert rather than silent zeros. It also
+  dequantizes through `native_decode.glsl`, which has no I32 format, and scales
+  the result. Three semantics that do not belong on an integer lookup.
+- **The table is BOUND as a storage buffer**, not read through the resident-BDA
+  arena the way `embed_gather` reads `token_embd`: it is
+  `n_expert_used * n_vocab` dwords (3.1 MB on the shipped V4 file), far inside
+  `maxStorageBufferRange`, and one addressing mode is cheaper to reason about
+  than two.
+- **The token-id Input is declared for the gather's sake too.** It exists under
+  `gpu_embed` (the on-device embed gather), which gates on a `token_embd` dtype
+  the gather kernels cover — and a model can fail that and still be hash-routed.
+  `build` therefore declares the ids whenever a hash-routed layer is in the
+  span, and `hidden` stays an Input unless the EMBEDDING really is gathered
+  on-device. Both binds live in one place (`bind_step_input`) so the per-token
+  and record-once paths cannot drift.
+- **No host round trip is added.** V4 is excluded from the record-once replay
+  tape and from the chained decode, so every V4 step already goes through the
+  per-token loop, where the host has just fed `cur[pos]`; the gather's input is
+  the same 4-byte id upload that path already does (or, under `gpu_embed`, the
+  identical buffer the embed gather reads).
+- **The table's shape is validated, not clamped.** `generate_dense_backend`
+  refuses a `ffn_gate_tid2eid` that is not `expert_used_count * vocab` entries,
+  because the gather indexes it by token id with no bounds clamp — the same
+  contract `Op::EmbedGather` reads `token_embd` under.
 
 ## What a compressed layer computes (V4-Flash)
 
 Read from llama.cpp at `5676dfbe0` (`src/models/deepseek4.cpp`,
 `src/llama-kv-cache-dsv4.cpp`, `src/llama-graph.cpp`, `src/models/models.h`) on
 2026-11-16. Statements marked **[I]** were inferred, not read. Cite functions,
-not lines: both reference files have grown since the notes in the sections above
-were written.
-
-## 1. What a compressed layer computes
+not lines: both reference files grow.
 
 Reference names: ratio 4 is **CSA** and comes with the **LID** lightning
 indexer; ratio 128 is **HCA**; the plain sliding window is **raw**.
@@ -546,7 +289,10 @@ From the `llama_kv_cache_dsv4` constructor and `llama_dsv4_comp_state`:
 
 All are zeroed at construction. A partial rewind (`seq_rm` with `p0 > 0`) is
 only supported through rollback planes infr does not port; otherwise the cache
-is cleared. infr needs no 256 padding.
+is cleared. infr needs no 256 padding, and its compressed caches are not always
+f16: `llama_kv_cache_dsv4` builds every tier with the session's `type_k`, and
+infr's `check_attention` requires the compressed segment to share the raw
+cache's dtype, so they take `k_fmt`.
 
 ### Shared prologue (`build_attention_impl`)
 
@@ -560,7 +306,7 @@ is cleared. infr needs no 256 padding.
   `n_ctx_orig`, betas 32 and 1 (no V4 loader key reads the beta keys).
   `dsv4_rope_attn_factor` cancels the magnitude scale to 1. Ratio-0 layers keep
   `rope_theta` with no YaRN, which infr already does. All are NORM ropes over
-  the tail of the head. `Config::dsv4_compressed_rope_divisors` (S1) builds the
+  the tail of the head. `Config::dsv4_compressed_rope_divisors` builds the
   `freq_factors` vector, and its doc states the mapping onto `Op::Rope`.
 - **Query:** `qr = rmsnorm_w(q_a_norm, wq_a·cur)`; `q = wq_b·qr` as
   `[512, heads, T]`, a weightless per-head RMS norm, tail roped at the token
@@ -622,11 +368,176 @@ raw plus the visible prefix of `kv_hca`; no indexer.
 Decode is the same graph with `T = 1`. The raw window `[p-127, p]` matches
 `AttnMask::SlidingWindow`.
 
+## The compressed tiers in the emit
+
+### Both tiers
+
+**The emit** (`seam/dsv4_emit/`, called by the runner's V4 arm between the raw
+cache write and the attention) follows `build_attention_impl`. Every rope of a
+compressed layer — query, raw kv row, the backward de-rope and each compressed
+row — runs at `compress_rope_theta` with the YaRN divisors
+(`Dsv4Rope::for_layer`; the divisors ride the `yarn_ff` Input, which V4 has no
+other use for), while ratio-0 layers keep the plain rope. The commit lands
+before the attention, so the token that completes a block attends it. Per-step
+i32 inputs (APE ids, gather indices, block positions) are declared by `Dsv4Tier`
+once per graph and uploaded at each bind site (`upload_step_i32`); the
+record-once decode tape never takes a graph that has any. Real commits only: a
+step that completes no block emits none of the commit ops, which changes no
+number, because the reference's dummy commit writes a row no token can see
+before a real commit overwrites it.
+
+`Dsv4Tier::compress` is the one compressor emit both tiers share: state rows
+`coff · width` wide, the gathers by `Op::GatherRows` with the plan port's
+`gather_read_idxs()`, `Op::CompressPool`, the norm, the rope of the row's last
+`rope_dim` dims at the block's first position (`state_write_pos`) and ONE
+`WriteKv` (a contiguous sequence commits consecutive rows). The source is
+`[ring | this graph's rows]`, assembled with copies (the ring is an f32 Input,
+and `Op::GatherRows` must read an op-produced tensor). The step's rows are then
+persisted into the ring (`state_persist_*`, in runs consecutive on both sides),
+AFTER the commit has read it.
+
+### HCA (ratio 128)
+
+- `kv = attn_compressor_kv·x` and
+  `score = attn_compressor_gate·x + ape[pos % 128]`, the APE row gathered with
+  `Op::EmbedGather` by a per-step id input, so the scores carry it before
+  anything reads or persists them;
+- each block's 128 rows are gathered and pooled by `Op::CompressPool`
+  (window 128) and normed by `attn_compressor_norm`;
+- the attention gets `comp: Some { cache, len: n_visible_max, ratio: 128 }`, or
+  `None` while no block is visible to any row.
+
+### CSA (ratio 4) and its indexer
+
+The CSA tier runs the compressor twice per layer, with the overlapping window:
+
+- the CSA compressor at `head_dim` with `attn_compressor_*`, and the LID
+  compressor at `indexer_head_size` with `indexer_compressor_*`, each into its
+  own cache and ring, from one plan (the reference builds the two plans with
+  identical parameters, and the caches and rings have equal row counts);
+- a state row is twice the compressor's width: kv and score rows `kv·x` /
+  `gate·x + ape[pos % 4]`, both `2·width` wide, the APE added before anything
+  reads or persists them;
+- each block pools a window of 8 slots: its previous 4 positions' FIRST halves
+  (channels `[0, width)`), then its own 4 positions' SECOND halves (channels
+  `[width, 2·width)`), gathered by two `Op::GatherRows` into one window (real
+  blocks only, so the plan's dummy entries are cut from each half); a position
+  before the sequence start reads the sentinel (value 0, score `-inf`, the
+  gather's fill for the `-1` that `gather_read_idxs()` writes), so block 0 pools
+  its own positions alone;
+- `Op::CompressPool` at window 8, the norm, the rope of the row's last
+  `rope_dim` dims at the block's first position (the reference's `n_rot()` is
+  the model's rope width for every head, the LID row's included: 64 of 128 on
+  V4-Flash, 16 of 128 on the oracle files), one `WriteKv` per cache;
+- an indexer key narrower than `rope_dim` is refused by name
+  (`Config::from_gguf` already refuses zero indexer dimensions).
+
+Then, once some row of the graph sees a block (`n_visible_max > 0`):
+
+- the indexer query `indexer.attn_q_b · qr` (`qr` the normed low-rank query), no
+  norm, each head's tail roped at the token's position with the compressed-layer
+  rope; the per-head weights `indexer.proj · x`, scaled by
+  `1/sqrt(indexer_head_size · indexer_n_head)` inside `Op::LightningIndexer`;
+- `Op::LightningIndexer` over the LID cache with `block_ratio` 4,
+  `kv_len = n_visible_max` and `top_k = min(n_visible_max, index_topk)`, then
+  `Op::TopkMask` into the `[rows, len]` bias of the segment
+  `comp: Some { cache: CSA cache, len, ratio: 4, bias }`.
+
+While no block is visible the indexer, the mask and the segment are skipped (an
+all-masked compressed half adds nothing, and both ops refuse zero keys).
+
+**Exact-zero indexer scores are an implementation-defined tie.** A block scores
+exactly 0 when every indexer head's dot with it is negative (the ReLU), which
+with the canonical fixture's 4 indexer heads happens to one block in sixteen;
+two such blocks competing for the last kept slot are a tie that llama.cpp breaks
+by `std::partial_sort`'s order and infr toward the lower index. On the first
+`csa` oracle file this moved 9 selections in 131 tokens and, through them, the
+logits by 3.4e-3. No weight noise can expose it (a negative dot stays negative),
+so the regenerator's robustness check could not see it. The `csa` oracle file
+therefore has 16 indexer heads (the real file has 64), which leaves no exact
+zero among the scores that decide a selection over the whole run.
+
+## Buffers and rewind
+
+**Buffers.** `seam::dsv4_comp_bufs` is the one geometry, for allocation,
+declaration, fork, reset and every estimate: per HCA layer the compressed cache
+(`ceil(ctx/128)` rows of `head_dim`, in the raw cache's format, which the CPU
+attention requires) and the ring's kv and score halves (f32, 128 rows of
+`head_dim`); per CSA layer the CSA cache and ring (8 rows of `2*head_dim`) and
+the LID cache and ring at `indexer_head_size`. Allocated in
+`generate_dense_backend`'s cold init and in `SeamKv::fork` (`SeamKv::cbufs`,
+geometry-checked against the source, so multi-session serving gets them through
+`fork`), declared as graph Inputs and bound in `bind_layer_io`, priced in
+`kv_bytes_estimate_fmt` (which the VRAM fit, the CPU RAM fit, the `--ctx` clamp
+and the live re-clamp all read) and listed one entry each in the KV allocation
+guard (`dsv4_comp_allocs`, from the runner and `kv_floor_alloc_bytes`).
+`kv_row_align_ok` holds the compressed rows to the 32-element block rule too,
+and `kv_turbo_align_ok` holds TurboQuant to every compressed row. Pinned by
+`kv_footprint_of_deepseek4_flash_counts_its_compressed_tiers`: at the V4-Flash
+geometry and 4096 tokens of f16, 220 741 976 bytes, of which 40 386 560 are the
+compressed tiers.
+
+**No partial rewind.** `Config::has_unrewindable_state` (recurrent state, or a
+V4 compressed layer) is true for a V4 file with a compressed layer, as for
+qwen35 and LFM3, and every caller that would truncate a session reads it: the
+runner's prefix-reuse arm (a turn reuses the session only when its prompt
+extends exactly what the session holds, and otherwise zeroes the rings and
+re-prefills from position 0), its SWA-ring fallback and debug assertion, the
+`cached.clear()` backstop, and `SeamKv::seed_from` (a no-op, so a forked serve
+slot re-prefills). Audited and left alone: the prefill-boundary snapshot
+(`snapshot_delta` covers recurrent layers only, so a V4 session has no snapshot
+to resume from), `dense_multi_gpu_guard` (V4 is MoE, refused before) and
+speculative verify (MoE refused). The record-once tape excludes V4 by name, and
+a graph with per-step inputs is never replayed. Batched prefill reaches V4 on
+the CPU ([deepseek-v4-prefill.md](deepseek-v4-prefill.md)).
+
+The invariant this keeps: every ring row and compressed row a graph reads was
+written since the last reset by the one contiguous sequence the session holds.
+An extending turn does read rows earlier turns wrote — a block that straddles
+two turns pools ring rows the first one persisted — but every other turn resets
+first. Within the sequence a compressed row is read only once its block is
+committed (the segment's `len` is the graph's widest visible count, and the
+attention masks each row to its own `(pos+1)/ratio`), a block pools only
+positions from its first to the one that completes it, and a position below 0 is
+never read from a buffer (HCA reads none; the CSA and LID compressors read block
+0's previous window as the sentinel, which the gather writes from its fill:
+value 0, score `-inf`). That is why the reset zeroes the rings but not the
+compressed caches, where the reference's `clear_compressed` zeroes both.
+
+## Compressed layers on the CPU
+
+The CPU's compressed layers cost what they use. `Op::Attention` attends only the
+compressed keys whose top-k bias is finite — a key at `-inf` is skipped before
+its dot, as llama.cpp's `ggml_compute_forward_flash_attn_ext_f16_one_chunk`
+skips it — and converts to f32 only the cache rows some query keeps (at most
+`top_k` per row at f16 or f32; every visible row on an HCA layer, which has no
+bias). `Op::LightningIndexer` splits one row's keys across the pool, dots four
+query heads against four keys at a time (`dot_mn`), and keeps the top-k by a
+partial selection. A scoring task has a minimum amount of work, because a first
+cut that split the synthetic file's tiny keys over the pool cost more than it
+saved.
+
+**Output bits do not depend on any of this.** A skipped key's exponential is
+exactly 0, so the max, the denominator (summed in key order) and the weighted
+sum are what they would be without the skip; each kept key's dot is the same
+`dot` (`dot_n` and `dot_mn` equal it bit for bit); each indexer score sums the
+heads in the same order; and the selection keeps the same keys in the same
+order, ties to the lower index, a row with a NaN score handed to the plain scan.
+The synthetic V4 file's logits after 64, 256 and 512 tokens have the same digest
+with and without them. Two inputs differ from a plain scan: a NaN or infinity in
+a masked compressed row never reaches the output (it is never read, as in
+llama.cpp), and a weighted sum that a plain scan leaves at `-0.0` can come out
+as `+0.0`.
+
+The costs are measured in [perf/cpu.md](../perf/cpu.md), "DeepSeek V4 CSA layer
+on the CPU" (`crates/infr-llama/tests/dsv4_cpu_bench.rs`, synthetic and
+op-level; the real file's per-token cost is disk-bound and was not broken down
+by op). What dominates is the attention's 64 heads each reading the same kept
+rows (`docs/backlog.md` § B-DSV4-CPU-PERF).
+
 ## Contracts the emit keeps
 
-S0 to S7 built everything infr was missing for the compressed tiers (the
-per-item write-up is in `git log -- docs/plan/09-deepseek-v4-compressed.md`).
-What binds the emit and every later slice:
+What binds the emit and every later change:
 
 - **The gather sentinel contract.** A negative index in `Op::GatherRows` is the
   fill; an index at or past the source rows is an error, which the CPU refuses
@@ -637,152 +548,47 @@ What binds the emit and every later slice:
   reproduces. Declined: "index == source rows is the sentinel" everywhere,
   because a source with spare rows would read a real row where the sentinel was
   meant. The op reads one source tensor, which must be an internal tensor, so
-  the emit assembles `[persistent state | this step's rows]` with copies.
+  the emit assembles `[persistent state | this step's rows]` with copies. The
+  from-definition parity test of `Op::GatherRows` covers the fill, the grouping
+  and the column offset, and goes red on a swapped column offset.
 - **`Op::Attention::comp`** (`CompSegment { cache, len, ratio, bias }`; key
   `j < len` is visible to row `t` iff `j < (pos+t+1)/ratio`) requires
   `key_bias: None` and a causal or sliding-window mask (`check_attention`).
   Vulkan runs it through `-DCOMP` builds of `attn_kv.comp` (f16 caches, head dim
-  up to 512, static recording only); Metal refuses it. Declined: copying both
-  segments into one scratch cache.
+  up to 512, static recording only); Metal refuses it. CPU-vs-Vulkan op parity
+  runs at head dim 48 and 512. Declined: copying both segments into one scratch
+  cache.
 - **`Op::LightningIndexer`'s `block_ratio`** (1 keeps V3.2 bit for bit); the V4
   emit passes the LID cache as `k_cache`, `kv_len = n_visible_max` and
   `top_k = min(kv_len, 512)`. The Hadamard rotation of the LID compressor and
   the indexer query is skipped on both sides (one orthogonal transform each
-  way); S7 measured 2 of 432 selections differing from llama.cpp's at f16-scale
-  near-ties.
+  way); 2 of 432 selections differ from llama.cpp's at f16-scale near-ties (see
+  "What the Hadamard rotation actually gates").
 - **No scatter is needed [I]:** committed rows are consecutive and the persisted
   ring rows are at most two contiguous runs.
 - **Still owed:** a one-layer `hc_mult = 1` fixture for from-definition checks
   (llama.cpp asserts `hc_mult == 4`), checkable only against a hand computation;
-  `docs/backlog.md` § B-DSV4-HC1-FIXTURE.
-
-S2's logits check was a one-off: a temporary test wrote the bit patterns of four
-ratio-0 fixtures (`PROMPT`; windows 1 and 3 at a 40-token prompt; hash-routed)
-on CPU, Vulkan0 and Vulkan1 from the pre-change tree, and the changed tree
-reproduced all twelve exactly; the test was then deleted. No permanent lock was
-added, because `docs/testing/synthetic-models.md` rule 2 allows a synthetic
-golden only when it is blessed against an external oracle, and these values
-would be self-blessed. The oracle-blessed V4 lock came with S5a: llama.cpp's
-logits over the synthetic file, scored in CI (`deepseek-v4-oracle.md`, "The
-synthetic llama.cpp oracle").
-
-S4's "unchanged" check was the same kind of one-off: a temporary test wrote the
-output bits of twelve `Op::Attention` shapes (causal, sliding window and ring,
-canvas, sinks, `key_bias`, both, the V4 one-cache shape; head dims 48 to 512;
-prefill and decode) and three `Op::LightningIndexer` shapes on CPU, Vulkan0 and
-Vulkan1 from the pre-change tree; the changed tree, with `comp: None` and
-`block_ratio: 1`, reproduced every one. Separately, the fifteen existing
-`attn_kv.comp` builds compile to byte-identical SPIR-V before and after
-(compiled with `build.rs`'s `glslc` flags and hashed).
-
-## Build record (2026-11-16)
-
-Every slice left the ratio-0, hash, `deepseek2` and `deepseek32` tests
-unchanged. Slices S0 to S7 are all done; S8 onward is
-[plan 09](../plan/09-deepseek-v4-compressed.md).
-
-| #   | Slice                                                                                                                                                  | Verification that can fail                                                                                                                                                                                                                                                                                   |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| S0  | **Done 2026-11-16.** Re-sync `dsv4_plan.rs` with the reference's move (boundary conditions above), add a count of real commits; fix the docs           | literal-vector tests: an HCA decode step gets one dummy at the last row; a 9-token CSA ubatch with no commit is refused (one block short gets one dummy); the commit count excludes dummies                                                                                                                  |
-| S1  | **Done 2026-11-16.** `deepseek4` YaRN config and the compressed-tier `ff` vector (unused yet)                                                          | `ff` against a closed form at chosen positions; a file with no scaling keys gives 1; a factor without a type is "linear", a uniform divisor                                                                                                                                                                  |
-| S2  | **Done 2026-11-16.** B53: one cache as K and V (`kv_row_elems` → `(hd, 0)`, CPU attention takes one guard at a time)                                   | an op-parity case binding one id to both sides; ratio-0 logits bit-identical, checked ONCE by hand (no test in the tree locks them; see below)                                                                                                                                                               |
-| S3  | **Done 2026-11-16.** `Op::GatherRows` on CPU and Vulkan; Metal arm written                                                                             | from-definition parity with fill, grouping and column offset; a swapped column offset goes red                                                                                                                                                                                                               |
-| S4a | **Done 2026-11-16.** CPU two-segment attention and the indexer block ratio                                                                             | equals single-segment attention over a concatenated cache with an explicit bias; `None` and ratio 1 bit-identical to today                                                                                                                                                                                   |
-| S4b | **Done 2026-11-16.** Vulkan: the same; Metal refuses the segment, its indexer kernel takes the ratio                                                   | CPU-vs-Vulkan op parity at head dim 48 and 512                                                                                                                                                                                                                                                               |
-| S5a | **Done 2026-11-16.** llama.cpp loads the synthetic V4 file; ratio-0 compared in CI; compressed-case data checked in, every biting indexer point robust | ratio-0 comparison red under a window off by one and under dropped sinks; digest guard red under a one-value change; robustness check red on the near-ties it found; sums parse test red on a dropped line; YaRN ramp test red at original context 65536; compare-only regeneration red on one changed logit |
-| S5  | **Done 2026-11-16.** Persistent buffers, geometry, the no-rewind predicate, `wpush` handles                                                            | hand-computed V4-Flash footprint; a V4 session refuses a partial rewind                                                                                                                                                                                                                                      |
-| S6  | **Done 2026-11-16.** CPU HCA emit; lift the ratio-128 refusal; score the `hca` oracle case                                                             | perturbing `attn_compressor_kv` leaves positions 0..126 bit-identical and moves 127 on; a from-definition cache row on the one-layer fixture; a run split at 150 of 200 tokens equals the unsplit run                                                                                                        |
-| S7  | **Done 2026-11-16.** CPU CSA emit: overlap, LID, indexer, top-k; lift the last refusal; score `csa` and `mixed`                                        | commit timing at position 3; from-definition rows 0 and 1 (row 1 reads block 0 as its previous half); with `top_k` 5, indexer weights are inert up to position 22 and move logits from 23; `top_k >= n_visible` equals zeroed indexer weights                                                                |
-
-## Buffers, rewind and breaks: slices S5 and S6 (2026-11-16)
-
-**Buffers.** `seam::dsv4_comp_bufs` is the one geometry: per HCA layer the
-compressed cache (`ceil(ctx/128)` rows of `head_dim`) and the ring's kv and
-score halves (f32, 128 rows of `head_dim`); per CSA layer the CSA cache and ring
-(8 rows of `2*head_dim`) and the LID cache and ring at `indexer_head_size`.
-Allocated in `generate_dense_backend`'s cold init and in `SeamKv::fork`
-(`SeamKv::cbufs`, geometry-checked against the source), declared as graph Inputs
-and bound in `bind_layer_io`, priced in `kv_bytes_estimate_fmt` (which the VRAM
-fit, the CPU RAM fit, the `--ctx` clamp and the live re-clamp all read) and
-listed one entry each in the KV allocation guard (`dsv4_comp_allocs`, from the
-runner and `kv_floor_alloc_bytes`). `kv_row_align_ok` holds the compressed rows
-to the 32-element block rule too. Pinned by
-`kv_footprint_of_deepseek4_flash_counts_its_compressed_tiers`: at the V4-Flash
-geometry and 4096 tokens of f16, 220 741 976 bytes, of which 40 386 560 are the
-compressed tiers. Multi-session serving forks slots, so it gets the buffers
-through `fork`.
-
-**Disagreement with the persistent-buffers table above:** the compressed caches
-are not always f16. `llama_kv_cache_dsv4` builds every tier with the session's
-`type_k`, and infr's `check_attention` requires the compressed segment to share
-the raw cache's dtype, so they take `k_fmt`. infr also skips the 256-row
-padding.
-
-**No rewind.** `Config::has_unrewindable_state` (recurrent state, or a V4
-compressed layer) replaced `has_recurrent_state` at every caller meaning "cannot
-truncate": the runner's prefix-reuse arm (reuse only an exactly extended prompt,
-else zero and re-prefill from 0), its SWA-ring fallback and debug assertion, the
-`cached.clear()` backstop, and `SeamKv::seed_from` (a no-op, so a forked serve
-slot re-prefills). Audited and left alone: the prefill-boundary snapshot
-(`snapshot_delta` covers recurrent layers only, so a V4 session has no snapshot
-to resume from), `dense_multi_gpu_guard` (V4 is MoE, refused before),
-speculative verify (MoE refused), the batched and layer-major prefill (V4
-excluded by name) and the record-once tape (V4 excluded; a graph with per-step
-inputs is now also never replayed). The invariant it keeps: every ring row and
-compressed row a graph reads was written since the last reset by the one
-contiguous sequence the session holds — an extending turn reads rows earlier
-turns wrote (a block straddling two turns pools ring rows the first persisted),
-every other turn resets first; a compressed row is read only once committed
-(`len` is the widest visible count, the attention masks each row to
-`(pos+1)/ratio`); a position below 0 is never read from a buffer (HCA reads
-none; CSA and LID read the sentinel, which the gather writes from its fill). So
-the reset zeroes the rings, not the compressed caches, where the reference's
-`clear_compressed` zeroes both.
-
-**Oracle result: infr's CPU matches llama.cpp on `hca` with no bisect needed.**
-Max |logit diff| at 7 / 30 / 70 / 131 / 300 / 520 tokens: 1.847744e-6 /
-5.2452087e-6 / 1.9788742e-5 / 3.838539e-5 / 2.0742416e-5 / 4.49121e-5;
-probability cosine at least 0.9999999999031617; top-1 agrees at every length.
-`synthetic_dsv4_hca_cpu_matches_llama_cpp` holds it at 2e-3 in CI, and the
-regenerator in compare mode reproduced every fixture with the new header lines.
-The sums file was not needed.
-
-**Breaks** (each applied alone, then reverted). "oracle" is the test above;
-"definition" is `hca_compressor_rows_match_their_definition_in_any_graphs` (one
-HCA compressor's ops, 300 positions token by token and in graphs of 100, 50 and
-150 tokens, against a host computation of each block row); "inert", "split",
-"reset" and "rewind" are the session tests beside it in `dsv4_emit.rs`, which
-also assert how many positions each turn took from the session (an extending
-turn its whole previous prompt, a non-extending one none), since a turn that
-re-prefilled from 0 ends on the same logits.
-
-| break                                              | caught by                                                         |
-| -------------------------------------------------- | ----------------------------------------------------------------- |
-| plain rope on the query                            | oracle (1.51 at 7 tokens, 4.58 at 520)                            |
-| plain rope on the compressed rows                  | definition; oracle from 300 tokens only (0.109, 1.02)             |
-| APE added after persisting                         | definition; oracle from 131 (2.0e-2 to 7.9e-2)                    |
-| persist before compress                            | definition only                                                   |
-| commit after attention                             | inert, rewind; oracle from 131 (4.0e-3 to 6.7e-3)                 |
-| `(pos+1)/ratio` as `pos/ratio` (plan)              | inert; oracle from 131 (4.2e-3 to 6.6e-3)                         |
-| block roped at its last position                   | definition; oracle from 131 (0.162 to 0.402)                      |
-| rings not zeroed on reset                          | reset (byte comparison of the rings; no logit moves)              |
-| V4 treated as rewindable                           | reset, rewind                                                     |
-| extending turn re-prefilled from 0 (reuse arm off) | inert, split (the turn's `GenStats::n_cached`; logits stay equal) |
-| non-extending turn rewound without a reset         | reset (rings), rewind (`n_cached`)                                |
-
-Two of these are blind spots of the oracle, both by construction. A rope at
-position 0 is the identity, so a wrong rope on compressed rows shows only from
-block 1 (position 255 on). And with one token per graph, every ring row a block
-reads was written at least one step earlier and is not the row this step
-persists over, so persisting first changes nothing; only a graph of several
-tokens can show it, which is why the definition test runs some. Unzeroed rings
-move no logit either: by the invariant above, every ring row a turn reads was
-written since the reset by the sequence it belongs to. "reset" therefore
-compares the rings themselves with a fresh session's.
-
-**Not done here:** the one-layer `hc_mult = 1` file (§ B-DSV4-HC1-FIXTURE in
-`docs/backlog.md`); the from-definition row is checked on the compressor's ops
-alone instead.
+  `docs/backlog.md` § B-DSV4-HC1-FIXTURE. The compressor's ops are checked alone
+  instead.
+- **No self-blessed lock on the ratio-0 logits.** A temporary test once wrote
+  the bit patterns of four ratio-0 fixtures (`PROMPT`; windows 1 and 3 at a
+  40-token prompt; hash-routed) on CPU, Vulkan0 and Vulkan1, and a changed tree
+  reproduced all twelve exactly; no permanent lock was added, because
+  `docs/testing/synthetic-models.md` rule 2 allows a synthetic golden only when
+  it is blessed against an external oracle, and these values would be
+  self-blessed. The oracle-blessed V4 lock is llama.cpp's logits over the
+  synthetic file, scored in CI ([deepseek-v4-oracle.md](deepseek-v4-oracle.md),
+  "The synthetic llama.cpp oracle").
+- **The attention and indexer ops were checked unchanged by a one-off.** When
+  `Op::Attention::comp` and `Op::LightningIndexer`'s `block_ratio` were added, a
+  temporary test wrote the output bits of twelve `Op::Attention` shapes (causal,
+  sliding window and ring, canvas, sinks, `key_bias`, both, the V4 one-cache
+  shape; head dims 48 to 512; prefill and decode) and three
+  `Op::LightningIndexer` shapes on CPU, Vulkan0 and Vulkan1 from the pre-change
+  tree; the changed tree, with `comp: None` and `block_ratio: 1`, reproduced
+  every one. Separately, the fifteen existing `attn_kv.comp` builds compile to
+  byte-identical SPIR-V before and after (compiled with `build.rs`'s `glslc`
+  flags and hashed). No permanent lock exists, for the same reason as above.
 
 ## `compress_ratio` is the master per-layer switch
 
@@ -805,12 +611,11 @@ Only `{0, 4, 128}` are accepted. Compressed layers use YaRN at
 plain `1/sqrt(n_embd_head)` at all three call sites — none of stage 2's mscale²
 games.
 
-V4's indexer differs from V3.2's in three structural ways. **There is no
-`indexer_attn_k` and no `indexer_k_norm`** — the indexer keys come from the
-compressor, so `index_topk` counts _compressed blocks_, not tokens. And its rope
-is **NORM** with a **`[nope | rope]`** head, both the opposite of V3.2: see "Two
-corrections to what this document said about V4's indexer" below, which reads
-them off the source.
+V4's indexer differs from V3.2's structurally. **There is no `indexer_attn_k`
+and no `indexer_k_norm`** — the indexer keys come from the compressor, so
+`index_topk` counts _compressed blocks_, not tokens. And its rope is **NORM**
+with a **`[nope | rope]`** head, both the opposite of V3.2: see "Where V4's
+indexer differs from V3.2's" below, which reads them off the source.
 
 ## Sinkhorn hyper-connections
 
@@ -835,7 +640,7 @@ added in three distinct places; and llama.cpp's own lambda names
 `norm_rows`/`norm_cols` are **inverted** relative to its header's `dst`/`src`
 vocabulary. Trust the index formula and the lambda bodies, not the names.
 
-### ✓ LANDED at the op level (2026-08-10), emitted by slice A
+### The ops
 
 Three ops on CPU + Vulkan + Metal, mirroring llama.cpp's three fused nodes:
 `Op::HyperConnectMix` (`ggml_dsv4_hc_comb` plus the `pre`/`post` gate arithmetic
@@ -879,12 +684,9 @@ deviations below was injected into the CPU arm and shown to go red):
 
 ## The compressed-KV state machine
 
-This is the **largest single porting risk in the family**, and it is now
-specified rather than guessed: `llama-kv-cache-dsv4.cpp` (1978 lines) has been
-read in full, together with its header, `deepseek4.cpp`'s consumers and
-`llama-graph.cpp`'s input setters. Everything below is read off those files;
-where an earlier revision of this document disagreed, the file won and the
-paragraph was rewritten.
+This is the **largest single porting risk in the family**. Everything below is
+read off `llama-kv-cache-dsv4.cpp` (1978 lines), its header, `deepseek4.cpp`'s
+consumers and `llama-graph.cpp`'s input setters.
 
 ### The inventory, exactly
 
@@ -909,8 +711,8 @@ both `[n_embd_state, state_size, n_stream]` and both always f32 regardless of
 header says so outright: "DSV4 raw attention only uses the SWA half of
 `kv_raw`."
 
-Two consequences the old prose hid. **`state_size == 2*ratio` is what makes a
-compressor overlapping, and only CSA and LID are** — `hca_state` gets
+Two consequences. **`state_size == 2*ratio` is what makes a compressor
+overlapping, and only CSA and LID are** — `hca_state` gets
 `state_size == ratio`, so HCA pools a single non-overlapping block. And **the
 LID plan is built from the same parameters as the CSA plan**: the
 `llama_kv_cache_dsv4_context` constructor calls `dsv4_build_comp_plans` once per
@@ -963,7 +765,7 @@ permuted so the window index becomes the fast axis, `soft_max` runs, and
 `sum_rows` collapses it. Then RMS-norm by `attn_comp_norm`, rope the
 `[nope | rope]` tail at `compress_rope_base`, and write.
 
-### ✓ LANDED at the op level (2026-08-13), emitted for HCA since slice S6
+### `Op::CompressPool`
 
 `Op::CompressPool` on CPU + Vulkan + Metal, one op for the four ggml nodes both
 compressor variants share once their gathers have diverged (the pair of
@@ -986,7 +788,7 @@ and shown to go red; two are worth carrying forward:
 - **The `-inf` sentinel does NOT by itself expose a missing max-subtract.**
   `exp(-inf)` is exactly `0.0`, so the naive `exp(s)/Σexp(s)` is algebraically
   the same answer on a window with SOME sentinel lanes. It breaks in exactly two
-  places, and both are now test cases: scores large enough for `exp` to overflow
+  places, and both are test cases: scores large enough for `exp` to overflow
   f32, and a window that is ENTIRELY `-inf`.
 
 That last case is `0/0`. **infr writes `0.0`; ggml produces `NaN`** — its
@@ -1015,10 +817,9 @@ Each is a place where a plausible implementation runs and is wrong.
    the compressed mask, and with it the compressed branch, exist on every
    ubatch; a ubatch in which no token has completed a block — any prefill
    shorter than 128 tokens on an HCA layer, shorter than 4 on a CSA layer — gets
-   an all-`-inf` compressed half. (Earlier pins skipped the branch when `n_kv`
-   was 0; that is no longer the reference.) An all-masked half weighs exactly
-   zero, so infr may skip the segment when every `n_visible` is 0 and compute
-   the same numbers; `dsv4_plan.rs` reports the unpadded width for that reason.
+   an all-`-inf` compressed half. An all-masked half weighs exactly zero, so
+   infr may skip the segment when every `n_visible` is 0 and compute the same
+   numbers; `dsv4_plan.rs` reports the unpadded width for that reason.
 
 3. **Padded `n_kv` versus per-token visible length.** `plan.n_kv` is padded to
    256 so the graph shape does not change at every block boundary, and the mask
@@ -1042,17 +843,25 @@ Each is a place where a plausible implementation runs and is wrong.
      splits with `split_equal`, so for one sequence `n_seq_tokens` is the whole
      ubatch. Contiguous positions complete that many blocks or one fewer, so
      this adds at most one dummy; a sequence two or more blocks short is refused
-     ("DSV4 CSA sequence positions are not contiguous").
+     ("DSV4 CSA sequence positions are not contiguous"). `split_simple` could
+     not reach that refusal; `split_equal` can, though
+     `llama_batch_allocr::init` rejects a sequence with non-continuous positions
+     before `init_batch` runs, so the port carries it as a guard, not as a path
+     a real batch takes.
    - **HCA (`pad_blocks = false`)** adds one dummy when the ubatch commits
      nothing at all (`!pad_blocks && state_write_idxs.empty()`).
 
    Dummies are appended after every real commit, in the write vectors and in
    each read half, so a consumer that writes only the real commits takes a
-   prefix.
+   prefix. Dummies only land in the masked row `kv_size-1`, so no number changes
+   **[I]**. Literal-vector tests of `dsv4_plan.rs` pin it: an HCA decode step
+   gets one dummy at the last row; a 9-token CSA ubatch with no commit is
+   refused (one block short gets one dummy); the commit count excludes dummies.
 
-### Two corrections to what this document said about V4's indexer
+### Where V4's indexer differs from V3.2's
 
-Both are contradicted by the source, and both would produce silent wrongness.
+Both differences are read off the source, and getting either wrong produces
+silent wrongness.
 
 - **V4's indexer ropes NORM, not NEOX.**
   [Stage 3](deepseek.md#stage-3--deepseek32-v32) makes much of V3.2's indexer
@@ -1083,44 +892,58 @@ rotation itself is orthogonal and applied to both sides of every dot product, so
 an unquantised port skips it entirely — as
 [stage 3](deepseek.md#stage-3--deepseek32-v32) already does.
 
-**Re-read at `5676dfbe0` for the HCA tier (slice S6).** The rule now lives in
-`llama_kv_cache`'s constructor (the `attn_rot_k` / `n_rot_k` block before
-`init_rotation`): K is rotated when rotation is not disabled
-(`LLAMA_ATTN_ROT_DISABLE`, `llama_model_set_attn_rot`), the cache has heads,
-`type_k` is quantized and `n_embd_head_k() % 64 == 0`; or, for these DeepSeek
-arches, when the cache's `n_embd_head_k_full` equals `indexer_head_size`. Each
-V4 tier is its own `llama_kv_cache` with its own hparams, and only the LID cache
-sets its head width to the indexer's. So at f16 neither the raw nor the HCA
-cache is rotated — V4-Flash's head is 512 against an indexer width of 128, the
-oracle fixture's 48 against 128 — and infr's unrotated f16 caches compute the
-reference's function exactly. At a quantized `type_k` whose head width is a
-multiple of 64 (q8_0 or q4_0 on V4-Flash's 512; never the fixture's 48) the
-reference rotates the query, the raw row, the compressed row and the attention
-output, and infr does not: the same function in exact arithmetic, but the
-quantization error lands on rotated values there and on raw ones here. That
-precision difference is unmeasured (`docs/backlog.md` § B-DSV4-WIRING).
+**At `5676dfbe0`** the rule lives in `llama_kv_cache`'s constructor (the
+`attn_rot_k` / `n_rot_k` block before `init_rotation`): K is rotated when
+rotation is not disabled (`LLAMA_ATTN_ROT_DISABLE`, `llama_model_set_attn_rot`),
+the cache has heads, `type_k` is quantized and `n_embd_head_k() % 64 == 0`; or,
+for these DeepSeek arches, when the cache's `n_embd_head_k_full` equals
+`indexer_head_size`. Each V4 tier is its own `llama_kv_cache` with its own
+hparams, and only the LID cache sets its head width to the indexer's. So at f16
+neither the raw nor the HCA cache is rotated — V4-Flash's head is 512 against an
+indexer width of 128, the oracle fixture's 48 against 128 — and infr's unrotated
+f16 caches compute the reference's function exactly. At a quantized `type_k`
+whose head width is a multiple of 64 (q8_0 or q4_0 on V4-Flash's 512; never the
+fixture's 48) the reference rotates the query, the raw row, the compressed row
+and the attention output, and infr does not: the same function in exact
+arithmetic, but the quantization error lands on rotated values there and on raw
+ones here. That precision difference is unmeasured (`docs/backlog.md` §
+B-DSV4-WIRING).
 
-Budget stage 4 accordingly, and do not start it until stages 2–3 are solid.
+**The rotation is not ported.** llama.cpp rotates the LID row before storing it
+as f16, and the indexer query, by one orthonormal Walsh-Hadamard matrix. In
+exact arithmetic it changes no score; it changes where the f16 rounding of the
+stored row lands. Measured on the `csa` oracle file over 131 tokens: with the
+rotation skipped, 2 of the 432 rows where the top-k drops blocks keep a
+different block than llama.cpp (both in the last layer, at positions 111 and
+122, with infr's kept-versus-dropped margins 1.2e-4 and 1.8e-4); a temporary
+rotation in infr made all 432 agree. Neither flip reaches the stored logits (a
+last-layer selection at an earlier position feeds nothing the last position
+reads). Porting the rotation is in `docs/backlog.md` § B-DSV4-ORACLE. Every
+row's selection is compared with llama.cpp's in CI
+(`synthetic_dsv4_indexer_keeps_what_llama_cpp_keeps`, reading infr's through
+`infr_cpu::indexer_tap`), those two rows listed as near-ties with their margins;
+the regenerator refuses data with any other row whose kept and dropped scores
+tie or come within 1e-3 relative. [deepseek-v4-oracle.md](deepseek-v4-oracle.md)
+has the bisect.
 
-## Open questions — V4 only
+## Caveats
 
-These were items 2 and 9 of the DeepSeek plan's
-[open questions](deepseek.md#open-questions--check-these-before-trusting-the-above);
-the numbers are kept so that citations of "open question 2" and "open question
-9" still resolve.
-
-**Open question 2.** **ggml type ids in V4 GGUFs** — ✓ RESOLVED for the shipped
-V4-Flash file: it opens and every tensor loads (`backlog.md` § B-DSV4-REAL). A
-new V4 quant outside `ggml_type_to_dtype` would still fail at open and need a
-new `DType`, `block_spec` and `dequant_block` arm; the i2_s commit `dbc8431` is
-the template.
-
-**Open question 9.** **llama.cpp's V4 support is young.** Its model-type
-detection for V4 is a stub where both branches return `UNKNOWN`. Treat the
-reference as possibly buggy rather than authoritative. Seen at `5676dfbe0`: a V4
-file with no ratio-4 layer kills the process with an integer division by zero
-while the lightning-indexer cache is built, and `hyper_connection.count` must be
-4 (`deepseek-v4-oracle.md`, "The synthetic llama.cpp oracle").
+- **ggml type ids in V4 GGUFs.** The shipped V4-Flash file opens and every
+  tensor loads (`docs/backlog.md` § B-DSV4-REAL). A new V4 quant outside
+  `ggml_type_to_dtype` would still fail at open and need a new `DType`,
+  `block_spec` and `dequant_block` arm; the i2_s commit `dbc8431` is the
+  template.
+- **llama.cpp's V4 support is young.** Its model-type detection for V4 is a stub
+  where both branches return `UNKNOWN`. Treat the reference as possibly buggy
+  rather than authoritative. Seen at `5676dfbe0`: a V4 file with no ratio-4
+  layer kills the process with an integer division by zero while the
+  lightning-indexer cache is built, and `hyper_connection.count` must be 4
+  ([deepseek-v4-oracle.md](deepseek-v4-oracle.md), "The synthetic llama.cpp
+  oracle").
+- **What the reference's backends have at `5676dfbe0`.** Its Vulkan backend has
+  `dsv4_hc_{comb,pre,post}.comp` and `lightning_indexer.comp` (no top-k-mask
+  case), and its CPU and Metal backends implement the HC, indexer and top-k-mask
+  ops.
 
 ## What was not covered
 
@@ -1133,7 +956,8 @@ while the lightning-indexer cache is built, and `hyper_connection.count` must be
 
 - [deepseek-v4-oracle.md](deepseek-v4-oracle.md): "llama.cpp over the synthetic
   file", "The synthetic llama.cpp oracle", "Slice S7: what the oracle found, and
-  what breaking it showed" and "Batched prefill: oracle numbers and what
-  breaking it showed".
+  what breaking it showed", "The HCA tier: what breaking it showed" and "Batched
+  prefill: oracle numbers and what breaking it showed".
 - [deepseek-v4-prefill.md](deepseek-v4-prefill.md): "Batched prefill" and
   "Layer-major prefill on the CPU".
+- [../perf/cpu.md](../perf/cpu.md): the V4 measurements.

@@ -50,30 +50,30 @@ periods. Each such change is listed under `Breaking` in `CHANGELOG.md`.
 All run on the Vulkan GPU backend unless noted. The chat template (turn markers,
 system prompt) is read from the GGUF's own `tokenizer.chat_template`.
 
-| Family            | Arch (GGUF)       | Notes                                                                                                                                                                |
-| ----------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Llama             | `llama`           | dense transformer                                                                                                                                                    |
-| Llama 4           | `llama4`          | sigmoid top-1 MoE + shared expert, iRoPE, paged experts                                                                                                              |
-| SmolLM3           | `smollm3`         | llama block, rope skipped on every 4th layer (NoPE)                                                                                                                  |
-| ERNIE 4.5 (dense) | `ernie4_5`        | llama block, wide heads (`attention.key_length`)                                                                                                                     |
-| ERNIE 4.5 MoE     | `ernie4_5-moe`    | 21B-A3B: softmax router + selection bias, shared expert, paged experts                                                                                               |
-| Qwen2 / Qwen2.5   | `qwen2`           | dense, QKV bias, NEOX rope                                                                                                                                           |
-| Qwen3             | `qwen3`           | dense, QK-norm; YaRN rope scaling (Prism Bonsai) applied, CPU-verified, GPU checks owed                                                                              |
-| Qwen3 MoE         | `qwen3moe`        | softmax router, top-_k_ experts, paged experts                                                                                                                       |
-| Gemma 3           | `gemma3`          | SWA + QK-norm + GeGLU, dual-RoPE; `linear` rope scaling (4B / 12B / 27B) applied on the global layers, CPU-verified, GPU checks owed                                 |
-| Gemma 4 (dense)   | `gemma4`          | per-layer head dims, proportional RoPE, V-norm                                                                                                                       |
-| Gemma 4 **E2B**   | `gemma4`          | + per-layer input embeddings / FFN, KV sharing                                                                                                                       |
-| Gemma 4 **MoE**   | `gemma4`          | 26B-A4B: dual FFN (dense GeGLU ∥ 8-of-128 routed), AR                                                                                                                |
-| Qwen3.5 / Qwen3.6 | `qwen35`          | hybrid gated-DeltaNet + attention (NOT `qwen3next`)                                                                                                                  |
-| Qwen3.6 MoE       | `qwen35moe`       | `qwen35` skeleton + routed experts + shared expert                                                                                                                   |
-| LFM3              | `lfm3`            | gated short-convolution layers + head-gated SWA/full attention                                                                                                       |
-| DiffusionGemma    | `diffusion-gemma` | block text-diffusion MoE, entropy-bound denoise decode                                                                                                               |
-| BitNet b1.58      | `bitnet`          | llama skeleton + SubLN, ternary TQ2_0 weights                                                                                                                        |
-| BitNet b1.58 (MS) | `bitnet-b1.58`    | same, for the `microsoft/bitnet-b1.58-*` GGUFs (i2_s)                                                                                                                |
-| DeepSeek V1       | `deepseek`        | softmax MoE + shared expert; CPU-tested on MoE-16B only                                                                                                              |
-| DeepSeek V2 / V3  | `deepseek2`       | MLA + YaRN + group-limited MoE; validated on V2-Lite; V3.2 files run here                                                                                            |
-| DeepSeek V3.2     | `deepseek32`      | + lightning indexer; synthetic only, published files too big to test here                                                                                            |
-| DeepSeek V4       | `deepseek4`       | every tier runs on CPU; synthetic files match llama.cpp; V4-Flash Q2_K_S runs from disk on CPU: 1.28 s/token with a 12 GB cache on this NVMe, unchecked by an oracle |
+| Family            | Arch (GGUF)       | Notes                                                                                                                                                                      |
+| ----------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Llama             | `llama`           | dense transformer                                                                                                                                                          |
+| Llama 4           | `llama4`          | sigmoid top-1 MoE + shared expert, iRoPE, paged experts                                                                                                                    |
+| SmolLM3           | `smollm3`         | llama block, rope skipped on every 4th layer (NoPE)                                                                                                                        |
+| ERNIE 4.5 (dense) | `ernie4_5`        | llama block, wide heads (`attention.key_length`)                                                                                                                           |
+| ERNIE 4.5 MoE     | `ernie4_5-moe`    | 21B-A3B: softmax router + selection bias, shared expert, paged experts                                                                                                     |
+| Qwen2 / Qwen2.5   | `qwen2`           | dense, QKV bias, NEOX rope                                                                                                                                                 |
+| Qwen3             | `qwen3`           | dense, QK-norm; YaRN rope scaling (Prism Bonsai) applied, CPU-verified, GPU checks owed                                                                                    |
+| Qwen3 MoE         | `qwen3moe`        | softmax router, top-_k_ experts, paged experts                                                                                                                             |
+| Gemma 3           | `gemma3`          | SWA + QK-norm + GeGLU, dual-RoPE; `linear` rope scaling (4B / 12B / 27B) applied on the global layers, CPU-verified, GPU checks owed                                       |
+| Gemma 4 (dense)   | `gemma4`          | per-layer head dims, proportional RoPE, V-norm                                                                                                                             |
+| Gemma 4 **E2B**   | `gemma4`          | + per-layer input embeddings / FFN, KV sharing                                                                                                                             |
+| Gemma 4 **MoE**   | `gemma4`          | 26B-A4B: dual FFN (dense GeGLU ∥ 8-of-128 routed), AR                                                                                                                      |
+| Qwen3.5 / Qwen3.6 | `qwen35`          | hybrid gated-DeltaNet + attention (NOT `qwen3next`)                                                                                                                        |
+| Qwen3.6 MoE       | `qwen35moe`       | `qwen35` skeleton + routed experts + shared expert                                                                                                                         |
+| LFM3              | `lfm3`            | gated short-convolution layers + head-gated SWA/full attention                                                                                                             |
+| DiffusionGemma    | `diffusion-gemma` | block text-diffusion MoE, entropy-bound denoise decode                                                                                                                     |
+| BitNet b1.58      | `bitnet`          | llama skeleton + SubLN, ternary TQ2_0 weights                                                                                                                              |
+| BitNet b1.58 (MS) | `bitnet-b1.58`    | same, for the `microsoft/bitnet-b1.58-*` GGUFs (i2_s)                                                                                                                      |
+| DeepSeek V1       | `deepseek`        | softmax MoE + shared expert; CPU-tested on MoE-16B only                                                                                                                    |
+| DeepSeek V2 / V3  | `deepseek2`       | MLA + YaRN + group-limited MoE; validated on V2-Lite; V3.2 files run here                                                                                                  |
+| DeepSeek V3.2     | `deepseek32`      | + lightning indexer; synthetic only, published files too big to test here                                                                                                  |
+| DeepSeek V4       | `deepseek4`       | every tier runs on CPU; synthetic files match llama.cpp; V4-Flash Q2_K_S runs from disk on CPU (timings in [`docs/perf/cpu.md`](docs/perf/cpu.md)), unchecked by an oracle |
 
 DeepSeek status and what each stage is verified against:
 [`docs/models/deepseek.md`](docs/models/deepseek.md) (V1–V3.2) and

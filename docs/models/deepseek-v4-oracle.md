@@ -152,8 +152,8 @@ row whose last kept and first dropped score, in infr's scores, tie or sit within
 cannot be read). Listed: `csa` positions 111 and 122, layer 3, at 3.70e-4 and
 4.10e-4. The compressed caches default to f16 on the CPU, and
 `compressed_caches_default_to_f16_on_the_cpu` holds it. The reviewer's two CPU
-performance findings were fixed next (`deepseek-v4.md`, "The CSA tier's CPU
-cost").
+performance findings were fixed next (`deepseek-v4.md`, "Compressed layers on
+the CPU"; the numbers are in `perf/cpu.md`, "DeepSeek V4 CSA layer on the CPU").
 
 Breaks for the follow-up (each alone, reverted): one row's selection forced to
 the sixth-best block (position 100, layer 3, the last layer, which no stored
@@ -172,10 +172,10 @@ compressed layer, taken when the tier's compressed mask (`kq_mask`) is null.
 `dsv4_build_comp_inputs` creates that mask only when the plan's `n_kv > 0`, and
 `dsv4_build_comp_plan` ends with `n_kv = max(PAD(n_kv, 256), 256)`, so at this
 pin the branch is unreachable for any ubatch with tokens: the compressed half
-always runs, all `-inf` until a block completes (`deepseek-v4.md`, "What the
-reference moved", boundary condition 2). The two statements agree; the fallback
-is dead code, not the reference's behaviour. Numerically an all-masked
-compressed half adds nothing, so infr's emit is free to skip it:
+always runs, all `-inf` until a block completes (`deepseek-v4.md`, "The
+compressed-KV state machine", boundary condition 2). The two statements agree;
+the fallback is dead code, not the reference's behaviour. Numerically an
+all-masked compressed half adds nothing, so infr's emit is free to skip it:
 
 - **HCA:** when `n_visible_max` is 0, pass `comp: None` (a `len` 0 segment
   computes the same bits on CPU, `attention_comp_segment_*`, but there is
@@ -192,6 +192,56 @@ compressed half adds nothing, so infr's emit is free to skip it:
 Prefill one-batch against token-by-token equality is the best single test of the
 plan, state and sentinel logic; it arrived with batched V4 prefill
 (`deepseek-v4-prefill.md`, "Batched prefill"), and holds bit for bit.
+
+## The HCA tier: what breaking it showed (2026-11-16)
+
+**Oracle result: infr's CPU matches llama.cpp on `hca` with no bisect needed.**
+The maximum |logit diff| from 7 to 520 tokens is listed under "Batched prefill"
+below (the batched run prints the same figures to the last digit printed);
+probability cosine is at least 0.9999999999031617 and top-1 agrees at every
+length. `synthetic_dsv4_hca_cpu_matches_llama_cpp` holds it at 2e-3 in CI, and
+the regenerator in compare mode reproduced every fixture. The sums file was not
+needed.
+
+**Breaks** (each applied alone, then reverted). "oracle" is the test above;
+"definition" is `hca_compressor_rows_match_their_definition_in_any_graphs` (one
+HCA compressor's ops, 300 positions token by token and in graphs of 100, 50 and
+150 tokens, against a host computation of each block row); "inert", "split",
+"reset" and "rewind" are the session tests in `seam/dsv4_emit/tests/session.rs`,
+which also assert how many positions each turn took from the session (an
+extending turn its whole previous prompt, a non-extending one none), since a
+turn that re-prefilled from 0 ends on the same logits. What the session tests
+check:
+
+- "inert": perturbing `attn_compressor_kv` leaves positions 0..126 bit-identical
+  and moves 127 on (the first block completes at position 127);
+- "split" (`split_prefill_equals_one_prefill`): a run split at 150 of 270 tokens
+  on HCA (10 of 50 on CSA) equals the unsplit run.
+
+| break                                              | caught by                                                         |
+| -------------------------------------------------- | ----------------------------------------------------------------- |
+| plain rope on the query                            | oracle (1.51 at 7 tokens, 4.58 at 520)                            |
+| plain rope on the compressed rows                  | definition; oracle from 300 tokens only (0.109, 1.02)             |
+| APE added after persisting                         | definition; oracle from 131 (2.0e-2 to 7.9e-2)                    |
+| persist before compress                            | definition only                                                   |
+| commit after attention                             | inert, rewind; oracle from 131 (4.0e-3 to 6.7e-3)                 |
+| `(pos+1)/ratio` as `pos/ratio` (plan)              | inert; oracle from 131 (4.2e-3 to 6.6e-3)                         |
+| block roped at its last position                   | definition; oracle from 131 (0.162 to 0.402)                      |
+| rings not zeroed on reset                          | reset (byte comparison of the rings; no logit moves)              |
+| V4 treated as rewindable                           | reset, rewind                                                     |
+| extending turn re-prefilled from 0 (reuse arm off) | inert, split (the turn's `GenStats::n_cached`; logits stay equal) |
+| non-extending turn rewound without a reset         | reset (rings), rewind (`n_cached`)                                |
+
+Two of these are blind spots of the oracle, both by construction. A rope at
+position 0 is the identity, so a wrong rope on compressed rows shows only from
+block 1 (position 255 on). And with one token per graph, every ring row a block
+reads was written at least one step earlier and is not the row this step
+persists over, so persisting first changes nothing; only a graph of several
+tokens can show it, which is why the definition test runs some. Unzeroed rings
+move no logit either: every ring row a turn reads was written since the reset by
+the sequence it belongs to ([deepseek-v4.md](deepseek-v4.md), "Buffers and
+rewind"). "reset" therefore compares the rings themselves with a fresh
+session's.
 
 ## Batched prefill: oracle numbers and what breaking it showed (2026-11-16)
 

@@ -186,7 +186,7 @@ impl Dsv4Rope {
             x_stride: 0,
             // NORM (interleaved pairs) — `llama_model::rope_type` puts DEEPSEEK4 in the NORM
             // group, and V4's indexer does NOT inherit V3.2's NEOX override (docs/models/deepseek-v4.md §
-            // Stage 4, "Two corrections").
+            // "Where V4's indexer differs from V3.2's").
             neox: false,
             backward,
         });

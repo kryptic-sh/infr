@@ -2975,7 +2975,7 @@ fn mla_key_bias_removes_the_masked_keys() {
     }
 }
 
-// ── DeepSeek V4 attention primitives (docs/models/deepseek-v4.md § Stage 4) ─────────────────────────────
+// ── DeepSeek V4 attention primitives (docs/models/deepseek-v4.md § "Attention primitives") ──
 //
 // Four op-level capabilities, each with a reference written from the DEFINITION (llama.cpp's
 // `deepseek4.cpp` / `ggml`), in f64, deliberately NOT transcribed from the interpreter arms under
@@ -6964,7 +6964,8 @@ fn hyper_connect_refuses_hc_above_the_bound() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-// DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE (`docs/models/deepseek-v4.md` § Stage 4, 8-10).
+// DeepSeek V4: per-layer SwiGLU clamping + hash-routed MoE
+// (`docs/models/deepseek-v4.md` § "Hash routing and the SwiGLU clamp").
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 /// Hand-written f64 reference for one clamped gated-FFN element, written from the DEFINITION in

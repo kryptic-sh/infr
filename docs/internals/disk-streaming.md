@@ -438,7 +438,8 @@ hints from the producer: a layer's chunks insert what they pin at the hot end
 (`WeightReuse::Again`), and its last chunk demotes the layer's weights so the
 next layer evicts them first (`WeightReuse::Done`, `Pager::demote`). Measured
 and what is left: `docs/models/deepseek-v4-prefill.md` § "Layer-major prefill on
-the CPU", `backlog.md` § B-CPU-EXPERT-PAGING.
+the CPU" (mechanism), `docs/perf/cpu.md` § "DeepSeek V4 prefill on the CPU"
+(numbers), `backlog.md` § B-CPU-EXPERT-PAGING.
 
 **Prefetch:**
 

@@ -3,11 +3,12 @@
 What is left of `deepseek4`. Every V4 layer tier (ratio 0, 128 HCA, 4 CSA with
 the lightning indexer) generates on the CPU backend under either routing, and
 matches llama.cpp at `5676dfbe0` on synthetic files; batched and layer-major
-prefill are built on the CPU. All of that, with its numbers and what breaking it
-showed, is `docs/models/deepseek-v4.md` (slices S0 to S7, "Build record"), with
-`docs/models/deepseek-v4-oracle.md` and `docs/models/deepseek-v4-prefill.md`.
-This plan holds what is not built, in build order. Statements marked **[U]** are
-unknown. Cite functions, not lines: the reference files move.
+prefill are built on the CPU. All of that, with what breaking it showed, is
+`docs/models/deepseek-v4.md`, with `docs/models/deepseek-v4-oracle.md` and
+`docs/models/deepseek-v4-prefill.md`; the measurements are in
+`docs/perf/cpu.md`. This plan holds what is not built, in build order.
+Statements marked **[U]** are unknown. Cite functions, not lines: the reference
+files move.
 
 ## 1. Slices
 
@@ -25,8 +26,9 @@ unchanged.
 File: `ggml-org/DeepSeek-V4-Flash-0731-GGUF` Q2_K_S, 98.6 GB (the one infr has
 opened). Smaller published files exist (`unsloth` UD-IQ1_S 82.5 GB; a 60.8 GB
 "Fractal" repack) whose tensor types infr may not load **[U]**. On 64 GB of RAM
-infr reads it through its host weight arena, one routed expert at a time: 1.28 s
-a decode token with a 12 GB arena (measured 2026-11-16, backlog B-DSV4-REAL).
+infr reads it through its host weight arena, one routed expert at a time; the
+decode and prefill timings are in `docs/perf/cpu.md` ("DeepSeek-V4-Flash
+Q2_K_S").
 
 **The Q2_K_S file does not load in llama.cpp on this box (2026-11-16).** Three
 `llama-debug --save-logits -ngl 0` runs on the 98.6 GB file with 61.6 GB of RAM,

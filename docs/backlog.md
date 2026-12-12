@@ -9737,7 +9737,7 @@ Only the GEMM tiles are near today's shapes.
 **Tag:** CR-2026-08-09 deepseek · **Blocked on:** nothing
 
 **Slice A (ratio 0) is DONE and generates** — see `docs/models/deepseek-v4.md` §
-Stage 4, "Slice A". What is left:
+"The ratio-0 layer emit". What is left:
 
 **Slice B — ratios 4 and 128.** Both compressed tiers are DONE on the CPU (plan
 09 S5 to S7, 2026-11-16): the compressor emit (`seam/dsv4_emit/`), the CSA
@@ -9745,10 +9745,10 @@ tier's lightning indexer, the persistent caches and rings
 (`seam::dsv4_comp_bufs`, `SeamKv::cbufs`), the `wpush` handles and the no-rewind
 predicate (`Config::has_unrewindable_state`), matched to llama.cpp's logits on
 the synthetic all-HCA, all-CSA and every-tier files
-(`docs/models/deepseek-v4.md` § "The HCA tier" and "The CSA tier", and its
-"Buffers, rewind and breaks" section, and `docs/models/deepseek-v4-oracle.md` §
-"Slice S7: what the oracle found, and what breaking it showed" for the numbers
-and the breaks). What is left:
+(`docs/models/deepseek-v4.md` § "The compressed tiers in the emit" and its
+"Buffers and rewind" section, and `docs/models/deepseek-v4-oracle.md` § "Slice
+S7: what the oracle found, and what breaking it showed" for the numbers and the
+breaks). What is left:
 
 - **The shipped V4-Flash file's numbers.** It runs on the CPU since 2026-11-16
   and generated coherent text for two prompts (§ B-DSV4-REAL), but no oracle has
@@ -9984,7 +9984,7 @@ compressed keys whose top-k bias is finite and converts only the cache rows some
 query keeps (`infr-cpu`'s `attn_kv::comp_rows`), and `Op::LightningIndexer`
 scores one row's keys across the pool and keeps its top-k by a partial selection
 (`infr-cpu`'s `indexer` module). Output is bit-identical
-(`docs/models/deepseek-v4.md` § "The CSA tier's CPU cost"). What remains,
+(`docs/models/deepseek-v4.md` § "Compressed layers on the CPU"). What remains,
 measured with `crates/infr-llama/tests/dsv4_cpu_bench.rs` (one decode row at
 V4-Flash's geometry over random f16 caches, 32 threads, a quiet Ryzen 9
 9950X3D):
@@ -10065,11 +10065,11 @@ fused, with the permutes folded into the indexing. What is left:
   compressors — is the other half and does not exist (see § B-DSV4-WIRING).
 - **An all-`-inf` window returns `0.0`, deviating from ggml's `NaN`.** The
   reasoning is on `Op::CompressPool`'s doc and in `docs/models/deepseek-v4.md` §
-  "The compressed-KV state machine"; the ggml behaviour was read off
-  `ggml_vec_soft_max_f32` in `ggml-cpu/vec.cpp`, not assumed. What is NOT
-  established is whether a real V4 forward pass ever PRODUCES such a window —
-  `dsv4_build_comp_plan` should only ever pool blocks with at least one real
-  row, so the case may be unreachable in practice. If it turns out to be
+  "The compressed-KV state machine", "`Op::CompressPool`"; the ggml behaviour
+  was read off `ggml_vec_soft_max_f32` in `ggml-cpu/vec.cpp`, not assumed. What
+  is NOT established is whether a real V4 forward pass ever PRODUCES such a
+  window — `dsv4_build_comp_plan` should only ever pool blocks with at least one
+  real row, so the case may be unreachable in practice. If it turns out to be
   reachable, the choice of `0.0` becomes a numerical difference from llama.cpp
   worth re-arguing rather than a defensive default.
 - **Scores are assumed finite-or-`-inf`.** A `+inf` or `NaN` score is out of
@@ -10094,8 +10094,8 @@ Hash routing now EMITS and generates on CPU + Vulkan: `Op::GatherI32`
 (`gather_i32.comp`, and the CPU interpreter arm) reads the token's row of
 `blk.N.ffn_gate_tid2eid` into the `[batch, n_expert_used]` selection
 `Op::MoeFfn::expert_ids` consumes, and `generate_dense_backend` no longer
-refuses a hash-routed layer. See `docs/models/deepseek-v4.md` § Stage 4, "Slice
-A2". What is left:
+refuses a hash-routed layer. See `docs/models/deepseek-v4.md` § "Hash routing
+and the SwiGLU clamp". What is left:
 
 - **`Op::GatherI32` is REFUSED on Metal**, by name, in `run_op`. Implementing it
   alone would move the failure one op later without making anything work: the
@@ -10274,11 +10274,11 @@ only its routed experts (`CpuBackend::moe_banks`). Left:
 - **A V4 prompt of several chunks now prefills layer-major and reads each routed
   expert once (2026-11-17); what that left.**
   `docs/models/deepseek-v4-prefill.md` § "Layer-major prefill on the CPU" has
-  the design, the tests and the runs. On the real file a 1443-token prompt in
-  two default chunks (1024 + 418) read 23 292 expert blocks (64.1 GB), each
-  exactly once by the pager trace, and prefilled in 206.83 and 195.16 s;
-  chunk-major had spent 209.5 s on its first chunk alone when the run guard
-  stopped it at 235 s. Left:
+  the design and the tests, and `docs/perf/cpu.md` § "DeepSeek V4 prefill on the
+  CPU" the runs. On the real file a 1443-token prompt in two default chunks
+  (1024 + 418) read 23 292 expert blocks (64.1 GB), each exactly once by the
+  pager trace, and prefilled in 206.83 and 195.16 s; chunk-major had spent 209.5
+  s on its first chunk alone when the run guard stopped it at 235 s. Left:
   - **Small chunks stay chunk-major, by measurement only.** In 32-row chunks a
     69-token prompt was slower layer-major (98.96 and 114.89 s against 91.59 s),
     so the default needs chunks of `seam::HOST_LAYER_MAJOR_MIN_ROWS` (256);
@@ -10472,6 +10472,27 @@ Evidence: a ratio-0 `hc_mult = 1` file exists as the CPU control arm of
 perturbation is exactly inert there), but it checks no layer against a
 definition, and no compressed-layer `hc_mult = 1` fixture exists. llama.cpp's
 `hc_mult == 4` assert means no oracle can check such a file.
+
+### B-DEEPSEEK-OPEN-QUESTIONS — does a DeepSeek chat template end a turn outside the stop set (2026-12-13)
+
+**Tag:** deepseek · **Kind:** open question · **Evidence:** read, not run
+
+Moved from `docs/models/deepseek.md`, "Questions that were open", item 7; every
+other item there is settled and stays in that doc. Plan 09 holds the open V4
+work and tracks no question of this kind, so this is not a duplicate of it.
+
+- **Does a DeepSeek chat template end a turn on a token outside the stop set?**
+  The doc's claim was that `add_chat_eos` appends a fixed list that does not
+  include `<｜end▁of▁sentence｜>`, which is normally the GGUF's declared
+  `tokenizer.ggml.eos_token_id` and so already in `eos_ids`. That description is
+  reversed, not just stale: `EOG_TOKEN_TEXTS` itself contains
+  `<｜end▁of▁sentence｜>` (`crates/infr-llama/src/util.rs`), and `add_chat_eos`
+  (`crates/infr-llama/src/util.rs`) now appends the GGUF's `eot` / `eom` ids and
+  the `EOG_TOKEN_TEXTS` entries the vocabulary types as control tokens
+  (`eog_ids`). What is still unchecked is whether the chat template of a
+  DeepSeek GGUF (V2-Lite, V3, V4) ends turns on a token that none of those
+  sources names. Settled by: reading `tokenizer.chat_template` and the eos/eot
+  keys of each DeepSeek GGUF in the HF cache against `eog_ids`' output. Not run.
 
 ### B-GGUF-META-IGNORED — GGUF keys infr still does not apply (2026-11-12)
 

@@ -24,7 +24,7 @@ the deeper reference.
 - [models/deepseek.md](models/deepseek.md): the DeepSeek family port, V1 to V3.2
   (stages 0-3); V4 is in deepseek-v4.md.
 - [models/deepseek-v4.md](models/deepseek-v4.md): `deepseek4` (V4-Flash and
-  V4-Pro), the stage 4 account.
+  V4-Pro): status, what a layer computes, the contracts the emit keeps.
 - [models/deepseek-v4-oracle.md](models/deepseek-v4-oracle.md): the llama.cpp
   oracle for DeepSeek V4 and what it found.
 - [models/deepseek-v4-prefill.md](models/deepseek-v4-prefill.md): DeepSeek V4

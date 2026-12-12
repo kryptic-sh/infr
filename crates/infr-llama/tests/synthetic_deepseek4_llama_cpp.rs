@@ -1320,9 +1320,9 @@ fn llama_selections(log: &str, top_k: usize) -> Vec<SelectionRow> {
 
 /// The relative gap between a row's last kept and first dropped score under which the row is a
 /// near-tie. The f16 rounding of an indexer key moves a score by about 2^-11 relative, and the
-/// reference rounds Hadamard-rotated keys where infr rounds unrotated ones (docs/models/deepseek-v4.md §
-/// "The CSA tier"), so under this gap the two engines may keep different blocks without either
-/// being wrong.
+/// reference rounds Hadamard-rotated keys where infr rounds unrotated ones
+/// (docs/models/deepseek-v4.md § "What the Hadamard rotation actually gates"), so under this gap
+/// the two engines may keep different blocks without either being wrong.
 const SELECTION_MARGIN: f64 = 1e-3;
 
 /// The near-ties of the checked-in data ([`SELECTION_MARGIN`]), each with the relative margin infr

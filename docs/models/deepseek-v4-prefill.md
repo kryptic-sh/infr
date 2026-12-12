@@ -195,27 +195,11 @@ session test, the selection test and the `csa` oracle red; hash routing by row
 chunked comparison and every oracle case red; binding the host-embedded rows as
 the token ids failed every hash-routed run.
 
-**Measured** (32 threads, Ryzen 9 9950X3D, CPU load about 1% before,
-`crates/infr-llama/tests/dsv4_cpu_bench.rs`, two interleaved rounds, the same
-binary with `INFR_UBATCH=1` and without): the synthetic canonical file
-(`dsv4_cpu_fixture_bench`) prefills 64 / 256 / 512 tokens in 198.9 / 809.4 /
-1589.1 ms and 192.5 / 824.4 / 1620.2 ms one position per graph, and in 19.0 /
-22.7 / 27.9 ms and 17.6 / 21.8 / 27.5 ms batched (322 → 18 337 tokens/s at 512),
-with the same logits digests. That gain is almost all per-graph fixed cost (a
-build, a compile and an execute per position on a file whose weights are a few
-megabytes); it predicts nothing about the real file (those prompts fit in one
-chunk at the default height, so 512 or 1024 makes no difference to them). What
-does is one V4-Flash routed-expert layer (`dsv4_cpu_moe_prefill_bench`, run with
-`INFR_DSV4_MOE_BENCH=1`: `n_embd` 4096, 256 experts, 6 used, 2048 wide, Q2_K
-banks held in RAM; two rounds): one row costs 5.73 / 5.70 ms, a chunk of 64 rows
-2.81 / 2.82 ms per row, of 256 1.21 / 1.21, of 512 0.81 / 0.81 and of 1024, the
-default height, 0.63 / 0.62, so 9.1 / 9.2 times less per position at the default
-chunk. The one-row baseline repeats the same row, so its experts stay warm in
-L3, which a real prompt's distinct tokens do not: the ratio is conservative. On
-the real file the banks do not fit in RAM and stream from disk one routed expert
-at a time, where a chunk reads each routed expert once for all the rows that
-route to it instead of once per token; that saving was not measured on a long
-prompt (a 5-token one prefills in 16.2 s with a 12 GB arena, § B-DSV4-REAL).
+**Measured.** The batched prefill's timings, on the synthetic file and on one
+V4-Flash routed-expert layer, are in [perf/cpu.md](../perf/cpu.md), "DeepSeek V4
+prefill on the CPU". The gain on the synthetic file is almost all per-graph
+fixed cost and predicts nothing about the real file; the MoE-layer bench is what
+bears on it.
 
 ## Layer-major prefill on the CPU (2026-11-17)
 
@@ -250,7 +234,7 @@ also taken by V4 on the CPU:
   the backend), for a sole request (not one sharing the backend with others, as
   `infr serve --parallel` makes; nothing concurrent was measured), and when the
   prompt's FIRST chunk is at least `seam::HOST_LAYER_MAJOR_MIN_ROWS` rows (the
-  measurements below are why). That first chunk's height comes from
+  measurements in `perf/cpu.md` are why). That first chunk's height comes from
   `dsv4_emit::prefill_chunk_rows` at the prefill's start position, so a prompt
   prefilled from position 0 at the default height qualifies at any length, and
   an extending turn starting deep in the context may not
@@ -307,102 +291,11 @@ stream in every span (every layer-major test and the paging test), sweep
 bound of 504), the V4 host gate off (the paging test), both cancel guards off
 (the cancel test).
 
-**Reads, synthetic** (counters, asserted): `infr_cpu`'s
-`layer_major_chunks_read_each_routed_expert_once` (six layers, top-4 of 32,
-eight 8-row chunks, a pool of one layer's experts) reads 546 blocks layer-major,
-exactly the blocks routed to, against 889 with sweep hints and 2177 chunk-major;
-`a_finished_layer_is_evicted_before_older_residents` reads 354 instead of 546 on
-a second prefill with the demotions. Through the runner
-(`dsv4_emit/tests/paging.rs`: the canonical layout with 32 experts of 32 KiB a
-bank, 480 expert blocks, a 600-token prompt in three chunks of 256): 456 reads
-with an arena holding every block, 502 layer-major with 120 slots (the prompt's
-reads plus at most the decode step's 60 misses), 1293 chunk-major with the same
-120 slots, and in chunks of 37 the automatic rule keeps chunk-major (5622
-reads); the logits are bit-identical.
-`the_last_rows_experts_survive_a_layer_major_prefill` (`infr_cpu`) replays the
-prompt's last row alone after a layer-major prefill and reads nothing (red with
-nothing kept).
-
-**Reads and time, real file** (V4-Flash Q2_K_S, `--dev cpu`,
-`INFR_DRAM_CACHE=12g` — 1904 expert slots of 2.75 MB, 5.24 GB, of 33 024 expert
-blocks — `INFR_PAGER_STATS`, `INFR_PAGER_TRACE`; 2026-11-17, the box shared with
-another session's GPU tests). Per-block read counts come from the pager trace,
-whose expert pool records every pin; a layer-major prefill ends at the pool's
-last demotion, so its reads are separable from the decode's. Before the first
-run the expected volume was at most about 87 GB (130 rows of 6-of-256 routing,
-if routing were uniform: about 244 experts a layer), about 83 s at the 1.05 GB/s
-this drive gave in 2026-11-16's bench.
-
-| run | prompt, chunks         | order       | expert reads in the prefill                 | prefill  |
-| --- | ---------------------- | ----------- | ------------------------------------------- | -------- |
-| 1   | 131 tok, 80 + 50       | layer-major | 16 881 (46.5 GB), 1 each                    | 104.3 s  |
-| 2   | 69 tok, 32 + 32 + 4    | layer-major | 13 122 (36.1 GB), 1 each                    | 98.96 s  |
-| 3   | 69 tok, 32 + 32 + 4    | chunk-major | 20 342 (56.0 GB) with the last token's pass | 91.59 s  |
-| 4   | 69 tok, as 3, after it | layer-major | 13 122 (36.1 GB), 1 each                    | 114.89 s |
-
-Run 1's prefill time is the sum of its span executes: the watchdog stopped it in
-the decode (available memory reached the 12 GB floor), so its counters were not
-printed; the trace up to then holds the whole prefill. Routing is far from
-uniform: 131 tokens touch about 131 of 256 experts a layer. Before run 3, the
-per-(layer, chunk) expert sets in run 2's trace, replayed chunk-major through a
-model of the pool, predicted 19 983 prefill reads (24 741 for run 1's prompt:
-68.1 GB, unrun); run 3 read 20 342 including the last prompt position's pass
-(774 pins), so the model holds: 1.55 times run 2's reads.
-
-**But it was not faster on these short prompts.** Chunk-major took 91.6 s
-against 99.0 and 114.9 s layer-major. Per read (2.75 MB, four lanes),
-chunk-major spent 13.7 ms of read time and layer-major 22.2 ms (run 4: 307.5 s
-for 13 851 reads; run 3: 278.5 s for 20 342). The likely reason, not
-established: reads are buffered, and chunk-major's second and third chunks
-re-read blocks it read seconds before, which the OS file cache (about 27 GB of
-standby between runs) still held, while every layer-major read is a block's
-first. Its non-wait time was also higher, 16.0 s against 8.8 s (129 span graphs
-against 3), not profiled. At the default chunk height (1024) the order only runs
-for a prompt of more than one chunk, which runs 5 to 7 below measured. The first
-decode-loop pass after runs 2 to 4's layer-major prefill missed 729 of its 774
-expert pins (run 4), before the last-row experts were kept (below). Decode after
-run 2's prefill: 6 tokens in 11.08 s.
-
-**The decisive case: a prompt of two default-height chunks** (same setup, with
-the last-row keep; a fixed 66-token English passage repeated 21 times and a
-question, 1443 tokens, so chunks of 1024 and 418; `--max-new 4 --ctx 2048`;
-`INFR_LAYER_MAJOR=0` for chunk-major). Predicted before each run: layer-major 20
-000 to 32 000 expert reads (55 to 88 GB) and 190 to 280 s, from runs 1 and 2's
-routed share and per-read wall time; chunk-major, from run 5's trace replayed
-chunk-major, 39 314 prefill reads (108.2 GB) and about 280 to 310 s.
-
-| run | order                | expert reads in the prefill | prefill             | min available |
-| --- | -------------------- | --------------------------- | ------------------- | ------------- |
-| 5   | layer-major          | 23 292 (64.1 GB), 1 each    | 206.83 s            | 20 295 MB     |
-| 6   | chunk-major          | 24 524 when stopped         | over 235 s, stopped | 11 501 MB     |
-| 7   | layer-major, after 6 | 23 292 (64.1 GB), 1 each    | 195.16 s            | 20 153 MB     |
-
-Run 6's watchdog stopped it at 11.5 GB available, 235 s in, with its first chunk
-done (209.5 s, more than either layer-major run's whole prefill) and 11 of the
-second chunk's 43 layers; at the rate of those 11 the rest would have taken
-about 75 s more, about 310 s in all, as predicted. So layer-major is at least
-12% faster on a measured lower bound, about 1.5 times by the estimate: the order
-stays on for chunks this tall. Read time against waiting: run 5 waited 113.2 s
-of 214.9 (prefill and decode), run 7 100.5 s of 207.6; the rest, about 100 s, is
-compute, mostly the 1443 rows' expert GEMMs (`INFR_PROF_OPS`: `Op::MoeFfn` 81%
-of a 1024-row span's time, its wave of pins included). The first decode-loop
-pass hit 470 of its 774 expert pins in both (304 misses, against 729 before the
-keep). Decode: 4 tokens in 8.09 s (run 5) and 12.45 s (run 7).
-
-**What the slowness of the short prompts was.** Not the span graphs: the
-synthetic file prefills 512 tokens in 229.3 ms chunk-major and 230.8 ms
-layer-major in 32-row chunks (16 graphs against 80, `dsv4_cpu_fixture_bench`,
-release), so a span's build, compile and execute setup cost about nothing, and
-nothing was changed there; the 16.0 s against 8.8 s of non-wait time in runs 4
-and 3 stays unexplained (the box was shared). The file-cache explanation was
-tested only indirectly: the pager now counts re-reads (`HostPagerStats::rereads`
-and `reread_ns`, printed by `INFR_PAGER_STATS`), but the only re-reads in runs 5
-and 7 are the decode's (1205, at 10.8 and 18.2 ms each against 15.8 and 13.5 ms
-for first reads: no signal), and run 6 was stopped before printing. At the
-default height chunk-major's second chunk took about 2.3 s a layer for about 300
-reads (run 6's trace holds its first 7 layers: 2069 reads of 3339 pins), about 5
-ms of wall time per read once a layer's compute (0.8 s at 418 rows) is taken
-off, against layer-major's 4.6 ms of waiting per read: a sweep of most of the
-experts does not fit the file cache, so its re-reads cost disk reads, which the
-32-row chunks' sweeps (about 20 GB each) did not need to be. Inferred from those
-timings, not measured per read.
+**Reads and time.** The read counts and prefill times that decided the order
+(synthetic counters, the real file at short and at two-chunk prompts, and why
+short prompts were not faster) are in [perf/cpu.md](../perf/cpu.md), "DeepSeek
+V4 prefill on the CPU". The outcome: layer-major reads each routed expert once
+per prompt (once per segment past the carry cap), was not faster on prompts of
+one or two small chunks, and is at least 12% faster (about 1.5 times by
+estimate) on a prompt of two default-height chunks, so the order stays on for
+chunks that tall.

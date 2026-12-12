@@ -1,4 +1,4 @@
-# DeepSeek support plan (V1 → V2/V3 → V3.2 → V4)
+# DeepSeek (`deepseek`, `deepseek2`, `deepseek32`, `deepseek4`) support
 
 Status: **Stage 3 done.** A `deepseek32` (V3.2) model loads, builds a graph with
 the lightning indexer wired in, and generates on CPU and Vulkan — see § Stage 3
@@ -204,7 +204,8 @@ regex lists in `infr-llama/src/util.rs` (`DEEPSEEK_LLM_PRE_RES`,
 
 **Collapsing the list into one alternation is not equivalent** — and the
 successive form is no longer an assumption either. It was checked against
-`llama-tokenize` token ids; see open question 3, which is now resolved.
+`llama-tokenize` token ids; see "Questions that were open", item 3, which is now
+resolved.
 
 All fourteen regexes were diffed codepoint by codepoint against
 `llama-vocab.cpp` (2026-08-09) and now match it exactly. Two did not, and the
@@ -428,8 +429,8 @@ The mscale² is folded into the **softmax scale**, not applied to Q. ggml's rope
 also multiplies the rotated slices of Q and K by `attn_factor_org` (the
 magnitude `m`); that reaches only the rotary half of the score, so infr applies
 it separately: when `m` is not 1 the runner multiplies the query's rotary
-columns by `m²` (`Op::MulVec`, see open question 6), and when `m` is 1 it emits
-nothing. Every published DeepSeek file has `m = 1`.
+columns by `m²` (`Op::MulVec`, see "Questions that were open", item 6), and when
+`m` is 1 it emits nothing. Every published DeepSeek file has `m = 1`.
 
 For `infr`, the frequency ramp itself should fold into the existing
 `freq_factors` mechanism (`Op::Rope`'s optional per-pair divisor, already used
@@ -760,22 +761,22 @@ row's softmax max is finite and `exp(-inf - max)` is 0 exactly.
 ## Stage 4 — `deepseek4` (V4-Flash / V4-Pro)
 
 Stage 4 has its own document: [deepseek-v4.md](deepseek-v4.md). It holds the
-progress summary, the slices (A, A2), the HCA and CSA tiers, the
-hyper-connection and compressed-KV notes, and the V4-only open questions. The
-llama.cpp oracle is in [deepseek-v4-oracle.md](deepseek-v4-oracle.md), and
-batched and layer-major prefill in
-[deepseek-v4-prefill.md](deepseek-v4-prefill.md).
+status, the layer emit, the compressed tiers, the hyper-connection and
+compressed-KV notes, and the V4-only caveats. The llama.cpp oracle is in
+[deepseek-v4-oracle.md](deepseek-v4-oracle.md), and batched and layer-major
+prefill in [deepseek-v4-prefill.md](deepseek-v4-prefill.md).
 
-## Open questions — check these before trusting the above
+## Questions that were open, and what settled them
 
-Ordered by how much damage a wrong assumption does.
+Checked against llama.cpp or a real file; ordered by how much damage a wrong
+assumption would have done. Item 7 is still open (backlog).
 
 1. **Head layouts and exact dims** — ✓ RESOLVED. The
    `192 / 576 / 512 / 64 / 128` figures came from conversion-script formulas;
    `cpu_deepseek_v32_config` now asserts the MLA dims off a real V3-scale GGUF,
    and `cpu_deepseek2_config` does the same for V2-Lite.
-2. **ggml type ids in V4 GGUFs** — V4-only; moved to
-   [deepseek-v4.md](deepseek-v4.md) § Open questions.
+2. **ggml type ids in V4 GGUFs** — V4-only; see [deepseek-v4.md](deepseek-v4.md)
+   § "Caveats".
 3. **Whether N successive splits reproduce llama.cpp's tokenizer** (§0.2) — ✓
    RESOLVED (2026-08-09), for `deepseek-llm` only. `infr`'s ids were compared
    against `llama-tokenize --ids --no-bos --no-escape` on
@@ -828,15 +829,13 @@ Ordered by how much damage a wrong assumption does.
    runner multiplies the query's rotary columns by `m²` with an `Op::MulVec`
    before `Op::Mla` (and before `Op::LightningIndexer` on deepseek32), which
    gives the same scores, and emits nothing when it is 1.
-7. **DeepSeek's EOS** — `add_chat_eos` appends a fixed list that does not
-   include `<｜end▁of▁sentence｜>`. It is normally the GGUF's declared
-   `tokenizer.ggml.eos_token_id` and therefore already in `eos_ids`, but check
-   whether the chat template ends turns on something else.
+7. **DeepSeek's EOS** — open; tracked in `backlog.md` §
+   B-DEEPSEEK-OPEN-QUESTIONS.
 8. **`LLM_TENSOR_ATTN_KV_NORM` and `LLM_TENSOR_ATTN_KV_A_NORM` share the on-disk
    name** `blk.%d.attn_kv_a_norm`. Two enum values, one string — not
    distinguishable on disk.
-9. **llama.cpp's V4 support is young** — V4-only; moved to
-   [deepseek-v4.md](deepseek-v4.md) § Open questions.
+9. **llama.cpp's V4 support is young** — V4-only; see
+   [deepseek-v4.md](deepseek-v4.md) § "Caveats".
 
 ## What was not covered
 
@@ -844,5 +843,5 @@ Ordered by how much damage a wrong assumption does.
 - The DSpark speculative module — V4-only; see [deepseek-v4.md](deepseek-v4.md)
   § What was not covered.
 - V3.2's **NextN** tensors — loaded but skipped by llama.cpp.
-- Performance. This plan is about correctness only. Nothing here is measured,
+- Performance. This page is about correctness only. Nothing here is measured,
   and no throughput claim is made.

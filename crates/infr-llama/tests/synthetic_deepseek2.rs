@@ -182,7 +182,8 @@ fn mla_model(arch: &str, d: &Ds2Dims, indexer: Option<&IndexerDims>) -> Syntheti
         u("attention.value_length_mla", d.value_length_mla),
         u("rope.dimension_count", d.qk_rope_dim),
         f("rope.freq_base", 10000.0),
-        // YaRN, in the shape the V2-Lite GGUF declares it (`docs/models/deepseek.md` open question 6):
+        // YaRN, in the shape the V2-Lite GGUF declares it (`docs/models/deepseek.md`
+        // § "Questions that were open", item 6):
         // `type = yarn` is what makes llama.cpp run the FULL ramp at every context length, and the
         // convert script writes `0.1 * mscale_all_dim`, which the loader divides back out.
         (

@@ -67,7 +67,7 @@ reference to judge tuned values against.
 | 27    | [Attention at depth: the coopmat prefill and the small-m suffix](27-attention-at-depth.md)              | S1, S2, S4 and S5 done; S3, S6 and S7 not built                                                                                                                                               |
 | 32    | [A shader language that catches memory bugs](32-shader-language.md)                                     | S0 (sanitizer run, debug bounds checks, host lifetimes in types) not started, behind the accuracy and perf fixes in `B-HANDOFF`; the language question (S1 to S4) deferred, kernels stay GLSL |
 | 35    | One dispatch seam for GPU benchmarks and production                                                     | done 2026-12-09: (d) on (a), `docs/perf/benchmarking.md`; the Metal driver left in `docs/backlog.md` B-METAL-BENCH-DRIVER                                                                     |
-| 36    | [heapr, a GPU memory allocator crate](36-heapr.md)                                                      | proposed, awaiting approval                                                                                                                                                                   |
+| 36    | [heapr, a GPU memory allocator crate](36-heapr.md)                                                      | approved 2026-12-13, reviewed, no code                                                                                                                                                        |
 
 ## Caps, refusals and open decisions
 

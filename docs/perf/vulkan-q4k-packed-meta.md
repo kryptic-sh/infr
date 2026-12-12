@@ -115,9 +115,12 @@ Ryzen 7 7800X3D integrated GPU, RADV RAPHAEL_MENDOCINO, Mesa 25.2.7,
 `unsloth/gemma-4-E4B-it-GGUF` `gemma-4-E4B-it-Q4_K_M.gguf` (4,977,171,584
 bytes), decode 16 tokens at depth 16, context 128, three repetitions per process
 in `scalar / packed / packed / scalar` order, serial headless workloads,
-`INFR_NO_COOPMAT=1 INFR_KQ_FMA_GEMV=0 INFR_KQ_FMA_TIER=0`, an empty config file:
-6.14 and 5.86 tok/s on the scalar metadata (mean 6.00) against 7.66 and 7.31 on
-the packed (mean 7.49), about 24.8% higher.
+`INFR_NO_COOPMAT=1 INFR_KQ_FMA_GEMV=0 INFR_KQ_FMA_TIER=0` (`INFR_KQ_FMA_GEMV`
+and `INFR_KQ_FMA_TIER` have since been removed, replaced by the tuning
+parameters `gemv.kq_fma` and `gemm.kq_fma`; `INFR_NO_COOPMAT` is still live, as
+`kernels.vulkan.coopmat`), an empty config file: 6.14 and 5.86 tok/s on the
+scalar metadata (mean 6.00) against 7.66 and 7.31 on the packed (mean 7.49),
+about 24.8% higher.
 
 ### Reproduced: Raphael iGPU under RADV (2026-12-02)
 

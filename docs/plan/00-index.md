@@ -86,13 +86,13 @@ reference to judge tuned values against.
 
 ## Notes on the model phases
 
-Every phase was scoped on 2026-11-13 from the llama.cpp checkout at
-`~/Projects/mxaddict/llama.cpp` (commit `5676dfbe0`). Phase 02 was diffed
-against `src/models/llama.cpp`; 03 and 04 were scoped from the keys and tensors
-their files name; 07 from a full read of its builder. Each phase file states
-which. Phase 02's dense GGUF and its 21B-A3B MoE GGUF, and phase 03's LFM3 1.7B,
-have been dumped and run; no GGUF of any other open phase's family has been yet:
-step 0 of the recipe comes first in each phase and may change its estimate.
+Every phase was scoped on 2026-11-13 from llama.cpp at commit `5676dfbe0`
+(`ref/llama.cpp` now holds a later pin). Phase 02 was diffed against
+`src/models/llama.cpp`; 03 and 04 were scoped from the keys and tensors their
+files name; 07 from a full read of its builder. Each phase file states which.
+Phase 02's dense GGUF and its 21B-A3B MoE GGUF, and phase 03's LFM3 1.7B, have
+been dumped and run; no GGUF of any other open phase's family has been yet: step
+0 of the recipe comes first in each phase and may change its estimate.
 
 Considered and declined, with the reason, so they are not re-proposed:
 

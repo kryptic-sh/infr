@@ -687,14 +687,31 @@ the first op that differs).
 
 ## The `INFR_*` keys that are deliberately NOT config
 
-Three keys keep reading the environment directly, for reasons a runtime `Config`
-cannot fix:
+Some `INFR_*` keys keep reading the environment directly, because a runtime
+`Config` has nothing to carry them: test and development fixtures and
+measurement probes. The authority is `manifest::NOT_MIGRATED` in
+`crates/infr-core/src/config/manifest.rs`, which gives each key's reason and the
+file that reads it; the drift test `manifest_matches_the_tree` fails when a key
+appears in the tree without an entry in `KEYS`, `NOT_MIGRATED` or `NOT_KNOBS`.
+The table below gives examples of the groups, not every key; `NOT_MIGRATED` is
+the authority:
 
-| Key                        | Why                                                                           |
-| -------------------------- | ----------------------------------------------------------------------------- |
-| `INFR_TEST_GGUF`           | Test fixture: points `infr-gguf`'s tests at a `.gguf` on disk.                |
-| `INFR_TEST_MODEL`          | Test fixture: overrides the HF-cache lookup for the model-backed tests.       |
-| `INFR_LLAMA_DIFFUSION_CLI` | Dev fixture: points `infr compare` at a `llama-diffusion-cli` binary on disk. |
+| Group                                 | Keys (see `NOT_MIGRATED` for the full list)                              |
+| ------------------------------------- | ------------------------------------------------------------------------ |
+| llama.cpp fixtures                    | `INFR_LLAMA_DIFFUSION_CLI`, `INFR_LLAMA_FIXTURE_OUT`, `INFR_LLAMA_DEBUG` |
+| EXL3 oracle fixtures                  | `INFR_EXL3_DUMP`, `INFR_EXL3_DUMP_MODEL`, `INFR_EXL3_TENSOR_DUMP`        |
+| UMA placement probe                   | `INFR_UMA_PROBE_MIB`, `INFR_UMA_PROBE_ROUNDS`, `INFR_UMA_PROBE_DIR`      |
+| CPU math benchmark                    | `INFR_MATH_BENCH_CPU_ELEMENTS`, `INFR_MATH_BENCH_CPU_REPS`               |
+| int8 and activation-quant accuracy    | `INFR_ACC_*`, `INFR_AQ_*`                                                |
+| Golden blessing, model-specific tests | `INFR_BLESS`, `INFR_OP_HASH_BLESS`, `INFR_DSV4_*`, `INFR_L4_*`           |
+| Metal probes                          | `INFR_METAL_MOE_ROWS`, `INFR_METAL_MOE_REPS`                             |
+| Tolerance, precision and probe runs   | `INFR_TOL_*`, `INFR_PRECISION_MODELS`, `INFR_PROBE_*`, `INFR_REFCACHE_*` |
+
+`INFR_TEST_GGUF` (points `infr-gguf`'s tests at a `.gguf` on disk) and
+`INFR_TEST_MODEL` (overrides the HF-cache lookup for the model-backed tests) are
+fixtures of the same kind, read straight from the environment and allowed by the
+env-read guard's `FIXTURE_KEYS` in `config/tests.rs` rather than listed in
+`NOT_MIGRATED`.
 
 Two related notes. `INFR_DIFFUSION_VISUAL` is also not a `Config` field — since
 it only steers CLI presentation it became the plain flag

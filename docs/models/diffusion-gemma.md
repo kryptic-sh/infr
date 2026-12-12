@@ -20,7 +20,7 @@ DG's fused MoE shape still takes Metal's host path. Both are open in
 `backlog.md` § B100.
 
 Block text-diffusion MoE on a **Gemma-4 backbone**. Reference implementation:
-llama.cpp PR #24423 (checked out at `~/Projects/mxaddict/llama.cpp-dg`,
+llama.cpp PR #24423 (the author's checkout of the fork,
 `src/models/diffusion-gemma.cpp` + `gemma4-common.h`); oracle binary
 `build/bin/llama-diffusion-cli` (CPU build). Model:
 `unsloth/diffusiongemma-26B-A4B-it-GGUF` (Q4_K_M ≈ 16 GB, fits the 7900 XTX).
@@ -173,19 +173,19 @@ Resolved from the oracle source (`diffusion-cli.cpp` run_turn, ~line 413+):
 
 `infr run --diffusion-visual` turns on a live canvas view while it denoises a
 block — a small opt-in port of the oracle's `--diffusion-visual` UX (see
-`~/Projects/mxaddict/llama.cpp-dg/examples/diffusion/diffusion-cli.cpp`), not a
-dependency on it. It is CLI presentation only, so it is a plain clap flag rather
-than a `Config` field; the `INFR_DIFFUSION_VISUAL` spelling still works as the
-flag's env fallback. Only active on a TTY stdout (piped/redirected output is
-left alone); `--diffusion-visual=force` bypasses the TTY check for scripted
-verification. Per step it decodes the block's current canvas fresh (a throwaway
-tokenizer, ≤ `canvas_length` tokens, no GPU work), prints already-accepted runs
-as normal text and still-renoising positions (this sampler has no literal mask
-token — see `crate::diffusion`'s module doc) as a dim `·` placeholder, and
-redraws a fixed-size scratch region in place (cursor-up + erase) so the terminal
-never scrolls mid-block. The region is erased right before the finished reply
-prints, so the ordinary transcript stays clean; the hook is a no-op with the
-flag unset (byte-identical decode loop, zero GPU cost).
+`examples/diffusion/diffusion-cli.cpp` in the fork), not a dependency on it. It
+is CLI presentation only, so it is a plain clap flag rather than a `Config`
+field; the `INFR_DIFFUSION_VISUAL` spelling still works as the flag's env
+fallback. Only active on a TTY stdout (piped/redirected output is left alone);
+`--diffusion-visual=force` bypasses the TTY check for scripted verification. Per
+step it decodes the block's current canvas fresh (a throwaway tokenizer, ≤
+`canvas_length` tokens, no GPU work), prints already-accepted runs as normal
+text and still-renoising positions (this sampler has no literal mask token — see
+`crate::diffusion`'s module doc) as a dim `·` placeholder, and redraws a
+fixed-size scratch region in place (cursor-up + erase) so the terminal never
+scrolls mid-block. The region is erased right before the finished reply prints,
+so the ordinary transcript stays clean; the hook is a no-op with the flag unset
+(byte-identical decode loop, zero GPU cost).
 
 ```bash
 infr run <dg-gguf> --diffusion-visual
@@ -210,7 +210,7 @@ first and clap consumes the model as its value.)
 ## Comparing against the fork oracle
 
 `arch=diffusion-gemma` isn't merged into mainline llama.cpp, so `llama-bench`
-can't run it — but the reference fork at `~/Projects/mxaddict/llama.cpp-dg`
+can't run it — but the reference fork (the author's checkout of PR #24423)
 builds `llama-diffusion-cli`, a real oracle for this arch. `infr compare` /
 `infr compare --sweep` shell it out instead of bailing (the bail this doc used
 to describe is gone).

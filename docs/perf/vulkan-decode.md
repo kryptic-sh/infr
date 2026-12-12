@@ -69,8 +69,9 @@ per value):
 - **The cost is shallow**: G=2 is 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) behind
   at d0, where fewer workgroups cover a short cache. On Qwen3-8B G=4 is behind
   G=2 at every cell; Qwen3-1.7B takes the same `_g2` build at both.
-- So the table row `amd-proprietary-rdna3-decode-gqa2` sets 2 on discrete RDNA3
-  under the AMD Windows driver.
+- So the table row `amd-proprietary-rdna3-decode-gqa2` set 2 on discrete RDNA3
+  under the AMD Windows driver. The row was deleted when 2 became the generic
+  default (`82100dd7`).
 
 ### Raphael iGPU
 
@@ -92,7 +93,8 @@ that row is within its spread. Qwen3-8B's profile at d8192: `attn_decode` 4.1 ms
 a layer at G=1, 2.7 ms at G=2, 2.8 ms at G=4; device total 33.6, 30.1 and 30.9 s
 for the 64 tokens. Here even Qwen3-1.7B gains (+7.0% at d8192): the iGPU's cache
 is far smaller than a layer's K/V. The table row
-`amd-proprietary-rdna2-integrated-decode-gqa2` sets 2 on it.
+`amd-proprietary-rdna2-integrated-decode-gqa2` set 2 on it, until it was deleted
+when 2 became the generic default (`82100dd7`).
 
 ### RX 9060 XT under RADV
 
@@ -196,8 +198,9 @@ At d16384 and d32768 on the Xe1 and at d4096 on the MX550, every G=2 run beat
 every G=1 run; at d0 on both devices and at d4096 on the Xe1, G=2 lost. Unlike
 the RX 9060 XT, no model loses at depth here. So the table rows
 `intel-xe-lp-anv-integrated-decode-gqa2` and `nvidia-mx550-decode-gqa2` set 2
-and take the shallow cost under the depth rule.
-`attn_decode_gqa_heads_are_bit_identical` passes on both devices.
+and took the shallow cost under the depth rule; both were deleted when 2 became
+the generic default (`82100dd7`). `attn_decode_gqa_heads_are_bit_identical`
+passes on both devices.
 
 What was not measured:
 

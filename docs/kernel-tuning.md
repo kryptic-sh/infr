@@ -1224,13 +1224,16 @@ disable = ["amd-proprietary-split-k"]   # INFR_TUNE_DISABLE: drop rows by id
 A value you set that is not a parameter, is out of range, or targets a `fixed`
 parameter (one that must equal a literal compiled into a shader) refuses the
 device with an error naming where it came from. A range is what the code after
-it can hold: the attention split counts stop at 8 because the partials scratch
-holds 8, `gemv.variant` takes only the names that have a build (`infr tune list`
-prints them). A built-in row value that fails validation is dropped with a
-warning instead, so a bad row cannot brick a device. Within one level a
-qualified setting (`@q4_k`) beats an unqualified one. A tuning-file row whose
-`driver`, `arch` or `vendor` is not a known name is an error (a typo would
-otherwise match nothing); `name` is a free substring and cannot be checked.
+it can hold: the attention prefill split counts stop at
+`ATTN_PREFILL_MAX_SPLITS` because the default partials scratch holds that many
+(`attn_flash.fold_max_splits` is the exception: it sizes the scratch for the
+count resolved, and takes 2 to 64), `gemv.variant` takes only the names that
+have a build (`infr tune list` prints them). A built-in row value that fails
+validation is dropped with a warning instead, so a bad row cannot brick a
+device. Within one level a qualified setting (`@q4_k`) beats an unqualified one.
+A tuning-file row whose `driver`, `arch` or `vendor` is not a known name is an
+error (a typo would otherwise match nothing); `name` is a free substring and
+cannot be checked.
 
 **`rows = false` means generic defaults only, everywhere.** It drops every
 built-in row, including the two the AMD proprietary driver's GEMM choices come

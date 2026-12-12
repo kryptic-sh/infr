@@ -237,8 +237,8 @@ infr compare "$M" --ctx 8000,16000 --gen 256 --turn 2048,256 --reps 2
 
 **DiffusionGemma** has no upstream-merged `llama-bench` support, so
 `infr compare`/`infr compare --sweep` route `arch=diffusion-gemma` models to a
-different oracle: the reference fork's `llama-diffusion-cli`
-(`~/Projects/mxaddict/llama.cpp-dg`, resolved via `INFR_LLAMA_DIFFUSION_CLI` >
+different oracle: the reference fork's `llama-diffusion-cli` (the author's
+checkout of llama.cpp PR #24423, resolved via `INFR_LLAMA_DIFFUSION_CLI` >
 `PATH` > the fork's `build-vulkan`/`build` directories — see
 `ModelBench::llama_diffusion_cli_path` for the exact precedence and its PATH
 fallback caveat). It prints two rows instead of the usual pp/tg matrix:

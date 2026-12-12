@@ -57,17 +57,16 @@ is the correctness gate).
 
 **CPU now natively handles EVERY weight quant format** — including ternary
 `TQ1_0` (`b7a4201`) / `TQ2_0` (`6336df3`), fold `(digit−1)` into signed i8 +
-single-scale int dot. Full parity with Vulkan's native set.
+single-scale int dot. Full parity with Vulkan's native set. TriLM-3.9B TQ2_0 on
+the CPU (`6336df3`): decode tg64 7.3→12.2 t/s (+67%), prefill pp512 16.5→131.9
+t/s (≈ 8×).
 
 What is still open is in `backlog.md` § B101.
 
 ## Cross-backend fast-kernel coverage
 
-CPU, Vulkan, and Metal now each have a native fast kernel for **every** weight
-quant format infr supports (24/24) — no format falls back to dequant→float on
-any backend. The full matrix and per-backend decode strategy moved to its own
-doc: **`kernels.md`**. (CPU closed its last gap with ternary `TQ1_0`
-`6336df3`/`b7a4201`; TriLM-3.9B TQ2_0 prefill 16.5→131.9 t/s ≈ 8×.)
+Which weight quant formats have a native fast kernel on CPU, Vulkan and Metal,
+and each backend's decode strategy, is tracked in [`kernels.md`](kernels.md).
 
 ## Context: two regimes, two different bottlenecks
 

@@ -469,9 +469,6 @@ a new evidence class or new hardware:
 - Spec-verify flat cost (the ~2× acceptance ceiling): all three kernel classes
   measured and excluded (register-hoisted ALU-bound, split-K cooperative
   latency-bound, lockstep a wash) — needs a genuinely new shape.
-- Remaining codebook weight formats (IQ2*/IQ3*/TQ\*): guarded (hard error past
-  the working set) but not native; larger codebook grids than IQ4's 16-entry
-  table.
 - qwen35 prefill residual (0.80×): the Linear band at the GEMM floor — qwen35
   runs more projections per token than dense; same instrument gap as the prefill
   GEMM lever above.

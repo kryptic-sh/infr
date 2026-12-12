@@ -317,10 +317,15 @@ both **Linux (Mesa RADV)** and **Windows (AMD proprietary driver)** across
 shallow (`pp512`, `tg128`, `d4096`) and long-context (`16k` / `32k` loads,
 replies, short turns and whole turns) workloads, both engines on matched flags:
 
-- **RX 7900 XTX / Mesa RADV 26.3.1** (2026-12-02 sweep vs llama.cpp `89a6a470`):
-  dense models ahead on prefill (`pp512` +7% to +48%) and short-turn ingest
-  (`pp4@d4096` +29% to +42%), decode roughly level (`tg128` -8% to +3%), and
-  `Qwen3-30B-A3B` MoE behind shallow (-11% to -6%).
+- **RX 7900 XTX / Mesa RADV 26.3.1** (2026-12-12 sweep at `c3367895` vs
+  llama.cpp `89a6a470`; infr / llama.cpp t/s in brackets): dense models ahead on
+  prefill (`pp512` +5% (8B, 3,251 / 3,092) to +58% (0.6B, 36,355 / 23,042)) and
+  short-turn ingest (`pp4@d4096` +28% (0.6B, 1,163 / 911) to +29% (8B, 297 /
+  230)), decode roughly level (`tg128` -9% (0.6B, 665 / 734) to +2% (8B, 121 /
+  118)), and `Qwen3-30B-A3B` MoE behind on `pp512` (-6%, 3,883 / 4,149), `tg128`
+  (-12%, 214 / 242) and `tg64@d4096` (-9%, 182 / 200). The 0.6B shallow cells
+  (`pp512`, `tg128`, `pp4@d4096`) started at a 1-minute load of 2.52; the 0.6B
+  depth rows, not cited here, ran under load and are to be re-measured.
 - **RX 7900 XTX / AMD Windows driver 2.0.353** (2026-12-05 sweep vs llama.cpp
   `5676dfbe0`): **88 wins, 1 tie, 7 losses across all 96 rows** (zero clamped
   rows) — dense models ahead on prefill (`pp512` +6% to +30%), decode (`tg128`
@@ -360,8 +365,10 @@ is indexed at [`docs/perf/`](docs/perf/README.md).
   weights (`pytorch_model.bin` and the like) are refused. `infr pull org/repo`
   fetches such a directory (the weights and the files the loader reads, nothing
   else) when the repo has no GGUF; `infr run org/repo` runs it. An ExLlamaV3
-  (EXL3) directory of `qwen3` runs on the CPU backend only, dequantized to F16
-  at load (Vulkan and Metal refuse it for now).
+  (EXL3) directory of `qwen3` runs on the CPU backend, dequantized to F16 at
+  load, and on a single Vulkan device, natively (a model with ExLlamaV3's padded
+  widths, or one split across several Vulkan devices, is refused); Metal refuses
+  it for now.
 - **Models:** Llama, Llama 4 (Scout — GPU by default via the paged expert cache,
   37 GB Q2_K on a 24 GB card; pure CPU under `--dev cpu`), SmolLM3, ERNIE 4.5
   (dense + MoE), Qwen2/2.5, Qwen3 (dense + MoE), Gemma 3, Gemma 4 (dense + E2B +

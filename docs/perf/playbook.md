@@ -119,8 +119,8 @@ single directory to keep the repeated sweep list short.
 
 ## Benchmarking & comparing
 
-The README "Benchmarking & profiling" section has the full command reference.
-The short version:
+[`benchmarking.md`](benchmarking.md) has the full command reference. The short
+version:
 
 ```bash
 # infr and llama-bench take the same -p/-n/-d/-r flags:

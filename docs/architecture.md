@@ -33,16 +33,16 @@ autoregressive families landed first and are now the primary path. The original
 milestone table is in `git log`:
 `git log -S'Historical: the original milestones' -- docs/plan.md`.
 
-| Dimension    | Original MVP                       | As built                                                                                                                                |
-| ------------ | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Format       | GGUF                               | GGUF, and a Hugging Face directory of unquantised safetensors for `qwen2`, `qwen3`, `lfm3`; EXL3 (`qwen3` so far, CPU backend)          |
-| Model source | HF + Ollama pull, or a local path  | **HF only** — `org/repo[:quant]`, or a local path. The Ollama registry client was dropped                                               |
-| Store        | infr's own OCI-style store         | the **shared HF Hub cache** (`$HF_HUB_CACHE` > `$HUGGINGFACE_HUB_CACHE` > `$HF_HOME/hub` > `~/.cache/huggingface/hub`) — see `infr-hub` |
-| Model        | DiffusionGemma                     | every arch string listed below, DiffusionGemma among them                                                                               |
-| GPU backend  | Vulkan on AMD (RADV)               | Vulkan (AMD/NVIDIA/Intel, incl. iGPU/UMA), native **Metal**, and a **CPU reference** — one `Backend` trait                              |
-| Decode       | diffusion (block denoise)          | autoregressive **and** block-diffusion; MTP speculative is built but **parked** ([`docs/models/mtp.md`](models/mtp.md))                 |
-| API          | OpenAI-compatible HTTP (streaming) | same, plus a persistent KV prefix cache and multi-slot serve                                                                            |
-| Perf         | "correct and usable"               | benchmarked against llama.cpp per model × quant — [`perf/results.md`](perf/results.md)                                                  |
+| Dimension    | Original MVP                       | As built                                                                                                                                                    |
+| ------------ | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Format       | GGUF                               | GGUF, and a Hugging Face directory of unquantised safetensors for `qwen2`, `qwen3`, `lfm3`; EXL3 (`qwen3` so far; CPU, and single-device Vulkan, not Metal) |
+| Model source | HF + Ollama pull, or a local path  | **HF only** — `org/repo[:quant]`, or a local path. The Ollama registry client was dropped                                                                   |
+| Store        | infr's own OCI-style store         | the **shared HF Hub cache** (`$HF_HUB_CACHE` > `$HUGGINGFACE_HUB_CACHE` > `$HF_HOME/hub` > `~/.cache/huggingface/hub`) — see `infr-hub`                     |
+| Model        | DiffusionGemma                     | every arch string listed below, DiffusionGemma among them                                                                                                   |
+| GPU backend  | Vulkan on AMD (RADV)               | Vulkan (AMD/NVIDIA/Intel, incl. iGPU/UMA), native **Metal**, and a **CPU reference** — one `Backend` trait                                                  |
+| Decode       | diffusion (block denoise)          | autoregressive **and** block-diffusion; MTP speculative is built but **parked** ([`docs/models/mtp.md`](models/mtp.md))                                     |
+| API          | OpenAI-compatible HTTP (streaming) | same, plus a persistent KV prefix cache and multi-slot serve                                                                                                |
+| Perf         | "correct and usable"               | benchmarked against llama.cpp per model × quant — [`perf/results.md`](perf/results.md)                                                                      |
 
 **Architectures accepted today** — what actually decides acceptance is the match
 in `Config::from_gguf`; `arch::ALL` in `crates/infr-llama/src/arch.rs` lists the
@@ -181,7 +181,9 @@ CLI flags/`--set`) is documented in [`config.md`](config.md).
   on CPU and wrong (or missing) on Vulkan or Metal. The parity tests are the
   only thing standing between that and a silent wrong answer.
 - **Formats beyond GGUF** — safetensors is built only for `qwen2`, `qwen3` and
-  `lfm3` (plan 31 S1 to S2b), EXL3 only on the CPU backend; FP8, MLX packs and
-  the other architectures are not. A directory is mapped onto the GGUF-shaped
-  `Gguf` value, so a new format is a loader change, not a graph change, but each
-  architecture needs its own `config.json` and tensor-name table.
+  `lfm3` (plan 31 S1 to S2b), EXL3 only on CPU and single-device Vulkan (Metal
+  and multi-device Vulkan refuse it, as does Vulkan for ExLlamaV3's padded
+  widths); FP8, MLX packs and the other architectures are not. A directory is
+  mapped onto the GGUF-shaped `Gguf` value, so a new format is a loader change,
+  not a graph change, but each architecture needs its own `config.json` and
+  tensor-name table.

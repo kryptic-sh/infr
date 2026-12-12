@@ -91,15 +91,15 @@ Treat these checkouts as the source of truth over any summary in these docs.
   S7b-2's dequant test: run it the same way, then point `INFR_EXL3_TENSOR_DUMP`
   at its output directory. It records whether ExLlamaV3's CUDA reconstruct and
   `tests/testlib/trellis.py` agree bit for bit.
-- **`~/Projects/mxaddict/llama.cpp-dg`** (a path on the author's machine) — the
-  DiffusionGemma fork, which never merged upstream. Its `llama-diffusion-cli` is
-  the oracle for `arch=diffusion-gemma`, resolved via
+- **The DiffusionGemma fork of llama.cpp** (llama.cpp PR #24423, the author's
+  checkout; not under `ref/`) — which never merged upstream. Its
+  `llama-diffusion-cli` is the oracle for `arch=diffusion-gemma`, resolved via
   `INFR_LLAMA_DIFFUSION_CLI` > `PATH` > the fork's build dirs — see
   `ModelBench::llama_diffusion_cli_path` and
   [`perf/benchmarking.md`](../perf/benchmarking.md).
-- **`~/Projects/scratch/dgemma-openai-server.py`** — the original OpenAI shim
-  prototype (channel split, `<|tool_call>` parsing). Its logic now lives in
-  `infr-chat` / `infr-server`; kept only as a historical reference.
+- **`dgemma-openai-server.py`** — the original OpenAI shim prototype (channel
+  split, `<|tool_call>` parsing), a scratch script on the author's machine that
+  is not in this repository. Its logic now lives in `infr-chat` / `infr-server`.
 - **`ref/`** in this repo — vendored reference C++ sources, read-only.
 
 The DiffusionGemma model spec (canvas length, mask token, entropy-bound

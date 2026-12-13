@@ -17,10 +17,11 @@
 //! between any two of the emulated reference's valid summation orders and product contractions
 //! ([`infr_cpu::emulation::SumOrder::ALL`]) at that row ([`OrderFloor`]): a GPU is one more valid
 //! choice of both, so a row may sit as far from the emulation as the farthest pair of valid
-//! emulated choices, and no further. It applies to the float classes only
-//! ([`ShadowClass::takes_order_floor`]): the `Int8` classes keep the bound alone. The floor takes
-//! no multiple, reads only the emulated runs (a GPU defect cannot raise its own limit) and never
-//! lowers the bound.
+//! emulated choices, and no further. It applies to the float classes and to `Int8`
+//! ([`ShadowClass::takes_order_floor`]); the quantized-KV and `FP8` classes, and `Int8` on a
+//! quantized KV cache, keep the bound alone.
+//! The floor takes no multiple, reads only the emulated runs (a GPU defect cannot raise its own
+//! limit) and never lowers the bound.
 //!
 //! where `offset` is the emulated CPU reference's own distance from the f32 reference on the same
 //! model, prompt, and KV configuration. A quiet model keeps a tight bound near the class floor
@@ -104,7 +105,14 @@ impl ShadowClass {
     /// upstream precision noise (for example, `F16-operand` coopmat prefill feeding `F32` decode).
     /// Mixing is still checked strictly per phase ([`PhaseMath::mixed`]), never across phases.
     pub fn for_phase(report: &PrecisionReport, phase: OffsetPhase) -> Self {
-        let (compute, kv_quant) = match phase {
+        let (compute, kv_quant) = Self::compute_and_kv(report, phase);
+        Self::from_math_and_kv(compute, kv_quant)
+    }
+
+    /// The coarsest compute class `phase` ran in and whether it touched a quantized KV cache: what
+    /// [`for_phase`](Self::for_phase) classifies.
+    fn compute_and_kv(report: &PrecisionReport, phase: OffsetPhase) -> (MathClass, bool) {
+        match phase {
             OffsetPhase::First | OffsetPhase::Prefill => (
                 report.prefill.effective().unwrap_or(MathClass::F32),
                 phase_kv_quant(&report.prefill),
@@ -119,28 +127,41 @@ impl ShadowClass {
                 let kv_quant = phase_kv_quant(&report.prefill) || phase_kv_quant(&report.decode);
                 (compute, kv_quant)
             }
-        };
-        Self::from_math_and_kv(compute, kv_quant)
+        }
     }
 
     /// Whether the per-row `kl_max` floor from the emulated summation orders ([`OrderFloor`])
-    /// applies to this class: the float classes (`F32`, `F16-operand`, `BF16-operand`), which
-    /// include the no-coopmat and other kernel variants of them. Not the quantized-KV class, whose
-    /// KV codes flip on rounding boundaries, nor `Int8` or `FP8`, whose emulated reference is
-    /// chaotic under order flips (plan 23 S9).
-    pub const fn takes_order_floor(self) -> bool {
-        matches!(
-            self,
-            ShadowClass::F32 | ShadowClass::F16Operand | ShadowClass::Bf16Operand
-        )
+    /// applies to a phase of this class, `kv_quant` saying whether the phase touched a quantized
+    /// KV cache.
+    ///
+    /// The float classes take it (the no-coopmat and other kernel variants of them included), and
+    /// so does `Int8` on a float KV cache: the emulated reference's own choice of order moves an
+    /// Int8 row by more than the bound, so the limit has to include that spread as the float
+    /// classes' does. The class mapping is not changed (`Int8` stays `Int8` on a quantized KV
+    /// cache, with its own bounds), but such a phase takes no floor: a quantized KV cache's codes
+    /// flip on rounding boundaries, which is why `Kv8` takes none. `FP8` is reserved and has no
+    /// emulation to take the orders of. Plan 23 S9 and `docs/testing/gpu-tolerance.md` have the
+    /// evidence and the measurements.
+    pub const fn takes_order_floor(self, kv_quant: bool) -> bool {
+        match self {
+            ShadowClass::F32 | ShadowClass::F16Operand | ShadowClass::Bf16Operand => true,
+            ShadowClass::Int8 => !kv_quant,
+            ShadowClass::Kv8 | ShadowClass::Fp8 => false,
+        }
     }
 
-    /// Whether any phase of `report` is of a class that [takes the order
-    /// floor](Self::takes_order_floor): when none is, the emulated orders are not worth computing.
+    /// [`takes_order_floor`](Self::takes_order_floor) for `phase` of `report`.
+    pub fn phase_takes_order_floor(report: &PrecisionReport, phase: OffsetPhase) -> bool {
+        let (compute, kv_quant) = Self::compute_and_kv(report, phase);
+        Self::from_math_and_kv(compute, kv_quant).takes_order_floor(kv_quant)
+    }
+
+    /// Whether any phase of `report` [takes the order floor](Self::phase_takes_order_floor): when
+    /// none does, the emulated orders are not worth computing.
     pub fn report_takes_order_floor(report: &PrecisionReport) -> bool {
         OffsetPhase::ALL
             .iter()
-            .any(|&p| Self::for_phase(report, p).takes_order_floor())
+            .any(|&p| Self::phase_takes_order_floor(report, p))
     }
 
     /// Combine a phase's coarsest [`MathClass`] with whether its KV cache is quantized.
@@ -539,9 +560,9 @@ fn write_phase_lines(out: &mut String, phases: &[ShadowPhaseResult], routing: Op
 ///
 /// `floor`, when given, is the per-row spread of the emulated reference's summation orders and
 /// product contractions ([`OrderFloor`]); it raises each row's `kl_max` limit to the floor there
-/// when that is above the bound, in the phases whose class [takes
-/// it](ShadowClass::takes_order_floor). `None`, and any other class, leaves every row at the
-/// bound.
+/// when that is above the bound, in the phases that [take
+/// it](ShadowClass::phase_takes_order_floor). `None`, and any other phase, leaves every row at
+/// the bound.
 ///
 /// # Panics
 ///
@@ -590,12 +611,12 @@ pub fn evaluate_prompt(
             limit: Limit::AtMost(limit),
             pass: measured.is_finite() && measured <= limit,
         };
-        // Only the float classes take the floor; the others are held to the bound alone.
+        // Only the classes that take the floor get it; the others are held to the bound alone.
         let row = judge_kl_max(
             gpu_s,
             bound.kl_max,
             floor
-                .filter(|_| class.takes_order_floor())
+                .filter(|_| ShadowClass::phase_takes_order_floor(report, phase))
                 .map(|f| f.phase(phase)),
         );
         let checks = vec![
@@ -1457,7 +1478,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_float_classes_take_the_floor_and_the_others_are_held_to_the_bound() {
+    fn only_the_float_and_int8_classes_take_the_floor_and_the_others_are_held_to_the_bound() {
         use Phase::{Decode, Prefill};
         let int8 = PrecisionReport::from_tags(
             &[
@@ -1467,11 +1488,47 @@ mod tests {
             &[],
             &[],
         );
+        let q8_kv = PrecisionReport::from_tags(
+            &[
+                linear_tag(Prefill, 0, Act::F32, "k"),
+                kv_tag(Prefill, DType::Q8_0),
+                linear_tag(Decode, 0, Act::F32, "k"),
+            ],
+            &[],
+            &[],
+        );
+        // Int8 compute with a q8_0 KV cache written in the prefill: still the `Int8` class, whose
+        // bounds are its own, but a quantized KV cache's codes flip, so it takes no floor.
+        let int8_q8_kv = PrecisionReport::from_tags(
+            &[
+                linear_tag(Prefill, 0, int8_act(), "native_mmq"),
+                kv_tag(Prefill, DType::Q8_0),
+                linear_tag(Decode, 0, int8_act(), "native_mmv"),
+            ],
+            &[],
+            &[],
+        );
         for (name, report, class, applies) in [
             ("f32", f32_prefill_report(), ShadowClass::F32, true),
-            ("int8", int8, ShadowClass::Int8, false),
+            ("int8", int8, ShadowClass::Int8, true),
+            ("kv8", q8_kv, ShadowClass::Kv8, false),
+            (
+                "int8 on a q8 kv cache",
+                int8_q8_kv,
+                ShadowClass::Int8,
+                false,
+            ),
         ] {
-            assert_eq!(class.takes_order_floor(), applies, "{name}");
+            assert_eq!(
+                ShadowClass::for_phase(&report, OffsetPhase::Prefill),
+                class,
+                "{name}"
+            );
+            assert_eq!(
+                ShadowClass::phase_takes_order_floor(&report, OffsetPhase::Prefill),
+                applies,
+                "{name}"
+            );
             assert_eq!(
                 ShadowClass::report_takes_order_floor(&report),
                 applies,
@@ -1520,23 +1577,52 @@ mod tests {
             &[],
             &[],
         );
+        // A q8_0 KV cache written only in decode: the prefill phase never touched it, the decode
+        // phase did, so the two phases differ in whether they take the floor.
+        let q8_kv_decode = |act: Act| {
+            PrecisionReport::from_tags(
+                &[
+                    linear_tag(Prefill, 0, act, "k"),
+                    linear_tag(Decode, 0, act, "k"),
+                    kv_tag(Decode, DType::Q8_0),
+                ],
+                &[],
+                &[],
+            )
+        };
         // (name, report, prefill class, decode class, prefill takes the floor, decode takes it)
         let cases = [
+            (
+                "float, q8 kv in decode only",
+                q8_kv_decode(Act::F32),
+                ShadowClass::F32,
+                ShadowClass::Kv8,
+                true,
+                false,
+            ),
+            (
+                "int8, q8 kv in decode only",
+                q8_kv_decode(int8_act()),
+                ShadowClass::Int8,
+                ShadowClass::Int8,
+                true,
+                false,
+            ),
             (
                 "float prefill, int8 decode",
                 linears(Act::F32, int8_act()),
                 ShadowClass::F32,
                 ShadowClass::Int8,
                 true,
-                false,
+                true,
             ),
             (
                 "int8 prefill, float decode",
                 linears(int8_act(), Act::F32),
                 ShadowClass::Int8,
                 ShadowClass::Int8,
-                false,
-                false,
+                true,
+                true,
             ),
             (
                 "q8 kv prefill, float decode",

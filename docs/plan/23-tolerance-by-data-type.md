@@ -361,19 +361,55 @@ is a different algorithm, not a freedom a GPU kernel uses. The orders apply to
 the emulated Linear dots only (not attention, norms, the MoE router Linear, the
 routed-expert Linears or the MLA, DeltaNet and indexer dots).
 
-**Float classes only (owner's decision, 2026-12-12).** The floor applies to the
-phases whose shadow class is `F32`, `F16-operand` or `BF16-operand`
-(`ShadowClass::takes_order_floor`; the no-coopmat and other kernel variants of
-them are the same classes). The quantized-KV, `Int8` and `FP8` classes keep
-plain `kl_max` against the bound, and their verdict line reads `floor=n/a`. A
-run none of whose phases takes the floor computes the `Forward` reference alone,
-so those runs cost nothing extra. Decode takes the class of the coarser of the
-prefill and decode math and of a quantized KV cache in either
-(`ShadowClass::for_phase`), so a float decode after an Int8 or q8-KV prefill
-gets no floor and prints `n/a`. The `Int8` emulated reference is chaotic under
-order flips: its Linear dots are f32 over decoded values, and reordering them
-moves quantized activations across code boundaries, so an Int8 floor needs its
-own analysis and is deferred.
+**Float classes, then `Int8` (owner's decisions, 2026-12-12 and 2026-12-13).**
+The floor applies to the phases whose shadow class is `F32`, `F16-operand`,
+`BF16-operand`, or `Int8` with no quantized KV cache
+(`ShadowClass::takes_order_floor`, per phase by `phase_takes_order_floor`; the
+no-coopmat and other kernel variants of them are the same classes). The
+quantized-KV and `FP8` classes keep plain `kl_max` against the bound, and so
+does an `Int8` phase on a quantized KV cache (owner decision, 2026-12-13: its
+class and bounds stay `Int8`, but the KV codes flip on rounding boundaries, the
+reason `KV8` takes none), and their verdict line reads `floor=n/a`. A run none
+of whose phases takes the floor computes the `Forward` reference alone, so those
+runs cost nothing extra. Decode takes the class of the coarser of the prefill
+and decode math and of a quantized KV cache in either
+(`ShadowClass::for_phase`), so a float decode after a q8-KV prefill gets no
+floor and prints `n/a`.
+
+**This reverses the 2026-12-12 decision that `Int8` takes none.** That decision
+rested on the emulated Int8 reference being chaotic under order flips (its
+Linear dots are f32 over decoded values, and reordering them moves quantized
+activations across code boundaries), and on the Xe1 evidence below. On
+2026-12-13 the owner reversed it, from the RX 7900 XTX (`Vulkan0`, RADV),
+ERNIE-4.5-0.3B Q4_K_M `gpu` decode, prompt 0, position 36: GPU against emulated
+`2.6301e-2` over a `1.6860e-2` limit, with no kernel defect behind it. The
+emulated reference's own choice of order moves that row by up to `4.8e-2`
+(`Forward` against `Blocked32`; `Reversed` `5.39e-3`, `Pairwise` `1.13e-2`,
+`LaneTree64` `1.29e-2`, `Strided8` `7.07e-3`), reordering only the GPU's f32
+work moves the GPU by `1e-2`, the Raphael iGPU passes only by luck (`1.00e-2`
+against `1.19e-2` under `Forward`, `5.19e-2` against the `Strided8` emulation;
+its floor there is not measured), and AMD Windows shows `3.15e-2`. So the Int8
+limit includes the emulated reference's own order spread, as the float classes'
+does.
+
+**What it costs in detection** (RX 9060 XT, RDNA4 RADV, 2026-12-13;
+`planted::shadow` under `--features mutations`, the table and figures in
+`docs/testing/gpu-tolerance.md`). One layer's `ffn_down`, a weight the int8 mmq
+and mmv kernels read, scaled by 2.0, 1.5, 1.25, 1.10, 1.05 and 1.01, the shadow
+verdict judged with the floor on and off from the same scored runs. The smallest
+fault an `Int8` phase catches is x1.10 on llama32-1b and ernie-0.3b-q4 and x1.05
+on qwen3-0.6b, with the floor on and with it off; the finer sizes are missed by
+both (x1.05 and x1.01 on the first two, x1.01 on qwen3-0.6b; the Int8 `kl_max`
+bound is `1.0e-2` to `2.6e-2`). Nothing the floor-off gate caught was lost. On
+this device the floor is at most `0.15` (llama32-1b), `0.22` (ernie-0.3b-q4) and
+`0.21` (qwen3-0.6b) times the bound in any Int8 phase, so it lifts no row; the
+loss is where the floor exceeds the bound, which this device does not show, and
+there (the XTX's `4.8e-2` against `1.69e-2`) a fault under that KL at that row
+is hidden at that row only. That masking case is unmeasured: the RX 7900 XTX
+(`Vulkan0`) and the Raphael iGPU (`Vulkan1`) are owed a run of
+`gpu_planted_shadow_int8_ernie_q4` (`B-INT8-ORDER-FLOOR`). The planted test also
+holds that the Int8 phases did take the floor, so a verdict that ignores it
+cannot pass.
 
 **Derivation.** A GPU kernel is one more valid accumulation of the same rounded
 operands: it picks which f32 additions happen first, and its compiler contracts
@@ -398,14 +434,15 @@ run reports `lifted=1/177 saved=1 max_floor/bound=1.67`. The Int8 decode rows of
 the same device, with a seventh (Kahan) order in the set, reported
 `lifted=9/32 saved=8 max_floor/bound=8.61` (KL about `0.15`), and without it
 prompt 1 at position 53 still failed at `3.6062e-2` against its row limit
-`3.2494e-2`: the evidence that an Int8 floor is chaotic in the set of orders, so
-the floor is Float-only and the two Int8 decode `kl_max` S8 entries
+`3.2494e-2`. That was the evidence for leaving `Int8` out; the 2026-12-13
+reversal (above) takes it in, and the two Xe1 Int8 decode `kl_max` S8 entries
 (`gemma3-1b-gpu-int8-decode-kl-max-xe1`,
-`gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1`) stay as they were. Only the two
-float `ub32` prefill entries are retired.
+`gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1`) stay as they were until that
+machine re-judges them (`B-INT8-ORDER-FLOOR`). Only the two float `ub32` prefill
+entries were retired by the original floor.
 
 **Cost.** Six emulated runs per prompt on a cold cache instead of one (one for a
-run with no Float phase), and every cached reference is recomputed once:
+run with no Float or Int8 phase), and every cached reference is recomputed once:
 `infr-cpu` and `infr-llama` are in the reference cache's code fingerprint, so
 this change is a new fingerprint for every entry. Measured on one prompt:
 `Forward` 22.5 s, `Reversed` 22.5 s, `LaneTree64` 28.8 s, `Blocked32` 20.1 s,
@@ -420,23 +457,23 @@ above the bound, how many passed only because of it, the largest floor over
 bound, and the pair of orders that set the largest lifted floor, so a floor
 doing the passing shows in the log (`docs/testing/gpu-tolerance.md`).
 
-**Not done.** An Int8-class floor (deferred, above). The floor is a bound on the
-emulation's own spread, so a defect smaller than that spread at a row is not
-seen at that row; it is held at every other row. Reproducing the GPU's actual
-orders is `B-EMU-GPU-REDUCTION-ORDERS`. Other devices' `kl_max` known defects
-have not been re-judged against the floor: the MX550 ones still need re-checking
-on their own machine, and an entry the floor now passes goes stale and fails the
-gate. The floor is Float-only, so Int8-class entries are unaffected, and so are
-quantized-KV ones such as the RDNA3 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3`
-(the Kv8 class takes no floor). The RDNA4 coopmat accumulate bias on LFM3-F16 is
-the real-data check of whether a GPU bias can hide under the floor. RADV now
-runs F16 prefill on the fma GEMM by default, so the check forced
-`gemm.float_coopmat=true` (the coopmat GEMMs confirmed dispatched) on the RX
-9060 XT on the S9 floor slice, and the floor does not hide the bias: every
-LFM3-F16 `first` and prefill row has `lifted=0 saved=0`; prompt 0 `first` fails
-`UNEXPECTED` `kl_max` `1.9181e-4` over a row limit of `1.0e-4` (floor
-`5.3089e-5`) and `kl_mean` `1.0126e-4` over `2.3032e-5`, and prefill reports
-`UNEXPECTED` mixed.
+**Not done.** The floor is a bound on the emulation's own spread, so a defect
+smaller than that spread at a row is not seen at that row; it is held at every
+other row. Reproducing the GPU's actual orders is `B-EMU-GPU-REDUCTION-ORDERS`.
+Other devices' `kl_max` known defects have not been re-judged against the floor:
+the MX550 ones still need re-checking on their own machine, and an entry the
+floor now passes goes stale and fails the gate. That now includes the Int8
+`kl_max` entries on other hardware (listed in `B-INT8-ORDER-FLOOR`, owed
+re-judging on their own machines); quantized-KV ones such as the RDNA3
+`qwen3-0.6b-kv-q8-float-decode-kl-rdna3` (the Kv8 class takes no floor). The
+RDNA4 coopmat accumulate bias on LFM3-F16 is the real-data check of whether a
+GPU bias can hide under the floor. RADV now runs F16 prefill on the fma GEMM by
+default, so the check forced `gemm.float_coopmat=true` (the coopmat GEMMs
+confirmed dispatched) on the RX 9060 XT on the S9 floor slice, and the floor
+does not hide the bias: every LFM3-F16 `first` and prefill row has
+`lifted=0 saved=0`; prompt 0 `first` fails `UNEXPECTED` `kl_max` `1.9181e-4`
+over a row limit of `1.0e-4` (floor `5.3089e-5`) and `kl_mean` `1.0126e-4` over
+`2.3032e-5`, and prefill reports `UNEXPECTED` mixed.
 
 **Known limit (the offset-scaled bound's, not the floor's).** On LFM3-F16
 prompts 1 and 2 `first`, the same bias passes `kl_max` because the emulated

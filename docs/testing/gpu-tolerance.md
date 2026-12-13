@@ -496,27 +496,110 @@ arm; attention, the norms, the MoE router Linear (`moe_router_emu`), the
 routed-expert Linears and the MLA, DeltaNet and indexer dots keep their own
 sums. That is enough to move f16 roundings downstream.
 
-The floor applies to the float classes only: a phase whose shadow class is
-`F32`, `F16-operand` or `BF16-operand` (`ShadowClass::takes_order_floor`, the
-no-coopmat and other kernel variants of them included). The quantized-KV, `Int8`
-and `FP8` classes are held to the bound alone, their verdict line reads
-`floor=n/a`, and a run none of whose phases takes the floor computes the
-`Forward` reference only, so it costs nothing extra. Decode takes the coarser
-class of the prefill and decode math and of a quantized KV cache in either
-(`ShadowClass::for_phase`), so a float decode after an Int8 or q8-KV prefill has
-that class, gets no floor and prints `floor=n/a`. The `Int8` emulated reference
-is chaotic under order flips (the dot is f32 over decoded values, and a reorder
-moves quantized activations across code boundaries): with a seventh, compensated
-(Kahan) order in the set the Xe1's Int8 decode floor reached 8.61 times the
-bound (`lifted=9/32 saved=8`, KL about 0.15), and without it prompt 1 position
-53 still failed at `3.6062e-2` against a row limit of `3.2494e-2`. An Int8 floor
-needs its own analysis and is deferred. The floor depends on the emulated runs
-alone, never the GPU run, so a GPU defect cannot raise its own limit; it only
-raises a row's limit, never lowers the bound. `kl_mean`, top-1, mixed phases and
-routing are not changed. A known defect's `max_measured` is held to the largest
-KL among the failing rows.
+The floor applies to the float classes and to `Int8` on a float KV cache: a
+phase whose shadow class is `F32`, `F16-operand` or `BF16-operand`, or is `Int8`
+with no quantized KV cache (`ShadowClass::takes_order_floor`, applied per phase
+by `ShadowClass::phase_takes_order_floor`; the no-coopmat and other kernel
+variants of them included). The quantized-KV and `FP8` classes are held to the
+bound alone, and so is an `Int8` phase that touched a quantized (`q8_0`, q4 or
+turbo) KV cache: its class stays `Int8`, with its own bounds, but a quantized KV
+cache's codes flip on rounding boundaries, the reason the `KV8` class takes none
+(owner decision, 2026-12-13). Their verdict line reads `floor=n/a`, and a run
+none of whose phases takes the floor computes the `Forward` reference only, so
+it costs nothing extra. Decode takes the coarser class of the prefill and decode
+math and of a quantized KV cache in either (`ShadowClass::for_phase`), so a
+float decode after a q8-KV prefill has the `KV8` class, gets no floor and prints
+`floor=n/a`, while one after an Int8 prefill on a float KV cache is `Int8` and
+takes it.
 
-Each float-class phase's verdict line shows `floor=` at its worst row and
+**`Int8` takes the floor (owner decision, 2026-12-13; this reverses the earlier
+decision that `Int8` takes none).** The first version left `Int8` out because
+its emulated reference moves under order flips: the dot is f32 over decoded
+values, and a reorder moves quantized activations across code boundaries (on the
+Xe1, with a seventh, compensated order in the set, gemma3-1b's Int8 decode floor
+reached 8.61 times the bound, and without it prompt 1 position 53 still failed
+at `3.6062e-2` against a row limit of `3.2494e-2`). The owner reversed that on
+2026-12-13 on this evidence, from the RX 7900 XTX (`Vulkan0`, RADV),
+ERNIE-4.5-0.3B Q4_K_M `gpu` decode, prompt 0, position 36: the GPU sits
+`2.6301e-2` from the `Forward` emulation against a `1.6860e-2` limit, its
+distance to the f32 reference is `1.0125e-2` (the emulated reference's,
+`6.7440e-3`), and there is no kernel defect: the emulated reference's own choice
+of order moves that row by up to `4.8e-2` (`Forward` against `Blocked32`;
+against `Forward`: `Reversed` `5.39e-3`, `Pairwise` `1.13e-2`, `LaneTree64`
+`1.29e-2`, `Strided8` `7.07e-3`), and reordering only the GPU's f32 work moves
+the GPU by `1e-2`. On the Raphael iGPU the same row sits at `1.00e-2` against
+`1.19e-2` under `Forward`, and moves to `5.19e-2` against the `Strided8`
+emulation (its floor there is not measured); AMD Windows reads `3.15e-2`. The
+Int8 `kl_max` limit therefore includes the emulated reference's own order
+spread, as the float classes' does. The orders reorder the f32 dot over the
+decoded Int8 activations (the emulated Linears' reference arm); the GPU's
+integer dot is exact inside a block and is not reordered.
+
+What the Int8 floor costs in detection is that a defect smaller than the spread
+at a row is not seen at that row, and the spread there can be larger than the
+bound (the XTX's `4.8e-2` against `1.69e-2`). Measured on the RX 9060 XT (RDNA4,
+RADV, `Vulkan0`, 2026-12-13) with a fault planted in a weight the int8 mmq and
+mmv kernels read (`planted::shadow`, `--features mutations`): one layer's
+`ffn_down` scaled by a factor, the shadow verdict judged from the same scored
+runs with the floor on and with it off (the floor is an argument of
+`shadow::evaluate_prompt`, so the second needs no switch), and a fault counted
+as caught when an `Int8` phase fails `kl_max`:
+
+| Model         | `ffn_down` | Floor on | Floor off | Int8 rows over the bound | Int8 rows over their limit |
+| ------------- | ---------- | -------- | --------- | ------------------------ | -------------------------- |
+| llama32-1b    | x2.0       | caught   | caught    | 89 of 107                | 89 of 107                  |
+| llama32-1b    | x1.5       | caught   | caught    | 78 of 107                | 78 of 107                  |
+| llama32-1b    | x1.25      | caught   | caught    | 35 of 107                | 35 of 107                  |
+| llama32-1b    | x1.10      | caught   | caught    | 1 of 107                 | 1 of 107                   |
+| llama32-1b    | x1.05      | missed   | missed    | 0 of 107                 | 0 of 107                   |
+| llama32-1b    | x1.01      | missed   | missed    | 0 of 107                 | 0 of 107                   |
+| ernie-0.3b-q4 | x2.0       | caught   | caught    | 80 of 96                 | 80 of 96                   |
+| ernie-0.3b-q4 | x1.5       | caught   | caught    | 58 of 96                 | 58 of 96                   |
+| ernie-0.3b-q4 | x1.25      | caught   | caught    | 28 of 96                 | 28 of 96                   |
+| ernie-0.3b-q4 | x1.10      | caught   | caught    | 2 of 96                  | 2 of 96                    |
+| ernie-0.3b-q4 | x1.05      | missed   | missed    | 0 of 96                  | 0 of 96                    |
+| ernie-0.3b-q4 | x1.01      | missed   | missed    | 0 of 96                  | 0 of 96                    |
+| qwen3-0.6b    | x2.0       | caught   | caught    | 76 of 96                 | 76 of 96                   |
+| qwen3-0.6b    | x1.5       | caught   | caught    | 61 of 96                 | 61 of 96                   |
+| qwen3-0.6b    | x1.25      | caught   | caught    | 21 of 96                 | 21 of 96                   |
+| qwen3-0.6b    | x1.10      | caught   | caught    | 1 of 96                  | 1 of 96                    |
+| qwen3-0.6b    | x1.05      | caught   | caught    | 1 of 96                  | 1 of 96                    |
+| qwen3-0.6b    | x1.01      | missed   | missed    | 0 of 96                  | 0 of 96                    |
+
+Clean copies: 0 of 107, 0 of 96 and 0 of 96 rows over either, and in each Int8
+phase the largest floor over bound is at most `0.15` (llama32-1b), `0.22`
+(ernie-0.3b-q4) and `0.21` (qwen3-0.6b).
+
+The smallest fault caught is `ffn_down` x1.10 on llama32-1b and ernie-0.3b-q4,
+and x1.05 on qwen3-0.6b, with the floor on and with it off, and no fault was
+lost to the floor. That agreement is a given on this device, not a finding: the
+floor lifted no row (`lifted=0` in every Int8 phase; its largest value over the
+bound in any phase is `0.05` to `0.22`), so the verdict with the floor and
+without it cannot differ here. **The case where the floor could mask a fault is
+unmeasured: the RX 7900 XTX (`Vulkan0`), where ERNIE-Q4's floor at position 36
+(`4.8e-2`) exceeds the bound (`1.69e-2`), and the Raphael iGPU (`Vulkan1`),
+whose row moves to `5.19e-2` against the `Strided8` emulation (its floor there
+not measured), are owed a run of `gpu_planted_shadow_int8_ernie_q4`**, which
+prints per row the KL, the floor, the limit, the margin and
+`rows_hidden_by_floor`. A fault under that KL at that row would be hidden at
+that row only, and one is still caught at any other row it pushes past its
+limit. Both arms miss the sizes below the Int8 `kl_max` bound (`1.0e-2`;
+`ernie-0.3b-q4` prompt 0: `2.56e-2`, from its offset): x1.05 and x1.01 on
+llama32-1b and ernie-0.3b-q4, x1.01 on qwen3-0.6b, whose x1.05 fault crosses it
+in one row (prompt 1 decode, position 39, `2.0963e-2` against `1.0e-2`, about
+2.1 times). The run's F16-operand `first` and prefill phases (bound `1.0e-4`)
+are tighter: from x1.05 up every one of them fails, on ernie-0.3b-q4 and
+qwen3-0.6b for every prompt, on llama32-1b for prompts 1 and 2 (its prompt 0 is
+Int8 in every phase). At x1.01 no `first` phase catches it; only prefills do:
+prompt 2 on ernie-0.3b-q4 and qwen3-0.6b (3 rows each), and prompt 1 (1 row) and
+prompt 2 (3 rows) on llama32-1b.
+
+The floor depends on the emulated runs alone, never the GPU run, so a GPU defect
+cannot raise its own limit; it only raises a row's limit, never lowers the
+bound. `kl_mean`, top-1, mixed phases and routing are not changed. A known
+defect's `max_measured` is held to the largest KL among the failing rows.
+
+Each phase that takes the floor shows `floor=` at its worst row and
 `floor_rows: lifted=L/N saved=S max_floor/bound=R worst_lifted=pos P floor=F set_by=A/B`:
 `L` of the `N` scored rows had a floor above the bound, `S` rows passed only
 because of it, `R` is the largest floor over bound, and `worst_lifted` names the
@@ -540,19 +623,22 @@ table's fingerprint), but `infr-cpu` and `infr-llama` are in the reference
 cache's code fingerprint (`crates/infr-llama/build.rs`, `REFERENCE_CRATES`), so
 this change makes every cached reference a new entry, and a cold cache then
 costs six emulated runs per prompt where it cost one (for a run with a
-float-class phase; a run with none computes `Forward` alone). Measured on one
-prompt (gemma3-1b, prompt 2): `Forward` 22.5 s, `Reversed` 22.5 s, `LaneTree64`
-28.8 s, `Blocked32` 20.1 s, `Strided8` 29.9 s, five summing to 123.8 s.
-`Pairwise` is the iterative aligned-block form (no allocation); its recursive
-form took 138 s against `Forward`'s 22 s, and the iterative one has not been
-timed. A warm cache reads six entries and scores 15 pairs (for such a run).
-Memory: all six runs' logits are held while the pairs are scored, one run being
-rows x vocab x 4 bytes (about 210 MB at ~200 rows of gemma3's 262k vocabulary,
-so about 1.3 GB for six; computed from that product, not measured). Disk: each
-order is its own refcache entry, so the emulated references take up to six times
-the room they did. The test watchdog (`GATE_TIMEOUT`, `DEEP_GATE_TIMEOUT`) does
-not count the time spent computing CPU reference runs, so a cold cache does not
-trip it.
+float-class or Int8 phase; a run with none computes `Forward` alone). With
+`Int8` in, the whole gate's cold cache pays it too: the `gpu` and `gpu-ub32`
+Int8 configurations of every Q4 model now run five more emulated orders each per
+prompt (the Q4 gemma3-1b prompt-2 figures below are the order of it). Measured
+on one prompt (gemma3-1b, prompt 2): `Forward` 22.5 s, `Reversed` 22.5 s,
+`LaneTree64` 28.8 s, `Blocked32` 20.1 s, `Strided8` 29.9 s, five summing to
+123.8 s. `Pairwise` is the iterative aligned-block form (no allocation); its
+recursive form took 138 s against `Forward`'s 22 s, and the iterative one has
+not been timed. A warm cache reads six entries and scores 15 pairs (for such a
+run). Memory: all six runs' logits are held while the pairs are scored, one run
+being rows x vocab x 4 bytes (about 210 MB at ~200 rows of gemma3's 262k
+vocabulary, so about 1.3 GB for six; computed from that product, not measured).
+Disk: each order is its own refcache entry, so the emulated references take up
+to six times the room they did. The test watchdog (`GATE_TIMEOUT`,
+`DEEP_GATE_TIMEOUT`) does not count the time spent computing CPU reference runs,
+so a cold cache does not trip it.
 
 Alongside `kl_max`, `kl_mean`, and `PhaseMath::mixed()`, the shadow gate checks
 zero top-1 disagreements above the fixed per-class near-tie margin (with
@@ -1563,6 +1649,15 @@ cargo nextest run -p infr-llama --release --features mutations --test gpu_tolera
 INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --features mutations \
   --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_planted)'
 ```
+
+`gpu_planted_shadow_int8_llama32`, `gpu_planted_shadow_int8_ernie_q4` and
+`gpu_planted_shadow_int8_qwen3` (`planted/shadow.rs`) are different: they judge
+the shadow verdict, not the table rows, of a copy with one layer's `ffn_down`
+scaled by 2.0 down to 1.01, with the order floor on and off (the table above, in
+"The per-row `kl_max` floor"). `test(gpu_planted)` runs them with the rest, and
+they are slow: six emulated orders per prompt on a cold reference cache (the
+cache serves the planted copies after the clean one), several minutes each on
+the RX 9060 XT.
 
 `gpu_planted_qwen3` runs Qwen3-0.6B Q4_K_M in the Int8 (`gpu`) and Float
 (`gpu-float`) classes, every bug but (i); `gpu_planted_gemma3` runs gemma-3-1b

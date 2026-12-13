@@ -156,22 +156,51 @@ more to compute:
   line, so it is a candidate to leave once someone has read it end to end.
   Editing a bound in `TABLE` or `DEEP_TABLE` therefore still opens a cold
   generation; splitting the two constants out of the rows would let the rows
-  leave. Not measured: a rerun after a `known_defects` edit on a device, to see
-  the generation reused.
+  leave. Measured on `Vulkan0` at `f71a9130` (2026-12-13): a full-gate run after
+  a comment line was added to `known_defects/defects.rs` opened no new
+  generation (the cache root listed the same `g-*` directories before and after,
+  and every snapshot named `g-ef4c84706f415e92ab4594bcfcf2f4e1`, the one the
+  cold runs filled).
 - **The floor multiplies the stores.** The pre-floor `Vulkan0` run stored 89
   emulated references (`refcache stored … (emulated, …)`); the post-floor run
   stored 504, plus 36 with forced routing. `Vulkan1` (Ryzen 5 7600 iGPU)
   stored 387.
 - **The cap evicts the working set.** Afterwards the current generation held 371
   files, 15 GB, against `Limits::DEFAULT.size_cap` of 16 GB, and single cleanup
-  passes in the two post-floor runs removed 198 and 191 files. A warm rerun of
-  the full gate on both devices would likely miss on what was evicted. Not
-  measured: a warm full rerun.
+  passes in the two post-floor runs removed 198 and 191 files.
+- **Measured: the working set is over twice the cap, and LRU at that size gives
+  a warm run nothing.** At `f71a9130`, full gate, `INFR_TOL_REFCACHE=on`, cold
+  `Vulkan0` then cold `Vulkan1` then warm `Vulkan0` (logs
+  `%LOCALAPPDATA%/infr-logs/refcache-{cold-v0,cold-v1,warm-v0}.log`; the entry
+  sizes come from listing the generation's `e-*.ref` files every 30 s, so an
+  entry stored and evicted between two listings is missed and the sizes are
+  lower bounds):
 
-**Direction (agreed with the orchestrator):** the first part is done above.
-Second part: size `size_cap` to the floor's working set across the devices a
-machine gates on, and measure a warm rerun's hit rate and time. Owner:
-windows-9060xt-infr, after the infr-hub flake fix.
+  | Run            | Summary                                        | `refcache hit` | `refcache stored` | cleanup passes |
+  | -------------- | ---------------------------------------------- | -------------- | ----------------- | -------------- |
+  | `Vulkan0` cold | `[8255.553s] 26 tests run: 26 passed (7 slow)` | 198            | 646               | 8              |
+  | `Vulkan1` cold | `[8050.843s] 26 tests run: 26 passed (7 slow)` | 234            | 527               | 7              |
+  | `Vulkan0` warm | `[8135.267s] 26 tests run: 26 passed (7 slow)` | 198            | 646               | 7              |
+
+  `Vulkan0`'s run touched at least 528 distinct entries, 35.80 GB (mean 67.8 MB,
+  largest 221.3 MB; the 143 entries of 100 MB or more hold 21.1 GB); `Vulkan1`
+  added 424 entries `Vulkan0` had not stored, 18.63 GB; both devices together at
+  least 952 entries, 54.43 GB. The warm run stored exactly the cold run's 646
+  entries again and hit only what it had itself stored earlier in the run: none
+  of its 198 hits was on one of the 369 entries on disk when it started, and 113
+  of those were evicted and then recomputed. The cleanup (`oracle::cleanup`,
+  rule 3) removes the least recently modified entry first, and the gate reads
+  its references in the same order every run, so with a working set larger than
+  `size_cap` each entry is evicted shortly before it is next needed: the classic
+  LRU-under-cyclic-scan miss. The cache still pays for itself inside a run (198
+  hits), not across runs.
+
+**Direction (agreed with the orchestrator):** the first part is done above. The
+second part's measurement is done (above); the fix waits on the orchestrator's
+choice between raising `size_cap` (≥ 36 GB for one device, ≥ 55 GB for two, on
+this gate), sizing it per machine, storing less per entry (the ≥ 100 MB entries
+are the bytes), or an eviction order that keeps a stable subset under a cyclic
+scan. Owner: windows-9060xt-infr.
 
 ### B-BDA-CHUNK-CAP-PANIC — BDA chunk caps can panic at record time, and an unattributed crossover figure (2026-12-13)
 
@@ -1356,6 +1385,21 @@ still describes a graph-shape parity gap no device causes
 against the existing `exl3-qwen3-*` entries (graph mismatch on `gpu`, `gpu-ub32`
 and `gpu-float-static`; on `Vulkan0` `gpu-ub32` prompt 1 is the `tail-conflict`
 entry), 0 `UNEXPECTED:` and 0 `STALE:`. EXL3 needs no new entry.
+
+**Cold-cache runs at `f71a9130` (2026-12-13).** The same command on `main` at
+`f71a9130`, with an empty reference-cache generation, on drivers reported by
+Windows as `32.0.32029.2010` (RX 9060 XT) and `32.0.21045.29003` (Ryzen 5 7600
+iGPU), logs `%LOCALAPPDATA%/infr-logs/refcache-cold-v{0,1}.log`. `Vulkan0`:
+`Summary [8255.553s] 26 tests run: 26 passed (7 slow), 34 skipped`, **82 PASS /
+52 FAIL / 22 NOT_EMULATED**, 89 `known,` (48 `B-PRECISION-MIXED`, 32
+`B-PLAN23-S7-FINDINGS`, 9 `B-EMULATION-S3B-GAPS`), 0 `UNEXPECTED:`, 0 `STALE:`.
+`Vulkan1`: `Summary [8050.843s] 26 tests run: 26 passed (7 slow), 34 skipped`,
+**112 PASS / 26 FAIL / 18 NOT_EMULATED**, 51 `known,` (24, 23 and 4 in the same
+order), 0 `UNEXPECTED:`, 0 `STALE:`. Every non-PASS cell on both devices is
+matched by an entry, with none left unused. A warm `Vulkan0` rerun at the same
+tree with a temporary comment in `known_defects/defects.rs` gave the same
+verdicts (82 / 52 / 22, 89 `known,`, 0 `UNEXPECTED:`, 0 `STALE:`,
+`Summary [8135.267s] … 26 passed`).
 
 **Still owed for S7:**
 

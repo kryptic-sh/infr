@@ -50,15 +50,8 @@ fn sample_topk_matches_host() {
     let n = 151_936usize; // qwen3 vocab
                           // Deterministic pseudo-random logits (distinct values — exact ties would legitimately
                           // diverge in sort order between the two implementations).
-    let mut state = 0x2545F4914F6CDD1Du64;
-    let logits: Vec<f32> = (0..n)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            ((state >> 40) as f32 / (1u64 << 24) as f32) * 20.0 - 10.0
-        })
-        .collect();
+    let mut rng = rngr::XorShift64::new(0x2545F4914F6CDD1D);
+    let logits: Vec<f32> = (0..n).map(|_| rng.next_f32() * 20.0 - 10.0).collect();
     let lb = be.alloc(n * 4, BufferUsage::Activations).unwrap();
     be.upload(lb.as_ref(), bytemuck::cast_slice(&logits))
         .unwrap();

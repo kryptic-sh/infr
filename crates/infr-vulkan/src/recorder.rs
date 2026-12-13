@@ -14162,11 +14162,10 @@ mod tests {
     fn splitk_reduce_matches_its_host_sum() {
         let (splits, n_elems) = (8usize, 4096usize);
         let be = VulkanBackend::new().unwrap();
-        let mut seed = 0x9e37_79b9_u32;
+        let mut rng = rngr::Lcg32::new(0x9e37_79b9);
         let parts: Vec<f32> = (0..splits * n_elems)
             .map(|i| {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let v = (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.25;
+                let v = (rng.next_u32() >> 8) as f32 / (1u32 << 24) as f32 - 0.25;
                 if i / n_elems == 0 {
                     v * 1e4
                 } else {

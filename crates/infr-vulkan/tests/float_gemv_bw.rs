@@ -124,11 +124,8 @@ fn host_gemv(w: &[f32], x: &[f32], in_f: usize, out_f: usize) -> Vec<f32> {
 #[ignore = "requires a Vulkan GPU"]
 fn float_gemv_decode_parity() {
     let be = VulkanBackend::new().unwrap();
-    let mut seed = 0x51u32;
-    let mut rnd = move || {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        ((seed >> 8) as f32 / (1 << 24) as f32) - 0.5
-    };
+    let mut rng = rngr::Lcg32::new(0x51);
+    let mut rnd = move || ((rng.next_u32() >> 8) as f32 / (1 << 24) as f32) - 0.5;
     // (dtype, in_f, out_f, w_base): Gemma's shapes, an in_f%4 fallback, a bf16 slice offset, and a
     // bf16 output count past the 1-D group limit.
     for (dt, in_f, out_f, w_base) in [
@@ -250,11 +247,8 @@ fn bf16_gemv_qwen3_bw() {
 #[ignore = "requires a Vulkan GPU"]
 fn bf16_gemv_decode_and_mrow_parity() {
     let be = VulkanBackend::new().unwrap();
-    let mut seed = 0x91u32;
-    let mut rnd = move || {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        ((seed >> 8) as f32 / (1 << 24) as f32) - 0.5
-    };
+    let mut rng = rngr::Lcg32::new(0x91);
+    let mut rnd = move || ((rng.next_u32() >> 8) as f32 / (1 << 24) as f32) - 0.5;
     let make_bf16 = |n: usize, rnd: &mut dyn FnMut() -> f32| -> (Vec<u8>, Vec<f32>) {
         let h: Vec<u16> = (0..n).map(|_| (rnd().to_bits() >> 16) as u16).collect();
         let q: Vec<f32> = h
@@ -422,11 +416,8 @@ fn bf16_gemv_decode_and_mrow_parity() {
 /// (`linear_add_native_at`), and multi-row (`linear_native_mrow`) including mixed unrolled+tail
 /// K=1536 and odd `w_base`.
 fn check_bf16_gemv_variant(be: &VulkanBackend, label: &str, abs_tol: f32, rel_tol: f32) {
-    let mut seed = 0x91u32;
-    let mut rnd = move || {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        ((seed >> 8) as f32 / (1 << 24) as f32) - 0.5
-    };
+    let mut rng = rngr::Lcg32::new(0x91);
+    let mut rnd = move || ((rng.next_u32() >> 8) as f32 / (1 << 24) as f32) - 0.5;
     let make_bf16 = |n: usize, rnd: &mut dyn FnMut() -> f32| -> (Vec<u8>, Vec<f32>) {
         let h: Vec<u16> = (0..n).map(|_| (rnd().to_bits() >> 16) as u16).collect();
         let q: Vec<f32> = h

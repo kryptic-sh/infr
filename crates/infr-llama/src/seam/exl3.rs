@@ -466,11 +466,8 @@ mod tests {
     }
 
     fn synthetic_linear(in_f: usize, out_f: usize, bits: usize) -> Linear {
-        let mut state = 0x9e37_79b9_u32;
-        let mut next = move || {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            state >> 8
-        };
+        let mut rng = rngr::Lcg32::new(0x9e37_79b9);
+        let mut next = move || rng.next_u32() >> 8;
         let trellis = (0..in_f * out_f / 256 * 16 * bits * 2)
             .map(|_| next() as u8)
             .collect();

@@ -464,10 +464,7 @@ mod tests {
     fn content(bytes: usize) -> Vec<u32> {
         let mut words = vec![0u32; bytes / 4];
         words.par_iter_mut().enumerate().for_each(|(i, w)| {
-            let mut z = (i as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            *w = (z ^ (z >> 31)) as u32;
+            *w = rngr::splitmix64(i as u64) as u32;
         });
         let b: &mut [u8] = bytemuck::cast_slice_mut(&mut words);
         for blk in b.chunks_exact_mut(infr_gguf::block_layout(DType::Q4K).1) {

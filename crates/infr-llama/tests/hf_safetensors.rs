@@ -513,13 +513,8 @@ fn exl3_dirs(
 ) -> (PathBuf, PathBuf) {
     const HIDDEN: usize = 128;
     const HEAD_DIM: usize = 64;
-    let mut state = 0x9E37_79B9_7F4A_7C15u64;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
+    let mut rng = rngr::XorShift64::new(rngr::GOLDEN_GAMMA);
+    let mut next = move || rng.next_u64();
     let (mut exl3, mut twin): (Vec<StTensor>, Vec<StTensor>) = (Vec::new(), Vec::new());
     let bf16 = |n: usize, v: f32| -> Vec<u8> {
         (0..n)

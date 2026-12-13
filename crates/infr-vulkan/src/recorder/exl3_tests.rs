@@ -12,15 +12,15 @@ mod tests {
     use infr_gguf::exl3::{codebook_3inst, dequant_exl3_rotated, TILE, TILE_PERM};
     use std::collections::HashSet;
 
-    /// A deterministic xorshift64 stream, so no test depends on a random crate.
-    struct Rng(u64);
+    /// xorshift64 from rngr, with the test's own draw helpers.
+    struct Rng(rngr::XorShift64);
 
     impl Rng {
+        fn new(seed: u64) -> Self {
+            Self(rngr::XorShift64::new(seed))
+        }
         fn next(&mut self) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0
+            self.0.next_u64()
         }
         fn u32(&mut self) -> u32 {
             (self.next() >> 16) as u32
@@ -226,7 +226,7 @@ mod tests {
     #[ignore = "requires a Vulkan GPU"]
     fn exl3_dequant_matches_the_host_at_every_width() {
         let be = backend();
-        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut rng = Rng::new(0x9E37_79B9_7F4A_7C15);
         // 3 x 5 tiles: a count that is no multiple of any workgroup width, so the last workgroup is
         // ragged.
         let (in_f, out_f) = (3 * TILE, 5 * TILE);
@@ -391,7 +391,7 @@ mod tests {
     #[ignore = "requires a Vulkan GPU"]
     fn exl3_mmv_matches_an_f64_dot_within_the_float_sum_bound() {
         let be = backend();
-        let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+        let mut rng = Rng::new(0xD1B5_4A32_D192_ED03);
         // (shape, warps per workgroup). Outputs of 5 strips on 4 warps, 3 on 2, and 1 on 4 leave a
         // last workgroup with warps past the output; 16 ranges is one tile each; 4 ranges over 6
         // tiles cut 2 + 2 + 2 + 0, so the last range is empty and must write a zero plane.
@@ -435,7 +435,7 @@ mod tests {
     #[ignore = "requires a Vulkan GPU"]
     fn exl3_kernels_run_on_a_split_wide_grid() {
         let be = backend();
-        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let mut rng = Rng::new(0x2545_F491_4F6C_DD1D);
         // 15 tiles at 4 per workgroup is 4 workgroups, split at 3 into a 3 x 2 grid with 2 padding.
         let (in_f, out_f, bits) = (3 * TILE, 5 * TILE, 4);
         let trellis = random_trellis(&mut rng, 15, bits);
@@ -482,7 +482,7 @@ mod tests {
             tiles, warps,
             "the two defaults are the same, so a swap is invisible"
         );
-        let mut rng = Rng(0xC0FF_EE00_1234_5678);
+        let mut rng = Rng::new(0xC0FF_EE00_1234_5678);
 
         let (in_f, out_f, bits) = (3 * TILE, 5 * TILE, 3);
         let trellis = random_trellis(&mut rng, 15, bits);
@@ -608,7 +608,7 @@ mod tests {
     fn the_dequant_scratch_is_ordered_by_its_declared_read() {
         let be = backend();
         let (in_f, out_f, bits) = (TILE, TILE, 2);
-        let trellis = up_words(&be, &random_trellis(&mut Rng(7), 1, bits));
+        let trellis = up_words(&be, &random_trellis(&mut Rng::new(7), 1, bits));
         let scratch = be
             .alloc(in_f * out_f * 2, BufferUsage::Activations)
             .unwrap();
@@ -733,7 +733,7 @@ mod tests {
             g.push(had(yr, so, y, out_f, true));
             (g, [x, si, w, so], y)
         };
-        let trellis = random_trellis(&mut Rng(11), (in_f * out_f) as usize / 256, bits);
+        let trellis = random_trellis(&mut Rng::new(11), (in_f * out_f) as usize / 256, bits);
         let run = |coopmat: Option<&str>| {
             let mut cfg = crate::test_config();
             if let Some(v) = coopmat {
@@ -873,7 +873,7 @@ mod tests {
     #[ignore = "requires a Vulkan GPU"]
     fn the_rotated_gemv_is_the_four_dispatches_bit_for_bit() {
         let be = backend();
-        let mut rng = Rng(0x5EED_0123_4567_89AB);
+        let mut rng = Rng::new(0x5EED_0123_4567_89AB);
         let shapes = [
             // One block each side, one range and a range per tile.
             (128, 128, 3, 1),
@@ -1071,7 +1071,7 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn the_adapter_fuses_a_decode_projection_unless_fold_of_refuses_it() {
-        let mut rng = Rng(0xFACE_FEED_0BAD_CAFE);
+        let mut rng = Rng::new(0xFACE_FEED_0BAD_CAFE);
         for (in_f, out_f) in [(1024u32, 1024u32), (1024, 3072), (3072, 1024)] {
             let trellis =
                 words_to_bytes(&random_trellis(&mut rng, (in_f * out_f) as usize / 256, 3));
@@ -1177,7 +1177,7 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn exl3_mmv_fuse_had_routes_and_matches_bit_for_bit() {
-        let mut rng = Rng(0xD00D_F00D_1234_5678);
+        let mut rng = Rng::new(0xD00D_F00D_1234_5678);
         let (in_f, out_f) = (1024u32, 1024u32);
         let trellis = words_to_bytes(&random_trellis(&mut rng, (in_f * out_f) as usize / 256, 3));
         let f32s = |rng: &mut Rng, n: u32, scale: f32| {

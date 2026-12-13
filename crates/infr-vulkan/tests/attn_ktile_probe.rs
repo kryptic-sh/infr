@@ -82,24 +82,18 @@ fn shared_memory_eligibility_boundaries() {
     );
 }
 
-struct Rng(u64);
-impl Rng {
-    fn next_f32(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        ((self.0 >> 40) as f32 / 16_777_216.0) * 2.0 - 1.0
-    }
-}
-
 /// `n` f16 elements drawn from [-1, 1). SIGNED (unlike kv_addr_parity's masked-bits helper): a
 /// non-negative K/Q makes every score large and positive, which lets one key dominate the softmax
 /// and hides disagreement in the rest — the sign is what keeps this comparison discriminating.
 fn f16_data(n: usize, seed: u64) -> Vec<u8> {
-    let mut r = Rng(seed | 1);
+    let mut r = rngr::XorShift64::new(seed | 1);
     let mut out = Vec::with_capacity(n * 2);
     for _ in 0..n {
-        out.extend_from_slice(&half::f16::from_f32(r.next_f32()).to_bits().to_le_bytes());
+        out.extend_from_slice(
+            &half::f16::from_f32(r.next_f32() * 2.0 - 1.0)
+                .to_bits()
+                .to_le_bytes(),
+        );
     }
     out
 }

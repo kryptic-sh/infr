@@ -1075,14 +1075,10 @@ mod stream_tests {
     }
 
     /// Deterministic ids in `0..n` (xorshift), so a failure reproduces.
-    fn random_ids(n: u32, len: usize, mut seed: u64) -> Vec<u32> {
+    fn random_ids(n: u32, len: usize, seed: u64) -> Vec<u32> {
+        let mut rng = rngr::XorShift64::new(seed);
         (0..len)
-            .map(|_| {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                (seed % n as u64) as u32
-            })
+            .map(|_| (rng.next_u64() % n as u64) as u32)
             .collect()
     }
 

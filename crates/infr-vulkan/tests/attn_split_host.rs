@@ -15,23 +15,13 @@ const NH: usize = 4;
 const NKV: usize = 2;
 const HD: usize = 128;
 
-struct Rng(u64);
-impl Rng {
-    fn next_f32(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        ((self.0 >> 40) as f32 / 16_777_216.0) * 2.0 - 1.0
-    }
-}
-
 /// `n` values in [-1, 1) rounded to f16, as the bytes the GPU reads and the values they hold.
 fn f16_data(n: usize, seed: u64) -> (Vec<u8>, Vec<f64>) {
-    let mut r = Rng(seed | 1);
+    let mut r = rngr::XorShift64::new(seed | 1);
     let mut bytes = Vec::with_capacity(n * 2);
     let mut vals = Vec::with_capacity(n);
     for _ in 0..n {
-        let h = half::f16::from_f32(r.next_f32());
+        let h = half::f16::from_f32(r.next_f32() * 2.0 - 1.0);
         bytes.extend_from_slice(&h.to_bits().to_le_bytes());
         vals.push(f64::from(h.to_f32()));
     }

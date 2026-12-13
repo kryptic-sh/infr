@@ -1360,6 +1360,7 @@ dependencies = [
  "libc",
  "memmap2",
  "rayon",
+ "rngr",
  "thiserror 2.0.21",
  "toml",
  "tracing",

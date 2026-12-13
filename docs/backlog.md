@@ -400,6 +400,36 @@ passed with `INFR_TEST_REQUIRE_MODELS=1`. Left to do, in order:
    `Limits::DEFAULT.size_cap` from it and record the figure in
    `docs/testing/gpu-tolerance.md`.
 
+### B-NC-FA-NONFINITE-V-NVIDIA — `attn_nc_fa` returns NaN on the MX550 for non-finite V in masked positions, every GQA build (2026-12-13)
+
+**Kind:** accuracy defect, observed on hardware · **Found by:** the
+`attn_nc_fa.rows` slice, which extended
+`attention_prefill_nc_fa_masked_nonfinite_v` across the GQA builds.
+
+`attention_prefill_nc_fa_masked_nonfinite_v` plants non-finite V values at
+positions the causal, window or `kv_len` mask removes; the reference never reads
+them. On the MX550 (Vulkan1, NVIDIA 620.85.02) the output is NaN in every case,
+for the G=1, `_g2` and `_g4` builds alike, the unplanted case included. Run
+against the HEAD shader, the test fails at G=1 the same way; the extended run
+(kept as a patch for the fix slice, not landed) showed g2 and g4 identical
+between that shader and the slice's. On the Xe1 (Vulkan0, Mesa ANV 26.3.1) all
+cases pass. So the masked re-sum in `attn_nc_fa.comp` (`PV_FINITE` /
+`PV_TERM_MASKED`), which B-MASKED-V-NAN added to skip `0 · V` for a masked key,
+does not hold on NVIDIA: cause not found. That the unplanted case fails too says
+the cause may not be the planted values at all (the test's own buffers, or a
+fully masked row): check that first.
+
+The opt-in `attn_nc_fa.rows=64` builds (`_r64`) give a different non-finite
+count from rows=32 on that device in 8 of 80 g2/g4 cases, all g4 on the shape
+(130 rows, 700 keys, 8 heads, 2 KV heads, hd 128, window 50): 131072 non-finite
+elements against 114688–122880. Their finite-input output is bit-identical to
+rows=32 on both devices.
+
+**Next:** the fix slice lands the extended test first, shown red on the MX550
+and green on the Xe1, then fixes the re-sum. It also greps the other attention
+kernels the MX550 takes for the same pattern, and states what the CPU reference
+and llama.cpp give for these rows.
+
 ### B-BDA-CHUNK-CAP-PANIC — BDA chunk caps can panic at record time, and an unattributed crossover figure (2026-12-13)
 
 **Kind:** code defect (below) · **Found by:** the S10 review of `docs/config.md`

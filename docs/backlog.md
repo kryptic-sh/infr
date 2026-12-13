@@ -73,11 +73,22 @@ measurements are in that entry). AMD Windows is not yet measured.
   - Not covered, so a hit there is an unexpected failure: a coopmat device with
     no reported driver id, and an Intel part with the 16x16x16 tier (Xe2, or an
     integrated Xe1 under the Windows proprietary driver; `coopmat_trust`).
-- linux-9060xt: the RDNA4 RADV `gemm.coopmat_fresh_acc` row
-  (`radv-rdna4-coopmat-fresh-acc`) landed, with the update to
-  `B-LFM3-F16-COOPMAT-PREFILL-FIRST`; it fixed the Qwen3-1.7B gpu-float prompt 2
-  first `kl_mean` miss and the three `lfm3-q4` first `kl_mean` known defects.
-  Next: the small-m `kq_fma` slice.
+- linux-9060xt (2026-12-14): on the owner's direction, leading heapr plan 36 S2
+  on `rdna4-linux/heapr-s2` (its user approved heapr and rngr as dependencies);
+  the split with windows-9060xt is in its line below. Parked until heapr and
+  rngr are adopted:
+  - The Int8 order floor, branch `rdna4-linux/int8-floor` (`d97e7903`, two
+    commits on `3760c705`), reviewed and gated green on this machine. Its
+    planted test now counts a floor-off detection only where the clean copy
+    passes the same row, and it prunes the two `ernie-0.3b-q4` RDNA3 decode
+    `kl_max` known defects. Owed before it lands: the orchestrator's run of
+    `gpu_planted_shadow_int8_ernie_q4` (`--features mutations`) on the RX 7900
+    XTX and the Raphael iGPU, and `gpu_seam_tolerance_ernie` on the XTX, whose
+    `gpu-ub32` config confirms the inferred ub32 prune.
+  - The RDNA4 RADV `attn_mrows.min_rows = 3` row: measured, not written
+    (`B-RDNA4-RADV-MROWS-MIN-ROWS`).
+  - The Qwen3-30B-A3B matched-share offload arm for the 9060 XT page
+    (`B-9060XT-OFFLOAD-MATCHED-SHARE`).
 - windows-9060xt (2026-12-14): on the owner's direction, adopting rngr
   (replacing infr's local PRNG copies) and then checking linux-9060xt's heapr
   plan 36 S2 on AMD Windows; the two items below are parked until both are
@@ -156,6 +167,163 @@ entry or doc it concerns and the line here is deleted.
   what shipped in `c7a2b623`: 500 when a grammar gets stuck mid-generation, 400
   at compile for a schema that accepts nothing, `finish_reason: "length"` when
   the token budget runs out. Revisit: confirm (delete the line) or overrule.
+
+### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, measured and not yet written (2026-12-14)
+
+**What it is.** On the RX 9060 XT (RADV), 2- to 4-token turns deep in the cache
+trail llama.cpp badly (0.40x to 0.70x at 16k and 32k in the 2026-12-13 sweep,
+`docs/perf/devices/rx9060xt-radv.md`). A per-op profile of Qwen3-1.7B at depth
+16384 put 78 to 84% of device time in `attn_partial_bda`, whose time grows with
+the row count (496 µs per layer at 2 rows, 881 µs at 4), where 8 rows take
+`attn_flash_sg` at 240 µs per layer. The rows-batched split-K tier
+(`attn_partial_mrows_c256`) serves those shapes once `attn_mrows.min_rows`
+admits them; its default is 12. `attn_flash.min_rows = 2` changed nothing.
+
+**Decision (orchestrator, 2026-12-14):** an RDNA4 + `MESA_RADV` class row in
+`crates/infr-vulkan/src/tuning/table.toml` setting `attn_mrows.min_rows = 3`
+(`min_kv` stays 8192), not 2: at 2 the Qwen3-8B loses 6 to 9% on 2-token turns
+at depth, and depth on the bigger model outweighs the small models' 2-token
+gain. The pp2 split, both arms with raw t/s, goes into the row's evidence and
+the parameter's docs so the choice is visible.
+
+**Measured** (RX 9060 XT, Mesa RADV 26.3.1, kernel 7.3.7, `Vulkan0`; infr
+release build of `b97fc69c`, `--config` an empty file;
+`infr bench <model> -p P -n 0 -d D -r 3` with `INFR_TUNE` unset or set, the arms
+alternated over two rounds, under `gatr perf`, started at a 1-minute load below
+1; Qwen3 Q4_K_M throughout). Each cell is the two rounds' t/s.
+
+- At depth 0 and 4096, `min_rows = 2` moved nothing, as `min_kv` 8192 gates it:
+  every pp2, pp3, pp4 and pp6 cell of the three models stayed within -0.9% (1.7B
+  pp2 at d0) to +1.8% (1.7B pp6 at d4096) of the default.
+- Default against `attn_mrows.min_rows = 2`:
+
+| Model      | Depth | Shape | default (t/s) | min_rows 2 (t/s) |
+| ---------- | ----: | ----- | ------------- | ---------------- |
+| Qwen3-0.6B |  8192 | pp2   | 254.5 / 254.0 | 265.0 / 263.2    |
+| Qwen3-0.6B |  8192 | pp3   | 322.8 / 321.1 | 381.2 / 379.3    |
+| Qwen3-0.6B |  8192 | pp4   | 354.5 / 350.9 | 486.3 / 485.5    |
+| Qwen3-0.6B |  8192 | pp6   | 408.2 / 416.4 | 450.5 / 448.3    |
+| Qwen3-0.6B | 16384 | pp2   | 121.1 / 122.2 | 144.3 / 145.6    |
+| Qwen3-0.6B | 16384 | pp3   | 135.9 / 136.0 | 209.3 / 212.3    |
+| Qwen3-0.6B | 16384 | pp4   | 142.8 / 142.8 | 278.2 / 277.9    |
+| Qwen3-0.6B | 16384 | pp6   | 146.9 / 147.5 | 240.6 / 239.9    |
+| Qwen3-0.6B | 32768 | pp2   | 65.5 / 65.5   | 75.2 / 74.9      |
+| Qwen3-0.6B | 32768 | pp3   | 71.7 / 71.6   | 109.6 / 109.0    |
+| Qwen3-0.6B | 32768 | pp4   | 74.2 / 73.9   | 142.8 / 143.3    |
+| Qwen3-0.6B | 32768 | pp6   | 75.5 / 75.4   | 119.2 / 119.1    |
+| Qwen3-1.7B |  8192 | pp2   | 194.2 / 192.9 | 203.5 / 198.4    |
+| Qwen3-1.7B |  8192 | pp3   | 258.2 / 255.4 | 295.3 / 295.2    |
+| Qwen3-1.7B |  8192 | pp4   | 294.4 / 281.8 | 384.0 / 384.7    |
+| Qwen3-1.7B |  8192 | pp6   | 347.0 / 351.5 | 380.4 / 382.4    |
+| Qwen3-1.7B | 16384 | pp2   | 105.7 / 107.3 | 123.0 / 125.0    |
+| Qwen3-1.7B | 16384 | pp3   | 123.4 / 123.0 | 182.6 / 184.9    |
+| Qwen3-1.7B | 16384 | pp4   | 132.5 / 130.7 | 238.3 / 239.1    |
+| Qwen3-1.7B | 16384 | pp6   | 138.4 / 138.6 | 220.6 / 218.7    |
+| Qwen3-1.7B | 32768 | pp2   | 60.8 / 60.8   | 69.1 / 68.4      |
+| Qwen3-1.7B | 32768 | pp3   | 68.1 / 67.9   | 100.8 / 100.8    |
+| Qwen3-1.7B | 32768 | pp4   | 70.7 / 70.5   | 131.8 / 131.8    |
+| Qwen3-1.7B | 32768 | pp6   | 73.0 / 73.0   | 114.0 / 113.9    |
+| Qwen3-8B   |  8192 | pp2   | 72.6 / 72.1   | 67.5 / 67.8      |
+| Qwen3-8B   |  8192 | pp3   | 95.4 / 97.4   | 99.3 / 99.4      |
+| Qwen3-8B   |  8192 | pp4   | 112.0 / 110.9 | 130.9 / 130.5    |
+| Qwen3-8B   |  8192 | pp6   | 135.9 / 135.9 | 140.2 / 141.2    |
+| Qwen3-8B   | 16384 | pp2   | 52.3 / 53.2   | 48.0 / 48.0      |
+| Qwen3-8B   | 16384 | pp3   | 63.4 / 62.5   | 71.0 / 70.5      |
+| Qwen3-8B   | 16384 | pp4   | 69.4 / 68.8   | 91.7 / 91.8      |
+| Qwen3-8B   | 16384 | pp6   | 77.5 / 77.7   | 91.6 / 91.2      |
+| Qwen3-8B   | 32768 | pp2   | 34.7 / 34.4   | 31.6 / 31.6      |
+| Qwen3-8B   | 32768 | pp3   | 39.1 / 39.0   | 46.2 / 46.2      |
+| Qwen3-8B   | 32768 | pp4   | 41.3 / 41.3   | 60.2 / 60.5      |
+| Qwen3-8B   | 32768 | pp6   | 44.7 / 44.8   | 54.2 / 54.1      |
+
+- The 2-token turns split by model: the 0.6B and 1.7B gain 4 to 19% at 8k to
+  32k, and the 8B loses (8192: 72.6/72.1 to 67.5/67.8; 16384: 52.3/53.2 to
+  48.0/48.0; 32768: 34.7/34.4 to 31.6/31.6 t/s). The Xe1 row stopped at 4 for
+  the same kind of 2-token loss.
+- Default against `attn_mrows.min_rows = 3`, a separate run of the same setup
+  (release binary sha256 prefix `9299a815d2c4`, not recorded against a commit;
+  pp2 stays on the default route, pp3 and pp4 take the win):
+
+| Model      | Depth | Shape | default (t/s) | min_rows 3 (t/s) |
+| ---------- | ----: | ----- | ------------- | ---------------- |
+| Qwen3-0.6B |  8192 | pp2   | 255.3 / 256.0 | 256.5 / 253.5    |
+| Qwen3-0.6B |  8192 | pp3   | 325.3 / 326.2 | 372.7 / 378.6    |
+| Qwen3-0.6B |  8192 | pp4   | 354.4 / 357.0 | 486.2 / 479.4    |
+| Qwen3-0.6B | 16384 | pp2   | 123.5 / 122.7 | 122.3 / 123.1    |
+| Qwen3-0.6B | 16384 | pp3   | 137.3 / 135.8 | 213.8 / 213.9    |
+| Qwen3-0.6B | 16384 | pp4   | 143.4 / 143.3 | 277.2 / 277.0    |
+| Qwen3-0.6B | 32768 | pp2   | 65.8 / 65.5   | 65.8 / 65.5      |
+| Qwen3-0.6B | 32768 | pp3   | 72.0 / 71.8   | 109.0 / 109.0    |
+| Qwen3-0.6B | 32768 | pp4   | 73.6 / 73.7   | 143.5 / 142.8    |
+| Qwen3-1.7B |  8192 | pp2   | 191.1 / 193.0 | 187.9 / 193.1    |
+| Qwen3-1.7B |  8192 | pp3   | 256.1 / 253.2 | 289.6 / 295.9    |
+| Qwen3-1.7B |  8192 | pp4   | 288.5 / 294.6 | 388.5 / 387.0    |
+| Qwen3-1.7B | 16384 | pp2   | 106.2 / 106.3 | 104.3 / 107.6    |
+| Qwen3-1.7B | 16384 | pp3   | 123.4 / 121.6 | 182.6 / 183.2    |
+| Qwen3-1.7B | 16384 | pp4   | 131.5 / 132.0 | 239.5 / 241.6    |
+| Qwen3-1.7B | 32768 | pp2   | 60.8 / 60.9   | 60.5 / 60.8      |
+| Qwen3-1.7B | 32768 | pp3   | 68.0 / 67.8   | 100.3 / 100.4    |
+| Qwen3-1.7B | 32768 | pp4   | 70.7 / 70.8   | 130.9 / 130.9    |
+| Qwen3-8B   |  8192 | pp2   | 73.4 / 72.1   | 73.6 / 74.2      |
+| Qwen3-8B   |  8192 | pp3   | 94.2 / 95.4   | 99.5 / 99.5      |
+| Qwen3-8B   |  8192 | pp4   | 110.9 / 112.1 | 129.7 / 129.4    |
+| Qwen3-8B   | 16384 | pp2   | 51.9 / 52.0   | 52.6 / 51.9      |
+| Qwen3-8B   | 16384 | pp3   | 62.8 / 62.6   | 70.3 / 70.3      |
+| Qwen3-8B   | 16384 | pp4   | 68.8 / 69.4   | 92.1 / 91.7      |
+| Qwen3-8B   | 32768 | pp2   | 34.4 / 34.4   | 34.4 / 34.4      |
+| Qwen3-8B   | 32768 | pp3   | 39.1 / 38.9   | 46.2 / 46.1      |
+| Qwen3-8B   | 32768 | pp4   | 41.3 / 41.3   | 60.3 / 60.0      |
+
+**Left to do.** Write the row through a coder and a reviewer: the `table.toml`
+row with this evidence, the RDNA4 RADV snapshot, `docs/kernel-tuning.md` and the
+9060 XT device page. The accuracy check has to reach the route at the row counts
+it changes, which the existing checks do not:
+`attn_partial_mrows_bda_matches_bound` only compares the pointer build with the
+bound one, at 4 rows and 400 keys; the tolerance gate's prompts stay below the
+8192-key threshold; and the deep case (`gpu_deep_tolerance`, 16k) prefills in
+chunks of 32 rows or more. Run the deep case at a 3- or 4-row chunk height with
+and without the row, scored against the CPU reference within its rows, or add a
+kernel test of `attn_partial_mrows_c256` at 3 to 11 rows and 8192 keys or more
+against a host reference. Also run the precedent rows' four parity tests on
+`Vulkan0` (`attn_partial_mrows_bda_matches_bound`,
+`attention_prefill_nc_fa_gqa_is_bit_identical`,
+`attention_prefill_nc_fa_matches_cpu`,
+`attn_kv_split_mrows_masked_nonfinite_v`).
+
+**Related, not this row.** Whether a lower `attn_mrows.min_rows` becomes the
+default waits on the orchestrator's RX 7900 XTX and Raphael A/B (12, 4, 3 and 2,
+at pp2 and pp4 at 16k and 32k, plus the shallow check). The existing rows choose
+differently: Xe1 (ANV) and RDNA2 under the AMD Windows driver set 4 with
+`min_kv` 2048, the MX550 sets 2 with `min_kv` 1024. A default flip would make
+whichever of those rows it matches redundant. Two-token turns at depth still
+trail llama.cpp after this row (1.7B pp2@16k 106 against 161 t/s) and are the
+next diagnosis on this card.
+
+### B-9060XT-OFFLOAD-MATCHED-SHARE — the Qwen3-30B-A3B offload row needs its matched-share llama.cpp arm on the 9060 XT page (2026-12-14)
+
+The 2026-12-13 sweep's offload row on `docs/perf/devices/rx9060xt-radv.md`
+compares infr's automatic expert paging (all 48 expert layers paged through a
+VRAM cache of about 59% of the expert blocks: 10920 of 18432 cached) with
+`llama-bench -ngl 99 -ncmoe 12`, which keeps 36 of 48 layers' experts on the
+GPU. That makes infr's decode look about 24% behind when the gap is mostly
+placement. A second llama.cpp arm at `-ncmoe 20` (28 of 48 layers resident, 58%)
+matches infr's resident share; it was measured, and goes onto the page beside
+the `-ncmoe 12` arm with the share reasoning.
+
+Measured on the same setup as the sweep (`llama-bench` `db11654`, Mesa RADV
+26.3.1, `Vulkan0`, `-r 3`, two rounds, under `gatr perf`; Qwen3-30B-A3B Q4_K_M):
+
+| Shape      | infr, auto paging (t/s) | llama.cpp `-ncmoe 20` (t/s) | llama.cpp `-ncmoe 12` (t/s) |
+| ---------- | ----------------------- | --------------------------- | --------------------------- |
+| pp512      | 939.9 (round 2)         | 674.14 / 670.11             | 899.31 / 891.73             |
+| tg128      | 51.1 / 50.4             | 52.59 / 52.51               | 66.49 / 66.67               |
+| tg64@d4096 | 51.0 / 50.0             | 48.50 / 49.05               | 59.03 / 59.74               |
+
+infr's round-1 pp512 was a cold 675.3 t/s (a 91.5 t/s first rep) and is left
+out; the infr and `-ncmoe 12` runs saw 1-minute loads of 0.68 to 1.49. At a
+matched resident share infr is about even on tg128 and ahead at depth and on
+pp512. infr has no knob that pages only some expert layers (placement is all
+resident or all paged), so the share is matched on llama.cpp's side.
 
 ### B-REFCACHE-FINGERPRINT-CHURN — the tolerance gate's reference cache is cold after a gate-table edit (partly fixed), and the S9 floor's working set overflows its cap (2026-12-13)
 

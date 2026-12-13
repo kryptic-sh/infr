@@ -12368,6 +12368,42 @@ default).**
   an MoE model's expert placement and on the Windows and RX 7900 XTX devices is
   unmeasured, and so are the 16k and 32k `infr bench` cells with the spill on.
 
+### B-UMA-BUDGET-DRIFT-TESTS — VRAM tests on the Xe1 still read a system-wide budget as the process's own (2026-12-13)
+
+**Tag:** vulkan · tests · flaky · Intel Xe1
+
+On a unified-memory device the live `VK_EXT_memory_budget` figure is
+system-wide: on the Xe1 (`Vulkan0`, Mesa ANV 26.3.1) it moved 1 to 12 MiB in 2 s
+with nothing allocating, and 13 to 28 MiB across a weight load, in both
+directions. `clamped_kv_commits_no_more_than_its_buffers_price` stopped reading
+it for the KV commitment (it reads the process's heap usage now), but other
+vram_limit tests still treat a budget-derived figure as what the process
+committed or has, and flake on the Xe1 for that reason:
+
+- **`usable_room` (the clamped sweeps' room-edge probe).** It steps up to the
+  smallest room where the default session runs, and the sweep then runs at that
+  room again. When system memory moves between the two, the later run is refused
+  before the load ("this model does not fit the device's free memory") at the
+  lowest rooms (1150 and 1221 MiB, Qwen3-0.6B), so
+  `clamped_kv_commits_no_more_than_its_buffers_price` and
+  `clamped_default_ctx_allocates_its_estimate` fail. Seen in 2 of 4 runs during
+  the heap-usage slice; one 2-second failure after it was not captured and is
+  assumed to be this. `retry_if_moved` does not catch it: the refusal comes
+  before anything is measured as moved.
+- **`auto_ctx_before_the_load_is_the_ctx_after_it`.** Failed in 2 of 5 runs of
+  the vram_limit and vram_fill suites on the Xe1 on 2026-12-13, both straight
+  after other heavy jobs; it passed alone twice and in the next 3 suite runs.
+  The failure text was not captured. A passing run shows the mechanism: at 1400
+  MiB Qwen3.5-0.8B the budget moved −14,680,064 bytes across the load (+13 to
+  +28 MiB at every other room), the session opened 14848 and ran 14592, an
+  excess of 3,932,160 bytes, within `AGREEMENT_SLACK` that time.
+
+Needs: the failure text of the `auto_ctx` case (run the suite with
+`--no-capture` right after a heavy job), then for each test either a process-own
+measure (heap usage, as the clamped test now uses) or a room probe that leaves
+the run margin against drift. Not a defect in the fit or the allocator: no case
+showed the process committing more than priced.
+
 ### B-PAGER-RING-HEAP-CHARGE — the paged and streamed ring prices are routed; the paged load is unmeasured (2026-12-12)
 
 **Tag:** vulkan · memory · **Blocked on:** a paged MoE model that fits 15 GiB

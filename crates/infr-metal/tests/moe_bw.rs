@@ -8,15 +8,7 @@ use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc};
 use infr_metal::MetalBackend;
-
-fn lcg_bytes(mut seed: u32, n: usize) -> Vec<u8> {
-    (0..n)
-        .map(|_| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 16) as u8
-        })
-        .collect()
-}
+use infr_testkit::lcg_bytes;
 
 fn synth_q4k(n_elem: usize, seed: u32) -> Vec<u8> {
     let mut out = Vec::new();

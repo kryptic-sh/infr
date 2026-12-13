@@ -10,6 +10,7 @@ use infr_core::config::{Config, MetalCfg};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc};
 use infr_metal::MetalBackend;
+use infr_testkit::lcg_bytes;
 
 /// Held for a whole probe. libtest runs this binary's probes on parallel threads, and
 /// `current_allocated_size` (what the dequant-cache working-set guard reads) counts every live
@@ -36,15 +37,6 @@ fn metal_off(f: impl FnOnce(&mut MetalCfg)) -> MetalCfg {
     let mut m = MetalCfg::default();
     f(&mut m);
     m
-}
-
-fn lcg_bytes(mut seed: u32, n: usize) -> Vec<u8> {
-    (0..n)
-        .map(|_| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 16) as u8
-        })
-        .collect()
 }
 
 fn synth_q4k(n_elem: usize, seed: u32) -> Vec<u8> {

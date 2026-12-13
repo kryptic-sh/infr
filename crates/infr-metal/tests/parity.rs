@@ -10,6 +10,7 @@ use infr_core::graph::{AttnMask, Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_cpu::CpuBackend;
 use infr_metal::MetalBackend;
+use infr_testkit::lcg_bytes;
 
 // ---- deterministic test data (LCG, no rng dependency) ----
 fn lcg(s: &mut u64) -> u64 {
@@ -431,17 +432,6 @@ fn synth_q1_0_codec(qk: usize, n_elem: usize, seed: u32) -> Vec<u8> {
         out.extend_from_slice(&lcg_bytes(seed ^ blk_i as u32, qk / 8)); // sign bits
     }
     out
-}
-
-// A deterministic LCG byte stream — arbitrary but reproducible payload for the k-quant nibble
-// fields (which decode to finite values for *any* byte pattern).
-fn lcg_bytes(mut seed: u32, n: usize) -> Vec<u8> {
-    (0..n)
-        .map(|_| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 16) as u8
-        })
-        .collect()
 }
 
 // Synthesize a well-formed GGUF Q4_K weight: 144-byte / 256-elem blocks laid out as

@@ -100,10 +100,8 @@ measurements are in that entry). AMD Windows is not yet measured.
     with windows-9060xt running its A/B against gpu-allocator and a deep fill
     under WDDM from the sha and commands linux-9060xt sends. Both touch
     `Cargo.toml`/`Cargo.lock`: whoever lands second rebases and regenerates the
-    lockfile with cargo. Left: slice 3 (infr-metal test copies, verified on
-    macOS CI from branch `windows-9060xt/rngr-metal`). The 64-bit LCG and
-    xorshift32 sites stay local pending the owner's call on adding those types
-    to rngr.
+    lockfile with cargo. Left: the 64-bit LCG and xorshift32 sites stay local
+    pending the owner's call on adding those types to rngr.
   - Parked: the AMD Windows RDNA4 `float_coopmat` row, branch
     `windows-9060xt/amdwin-float-coopmat-off` (`c155039a`, on `f96a26e8`),
     approved by the orchestrator. It adds `amd-win-rdna4-float-coopmat-off`

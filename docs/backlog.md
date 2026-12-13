@@ -77,13 +77,7 @@ measurements are in that entry). AMD Windows is not yet measured.
   (`radv-rdna4-coopmat-fresh-acc`) landed, with the update to
   `B-LFM3-F16-COOPMAT-PREFILL-FIRST`; it fixed the Qwen3-1.7B gpu-float prompt 2
   first `kl_mean` miss and the three `lfm3-q4` first `kl_mean` known defects.
-  Next, in order: the 45 unclassified shadow cells on the three Bonsai2 GGUFs
-  (Q2_0, PQ2_0, PTQ1_0) on RDNA4 RADV (40 are "the emulated GPU run filed no
-  Linear at Prefill op 4", the graph-shape / `gated_rmsnorm` mismatch in
-  `B-MX550-BONSAI2-UB32-DECODE`; 5 are ub32 prompt-1 "127 conflicted ops", the
-  tail-conflict class, described in `B-PLAN23-S7-FINDINGS`, its entries citing
-  `B-EMULATION-S3B-GAPS`; to be entered as known defects like the qwen35
-  graph-mismatch ones), the Raphael device-page fix
+  Next, in order: the Raphael device-page fix
   (`docs/perf/devices/raphael-radv-ddr5-5600-32gb.md` still names the deleted
   row `radv-igpu-flash-min-rows`, deleted in `d09859d6`; plan 37 S2's
   device-page bullet, `docs/plan/37-docs-reorganization.md`), then the small-m
@@ -1036,10 +1030,10 @@ entries scoped to RDNA4 RADV), and `the_rx_9060_xt_cells_are_all_accounted_for`
 replays all 75 non-PASS cells, the 25 already-matched ones included, against the
 real table. **Since 2026-12-12** the `radv-rdna4-float-coopmat-off` tuning row
 sends RDNA4 RADV's F16 and BF16 prefill to the fma GEMM, so the 9 `lfm3-f16`
-entries (every config) are removed: 25 entries are scoped to RDNA4 RADV and the
-replay no longer carries the `lfm3-f16` runs. The 75 and 50 above are the sweep
-as it ran, before the row. The row's effect on those cells is measured in
-`B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
+entries (every config) are removed: 25 entries are scoped to RDNA4 RADV (45 with
+the Bonsai-2 entries below) and the replay no longer carries the `lfm3-f16`
+runs. The 75 and 50 above are the sweep as it ran, before the row. The row's
+effect on those cells is measured in `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
 
 **ERNIE, LFM3 and Qwen3.5 were run on the RX 7900 XTX and the Raphael iGPU on
 2026-12-13** (below, "linux-xtx"). The entries here stay scoped to RDNA4 RADV,
@@ -1115,6 +1109,40 @@ The two non-shadow test failures of the run:
   (`forced::resident_device_beside_copy_for`); the host room stays priced at 2x
   for the clean and planted copies open together. The planted demonstrations
   were not run on the GPU.
+
+**Bonsai-2 2B on the RX 9060 XT (RDNA4 RADV), run at `fa312854`.** The three
+GGUFs the sweep above skipped (`Q2_0`, `PQ2_0`, `PTQ1_0`) were cached and run
+with default tuning and with `gemm.coopmat_fresh_acc=true`; both arms report the
+same 45 unexpected shadow cells (logs `~/infr-logs/s7/shadow4-default.log` and
+`shadow4-freshacc.log` on the linux-9060xt machine, not in the repo). All 45 are
+`NotEmulated`, now known defects
+(`bonsai2-2b-<q2_0|pq2_0|ptq1_0>-<config>-graph-mismatch-rdna4` and
+`...-tail-conflict-rdna4`, scoped to RDNA4 RADV like the `qwen35-0.8b` ones,
+`the_rx_9060_xt_cells_are_all_accounted_for` replays them):
+
+- **40 are the graph-shape parity gap**: "the emulated GPU run filed no Linear
+  at Prefill op 4 of graph 1be9cadefa67d675: the CPU built another graph than
+  the GPU ran", every prompt of every config except that `gpu-ub32` and
+  `gpu-float-ub32` prompt 1 report the conflict below instead. Vulkan sets
+  `Capabilities::gated_rmsnorm` true unconditionally
+  (`crates/infr-vulkan/src/lib.rs`, except the TP wrapper in `tp.rs`) and emits
+  `Op::GatedRmsNorm`; the CPU sets it false (`crates/infr-cpu/src/lib.rs`) and
+  emits `Op::QkNorm` + `Op::GatedAct`, so it is device-independent. Evidence off
+  this device: `B-MX550-BONSAI2-UB32-DECODE` quotes the op-4 refusal for the
+  `Q2_0` gate on the MX550 only, and the office-infr sweep above counts the same
+  `GraphShape`/`gated_rmsnorm` mismatch on Xe1 and the MX550 without a per-model
+  breakdown (nothing is recorded for `PQ2_0` or `PTQ1_0` there). The entries
+  stay per device, as the `qwen35-0.8b` ones do. The `qwen35-0.8b`
+  graph-mismatch entries' matcher ("filed no Linear at Prefill op") does not pin
+  the op; the Bonsai-2 ones pin "op 4", and the `qwen35` ones are a candidate
+  for the same tightening. `Q2_0` and `PQ2_0` run `gpu`, `gpu-ub32`,
+  `gpu-float`, `gpu-float-ub32`, `gpu-float-static` and `gpu-kv-q8-float`;
+  `PTQ1_0` runs `gpu`, `gpu-ub32` and `gpu-float-static`.
+- **5 are the ub32 tail conflict** (`B-EMULATION-S3B-GAPS`): "127 conflicted ops
+  in one run" on `gpu-ub32` prompt 1 of all three models and `gpu-float-ub32`
+  prompt 1 of `Q2_0` and `PQ2_0`, the tail-conflict class above. The cause was
+  not investigated for these models; other devices are unverified, since the
+  office-infr sweep's 5 ub32 conflicted tails are not broken down by model.
 
 #### linux-xtx: RX 7900 XTX and Raphael iGPU, ERNIE, LFM3 and Qwen3.5 (2026-12-13)
 

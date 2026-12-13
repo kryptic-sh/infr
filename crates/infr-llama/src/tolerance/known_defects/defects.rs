@@ -1394,6 +1394,329 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                the short tail chunk takes a different Linear kernel than the 32-row chunk. Other \
                devices unverified: this model has never been run on another device.",
     },
+    // ── Bonsai-2 2B: the graph-shape parity gap (B-MX550-BONSAI2-UB32-DECODE) and the ub32 ────
+    // tail conflict, per model and configuration on RDNA4 RADV (B-PLAN23-S7-FINDINGS).
+    KnownDefect {
+        id: "bonsai2-2b-q2_0-gpu-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        config: "gpu",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B Q2_0 gpu is refused on RDNA4 RADV (all 3 prompts): the \
+               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph \
+               than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP \
+               wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
+               Op::GatedAct, so the mismatch is device-independent. B-MX550-BONSAI2-UB32-DECODE \
+               records the same op-4 refusal for the Q2_0 gate on the MX550.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-q2_0-gpu-ub32-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B Q2_0 gpu-ub32 is refused on RDNA4 RADV (prompts 0 and 2): the \
+               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
+               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
+               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
+               Op::GatedAct, so the mismatch is device-independent. B-MX550-BONSAI2-UB32-DECODE \
+               records the same op-4 refusal for the Q2_0 gate on the MX550.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-q2_0-gpu-ub32-tail-conflict-rdna4",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Ternary-Bonsai-2 2B Q2_0 gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV, \
+               in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not investigated \
+               for this model. Other devices unverified: the office-infr sweep's ub32 conflicted \
+               tails are not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-q2_0-gpu-float-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        config: "gpu-float",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B Q2_0 gpu-float is refused on RDNA4 RADV (all 3 prompts): the \
+               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
+               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
+               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
+               Op::GatedAct, so the mismatch is device-independent. B-MX550-BONSAI2-UB32-DECODE \
+               records the same op-4 refusal for the Q2_0 gate on the MX550.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-q2_0-gpu-float-ub32-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        config: "gpu-float-ub32",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B Q2_0 gpu-float-ub32 is refused on RDNA4 RADV (prompts 0 and \
+               2): the emulated GPU run filed no Linear at Prefill op 4, the CPU built another \
+               graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the \
+               TP wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits \
+               Op::QkNorm + Op::GatedAct, so the mismatch is device-independent. \
+               B-MX550-BONSAI2-UB32-DECODE records the same op-4 refusal for the Q2_0 gate on \
+               the MX550.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-q2_0-gpu-float-ub32-tail-conflict-rdna4",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        config: "gpu-float-ub32",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Ternary-Bonsai-2 2B Q2_0 gpu-float-ub32 prompt 1 hits 127 conflicted ops on RDNA4 \
+               RADV, in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not \
+               investigated for this model. Other devices unverified: the office-infr sweep's ub32 \
+               conflicted tails are not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-q2_0-gpu-float-static-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        config: "gpu-float-static",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B Q2_0 gpu-float-static is refused on RDNA4 RADV (all 3 \
+               prompts): the emulated GPU run filed no Linear at Prefill op 4, the CPU built \
+               another graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true \
+               (except the TP wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and \
+               emits Op::QkNorm + Op::GatedAct, so the mismatch is device-independent. \
+               B-MX550-BONSAI2-UB32-DECODE records the same op-4 refusal for the Q2_0 gate on \
+               the MX550.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-q2_0-gpu-kv-q8-float-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-Q2_0.gguf",
+        config: "gpu-kv-q8-float",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B Q2_0 gpu-kv-q8-float is refused on RDNA4 RADV (all 3 prompts): \
+               the emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph \
+               than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP \
+               wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
+               Op::GatedAct, so the mismatch is device-independent. B-MX550-BONSAI2-UB32-DECODE \
+               records the same op-4 refusal for the Q2_0 gate on the MX550.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-pq2_0-gpu-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        config: "gpu",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B PQ2_0 gpu is refused on RDNA4 RADV (all 3 prompts): the \
+               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
+               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
+               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
+               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
+               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 and \
+               the MX550, not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-pq2_0-gpu-ub32-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-ub32 is refused on RDNA4 RADV (prompts 0 and 2): the \
+               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
+               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
+               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
+               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
+               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 and \
+               the MX550, not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-pq2_0-gpu-ub32-tail-conflict-rdna4",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 RADV, \
+               in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not investigated \
+               for this model. Other devices unverified: the office-infr sweep's ub32 conflicted \
+               tails are not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-pq2_0-gpu-float-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        config: "gpu-float",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-float is refused on RDNA4 RADV (all 3 prompts): the \
+               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
+               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
+               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
+               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
+               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 and \
+               the MX550, not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-pq2_0-gpu-float-ub32-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        config: "gpu-float-ub32",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-float-ub32 is refused on RDNA4 RADV (prompts 0 and \
+               2): the emulated GPU run filed no Linear at Prefill op 4, the CPU built another \
+               graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP \
+               wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
+               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
+               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 and \
+               the MX550, not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-pq2_0-gpu-float-ub32-tail-conflict-rdna4",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        config: "gpu-float-ub32",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-float-ub32 prompt 1 hits 127 conflicted ops on RDNA4 \
+               RADV, in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not \
+               investigated for this model. Other devices unverified: the office-infr sweep's ub32 \
+               conflicted tails are not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-pq2_0-gpu-float-static-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        config: "gpu-float-static",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-float-static is refused on RDNA4 RADV (all 3 \
+               prompts): the emulated GPU run filed no Linear at Prefill op 4, the CPU built \
+               another graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true \
+               (except the TP wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits \
+               Op::QkNorm + Op::GatedAct, so the mismatch is device-independent. The office-infr \
+               sweep (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on \
+               Xe1 and the MX550, not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-pq2_0-gpu-kv-q8-float-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-PQ2_0.gguf",
+        config: "gpu-kv-q8-float",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B PQ2_0 gpu-kv-q8-float is refused on RDNA4 RADV (all 3 \
+               prompts): the emulated GPU run filed no Linear at Prefill op 4, the CPU built \
+               another graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true \
+               (except the TP wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and \
+               emits Op::QkNorm + Op::GatedAct, so the mismatch is device-independent. The \
+               office-infr sweep (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm \
+               mismatch on Xe1 and the MX550, not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-ptq1_0-gpu-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
+        config: "gpu",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B PTQ1_0 gpu is refused on RDNA4 RADV (all 3 prompts): the \
+               emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph than \
+               the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP wrapper) \
+               and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
+               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
+               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 and \
+               the MX550, not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-ptq1_0-gpu-ub32-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B PTQ1_0 gpu-ub32 is refused on RDNA4 RADV (prompts 0 and 2): \
+               the emulated GPU run filed no Linear at Prefill op 4, the CPU built another graph \
+               than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true (except the TP \
+               wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits Op::QkNorm + \
+               Op::GatedAct, so the mismatch is device-independent. The office-infr sweep \
+               (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on Xe1 \
+               and the MX550, not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-ptq1_0-gpu-ub32-tail-conflict-rdna4",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
+        config: "gpu-ub32",
+        scope: RDNA4_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "Ternary-Bonsai-2 2B PTQ1_0 gpu-ub32 prompt 1 hits 127 conflicted ops on RDNA4 \
+               RADV, in the tail-conflict class (B-EMULATION-S3B-GAPS); the cause was not \
+               investigated for this model. Other devices unverified: the office-infr sweep's \
+               ub32 conflicted tails are not broken down by model.",
+    },
+    KnownDefect {
+        id: "bonsai2-2b-ptq1_0-gpu-float-static-graph-mismatch-rdna4",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "Ternary-Bonsai-2-2B-PTQ1_0.gguf",
+        config: "gpu-float-static",
+        scope: RDNA4_RADV_FLOAT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "filed no Linear at Prefill op 4 ",
+        },
+        note: "Ternary-Bonsai-2 2B PTQ1_0 gpu-float-static is refused on RDNA4 RADV (all 3 \
+               prompts): the emulated GPU run filed no Linear at Prefill op 4, the CPU built \
+               another graph than the GPU ran. Vulkan sets Capabilities::gated_rmsnorm true \
+               (except the TP wrapper) and emits Op::GatedRmsNorm; the CPU sets it false and emits \
+               Op::QkNorm + Op::GatedAct, so the mismatch is device-independent. The office-infr \
+               sweep (B-PLAN23-S7-FINDINGS) counts the same GraphShape/gated_rmsnorm mismatch on \
+               Xe1 and the MX550, not broken down by model.",
+    },
     KnownDefect {
         id: "qwen3-1.7b-gpu-decode-mixed-rdna4",
         backlog: "B-PRECISION-MIXED",

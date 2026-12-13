@@ -1191,6 +1191,14 @@ pub(super) const NO_LINEAR: &str =
      Linear at Prefill op 2 of graph fe8b76e00a54f0fa: the CPU built another graph than the \
      GPU ran";
 
+/// The refusal each Bonsai-2 2B prompt printed on the RX 9060 XT (RADV), except `gpu-ub32` and
+/// `gpu-float-ub32` prompt 1, which printed the tail conflict instead: Vulkan emits
+/// `Op::GatedRmsNorm` where the CPU emits `Op::QkNorm` + `Op::GatedAct`.
+const BONSAI2_NO_LINEAR: &str =
+    "the table refuses the run: cpu backend: the emulated GPU run filed no \
+     Linear at Prefill op 4 of graph 1be9cadefa67d675: the CPU built another graph than the \
+     GPU ran";
+
 /// What one prompt of a replayed RX 9060 XT run reported: the failures of its shadow verdict,
 /// or a refusal that is the verdict's whole content.
 enum Cell {
@@ -1204,6 +1212,8 @@ enum Cell {
 /// every cell must match an entry and every entry applicable to it must match a cell. Every
 /// other entry that applies to the card must also have been hit, except those of a model
 /// the run skipped, or the replay is missing a run.
+/// The three Bonsai-2 2B GGUFs were not cached for that sweep; their cells come from the later
+/// run at `fa312854` (`B-PLAN23-S7-FINDINGS`) and are replayed with the rest.
 /// The `lfm3-f16` and `synthetic-f16` cells are not replayed: on RDNA4 RADV the
 /// `radv-rdna4-float-coopmat-off` tuning row runs F16 prefill on the fma GEMM, which is F32
 /// linear math and passes.
@@ -1229,6 +1239,9 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
     let qwen3_06 = "Qwen3-0.6B-Q4_K_M.gguf";
     let qwen3_17 = "Qwen3-1.7B-Q4_K_M.gguf";
     let qwen35 = "Qwen3.5-0.8B-Q4_K_M.gguf";
+    let bonsai2_q2_0 = "Ternary-Bonsai-2-2B-Q2_0.gguf";
+    let bonsai2_pq2_0 = "Ternary-Bonsai-2-2B-PQ2_0.gguf";
+    let bonsai2_ptq1_0 = "Ternary-Bonsai-2-2B-PTQ1_0.gguf";
     let dec = || Cell::Fail(vec![mixed_failure("decode", F32_INT8)]);
     let pre = |math| Cell::Fail(vec![mixed_failure("prefill", math)]);
     let pre_dec = |math| {
@@ -1348,6 +1361,51 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
                 (2, Cell::NotEmulated(NO_LINEAR)),
             ],
         ));
+    }
+    // Bonsai-2 2B: every prompt is refused on the graph mismatch, except `gpu-ub32` and
+    // `gpu-float-ub32` prompt 1, which reports the tail conflict instead.
+    let bonsai2_runs: [(&str, &[&str]); 3] = [
+        (
+            bonsai2_q2_0,
+            &[
+                "gpu",
+                "gpu-ub32",
+                "gpu-float",
+                "gpu-float-ub32",
+                "gpu-float-static",
+                "gpu-kv-q8-float",
+            ],
+        ),
+        (
+            bonsai2_pq2_0,
+            &[
+                "gpu",
+                "gpu-ub32",
+                "gpu-float",
+                "gpu-float-ub32",
+                "gpu-float-static",
+                "gpu-kv-q8-float",
+            ],
+        ),
+        (bonsai2_ptq1_0, &["gpu", "gpu-ub32", "gpu-float-static"]),
+    ];
+    for (model, configs) in bonsai2_runs {
+        for &config in configs {
+            let p1 = if config.ends_with("ub32") {
+                Cell::NotEmulated("127 conflicted ops")
+            } else {
+                Cell::NotEmulated(BONSAI2_NO_LINEAR)
+            };
+            runs.push((
+                model,
+                config,
+                vec![
+                    (0, Cell::NotEmulated(BONSAI2_NO_LINEAR)),
+                    (1, p1),
+                    (2, Cell::NotEmulated(BONSAI2_NO_LINEAR)),
+                ],
+            ));
+        }
     }
 
     let mut hit_ids = BTreeSet::new();
@@ -1654,7 +1712,7 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
             );
         }
     }
-    assert_eq!(checked, 25, "every RX 9060 XT entry must be checked");
+    assert_eq!(checked, 45, "every RX 9060 XT entry must be checked");
 }
 
 /// The exl3 `gpu-ub32` tail conflict was never observed on RDNA4 RADV (its run there reported the

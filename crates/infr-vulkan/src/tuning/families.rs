@@ -1308,6 +1308,22 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_nc_fa",
+        name: "rows",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[32, 64]),
+        axis: Axis::None,
+        doc: "query rows of a non-coopmat flash prefill (attn_nc_fa) workgroup: 32, or 64 so each \
+              staged K/V block serves twice the rows (the _r64 builds, bit-identical to 32 for \
+              finite inputs). 64 takes only a GQA tile (attn_nc_fa.gqa_heads 2 or 4 after \
+              narrowing) of head dim 256 or less, and only where the device's shared memory \
+              holds its tile; every other layer takes 32",
+        rule: "32 on every device (rows can turn 64 on where it is measured faster)",
+        default: |_, _| Value::Uint(32),
+        get: |t, _| Value::Uint(t.attn_nc_fa_rows as u64),
+        set: |t, _, v| t.attn_nc_fa_rows = v.usize(),
+    },
+    Param {
+        family: "attn_nc_fa",
         name: "min_head_rows",
         kind: Kind::Host,
         ty: uint(0, USIZE),

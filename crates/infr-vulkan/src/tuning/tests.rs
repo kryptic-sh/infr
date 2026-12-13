@@ -494,6 +494,7 @@ fn defaults_are_the_pre_table_rules() {
         );
         assert!(t.mmv_q4k_packed_meta, "{id}");
         assert_eq!(t.attn_nc_fa_gqa_heads, 2, "{id}");
+        assert_eq!(t.attn_nc_fa_rows, 32, "{id}");
         assert_eq!(t.attn_mrows_mode, super::AttnMrowsMode::Auto, "{id}");
         assert_eq!(
             (t.attn_mrows_min_rows, t.attn_mrows_min_kv),

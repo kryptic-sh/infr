@@ -687,6 +687,42 @@ head the value does not divide takes the largest of 2 and 1 that does (MHA takes
 hardware classes: integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2
 under the AMD Windows driver, and NVIDIA MX550).
 
+`attn_nc_fa.rows` (32 or 64) is the query rows of a non-coopmat flash prefill
+workgroup. At 64 (the `_r64` builds, `-DROWS64`) a GQA tile holds 32 or 16 rows
+of each of 2 or 4 heads instead of 16 or 8, so each K/V block it stages serves
+twice the rows. The tile's rows of one head still fall in one 32-row one-head
+tile, so every row walks the same 64-key blocks from the same window base and
+sums in the same order: for finite inputs the output is bit-identical to 32,
+windowed layers and ring caches included. The softmax keeps 8 threads a row
+(each takes two rows in turn), so a row's sum keeps its association. A one-head
+64-row tile would span two one-head tiles' window bases, which differ by 32
+keys, so there is no such build; head dim 512 keeps its 16-row tile. The `_r64`
+builds declare 47872 bytes of shared memory, over the 32 KB every device
+guarantees, so a layer takes them only where `maxComputeSharedMemorySize` covers
+that (`NC_FA_ROWS64_SHARED_BYTES` in `crates/infr-vulkan/src/gemm.rs`) and
+`gqa_heads` narrows to 2 or 4; any other layer takes the 32-row build. Default:
+32 on every device, with no table row: 64 loses at depth on both devices
+measured. On the MX550 (NVIDIA 620.85.02) the output for non-finite V differs
+from rows=32's (B-NC-FA-NONFINITE-V-NVIDIA in `docs/backlog.md`).
+
+Measured on 2d29dc53 with the `_r64` builds, 3 alternating rounds of `-r 1`, raw
+tokens per second, rows=32 then rows=64:
+
+| Device, model                           | Cell         | rows=32 t/s                 | rows=64 t/s                 | Change |
+| --------------------------------------- | ------------ | --------------------------- | --------------------------- | ------ |
+| MX550 (NVIDIA 620.85.02), Qwen3-0.6B    | pp4096       | 1275.49 / 1255.51 / 1232.78 | 1272.81 / 1251.95 / 1246.88 | +0.2%  |
+| MX550, gemma-3-1b-it Q4_K_M             | pp512@d16384 | 1249.94 / 1248.32 / 1229.70 | 1033.48 / 1015.87 / 1021.68 | -18%   |
+| MX550, gemma-3-1b-it Q4_K_M             | pp512@d32768 | 913.82 / 898.16 / 906.96    | 709.09 / 707.85 / 708.52    | -22%   |
+| Xe1 RPL-U (Mesa ANV 26.3.1), Qwen3-0.6B | pp4096       | 445.84 / 446.27 / 446.31    | 427.51 / 427.19 / 426.98    | -4%    |
+| Xe1 RPL-U, Qwen3-0.6B                   | pp512@d16384 | 77.80 / 77.72 / 77.85       | 75.56 / 75.50 / 75.54       | -3%    |
+| Xe1 RPL-U, Qwen3-0.6B                   | pp512@d32768 | 36.66 / 36.70 / 36.68       | 40.30 / 40.29               | +10%   |
+
+Both models are Q4_K_M. For Xe1 pp512@d32768, rows=32 had 3 rounds and rows=64
+had 2: the third rows=64 round ran past the perf lock and was discarded. Not
+measured: Qwen3-0.6B (g2) at depth on the MX550, gemma-3-1b (g4) on the Xe1, and
+pp512 at depth 0. It is off because it loses at depth on both devices; the one
+win is Xe1 at d32768, and Xe1 loses at d16384.
+
 `attn_nc_fa.min_head_rows` is the fewest `query rows * KV heads` tiles that take
 the non-coopmat flash prefill below 64 query rows, once the cache holds
 `attn_flash.min_kv_deep` keys; a smaller prompt stays on the split-K tier, which

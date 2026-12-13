@@ -2806,8 +2806,10 @@ fn main() {
         ("native_gemm_fma", "native_gemm_fma_f32", &["-DFMT_F32"]),
         // Non-coopmat shared-memory fma flash-attention prefill (adapter.rs `nc_fa_ok`, see
         // attn_nc_fa.comp): the attention companion of the fma GEMM tier above. No subgroup ops.
-        // One build per shared-Os ceiling: hd<=128 (37.6 KB), hd<=256 (54.0 KB), hd<=512 (BM=16,
-        // 47.6 KB) — the recorder picks the smallest that fits the layer's head dim.
+        // One build per head-dim ceiling (hd<=128, hd<=256, hd<=512), the recorder picking the
+        // smallest that fits the layer. Shared memory does not depend on the head dim: the
+        // BM=32 builds use less than the 32 KB every device guarantees, the BM=16 (hd<=512)
+        // builds less still, and the BM=64 builds more (`gemm::NC_FA_ROWS64_SHARED_BYTES`).
         ("attn_nc_fa", "attn_nc_fa_hd128", &[]),
         ("attn_nc_fa", "attn_nc_fa_hd256", &["-DHD_MAX=256"]),
         ("attn_nc_fa", "attn_nc_fa_hd512", &["-DHD_MAX=512"]),
@@ -2881,6 +2883,49 @@ fn main() {
             "attn_nc_fa",
             "attn_nc_fa_hd512_pvfull_g4",
             &["-DHD_MAX=512", "-DPV_FULL_UNROLL", "-DGQA_G=4u"],
+        ),
+        // The hd<=128 and hd<=256 GQA builds again with the doubled row tile (`-DROWS64`, 64 rows a
+        // workgroup): the builds `attn_nc_fa.rows = 64` selects where the device's shared memory
+        // covers them. No hd=512 or one-head twin (see attn_nc_fa.comp).
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd128_g2_r64",
+            &["-DGQA_G=2u", "-DROWS64"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd128_pvfull_g2_r64",
+            &["-DPV_FULL_UNROLL", "-DGQA_G=2u", "-DROWS64"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd256_g2_r64",
+            &["-DHD_MAX=256", "-DGQA_G=2u", "-DROWS64"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd256_pvfull_g2_r64",
+            &["-DHD_MAX=256", "-DPV_FULL_UNROLL", "-DGQA_G=2u", "-DROWS64"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd128_g4_r64",
+            &["-DGQA_G=4u", "-DROWS64"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd128_pvfull_g4_r64",
+            &["-DPV_FULL_UNROLL", "-DGQA_G=4u", "-DROWS64"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd256_g4_r64",
+            &["-DHD_MAX=256", "-DGQA_G=4u", "-DROWS64"],
+        ),
+        (
+            "attn_nc_fa",
+            "attn_nc_fa_hd256_pvfull_g4_r64",
+            &["-DHD_MAX=256", "-DPV_FULL_UNROLL", "-DGQA_G=4u", "-DROWS64"],
         ),
         // int8 coopmat (WMMA) prefill GEMM, Q8_0 only — measurement kernel gated behind
         // `gemm.i8_coopmat_q8` (see adapter.rs / docs in the .comp file). Default-off; correctness

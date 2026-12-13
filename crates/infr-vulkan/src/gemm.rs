@@ -1553,14 +1553,17 @@ pub(crate) fn native_gemm_fma_kernel_name(dtype: infr_core::DType) -> Option<&'s
 /// the `-DPV_FULL_UNROLL` twin whose plain loop the driver may unroll whole. `gqa_heads` is the
 /// heads of one kv group a workgroup takes (`attn_nc_fa.gqa_heads`, already narrowed by
 /// [`attn_gqa_heads`]): 1 is the one-head build, 2 and 4 the `-DGQA_G` `_g2`/`_g4` twins.
+/// `rows` is the row tile (`attn_nc_fa.rows`, already narrowed by [`attn_nc_fa_rows`]): 64 takes
+/// the `-DROWS64` `_r64` twin of a GQA build of hd <= 256, which only exists there.
 /// Returns the smallest head build that fits `hd` as `(kernel_cache_name, spv, BM row tile)`,
 /// where a workgroup covers BM / `gqa_heads` query rows of each of its heads; `None` for
-/// hd > 512 or a `gqa_heads` other than 1, 2 or 4.
+/// hd > 512, a `gqa_heads` other than 1, 2 or 4, or a `rows` of 64 without such a build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_nc_fa_spv(
     hd: usize,
     pv_unroll8: bool,
     gqa_heads: usize,
+    rows: usize,
 ) -> Option<(&'static str, &'static [u32], usize)> {
     macro_rules! spv {
         ($name:literal, $bm:literal) => {{
@@ -1569,27 +1572,64 @@ pub(crate) fn attn_nc_fa_spv(
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice(), $bm)
         }};
     }
-    Some(match (hd, pv_unroll8, gqa_heads) {
-        (..=128, true, 1) => spv!("attn_nc_fa_hd128", 32),
-        (..=128, false, 1) => spv!("attn_nc_fa_hd128_pvfull", 32),
-        (..=256, true, 1) => spv!("attn_nc_fa_hd256", 32),
-        (..=256, false, 1) => spv!("attn_nc_fa_hd256_pvfull", 32),
-        (..=512, true, 1) => spv!("attn_nc_fa_hd512", 16),
-        (..=512, false, 1) => spv!("attn_nc_fa_hd512_pvfull", 16),
-        (..=128, true, 2) => spv!("attn_nc_fa_hd128_g2", 32),
-        (..=128, false, 2) => spv!("attn_nc_fa_hd128_pvfull_g2", 32),
-        (..=256, true, 2) => spv!("attn_nc_fa_hd256_g2", 32),
-        (..=256, false, 2) => spv!("attn_nc_fa_hd256_pvfull_g2", 32),
-        (..=512, true, 2) => spv!("attn_nc_fa_hd512_g2", 16),
-        (..=512, false, 2) => spv!("attn_nc_fa_hd512_pvfull_g2", 16),
-        (..=128, true, 4) => spv!("attn_nc_fa_hd128_g4", 32),
-        (..=128, false, 4) => spv!("attn_nc_fa_hd128_pvfull_g4", 32),
-        (..=256, true, 4) => spv!("attn_nc_fa_hd256_g4", 32),
-        (..=256, false, 4) => spv!("attn_nc_fa_hd256_pvfull_g4", 32),
-        (..=512, true, 4) => spv!("attn_nc_fa_hd512_g4", 16),
-        (..=512, false, 4) => spv!("attn_nc_fa_hd512_pvfull_g4", 16),
+    Some(match (hd, pv_unroll8, gqa_heads, rows) {
+        (..=128, true, 2, 64) => spv!("attn_nc_fa_hd128_g2_r64", 64),
+        (..=128, false, 2, 64) => spv!("attn_nc_fa_hd128_pvfull_g2_r64", 64),
+        (..=256, true, 2, 64) => spv!("attn_nc_fa_hd256_g2_r64", 64),
+        (..=256, false, 2, 64) => spv!("attn_nc_fa_hd256_pvfull_g2_r64", 64),
+        (..=128, true, 4, 64) => spv!("attn_nc_fa_hd128_g4_r64", 64),
+        (..=128, false, 4, 64) => spv!("attn_nc_fa_hd128_pvfull_g4_r64", 64),
+        (..=256, true, 4, 64) => spv!("attn_nc_fa_hd256_g4_r64", 64),
+        (..=256, false, 4, 64) => spv!("attn_nc_fa_hd256_pvfull_g4_r64", 64),
+        (_, _, _, 64) => return None,
+        (..=128, true, 1, _) => spv!("attn_nc_fa_hd128", 32),
+        (..=128, false, 1, _) => spv!("attn_nc_fa_hd128_pvfull", 32),
+        (..=256, true, 1, _) => spv!("attn_nc_fa_hd256", 32),
+        (..=256, false, 1, _) => spv!("attn_nc_fa_hd256_pvfull", 32),
+        (..=512, true, 1, _) => spv!("attn_nc_fa_hd512", 16),
+        (..=512, false, 1, _) => spv!("attn_nc_fa_hd512_pvfull", 16),
+        (..=128, true, 2, _) => spv!("attn_nc_fa_hd128_g2", 32),
+        (..=128, false, 2, _) => spv!("attn_nc_fa_hd128_pvfull_g2", 32),
+        (..=256, true, 2, _) => spv!("attn_nc_fa_hd256_g2", 32),
+        (..=256, false, 2, _) => spv!("attn_nc_fa_hd256_pvfull_g2", 32),
+        (..=512, true, 2, _) => spv!("attn_nc_fa_hd512_g2", 16),
+        (..=512, false, 2, _) => spv!("attn_nc_fa_hd512_pvfull_g2", 16),
+        (..=128, true, 4, _) => spv!("attn_nc_fa_hd128_g4", 32),
+        (..=128, false, 4, _) => spv!("attn_nc_fa_hd128_pvfull_g4", 32),
+        (..=256, true, 4, _) => spv!("attn_nc_fa_hd256_g4", 32),
+        (..=256, false, 4, _) => spv!("attn_nc_fa_hd256_pvfull_g4", 32),
+        (..=512, true, 4, _) => spv!("attn_nc_fa_hd512_g4", 16),
+        (..=512, false, 4, _) => spv!("attn_nc_fa_hd512_pvfull_g4", 16),
         _ => return None,
     })
+}
+/// Shared memory, in bytes, of the `-DROWS64` `attn_nc_fa` builds: the query chunk (`Qs`), the K/V
+/// block (`KVs`), the score tile (`Ss`), the softmax partials (`redm`, `reds`) and the per-row
+/// state (`mrow`, `lrow`, `corr`) for a 64-row tile. A device whose `maxComputeSharedMemorySize`
+/// is below it cannot build them. `nc_fa_rows64_shared_matches_shader` reads the declarations
+/// back out of the shader.
+pub(crate) const NC_FA_ROWS64_SHARED_BYTES: u32 = {
+    const BM: usize = 64;
+    const BN: usize = 64;
+    const VEC4: usize = 4 * std::mem::size_of::<f32>();
+    const QP4: usize = 32 / 4 + 1; // `QP4` of attn_nc_fa.comp: KC / 4 + 1
+    const VP4: usize = 64 / 4; // `VP4`: VC / 4
+    const SP: usize = BN + 4; // `SP`
+    const SM_T: usize = 256 / 32; // `SM_T`: THREADS / BM_ONE
+    ((BM * QP4 + BN * VP4) * VEC4 + (BM * SP + 2 * BM * SM_T + 3 * BM) * std::mem::size_of::<f32>())
+        as u32
+};
+
+/// The row tile (`attn_nc_fa.rows`) a layer takes when the parameter asks for `want`: 64 only for
+/// a GQA tile (`gqa_heads` after [`attn_gqa_heads`] is 2 or 4) of head dim at most 256 on a device
+/// whose `max_shared` covers [`NC_FA_ROWS64_SHARED_BYTES`], else 32. A one-head 64-row tile would
+/// span two one-head tiles' window bases, and the hd=512 build keeps its 16-row tile.
+pub(crate) fn attn_nc_fa_rows(want: usize, gqa_heads: usize, hd: usize, max_shared: u32) -> usize {
+    if want >= 64 && gqa_heads >= 2 && hd <= 256 && max_shared >= NC_FA_ROWS64_SHARED_BYTES {
+        64
+    } else {
+        32
+    }
 }
 /// The query heads an attention workgroup shares (`attn_nc_fa.gqa_heads` for [`attn_nc_fa_spv`],
 /// `attn_split.decode_gqa_heads` for [`attn_decode_kernel`]) for a layer of `nh` query heads over
@@ -5164,14 +5204,107 @@ mod tests {
         }
         for hd in [64, 128, 256, 512] {
             for pv in [true, false] {
-                let one = attn_nc_fa_spv(hd, pv, 1).expect("one-head build").2;
+                let one = attn_nc_fa_spv(hd, pv, 1, 32).expect("one-head build").2;
                 for g in [2, 4] {
-                    let (name, _, bm) = attn_nc_fa_spv(hd, pv, g).expect("GQA build");
+                    let (name, _, bm) = attn_nc_fa_spv(hd, pv, g, 32).expect("GQA build");
                     assert!(name.ends_with(&format!("_g{g}")), "{name}");
                     assert_eq!(bm, one, "{name}: row tile");
                 }
             }
-            assert!(attn_nc_fa_spv(hd, true, 3).is_none());
+            assert!(attn_nc_fa_spv(hd, true, 3, 32).is_none());
+        }
+    }
+
+    /// `attn_nc_fa.rows = 64` takes the `_r64` build only for a GQA tile of hd <= 256 on a device
+    /// whose shared memory holds it, and that build's tile is 64 rows; every other layer keeps
+    /// the 32-row (or hd=512 16-row) build, and no 64-row build exists for a shape `attn_nc_fa_rows`
+    /// would not take.
+    #[test]
+    fn attn_nc_fa_rows_takes_64_only_where_built_and_fitting() {
+        let fits = NC_FA_ROWS64_SHARED_BYTES;
+        for (want, gqa, hd, shared, rows) in [
+            (32, 2, 128, fits, 32),
+            (64, 2, 128, fits, 64),
+            (64, 4, 256, fits, 64),
+            (64, 2, 128, 65536, 64),
+            (64, 2, 128, fits - 1, 32),
+            (64, 2, 128, 32768, 32),
+            (64, 1, 128, fits, 32),
+            (64, 2, 257, fits, 32),
+            (64, 4, 512, fits, 32),
+        ] {
+            assert_eq!(
+                attn_nc_fa_rows(want, gqa, hd, shared),
+                rows,
+                "want {want}, gqa {gqa}, hd {hd}, shared {shared}"
+            );
+        }
+        for hd in [64, 128, 192, 256] {
+            for pv in [true, false] {
+                for g in [2, 4] {
+                    let pvs = if pv { "" } else { "_pvfull" };
+                    let ceil = if hd <= 128 { 128 } else { 256 };
+                    let (name, _, bm) = attn_nc_fa_spv(hd, pv, g, 64).expect("64-row build");
+                    assert_eq!(name, format!("attn_nc_fa_hd{ceil}{pvs}_g{g}_r64"));
+                    assert_eq!(bm, 64, "{name}: row tile");
+                }
+                assert!(attn_nc_fa_spv(hd, pv, 1, 64).is_none());
+            }
+        }
+        for pv in [true, false] {
+            for g in [1, 2, 4] {
+                assert!(attn_nc_fa_spv(512, pv, g, 64).is_none());
+            }
+        }
+    }
+
+    /// [`NC_FA_ROWS64_SHARED_BYTES`] is what decides whether a device can take the 64-row
+    /// `attn_nc_fa` builds; the shader declares the arrays. Its declarations (and no others) must
+    /// be the ones the Rust side counts, and each `_r64` build must pass `-DROWS64`.
+    #[test]
+    fn nc_fa_rows64_shared_matches_shader() {
+        let src = include_str!("../shaders/attn_nc_fa.comp");
+        for want in [
+            "const uint THREADS = 256u;",
+            "const uint BN = 64u;",
+            "const uint KC = 32u;",
+            "const uint VC = 64u;",
+            "const uint QP4 = KC / 4u + 1u;",
+            "const uint VP4 = VC / 4u;",
+            "const uint SP = BN + 4u;",
+            "const uint SM_T = THREADS / BM_ONE;",
+            "#define BM_ONE 32u",
+            "#define BM 64u",
+            "shared vec4 Qs[BM * QP4];",
+            "shared vec4 KVs[BN * VP4];",
+            "shared float Ss[BM * SP];",
+            "shared float redm[BM * SM_T];",
+            "shared float reds[BM * SM_T];",
+            "shared float mrow[BM];",
+            "shared float lrow[BM];",
+            "shared float corr[BM];",
+        ] {
+            assert!(src.contains(want), "attn_nc_fa.comp lacks `{want}`");
+        }
+        let shared = src
+            .lines()
+            .filter(|l| l.trim_start().starts_with("shared "))
+            .count();
+        assert_eq!(shared, 8, "attn_nc_fa.comp declares other shared memory");
+        let build = include_str!("../build.rs");
+        for hd in [128, 256] {
+            for pv in [true, false] {
+                for g in [2, 4] {
+                    let (name, _, _) = attn_nc_fa_spv(hd, pv, g, 64).expect("64-row build");
+                    let at = build
+                        .find(&format!("\"{name}\""))
+                        .unwrap_or_else(|| panic!("{name} not in build.rs"));
+                    let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+                    for want in ["\"-DROWS64\"".to_string(), format!("\"-DGQA_G={g}u\"")] {
+                        assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
+                    }
+                }
+            }
         }
     }
 

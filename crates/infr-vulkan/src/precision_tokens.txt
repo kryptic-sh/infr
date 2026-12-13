@@ -457,6 +457,22 @@ attn_nc_fa_hd128_pvfull_g4
   1 const PV_UNROLL=8u
   1 const RO=32u
   1 const RS=32u
+  1 const SM_PASSES=32u
+  1 const THREADS=256u
+  1 const VC=64u
+  3 type f16vec4
+
+attn_nc_fa_hd128_g2_r64
+attn_nc_fa_hd128_g4_r64
+attn_nc_fa_hd128_pvfull_g2_r64
+attn_nc_fa_hd128_pvfull_g4_r64
+  1 const BN=64u
+  1 const KC=32u
+  1 const NVC=128
+  1 const PV_UNROLL=8u
+  1 const RO=64u
+  1 const RS=64u
+  1 const SM_PASSES=64u
   1 const THREADS=256u
   1 const VC=64u
   3 type f16vec4
@@ -473,6 +489,22 @@ attn_nc_fa_hd256_pvfull_g4
   1 const PV_UNROLL=8u
   1 const RO=32u
   1 const RS=32u
+  1 const SM_PASSES=32u
+  1 const THREADS=256u
+  1 const VC=64u
+  3 type f16vec4
+
+attn_nc_fa_hd256_g2_r64
+attn_nc_fa_hd256_g4_r64
+attn_nc_fa_hd256_pvfull_g2_r64
+attn_nc_fa_hd256_pvfull_g4_r64
+  1 const BN=64u
+  1 const KC=32u
+  1 const NVC=256
+  1 const PV_UNROLL=8u
+  1 const RO=64u
+  1 const RS=64u
+  1 const SM_PASSES=64u
   1 const THREADS=256u
   1 const VC=64u
   3 type f16vec4
@@ -489,6 +521,7 @@ attn_nc_fa_hd512_pvfull_g4
   1 const PV_UNROLL=8u
   1 const RO=16u
   1 const RS=16u
+  1 const SM_PASSES=16u
   1 const THREADS=256u
   1 const VC=64u
   3 type f16vec4

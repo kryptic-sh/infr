@@ -10,10 +10,11 @@
 // Design constraints (Intel Arc audit):
 //  • NO subgroup ops anywhere — reductions go through shared memory, and no layout depends on
 //    gl_SubgroupSize (Arc enumerates 8-32; ANV may pick any).
-//  • SMALL row tile: BM=32 (16 for the hd=512 build) × BN=64 kv block, 256 threads.
-//  • Shared within the 32 KB every Vulkan device guarantees (`maxComputeSharedMemorySize`): Q is
-//    staged in KC-dim chunks next to the matching K chunk, V in VC-dim chunks into the same
-//    buffer, and the output accumulator lives in registers.
+//  • SMALL row tile: BM=32 (16 for the hd=512 build) × BN=64 kv block, 256 threads; the GQA
+//    builds can take BM=64 (`-DROWS64`, `attn_nc_fa.rows`), which needs more than 32 KB.
+//  • Shared within the 32 KB every Vulkan device guarantees (`maxComputeSharedMemorySize`), except
+//    the gated ROWS64 builds (above): Q is staged in KC-dim chunks next to the matching K chunk,
+//    V in VC-dim chunks into the same buffer, and the output accumulator lives in registers.
 //  • Barriers AFTER all shared reads of an iteration (the mmq race lesson) — a fast thread must
 //    never restage Qs/KVs/Ss while a slow one still reads the previous block's values.
 //
@@ -28,7 +29,7 @@
 // Semantics mirror attn_partial.comp exactly (the kernel this tier replaces at rows≥64):
 //  • causal: row r (absolute position pos+qr0+r) attends keys ≤ its own position;
 //  • sliding window (window>0): keys ≥ pos_r+1−window; the block loop starts at ROW 0's window
-//    base — later rows' bases are ≤ BM−1 positions higher, always inside the first BN block;
+//    base — later rows' bases are ≤ BM_ONE−1 positions higher, always inside the first BN block;
 //  • ring KV (SWA caches sized below ctx): position j lives at cache row j % (cap/(nkv·hd)) —
 //    the same `cap` push-constant mapping as attn_partial's RROW (identity on full-ctx caches).
 //    The ring only recycles rows the window mask already excludes, so a recycled row's (real,
@@ -45,12 +46,22 @@
 // takes a G that divides nh/nkv, so the GQA_G heads of a tile always share a kv head. The output
 // is bit-identical to the G=1 build: every row's sums run in the same order, and the tile walks
 // the same 64-key blocks G=1 walks for that row. The block start is the window base of the G=1
-// tile the row would sit in (its rows floor(row/BM)·BM ..), not of this tile's first row, so a
-// windowed layer folds the online softmax at the same block boundaries; the block end is this
+// tile the row would sit in (its rows floor(row/BM_ONE)·BM_ONE ..), not of this tile's first row,
+// so a windowed layer folds the online softmax at the same block boundaries; the block end is this
 // tile's own causal end, which only drops trailing blocks wholly past every row's position. Such
 // a block is an exact no-op on a row (p = 0, rmax = mold, corr = exp(0) = 1, part = +0), so
 // dropping it changes no bit; its keys are masked for every row, so a non-finite V there is
 // summed as 0 (PV_TERM_MASKED) and leaves the row finite in both builds.
+//
+// Doubled row tile (`-DROWS64`, `attn_nc_fa.rows = 64`, GQA builds only): BM=64, so a tile holds
+// 64/GQA_G rows of each head, no more than the 32 of a G=1 tile, and its rows still sit in ONE G=1
+// tile (BM_ONE rows) — hence the same block start and the same folds as the BM=32 build. A G=1 tile
+// of 64 rows would span two G=1 tiles whose window bases differ by 32 keys, so folds could not
+// match on a windowed layer and there is no such build. The softmax keeps SM_T threads per row
+// (each takes SM_PASSES rows in turn), so a row's sum keeps its association; the QK and PV sums
+// are per element and do not depend on how many rows a thread holds. Shared memory is above the
+// 32 KB every device guarantees: the host (`gemm::attn_nc_fa_rows`) takes this build only where
+// `maxComputeSharedMemorySize` covers it.
 // Q/K/V f16, O f32. hd%4 (vec4 loads), hd ≤ HD_MAX. q/dst rows NOT required padded: q rows ≥
 // q_len stage as zeros and dst pad rows are never written (no Internal-buffer requirement).
 // KV dtype scope: f16 only — at prefill rows>1 the adapter already dequants q8/block-quant KV
@@ -64,14 +75,27 @@
 #define HD_MAX 128
 #endif
 #if HD_MAX > 256
-#define BM 16u // hd=512: halve the row tile to keep the output registers per thread
+#define BM_ONE 16u // hd=512: halve the row tile to keep the output registers per thread
 #else
-#define BM 32u
+#define BM_ONE 32u // rows of the one-head tile, whose window base every build's blocks follow
+#endif
+#ifdef ROWS64
+#if HD_MAX > 256
+#error ROWS64 is not built for hd=512
+#endif
+#ifndef GQA_G
+#error ROWS64 needs GQA_G: a one-head 64-row tile spans two window bases
+#endif
+#define BM 64u
+#else
+#define BM BM_ONE
 #endif
 #ifdef GQA_G
 // Query rows per head in a tile; the tile's rows are head-major (r / BMG is the head).
 #define BMG (BM / GQA_G)
 uint gqa_guard[BM % GQA_G == 0u ? 1 : -1];
+// The tile's rows of one head must sit in a single one-head tile (see tbase below).
+uint gqa_tile_guard[(BMG <= BM_ONE && BM_ONE % BMG == 0u) ? 1 : -1];
 #endif
 
 const uint BN = 64u;            // kv positions per block
@@ -124,9 +148,12 @@ const uint RS = BM / (THREADS / QK_COLS);
 const uint PV_DQ = VC / 4u;
 const uint RO = BM / (THREADS / PV_DQ);
 const uint NVC = HD_MAX / VC;   // V chunks in the widest head this build takes
-// Softmax: SM_T threads per row, SM_C key columns each.
-const uint SM_T = THREADS / BM;
+// Softmax: SM_T threads per row, SM_C key columns each, fixed by the one-head tile so a row's sum
+// has the same association at every BM; a BM=64 tile makes SM_PASSES passes over its rows.
+const uint SM_T = THREADS / BM_ONE;
 const uint SM_C = BN / SM_T;
+const uint SM_RPASS = THREADS / SM_T; // rows one pass covers
+const uint SM_PASSES = BM / SM_RPASS;
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -149,8 +176,8 @@ layout(binding = 3) writeonly buffer OB { float o[]; };   // [q_len, nh, hd]
 shared vec4 Qs[BM * QP4];       // KC-dim chunk of the query tile
 shared vec4 KVs[BN * VP4];      // KC-dim chunk of the K block, then VC-dim chunks of V
 shared float Ss[BM * SP];       // masked scores, then probabilities
-shared float redm[THREADS];     // per-thread partial row max
-shared float reds[THREADS];     // per-thread partial row sum
+shared float redm[BM * SM_T];   // per-thread partial row max
+shared float reds[BM * SM_T];   // per-thread partial row sum
 shared float mrow[BM];          // running row max
 shared float lrow[BM];          // running row sum
 shared float corr[BM];          // per-row rescale for the current block
@@ -161,7 +188,7 @@ void main() {
     uint qt = gl_WorkGroupID.x / ngrp;
     uint h0 = (gl_WorkGroupID.x % ngrp) * GQA_G; // first of the tile's heads
     uint qr0 = qt * BMG;                          // first query row of every head here
-    uint tbase = (qr0 / BM) * BM;                 // first row of the G=1 tile holding these rows
+    uint tbase = (qr0 / BM_ONE) * BM_ONE;         // first row of the G=1 tile holding these rows
     uint kvh = h0 / (pc.nh / pc.nkv);
 #else
     uint qt = gl_WorkGroupID.x / pc.nh;
@@ -212,7 +239,8 @@ void main() {
     }
 
     // kv block range: [row 0's window base, last row's causal end). Later rows' window bases are
-    // at most BM-1 > 0 positions above the base — always inside the first block (BM <= 32 < BN).
+    // at most BM_ONE-1 > 0 positions above the base — always inside the first block
+    // (BM_ONE <= 32 < BN).
 #ifdef GQA_G
     uint lo_tile = (pc.window > 0u && pc.pos + tbase + 1u > pc.window)
                        ? pc.pos + tbase + 1u - pc.window
@@ -289,39 +317,49 @@ void main() {
         }
         barrier();
 
-        // ── online softmax for this block: SM_T threads per row ──
-        float sv[SM_C];
-        float pmax = -1e30;
-        [[unroll]] for (uint c = 0u; c < SM_C; c++) {
-            sv[c] = Ss[srow * SP + spart * SM_C + c];
-            pmax = max(pmax, sv[c]);
+        // ── online softmax for this block: SM_T threads per row, SM_PASSES rows each ──
+        float sv[SM_PASSES][SM_C];
+        [[unroll]] for (uint p = 0u; p < SM_PASSES; p++) {
+            uint row = srow + p * SM_RPASS;
+            float pmax = -1e30;
+            [[unroll]] for (uint c = 0u; c < SM_C; c++) {
+                sv[p][c] = Ss[row * SP + spart * SM_C + c];
+                pmax = max(pmax, sv[p][c]);
+            }
+            redm[row * SM_T + spart] = pmax;
         }
-        redm[li] = pmax;
         barrier();
-        float mold = mrow[srow];
-        float rmax = mold;
-        [[unroll]] for (uint t = 0u; t < SM_T; t++) {
-            rmax = max(rmax, redm[srow * SM_T + t]);
+        float rmaxs[SM_PASSES];
+        [[unroll]] for (uint p = 0u; p < SM_PASSES; p++) {
+            uint row = srow + p * SM_RPASS;
+            float rmax = mrow[row];
+            [[unroll]] for (uint t = 0u; t < SM_T; t++) {
+                rmax = max(rmax, redm[row * SM_T + t]);
+            }
+            rmaxs[p] = rmax;
+            float psum = 0.0;
+            [[unroll]] for (uint c = 0u; c < SM_C; c++) {
+                // dead scores stay EXACTLY zero even in an all-dead block (where rmax would be
+                // -1e30 and exp(s - rmax) = exp(0) = 1 — pad rows / window edges hit this).
+                float pr = (sv[p][c] > -1e29) ? exp(sv[p][c] - rmax) : 0.0;
+                Ss[row * SP + spart * SM_C + c] = pr;
+                psum += pr;
+            }
+            reds[row * SM_T + spart] = psum;
         }
-        float psum = 0.0;
-        [[unroll]] for (uint c = 0u; c < SM_C; c++) {
-            // dead scores stay EXACTLY zero even in an all-dead block (where rmax would be
-            // -1e30 and exp(s - rmax) = exp(0) = 1 — pad rows / window edges hit this).
-            float p = (sv[c] > -1e29) ? exp(sv[c] - rmax) : 0.0;
-            Ss[srow * SP + spart * SM_C + c] = p;
-            psum += p;
-        }
-        reds[li] = psum;
         barrier();
         if (spart == 0u) {
-            float rsum = 0.0;
-            [[unroll]] for (uint t = 0u; t < SM_T; t++) {
-                rsum += reds[srow * SM_T + t];
+            [[unroll]] for (uint p = 0u; p < SM_PASSES; p++) {
+                uint row = srow + p * SM_RPASS;
+                float rsum = 0.0;
+                [[unroll]] for (uint t = 0u; t < SM_T; t++) {
+                    rsum += reds[row * SM_T + t];
+                }
+                float cf = exp(mrow[row] - rmaxs[p]);
+                lrow[row] = lrow[row] * cf + rsum;
+                mrow[row] = rmaxs[p];
+                corr[row] = cf;
             }
-            float cf = exp(mold - rmax);
-            lrow[srow] = lrow[srow] * cf + rsum;
-            mrow[srow] = rmax;
-            corr[srow] = cf;
         }
 
         // ── O = O·corr + P·V over VC-dim chunks of V (KVs restaged per chunk) ──

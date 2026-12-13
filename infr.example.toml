@@ -336,6 +336,12 @@ act_recycle_mb = 64
 # Query heads of one KV group a non-coopmat flash prefill (attn_nc_fa) workgroup
 # takes (1, 2 or 4; bit-identical to 1). Default: 2.
 # "attn_nc_fa.gqa_heads" = 2
+# Query rows of a non-coopmat flash prefill (attn_nc_fa) workgroup: 32, or 64 so
+# each staged K/V block serves twice the rows (bit-identical to 32 for finite
+# inputs). 64 takes only a GQA tile of head dim up to 256, and only where the
+# device's shared memory holds it (NC_FA_ROWS64_SHARED_BYTES); every other layer
+# takes 32. Default: 32.
+# "attn_nc_fa.rows" = 32
 # Fewest query rows * KV heads tiles that take the non-coopmat flash prefill
 # (attn_nc_fa) below 64 rows; fewer stay on the split-K tier. Default: 24 (16 on
 # integrated Intel Xe1 under Mesa ANV, 28 on the NVIDIA MX550).

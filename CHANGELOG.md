@@ -194,6 +194,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   which kernel ran, and `kernel_fits` says why a device whose pipeline cap is
   too small for a kernel cannot take it, instead of the test passing on the
   fallback. Off by default.
+- **`attn_nc_fa.rows` tuning parameter** (32 or 64; default 32, no device row).
+  At 64 the non-coopmat flash prefill attention takes its `_r64` builds, which
+  hold 64 query rows a workgroup instead of 32, so each staged K/V block serves
+  twice the rows. They exist for a GQA tile (`attn_nc_fa.gqa_heads` 2 or 4,
+  after narrowing to the layer) of head dim up to 256 only, and are taken only
+  where `maxComputeSharedMemorySize` holds their tile (47872 bytes, above the 32
+  KB every device guarantees); every other layer, one-head tiles and head dim
+  512 included, takes the 32-row build as before. For finite inputs the output
+  is bit-identical to 32, windowed and ring-cache layers included; on the NVIDIA
+  MX550 the output for non-finite V differs from 32's
+  (B-NC-FA-NONFINITE-V-NVIDIA in `docs/backlog.md`).
 - **`memory.weight_overhead_bp` tuning parameter** (0 to 10000, parts per ten
   thousand; default 200, the 2% allowance the fit always added). It replaces the
   fixed `ceil(bytes / 50)` that every pre-load fit and placement added to the

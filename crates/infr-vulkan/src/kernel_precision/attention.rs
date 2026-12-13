@@ -273,9 +273,10 @@ macro_rules! flash_tune {
     };
 }
 
-/// `attn_nc_fa`'s build: two heads a workgroup and the unrolled P·V loop.
+/// `attn_nc_fa`'s build: two heads a workgroup of 32 rows and the unrolled P·V loop.
 const NC_FA_TUNE: &[(&str, &str)] = &[
     ("attn_nc_fa.gqa_heads", "2"),
+    ("attn_nc_fa.rows", "32"),
     ("attn_nc_fa.pv_unroll8", "true"),
 ];
 
@@ -2331,7 +2332,12 @@ fn the_attention_block_widths_are_the_built_kernels() {
         [tile.as_str()]
     );
     let bn = format!("{FLASH_TILE}u");
-    for stem in ["attn_nc_fa_hd128_g2", "attn_nc_fa_hd256_g2"] {
+    for stem in [
+        "attn_nc_fa_hd128_g2",
+        "attn_nc_fa_hd256_g2",
+        "attn_nc_fa_hd128_g2_r64",
+        "attn_nc_fa_hd256_g2_r64",
+    ] {
         assert_eq!(
             values_after(&built_code(stem), "const uint BN =", ';'),
             [bn.as_str()],

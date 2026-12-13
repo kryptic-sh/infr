@@ -617,6 +617,9 @@ pub(crate) struct Tuning {
     /// `attn_nc_fa.gqa_heads`: the heads of one kv group a non-coopmat flash prefill workgroup
     /// takes (1, 2 or 4; narrowed per layer by `crate::gemm::attn_gqa_heads`).
     pub attn_nc_fa_gqa_heads: usize,
+    /// `attn_nc_fa.rows`: the query rows of a non-coopmat flash prefill workgroup, 32 or 64 (the
+    /// `_r64` GQA builds, `crate::gemm::attn_nc_fa_rows` says where they are taken).
+    pub attn_nc_fa_rows: usize,
     /// `attn_nc_fa.min_head_rows`: the fewest `rows * nkv` tiles below 64 rows that take the
     /// non-coopmat flash prefill (`crate::adapter::nc_fa_admits`).
     pub attn_nc_fa_min_head_rows: usize,

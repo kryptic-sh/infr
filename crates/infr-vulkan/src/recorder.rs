@@ -7891,7 +7891,8 @@ impl<'a> Recorder<'a> {
     /// `q`/`attn` rows need NOT be tile-padded: pad rows stage zeros / are never written. The
     /// P·V loop's shape is the backend's `attn_nc_fa.pv_unroll8`; `attn_nc_fa.gqa_heads` lets a
     /// workgroup take 2 or 4 heads of one kv group (narrowed by `gemm::attn_gqa_heads`),
-    /// bit-identical to the one-head tiles.
+    /// bit-identical to the one-head tiles, and `attn_nc_fa.rows = 64` doubles a GQA tile's rows
+    /// where `gemm::attn_nc_fa_rows` allows it, bit-identical to 32 (for finite inputs).
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_nc_fa(
         &self,
@@ -7910,8 +7911,14 @@ impl<'a> Recorder<'a> {
         cap: usize,
     ) {
         let gqa = crate::gemm::attn_gqa_heads(self.tuning().attn_nc_fa_gqa_heads, nh, nkv);
+        let rows64 = crate::gemm::attn_nc_fa_rows(
+            self.tuning().attn_nc_fa_rows,
+            gqa,
+            hd,
+            self.be.max_shared_memory_bytes(),
+        );
         let (name, spv, bm) =
-            crate::gemm::attn_nc_fa_spv(hd, self.tuning().attn_nc_fa_pv_unroll8, gqa)
+            crate::gemm::attn_nc_fa_spv(hd, self.tuning().attn_nc_fa_pv_unroll8, gqa, rows64)
                 .expect("attention_prefill_nc_fa: hd gated <= 512");
         let k = self.be.kernel(name, spv, 4, 36);
         let mut p = [0u8; 36];
@@ -19793,20 +19800,42 @@ mod tests {
     ];
 
     /// A backend opened from the test environment with `attn_nc_fa.pv_unroll8` forced to
-    /// `pv_unroll8` and `attn_nc_fa.gqa_heads` to `gqa_heads`.
+    /// `pv_unroll8` and `attn_nc_fa.gqa_heads` to `gqa_heads`, at `attn_nc_fa.rows` 32.
     fn nc_fa_backend(pv_unroll8: bool, gqa_heads: usize) -> VulkanBackend {
+        nc_fa_backend_rows(pv_unroll8, gqa_heads, 32)
+    }
+
+    /// [`nc_fa_backend`] with `attn_nc_fa.rows` forced to `rows`.
+    fn nc_fa_backend_rows(pv_unroll8: bool, gqa_heads: usize, rows: usize) -> VulkanBackend {
         let gqa = gqa_heads.to_string();
+        let rows_s = rows.to_string();
         let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
             (
                 "attn_nc_fa.pv_unroll8",
                 if pv_unroll8 { "true" } else { "false" },
             ),
             ("attn_nc_fa.gqa_heads", gqa.as_str()),
+            ("attn_nc_fa.rows", rows_s.as_str()),
         ]);
         let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
         assert_eq!(be.tuning().attn_nc_fa_pv_unroll8, pv_unroll8);
         assert_eq!(be.tuning().attn_nc_fa_gqa_heads, gqa_heads);
+        assert_eq!(be.tuning().attn_nc_fa_rows, rows);
         be
+    }
+
+    /// Whether `be`'s device holds the 64-row `attn_nc_fa` builds' shared memory; says so when not,
+    /// for the tests that need those builds to skip.
+    fn nc_fa_rows64_fits(be: &VulkanBackend) -> bool {
+        let fits = be.max_shared_memory_bytes() >= crate::gemm::NC_FA_ROWS64_SHARED_BYTES;
+        if !fits {
+            println!(
+                "SKIPPED: the device has {} B of shared memory, the 64-row attn_nc_fa builds need {} B",
+                be.max_shared_memory_bytes(),
+                crate::gemm::NC_FA_ROWS64_SHARED_BYTES
+            );
+        }
+        fits
     }
 
     /// The `attn_nc_fa` builds `be` has created, sorted.
@@ -19978,6 +20007,161 @@ mod tests {
             }
             assert!(nc_fa_built(&one).iter().all(|n| !n.contains("_g")));
         }
+    }
+
+    /// Shapes the 64-row tile adds to [`NC_FA_SHAPES`]: a windowed layer whose tiles sit deep in
+    /// the context, where the block start moves from tile to tile (two heads per kv head, rows a
+    /// multiple of neither 32 nor 64, kv_len off the 64-key block), an hd256 prompt off every
+    /// boundary, and a wrapped ring with four heads per kv head and a window below the tile.
+    const NC_FA_ROWS64_SHAPES: &[NcFaShape] = &[
+        (300, 900, 8, 4, 128, 100, 0.0, None),
+        (97, 777, 4, 2, 256, 0, 0.0, None),
+        (200, 1000, 8, 2, 128, 33, 1.0, Some(320)),
+    ];
+
+    /// The 64-row tile (`attn_nc_fa.rows = 64`, the `_r64` builds) agrees with the 32-row tile bit
+    /// for bit on one device and one input, over every shape in [`NC_FA_SHAPES`] and
+    /// [`NC_FA_ROWS64_SHAPES`] (partial tiles, kv lengths crossing the 64-key block, windows deep
+    /// in the context, wrapped rings, every head dim, g1 narrowing and MHA) at `gqa_heads` 2 and
+    /// 4, in both P·V loop shapes. Each row's QK, softmax and PV sums run in the same order and its
+    /// blocks start where the one-head tile's do, so no tolerance is owed. It also checks the
+    /// 64-row builds ran for the shapes that take them, and no 32-row backend ran one.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_prefill_nc_fa_rows64_is_bit_identical() {
+        if !nc_fa_rows64_fits(&VulkanBackend::new().unwrap()) {
+            return;
+        }
+        for pv_unroll8 in [true, false] {
+            for gqa_heads in [2, 4] {
+                let rows32 = nc_fa_backend_rows(pv_unroll8, gqa_heads, 32);
+                let rows64 = nc_fa_backend_rows(pv_unroll8, gqa_heads, 64);
+                for &shape in NC_FA_SHAPES.iter().chain(NC_FA_ROWS64_SHAPES) {
+                    let (q, k, v) = nc_fa_inputs(shape);
+                    let want = nc_fa_dispatch(&rows32, shape, &q, &k, &v, 1).remove(0);
+                    let got = nc_fa_dispatch(&rows64, shape, &q, &k, &v, 1).remove(0);
+                    let mismatch = got
+                        .iter()
+                        .zip(&want)
+                        .position(|(a, b)| a.to_bits() != b.to_bits());
+                    let ndiff = got
+                        .iter()
+                        .zip(&want)
+                        .filter(|(a, b)| a.to_bits() != b.to_bits())
+                        .count();
+                    assert_eq!(
+                        mismatch,
+                        None,
+                        "attn_nc_fa {shape:?} pv_unroll8={pv_unroll8} gqa_heads={gqa_heads}: \
+                         rows=64 differs from 32 at element {mismatch:?} ({ndiff} of {} differ)",
+                        got.len()
+                    );
+                }
+                let built = nc_fa_built(&rows64);
+                let pv = if pv_unroll8 { "" } else { "_pvfull" };
+                for ceil in [128, 256] {
+                    let name = format!("attn_nc_fa_hd{ceil}{pv}_g{gqa_heads}_r64");
+                    assert!(
+                        built.contains(&name.as_str()),
+                        "gqa_heads={gqa_heads}: {name} never ran: {built:?}"
+                    );
+                }
+                assert!(
+                    built.iter().any(|n| !n.ends_with("_r64")),
+                    "gqa_heads={gqa_heads}: no shape fell back to a 32-row build: {built:?}"
+                );
+                assert!(
+                    built
+                        .iter()
+                        .filter(|n| n.contains("hd512"))
+                        .all(|n| !n.ends_with("_r64")),
+                    "{built:?}"
+                );
+                assert!(
+                    nc_fa_built(&rows32).iter().all(|n| !n.ends_with("_r64")),
+                    "a rows=32 backend ran a 64-row build"
+                );
+            }
+        }
+    }
+
+    /// Which build and grid `attention_prefill_nc_fa` dispatches: the 32-row GQA build by default
+    /// (`attn_nc_fa.rows` 32), the `_r64` twin with the parameter at 64 — one workgroup per 32
+    /// rows of each of two heads instead of per 16 — and the 32-row build at 64 where no 64-row
+    /// tile exists (one head a workgroup, hd=512). Read from the dispatches the recorder issued,
+    /// not from the outputs.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attention_prefill_nc_fa_rows_selects_the_build_and_grid() {
+        if !nc_fa_rows64_fits(&VulkanBackend::new().unwrap()) {
+            return;
+        }
+        let default = VulkanBackend::new().unwrap();
+        assert_eq!(
+            default.tuning().attn_nc_fa_rows,
+            32,
+            "attn_nc_fa.rows is not 32 by default here; unset INFR_TUNE"
+        );
+        assert_eq!(
+            default.tuning().attn_nc_fa_gqa_heads,
+            2,
+            "attn_nc_fa.gqa_heads is not 2 by default here; unset INFR_TUNE"
+        );
+        assert!(default.tuning().attn_nc_fa_pv_unroll8);
+        let dispatched = |be: &VulkanBackend, shape: NcFaShape| {
+            let (q, k, v) = nc_fa_inputs(shape);
+            let (_, grids) =
+                crate::recorder::capture_test_grids(|| nc_fa_dispatch(be, shape, &q, &k, &v, 1));
+            grids
+        };
+        // (q_len, kv_len, nh, nkv, hd, window, scale, ring): 4 heads per kv head, so both 2 and 4
+        // heads a workgroup are taken
+        let shape = (100, 300, 8, 2, 128, 0, 0.0, None);
+        let rows64 = nc_fa_backend_rows(true, 2, 64);
+        for (be, kernel, groups) in [
+            // ceil(100 / 16 rows a head) * (8 / 2 heads) workgroups, and ceil(100 / 32) * 4
+            (&default, "attn_nc_fa_hd128_g2", 28),
+            (&rows64, "attn_nc_fa_hd128_g2_r64", 16),
+        ] {
+            assert_eq!(
+                dispatched(be, shape),
+                [(kernel, [groups, 1, 1])],
+                "rows={}",
+                be.tuning().attn_nc_fa_rows
+            );
+        }
+        // Four heads a workgroup: 8 rows a head at 32, 16 at 64.
+        assert_eq!(
+            dispatched(&nc_fa_backend_rows(true, 4, 32), shape),
+            [("attn_nc_fa_hd128_g4", [13 * 2, 1, 1])]
+        );
+        assert_eq!(
+            dispatched(&nc_fa_backend_rows(true, 4, 64), shape),
+            [("attn_nc_fa_hd128_g4_r64", [7 * 2, 1, 1])]
+        );
+        // hd 256 and the unrolled-whole P·V loop take their own twins.
+        assert_eq!(
+            dispatched(
+                &nc_fa_backend_rows(false, 2, 64),
+                (96, 288, 8, 4, 192, 0, 0.0, None)
+            ),
+            [("attn_nc_fa_hd256_pvfull_g2_r64", [3 * 4, 1, 1])]
+        );
+        // No 64-row tile: one head a workgroup (MHA narrows gqa_heads to 1) and hd=512.
+        assert_eq!(
+            dispatched(
+                &nc_fa_backend_rows(true, 2, 64),
+                (50, 130, 4, 4, 128, 0, 0.0, None)
+            ),
+            [("attn_nc_fa_hd128", [2 * 4, 1, 1])]
+        );
+        assert_eq!(
+            dispatched(
+                &nc_fa_backend_rows(true, 2, 64),
+                (70, 200, 2, 1, 512, 0, 0.0, None)
+            ),
+            [("attn_nc_fa_hd512_g2", [9, 1, 1])]
+        );
     }
 
     /// The two P·V loop shapes of `attn_nc_fa` sum the same products in the same order, so on one

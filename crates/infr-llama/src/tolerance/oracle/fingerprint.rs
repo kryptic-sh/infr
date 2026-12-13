@@ -23,7 +23,9 @@ pub(crate) fn write_field(h: &mut Sha256, tag: &str, bytes: &[u8]) {
 /// stays in: a stale cached reference is the danger the cache is built against. Everything a
 /// reference run is asked is in its entry's verbatim key (prompt ids, config, weights, emulation
 /// table), so only code that turns a key into logits belongs in the hash; code that only judges
-/// finished runs does not. The `oracle` tests hold every entry to the tree, to `infr-llama`'s
+/// finished runs and whose output no entry stores does not. A floor entry stores judging output
+/// (the per-row KLs of `metrics.rs`, split into phases by `table.rs`'s `FIRST_ROWS`), so those two
+/// stay hashed. The `oracle` tests hold every entry to the tree, to `infr-llama`'s
 /// `tolerance` module, and to the few places that name it.
 pub(crate) const EXCLUDED: &[(&str, &str)] = &[
     (

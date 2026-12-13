@@ -62,6 +62,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The tolerance gate's reference cache keeps far less of the emulated
+  reference, and its size cap no longer evicts the current build's entries.**
+  The shadow gate's per-row `kl_max` floor needs only the KL between each pair
+  of the emulated summation orders (`SumOrder::ALL`), so the cache now stores
+  the `Forward` run whole and, in place of the other orders' full-vocabulary
+  runs, one small floor entry per table and prompt (`Oracle::order_pair_kls`,
+  `PairKls`, `OrderFloor::from_pair_kls`; the payload carries its own `INFRFLR1`
+  tag, so a floor and a run never decode as each other). A warm cache serves the
+  floor and runs none of the other orders; `INFR_TOL_REFCACHE=on` recomputes the
+  first floor a case serves, `verify` every floor, `refresh` stores without
+  reading, `clear` removes them with the rest. The size cap
+  (`Limits::DEFAULT.size_cap`, unchanged) evicts only other generations'
+  entries, so a gate run no longer loses its own references mid-run and a warm
+  rerun hits; the first open of a process logs one line when the current
+  generation alone is over the cap. Entries stored before this change are not
+  read for the other orders again (the floor's key is new), and the new test
+  knob `INFR_TOL_FLOOR_REQUIRE_CACHE=1` makes the cache bit-identity test fail
+  where it would skip for want of a cache.
 - **`gemm.kq_fma` now runs the whole prefill on f32, short prompts included.**
   On a device the int8 dot serves, a prompt of 3 to 16 tokens still ran the int8
   multi-row GEMV (`mmv_mrow.enabled`) on the weights past `mmv_mrow.min_elems`,
@@ -130,11 +148,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   spread of accumulation orders.** A GPU accumulates each Linear's dot in an
   order of its own, and its compiler may or may not contract each multiply-add
   into an FMA; both are freedoms a valid kernel has. The emulated reference now
-  runs once per `SumOrder::ALL` (six: the CPU's fused-FMA dot forward and
-  reversed, then four unfused orders that round each product first; the GPU run
-  is still scored against the `Forward` one), and at each scored row the floor
-  is the largest KL between any two of those runs (each pair scored in one
-  direction). A row passes `kl_max` when it is at most
+  runs once per `SumOrder::ALL` (the CPU's fused-FMA dot forward and reversed,
+  then the unfused orders that round each product first; the GPU run is still
+  scored against the `Forward` one), and at each scored row the floor is the
+  largest KL between any two of those runs (each pair scored in one direction).
+  A row passes `kl_max` when it is at most
   `max(kl_max bound, floor at that row)`: no multiple, no fitted constant. The
   floor reads only the emulated runs, so a GPU defect cannot raise its own
   limit, and it never lowers a bound, `kl_mean`, top-1 or routing check. A known
@@ -164,11 +182,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `gpu-float-nocoopmat-ub32` prompt 2 prefill row, so the two S8 entries for
   them (`gemma3-1b-gpu-float-ub32-prefill-kl-max-xe1`,
   `gemma3-1b-gpu-float-nocoopmat-ub32-prefill-kl-max-xe1`) are removed. The
-  orders are part of each emulated run's cache key (`Forward` keeps its table's
-  fingerprint), but `infr-cpu` and `infr-llama` are part of the reference
-  cache's code fingerprint, so every cached reference is recomputed once, and
-  each prompt with a float-class or Int8 phase then costs five more emulated
-  runs and cache entries on a cold cache (`docs/testing/gpu-tolerance.md`).
+  cache keeps the `Forward` run and one floor entry per table and prompt, but
+  `infr-cpu` and `infr-llama` are part of the reference cache's code
+  fingerprint, so every cached reference is recomputed once, and each prompt
+  with a float-class or Int8 phase then costs an emulated run per other order on
+  a cold cache (`docs/testing/gpu-tolerance.md`).
 - **The tolerance gate's watchdog excuses CPU reference compute.** The 20-minute
   `GATE_TIMEOUT` no longer counts the time the process spends computing CPU
   reference runs (`tolerance::oracle::reference_compute_time`), so a cold cache

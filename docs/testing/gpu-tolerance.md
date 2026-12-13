@@ -467,8 +467,10 @@ multiply-add into an FMA (GLSL contracts `a * b + c` unless the variable is
 At an ill-conditioned row the last f32 bits of a Linear output decide an f16
 rounding downstream, so two valid choices land a row that far apart, and one
 emulated order cannot predict where the GPU's will. So the emulated reference is
-run once in each order of `infr_cpu::emulation::SumOrder::ALL`, each cached
-under its own key:
+run once in each order of `infr_cpu::emulation::SumOrder::ALL`. The `Forward`
+run is cached whole, as a run; the other orders are computed and not kept, and
+the cache keeps one small **floor entry** per table and prompt in their place
+(see "The reference cache" below):
 
 - `Forward`, the CPU's default, which the GPU run is scored against: for a
   quantized dtype or a table that rounds anything, the reference arm's
@@ -618,27 +620,30 @@ emulated offset there is about as large as the GPU's distance (prompt 1: offset
 `1.8629e-4` lifts the bound to `4.6573e-4`), so a bias smaller than the
 emulation's own offset at a prompt is not seen there; it is seen at prompt 0.
 
-Cost. The orders are part of each emulated run's cache key (`Forward` keeps its
-table's fingerprint), but `infr-cpu` and `infr-llama` are in the reference
-cache's code fingerprint (`crates/infr-llama/build.rs`, `REFERENCE_CRATES`), so
-this change makes every cached reference a new entry, and a cold cache then
-costs six emulated runs per prompt where it cost one (for a run with a
+Cost. The cache keeps the `Forward` run and one floor entry per table and prompt
+("The reference cache" below), not a run per order, but `infr-cpu` and
+`infr-llama` are in the reference cache's code fingerprint
+(`crates/infr-llama/build.rs`, `REFERENCE_CRATES`), so this change makes every
+cached reference a new entry, and a cold cache then costs an emulated run per
+order of `SumOrder::ALL` per prompt where it cost one (for a run with a
 float-class or Int8 phase; a run with none computes `Forward` alone). With
 `Int8` in, the whole gate's cold cache pays it too: the `gpu` and `gpu-ub32`
-Int8 configurations of every Q4 model now run five more emulated orders each per
-prompt (the Q4 gemma3-1b prompt-2 figures below are the order of it). Measured
-on one prompt (gemma3-1b, prompt 2): `Forward` 22.5 s, `Reversed` 22.5 s,
-`LaneTree64` 28.8 s, `Blocked32` 20.1 s, `Strided8` 29.9 s, five summing to
-123.8 s. `Pairwise` is the iterative aligned-block form (no allocation); its
-recursive form took 138 s against `Forward`'s 22 s, and the iterative one has
-not been timed. A warm cache reads six entries and scores 15 pairs (for such a
-run). Memory: all six runs' logits are held while the pairs are scored, one run
-being rows x vocab x 4 bytes (about 210 MB at ~200 rows of gemma3's 262k
-vocabulary, so about 1.3 GB for six; computed from that product, not measured).
-Disk: each order is its own refcache entry, so the emulated references take up
-to six times the room they did. The test watchdog (`GATE_TIMEOUT`,
-`DEEP_GATE_TIMEOUT`) does not count the time spent computing CPU reference runs,
-so a cold cache does not trip it.
+Int8 configurations of every Q4 model now run every other order's emulated run
+too, per prompt (the Q4 gemma3-1b prompt-2 figures below are the order of it).
+Measured on one prompt (gemma3-1b, prompt 2): `Forward` 22.5 s, `Reversed` 22.5
+s, `LaneTree64` 28.8 s, `Blocked32` 20.1 s, `Strided8` 29.9 s, the non-Forward
+orders summing to 123.8 s. `Pairwise` is the iterative aligned-block form (no
+allocation); its recursive form took 138 s against `Forward`'s 22 s, and the
+iterative one has not been timed. A warm cache reads the `Forward` run and the
+floor entry and scores no pair (for such a run). Memory: all the orders' runs'
+logits are held while the pairs are scored, one run being rows x vocab x 4 bytes
+(about 210 MB at ~200 rows of gemma3's 262k vocabulary, so that times
+`SumOrder::ALL.len()` for all orders, about 1.3 GB today; computed from that
+product, not measured). Disk: the other orders are not kept as runs, and the
+floor entry is small, so the emulated references take about the room of their
+`Forward` runs. The test watchdog (`GATE_TIMEOUT`, `DEEP_GATE_TIMEOUT`) does not
+count the time spent computing CPU reference runs, so a cold cache does not trip
+it.
 
 Alongside `kl_max`, `kl_mean`, and `PhaseMath::mixed()`, the shadow gate checks
 zero top-1 disagreements above the fixed per-class near-tie margin (with
@@ -734,11 +739,12 @@ reference run per configuration and prompt, and the cache gains one entry per
 prompt, configuration and table (tables differ by device and driver, so they are
 not shared across them). An entry holds every scored position's logits,
 positions times vocabulary times four bytes, against the cache's size cap
-(`Limits::DEFAULT`, evicting the least recently used past it, and entries unused
-for three days): whether a full gate's entries fit was not measured. Without a
-cache (`infr tune check`, which does not use one) every configuration and prompt
-costs one more CPU run, whose distances `infr tune check` logs at debug level
-only, with the other per-prompt values, and does not put in its `--json`.
+(`Limits::DEFAULT`, evicting other generations' least recently used entries past
+it, and entries unused for three days): whether a full gate's entries fit was
+not measured. Without a cache (`infr tune check`, which does not use one) every
+configuration and prompt costs one more CPU run, whose distances
+`infr tune check` logs at debug level only, with the other per-prompt values,
+and does not put in its `--json`.
 
 The GPU's distance from the f32 reference and its distance from the emulated
 reference normally differ by a factor of one to three, in either direction (one
@@ -2474,13 +2480,13 @@ cases that call `forced::gate` and the `gpu_deep_tolerance_*` cases that call
 `INFR_TOL_REFCACHE` picks what it does, read by the test support only (the
 library takes an opened cache and reads no environment):
 
-| Value     | What a lookup does                                                                                                                                                                                                                                                                                                                                                                       |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `on`      | The default. Serve a stored entry, compute and store a missing one. The shortest prompt among a case's served greedy runs is recomputed and compared bit for bit (the canary); a case with none served recomputes the first other run served. Emulated entries carry a separate canary of their own: the first served emulated run of a case is recomputed and compared bit for bit too. |
-| `verify`  | Always compute; fail on a stored entry that differs bit for bit, naming it; store a missing one.                                                                                                                                                                                                                                                                                         |
-| `refresh` | Always compute and store; never read.                                                                                                                                                                                                                                                                                                                                                    |
-| `off`     | No cache: the reference is computed, as before the cache existed.                                                                                                                                                                                                                                                                                                                        |
-| `clear`   | Remove everything the cache owns, then run as `off`.                                                                                                                                                                                                                                                                                                                                     |
+| Value     | What a lookup does                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on`      | The default. Serve a stored entry, compute and store a missing one. The shortest prompt among a case's served greedy runs is recomputed and compared bit for bit (the canary); a case with none served recomputes the first other run served. Emulated entries carry separate canaries of their own: the first served emulated run of a case is recomputed and compared bit for bit too, and so is the first served floor entry of the case (all its orders are recomputed). |
+| `verify`  | Always compute; fail on a stored entry (a run or a floor) that differs bit for bit, naming it; store a missing one.                                                                                                                                                                                                                                                                                                                                                          |
+| `refresh` | Always compute and store (runs and floors alike); never read.                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `off`     | No cache: the reference is computed, as before the cache existed.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `clear`   | Remove everything the cache owns (floor entries are entry files like the rest), then run as `off`.                                                                                                                                                                                                                                                                                                                                                                           |
 
 It is off whenever `CI` is set. It lives under the user cache directory,
 `$XDG_CACHE_HOME/infr/tolerance-reference`
@@ -2556,6 +2562,77 @@ variables unset the load is the shipped defaults, as before (the key's text now
 names the `rope.*` paths at their defaults, so the entries stored before this
 change miss once).
 
+**What a floor entry is.** The shadow gate scores a GPU run against the emulated
+reference's `Forward` order alone. The other orders are read for one thing: the
+per-row `kl_max` floor, the largest KL between any two orders at each row
+(`OrderFloor`). That is a function of each pair's KL by phase and position, so
+the cache keeps those numbers, exactly (the f64 bits), in one entry per table
+and prompt in place of those orders' full-vocabulary runs, and
+`OrderFloor::from_pair_kls` takes the maximum over them when the verdict reads
+them. The entry's key is the `Forward` run's key (every line a run's key has,
+with the table's fingerprint taken at `Forward`, which every order's table is
+but for its order), then `view order-floor` and the order list. Its payload
+begins with its own tag, `INFRFLR1`, which the floor decoder requires and the
+run decoder refuses, so a floor can never be read as a run nor a run as a floor,
+whatever the key says; the envelope's magic and version are the runs'
+(`INFRTRE2`) and unchanged. What it holds is each pair's KL as
+`try_score_phases` scores it, which is hashed code (`gate.rs`, `metrics.rs`,
+`table.rs`'s `FIRST_ROWS`); the reduction to a floor is in `order_floor.rs`,
+which stays out of the fingerprint, because it runs when the entry is read. A
+floor hit runs none of the other orders: only the `Forward` run, and what scores
+it. On a miss the orders are computed, their pairs scored, the floor stored, and
+the runs dropped. The modes treat a floor as they treat a run: `on` serves it
+and recomputes the first one a case serves (all its orders, bit for bit);
+`verify` recomputes every floor and fails on a stored one that differs;
+`refresh` computes and stores it and never reads; `clear` removes it with every
+other entry file. A run that takes no floor (a quantized KV cache, Int8 on one
+included) stores its `Forward` run alone.
+
+The test `the_floor_of_real_cached_runs_is_the_floor_the_cache_keeps` (in
+`tolerance/oracle/tests.rs`) is `#[ignore]`d, because it reads the machine's own
+cache (a few minutes on a populated cache) and means nothing without one. It
+reads it read-only and without opening it, scores real emulated runs pairwise as
+the gate did before the floor entry, and holds that floor bit for bit to the one
+the stored KLs give. It does not itself show that a verdict is unchanged, which
+follows from the floors being equal; the end-to-end proof, through the gate's
+wiring and a cache, is
+`the_emulated_reference_runs_every_order_and_its_floor_reaches_the_verdict` and
+`a_stored_floor_is_served_and_refresh_recomputes_it` in
+`tests/support/oracle.rs`, and the floor's own canary is
+`a_tampered_floor_entry_fails_its_own_canary_and_a_warm_floor_logs_it`. Run it
+with:
+
+```text
+INFR_TOL_FLOOR_REQUIRE_CACHE=1 gatr job --what "reference cache floor identity" -- \
+  cargo nextest run -p infr-llama --lib --run-ignored only --no-capture \
+  -E 'test(the_floor_of_real_cached_runs_is_the_floor_the_cache_keeps)'
+```
+
+With no set of stored emulated runs to compare it logs a skip and passes;
+`INFR_TOL_FLOOR_REQUIRE_CACHE=1` turns that into a failure, whatever floor
+entries the cache holds. The sets come from a generation stored before the floor
+entry, or from runs stored by other means. An entry gone between listing and
+reading skips its set (the output counts them); a damaged one fails.
+
+**What the floor entry saved, and what was declined.** At the time of the change
+the populated generation held 376 entries, 15.96 GB: 310 emulated runs (14.00
+GB), 27 f32 `All` runs (1.26 GB) and 39 f32 `Off` runs (0.70 GB), the rest tiny
+synthetic ones. The emulated entries sat in sets of the orders of
+`SumOrder::ALL`; the non-Forward orders were about 11.3 GB of the whole (an
+estimate: an entry's order is not readable from its key), and they are what the
+floor entry replaces. The f32 runs and the `Forward` emulated runs stay whole,
+because `score_row` reads every coordinate of a reference row (the softmax and
+KL over the full vocabulary, `logit_dev`'s range and per-token deviation), so no
+row of them can shrink and stay exact. Declined: lossless compression (`gzip -1`
+took 9% off a 30 MB slice of an entry, and a new dependency would be needed for
+better); storing the final hidden states and recomputing the LM head on a hit
+(it needs the chunk-GEMM and the decode-GEMV paths replayed bit for bit, and
+costs seconds of CPU per hit); deltas between entries (two same-prompt entries
+from different tables differed in almost every word, and a delta couples
+entries' lifetimes). Open, in `docs/backlog.md`: the `head=Off` greedy-along
+entries, which `TokenScore::add` reads for a row's finiteness, top token and
+top-two margin alone.
+
 **When it cannot open.** A cache directory that is read-only or full, or a
 cleanup lock that cannot be made, does not fail the gate: one line,
 `refcache: OFF, the cache at ... could not be opened, so every reference is computed: <error>`,
@@ -2583,10 +2660,27 @@ last-used stamp, each entry one file in `infr_core::kernel_cache`'s envelope
 (magic, version, verbatim key, checksum, atomic durable write); a checksum
 failure deletes the entry. When a process first opens the cache, and only if it
 wins the cleanup lock, it removes another generation unused for three days, an
-entry of the current one unused that long, the least recently used entries past
-16 GB in all, and files of an older layout. It never deletes a file modified in
-the last hour, a symlink, anything outside its directory, or a file it cannot
-prove its own by name and header, and removes a directory only once it is empty.
+entry of the current one unused that long, the least recently used entries of
+_other_ generations past `Limits::DEFAULT.size_cap` in all, and files of an
+older layout. **The size cap never evicts the current generation**: a run reads
+its references in the same order every time, so evicting its own least recently
+used entries mid-run would throw out exactly what the next lookups, and the next
+run, ask for. The current generation is bounded by the age rule alone, and when
+it alone is over the cap, the first open of a process that wins the lock logs
+one line
+(`` refcache: the current generation alone holds N bytes, over the M byte cap, and the cap never evicts it: the gate's working set exceeds the cap, raise `Limits::size_cap` ``),
+so raising the cap (`Limits::size_cap`, default `Limits::DEFAULT.size_cap`) is a
+visible decision and not a silent eviction. Known limit: the rule protects the
+generation of the build that opens the cache. A second build on the same root
+(another worktree with other sources, or another machine sharing the directory)
+has a generation of its own, which the first build's cleanup counts as "another"
+and may evict for size while the second is mid-run. The root is per user
+(`default_root`), so every checkout on the machine shares it, the `git archive`
+A/B trees included; what protects a concurrent run is the one-hour grace period
+below, and a run that outlasts it on an evicted entry recomputes it. Cleanup
+never deletes a file modified in the last hour, a symlink, anything outside its
+directory, or a file it cannot prove its own by name and header, and removes a
+directory only once it is empty.
 
 **Never read from the cache:** every test whose subject is the CPU reference or
 CPU production — `forced_run_reproduces_the_cpu_reference_on_every_path`, the

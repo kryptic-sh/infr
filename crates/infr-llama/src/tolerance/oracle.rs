@@ -11,13 +11,14 @@
 //! A stale entry serving as the oracle: the reference's code or inputs change, the key does not,
 //! and a test passes or fails against an old answer. Everything here is built against that:
 //!
-//! - **The key is everything the run depends on.** The code fingerprint `build.rs` hashes over
-//!   the sources, manifests and lockfile of every crate the reference runs (less the sources of
-//!   `fingerprint::EXCLUDED`, which only judge a finished run: the fingerprint covers what
-//!   computes the reference, and a source in doubt stays in), and the compiler, target, profile,
-//!   `CARGO_CFG_*` values, `infr-llama`'s own `CARGO_FEATURE_*` flags and compiler flags, names the
-//!   generation directory; its marker holds the fingerprint whole and an open with any other is
-//!   refused. Within it, each entry's key is stored verbatim and compared on read
+//! - **The key is everything the run depends on.** The code fingerprint `build.rs` hashes over the
+//!   sources, manifests and lockfile of every crate the reference runs (less the sources of
+//!   `fingerprint::EXCLUDED`, which only judge a finished run and whose output no entry stores: the
+//!   floor entry stores per-row KLs, so the code that scores rows stays in; the fingerprint covers
+//!   what computes the reference, and a source in doubt stays in), and the compiler, target,
+//!   profile, `CARGO_CFG_*` values, `infr-llama`'s own `CARGO_FEATURE_*` flags and compiler flags,
+//!   names the generation directory; its marker holds the fingerprint whole and an open with any
+//!   other is refused. Within it, each entry's key is stored verbatim and compared on read
 //!   ([`infr_core::kernel_cache::unseal`]): a content hash of every model shard's bytes; the
 //!   prompt's length and a SHA-256 of its ids, the step count, the prefill head, how each next
 //!   token is picked (the forced tokens as a length and digest too) and a digest of any forced
@@ -49,7 +50,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use infr_core::kernel_cache::{
     seal, sealed_header, unseal, write_sealed, Rejected, FORMAT_VERSION, HEADER_LEN,
 };
-use infr_cpu::emulation::Emulation;
+use infr_cpu::emulation::{Emulation, SumOrder};
 use infr_gguf::Gguf;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
@@ -83,7 +84,8 @@ pub enum Mode {
 pub struct Limits {
     /// A generation unused this long, and an entry of the current one, is removed.
     pub max_age: Duration,
-    /// Past this many bytes of entries, the least recently used go.
+    /// Past this many bytes of entries, the least recently used entries of other generations go;
+    /// the current generation is never evicted for size.
     pub size_cap: u64,
     /// Nothing modified more recently than this is deleted: a concurrent run may be using it.
     pub grace: Duration,
@@ -175,6 +177,14 @@ impl RefCache {
                             root.display()
                         ));
                     }
+                    if let Some(bytes) = current_over_cap(root, fingerprint, limits) {
+                        log(&format!(
+                            "refcache: the current generation alone holds {bytes} bytes, over the \
+                             {} byte cap, and the cap never evicts it: the gate's working set \
+                             exceeds the cap, raise `Limits::size_cap`",
+                            limits.size_cap
+                        ));
+                    }
                 }
                 Ok(None) => {} // another process is cleaning it
                 Err(e) => log(&format!(
@@ -239,6 +249,15 @@ impl RefCache {
     /// `NotFound` I/O errors, malformed entries, and key mismatches are logged and treated as
     /// misses so the caller safely recomputes the reference.
     fn read(&self, key: &[u8]) -> Result<Option<ForcedLogits>> {
+        self.read_with(key, decode)
+    }
+
+    /// [`read`](Self::read) for an entry whose payload `decode` reads: a run, or a floor.
+    fn read_with<T>(
+        &self,
+        key: &[u8],
+        decode: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
         let path = self.entry_path(key);
         let data = match std::fs::read(&path) {
             Ok(data) => data,
@@ -253,8 +272,9 @@ impl RefCache {
         };
         match unseal(&data, ENTRY_MAGIC, key) {
             Ok(payload) => {
-                // The entry's modification time is its last use, which the size cap evicts by.
-                // Setting it is a hint for that order only, so a refusal changes nothing else.
+                // The entry's modification time is its last use, which the size cap evicts other
+                // generations by. Setting it is a hint for that order only, so a refusal changes
+                // nothing else.
                 if let Ok(f) = File::options().write(true).open(&path) {
                     let _ = f.set_modified(SystemTime::now());
                 }
@@ -294,8 +314,13 @@ impl RefCache {
     }
 
     fn write(&self, key: &[u8], run: &ForcedLogits) -> Result<()> {
+        self.write_payload(key, &encode(run)?)
+    }
+
+    /// Store `payload` (a run's or a floor's encoding) under `key`.
+    fn write_payload(&self, key: &[u8], payload: &[u8]) -> Result<()> {
         let path = self.entry_path(key);
-        write_sealed(&path, &seal(ENTRY_MAGIC, key, &encode(run)?)?)
+        write_sealed(&path, &seal(ENTRY_MAGIC, key, payload)?)
             .with_context(|| format!("write the reference cache entry {}", path.display()))
     }
 }
@@ -436,6 +461,10 @@ fn encode_routing(out: &mut Vec<u8>, r: &Routing) {
 /// [`encode`]'s inverse. An error for bytes it did not write: a short field, a length past the
 /// end, or anything left over.
 fn decode(b: &[u8]) -> Result<ForcedLogits> {
+    ensure!(
+        !b.starts_with(&floor::FLOOR_TAG),
+        "a floor entry's payload is not a run"
+    );
     let mut r = Reader(b);
     let vocab = r.usize()?;
     let prefill_rows = r.usize()?;
@@ -685,6 +714,14 @@ impl<'a> Query<'a> {
     }
 }
 
+/// `emulation`'s table with its summation order set to `order`, at `shape`.
+pub(crate) fn emulated_in(emulation: &Emulation, shape: GraphShape, order: SumOrder) -> Emulated {
+    Emulated {
+        emulation: Arc::new(emulation.clone().with_sum_order(order)),
+        shape,
+    }
+}
+
 /// Nanoseconds this process has spent computing CPU reference runs (every [`Oracle`]'s misses and
 /// canaries), for a test watchdog that must not count them against a GPU run's deadline.
 static REFERENCE_COMPUTE_NANOS: AtomicU64 = AtomicU64::new(0);
@@ -704,6 +741,8 @@ pub struct Oracle<'a> {
     canaried: Cell<bool>,
     /// The same for an emulated reference, whose key and code path are another's.
     canaried_emulated: Cell<bool>,
+    /// The same for a floor of the emulated orders, whose key and code path are another's.
+    canaried_floor: Cell<bool>,
     /// The time spent hashing the weights, which [`Oracle::new`] does once.
     hashed: Duration,
     computed: Cell<Duration>,
@@ -745,6 +784,7 @@ impl<'a> Oracle<'a> {
             cache,
             canaried: Cell::new(false),
             canaried_emulated: Cell::new(false),
+            canaried_floor: Cell::new(false),
             hashed: t0.elapsed(),
             computed: Cell::new(Duration::ZERO),
             read: Cell::new(Duration::ZERO),
@@ -769,6 +809,113 @@ impl<'a> Oracle<'a> {
             self.canary_with(q, Some(emulated), &run)?;
         }
         Ok(run)
+    }
+
+    /// The KL between every pair of the emulated reference's summation `orders` ([`PairKls`]):
+    /// what the shadow gate takes its per-row order floor from, and all of the non-Forward
+    /// orders it reads, so the cache keeps these numbers and not those runs.
+    ///
+    /// `forward` is the run of `q` under `emulation` in `orders[0]`, which must be
+    /// [`SumOrder::Forward`] (the caller has it from [`run_emulated`](Self::run_emulated), cached
+    /// as a run). On a cache hit the other orders are not run at all. On a miss they are computed
+    /// and never stored as runs, and the pairs are stored under a key of the same query lines, the
+    /// order list and `view order-floor`, the emulation's fingerprint taken at Forward (every
+    /// order's table is that one with its order set). Under [`Mode::On`] the first floor served is
+    /// recomputed and compared bit for bit; [`Mode::Verify`] recomputes every lookup and fails on a
+    /// stored floor that differs; [`Mode::Refresh`] computes and stores, never reads.
+    pub fn order_pair_kls(
+        &self,
+        q: &Query,
+        emulation: &Emulation,
+        shape: GraphShape,
+        orders: &[SumOrder],
+        forward: &ForcedLogits,
+    ) -> Result<Vec<PairKls>> {
+        ensure!(
+            orders.len() >= 2 && orders[0] == SumOrder::Forward,
+            "a floor takes two orders or more, Forward first"
+        );
+        let Some((cache, weights)) = &self.cache else {
+            return self.compute_floor(q, emulation, shape, orders, forward);
+        };
+        let at_forward = emulated_in(emulation, shape, SumOrder::Forward);
+        let mut key = self.key(weights, q, Some(&at_forward));
+        key.extend_from_slice(format!("view order-floor\norders {orders:?}\n").as_bytes());
+        let name = cache.entry_path(&key);
+        let name = name
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into());
+        let log = |what: &str, secs: f64| {
+            (cache.log)(&format!(
+                "refcache {what} {name} ({}, order floor of {} orders) {secs:.2}s",
+                q.summary(Some(&at_forward)),
+                orders.len()
+            ))
+        };
+        let read = |key: &[u8]| cache.read_with(key, |b| floor::decode(b, orders));
+        if cache.mode == Mode::On {
+            let t0 = Instant::now();
+            if let Some(served) = read(&key)? {
+                let dt = t0.elapsed();
+                self.read.set(self.read.get() + dt);
+                log("hit", dt.as_secs_f64());
+                if !self.canaried_floor.get() {
+                    self.canaried_floor.set(true);
+                    let t1 = Instant::now();
+                    let fresh = self.compute_floor(q, emulation, shape, orders, forward)?;
+                    ensure!(
+                        floor::same_bits(orders, &served, &fresh)?,
+                        "reference cache canary: the entry {} ({}, order floor) is not what the \
+                         CPU reference computes now: a gap in the cache key or the code \
+                         fingerprint. Clear the cache (INFR_TOL_REFCACHE=clear) and report it",
+                        cache.entry_path(&key).display(),
+                        q.summary(Some(&at_forward))
+                    );
+                    log("canary", t1.elapsed().as_secs_f64());
+                }
+                return Ok(served);
+            }
+        }
+        let t0 = Instant::now();
+        let fresh = self.compute_floor(q, emulation, shape, orders, forward)?;
+        let dt = t0.elapsed().as_secs_f64();
+        if cache.mode == Mode::Verify {
+            if let Some(stored) = read(&key)? {
+                ensure!(
+                    floor::same_bits(orders, &stored, &fresh)?,
+                    "reference cache verify: the entry {} ({}, order floor) is not what the CPU \
+                     reference computes now: a gap in the cache key or the code fingerprint. \
+                     Clear the cache (INFR_TOL_REFCACHE=clear) and report it",
+                    cache.entry_path(&key).display(),
+                    q.summary(Some(&at_forward))
+                );
+                log("verified", dt);
+                return Ok(fresh);
+            }
+        }
+        match floor::encode(orders, &fresh).and_then(|p| cache.write_payload(&key, &p)) {
+            Ok(()) => log("stored", dt),
+            Err(e) => log(&format!("miss, not stored ({e:#}):"), dt),
+        }
+        Ok(fresh)
+    }
+
+    /// [`order_pair_kls`](Self::order_pair_kls) computed: every order after Forward run (never
+    /// through the cache), and every pair scored.
+    fn compute_floor(
+        &self,
+        q: &Query,
+        emulation: &Emulation,
+        shape: GraphShape,
+        orders: &[SumOrder],
+        forward: &ForcedLogits,
+    ) -> Result<Vec<PairKls>> {
+        let mut others = Vec::with_capacity(orders.len() - 1);
+        for &order in &orders[1..] {
+            others.push(self.compute(q, Some(&emulated_in(emulation, shape, order)))?);
+        }
+        let runs: Vec<&ForcedLogits> = std::iter::once(forward).chain(&others).collect();
+        floor::pair_kls(&runs, orders)
     }
 
     /// [`run`](Self::run) without the canary, and whether the run was served from the cache:
@@ -1264,7 +1411,9 @@ fn older_than(f: &Owned, now: SystemTime, age: Duration) -> bool {
 /// 2. Entries of the current generation (and temp files a dead writer left) unused that long are
 ///    removed.
 /// 3. While the entries of every generation take more than `limits.size_cap` bytes, the least
-///    recently used is removed.
+///    recently used entry of another generation is removed. The current generation is never
+///    evicted for size, so a run never loses what it has stored or read: rule 2 bounds it, and
+///    the open logs a line when it alone is over the cap.
 /// 4. Files of an older magic or envelope version are removed.
 ///
 /// Returns how many files were removed.
@@ -1295,13 +1444,16 @@ pub(crate) fn cleanup(root: &Path, fingerprint: &str, limits: Limits, now: Syste
         }
     }
     let gens = generations(root);
+    let mut total: u64 = gens.iter().map(entry_bytes).sum();
+    // Only another generation's entries are evicted for size: the current generation is what a
+    // run in progress reads and writes, and rule 2 is what bounds it.
     let mut pool: Vec<&Owned> = gens
         .iter()
+        .filter(|g| g.name != current)
         .flat_map(|g| &g.files)
         .filter(|f| matches!(f.kind, Kind::Entry | Kind::Temp(_)))
         .collect();
     pool.sort_by_key(|f| f.modified);
-    let mut total: u64 = pool.iter().map(|f| f.bytes).sum();
     for f in pool {
         if total <= limits.size_cap || fresh(f) {
             break;
@@ -1316,6 +1468,31 @@ pub(crate) fn cleanup(root: &Path, fingerprint: &str, limits: Limits, now: Syste
     }
     removed
 }
+
+/// The bytes the current generation's entries take, when they alone are over `limits.size_cap`:
+/// what the size cap leaves in place (it evicts only other generations), so the cap is smaller
+/// than the working set of the runs that fill this generation.
+fn current_over_cap(root: &Path, fingerprint: &str, limits: Limits) -> Option<u64> {
+    let current = generation_name(fingerprint);
+    let bytes: u64 = generations(root)
+        .iter()
+        .filter(|g| g.name == current)
+        .map(entry_bytes)
+        .sum();
+    (bytes > limits.size_cap).then_some(bytes)
+}
+
+/// The bytes a generation's entries (and the temp files of writers in progress) take.
+fn entry_bytes(g: &Generation) -> u64 {
+    g.files
+        .iter()
+        .filter(|f| matches!(f.kind, Kind::Entry | Kind::Temp(_)))
+        .map(|f| f.bytes)
+        .sum()
+}
+
+mod floor;
+pub use floor::PairKls;
 
 #[cfg(test)]
 mod fingerprint;

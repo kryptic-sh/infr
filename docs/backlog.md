@@ -78,12 +78,10 @@ measurements are in that entry). AMD Windows is not yet measured.
   `B-LFM3-F16-COOPMAT-PREFILL-FIRST`; it fixed the Qwen3-1.7B gpu-float prompt 2
   first `kl_mean` miss and the three `lfm3-q4` first `kl_mean` known defects.
   Next: the small-m `kq_fma` slice.
-- windows-9060xt (offline since 2026-12-13): the infr-hub flake fix and the WDDM
-  budget probe (`5195808c`) landed. Parked: the reference-cache slim entries
-  (`B-REFCACHE-FINGERPRINT-CHURN`, branch
-  `windows-9060xt/refcache-floor-entries`). Not started: the `float_coopmat` A/B
-  under AMD Windows on the RX 9060 XT. It was stopped by the wrap-up before any
-  arm pair finished, so it has no result. Its plan:
+- windows-9060xt: the infr-hub flake fix and the WDDM budget probe (`5195808c`)
+  landed. Not started: the `float_coopmat` A/B under AMD Windows on the RX 9060
+  XT. It was stopped by the wrap-up before any arm pair finished, so it has no
+  result. Its plan:
   - LFM3-1.7B-F16 and ERNIE-4.5-0.3B-PT-F16 at pp512, pp2048, pp512@d16384 and
     pp512@d32768, arms alternated ON OFF OFF ON under `gatr perf`, both arms'
     raw t/s and the driver beside every ratio;
@@ -138,7 +136,7 @@ entry or doc it concerns and the line here is deleted.
   at compile for a schema that accepts nothing, `finish_reason: "length"` when
   the token budget runs out. Revisit: confirm (delete the line) or overrule.
 
-### B-REFCACHE-FINGERPRINT-CHURN — the tolerance gate's reference cache is cold after a gate-table edit (partly fixed), and the S9 floor's working set overflows its cap (2026-12-13)
+### B-REFCACHE-FINGERPRINT-CHURN — the tolerance gate's reference cache is cold after a gate-table edit (partly fixed), and the cap's value for the two-GPU gate is open (2026-12-13)
 
 On windows-9060xt-infr (RX 9060 XT, AMD Windows), the full `gpu_seam_tolerance`
 gate on `Vulkan0` with `INFR_TOL_REFCACHE=on` took `Summary [2171.521s]` on the
@@ -154,31 +152,37 @@ more to compute:
   and took `Summary [1805.586s]`, against 1816.81 s inside the cold full run.
   `fingerprint::EXCLUDED` now leaves `tolerance/known_defects/` and
   `tolerance/order_floor.rs` out of the hash. Still in, under "when in doubt,
-  stay in": `table.rs`, `metrics.rs` and `shadow.rs`. In `table.rs`,
-  `FIRST_ROWS` splits scored rows into phases (the gate, `offsets.rs`) and
-  `MIN_TOP1_SCORED` is a verdict check; neither builds a query, but both are
-  imported by the files that do (`gate.rs`, `offsets.rs`), and the bound rows
-  share the file. `shadow.rs` picks which summation orders the gate computes
-  (`ShadowClass::report_takes_order_floor`); that cannot make an entry stale,
-  because each order is keyed through `Emulation::fingerprint`'s `sum_order`
-  line, so it is a candidate to leave once someone has read it end to end.
-  Editing a bound in `TABLE` or `DEEP_TABLE` therefore still opens a cold
-  generation; splitting the two constants out of the rows would let the rows
-  leave. Measured on `Vulkan0` at `f71a9130` (2026-12-13): a full-gate run after
-  a comment line was added to `known_defects/defects.rs` opened no new
-  generation (the cache root listed the same `g-*` directories before and after,
-  and every snapshot named `g-ef4c84706f415e92ab4594bcfcf2f4e1`, the one the
-  cold runs filled).
-- **The floor multiplies the stores.** The pre-floor `Vulkan0` run stored 89
-  emulated references (`refcache stored … (emulated, …)`); the post-floor run
-  stored 504, plus 36 with forced routing. `Vulkan1` (Ryzen 5 7600 iGPU)
-  stored 387.
-- **The cap evicts the working set.** Afterwards the current generation held 371
-  files, 15 GB, against `Limits::DEFAULT.size_cap` of 16 GB, and single cleanup
-  passes in the two post-floor runs removed 198 and 191 files.
-- **Measured: the working set is over twice the cap, and LRU at that size gives
-  a warm run nothing.** At `f71a9130`, full gate, `INFR_TOL_REFCACHE=on`, cold
-  `Vulkan0` then cold `Vulkan1` then warm `Vulkan0` (logs
+  stay in": `table.rs`, `metrics.rs` and `shadow.rs`. `metrics.rs` and
+  `table.rs` stay in for good: the floor entry stores `score_row` KLs split by
+  `FIRST_ROWS`, so an edit to either changes what an entry holds, and they are
+  not candidates to leave out. In `table.rs`, `FIRST_ROWS` splits scored rows
+  into phases (the gate, `offsets.rs`) and `MIN_TOP1_SCORED` is a verdict check;
+  neither builds a query, but both are imported by the files that do (`gate.rs`,
+  `offsets.rs`), and the bound rows share the file. `shadow.rs` picks which
+  summation orders the gate computes (`ShadowClass::report_takes_order_floor`);
+  that cannot make an entry stale, because it only decides whether a floor entry
+  is looked up, and a floor's key carries its order list and the table at
+  `Forward` (the non-Forward orders have no run entries of their own), so it is
+  a candidate to leave once someone has read it end to end. Editing a bound in
+  `TABLE` or `DEEP_TABLE` therefore still opens a cold generation; splitting the
+  two constants out of the rows would let the rows leave. Measured on `Vulkan0`
+  at `f71a9130` (2026-12-13): a full-gate run after a comment line was added to
+  `known_defects/defects.rs` opened no new generation (the cache root listed the
+  same `g-*` directories before and after, and every snapshot named
+  `g-ef4c84706f415e92ab4594bcfcf2f4e1`, the one the cold runs filled).
+- **The floor multiplies the stores (as measured before the floor entry, which
+  now keeps one small entry in place of the other orders' runs).** The pre-floor
+  `Vulkan0` run stored 89 emulated references
+  (`refcache stored … (emulated, …)`); the post-floor run stored 504, plus 36
+  with forced routing. `Vulkan1` (Ryzen 5 7600 iGPU) stored 387.
+- **The cap evicted the working set (before the cap spared the current
+  generation).** Afterwards the current generation held 371 files, 15 GB,
+  against `Limits::DEFAULT.size_cap` of 16 GB, and single cleanup passes in the
+  two post-floor runs removed 198 and 191 files.
+- **Measured before the floor entry and the new cap rule: the working set was
+  over twice the cap, and LRU at that size gave a warm run nothing.** At
+  `f71a9130`, full gate, `INFR_TOL_REFCACHE=on`, cold `Vulkan0` then cold
+  `Vulkan1` then warm `Vulkan0` (logs
   `%LOCALAPPDATA%/infr-logs/refcache-{cold-v0,cold-v1,warm-v0}.log`; the entry
   sizes come from listing the generation's `e-*.ref` files every 30 s, so an
   entry stored and evicted between two listings is missed and the sizes are
@@ -200,40 +204,28 @@ more to compute:
   rule 3) removes the least recently modified entry first, and the gate reads
   its references in the same order every run, so with a working set larger than
   `size_cap` each entry is evicted shortly before it is next needed: the classic
-  LRU-under-cyclic-scan miss. The cache still pays for itself inside a run (198
-  hits), not across runs.
+  LRU-under-cyclic-scan miss. At that commit the cache paid for itself inside a
+  run (198 hits), not across runs.
 
-**Direction (owner, 2026-12-13):** store only what the checks read, kept exact;
-never evict the current generation mid-run; then size the cap from the measured
-slim working set for a two-GPU machine, with margin, recorded in
+**Direction (owner, 2026-12-13):** size the cap from the measured working set
+for a two-GPU machine, with margin, and record it in
+`docs/testing/gpu-tolerance.md`.
+
+**Open: the cap's value.** `Limits::DEFAULT.size_cap` (16 GB) is unchanged. It
+is to be sized from a measured working set: one cold `Vulkan0` and `Vulkan1`
+full-gate run each, then the generation's size after both, with margin, recorded
+in `docs/testing/gpu-tolerance.md` ("The reference cache"). The measurements
+above predate the floor entry (which keeps each pair's per-row KL in place of
+the other orders' runs) and the cap's new rule (it evicts other generations
+only), so the two-GPU gate's working set under the new storage is not known
+until that run. The cache logs a line at open when the current generation alone
+is over the cap.
+
+**Open option, only if that measurement needs it:** the `head=Off` greedy-along
+entries (about 0.7 GB of the 15.96 GB generation) could keep each row's
+finiteness, top token and top-two margin, which is all `TokenScore::add` reads,
+in place of the rows. What was measured and declined is in
 `docs/testing/gpu-tolerance.md`. Owner: windows-9060xt-infr.
-
-**Parked (2026-12-13):** branch `windows-9060xt/refcache-floor-entries`
-(`ae074d47`, on `d70e03cf`). It replaces the five non-Forward emulated sum-order
-runs with an order-floor entry (each pair's per-row KL as exact f64 bits,
-payload tag `INFRFLR1`, served by `Oracle::order_pair_kls`), and cleanup rule 3
-no longer evicts the current generation (a log line says when that generation
-alone is over the cap). Reviewed to no findings; its light gate was green
-(`cargo nextest run -p infr-llama -p infr-core`: 1191 passed). Left to do, in
-order:
-
-1. Rebase onto linux-9060xt's Int8 order-floor slice (it adds `Int8` to
-   `ShadowClass::takes_order_floor`; agreed to land first; this branch owns the
-   `emulated_scored` body, that slice its docs). Then
-   `an_int8_run_computes_no_extra_orders_and_a_float_run_computes_all_of_them`
-   stores 2 entries for Int8, not 1.
-2. Add an Int8 prompt with the floor active to the bit-identity check:
-   `llama32-1b` config `gpu` (linux-9060xt's pick; the model is cached on
-   windows-9060xt, but `gpu_tolerance.rs` has no `llama32` gate, so the test may
-   need another route to it).
-3. Run what was stopped by the wrap-up: the ignored
-   `planted_gemma3_bugs_fail_the_fine_row_on_the_cpu` and the
-   `tests/support/oracle.rs` tests
-   (`a_tampered_floor_entry_fails_its_own_canary_and_a_warm_floor_logs_it` among
-   them) after the rebase, then the full gate.
-4. Measure: a cold then warm full gate on both devices with snapshots, to get
-   the slim working set and the warm hit rate; set `Limits::DEFAULT.size_cap`
-   from it and record the figure in `docs/testing/gpu-tolerance.md`.
 
 ### B-BDA-CHUNK-CAP-PANIC — BDA chunk caps can panic at record time, and an unattributed crossover figure (2026-12-13)
 

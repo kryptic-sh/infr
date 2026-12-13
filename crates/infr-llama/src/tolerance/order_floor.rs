@@ -15,6 +15,7 @@
 use super::gate::Scored;
 use super::metrics::RunScore;
 use super::offsets::OffsetPhase;
+use super::oracle::PairKls;
 use infr_cpu::emulation::SumOrder;
 use std::collections::HashMap;
 
@@ -44,21 +45,42 @@ impl OrderFloor {
     pub fn from_pairs<'a>(pairs: impl IntoIterator<Item = (OrderPair, &'a Scored)>) -> OrderFloor {
         let mut floor = OrderFloor::default();
         for (pair, s) in pairs {
-            for (phase, run) in [
-                (OffsetPhase::First, &s.first),
-                (OffsetPhase::Prefill, &s.prefill),
-                (OffsetPhase::Decode, &s.decode),
-            ] {
-                let map = floor.phase_mut(phase);
-                for &(pos, kl) in &run.kl_rows {
-                    let at = map.entry(pos).or_insert(RowFloor { kl: 0.0, pair });
-                    if kl > at.kl {
-                        *at = RowFloor { kl, pair };
-                    }
+            floor.add_pair(
+                pair,
+                [&s.first.kl_rows, &s.prefill.kl_rows, &s.decode.kl_rows],
+            );
+        }
+        floor
+    }
+
+    /// [`from_pairs`](Self::from_pairs) over the per-row KLs the reference cache keeps of each
+    /// pair ([`PairKls`]): the same floor, bit for bit, as scoring the pairs' runs.
+    pub fn from_pair_kls(pairs: &[PairKls]) -> OrderFloor {
+        let mut floor = OrderFloor::default();
+        for p in pairs {
+            floor.add_pair(p.pair, [&p.phases[0], &p.phases[1], &p.phases[2]]);
+        }
+        floor
+    }
+
+    /// Fold one pair's rows (first, prefill and decode, in that order) into the floor.
+    fn add_pair(&mut self, pair: OrderPair, phases: [&[(usize, f64)]; 3]) {
+        for (phase, rows) in [
+            OffsetPhase::First,
+            OffsetPhase::Prefill,
+            OffsetPhase::Decode,
+        ]
+        .into_iter()
+        .zip(phases)
+        {
+            let map = self.phase_mut(phase);
+            for &(pos, kl) in rows {
+                let at = map.entry(pos).or_insert(RowFloor { kl: 0.0, pair });
+                if kl > at.kl {
+                    *at = RowFloor { kl, pair };
                 }
             }
         }
-        floor
     }
 
     fn phase_mut(&mut self, phase: OffsetPhase) -> &mut HashMap<usize, RowFloor> {

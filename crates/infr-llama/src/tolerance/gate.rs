@@ -11,7 +11,7 @@
 use super::greedy::{greedy, GreedyOutcome};
 use super::known_defects::RunEnv;
 use super::offsets::OffsetPhase;
-use super::oracle::{Emulated, Oracle, Query, RefCache};
+use super::oracle::{emulated_in, Oracle, Query, RefCache};
 use super::order_floor::OrderFloor;
 use super::shadow::{self, ShadowClass, ShadowRunOutcome, ShadowVerdict};
 use super::table::{lookup_in, DEEP_TABLE};
@@ -24,7 +24,6 @@ use anyhow::{anyhow, Context, Result};
 use infr_core::config::tune::split_key;
 use infr_core::precision::{MathClass, PrecisionReport};
 use infr_cpu::emulation::{Emulation, Refusal, SumOrder};
-use std::sync::Arc;
 
 /// One thing an evaluation reports while it runs.
 #[derive(Clone, Copy, Debug)]
@@ -953,13 +952,14 @@ impl<'a> Reference<'a> {
     /// `(near_first, near_prefill, near_decode)` and `route_share` is the MoE routing near-tie
     /// multiple of `1 / n_experts`.
     ///
-    /// `emulation` is run in every [`SumOrder`] (each cached under its own key; `emulation`'s own
-    /// order is replaced). The [`Forward`](SumOrder::Forward) run is the one the GPU run is
-    /// scored against. Every pair of orders is scored against each other, and the largest KL of
-    /// any pair at each row is the outcome's `floor`: how far one valid summation order and product
-    /// contraction sits from another there, which the shadow gate allows a GPU row
-    /// ([`OrderFloor`]). It costs an emulated reference run per order and prompt on a cold cache,
-    /// and holds every order's logits until the pairs are scored.
+    /// `emulation` is run in every [`SumOrder`] (its own order is replaced). The
+    /// [`Forward`](SumOrder::Forward) run is the one the GPU run is scored against, and the only
+    /// one the cache keeps whole. Every pair of orders is scored against each other, and the
+    /// largest KL of any pair at each row is the outcome's `floor`: how far one valid summation
+    /// order and product contraction sits from another there, which the shadow gate allows a GPU
+    /// row ([`OrderFloor`]). The cache keeps each pair's per-row KL ([`Oracle::order_pair_kls`]),
+    /// so a cold cache costs an emulated reference run per order and prompt, holding every order's
+    /// logits until the pairs are scored, and a warm one runs the other orders not at all.
     ///
     /// The floor applies to the float classes and to `Int8` on a float KV cache; an `Int8` phase on
     /// a quantized KV cache takes none, as the quantized-KV class does
@@ -985,36 +985,39 @@ impl<'a> Reference<'a> {
             Some(report) if !ShadowClass::report_takes_order_floor(report) => &SumOrder::ALL[..1],
             _ => &SumOrder::ALL,
         };
-        let mut runs = Vec::with_capacity(orders.len());
-        for &order in orders {
-            let emulated = Emulated {
-                emulation: Arc::new(emulation.clone().with_sum_order(order)),
-                shape: g.shape,
-            };
-            match self.oracle.run_emulated(&q, &emulated) {
-                Ok(run) => runs.push(run),
+        let forward = emulated_in(&emulation, g.shape, SumOrder::Forward);
+        let forward_run = match self.oracle.run_emulated(&q, &forward) {
+            Ok(run) => run,
+            Err(e) => return classify_emulated_error(e),
+        };
+        let floor = if orders.len() > 1 {
+            // The other orders are read for nothing but the per-row KL between pairs, which the
+            // cache keeps in place of their runs.
+            match self
+                .oracle
+                .order_pair_kls(&q, &emulation, g.shape, orders, &forward_run)
+            {
+                Ok(pairs) => OrderFloor::from_pair_kls(&pairs),
                 Err(e) => return classify_emulated_error(e),
             }
-        }
-        let mut pairs = Vec::with_capacity(runs.len() * (runs.len() - 1) / 2);
-        for (i, a) in runs.iter().enumerate() {
-            for (j, b) in runs.iter().enumerate().skip(i + 1) {
-                let scored = try_score_phases(a, b, near_first, near_prefill, near_decode)
-                    .map_err(|e| anyhow!("the emulated summation orders cannot be scored: {e}"))?;
-                pairs.push(((orders[i], orders[j]), scored));
-            }
-        }
-        let floor = OrderFloor::from_pairs(pairs.iter().map(|(pair, s)| (*pair, s)));
-        let run = &runs[0];
-        let scored = try_score_phases(run, g, near_first, near_prefill, near_decode)
+        } else {
+            OrderFloor::default()
+        };
+        let scored = try_score_phases(&forward_run, g, near_first, near_prefill, near_decode)
             .map_err(|e| anyhow!("the emulated run cannot be scored: {e}"))?;
-        let offset = try_score_phases(reference_run, run, near_first, near_prefill, near_decode)
-            .map_err(|e| anyhow!("the emulated reference offset cannot be scored: {e}"))?;
-        let routing = match (&run.routing, &g.routing) {
+        let offset = try_score_phases(
+            reference_run,
+            &forward_run,
+            near_first,
+            near_prefill,
+            near_decode,
+        )
+        .map_err(|e| anyhow!("the emulated reference offset cannot be scored: {e}"))?;
+        let routing = match (&forward_run.routing, &g.routing) {
             (Some(emu_r), Some(_)) => {
                 anyhow::ensure!(emu_r.n_expert > 0, "emulated routing reported 0 experts");
                 let near_route = route_share / emu_r.n_expert as f64;
-                score_routing(run, g, near_route)
+                score_routing(&forward_run, g, near_route)
                     .map_err(|e| anyhow!("the emulated routing cannot be scored: {e}"))?
             }
             (None, None) => None,

@@ -235,11 +235,59 @@ fn cleanup_removes_an_unused_entry_of_the_current_generation() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// Rule 3: past the size cap the least recently used entries go, across generations, until the
-/// rest fit; a hit makes an entry recently used.
+/// Rule 3: past the size cap the least recently used entries of OTHER generations go until the
+/// rest fit; a hit makes an entry recently used. The current generation is never evicted for size
+/// (the next test).
 #[test]
-fn cleanup_evicts_the_least_recently_used_past_the_cap() {
+fn cleanup_evicts_the_least_recently_used_of_other_generations_past_the_cap() {
     let root = tmp_root("rule3");
+    let now = SystemTime::now();
+    let other = open(&root, "other");
+    other.write(b"a", &run(1)).unwrap();
+    other.write(b"b", &run(2)).unwrap();
+    let c = open(&root, FP);
+    c.write(b"c", &run(3)).unwrap();
+    set_age(&other.entry_path(b"a"), now, HOUR * 3);
+    set_age(&other.entry_path(b"b"), now, HOUR * 5);
+    set_age(&c.entry_path(b"c"), now, HOUR * 4);
+    // Entries differ in size by a few bytes: the cap holds `a` and `c` exactly, never `b` too.
+    let size = |c: &RefCache, key: &[u8]| std::fs::metadata(c.entry_path(key)).unwrap().len();
+    let cap = size(&other, b"a") + size(&c, b"c");
+    let limits = Limits {
+        size_cap: cap,
+        ..Limits::DEFAULT
+    };
+    let later = SystemTime::now() + HOUR * 2;
+    assert_eq!(cleanup(&root, FP, limits, later), 1, "{:?}", tree(&root));
+    assert!(
+        !other.entry_path(b"b").exists(),
+        "the least recently used goes"
+    );
+    assert!(other.entry_path(b"a").exists() && c.entry_path(b"c").exists());
+
+    // A hit on `b` makes it the most recently used: `a` is the one to go now.
+    let other = open(&root, "other");
+    other.write(b"b", &run(2)).unwrap();
+    set_age(&other.entry_path(b"b"), now, HOUR * 5);
+    // Evicting `a` now leaves `b` and `c`, which fit the cap only while `b` is no larger than `a`.
+    assert!(
+        size(&other, b"b") <= size(&other, b"a"),
+        "the entries' sizes moved: b is {} bytes and a {}, so the cap above no longer fits b and c",
+        size(&other, b"b"),
+        size(&other, b"a")
+    );
+    assert!(other.read(b"b").unwrap().is_some());
+    assert_eq!(cleanup(&root, FP, limits, later), 1, "{:?}", tree(&root));
+    assert!(!other.entry_path(b"a").exists(), "the older entry goes");
+    assert!(other.entry_path(b"b").exists() && c.entry_path(b"c").exists());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Rule 3 never evicts the current generation: its entries, over the cap and past the grace
+/// period, stay, and another generation's go in their place.
+#[test]
+fn cleanup_never_evicts_the_current_generation_for_size() {
+    let root = tmp_root("rule3-current");
     let now = SystemTime::now();
     let other = open(&root, "other");
     other.write(b"a", &run(1)).unwrap();
@@ -247,21 +295,67 @@ fn cleanup_evicts_the_least_recently_used_past_the_cap() {
     c.write(b"b", &run(2)).unwrap();
     c.write(b"c", &run(3)).unwrap();
     set_age(&other.entry_path(b"a"), now, HOUR * 3);
-    set_age(&c.entry_path(b"b"), now, HOUR * 4);
-    set_age(&c.entry_path(b"c"), now, HOUR * 5);
-    // A hit on `c` makes it the most recently used.
-    assert!(c.read(b"c").unwrap().is_some());
-    let one = std::fs::metadata(c.entry_path(b"b")).unwrap().len();
+    set_age(&c.entry_path(b"b"), now, HOUR * 5);
+    set_age(&c.entry_path(b"c"), now, HOUR * 6);
     let limits = Limits {
-        size_cap: 2 * one,
+        size_cap: 0,
         ..Limits::DEFAULT
     };
-    // The hit's stamp is `SystemTime::now()`, past this test's `now`: evaluate a little later.
-    let later = SystemTime::now() + HOUR * 2;
-    assert_eq!(cleanup(&root, FP, limits, later), 1, "{:?}", tree(&root));
-    assert!(!c.entry_path(b"b").exists(), "the least recently used goes");
-    assert!(other.entry_path(b"a").exists() && c.entry_path(b"c").exists());
+    assert_eq!(cleanup(&root, FP, limits, now), 1, "{:?}", tree(&root));
+    assert!(!other.entry_path(b"a").exists(), "another generation goes");
+    assert!(
+        c.entry_path(b"b").exists() && c.entry_path(b"c").exists(),
+        "an entry of the current generation was evicted for size: {:?}",
+        tree(&root)
+    );
     std::fs::remove_dir_all(&root).ok();
+}
+
+/// A first open that finds the current generation alone over the cap says so, once, and keeps its
+/// entries; under the cap it says nothing.
+#[test]
+fn a_current_generation_over_the_cap_is_logged_at_open() {
+    let lines_of = |tag: &str, size_cap: u64| {
+        let root = tmp_root(tag);
+        // The generation is made without `open_with`, which would be the root's first open.
+        let generation = root.join(generation_name(FP));
+        open_generation(&generation, FP).unwrap();
+        let c = RefCache {
+            generation,
+            mode: Mode::On,
+            log: Box::new(|_| {}),
+        };
+        c.write(b"b", &run(2)).unwrap();
+        c.write(b"c", &run(3)).unwrap();
+        let now = SystemTime::now();
+        set_age(&c.entry_path(b"b"), now, HOUR * 5);
+        set_age(&c.entry_path(b"c"), now, HOUR * 6);
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = lines.clone();
+        let limits = Limits {
+            size_cap,
+            ..Limits::DEFAULT
+        };
+        let opened = RefCache::open_with(&root, FP, Mode::On, limits, move |l| {
+            sink.lock().unwrap().push(l.to_string())
+        })
+        .unwrap();
+        assert_eq!(opened.entries().len(), 2, "an entry was evicted");
+        let lines = lines.lock().unwrap().clone();
+        std::fs::remove_dir_all(&root).ok();
+        lines
+    };
+    let over = lines_of("over-cap", 100);
+    assert_eq!(
+        over.iter().filter(|l| l.contains("alone holds")).count(),
+        1,
+        "{over:?}"
+    );
+    let under = lines_of("under-cap", Limits::DEFAULT.size_cap);
+    assert!(
+        !under.iter().any(|l| l.contains("alone holds")),
+        "{under:?}"
+    );
 }
 
 /// Rule 4: a file of the cache's name and family in an older magic or envelope version goes.
@@ -1412,4 +1506,396 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
         impl_target("unsafe impl Send for Foo {}").as_deref(),
         Some("Foo")
     );
+}
+
+// ─── the order floor's entry ─────────────────────────────────────────────────────
+
+use crate::tolerance::gate::{try_score_phases, Scored};
+use crate::tolerance::metrics::{RowScore, RunScore};
+use crate::tolerance::offsets::OffsetPhase;
+use crate::tolerance::order_floor::OrderFloor;
+
+/// A row score with the given KL, every other field a placeholder: the floor reads only the KL.
+fn kl_row(kl: f64) -> RowScore {
+    RowScore {
+        kl,
+        topk_cos: 1.0,
+        logit_dev: 0.0,
+        margin: 1.0,
+        top1_agrees: true,
+        ref_top1_rank: 0,
+    }
+}
+
+/// A run score holding `rows` as `(position, KL)`.
+fn run_of_kls(rows: &[(usize, f64)]) -> RunScore {
+    let mut s = RunScore::new(0.0);
+    for &(pos, kl) in rows {
+        s.add(pos, &kl_row(kl));
+    }
+    s
+}
+
+/// Every pair of `SumOrder::ALL` with KLs that include what a floor must not lose: ties, an
+/// infinity, a NaN, a subnormal and a negative zero, over positions that repeat across pairs.
+fn weird_pairs() -> Vec<(PairKls, Scored)> {
+    let values = [
+        0.0,
+        -0.0,
+        1e-300,
+        5e-324,
+        0.125,
+        0.125,
+        f64::INFINITY,
+        f64::NAN,
+        3.5e-9,
+        2.0,
+    ];
+    let mut out = Vec::new();
+    let mut k = 0;
+    for (i, &a) in SumOrder::ALL.iter().enumerate() {
+        for &b in &SumOrder::ALL[i + 1..] {
+            let mut phase = |positions: &[usize]| -> Vec<(usize, f64)> {
+                positions
+                    .iter()
+                    .map(|&p| {
+                        k += 1;
+                        (p, values[(k * 7 + p) % values.len()])
+                    })
+                    .collect()
+            };
+            let phases = [phase(&[0, 1]), phase(&[2, 3, 4]), phase(&[5, 6])];
+            let scored = Scored {
+                first: run_of_kls(&phases[0]),
+                prefill: run_of_kls(&phases[1]),
+                decode: run_of_kls(&phases[2]),
+            };
+            out.push((
+                PairKls {
+                    pair: (a, b),
+                    phases,
+                },
+                scored,
+            ));
+        }
+    }
+    out
+}
+
+fn floor_bits(f: &OrderFloor) -> Vec<(usize, usize, u64, (SumOrder, SumOrder))> {
+    let mut out = Vec::new();
+    for (i, phase) in [
+        OffsetPhase::First,
+        OffsetPhase::Prefill,
+        OffsetPhase::Decode,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (&pos, row) in f.phase(phase) {
+            out.push((i, pos, row.kl.to_bits(), row.pair));
+        }
+    }
+    out.sort_by_key(|&(i, pos, ..)| (i, pos));
+    out
+}
+
+/// A floor entry's payload gives back every KL bit and the same floor, and the reduction over the
+/// stored pairs is the one over the scored pairs; refusals name what is wrong with the bytes.
+#[test]
+fn a_floor_round_trips_through_its_encoding_and_reduces_as_the_scored_pairs_do() {
+    let (pairs, scored): (Vec<PairKls>, Vec<Scored>) = weird_pairs().into_iter().unzip();
+    let orders = SumOrder::ALL;
+    let bytes = floor::encode(&orders, &pairs).unwrap();
+    let back = floor::decode(&bytes, &orders).unwrap();
+    assert!(floor::same_bits(&orders, &pairs, &back).unwrap());
+    for (a, b) in pairs.iter().zip(&back) {
+        assert_eq!(a.pair, b.pair);
+        for (x, y) in a.phases.iter().zip(&b.phases) {
+            let bits = |r: &[(usize, f64)]| -> Vec<(usize, u64)> {
+                r.iter().map(|&(p, k)| (p, k.to_bits())).collect()
+            };
+            assert_eq!(bits(x), bits(y));
+        }
+    }
+    let direct = OrderFloor::from_pairs(pairs.iter().zip(&scored).map(|(p, s)| (p.pair, s)));
+    let stored = OrderFloor::from_pair_kls(&back);
+    assert_eq!(floor_bits(&stored), floor_bits(&direct));
+    assert!(
+        floor_bits(&direct)
+            .iter()
+            .any(|r| r.2 == f64::INFINITY.to_bits()),
+        "the fixture has no infinite floor, so it does not test the maximum"
+    );
+
+    // A KL one ulp away is in the bytes.
+    let mut moved = back.clone();
+    let slot = &mut moved[3].phases[1][1].1;
+    *slot = f64::from_bits(slot.to_bits() ^ 1);
+    assert!(!floor::same_bits(&orders, &pairs, &moved).unwrap());
+
+    assert!(floor::decode(&bytes[..bytes.len() - 1], &orders).is_err());
+    let mut long = bytes.clone();
+    long.push(0);
+    assert!(floor::decode(&long, &orders).is_err());
+    assert!(
+        floor::decode(&bytes, &orders[..3]).is_err(),
+        "another order list"
+    );
+    let mut swapped = orders;
+    swapped.swap(1, 2);
+    assert!(floor::decode(&bytes, &swapped).is_err());
+}
+
+/// A floor's payload is never a run, and a run's never a floor, whatever the key says.
+#[test]
+fn a_floor_and_a_run_never_decode_as_each_other() {
+    let (pairs, _): (Vec<PairKls>, Vec<Scored>) = weird_pairs().into_iter().unzip();
+    let floor_bytes = floor::encode(&SumOrder::ALL, &pairs).unwrap();
+    let e = decode(&floor_bytes).expect_err("a floor decoded as a run");
+    assert!(format!("{e:#}").contains("floor"), "{e:#}");
+    let run_bytes = encode(&run(1)).unwrap();
+    assert!(floor::decode(&run_bytes, &SumOrder::ALL).is_err());
+    // Through the envelope, under one key: the cache's own reader refuses each as the other.
+    let root = tmp_root("floor-kind");
+    let c = open(&root, FP);
+    c.write_payload(b"k", &floor_bytes).unwrap();
+    assert!(c.read(b"k").is_err(), "a floor entry was read as a run");
+    c.write(b"k", &run(1)).unwrap();
+    assert!(c
+        .read_with(b"k", |b| floor::decode(b, &SumOrder::ALL))
+        .is_err());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// One decoded real run and the key text it was stored under, minus the lines that tell the
+/// orders of one table apart.
+struct RealEntry {
+    path: PathBuf,
+    bytes: u64,
+    key: String,
+}
+
+/// The real cache's generations under `root`, read without opening it (no cleanup, nothing
+/// written): every entry file's key. Entries of another envelope version are left out.
+fn real_entries(root: &Path) -> Vec<RealEntry> {
+    let mut out = Vec::new();
+    let Ok(gens) = std::fs::read_dir(root) else {
+        return out;
+    };
+    for gen in gens.flatten() {
+        let Ok(files) = std::fs::read_dir(gen.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let path = f.path();
+            if !matches!(name_kind(&path), Some(Kind::Entry)) {
+                continue;
+            }
+            let mut head = vec![0u8; HEADER_LEN];
+            let Ok(mut file) = File::open(&path) else {
+                continue;
+            };
+            let Ok(bytes) = file.metadata().map(|m| m.len()) else {
+                continue;
+            };
+            if file.read_exact(&mut head).is_err() || head[..8] != ENTRY_MAGIC {
+                continue;
+            }
+            let key_len = u16::from_le_bytes(head[10..12].try_into().unwrap()) as usize;
+            let mut key = vec![0u8; key_len];
+            if file.read_exact(&mut key).is_err() {
+                continue;
+            }
+            out.push(RealEntry {
+                path,
+                bytes,
+                key: String::from_utf8_lossy(&key).into_owned(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// The payload of the entry `e`, whole and checked (checksum and key). `Ok(None)` when the file
+/// cannot be read any more (another process removed it since it was listed); an error for a file
+/// that reads but is damaged.
+fn real_payload(e: &RealEntry) -> Result<Option<Vec<u8>>, String> {
+    let Ok(data) = std::fs::read(&e.path) else {
+        return Ok(None);
+    };
+    unseal(&data, ENTRY_MAGIC, e.key.as_bytes())
+        .map(|p| Some(p.to_vec()))
+        .map_err(|r| format!("{} is damaged ({r:?})", e.path.display()))
+}
+
+/// The floor the cache keeps of real cached runs is the floor of the runs, bit for bit.
+///
+/// It reads the machine's cache under [`RefCache::default_root`] read-only (it never opens it, so
+/// no cleanup runs, and it writes nothing), which is why it is ignored: its time and its subject
+/// are the machine's cache, not the tree. Run it with
+///
+/// ```text
+/// INFR_TOL_FLOOR_REQUIRE_CACHE=1 gatr job --what "reference cache floor identity" -- \
+///   cargo nextest run -p infr-llama --lib --run-ignored only --no-capture \
+///   -E 'test(the_floor_of_real_cached_runs_is_the_floor_the_cache_keeps)'
+/// ```
+///
+/// Groups of emulated runs that share a key but for their table are cut into sets of
+/// [`SumOrder::ALL`]'s length; each set stands in for the orders (the property is of the reduction
+/// and the encoding, not of which tables they are). The pairs are scored from the full runs as the
+/// gate did before the cache kept pairs, and again from the stored per-row KLs after an encode and
+/// a decode, and the two floors must be the same, every row's KL bits and pair. Small groups all
+/// run, and the smallest of the big ones (`BIG_GROUPS` of them). An entry that is gone or cannot be
+/// read when the test gets to it skips its set (counted in the output); one that reads but is
+/// damaged, or does not decode, fails. Storing a floor no longer stores the other orders' runs, so
+/// the sets come from a generation stored before the floor entry, or from runs stored by other
+/// means; with none, the test logs that and passes, unless `INFR_TOL_FLOOR_REQUIRE_CACHE=1`, which
+/// makes a cache with no set to compare a failure, whatever floor entries it holds.
+///
+/// What it does not prove: that a verdict on the floor is unchanged, which follows from the
+/// floors being equal and is shown end to end, through the gate's wiring and a cache, by
+/// `the_emulated_reference_runs_every_order_and_its_floor_reaches_the_verdict` and
+/// `a_stored_floor_is_served_and_refresh_recomputes_it` in `tests/support/oracle.rs`.
+#[test]
+#[ignore = "reads the real reference cache; run explicitly"]
+fn the_floor_of_real_cached_runs_is_the_floor_the_cache_keeps() {
+    const SMALL_GROUP_BYTES: u64 = 64 << 20;
+    const BIG_GROUP_BYTES: u64 = 1 << 30;
+    const BIG_GROUPS: usize = 2;
+    let require = std::env::var("INFR_TOL_FLOOR_REQUIRE_CACHE").is_ok_and(|v| v == "1");
+    let entries = RefCache::default_root()
+        .map(|root| real_entries(&root))
+        .unwrap_or_default();
+
+    // Floor entries the cache already holds round-trip.
+    let (mut floors, mut skipped) = (0, 0);
+    for e in entries
+        .iter()
+        .filter(|e| e.key.contains("view order-floor"))
+    {
+        let Some(payload) = real_payload(e).unwrap_or_else(|err| panic!("{err}")) else {
+            skipped += 1;
+            continue;
+        };
+        let orders = SumOrder::ALL;
+        let decoded = floor::decode(&payload, &orders)
+            .unwrap_or_else(|err| panic!("{}: {err:#}", e.path.display()));
+        assert_eq!(
+            floor::encode(&orders, &decoded).unwrap(),
+            payload,
+            "{} does not re-encode to its bytes",
+            e.path.display()
+        );
+        floors += 1;
+    }
+
+    // Emulated runs grouped by their key without the table's line.
+    let mut groups: std::collections::BTreeMap<String, Vec<&RealEntry>> = Default::default();
+    for e in &entries {
+        if e.key.contains("backend cpu-reference-emulated\n") && !e.key.contains("view ") {
+            let key: String = e
+                .key
+                .lines()
+                .filter(|l| !l.starts_with("emulation "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            groups.entry(key).or_default().push(e);
+        }
+    }
+    let mut sets: Vec<Vec<&RealEntry>> = groups
+        .into_values()
+        .flat_map(|g| {
+            g.as_chunks::<{ SumOrder::ALL.len() }>()
+                .0
+                .iter()
+                .map(|c| c.to_vec())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    sets.sort_by_key(|s| s.iter().map(|e| e.bytes).sum::<u64>());
+    let total = |s: &Vec<&RealEntry>| s.iter().map(|e| e.bytes).sum::<u64>();
+    let small = sets
+        .iter()
+        .filter(|s| total(s) <= SMALL_GROUP_BYTES)
+        .count();
+    let big: Vec<_> = sets
+        .iter()
+        .filter(|s| total(s) > SMALL_GROUP_BYTES && total(s) <= BIG_GROUP_BYTES)
+        .take(BIG_GROUPS)
+        .collect();
+    let chosen: Vec<&Vec<&RealEntry>> = sets.iter().take(small).chain(big).collect();
+
+    let (mut compared_sets, mut compared_entries) = (0, 0);
+    let mut widest = 0.0f64;
+    for set in &chosen {
+        let payloads: Vec<Option<Vec<u8>>> = set
+            .iter()
+            .map(|e| real_payload(e).unwrap_or_else(|err| panic!("{err}")))
+            .collect();
+        if payloads.iter().any(Option::is_none) {
+            skipped += 1;
+            continue;
+        }
+        let runs: Vec<ForcedLogits> = set
+            .iter()
+            .zip(&payloads)
+            .map(|(e, p)| {
+                decode(p.as_deref().unwrap())
+                    .unwrap_or_else(|err| panic!("{}: {err:#}", e.path.display()))
+            })
+            .collect();
+        compared_sets += 1;
+        compared_entries += runs.len();
+        let orders = SumOrder::ALL;
+        // What the gate computed before the cache kept pairs: score each pair, reduce.
+        let mut scored = Vec::new();
+        for (i, a) in runs.iter().enumerate() {
+            for (j, b) in runs.iter().enumerate().skip(i + 1) {
+                let s = try_score_phases(a, b, 0.05, 0.05, 0.05).unwrap();
+                scored.push(((orders[i], orders[j]), s));
+            }
+        }
+        let direct = OrderFloor::from_pairs(scored.iter().map(|(p, s)| (*p, s)));
+        // What the cache keeps: the pairs' KLs, through the bytes.
+        let refs: Vec<&ForcedLogits> = runs.iter().collect();
+        let pairs = floor::pair_kls(&refs, &orders).unwrap();
+        let back = floor::decode(&floor::encode(&orders, &pairs).unwrap(), &orders).unwrap();
+        let kept = OrderFloor::from_pair_kls(&back);
+        assert_eq!(
+            floor_bits(&kept),
+            floor_bits(&direct),
+            "{}: the kept floor differs",
+            set[0].path.display()
+        );
+        assert!(
+            !floor_bits(&kept).is_empty(),
+            "{}: no floor rows",
+            set[0].path.display()
+        );
+        widest = floor_bits(&kept)
+            .iter()
+            .map(|r| f64::from_bits(r.2))
+            .filter(|kl| kl.is_finite())
+            .fold(widest, f64::max);
+    }
+    eprintln!(
+        "floor identity: compared {compared_sets} sets of {} real cached runs \
+         ({compared_entries} entries), re-encoded {floors} stored floor entries, skipped \
+         {skipped} that could not be read, from {} cache entries",
+        SumOrder::ALL.len(),
+        entries.len()
+    );
+    assert!(
+        compared_sets == 0 || widest > 0.0,
+        "every real floor is zero, so the comparison above says nothing"
+    );
+    if compared_sets == 0 {
+        assert!(
+            !require,
+            "INFR_TOL_FLOOR_REQUIRE_CACHE=1 and the cache holds no set of emulated runs to compare"
+        );
+        eprintln!("floor identity: skipped, the cache holds no set of emulated runs to compare");
+    }
 }

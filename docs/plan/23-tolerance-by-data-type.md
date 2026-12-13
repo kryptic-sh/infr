@@ -349,17 +349,18 @@ position 115; the diagnosis is evidence in `B-EMU-GPU-REDUCTION-ORDERS`).
 
 **Method.** The emulated reference is run once per accumulation order of the
 Linear dots (`infr_cpu::emulation::SumOrder::ALL`: `Forward`, `Reversed`,
-`Pairwise`, `LaneTree64`, `Blocked32`, `Strided8`), each through the oracle
-under its own cache key. At each scored row the floor is the largest KL between
-any two of the six runs (each pair scored in one direction). A row passes
-`kl_max` when its KL is at most `max(bound, floor_row)`; the rest of the gate is
-unchanged. `Forward` and `Reversed` use the CPU backend's `Dots::dot` (eight
-accumulators, each product fused into its add); the other four round each
-product first, so the set spans accumulation orders and product contraction, not
-summation order alone. A compensated (Kahan) order was measured and dropped: it
-is a different algorithm, not a freedom a GPU kernel uses. The orders apply to
-the emulated Linear dots only (not attention, norms, the MoE router Linear, the
-routed-expert Linears or the MLA, DeltaNet and indexer dots).
+`Pairwise`, `LaneTree64`, `Blocked32`, `Strided8`), each through the oracle (the
+cache keeps the `Forward` run and one floor entry in place of the other orders'
+runs). At each scored row the floor is the largest KL between any two of the
+orders' runs (each pair scored in one direction). A row passes `kl_max` when its
+KL is at most `max(bound, floor_row)`; the rest of the gate is unchanged.
+`Forward` and `Reversed` use the CPU backend's `Dots::dot` (eight accumulators,
+each product fused into its add); the other four round each product first, so
+the set spans accumulation orders and product contraction, not summation order
+alone. A compensated (Kahan) order was measured and dropped: it is a different
+algorithm, not a freedom a GPU kernel uses. The orders apply to the emulated
+Linear dots only (not attention, norms, the MoE router Linear, the routed-expert
+Linears or the MLA, DeltaNet and indexer dots).
 
 **Float classes, then `Int8` (owner's decisions, 2026-12-12 and 2026-12-13).**
 The floor applies to the phases whose shadow class is `F32`, `F16-operand`,
@@ -447,10 +448,11 @@ run with no Float or Int8 phase), and every cached reference is recomputed once:
 this change is a new fingerprint for every entry. Measured on one prompt:
 `Forward` 22.5 s, `Reversed` 22.5 s, `LaneTree64` 28.8 s, `Blocked32` 20.1 s,
 `Strided8` 29.9 s; `Pairwise` is iterative (its recursive form took 138 s) and
-not yet timed. All six runs' logits are held while the pairs are scored (about
-1.3 GB at gemma3's vocabulary and ~200 rows, from rows x vocab x 4 bytes, not
-measured), and the refcache holds one entry per order. A cold gate outran the
-watchdog's 20 minutes, so the watchdog no longer counts CPU reference compute.
+not yet timed. All the orders' runs' logits are held while the pairs are scored
+(about 1.3 GB at gemma3's vocabulary and ~200 rows, from rows x vocab x 4 bytes,
+not measured), and the refcache keeps the `Forward` run and a small floor entry,
+not a run per order. A cold gate outran the watchdog's 20 minutes, so the
+watchdog no longer counts CPU reference compute.
 
 **Visibility.** Each phase's verdict line reports how many rows the floor lifted
 above the bound, how many passed only because of it, the largest floor over

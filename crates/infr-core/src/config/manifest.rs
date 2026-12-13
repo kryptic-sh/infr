@@ -542,6 +542,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "tolerance gate: the CPU-reference cache mode, `on`, `off`, `verify`, `refresh` or `clear` (infr-llama/tests/support/forced.rs).",
     ),
     (
+        "INFR_TOL_FLOOR_REQUIRE_CACHE",
+        "test/dev knob: `1` makes the reference cache's bit-identity test fail when the cache holds no set of emulated runs (stored before the floor entry, or by other means) to compare, instead of skipping (infr-llama/src/tolerance/oracle/tests.rs).",
+    ),
+    (
         "INFR_UPDATE_OFFSETS",
         "tolerance offset report generator: writes `crates/infr-llama/src/tolerance/offsets.toml` when set to `1` (infr-llama/tests/tolerance_offsets.rs).",
     ),

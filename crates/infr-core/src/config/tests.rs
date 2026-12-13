@@ -938,6 +938,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_TOL_DEPTH",
         "INFR_TOL_OWN_ROUTING",
         "INFR_TOL_REFCACHE",
+        "INFR_TOL_FLOOR_REQUIRE_CACHE",
         "INFR_UPDATE_OFFSETS",
         "INFR_PROBE_ROWS",
         "INFR_PROBE_PIECES",

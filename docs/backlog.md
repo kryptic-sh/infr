@@ -228,7 +228,7 @@ In that order:
   Metal (plan 31 S7e), the Metal bench driver (`B-METAL-BENCH-DRIVER`),
   `B-MACOS-DEFAULT-BACKEND`, `B68`.
 - **CI and housekeeping:** `B-METAL-DEQUANT-CACHE-MESSAGE`, `B37`, `B143`,
-  `B196`, `B103` (its macOS x86_64 part), `B-METAL-DOC-PROVENANCE`.
+  `B196`, `B103` (its macOS x86_64 part).
 
 **Declined:** multi-GPU (tensor, expert or pipeline parallel) on Metal. Apple
 Silicon has one GPU per machine, so `tp*.rs`, `ep.rs` and `p2p.rs` have nothing
@@ -279,7 +279,8 @@ in `docs/perf/results.md`, and five months of changes have landed since. Owed:
 an `infr compare --sweep` on a Mac against llama.cpp Metal, with the 16k and 32k
 depth cells and both tools' raw t/s, recorded on a new device page and in
 `results.md`. The goal (beat llama.cpp on every supported model) cannot be
-judged on Metal without it.
+judged on Metal without it. When fresh numbers land, drop the provenance note
+above the table in `docs/backends/metal.md` along with the old table.
 
 ### B-METAL-INT8-PATH — Metal has no integer-dot path (2026-12-12)
 
@@ -455,16 +456,6 @@ builds a multi-row argmax for Metal, and the MTP driver never builds
 backend (`docs/models/mtp.md`), and the doc puts it net-negative on Metal
 (acceptance 0.82 there, against about 0.95 on Vulkan). Add both ops when MTP is
 revisited; they are small kernels and parity-testable in CI.
-
-### B-METAL-DOC-PROVENANCE — `docs/backends/metal.md` does not say where its numbers came from (2026-12-12)
-
-**Tag:** docs
-
-`docs/backends/metal.md` carries M3 Pro sweep numbers under "State as of
-2026-07-05", while the CI workflow, `docs/setup.md` and several backlog entries
-say nobody on the project has a Mac. Say in the doc who measured them, on what
-commit, and that they predate later changes, so a reader does not take them as
-current. Fold this into `B-METAL-PERF-SWEEP` once fresh numbers exist.
 
 ### B-EXL3-CPU-NATIVE — the EXL3 CPU path keeps a dense F16 copy of every weight (2026-12-08)
 
@@ -913,10 +904,10 @@ plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
      `Vulkan1` pass (`Vulkan1` `qwen3-0.6b` p0 decode `kl_max = 1.7958e-3` vs
      `offset = 2.0649e-3` / `bound = 5.1622e-3`, `0.35x`).
    - Root cause: on `Vulkan0`, prefill computes in `F16-operand` (RDNA3 WMMA
-     coopmat, which carries unmodelled RTZ / negative×zero accumulate noise per
-     `B-COOPMAT-F16-RTZ-NO-ENTRY` / `B-XTX-COOPMAT-ACCUM-NOISE`) before
-     quantizing K/V into `q8_0`; 1-ulp prefill perturbations flip `q8_0` KV
-     codes that amplify at decode position 33. Tracked for S8 / RDNA3 WMMA
+     coopmat, whose accumulate rounding (`B-COOPMAT-NEG-ZERO-PRODUCT`,
+     `B-XTX-COOPMAT-ACCUM-NOISE`) is modelled per kernel, not whole-model)
+     before quantizing K/V into `q8_0`; 1-ulp prefill perturbations flip `q8_0`
+     KV codes that amplify at decode position 33. Tracked for S8 / RDNA3 WMMA
      whole-model emulation evaluation.
 
 3. **P2 (emulation coverage gap, `NotEmulated`) — `exl3-qwen3-0.6b-3.0bpw` on
@@ -3714,16 +3705,46 @@ int8-activation kernel was found.
   attention paths over the mainline and turbo KV formats, MLA, and a real
   routed-expert model (none is in the gate's model list).
 
-### B-COOPMAT-F16-RTZ-NO-ENTRY — a cited backlog id with no entry (2026-12-09)
+### B-COOPMAT-NEG-ZERO-PRODUCT — a negative activation times a zero weight lands one f32 step toward −∞ on the XTX (2026-12-13)
 
-Plan 23 (its gaps paragraph under S3) and `B-EMULATION-S3B-GAPS` both cite
-`B-COOPMAT-F16-RTZ` for the RX 7900 XTX's cooperative-matrix GEMMs pulling a
-negative activation times a zero weight one f32 step toward −∞, but no entry of
-that name exists in this file. `git log -S` finds no commit that ever added it,
-so it was never written. Owed: an entry with the measurement behind the claim
-(device, kernel, input, the observed step), or the two citations reworded to
-what is actually known. Plan 23 S5d's coopmat RMS check will measure it either
-way. Not investigated.
+**Tag:** accuracy · vulkan
+
+Measured on 2026-12-06 on the RX 7900 XTX under the AMD proprietary driver
+2.0.353 (Windows), at the device's defaults, in
+`crates/infr-vulkan/tests/f16_operand_rounding.rs` on the remote branch
+`xtx-win/coopmat-neg-zero-parked`, not on `main`. The branch's own entry of this
+name is in `docs/backlog.md` on `origin/xtx-win/s6-pq2_0m-kv-parked`. The setup
+and the first and third findings are from `fe3e6284`: a prefill `Op::Linear` on
+an identity weight, int8 tiers off, through `gemm_proj` (F16),
+`native_gemm_warp_*_n128_ag` after `store_f16` (Q8_0, Q4_0) and
+`native_gemm_q2_0` (Q2_0), with the tests
+`prefill_gemm_f16_operands_round_to_nearest_even` and
+`prefill_gemm_without_coopmat_keeps_f32_operands`.
+
+- **Operands round to nearest even over the normal range**, ties to even
+  included, not truncated (`fe3e6284`). The exceptions that commit listed, a
+  result one f32 ulp below a power of two and f16 subnormal results slightly
+  off, were traced to the bias below.
+- **A negative activation times a zero weight pulls the f32 result one step
+  toward −∞** (`9ca40627`, `probe_wmma` and `probe_subnormals`). All four
+  formats fail the same 2106 of 8192 elements, and f16-exact inputs fail exactly
+  as rounded ones do, so the f32 to f16 conversion is not the cause. Rows of
+  positives and zeros are exact. 32 comes out as 31.999998 and −1 as −1.0000001
+  (one f32 ulp for a normal result), and a 2^-24 result comes out 2^-38 low.
+- **Control** (`fe3e6284`): with the coopmat tier off, or on the iGPU (no f16
+  cooperative matrices), every output is the input, bit for bit.
+
+The probe commit's next steps (weights of −0, emulating it in the CPU reference,
+the Bonsai first-row gap) were not done.
+
+Plan 23 S5d2 later fitted the same unit's accumulate bit for bit on RADV (Mesa
+26.3.1) (`coopmat_rdna3_step` in `crates/infr-vulkan/src/kernel_precision.rs`):
+a negative addend enters one quantum toward −∞ of the pair's alignment exponent,
+so the zero-weight case is one instance of it, emulated per kernel
+(`Order::CoopmatRdna3`). See `B-XTX-COOPMAT-ACCUM-NOISE`. Whether the two
+drivers share the rule is untested. Open: the whole-model emulation
+(`CpuBackend::reference_emulating`) does not model it, and plan 38 S2 decides
+with plan 23 whether it should.
 
 ### B-EMULATION-S3B-GAPS — what plan 23 S3b's emulated reference leaves (2026-12-06)
 
@@ -3860,10 +3881,11 @@ way. Not investigated.
   prefill moves away (5.73e-3 to 8.13e-3) and its decode toward (2.84e-2 to
   7.95e-3); Qwen3-0.6B's int8 decode barely moves. What stays unexplained on the
   int8 paths is still unattributed; plan 23 S5's per-op comparison is the tool
-  that would say. The XTX's cooperative-matrix bias (`B-COOPMAT-F16-RTZ`) was
-  not separated from these figures: no run here took a non-coopmat int8 path on
-  the same device. Not taken: `Vulkan1`, any other driver, the deep case, and
-  `gpu_emulated_reference`'s whole-model rms.
+  that would say. The XTX's cooperative-matrix bias
+  (`B-COOPMAT-NEG-ZERO-PRODUCT`) was not separated from these figures: no run
+  here took a non-coopmat int8 path on the same device. Not taken: `Vulkan1`,
+  any other driver, the deep case, and `gpu_emulated_reference`'s whole-model
+  rms.
 
 - **What the gate's emulated report does not cover.** A deep case (`Case::tail`)
   is not emulated (`NotEmulated`, with the reason logged): its CPU run costs as

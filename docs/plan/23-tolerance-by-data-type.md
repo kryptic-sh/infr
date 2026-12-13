@@ -183,9 +183,11 @@ subnormals in coopmat GEMMs, the order of a flash kernel's online-softmax
 rescale, fused ops that do not declare their intermediate precision
 (`QkNormRope`'s inside), and the RX 7900 XTX's cooperative-matrix GEMMs pulling
 a negative activation times a zero weight one f32 step toward −∞
-(`docs/backlog.md` B-COOPMAT-F16-RTZ): an emulation that rounds the operands
-exactly still differs from that path by this bias, and whether to model it waits
-on a measurement of its effect.
+(`docs/backlog.md` B-COOPMAT-NEG-ZERO-PRODUCT): an emulation that rounds the
+operands exactly still differs from that path by this bias. S5d2 fitted and
+models the accumulate per kernel (`Order::CoopmatRdna3`); the whole-model
+emulation does not, and plan 38 S2 decides with this plan whether it should
+(`B-XTX-COOPMAT-ACCUM-NOISE`).
 
 **Risks:** an emulator that shares a bug with the kernel (mitigated by the f32
 anchor, emulators written from the spec, and known-answer tests); a kernel whose

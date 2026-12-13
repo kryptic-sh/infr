@@ -10,6 +10,14 @@ reasoning behind it.
 
 ## Numbers (M3 Pro 18-core, `infr compare --sweep --dev MTL0`, same GGUFs)
 
+**Provenance.** The table was recorded in commit `e95d74b9` (2026-07-04) from an
+M3 Pro measured at the time; `4dce39ba` (2026-07-05) only realigned it, and was
+written blind on Linux. No machine on the project has a Mac now (see "Shader
+compilation and the on-disk pipeline cache" below, which says so), so nothing
+here has been re-measured, and many changes have landed since: read the ratios
+as a July snapshot, not as current. Fresh numbers are owed by
+`B-METAL-PERF-SWEEP` in `docs/backlog.md`.
+
 | model                 | pp512 | tg128 | tg64@d4096 |
 | --------------------- | ----- | ----- | ---------- |
 | Qwen3-0.6B Q4_K_M     | 0.88× | 1.00× | **1.02×**  |

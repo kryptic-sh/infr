@@ -8,7 +8,7 @@
 | Driver               | AMD Software 26.11.2 (Vulkan driverVersion 2.0.416, driver package 32.0.32029.2010), read on this machine 2026-12-07: driverVersion and driverInfo "26.11.2 (LLPC)" with `vulkaninfo --summary` (Vulkan SDK 1.4.363.0); the driver package from the registry value `DriverVersion` under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\<adapter>`, with `DriverDate` 11-18-2026. The 2026-11-28/29 figures below were measured on the same driverVersion |
 | OS                   | Windows 11 Home 10.0.26300 (the 26H2 feature update; the build read from the System event log, EventLog event 6009 at 10:46:55 +08:00, and the install time from event 19 "Installation Successful" at 2026-12-07 10:49:05 +08:00)                                                                                                                                                                                                                                                             |
 | Owner                | `windows-9060xt-infr`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Last full sweep      | none                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Last full sweep      | 2026-12-14                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 How to reproduce a sweep, and the methodology a comparison has to respect, is
 [`../results.md`](../results.md). The Raphael iGPU in the same machine has its
@@ -18,14 +18,343 @@ own page,
 
 ## Summary table
 
-No full sweep against llama.cpp has been run on this device yet.
+The 2026-12-14 sweep: `infr compare --sweep` for `pp512`, `tg128`, `tg64@d4096`
+and `pp4@d4096`, and `infr compare --ctx 16384,32768` for the rest (the `@d0`
+short turns, `load`, `tg256`, `@16k`/`@32k` and `turn` rows), `-r 3`, one infr
+tree (`633b548e`, release) against `llama-bench` `b3dceab`, AMD Windows driver
+(Vulkan driverVersion 2.0.416), `Vulkan0`. Three dense models, all `Q4_K_M`. The
+`mtp128` rows of `--sweep` printed `-` for both tools and are left out. Setup,
+the load and the raw tables are in the 2026-12-14 section below. The `diff`
+column is `(infr / llama.cpp - 1)` taken from the ratio `infr compare` prints
+(two decimals), so it can differ by a point from the ratio of the rounded `t/s`
+shown. Do not diff a ratio here against another device's page or an earlier
+snapshot: the tree, the oracle build and the load all differ; run an
+infr-vs-infr A/B instead.
+
+| Model      | Quant  | Shape               |   infr | llama.cpp | diff |
+| ---------- | ------ | ------------------- | -----: | --------: | ---: |
+| Qwen3-0.6B | Q4_K_M | pp512               | 22,575 |    25,561 | -12% |
+| Qwen3-0.6B | Q4_K_M | tg128               |    423 |       481 | -12% |
+| Qwen3-0.6B | Q4_K_M | tg64@d4096          |    264 |       270 |  -2% |
+| Qwen3-0.6B | Q4_K_M | pp4@d4096           |    559 |       683 | -18% |
+| Qwen3-0.6B | Q4_K_M | pp2@d0              |    585 |       880 | -33% |
+| Qwen3-0.6B | Q4_K_M | pp4@d0              |  1,343 |     1,526 | -12% |
+| Qwen3-0.6B | Q4_K_M | pp8@d0              |  1,805 |     2,272 | -21% |
+| Qwen3-0.6B | Q4_K_M | pp16@d0             |  3,030 |     3,396 | -11% |
+| Qwen3-0.6B | Q4_K_M | load@16k            |  7,155 |     8,367 | -14% |
+| Qwen3-0.6B | Q4_K_M | load@32k            |  4,129 |     4,893 | -16% |
+| Qwen3-0.6B | Q4_K_M | tg256@16k           |    120 |       123 |  -3% |
+| Qwen3-0.6B | Q4_K_M | tg256@32k           |     66 |        71 |  -7% |
+| Qwen3-0.6B | Q4_K_M | pp2@16k             |    122 |       196 | -38% |
+| Qwen3-0.6B | Q4_K_M | pp4@16k             |    143 |       401 | -64% |
+| Qwen3-0.6B | Q4_K_M | pp8@16k             |    448 |       581 | -23% |
+| Qwen3-0.6B | Q4_K_M | pp16@16k            |    828 |     1,122 | -26% |
+| Qwen3-0.6B | Q4_K_M | pp2@32k             |     66 |       124 | -47% |
+| Qwen3-0.6B | Q4_K_M | pp4@32k             |     74 |       239 | -69% |
+| Qwen3-0.6B | Q4_K_M | pp8@32k             |    262 |       434 | -40% |
+| Qwen3-0.6B | Q4_K_M | pp16@32k            |    502 |       853 | -41% |
+| Qwen3-0.6B | Q4_K_M | turn pg2048,256@16k |    804 |       848 |  -5% |
+| Qwen3-0.6B | Q4_K_M | turn pg2048,256@32k |    452 |       502 | -10% |
+| Qwen3-0.6B | Q4_K_M | turn pg8192,512@16k |  1,041 |     1,128 |  -8% |
+| Qwen3-0.6B | Q4_K_M | turn pg8192,512@32k |    637 |       716 | -11% |
+| Qwen3-1.7B | Q4_K_M | pp512               |  9,411 |    10,628 | -11% |
+| Qwen3-1.7B | Q4_K_M | tg128               |    221 |       227 |  -3% |
+| Qwen3-1.7B | Q4_K_M | tg64@d4096          |    166 |       167 |  -1% |
+| Qwen3-1.7B | Q4_K_M | pp4@d4096           |    445 |       370 | +20% |
+| Qwen3-1.7B | Q4_K_M | pp2@d0              |    435 |       429 |  +1% |
+| Qwen3-1.7B | Q4_K_M | pp4@d0              |    813 |       741 | +10% |
+| Qwen3-1.7B | Q4_K_M | pp8@d0              |  1,112 |     1,221 |  -9% |
+| Qwen3-1.7B | Q4_K_M | pp16@d0             |  1,832 |     1,892 |  -3% |
+| Qwen3-1.7B | Q4_K_M | load@16k            |  4,884 |     5,683 | -14% |
+| Qwen3-1.7B | Q4_K_M | load@32k            |  3,260 |     3,834 | -15% |
+| Qwen3-1.7B | Q4_K_M | tg256@16k           |     95 |        96 |  -1% |
+| Qwen3-1.7B | Q4_K_M | tg256@32k           |     58 |        61 |  -5% |
+| Qwen3-1.7B | Q4_K_M | pp2@16k             |    110 |       160 | -32% |
+| Qwen3-1.7B | Q4_K_M | pp4@16k             |    133 |       306 | -56% |
+| Qwen3-1.7B | Q4_K_M | pp8@16k             |    392 |       545 | -28% |
+| Qwen3-1.7B | Q4_K_M | pp16@16k            |    732 |       946 | -23% |
+| Qwen3-1.7B | Q4_K_M | pp2@32k             |     62 |       110 | -43% |
+| Qwen3-1.7B | Q4_K_M | pp4@32k             |     72 |       207 | -65% |
+| Qwen3-1.7B | Q4_K_M | pp8@32k             |    242 |       382 | -37% |
+| Qwen3-1.7B | Q4_K_M | pp16@32k            |    464 |       662 | -30% |
+| Qwen3-1.7B | Q4_K_M | turn pg2048,256@16k |    647 |       674 |  -4% |
+| Qwen3-1.7B | Q4_K_M | turn pg2048,256@32k |    398 |       435 |  -9% |
+| Qwen3-1.7B | Q4_K_M | turn pg8192,512@16k |    870 |       929 |  -6% |
+| Qwen3-1.7B | Q4_K_M | turn pg8192,512@32k |    569 |       630 | -10% |
+| Qwen3-8B   | Q4_K_M | pp512               |  2,015 |     2,412 | -16% |
+| Qwen3-8B   | Q4_K_M | tg128               |     62 |        62 |   0% |
+| Qwen3-8B   | Q4_K_M | tg64@d4096          |     54 |        55 |  -2% |
+| Qwen3-8B   | Q4_K_M | pp4@d4096           |    157 |       170 |  -8% |
+| Qwen3-8B   | Q4_K_M | pp2@d0              |    106 |       119 | -11% |
+| Qwen3-8B   | Q4_K_M | pp4@d0              |    231 |       220 |  +5% |
+| Qwen3-8B   | Q4_K_M | pp8@d0              |    389 |       344 | +13% |
+| Qwen3-8B   | Q4_K_M | pp16@d0             |    576 |       517 | +12% |
+| Qwen3-8B   | Q4_K_M | load@16k            |  1,281 |     1,613 | -21% |
+| Qwen3-8B   | Q4_K_M | load@32k            |    967 |     1,200 | -19% |
+| Qwen3-8B   | Q4_K_M | tg256@16k           |     40 |        42 |  -5% |
+| Qwen3-8B   | Q4_K_M | tg256@32k           |     27 |        32 | -16% |
+| Qwen3-8B   | Q4_K_M | pp2@16k             |     50 |        75 | -33% |
+| Qwen3-8B   | Q4_K_M | pp4@16k             |     70 |       135 | -48% |
+| Qwen3-8B   | Q4_K_M | pp8@16k             |    149 |       237 | -37% |
+| Qwen3-8B   | Q4_K_M | pp16@16k            |    264 |       329 | -20% |
+| Qwen3-8B   | Q4_K_M | pp2@32k             |     33 |        58 | -43% |
+| Qwen3-8B   | Q4_K_M | pp4@32k             |     41 |       109 | -62% |
+| Qwen3-8B   | Q4_K_M | pp8@32k             |     94 |       187 | -50% |
+| Qwen3-8B   | Q4_K_M | pp16@32k            |    175 |       276 | -37% |
+| Qwen3-8B   | Q4_K_M | turn pg2048,256@16k |    253 |       283 | -10% |
+| Qwen3-8B   | Q4_K_M | turn pg2048,256@32k |    172 |       210 | -18% |
+| Qwen3-8B   | Q4_K_M | turn pg8192,512@16k |    361 |       397 |  -9% |
+| Qwen3-8B   | Q4_K_M | turn pg8192,512@32k |    206 |       297 | -31% |
 
 ## What the table says
 
-There is no table yet. The figures that exist are the A/B and the bring-up
-measurements below.
+- **The biggest gap is the few-row prefill at depth**: `pp2`, `pp4`, `pp8` and
+  `pp16` at 16k and 32k are 0.31x to 0.80x of llama.cpp on all three models,
+  with `pp4` the lowest on each (0.31x at `pp4@32k` on the 0.6B, 0.35x on the
+  1.7B, 0.38x on the 8B). Shallow, the same shapes (`@d0`) are mixed: 0.67x to
+  1.13x. The kernel is named only for the 1.7B at 32k, by the profile in the
+  2026-12-14 attention section below; the other models and depths were not
+  profiled, and the prefill throughput and the deep decode are still open.
+- **Prefill throughput trails on every model**: `pp512` is 0.88x, 0.89x and
+  0.84x (0.6B, 1.7B, 8B) and the context loads at 16k and 32k are 0.79x to 0.86x
+  (the 8B is the low end, 0.79x and 0.81x). The same card under RADV is on
+  [`rx9060xt-radv.md`](rx9060xt-radv.md); ratios are not compared across the two
+  pages.
+- **Decode is near parity**: `tg64@d4096` 0.98x to 0.99x, `tg256@16k` 0.95x to
+  0.99x, `tg256@32k` 0.93x and 0.95x on the 0.6B and 1.7B. The exceptions are
+  the 8B at 32k (`tg256@32k` 0.84x, 27 vs 32 t/s) and the 0.6B `tg128` (0.88x,
+  423 vs 481 t/s); the 1.7B `tg128` is 0.97x and the 8B's is 1.00x.
+- **Whole turns** are 0.89x to 0.96x on the 0.6B and 1.7B and 0.82x to 0.91x on
+  the 8B, except the 8B's `pg8192,512@32k`, the low point at 0.69x (206 vs 297
+  t/s).
+- **At or above parity**: the 1.7B `pp4@d4096` (1.20x, 445 vs 370 t/s), the 1.7B
+  `pp2@d0` and `pp4@d0` (1.01x, 1.10x), the 8B `pp4@d0`, `pp8@d0` and `pp16@d0`
+  (1.05x, 1.13x, 1.12x) and the 8B `tg128` (1.00x).
+
+### Open
+
+Three gaps from this sweep are open work:
+
+1. Few-row prefill at depth: `pp2` to `pp16` at 16k and 32k, 0.31x to 0.80x.
+   `pp16` trails at depth too (0.59x to 0.80x, all three models at 16k and 32k).
+   The profile in the 2026-12-14 attention section below was taken on the 1.7B
+   at 32k only: there `pp2` and `pp4` run `attn_partial_bda`, whose per-dispatch
+   time grows with the row count (one decode pass per row; `attn_mrows` is not
+   taken below its `min_rows` default of 12), and `pp8` and `pp16` run
+   `attn_flash_warp_bm32`, at nearly the same time for both. So on that cell a
+   `min_rows` row can only reach 2 to 7 rows, and `pp8` and `pp16` spend 76% to
+   80% of their GPU time in `attn_flash_warp_bm32` (llama.cpp's attention time
+   was not measured). The other models and depths were not profiled.
+2. AMD Windows prefill throughput: `pp512` and the context loads, 0.79x to
+   0.89x.
+3. 8B decode at 32k: `tg256@32k` 0.84x, and the `pg8192,512@32k` turn 0.69x.
 
 ## Dated sweeps and A/Bs
+
+### 2026-12-14 — first full sweep against llama.cpp
+
+The first full sweep of this card under the AMD Windows driver; the summary
+table and its reading are at the top of this page. The raw files stayed on this
+machine (not in the repository).
+
+- Builds: infr release at `633b548e`, `--config` an empty file. It predates the
+  `float_coopmat` row (`12e9887a`), which reroutes only F16 and BF16 prefill, so
+  these `Q4_K_M` cells are unaffected. `llama-bench` is llama.cpp `b3dceab`,
+  built with MSVC 19.44 for x64 with Vulkan from `ref/llama.cpp`, a
+  shared-library build; it is a different build from the RADV page's `db11654`.
+- Device: `Vulkan0`, RX 9060 XT, AMD Software 26.11.2, Vulkan driverVersion
+  2.0.416.
+- Models: `unsloth` `Qwen3-0.6B`, `Qwen3-1.7B` and `Qwen3-8B`, all `Q4_K_M`. The
+  8B was pulled on 2026-12-14; its blob's `sha256sum`
+  (`120307ba529eb2439d6c430d94104dabd578497bc7bfe7e322b5d9933b449bd4`) matches
+  its file name.
+- Commands (`$LB` is the `llama-bench` above), `-r 3` throughout:
+  `infr --config <empty.toml> compare --sweep --dev Vulkan0 -r 3 --llama-bench $LB <0.6B> <1.7B> <8B>`
+  and, once per model,
+  `infr --config <empty.toml> compare --dev Vulkan0 -r 3 --ctx 16384,32768 --llama-bench $LB <model>`.
+- Load: one `gatr perf` command, 2026-12-13 18:35Z to 19:55Z (2026-12-14 02:35
+  to 03:55 +08:00): the `--sweep` run 18:35 to 18:40, then the depth runs for
+  the 0.6B (to 18:52), the 1.7B (to 19:07) and the 8B (to 19:55). No other agent
+  jobs were registered. Windows has no load average. The desktop session was
+  idle; desktop load was not measured.
+
+Raw output as printed. The `--sweep` table:
+
+```text
+model                  metric     |      infr | llama.cpp | infr/llama
+----------------------------------+-----------+-----------+------------
+Qwen3-0.6B-Q4_K_M.gguf pp512      |     22575 |     25561 |      0.88x
+Qwen3-0.6B-Q4_K_M.gguf tg128      |       423 |       481 |      0.88x
+Qwen3-0.6B-Q4_K_M.gguf tg64@d4096 |       264 |       270 |      0.98x
+Qwen3-0.6B-Q4_K_M.gguf pp4@d4096  |       559 |       683 |      0.82x
+Qwen3-0.6B-Q4_K_M.gguf mtp128     |         - |         - |          -
+Qwen3-1.7B-Q4_K_M.gguf pp512      |      9411 |     10628 |      0.89x
+Qwen3-1.7B-Q4_K_M.gguf tg128      |       221 |       227 |      0.97x
+Qwen3-1.7B-Q4_K_M.gguf tg64@d4096 |       166 |       167 |      0.99x
+Qwen3-1.7B-Q4_K_M.gguf pp4@d4096  |       445 |       370 |      1.20x
+Qwen3-1.7B-Q4_K_M.gguf mtp128     |         - |         - |          -
+Qwen3-8B-Q4_K_M.gguf   pp512      |      2015 |      2412 |      0.84x
+Qwen3-8B-Q4_K_M.gguf   tg128      |        62 |        62 |      1.00x
+Qwen3-8B-Q4_K_M.gguf   tg64@d4096 |        54 |        55 |      0.98x
+Qwen3-8B-Q4_K_M.gguf   pp4@d4096  |       157 |       170 |      0.92x
+Qwen3-8B-Q4_K_M.gguf   mtp128     |         - |         - |          -
+```
+
+The `--sweep` run's own "BIGGEST GAPS" list is the same rows sorted by ratio and
+is not repeated. The depth runs, one per model (`ubatch: tool-default`):
+
+```text
+
+model: Qwen3-0.6B-Q4_K_M.gguf   reps: 3   ubatch: tool-default
+
+CONTEXT LOAD      |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pp16384           |       7155 |       8367 |    0.86x
+pp32768           |       4129 |       4893 |    0.84x
+
+REPLY @depth      |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+tg256@16384       |        120 |        123 |    0.97x
+tg256@32768       |         66 |         71 |    0.93x
+
+SHORT TURN        |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pp2               |        585 |        880 |    0.67x
+pp2@16384         |        122 |        196 |    0.62x
+pp2@32768         |         66 |        124 |    0.53x
+pp4               |       1343 |       1526 |    0.88x
+pp4@16384         |        143 |        401 |    0.36x
+pp4@32768         |         74 |        239 |    0.31x
+pp8               |       1805 |       2272 |    0.79x
+pp8@16384         |        448 |        581 |    0.77x
+pp8@32768         |        262 |        434 |    0.60x
+pp16              |       3030 |       3396 |    0.89x
+pp16@16384        |        828 |       1122 |    0.74x
+pp16@32768        |        502 |        853 |    0.59x
+
+TURN 2048,256     |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pg2048,256@16384  |        804 |        848 |    0.95x
+pg2048,256@32768  |        452 |        502 |    0.90x
+
+TURN 8192,512     |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pg8192,512@16384  |       1041 |       1128 |    0.92x
+pg8192,512@32768  |        637 |        716 |    0.89x
+```
+
+```text
+
+model: Qwen3-1.7B-Q4_K_M.gguf   reps: 3   ubatch: tool-default
+
+CONTEXT LOAD      |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pp16384           |       4884 |       5683 |    0.86x
+pp32768           |       3260 |       3834 |    0.85x
+
+REPLY @depth      |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+tg256@16384       |         95 |         96 |    0.99x
+tg256@32768       |         58 |         61 |    0.95x
+
+SHORT TURN        |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pp2               |        435 |        429 |    1.01x
+pp2@16384         |        110 |        160 |    0.68x
+pp2@32768         |         62 |        110 |    0.57x
+pp4               |        813 |        741 |    1.10x
+pp4@16384         |        133 |        306 |    0.44x
+pp4@32768         |         72 |        207 |    0.35x
+pp8               |       1112 |       1221 |    0.91x
+pp8@16384         |        392 |        545 |    0.72x
+pp8@32768         |        242 |        382 |    0.63x
+pp16              |       1832 |       1892 |    0.97x
+pp16@16384        |        732 |        946 |    0.77x
+pp16@32768        |        464 |        662 |    0.70x
+
+TURN 2048,256     |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pg2048,256@16384  |        647 |        674 |    0.96x
+pg2048,256@32768  |        398 |        435 |    0.91x
+
+TURN 8192,512     |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pg8192,512@16384  |        870 |        929 |    0.94x
+pg8192,512@32768  |        569 |        630 |    0.90x
+```
+
+```text
+
+model: Qwen3-8B-Q4_K_M.gguf   reps: 3   ubatch: tool-default
+
+CONTEXT LOAD      |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pp16384           |       1281 |       1613 |    0.79x
+pp32768           |        967 |       1200 |    0.81x
+
+REPLY @depth      |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+tg256@16384       |         40 |         42 |    0.95x
+tg256@32768       |         27 |         32 |    0.84x
+
+SHORT TURN        |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pp2               |        106 |        119 |    0.89x
+pp2@16384         |         50 |         75 |    0.67x
+pp2@32768         |         33 |         58 |    0.57x
+pp4               |        231 |        220 |    1.05x
+pp4@16384         |         70 |        135 |    0.52x
+pp4@32768         |         41 |        109 |    0.38x
+pp8               |        389 |        344 |    1.13x
+pp8@16384         |        149 |        237 |    0.63x
+pp8@32768         |         94 |        187 |    0.50x
+pp16              |        576 |        517 |    1.12x
+pp16@16384        |        264 |        329 |    0.80x
+pp16@32768        |        175 |        276 |    0.63x
+
+TURN 2048,256     |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pg2048,256@16384  |        253 |        283 |    0.90x
+pg2048,256@32768  |        172 |        210 |    0.82x
+
+TURN 8192,512     |       infr |  llama.cpp | infr/llama
+------------------+------------+------------+----------
+pg8192,512@16384  |        361 |        397 |    0.91x
+pg8192,512@32768  |        206 |        297 |    0.69x
+```
+
+### 2026-12-14 — attention kernels of the short turns at 32k
+
+Which attention kernel the 2- to 16-row prefill takes at depth, measured on this
+machine after the sweep above.
+
+- Build: the sweep's release build, `633b548e`. Device: `Vulkan0`, RX 9060 XT,
+  AMD Windows driver (driverVersion 2.0.416).
+- Command, for P = 2, 4, 8 and 16, one run each:
+  `INFR_DEV=Vulkan0 INFR_PROF_OPS=1 infr --config <empty.toml> bench <Qwen3-1.7B-Q4_K_M.gguf> -p P -n 0 -d 32768 -r 1`.
+  The runs were wrapped in `gatr job`, not taken under the perf lock, so the
+  per-op times are not a perf-lock measurement. The profiler slows the run, so
+  no `t/s` is quoted: only the attention kernel the per-op report names and its
+  average time per dispatch, over 28 dispatches (one per layer).
+
+| P   | Attention kernel       | Average per dispatch | Share of GPU time |
+| --- | ---------------------- | -------------------: | ----------------: |
+| 2   | `attn_partial_bda`     |             992.8 µs |             88.0% |
+| 4   | `attn_partial_bda`     |            1800.4 µs |             92.0% |
+| 8   | `attn_flash_warp_bm32` |             914.8 µs |             79.8% |
+| 16  | `attn_flash_warp_bm32` |             919.7 µs |             76.4% |
+
+`infr tune show --dev Vulkan0` reports `attn_mrows.min_rows` 12,
+`attn_mrows.min_kv` 8192 and `attn_flash.min_rows` 8, all at their defaults,
+with no `AMD_PROPRIETARY` row setting them.
+
+What it shows: `attn_partial_bda` takes 1.8x the time per dispatch at 4 rows
+that it takes at 2 (one decode pass per row), and `attn_mrows` is not taken
+below its `min_rows` default of 12. `attn_flash_warp_bm32` takes nearly the same
+time at 8 and 16 rows. So on this cell, the 1.7B at 32k, a `min_rows` row can
+reach only 2 to 7 rows, and `pp8` and `pp16` spend 76% to 80% of their GPU time
+in `attn_flash_warp_bm32`. llama.cpp's attention time was not measured. The
+other models and depths were not profiled.
 
 ### 2026-12-13 — `gemm.float_coopmat` A/B
 

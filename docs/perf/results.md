@@ -31,7 +31,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | RX 7900 XTX (RDNA3, 24 GB)  | Mesa RADV 26.3.1   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)                               | 2026-12-12                     |
 | RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md)                           | 2026-12-05                     |
 | RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)                                 | 2026-12-13                     |
-| RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | no sweep                       |
+| RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | 2026-12-14                     |
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | 2026-12-12 (0.6B shallow only) |
 | Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05                     |
 | Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | no sweep                       |
@@ -70,6 +70,21 @@ diagnosed); the 8B's `pg8192,512@32k` whole turn is at 0.68x. A `Qwen3-30B-A3B`
 offload row (infr's automatic expert paging against `llama-bench -ncmoe 12`, two
 different placements, taken at a load above 1) is on the page with both rounds'
 raw `t/s`.
+
+RX 9060 XT / AMD Windows driver 2.0.416, headline from its first full sweep
+(2026-12-14, infr release `633b548e`, llama.cpp `b3dceab`, `-r 3`, three dense
+Qwen3 models at `Q4_K_M`): the biggest gap is the few-row prefill at depth,
+`pp2` to `pp16` at 16k and 32k at 0.31x to 0.80x on all three models (`pp4@32k`
+0.31x on the 0.6B). Prefill throughput trails too: `pp512` 0.84x to 0.89x and
+the context loads at 16k and 32k 0.79x to 0.86x. Decode is near parity except
+the 8B at 32k (`tg256@32k` 0.84x) and the 0.6B `tg128` (0.88x); the 8B's
+`pg8192,512@32k` whole turn is 0.69x. At or above parity are the 1.7B
+`pp4@d4096` (1.20x), the `pp2@d0` and `pp4@d0` of the 1.7B and the `pp4@d0`,
+`pp8@d0` and `pp16@d0` of the 8B, and the 8B `tg128` (1.00x). A per-op profile
+on the page covers the 1.7B at 32k only (`attn_partial_bda` at 2 and 4 rows,
+`attn_flash_warp_bm32` at 8 and 16); the other models and depths, the prefill
+throughput and the deep decode are not diagnosed. The page has the raw `t/s`,
+the commands and the load.
 
 Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU, 64 GB DDR5-6000 MT/s) / Mesa RADV
 26.3.1, headline from its 2026-12-12 run (same builds as above, `-r 3`): only

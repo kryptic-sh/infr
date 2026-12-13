@@ -106,6 +106,20 @@ measurements are in that entry). AMD Windows follows: the same fma default
     lockfile with cargo. Left: the 64-bit LCG and xorshift32 sites stay local
     pending the owner's call on adding those types to rngr.
   - Parked: the reference-cache floor entries (`B-REFCACHE-FINGERPRINT-CHURN`).
+  - The AMD Windows sweep against llama.cpp is recorded on
+    `docs/perf/devices/rx9060xt-amdwin.md`; the three biggest gaps are with the
+    orchestrator for a decision: (1) few-row prefill at depth, `pp2` to `pp16`
+    at 16k and 32k, 0.31x to 0.80x; (2) prefill throughput, 0.79x to 0.89x
+    (`pp512` and the context loads); (3) 8B decode at 32k (0.84x) and the
+    `pg8192,512` turn at 32k (0.69x). Measured on the 1.7B at 32k only (page
+    section "2026-12-14 — attention kernels of the short turns at 32k"; other
+    models and depths not profiled): `pp2` and `pp4` run `attn_partial_bda`,
+    `pp8` and `pp16` run `attn_flash_warp_bm32` (76% to 80% of their GPU time),
+    and `attn_mrows.min_rows` is 12, so there a `min_rows` row reaches only 2 to
+    7 rows. An AMD Windows `attn_mrows.min_rows` A/B (arms 12/4/3/2, plus
+    llama-bench in the same run) is running on windows-9060xt toward its own
+    row; what `pp8` and `pp16` lose to llama.cpp at depth is open and unassigned
+    (llama.cpp's attention time was not measured).
 - office-infr: the reserve sizing is decided (the generic 256 MiB stays) and the
   KV fit change is in the tree (both in `B-MX550-VRAM-RESERVES`).
 - This machine (RX 7900 XTX + Raphael, Linux):

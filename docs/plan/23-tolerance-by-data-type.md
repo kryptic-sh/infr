@@ -402,14 +402,31 @@ on qwen3-0.6b, with the floor on and with it off; the finer sizes are missed by
 both (x1.05 and x1.01 on the first two, x1.01 on qwen3-0.6b; the Int8 `kl_max`
 bound is `1.0e-2` to `2.6e-2`). Nothing the floor-off gate caught was lost. On
 this device the floor is at most `0.15` (llama32-1b), `0.22` (ernie-0.3b-q4) and
-`0.21` (qwen3-0.6b) times the bound in any Int8 phase, so it lifts no row; the
-loss is where the floor exceeds the bound, which this device does not show, and
-there (the XTX's `4.8e-2` against `1.69e-2`) a fault under that KL at that row
-is hidden at that row only. That masking case is unmeasured: the RX 7900 XTX
-(`Vulkan0`) and the Raphael iGPU (`Vulkan1`) are owed a run of
-`gpu_planted_shadow_int8_ernie_q4` (`B-INT8-ORDER-FLOOR`). The planted test also
-holds that the Int8 phases did take the floor, so a verdict that ignores it
-cannot pass.
+`0.21` (qwen3-0.6b) times the bound in any Int8 phase, so it lifts no row.
+
+The masking case, where the floor exceeds the bound, was logged on 2026-12-13
+(`gpu_planted_shadow_int8_ernie_q4`, RADV 26.3.1, the first version of the
+test). The Raphael iGPU (`Vulkan1`) passes with the floor on and off agreeing:
+x2.0, x1.5, x1.25 and x1.10 caught, x1.05 and x1.01 missed by both. On the RX
+7900 XTX (`Vulkan0`) the clean copy already fails the floor-off verdict at
+prompt 0 decode position 36 (`2.6301e-2` against `1.6860e-2`), which is the
+overrun the floor exists to absorb; the floor there is `4.8013e-2` (`2.85` times
+the bound). Position 36 stays the over-bound row in every arm (clean
+`2.6301e-2`, x1.10 `2.8090e-2`, x1.05 `1.9956e-2`, x1.01 `2.6040e-2`), so the
+floor-off arm "caught" x1.05 and x1.01 only through that row, which the clean
+copy fails too: a row counts as a detection only where it passes in the clean
+copy. Those are the logged figures; that the floor hid no detection and that the
+smallest fault caught with the floor on is x1.10 on the XTX as on the 9060 XT
+and the Raphael iGPU is derived by applying that rule to them, and the corrected
+test's XTX run is owed as the orchestrator's re-run on the landing sha. The two
+`ernie-0.3b-q4` `kl_max` S8 entries for RDNA3 RADV are removed: the `gpu` one
+rests on the XTX planted clean arm (`gpu` configuration), where position 36
+passes with the floor on; the `gpu-ub32` one is inferred from it and is to be
+confirmed by the XTX `gpu_seam_tolerance_ernie` run (both configurations) on the
+landing sha. A fault that worsens a row the clean copy already overruns, but
+stays under the floor, is not seen at that row, which is the floor's documented
+cost. The planted test also holds that the Int8 phases did take the floor, so a
+verdict that ignores it cannot pass.
 
 **Derivation.** A GPU kernel is one more valid accumulation of the same rounded
 operands: it picks which f32 additions happen first, and its compiler contracts

@@ -572,18 +572,41 @@ phase the largest floor over bound is at most `0.15` (llama32-1b), `0.22`
 
 The smallest fault caught is `ffn_down` x1.10 on llama32-1b and ernie-0.3b-q4,
 and x1.05 on qwen3-0.6b, with the floor on and with it off, and no fault was
-lost to the floor. That agreement is a given on this device, not a finding: the
+lost to the floor. On the 9060 XT that agreement is a given, not a finding: the
 floor lifted no row (`lifted=0` in every Int8 phase; its largest value over the
 bound in any phase is `0.05` to `0.22`), so the verdict with the floor and
-without it cannot differ here. **The case where the floor could mask a fault is
-unmeasured: the RX 7900 XTX (`Vulkan0`), where ERNIE-Q4's floor at position 36
-(`4.8e-2`) exceeds the bound (`1.69e-2`), and the Raphael iGPU (`Vulkan1`),
-whose row moves to `5.19e-2` against the `Strided8` emulation (its floor there
-not measured), are owed a run of `gpu_planted_shadow_int8_ernie_q4`**, which
-prints per row the KL, the floor, the limit, the margin and
-`rows_hidden_by_floor`. A fault under that KL at that row would be hidden at
-that row only, and one is still caught at any other row it pushes past its
-limit. Both arms miss the sizes below the Int8 `kl_max` bound (`1.0e-2`;
+without it cannot differ there.
+
+**The masking case, on the RX 7900 XTX and the Raphael iGPU
+(`gpu_planted_shadow_int8_ernie_q4`, 2026-12-13, RADV 26.3.1, logs of the first
+version of the test).** A fault counts as detected at a row only where that row
+(prompt, phase, position) passes in the clean copy under the same setting, and
+the test prints, per phase, how many failing rows were discounted as the clean
+copy's own failures.
+
+- The Raphael iGPU (`Vulkan1`) passes with the floor on and off agreeing: x2.0,
+  x1.5, x1.25 and x1.10 caught, x1.05 and x1.01 missed by both.
+- On the RX 7900 XTX (`Vulkan0`) the clean copy already fails the floor-off
+  verdict at prompt 0 decode position 36 (`2.6301e-2` against a bound of
+  `1.6860e-2`): the overrun the floor exists to absorb. The floor there is
+  `4.8013e-2` (`Forward`/`Blocked32`, `max_floor/bound` `2.85`). Position 36 is
+  the over-bound row in every arm (clean `2.6301e-2`, x1.10 `2.8090e-2`, x1.05
+  `1.9956e-2`, x1.01 `2.6040e-2`), so the floor-off arm "caught" x1.05 and x1.01
+  only through that row, which the clean copy fails too. Counting it as a
+  detection made the first version of the loss assertion fail. Those are the
+  logged figures; that the floor hid no detection and that the smallest fault
+  caught with the floor on is x1.10 on the XTX too (as on the 9060 XT and the
+  Raphael iGPU) is derived by applying the per-row rule to them. The corrected
+  test's XTX run is owed as the orchestrator's re-run on the landing sha.
+- A fault under the floor's KL at a row is hidden at that row only, and one is
+  still caught at any other row it pushes past its limit. `rows_hidden_by_floor`
+  counts the detections the floor removes: the rows that detect the fault with
+  the floor off (failing there, passing in the clean copy) and not with it on. A
+  fault that worsens a row the clean copy already overruns, but stays under the
+  floor, is not seen at that row; that is the floor's documented cost, not
+  something the clean-copy rule adds.
+
+Both arms miss the sizes below the Int8 `kl_max` bound (`1.0e-2`;
 `ernie-0.3b-q4` prompt 0: `2.56e-2`, from its offset): x1.05 and x1.01 on
 llama32-1b and ernie-0.3b-q4, x1.01 on qwen3-0.6b, whose x1.05 fault crosses it
 in one row (prompt 1 decode, position 39, `2.0963e-2` against `1.0e-2`, about

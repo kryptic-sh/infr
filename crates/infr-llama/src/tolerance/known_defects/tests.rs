@@ -1716,9 +1716,9 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
     assert_eq!(checked, 45, "every RX 9060 XT entry must be checked");
 }
 
-/// The ERNIE-Q4 RDNA3 entries (decode `kl_max`, mixed decode, tail conflict) were measured on the
-/// RX 7900 XTX. They apply on RDNA3 RADV and not on RDNA4 RADV, the Raphael iGPU (RDNA2 RADV, no
-/// coopmat) or the AMD Windows driver, whose runs this table does not replay for them.
+/// The ERNIE-Q4 RDNA3 entries (mixed decode, tail conflict) were measured on the RX 7900 XTX.
+/// They apply on RDNA3 RADV and not on RDNA4 RADV, the Raphael iGPU (RDNA2 RADV, no coopmat) or
+/// the AMD Windows driver, whose runs this table does not replay for them.
 #[test]
 fn the_ernie_q4_rdna3_entries_stay_scoped_to_rdna3_radv() {
     let env = |coopmat, arch, driver: &str| RunEnv {
@@ -1752,9 +1752,7 @@ fn the_ernie_q4_rdna3_entries_stay_scoped_to_rdna3_radv() {
     assert_eq!(
         ids,
         [
-            "ernie-0.3b-q4-gpu-decode-kl-max-rdna3",
             "ernie-0.3b-q4-gpu-decode-mixed-rdna3",
-            "ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna3",
             "ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna3",
             "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna3",
         ]

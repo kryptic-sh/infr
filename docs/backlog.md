@@ -52,7 +52,18 @@ measurements are in that entry). AMD Windows is not yet measured.
   (`radv-rdna4-coopmat-fresh-acc`) landed, with the update to
   `B-LFM3-F16-COOPMAT-PREFILL-FIRST`; it fixed the Qwen3-1.7B gpu-float prompt 2
   first `kl_mean` miss and the three `lfm3-q4` first `kl_mean` known defects.
-  Next, the small-m `kq_fma` slice.
+  Next, in order: the exl3 stale entry (`exl3-qwen3-gpu-ub32-tail-conflict`,
+  stale on RDNA4 RADV), `B-TOL-RUNENV-FRESH-ACC`, the 45 unclassified shadow
+  cells on the three Bonsai2 GGUFs (Q2_0, PQ2_0, PTQ1_0) on RDNA4 RADV (40 are
+  "the emulated GPU run filed no Linear at Prefill op 4", the graph-shape /
+  `gated_rmsnorm` mismatch in `B-MX550-BONSAI2-UB32-DECODE`; 5 are ub32 prompt-1
+  "127 conflicted ops", the tail-conflict class, described in
+  `B-PLAN23-S7-FINDINGS`, its entries citing `B-EMULATION-S3B-GAPS`; to be
+  entered as known defects like the qwen35 graph-mismatch ones), the Raphael
+  device-page fix (`docs/perf/devices/raphael-radv-ddr5-5600-32gb.md` still
+  names the deleted row `radv-igpu-flash-min-rows`, deleted in `d09859d6`; plan
+  37 S2's device-page bullet, `docs/plan/37-docs-reorganization.md`), then the
+  small-m `kq_fma` slice.
 - windows-9060xt: the S8 port landed (`066da464`). Next: the infr-hub Windows
   flake (`pull::tests::files_starting_together_share_the_spare_connections`,
   failing on the windows-2025 runner), then the reference-cache churn that made
@@ -1503,15 +1514,8 @@ measured. The nine `lfm3-f16-*-rdna4` `KNOWN_DEFECTS` entries are removed.
    K-quant default and fix the bias in the kernel (item 2). `gemm.float_coopmat`
    covers F16 and BF16 only; the `lfm3-q4` `gpu-float*` first-position entries
    were this item's K-quant half and are closed by item 2's row. The
-   known-defect scoping does not carry `gemm.quant_coopmat` (`RunEnv` has only
-   `float_coopmat`): a run with it off would report the remaining K-quant
-   entries stale, so a measurement uses `measure_gpu_tolerance`, and a default
-   that turns it off needs the scoping first. **Scoping gap of the fresh-acc row
-   (2026-12-13):** `RunEnv` carries `float_coopmat` but not `coopmat_fresh_acc`,
-   so an RDNA4 RADV run with `INFR_TUNE=gemm.coopmat_fresh_acc=false` reports
-   the `lfm3-q4` prompt 0 first cells `UNEXPECTED` and fails the `qwen3-1.7b`
-   `gpu-float` row; closing it needs the scoping to carry the switch, or the
-   RDNA4 rule in the whole-model emulation (infr-cpu).
+   known-defect scoping gaps for `gemm.quant_coopmat` and
+   `gemm.coopmat_fresh_acc` are in `B-TOL-RUNENV-FRESH-ACC`.
 2. **Win the speed back with the bias contained (done for RDNA4 RADV K-quants,
    2026-12-13: row `radv-rdna4-coopmat-fresh-acc`).** The tuning parameter
    `gemm.coopmat_fresh_acc` (default `false`; the row sets it `true` on RDNA4
@@ -1855,6 +1859,71 @@ changing; not done, because it flips a recorded decision.
 - **The Raphael iGPU's fourfold rise** under YaRN on the Bonsai-1.7B tolerance
   row is unexplained (the iGPU never takes flash, so the score-scale change
   cannot move it); the row stands (`docs/testing/gpu-tolerance.md`).
+
+### B-TOL-RUNENV-FRESH-ACC — the known-defect scoping carries neither `gemm.coopmat_fresh_acc` nor `gemm.quant_coopmat` (2026-12-13)
+
+**Tag:** tolerance · accuracy · RDNA4 RADV
+
+The gate scopes a known defect on a `RunEnv`
+(`crates/infr-llama/src/tolerance/known_defects/mod.rs`), built from the
+`ForcedLogits` of the run (`crates/infr-llama/src/seam/mod.rs`, which reads
+`gemm.float_coopmat` from `tuning_report()` into `ForcedLogits::float_coopmat`).
+Both carry `float_coopmat` but not `gemm.coopmat_fresh_acc` or
+`gemm.quant_coopmat`, so no entry can be scoped on either switch. The row
+`radv-rdna4-coopmat-fresh-acc` turns fresh accumulators on for RDNA4 under RADV,
+and the entries it made redundant were removed (`a1774053`), so a run with the
+switch off meets cells that have no entry. The effect: an RDNA4 RADV run with
+`INFR_TUNE=gemm.coopmat_fresh_acc=false` reports the `lfm3-q4` prompt 0 first
+cells `UNEXPECTED` with no entry to excuse them (shadow failures become binding
+at plan 23's S9 switch-over) and fails the `qwen3-1.7b` `gpu-float` row (a
+table-row miss, 7.212e-6 over 7.0e-6). The `lfm3-q4` half is a scoping gap; the
+`qwen3-1.7b` half is a real accuracy miss of that configuration, so the gate
+failing there is correct. Measurements of the switch use
+`measure_gpu_tolerance`, which does not consult the entries.
+
+The same gap holds for `gemm.quant_coopmat`: a run with it off would report the
+remaining K-quant entries stale, and a default that turns it off needs the
+scoping first. No default turns it off (owner decision 2026-12-13,
+`B-RDNA4-COOPMAT-ACCUM`).
+
+**Fix, in three parts:**
+
+- (a) The `lfm3-q4` shadow half. Add `coopmat_fresh_acc` and `quant_coopmat` to
+  `ForcedLogits`, read from `tuning_report()` as `float_coopmat` is, and to
+  `RunEnv` (its constructors, `RunEnv::coopmat()` and the struct literals in the
+  tests, included); give `DefectMatch`'s scope (`float_coopmat: Option<bool>` is
+  the pattern) the same two options; then restore or add `DefectMatch::Numeric`
+  entries scoped on the switch being off. Known defects apply only to shadow
+  verdicts (`ShadowRunOutcome::finalize_for`), and their
+  `unexpected_bound_failures` reach `bound_failures` only under
+  `GateMode::Emulated` (`gate::evaluate_with_emulation`). Today those cells log
+  `UNEXPECTED` in the default mode without failing the test. The
+  `gemm.quant_coopmat` stale-entry case does fail the test today, since
+  `forced::settle` panics on a stale entry.
+- (b) The `qwen3-1.7b` half is not a scoping gap. Under the default
+  `GateMode::TableWithShadow` a table-row miss comes from
+  `Tolerance::violations` (`tolerance/table.rs`), which
+  `evaluate_with_emulation` pushes straight into `bound_failures`, and no known
+  defect can excuse it. Rows are looked up by table and class only, so they
+  cannot be scoped on tuning, and widening the row is not allowed. An A/B of the
+  switch goes through `measure_gpu_tolerance`.
+- (c) Modelling the RDNA4 rule in the whole-model emulation (infr-cpu) would
+  help only the shadow and `Emulated` paths, not the table rows.
+
+The check is at the classification level: a replay test like
+`the_rx_9060_xt_cells_are_all_accounted_for` (`known_defects/tests.rs`) with a
+`RunEnv` carrying `coopmat_fresh_acc: false`, asserting that the `lfm3-q4`
+prompt 0 first cells are matched, not unexpected. It must go red when the
+scoping is removed (shown by removing it). A whole gate run with the switch off
+cannot be that check: it always fails on the `qwen3-1.7b` row.
+
+**Evidence:** the symptoms were observed on the pre-row default (`fa312854`,
+fresh accumulators off, which is the same configuration as the override): the
+`lfm3-q4` prompt 0 first shadow `kl_mean` 2.8232e-5 and the `qwen3-1.7b` prompt
+2 first 7.212370e-6 over 7.0e-6. A run with
+`INFR_TUNE=gemm.coopmat_fresh_acc=false` was not done. The cause (the missing
+fields) is read from the source, not bisected. Not yet fixed: waiting for a
+slice.
 
 ### B-TOL-QWEN3-UB32-XTX — `gpu_seam_tolerance_qwen3` misses one prefill KL bound on the RX 7900 XTX (2026-12-07)
 

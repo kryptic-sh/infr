@@ -382,10 +382,44 @@ switch), decode and `gemm.cm8` (the Intel Arc tile, which is not the 16x16x16
 tile) are unaffected. It exists to measure the RDNA4 coopmat accumulate bias on
 K-quant GEMMs (`B-RDNA4-COOPMAT-ACCUM`; masking coopmat for the whole model took
 LFM3-Q4 prompt 1's first-position KL from 3.27e-4 to 2.39e-6, but that also
-changes attention) with attention untouched. Unmeasured as yet: the accuracy and
-speed numbers come later (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`, "What remains"),
-and until they do no row sets it and no default moves.
-`INFR_TUNE=gemm.quant_coopmat=false` switches it for a run.
+changes attention) with attention untouched.
+
+It was measured on 2026-12-13 on the RX 9060 XT (RADV, Mesa 26.3.1), on
+LFM3-1.7B Q4_K_M and Qwen3-1.7B Q6_K, as three arms: ON (the default, the
+coopmat K-quant GEMMs), OFF (`gemm.quant_coopmat=false`: the int8 dp4a mmq
+GEMMs) and KQ (`gemm.quant_coopmat=false,gemm.kq_fma=true`: the fp32 K-quant
+tile). Speed is `infr bench` on a release build, ABBA (`ON OFF KQ KQ OFF ON`)
+inside one `gatr perf` call, `-r 3` at depth 0 and `-r 2` at depth, the warm-up
+rep kept, 1-minute load 0.05 to 0.94. Prefill t/s, the mean of the two runs of
+each arm, ratio to ON:
+
+| Model, cell             | ON t/s  | OFF t/s | OFF / ON | KQ t/s  | KQ / ON |
+| ----------------------- | ------- | ------- | -------- | ------- | ------- |
+| LFM3 pp512              | 8545.05 | 4770.00 | 0.56     | 2844.43 | 0.33    |
+| LFM3 pp2048             | 8891.40 | 5719.48 | 0.64     | 3009.14 | 0.34    |
+| LFM3 pp512@d16384       | 7267.48 | 4814.69 | 0.66     | 2707.43 | 0.37    |
+| LFM3 pp512@d32768       | 6288.69 | 4356.93 | 0.69     | 2557.11 | 0.41    |
+| Qwen3-Q6_K pp512        | 5953.24 | 4038.49 | 0.68     | 2504.32 | 0.42    |
+| Qwen3-Q6_K pp2048       | 6529.29 | 5440.60 | 0.83     | 2973.76 | 0.46    |
+| Qwen3-Q6_K pp512@d16384 | 4135.24 | 3494.76 | 0.85     | 2263.44 | 0.55    |
+| Qwen3-Q6_K pp512@d32768 | 2951.81 | 2598.64 | 0.88     | 1849.28 | 0.63    |
+
+LFM3 pp512's two OFF runs were 4205.28 and 5334.72 t/s, 27% apart, and that
+spread sits behind its 0.56. Accuracy, GPU against the f32 reference, config
+`gpu`: at the longer prompts (1 and 2) KQ is 68x to 1095x closer than ON in the
+first-position cells (lfm3-q4 p1 first kl_max 3.2739e-4 ON against 2.9897e-7 KQ)
+and 2.9x to 36x closer in the prefill cells (lfm3-q4 p1 1.9411e-5 against
+5.3810e-7), while OFF is farther than ON (lfm3-q4 p1 first 1.1088e-2, its int8
+activations). At prompt 0 (12 tokens) OFF and KQ are the same int8
+`native_gemm_mmq_*_streamed` kernels, because the `kq_fma` plan does not cover m
+= 12, so their columns are equal and both are farther than ON (lfm3-q4 p0 first
+2.6836e-2 against 6.4004e-3). Decision (owner, 2026-12-13): keep coopmat as the
+RDNA4 K-quant default and contain the bias in the kernel instead, by
+`gemm.coopmat_fresh_acc` (row `radv-rdna4-coopmat-fresh-acc`, RDNA4 under RADV
+only, below); no K-quant default moves to OFF or KQ. The default is `true` and
+no row sets `gemm.quant_coopmat`. The full tables, the kernels each arm ran and
+the per-run figures are in `B-RDNA4-COOPMAT-ACCUM`, "K-quant three-arm
+measurement". `INFR_TUNE=gemm.quant_coopmat=false` switches it for a run.
 
 `gemm.coopmat_fresh_acc` (default `false`; the row
 `radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV) selects the

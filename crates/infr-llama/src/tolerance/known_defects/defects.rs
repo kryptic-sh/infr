@@ -13,6 +13,23 @@ const RDNA4_RADV: DeviceScope = DeviceScope::Targeted {
     driver: Some("MESA_RADV"),
 };
 
+/// RDNA3 RADV with the shipped configuration: f16 coopmat and the packed int8 dot. The scope is
+/// every RDNA3 part under Mesa RADV (the RX 7900 XTX, the 780M-class iGPUs, the W7900), each held
+/// to these entries' ceilings and stale checks; the numbers are the RX 7900 XTX's. It is not the
+/// Raphael iGPU (`AmdRdna2`, no coopmat) or the AMD Windows driver. Nor is it RDNA4 RADV, but only
+/// on a current Mesa: `caps.rs`'s `device_architecture` tells RDNA4 from RDNA3 by the
+/// `VK_EXT_shader_float8` extension string, so on a Mesa too old to advertise it an RDNA4 card is
+/// bucketed `AmdRdna3` and these entries apply to it.
+const RDNA3_RADV: DeviceScope = DeviceScope::Targeted {
+    coopmat: Some(true),
+    i8_dot: Some(true),
+    float_coopmat: None,
+    quant_coopmat: None,
+    coopmat_fresh_acc: None,
+    arch: Some("AmdRdna3"),
+    driver: Some("MESA_RADV"),
+};
+
 /// RDNA4 RADV under the `gpu-float*` configurations, which turn `kernels.vulkan.i8_dot` off, so the
 /// run's environment reports it false.
 const RDNA4_RADV_FLOAT: DeviceScope = DeviceScope::Targeted {
@@ -1083,6 +1100,91 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                RDNA4 RADV when the short tail chunk takes a different Linear kernel than the \
                32-row chunk. Other devices unverified: this model has never been run on another \
                device.",
+    },
+    KnownDefect {
+        id: "ernie-0.3b-q4-gpu-decode-kl-max-rdna3",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        config: "gpu",
+        scope: RDNA3_RADV,
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 2.80e-2,
+        },
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu prompt 0 decode kl_max 2.6301e-2 at pos 36 over the \
+               1.6860e-2 shadow bound on RDNA3 RADV (RX 7900 XTX): GPU against f32 is 1.0125e-2, \
+               emulated against f32 6.7440e-3. Int8 decode is chaotic under summation order: the \
+               emulated reference's spread across the six SumOrders reaches 4.8e-2 (Blocked32 \
+               against Forward), against at most 6.6e-6 for Float. No kernel bug (the int8_mmv \
+               case passes at 0.0892 of its bound). Prune this entry once the Int8 order floor \
+               (B-INT8-ORDER-FLOOR) lands and an XTX run reports it stale; if that work \
+               concludes \"no floor\" the entry stays, as the record of int8 decode chaos on \
+               RDNA3 RADV, until a kernel or emulation change removes the overrun",
+    },
+    KnownDefect {
+        id: "ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna3",
+        backlog: "B-PLAN23-S7-FINDINGS",
+        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA3_RADV,
+        matcher: DefectMatch::Numeric {
+            phase: "decode",
+            metric: "kl_max",
+            max_measured: 2.80e-2,
+        },
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 0 decode kl_max 2.6301e-2 at pos 36 over the \
+               1.6860e-2 shadow bound on RDNA3 RADV (RX 7900 XTX): GPU against f32 is 1.0125e-2, \
+               emulated against f32 6.7440e-3. Int8 decode is chaotic under summation order: the \
+               emulated reference's spread across the six SumOrders reaches 4.8e-2 (Blocked32 \
+               against Forward), against at most 6.6e-6 for Float. No kernel bug (the int8_mmv \
+               case passes at 0.0892 of its bound). Prune this entry once the Int8 order floor \
+               (B-INT8-ORDER-FLOOR) lands and an XTX run reports it stale; if that work \
+               concludes \"no floor\" the entry stays, as the record of int8 decode chaos on \
+               RDNA3 RADV, until a kernel or emulation change removes the overrun",
+    },
+    KnownDefect {
+        id: "ernie-0.3b-q4-gpu-decode-mixed-rdna3",
+        backlog: "B-PRECISION-MIXED",
+        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        config: "gpu",
+        scope: RDNA3_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu decode on RDNA3 RADV (RX 7900 XTX) mixes F32 \
+               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts \
+               0, 1, 2). Prune once B-PRECISION-MIXED settles the mixed-phase policy and an XTX \
+               run reports it stale",
+    },
+    KnownDefect {
+        id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna3",
+        backlog: "B-PRECISION-MIXED",
+        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA3_RADV,
+        matcher: DefectMatch::MixedPhase {
+            phase: "decode",
+            linear_math: &["F32", "Int8/b32"],
+        },
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 decode on RDNA3 RADV (RX 7900 XTX) mixes F32 \
+               native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts \
+               0, 2). Prune once B-PRECISION-MIXED settles the mixed-phase policy and an XTX \
+               run reports it stale",
+    },
+    KnownDefect {
+        id: "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna3",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+        config: "gpu-ub32",
+        scope: RDNA3_RADV,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 1 (32+4 chunks) hits 109 conflicted ops on \
+               RDNA3 RADV (RX 7900 XTX), the same count as RDNA4 RADV, when the short tail chunk \
+               takes a different Linear kernel than the 32-row chunk",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-prefill-mixed-3way-rdna4",

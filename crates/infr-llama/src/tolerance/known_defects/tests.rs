@@ -1715,6 +1715,65 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
     assert_eq!(checked, 45, "every RX 9060 XT entry must be checked");
 }
 
+/// The ERNIE-Q4 RDNA3 entries (decode `kl_max`, mixed decode, tail conflict) were measured on the
+/// RX 7900 XTX. They apply on RDNA3 RADV and not on RDNA4 RADV, the Raphael iGPU (RDNA2 RADV, no
+/// coopmat) or the AMD Windows driver, whose runs this table does not replay for them.
+#[test]
+fn the_ernie_q4_rdna3_entries_stay_scoped_to_rdna3_radv() {
+    let env = |coopmat, arch, driver: &str| RunEnv {
+        has_f16_coopmat: coopmat,
+        float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
+        has_i8_dot: true,
+        arch: Some(arch),
+        driver: Some(driver.into()),
+    };
+    let own = env(true, "AmdRdna3", "MESA_RADV");
+    let foreign = [
+        ("RDNA4 RADV", env(true, "AmdRdna4", "MESA_RADV")),
+        ("RDNA2 Raphael RADV", env(false, "AmdRdna2", "MESA_RADV")),
+        (
+            "RDNA3 AMD Windows",
+            env(true, "AmdRdna3", "AMD_PROPRIETARY"),
+        ),
+        (
+            "RDNA4 AMD Windows",
+            env(true, "AmdRdna4", "AMD_PROPRIETARY"),
+        ),
+    ];
+    let entries: Vec<_> = KNOWN_DEFECTS
+        .iter()
+        .filter(|d| d.id.starts_with("ernie-0.3b-q4-") && d.id.ends_with("-rdna3"))
+        .collect();
+    let mut ids: Vec<_> = entries.iter().map(|d| d.id).collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        [
+            "ernie-0.3b-q4-gpu-decode-kl-max-rdna3",
+            "ernie-0.3b-q4-gpu-decode-mixed-rdna3",
+            "ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna3",
+            "ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna3",
+            "ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna3",
+        ]
+    );
+    for defect in entries {
+        assert!(
+            defect.scope.matches(&run_env_for(defect.config, &own)),
+            "{} must apply on the XTX",
+            defect.id
+        );
+        for (label, device) in &foreign {
+            assert!(
+                !defect.scope.matches(&run_env_for(defect.config, device)),
+                "{} must not apply on {label}",
+                defect.id
+            );
+        }
+    }
+}
+
 /// The exl3 `gpu-ub32` tail conflict was never observed on RDNA4 RADV (its run there reported the
 /// entry stale), is confirmed on RDNA3 RADV and RDNA4 AMD Windows and is unconfirmed on the other
 /// coopmat device classes. Each of those keeps its own entry (to be pruned by the machine that

@@ -1248,20 +1248,44 @@ Qwen3.5). Nothing was widened or added to `KNOWN_DEFECTS`.
 
 New on these devices, ranked (accuracy first):
 
-- **Open, to diagnose on the XTX: ERNIE-Q4 decode `Int8` `kl_max` over its limit
-  (`Vulkan0` only).** `ernie-0.3b-q4` `gpu` and `gpu-ub32`, prompt 0 (12
-  tokens), decode `[Int8]`: kl_max 2.6301e-2 at pos 36 over its row limit
-  1.6860e-2 (emulated offset 6.7440e-3). The GPU's own distance to the f32
-  reference is 1.012516e-2, below the limit: the emulation sits farther from the
-  GPU (2.630125e-2) than f32 does. The top-1 check passes (20/20, widest miss
-  0.662 nats against a near-tie margin of 1.50). The phase is mixed (F32
-  `native_q4k_rm2_reg`, `native_q6k`; Int8/b32 `native_mmv_mrow_q4k_m4_res`,
+- **Diagnosed (2026-12-13): ERNIE-Q4 decode `Int8` `kl_max` over its limit
+  (`Vulkan0` only), now known-defect entries.** `ernie-0.3b-q4` `gpu` and
+  `gpu-ub32`, prompt 0 (12 tokens), decode `[Int8]`: kl_max 2.6301e-2 at pos 36
+  over its row limit 1.6860e-2 (emulated offset 6.7440e-3), identical on both
+  configs. GPU against f32 is 1.0125e-2 and emulated against f32 6.7440e-3, so
+  the emulation sits farther from the GPU than f32 does. The top-1 check passes
+  (20/20, widest miss 0.662 nats against a near-tie margin of 1.50). Cause: int8
+  decode is chaotic under summation order. The emulated reference's spread
+  across the six `SumOrder`s reaches 4.8e-2 (Blocked32 against Forward), against
+  at most 6.6e-6 for Float. No kernel bug: the `int8_mmv` case passes at 0.0892
+  of its bound. The phase is also mixed (F32 `native_q4k_rm2_reg`, `native_q6k`;
+  Int8/b32 `native_mmv_mrow_q4k_m4_res`,
   `native_mmv_mrow_q4k_o4_m4_packed_meta`, `native_mmv_mrow_q6k_m4_res`,
-  `native_mmv_mrow_q6k_o4_m4`), so the mixed-phase failure comes with it. The
-  Raphael iGPU has no such overrun: prompt 0 decode kl_max 1.0047e-2 against a
-  bound of 1.1888e-2. `ernie-0.3b-f16` is clean on both devices (all 9 cells
-  PASS). Not yet known: whether the emulation or a kernel is at fault; the next
-  step is to find which Linear kernel's emulation drifts at that position.
+  `native_mmv_mrow_q6k_o4_m4`). The Raphael iGPU passes (prompt 0 decode kl_max
+  1.0047e-2 against a bound of 1.1888e-2); the AMD Windows 3.15e-2 (item 2
+  below) is likely the same effect. `ernie-0.3b-f16` is clean on both devices
+  (all 9 cells PASS). Evidence: XTX logs of the diagnosis run, kept under
+  `~/.cache/infr-ernie-xtx-2026-12-13/`.
+  - Entries (`RDNA3_RADV` scope: RDNA3 under Mesa RADV only; the RDNA4 RADV,
+    Raphael and AMD Windows runs do not use them):
+    `ernie-0.3b-q4-gpu-decode-kl-max-rdna3` and
+    `ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna3` (`max_measured` 2.80e-2);
+    `ernie-0.3b-q4-gpu-decode-mixed-rdna3` (`B-PRECISION-MIXED`, prompts 0,
+    1, 2) and `ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna3` (prompts 0, 2), both
+    F32 with Int8/b32; and `ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna3`
+    (`B-EMULATION-S3B-GAPS`, prompt 1, 109 conflicted ops, the same count as
+    RDNA4 RADV).
+  - Prune condition for the two kl_max entries: the Int8 order floor
+    (`B-INT8-ORDER-FLOOR`; `ShadowClass::takes_order_floor` gains Int8). Once it
+    lands and an XTX re-run reports them stale, delete both. If that work
+    concludes "no floor" (its rule: no floor when the order spread is as wide as
+    the failures it would excuse; here 4.8e-2 against 2.63e-2), the two entries
+    stay, as the standing record of int8 decode chaos on RDNA3 RADV, until a
+    kernel or emulation change removes the overrun. The mixed entries go with
+    `B-PRECISION-MIXED`, the tail-conflict one with `B-EMULATION-S3B-GAPS`. The
+    last prune deletes the
+    `the_ernie_q4_rdna3_entries_stay_scoped_to_rdna3_radv` test; an earlier one
+    removes the entry's id from its list.
 - **Mixed phases, the RX 9060 XT's families, plus one on the iGPU.**
   `ernie-0.3b-q4` `Int8` decode (`gpu`, `gpu-ub32`) and `lfm3-q4` `Int8` decode
   mix F32 and Int8/b32 on both devices, as on the RX 9060 XT (above). `lfm3-q4`
@@ -1283,13 +1307,16 @@ New on these devices, ranked (accuracy first):
   shared is not diagnosed (that entry). The `lfm3-q4` first-position miss does
   not reproduce on the XTX. The Raphael iGPU has none.
 
-**Still scoped to RDNA4 RADV:** the S8 entries for ERNIE, LFM3-Q4 and Qwen3.5
-(`KNOWN_DEFECTS` in `crates/infr-llama/src/tolerance/known_defects/defects.rs`).
-Widening them to the XTX and the iGPU (the mixed-phase and `NotEmulated`
-families above) is a follow-up, not done. When it is done, rewrite those
-entries' `note` strings: they say the model has never been run on another device
-and wait on a cross-check on Linux RADV (XTX, Raphael iGPU), which the
-2026-12-13 runs answered.
+**Entered for the XTX and still open for the iGPU:** ERNIE-Q4 now has its own
+RDNA3 RADV entries (the `-rdna3` entries above, in `KNOWN_DEFECTS` in
+`crates/infr-llama/src/tolerance/known_defects/defects.rs`); the `-rdna4`
+entries are unchanged. Still unentered are Raphael's ERNIE-Q4 mixed cells (the
+`Vulkan1` runs) and its `gpu-ub32` prompt 1 tail conflict (109 ops on both
+devices, the `NotEmulated` bullet above), and the XTX's and Raphael's LFM3-Q4
+and Qwen3.5 cells (the mixed-phase and `NotEmulated` families above). When those
+are entered, rewrite the RDNA4 entries' `note` strings: they say the model has
+never been run on another device and wait on a cross-check on Linux RADV (XTX,
+Raphael iGPU), which the 2026-12-13 runs answered.
 
 #### windows-9060xt-infr: RX 9060 XT and Ryzen 5 7600 iGPU, AMD Windows (2026-12-12)
 

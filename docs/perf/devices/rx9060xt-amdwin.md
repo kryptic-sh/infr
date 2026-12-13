@@ -27,6 +27,116 @@ measurements below.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-13 — WDDM video-memory budget probe
+
+`wddm_budget_probe` (`crates/infr-vulkan/src/wddm_probe.rs`, this probe's
+commit; tree: `main` at `2d822e6b` plus the probe) reads DXGI's
+`QueryVideoMemoryInfo` beside `VK_EXT_memory_budget` on the Vulkan device, runs
+an idle, a stepped load, reservations, a notification window and an over-budget
+step, and changes no runtime behaviour. It measures; nothing in `infr` reads it.
+
+- Command (under `gatr job`):
+  `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib wddm_probe -- --ignored --nocapture`.
+  Defaults: 60 s steady interval and notification window, a 5120 MiB load in 512
+  MiB steps. One run, no repetition.
+- Device: Vulkan0, AMD Radeon RX 9060 XT, driver id `AMD_PROPRIETARY`, AMD
+  Software 26.11.2. Windows' driver version 32.0.32029.2010 was read on
+  2026-12-13 with `Win32_VideoController`; the Vulkan driverVersion 2.0.416 is
+  the figure of this page's Driver row (read 2026-12-07), not re-read today.
+  Heap 1 is the device-local heap, 16304 MiB; heap 0 is the host heap, 15930
+  MiB. Every filler went into memory type 0 of heap 1.
+- Logs: `%LOCALAPPDATA%\infr-logs\wddm-probe-v0.log` (defaults),
+  `wddm-probe-v0-second-process.log` (probe A: `INFR_WDDM_PROBE_HOLD_S=10`,
+  `INFR_WDDM_PROBE_WAIT_S=120`) and `wddm-probe-v0-second-process-B.log` (probe
+  B: `INFR_WDDM_PROBE_HOLD_S=0`, `INFR_WDDM_PROBE_WAIT_S=0`, started when A
+  logged "window: waiting", so B's load and over-budget allocation took VRAM
+  during A's window).
+
+Figures are MiB.
+
+| Reading, defaults run                     | DXGI LOCAL / heap 1 | DXGI NON_LOCAL / heap 0 |
+| ----------------------------------------- | ------------------- | ----------------------- |
+| Budget at idle (= `heapBudget`)           | 15419 (94.6%)       | 15162 (95.2%)           |
+| `CurrentUsage` at idle (= `heapUsage`)    | 271                 | 4                       |
+| `AvailableForReservation` at idle         | 7837                | 7709                    |
+| Budget at the end of the 5120 MiB load    | 15419               | 15162                   |
+| Budget over the 60 s hold                 | 15419               | 15162                   |
+| Budget, smallest, in the over-budget fill | 15103               | 15162                   |
+| Budget after everything is freed          | 15419               | 15162                   |
+
+- **Mapping.** DXGI LOCAL Budget equals the device-local heap's `heapBudget`,
+  and `CurrentUsage` equals its `heapUsage`, on all 105 snapshots of the
+  defaults run; the host heap equals NON_LOCAL the same way (105 of 105). The
+  two second-process runs match on every snapshot as well (76 of 76 in A, 36 of
+  36 in B). So on this discrete card the flag mapping (device-local heap to
+  LOCAL, host heap to NON_LOCAL) is what the numbers show.
+- **Idle.** Nothing moved over the 60 s idle: LOCAL Budget 15419, usage 271,
+  every snapshot.
+- **Load and hold.** Budget stayed 15419 through all ten 512 MiB steps (usage
+  271 to 5391) and through the 60 s hold, so it did not contract with our usage
+  or with time there. The budget-change notification fired once in the whole
+  run, on the first load step (load 1, hold 0, reserve 0, window 0).
+- **Where Budget did move.** Only in the over-budget fill, which runs with the
+  notification unregistered: LOCAL Budget went 15419 to 15103 between the
+  snapshots at usage 11279 and 11535 (about 301.0 s), to 15106 at usage 14351,
+  and was 15419 again at the final snapshot, after the free (usage 15). 15103
+  MiB is 92.6% of the 16304 MiB heap, close to the 15071.9 MiB (about 92.5%)
+  that the 12-08 entry below measured after a weight load. Probe A's over-budget
+  fill moved the same way (15419 to 15101 between usage 11279 and 11535, 15106
+  from 14351). NON_LOCAL did not move at all.
+- **Reservations.** `SetVideoMemoryReservation(LOCAL, 5380 MiB)` (our working
+  set) and `(LOCAL, 7837 MiB)` (`AvailableForReservation`) both succeeded.
+  `CurrentReservation` showed the reserved size, and LOCAL Budget, `heapBudget`
+  and `AvailableForReservation` stayed 15419, 15419 and 7837 under both, for the
+  60 s each was held. Budget did not contract during those holds either, so the
+  run cannot say whether a reservation stops the contraction: the contraction
+  came later, in the over-budget fill, with the reservation already back at 0.
+- **Over-budget.** Exit: a refused allocation (`allocate_memory`, 268435456
+  bytes, type 0), not the heap guard and not DXGI usage past Budget. We held
+  14852 MiB (`heapUsage` 14863 of the 16304 MiB heap) against LOCAL Budget
+  15106, usage 14863: the 256 MiB allocation was refused with 243 MiB left below
+  Budget, which is consistent with the driver refusing an allocation that would
+  pass Budget (that mechanism is an interpretation; the log shows the refusal
+  and the numbers). NON_LOCAL `CurrentUsage` delta 0 MiB (LOCAL +9472). Fill of
+  the load's 5120 MiB: 18.5 ms before, 18.3 ms after (ratio 0.99, 288.5 to 294.5
+  GB/s); checksum read 28.7 ms before, 28.8 ms after (ratio 1.00); every
+  checksum ok. No demotion to system memory showed here, and the Budget was
+  never passed, so this does not show what happens past it.
+
+Second process (A and B above, same card, same driver):
+
+| Probe A, LOCAL Budget (MiB) | at (ms in A)  | A's usage |
+| --------------------------- | ------------- | --------- |
+| 15419 (window opens)        | 40389         | 5391      |
+| 9710                        | 41939         | 5391      |
+| 9715 / 9714                 | 42004 / 42211 | 5391      |
+| 15419                       | 42217         | 5391      |
+
+- A's Budget fell from 15419 to 9710 (5709 MiB lower) 1.55 s into its 120 s
+  window while B ran, held 9710 to 9715 for about 0.28 s, and was back at 15419
+  at 42217 ms. A's own usage stayed 5391 throughout. The notification fired 10
+  times in the window (41939 to 42217 ms); A's totals were load 1, hold 0,
+  reserve 0, window 10 (11), and B's were load 1 (1).
+- B, which held 5391 MiB too, saw Budget 15419 through its load and both
+  reservations (its `CurrentReservation` 5380, then 7837). It fell to 9710 in
+  B's over-budget fill at B's usage 6159, then read 9715 from usage 8719 until
+  B's 256 MiB allocation was refused at usage 9487 with 228 MiB left below
+  Budget (the same refusal pattern as the defaults run); B's final snapshot
+  read 15419. B's drop came when A's 5391 plus B's 6159 made 11550 MiB in use,
+  the same band where the solo run contracted (between usage 11279 and 11535),
+  while B's load alone (5391 + 5391 = 10782) moved nothing; that is an
+  observation, not a rule. 9715 plus A's 5391 is 15106, the same value the
+  contracted Budget reached alone, so what the process may use looks like that
+  figure minus the other process's usage; the logs do not show it directly.
+- A's over-budget step ended as in the defaults run (refused at heapUsage 14863,
+  Budget 15106), with ratios 1.00 and 1.00 (fill 18.2 to 18.3 ms, read 28.7 to
+  28.6 ms). B's: fill 18.2 to 18.2 ms, read 28.6 to 28.6 ms.
+
+Not tested: whether a reservation is released at process exit (the probe resets
+it to 0 itself, at the end and on a panic); whether a reservation held during
+the over-budget fill stops the contraction; and what the card does past the
+Budget, since an allocation was refused first in every run.
+
 ### 2026-12-08 — `memory.wddm_budget_pct` at the RDNA4 row's 90%
 
 Commit `f8e3fa2d` made the Windows WDDM device-local budget cap a tuning

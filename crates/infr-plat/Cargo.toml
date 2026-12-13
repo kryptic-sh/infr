@@ -36,6 +36,7 @@ windows = { version = "0.58", features = [
     "Win32_System_JobObjects",        # QueryInformationJobObject
     "Win32_System_Threading",         # JOBOBJECT_EXTENDED_LIMIT_INFORMATION embeds IO_COUNTERS
     "Win32_System_Kernel",            # PROCESSOR_NUMBER (the placement test reads where it runs)
+    "Win32_Graphics_Dxgi",            # IDXGIAdapter3: the WDDM video-memory budget, reservation and notification
 ] }
 
 [features]

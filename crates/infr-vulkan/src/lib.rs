@@ -48,6 +48,8 @@ pub mod tuning;
 #[cfg(test)]
 mod uma_probe;
 mod vkext;
+#[cfg(all(test, windows))]
+mod wddm_probe;
 mod work;
 
 pub use ep::{EpBuffer, ExpertParallelBackend};

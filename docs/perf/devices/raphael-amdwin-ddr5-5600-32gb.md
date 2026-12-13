@@ -27,7 +27,75 @@ below.
 
 ## Dated sweeps and A/Bs
 
-None yet.
+### 2026-12-13 — WDDM video-memory budget probe
+
+`wddm_budget_probe` (`crates/infr-vulkan/src/wddm_probe.rs`, this probe's
+commit; tree: `main` at `2d822e6b` plus the probe) reads DXGI's
+`QueryVideoMemoryInfo` beside `VK_EXT_memory_budget` on the Vulkan device, runs
+an idle, a stepped load, reservations, a notification window and an over-budget
+step, and changes no runtime behaviour. It measures; nothing in `infr` reads it.
+
+- Command (under `gatr job`):
+  `INFR_DEV=Vulkan1 cargo test -p infr-vulkan --release --lib wddm_probe -- --ignored --nocapture`.
+  Defaults: 60 s steady interval and notification window; the load is 1024 MiB
+  in 512 MiB steps (the integrated default). One run, no repetition.
+- Device: Vulkan1, AMD Radeon(TM) Graphics (integrated), driver id
+  `AMD_PROPRIETARY`, AMD Software 26.11.2. Windows' driver version
+  32.0.21045.29003 was read on 2026-12-13 with `Win32_VideoController`; the
+  Vulkan driverVersion 2.0.353 is the figure of this page's Driver row (read
+  2026-12-07), not re-read today. Heap 0 is the host heap, 5395 MiB; heap 1 is
+  the device-local heap, 10791 MiB. Every filler went into memory type 0 of
+  heap 1.
+- Log: `%LOCALAPPDATA%\infr-logs\wddm-probe-v1.log`.
+
+Figures are MiB.
+
+| Reading                           | DXGI LOCAL | DXGI NON_LOCAL | Vulkan heap 0 (host) | Vulkan heap 1 (device-local) |
+| --------------------------------- | ---------- | -------------- | -------------------- | ---------------------------- |
+| Budget (`heapBudget`) at idle     | 15648      | 0              | 5125                 | 10251 (95.0%)                |
+| Usage (`heapUsage`) at idle       | 272        | 0              | 4                    | 264                          |
+| `AvailableForReservation` at idle | 7952       | 0              | n/a (DXGI only)      | n/a (DXGI only)              |
+| Budget after the 1024 MiB load    | 15648      | 0              | 5125                 | 10251                        |
+| Usage after the 1024 MiB load     | 1296       | 0              | 4                    | 1288                         |
+| Budget after everything is freed  | 15648      | 0              | 5125                 | 10251                        |
+| Usage after everything is freed   | 16         | 0              | 4                    | 8                            |
+
+- **Mapping.** DXGI NON_LOCAL is 0 (Budget, usage, `AvailableForReservation` and
+  reservation) on all 96 snapshots, so it is not where either Vulkan heap lives.
+  DXGI LOCAL Budget is 15648, which is neither heap's size (5395, 10791) nor
+  either `heapBudget` (5125, 10251): the probe's "budget matches" test reports
+  "neither" on every snapshot, for both heaps. Usage is what ties them: heap 1's
+  `heapUsage` tracks LOCAL `CurrentUsage` at a constant 8 MiB below it (264
+  against 272 at idle, 776 against 784 and 1288 against 1296 in the load, 10504
+  against 10512 at the end of the over-budget fill), and heap 0's `heapUsage`
+  stayed 4 against NON_LOCAL 0. So the device-local heap maps to the LOCAL group
+  by usage; the host heap matches neither group, and DXGI shows no NON_LOCAL
+  traffic at all. LOCAL Budget is not the Vulkan `heapBudget` of either heap:
+  heap 1's is the smaller figure, 10251 against 15648, 5397 less.
+- **No contraction.** LOCAL Budget stayed 15648 and both `heapBudget` figures
+  (5125, 10251) stayed put on every snapshot of the run: idle, load, hold,
+  reservations, window, over-budget fill and the final one. The notification
+  fired once, on the first load step (load 1, hold 0, reserve 0, window 0). No
+  second process ran, so the window only shows a quiet machine.
+- **Reservations.** `SetVideoMemoryReservation(LOCAL, 1284 MiB)` (our working
+  set) and `(LOCAL, 7952 MiB)` (`AvailableForReservation`) both succeeded;
+  `CurrentReservation` showed the reserved size, and Budget and
+  `AvailableForReservation` did not move (15648 and 7952) while each was held
+  for 60 s.
+- **Over-budget.** Exit: the heap guard (the Vulkan heap's size), not DXGI. We
+  held 10500 MiB (`heapUsage` 10504 of the 10791 MiB heap) against DXGI LOCAL
+  Budget 15648 and `CurrentUsage` 10512, so DXGI's Budget was never passed. The
+  driver let `heapUsage` run 253 MiB past Vulkan's own `heapBudget` (10251)
+  without refusing. NON_LOCAL `CurrentUsage` delta 0 MiB (LOCAL +9216). Fill of
+  the load's 1024 MiB: 32.6 ms before, 32.4 ms after (ratio 0.99; 32.9 to 33.9
+  GB/s before, 32.5 to 34.1 after); checksum read 172.1 ms before, 172.9 ms
+  after (ratio 1.00); every checksum ok. No demotion showed, and DXGI's Budget
+  was not reached, so this does not show what happens past it.
+
+Not tested: whether a reservation is released at process exit (the probe resets
+it to 0 itself); whether a second process changes the budget here (none ran on
+this device); and what the iGPU does past DXGI's Budget, which a 10791 MiB
+device-local heap cannot reach.
 
 ## Earlier point measurements
 

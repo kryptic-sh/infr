@@ -42,6 +42,7 @@
 // (`infr-core/tests/no_bare_print.rs`) reads its output as test output.
 #[cfg(test)]
 mod tests {
+    use crate::recorder::Recorder;
     use crate::{
         as_vk_buf, be as err, copy_to_mapped, Backing, VkBuffer, VulkanBackend, VulkanShared,
         BUFFER_USAGE, RING_SLOTS, RING_SLOT_BYTES,
@@ -476,19 +477,6 @@ mod tests {
             blk[208..210].copy_from_slice(&[0x00, 0x1C]);
         }
         words
-    }
-
-    /// What `bw_check.comp` leaves per thread over the first `n_vec4` words of `words` at
-    /// `groups` workgroups of 256.
-    fn checksum(words: &[u32], n_vec4: usize, groups: usize) -> Vec<[u32; 4]> {
-        let threads = groups * 256;
-        let mut out = vec![[0u32; 4]; threads];
-        for (i, v) in words[..n_vec4 * 4].as_chunks::<4>().0.iter().enumerate() {
-            for (o, w) in out[i % threads].iter_mut().zip(v) {
-                *o ^= w.wrapping_add(i as u32);
-            }
-        }
-        out
     }
 
     /// The upload blocks for `bytes`: [`LAYER_BLOCKS`] repeated, the last one cut to fit.
@@ -1085,7 +1073,7 @@ mod tests {
         for a in &arms {
             expected
                 .entry(a.bytes)
-                .or_insert_with(|| checksum(&words, a.bytes / 16, groups));
+                .or_insert_with(|| Recorder::bw_check_expected(&words, a.bytes / 16, groups));
         }
 
         // The decode GEMV, rotated through every slice of the arm.

@@ -368,6 +368,26 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
          (infr-vulkan/src/uma_probe.rs).",
     ),
     (
+        "INFR_WDDM_PROBE_MIB",
+        "test/dev knob: the ignored WDDM budget probe's total load bytes \
+         (infr-vulkan/src/wddm_probe.rs).",
+    ),
+    (
+        "INFR_WDDM_PROBE_STEP_MIB",
+        "test/dev knob: the ignored WDDM budget probe's bytes per load step \
+         (infr-vulkan/src/wddm_probe.rs).",
+    ),
+    (
+        "INFR_WDDM_PROBE_HOLD_S",
+        "test/dev knob: the ignored WDDM budget probe's steady interval in seconds \
+         (infr-vulkan/src/wddm_probe.rs).",
+    ),
+    (
+        "INFR_WDDM_PROBE_WAIT_S",
+        "test/dev knob: the ignored WDDM budget probe's notification window in seconds \
+         (infr-vulkan/src/wddm_probe.rs).",
+    ),
+    (
         "INFR_MATH_BENCH_CPU_ELEMENTS",
         "test/dev knob: the ignored CPU math benchmark's inputs per case \
          (infr-core/tests/math_bench.rs).",

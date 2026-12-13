@@ -3041,6 +3041,20 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// What [`Self::bw_check_at`] leaves per thread over the first `n_vec4` vec4s of `words` at
+    /// `groups` workgroups of 256: the host's side of the probes' checksum comparison.
+    #[cfg(test)]
+    pub(crate) fn bw_check_expected(words: &[u32], n_vec4: usize, groups: usize) -> Vec<[u32; 4]> {
+        let threads = groups * 256;
+        let mut out = vec![[0u32; 4]; threads];
+        for (i, v) in words[..n_vec4 * 4].as_chunks::<4>().0.iter().enumerate() {
+            for (o, w) in out[i % threads].iter_mut().zip(v) {
+                *o ^= w.wrapping_add(i as u32);
+            }
+        }
+        out
+    }
+
     /// The last-level cache sweep's read (`bw_check.comp` built with `-DSWEEP`): `passes` reads of
     /// the first `n_vec4` words of `src` in one dispatch (see `crate::llc`).
     pub(crate) fn bw_sweep_at(

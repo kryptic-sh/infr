@@ -12075,6 +12075,25 @@ with a planted error still failing. If the spread is as wide as the failures it
 excuses, the floor cannot separate a defect from noise there and the answer is
 no floor.
 
+### B-KNOWN-DEFECT-NUMERIC-ALL-PROMPTS — a `Numeric` known-defect entry excuses every prompt of its config (2026-12-13)
+
+**Tag:** tolerance · accuracy · plan 23 S9
+
+`DefectMatch::Numeric` (`tolerance::known_defects`) matches on phase, metric and
+`max_measured` only; it has no prompt field. An entry written for one prompt's
+failure therefore also excuses the same phase and metric on every other prompt
+of that model and config, up to the same ceiling. For example, the
+`ernie-0.3b-q4-gpu-decode-kl-max-rdna3` entry exists for prompt 0 (`2.6301e-2`,
+row limit `1.6860e-2`), and its `2.80e-2` ceiling also covers prompt 2, whose
+decode bound is `1.0213e-2` with `9.4324e-3` measured. Prompt 2 could get about
+2.7 times worse than its bound without the gate reporting it. Every `Numeric`
+entry has this gap, not only the ERNIE ones.
+
+What would close it: either a prompt list on `Numeric`, or a ceiling expressed
+relative to each row's own limit instead of an absolute value. Either way, the
+stale check must still fire per prompt. Found by the review of the ERNIE-Q4
+RDNA3 entries; not changed there because it touches every entry.
+
 ### B-PLAN23-S9-SWITCH-OVER — make UNEXPECTED shadow verdicts binding in `forced::settle` (2026-12-13)
 
 **Tag:** tolerance · gate · plan 23 S9 · **Assigned:** office-infr · **Blocked

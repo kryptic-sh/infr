@@ -4,16 +4,23 @@
 //! building one per request means a fresh TLS handshake per shard — 40 of them for a 40-shard
 //! model).
 //!
-//! The timeout split is deliberate and is the part a later reader is most likely to "fix" wrongly:
+//! The timeout split is deliberate and is the part a later reader is most likely to "fix" wrongly.
+//! These are `reqwest::blocking` clients, whose `timeout` is not a whole-request deadline: it
+//! bounds each single wait the caller makes (the wait for the response, redirects included, and
+//! then each wait for body bytes), and reqwest's own default for it is not "none":
 //!
-//!   * `connect_timeout` on ALL of them — a server that never completes the TCP/TLS handshake must
-//!     not hang `infr pull` (and `infr run`'s auto-pull) forever with no recovery but Ctrl-C, which
-//!     is exactly what reqwest's default of NO timeout does.
-//!   * a total `timeout` ONLY on the metadata/HEAD clients. `Client::timeout` bounds the WHOLE
-//!     request including reading the body, so putting it on the download client would abort every
-//!     multi-GB model download that legitimately takes longer than the limit. Metadata requests are
-//!     a few KB, so a total bound is right there and wrong on the download path. A stalled *body*
-//!     mid-download is not fatal here anyway: the partial is kept and the next run resumes it.
+//!   * `connect_timeout` on ALL of them, so a server that never completes the TCP/TLS handshake
+//!     fails at [`CONNECT_TIMEOUT`] instead of waiting out the longer per-wait bound below, which
+//!     also covers connecting.
+//!   * [`METADATA_TIMEOUT`] on the metadata/HEAD clients. The model API GET reads its small body
+//!     in one call, so it bounds the wait for the response and then the wait for that whole body;
+//!     the HEADs have no body, so for them it bounds only the wait for the response.
+//!   * [`BODY_STALL_TIMEOUT`] on the download clients, set explicitly rather than inherited from
+//!     reqwest's default. It bounds any single wait for headers or for the next body bytes, so a
+//!     server that goes silent fails the read, and the partial is kept and the next run resumes it.
+//!     A transfer that keeps delivering is never cut off, however long it takes: do not replace it
+//!     with a short bound or a whole-transfer one, which would abort every multi-GB model download
+//!     that legitimately takes longer than the limit.
 
 use infr_core::error::{Error, Result};
 use reqwest::blocking::Client;
@@ -23,17 +30,24 @@ use std::{sync::OnceLock, time::Duration};
 
 /// TCP+TLS handshake budget. Generous enough for a slow link, short enough to fail rather than hang.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Whole-request budget for the small (few-KB) metadata calls: the model API GET and the LFS HEAD.
+/// Budget for each wait of the small (few-KB) metadata calls. For the model API GET it bounds the
+/// wait for the response and then the wait for its whole body; for the HEADs, which have no body,
+/// only the wait for the response.
 pub(crate) const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a body transfer may wait on the server: for the response headers, and for each read of
+/// the body. It bounds standing still, not total time, so a multi-GB transfer that keeps delivering
+/// is not cut off. A silent server fails the read and the partial is kept and resumed.
+pub(crate) const BODY_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The client used for BODY transfers (model blobs, companions). No total timeout — see above.
+/// The client used for BODY transfers (model blobs, companions). It carries [`BODY_STALL_TIMEOUT`],
+/// a bound on each wait and not on the transfer as a whole — see the module doc.
 ///
 /// ONE client shared by every concurrent shard download on purpose: a `reqwest::blocking::Client`
 /// is `Sync` and its connection pool is what lets N workers hold N sockets to the same host
 /// without N TLS handshakes' worth of setup each time one finishes.
 pub(crate) fn download_client() -> Result<&'static Client> {
     static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
-    shared(&CLIENT, "download", |b| b)
+    shared(&CLIENT, "download", |b| b.timeout(BODY_STALL_TIMEOUT))
 }
 
 /// The download client for a body with NO digest: it follows a redirect only to the origin the
@@ -48,18 +62,19 @@ pub(crate) fn download_client() -> Result<&'static Client> {
 pub(crate) fn same_host_download_client() -> Result<&'static Client> {
     static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
     shared(&CLIENT, "same-host download", |b| {
-        b.redirect(reqwest::redirect::Policy::custom(|attempt| {
-            let same_host = attempt
-                .previous()
-                .first()
-                .is_some_and(|first| first.origin() == attempt.url().origin());
-            if same_host {
-                // Keep reqwest's hop limit.
-                reqwest::redirect::Policy::default().redirect(attempt)
-            } else {
-                attempt.error(OFF_HOST_REDIRECT)
-            }
-        }))
+        b.timeout(BODY_STALL_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let same_host = attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|first| first.origin() == attempt.url().origin());
+                if same_host {
+                    // Keep reqwest's hop limit.
+                    reqwest::redirect::Policy::default().redirect(attempt)
+                } else {
+                    attempt.error(OFF_HOST_REDIRECT)
+                }
+            }))
     })
 }
 

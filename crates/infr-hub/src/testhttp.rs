@@ -42,19 +42,20 @@ const BODY_DELAY: Duration = Duration::from_millis(25);
 /// The lift is checked once per [`HEARTBEAT`], so it comes between this and this plus one
 /// `HEARTBEAT` after the last body was asked.
 ///
-/// A parked body is kept alive for the download client's read timeout by [`HEARTBEAT`], so how
-/// long a gate stays shut does not depend on that timeout, for as long as the body has bytes to
-/// spare for it (see [`park`]).
+/// A parked body is kept alive for the download client's [`crate::http::BODY_STALL_TIMEOUT`] by
+/// [`HEARTBEAT`], so how long a gate stays shut does not depend on that timeout, for as long as the
+/// body has bytes to spare for it (see [`park`]).
 pub(crate) const GATE_DEADLINE: Duration = Duration::from_secs(20);
 
 /// How often a parked body sends the client a byte of its payload. A client that waits on a silent
-/// connection gives up after its read timeout (`reqwest`'s blocking default is 30 s, applied to the
-/// wait for headers and to each read), so a body parked past that would be abandoned and retried;
-/// a byte at this interval keeps every read returning. It stays far under that default so a read
-/// that is late on a starved runner still gets its byte in time. A body has only so many
-/// bytes to give: the last one is never sent early, so a body of `n` bytes is kept alive for
-/// `(n - 1) x HEARTBEAT`, and one of a single byte not at all.
+/// connection gives up after [`crate::http::BODY_STALL_TIMEOUT`] (which bounds the wait for headers
+/// and each read), so a body parked past that would be abandoned and retried; a byte at this
+/// interval keeps every read returning. It stays far under that bound so a read that is late on a
+/// starved runner still gets its byte in time. A body has only so many bytes to give: the last one
+/// is never sent early, so a body of `n` bytes is kept alive for `(n - 1) x HEARTBEAT`, and one of
+/// a single byte not at all.
 const HEARTBEAT: Duration = Duration::from_secs(5);
+const _: () = assert!(HEARTBEAT.as_secs() * 2 < crate::http::BODY_STALL_TIMEOUT.as_secs());
 
 /// The `ETag` a freshly registered file is served with, and the `If-Range` value a resume must
 /// present to be honoured. [`TestHub::reupload`] moves a file to a new one, which is what a

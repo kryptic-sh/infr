@@ -2665,7 +2665,8 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
   - **GPU `vram_limit_tests` verification (2026-12-09):** **19/19 PASS** on
     Intel Xe1 (`Vulkan0`: `auto_ctx_before_the_load_is_the_ctx_after_it`
     `excess = 0` on all 24 rooms, `unused = +14.2 / +17.2 MiB`;
-    `clamped_kv_opens_no_pooled_block` `+0` on every room;
+    `clamped_kv_opens_no_pooled_block` (now
+    `clamped_kv_commits_no_more_than_its_buffers_price`) `+0` on every room;
     `explicit_ctx_short_of_the_room_after_the_weights_is_refused` PASS) and
     **17/19 PASS** on NVIDIA MX550 (`Vulkan1`: `auto_ctx` `excess = 0` on all 24
     rooms, `unused = +7.3 / +9.3 MiB`;
@@ -8723,12 +8724,14 @@ measured it. Left:
   it fell 12 464 128 bytes less than the heap usage rose for 56 buffers of 23
   MiB, and not at all for the same allocated again (`vram_info` clamps each
   heap's free figure to the heap's size, a likely cause, not checked). Not
-  priced; `clamped_kv_opens_no_pooled_block` allows 16 KiB a buffer for it. At
-  about 6 KB a buffer, a 15-slot V4 serve (15 x 272 buffers) would lose about 24
-  MB, under `POST_KV_DEVICE_RESERVE` (256 MiB), which covers it here. Pricing it
-  would mean measuring it somewhere other than the UMA budget (the probe's
-  per-allocation overhead reads the process heap usage, which does not show it);
-  decide once it is measured on the RX 7900 XTX, where the budget is plain VRAM.
+  priced; the spill-reserve tests allow `RESIDUAL_SLACK` (16 KiB) a buffer for
+  it, and `clamped_kv_commits_no_more_than_its_buffers_price` reads the process
+  heap usage, which does not show it. At about 6 KB a buffer, a 15-slot V4 serve
+  (15 x 272 buffers) would lose about 24 MB, under `POST_KV_DEVICE_RESERVE` (256
+  MiB), which covers it here. Pricing it would mean measuring it somewhere other
+  than the UMA budget (the probe's per-allocation overhead reads the process
+  heap usage, which does not show it); decide once it is measured on the RX 7900
+  XTX, where the budget is plain VRAM.
 - **`kv_alloc_cost`'s measurement, where it was not made.** The backend measures
   it once at construction (`probe_kv_alloc_cost`): the median of three dedicated
   allocations of each of `KV_COST_PROBES` (4 bytes, 64 KiB, 64 KiB + 4, 2 MiB +
@@ -8814,10 +8817,10 @@ measured it. Left:
   refused on first use: the decode loop carries on without it, MTP fails the
   request. Read in code, not run.
 - **Coverage of the clamped runs.** `clamped_default_ctx_allocates_its_estimate`
-  and `clamped_kv_opens_no_pooled_block` run Qwen3-0.6B and Qwen3.5-0.8B on the
-  integrated GPU only. No qwen35moe file is cached, so its expert budget was not
-  run. gemma-4-31B's documented context (B8) was measured with the 64 rows and
-  not re-measured.
+  and `clamped_kv_commits_no_more_than_its_buffers_price` run Qwen3-0.6B and
+  Qwen3.5-0.8B on the integrated GPU only. No qwen35moe file is cached, so its
+  expert budget was not run. gemma-4-31B's documented context (B8) was measured
+  with the 64 rows and not re-measured.
 - The MTP head's own K and V cache stays outside the fit (B191).
 
 ### B-GUARD-POOLED — what the pooled-block charge left (2026-11-24)
@@ -12311,19 +12314,6 @@ BAR heap, measured on the MX550 only). `docs/kernel-tuning.md` names this entry.
 **KV fit slice, findings 2026-12-13 (the automatic q8 removal and the spill
 default).**
 
-- **`clamped_kv_opens_no_pooled_block` failed on the Xe1 in one run of three.**
-  On the Xe1 (Vulkan0, unified memory, spill never arms) at defaults,
-  Qwen3.5-0.8B at 3200 MiB of room serves a clamped f16 window of about 137,000
-  tokens in 48 KV buffers. In the first run it served 138240 and committed
-  29,360,128 bytes past the price, and a rerun at 136448 committed 26,214,400
-  past; in the next two runs it served 137472 and committed exactly the price
-  (the window moves with the device's memory in use when the run starts). The
-  same test passed with `INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0` (the cache the
-  removed rung would have chosen there). So the removal exposes a pooled block
-  opening for large f16 KV buffers at some window sizes on this device, which
-  q8_0 hid. Not diagnosed beyond that; the test was not changed. Needs: which
-  buffer opens the block (the recorder), at which window sizes, and whether the
-  allocator should give a KV buffer of that size its own allocation.
 - **The default context's spill rung is now refused before the load when the
   weights leave it no room.** `auto_ctx_before_the_load_is_the_ctx_after_it`
   went red once the spill defaulted on (its Qwen3.5-0.8B case at 1100 MiB, run

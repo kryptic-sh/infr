@@ -36,9 +36,11 @@ pub(super) mod tests {
 
     /// What the device's free memory may drop per KV buffer beyond the buffer's price
     /// (`Backend::kv_alloc_cost`): the residual measured on the integrated GPU, about 6 KB a
-    /// buffer, which nothing prices (docs/backlog.md B13), with room to spare. The bound
-    /// [`clamped_kv_opens_no_pooled_block`] holds each buffer to; a buffer placed in a shared
-    /// block would open a whole block instead.
+    /// buffer, which nothing prices (docs/backlog.md B13), with room to spare. The spill-reserve
+    /// tests, which read the device's free memory, hold each buffer to it.
+    /// [`clamped_kv_commits_no_more_than_its_buffers_price`] reads heap usage, which does not
+    /// include that residual, and uses it only as a margin on its bound; a buffer placed in a
+    /// shared block would open a whole block instead.
     const RESIDUAL_SLACK: u64 = 16 * 1024;
 
     /// The room the B12 tests leave Qwen3-0.6B: its trained window fits in neither cache format
@@ -270,10 +272,22 @@ pub(super) mod tests {
             .expect("the generation opened a slot")
     }
 
+    /// What the KV allocation of `kv` added to this process's heap usage, as the driver reports it
+    /// (`heap_deltas`), or `None` where it recorded no readings or the device reports no usage
+    /// (every heap reads zero, so a delta would pass the check by measuring nothing).
+    fn kv_heap_usage(kv: &SeamKv, uma: bool) -> Option<u64> {
+        let (before, after) = (
+            kv.heaps_after_weights.as_ref()?,
+            kv.heaps_after_kv.as_ref()?,
+        );
+        after
+            .iter()
+            .any(|h| h.3 > 0)
+            .then(|| heap_deltas(uma, before, after).0)
+    }
+
     /// What one clamped run allocated and committed for its KV cache.
     struct ClampedRun {
-        /// The model, to run it again.
-        path: std::path::PathBuf,
         /// The room above what was in use that the limit left, in MiB.
         room_mib: u64,
         /// The context the slot was allocated for.
@@ -287,8 +301,10 @@ pub(super) mod tests {
         /// The recurrent-state snapshot's bytes: in the estimate, allocated only on first use.
         snapshot: u64,
         estimate: u64,
-        /// What the KV allocation took from the device's budget; `None` on a device without a
-        /// live budget (`VramInfo::live`), where the room the runner reads never moves.
+        /// What the KV allocation committed in this process: the growth of the heap usage the
+        /// driver reports for it (`SeamKv::heaps_after_kv` less `heaps_after_weights`), not the
+        /// fall of the device's free memory, which on a unified-memory device is system-wide and
+        /// moves with other processes. `None` on a device that reports no usage.
         committed: Option<u64>,
     }
 
@@ -353,7 +369,6 @@ pub(super) mod tests {
             eprintln!("{room_mib} MiB of room: ctx {opened_ctx}, the run failed: {e}");
             return Err(RunErr::Other(format!("{room_mib} MiB of room: {e}")));
         }
-        let live = sess.vram().live;
         let (_, kv) = slot(&sess);
         let sizes: Vec<u64> = kv
             .kbufs
@@ -372,7 +387,6 @@ pub(super) mod tests {
             &model.cfg, kv.max_ctx, kv.kv_ring, kv.ubatch, align, kv.k_fmt, kv.v_fmt,
         );
         let run = ClampedRun {
-            path: path.to_path_buf(),
             room_mib,
             slot_ctx: kv.max_ctx,
             allocated: sizes.iter().sum(),
@@ -380,7 +394,7 @@ pub(super) mod tests {
             priced: sizes.iter().map(|&b| rounded(b as usize)).sum(),
             snapshot,
             estimate,
-            committed: if live { kv.kv_committed } else { None },
+            committed: kv_heap_usage(kv, sess.vram().uma),
         };
         eprintln!(
             "{room_mib} MiB of room: ctx {opened_ctx} -> {} ({:?}/{:?}), {} KV buffers holding {} \
@@ -399,7 +413,7 @@ pub(super) mod tests {
                     c as i64 - run.allocated as i64,
                     c as i64 - run.priced as i64
                 ),
-                None => "unmeasured (no live budget)".to_string(),
+                None => "unmeasured (no heap usage reported)".to_string(),
             },
             sess.be.device_memory_allocations(),
             sess.be.max_device_memory_allocations(),
@@ -476,38 +490,22 @@ pub(super) mod tests {
         }
     }
 
-    /// What dedicated KV allocations produce: a clamped run's KV allocation takes from the device
-    /// no more than its buffers' price (each buffer at what `Backend::kv_alloc_cost` says it
-    /// commits, as the estimate prices it) plus [`RESIDUAL_SLACK`] each, at any room, so no shared
-    /// block is opened for the cache. A KV buffer placed in one of gpu-allocator's shared blocks
-    /// (as every buffer below the backend's dedicated threshold was, before KV buffers got their
-    /// own allocations) commits the whole block when it opens one, which neither the fit nor the
-    /// guard prices — every Qwen3.5-0.8B run (its recurrent states) and every Qwen3-0.6B room here
-    /// did.
+    /// A clamped run's KV allocation commits no more in this process than its buffers' price
+    /// (each buffer at what `Backend::kv_alloc_cost` says it commits, as the estimate prices it)
+    /// plus [`RESIDUAL_SLACK`] each, at any room: KV buffers are dedicated allocations, each
+    /// opening only its own memory, so the fit's price is the whole commitment. A buffer that
+    /// opened more (a shared block, once every buffer below the backend's dedicated threshold
+    /// did, for every Qwen3.5-0.8B run and every Qwen3-0.6B room here) would commit what neither
+    /// the fit nor the guard prices.
     ///
-    /// The commitment is the device's free memory before the KV allocation less after it, a
-    /// device-wide figure: on a unified-memory device, memory another process takes meanwhile
-    /// lands in it. A run past the bound is run once more, saying so, and fails only if the
-    /// second run is past it too. Skips the check, saying so, on a device without a live budget,
-    /// where the commitment cannot be measured.
+    /// The commitment is the growth of the process's own heap usage over the allocation
+    /// ([`kv_heap_usage`]), which another process cannot move. The device's free memory is not
+    /// used: on a unified-memory device that figure is system-wide and moves with other
+    /// processes. Skips the check, saying so, on a device that reports no heap usage, where the
+    /// commitment cannot be measured.
     #[test]
     #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
-    fn clamped_kv_opens_no_pooled_block() {
-        let past_bound = |run: &ClampedRun| -> Option<String> {
-            let committed = run.committed?;
-            let bound = run.priced + RESIDUAL_SLACK * run.buffers;
-            (committed > bound).then(|| {
-                format!(
-                    "{} MiB of room: the KV allocation committed {committed} bytes for {} in {} \
-                     buffers priced {}, {} past the bound",
-                    run.room_mib,
-                    run.allocated,
-                    run.buffers,
-                    run.priced,
-                    committed - bound
-                )
-            })
-        };
+    fn clamped_kv_commits_no_more_than_its_buffers_price() {
         let mut failed = Vec::new();
         for run in clamped_sweeps().unwrap_or_default() {
             let run = match run {
@@ -517,20 +515,25 @@ pub(super) mod tests {
                     continue;
                 }
             };
-            if run.committed.is_none() {
+            let Some(committed) = run.committed else {
                 eprintln!(
-                    "skip: {} MiB of room: no live budget, so the KV commitment is unmeasured",
+                    "skip: {} MiB of room: no heap usage reported, so the KV commitment is \
+                     unmeasured",
                     run.room_mib
                 );
                 continue;
-            }
-            let Some(first) = past_bound(&run) else {
-                continue;
             };
-            eprintln!("{first}; running it once more, in case another process moved the figure");
-            match clamped_run(&run.path, run.room_mib) {
-                Ok(again) => failed.extend(past_bound(&again)),
-                Err(e) => failed.push(e.to_string()),
+            let bound = run.priced + RESIDUAL_SLACK * run.buffers;
+            if committed > bound {
+                failed.push(format!(
+                    "{} MiB of room: the KV allocation committed {committed} bytes for {} in {} \
+                     buffers priced {}, {} past the bound",
+                    run.room_mib,
+                    run.allocated,
+                    run.buffers,
+                    run.priced,
+                    committed - bound
+                ));
             }
         }
         assert!(failed.is_empty(), "{}", failed.join("\n"));

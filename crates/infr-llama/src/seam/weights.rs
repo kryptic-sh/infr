@@ -378,8 +378,10 @@ pub(crate) struct SeamKv {
     pub(super) max_ctx: usize,
     /// The device memory this slot's cold-init KV allocation took from the budget, read as
     /// `Backend::device_alloc_room` before less after: the buffers plus whatever the allocator
-    /// committed around them. `None` on a backend that reports no room, and on a fork. Kept for
-    /// the tests that read it; a run sees the same figure on the `KV cache allocated` debug line.
+    /// committed around them. A budget figure, so on a unified-memory device it also moves with
+    /// every other process's allocations; `heaps_after_kv` is the process's own. `None` on a
+    /// backend that reports no room, and on a fork. Kept for the tests that read it; a run sees
+    /// the same figure on the `KV cache allocated` debug line.
     #[cfg(test)]
     pub(super) kv_committed: Option<u64>,
     /// `Backend::device_alloc_room` once the weights were resident, the room the cold init's
@@ -398,6 +400,13 @@ pub(crate) struct SeamKv {
     /// and on a fork. Kept for the diagnostic row of the test that compares the fit with the load.
     #[cfg(test)]
     pub(super) heaps_after_weights: Option<Vec<(u64, bool, u64, u64)>>,
+    /// The same readings once the KV buffers are allocated, so the usage delta from
+    /// `heaps_after_weights` is what this process's KV allocation committed, whatever other
+    /// processes do to the device's budget meanwhile (on a unified-memory device the budget is
+    /// system-wide, and `kv_committed` moves with it). Read through the first K buffer, so `None`
+    /// where there is none or the backend is not single-device Vulkan, and on a fork.
+    #[cfg(test)]
+    pub(super) heaps_after_kv: Option<Vec<(u64, bool, u64, u64)>>,
     /// Whether this session's SWA layers were allocated as window-sized RINGS (see
     /// `crate::seam::kv_rows_at`): fork must size its buffers identically, and seed must respect
     /// that a wrapped ring no longer retains the early prefix rows a seed would copy.
@@ -845,6 +854,8 @@ impl SeamKv {
             staging_ring: None,
             #[cfg(test)]
             heaps_after_weights: None,
+            #[cfg(test)]
+            heaps_after_kv: None,
             kv_ring: self.kv_ring,
             ubatch: self.ubatch,
             cached: Vec::new(),

@@ -1807,10 +1807,18 @@ pub(crate) fn generate_dense_backend_bound(
         }
         let cbufs = super::weights::alloc_dsv4_comp_bufs(be, c, want_ctx, k_fmt)?;
         drop(restore);
+        // The heap readings behind the KV allocation, beside `heaps_after_weights`: the process's
+        // own usage, which another process on the device cannot move.
+        #[cfg(test)]
+        let heaps_after_kv = kbufs
+            .first()
+            .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
         // What the allocations above took from the device's budget, as the device reports it: the
         // buffers themselves plus whatever the driver committed around them (on Vulkan each
-        // buffer's own allocation, rounded up by the driver). One driver query, made only when
-        // the debug line below is on or a test reads the figure.
+        // buffer's own allocation, rounded up by the driver). A budget figure, so on a
+        // unified-memory device it also moves with other processes' allocations: not this
+        // process's own commitment, which `heaps_after_kv` (usage) is. One driver query, made
+        // only when the debug line below is on or a test reads the figure.
         let kv_committed = (cfg!(test) || tracing::enabled!(tracing::Level::DEBUG))
             .then(|| room.zip(be.device_alloc_room()))
             .flatten()
@@ -1933,6 +1941,8 @@ pub(crate) fn generate_dense_backend_bound(
             staging_ring,
             #[cfg(test)]
             heaps_after_weights,
+            #[cfg(test)]
+            heaps_after_kv,
             kv_ring,
             ubatch,
             cached: Vec::new(),
@@ -1971,6 +1981,8 @@ pub(crate) fn generate_dense_backend_bound(
             staging_ring: _,
         #[cfg(test)]
             heaps_after_weights: _,
+        #[cfg(test)]
+            heaps_after_kv: _,
         cached,
         written_end,
         denoise_cache,

@@ -298,14 +298,15 @@ together. Done when the S7 shadow sweep runs on a Mac with its findings filed in
 
 **Tag:** metal · ci · accuracy
 
-CI's `test-macos` job runs
-`cargo test -p infr-metal --locked -- --include-ignored --nocapture`: per-op
-parity against the CPU reference (`tests/parity.rs`) plus the crate's other
-tests (`kernel_names.rs`, `pcache.rs`, the bandwidth probes). It downloads no
-model, so no forward pass of any family is checked end to end on Metal (`B125`
-and `B142` note there is no llama-family model test; this entry owns it, and
-theirs now point here). The other macOS legs run CPU goldens, not Metal. Add a
-small-model run on the macOS runner: one small GGUF from the listed sources,
+CI's `test-macos` job runs `infr-metal`'s test targets
+(`--include-ignored --nocapture`, an explicit list in `ci.yml`): per-op parity
+against the CPU reference (`tests/parity.rs`) plus the crate's other tests
+(`kernel_names.rs`, `pcache.rs`, `device_facts.rs`); the bandwidth probes run
+only from the `probes` input of the dispatch workflow `metal.yml`. It downloads
+no model, so no forward pass of any family is checked end to end on Metal
+(`B125` and `B142` note there is no llama-family model test; this entry owns it,
+and theirs now point here). The other macOS legs run CPU goldens, not Metal. Add
+a small-model run on the macOS runner: one small GGUF from the listed sources,
 scored against the CPU reference within a stated bound, not a golden hash. Mind
 the runner's GPU working set (4.67 GiB when `f16_native_probe` hit the
 working-set guard, most likely because its sibling probes ran beside it): pick a

@@ -475,8 +475,16 @@ jobs:
   #
   # `--nocapture` is load-bearing, not debug noise: `tests/pcache.rs` prints the
   # cold-vs-warm pipeline-cache breakdown (MSL front end, which is NOT cached,
-  # versus PSO creation, which is), and this log is the ONLY place that
-  # measurement exists — no one on this project has a Metal device.
+  # versus PSO creation, which is), and `tests/device_facts.rs` prints what this
+  # runner's device allows; this log is the ONLY place either exists — no one on
+  # this project has a Metal device.
+  #
+  # The bandwidth probes (`gemv_bw`, `deltanet_bw`, `moe_bw`,
+  # `dispatch_overhead`) are evidence, not checks, and took most of this step's
+  # time: they are not in the list below, and run from `metal.yml`'s `probes`
+  # input. This list is `metal.yml`'s `tests` default plus `pcache`,
+  # `pcache_blob` and the doc tests, which only this job runs. A new test target
+  # of `infr-metal` that is not a probe belongs in both lists.
   test-macos:
     name: cargo test (macOS / Metal)
     runs-on: macos-15
@@ -491,7 +499,13 @@ jobs:
       - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --workspace --locked
-      - run: cargo test -p infr-metal --locked -- --include-ignored --nocapture
+      - run:
+          cargo test -p infr-metal --locked --lib --test parity --test
+          shared_decode_parity --test kernel_names --test backend --test
+          device_facts --test policy --test pcache --test pcache_blob --
+          --include-ignored --nocapture
+      # `--doc` cannot be combined with the target selectors above.
+      - run: cargo test -p infr-metal --locked --doc
 
   # Whole-model CPU speed on Apple Silicon, scalar kernels against the NEON
   # `dotprod` ones: the figure the `kbench:` kernel table in the macOS test leg

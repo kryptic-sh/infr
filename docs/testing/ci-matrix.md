@@ -43,7 +43,24 @@ through the build jobs skips a release. macOS is retried but not cached
 - **`test-macos`** runs the Metal parity suite, which needs a real Metal device
   and `--include-ignored`. `tests/pcache.rs`'s `--nocapture` output is the only
   place the cold-vs-warm pipeline-cache measurement exists, so it is
-  load-bearing rather than debug noise.
+  load-bearing rather than debug noise, and `tests/device_facts.rs` prints what
+  the runner's Metal device allows (its families, memory and every pipeline's
+  thread cap). The bandwidth probes (`gemv_bw`, `deltanet_bw`, `moe_bw`,
+  `dispatch_overhead`) are evidence, not checks, and are not in this job's test
+  list.
+- **`metal.yml`** is a dispatch-only workflow for Metal work, not part of a pull
+  request's checks. It runs the `test-macos` steps for `infr-metal` alone, with
+  a test-name `filter`, the list of test targets (`tests`), the bandwidth probes
+  (`probes`), extra environment (`env`) and an optional clippy run, and writes
+  the device facts, the pipeline caps and every `not exercised` line to the step
+  summary. Its default `tests` list is not `test-macos`'s: it drops `pcache`,
+  `pcache_blob` and the doc tests. It fails when its filtered run passed no test
+  (a filter matching nothing; the probes' passes are counted apart and do not
+  rescue it), and a filtered run also fails on any `not exercised` line. Its job
+  id is `test-macos` so it restores the rust-cache entry `main` saves, and it
+  saves none of its own. GitHub offers a dispatch only for a workflow on the
+  default branch: `gh workflow run metal.yml --ref <branch> -f filter=<name>`.
+  See [plan 39](../plan/39-metal-parity-through-ci.md).
 - **`windows-smoke`** pulls a model and runs one CPU generation on the Windows
   runner. The matrix already compiles and unit-tests there, so this exists for
   the part unit tests cannot reach: the cache location, a real ranged download,

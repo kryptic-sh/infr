@@ -371,11 +371,11 @@ is never used; a miss must recompile, not error.
 archive hits vs misses, blob size. `MetalBackend::pipeline_cache_stats()`
 returns the same numbers plus the per-kernel `served` map (name → came from the
 archive). Since nobody on this project has a Metal device, the macOS CI job runs
-`cargo test -p infr-metal -- --include-ignored --nocapture` so
-`tests/pcache.rs`'s cold-vs-warm table — front end vs back end, side by side —
-lands in the log permanently. If the (uncacheable) front end dominates a warm
-start, the table says so outright: the next lever is a build-time `.metallib`,
-not this cache.
+`infr-metal`'s tests (every target but the bandwidth probes) with
+`--include-ignored --nocapture` so `tests/pcache.rs`'s cold-vs-warm table —
+front end vs back end, side by side — lands in the log permanently. If the
+(uncacheable) front end dominates a warm start, the table says so outright: the
+next lever is a build-time `.metallib`, not this cache.
 
 One table has been read: CI run 49049926541 (job `test-macos`, whose cargo build
 was cold, on "Apple Paravirtual device", 3 kernels). The front end took 6.2 ms
@@ -414,7 +414,12 @@ MTP head decode exercises (which nothing taped ever reaches).
 literal in exec.rs must resolve in the compiled library (the cap-check fallback
 otherwise turns a vanished kernel into silent perf loss — it happened once, 3×
 decode loss with zero errors). `tests/dispatch_overhead.rs`, `tests/gemv_bw.rs`
-— evidence probes (ignored), kept so the floors above stay reproducible.
+(and `tests/deltanet_bw.rs`, `tests/moe_bw.rs`) — evidence probes (ignored),
+kept so the floors above stay reproducible; the default macOS CI job does not
+run them, and `.github/workflows/metal.yml`'s `probes` input does.
+`tests/device_facts.rs` prints the device's families, memory figures and every
+cap-checked pipeline's `maxTotalThreadsPerThreadgroup` against what the executor
+needs (`kernel_cap:` lines): the answer to which kernels the CI runner takes.
 `tests/pcache.rs` — the pipeline cache end to end, and a gate on it actually
 being USED, not merely reloadable: cold is `hits == 0`/`misses > 0` + a
 non-empty blob, warm is `misses == 0` (every pipeline out of the archive) over

@@ -1,0 +1,230 @@
+name: Metal
+
+# A fast loop for Metal work, run by hand: `gh workflow run metal.yml --ref
+# <branch> -f filter=<test name filter>`. Nobody on the project has a Mac, so this
+# runner's Metal device is the only place a Metal kernel ever runs
+# (`docs/plan/39-metal-parity-through-ci.md`). GitHub offers a dispatch only for
+# a workflow on the default branch, so this file lands on `main` before it can
+# run a branch.
+#
+# It runs the `test-macos` steps of `ci.yml` without what an `infr-metal`-only
+# run does not need: the workspace build, and `glslc`. The job id is `test-macos`
+# so rust-cache finds the cache `main` saves; the key also hashes the `CARGO_*`
+# and `RUST*` environment, so the workflow-level `env` below is `ci.yml`'s
+# exactly, and the `env` input is applied to the test step only. `save-if: false`
+# keeps a partial `target/` from being saved under `main`'s key.
+#
+# The default `tests` list is not `ci.yml`'s: it leaves out `pcache` and
+# `pcache_blob` (the pipeline-cache tests) and the doc tests, which only
+# `ci.yml` runs. Name them in `tests` to run them here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description:
+          Test name filter, appended to the test command (empty runs all)
+        type: string
+        default: ""
+      tests:
+        description: Test targets of `cargo test -p infr-metal`
+        type: string
+        default: >-
+          --lib --test parity --test shared_decode_parity --test kernel_names
+          --test backend --test device_facts --test policy
+      probes:
+        description: >-
+          Bandwidth probe binaries to run too, space separated (gemv_bw
+          deltanet_bw moe_bw dispatch_overhead)
+        type: string
+        default: ""
+      env:
+        description:
+          KEY=VALUE lines set for the test step (not CARGO_* or RUST*)
+        type: string
+        default: ""
+      test_threads:
+        description: --test-threads for the test run ("" is the harness default)
+        type: string
+        default: ""
+      clippy:
+        description: Also run clippy on infr-metal and infr-llama
+        type: boolean
+        default: false
+      whole_model:
+        description: "Whole-model leg: not built yet, so it fails (plan 39 S2)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: metal-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # Opt JS-based actions into Node 24 ahead of the GH default flip (June 2026)
+  # to surface upstream incompatibility early. Mirrors the krypt / tikr baseline.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  test-macos:
+    name: cargo test (macOS / Metal, dispatch)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      # Before anything is built: a leg that does not exist yet must not read as a
+      # run that skipped it.
+      - name: Refuse the whole-model leg until it exists
+        if: ${{ inputs.whole_model }}
+        run: |
+          echo "::error::the whole-model leg is not built yet: plan 39 S2"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # `infr-llama` depends on `infr-vulkan`, whose `build.rs` runs `glslc`; an
+      # `infr-metal`-only run does not need it.
+      - if: ${{ inputs.whole_model || inputs.clippy }}
+        uses: ./.github/actions/install-glslc
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          components: clippy
+          cache: false
+          rustflags: -D warnings
+      - run: rustup update --no-self-update stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      # Inputs reach the shell through `env:`, never through `${{ }}` in the script.
+      - name: Test
+        id: test
+        shell: bash
+        env:
+          INPUT_FILTER: ${{ inputs.filter }}
+          INPUT_TESTS: ${{ inputs.tests }}
+          INPUT_PROBES: ${{ inputs.probes }}
+          INPUT_ENV: ${{ inputs.env }}
+          INPUT_TEST_THREADS: ${{ inputs.test_threads }}
+        run: |
+          : > metal.log
+          : > filtered.log
+          failed=0
+
+          # KEY=VALUE lines, applied to this step only. Not CARGO_* or RUST*: the
+          # build is already cached under a key that hashes them.
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            if ! [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+              echo "::error::env input line is not KEY=VALUE: $line"
+              exit 1
+            fi
+            case "$line" in
+              CARGO_* | RUST*)
+                echo "::error::env input must not set CARGO_* or RUST*: $line"
+                exit 1
+                ;;
+            esac
+            export "${line%%=*}=${line#*=}"
+          done <<<"$INPUT_ENV"
+
+          threads=()
+          if [ -n "$INPUT_TEST_THREADS" ]; then
+            if ! [[ "$INPUT_TEST_THREADS" =~ ^[0-9]+$ ]]; then
+              echo "::error::test_threads must be a number: $INPUT_TEST_THREADS"
+              exit 1
+            fi
+            threads=(--test-threads "$INPUT_TEST_THREADS")
+          fi
+
+          # `tests` is a list of cargo test options: split on whitespace into an
+          # array (`read` does no globbing), never expand it unquoted.
+          read -ra tests <<<"$INPUT_TESTS"
+
+          probes=()
+          for probe in $INPUT_PROBES; do
+            case "$probe" in
+              gemv_bw | deltanet_bw | moe_bw | dispatch_overhead) probes+=("$probe") ;;
+              *)
+                echo "::error::unknown probe: $probe"
+                exit 1
+                ;;
+            esac
+          done
+
+          # The filtered run's own log: the guards below read it, so a probe's
+          # passes cannot make a filter that matched nothing look green.
+          cargo test -p infr-metal --locked --no-fail-fast "${tests[@]}" -- \
+            --include-ignored --nocapture "${threads[@]}" \
+            ${INPUT_FILTER:+"$INPUT_FILTER"} 2>&1 | tee filtered.log || failed=1
+          cat filtered.log >>metal.log
+
+          for probe in "${probes[@]}"; do
+            cargo test -p infr-metal --locked --no-fail-fast --test "$probe" -- \
+              --include-ignored --nocapture "${threads[@]}" 2>&1 | tee -a metal.log \
+              || failed=1
+          done
+
+          # Guards. A failing test is `failed`, checked after the summary so a red
+          # run still lists its device facts.
+          # A filter that matches nothing runs zero tests and exits 0, so the
+          # filtered run's passed total must not be zero.
+          passed=$(awk '/^test result:/ { n += $4 } END { print n + 0 }' filtered.log)
+          echo "passed: $passed"
+
+          {
+            echo "## Metal (macos-15)"
+            echo
+            echo "Tests passed (filtered run, probes excluded): $passed"
+            echo
+            echo "### Device facts"
+            echo
+            echo '```'
+            grep '^device_fact:' metal.log || echo "(none: device_facts did not run)"
+            echo '```'
+            echo
+            echo "### Pipeline caps"
+            echo
+            echo '```'
+            grep '^kernel_cap:' metal.log || echo "(none: device_facts did not run)"
+            echo '```'
+            echo
+            echo "### Not exercised on this device"
+            echo
+            echo '```'
+            grep 'not exercised' metal.log || echo "(none)"
+            echo '```'
+            echo
+            echo "### Test results"
+            echo
+            echo '```'
+            grep '^test result:' metal.log || true
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::a test run failed"
+            exit 1
+          fi
+          if [ "$passed" -eq 0 ]; then
+            echo "::error::no test passed: the filter or the test list matched nothing"
+            exit 1
+          fi
+
+          # A test that returns early prints `not exercised on this device` and
+          # still counts as passed, so a filtered run, which names what it means to
+          # check, must see none. An unfiltered run lists them in the summary only.
+          if [ -n "$INPUT_FILTER" ] && grep -q 'not exercised' filtered.log; then
+            echo "::error::a filtered run printed 'not exercised':"
+            grep 'not exercised' filtered.log
+            exit 1
+          fi
+      - name: cargo clippy (infr-metal, infr-llama)
+        if:
+          ${{ inputs.clippy && !cancelled() && steps.test.conclusion !=
+          'skipped' }}
+        run:
+          cargo clippy -p infr-metal -p infr-llama --all-targets --locked -- -D
+          warnings

@@ -1,7 +1,8 @@
 # 39 — Metal parity through CI
 
-**Status:** approved by the owner 2026-12-13; not started. It runs after the
-CPU-only work already queued (owner, 2026-12-13).
+**Status:** approved by the owner 2026-12-13; S0 written, not yet run: its check
+is the push to `main` and the first dispatch after. It runs after the CPU-only
+work already queued (owner, 2026-12-13).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim

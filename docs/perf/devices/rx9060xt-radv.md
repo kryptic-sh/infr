@@ -507,8 +507,11 @@ repo.
   cells, which go clean: shadow `kl_mean` 2.8232e-5 (bound 2.0000e-5, emulated
   offset 4.5143e-6) becomes 3.1913e-6, GPU-vs-f32 mean 3.134541e-5 becomes
   4.538962e-6. Their `KNOWN_DEFECTS` entries
-  (`lfm3-q4-gpu-float-first-kl-mean-rdna4`, `-ub32-` and `-static-` forms) are
-  removed.
+  (`lfm3-q4-gpu-float-first-kl-mean-rdna4`, `-ub32-` and `-static-` forms) were
+  removed at that commit. Note, 2026-12-13: they are now `-nofa` entries
+  (`lfm3-q4-gpu-float-first-kl-mean-rdna4-nofa`, `-ub32-` and `-static-` forms)
+  that apply only with `gemm.coopmat_fresh_acc=false` and `gemm.quant_coopmat`
+  on, so a run overriding the row off has them.
 - `qwen3-1.7b` `gpu-float` and `gpu-float-static` prompt 2 first, mean KL
   against f32 7.212370e-6 (worst 1.323503e-5) over the 7.0e-6 row becomes
   3.583064e-6 (worst 6.473582e-6). That cell failed bit-identically at

@@ -7,6 +7,8 @@ const RDNA4_RADV: DeviceScope = DeviceScope::Targeted {
     coopmat: Some(true),
     i8_dot: Some(true),
     float_coopmat: None,
+    quant_coopmat: None,
+    coopmat_fresh_acc: None,
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
 };
@@ -17,6 +19,23 @@ const RDNA4_RADV_FLOAT: DeviceScope = DeviceScope::Targeted {
     coopmat: Some(true),
     i8_dot: Some(false),
     float_coopmat: None,
+    quant_coopmat: None,
+    coopmat_fresh_acc: None,
+    arch: Some("AmdRdna4"),
+    driver: Some("MESA_RADV"),
+};
+
+/// [`RDNA4_RADV_FLOAT`] with the `radv-rdna4-coopmat-fresh-acc` tuning row overridden off
+/// (`gemm.coopmat_fresh_acc=false`): the fresh-accumulator twins are what take a defect of the
+/// plain WMMA accumulate inside its bound, so its entry applies, and is staleness-checked, only
+/// where the plain accumulate runs. The defect is in the K-quant coopmat GEMMs, which a run with
+/// `gemm.quant_coopmat` off does not take, so the entry needs it on as well.
+const RDNA4_RADV_FLOAT_NO_FRESH_ACC: DeviceScope = DeviceScope::Targeted {
+    coopmat: Some(true),
+    i8_dot: Some(false),
+    float_coopmat: None,
+    quant_coopmat: Some(true),
+    coopmat_fresh_acc: Some(false),
     arch: Some("AmdRdna4"),
     driver: Some("MESA_RADV"),
 };
@@ -40,6 +59,8 @@ const fn amd_windows(arch: &'static str, coopmat: bool, i8_dot: bool) -> DeviceS
         coopmat: Some(coopmat),
         i8_dot: Some(i8_dot),
         float_coopmat: None,
+        quant_coopmat: None,
+        coopmat_fresh_acc: None,
         arch: Some(arch),
         driver: Some("AMD_PROPRIETARY"),
     }
@@ -54,6 +75,8 @@ const fn float_coopmat_on(scope: DeviceScope) -> DeviceScope {
         DeviceScope::Targeted {
             coopmat,
             i8_dot,
+            quant_coopmat,
+            coopmat_fresh_acc,
             arch,
             driver,
             ..
@@ -61,6 +84,8 @@ const fn float_coopmat_on(scope: DeviceScope) -> DeviceScope {
             coopmat,
             i8_dot,
             float_coopmat: Some(true),
+            quant_coopmat,
+            coopmat_fresh_acc,
             arch,
             driver,
         },
@@ -87,6 +112,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("AmdRdna2"),
             driver: Some("MESA_RADV"),
         },
@@ -107,6 +134,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("AmdRdna2"),
             driver: Some("MESA_RADV"),
         },
@@ -128,6 +157,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(true),
             i8_dot: None,
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("AmdRdna3"),
             driver: Some("MESA_RADV"),
         },
@@ -238,6 +269,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: None,
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -257,6 +290,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: None,
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -276,6 +311,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(true),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -295,6 +332,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(true),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -314,6 +353,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: None,
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -333,6 +374,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: None,
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -352,6 +395,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(true),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -371,6 +416,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(true),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -391,6 +438,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: None,
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -421,6 +470,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(true),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: Some("MESA_RADV"),
         },
@@ -451,6 +502,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(true),
             i8_dot: None,
             float_coopmat: Some(true),
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: None,
             driver: None,
         },
@@ -475,6 +528,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -494,6 +549,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -514,6 +571,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -535,6 +594,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -554,6 +615,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -575,6 +638,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("IntelXe1"),
             driver: Some("INTEL_OPEN_SOURCE_MESA"),
         },
@@ -597,6 +662,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -616,6 +683,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -636,6 +705,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -656,6 +727,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -676,6 +749,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -696,6 +771,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -716,6 +793,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -735,6 +814,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -755,6 +836,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -775,6 +858,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -795,6 +880,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -815,6 +902,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             coopmat: Some(false),
             i8_dot: Some(true),
             float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
             arch: Some("NvidiaPreTuring"),
             driver: Some("NVIDIA_PROPRIETARY"),
         },
@@ -976,6 +1065,26 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                RADV. Other devices unverified: this model has never been run on another device.",
     },
     KnownDefect {
+        id: "lfm3-q4-gpu-float-first-kl-mean-rdna4-nofa",
+        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float",
+        scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 3.0e-5,
+        },
+        note: "LFM3-1.7B Q4_K_M gpu-float prompt 0 first kl_mean 2.8232e-5 over the 2.0000e-5 \
+               shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV, measured on fa312854's \
+               default arm: F16-operand coopmat prefill sits farther from the reference than the \
+               emulation predicts, cause not investigated. Applies only with the \
+               radv-rdna4-coopmat-fresh-acc tuning row overridden off \
+               (gemm.coopmat_fresh_acc=false) and gemm.quant_coopmat on; under the row the cell \
+               measures 3.1913e-6 and passes. Other devices unverified: this model has never \
+               been run on another device.",
+    },
+    KnownDefect {
         id: "lfm3-q4-gpu-float-prefill-mixed-rdna4",
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "LFM3-1.7B-Q4_K_M.gguf",
@@ -990,6 +1099,27 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                devices unverified: this model has never been run on another device.",
     },
     KnownDefect {
+        id: "lfm3-q4-gpu-float-ub32-first-kl-mean-rdna4-nofa",
+        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-ub32",
+        scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 3.0e-5,
+        },
+        note:
+            "LFM3-1.7B Q4_K_M gpu-float-ub32 prompt 0 first kl_mean 2.8232e-5 over the 2.0000e-5 \
+               shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV, measured on fa312854's \
+               default arm: F16-operand coopmat prefill sits farther from the reference than the \
+               emulation predicts, cause not investigated. Applies only with the \
+               radv-rdna4-coopmat-fresh-acc tuning row overridden off \
+               (gemm.coopmat_fresh_acc=false) and gemm.quant_coopmat on; under the row the cell \
+               measures 3.1913e-6 and passes. Other devices unverified: this model has never \
+               been run on another device.",
+    },
+    KnownDefect {
         id: "lfm3-q4-gpu-float-ub32-prefill-mixed-rdna4",
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "LFM3-1.7B-Q4_K_M.gguf",
@@ -1002,6 +1132,27 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "LFM3-1.7B Q4_K_M gpu-float-ub32 prefill on RDNA4 RADV mixes F32 native_q4k with \
                F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Other \
                devices unverified: this model has never been run on another device.",
+    },
+    KnownDefect {
+        id: "lfm3-q4-gpu-float-static-first-kl-mean-rdna4-nofa",
+        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
+        model: "LFM3-1.7B-Q4_K_M.gguf",
+        config: "gpu-float-static",
+        scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
+        matcher: DefectMatch::Numeric {
+            phase: "first",
+            metric: "kl_mean",
+            max_measured: 3.0e-5,
+        },
+        note:
+            "LFM3-1.7B Q4_K_M gpu-float-static prompt 0 first kl_mean 2.8232e-5 over the 2.0000e-5 \
+               shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV, measured on fa312854's \
+               default arm: F16-operand coopmat prefill sits farther from the reference than the \
+               emulation predicts, cause not investigated. Applies only with the \
+               radv-rdna4-coopmat-fresh-acc tuning row overridden off \
+               (gemm.coopmat_fresh_acc=false) and gemm.quant_coopmat on; under the row the cell \
+               measures 3.1913e-6 and passes. Other devices unverified: this model has never \
+               been run on another device.",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-static-prefill-mixed-rdna4",

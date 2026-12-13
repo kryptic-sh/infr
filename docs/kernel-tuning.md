@@ -480,8 +480,9 @@ cells are unresolved; the row costs no speed in any cell. Accuracy: the
 `qwen3-1.7b` `gpu-float` and `gpu-float-static` prompt 2 first mean KL against
 f32 goes from 7.212370e-6 over its 7.0e-6 row to 3.583064e-6, and the three
 `lfm3-q4` prompt 0 first `kl_mean` shadow cells (2.8232e-5 over the 2.0000e-5
-bound) go to 3.1913e-6, so their `KNOWN_DEFECTS` entries are removed; a run on
-the row's tree passed both tests (`gpu_seam_tolerance_lfm3` and
+bound) go to 3.1913e-6, so their `KNOWN_DEFECTS` entries are now `-nofa` entries
+that apply only with `gemm.coopmat_fresh_acc=false` (and `gemm.quant_coopmat`
+on); a run on the row's tree passed both tests (`gpu_seam_tolerance_lfm3` and
 `gpu_seam_tolerance_qwen3_1_7b`) with no `UNEXPECTED` and no `STALE`. One-row
 K-quant decode takes the GEMV and is unaffected, small-`m` K-quant Linears take
 the multi-row GEMV bands first (`mrow_arm`, ahead of `gemm_ok` in `adapter.rs`)

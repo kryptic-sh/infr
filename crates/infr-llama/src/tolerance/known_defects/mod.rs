@@ -33,6 +33,14 @@ pub struct RunEnv {
     /// backend's tuning, so a device row that turns it off (`radv-rdna4-float-coopmat-off`) shows
     /// here; it is not implied by `has_f16_coopmat`.
     pub float_coopmat: bool,
+    /// Whether the backend's resolved `gemm.quant_coopmat` tuning value was on: quantized-weight
+    /// prefill GEMMs run on the cooperative matrices where the device has them.
+    pub quant_coopmat: bool,
+    /// Whether the backend's resolved `gemm.coopmat_fresh_acc` tuning value was on: the f16
+    /// coopmat GEMMs accumulate each BK tile from zero and add it in f32
+    /// (`radv-rdna4-coopmat-fresh-acc` turns it on for RDNA4 RADV). A run that overrides the row
+    /// off shows here; it is not implied by the device.
+    pub coopmat_fresh_acc: bool,
     /// Whether the backend ran with packed int8 dot products (`Capabilities::i8_dot`).
     pub has_i8_dot: bool,
     /// Optional GPU architecture bucket (`DeviceFacts::arch`, e.g. `"AmdRdna3"`, `"AmdRdna2"`).
@@ -47,6 +55,8 @@ impl RunEnv {
         Self {
             has_f16_coopmat: true,
             float_coopmat: true,
+            quant_coopmat: true,
+            coopmat_fresh_acc: false,
             has_i8_dot: true,
             arch: None,
             driver: None,
@@ -58,6 +68,8 @@ impl RunEnv {
         Self {
             has_f16_coopmat: false,
             float_coopmat: true,
+            quant_coopmat: true,
+            coopmat_fresh_acc: false,
             has_i8_dot: true,
             arch: None,
             driver: None,
@@ -69,6 +81,8 @@ impl RunEnv {
         Self {
             has_f16_coopmat: g.f16_coopmat,
             float_coopmat: g.float_coopmat,
+            quant_coopmat: g.quant_coopmat,
+            coopmat_fresh_acc: g.coopmat_fresh_acc,
             has_i8_dot: g.i8_dot,
             arch: g.device_arch,
             driver: g.device_driver.clone(),
@@ -97,6 +111,13 @@ pub enum DeviceScope {
         /// The resolved `gemm.float_coopmat` setting ([`RunEnv::float_coopmat`]), for a defect
         /// that lives in the float coopmat GEMMs and so vanishes where a tuning row turns them off.
         float_coopmat: Option<bool>,
+        /// The resolved `gemm.quant_coopmat` setting ([`RunEnv::quant_coopmat`]), for a defect
+        /// that lives in the quantized-weight coopmat GEMMs.
+        quant_coopmat: Option<bool>,
+        /// The resolved `gemm.coopmat_fresh_acc` setting ([`RunEnv::coopmat_fresh_acc`]), for a
+        /// defect that only exists where the `_fa` twins are off (a tuning row turns them on, so
+        /// the defect is expected only when a run overrides the row off).
+        coopmat_fresh_acc: Option<bool>,
         arch: Option<&'static str>,
         driver: Option<&'static str>,
     },
@@ -113,12 +134,16 @@ impl DeviceScope {
                 coopmat,
                 i8_dot,
                 float_coopmat,
+                quant_coopmat,
+                coopmat_fresh_acc,
                 arch,
                 driver,
             } => {
                 coopmat.is_none_or(|want| env.has_f16_coopmat == want)
                     && i8_dot.is_none_or(|want| env.has_i8_dot == want)
                     && float_coopmat.is_none_or(|want| env.float_coopmat == want)
+                    && quant_coopmat.is_none_or(|want| env.quant_coopmat == want)
+                    && coopmat_fresh_acc.is_none_or(|want| env.coopmat_fresh_acc == want)
                     && arch.is_none_or(|want| env.arch == Some(want))
                     && driver.is_none_or(|want| env.driver.as_deref() == Some(want))
             }

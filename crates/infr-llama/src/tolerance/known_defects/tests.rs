@@ -761,6 +761,8 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     let xe1 = RunEnv {
         has_f16_coopmat: false,
         float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot: true,
         arch: Some("IntelXe1"),
         driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
@@ -768,6 +770,8 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     let win_rdna3 = RunEnv {
         has_f16_coopmat: true,
         float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot: true,
         arch: Some("AmdRdna3"),
         driver: Some("AMD_PROPRIETARY".into()),
@@ -775,6 +779,8 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     let rdna4 = RunEnv {
         has_f16_coopmat: true,
         float_coopmat: false,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot: true,
         arch: Some("AmdRdna4"),
         driver: Some("MESA_RADV".into()),
@@ -862,6 +868,8 @@ fn the_office_machine_cells_are_all_accounted_for() {
     let xe1 = RunEnv {
         has_f16_coopmat: false,
         float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot: true,
         arch: Some("IntelXe1"),
         driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
@@ -869,6 +877,8 @@ fn the_office_machine_cells_are_all_accounted_for() {
     let mx550 = RunEnv {
         has_f16_coopmat: false,
         float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot: true,
         arch: Some("NvidiaPreTuring"),
         driver: Some("NVIDIA_PROPRIETARY".into()),
@@ -947,6 +957,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
     let xe1 = RunEnv {
         has_f16_coopmat: false,
         float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot: true,
         arch: Some("IntelXe1"),
         driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
@@ -954,6 +966,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
     let mx550 = RunEnv {
         has_f16_coopmat: false,
         float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot: true,
         arch: Some("NvidiaPreTuring"),
         driver: Some("NVIDIA_PROPRIETARY".into()),
@@ -966,6 +980,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             RunEnv {
                 has_f16_coopmat: true,
                 float_coopmat: true,
+                quant_coopmat: true,
+                coopmat_fresh_acc: false,
                 has_i8_dot: true,
                 arch: Some("AmdRdna3"),
                 driver: Some("MESA_RADV".into()),
@@ -976,6 +992,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             RunEnv {
                 has_f16_coopmat: false,
                 float_coopmat: true,
+                quant_coopmat: true,
+                coopmat_fresh_acc: false,
                 has_i8_dot: true,
                 arch: Some("AmdRdna2"),
                 driver: Some("MESA_RADV".into()),
@@ -986,6 +1004,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             RunEnv {
                 has_f16_coopmat: true,
                 float_coopmat: true,
+                quant_coopmat: true,
+                coopmat_fresh_acc: false,
                 has_i8_dot: true,
                 arch: Some("AmdRdna3"),
                 driver: Some("AMD_PROPRIETARY".into()),
@@ -996,6 +1016,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             RunEnv {
                 has_f16_coopmat: true,
                 float_coopmat: false,
+                quant_coopmat: true,
+                coopmat_fresh_acc: false,
                 has_i8_dot: true,
                 arch: Some("AmdRdna4"),
                 driver: Some("MESA_RADV".into()),
@@ -1006,6 +1028,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             RunEnv {
                 has_f16_coopmat: false,
                 float_coopmat: true,
+                quant_coopmat: true,
+                coopmat_fresh_acc: false,
                 has_i8_dot: true,
                 arch: Some("IntelXe2"),
                 driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
@@ -1016,6 +1040,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             RunEnv {
                 has_f16_coopmat: false,
                 float_coopmat: true,
+                quant_coopmat: true,
+                coopmat_fresh_acc: false,
                 has_i8_dot: true,
                 arch: Some("IntelXe1"),
                 driver: Some("INTEL_PROPRIETARY_WINDOWS".into()),
@@ -1026,6 +1052,8 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             RunEnv {
                 has_f16_coopmat: true,
                 float_coopmat: true,
+                quant_coopmat: true,
+                coopmat_fresh_acc: false,
                 has_i8_dot: true,
                 arch: Some("NvidiaAmpere"),
                 driver: Some("NVIDIA_PROPRIETARY".into()),
@@ -1124,31 +1152,33 @@ pub(super) const F32_F16_INT8: &[Math] =
 
 /// The environment a live run of gate configuration `config` reports on a device with
 /// `device`'s capabilities: the configuration's own edit applied to a default engine
-/// configuration, read back through the switches the backend folds into the three flags,
+/// configuration, read back through the switches the backend folds into the run's flags,
 /// never guessed from the name. `has_f16_coopmat` needs `kernels.vulkan.f16`,
 /// `kernels.vulkan.coopmat` and not `kernels.vulkan.force_wave64` (the backend's
-/// `f16_coopmat_usable`); `has_i8_dot` needs `kernels.vulkan.i8_dot`. `float_coopmat` is the
-/// device's resolved tuning value unless the configuration pins `gemm.float_coopmat`, read
-/// with the resolver's own boolean parser. The `gemm.cm8` tuning pin, which picks the coopmat
-/// tile shape, is not mirrored: no gate configuration sets it. A device that is natively
-/// wave64 is already in `device`'s flags.
+/// `f16_coopmat_usable`); `has_i8_dot` needs `kernels.vulkan.i8_dot`. Each of
+/// `float_coopmat`, `quant_coopmat` and `coopmat_fresh_acc` is the device's resolved tuning
+/// value unless the configuration pins that key, read with the resolver's own boolean parser.
+/// The `gemm.cm8` tuning pin, which picks the coopmat tile shape, is not mirrored: no gate
+/// configuration sets it. A device that is natively wave64 is already in `device`'s flags.
 pub(super) fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
     let mut engine = EngineConfig::default();
     (gpu_config(config).expect("a GPU_CONFIGS name").edit)(&mut engine);
     let vulkan = &engine.kernels.vulkan;
+    let pinned_or = |key, resolved| {
+        vulkan.tune.value_for(key).map_or(resolved, |v| {
+            infr_vulkan::tuning::parse_bool(v).expect("a boolean pin")
+        })
+    };
     RunEnv {
         has_f16_coopmat: device.has_f16_coopmat
             && vulkan.f16
             && vulkan.coopmat
             && !vulkan.force_wave64,
-        // A configuration that pins `gemm.float_coopmat` wins over the device's tuning row,
-        // as in the backend; otherwise the device's resolved value (false on RDNA4 RADV).
-        float_coopmat: vulkan
-            .tune
-            .value_for("gemm.float_coopmat")
-            .map_or(device.float_coopmat, |v| {
-                infr_vulkan::tuning::parse_bool(v).expect("a boolean pin")
-            }),
+        // A pinned tuning key wins over the device's tuning row, as in the backend; otherwise
+        // the device's resolved value (`float_coopmat` is false on RDNA4 RADV).
+        float_coopmat: pinned_or("gemm.float_coopmat", device.float_coopmat),
+        quant_coopmat: pinned_or("gemm.quant_coopmat", device.quant_coopmat),
+        coopmat_fresh_acc: pinned_or("gemm.coopmat_fresh_acc", device.coopmat_fresh_acc),
         has_i8_dot: device.has_i8_dot && vulkan.i8_dot,
         ..device.clone()
     }
@@ -1178,12 +1208,16 @@ enum Cell {
 /// `radv-rdna4-float-coopmat-off` tuning row runs F16 prefill on the fma GEMM, which is F32
 /// linear math and passes.
 /// The `lfm3-q4` `gpu-float*` prompt 0 first `kl_mean` cell of that sweep is not replayed
-/// either: the `radv-rdna4-coopmat-fresh-acc` row takes it inside its shadow bound.
+/// here: the `radv-rdna4-coopmat-fresh-acc` row takes it inside its shadow bound, so the run
+/// env carries `coopmat_fresh_acc` and the `-nofa` entries do not apply
+/// (`the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting` replays it with the row off).
 #[test]
 fn the_rx_9060_xt_cells_are_all_accounted_for() {
     let rdna4 = RunEnv {
         has_f16_coopmat: true,
         float_coopmat: false,
+        quant_coopmat: true,
+        coopmat_fresh_acc: true,
         has_i8_dot: true,
         arch: Some("AmdRdna4"),
         driver: Some("MESA_RADV".into()),
@@ -1362,6 +1396,113 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
     }
 }
 
+/// The `lfm3-q4` `gpu-float*` prompt 0 first `kl_mean` cell (2.8232e-5 over the 2.0e-5 shadow
+/// bound, `B-LFM3-F16-COOPMAT-PREFILL-FIRST`) exists only where the plain WMMA accumulate runs:
+/// the `radv-rdna4-coopmat-fresh-acc` row takes it inside the bound. A run that overrides the row
+/// off (`INFR_TUNE=gemm.coopmat_fresh_acc=false`) reports it, so the `-nofa` entries must match
+/// it there, and under the row they must not apply at all, or they would be reported stale.
+/// They live in the K-quant coopmat GEMMs, so a run with `gemm.quant_coopmat` off does not apply
+/// them either.
+#[test]
+fn the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting() {
+    let rdna4 = |coopmat_fresh_acc| RunEnv {
+        has_f16_coopmat: true,
+        float_coopmat: false,
+        quant_coopmat: true,
+        coopmat_fresh_acc,
+        has_i8_dot: true,
+        arch: Some("AmdRdna4"),
+        driver: Some("MESA_RADV".into()),
+    };
+    let model = "LFM3-1.7B-Q4_K_M.gguf";
+    let verdict = |failures| ShadowVerdict::Fail {
+        phases: Vec::new(),
+        routing: None,
+        reasons: Vec::new(),
+        structured_failures: failures,
+    };
+    let pre = || verdict(vec![mixed_failure("prefill", F32_F16)]);
+    let pre_first = || {
+        verdict(vec![
+            numeric("first", "kl_mean", 2.8232e-5),
+            mixed_failure("prefill", F32_F16),
+        ])
+    };
+    let mut nofa_ids = BTreeSet::new();
+    for config in ["gpu-float", "gpu-float-ub32", "gpu-float-static"] {
+        let prompts = [(0, pre_first()), (1, pre()), (2, pre())];
+        let env = run_env_for(config, &rdna4(false));
+        let report = evaluate_default_run(model, config, &env, &prompts, &[]);
+        assert!(
+            report.unexpected_failures.is_empty(),
+            "{config} with fresh_acc off: a cell matched no entry: {:?}",
+            report.unexpected_failures
+        );
+        assert!(
+            report.stale_defects.is_empty(),
+            "{config} with fresh_acc off: an applicable entry never matched: {:?}",
+            report.stale_defects
+        );
+        let first: Vec<&str> = report
+            .matched_known
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| id.ends_with("-first-kl-mean-rdna4-nofa"))
+            .collect();
+        assert_eq!(
+            first.len(),
+            1,
+            "{config}: the first kl_mean cell is matched"
+        );
+        nofa_ids.extend(first);
+
+        // Under the row the entry does not apply: the same cell is unexpected, and the entry
+        // is not reported stale on the run that fixed it.
+        let env = run_env_for(config, &rdna4(true));
+        let report = evaluate_default_run(model, config, &env, &prompts, &[]);
+        assert_eq!(
+            report.unexpected_failures.len(),
+            1,
+            "{config} with fresh_acc on: only the first kl_mean cell is unexpected: {:?}",
+            report.unexpected_failures
+        );
+        let clean = [(0, pre()), (1, pre()), (2, pre())];
+        let report = evaluate_default_run(model, config, &env, &clean, &[]);
+        assert!(
+            report.unexpected_failures.is_empty() && report.stale_defects.is_empty(),
+            "{config} with fresh_acc on: {report:?}"
+        );
+    }
+    assert_eq!(nofa_ids.len(), 3, "one entry per gpu-float configuration");
+    // With the K-quant coopmat GEMMs off the defect cannot occur: the entries do not apply, so a
+    // clean run is not reported stale.
+    let no_quant = RunEnv {
+        quant_coopmat: false,
+        ..rdna4(false)
+    };
+    for config in ["gpu-float", "gpu-float-ub32", "gpu-float-static"] {
+        let env = run_env_for(config, &no_quant);
+        let clean = [(0, pre()), (1, pre()), (2, pre())];
+        let report = evaluate_default_run(model, config, &env, &clean, &[]);
+        assert!(
+            report.unexpected_failures.is_empty() && report.stale_defects.is_empty(),
+            "{config} with quant_coopmat off: {report:?}"
+        );
+    }
+    for defect in KNOWN_DEFECTS
+        .iter()
+        .filter(|d| d.id.ends_with("-first-kl-mean-rdna4-nofa"))
+    {
+        assert!(defect
+            .scope
+            .matches(&run_env_for(defect.config, &rdna4(false))));
+        assert!(!defect
+            .scope
+            .matches(&run_env_for(defect.config, &rdna4(true))));
+        assert!(!defect.scope.matches(&run_env_for(defect.config, &no_quant)));
+    }
+}
+
 /// `synthetic-f16-gpu-ub32-tail-conflict` lives in the float coopmat GEMMs: it applies where
 /// those run on coopmat, and not on RDNA4 RADV, whose tuning row turns `gemm.float_coopmat`
 /// off so the F16 GEMM is the fma one.
@@ -1374,6 +1515,8 @@ fn the_synthetic_f16_tail_conflict_follows_the_float_coopmat_setting() {
     let env = |coopmat, float_coopmat, arch, driver: &str| RunEnv {
         has_f16_coopmat: coopmat,
         float_coopmat,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot: true,
         arch: Some(arch),
         driver: Some(driver.into()),
@@ -1409,11 +1552,17 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
     let env = |coopmat, i8_dot, float_coopmat, arch, driver: &str| RunEnv {
         has_f16_coopmat: coopmat,
         float_coopmat,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot: i8_dot,
         arch: Some(arch),
         driver: Some(driver.into()),
     };
-    let own = env(true, true, false, "AmdRdna4", "MESA_RADV");
+    // The shipped RDNA4 RADV run: the `radv-rdna4-coopmat-fresh-acc` row has fresh accumulators on.
+    let own = RunEnv {
+        coopmat_fresh_acc: true,
+        ..env(true, true, false, "AmdRdna4", "MESA_RADV")
+    };
     let foreign = [
         (
             "RDNA3 XTX RADV",
@@ -1449,6 +1598,7 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
         let DeviceScope::Targeted {
             coopmat,
             i8_dot,
+            coopmat_fresh_acc,
             arch: Some("AmdRdna4"),
             driver,
             ..
@@ -1474,6 +1624,22 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
             "{} must keep its driver",
             defect.id
         );
+        // An entry that only exists with the fresh-accumulator row overridden off applies to the
+        // shipped run on neither side: it matches only the overridden one.
+        let own = match coopmat_fresh_acc {
+            Some(false) => {
+                assert!(
+                    !defect.scope.matches(&run_env_for(defect.config, &own)),
+                    "{} must not apply under the fresh-accumulator row",
+                    defect.id
+                );
+                RunEnv {
+                    coopmat_fresh_acc: false,
+                    ..own.clone()
+                }
+            }
+            _ => own.clone(),
+        };
         assert!(
             defect.scope.matches(&run_env_for(defect.config, &own)),
             "{} must apply to its own device",
@@ -1488,5 +1654,5 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
             );
         }
     }
-    assert_eq!(checked, 22, "every RX 9060 XT entry must be checked");
+    assert_eq!(checked, 25, "every RX 9060 XT entry must be checked");
 }

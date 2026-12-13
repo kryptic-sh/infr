@@ -7128,6 +7128,14 @@ pub struct ForcedLogits {
     /// prefill Linears take the cooperative-matrix GEMMs where the device has them. `false` on
     /// the CPU.
     pub float_coopmat: bool,
+    /// The backend's resolved `gemm.quant_coopmat` tuning value, whichever level set it:
+    /// quantized-weight prefill Linears take the cooperative-matrix GEMMs where the device has
+    /// them. `false` on the CPU.
+    pub quant_coopmat: bool,
+    /// The backend's resolved `gemm.coopmat_fresh_acc` tuning value, whichever level set it (a
+    /// device row such as `radv-rdna4-coopmat-fresh-acc`, the config, or `INFR_TUNE`): the f16
+    /// coopmat GEMMs accumulate each BK tile in fresh accumulators. `false` on the CPU.
+    pub coopmat_fresh_acc: bool,
     /// The GPU architecture bucket (`DeviceFacts::arch`, e.g. `"AmdRdna3"`, `"AmdRdna2"`); `None`
     /// on the CPU or backends without a tuning device table.
     pub device_arch: Option<&'static str>,
@@ -7349,6 +7357,8 @@ pub(crate) fn forced_run(
         i8_dot: false,
         f16_coopmat: false,
         float_coopmat: false,
+        quant_coopmat: false,
+        coopmat_fresh_acc: false,
         device_arch: None,
         device_driver: None,
         routing,
@@ -7461,13 +7471,17 @@ pub(crate) fn forced_run_vulkan(
     out.kernels = vk.built_kernel_names();
     out.i8_dot = vk.capabilities().i8_dot;
     out.f16_coopmat = vk.capabilities().f16_coopmat();
-    out.float_coopmat = vk
-        .tuning_report()
-        .params
-        .iter()
-        .find(|p| p.key == "gemm.float_coopmat")
-        .ok_or_else(|| anyhow!("the tuning report lists no gemm.float_coopmat"))
-        .and_then(|p| infr_vulkan::tuning::parse_bool(&p.value).map_err(|e| anyhow!(e)))?;
+    let tuned_flag = |key: &str| -> AResult<bool> {
+        vk.tuning_report()
+            .params
+            .iter()
+            .find(|p| p.key == key)
+            .ok_or_else(|| anyhow!("the tuning report lists no {key}"))
+            .and_then(|p| infr_vulkan::tuning::parse_bool(&p.value).map_err(|e| anyhow!(e)))
+    };
+    out.float_coopmat = tuned_flag("gemm.float_coopmat")?;
+    out.quant_coopmat = tuned_flag("gemm.quant_coopmat")?;
+    out.coopmat_fresh_acc = tuned_flag("gemm.coopmat_fresh_acc")?;
     out.device_arch = Some(vk.tuning_report().device.arch);
     out.device_driver = vk.tuning_report().device.driver.clone();
     out.precision = Some(vk.precision());

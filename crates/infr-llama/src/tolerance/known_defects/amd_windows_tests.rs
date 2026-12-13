@@ -74,6 +74,8 @@ fn amd_windows_device(arch: &'static str, has_f16_coopmat: bool) -> RunEnv {
     RunEnv {
         has_f16_coopmat,
         float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot: true,
         arch: Some(arch),
         driver: Some("AMD_PROPRIETARY".into()),
@@ -601,6 +603,8 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
     let env = |arch, has_f16_coopmat, has_i8_dot, driver: &str| RunEnv {
         has_f16_coopmat,
         float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc: false,
         has_i8_dot,
         arch: Some(arch),
         driver: Some(driver.into()),

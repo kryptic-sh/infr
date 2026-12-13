@@ -32,6 +32,8 @@ fn run(seed: u32) -> ForcedLogits {
         i8_dot: false,
         f16_coopmat: false,
         float_coopmat: false,
+        quant_coopmat: false,
+        coopmat_fresh_acc: false,
         device_arch: None,
         device_driver: None,
         routing: Some(Routing {

@@ -1,8 +1,8 @@
 # 39 — Metal parity through CI
 
-**Status:** approved by the owner 2026-12-13; S0 written, not yet run: its check
-is the push to `main` and the first dispatch after. It runs after the CPU-only
-work already queued (owner, 2026-12-13).
+**Status:** approved by the owner 2026-12-13; S0 done (the dispatch workflow and
+the runner's device facts, recorded in `docs/backends/metal.md`); S1 onward
+after the queued CPU-only work (owner, 2026-12-13).
 
 Source: a read-only survey of the Metal backend against Vulkan, read from the
 code at 23a7096c, plus CI run 49049926541 (job `test-macos`). Every code claim
@@ -30,8 +30,8 @@ timings, counter sampling, occupancy, watchdog behaviour, memory pressure, Metal
 Apple silicon. A kernel that needs more threads per threadgroup than the runner
 allows is not tested there: the executor checks
 `max_total_threads_per_threadgroup` per pipeline and falls back, so a green test
-may have run the fallback. S1 makes that visible and S0 records what the runner
-allows.
+may have run the fallback. S1 makes that visible, and `docs/backends/metal.md`
+records what the runner allows.
 
 ## Decided by the owner (2026-12-13)
 
@@ -54,8 +54,8 @@ allows.
 
 ## The CI loop
 
-Slice work needs a fast loop that does not run the whole workspace. S0 builds
-it.
+Slice work needs a fast loop that does not run the whole workspace. This is it,
+and it is built.
 
 - **A dispatch workflow,** `.github/workflows/metal.yml`, `workflow_dispatch`
   only. GitHub offers a dispatch only for a workflow on the default branch, so
@@ -110,14 +110,13 @@ it.
   fail for the stated reason. Commit B carries the fix; dispatch it and see it
   green. Both run ids go in commit B's body. A test never seen red is not a
   check. Wait for commit A's red verdict before pushing B: the dispatch
-  workflow's concurrency group cancels A's run when B's starts. S0 is the one
-  exception to dispatching: `metal.yml` cannot be dispatched until it is on
-  `main`, so S0's own check is the push to `main` and the first dispatch after.
+  workflow's concurrency group cancels A's run when B's starts.
 - **Route assertions.** Every kernel test asserts the kernel it names was
   dispatched (S1's helper), or prints `not exercised on this device` and does
-  not count as a pass. A fallback must not pass for the kernel. Where S0's
-  device facts show a kernel's thread need exceeds the runner's cap, the slice
-  says the kernel is untestable there and which Mac evidence it waits for.
+  not count as a pass. A fallback must not pass for the kernel. Where the
+  runner's device facts (`docs/backends/metal.md`) show a kernel's thread need
+  exceeds the runner's cap, the slice says the kernel is untestable there and
+  which Mac evidence it waits for.
 - **Where a switch lives.** A Metal switch is a `MetalCfg` field
   (`crates/infr-core/src/config/mod.rs`, with `env.rs`, `manifest.rs`,
   `docs/config.md` under `[kernels.metal]` and `infr.example.toml`). Thresholds
@@ -138,22 +137,6 @@ it.
   on `main` once its dispatch run and that full macOS run are green.
 
 ## Slices, in build order
-
-### S0 — the CI loop and the device facts
-
-- **Does:** `metal.yml` as above, and `crates/infr-metal/tests/device_facts.rs`,
-  which prints the device name, `supportsFamily` for Apple7, Apple8, Apple9,
-  Mac2 and Metal3, `recommendedMaxWorkingSetSize` and `currentAllocatedSize`,
-  the maximum threadgroup memory, counter-sampling support, and
-  `max_total_threads_per_threadgroup` for every pipeline the executor
-  cap-checks. The "4.67 GiB" working-set figure in the docs has no stated
-  source; this replaces it. It also moves the bandwidth probes out of `ci.yml`'s
-  macOS job into the `probes` input.
-- **Verified by:** a dispatch with a filter that matches nothing fails (red),
-  and one with the default list is green and prints the facts to the step
-  summary.
-- **Why first:** every later slice's "can CI check this?" depends on the caps it
-  prints.
 
 ### S1 — route observation, and the vacuous replay test
 
@@ -177,12 +160,16 @@ it.
   observes a kernel being taken.
 - **Verified by:** red first: the rewritten test asserts `replay_capable` before
   anything else and goes red on the current graph; the rewrite uses
-  `QkNormRope`. Its head width comes from S0's caps: the tape needs a pipeline
-  that allows the threads its `attnvec_dyn_*` kernel needs, and head width 256
-  needs the fewest (512, against 1024 for the narrower widths), so the test
-  uses 256. If the runner's cap is short for every admitted width, the test
-  prints a loud `not exercised on this device` (which S0's guard turns red on a
-  filtered run) and the tape's test is blocked on a Mac; the slice says so.
+  `QkNormRope`. Its head width comes from the runner's caps: the tape needs a
+  pipeline that allows the threads its `attnvec_dyn_*` kernel needs, and head
+  width 256 needs the fewest (512, against 1024 for the narrower widths), so the
+  test uses 256, which the runner takes (cap 576, need 512). If the runner's cap
+  were short for every admitted width, the test would print a loud
+  `not exercised on this device` (which the dispatch workflow's guard turns red
+  on a filtered run) and the tape's test would be blocked on a Mac. The
+  `attnvec_dyn_*` kernels at head widths 64 and 128 are SHORT on the runner
+  (need 1024, caps 512 to 896): untestable on CI at that thread need, and they
+  wait on the SHORT-kernel line under "Blocked on a Mac".
 
 ### S2 — the whole-model arm, dense
 
@@ -203,11 +190,11 @@ it.
     gets a greedy-tail arm or the greedy rows are skipped as `not_exercised`
     (the slice names which, and a skip is red on a filtered run);
     `forced_ctx_vulkan`'s context probe and `checked_device` (host-room and
-    resident-VRAM checks on a Vulkan device) get a Metal counterpart reading
-    S0's working-set figures, or a `not_exercised` skip; `settle` only formats a
-    verdict and needs no change. The kernel list comes from S1's dispatched
-    names, where Vulkan's `forced_run_vulkan` reads `built_kernel_names()`,
-    which lists kernels built, not dispatched.
+    resident-VRAM checks on a Vulkan device) get a Metal counterpart reading the
+    runner's working-set figure (`docs/backends/metal.md`), or a `not_exercised`
+    skip; `settle` only formats a verdict and needs no change. The kernel list
+    comes from S1's dispatched names, where Vulkan's `forced_run_vulkan` reads
+    `built_kernel_names()`, which lists kernels built, not dispatched.
   - Run lists `metal` (the Float row) and `metal-kv-q8` (the KvQ8 row); no Int8
     rows. Of S2's models, only Qwen3-0.6B has a KvQ8 row (`TABLE` and
     `DEEP_TABLE`); Qwen3.5-0.8B has Float and Int8 rows only, and the synthetic
@@ -225,7 +212,13 @@ it.
   precision report, so S2 forces the table-with-shadow mode or fails on "not
   exercised", and once plan 23 S9 retires the table Metal has no gate until S8
   lands (an open question below). Build and memory cost are unmeasured: run with
-  `--test-threads=1` and record the runner's peak RSS in S0's summary style.
+  `--test-threads=1` and record the runner's peak RSS in the dispatch workflow's
+  step summary.
+- **Runner caps:** the `attnvec_*` kernels at head widths 64 and 128 are SHORT
+  on the runner, so a model with heads that wide takes the fallback for decode
+  attention on CI, and `attnsplit32_*` (SHORT too) falls back to the 8-wide
+  `attnsplit_*`. The route assertion says which kernel ran; the SHORT kernels
+  wait on the SHORT-kernel line under "Blocked on a Mac".
 - **Verified by:** red proof above; the leg then runs on every `main` push in
   `ci.yml`'s macOS job (owner decision). Closes `B-METAL-WHOLE-MODEL-CI`.
 
@@ -247,7 +240,8 @@ it.
   and the host paths), Hadamard, MulVec, CopyStrided, TopkMask and RmsNormAdd.
 - **Verified by:** red first: the sweep fails on the three dtypes. Route
   assertions on the new kernels. Note the wide softmax kernel falls back to the
-  host below its thread need; S0's caps say which runs.
+  host below its thread need; the runner's caps say which runs
+  (`softmax_wide_f32` is within them).
 - **Stale text fixed here:** the `docs/backends/metal.md` claim of "94 GPU
   parity tests ... every op" (the CI run executed 211), and the comment above
   `combined_gu: true` in `lib.rs`, which calls the fused gate/up form
@@ -290,7 +284,10 @@ it.
   `B-MASKED-V-NAN`.
 - **Verified by:** a parity test with a non-finite V under a masked key, at head
   width 256 (within the shader's `MAX_HD`), one case per shape above, red first.
-  The occupancy cost of the guard waits for a Mac.
+  The occupancy cost of the guard waits for a Mac. The `attnvec_*` kernels at
+  head widths 64 and 128 are SHORT on the runner (need 1024), so a masked-V case
+  for them is untestable on CI and waits on the SHORT-kernel line under "Blocked
+  on a Mac".
 
 ### S7 — review leftovers
 
@@ -356,9 +353,11 @@ it.
   admit only head widths 64, 128 and 256. So S10 runs on the static attention
   path unless it also extends `replay_shape` and `dyn_attnvec_kern` to 512
   (which the slice may leave to a later one, saying so). Which kernel CI runs is
-  decided by the static kernels' own cap checks against S0's caps; if the
-  runner's cap is too low the slice says so and the head-512 kernel waits for a
-  Mac, with the refusal lifted only after a run that took the kernel.
+  decided by the static kernels' own cap checks against the runner's caps; if
+  the runner's cap is too low the slice says so and the head-512 kernel waits
+  for a Mac, with the refusal lifted only after a run that took the kernel. S10
+  adds no head width 64 or 128 cases, so the runner's SHORT kernels do not
+  affect it.
 - **Also unblocks:** `Op::RmsNormAdd`'s host loop matters for Gemma 4 E2B (S16);
   unreachable until this slice.
 
@@ -389,14 +388,19 @@ it.
   with the plain-`Rope` switch on. Gemma 4 E2B tapes only once `replay_shape`
   and `dyn_attnvec_kern` admit head width 512 (its global layers), through S10
   or the slice it defers that to; `RmsNormAdd` alone does not put it on the
-  tape.
+  tape. The taped `attnvec_dyn_*` kernels at head widths 64 and 128 are SHORT on
+  the runner (need 1024), so a tape test at those widths is untestable on CI and
+  waits on the SHORT-kernel line under "Blocked on a Mac".
 - **S17 — multi-row argmax and `ArgmaxProb`.** `B-METAL-ARGMAX-ROWS`; MTP needs
   `ArgmaxProb`.
 - **S18 — DeepSeek V4.** `Op::GatherI32` (hash routing) and `Op::Attention` with
   compressed keys are refused (`B-METAL-DSV4-COMPRESSED-ATTN`). Sinks and the
   key bias exist only on coupled caches and are not taped, and a canvas mask
   over Q8_0 is refused: DeepSeek V4 and DiffusionGemma only, and not in the
-  backlog today; S18 files them.
+  backlog today; S18 files them. The `attention_canvas32_*` kernels are SHORT on
+  the runner (need 1024, cap 704), so a canvas-mask case that reaches them takes
+  `attention_canvas_*` there: untestable on CI, and it waits on the SHORT-kernel
+  line under "Blocked on a Mac".
 
 ## Blocked on a Mac
 
@@ -411,13 +415,16 @@ occupancy cost of S6, and Metal paging (`B35` phase 4, which also waits on plan
 05's section 7). `B-PROF-METAL-TAPE` (replays are not counted;
 `note_untimed_replay` is never called) and `B-METAL-BENCH-DRIVER` (no segmented
 bench runner) are CI-checkable in part: a guard test can assert the counter and
-the driver's refusal, and the timings wait.
+the driver's refusal, and the timings wait. The 20 kernels the runner is SHORT
+on (listed in `docs/backends/metal.md`) need their parity and route tests run on
+a device whose `maxTotalThreadsPerThreadgroup` is at least 1024 for them; until
+then CI covers their fallbacks only.
 
 ## Risks
 
 - **CI is not a Mac.** Caps and compiler may differ from real hardware. S1's
-  route assertions make a fallback visible, S0 records the caps, and a kernel
-  the runner cannot take is not called verified.
+  route assertions make a fallback visible, the runner's caps are recorded, and
+  a kernel the runner cannot take is not called verified.
 - **Blind iteration is slow:** each loop is a build, a queue wait and a run (the
   figures in run 49049926541 are one sample, not a bound).
 - **Plan 23 S9 could leave Metal with no gate** if it retires the table before

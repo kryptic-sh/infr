@@ -437,6 +437,57 @@ composition, device token — run on any OS by `tests/pcache_blob.rs`, which
 includes the module by path, as `tests/policy.rs` does for `src/policy.rs`) and
 `src/pcache.rs` (save debounce, temp-path shapes).
 
+### CI runner device facts
+
+From `tests/device_facts.rs`, dispatch run 49101996049 of `metal.yml` at
+`e7af6dd7`, 2026-12-13, on `macos-15`:
+
+| Fact                                    | Value                    |
+| --------------------------------------- | ------------------------ |
+| device                                  | Apple Paravirtual device |
+| `supportsFamily` Apple7, Apple8, Apple9 | false                    |
+| `supportsFamily` Mac2                   | true                     |
+| `supportsFamily` Metal3                 | false                    |
+| `recommendedMaxWorkingSetSize`          | 5010800640 bytes         |
+| maximum threadgroup memory length       | 32768 bytes              |
+| counter sampling at stage boundary      | false                    |
+| `currentAllocatedSize`                  | 0 bytes                  |
+| cap-checked kernels                     | 134                      |
+| kernels SHORT of their thread need      | 20                       |
+
+SHORT means the kernel's `maxTotalThreadsPerThreadgroup` on this device is below
+the threads the executor needs, so the executor takes the fallback and a CI
+parity pass on those ops does not exercise that kernel. Every SHORT kernel needs
+1024 threads. What runs instead, from `exec.rs`:
+
+- the static f16 `attnvec_*`: the next split kernel `select_attention` allows:
+  on this runner the 8-wide `attnsplit_*`, since `attnsplit32_*` is SHORT too
+  (`attention_*` if neither fits);
+- `attnvec_q8kv_*`: `attention_q8kv`;
+- the other quantized-KV `attnvec_*`: the dequant scratch, then the f16 path;
+- `attnsplit32_*`: the 8-wide `attnsplit_*`;
+- `attention_canvas32_*`: `attention_canvas_*`;
+- `attnvec_dyn_*`: no kernel fallback; `replay_blocker` refuses the tape and the
+  static walk runs.
+
+| Kernels                                              | Cap |
+| ---------------------------------------------------- | --- |
+| `attention_canvas32_f16kv`, `_f32`                   | 704 |
+| `attnsplit32_f16kv`, `_f32`                          | 704 |
+| `attnvec_f16kv_hd64`, `attnvec_dyn_f16kv_hd64`       | 832 |
+| `attnvec_f16kv_hd128`, `attnvec_dyn_f16kv_hd128`     | 576 |
+| `attnvec_q8kv_hd64`, `attnvec_dyn_q8kv_hd64`         | 896 |
+| `attnvec_q8kv_hd128`, `attnvec_dyn_q8kv_hd128`       | 512 |
+| `attnvec_q4_0kv_hd64`                                | 896 |
+| `attnvec_dyn_q4_0kv_hd64`                            | 832 |
+| `attnvec_q4_0kv_hd128`, `attnvec_dyn_q4_0kv_hd128`   | 512 |
+| `attnvec_iq4nlkv_hd64`, `attnvec_dyn_iq4nlkv_hd64`   | 512 |
+| `attnvec_iq4nlkv_hd128`, `attnvec_dyn_iq4nlkv_hd128` | 896 |
+
+The `attnvec` and `attnvec_dyn` kernels at head width 256 are not SHORT (cap
+576, need 512), nor are the flash2 kernels, `attnsplit_*` or
+`attention_canvas_*`.
+
 ## Negative results (measured — don't re-try without new evidence)
 
 - Op fusion / dispatch-count reduction: per-kernel overhead is ~1.2 µs; a fused

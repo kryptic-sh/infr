@@ -341,10 +341,10 @@ no model, so no forward pass of any family is checked end to end on Metal
 and theirs now point here). The other macOS legs run CPU goldens, not Metal. Add
 a small-model run on the macOS runner: one small GGUF from the listed sources,
 scored against the CPU reference within a stated bound, not a golden hash. Mind
-the runner's GPU working set (4.67 GiB when `f16_native_probe` hit the
-working-set guard, most likely because its sibling probes ran beside it): pick a
-model well under it. Doable on CI without a Mac, so it is the one Mac accuracy
-item no hardware blocks.
+the runner's GPU working set (`recommendedMaxWorkingSetSize` 5010800640 bytes,
+about 4.67 GiB, from the `device_facts` run 49101996049 at `e7af6dd7`; see
+`docs/backends/metal.md`): pick a model well under it. Doable on CI without a
+Mac, so it is the one Mac accuracy item no hardware blocks.
 
 ### B-METAL-PERF-SWEEP — Metal's only numbers are from July, with no device page (2026-12-12)
 
@@ -534,7 +534,9 @@ parity cases (`crates/infr-vulkan/tests/attn_decode_parity.rs`) test the
 `attn_decode` kernel, so neither is the Metal kernel's counterpart one-to-one.
 Lift the Metal cap to cover Gemma 4's global head width, and keep the loud
 refusal above it. Whether CI can run the kernel or only its fallback depends on
-the runner's per-pipeline thread cap, which plan 39's S0 records.
+the runner's per-pipeline thread cap, which `docs/backends/metal.md` ("CI runner
+device facts") records: the static `attnvec_*` kernels at head widths 64 and 128
+are SHORT there, and head width 256 is not.
 
 ### B-METAL-ARGMAX-ROWS — Metal has no multi-row argmax or argmax-with-probability (2026-12-12)
 

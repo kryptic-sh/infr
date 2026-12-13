@@ -77,7 +77,7 @@ reference to judge tuned values against.
 | 14    | Expert placement that recovers                                                                          | done 2026-12-02, plan closed 2026-12-08: a paged run promotes layers back into VRAM and drops the pager when all are resident, so decode replay returns; what it left is in `docs/backlog.md` B-PP-SLOW-RUNS |
 | 15    | [KV cache tiers: our own disk store](15-kv-disk-store.md)                                               | R0 done; the rest not started                                                                                                                                                                                |
 | 38    | [The `PQ2_0M` KV cache](38-pq2_0m-kv-cache.md)                                                          | planned; code waits on the accuracy fixes (owner, 2026-12-13)                                                                                                                                                |
-| 39    | [Metal parity through CI](39-metal-parity-through-ci.md)                                                | approved 2026-12-13; S0 written, not yet run (after the queued CPU-only work)                                                                                                                                |
+| 39    | [Metal parity through CI](39-metal-parity-through-ci.md)                                                | approved 2026-12-13; S0 done; S1 onward after the queued CPU-only work                                                                                                                                       |
 
 ## Other
 

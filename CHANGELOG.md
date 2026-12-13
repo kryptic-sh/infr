@@ -62,6 +62,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`gemm.kq_fma` now runs the whole prefill on f32, short prompts included.**
+  On a device the int8 dot serves, a prompt of 3 to 16 tokens still ran the int8
+  multi-row GEMV (`mmv_mrow.enabled`) on the weights past `mmv_mrow.min_elems`,
+  and the fp32 K-quant tile is never chosen beside an int8 Linear, so every
+  other Linear of the prompt ran the int8 `mmq` tile: a 12-token prefill under
+  `gemm.quant_coopmat=false,gemm.kq_fma=true` was int8 end to end. The int8
+  multi-row arm is now given up for the whole graph, for every weight format
+  (Q5_0 and the other non-K-quants lose it at rows 3 to 8 too): rows 3 to 8 take
+  the f32 dequantizing multi-row GEMV, rows 9 and up the tile. If any Linear
+  would still run an int8 arm after that (a weight the tile cannot cover that
+  goes to `mmq`, int8 routed experts), the whole graph keeps its int8 routes,
+  and an MTP verify batch is never demoted. `gemm.kq_fma` is off by default and
+  no built-in row sets it, so no default route moves. Prompt 0 (12 tokens)
+  `kl_max` under config `gpu`, `gemm.quant_coopmat=false` with
+  `gemm.kq_fma=true`, on the RX 9060 XT (RADV), before to after: `lfm3-q4` first
+  2.6836e-2 to 6.9259e-8 and prefill 3.6567e-3 to 4.5670e-7; `qwen3-1.7b-q6k`
+  first 1.2685e-3 to 2.3594e-7 and prefill 2.1710e-3 to 2.7096e-7; prompts 1 and
+  2 are unchanged. The cost is device time at 12 tokens: about 6x by the
+  profiler (one rep, not a measurement).
 - **RDNA4 under RADV runs the K-quant coopmat GEMMs with per-tile fresh
   accumulators** (new built-in tuning row `radv-rdna4-coopmat-fresh-acc`, which
   sets `gemm.coopmat_fresh_acc = true` for AMD RDNA4 with the RADV driver; the

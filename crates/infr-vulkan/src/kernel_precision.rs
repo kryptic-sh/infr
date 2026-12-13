@@ -1473,6 +1473,10 @@ fn kq_fma_cases() -> Vec<KqFmaCase> {
         (128, 64, 1536, N, 0, 2),
         (64, 64, 1024, N, 0, 4),
         (128, 64, LONG_K, N, 0, 8),
+        // A 12-token prompt, a partial 64-row tile: `gemm.kq_fma` takes these rows off the
+        // int8 multi-row GEMV and the `mmq` tile.
+        (64, 12, 512, N, 0, 1),
+        (128, 12, 1536, N, 0, 2),
     ];
     for dtype in [DType::Q4_0, DType::Q4K, DType::Q6K] {
         for (bn, m, k, n, w_off, splits) in shapes {

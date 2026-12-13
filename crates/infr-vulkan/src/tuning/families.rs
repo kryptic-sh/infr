@@ -1966,7 +1966,11 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "the fp32 K-quant prefill GEMM for devices without an accelerated int8 dot: \
               Q4_0/Q4_K/Q6_K weights dequantized in-shader (native_gemm_kq_fma), where the \
-              dp4a mmq tile emulates the int8 dot in ALU",
+              dp4a mmq tile emulates the int8 dot in ALU. Where it is chosen for a prefill the \
+              int8 multi-row GEMV gives up its int8 arm for every Linear of that graph, \
+              whatever the format (rows 3 to 8 take the f32 dequantizing multi-row GEMV, \
+              rows 9 and up the tile); a graph where any Linear stays on an int8 arm after \
+              that, or that is an MTP verify batch, keeps today's routes whole",
         rule: "false: where int8 arms run, a prefill with only its Q4_0/Q4_K/Q6_K Linears on \
                f32 measured further from the CPU reference than all-int8 (gemma-3, outside \
                its Int8 row); where none run, the plain tile passes the S7 whole-model shadow \

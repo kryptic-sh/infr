@@ -1814,9 +1814,11 @@ Kernels (`kernels.txt`): ON runs `native_gemm_warp_q4k_n128_ag`,
 `native_gemm_warp_q6k_n128_ag` and the `_sk_ag` tiles; OFF runs
 `native_gemm_dp4a_q4k` and `native_gemm_dp4a_q6k` at 512 tokens; KQ runs
 `native_gemm_kq_fma_q4k_t128`, `_q6k_t128` and the `t64` tiles. At 12 tokens
-both OFF and KQ run `native_gemm_mmq_q4k_streamed` and
-`native_gemm_mmq_q6k_streamed` (int8) because the `kq_fma` plan does not cover m
-= 12; ON runs `native_gemm_warp_q4k_sk_ag` and `q6k_sk_ag`.
+both OFF and KQ run int8 throughout: `mmvr_streamed` (the int8 multi-row GEMV)
+on the big weights and `native_gemm_mmq_q4k_streamed` and
+`native_gemm_mmq_q6k_streamed` on the small ones. The `mmvr_streamed` rows are
+absent from `kernels.txt` because its grep (`gemm|mmq|kq|gemv|linear|native`)
+does not match that label. ON runs `native_gemm_warp_q4k_sk_ag` and `q6k_sk_ag`.
 
 Reading: at p1 and p2 of config `gpu`, KQ is 68x to 1095x closer to the
 reference than ON in the first-position cells (lfm3-q4 p1 3.2739e-4 over
@@ -1827,9 +1829,39 @@ above, but it runs at 0.33 to 0.63x of ON, and OFF alone is both slower and far
 worse than ON at p1 and p2 (its int8 activations). **Decision (owner,
 2026-12-13): keep coopmat as the RDNA4 K-quant default and fix the bias in the
 kernel**, which is `gemm.coopmat_fresh_acc` (item 2 of "What remains" in
-`B-LFM3-F16-COOPMAT-PREFILL-FIRST`); no K-quant default moves to OFF or KQ.
-Owed, a separate small slice: the `kq_fma` plan does not cover m = 12, so the
-short-prompt (p0) cells of KQ run int8.
+`B-LFM3-F16-COOPMAT-PREFILL-FIRST`); no K-quant default moves to OFF or KQ. The
+`kq_fma` plan does cover m = 12; the earlier note that it did not was wrong. The
+p0 cells of KQ ran int8 because the 12-token rows take the int8 multi-row GEMV
+(`MrowArm::Int8`, rows 3 to 16 on a weight past `mmv_mrow.min_elems`) and the
+fp32 tile is never chosen beside an int8 Linear (the mixed-phase rule,
+`prefill_is_f32_only`). Fix: with `gemm.kq_fma` on, `kq_f32_prefill` demotes the
+int8 multi-row arm for the whole graph when every Linear would then be f32, and
+keeps today's routes for a graph with any Linear still on an int8 arm after
+that, and for MTP verify graphs. Measured on 23739571 plus this change
+(`measure_gpu_tolerance`, `INFR_TUNE=gemm.quant_coopmat=false,gemm.kq_fma=true`
+with no `mmv_mrow` override, `INFR_TOL_REFCACHE=on`, Vulkan0 RX 9060 XT RADV;
+the run predates the verify-graph guard, which touches only verify and decode),
+config `gpu`, `kl_max` before (the old KQ arm) to after: lfm3-q4 p0 first
+2.6836e-2 to 6.9259e-8 and prefill 3.6567e-3 to 4.5670e-7; qwen3-1.7b-q6k p0
+first 1.2685e-3 to 2.3594e-7 and prefill 2.1710e-3 to 2.7096e-7; p1 and p2
+unchanged from the old KQ arm, and every gpu-ref line is identical to the
+`mmv_mrow.enabled=false` run. The 12-token kernel list shows only
+`native_gemm_kq_fma_q4k` and `q6k` tiles and `splitk_reduce`, with no
+`mmvr_streamed` and no `mmq`. The logs (`acc-kqB.log`, `kernels12B.txt`) are on
+the linux-9060xt machine, not in the repo. Cost, from the profiler at 12 tokens
+(one rep, `INFR_PROF_OPS`, not a measurement): device time 11.0 to 68.6 ms for
+LFM3 and 12.1 to 68.0 ms for Qwen3, about 6x.
+
+Open finding, inferred from the code and not reproduced: the mixed-phase
+decision (`prefill_is_f32_only`, `kq_f32_prefill`) is made per `Graph`, so per
+layer span (layer-major prefill) and per multi-GPU segment, not per forward.
+With `gemm.kq_fma` on, a span with no uncovered Linear runs f32 while a span
+holding one (a Q8_0 or Q5_0 weight at m 9 to 16, say) stays int8: a mixed phase
+inside one forward. Chunked prefill has a related case, an int8 512-row chunk
+beside an all-f32 tail chunk of 3 to 8 rows. The old tile gate already split per
+span for m > 16, so the class predates this change; this change widens it to m 3
+to 16. Closing it needs a forward-level signal analogous to `part_of_routed`,
+which the span graphs would read instead of judging themselves.
 
 ### B-ROPE-SCALING — what is left of applying every rope scaling our architectures' models declare (owner, 2026-12-06)
 

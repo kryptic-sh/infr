@@ -6926,6 +6926,8 @@ struct NcTier<'a> {
     tuning: &'a crate::tuning::Tuning,
     /// `maxComputeWorkGroupCount[0]`, the fp32 K-quant tile's grid cap.
     max_x: u32,
+    /// Whether [`mrow_arm`] gives up the int8 multi-row GEMV ([`NcTier::demoting_int8_mrow`]).
+    demote_int8_mrow: bool,
 }
 
 impl<'a> NcTier<'a> {
@@ -6935,6 +6937,16 @@ impl<'a> NcTier<'a> {
             vk: &be_.cfg().kernels.vulkan,
             tuning: be_.tuning(),
             max_x: be_.kernel_limits().workgroup_count_x,
+            demote_int8_mrow: false,
+        }
+    }
+
+    /// This tier with [`mrow_arm`] never choosing the int8 multi-row GEMV: its rows take the f32
+    /// dequantising one where their band has it and the tiled GEMMs where it does not.
+    fn demoting_int8_mrow(self) -> Self {
+        Self {
+            demote_int8_mrow: true,
+            ..self
         }
     }
 
@@ -7110,7 +7122,8 @@ fn mrow_arm(
         && crate::gemm::native_mmv_mrow_kernel_name(dt).is_some()
         && mrow_int8_dtype_ok(t.tuning, dt, graph.mtp_verify)
         && !(graph.mtp_verify && t.tuning.mmv_mw_moe_float && graph.has_routed_experts())
-        && t.vk.mmv;
+        && t.vk.mmv
+        && !t.demote_int8_mrow;
     let mrow_tier = infr_core::tier::linear_tier(
         m,
         out_f,
@@ -7243,6 +7256,44 @@ fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> bool {
     true
 }
 
+/// Whether `gemm.kq_fma` makes `graph`'s whole prefill run f32 on `t`'s device: the parameter is
+/// on, the non-coopmat tier owns the Linears, and the graph is f32 once [`mrow_arm`] gives up the
+/// int8 multi-row GEMV ([`NcTier::demoting_int8_mrow`]). The decision is the graph's, never one
+/// Linear's: any Linear still on an int8 arm after the demotion keeps every Linear on today's
+/// routes. That is a weight the tile cannot cover that goes to the `mmq` tile (outside the
+/// multi-row bands, or one with no f32 multi-row build) or int8 routed experts
+/// ([`moe_prefill_runs_int8`]).
+///
+/// An MTP verify graph is never demoted: its int8 multi-row GEMV is the arm the m = 1 decode runs
+/// on the same weights ([`mrow_int8_dtype_ok`]), and verify must stay bit-identical to it, so it
+/// keeps today's routes whole. `quant_linear` takes the demotion through [`mrow_tier_of`] and
+/// `nc_gemm_choice` reads this same rule.
+fn kq_f32_prefill(t: NcTier<'_>, graph: &Graph) -> bool {
+    t.tuning.gemm_kq_fma
+        && !t.caps.f16_coopmat()
+        && t.vk.mmq_fallback
+        && prefill_is_f32_only(
+            if graph.mtp_verify {
+                t
+            } else {
+                t.demoting_int8_mrow()
+            },
+            graph,
+        )
+}
+
+/// `t`, or `t` with [`mrow_arm`] giving up its int8 arm where [`kq_f32_prefill`] makes the whole
+/// prefill f32: the tier `quant_linear` asks for a `Linear`'s multi-row arm, which keeps
+/// `nc_gemm_choice`'s f32-only test true to what runs. Decode (`m == 1`) and verify graphs keep
+/// `t`; decode takes no multi-row arm, so it never scans the graph.
+fn mrow_tier_of<'a>(t: NcTier<'a>, graph: &Graph, m: usize) -> NcTier<'a> {
+    if m > 1 && !graph.mtp_verify && kq_f32_prefill(t, graph) {
+        t.demoting_int8_mrow()
+    } else {
+        t
+    }
+}
+
 /// Which non-coopmat tiled GEMM serves a `dt` Linear of `m` rows whose shape passed `gemm_ok`, or
 /// `None` when the device has f16 coopmat (the coopmat tier owns it), `INFR_NO_MMQ_FALLBACK`
 /// disabled the tier, or no build covers `dt`. Shared by `quant_linear` and `float_linear`. With
@@ -7268,11 +7319,10 @@ fn nc_gemm_choice(
     // the BDA addressing cap is declined too: the tiled GEMMs cannot read it, and the caller's
     // kernel choice for it must be the one it makes with the parameter off. The whole prefill must
     // be f32 first: an int8-activation Linear beside an f32 one is a mixed phase, and the tile is
-    // not chosen into one (see `prefill_is_f32_only`).
-    let kq_fma = if t.tuning.gemm_kq_fma
-        && kq_fma_covers(t, dt, m, in_f, out_f, w_off)
-        && prefill_is_f32_only(t, graph)
-    {
+    // not chosen into one (see `prefill_is_f32_only`). The int8 multi-row GEMV does not count
+    // against it, because `kq_f32_prefill` has `quant_linear` take it off every Linear of such a
+    // graph.
+    let kq_fma = if kq_fma_covers(t, dt, m, in_f, out_f, w_off) && kq_f32_prefill(t, graph) {
         kq_fma_plan_for(t, m, in_f, out_f)
     } else {
         None
@@ -7465,7 +7515,18 @@ fn quant_linear(
     }
     // The multi-row GEMVs index the weight in u32 and are not chunked, so a weight past the
     // addressing cap leaves this tier for the chunked per-row GEMV (`mrow_arm` declines it).
-    if let Some(arm) = mrow_arm(NcTier::of(be_), graph, dt, m, in_f, out_f) {
+    // `gemm.float_coopmat` off sees a bf16 weight's device as one without f16 coopmat, and
+    // `gemm.quant_coopmat` off does the same for every other native format, so the non-coopmat
+    // tier takes them (`nc_gemm_choice`).
+    let route_caps = gemm_route_caps(
+        be_.caps(),
+        dt,
+        be_.tuning().gemm_float_coopmat,
+        be_.tuning().gemm_quant_coopmat,
+        true,
+    );
+    let nc_tier = NcTier::with_caps(be_, &route_caps);
+    if let Some(arm) = mrow_arm(mrow_tier_of(nc_tier, graph, m), graph, dt, m, in_f, out_f) {
         // Int8 dp4a multi-row GEMV: quantize the m activation rows once (`quant_q8`), then
         // integer-dot the raw weight blocks against ALL rows — the dequant mrow's
         // per-sub-block scalar byte-extract dequant is the m-batch GEMV cost on ALU-bound
@@ -7553,16 +7614,6 @@ fn quant_linear(
         && out_f.is_multiple_of(128)
         && in_f.is_multiple_of(64)
         && crate::gemm::native_gemm_warp_cm8_build_spv(dt).is_some();
-    // `gemm.float_coopmat` off sees a bf16 weight's device as one without f16 coopmat, and
-    // `gemm.quant_coopmat` off does the same for every other native format, so the non-coopmat
-    // tier takes them (`nc_gemm_choice`).
-    let route_caps = gemm_route_caps(
-        be_.caps(),
-        dt,
-        be_.tuning().gemm_float_coopmat,
-        be_.tuning().gemm_quant_coopmat,
-        true,
-    );
     let is_gemm = cm8_ok
         || (gemm_ok
             && route_caps.is_none()
@@ -7594,16 +7645,7 @@ fn quant_linear(
     // Exercisable on coopmat hardware via INFR_NO_COOPMAT=1 (lib.rs's force-disable test
     // knob — drops the device feature itself, a faithful simulation). INFR_NO_MMQ_FALLBACK=1
     // disables the WHOLE tier (every arm) for A/B against the scalar floor.
-    let nc = nc_gemm_choice(
-        NcTier::with_caps(be_, &route_caps),
-        graph,
-        dt,
-        gemm_ok,
-        m,
-        in_f,
-        out_f,
-        w_off,
-    );
+    let nc = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, w_off);
     // A `>= 2^32`-element weight (a big-vocab lm_head/embed) can only take the CHUNKED GEMV
     // (decode m=1, or the per-input-row GEMV) — the tiled coopmat/nc GEMMs below decode a
     // 64-row weight tile that can't be split into single input rows, so a breach on this
@@ -11106,6 +11148,7 @@ mod tests {
             vk,
             tuning,
             max_x: Recorder::MAX_GROUP_COUNT_X,
+            demote_int8_mrow: false,
         }
     }
 
@@ -11341,13 +11384,15 @@ mod tests {
         );
     }
 
-    /// An int8-activation multi-row GEMV in the graph keeps the fp32 tile out of the prefill, even
-    /// though the tile covers the weight: Q4_K at 4 rows, 4096x4096 (16.7M elements — past the int8
-    /// kernel's 8M floor) takes `native_mmv_mrow` on int8 activations, so every Linear in that
-    /// prefill runs int8. At 2 rows the int8 gate does not apply (`m >= 3` and the output-identical
+    /// An int8-activation multi-row GEMV is an int8 phase, which `prefill_is_f32_only` reports and
+    /// `mrow_arm` takes on its own: Q4_K at 4 rows, 4096x4096 (16.7M elements — past the int8
+    /// kernel's 8M floor) takes `native_mmv_mrow` on int8 activations. Where `gemm.kq_fma` asks
+    /// for the fp32 tile, `quant_linear` demotes that arm (`mrow_tier_of`): the f32 multi-row GEMV
+    /// runs at 4 rows, and the tile from 9 rows up; `gemm.kq_fma` off keeps the int8 phase and the
+    /// `mmq` tile. At 2 rows the int8 gate does not apply (`m >= 3` and the output-identical
     /// verify rule), the f32 dequant mrow runs, and the phase stays f32.
     #[test]
-    fn an_int8_multi_row_gemv_keeps_the_fp32_tile_out_of_the_prefill() {
+    fn an_int8_multi_row_gemv_is_an_int8_phase_the_fp32_tile_demotes() {
         let (caps, vk, tuning) = (
             nc_caps(true),
             infr_core::config::VulkanCfg::default(),
@@ -11360,8 +11405,35 @@ mod tests {
             Some(MrowArm::Int8)
         );
         assert!(!prefill_is_f32_only(t, &int8));
+        assert!(prefill_is_f32_only(t.demoting_int8_mrow(), &int8));
+        assert!(kq_f32_prefill(t, &int8));
         assert_eq!(
+            mrow_arm(mrow_tier_of(t, &int8, 4), &int8, DType::Q4K, 4, 4096, 4096),
+            Some(MrowArm::F32)
+        );
+        assert!(matches!(
             nc_gemm_choice(t, &int8, DType::Q4K, true, 4, 4096, 4096, 0),
+            Some(NcGemm::KqFma { .. })
+        ));
+        let kq_off = crate::tuning::Tuning {
+            gemm_kq_fma: false,
+            ..kq_tuning()
+        };
+        let t_off = nc_tier(&caps, &vk, &kq_off);
+        assert!(!kq_f32_prefill(t_off, &int8));
+        assert_eq!(
+            mrow_arm(
+                mrow_tier_of(t_off, &int8, 4),
+                &int8,
+                DType::Q4K,
+                4,
+                4096,
+                4096
+            ),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(
+            nc_gemm_choice(t_off, &int8, DType::Q4K, true, 4, 4096, 4096, 0),
             Some(NcGemm::Mmq)
         );
         let f32_row = prefill_graph(&[(DType::Q4K, 2, 4096, 4096)]);
@@ -11390,6 +11462,162 @@ mod tests {
             nc_gemm_choice(t, &int8, DType::Q4K, true, 4, 4096, 4096, 0),
             Some(NcGemm::KqFma { .. })
         ));
+    }
+
+    /// What `quant_linear` dispatches for a `dt` Linear of `m` rows on `t`'s device: the multi-row
+    /// GEMV arm `mrow_arm` gives it under `mrow_tier_of`, else the tiled GEMM `nc_gemm_choice`
+    /// picks.
+    #[derive(Debug, PartialEq, Eq)]
+    enum PrefillRoute {
+        MrowInt8,
+        MrowF32,
+        Gemm(Option<NcGemm>),
+    }
+
+    fn prefill_route(
+        t: NcTier<'_>,
+        graph: &Graph,
+        dt: DType,
+        m: usize,
+        in_f: usize,
+        out_f: usize,
+    ) -> PrefillRoute {
+        match mrow_arm(mrow_tier_of(t, graph, m), graph, dt, m, in_f, out_f) {
+            Some(MrowArm::Int8) => PrefillRoute::MrowInt8,
+            Some(MrowArm::F32) => PrefillRoute::MrowF32,
+            None => PrefillRoute::Gemm(nc_gemm_choice(
+                t,
+                graph,
+                dt,
+                m > 1 && out_f.is_multiple_of(64) && in_f.is_multiple_of(32),
+                m,
+                in_f,
+                out_f,
+                0,
+            )),
+        }
+    }
+
+    /// With `gemm.kq_fma` on, no Linear of a prefill the fp32 tile covers runs int8 at any row
+    /// count: the rows the int8 multi-row GEMV took (`m = 3..=16` on a weight past
+    /// `mmv_mrow.min_elems`) take the f32 dequant multi-row GEMV up to the 2..=8 band and the tile
+    /// above it — the 12-token prompt that ran `mmvr_streamed` and `native_gemm_mmq_*_streamed`.
+    /// With the parameter off every route is today's. Any Linear still int8 after the demotion
+    /// keeps the whole graph on today's routes: a Q5_0 weight (`in_f = 1152`, past the 8M floor)
+    /// the tile cannot cover does so from 9 rows up, where it has no f32 multi-row arm; up to 8
+    /// rows it loses its int8 multi-row arm too and the graph is f32.
+    #[test]
+    fn kq_fma_takes_every_row_count_of_a_covered_prefill_off_the_int8_arms() {
+        use PrefillRoute::{Gemm, MrowF32, MrowInt8};
+        let (caps, vk) = (nc_caps(true), infr_core::config::VulkanCfg::default());
+        let kq_on = kq_tuning();
+        let kq_off = crate::tuning::Tuning {
+            gemm_kq_fma: false,
+            ..kq_tuning()
+        };
+        // A Linear past the int8 kernel's 8M-element floor, and two below it.
+        const SHAPES: [(usize, usize); 3] = [(2048, 8192), (2048, 2048), (2048, 512)];
+        // The tile's plan depends on the shape; the route is judged by its arm.
+        let arm = |r: PrefillRoute| match r {
+            Gemm(Some(NcGemm::KqFma { .. })) => Gemm(Some(NcGemm::KqFma { bn: 0, splits: 0 })),
+            other => other,
+        };
+        for m in [1usize, 2, 3, 8, 9, 12, 16, 17, 64] {
+            let covered = prefill_graph(&SHAPES.map(|(i, o)| (DType::Q4K, m, i, o)));
+            let with_q5 = prefill_graph(
+                &[(DType::Q5_0, m, 1152, 8192)]
+                    .into_iter()
+                    .chain(SHAPES.map(|(i, o)| (DType::Q4K, m, i, o)))
+                    .collect::<Vec<_>>(),
+            );
+            for (i, &(in_f, out_f)) in SHAPES.iter().enumerate() {
+                let what = format!("m={m} {in_f}x{out_f}");
+                let big = i == 0;
+                // Today's route for this Linear.
+                let today = match m {
+                    1 => Gemm(None),
+                    2 => MrowF32,
+                    3..=16 if big => MrowInt8,
+                    3..=8 => MrowF32,
+                    _ => Gemm(Some(NcGemm::Mmq)),
+                };
+                let route = |t: &crate::tuning::Tuning, g: &Graph| {
+                    arm(prefill_route(
+                        nc_tier(&caps, &vk, t),
+                        g,
+                        DType::Q4K,
+                        m,
+                        in_f,
+                        out_f,
+                    ))
+                };
+                assert_eq!(route(&kq_off, &covered), today, "kq_fma off, {what}");
+                // Every row count the tile covers leaves the int8 arms.
+                let on = match m {
+                    1 => Gemm(None),
+                    2..=8 => MrowF32,
+                    _ => Gemm(Some(NcGemm::KqFma { bn: 0, splits: 0 })),
+                };
+                assert_eq!(route(&kq_on, &covered), on, "kq_fma on, {what}");
+                // One Linear the tile cannot cover and that runs int8: from 9 rows up, past the f32
+                // multi-row band, every Linear keeps today's routes. Up to 8 rows that Linear has
+                // an f32 multi-row arm too, so the whole graph is f32 there.
+                let mixed = if m <= 8 { &on } else { &today };
+                assert_eq!(&route(&kq_on, &with_q5), mixed, "uncovered Linear, {what}");
+            }
+            // The Q5_0 Linear's own route: today's int8 arms, which under `gemm.kq_fma` it loses
+            // up to 8 rows (no int8 multi-row arm in an f32 graph) and keeps beyond them.
+            let q5 = |t: &crate::tuning::Tuning| {
+                prefill_route(nc_tier(&caps, &vk, t), &with_q5, DType::Q5_0, m, 1152, 8192)
+            };
+            let q5_today = match m {
+                1 => Gemm(None),
+                2 => MrowF32,
+                3..=16 => MrowInt8,
+                _ => Gemm(Some(NcGemm::Mmq)),
+            };
+            let q5_on = match m {
+                2..=8 => MrowF32,
+                1 => Gemm(None),
+                9..=16 => MrowInt8,
+                _ => Gemm(Some(NcGemm::Mmq)),
+            };
+            assert_eq!(q5(&kq_off), q5_today, "Q5_0 kq_fma off, m={m}");
+            assert_eq!(q5(&kq_on), q5_on, "Q5_0 kq_fma on, m={m}");
+        }
+    }
+
+    /// An MTP verify graph is never demoted: its Q4_K int8 multi-row GEMV is the arm m = 1 decode
+    /// runs on the same weight (`mrow_int8_dtype_ok`, the decode set), so verify keeps today's
+    /// routes whole under `gemm.kq_fma` — the big Linear stays `Int8` and the small ones beside it
+    /// stay on `mmq`, with no f32 Linear in the phase.
+    #[test]
+    fn kq_fma_leaves_an_mtp_verify_graph_on_its_int8_routes() {
+        let (caps, vk) = (nc_caps(true), infr_core::config::VulkanCfg::default());
+        // Q4_K takes the decode int8 arm, which verify follows (`mmv_mw.decode_int8`).
+        let tuning = crate::tuning::Tuning {
+            mmv_mw_decode_int8: [true; crate::tuning::MMV_MW_DTYPES.len()],
+            ..kq_tuning()
+        };
+        let t = nc_tier(&caps, &vk, &tuning);
+        let mut g = prefill_graph(&[(DType::Q4K, 4, 4096, 4096), (DType::Q4K, 12, 1024, 1024)]);
+        g.mtp_verify = true;
+        assert_eq!(
+            mrow_arm(t, &g, DType::Q4K, 4, 4096, 4096),
+            Some(MrowArm::Int8)
+        );
+        assert!(!kq_f32_prefill(t, &g));
+        assert_eq!(
+            mrow_arm(mrow_tier_of(t, &g, 4), &g, DType::Q4K, 4, 4096, 4096),
+            Some(MrowArm::Int8)
+        );
+        assert_eq!(
+            nc_gemm_choice(t, &g, DType::Q4K, true, 12, 1024, 1024, 0),
+            Some(NcGemm::Mmq)
+        );
+        // The same graph outside verify is demoted.
+        g.mtp_verify = false;
+        assert!(kq_f32_prefill(t, &g));
     }
 
     /// A routed-expert prefill past `moe.small_m` can run its batched expert GEMMs on int8

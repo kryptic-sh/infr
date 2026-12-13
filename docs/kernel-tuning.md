@@ -136,7 +136,16 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   `maxComputeWorkGroupCount[0]`, or the weight is past the 2³² addressing cap.
   Its split-k sum pass splits its grid in two dimensions past 65,535 workgroups,
   Vulkan's guaranteed minimum, on every device, whatever limit the device
-  reports.
+  reports. When it is chosen for a prefill, no row of that prefill runs int8:
+  the int8 multi-row GEMV (`mmv_mrow.enabled`, rows 3 to 16 of a weight past
+  `mmv_mrow.min_elems`) gives up its int8 arm for every Linear of the graph, of
+  any format (Q5_0 and the other non-K-quants lose it at rows 3 to 8 too), so
+  rows 3 to 8 take the f32 dequantizing multi-row GEMV and rows 9 and up the
+  tile. The decision is the graph's: if any Linear would still run an int8 arm
+  after that, the whole graph keeps its int8 routes, as without the parameter.
+  That covers a weight the tile cannot cover that goes to the `mmq` tile and
+  int8 routed experts. An MTP verify batch is never demoted, since its int8
+  multi-row GEMV must match the m = 1 decode's.
 - `gemm.kq_fma_split_k` lets that GEMM split its k range across workgroups when
   its tiles alone would leave compute units idle; `splitk_reduce` sums the
   slices. Off, every shape runs one slice, which changes the last bits. Default:
@@ -410,10 +419,18 @@ spread sits behind its 0.56. Accuracy, GPU against the f32 reference, config
 first-position cells (lfm3-q4 p1 first kl_max 3.2739e-4 ON against 2.9897e-7 KQ)
 and 2.9x to 36x closer in the prefill cells (lfm3-q4 p1 1.9411e-5 against
 5.3810e-7), while OFF is farther than ON (lfm3-q4 p1 first 1.1088e-2, its int8
-activations). At prompt 0 (12 tokens) OFF and KQ are the same int8
-`native_gemm_mmq_*_streamed` kernels, because the `kq_fma` plan does not cover m
-= 12, so their columns are equal and both are farther than ON (lfm3-q4 p0 first
-2.6836e-2 against 6.4004e-3). Decision (owner, 2026-12-13): keep coopmat as the
+activations). At prompt 0 (12 tokens) the run behind these tables, taken before
+the fix below, ran int8 in both OFF and KQ: the big weights on the int8
+multi-row GEMV (`mmvr_streamed`) and the small ones on
+`native_gemm_mmq_*_streamed`, because the int8 multi-row GEMV makes the prefill
+an int8 phase and `gemm.kq_fma` is only chosen into an f32 one (not because the
+`kq_fma` plan misses m = 12, which it covers), so their columns are equal and
+both are farther than ON (lfm3-q4 p0 first 2.6836e-2 against 6.4004e-3).
+`gemm.kq_fma` now demotes that int8 arm for the whole prefill, so the KQ arm's
+p0 cells run f32 (lfm3-q4 p0 first 2.6836e-2 to 6.9259e-8, measured on the
+change with `gemm.quant_coopmat=false,gemm.kq_fma=true` and no `mmv_mrow`
+override; the 12-token kernel list is the `native_gemm_kq_fma_*` tiles with no
+`mmvr_streamed` and no `mmq`). Decision (owner, 2026-12-13): keep coopmat as the
 RDNA4 K-quant default and contain the bias in the kernel instead, by
 `gemm.coopmat_fresh_acc` (row `radv-rdna4-coopmat-fresh-acc`, RDNA4 under RADV
 only, below); no K-quant default moves to OFF or KQ. The default is `true` and

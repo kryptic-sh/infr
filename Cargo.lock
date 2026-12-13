@@ -1167,6 +1167,7 @@ dependencies = [
  "infr-plat",
  "infr-prof",
  "infr-prof-rt",
+ "rngr",
  "tempfile",
  "thiserror 2.0.21",
  "toml",
@@ -1259,6 +1260,7 @@ dependencies = [
  "infr-vulkan",
  "llguidance",
  "rayon",
+ "rngr",
  "serde_json",
  "sha2",
  "tokenizers 0.20.4",
@@ -2182,6 +2184,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "rngr"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4835ef9840b80c49b40666752daa353df88fbb71385d078c4b692db6c5d83dd4"
 
 [[package]]
 name = "roff"

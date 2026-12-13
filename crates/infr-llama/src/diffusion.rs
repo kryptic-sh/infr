@@ -184,26 +184,21 @@ pub struct StepView<'a> {
 /// for the reference's `std::mt19937`: same *role* (canvas init, per-step multinomial draw,
 /// renoise), not bit-identical output — see this module's doc comment. `infr bench`'s synthetic
 /// prompt ([`crate::seam::model::bench_prompt_ids`]) draws its token ids from it too.
-pub(crate) struct Rng(u64);
+pub(crate) struct Rng(rngr::XorShift64);
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Rng {
     pub(crate) fn new(seed: u64) -> Self {
-        // The sampler's zero-seed policy, not `seed | 1`: that collapsed every even seed onto the
-        // odd one above it, so `--seed 2` and `--seed 3` produced the same output.
-        Self(crate::sampling::legal_xorshift_state(seed))
+        // rngr's zero-seed policy, not `seed | 1`: that collapsed every even seed onto the odd one
+        // above it, so `--seed 2` and `--seed 3` produced the same output.
+        Self(rngr::XorShift64::new(seed))
     }
     fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
+        self.0.next_u64()
     }
     /// Uniform draw in `[0, 1)` (`diffusion.cpp:468`'s `uni01`).
     fn next_f32_01(&mut self) -> f32 {
-        (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
+        self.0.next_f32()
     }
     /// Uniform token id in `[0, vocab)` (`diffusion.cpp:469`'s `vocab_dist`).
     pub(crate) fn next_token(&mut self, vocab: usize) -> u32 {

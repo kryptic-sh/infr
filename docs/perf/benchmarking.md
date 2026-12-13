@@ -65,15 +65,15 @@ shape a decision branches on, on every device it ships to.
   after").
 
 The ids are drawn as `llama-bench` draws them (uniform over the vocabulary, one
-id per step), not the same ids: infr's are a fixed-seed xorshift stream, the
-same every rep and on every platform, where `llama-bench` runs the C library's
-unseeded `rand()` on across its warmup and reps; infr's vocabulary is the
-model's embedding rows, `llama-bench`'s the tokenizer's token count (smaller by
-any padding); a Windows `llama-bench` draws only ids below 32768 (MSVC's
-`RAND_MAX`); and on a model that asks for BOS, `llama-bench` puts one at the
-start of every prefill it runs (the depth fill, and the timed prompt after it,
-so a prefill at depth has a BOS mid-sequence) and feeds one as its decode's
-first token, which infr does not.
+id per step), not the same ids: infr's are a fixed-seed xorshift stream (the
+`rngr` crate's), the same every rep and on every platform, where `llama-bench`
+runs the C library's unseeded `rand()` on across its warmup and reps; infr's
+vocabulary is the model's embedding rows, `llama-bench`'s the tokenizer's token
+count (smaller by any padding); a Windows `llama-bench` draws only ids below
+32768 (MSVC's `RAND_MAX`); and on a model that asks for BOS, `llama-bench` puts
+one at the start of every prefill it runs (the depth fill, and the timed prompt
+after it, so a prefill at depth has a BOS mid-sequence) and feeds one as its
+decode's first token, which infr does not.
 
 On a GPU the `llama-bench` workload decodes one step per submit: the chained
 decode (`spec.decode_chain`) feeds each step the id the device sampled, which a

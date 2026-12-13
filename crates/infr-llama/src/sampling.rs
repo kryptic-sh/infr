@@ -544,51 +544,16 @@ impl Drop for GatePass<'_> {
 /// (`INFR_SEED`), else wall clock (see [`seed_rng`]). Per-SEQUENCE, so `seed: 42` reproduces
 /// byte-identically no matter how many other requests are in flight.
 ///
-/// The seed is mixed through [`splitmix64`] before it becomes the xorshift state: one xorshift64
-/// step leaves a small state small, so an unmixed small seed would make the first
+/// The seed is mixed through [`rngr::splitmix64`] before it becomes the xorshift state: one
+/// xorshift64 step leaves a small state small, so an unmixed small seed would make the first
 /// [`next_uniform`] draw 0, which picks the most likely token: `seed: 42` would always open
-/// greedily.
+/// greedily. Only a mixed seed of `0`, xorshift64's one forbidden state, is remapped
+/// ([`rngr::XorShift64::new`]), so distinct seeds stay distinct streams; every seed entry point
+/// ([`seed_rng`], DiffusionGemma's per-block reseed) takes that same route.
 pub(crate) fn resolve_seed(req: Option<&RequestCtx>, cfg: &infr_core::config::SamplingCfg) -> u64 {
     match req.and_then(|r| r.sampling.seed) {
-        Some(s) => legal_xorshift_state(splitmix64(s)),
+        Some(s) => rngr::XorShift64::from_mixed(s).state(),
         None => seed_rng(cfg),
-    }
-}
-
-/// SplitMix64's state increment: the odd 64-bit approximation of the golden ratio.
-const SPLITMIX64_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
-
-/// SplitMix64's output for state `x` (Steele, Lea and Flood, "Fast splittable pseudorandom number
-/// generators", 2014; the reference is <https://prng.di.unimi.it/splitmix64.c>): advance by the
-/// golden-ratio increment, then apply its finaliser. A bijection on `u64` that spreads nearby
-/// inputs across the whole range, which is what a sampling seed needs before it seeds xorshift64.
-fn splitmix64(x: u64) -> u64 {
-    let mut z = x.wrapping_add(SPLITMIX64_GAMMA);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// Turn an arbitrary `u64` into a LEGAL xorshift64 state, changing as little as possible.
-///
-/// xorshift64 has exactly one forbidden state — `0`, which is a fixed point (it shifts/xors back to
-/// itself forever, so every "random" draw is the same value). The obvious guard, `s | 1`, does fix
-/// that, but at the cost of collapsing the seed space in half: `2k` and `2k+1` both map to the SAME
-/// odd state, so `--seed 2` and `--seed 3` produced byte-identical output. That is a silent
-/// correctness bug for anyone sweeping seeds — half their runs are duplicates of the other half.
-///
-/// So only `0` is remapped (to the golden-ratio constant, an arbitrary but well-mixed nonzero
-/// state); every other seed passes through untouched and distinct seeds stay distinct.
-///
-/// Every seed entry point ([`resolve_seed`]'s per-request seed, [`seed_rng`]'s process-wide
-/// `sampling.seed`/wall-clock seed, and DiffusionGemma's per-block reseed) MUST route through this
-/// one helper — when they each had their own copy of the policy they drifted, and the
-/// process-config path kept the `| 1` collapse long after the per-request path was fixed.
-pub(crate) fn legal_xorshift_state(seed: u64) -> u64 {
-    if seed == 0 {
-        0x9E37_79B9_7F4A_7C15
-    } else {
-        seed
     }
 }
 
@@ -741,18 +706,19 @@ impl Penalties {
 /// `sampling.seed` is deliberately an `Option`: the knob has TWO defaults in the tree (this
 /// wall-clock one, and `42` in the CLI/diffusion paths) and BOTH stay at their own site.
 ///
-/// The result goes through [`splitmix64`] and then [`legal_xorshift_state`], exactly as
+/// The result is mixed and remapped by [`rngr::XorShift64::from_mixed`], exactly as
 /// [`resolve_seed`] does. The mix keeps a small `INFR_SEED` from opening with the greedy token
 /// (see [`resolve_seed`]); the remap keeps `INFR_SEED=2` and `INFR_SEED=3` DIFFERENT streams and
 /// stops the wall-clock fallback from ever handing back xorshift's forbidden zero state.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn seed_rng(cfg: &infr_core::config::SamplingCfg) -> u64 {
-    legal_xorshift_state(splitmix64(cfg.seed.unwrap_or_else(|| {
+    rngr::XorShift64::from_mixed(cfg.seed.unwrap_or_else(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0x9E3779B97F4A7C15)
-    })))
+            .unwrap_or(rngr::GOLDEN_GAMMA)
+    }))
+    .state()
 }
 
 /// Advance the xorshift64 state and return a uniform draw in [0, 1) — the factored-out RNG step
@@ -760,10 +726,7 @@ pub(crate) fn seed_rng(cfg: &infr_core::config::SamplingCfg) -> u64 {
 /// kernel's `u` input, keeping the two paths distribution-identical).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn next_uniform(rng: &mut u64) -> f32 {
-    let mut x = *rng;
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
+    let x = rngr::xorshift64_step(*rng);
     *rng = x;
     (x >> 40) as f32 / (1u64 << 24) as f32
 }
@@ -1392,9 +1355,9 @@ mod tests {
         );
         // No seed may land on xorshift's forbidden zero state, including 0 itself and the one
         // input SplitMix64 maps to 0.
-        let to_zero = 0u64.wrapping_sub(SPLITMIX64_GAMMA);
+        let to_zero = 0u64.wrapping_sub(rngr::GOLDEN_GAMMA);
         assert_eq!(
-            splitmix64(to_zero),
+            rngr::splitmix64(to_zero),
             0,
             "the finaliser fixes 0, so this input mixes to 0"
         );
@@ -1762,7 +1725,7 @@ mod tests {
         biased(vec![(5, 100.0)]).apply(&mut forced);
         for s in bias_samplers() {
             for seed in 1..=2_000u64 {
-                let mut rng = legal_xorshift_state(seed);
+                let mut rng = rngr::XorShift64::new(seed).state();
                 let t = sample_logits(&banned, s, &mut rng);
                 assert_ne!(t, 3, "{s:?} seed {seed}: drew the banned token");
                 let t = sample_logits(&forced, s, &mut rng);
@@ -2138,10 +2101,11 @@ mod tests {
 
     /// The mix is SplitMix64 itself, not a near transcription: its output from state 0, and the
     /// first five outputs Rosetta Code's "Pseudo-random numbers/Splitmix64" task publishes for
-    /// seed 1234567. Each output advances the state by the gamma, which `splitmix64` adds itself.
+    /// seed 1234567. Each output advances the state by the gamma, which `rngr::splitmix64` adds
+    /// itself.
     #[test]
     fn splitmix64_matches_its_published_outputs() {
-        assert_eq!(splitmix64(0), 0xe220_a839_7b1d_cdaf);
+        assert_eq!(rngr::splitmix64(0), 0xe220_a839_7b1d_cdaf);
         let published: [u64; 5] = [
             6457827717110365317,
             3203168211198807973,
@@ -2151,8 +2115,12 @@ mod tests {
         ];
         let mut state: u64 = 1234567;
         for (i, &want) in published.iter().enumerate() {
-            assert_eq!(splitmix64(state), want, "output {i} from seed 1234567");
-            state = state.wrapping_add(SPLITMIX64_GAMMA);
+            assert_eq!(
+                rngr::splitmix64(state),
+                want,
+                "output {i} from seed 1234567"
+            );
+            state = state.wrapping_add(rngr::GOLDEN_GAMMA);
         }
     }
 
@@ -2299,7 +2267,7 @@ mod tests {
     /// entries, the shape a grammar constraint or a logit bias produces (and a second, adversarial
     /// source of ties, all of them at the very bottom of the order).
     fn seeded_logits(n: usize, seed: u64, spread: f32, grid: u32, mask: bool) -> Vec<f32> {
-        let mut rng = legal_xorshift_state(seed);
+        let mut rng = rngr::XorShift64::new(seed).state();
         (0..n)
             .map(|i| {
                 let u = next_uniform(&mut rng); // drawn unconditionally: masking must not shift the stream
@@ -2372,7 +2340,7 @@ mod tests {
                                 top_p,
                                 min_p: 0.0,
                             };
-                            let mut rng = legal_xorshift_state(seed ^ 0xA5A5_5A5A);
+                            let mut rng = rngr::XorShift64::new(seed ^ 0xA5A5_5A5A).state();
                             let mut rng_ref = rng;
                             let got = sample_logits(&logits, s, &mut rng);
                             let want = reference_full_sort(&logits, s, &mut rng_ref);
@@ -2614,7 +2582,7 @@ mod tests {
             };
             let dist = truncated_dist(row, s);
             assert_eq!(dist.len(), support.len(), "{what}: MTP support differs");
-            let mut rng = legal_xorshift_state(0xC0FFEE);
+            let mut rng = rngr::XorShift64::new(0xC0FFEE).state();
             for _ in 0..64 {
                 let t = sample_logits(row, s, &mut rng) as usize;
                 assert!(support.contains(&t), "{what}: drew {t}, which has no mass");

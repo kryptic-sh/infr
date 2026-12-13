@@ -21,6 +21,7 @@ half.workspace = true
 indicatif.workspace = true
 toml.workspace = true
 tracing.workspace = true
+rngr.workspace = true
 
 [dev-dependencies]
 infr-plat = { workspace = true, features = ["test-support"] }

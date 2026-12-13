@@ -3573,6 +3573,21 @@ mod bench_prompt_tests {
         // A vocabulary smaller than the prompt still stays in range.
         assert!(bench_prompt_ids(64, 3).iter().all(|&t| t < 3));
     }
+
+    /// The first ids are the figures every recorded bench was run on: the stream is a bench's
+    /// input, so a generator change that moved it would move every MoE figure with it. Two
+    /// vocabularies, neither a power of two, so the `% vocab` reduction is exercised.
+    #[test]
+    fn bench_prompt_first_ids_are_pinned() {
+        assert_eq!(
+            bench_prompt_ids(8, 151_936),
+            [16144, 127726, 150428, 13975, 60644, 55111, 35355, 137425]
+        );
+        assert_eq!(
+            bench_prompt_ids(8, 32_003),
+            [15267, 4255, 24343, 19500, 4546, 18891, 13888, 27382]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3739,7 +3754,7 @@ mod spec_accept_stochastic_tests {
         let p_dists = vec![p_dist.clone(), p_dist];
         // A fixed, non-env-dependent seed (not `sampling::seed_rng()`, which falls back to a
         // wall-clock seed and would make this test flaky under parallel `cargo test`). Any NONZERO
-        // value will do — zero is xorshift64's forbidden fixed point (see `legal_xorshift_state`).
+        // value will do — zero is xorshift64's forbidden fixed point (see `rngr::XorShift64::new`).
         let mut rng_a = 1u64;
         let mut rng_b = 1u64;
         let a = spec_accept_stochastic(&cand, &q_dists, &p_dists, &mut rng_a);

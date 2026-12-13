@@ -30,6 +30,7 @@ serde_json.workspace = true
 llguidance.workspace = true
 toktrie_hf_tokenizers.workspace = true
 half.workspace = true
+rngr.workspace = true
 bytemuck.workspace = true
 anyhow.workspace = true
 rayon.workspace = true

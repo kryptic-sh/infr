@@ -8,38 +8,32 @@
 //! as a whole (`touch_all_hits`: one group touch since the per-layer group landed, every expert
 //! MRU-touched before it) or the routed experts only.
 //!
-//! Randomness is xorshift64 (Marsaglia's 13/7/17 triple, as the crate's other tests use), seeded
+//! Randomness is xorshift64 (Marsaglia's 13/7/17 triple, from the `rngr` crate), seeded
 //! per shape, so a shape is the same trace on every run and machine.
 
 use super::trace::{Call, PoolTrace};
 use super::{BlockId, Insert};
 
-/// xorshift64 (G. Marsaglia, "Xorshift RNGs", 2003, the `<<13 >>7 <<17` triple).
+/// xorshift64 (G. Marsaglia, "Xorshift RNGs", 2003, the `<<13 >>7 <<17` triple), from `rngr`.
+///
+/// Keeps the plain `% n` reduction in [`below`](Self::below) that every recorded trace was drawn
+/// with: `rngr`'s own `below` maps by multiply-shift (Lemire), which draws a different stream.
 #[derive(Debug, Clone)]
-pub struct XorShift64(u64);
+pub struct XorShift64(rngr::XorShift64);
 
 impl XorShift64 {
     /// A generator from `seed`; a zero seed (xorshift's one fixed point) is replaced.
     pub fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0x9E37_79B9_7F4A_7C15
-        } else {
-            seed
-        })
+        Self(rngr::XorShift64::new(seed))
     }
 
     pub fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
+        self.0.next_u64()
     }
 
     /// Uniform in `[0, 1)`, from the top 53 bits.
     pub fn next_f64(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+        self.0.next_f64()
     }
 
     /// Uniform in `0..n` (`n > 0`); the modulo bias is below 2^-40 for any `n` a pool can have.

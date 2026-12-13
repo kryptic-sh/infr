@@ -78,12 +78,20 @@ measurements are in that entry). AMD Windows is not yet measured.
   `B-LFM3-F16-COOPMAT-PREFILL-FIRST`; it fixed the Qwen3-1.7B gpu-float prompt 2
   first `kl_mean` miss and the three `lfm3-q4` first `kl_mean` known defects.
   Next: the small-m `kq_fma` slice.
-- windows-9060xt: the S8 port landed (`066da464`). Next: the infr-hub Windows
-  flake (`pull::tests::files_starting_together_share_the_spare_connections`,
-  failing on the windows-2025 runner), then the reference-cache churn that made
-  its full gate about 3.7x slower (its own backlog entry, being filed by that
-  machine), then the WDDM budget probe for the planned redesign, then the
-  `float_coopmat` measurement under AMD Windows.
+- windows-9060xt (offline since 2026-12-13): the infr-hub flake fix and the WDDM
+  budget probe (`5195808c`) landed. Parked: the reference-cache slim entries
+  (`B-REFCACHE-FINGERPRINT-CHURN`, branch
+  `windows-9060xt/refcache-floor-entries`). Not started: the `float_coopmat` A/B
+  under AMD Windows on the RX 9060 XT. It was stopped by the wrap-up before any
+  arm pair finished, so it has no result. Its plan:
+  - LFM3-1.7B-F16 and ERNIE-4.5-0.3B-PT-F16 at pp512, pp2048, pp512@d16384 and
+    pp512@d32768, arms alternated ON OFF OFF ON under `gatr perf`, both arms'
+    raw t/s and the driver beside every ratio;
+  - accuracy from `gpu_seam_tolerance_lfm3` and `_ernie` with
+    `INFR_TUNE=gemm.float_coopmat=true|false` (max GPU-vs-f32 KL,
+    first/prefill), following the RADV row in `table.toml`;
+  - if coopmat moves any KL past the fma arm, it stays off for AMD Windows
+    RDNA4, whatever the speed.
 - office-infr: the reserve sizing is decided (the generic 256 MiB stays) and the
   KV fit change is in the tree (both in `B-MX550-VRAM-RESERVES`).
 - This machine (RX 7900 XTX + Raphael, Linux):
@@ -195,12 +203,37 @@ more to compute:
   LRU-under-cyclic-scan miss. The cache still pays for itself inside a run (198
   hits), not across runs.
 
-**Direction (agreed with the orchestrator):** the first part is done above. The
-second part's measurement is done (above); the fix waits on the orchestrator's
-choice between raising `size_cap` (≥ 36 GB for one device, ≥ 55 GB for two, on
-this gate), sizing it per machine, storing less per entry (the ≥ 100 MB entries
-are the bytes), or an eviction order that keeps a stable subset under a cyclic
-scan. Owner: windows-9060xt-infr.
+**Direction (owner, 2026-12-13):** store only what the checks read, kept exact;
+never evict the current generation mid-run; then size the cap from the measured
+slim working set for a two-GPU machine, with margin, recorded in
+`docs/testing/gpu-tolerance.md`. Owner: windows-9060xt-infr.
+
+**Parked (2026-12-13):** branch `windows-9060xt/refcache-floor-entries`
+(`ae074d47`, on `d70e03cf`). It replaces the five non-Forward emulated sum-order
+runs with an order-floor entry (each pair's per-row KL as exact f64 bits,
+payload tag `INFRFLR1`, served by `Oracle::order_pair_kls`), and cleanup rule 3
+no longer evicts the current generation (a log line says when that generation
+alone is over the cap). Reviewed to no findings; its light gate was green
+(`cargo nextest run -p infr-llama -p infr-core`: 1191 passed). Left to do, in
+order:
+
+1. Rebase onto linux-9060xt's Int8 order-floor slice (it adds `Int8` to
+   `ShadowClass::takes_order_floor`; agreed to land first; this branch owns the
+   `emulated_scored` body, that slice its docs). Then
+   `an_int8_run_computes_no_extra_orders_and_a_float_run_computes_all_of_them`
+   stores 2 entries for Int8, not 1.
+2. Add an Int8 prompt with the floor active to the bit-identity check:
+   `llama32-1b` config `gpu` (linux-9060xt's pick; the model is cached on
+   windows-9060xt, but `gpu_tolerance.rs` has no `llama32` gate, so the test may
+   need another route to it).
+3. Run what was stopped by the wrap-up: the ignored
+   `planted_gemma3_bugs_fail_the_fine_row_on_the_cpu` and the
+   `tests/support/oracle.rs` tests
+   (`a_tampered_floor_entry_fails_its_own_canary_and_a_warm_floor_logs_it` among
+   them) after the rebase, then the full gate.
+4. Measure: a cold then warm full gate on both devices with snapshots, to get
+   the slim working set and the warm hit rate; set `Limits::DEFAULT.size_cap`
+   from it and record the figure in `docs/testing/gpu-tolerance.md`.
 
 ### B-BDA-CHUNK-CAP-PANIC — BDA chunk caps can panic at record time, and an unattributed crossover figure (2026-12-13)
 

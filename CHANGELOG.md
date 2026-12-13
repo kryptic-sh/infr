@@ -36,6 +36,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **RDNA4 under RADV runs the K-quant coopmat GEMMs with per-tile fresh
+  accumulators** (new built-in tuning row `radv-rdna4-coopmat-fresh-acc`, which
+  sets `gemm.coopmat_fresh_acc = true` for AMD RDNA4 with the RADV driver; the
+  AMD Windows driver keeps `false`). `gemm.float_coopmat` stays `false` there,
+  so the row reaches the Q2_K to Q6_K `_fa` GEMMs; F16 and BF16 keep the fma
+  GEMM. It fixes the `qwen3-1.7b` `gpu-float` and `gpu-float-static` prompt 2
+  first mean KL (7.212370e-6 over the 7.0e-6 tolerance row before, 3.583064e-6
+  now) and the first `kl_mean` of `lfm3-q4` prompt 0 under `gpu-float`,
+  `gpu-float-ub32` and `gpu-float-static` (2.8232e-5 over the 2.0e-5 shadow
+  bound), whose three `lfm3-q4-gpu-float*-first-kl-mean-rdna4` known defects are
+  removed. Prefill on the RX 9060 XT (Mesa 26.3.1) is faster at depth:
+  LFM3-1.7B-Q4_K_M pp512@d16384 7262.5 to 7444.6 t/s (+2.5%) and pp512@d32768
+  6295.2 to 6425.5 (+2.1%), Qwen3-1.7B-Q6_K pp512@d16384 4133.3 to 4267.1
+  (+3.2%) and pp512@d32768 2949.2 to 3012.9 (+2.2%), runs within 1%; pp2048
+  reads +3.5% (LFM3-Q4) and +6.1% (Qwen3-Q6_K) against the second default run,
+  the shallow pp512 cells are noisy, and decode throughput was not measured
+  (one-row decode takes the GEMV). Set `gemm.coopmat_fresh_acc = false` for the
+  previous routing.
 - **NVIDIA MX550: the weight-load upload ring is in system memory.** Under
   `memory.staging_ring = auto` the MX550 (driver 620.85.02), whose 246 MiB BAR
   heap's budget the driver lowers by what is allocated there, no longer places
@@ -136,21 +154,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of the cooperative-matrix GEMMs; attention and float-weight GEMMs are
   unchanged. It exists to measure the RDNA4 coopmat accumulate bias on K-quant
   GEMMs on its own.
-- **`gemm.coopmat_fresh_acc` tuning parameter** (default `false` on every
-  device; no row sets it). Set to `true`, the cooperative-matrix f16 prefill
-  GEMMs that F16, BF16 and K-quant (Q2_K to Q6_K) weights take run their `_fa`
-  twins (`gemm_proj_fa`, `gemm_proj_warp_fa`, `native_gemm_warp_f16_sk_fa`,
+- **`gemm.coopmat_fresh_acc` tuning parameter** (default `false`; the row
+  `radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV, see
+  Changed). Set to `true`, the cooperative-matrix f16 prefill GEMMs that F16,
+  BF16 and K-quant (Q2_K to Q6_K) weights take run their `_fa` twins
+  (`gemm_proj_fa`, `gemm_proj_warp_fa`, `native_gemm_warp_f16_sk_fa`,
   `native_gemm_warp_bf16*_fa`, `native_gemm_warp_q2k` to `q6k` `*_fa`): each BK
   k-tile multiply-accumulates into zeroed accumulators that are added into the
   running ones in f32, so the matrix unit's accumulate runs over BK elements of
   K at a time rather than the whole K range. RDNA4's accumulate floors every
   term toward minus infinity, a bias that grows with that run length; this
-  variant exists to win back the speed of the coopmat GEMMs `gemm.float_coopmat`
-  gave up with the bias contained. It holds a second accumulator set per tile
-  and adds one f32 add per fragment per tile. Other formats keep the plain
-  accumulate. Its prefill speed is unmeasured; the per-kernel error against the
-  host model is measured on the RX 9060 XT (RMS 0.86 to 1.01 u·Σ|t| against 2.60
-  to 8.10 for the plain tiles in the harness cases). The default build of every
+  variant keeps the speed of the coopmat GEMMs with the bias contained. It holds
+  a second accumulator set per tile and adds one f32 add per fragment per tile.
+  Other formats keep the plain accumulate. The per-kernel error against the host
+  model is measured on the RX 9060 XT (RMS 0.86 to 1.01 u·Σ|t| against 2.60 to
+  8.10 for the plain tiles in the harness cases). The default build of every
   kernel is unchanged.
 
 ## [0.7.0] - 2026-12-12

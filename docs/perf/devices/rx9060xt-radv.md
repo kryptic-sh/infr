@@ -429,6 +429,113 @@ models' KL is equal to the digits shown (`gemm.float_coopmat` does not reroute
 K-quant dtypes). Mitigation and flip-back criteria: `docs/backlog.md`
 `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
 
+### K-quant coopmat GEMMs with fresh accumulators, `gemm.coopmat_fresh_acc` (2026-12-13)
+
+The row `radv-rdna4-coopmat-fresh-acc` sets `gemm.coopmat_fresh_acc = true` on
+this card under RADV: each BK k-tile of a coopmat GEMM accumulates into zeroed
+accumulators that are added into the running f32 ones, so the one-signed
+accumulate bias (`B-RDNA4-COOPMAT-ACCUM`) no longer compounds over the whole K.
+With `gemm.float_coopmat` off here (`radv-rdna4-float-coopmat-off`) it reaches
+the K-quant GEMMs only (the `_fa` stems of `native_gemm_warp_q*k*`); F16 and
+BF16 take the fma GEMM, which has no twin.
+
+Setup: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel 7.3.7-arch1-1), `Vulkan0`,
+release build of `fa312854`, `--config` an empty file, runs alternated A B C D D
+C B A (`~/infr-logs/fa/speed.sh`, run as one `gatr perf` command; the
+`~/infr-logs` paths here are on the linux-9060xt machine, not in the repo), A
+the default tuning, C
+`INFR_TUNE=gemm.float_coopmat=true,gemm.coopmat_fresh_acc=true`; K-quant dtypes
+ignore `gemm.float_coopmat`, so C against A on them is this parameter alone.
+`infr bench <model> -p P -n 0 [-d D] --json`, `-r 3` at d0 and `-r 2` at depth,
+1-minute load at the start of every run at most 0.97, 2026-12-13.
+
+Prefill t/s per run in run order, A against C:
+
+| Model, cell                   | A t/s            | C t/s            | Mean A | Mean C | C / A   |
+| ----------------------------- | ---------------- | ---------------- | ------ | ------ | ------- |
+| LFM3-1.7B-Q4_K_M pp512        | 8703.76, 6841.75 | 6727.53, 8890.65 | 7772.8 | 7809.1 | 1.005 ‡ |
+| LFM3-1.7B-Q4_K_M pp2048       | 8432.27, 9018.38 | 9337.13, 9335.01 | 8725.3 | 9336.1 | 1.070 † |
+| LFM3-1.7B-Q4_K_M pp512@d16384 | 7249.84, 7275.09 | 7452.36, 7436.82 | 7262.5 | 7444.6 | 1.025   |
+| LFM3-1.7B-Q4_K_M pp512@d32768 | 6307.30, 6283.05 | 6445.02, 6406.05 | 6295.2 | 6425.5 | 1.021   |
+| Qwen3-1.7B-Q6_K pp512         | 6587.47, 5956.16 | 6211.87, 6969.83 | 6271.8 | 6590.9 | 1.051 ‡ |
+| Qwen3-1.7B-Q6_K pp2048        | 6421.13, 6649.66 | 7053.05, 7053.52 | 6535.4 | 7053.3 | 1.079 † |
+| Qwen3-1.7B-Q6_K pp512@d16384  | 4132.40, 4134.17 | 4262.61, 4271.54 | 4133.3 | 4267.1 | 1.032   |
+| Qwen3-1.7B-Q6_K pp512@d32768  | 2951.77, 2946.64 | 3011.57, 3014.20 | 2949.2 | 3012.9 | 1.022   |
+
+† A runs first in each cell (A B C D D C B A), so its first run carries the
+warm-up (first reps 7396.04 and 5984.09 at pp2048); against the second A run
+alone the ratios are 1.035 (9336.1 / 9018.38) and 1.061 (7053.3 / 6649.66).
+
+‡ The pp512 runs spread widely (the A runs of LFM3-Q4 read 8703.76 and 6841.75,
+those of Qwen3-Q6_K 6587.47 and 5956.16), so the shallow gain is not resolved.
+
+Lead with the deep cells: their runs agree within 1% and read +2.1% to +3.2%.
+The row costs no speed in any cell.
+
+**Decode.** One-row K-quant decode takes the GEMV and is unaffected. Small-`m`
+K-quant Linears take the multi-row GEMV bands first (`mrow_arm`, ahead of
+`gemm_ok` in `adapter.rs`); only shapes that reach the coopmat GEMM take the
+`_fa` twins. Only that routing order was read, not the tile choice per `m`, and
+decode throughput was not measured.
+
+**Accuracy**, all on this card, logs on the linux-9060xt machine, not in the
+repo.
+
+- S7 shadow gate at `fa312854`, 26 tests per arm, default tuning against
+  `INFR_TUNE=gemm.coopmat_fresh_acc=true` standing in for the row
+  (`~/infr-logs/s7/shadow-default.log`, `shadow-freshacc.log`). In both arms
+  four failures were missing models (`bonsai2`, `bonsai2_pq2_0`,
+  `bonsai2_ptq1_0`, `exl3_qwen3`, not in the HF cache then); the fifth was
+  `gpu_seam_tolerance_qwen3_1_7b` in the default arm (the row miss below) and
+  `gpu_seam_tolerance_lfm3` in the fresh-acc arm, which panicked on the three
+  stale known-defect entries after lfm3-q4, so lfm3-f16 never ran there.
+- The four models were then pulled and rerun in both arms
+  (`shadow4-default.log`, `shadow4-freshacc.log`, `summary4.txt`): the three
+  Bonsai2 tests pass in both, `exl3_qwen3` fails in both on
+  `exl3-qwen3-gpu-ub32-tail-conflict`, an entry stale under the default tuning
+  too and not this row's, and the shadow verdicts of the two arms are identical
+  (45 `UNEXPECTED` in each, the same cells, from the Bonsai2 and ub32
+  conflicted-ops cells; the Bonsai2 op-4 refusal, "the emulated GPU run filed no
+  Linear at Prefill op 4", is not this card's: `docs/backlog.md`
+  `B-MX550-BONSAI2-UB32-DECODE` records it for `gpu_seam_tolerance_bonsai2` from
+  the MX550 (NVIDIA) run, a `GraphShape` / `gated_rmsnorm` mismatch (Vulkan
+  emits `Op::GatedRmsNorm`, the CPU `Op::QkNorm` + `Op::GatedAct`); the ub32
+  conflicted-ops cells are not shown to be device-independent here).
+- Per-cell comparison, every model except lfm3-f16: no `UNEXPECTED` line in
+  either 26-test log, and identical shadow verdicts except the three `lfm3-q4`
+  `gpu-float`, `gpu-float-ub32` and `gpu-float-static` prompt 0 first `kl_mean`
+  cells, which go clean: shadow `kl_mean` 2.8232e-5 (bound 2.0000e-5, emulated
+  offset 4.5143e-6) becomes 3.1913e-6, GPU-vs-f32 mean 3.134541e-5 becomes
+  4.538962e-6. Their `KNOWN_DEFECTS` entries
+  (`lfm3-q4-gpu-float-first-kl-mean-rdna4`, `-ub32-` and `-static-` forms) are
+  removed.
+- `qwen3-1.7b` `gpu-float` and `gpu-float-static` prompt 2 first, mean KL
+  against f32 7.212370e-6 (worst 1.323503e-5) over the 7.0e-6 row becomes
+  3.583064e-6 (worst 6.473582e-6). That cell failed bit-identically at
+  `53eac501` (where the gate was added), `c3367895`, `21048df0` and `fa312854`,
+  so it never passed on RDNA4: the row's bound (`7e893db7`) came from four
+  device setups, none RDNA4 (the RX 7900 XTX with and without coopmat, the Ryzen
+  iGPU under the AMD Windows driver and the Intel Raptor Lake-U iGPU under Mesa
+  ANV), and the worst first mean, 3.452e-6 (RX 7900 XTX), set it. The tolerance
+  row is unchanged.
+- Run on the row's tree (`ad503675` plus this slice's diff, no `INFR_TUNE`,
+  `gpu_seam_tolerance_lfm3` and `gpu_seam_tolerance_qwen3_1_7b`,
+  `~/infr-logs/s7/shadow-row.log`, `summary-row.txt`):
+  `Summary [3556.729s] 2 tests run: 2 passed (2 slow), 58 skipped`, 0
+  `UNEXPECTED`, 0 `STALE`. lfm3-f16: 9 of 9 shadow cells PASS (`gpu`,
+  `gpu-ub32`, `gpu-float-static`, 3 prompts each). lfm3-q4: prompt 0 first
+  GPU-vs-f32 mean KL 4.538962e-6 (worst 7.674065e-6) in `gpu-float`,
+  `gpu-float-ub32` and `gpu-float-static`; its 14 remaining shadow FAILs are all
+  prefill-mixed or decode-mixed cells matched by existing entries, none of the
+  removed first-`kl_mean` class, and its `gpu-ub32` prompt 1 (119 conflicted
+  ops) is a separate `NOT_EMULATED` cell matched by the ub32 tail-conflict
+  entry. qwen3-1.7b: `gpu-float` and `gpu-float-static` prompt 2 first mean KL
+  3.583064e-6 (worst 6.473582e-6), inside its row; 11 shadow cells PASS, 5 FAIL
+  (known mixed entries) and 2 `NOT_EMULATED` (known ub32 tail-conflict entries).
+
+The open finding that stays is LFM3-F16 under float coopmat, not this row's:
+`docs/backlog.md` `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
+
 ## Earlier point measurements
 
 All on Mesa RADV 25.3.5.

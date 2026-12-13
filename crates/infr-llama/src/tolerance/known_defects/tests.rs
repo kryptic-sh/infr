@@ -1177,6 +1177,8 @@ enum Cell {
 /// The `lfm3-f16` and `synthetic-f16` cells are not replayed: on RDNA4 RADV the
 /// `radv-rdna4-float-coopmat-off` tuning row runs F16 prefill on the fma GEMM, which is F32
 /// linear math and passes.
+/// The `lfm3-q4` `gpu-float*` prompt 0 first `kl_mean` cell of that sweep is not replayed
+/// either: the `radv-rdna4-coopmat-fresh-acc` row takes it inside its shadow bound.
 #[test]
 fn the_rx_9060_xt_cells_are_all_accounted_for() {
     let rdna4 = RunEnv {
@@ -1288,17 +1290,7 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         runs.push((
             lfm3_q4,
             config,
-            vec![
-                (
-                    0,
-                    Cell::Fail(vec![
-                        numeric("first", "kl_mean", 2.8232e-5),
-                        mixed_failure("prefill", F32_F16),
-                    ]),
-                ),
-                (1, pre(F32_F16)),
-                (2, pre(F32_F16)),
-            ],
+            vec![(0, pre(F32_F16)), (1, pre(F32_F16)), (2, pre(F32_F16))],
         ));
     }
     for config in [
@@ -1496,5 +1488,5 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
             );
         }
     }
-    assert_eq!(checked, 25, "every RX 9060 XT entry must be checked");
+    assert_eq!(checked, 22, "every RX 9060 XT entry must be checked");
 }

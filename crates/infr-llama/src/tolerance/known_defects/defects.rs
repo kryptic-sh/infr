@@ -976,23 +976,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                RADV. Other devices unverified: this model has never been run on another device.",
     },
     KnownDefect {
-        id: "lfm3-q4-gpu-float-first-kl-mean-rdna4",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu-float",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_mean",
-            max_measured: 3.0e-5,
-        },
-        note: "LFM3-1.7B Q4_K_M gpu-float prompt 0 first kl_mean 2.8232e-5 over the 2.0000e-5 \
-               shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV: F16-operand coopmat \
-               prefill sits farther from the reference than the emulation predicts, cause not \
-               investigated. Other devices unverified: this model has never been run on another \
-               device.",
-    },
-    KnownDefect {
         id: "lfm3-q4-gpu-float-prefill-mixed-rdna4",
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "LFM3-1.7B-Q4_K_M.gguf",
@@ -1007,23 +990,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                devices unverified: this model has never been run on another device.",
     },
     KnownDefect {
-        id: "lfm3-q4-gpu-float-ub32-first-kl-mean-rdna4",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu-float-ub32",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_mean",
-            max_measured: 3.0e-5,
-        },
-        note: "LFM3-1.7B Q4_K_M gpu-float-ub32 prompt 0 first kl_mean 2.8232e-5 over the \
-               2.0000e-5 shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV: F16-operand \
-               coopmat prefill sits farther from the reference than the emulation predicts, cause \
-               not investigated. Other devices unverified: this model has never been run on \
-               another device.",
-    },
-    KnownDefect {
         id: "lfm3-q4-gpu-float-ub32-prefill-mixed-rdna4",
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "LFM3-1.7B-Q4_K_M.gguf",
@@ -1036,23 +1002,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "LFM3-1.7B Q4_K_M gpu-float-ub32 prefill on RDNA4 RADV mixes F32 native_q4k with \
                F16-operand native_gemm_warp_q4k/q6k_* coopmat GEMMs on all 3 prompts. Other \
                devices unverified: this model has never been run on another device.",
-    },
-    KnownDefect {
-        id: "lfm3-q4-gpu-float-static-first-kl-mean-rdna4",
-        backlog: "B-LFM3-F16-COOPMAT-PREFILL-FIRST",
-        model: "LFM3-1.7B-Q4_K_M.gguf",
-        config: "gpu-float-static",
-        scope: RDNA4_RADV_FLOAT,
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_mean",
-            max_measured: 3.0e-5,
-        },
-        note: "LFM3-1.7B Q4_K_M gpu-float-static prompt 0 first kl_mean 2.8232e-5 over the \
-               2.0000e-5 shadow bound (emulated offset 4.5143e-6) on RDNA4 RADV: F16-operand \
-               coopmat prefill sits farther from the reference than the emulation predicts, cause \
-               not investigated. Other devices unverified: this model has never been run on \
-               another device.",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-float-static-prefill-mixed-rdna4",

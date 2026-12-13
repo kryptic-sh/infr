@@ -3547,8 +3547,9 @@ fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
         assert_eq!(t.gemm_float_coopmat, id != "rx9060xt-radv", "{id}");
         // No row moves it: the default keeps every device's routing.
         assert!(t.gemm_quant_coopmat, "{id}");
-        // Off everywhere: the fresh-accumulator twins are an opt-in variant no row turns on yet.
-        assert!(!t.gemm_coopmat_fresh_acc, "{id}");
+        // Only RDNA4 under RADV runs the fresh-accumulator twins
+        // (`radv-rdna4-coopmat-fresh-acc`); the AMD Windows driver on the same card is unmeasured.
+        assert_eq!(t.gemm_coopmat_fresh_acc, id == "rx9060xt-radv", "{id}");
         for &(_, dt) in super::MMV_MW_DTYPES {
             assert!(t.mmv_prefill_int8(dt), "{id} {dt:?}");
         }
@@ -3592,11 +3593,15 @@ fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
         .gemm_quant_coopmat
     );
     assert!(
-        fixture_tuning_env(
+        !fixture_tuning_env(
             "rx9060xt-radv",
-            &[("INFR_TUNE", "gemm.coopmat_fresh_acc=true")]
+            &[("INFR_TUNE", "gemm.coopmat_fresh_acc=false")]
         )
         .gemm_coopmat_fresh_acc
+    );
+    assert!(
+        fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.coopmat_fresh_acc=true")])
+            .gemm_coopmat_fresh_acc
     );
     assert!(!t.mmv_prefill_int8(infr_core::DType::Q6K));
     assert!(t.mmv_prefill_int8(infr_core::DType::Q4K));

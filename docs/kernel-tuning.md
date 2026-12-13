@@ -387,7 +387,8 @@ speed numbers come later (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`, "What remains"),
 and until they do no row sets it and no default moves.
 `INFR_TUNE=gemm.quant_coopmat=false` switches it for a run.
 
-`gemm.coopmat_fresh_acc` (default `false` everywhere, no row) selects the
+`gemm.coopmat_fresh_acc` (default `false`; the row
+`radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV) selects the
 fresh-accumulator twins (suffix `_fa`) of the cooperative-matrix f16 prefill
 GEMMs that float and K-quant weights take: `gemm_proj` and `gemm_proj_warp`, the
 `native_gemm_warp` F16 split-K and BF16 tiles, and the Q2_K, Q3_K, Q4_K, Q5_K
@@ -427,11 +428,34 @@ run, `spill-*.log`) and the `gemm_warp.direct_a` runs (`spill2-direct-q4.log`,
 At p2048 with the parameter off and on (`spill2-q4-fafalse.log` and
 `spill2-q4-fatrue.log`, `spill2-f16-fafalse.log` and `spill2-f16-fatrue.log`)
 the LFM3-Q4_K_M histograms are identical, and in LFM3-F16 one shader goes from
-120 to 168 VGPRs. Its speed against the fma GEMM and the plain coopmat GEMM, and
-its accuracy on a model, are not measured yet, so no row sets it and no default
-moves. The per-kernel harness takes the matching order for each twin
+120 to 168 VGPRs. The per-kernel harness takes the matching order for each twin
 (`kernel_precision`, `Order::CoopmatRdna4 { fresh_bk }`), and
 `INFR_TUNE=gemm.coopmat_fresh_acc=true` switches it for a run.
+
+**Row (2026-12-13): `radv-rdna4-coopmat-fresh-acc` sets it to `true` on RDNA4
+under RADV** (`vendor = amd`, `arch = AmdRdna4`, `driver = MESA_RADV`), the
+owner's decision to keep coopmat as the K-quant route and contain its bias in
+the kernel. `gemm.float_coopmat` stays `false` there
+(`radv-rdna4-float-coopmat-off`), so the row reaches the K-quant GEMMs (the
+`_fa` stems of `native_gemm_warp_q*k*`); F16 and BF16 take the fma GEMM, which
+has no twin. The AMD Windows driver on RDNA4 is unmeasured and keeps `false`. On
+the RX 9060 XT (`fa312854`, ABBA) K-quant prefill is faster at depth:
+LFM3-Q4_K_M and Qwen3-1.7B-Q6_K pp512 at depth 16384 and 32768 read +2.1% to
++3.2% (runs within 1%), the pp2048 gains carry a warm-up caveat and the pp512
+cells are unresolved; the row costs no speed in any cell. Accuracy: the
+`qwen3-1.7b` `gpu-float` and `gpu-float-static` prompt 2 first mean KL against
+f32 goes from 7.212370e-6 over its 7.0e-6 row to 3.583064e-6, and the three
+`lfm3-q4` prompt 0 first `kl_mean` shadow cells (2.8232e-5 over the 2.0000e-5
+bound) go to 3.1913e-6, so their `KNOWN_DEFECTS` entries are removed; a run on
+the row's tree passed both tests (`gpu_seam_tolerance_lfm3` and
+`gpu_seam_tolerance_qwen3_1_7b`) with no `UNEXPECTED` and no `STALE`. One-row
+K-quant decode takes the GEMV and is unaffected, small-`m` K-quant Linears take
+the multi-row GEMV bands first (`mrow_arm`, ahead of `gemm_ok` in `adapter.rs`)
+and only shapes that reach the coopmat GEMM take the `_fa` twins; decode
+throughput was not measured. The fresh accumulators do not explain the F16
+first-position excess of LFM3-F16 under float coopmat
+(`B-LFM3-F16-COOPMAT-PREFILL-FIRST`). Measurements:
+`docs/perf/devices/rx9060xt-radv.md`.
 
 `gemm.cm8` (default `false`) selects the 8x8x16 f16 cooperative-matrix tile, and
 with it the `native_gemm_warp` `_cm8` prefill GEMM, on a device whose only

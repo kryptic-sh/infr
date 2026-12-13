@@ -247,6 +247,14 @@ with Vulkan, collected on 2026-12-12 from a read of the code and the docs. Each
 gap has its own entry: the new ones below, and the older entries named here.
 When an entry ships, delete it and its line here.
 
+**Order of the CI-verifiable items:** `docs/plan/39-metal-parity-through-ci.md`
+(approved 2026-12-13) sequences the items below that CI can check: the dispatch
+workflow, route observation, the whole-model arm, per-op coverage, the
+command-buffer status check (S4), RoPE accuracy, the masked-V NaN (S6), the
+review leftovers (S7), the precision report, `Op::MoeRoute` and the MoE panics
+(S9), and then the features, with Gemma 4's head width 512 first among them.
+This index stays the list of everything, including what waits for a Mac.
+
 **Owner priority (2026-12-12):** accuracy and performance first, features after.
 In that order:
 
@@ -435,9 +443,14 @@ command-line tools a runtime dependency; the fix it names is a build-time
 `.metallib` shipped in the release artifact, and only if the front end dominates
 a warm start. CI's `tests/pcache.rs` prints a cold-vs-warm table that times the
 front-end compile against pipeline creation on the macOS runner, into the CI
-log. Nobody has recorded what it printed, and the front end's share of a real
-launch on real hardware is unmeasured. Read that log first; build the
-`.metallib` only if the front end dominates a warm start.
+log. The front end's share of a real launch on real hardware is unmeasured. Read
+that log first; build the `.metallib` only if the front end dominates a warm
+start.
+
+One table has been read, from a paravirtual CI device and three kernels, which
+is not representative; its figures and source are in `docs/backends/metal.md`
+("Shader compilation and the on-disk pipeline cache"). The real-hardware
+measurement is still owed.
 
 ### B-METAL-MOE-COVERAGE — Metal runs MoE on the device only for Q4_K/Q6_K experts of one shape (2026-12-12)
 
@@ -475,13 +488,19 @@ capability.
 
 ### B-METAL-HEAD-DIM-256 — Metal attention refuses head_dim above 256 (2026-12-12)
 
-**Tag:** metal · feature
+**Tag:** metal · feature · **Plan:** `docs/plan/39-metal-parity-through-ci.md`
+(S10, early)
 
-The Metal attention kernels cap `head_dim` at `MAX_HD` (256), the size of their
-`acc[]` array, and refuse larger heads ("exceeds MAX_HD 256"). No supported
-family needs more today (not checked against every family's `head_dim`; check
-how the Vulkan kernels bound it before lifting). Lift it when one does, and keep
-the loud refusal until then.
+The Metal attention kernels cap `head_dim` at `MAX_HD` (in
+`shaders/attention.metal`), the size of their `acc[]` array, and refuse larger
+heads ("exceeds MAX_HD 256"). Gemma 4 alternates head widths 256 and 512, so
+every Gemma 4 model fails on Metal. Vulkan's `ATTN_KV_MAX_HD`
+(`crates/infr-vulkan/src/adapter.rs`) bounds `attn_kv.comp`, and its `hd512`
+parity cases (`crates/infr-vulkan/tests/attn_decode_parity.rs`) test the
+`attn_decode` kernel, so neither is the Metal kernel's counterpart one-to-one.
+Lift the Metal cap to cover Gemma 4's global head width, and keep the loud
+refusal above it. Whether CI can run the kernel or only its fallback depends on
+the runner's per-pipeline thread cap, which plan 39's S0 records.
 
 ### B-METAL-ARGMAX-ROWS — Metal has no multi-row argmax or argmax-with-probability (2026-12-12)
 
@@ -7060,12 +7079,16 @@ The Vulkan RoPE shaders compute their angles and their sine and cosine from a
 shared include (`crates/infr-vulkan/shaders/rope_angle.glsl`) instead of the
 GLSL built-ins, because Mesa ANV's built-ins missed the CPU reference
 (B-INTEL-IGPU). Metal still calls the built-ins: `rope_ffn.metal` (its three
-rope kernels) and `attention.metal` (the MLA rope). Metal's `pow`, `sin` and
-`cos` default to fast math unless the library is built with precise math, and
-neither has been measured against the CPU reference over the RoPE domain. Port
-the include to Metal (`metal::precise::` alone does not make the frequency
-bit-identical to `rope_freqs`), with the same kind of test the Vulkan side has
-(`ops::tests::rope_angle_matches_f64`), and run it on macOS CI or a Mac.
+rope kernels, which compute the frequency in the shader with `pow`) and
+`attention.metal` (the MLA rope). The library is not built with fast math
+(`Pipelines::build` calls `set_fast_math_enabled(false)`), so the claim that the
+built-ins take the fast path no longer holds; but the `pow` defect stands, since
+Vulkan takes host `rope_freqs` and `rope_angle.glsl` and Metal does neither, and
+the shader's `pow`, `sin` and `cos` have not been measured against the CPU
+reference over the RoPE domain. Port the include to Metal (`metal::precise::`
+alone does not make the frequency bit-identical to `rope_freqs`), with the same
+kind of test the Vulkan side has (`ops::tests::rope_angle_matches_f64`), and run
+it on macOS CI or a Mac.
 
 ### B-ORDER-2026-11-27 — the order of work agreed with the owner
 
@@ -9594,18 +9617,20 @@ output-weighting and asserts on anything else. V2-Lite ships
 assert — DeepSeek MoE layers are CPU + Vulkan only. MLA attention itself IS
 implemented on Metal and is unaffected.
 
-The arm also read neither `exp_probs_b` nor the group-routing fields: it
-destructured them away with `..`, so softmax + renorm + `expert_group_count > 1`
-— a legal `deepseek2` config — passed the assert and then routed with neither
-the bias nor the group mask applied, picking the wrong experts with no error.
-That combination now asserts too, so the gap is loud rather than silent, but the
-underlying feature is still missing.
+The arm applies `exp_probs_b` (the selection bias added to the softmax
+probabilities) on both its device and its host path, held by
+`moe_ffn_softmax_bias_device_parity` (device path) and
+`moe_ffn_softmax_bias_host_parity` (host path). It still has no group-limited
+routing: softmax + renorm + `expert_group_count > 1`, a legal `deepseek2`
+config, asserts, so the gap is loud rather than silent, but the feature is
+missing. Plan 39 turns these asserts into `Error::Unsupported` (S9) and lifts
+them (S11).
 
-Closing it means teaching the Metal router the same two extensions
-`moe_topk.comp` grew: select on `probs + exp_probs_b` while weighting from the
-unbiased probs, and mask all but the top `n_expert_groups_used` groups scored by
-their top-2 sum. `moe_topk.comp` is the working reference. Note there is no
-Apple hardware on the dev box, so this can only be verified on the macOS CI job.
+Closing it means teaching the Metal router what `moe_topk.comp` grew beyond the
+bias: mask all but the top `n_expert_groups_used` groups scored by their top-2
+sum, sigmoid gating, and `norm_w = false` (V2-Lite's `norm_topk_prob = false`).
+`moe_topk.comp` is the working reference. Note there is no Apple hardware on the
+dev box, so this can only be verified on the macOS CI job.
 
 ### B-G4-SHARED-KV — what the optional shared-layer K/V slice did NOT verify (2026-11-25)
 
@@ -18333,7 +18358,7 @@ the work model is inferred from the `.take()`.
 
 ### B-METAL-CMDBUF-ERROR-UNCHECKED — Metal never checks a command buffer's status after `wait_until_completed` (2026-12-08)
 
-**Tag:** vulkan · dispatch · **Kind:** risk · **Severity:** unknown
+**Tag:** metal · dispatch · **Kind:** risk · **Severity:** unknown
 
 `integrated: false` for Metal rests on an unverified claim that macOS has no
 compute timeout. Minimum fix: read the command buffer's status and error after

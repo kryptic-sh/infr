@@ -296,6 +296,8 @@ The shadow gate skips Metal (`precision: None`), so it cannot be the check.
   precision report first, so the shadow gate covers it; that is a larger change
   and not recommended for this plan. The refusal path stays tested either way.
 - **Machine:** Metal through CI only; nothing here can run it.
+- **Depends on:** may depend on plan 39's S2 and S8, pending plan 39's open
+  question 5 (`39-metal-parity-through-ci.md`).
 
 ### S5 — speed
 

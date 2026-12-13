@@ -377,6 +377,14 @@ lands in the log permanently. If the (uncacheable) front end dominates a warm
 start, the table says so outright: the next lever is a build-time `.metallib`,
 not this cache.
 
+One table has been read: CI run 49049926541 (job `test-macos`, whose cargo build
+was cold, on "Apple Paravirtual device", 3 kernels). The front end took 6.2 ms
+cold and 5.2 ms warm; pipeline creation took 63 ms cold and 10 ms warm. "Cold"
+and "warm" here are the pipeline archive's, not the cargo build's. A paravirtual
+device and three kernels are not representative of a real launch, so this does
+not settle whether the front end dominates a warm start; that needs a Mac
+(`B-METAL-SHADER-FRONTEND-CACHE`).
+
 ## Profiling
 
 `INFR_PROF_OPS=1` — the same knob as every other backend — gives per-op

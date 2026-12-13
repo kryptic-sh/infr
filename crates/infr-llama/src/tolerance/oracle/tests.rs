@@ -902,3 +902,512 @@ fn a_ggufs_key_is_its_shard_lines_alone() {
     );
     assert_eq!(weights_lines(&g).unwrap(), want);
 }
+
+/// A synthetic workspace holding the crates `EXCLUDED` names and one reference-computing source
+/// beside each, with every excluded entry present as a file (or, for a directory, a file in it).
+/// Returns its root, its `crates` directory and the crate names.
+fn excluded_tree(tag: &str) -> (PathBuf, PathBuf, Vec<&'static str>) {
+    let root = tmp_root(tag);
+    let crates = root.join("crates");
+    std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+    let mut names = vec!["infr-cpu"];
+    for (entry, _) in super::fingerprint::EXCLUDED {
+        let krate = entry.split('/').next().unwrap();
+        if !names.contains(&krate) {
+            names.push(krate);
+        }
+    }
+    for krate in &names {
+        let src = crates.join(krate).join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            crates.join(krate).join("Cargo.toml"),
+            format!("[package]\nname = \"{krate}\"\n"),
+        )
+        .unwrap();
+        std::fs::write(src.join("lib.rs"), "pub fn a() {}\n").unwrap();
+    }
+    std::fs::write(
+        crates.join("infr-cpu/src/emulation.rs"),
+        "pub const K: u8 = 1;\n",
+    )
+    .unwrap();
+    for (entry, _) in super::fingerprint::EXCLUDED {
+        let path = crates.join(entry);
+        if path.extension().is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "pub const X: u8 = 1;\n").unwrap();
+        } else {
+            std::fs::create_dir_all(path.join("nested")).unwrap();
+            std::fs::write(path.join("a.rs"), "pub const X: u8 = 1;\n").unwrap();
+            std::fs::write(path.join("nested/b.rs"), "pub const X: u8 = 1;\n").unwrap();
+        }
+    }
+    (root, crates, names)
+}
+
+/// The synthetic tree's fingerprint under the real [`EXCLUDED`](super::fingerprint::EXCLUDED).
+fn excluded_tree_hash(root: &Path, crates: &Path, names: &[&str]) -> String {
+    let mut h = Sha256::new();
+    super::fingerprint::hash_workspace_sources(&mut h, root, crates, names, |_| {})
+        .expect("synthetic workspace hashes");
+    hex(&h.finalize())
+}
+
+/// Appends a line to `path` and returns what to write back to undo it.
+fn touch(path: &Path) -> Vec<u8> {
+    let orig = std::fs::read(path).unwrap();
+    let mut edited = orig.clone();
+    edited.extend_from_slice(b"// edit\n");
+    std::fs::write(path, edited).unwrap();
+    orig
+}
+
+/// Editing, adding or removing a file under an excluded path leaves the fingerprint as it was,
+/// while a source beside it (a sibling that merely shares the name's prefix, a file of the same
+/// crate, a reference-computing file of another crate) still changes it.
+#[test]
+fn an_excluded_source_leaves_the_fingerprint_and_a_reference_source_changes_it() {
+    let (root, crates, names) = excluded_tree("fp-excluded");
+    let base = excluded_tree_hash(&root, &crates, &names);
+
+    for (entry, _) in super::fingerprint::EXCLUDED {
+        let files: Vec<PathBuf> = if crates.join(entry).is_dir() {
+            vec![
+                crates.join(entry).join("a.rs"),
+                crates.join(entry).join("nested/b.rs"),
+            ]
+        } else {
+            vec![crates.join(entry)]
+        };
+        for p in files {
+            let orig = touch(&p);
+            assert_eq!(
+                excluded_tree_hash(&root, &crates, &names),
+                base,
+                "editing {} changed the fingerprint",
+                p.display()
+            );
+            std::fs::write(&p, orig).unwrap();
+        }
+        // A file added under an excluded directory is excluded too.
+        if crates.join(entry).is_dir() {
+            let added = crates.join(entry).join("new.rs");
+            std::fs::write(&added, "pub const Y: u8 = 2;\n").unwrap();
+            assert_eq!(excluded_tree_hash(&root, &crates, &names), base, "{entry}");
+            std::fs::remove_file(&added).unwrap();
+        }
+        // A sibling whose name only starts like the entry is not excluded.
+        let stem = entry.strip_suffix(".rs").unwrap_or(entry);
+        let sibling = crates.join(format!("{stem}_other.rs"));
+        std::fs::write(&sibling, "pub const Z: u8 = 3;\n").unwrap();
+        assert_ne!(
+            excluded_tree_hash(&root, &crates, &names),
+            base,
+            "{entry}'s name-prefix sibling was excluded"
+        );
+        std::fs::remove_file(&sibling).unwrap();
+    }
+
+    // The reference-computing sources do change it: another crate's emulation, and a file of
+    // the same crate outside every excluded path.
+    for rel in ["infr-cpu/src/emulation.rs", "infr-llama/src/lib.rs"] {
+        let p = crates.join(rel);
+        let orig = touch(&p);
+        assert_ne!(
+            excluded_tree_hash(&root, &crates, &names),
+            base,
+            "editing {rel} did not change the fingerprint"
+        );
+        std::fs::write(&p, orig).unwrap();
+    }
+    assert_eq!(excluded_tree_hash(&root, &crates, &names), base);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A stale [`EXCLUDED`](super::fingerprint::EXCLUDED) entry (a file renamed or deleted) would
+/// exclude nothing and read as covered: each entry exists in the real tree, lies under
+/// `infr-llama`'s `tolerance` module (the only place a source is judged verdict-only), and states
+/// its reason.
+#[test]
+fn every_excluded_path_exists_under_the_tolerance_module() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    assert!(!super::fingerprint::EXCLUDED.is_empty());
+    for (entry, reason) in super::fingerprint::EXCLUDED {
+        assert!(
+            entry.starts_with("infr-llama/src/tolerance/")
+                && !entry.ends_with('/')
+                && !entry.contains("..")
+                && !entry.contains('\\'),
+            "{entry} is not a path under infr-llama/src/tolerance/"
+        );
+        let path = crates.join(entry);
+        assert!(path.exists(), "{entry} is not in the tree");
+        // A data file (an `include_str!` input) would pass every other test here unseen.
+        assert!(
+            path.is_dir() || entry.ends_with(".rs"),
+            "{entry} is neither a directory nor a .rs file"
+        );
+        assert!(!reason.trim().is_empty(), "{entry} has no reason");
+    }
+}
+
+/// The `.rs` files under `dir`, recursively.
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            rust_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// `line` up to its line comment: the first `//` outside a string or character literal. A raw
+/// string, a string spanning lines and a block comment are not recognised.
+fn before_line_comment(line: &str) -> &str {
+    let b = line.as_bytes();
+    let mut i = 0;
+    let mut in_str = false;
+    while i < b.len() {
+        match b[i] {
+            b'\\' if in_str => i += 1,
+            b'"' => in_str = !in_str,
+            // A character literal (`'"'`, `'\"'`) is skipped whole; a lifetime is not one.
+            b'\'' if !in_str => {
+                let len = if b.get(i + 1) == Some(&b'\\') { 4 } else { 3 };
+                if b.get(i + len - 1) == Some(&b'\'') {
+                    i += len - 1;
+                }
+            }
+            b'/' if !in_str && b.get(i + 1) == Some(&b'/') => return &line[..i],
+            _ => {}
+        }
+        i += 1;
+    }
+    line
+}
+
+/// `text` as its lines of production code: line comments removed and every in-file test module
+/// skipped. A test module is a `#[cfg(test)]` at column 0, any further column-0 attributes, then
+/// a column-0 `mod name {` through the first column-0 `}` (or a `mod name;` line). Anything else
+/// after a `#[cfg(test)]` (an import, a field, a method, an `extern crate`) is read like any other
+/// line, and so is whatever follows a test module: nothing is cut off at the end of a file. A
+/// test module not shaped so is read whole, which can only add lines to the guard, never hide
+/// them. Block comments are not recognised.
+fn production_lines(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i] == "#[cfg(test)]" {
+            let mut j = i + 1;
+            while lines.get(j).is_some_and(|l| l.starts_with("#[")) {
+                j += 1;
+            }
+            let head = lines.get(j).copied().unwrap_or("");
+            let is_mod = head.starts_with("mod ")
+                || head.starts_with("pub mod ")
+                || (head.starts_with("pub(") && head.contains(") mod "));
+            if is_mod && head.ends_with(';') {
+                i = j + 1;
+                continue;
+            }
+            if is_mod && head.ends_with('{') {
+                if let Some(end) = lines[j + 1..].iter().position(|l| *l == "}") {
+                    i = j + 1 + end + 1;
+                    continue;
+                }
+            }
+        }
+        let code = before_line_comment(lines[i]).trim();
+        if !code.is_empty() {
+            out.push(code.to_string());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Whether `line` holds `word` as a whole identifier (not as part of a longer one).
+fn has_word(line: &str, word: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(word).any(|(i, _)| {
+        !line[..i].chars().next_back().is_some_and(ident)
+            && !line[i + word.len()..].chars().next().is_some_and(ident)
+    })
+}
+
+/// The production lines of `text` that hold an excluded module's name as a whole identifier,
+/// anywhere on the line: a path, a grouped or multi-line import, a `mod`, a field or a variable.
+fn excluded_module_mentions(text: &str, modules: &[String]) -> Vec<String> {
+    production_lines(text)
+        .into_iter()
+        .filter(|l| modules.iter().any(|m| has_word(l, m)))
+        .collect()
+}
+
+/// The type an `impl` header on `line` is for, as its last path segment without generics, or
+/// `None` when the line is not an `impl` header: `impl<T> Foo<T> {` and `impl fmt::Display for
+/// Foo {` are both `Foo`.
+fn impl_target(line: &str) -> Option<String> {
+    let line = line.trim();
+    let rest = line.strip_prefix("unsafe ").unwrap_or(line).trim_start();
+    let rest = rest.strip_prefix("impl")?;
+    if !rest.starts_with(|c: char| c == '<' || c.is_whitespace()) {
+        return None;
+    }
+    let mut rest = rest.trim_start();
+    if rest.starts_with('<') {
+        let mut depth = 0;
+        let end = rest.find(|c| {
+            match c {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })?;
+        rest = rest[end + 1..].trim_start();
+    }
+    let header = rest.split(['{', ';']).next().unwrap_or("");
+    let header = header.split(" where ").next().unwrap_or("");
+    let target = header.rsplit(" for ").next().unwrap_or(header).trim();
+    let target = target
+        .trim_start_matches(['&', ' '])
+        .trim_start_matches("mut ");
+    let path = target.split('<').next().unwrap_or("").trim();
+    Some(path.rsplit("::").next().unwrap_or("").to_string())
+}
+
+/// The files `EXCLUDED` names in the real tree: each file entry, and every `.rs` under a
+/// directory entry.
+fn excluded_files() -> Vec<PathBuf> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut out = Vec::new();
+    for (entry, _) in super::fingerprint::EXCLUDED {
+        let path = crates.join(entry);
+        if path.is_dir() {
+            rust_files(&path, &mut out);
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// The type names declared (`struct`, `enum`, `union`, `type`, `trait`) in `lines`.
+fn declared_types(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for l in lines {
+        let mut words = l
+            .split_whitespace()
+            .skip_while(|w| *w == "pub" || w.starts_with("pub("));
+        if let (Some("struct" | "enum" | "union" | "type" | "trait"), Some(name)) =
+            (words.next(), words.next())
+        {
+            out.push(
+                name.split(['<', '{', '(', ';', ':', '='])
+                    .next()
+                    .unwrap()
+                    .to_string(),
+            );
+        }
+    }
+    out
+}
+
+/// An excluded file can add behaviour to a type the reference path uses without being named
+/// (`impl ForcedLogits { .. }` called from the oracle), which the by-name guard cannot see. So
+/// every `impl` header in an excluded file, tests included, must be for a type those files
+/// declare themselves. A trait or inherent impl on a foreign type is refused, even a harmless one:
+/// the entry then moves back into the hash, or the impl moves out. It reads `impl` headers that
+/// start a line and declarations with the keyword first on theirs; an `impl` inside a macro body
+/// or on a header split before its target is not seen.
+#[test]
+fn an_excluded_file_adds_behaviour_only_to_types_it_declares() {
+    let files = excluded_files();
+    let lines: Vec<String> = files
+        .iter()
+        .flat_map(|f| {
+            std::fs::read_to_string(f)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let declared = declared_types(&lines);
+    // The scan read the real files and found what it looks for.
+    assert!(declared.iter().any(|t| t == "RunEnv"), "{declared:?}");
+    let impls: Vec<String> = lines.iter().filter_map(|l| impl_target(l)).collect();
+    assert!(impls.iter().any(|t| t == "OrderFloor"), "{impls:?}");
+    let foreign: Vec<&String> = impls.iter().filter(|t| !declared.contains(t)).collect();
+    assert!(
+        foreign.is_empty(),
+        "an excluded file has an impl for {foreign:?}, which it does not declare"
+    );
+    // The header reader itself.
+    assert_eq!(impl_target("impl<T: A> Foo<T> {").as_deref(), Some("Foo"));
+    assert_eq!(
+        impl_target("    impl fmt::Display for &mut a::Foo<'_> {").as_deref(),
+        Some("Foo")
+    );
+    assert_eq!(impl_target("impl Foo where T: A,").as_deref(), Some("Foo"));
+    assert_eq!(impl_target("impl_trait!(Foo);"), None);
+}
+
+/// What the guard on the reference path can and cannot see: it reads every `.rs` file under
+/// `infr-llama/src` that `EXCLUDED` does not name (nothing in another crate), and fails when a
+/// production line of one holds an excluded module's name as a whole identifier, anywhere on the
+/// line outside a comment: a path, a grouped or multi-line import, a `mod`, a field, a variable.
+/// The three files that judge runs (`tolerance/mod.rs`, `gate.rs`, `shadow.rs`) pin every line
+/// that does, verbatim. So a new use from the oracle, the seam, the graph or any other file goes
+/// red, and so does a new line in a pinned file, until someone reads it and either moves the
+/// module back into the hash or updates the pin. Only line comments and in-file test modules are
+/// skipped (`production_lines`); a `#[cfg(test)]` on a single item, and everything after a test
+/// module, is read.
+///
+/// It cannot tell, inside a pinned file, a verdict use from a reference use of an item already
+/// imported (`RunEnv`, `OrderFloor`); it cannot see a use through a glob import or a `pub use`
+/// re-export that names an item and not the module, nor a name a macro builds (by token pasting;
+/// the text of a macro body is read like any other line); it does not recognise block comments,
+/// raw strings or strings spanning lines; and it does not see another crate's use. Those stay a
+/// reviewer's read.
+#[test]
+fn nothing_on_the_reference_path_names_an_excluded_module() {
+    /// The non-excluded files that name an excluded module, with the lines that do: all of them
+    /// code that judges a finished run.
+    const JUDGES: &[(&str, &[&str])] = &[
+        (
+            "tolerance/gate.rs",
+            &[
+                "use super::known_defects::RunEnv;",
+                "use super::order_floor::OrderFloor;",
+                "&& (!shadow.known_defects.unexpected_not_emulated.is_empty()",
+                "|| shadow.known_defects.matched_known.is_empty())",
+                "for f in &shadow.known_defects.unexpected_bound_failures {",
+                "for s in &shadow.known_defects.stale_defects {",
+                ".flat_map(|s| s.known_defects.stale_defects.iter().map(|d| d.summary()))",
+                ".flat_map(|s| s.known_defects.unexpected_failures.iter().cloned())",
+            ],
+        ),
+        (
+            "tolerance/mod.rs",
+            &["pub mod known_defects;", "pub mod order_floor;"],
+        ),
+        (
+            "tolerance/shadow.rs",
+            &[
+                "use super::known_defects::{self, KnownDefectReport, RunEnv};",
+                "use super::order_floor::{judge_kl_max, FloorUse, OrderFloor};",
+                "pub known_defects: KnownDefectReport,",
+                "let known_defects = if check_known_defects {",
+                "known_defects::evaluate_default_run(",
+                "if !known_defects.stale_defects.is_empty()",
+                "|| !known_defects.unexpected_failures.is_empty()",
+                "} else if !known_defects.matched_known.is_empty() {",
+                "known_defects,",
+                "let kd = &self.known_defects;",
+            ],
+        ),
+    ];
+    let llama = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let modules: Vec<String> = super::fingerprint::EXCLUDED
+        .iter()
+        .map(|(e, _)| {
+            let last = e.rsplit('/').next().unwrap();
+            last.strip_suffix(".rs").unwrap_or(last).to_string()
+        })
+        .collect();
+    let mut files = Vec::new();
+    rust_files(&llama.join("src"), &mut files);
+    let mut seen = 0;
+    let mut mentioned = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(llama)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if super::fingerprint::is_excluded(&format!("infr-llama/{rel}")) {
+            continue;
+        }
+        // The list itself and the tests that read it name the modules, and are not on the
+        // reference path.
+        if [
+            "src/tolerance/oracle/tests.rs",
+            "src/tolerance/oracle/fingerprint.rs",
+        ]
+        .contains(&rel.as_str())
+        {
+            continue;
+        }
+        seen += 1;
+        let lines = excluded_module_mentions(&std::fs::read_to_string(&file).unwrap(), &modules);
+        let short = rel.strip_prefix("src/").unwrap();
+        match JUDGES.iter().find(|(f, _)| *f == short) {
+            Some((_, expected)) => {
+                // As sorted lists, so reordering a pinned block is not a new use, while a
+                // duplicated line (`known_defects,`) still is.
+                let mut want: Vec<String> = expected.iter().map(|l| l.to_string()).collect();
+                want.sort();
+                let mut got = lines.clone();
+                got.sort();
+                assert_eq!(got, want, "{short}: lines naming an excluded module");
+                mentioned.push(short.to_string());
+            }
+            None => assert!(
+                lines.is_empty(),
+                "{short} names an excluded module, which is not in the fingerprint: {lines:?}"
+            ),
+        }
+    }
+    // The scan read the tree (not an empty list), and every pinned file was found naming one.
+    assert!(seen > 20, "only {seen} files scanned");
+    assert_eq!(mentioned.len(), JUDGES.len(), "{mentioned:?}");
+    // The matcher: whole identifiers anywhere on the line, in grouped and split imports, but not
+    // a longer name or a comment.
+    let m = |text: &str| excluded_module_mentions(text, &modules).len();
+    assert_eq!(m("use super::{gate::Scored, order_floor::OrderFloor};"), 1);
+    assert_eq!(m("use crate::tolerance::{known_defects::RunEnv};"), 1);
+    assert_eq!(
+        m("use super::{\n    gate::Scored,\n    order_floor::OrderFloor,\n};"),
+        1
+    );
+    assert_eq!(
+        m("let x = known_defects_other + my_order_floor; // known_defects"),
+        0
+    );
+    // Only in-file test modules are skipped: not a single `#[cfg(test)]` item, not what follows a
+    // module, and not an unclosed one.
+    assert_eq!(
+        m("#[cfg(test)]\nmod t {\n    use super::order_floor;\n}"),
+        0
+    );
+    assert_eq!(m("#[cfg(test)]\nmod t;\nuse super::order_floor;"), 1);
+    // An extra attribute before the module, and a `pub` or `pub(crate)` module, are skipped too.
+    let after = "use super::known_defects;";
+    let skipped = |attrs: &str, head: &str| {
+        m(&format!(
+            "#[cfg(test)]\n{attrs}{head} {{\n    use super::order_floor;\n}}\n{after}"
+        ))
+    };
+    assert_eq!(skipped("#[allow(x)]\n", "mod t"), 1);
+    assert_eq!(skipped("", "pub mod t"), 1);
+    assert_eq!(skipped("", "pub(crate) mod t"), 1);
+    assert_eq!(m("#[cfg(test)]\nuse super::order_floor;"), 1);
+    assert_eq!(m("    #[cfg(test)]\n    x: order_floor,"), 1);
+    assert_eq!(m("#[cfg(test)]\nmod t {\n}\nuse super::order_floor;"), 1);
+    assert_eq!(m("#[cfg(test)]\nmod t {\n    use super::order_floor;"), 1);
+    // A `//` inside a string does not start a comment; one after a character literal does.
+    assert_eq!(m(r#"let u = "https://x"; use super::order_floor;"#), 1);
+    assert_eq!(m(r#"let c = '"'; let s = "a"; // order_floor"#), 0);
+    // An `unsafe impl` header has its target read.
+    assert_eq!(
+        impl_target("unsafe impl Send for Foo {}").as_deref(),
+        Some("Foo")
+    );
+}

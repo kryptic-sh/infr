@@ -15,12 +15,42 @@ pub(crate) fn write_field(h: &mut Sha256, tag: &str, bytes: &[u8]) {
     }
 }
 
+/// Sources that cannot change a reference value and so stay out of the fingerprint, each a file
+/// or a directory (with everything under it) as a `<crate>/src/...` path with `/` separators,
+/// beside the reason it is safe.
+///
+/// The rule is that the fingerprint covers what computes the reference, and when in doubt a source
+/// stays in: a stale cached reference is the danger the cache is built against. Everything a
+/// reference run is asked is in its entry's verbatim key (prompt ids, config, weights, emulation
+/// table), so only code that turns a key into logits belongs in the hash; code that only judges
+/// finished runs does not. The `oracle` tests hold every entry to the tree, to `infr-llama`'s
+/// `tolerance` module, and to the few places that name it.
+pub(crate) const EXCLUDED: &[(&str, &str)] = &[
+    (
+        "infr-llama/src/tolerance/known_defects",
+        "the KNOWN_DEFECTS table and its matching classify a finished run's failures; the \
+         reference path never reads them",
+    ),
+    (
+        "infr-llama/src/tolerance/order_floor.rs",
+        "the shadow gate's per-row kl_max floor is a function of runs already computed; the \
+         emulated orders it compares are chosen and computed elsewhere",
+    ),
+];
+
+/// Whether `rel` (a `<crate>/src/...` path) is one of [`EXCLUDED`] or under one.
+pub(crate) fn is_excluded(rel: &str) -> bool {
+    EXCLUDED
+        .iter()
+        .any(|(path, _)| rel == *path || rel.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
+}
+
 /// Hash the workspace manifest and lockfile under `root`, plus `Cargo.toml`, optional `build.rs`,
-/// and every file or directory symlink under `src/` for each crate in `reference_crates` under
-/// `crates`. `on_path` is called for each existing watched path — including each crate directory
-/// so adding or removing an optional `build.rs` triggers a rerun without emitting a missing
-/// `cargo:rerun-if-changed=` path (which Cargo treats as unconditionally dirty). Returns `None` if
-/// a required file or source tree is missing or empty.
+/// and every file or directory symlink under `src/` that [`EXCLUDED`] does not name, for each
+/// crate in `reference_crates` under `crates`. `on_path` is called for each existing watched path,
+/// including each crate directory so adding or removing an optional `build.rs` triggers a rerun
+/// without emitting a missing `cargo:rerun-if-changed=` path (which Cargo treats as unconditionally
+/// dirty). Returns `None` if a required file or source tree is missing or empty.
 pub(crate) fn hash_workspace_sources(
     h: &mut Sha256,
     root: &Path,
@@ -65,6 +95,9 @@ pub(crate) fn hash_workspace_sources(
                 .map(|c| c.as_os_str().to_string_lossy())
                 .collect();
             let rel = format!("{krate}/{}", rel.join("/"));
+            if is_excluded(&rel) {
+                continue;
+            }
             match linked_dir {
                 Some(target) => write_field(h, &format!("{rel} -> dir"), target.as_bytes()),
                 None => write_field(h, &rel, &std::fs::read(&file).ok()?),

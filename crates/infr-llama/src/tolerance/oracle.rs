@@ -12,11 +12,12 @@
 //! and a test passes or fails against an old answer. Everything here is built against that:
 //!
 //! - **The key is everything the run depends on.** The code fingerprint `build.rs` hashes over
-//!   the sources, manifests and lockfile of every crate the reference runs and the compiler,
-//!   target, profile, `CARGO_CFG_*` values, `infr-llama`'s own `CARGO_FEATURE_*` flags and
-//!   compiler flags names the generation directory;
-//!   its marker holds the fingerprint whole and an open with any other is refused. Within it,
-//!   each entry's key is stored verbatim and compared on read
+//!   the sources, manifests and lockfile of every crate the reference runs (less the sources of
+//!   `fingerprint::EXCLUDED`, which only judge a finished run: the fingerprint covers what
+//!   computes the reference, and a source in doubt stays in), and the compiler, target, profile,
+//!   `CARGO_CFG_*` values, `infr-llama`'s own `CARGO_FEATURE_*` flags and compiler flags, names the
+//!   generation directory; its marker holds the fingerprint whole and an open with any other is
+//!   refused. Within it, each entry's key is stored verbatim and compared on read
 //!   ([`infr_core::kernel_cache::unseal`]): a content hash of every model shard's bytes; the
 //!   prompt's length and a SHA-256 of its ids, the step count, the prefill head, how each next
 //!   token is picked (the forced tokens as a length and digest too) and a digest of any forced

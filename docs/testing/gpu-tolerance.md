@@ -2421,25 +2421,45 @@ digest of any forced routing; every path of the engine configuration as text;
 the architecture and OS; and for an emulated reference (plan 23 S3d) a digest of
 its table and its graph shape, in place of the plain reference's backend line.
 `infr-vulkan` and `infr-metal` are not hashed, so a shader edit keeps the cache
-warm; an edit to any hashed crate starts a new generation cold. The reference
-takes no decision from the GPU backends: the dtype tables it reads
-(`NATIVE_DENSE_DTYPES` and `EMBED_GATHER_DTYPES`, which pick the on-device
-embedding gather or the host embed) are in `infr-core`, which is hashed, and the
-`embed_gather_host_parity` test of `infr-cpu` holds the gather and the host
-embed bit-identical for every dtype in the second. The reads of `infr-vulkan`
-that remain are in the backlog. A build with no fingerprint (no sibling sources)
-refuses to open the cache. The reference case is the model file loaded again
-under the shipped defaults (`forced::reference_case`), as `infr tune check`
-loads its own, so the key does not split by device or mode. The one setting that
-reaches it is the rope: a run with `INFR_ROPE_SCALING`, `INFR_ROPE_SCALE` and
-`INFR_ROPE_YARN_ORIG_CTX` loads the model under test and the reference with the
-same `rope.*` settings (it is model math, not GPU configuration;
-`forced::env_rope`), so a run-time YaRN (`docs/config.md`, `[rope]`) is scored
-against a reference with the same YaRN. The `rope.*` paths are among the engine
-configuration paths of the key, so a scaled reference is never served to an
-unscaled run, nor the reverse; with the variables unset the load is the shipped
-defaults, as before (the key's text now names the `rope.*` paths at their
-defaults, so the entries stored before this change miss once).
+warm; an edit to any hashed crate starts a new generation cold. The fingerprint
+covers what computes the reference, so the sources that only judge a finished
+run are out of the hash: `EXCLUDED` in
+`crates/infr-llama/src/tolerance/oracle/fingerprint.rs` lists them, each with
+its reason (today `tolerance/known_defects/` and `tolerance/order_floor.rs`),
+and editing one keeps the generation warm. Every other file under `src/` of
+those crates is hashed, a new one included, and a source in doubt stays in.
+Three tests hold the list. Each entry must exist under
+`infr-llama/src/tolerance/` and be a `.rs` file or a directory. Every `impl` in
+an excluded file must be for a type the excluded files declare. And the guard
+reads every non-excluded `.rs` file under `crates/infr-llama/src` (no other
+crate) and fails when a line outside line comments and in-file test modules
+holds an excluded module's name as a whole identifier, in a path, a grouped or
+multi-line import, a field or a variable. Only a `#[cfg(test)]` module
+(`mod name { .. }` at column 0, or `mod name;`) is skipped; a `#[cfg(test)]` on
+one item, and code after a test module, is read. The three files that judge runs
+(`tolerance/mod.rs`, `gate.rs`, `shadow.rs`) pin each such line verbatim, as a
+multiset. The guard cannot tell a verdict use from a reference use of an item
+already imported, nor see a glob or `pub use` re-export, a name a macro builds
+by token pasting, or another crate's use; it does not recognise block comments,
+raw strings or strings spanning lines. The reference takes no decision from the
+GPU backends: the dtype tables it reads (`NATIVE_DENSE_DTYPES` and
+`EMBED_GATHER_DTYPES`, which pick the on-device embedding gather or the host
+embed) are in `infr-core`, which is hashed, and the `embed_gather_host_parity`
+test of `infr-cpu` holds the gather and the host embed bit-identical for every
+dtype in the second. The reads of `infr-vulkan` that remain are in the backlog.
+A build with no fingerprint (no sibling sources) refuses to open the cache. The
+reference case is the model file loaded again under the shipped defaults
+(`forced::reference_case`), as `infr tune check` loads its own, so the key does
+not split by device or mode. The one setting that reaches it is the rope: a run
+with `INFR_ROPE_SCALING`, `INFR_ROPE_SCALE` and `INFR_ROPE_YARN_ORIG_CTX` loads
+the model under test and the reference with the same `rope.*` settings (it is
+model math, not GPU configuration; `forced::env_rope`), so a run-time YaRN
+(`docs/config.md`, `[rope]`) is scored against a reference with the same YaRN.
+The `rope.*` paths are among the engine configuration paths of the key, so a
+scaled reference is never served to an unscaled run, nor the reverse; with the
+variables unset the load is the shipped defaults, as before (the key's text now
+names the `rope.*` paths at their defaults, so the entries stored before this
+change miss once).
 
 **When it cannot open.** A cache directory that is read-only or full, or a
 cleanup lock that cannot be made, does not fail the gate: one line,

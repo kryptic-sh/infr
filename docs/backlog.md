@@ -110,7 +110,7 @@ entry or doc it concerns and the line here is deleted.
   at compile for a schema that accepts nothing, `finish_reason: "length"` when
   the token budget runs out. Revisit: confirm (delete the line) or overrule.
 
-### B-REFCACHE-FINGERPRINT-CHURN — every edit to infr-llama cold-starts the tolerance gate's reference cache, and the S9 floor's working set overflows its cap (2026-12-13)
+### B-REFCACHE-FINGERPRINT-CHURN — the tolerance gate's reference cache is cold after a gate-table edit (partly fixed), and the S9 floor's working set overflows its cap (2026-12-13)
 
 On windows-9060xt-infr (RX 9060 XT, AMD Windows), the full `gpu_seam_tolerance`
 gate on `Vulkan0` with `INFR_TOL_REFCACHE=on` took `Summary [2171.521s]` on the
@@ -119,15 +119,25 @@ rebased onto it (`66199bc8`), 3.7× as long. The canary was bit-identical both
 times, so the cache worked as designed; it was cold, and the floor gives it far
 more to compute:
 
-- **The fingerprint churns.** `build.rs` hashes every source under `src/` of the
-  `REFERENCE_CRATES` (infr-core, infr-cpu, infr-gguf, infr-llama, infr-chat,
-  infr-plat, infr-prof, infr-prof-rt) into the generation name. So an edit that
-  cannot change a reference value — the `KNOWN_DEFECTS` table under
-  `tolerance/known_defects/`, the gate's bounds and verdict code — still opens a
-  new, empty generation. After one table edit a `gpu_seam_tolerance_gemma3`-only
-  rerun logged 36 `refcache hit` against 106 `refcache stored` and took
-  `Summary [1805.586s]`, against 1816.81 s for the same test inside the cold
-  full run.
+- **The fingerprint churned (shipped in part).** The generation name hashed
+  every source of the `REFERENCE_CRATES`, so an edit to the `KNOWN_DEFECTS`
+  table opened a new, empty generation: a `gpu_seam_tolerance_gemma3`-only rerun
+  after one table edit logged 36 `refcache hit` against 106 `refcache stored`
+  and took `Summary [1805.586s]`, against 1816.81 s inside the cold full run.
+  `fingerprint::EXCLUDED` now leaves `tolerance/known_defects/` and
+  `tolerance/order_floor.rs` out of the hash. Still in, under "when in doubt,
+  stay in": `table.rs`, `metrics.rs` and `shadow.rs`. In `table.rs`,
+  `FIRST_ROWS` splits scored rows into phases (the gate, `offsets.rs`) and
+  `MIN_TOP1_SCORED` is a verdict check; neither builds a query, but both are
+  imported by the files that do (`gate.rs`, `offsets.rs`), and the bound rows
+  share the file. `shadow.rs` picks which summation orders the gate computes
+  (`ShadowClass::report_takes_order_floor`); that cannot make an entry stale,
+  because each order is keyed through `Emulation::fingerprint`'s `sum_order`
+  line, so it is a candidate to leave once someone has read it end to end.
+  Editing a bound in `TABLE` or `DEEP_TABLE` therefore still opens a cold
+  generation; splitting the two constants out of the rows would let the rows
+  leave. Not measured: a rerun after a `known_defects` edit on a device, to see
+  the generation reused.
 - **The floor multiplies the stores.** The pre-floor `Vulkan0` run stored 89
   emulated references (`refcache stored … (emulated, …)`); the post-floor run
   stored 504, plus 36 with forced routing. `Vulkan1` (Ryzen 5 7600 iGPU)
@@ -138,15 +148,10 @@ more to compute:
   the full gate on both devices would likely miss on what was evicted. Not
   measured: a warm full rerun.
 
-**Direction (agreed with the orchestrator):** the rule is "the fingerprint
-covers what computes the reference". Sources that cannot change a reference
-value (`tolerance/known_defects/`, the gate's bounds and verdict code) leave the
-hash; the emulation, the CPU backend, the graph builder and its offsets stay in.
-A test must go red when a reference-computing source is left out (for example,
-edit an emulation constant and expect a new generation). Second part: size
-`size_cap` to the floor's working set across the devices a machine gates on, and
-measure a warm rerun's hit rate and time. Owner: windows-9060xt-infr, after the
-infr-hub flake fix.
+**Direction (agreed with the orchestrator):** the first part is done above.
+Second part: size `size_cap` to the floor's working set across the devices a
+machine gates on, and measure a warm rerun's hit rate and time. Owner:
+windows-9060xt-infr, after the infr-hub flake fix.
 
 ### B-STALE-CONFIG-CODE-COMMENTS — code comments that contradict the config docs (2026-12-13)
 

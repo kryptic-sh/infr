@@ -101,8 +101,9 @@ the ratios agree; the cause is not found.
 Two tuning decisions on this iGPU (Vulkan1 on the RX 9060 XT box), both from one
 script run on 2026-12-07 (`~/infr-logs/remeasure/step2.sh`, the `ncfa` and
 `minrows` parts, between 11:24 and 14:41 +08:00). Decisions: the row
-`radv-igpu-flash-min-rows` (`attn_flash.min_rows` = 24 on every RADV iGPU) is
-deleted, so the default 8-row floor applies; `attn_nc_fa.gqa_heads` gets no row.
+`radv-igpu-flash-min-rows` (`attn_flash.min_rows` = 24 on every RADV iGPU) was
+deleted (`d09859d6`), so the default 8-row floor applies; `attn_nc_fa.gqa_heads`
+gets no row.
 
 Setup: release build of `main` at `7fca4085`, `--dev Vulkan1` (the Ryzen 5 7600
 iGPU, Mesa RADV 26.3.1, kernel 7.3.7-arch1-1), under `agent-lock perf`,

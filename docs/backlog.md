@@ -77,11 +77,7 @@ measurements are in that entry). AMD Windows is not yet measured.
   (`radv-rdna4-coopmat-fresh-acc`) landed, with the update to
   `B-LFM3-F16-COOPMAT-PREFILL-FIRST`; it fixed the Qwen3-1.7B gpu-float prompt 2
   first `kl_mean` miss and the three `lfm3-q4` first `kl_mean` known defects.
-  Next, in order: the Raphael device-page fix
-  (`docs/perf/devices/raphael-radv-ddr5-5600-32gb.md` still names the deleted
-  row `radv-igpu-flash-min-rows`, deleted in `d09859d6`; plan 37 S2's
-  device-page bullet, `docs/plan/37-docs-reorganization.md`), then the small-m
-  `kq_fma` slice.
+  Next: the small-m `kq_fma` slice.
 - windows-9060xt: the S8 port landed (`066da464`). Next: the infr-hub Windows
   flake (`pull::tests::files_starting_together_share_the_spare_connections`,
   failing on the windows-2025 runner), then the reference-cache churn that made

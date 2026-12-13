@@ -136,9 +136,8 @@ machines.
   become `ref/` checkouts or "the author's fork at `<commit>`".
 - Device pages still name rows that no longer exist, a few in present tense in
   dated entries. Each machine edits its own page:
-  - `radv-igpu-flash-min-rows`: `raphael-radv-ddr5-5600-32gb.md`
-    (`linux-9060xt-infr`) and `raphael-radv-ddr5-6000-64gb.md` (the 9950X3D PC,
-    Linux).
+  - `radv-igpu-flash-min-rows`: `raphael-radv-ddr5-6000-64gb.md` (the 9950X3D
+    PC, Linux).
   - `intel-xe-lp-anv-integrated-mrow-wide-out-f`: `xe1-anv.md` (`office-infr`).
   - `amd-proprietary-rdna2-integrated-q4k-packed-meta`:
     `raphael-amdwin-ddr5-5600-32gb.md` (`windows-9060xt-infr`). Grep the pages

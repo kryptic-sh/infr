@@ -59,6 +59,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   emulated runs and cache entries on a cold cache
   (`docs/testing/gpu-tolerance.md`).
 
+### Fixed
+
+- **`attn_nc_fa` returned NaN on NVIDIA for rows whose blocks held a non-finite
+  V at a masked key.** The shader summed P·V as `p · V` and re-summed with the
+  masked keys' V replaced by 0 only if the sum came out non-finite; that check
+  never fired on the NVIDIA GeForce MX550 (driver 620.85.02), so the NaN from
+  `0 · V` stayed. A block that holds a key masked for some row of the tile (the
+  causal diagonal, a window edge, the `kv_len` tail) now drops that key's V by a
+  select, so it contributes nothing whatever the driver does with a NaN or an
+  inf; blocks fully live for every row of the tile keep the plain sum. A rewound
+  cache's stale rows or a planted `inf` leave the row finite as on the other
+  devices. Both sums accumulate with an explicit `fma`. The output for finite V
+  is unchanged bit for bit on the Xe1 (Mesa ANV 26.3.1) and the MX550, whose
+  drivers fused the old multiply and add; on a driver that did not, each term's
+  rounding may now differ by an ulp, expected within the tolerance rows.
+  Measured at parity with the previous kernel on the Xe1 and the MX550, shallow
+  and at depth.
+
 ## [0.8.0] - 2026-12-14
 
 ### Breaking

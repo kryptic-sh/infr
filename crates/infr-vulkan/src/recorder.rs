@@ -20322,47 +20322,59 @@ mod tests {
     }
 
     /// The two P·V loop shapes of `attn_nc_fa` sum the same products in the same order, so on one
-    /// device and one input they agree bit for bit, over every shape in [`NC_FA_SHAPES`]: one
-    /// dispatch per build, no host reference (`attention_prefill_nc_fa_matches_cpu` holds both
-    /// builds to it). The unrolled-by-8 side is a backend at its defaults, so this also shows the
-    /// default selects the unrolled-by-8 builds and `attn_nc_fa.pv_unroll8 = false` their
-    /// `_pvfull` twins.
+    /// device and one input they agree bit for bit, over every shape in [`NC_FA_SHAPES`] and at
+    /// every `attn_nc_fa.gqa_heads`: one dispatch per build, no host reference
+    /// (`attention_prefill_nc_fa_matches_cpu` holds both builds to it). Both sides pin
+    /// `attn_nc_fa.gqa_heads` and `attn_nc_fa.pv_unroll8`, so a change of either default leaves
+    /// the comparison as it is; it also asserts the tuning default is `pv_unroll8 = true`.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_nc_fa_pv_unroll_is_bit_identical() {
-        let unroll8 = VulkanBackend::new().unwrap();
         assert!(
-            unroll8.tuning().attn_nc_fa_pv_unroll8,
+            VulkanBackend::new().unwrap().tuning().attn_nc_fa_pv_unroll8,
             "attn_nc_fa.pv_unroll8 is off by default here; unset INFR_TUNE"
         );
-        let full = nc_fa_backend(false, 1);
-        for &shape in NC_FA_SHAPES {
-            let (q, k, v) = nc_fa_inputs(shape);
-            let want = nc_fa_dispatch(&unroll8, shape, &q, &k, &v, 1).remove(0);
-            let got = nc_fa_dispatch(&full, shape, &q, &k, &v, 1).remove(0);
-            let mismatch = got
-                .iter()
-                .zip(&want)
-                .position(|(a, b)| a.to_bits() != b.to_bits());
-            assert_eq!(
-                mismatch, None,
-                "attn_nc_fa {shape:?}: the PV_FULL_UNROLL build differs at element {mismatch:?}"
-            );
+        for gqa_heads in [1, 2, 4] {
+            let unroll8 = nc_fa_backend(true, gqa_heads);
+            let full = nc_fa_backend(false, gqa_heads);
+            for &shape in NC_FA_SHAPES {
+                let (q, k, v) = nc_fa_inputs(shape);
+                let want = nc_fa_dispatch(&unroll8, shape, &q, &k, &v, 1).remove(0);
+                let got = nc_fa_dispatch(&full, shape, &q, &k, &v, 1).remove(0);
+                let mismatch = got
+                    .iter()
+                    .zip(&want)
+                    .position(|(a, b)| a.to_bits() != b.to_bits());
+                assert_eq!(
+                    mismatch, None,
+                    "attn_nc_fa gqa_heads={gqa_heads} {shape:?}: the PV_FULL_UNROLL build \
+                     differs at element {mismatch:?}"
+                );
+            }
+            // Which builds each backend created: every head-dim ceiling ran at this GQA width,
+            // each in its own loop shape and in no other.
+            let g = if gqa_heads > 1 {
+                format!("_g{gqa_heads}")
+            } else {
+                String::new()
+            };
+            for (be, pv) in [(&unroll8, ""), (&full, "_pvfull")] {
+                let built = nc_fa_built(be);
+                for ceil in [128, 256, 512] {
+                    let name = format!("attn_nc_fa_hd{ceil}{pv}{g}");
+                    assert!(
+                        built.contains(&name.as_str()),
+                        "gqa_heads={gqa_heads}: {name} never ran: {built:?}"
+                    );
+                }
+                assert!(
+                    built
+                        .iter()
+                        .all(|n| n.contains("_pvfull") == !pv.is_empty()),
+                    "gqa_heads={gqa_heads}: a build of the other loop shape ran: {built:?}"
+                );
+            }
         }
-        // Which builds each backend created: every head-dim ceiling ran, in its own loop shape.
-        let built = nc_fa_built;
-        assert_eq!(
-            built(&unroll8),
-            ["attn_nc_fa_hd128", "attn_nc_fa_hd256", "attn_nc_fa_hd512"]
-        );
-        assert_eq!(
-            built(&full),
-            [
-                "attn_nc_fa_hd128_pvfull",
-                "attn_nc_fa_hd256_pvfull",
-                "attn_nc_fa_hd512_pvfull"
-            ]
-        );
     }
 
     /// Sets every element of cache position `p` (all kv heads, all dims; `rw` = nkv·hd) to `x`.
@@ -20414,8 +20426,9 @@ mod tests {
     /// host reference (which never reads it). Planted: `+inf` and NaN rows of V inside `kv_len`
     /// past some rows' causal end, NaN below a windowed row's base, and non-finite K and V rows
     /// past `kv_len` (what a rewind leaves). Every row whose reference is finite must match it.
-    /// Runs every head-dim build in both P·V loop shapes and at every `attn_nc_fa.gqa_heads`,
-    /// and checks those builds ran.
+    /// Runs every head-dim build in both P·V loop shapes, at every `attn_nc_fa.gqa_heads` and at
+    /// both `attn_nc_fa.rows` where a 64-row build exists, and checks those builds ran. The
+    /// one-head cases come last, so the others report first.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_nc_fa_masked_nonfinite_v() {
@@ -20427,9 +20440,13 @@ mod tests {
             (37, 211, 4, 1, 512, 48, 1.0, None),
             (100, 260, 8, 2, 128, 64, 0.0, Some(192)),
         ];
+        let rows64 = nc_fa_rows64_fits(&VulkanBackend::new().unwrap());
         for pv_unroll8 in [true, false] {
-            for gqa_heads in [1, 2, 4] {
-                let be = nc_fa_backend(pv_unroll8, gqa_heads);
+            for (gqa_heads, rows) in [(2, 32), (2, 64), (4, 32), (4, 64), (1, 32)] {
+                if rows == 64 && !rows64 {
+                    continue;
+                }
+                let be = nc_fa_backend_rows(pv_unroll8, gqa_heads, rows);
                 for &shape in SHAPES {
                     let (q_len, kv_len, nh, nkv, hd, window, scale, ring_rows) = shape;
                     let pos = kv_len - q_len;
@@ -20480,7 +20497,7 @@ mod tests {
                         let got =
                             nc_fa_dispatch_cache(&be, shape, &q, &kr, &vr, rcap * rw, 1).remove(0);
                         let label = format!(
-                            "attn_nc_fa pv_unroll8={pv_unroll8} gqa_heads={gqa_heads} \
+                            "attn_nc_fa pv_unroll8={pv_unroll8} gqa_heads={gqa_heads} rows={rows} \
                              {shape:?} windowed={windowed} stale={stale}"
                         );
                         let (compared, poisoned) =
@@ -20497,10 +20514,30 @@ mod tests {
                     String::new()
                 };
                 for ceil in [128, 256, 512] {
-                    let name = format!("attn_nc_fa_hd{ceil}{pv}{g}");
+                    let r64 = if rows == 64 && ceil <= 256 {
+                        "_r64"
+                    } else {
+                        ""
+                    };
+                    let name = format!("attn_nc_fa_hd{ceil}{pv}{g}{r64}");
                     assert!(
                         built.contains(&name.as_str()),
                         "{name} never ran: {built:?}"
+                    );
+                }
+                if rows == 64 {
+                    // Every GQA build up to hd 256 is a 64-row one, whatever width the layer
+                    // narrowed to.
+                    let narrow: Vec<_> = built
+                        .iter()
+                        .filter(|n| {
+                            (n.starts_with("attn_nc_fa_hd128") || n.starts_with("attn_nc_fa_hd256"))
+                                && !n.ends_with("_r64")
+                        })
+                        .collect();
+                    assert!(
+                        narrow.is_empty(),
+                        "32-row builds ran at rows=64: {narrow:?} of {built:?}"
                     );
                 }
             }

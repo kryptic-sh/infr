@@ -1,7 +1,7 @@
 # 36 — heapr, a GPU memory allocator crate
 
 **Status:** Approved by the owner 2026-12-13, on condition that it was reviewed
-first; reviewed; no code yet.
+first; reviewed. S1 in progress in kryptic-sh/heapr.
 
 Source: a read-only research report on `main`, code reads with no runs. Where
 the report marks a claim as an inference, this plan says so. Nothing below was
@@ -16,9 +16,12 @@ the resolved gpu-allocator 0.28.0 source.
 ## Why
 
 **The decision (owner, 2026-12-08):** build a GPU memory allocator crate named
-`heapr`. It starts as `crates/heapr` inside the infr workspace, for early
-development. Once it is mature it moves to its own kryptic-sh repository under
-the same name. It serves infr first and crcbl (the kryptic-sh GPU engine) later.
+`heapr`. **Revised by the owner, 2026-12-13:** it is its own repository from the
+start, kryptic-sh/heapr (public, MIT, the org's standard scaffolding), published
+to crates.io. infr depends on the crates.io release, not on a workspace member.
+Releases go through the org's shared actions in kryptic-sh/actions
+(`crates-publish`, `github-release`). It serves infr first and crcbl (the
+kryptic-sh GPU engine) later.
 
 The owner has made the call to replace the allocator, which settles the question
 `docs/backlog.md` B-POOL-GROWING-BLOCKS raised (own pooling of small buffers or
@@ -166,11 +169,11 @@ block gpu-allocator opens carries `DEVICE_ADDRESS` today
 **Allocations that bypass gpu-allocator**, which a swap covers or deliberately
 leaves:
 
-- **UMA spill and KV host overflow:** `alloc_vram_mapped` calls raw
-  `allocate_memory`, `map_memory` and `bind_buffer_memory` on a dedicated block
-  of a chosen memory type, chaining the `DEVICE_ADDRESS` flag by hand. It is
-  tracked through `pool.raw_allocated` and `raw_memory_allocations`. S5 covers
-  it.
+- **UMA spill, KV host overflow and the system-placed staging ring
+  (`alloc_host_mapped`):** `alloc_vram_mapped` calls raw `allocate_memory`,
+  `map_memory` and `bind_buffer_memory` on a dedicated block of a chosen memory
+  type, chaining the `DEVICE_ADDRESS` flag by hand. It is tracked through
+  `pool.raw_allocated` and `raw_memory_allocations`. S5 covers them.
 - **P2P export and import** (`p2p.rs`): external-memory dedicated allocations.
   Left raw.
 - **Probes:** the host-pointer import in `uma_probe.rs`, the `kq_fma`
@@ -180,19 +183,19 @@ leaves:
 
 **Features built around the allocator**, and where each lands:
 
-| Feature                                                                                                                                           | What it needs from an allocator                                                         | Moves to heapr, or stays in infr                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| VRAM budget guard (`check_vram_commit`, `pool::admits` and `Commit`)                                                                              | The commitment of a request before it is made: `Own(size)`, `InOpenBlock` or `NewBlock` | The `Commit` prediction moves, because heapr owns the blocks. The ledger mirror, `PoolLedger::lose` and the `MIRRORED_GPU_ALLOCATOR` version test disappear. heapr exposes `plan`, and `alloc` takes a per-call `admit` closure that runs under its lock. The numbers (used, budget, headroom, error text) stay in infr.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Budget source (`VK_EXT_memory_budget`, `memory_reading`, `budget_snapshot`, `budget_ceiling`)                                                     | Driver reading and per-heap ceilings                                                    | `BudgetSource` stays in infr until a second user exists; the ceilings reach heapr only through the caller's `admit` closure, not a trait of its own. The ANV budget-ceiling probe and the WDDM clamp stay in infr.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| WDDM cap `memory.wddm_budget_pct`                                                                                                                 | Per-heap ceilings                                                                       | A decorator over `BudgetSource`. The pct config stays in infr.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| calloc contract and poison (`alloc`, `alloc_uninit`, `fill_buf`, `alloc_zeroed_batch`)                                                            | Nothing: the fill is on the `VkBuffer` after allocation                                 | Stays in infr. heapr never promises zeroed memory. A recycled buffer must still be filled like a new one (pinned by `a_recycled_buffer_is_filled_like_a_new_one`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| KV overflow to host (`make_alloc`, `kv_stays_in_vram`, `alloc_kv_host`)                                                                           | A VRAM-first decision from the budget, then a host-visible non-device-local type, BDA   | Policy stays in infr. heapr gains an explicit-type, dedicated, mapped, BDA request (the same primitive as `alloc_vram_mapped`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| UMA handling (`uma_overflow_type`, `device_local_room`, `uma_probe.rs`)                                                                           | An explicit memory-type override per request, and room per heap                         | Policy and probes stay in infr. heapr offers `MemoryTypeSel::{Location(loc), Explicit(ty)}`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Weight pager and eviction (`pager.rs`, `GpuPager`, `FillReader`)                                                                                  | One huge dedicated BDA buffer                                                           | Stays in infr. It is a slot free-list with LRU eviction inside one buffer, not an allocator eviction. Nothing evicts allocator memory today, and heapr has no eviction hook (see the design notes below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Transient pool (`recycle.rs`, `Recycler<T>`)                                                                                                      | Keep empty blocks, and an explicit trim                                                 | The strongest case for moving: block retention and `trim()` move into heapr (S4). The exact-size buffer cache above could shrink or go away after measurement. `act_held`, `device_local_room` and `vram` report held bytes, which no plan may count as room (`VramInfo::alloc_room` leaves them out), so heapr must report reclaimable bytes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Staging ring (`make_staging_ring`, `upload_staged_ring`)                                                                                          | Persistently mapped host-visible slots; fences are infr's                               | Stays in infr: the ring needs a fence per slot, and heapr builds no ring primitive. Its sizing and type choice (`staging_vram_cap_from`, `staging_ring_vram_bytes_from`, `staging_heap_budget_below_size_from`, `staging_ring_charge_from`, `pager_ring_vram_over`) are the second gpu-allocator mirror: S2 replaces them with heapr's own `CpuToGpu` rule or keeps them in step with it. The in-flight `memory.staging_ring` (`auto`, `bar`, `system`; `auto` picks system RAM where the driver doubles the BAR charge) and the per-device preload-allowance tuning value (all of these details unverified until that slice lands: they come from the orchestrator, not the tree) change the ring's type choice and these same functions; S2 starts after that slice lands, and this row is updated to match it. |
-| Allocation count (`admit_memory_allocation`, `memory_allocations_bound`, `dedicated_allocations`, `pooled_allocations`, `raw_memory_allocations`) | The exact count of live `VkDeviceMemory`                                                | Moves to heapr (S3). It owns the blocks, so the count is exact, and the fallback that walks gpu-allocator's report goes away.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `device_used` tally                                                                                                                               | Per-location committed bytes                                                            | Stays in infr: charged in `make_buf_ex` and credited in `free_pooled` (device-local only), as the guard's fallback tally, through S2 to S4. heapr's per-location stats are exposed beside it; the tally moves only in a later slice that shows the two equal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Feature                                                                                                                                           | What it needs from an allocator                                                         | Moves to heapr, or stays in infr                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| VRAM budget guard (`check_vram_commit`, `pool::admits` and `Commit`)                                                                              | The commitment of a request before it is made: `Own(size)`, `InOpenBlock` or `NewBlock` | The `Commit` prediction moves, because heapr owns the blocks. The ledger mirror, `PoolLedger::lose` and the `MIRRORED_GPU_ALLOCATOR` version test disappear. heapr exposes `plan`, and `alloc` takes a per-call `admit` closure that runs under its lock. The numbers (used, budget, headroom, error text) stay in infr.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Budget source (`VK_EXT_memory_budget`, `memory_reading`, `budget_snapshot`, `budget_ceiling`)                                                     | Driver reading and per-heap ceilings                                                    | `BudgetSource` stays in infr until a second user exists; the ceilings reach heapr only through the caller's `admit` closure, not a trait of its own. The ANV budget-ceiling probe and the WDDM clamp stay in infr.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| WDDM cap `memory.wddm_budget_pct`                                                                                                                 | Per-heap ceilings                                                                       | A decorator over `BudgetSource`. The pct config stays in infr.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| calloc contract and poison (`alloc`, `alloc_uninit`, `fill_buf`, `alloc_zeroed_batch`)                                                            | Nothing: the fill is on the `VkBuffer` after allocation                                 | Stays in infr. heapr never promises zeroed memory. A recycled buffer must still be filled like a new one (pinned by `a_recycled_buffer_is_filled_like_a_new_one`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| KV overflow to host (`make_alloc`, `kv_stays_in_vram`, `alloc_kv_host`)                                                                           | A VRAM-first decision from the budget, then a host-visible non-device-local type, BDA   | Policy stays in infr. heapr gains an explicit-type, dedicated, mapped, BDA request (the same primitive as `alloc_vram_mapped`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| UMA handling (`uma_overflow_type`, `device_local_room`, `uma_probe.rs`)                                                                           | An explicit memory-type override per request, and room per heap                         | Policy and probes stay in infr. heapr offers `MemoryTypeSel::{Location(loc), Explicit(ty)}`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Weight pager and eviction (`pager.rs`, `GpuPager`, `FillReader`)                                                                                  | One huge dedicated BDA buffer                                                           | Stays in infr. It is a slot free-list with LRU eviction inside one buffer, not an allocator eviction. Nothing evicts allocator memory today, and heapr has no eviction hook (see the design notes below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Transient pool (`recycle.rs`, `Recycler<T>`)                                                                                                      | Keep empty blocks, and an explicit trim                                                 | The strongest case for moving: block retention and `trim()` move into heapr (S4). The exact-size buffer cache above could shrink or go away after measurement. `act_held`, `device_local_room` and `vram` report held bytes, which no plan may count as room (`VramInfo::alloc_room` leaves them out), so heapr must report reclaimable bytes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Staging ring (`make_staging_ring`, `upload_staged_ring`)                                                                                          | Persistently mapped host-visible slots; fences are infr's                               | Stays in infr: the ring needs a fence per slot, and heapr builds no ring primitive. Its sizing and type choice (`staging_vram_cap_from`, `staging_ring_vram_bytes_from`, `staging_heap_budget_below_size_from`, `staging_ring_charge_from`, `pager_ring_vram_over`) are the second gpu-allocator mirror: S2 replaces them with heapr's own `CpuToGpu` rule or keeps them in step with it. `memory.staging_ring` has landed (7ec7fa86): `resolve_ring_placement` picks `RingPlacement::Bar` or `RingPlacement::System` once per device (`weight_ring_placement`), and `auto` takes system memory only where `staging_heap_lowers_budget_from` holds on the live reading, `staging_ring_doubled` is true and `system_ring_type` finds a type. `make_staging_ring` then allocates a `Bar` ring through `make_buf` at `CpuToGpu` (gpu-allocator's `CpuToGpu` rule today, heapr's after S2), and a `System` ring through `alloc_host_mapped`, which goes through `alloc_vram_mapped`: raw today, so S5 moves it onto an explicit-type heapr request. The guard prices the ring with `staging_ring_price_from` and `weight_ring_counted_bytes`, 0 for a `System` ring on a discrete device. `memory.weight_overhead_bp` (the fit's allowance over the weight floor) does not touch the ring. |
+| Allocation count (`admit_memory_allocation`, `memory_allocations_bound`, `dedicated_allocations`, `pooled_allocations`, `raw_memory_allocations`) | The exact count of live `VkDeviceMemory`                                                | Moves to heapr (S3). It owns the blocks, so the count is exact, and the fallback that walks gpu-allocator's report goes away.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `device_used` tally                                                                                                                               | Per-location committed bytes                                                            | Stays in infr: charged in `make_buf_ex` and credited in `free_pooled` (device-local only), as the guard's fallback tally, through S2 to S4. heapr's per-location stats are exposed beside it; the tally moves only in a later slice that shows the two equal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 **Perf-check caveat (inferred from B202).** Allocator state moves addresses and
 alignment, and decode A/B shows a ±5% swing from those effects. A swap changes
@@ -228,10 +231,10 @@ source says sub-allocating from an `MTLHeap` makes resources untracked, so
 therefore not a drop-in for crcbl-mtl. It needs `hazardTrackingMode` handling
 and fences, a separate design item for that later slice.
 
-**crcbl's recorded decision is reopened only at extraction.** crcbl's entry to
-adopt gpu-allocator stands until heapr is extracted to its own repository. The
-report found no record that the owner has closed it; that is one of the
-decisions below.
+**crcbl's recorded decision.** crcbl's entry to adopt gpu-allocator is still
+open: whether it closes now or once heapr 0.1.0 is published is part of
+decision 4. The owner decided on 2026-12-13 that crcbl migrates after heapr is
+done and infr is migrated to it.
 
 Descriptor heaps (DX12) are a different problem (descriptor allocation) and out
 of scope unless the owner says otherwise. The "page allocator" row (d) in
@@ -242,8 +245,8 @@ memory-level aliasing would be new).
 
 ## Design
 
-All of this is a proposal; nothing is built. S1 builds only what a slice after
-it uses.
+All of this is a proposal; only S1 has started, in kryptic-sh/heapr. S1 builds
+only what a slice after it uses.
 
 ### Core
 
@@ -413,23 +416,33 @@ Check it before citing it as the reason.
 
 In build order. Every test below is **proposed, not written**.
 
-- **S1: the core and its property tests, no GPU.** Delivers `crates/heapr` with
-  the TLSF range allocator, `Commit` and `plan`, the per-call `admit` closure of
-  `alloc` (a refusal leaves no block made: tested on the mock), and `trim` over
-  a mock backend. Tests: random alloc and free sequences against a model, with
-  these properties: no two live regions overlap; every region lies inside its
-  block and meets its alignment; freeing everything leaves one maximal free
-  range; `stats` equals the sum of live regions; `plan` equals what the next
-  `alloc` commits; allocation fails only when no free range of at least the
+- **S1: the core and its property tests, no GPU.** Built in the kryptic-sh/heapr
+  repository, not in infr's workspace. Delivers the heapr crate with the TLSF
+  range allocator, `Commit` and `plan`, the per-call `admit` closure of `alloc`
+  (a refusal leaves no block made: tested on the mock), and `trim` over a mock
+  backend. Tests: random alloc and free sequences against a model, with these
+  properties: no two live regions overlap; every region lies inside its block
+  and meets its alignment; freeing everything leaves one maximal free range;
+  `stats` equals the sum of live regions; `plan` equals what the next `alloc`
+  commits; allocation fails only when no free range of at least the
   class-rounded, alignment-padded size exists (O(1) TLSF rounds a request up to
   its size class, so it can fail while an exactly fitting range exists; whether
   to accept that or add a good-fit search is settled in S1, with the cost
   measured, and the property is restated to match). Each is shown to go red by
-  breaking coalescing, the alignment split and `plan` in turn. Needs decision 1.
-- **S2: the Vulkan adapter, swapped in behind `pool::Pool`.** Starts after the
-  `memory.staging_ring` slice lands (it changes the ring's type choice and the
-  pricing functions above). Only placement inside a block changes in S2; the
-  block policy does not (block-policy changes wait for S4).
+  breaking coalescing, the alignment split and `plan` in turn. The properties
+  run on the hand-rolled seeded PRNG of `rngr` (decision 1).
+- **S2: the Vulkan adapter, swapped in behind `pool::Pool`.** Starts after heapr
+  0.1.0 is published: S2 adds heapr as a crates.io dependency of `infr-vulkan`.
+  Only placement inside a block changes in S2; the block policy does not
+  (block-policy changes wait for S4). S2 stays a faithful copy of
+  gpu-allocator's policy; the near-budget requirement below lands in S4, not
+  here. The deep-fill test
+  `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` (commit 111f53fc,
+  `crates/infr-llama/src/seam/model/vram_fill_tests.rs`) is S2's acceptance
+  check: it must pass unchanged on the MX550 (`Vulkan1`) at the default
+  `memory.post_kv_reserve_mib` against the swapped allocator. It is
+  `#[ignore]`d, needs the GPU, and skips on unified memory. It is S4's check too
+  (below).
 
   _Copied exactly from gpu-allocator 0.28.0:_
   - the block schedule: `memblock_size` is `(min << open.min(7)).min(max)` with
@@ -485,14 +498,14 @@ In build order. Every test below is **proposed, not written**.
 
   _Pinned:_ a test pins the memory-type choice per location (`GpuOnly`,
   `CpuToGpu`, `GpuToCpu`), per `memory_type_bits` mask, and for each value of
-  the new `memory.staging_ring` parameter, against a table of today's choices on
-  the same device. The expected types for the non-default `memory.staging_ring`
+  the `memory.staging_ring` parameter, against a table of today's choices on the
+  same device. The expected types for the non-default `memory.staging_ring`
   values come from rules, not a table of today: `bar` is gpu-allocator's
   `CpuToGpu` choice, and `system` is the first host-visible, host-coherent,
-  non-device-local type, unless the slice that lands says otherwise; token
-  identity would not catch a changed type. Also pinned: `DEVICE_ADDRESS` on
-  every block; the shared-block cap at `maxMemoryAllocationSize` and no cap on
-  dedicated requests; `free_pooled`'s dedicated-versus-pooled counter split; and
+  non-device-local type, as `system_ring_type` picks it; token identity would
+  not catch a changed type. Also pinned: `DEVICE_ADDRESS` on every block; the
+  shared-block cap at `maxMemoryAllocationSize` and no cap on dedicated
+  requests; `free_pooled`'s dedicated-versus-pooled counter split; and
   `memory_allocations_bound`, which adds `memory_type_count` for the one emptied
   block per type that the retained last block makes possible. S4 changes
   retention and then changes the bound deliberately, to heapr's exact count, and
@@ -565,6 +578,25 @@ In build order. Every test below is **proposed, not written**.
   `recycle.rs` for them. It does not claim to fix the MX550 churn alone, and
   states the trade-off it chose.
 
+  **Near the budget, a block is sized to the request (new requirement, owner,
+  2026-12-13, from office-infr's measurements on the MX550, driver 620.85.02).**
+  `B-MX550-VRAM-RESERVES` records the failure: a deep prefill is refused when a
+  24.0 MiB or 26.5 MiB buffer opens a new 128 MiB shared block with the driver
+  budget nearly used. office-infr's report (2026-12-13) adds that, near the
+  budget, the biggest waste is a small buffer (20 to 29 MiB) opening such a
+  block, and that the bisected smallest passing post-KV reserve on that card is
+  in (214, 228] MiB; the default stays 256. Neither the 20 to 29 MiB range nor
+  the (214, 228] MiB bound is in the backlog entry yet. heapr must let a policy
+  size a block to the request, or fall back to an allocation of its own, when
+  the budget is near. Then the reserve can drop to about the activation peak
+  plus drift, about 140 to 170 MiB on that card (also from office-infr's report
+  of 2026-12-13, not yet in the backlog). This is a block-policy change, so it
+  is S4's, after S2's faithful copy. Its check is
+  `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal`: it must pass at
+  the lower reserve, and the decision on the reserve value waits for that run.
+  The `Policy::block_size` hook already takes the request size; whether the
+  budget's nearness reaches it or the adapter decides is settled in S4.
+
   **Tunables (S4).** The block minimum and maximum, the retention budget and the
   replacement for `act_recycle_mb` become `memory.*` parameters in
   `crates/infr-vulkan/src/tuning/families.rs`, with the usual `docs/config.md`,
@@ -572,39 +604,49 @@ In build order. Every test below is **proposed, not written**.
   `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`) is a Breaking entry in
   `CHANGELOG.md`. heapr itself reads no environment variable or config.
 
-- **S5: explicit-type requests for the UMA spill and the KV host overflow.**
-  Delivers `MemoryTypeSel::Explicit`, and moves `alloc_vram_mapped` onto it. The
-  budget treatment is decided before the move, because today the KV host
-  overflow is `budget_check=false` and the UMA spill is not charged to
-  `device_used`: either those allocations are counted in heapr's block count
-  only, with the budget behaviour unchanged and tested unchanged, or they are
-  budgeted and the tests that pin today's behaviour are changed on purpose and
-  say so. Decided: counted, not budgeted. The existing UMA spill check stays in
-  infr (`make_buf_ex_once`'s `check_vram_commit` before `alloc_vram_mapped`), so
-  the spill is still guarded. This changes S3's sum: once the spill, the KV host
-  overflow and `uma_probe.rs`'s `mapped` helper (which calls
-  `alloc_vram_mapped`) go through heapr, `raw_memory_allocations` no longer
-  includes them, so they are not counted twice; only `uma_probe.rs`'s
-  host-pointer import stays raw. Tests: a unit test that an explicit type is
-  honoured even when a preferred type exists; the existing UMA and KV overflow
-  tests unchanged under the first option.
-- **Later, not scheduled:** crcbl adoption (decision 4); the D3D12 adapter
-  (`ID3D12Heap`, placed resources); the Metal adapter (`MTLHeap`, with the
-  hazard-tracking and fence design above); linear and ring pools, images with
-  the class tag and granularity, per-size slabs; memory-level aliasing for
-  crcbl's transient pool; a generic backend interface (opaque classes and flags)
-  once a second backend is real; moving `BudgetSource` into heapr once a second
-  user exists; extraction to its own repository. WebGPU is out of scope, and a
-  CPU backend is at most pinned host staging.
+- **S5: explicit-type requests for the UMA spill, the KV host overflow and the
+  system-placed staging ring.** Delivers `MemoryTypeSel::Explicit`, and moves
+  `alloc_vram_mapped` onto it. The budget treatment is decided before the move,
+  because today the KV host overflow is `budget_check=false` and the UMA spill
+  is not charged to `device_used`: either those allocations are counted in
+  heapr's block count only, with the budget behaviour unchanged and tested
+  unchanged, or they are budgeted and the tests that pin today's behaviour are
+  changed on purpose and say so. Decided: counted, not budgeted. The existing
+  UMA spill check stays in infr (`make_buf_ex_once`'s `check_vram_commit` before
+  `alloc_vram_mapped`), so the spill is still guarded. This changes S3's sum:
+  once the spill, the KV host overflow and `uma_probe.rs`'s `mapped` helper
+  (which calls `alloc_vram_mapped`) go through heapr, `raw_memory_allocations`
+  no longer includes them, so they are not counted twice; only `uma_probe.rs`'s
+  host-pointer import stays raw.
+
+  The system-placed ring (`make_staging_ring`'s `System` arm, through
+  `alloc_host_mapped` and `alloc_vram_mapped`) has its own budget treatment,
+  which S5 keeps as the code has it: on a discrete device it is an uncounted
+  `MappedUse::HostStaging` mapping (no `device_used` charge, no guard check); on
+  unified memory it is a counted `MappedUse::Device` one, charged to
+  `device_used` and admitted by the guard (`budget_check` is the `counted`
+  flag). So it is counted in heapr's block count in both cases, and the budget
+  behaviour is tested unchanged. Other tests: a unit test that an explicit type
+  is honoured even when a preferred type exists; the existing UMA and KV
+  overflow tests unchanged under the first option.
+
+- **Later, not scheduled:** crcbl adoption, after heapr is done and infr is
+  migrated to it (decision 4); the D3D12 adapter (`ID3D12Heap`, placed
+  resources); the Metal adapter (`MTLHeap`, with the hazard-tracking and fence
+  design above); linear and ring pools, images with the class tag and
+  granularity, per-size slabs; memory-level aliasing for crcbl's transient pool;
+  a generic backend interface (opaque classes and flags) once a second backend
+  is real; moving `BudgetSource` into heapr once a second user exists. WebGPU is
+  out of scope, and a CPU backend is at most pinned host staging.
 
 ## Decisions for the owner
 
-1. **proptest or a seeded PRNG.** proptest as a dev-dependency gives shrinking
-   for S1's property tests, but a new dependency is the owner's call. The
-   alternative is a small hand-rolled seeded PRNG loop with the seed printed on
-   failure. `infr-testkit` has `lcg_bytes` and `fastrand` is already a
-   transitive dependency, but an extractable crate must not depend on
-   `infr-testkit`, so the loop would carry its own generator.
+1. **proptest or a seeded PRNG (decided by the owner, 2026-12-13).** No
+   proptest. Property tests use a hand-rolled seeded PRNG, which now lives in
+   its own published crate, `rngr` (kryptic-sh/rngr, 0.1.0 on crates.io), with
+   the seed printed on failure. The generators hand-copied in about 50 infr
+   files move onto rngr later, in a separate migration (rngr's
+   `docs/backlog.md`, "Moving infr onto rngr").
 2. **gpu-allocator after S2 (decided by the orchestrator, 2026-12-13).** S2
    removes gpu-allocator from every infr crate's normal dependencies and
    replaces `gpu_allocator::MemoryLocation` with a heapr-owned `Location`
@@ -615,15 +657,19 @@ In build order. Every test below is **proposed, not written**.
 3. **`VkMemoryDedicatedRequirements`.** Deferred: querying it could change which
    allocations are dedicated, which would break the bit-identity and budget
    gates in S2. Decide whether to add it after S2 (crcbl needs it for images
-   that require dedicated memory).
-4. **crcbl adoption timing.** When crcbl adopts heapr, and whether the entry
-   recording the decision to take gpu-allocator is closed now or only at
-   extraction.
+   that require dedicated memory, which matters for decision 4).
+4. **crcbl adoption timing (decided by the owner, 2026-12-13).** crcbl migrates
+   to heapr after heapr is done and infr is migrated to it. crcbl may then need
+   the features deferred above: `Class` and `Granularity` for images (see
+   "Future work, not built" under Design) and `VkMemoryDedicatedRequirements`
+   (decision 3); see also "What crcbl needs". Whether the entry recording the
+   decision to take gpu-allocator is closed now or only once heapr 0.1.0 is
+   published is still open.
 
 5. **Open design points**, each to be settled before or in the slice that needs
-   it: whether `heapr-vulkan` is its own crate; how the `ash` version is pinned
-   (heapr's adapter against infr's); whether `-p heapr` joins the cross-target
-   clippy list in AGENTS.md; publish settings for the extracted crate; and
+   it: whether `heapr-vulkan` is its own crate (the extraction and publish
+   questions are answered: heapr is its own repository on crates.io from the
+   start); how the `ash` version is pinned (heapr's adapter against infr's); and
    whether a heapr error distinguishes a refusal from out-of-memory, which
    `make_buf_ex`'s retry needs.
 

@@ -152,6 +152,20 @@ and it is built.
   labels; `Pipelines::get` does not record, since it also serves lookups that
   never run. A route-assertion helper in the tests builds on it. Then rewrite
   `replay_gpu_decode_ops_observe_dynamic_inputs` (`exec.rs`).
+- **Built:** the second way. `Pipelines::get` returns a `Pso` (the pipeline and
+  its kernel name, dereferencing to the pipeline); the `dispatch` and `encode*`
+  helpers and `TapeEntry` take and hold a `Pso`, so a dispatch site cannot lack
+  the name, and the `advance_position_i32` site records its own. Only the
+  `set_compute_pipeline_state` sites record, each through `note_dispatch`
+  (`src/route.rs`); the log is off until `observe_dispatches(true)`, so decode
+  pays one relaxed load per dispatch. `replayed_kernel_names()` lists what
+  `encode_tape` re-encoded, so a test can tell a replay from a re-record. The
+  helper is `kernel_fits` (returns the reason as `Err` when the pipeline cap is
+  under the need; it prints nothing, since infr-metal is a library) and
+  `infr_testkit::not_exercised`, which the caller reports it through (the
+  `not exercised on this device` line), plus `assert_kernel_dispatched` /
+  `assert_kernel_replayed`. A test in `tests/device_facts.rs` counts the binding
+  sites and checks each is preceded by `note_dispatch`.
 - **Why:** the test builds `Op::Rope`, which `replay_shape` refuses (a plain
   `Rope` reads a fresh f32 positions copy, so a tape would freeze token 0's
   angle), and it has no `Op::QkNormRope`, so `replay_capable` is false on every

@@ -40,6 +40,7 @@ mod pcache;
 mod pcache_blob;
 mod policy;
 mod profile;
+mod route;
 mod shaders;
 
 use idcache::{BufId, IdCache};
@@ -49,7 +50,7 @@ pub use shaders::{msl_source, PipelineCacheStats};
 use infr_core::error::backend as be;
 
 /// A device buffer. On Apple Silicon `StorageModeShared` memory is CPU-visible, so `upload`/
-/// `download` are plain `memcpy`s against [`MtlBuffer::contents`].
+/// `download` are plain `memcpy`s against `MtlBuffer::contents`.
 pub struct MetalBuffer {
     raw: MtlBuffer,
     len: usize,
@@ -170,6 +171,9 @@ pub struct MetalBackend {
     /// single slot, same single-generation lifetime as the weight caches (one backend per
     /// generation, bindings stable across the decode loop).
     pub(crate) replay: std::sync::Mutex<Option<exec::Tape>>,
+    /// Which kernels were dispatched, for tests (see [`route`]); off, and one relaxed load per
+    /// dispatch, until a test turns it on.
+    pub(crate) dispatch_log: route::DispatchLog,
     /// Op-scratch buffers reused across ops/executes: one per tag (distinct tags for buffers alive
     /// at once in one op), with its capacity in f32s, grown per [`policy::scratch_capacity`] and
     /// never shrunk. Reuse across layers is safe: the batch's hazard tracking orders each layer's
@@ -276,6 +280,7 @@ impl MetalBackend {
             ts_base,
             prof: std::sync::Mutex::new(profile::Profile::default()),
             replay: std::sync::Mutex::new(None),
+            dispatch_log: route::DispatchLog::default(),
             scratch: std::sync::Mutex::new(std::collections::HashMap::new()),
             cfg,
         })

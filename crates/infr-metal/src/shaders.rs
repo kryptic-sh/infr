@@ -21,6 +21,32 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// A compiled compute pipeline together with the name of the kernel it was made from.
+///
+/// The dispatch sites take this, never a bare `ComputePipelineState`, so a kernel cannot be
+/// encoded without its name reaching [`MetalBackend::dispatched_kernel_names`]
+/// (`crate::MetalBackend`). Dereferences to the pipeline for the cap reads.
+#[derive(Clone)]
+pub struct Pso {
+    name: &'static str,
+    state: ComputePipelineState,
+}
+
+impl Pso {
+    /// The MSL function name this pipeline was created from.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+}
+
+impl std::ops::Deref for Pso {
+    type Target = ComputePipelineState;
+
+    fn deref(&self) -> &ComputePipelineState {
+        &self.state
+    }
+}
+
 pub struct Pipelines {
     device: Device,
     library: Library,
@@ -45,7 +71,7 @@ pub struct Pipelines {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PipelineCacheStats {
     /// `newLibraryWithSource:` — the MSL → AIR FRONT end, which is **not** cached and is paid on
-    /// every launch. See [`crate::pcache`] for why.
+    /// every launch. See the `pcache` module's doc for why.
     pub library: Duration,
     /// Wall time inside pipeline creation, summed over every kernel first used this run.
     pub pso: Duration,
@@ -194,9 +220,15 @@ impl Pipelines {
     /// a miss compiles as before and is added to the archive for next time. EVERY archive failure
     /// falls through to the original `newComputePipelineStateWithFunction:` call — the cache can
     /// cost a cold start, never a run.
-    pub fn get(&self, name: &'static str) -> Result<ComputePipelineState> {
-        if let Some(p) = self.cache.lock().unwrap().get(name) {
-            return Ok(p.clone());
+    ///
+    /// Looking a pipeline up is not dispatching it: this records nothing. The dispatch sites in
+    /// `exec.rs` record the name when they encode it.
+    pub fn get(&self, name: &'static str) -> Result<Pso> {
+        if let Some(state) = self.cache.lock().unwrap().get(name) {
+            return Ok(Pso {
+                name,
+                state: state.clone(),
+            });
         }
         let func = self
             .library
@@ -226,7 +258,7 @@ impl Pipelines {
             s.served.insert(name, hit);
         }
         self.cache.lock().unwrap().insert(name, pso.clone());
-        Ok(pso)
+        Ok(Pso { name, state: pso })
     }
 }
 

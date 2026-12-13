@@ -1,6 +1,8 @@
 //! Graph execution: host-side staging (identical to the CPU interpreter) with each op's arithmetic
 //! dispatched to a Metal compute kernel. See the crate docs for why this is host-orchestrated.
 
+use crate::route::DispatchVia;
+use crate::shaders::Pso;
 use crate::{metal_buf, new_shared_buffer, policy, MetalBackend};
 use infr_core::backend::{Bindings, Plan};
 use infr_core::config::MetalCfg;
@@ -12,9 +14,7 @@ use infr_core::tensor::{DType, TensorId};
 use infr_core::Result;
 use infr_gguf::dequant::dequant_block;
 use metal::foreign_types::ForeignType;
-use metal::{
-    Buffer as MtlBuffer, CommandBuffer, ComputeCommandEncoder, ComputePipelineState, MTLSize,
-};
+use metal::{Buffer as MtlBuffer, CommandBuffer, ComputeCommandEncoder, MTLSize};
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -676,29 +676,39 @@ mod tests {
     #[test]
     #[ignore = "requires a Metal GPU"]
     fn replay_gpu_decode_ops_observe_dynamic_inputs() {
+        // Head width 256 has the smallest `attnvec_threads` need, so it is the width the runner's
+        // pipeline caps admit (docs/backends/metal.md).
+        const HD: usize = 256;
+        const TEST: &str = "replay_gpu_decode_ops_observe_dynamic_inputs";
         let be = MetalBackend::new().expect("Metal backend");
+        let kernel = dyn_attnvec_kern(DType::F16, HD);
+        if let Err(why) = be.kernel_fits(kernel, attnvec_threads(HD)) {
+            infr_testkit::not_exercised(TEST, &why);
+            return;
+        }
         let mut g = Graph::new();
 
-        let rope_x = g.input(TensorDesc::new(vec![1, 1, 64], DType::F32));
+        let rope_x = g.input(TensorDesc::new(vec![1, 1, HD], DType::F32));
         let positions = g.input(TensorDesc::new(vec![1], DType::I32));
-        let rope_dst = g.internal(TensorDesc::new(vec![1, 1, 64], DType::F32));
-        g.push(Op::Rope {
+        let rope_weight = g.weight(TensorDesc::new(vec![HD], DType::F32));
+        let rope_dst = g.internal(TensorDesc::new(vec![1, 1, HD], DType::F32));
+        g.push(Op::QkNormRope {
             x: rope_x,
+            weight: rope_weight,
             positions,
             dst: rope_dst,
             rows: 1,
             n_head: 1,
-            head_dim: 64,
-            rope_dim: 64,
+            head_dim: HD as u32,
+            rope_dim: HD as u32,
             theta: 10_000.0,
+            eps: 1e-6,
             freq_factors: None,
             x_stride: 0,
-            neox: false,
-            backward: false,
         });
 
-        let norm_weight = g.weight(TensorDesc::new(vec![64], DType::F32));
-        let norm_dst = g.internal(TensorDesc::new(vec![1, 1, 64], DType::F32));
+        let norm_weight = g.weight(TensorDesc::new(vec![HD], DType::F32));
+        let norm_dst = g.internal(TensorDesc::new(vec![1, 1, HD], DType::F32));
         g.push(Op::GatedRmsNorm {
             x: rope_x,
             weight: norm_weight,
@@ -706,14 +716,14 @@ mod tests {
             dst: norm_dst,
             rows: 1,
             n_head: 1,
-            head_dim: 64,
+            head_dim: HD as u32,
             eps: 1e-6,
         });
 
-        let q = g.input(TensorDesc::new(vec![1, 1, 64], DType::F32));
-        let k_cache = g.input(TensorDesc::new(vec![8, 1, 64], DType::F16));
-        let v_cache = g.input(TensorDesc::new(vec![8, 1, 64], DType::F16));
-        let attn_dst = g.internal(TensorDesc::new(vec![1, 1, 64], DType::F32));
+        let q = g.input(TensorDesc::new(vec![1, 1, HD], DType::F32));
+        let k_cache = g.input(TensorDesc::new(vec![8, 1, HD], DType::F16));
+        let v_cache = g.input(TensorDesc::new(vec![8, 1, HD], DType::F16));
+        let attn_dst = g.internal(TensorDesc::new(vec![1, 1, HD], DType::F32));
         g.push(Op::Attention {
             q,
             k_cache,
@@ -723,8 +733,8 @@ mod tests {
             kv_len: 1,
             n_head: 1,
             n_kv: 1,
-            head_dim: 64,
-            scale: 0.125,
+            head_dim: HD as u32,
+            scale: 0.0625,
             mask: AttnMask::Causal,
             pos: 0,
             sinks: None,
@@ -733,14 +743,14 @@ mod tests {
         });
 
         let ids = g.input(TensorDesc::new(vec![1], DType::I32));
-        let table = g.weight(TensorDesc::new(vec![8, 64], DType::F16));
-        let gathered = g.output(TensorDesc::new(vec![1, 64], DType::F32));
+        let table = g.weight(TensorDesc::new(vec![8, HD], DType::F16));
+        let gathered = g.output(TensorDesc::new(vec![1, HD], DType::F32));
         g.push(Op::EmbedGather {
             ids,
             table,
             dst: gathered,
             rows: 1,
-            ne: 64,
+            ne: HD as u32,
             scale: 1.0,
         });
 
@@ -771,17 +781,18 @@ mod tests {
             be.upload(buf.as_ref(), bytes).unwrap();
             buf
         };
-        let zeros_f32 = vec![0u8; 64 * 4];
-        let zeros_f16_cache = vec![0u8; 8 * 64 * 2];
+        let zeros_f32 = vec![0u8; HD * 4];
+        let zeros_f16_cache = vec![0u8; 8 * HD * 2];
         let table_values: Vec<u16> = (0..8)
-            .flat_map(|row| std::iter::repeat_n(half::f16::from_f32(row as f32).to_bits(), 64))
+            .flat_map(|row| std::iter::repeat_n(half::f16::from_f32(row as f32).to_bits(), HD))
             .collect();
-        let norm_weight_values = [1.0f32; 64];
+        let norm_weight_values = [1.0f32; HD];
         let logits_values: Vec<f32> = (0..128).map(|i| -(i as f32) * 0.1).collect();
         let mut uniform_values = [0.0f32; 64];
         uniform_values[0] = 0.01;
 
         let rope_x_buf = alloc(&zeros_f32);
+        let rope_weight_buf = alloc(bytemuck::cast_slice(&[1.0f32; HD]));
         let norm_weight_buf = alloc(bytemuck::cast_slice(&norm_weight_values));
         let positions_buf = alloc(bytemuck::cast_slice(&[0i32]));
         let q_buf = alloc(&zeros_f32);
@@ -789,7 +800,7 @@ mod tests {
         let v_buf = alloc(&zeros_f16_cache);
         let ids_buf = alloc(bytemuck::cast_slice(&[1i32]));
         let table_buf = alloc(bytemuck::cast_slice(&table_values));
-        let gathered_buf = alloc(&vec![0u8; 64 * 4]);
+        let gathered_buf = alloc(&vec![0u8; HD * 4]);
         let logits_buf = alloc(bytemuck::cast_slice(&logits_values));
         let uniform_buf = alloc(bytemuck::cast_slice(&uniform_values));
         let sampled_buf = alloc(&[0u8; 4]);
@@ -797,6 +808,7 @@ mod tests {
 
         let mut bindings = Bindings::new();
         bindings.bind(rope_x, rope_x_buf.as_ref());
+        bindings.bind(rope_weight, rope_weight_buf.as_ref());
         bindings.bind(norm_weight, norm_weight_buf.as_ref());
         bindings.bind(positions, positions_buf.as_ref());
         bindings.bind(q, q_buf.as_ref());
@@ -818,14 +830,16 @@ mod tests {
             None,
             "the decode graph must be replay-capable"
         );
+        be.observe_dispatches(true);
         be.execute(plan.as_ref(), &bindings).unwrap();
+        be.assert_kernel_dispatched(kernel);
         let first_tape = {
             let replay = be.replay.lock().unwrap();
             let tape = replay.as_ref().expect("first execute must record a tape");
             (tape.fp, tape.entries.len())
         };
 
-        let mut gathered_bytes = vec![0u8; 64 * 4];
+        let mut gathered_bytes = vec![0u8; HD * 4];
         be.download(gathered_buf.as_ref(), &mut gathered_bytes)
             .unwrap();
         assert_eq!(bytemuck::cast_slice::<u8, f32>(&gathered_bytes)[0], 1.0);
@@ -840,7 +854,12 @@ mod tests {
         uniform_values[7] = 0.99;
         be.upload(uniform_buf.as_ref(), bytemuck::cast_slice(&uniform_values))
             .unwrap();
+        // Forget the recording run's dispatches: the second execute must replay the tape, so the
+        // dynamic attention kernel has to come back through `encode_tape`.
+        be.observe_dispatches(true);
         be.execute(plan.as_ref(), &bindings).unwrap();
+        be.assert_kernel_replayed(kernel);
+        be.observe_dispatches(false);
 
         let second_tape = {
             let replay = be.replay.lock().unwrap();
@@ -863,6 +882,7 @@ mod tests {
 
         let mut chain_bindings = Bindings::new();
         chain_bindings.bind(rope_x, rope_x_buf.as_ref());
+        chain_bindings.bind(rope_weight, rope_weight_buf.as_ref());
         chain_bindings.bind(norm_weight, norm_weight_buf.as_ref());
         chain_bindings.bind(positions, positions_buf.as_ref());
         chain_bindings.bind(q, q_buf.as_ref());
@@ -1099,7 +1119,7 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
 /// are retains, so the tape keeps every transient (intermediate activations, cached weights) alive
 /// across replays — replaying reuses the exact buffers the recording ran on.
 pub(crate) struct TapeEntry {
-    pso: ComputePipelineState,
+    pso: Pso,
     bufs: Vec<MtlBuffer>,
     /// Per-buffer byte offset for `set_buffer` (parallel to `bufs`; all zero except the
     /// fused-QKV weight slices — see the Linear arm's `w_off`).
@@ -1385,7 +1405,7 @@ fn moe_ffn_on_device(op: &Op, g: &infr_core::graph::Graph, m: &MetalCfg) -> bool
 
 /// Is this graph the decode shape the replay tape supports? Every op must be one the recorder
 /// handles fully on-device, attention must be the rows=1 f16 shape with a dynamic-pos kernel
-/// instantiation (hd 64/128), and a QkNormRope must exist to name the positions buffer.
+/// instantiation (hd 64/128/256), and a QkNormRope must exist to name the positions buffer.
 ///
 /// `m` is the backend's [`MetalCfg`]: the Conv1dSilu/DeltaNet gates mirror their arms'
 /// `cfg.deltanet` (`INFR_METAL_NODELTA`) and the MoeFfn gate mirrors `cfg.moe`
@@ -1534,6 +1554,22 @@ fn dyn_attnvec_kern(dt: DType, hd: usize) -> &'static str {
         (_, 256) => "attnvec_dyn_f16kv_hd256",
         _ => "attnvec_dyn_f16kv_hd128",
     }
+}
+
+/// Simdgroups per threadgroup of the vector attention kernels: head width 256 instantiates at
+/// NSG=16 (see the shader), half the threadgroup of the narrower widths.
+fn attnvec_nsg(hd: usize) -> usize {
+    if hd == 256 {
+        16
+    } else {
+        32
+    }
+}
+
+/// Threads per threadgroup the `attnvec_*` kernels (and their `attnvec_dyn_*` twins) of head width
+/// `hd` need: the pipeline cap they are checked against.
+fn attnvec_threads(hd: usize) -> usize {
+    attnvec_nsg(hd) * 32
 }
 
 /// Reinterpret raw buffer bytes as `f32` per `dtype` (dequantizing quant/f16/bf16, widening integer
@@ -1748,19 +1784,14 @@ impl MetalBackend {
     /// Encode one kernel dispatch and block until it completes (correctness-first: every op is its
     /// own command buffer, so ops run strictly in graph order with no manual barriers). `data_bufs`
     /// bind to buffer indices `0..k`; `params` (packed scalars) binds at index `k`.
-    fn dispatch(
-        &self,
-        pso: &ComputePipelineState,
-        data_bufs: &[&MtlBuffer],
-        params: &[u8],
-        threads: usize,
-    ) {
+    fn dispatch(&self, pso: &Pso, data_bufs: &[&MtlBuffer], params: &[u8], threads: usize) {
         if threads == 0 {
             return;
         }
         objc::rc::autoreleasepool(|| {
             let cb = self.queue.new_command_buffer();
             let enc = cb.new_compute_command_encoder();
+            self.note_dispatch(pso, DispatchVia::Encode);
             enc.set_compute_pipeline_state(pso);
             for (i, b) in data_bufs.iter().enumerate() {
                 enc.set_buffer(i as u64, Some(b), 0);
@@ -1791,7 +1822,7 @@ impl MetalBackend {
     fn encode(
         &self,
         r: &mut Resident,
-        pso: &ComputePipelineState,
+        pso: &Pso,
         bufs: &[&MtlBuffer],
         params: &[u8],
         threads: usize,
@@ -1804,7 +1835,7 @@ impl MetalBackend {
     fn encode_w(
         &self,
         r: &mut Resident,
-        pso: &ComputePipelineState,
+        pso: &Pso,
         bufs: &[&MtlBuffer],
         wmask: u32,
         params: &[u8],
@@ -1820,7 +1851,7 @@ impl MetalBackend {
     fn encode_tg(
         &self,
         r: &mut Resident,
-        pso: &ComputePipelineState,
+        pso: &Pso,
         bufs: &[&MtlBuffer],
         params: &[u8],
         threads: usize,
@@ -1837,7 +1868,7 @@ impl MetalBackend {
     fn encode_tg_w(
         &self,
         r: &mut Resident,
-        pso: &ComputePipelineState,
+        pso: &Pso,
         bufs: &[&MtlBuffer],
         wmask: u32,
         params: &[u8],
@@ -1854,7 +1885,7 @@ impl MetalBackend {
     fn encode_tg_off(
         &self,
         r: &mut Resident,
-        pso: &ComputePipelineState,
+        pso: &Pso,
         bufs: &[(&MtlBuffer, u64)],
         wmask: u32,
         params: &[u8],
@@ -1902,6 +1933,7 @@ impl MetalBackend {
             });
         }
         let enc = r.enc.as_ref().unwrap();
+        self.note_dispatch(pso, DispatchVia::Encode);
         enc.set_compute_pipeline_state(pso);
         for (i, (b, off)) in bufs.iter().enumerate() {
             enc.set_buffer(i as u64, Some(b), *off);
@@ -1963,6 +1995,7 @@ impl MetalBackend {
                     touched.push(b);
                 }
             }
+            self.note_dispatch(&e.pso, DispatchVia::Replay);
             enc.set_compute_pipeline_state(&e.pso);
             for (i, b) in e.bufs.iter().enumerate() {
                 enc.set_buffer(i as u64, Some(b), e.offs[i]);
@@ -2110,7 +2143,7 @@ impl MetalBackend {
                 ..
             } => Some((
                 dyn_attnvec_kern(g.desc(*k_cache).dtype, *hd as usize),
-                if *hd == 256 { 512 } else { 1024 },
+                attnvec_threads(*hd as usize) as u64,
             )),
             _ => None,
         }) else {
@@ -2313,6 +2346,7 @@ impl MetalBackend {
             for i in 0..remaining {
                 if !ids.is_empty() || i > 0 {
                     let enc = cb.new_compute_command_encoder();
+                    self.note_dispatch(&advance, DispatchVia::Encode);
                     enc.set_compute_pipeline_state(&advance);
                     enc.set_buffer(0, Some(&pos_buf.raw), 0);
                     enc.dispatch_threads(MTLSize::new(1, 1, 1), MTLSize::new(1, 1, 1));
@@ -3527,12 +3561,11 @@ impl MetalBackend {
                     } else {
                         None
                     };
-                    let cap_ok =
-                        |p: &Option<ComputePipelineState>| -> Option<ComputePipelineState> {
-                            p.clone()
-                                .filter(|pl| pl.max_total_threads_per_threadgroup() >= 128)
-                        };
-                    let native_cmm: Option<(&'static str, ComputePipelineState)> =
+                    let cap_ok = |p: &Option<Pso>| -> Option<Pso> {
+                        p.clone()
+                            .filter(|pl| pl.max_total_threads_per_threadgroup() >= 128)
+                    };
+                    let native_cmm: Option<(&'static str, Pso)> =
                         if let Some(pl) = cap_ok(&f16_cmm_pso) {
                             Some(("linear_f16_cmm", pl))
                         } else if let Some(pl) = cap_ok(&bf16_cmm_pso) {
@@ -4532,8 +4565,7 @@ impl MetalBackend {
                     // token's kv_len into the kernel CHOICE, which is exactly what a replayed
                     // tape can't have.
                     let kern = dyn_attnvec_kern(g.desc(k_cache).dtype, hd);
-                    // hd=256 instantiates at NSG=16 (see the shader) — half the threadgroup.
-                    let nsg = if hd == 256 { 16 } else { 32 };
+                    let nsg = attnvec_nsg(hd);
                     let pso = self.pipelines.get(kern)?;
                     let mut p = (rows as u32).to_ne_bytes().to_vec();
                     p.extend_from_slice(&(kv_len as u32).to_ne_bytes());
@@ -4605,7 +4637,7 @@ impl MetalBackend {
                 // `[lo, kv_len)` reach.
                 if kdt == vdt && rows <= 8 && canvas_lo.is_none() {
                     if let Some(kern) = nat4_kern() {
-                        let nsg = if hd == 256 { 16 } else { 32 };
+                        let nsg = attnvec_nsg(hd);
                         let cap_ok = self
                             .pipelines
                             .get(kern)
@@ -4733,8 +4765,7 @@ impl MetalBackend {
                         256 => Some("attnvec_q8kv_hd256"),
                         _ => None,
                     };
-                    // hd=256 instantiates at NSG=16 (threadgroup budget) — 512 threads.
-                    let vnsg = if hd == 256 { 16 } else { 32 };
+                    let vnsg = attnvec_nsg(hd);
                     let vq8 = kv_len >= 128
                         && vq8_kern.is_some_and(|kn| {
                             self.pipelines
@@ -4872,8 +4903,7 @@ impl MetalBackend {
                     256 => Some("attnvec_f16kv_hd256"),
                     _ => None,
                 };
-                // hd=256 instantiates at NSG=16 (threadgroup budget) — 512 threads.
-                let vec_nsg: usize = if hd == 256 { 16 } else { 32 };
+                let vec_nsg: usize = attnvec_nsg(hd);
                 let pipe_ok = |name: &'static str, threads: u64| {
                     self.pipelines
                         .get(name)

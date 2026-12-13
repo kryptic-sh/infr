@@ -573,6 +573,20 @@ fn score(case: LinearCase, want: &[f32], got: &[f32], tol: f32) -> CaseReport {
     }
 }
 
+/// Report that a test did not run what it names on this device, and return early after it: the
+/// line `not exercised on this device: <test>: <reason>` goes to stderr, which the libtest harness
+/// shows under `--nocapture`. A test that returns early still counts as passed, so
+/// `.github/workflows/metal.yml` fails a filtered run whose output has this line. Written with
+/// `writeln!` to an explicit sink, like [`gpu_env`]'s skip line.
+pub fn not_exercised(test: &str, reason: &str) {
+    use std::io::Write;
+    writeln!(
+        std::io::stderr(),
+        "not exercised on this device: {test}: {reason}"
+    )
+    .expect("stderr");
+}
+
 /// The larger of `a` and `b`, or NaN if either is NaN — the drop-in for `f32::max` wherever a
 /// maximum decides a verdict (`.fold(0.0, nan_max)`, `err = nan_max(err, d)`). `f32::max` returns
 /// its non-NaN operand, so folding it over the errors of an all-NaN output gives 0: a perfect

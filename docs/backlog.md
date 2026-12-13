@@ -14103,8 +14103,11 @@ on any OS, and first compiled and run by the macOS CI jobs. Left:
 - **The MTP head's KV cache is not padded** (`mtp/mod.rs` allocates it
   directly), so on Metal its multi-row attention near the cache end takes a
   slower exact kernel. MTP is parked.
-- **No test observes which attention kernel a real device takes.** The decision
-  function is tested on Linux; the device's choice end to end is not.
+- **Only the decode tape's test observes a kernel being taken.** Route
+  observation exists (`MetalBackend::dispatched_kernel_names`, plan 39 S1) and
+  the tape test uses it; the static attention kernel a real device takes is
+  still asserted by no test. The decision function is tested on Linux; plan 39's
+  later slices add route assertions for the device's choice.
 - `linear_q4k_mr` / `linear_q6k_mr` in `linear.metal` are dispatched by nothing
   (multi-row K-quants use the `_mrv` kernels); delete them.
 - `device_token` is injective only up to ASCII case. Two device names differing

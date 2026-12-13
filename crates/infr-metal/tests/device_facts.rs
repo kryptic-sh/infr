@@ -143,6 +143,37 @@ fn the_kernel_list_covers_every_cap_read_site() {
     assert!(!cap_checked_kernels().is_empty());
 }
 
+/// Every place `exec.rs` binds a pipeline to an encoder. Each must record the kernel's name
+/// (`note_dispatch`) just before, or `dispatched_kernel_names` misses it and a route assertion
+/// passes or fails for the wrong reason. A new site fails this count: record it, then raise it.
+const DISPATCH_SITES: usize = 4;
+
+#[test]
+fn every_pipeline_binding_site_records_its_kernel_name() {
+    let exec = include_str!("../src/exec.rs");
+    let lines: Vec<&str> = exec.lines().collect();
+    let sites: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].contains(".set_compute_pipeline_state("))
+        .collect();
+    assert_eq!(
+        sites.len(),
+        DISPATCH_SITES,
+        "exec.rs binds a pipeline {} times, this test expects {DISPATCH_SITES}",
+        sites.len()
+    );
+    for i in sites {
+        let recorded = lines[i.saturating_sub(2)..i]
+            .iter()
+            .any(|l| l.contains("self.note_dispatch("));
+        assert!(
+            recorded,
+            "exec.rs line {}: `{}` is not preceded by `self.note_dispatch(`",
+            i + 1,
+            lines[i].trim()
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod device {
     use super::cap_checked_kernels;

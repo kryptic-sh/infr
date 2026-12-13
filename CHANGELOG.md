@@ -174,6 +174,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`MetalBackend::observe_dispatches`, `dispatched_kernel_names`,
+  `replayed_kernel_names`, `kernel_fits`, `assert_kernel_dispatched` and
+  `assert_kernel_replayed`.** Test-side route observation for the Metal backend:
+  with observing on, every dispatch records its kernel's name, so a test can say
+  which kernel ran, and `kernel_fits` says why a device whose pipeline cap is
+  too small for a kernel cannot take it, instead of the test passing on the
+  fallback. Off by default.
 - **`memory.weight_overhead_bp` tuning parameter** (0 to 10000, parts per ten
   thousand; default 200, the 2% allowance the fit always added). It replaces the
   fixed `ceil(bytes / 50)` that every pre-load fit and placement added to the

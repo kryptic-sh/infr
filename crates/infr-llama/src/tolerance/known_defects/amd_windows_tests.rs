@@ -79,9 +79,9 @@ fn amd_windows_arch(defect: &KnownDefect) -> Option<&'static str> {
     }
 }
 
-/// The device's capabilities under the shipped configuration, for [`run_env_for`] to narrow per
-/// gate configuration. No tuning row sets `gemm.float_coopmat` under this driver, so the resolved
-/// setting is its default (on) on both, whether or not the device has the coopmat tier.
+/// The device's capabilities, for [`run_env_for`] to narrow per gate configuration. On RDNA4
+/// `gemm.float_coopmat` is forced on here: the row `amd-proprietary-rdna4-float-coopmat-off`
+/// turns it off by default, where the LFM3-F16 entries then do not apply.
 fn amd_windows_device(arch: &'static str, has_f16_coopmat: bool) -> RunEnv {
     RunEnv {
         has_f16_coopmat,

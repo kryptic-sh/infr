@@ -27,6 +27,69 @@ measurements below.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-13 — `gemm.float_coopmat` A/B
+
+The row `amd-proprietary-rdna4-float-coopmat-off` sets
+`gemm.float_coopmat = false` on this device (`vendor = amd`, `arch = AmdRdna4`,
+`driver = AMD_PROPRIETARY`), the RADV row's counterpart
+([`rx9060xt-radv.md`](rx9060xt-radv.md), "Float GEMMs: coopmat against the fma
+GEMM"). Decision: accuracy first (the owner's rule for RDNA4), so the float
+coopmat GEMMs are off by default; `gemm.float_coopmat=true` restores them. Every
+figure is from F16 models; BF16 takes the same route and is unmeasured. One-row
+decode takes the GEMV path, which this setting does not route, and was not
+measured.
+
+- Build: release build of `main` at `3760c705`, `--config` an empty file.
+- Device: `Vulkan0`, RX 9060 XT, AMD Software Adrenalin 26.11.2, Vulkan
+  driverVersion 2.0.416 (`AMD_PROPRIETARY`).
+- Speed command:
+  `INFR_DEV=Vulkan0 INFR_TUNE=gemm.float_coopmat=true|false infr --config <empty file> bench <model> -p P -n 0 -d D -r R --json`,
+  `-r 3` at d0 and `-r 2` at depth, arms alternated ON OFF OFF ON per cell, the
+  whole script run as one `gatr perf` command. Windows has no load average, and
+  no other agent jobs were registered.
+- Accuracy command: `gpu_seam_tolerance_lfm3` and `gpu_seam_tolerance_ernie` on
+  `Vulkan0` with `INFR_TOL_REFCACHE=on`, `INFR_TUNE=gemm.float_coopmat=true`
+  then `false`.
+
+Prefill t/s per run in run order (ON1, OFF1, OFF2, ON2), then the means, ON
+(coopmat) to OFF (fma):
+
+| Model, cell                        | ON1      | OFF1    | OFF2    | ON2      | Mean ON  | Mean OFF | OFF / ON | Change |
+| ---------------------------------- | -------- | ------- | ------- | -------- | -------- | -------- | -------- | ------ |
+| LFM3-1.7B-F16 pp512                | 2009.95  | 1497.65 | 1499.51 | 1997.68  | 2003.82  | 1498.58  | 0.748    | -25.2% |
+| LFM3-1.7B-F16 pp2048               | 2285.72  | 1496.83 | 1488.07 | 2301.42  | 2293.57  | 1492.45  | 0.651    | -34.9% |
+| LFM3-1.7B-F16 pp512@d16384         | 1828.19  | 1415.48 | 1422.44 | 1817.74  | 1822.97  | 1418.96  | 0.778    | -22.2% |
+| LFM3-1.7B-F16 pp512@d32768         | 1724.07  | 1341.69 | 1343.52 | 1734.47  | 1729.27  | 1342.61  | 0.776    | -22.4% |
+| ERNIE-4.5-0.3B-PT-F16 pp512        | 15903.29 | 8289.97 | 8310.76 | 16007.83 | 15955.56 | 8300.37  | 0.520    | -48.0% |
+| ERNIE-4.5-0.3B-PT-F16 pp2048       | 15487.88 | 8364.45 | 8362.23 | 15471.26 | 15479.57 | 8363.34  | 0.540    | -46.0% |
+| ERNIE-4.5-0.3B-PT-F16 pp512@d16384 | 5218.45  | 3988.25 | 3990.47 | 5220.32  | 5219.39  | 3989.36  | 0.764    | -23.6% |
+| ERNIE-4.5-0.3B-PT-F16 pp512@d32768 | 3174.84  | 2684.74 | 2680.88 | 3175.27  | 3175.06  | 2682.81  | 0.845    | -15.5% |
+
+Accuracy, GPU against the plain f32 reference, config `gpu`, max KL over
+positions, ON then OFF per phase:
+
+| Model, prompt            | First, ON | First, OFF | Prefill, ON | Prefill, OFF | Decode, ON | Decode, OFF |
+| ------------------------ | --------- | ---------- | ----------- | ------------ | ---------- | ----------- |
+| LFM3-1.7B-F16 p0         | 2.1543e-5 | 3.8276e-7  | 1.4758e-5   | 5.8885e-7    | 2.2567e-6  | 2.7101e-7   |
+| LFM3-1.7B-F16 p1         | 2.9733e-4 | 6.8992e-7  | 4.3599e-5   | 1.5795e-6    | 8.6995e-6  | 2.4483e-6   |
+| LFM3-1.7B-F16 p2         | 4.1926e-5 | 1.1104e-7  | 1.4450e-5   | 1.4614e-6    | 2.4482e-6  | 2.3309e-6   |
+| ERNIE-4.5-0.3B-PT-F16 p0 | 3.3447e-6 | 7.2857e-7  | 4.4279e-6   | 1.3670e-6    | 2.3068e-6  | 5.6496e-6   |
+| ERNIE-4.5-0.3B-PT-F16 p1 | 1.2604e-5 | 9.5074e-7  | 6.7815e-6   | 3.7349e-6    | 5.5794e-6  | 7.2244e-6   |
+| ERNIE-4.5-0.3B-PT-F16 p2 | 9.2532e-5 | 3.3447e-7  | 1.7221e-5   | 2.1195e-5    | 1.0703e-5  | 1.0966e-5   |
+
+Both arms: `2 tests run: 2 passed`, 0 UNEXPECTED, 0 STALE. `gpu-float-static`
+was identical to `gpu` in every cell; `gpu-ub32` differed only on prompt 2 (LFM3
+first 7.2762e-5 to 1.1104e-7, prefill 1.0417e-5 to 1.6993e-6, decode 4.3096e-6
+to 3.1471e-6; ERNIE first 9.2089e-5 to 4.4615e-7, prefill 1.7634e-5 to
+1.6154e-5, decode 7.1193e-6 to 8.4694e-6, another cell where OFF is worse). On
+`gpu`, OFF is worse only in ERNIE decode prompts 0 to 2 and ERNIE prompt 2
+prefill, all at the 1e-6 to 1e-5 level; decode is a one-row GEMV this setting
+does not route, so those come from the different prefill KV history. ON's
+first-token KL on LFM3 is 56x to 431x OFF's on `gpu` (655x on `gpu-ub32` prompt
+2); that excess is the one-signed RDNA4 WMMA accumulate bias of
+`B-RDNA4-COOPMAT-ACCUM`, here seen under the AMD Windows driver too. The Q4_K_M
+models are unaffected: K-quant dtypes do not take this setting.
+
 ### 2026-12-13 — WDDM video-memory budget probe
 
 `wddm_budget_probe` (`crates/infr-vulkan/src/wddm_probe.rs`, this probe's

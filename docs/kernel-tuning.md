@@ -322,16 +322,16 @@ and BF16 through the quantised-weight route) take the cooperative-matrix GEMMs
 K-quant and int8 coopmat GEMMs stay on coopmat. It exists because the RDNA4
 (RADV) coopmat accumulate carries a one-signed error that the fma GEMMs do not
 (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`), so the switch gives a clean accuracy and
-speed A/B of the two routes. One row sets it:
+speed A/B of the two routes. Two rows set it:
 
 **Row (2026-12-12): `radv-rdna4-float-coopmat-off` sets it to `false` on RDNA4
 under RADV** (`vendor = amd`, `arch = AmdRdna4`, `driver = MESA_RADV`), the
 owner's choice of accuracy: RDNA4's coopmat accumulate floors every term toward
 minus infinity, a one-signed bias that LFM3-F16 failed the tolerance gate on
-(`B-RDNA4-COOPMAT-ACCUM`, `B-LFM3-F16-COOPMAT-PREFILL-FIRST`). The AMD Windows
-driver on the same card is unmeasured and keeps `true`; set the key to `true` to
-get the coopmat GEMMs back on RADV. Every figure below is from F16 models; BF16
-takes the same route and is unmeasured.
+(`B-RDNA4-COOPMAT-ACCUM`, `B-LFM3-F16-COOPMAT-PREFILL-FIRST`); set the key to
+`true` to get the coopmat GEMMs back on RADV. The AMD Windows driver on the same
+card has its own row, below. Every figure below is from F16 models; BF16 takes
+the same route and is unmeasured.
 
 Setup: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel 7.3.7-arch1-1), `Vulkan0`,
 release build of `c5ea4e31`, `--config` an empty file,
@@ -372,6 +372,21 @@ not reroute K-quant dtypes, so the switch does not reach their GEMMs (that is
 `gemm.quant_coopmat`, below). ERNIE-F16 prompt 2 prefill is the one cell that
 worsens (2.1x). The row goes when a coopmat variant lands within the fma GEMM's
 accuracy class (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).
+
+**Row (2026-12-13): `amd-proprietary-rdna4-float-coopmat-off` sets it to `false`
+on RDNA4 under the AMD Windows driver** (`vendor = amd`, `arch = AmdRdna4`,
+`driver = AMD_PROPRIETARY`), the same accuracy-first choice on the same card.
+The accumulate bias is there too: on the RX 9060 XT (AMD Software 26.11.2,
+`3760c705`, ABBA, `Vulkan0`) LFM3-1.7B-F16 first-position max KL reads
+2.1543e-5, 2.9733e-4 and 4.1926e-5 with coopmat (prompts 0 to 2) and 3.8276e-7,
+6.8992e-7 and 1.1104e-7 without. It costs prefill, F16 models only:
+LFM3-1.7B-F16 pp512 2003.82 to 1498.58 t/s (-25.2%), pp2048 2293.57 to 1492.45
+(-34.9%), pp512@d16384 1822.97 to 1418.96 (-22.2%), pp512@d32768 1729.27 to
+1342.61 (-22.4%); ERNIE-4.5-0.3B-PT-F16 pp512 15955.56 to 8300.37 (-48.0%),
+pp2048 15479.57 to 8363.34 (-46.0%), pp512@d16384 5219.39 to 3989.36 (-23.6%),
+pp512@d32768 3175.06 to 2682.81 (-15.5%). Every run and the full KL table are in
+[`perf/devices/rx9060xt-amdwin.md`](perf/devices/rx9060xt-amdwin.md). Getting
+the speed back without the bias is `B-RDNA4-COOPMAT-ACCUM`'s target.
 
 `gemm.quant_coopmat` (default `true` everywhere, no row) is the same switch for
 quantized-weight prefill Linears: the K-quants (Q4_K, Q5_K, Q6_K and the rest),

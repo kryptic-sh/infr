@@ -59,9 +59,10 @@ const RDNA4_RADV_FLOAT_NO_FRESH_ACC: DeviceScope = DeviceScope::Targeted {
 
 /// The AMD Windows proprietary driver's `RunEnv` on the RX 9060 XT (RDNA4), by configuration
 /// class: the shipped quantized configs (live f16 coopmat, `i8_dot` on), the float configs (the
-/// config turns `i8_dot` off) and the float configs with the coopmat tier off as well. No tuning
-/// row sets `gemm.float_coopmat` under this driver, so it resolves to its default (on):
-/// [`float_coopmat_on`] marks the entries whose cell ran the float coopmat GEMMs.
+/// config turns `i8_dot` off) and the float configs with the coopmat tier off as well. The row
+/// `amd-proprietary-rdna4-float-coopmat-off` turns `gemm.float_coopmat` off here by default:
+/// [`float_coopmat_on`] marks the entries whose cell ran the float coopmat GEMMs, so they apply
+/// only to a run that forces the setting on.
 const RDNA4_QUANT: DeviceScope = amd_windows("AmdRdna4", true, true);
 const RDNA4_FLOAT: DeviceScope = amd_windows("AmdRdna4", true, false);
 const RDNA4_NOCOOPMAT: DeviceScope = amd_windows("AmdRdna4", false, false);
@@ -84,7 +85,7 @@ const fn amd_windows(arch: &'static str, coopmat: bool, i8_dot: bool) -> DeviceS
 }
 
 /// `scope` restricted to runs whose resolved `gemm.float_coopmat` is on, for a cell that ran the
-/// F16/BF16 cooperative-matrix GEMMs (`gemm_proj`, `native_gemm_warp_f16_sk`): were a row to turn
+/// F16/BF16 cooperative-matrix GEMMs (`gemm_proj`, `native_gemm_warp_f16_sk`): where a row turns
 /// the setting off, those Linears take the fma GEMM and the entry stops applying instead of
 /// going stale.
 const fn float_coopmat_on(scope: DeviceScope) -> DeviceScope {
@@ -648,8 +649,13 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "conflicted op",
         },
         note: "synthetic-f16 gpu-ub32 prompt 1 (32+2 chunks) hits 13 conflicted ops on coopmat \
-               devices whose float GEMMs run on coopmat; RDNA4 RADV runs them on the fma GEMM \
-               (`radv-rdna4-float-coopmat-off`) and does not conflict",
+               devices whose float GEMMs run on coopmat; RDNA4 under RADV and under AMD Windows \
+               run them on the fma GEMM by default (`radv-rdna4-float-coopmat-off`, \
+               `amd-proprietary-rdna4-float-coopmat-off`) and do not conflict, so the entry \
+               applies there only to a run with gemm.float_coopmat=true forced; \
+               on the RX 9060 XT under AMD Windows (2026-12-14), \
+               gpu_seam_tolerance_synthetic_f16 passed 9 of 9 cells with the row, and with \
+               gemm.float_coopmat=true forced it still matches this entry (prompt 1)",
     },
     // ── B-PLAN23-S7-FINDINGS P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
     //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12). The Targeted
@@ -2192,7 +2198,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             max_measured: 2.85e-5,
         },
         note: "LFM3-1.7B F16 gpu prompt 0 first kl_mean 2.6760e-5 over the 2.3032e-5 shadow \
-               bound, on AMD Windows RDNA4 (RX 9060 XT)",
+               bound, on AMD Windows RDNA4 (RX 9060 XT) with gemm.float_coopmat=true forced; the \
+               default row turns it off",
     },
     KnownDefect {
         id: "lfm3-f16-gpu-prefill-mixed-f32-f16-rdna4-win",
@@ -2206,7 +2213,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "LFM3-1.7B F16 gpu prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
                linear_f16 with F16-operand gemm_proj and native_gemm_warp_f16_sk (prompts 0, \
-               1, 2)",
+               1, 2), with gemm.float_coopmat=true forced; the default row turns it off",
     },
     KnownDefect {
         id: "lfm3-f16-gpu-ub32-first-kl-mean-rdna4-win",
@@ -2220,7 +2227,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             max_measured: 2.85e-5,
         },
         note: "LFM3-1.7B F16 gpu-ub32 prompt 0 first kl_mean 2.6760e-5 over the 2.3032e-5 \
-               shadow bound, on AMD Windows RDNA4 (RX 9060 XT)",
+               shadow bound, on AMD Windows RDNA4 (RX 9060 XT) with gemm.float_coopmat=true \
+               forced; the default row turns it off",
     },
     KnownDefect {
         id: "lfm3-f16-gpu-ub32-prefill-mixed-f32-f16-rdna4-win",
@@ -2234,7 +2242,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "LFM3-1.7B F16 gpu-ub32 prefill on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
                linear_f16 with F16-operand gemm_proj and native_gemm_warp_f16_sk (prompts 0, \
-               1, 2)",
+               1, 2), with gemm.float_coopmat=true forced; the default row turns it off",
     },
     KnownDefect {
         id: "lfm3-f16-gpu-float-static-first-kl-mean-rdna4-win",
@@ -2248,7 +2256,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             max_measured: 2.85e-5,
         },
         note: "LFM3-1.7B F16 gpu-float-static prompt 0 first kl_mean 2.6760e-5 over the \
-               2.3032e-5 shadow bound, on AMD Windows RDNA4 (RX 9060 XT)",
+               2.3032e-5 shadow bound, on AMD Windows RDNA4 (RX 9060 XT) with \
+               gemm.float_coopmat=true forced; the default row turns it off",
     },
     KnownDefect {
         id: "lfm3-f16-gpu-float-static-prefill-mixed-f32-f16-rdna4-win",
@@ -2262,7 +2271,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "LFM3-1.7B F16 gpu-float-static prefill on AMD Windows RDNA4 (RX 9060 XT) mixes \
                F32 linear_f16 with F16-operand gemm_proj and native_gemm_warp_f16_sk (prompts \
-               0, 1, 2)",
+               0, 1, 2), with gemm.float_coopmat=true forced; the default row turns it off",
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-decode-mixed-f32-i8-rdna4-win",

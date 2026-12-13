@@ -129,9 +129,9 @@ const NO_KQ_FMA: &[(&str, &str)] = &[
 ];
 
 /// `gemm.coopmat_fresh_acc` on, with the pins every float case holds ([`NO_KQ_FMA`]) and
-/// `gemm.float_coopmat` on, which RDNA4 under RADV turns off by default
-/// (`radv-rdna4-float-coopmat-off`): the case then reaches the coopmat `_fa` tile on every
-/// coopmat device, not the fma GEMM.
+/// `gemm.float_coopmat` on, which RDNA4 turns off by default under RADV and the AMD Windows driver
+/// (`radv-rdna4-float-coopmat-off`, `amd-proprietary-rdna4-float-coopmat-off`): the case then
+/// reaches the coopmat `_fa` tile on every coopmat device, not the fma GEMM.
 const FRESH_ACC: &[(&str, &str)] = &[
     ("gemv.kq_fma", "false"),
     ("gemv.bf16_dot", "false"),

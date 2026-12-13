@@ -1562,8 +1562,9 @@ fn the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting() {
 }
 
 /// `synthetic-f16-gpu-ub32-tail-conflict` lives in the float coopmat GEMMs: it applies where
-/// those run on coopmat, and not on RDNA4 RADV, whose tuning row turns `gemm.float_coopmat`
-/// off so the F16 GEMM is the fma one.
+/// those run on coopmat, and not on RDNA4 under RADV or AMD Windows, whose tuning rows turn
+/// `gemm.float_coopmat` off so the F16 GEMM is the fma one. The "RDNA4 AMD Windows" case below
+/// with `float_coopmat` true is a run with the setting forced on, not the shipped default.
 #[test]
 fn the_synthetic_f16_tail_conflict_follows_the_float_coopmat_setting() {
     let defect = KNOWN_DEFECTS
@@ -1582,7 +1583,7 @@ fn the_synthetic_f16_tail_conflict_follows_the_float_coopmat_setting() {
     for (label, env) in [
         ("RDNA3 XTX RADV", env(true, true, "AmdRdna3", "MESA_RADV")),
         (
-            "RDNA4 AMD Windows",
+            "RDNA4 AMD Windows, float coopmat forced on",
             env(true, true, "AmdRdna4", "AMD_PROPRIETARY"),
         ),
     ] {

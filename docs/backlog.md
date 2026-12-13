@@ -44,7 +44,9 @@ defects.
 the fma GEMM by default under RADV (`7a6f2047`). K-quant stays on coopmat with
 fresh accumulators (`gemm.coopmat_fresh_acc`, `fa312854`, row
 `radv-rdna4-coopmat-fresh-acc`, 2026-12-13; the owner's decision and the
-measurements are in that entry). AMD Windows is not yet measured.
+measurements are in that entry). AMD Windows follows: the same fma default
+(`amd-proprietary-rdna4-float-coopmat-off`, 2026-12-13; measured in
+`docs/perf/devices/rx9060xt-amdwin.md`).
 
 **In flight.**
 
@@ -91,8 +93,9 @@ measurements are in that entry). AMD Windows is not yet measured.
     (`B-9060XT-OFFLOAD-MATCHED-SHARE`).
 - windows-9060xt (2026-12-14): on the owner's direction, adopting rngr
   (replacing infr's local PRNG copies) and then checking linux-9060xt's heapr
-  plan 36 S2 on AMD Windows; the two items below are parked until both are
-  adopted.
+  plan 36 S2 on AMD Windows; rngr is adopted apart from the owner's call on the
+  64-bit LCG and xorshift32 (below), and the reference-cache item below stays
+  parked until heapr is adopted.
   - Split agreed with linux-9060xt: rngr is windows-9060xt's (every seeded
     sequence bit-identical per site and seed, `infr bench`'s random ids
     llama-bench compatible, any algorithm mismatch reported rather than a
@@ -102,25 +105,6 @@ measurements are in that entry). AMD Windows is not yet measured.
     `Cargo.toml`/`Cargo.lock`: whoever lands second rebases and regenerates the
     lockfile with cargo. Left: the 64-bit LCG and xorshift32 sites stay local
     pending the owner's call on adding those types to rngr.
-  - Parked: the AMD Windows RDNA4 `float_coopmat` row, branch
-    `windows-9060xt/amdwin-float-coopmat-off` (`c155039a`, on `f96a26e8`),
-    approved by the orchestrator. It adds `amd-win-rdna4-float-coopmat-off`
-    (`gemm.float_coopmat = false`), with the A/B and KL evidence in its
-    `[row.source]` and in `docs/perf/devices/rx9060xt-amdwin.md` on the branch.
-    Measured on the RX 9060 XT (driverVersion 2.0.416, release build of
-    `3760c705`): coopmat ON raises LFM3-1.7B-F16's max first-token KL against
-    the f32 reference 56x to 431x on config `gpu` (655x on `gpu-ub32` prompt 2),
-    the one-signed RDNA4 WMMA accumulate bias of `B-RDNA4-COOPMAT-ACCUM`; OFF
-    costs 15-48% of F16 prefill (LFM3 pp512 2003.82 -> 1498.58 t/s, ERNIE pp512
-    15955.56 -> 8300.37 t/s, ERNIE pp512@d32768 3175.06 -> 2682.81 t/s). Left:
-    review round 1's 2 blockers and 8 nits. Blocker 1: the device page's "56x to
-    655x" mixes configs. Blocker 2: `synthetic-f16-gpu-ub32-tail-conflict` is
-    scoped `float_coopmat = Some(true)`, so with the row it stops applying on
-    `Vulkan0`; run `gpu_seam_tolerance_synthetic_f16` on `Vulkan0` with the row
-    (started, stopped by the park before any result) and update that entry's
-    note and the doc of
-    `the_synthetic_f16_tail_conflict_follows_the_float_coopmat_setting`. Then
-    review again, the full gate, and ask the orchestrator before pushing.
   - Parked: the reference-cache floor entries (`B-REFCACHE-FINGERPRINT-CHURN`).
 - office-infr: the reserve sizing is decided (the generic 256 MiB stays) and the
   KV fit change is in the tree (both in `B-MX550-VRAM-RESERVES`).
@@ -1555,14 +1539,15 @@ New on these devices, ranked:
    and `F16-operand` in prefill (item 5). The `lfm3-f16` cells ran the float
    coopmat GEMMs (`gemm_proj`, `native_gemm_warp_f16_sk`), the path
    `B-LFM3-F16-COOPMAT-PREFILL-FIRST` and `B-RDNA4-COOPMAT-ACCUM` trace to
-   RDNA4's one-signed WMMA accumulate under RADV; whether the Windows driver's
-   RDNA4 shows the same bias is not measured. Those six entries
-   (`lfm3-f16-*-rdna4-win`, the first-token `kl_mean` and the prefill mixing)
-   are scoped `float_coopmat = Some(true)`, no AMD Windows row sets
-   `gemm.float_coopmat` (its default is on), and a row that turns it off then
-   stops them applying instead of leaving them stale. The `lfm3-q4` cells ran
-   K-quant coopmat GEMMs, which the setting does not touch, so their entries do
-   not carry it.
+   RDNA4's one-signed WMMA accumulate under RADV; the Windows driver's RDNA4
+   shows the same bias (2026-12-13 A/B, `docs/perf/devices/rx9060xt-amdwin.md`).
+   Those six entries (`lfm3-f16-*-rdna4-win`, the first-token `kl_mean` and the
+   prefill mixing) are scoped `float_coopmat = Some(true)`; the row
+   `amd-proprietary-rdna4-float-coopmat-off` now turns the setting off by
+   default there, so they apply only to a run with `gemm.float_coopmat=true`
+   forced and are not reported stale otherwise. The `lfm3-q4` cells ran K-quant
+   coopmat GEMMs, which the setting does not touch, so their entries do not
+   carry it.
 4. **`gemma3-1b` `Int8` on `Vulkan1`:** prompt 2 prefill top-1 miss at pos 156,
    widest `1.682` nats over the 1.50-nat margin, `gpu` and `gpu-ub32` (the cell
    `gemma3-1b-gpu-int8-prefill-top1-rdna2` records under RADV on the same
@@ -1801,9 +1786,11 @@ float GEMMs take the fma GEMM by default: the tuning row
 `radv-rdna4-float-coopmat-off` (`crates/infr-vulkan/src/tuning/table.toml`) sets
 `gemm.float_coopmat = false` for
 `vendor = amd, arch = AmdRdna4, driver = MESA_RADV`. The AMD Windows driver on
-RDNA4 is unmeasured and keeps the default. Measured on the RX 9060 XT (release
-build of `c5ea4e31`, `INFR_TUNE` ON and OFF alternated ON OFF OFF ON; the full
-table is in the row, in `docs/kernel-tuning.md` and in
+RDNA4 got the same row, `amd-proprietary-rdna4-float-coopmat-off` (2026-12-13;
+the bias shows there too, F16 prefill is 15% to 48% slower, figures in
+`B-RDNA4-COOPMAT-ACCUM`). The RADV measurement, on the RX 9060 XT (release build
+of `c5ea4e31`, `INFR_TUNE` ON and OFF alternated ON OFF OFF ON; the full table
+is in the row, in `docs/kernel-tuning.md` and in
 `docs/perf/devices/rx9060xt-radv.md`): prefill drops to 0.66x (LFM3-F16 pp512),
 0.52x (ERNIE-F16 pp512), and 0.76x (ERNIE-F16 pp512@d16384); GPU-vs-f32
 first-position KL max falls from 1.9099e-4 (LFM3-F16 p1) to 6.6130e-7, and every
@@ -1968,7 +1955,8 @@ measured. The nine `lfm3-f16-*-rdna4` `KNOWN_DEFECTS` entries are removed.
    and BF16 cells need no row for this on RDNA4 RADV:
    `radv-rdna4-float-coopmat-off` keeps them on the fma GEMM.
 
-   Still to do: flip `radv-rdna4-float-coopmat-off` back (delete it) only when a
+   Still to do: flip `radv-rdna4-float-coopmat-off` and
+   `amd-proprietary-rdna4-float-coopmat-off` back (delete them) only when a
    coopmat variant lands within the fma path's accuracy class: the harness error
    above is still one-signed (means −0.79 to −1.00 against the fma GEMM's about
    0), and the F16 excess just above is unexplained. Other formats (Q4_0, Q5_0,
@@ -2169,6 +2157,18 @@ beside an all-f32 tail chunk of 3 to 8 rows. The old tile gate already split per
 span for m > 16, so the class predates this change; this change widens it to m 3
 to 16. Closing it needs a forward-level signal analogous to `part_of_routed`,
 which the span graphs would read instead of judging themselves.
+
+**Speed to win back, AMD Windows (2026-12-13).** The row
+`amd-proprietary-rdna4-float-coopmat-off` costs F16 prefill on the RX 9060 XT
+(AMD Software 26.11.2, `3760c705`, ON then OFF mean t/s): LFM3-1.7B-F16 pp512
+2003.82 to 1498.58 (-25.2%), pp2048 2293.57 to 1492.45 (-34.9%), pp512@d16384
+1822.97 to 1418.96 (-22.2%), pp512@d32768 1729.27 to 1342.61 (-22.4%);
+ERNIE-4.5-0.3B-PT-F16 pp512 15955.56 to 8300.37 (-48.0%), pp2048 15479.57 to
+8363.34 (-46.0%), pp512@d16384 5219.39 to 3989.36 (-23.6%), pp512@d32768 3175.06
+to 2682.81 (-15.5%). All runs and the KL table are in
+`docs/perf/devices/rx9060xt-amdwin.md`. The target is a coopmat variant (or a
+faster fma GEMM) inside the fma path's accuracy class on both drivers; the deep
+cells lose least. BF16 is unmeasured.
 
 ### B-ROPE-SCALING — what is left of applying every rope scaling our architectures' models declare (owner, 2026-12-06)
 

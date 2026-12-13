@@ -125,8 +125,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   takes the same route and is unmeasured. One-row decode is unchanged, but
   multi-row float Linears (such as an MTP verify, `m` of 2 or more) take the fma
   GEMM too; for BF16, small `m` takes the multi-row arm first. K-quant models
-  are unchanged. Set `gemm.float_coopmat=true` to restore the coopmat GEMMs; the
-  AMD Windows driver on RDNA4 keeps them (unmeasured).
+  are unchanged. Set `gemm.float_coopmat=true` to restore the coopmat GEMMs.
+- **RDNA4 under the AMD Windows driver: F16 and BF16 prefill GEMMs run the fma
+  GEMM too.** The tuning row `amd-proprietary-rdna4-float-coopmat-off` sets
+  `gemm.float_coopmat = false` for `AmdRdna4` on `AMD_PROPRIETARY`, the same
+  accuracy-first choice as the RADV row: the one-signed coopmat accumulate bias
+  shows under this driver too (LFM3-1.7B-F16 first-position KL up to 2.9733e-4,
+  now 6.8992e-7). The cost, measured on the RX 9060 XT (AMD Software 26.11.2)
+  with F16 models only: prefill LFM3-1.7B-F16 pp512 2003.82 to 1498.58 t/s
+  (0.75x), pp512@d32768 1729.27 to 1342.61 t/s; ERNIE-4.5-0.3B-PT-F16 pp512
+  15955.56 to 8300.37 t/s (0.52x), pp512@d32768 3175.06 to 2682.81 t/s. BF16
+  takes the same route and is unmeasured. One-row decode is unchanged, but
+  multi-row float Linears (such as an MTP verify, `m` of 2 or more) take the fma
+  GEMM too; for BF16, small `m` takes the multi-row arm first. K-quant models
+  are unaffected. Set `gemm.float_coopmat=true` to restore the coopmat GEMMs.
 - **The shadow gate's `kl_max` has a per-row floor from the emulation's own
   spread of accumulation orders.** A GPU accumulates each Linear's dot in an
   order of its own, and its compiler may or may not contract each multiply-add

@@ -18,7 +18,18 @@ enum Atom {
     Conflicted(u32),
     /// The `NotEmulated` refusal of a model whose emulated graph differs from the GPU's.
     GraphMismatch,
+    /// The same refusal for `exl3-qwen3-0.6b-3.0bpw`, whose text differs from `NO_LINEAR` in the
+    /// graph hash only.
+    Exl3GraphMismatch,
 }
+
+/// The refusal `exl3-qwen3-0.6b-3.0bpw` printed on every `gpu-ub32` prompt on the RX 9060 XT under
+/// RADV (linux-9060xt-infr's `shadow4-default.log`, not in the repo). The cell replays it as the
+/// AMD Windows device's refusal, assuming the graph hash is the same under that driver; the
+/// matcher only reads the "another graph" text.
+const EXL3_NO_LINEAR: &str = "the table refuses the run: cpu backend: the emulated GPU run filed \
+     no Linear at Prefill op 2 of graph 0b78df01b4bd5d0e: the CPU built another graph than the \
+     GPU ran";
 
 struct Cell {
     model: &'static str,
@@ -33,6 +44,7 @@ fn verdict(atoms: &[Atom]) -> ShadowVerdict {
              router precision violation)"
         )),
         [Atom::GraphMismatch] => ShadowVerdict::NotEmulated(NO_LINEAR.into()),
+        [Atom::Exl3GraphMismatch] => ShadowVerdict::NotEmulated(EXL3_NO_LINEAR.into()),
         _ => ShadowVerdict::Fail {
             phases: Vec::new(),
             routing: None,
@@ -42,7 +54,7 @@ fn verdict(atoms: &[Atom]) -> ShadowVerdict {
                 .map(|atom| match *atom {
                     Atom::Mixed(phase, linear_math) => mixed_failure(phase, linear_math),
                     Atom::Numeric(phase, metric, measured) => numeric(phase, metric, measured),
-                    Atom::Conflicted(_) | Atom::GraphMismatch => {
+                    Atom::Conflicted(_) | Atom::GraphMismatch | Atom::Exl3GraphMismatch => {
                         panic!("a refusal is the whole prompt")
                     }
                 })
@@ -312,6 +324,15 @@ const RDNA4_CELLS: &[Cell] = &[
         ],
     },
     Cell {
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu-ub32",
+        prompts: &[
+            (0, &[Atom::Exl3GraphMismatch]),
+            (1, &[Atom::Conflicted(1)]),
+            (2, &[Atom::Exl3GraphMismatch]),
+        ],
+    },
+    Cell {
         model: "Qwen3.5-0.8B-Q4_K_M.gguf",
         config: "gpu",
         prompts: &[
@@ -564,7 +585,8 @@ const RDNA2_CELLS: &[Cell] = &[
 /// here, where the table-with-shadow gate mode would only log an `UNEXPECTED:` line. Left out
 /// are the cells the older entries already matched on these devices (Bonsai's prefill mixing,
 /// the float `ub32` tail conflicts of `qwen3-0.6b` and `qwen3-1.7b`, and `synthetic-f16`'s
-/// `gpu-ub32` tail conflict).
+/// `gpu-ub32` tail conflict). The matched entries must be exactly the AMD Windows ones plus the
+/// all-device `exl3-qwen3-gpu-ub32-graph-mismatch`, which the exl3 cell's other prompts reach.
 #[test]
 fn the_amd_windows_cells_are_all_accounted_for() {
     let mut matched_ids = BTreeSet::new();
@@ -588,8 +610,12 @@ fn the_amd_windows_cells_are_all_accounted_for() {
         .filter(|d| amd_windows_arch(d).is_some())
         .map(|d| d.id)
         .collect();
+    // The `exl3-qwen3-0.6b-3.0bpw` cell's other prompts are its graph mismatch, an entry for every
+    // device: the one match besides the AMD Windows entries.
+    let mut expected = amd_windows_ids;
+    expected.insert("exl3-qwen3-gpu-ub32-graph-mismatch");
     assert_eq!(
-        matched_ids, amd_windows_ids,
+        matched_ids, expected,
         "the replay must exercise every AMD Windows entry, and nothing else may match"
     );
 }
@@ -702,5 +728,5 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 71, "every AMD Windows entry must be checked");
+    assert_eq!(checked, 72, "every AMD Windows entry must be checked");
 }

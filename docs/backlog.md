@@ -48,14 +48,38 @@ measurements are in that entry). AMD Windows is not yet measured.
 
 **In flight.**
 
+- The exl3 `gpu-ub32` tail conflict (`B-EMULATION-S3B-GAPS`) has one
+  `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat
+  device class, and none for RDNA4 RADV. When your class's next exl3 run
+  (`gpu_seam_tolerance_exl3_qwen3`) reports its entry stale, delete the entry
+  and its row in
+  `the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv`
+  (`known_defects/tests.rs`), which goes red otherwise; the last prune deletes
+  that test. The `rdna4-amd-windows` entry is also replayed by
+  `the_amd_windows_cells_are_all_accounted_for`: a prune removes its cell there
+  and lowers the count in
+  `the_amd_windows_entries_stay_scoped_to_their_devices`. Evidence per class:
+  - RDNA3 RADV: confirmed, `B-PLAN23-S7-FINDINGS` item 6 (P4), `Vulkan0` (RX
+    7900 XTX) `gpu-ub32` prompt 1, 1 op (2026-12-11).
+  - RDNA4 AMD Windows: confirmed, the EXL3 paragraph under windows-9060xt-infr
+    in `B-PLAN23-S7-FINDINGS` (run alone at `0b914563`), `Vulkan0` `gpu-ub32`
+    prompt 1.
+  - RDNA4 RADV: never observed firing. The linux-9060xt sweep at `c3367895`
+    skipped exl3 (not cached), and the first run, at `fa312854`, reported it
+    stale with default tuning and with `gemm.coopmat_fresh_acc=true`.
+  - RDNA3 AMD Windows, NVIDIA proprietary, AMDVLK (`AMD_OPEN_SOURCE`) and NVK
+    (`MESA_NVK`): unconfirmed. No current machine can prune the NVIDIA, AMDVLK
+    and NVK entries; they stay until someone with that hardware runs exl3.
+  - Not covered, so a hit there is an unexpected failure: a coopmat device with
+    no reported driver id, and an Intel part with the 16x16x16 tier (Xe2, or an
+    integrated Xe1 under the Windows proprietary driver; `coopmat_trust`).
 - linux-9060xt: the RDNA4 RADV `gemm.coopmat_fresh_acc` row
   (`radv-rdna4-coopmat-fresh-acc`) landed, with the update to
   `B-LFM3-F16-COOPMAT-PREFILL-FIRST`; it fixed the Qwen3-1.7B gpu-float prompt 2
   first `kl_mean` miss and the three `lfm3-q4` first `kl_mean` known defects.
-  Next, in order: the exl3 stale entry (`exl3-qwen3-gpu-ub32-tail-conflict`,
-  stale on RDNA4 RADV), the 45 unclassified shadow cells on the three Bonsai2
-  GGUFs (Q2_0, PQ2_0, PTQ1_0) on RDNA4 RADV (40 are "the emulated GPU run filed
-  no Linear at Prefill op 4", the graph-shape / `gated_rmsnorm` mismatch in
+  Next, in order: the 45 unclassified shadow cells on the three Bonsai2 GGUFs
+  (Q2_0, PQ2_0, PTQ1_0) on RDNA4 RADV (40 are "the emulated GPU run filed no
+  Linear at Prefill op 4", the graph-shape / `gated_rmsnorm` mismatch in
   `B-MX550-BONSAI2-UB32-DECODE`; 5 are ub32 prompt-1 "127 conflicted ops", the
   tail-conflict class, described in `B-PLAN23-S7-FINDINGS`, its entries citing
   `B-EMULATION-S3B-GAPS`; to be entered as known defects like the qwen35

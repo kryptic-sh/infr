@@ -1656,3 +1656,99 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
     }
     assert_eq!(checked, 25, "every RX 9060 XT entry must be checked");
 }
+
+/// The exl3 `gpu-ub32` tail conflict was never observed on RDNA4 RADV (its run there reported the
+/// entry stale), is confirmed on RDNA3 RADV and RDNA4 AMD Windows and is unconfirmed on the other
+/// coopmat device classes. Each of those keeps its own entry (to be pruned by the machine that
+/// finds it stale) and RDNA4 RADV has none: an entry there would be reported stale on every exl3
+/// gate run. Pruning an entry also removes its class's row from the list below; the last prune
+/// deletes this test.
+#[test]
+fn the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv() {
+    let env = |coopmat, arch, driver: &str, coopmat_fresh_acc| RunEnv {
+        has_f16_coopmat: coopmat,
+        float_coopmat: true,
+        quant_coopmat: true,
+        coopmat_fresh_acc,
+        has_i8_dot: true,
+        arch: Some(arch),
+        driver: Some(driver.into()),
+    };
+    let applies = |env: &RunEnv| {
+        KNOWN_DEFECTS
+            .iter()
+            .filter(|d| d.id.starts_with("exl3-qwen3-gpu-ub32-tail-conflict-"))
+            .filter(|d| d.scope.matches(&run_env_for(d.config, env)))
+            .count()
+    };
+    for (label, fresh_acc) in [("shipped", true), ("fresh acc off", false)] {
+        assert_eq!(
+            applies(&env(true, "AmdRdna4", "MESA_RADV", fresh_acc)),
+            0,
+            "no entry may apply on RDNA4 RADV ({label})"
+        );
+    }
+    for (label, coopmat_env) in [
+        ("RDNA3 RADV", env(true, "AmdRdna3", "MESA_RADV", false)),
+        (
+            "RDNA3 AMD Windows",
+            env(true, "AmdRdna3", "AMD_PROPRIETARY", false),
+        ),
+        (
+            "RDNA4 AMD Windows",
+            env(true, "AmdRdna4", "AMD_PROPRIETARY", false),
+        ),
+        (
+            "Turing proprietary",
+            env(true, "NvidiaTuring", "NVIDIA_PROPRIETARY", false),
+        ),
+        (
+            "Ampere proprietary",
+            env(true, "NvidiaAmpere", "NVIDIA_PROPRIETARY", false),
+        ),
+        (
+            "RDNA3 AMDVLK",
+            env(true, "AmdRdna3", "AMD_OPEN_SOURCE", false),
+        ),
+        (
+            "RDNA4 AMDVLK",
+            env(true, "AmdRdna4", "AMD_OPEN_SOURCE", false),
+        ),
+        ("NVK", env(true, "NvidiaTuring", "MESA_NVK", false)),
+    ] {
+        assert_eq!(applies(&coopmat_env), 1, "exactly one entry on {label}");
+    }
+    for (label, no_coopmat_env) in [
+        ("RDNA2 RADV", env(false, "AmdRdna2", "MESA_RADV", false)),
+        (
+            "RDNA2 AMD Windows",
+            env(false, "AmdRdna2", "AMD_PROPRIETARY", false),
+        ),
+        (
+            "RDNA3 RADV, coopmat masked off",
+            env(false, "AmdRdna3", "MESA_RADV", false),
+        ),
+        (
+            "RDNA3 AMD Windows, coopmat off",
+            env(false, "AmdRdna3", "AMD_PROPRIETARY", false),
+        ),
+        (
+            "NVK pre-Turing",
+            env(false, "NvidiaPreTuring", "MESA_NVK", false),
+        ),
+        (
+            "RDNA2 AMDVLK",
+            env(false, "AmdRdna2", "AMD_OPEN_SOURCE", false),
+        ),
+        (
+            "MX550",
+            env(false, "NvidiaPreTuring", "NVIDIA_PROPRIETARY", false),
+        ),
+        (
+            "Xe1 ANV",
+            env(false, "IntelXe1", "INTEL_OPEN_SOURCE_MESA", false),
+        ),
+    ] {
+        assert_eq!(applies(&no_coopmat_env), 0, "no entry on {label}");
+    }
+}

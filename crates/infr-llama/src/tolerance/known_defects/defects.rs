@@ -195,17 +195,137 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "Vulkan Exl3Weights::Native emits Op::Hadamard + packed trellis ops while \
                CpuBackend::reference_emulating builds Exl3Weights::DenseF32",
     },
+    // ── The tail conflict, one entry per coopmat device class but RDNA4 RADV, where it is ────
+    // stale. Each machine prunes its own class on its next exl3 gate run; see B-HANDOFF.
     KnownDefect {
-        id: "exl3-qwen3-gpu-ub32-tail-conflict",
+        id: "exl3-qwen3-gpu-ub32-tail-conflict-rdna3-radv",
         backlog: "B-EMULATION-S3B-GAPS",
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-ub32",
-        scope: DeviceScope::CoopmatOnly,
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: None,
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("AmdRdna3"),
+            driver: Some("MESA_RADV"),
+        },
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
         note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
-               tail chunk takes a different Linear kernel than the 32-row chunk",
+               tail chunk takes a different Linear kernel than the 32-row chunk. Covers RDNA3 \
+               under Mesa RADV; confirmed there. Prune this entry and its row in the \
+               exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
+               exl3 gate run reports it stale",
+    },
+    KnownDefect {
+        id: "exl3-qwen3-gpu-ub32-tail-conflict-rdna3-amd-windows",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: None,
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: Some("AmdRdna3"),
+            driver: Some("AMD_PROPRIETARY"),
+        },
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+               tail chunk takes a different Linear kernel than the 32-row chunk. Covers RDNA3 \
+               under the AMD Windows driver; unconfirmed there. Prune this entry and its row in \
+               the exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
+               exl3 gate run reports it stale",
+    },
+    KnownDefect {
+        id: "exl3-qwen3-gpu-ub32-tail-conflict-rdna4-amd-windows",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu-ub32",
+        scope: RDNA4_QUANT,
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+               tail chunk takes a different Linear kernel than the 32-row chunk. Covers RDNA4 \
+               under the AMD Windows driver; confirmed there. Prune this entry and its row in \
+               the exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
+               exl3 gate run reports it stale",
+    },
+    KnownDefect {
+        id: "exl3-qwen3-gpu-ub32-tail-conflict-nvidia",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: None,
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: None,
+            driver: Some("NVIDIA_PROPRIETARY"),
+        },
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+               tail chunk takes a different Linear kernel than the 32-row chunk. Covers NVIDIA \
+               Turing and newer under the proprietary driver; unconfirmed there. Prune this \
+               entry and its row in the exl3 tail-conflict scope test in \
+               known_defects/tests.rs when this class's exl3 gate run reports it stale",
+    },
+    KnownDefect {
+        id: "exl3-qwen3-gpu-ub32-tail-conflict-amdvlk",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: None,
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: None,
+            driver: Some("AMD_OPEN_SOURCE"),
+        },
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+               tail chunk takes a different Linear kernel than the 32-row chunk. Covers AMD \
+               under AMDVLK; unconfirmed there. Prune this entry and its row in the \
+               exl3 tail-conflict scope test in known_defects/tests.rs when this class's \
+               exl3 gate run reports it stale",
+    },
+    KnownDefect {
+        id: "exl3-qwen3-gpu-ub32-tail-conflict-nvk",
+        backlog: "B-EMULATION-S3B-GAPS",
+        model: "exl3-qwen3-0.6b-3.0bpw",
+        config: "gpu-ub32",
+        scope: DeviceScope::Targeted {
+            coopmat: Some(true),
+            i8_dot: None,
+            float_coopmat: None,
+            quant_coopmat: None,
+            coopmat_fresh_acc: None,
+            arch: None,
+            driver: Some("MESA_NVK"),
+        },
+        matcher: DefectMatch::NotEmulated {
+            reason_contains: "conflicted op",
+        },
+        note: "prompt 1 (32+2 chunk) hits 1 conflicted op on coopmat devices when the short \
+               tail chunk takes a different Linear kernel than the 32-row chunk. Covers NVIDIA \
+               under Mesa NVK; unconfirmed there. Prune this entry and its row in the exl3 \
+               tail-conflict scope test in known_defects/tests.rs when this class's exl3 gate \
+               run reports it stale",
     },
     KnownDefect {
         id: "exl3-qwen3-gpu-float-static-graph-mismatch",

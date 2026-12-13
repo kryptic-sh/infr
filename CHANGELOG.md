@@ -243,15 +243,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   7900 XTX, past a `1.69e-2` limit and the GPU's `2.63e-2`, with no kernel
   defect. A fault smaller than the spread at a row is not seen at that row.
   `Int8` on a quantized KV cache takes no floor (its KV codes flip on rounding
-  boundaries, as `KV8`'s do). On the RX 9060 XT (RDNA4, RADV) a planted scale
-  error in an int8-read weight is caught down to `ffn_down` x1.10 with the floor
-  on and off alike, but the floor lifted no row there (`lifted=0`), so that
-  agreement is a given; the case where the floor exceeds the bound and could
-  mask a fault (the ERNIE row on the RX 7900 XTX, `Vulkan0`) is unmeasured and
-  owed, as is the Raphael iGPU (`Vulkan1`), whose row moves to `5.19e-2` against
-  the `Strided8` emulation (its floor there not measured)
-  (`docs/testing/gpu-tolerance.md`). Every verdict line of such a phase gains
-  `floor=` (at the worst row) and
+  boundaries, as `KV8`'s do). A planted scale error in an int8-read weight is
+  caught down to `ffn_down` x1.10 with the floor on, on the RX 9060 XT (RDNA4,
+  RADV; the floor lifted no row there), the RX 7900 XTX and the Raphael iGPU
+  alike. On the XTX the clean ERNIE copy already fails the floor-off verdict at
+  decode position 36, which is the overrun the floor absorbs, so a row counts as
+  a detection only where it passes in the clean copy; by that rule, applied to
+  the logs of the first version of the test, the floor hid no detection. The two
+  `ernie-0.3b-q4` RDNA3 `kl_max` known defects are removed (the `gpu` one rests
+  on the XTX planted clean arm, the `gpu-ub32` one is inferred from it and to be
+  confirmed by the XTX `gpu_seam_tolerance_ernie` run (both configurations) on
+  the landing sha) (`docs/testing/gpu-tolerance.md`). Every verdict line of such
+  a phase gains `floor=` (at the worst row) and
   `floor_rows: lifted=L/N saved=S max_floor/bound=R worst_lifted=pos P ... set_by=A/B`:
   how many rows the floor raised above the bound, how many passed only because
   of it, the largest floor over bound, and which pair of orders set the largest

@@ -127,11 +127,11 @@ measurements are in that entry). AMD Windows follows: the same fma default
   KV fit change is in the tree (both in `B-MX550-VRAM-RESERVES`).
 - This machine (RX 7900 XTX + Raphael, Linux):
   - done: the ERNIE, LFM3 and Qwen3.5 shadow runs (results in
-    `B-PLAN23-S7-FINDINGS`) and plan 38;
-  - owed when the GPU is free: diagnosing the ERNIE-Q4 Int8 decode overrun on
-    the XTX, office-infr's tap probe on the XTX, the remaining sweep cells
-    (`B-TUNABLE-KERNEL-SHAPES`), the Windows AMD S7 runs on this machine's
-    Windows boot (XTX and Raphael), the 9950X3D NaN re-run
+    `B-PLAN23-S7-FINDINGS`), the ERNIE-Q4 Int8 decode overrun (absorbed by the
+    Int8 order floor, `B-INT8-ORDER-FLOOR`) and plan 38;
+  - owed when the GPU is free: office-infr's tap probe on the XTX, the remaining
+    sweep cells (`B-TUNABLE-KERNEL-SHAPES`), the Windows AMD S7 runs on this
+    machine's Windows boot (XTX and Raphael), the 9950X3D NaN re-run
     (`B-WIN-IGPU-NAN-BUDGET`);
   - in progress: the docs reorganization (plan 37).
 
@@ -1488,11 +1488,14 @@ under `B-TOL-QWEN3-UB32-XTX` at `8.7249e-5 > 8.5e-5` but passes S7 cleanly at
 `gpu-ub32`) and `KV8` (`gpu-kv-q8-float`) and `bonsai-1.7b-q1_0` `F32` all
 passed on `Vulkan1`.
 
-**Owed (see `B-INT8-ORDER-FLOOR`):** `gpu_planted_shadow_int8_ernie_q4`
+**Done (see `B-INT8-ORDER-FLOOR`):** `gpu_planted_shadow_int8_ernie_q4`
 (`--features mutations`) on the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU
-(`Vulkan1`). It decides whether the Int8 order floor masks the `ffn_down` x1.10
-planted fault where the floor exceeds the bound (the ERNIE-Q4 decode row on the
-XTX; the Raphael iGPU's floor there is not measured).
+(`Vulkan1`) found the Int8 order floor hides no detection of the `ffn_down`
+x1.10 fault (derived from the logs for the XTX, see `B-INT8-ORDER-FLOOR`). The
+two `ernie-0.3b-q4` `-rdna3` `kl_max` entries are pruned: the `gpu` one rests on
+the XTX planted clean arm (`gpu` configuration), where position 36 passes with
+the floor on; the `gpu-ub32` one is inferred from it and is to be confirmed by
+the XTX `gpu_seam_tolerance_ernie` run (both configurations) on the landing sha.
 
 Every observed shadow failure and `NotEmulated` gap, ranked by severity (feeds
 plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
@@ -1795,22 +1798,17 @@ New on these devices, ranked (accuracy first):
   `~/.cache/infr-ernie-xtx-2026-12-13/`.
   - Entries (`RDNA3_RADV` scope: RDNA3 under Mesa RADV only; the RDNA4 RADV,
     Raphael and AMD Windows runs do not use them):
-    `ernie-0.3b-q4-gpu-decode-kl-max-rdna3` and
-    `ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna3` (`max_measured` 2.80e-2);
     `ernie-0.3b-q4-gpu-decode-mixed-rdna3` (`B-PRECISION-MIXED`, prompts 0,
     1, 2) and `ernie-0.3b-q4-gpu-ub32-decode-mixed-rdna3` (prompts 0, 2), both
     F32 with Int8/b32; and `ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna3`
     (`B-EMULATION-S3B-GAPS`, prompt 1, 109 conflicted ops, the same count as
     RDNA4 RADV).
-  - Prune condition for the two kl_max entries: the Int8 order floor
-    (`B-INT8-ORDER-FLOOR`; `ShadowClass::takes_order_floor` gains Int8). Once it
-    lands and an XTX re-run reports them stale, delete both. If that work
-    concludes "no floor" (its rule: no floor when the order spread is as wide as
-    the failures it would excuse; here 4.8e-2 against 2.63e-2), the two entries
-    stay, as the standing record of int8 decode chaos on RDNA3 RADV, until a
-    kernel or emulation change removes the overrun. The mixed entries go with
-    `B-PRECISION-MIXED`, the tail-conflict one with `B-EMULATION-S3B-GAPS`. The
-    last prune deletes the
+  - The two `kl_max` entries (`ernie-0.3b-q4-gpu-decode-kl-max-rdna3` and its
+    `gpu-ub32` twin, `max_measured` 2.80e-2) are pruned: with the Int8 order
+    floor (`B-INT8-ORDER-FLOOR`; `ShadowClass::takes_order_floor` gains Int8)
+    the XTX run reports position 36 no longer failing, so they were stale. The
+    mixed entries go with `B-PRECISION-MIXED`, the tail-conflict one with
+    `B-EMULATION-S3B-GAPS`. The last prune deletes the
     `the_ernie_q4_rdna3_entries_stay_scoped_to_rdna3_radv` test; an earlier one
     removes the entry's id from its list.
 - **Mixed phases, the RX 9060 XT's families, plus one on the iGPU.**
@@ -12591,13 +12589,33 @@ per-row `kl_max` floor"). The `Kv8` class (its KV codes flip on rounding
 boundaries; no floor was measured on it), an `Int8` phase on a quantized KV
 cache (same reason) and `FP8` (refused by the emulation today) still take none.
 
-**Owed on the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU (`Vulkan1`):**
-`gpu_planted_shadow_int8_ernie_q4` (`--features mutations`), the run that can
-show the floor masking a planted fault, which it can only where the floor
-exceeds the bound: on the XTX it does (position 36); on the Raphael iGPU the row
-moves to `5.19e-2` against the `Strided8` emulation, and its floor there is not
-measured. It prints the per-row KL, floor, limit and `rows_hidden_by_floor`. The
-9060 XT run lifted no row.
+**Masking run, done (2026-12-13, RADV 26.3.1):**
+`gpu_planted_shadow_int8_ernie_q4` (`--features mutations`) on the RX 7900 XTX
+(`Vulkan0`) and the Raphael iGPU (`Vulkan1`). The Raphael iGPU passes, floor on
+and off agreeing (`ffn_down` x2.0, x1.5, x1.25 and x1.10 caught, x1.05 and x1.01
+missed by both). On the XTX the clean copy already fails the floor-off verdict
+at prompt 0 decode position 36 (`2.6301e-2` against a bound of `1.6860e-2`; the
+floor there is `4.8013e-2`, `Forward`/`Blocked32`, `max_floor/bound` `2.85`):
+that is the overrun the floor exists to absorb. Position 36 is the over-bound
+row in every arm (clean `2.6301e-2`, x1.10 `2.8090e-2`, x1.05 `1.9956e-2`, x1.01
+`2.6040e-2`), so the floor-off arm "caught" x1.05 and x1.01 only through that
+row, and the test's loss assertion, which counted it, was wrong as written. It
+now counts a floor-off failing row as a detection only where the same row passes
+in the clean copy, under the same setting. These are the logged figures (the
+first version of the test, on 6c09eae1; the XTX logs are on the orchestrating
+machine, `~/.cache/infr-int8floor-runs/`). That the floor hid no detection and
+that the smallest fault caught with the floor on is x1.10 on the XTX too, as on
+the 9060 XT and the Raphael iGPU, is derived by applying the per-row rule to
+them; the corrected test's XTX run is owed as the orchestrator's re-run on the
+landing sha.
+
+**The two pruned `-rdna3` `kl_max` entries:** the `gpu` entry
+(`ernie-0.3b-q4-gpu-decode-kl-max-rdna3`) rests on the XTX planted clean arm,
+which runs the `gpu` configuration. The `gpu-ub32` entry
+(`ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna3`) has its own precision report,
+reference and floor; its prune is inferred from the `gpu` one and is to be
+confirmed by the XTX `gpu_seam_tolerance_ernie` run (both configurations) on the
+landing sha, where `forced::settle` settles it either way.
 
 Owed re-judging on its own machine, each, after this floor lands: an entry the
 floor now passes goes stale and `forced::settle` fails the gate, and one it does
@@ -12626,10 +12644,9 @@ in its scope), and none was changed. All are `kl_max` entries on Int8 cells
 Not covered: on the RX 9060 XT (RDNA4 RADV, Linux) ERNIE-Q4's Int8 decode does
 not overrun (kl_max `8.3e-4` to `1.5e-3`, floor `9e-4` to `1.1e-3`, bound
 `1.0e-2` to `2.6e-2`, `lifted=0`), so the floor is exercised there only as a
-no-op; the XTX (`Vulkan0`) is where it lifts a row (the orchestrator's entries
-for it). The Int8 phases of every Q4_K_M model measured here mix F32 and Int8
-Linears on RADV, so the planted test judges the metrics and sets the mixed
-failure aside.
+no-op; the XTX (`Vulkan0`) is where it lifts a row (above). The Int8 phases of
+every Q4_K_M model measured here mix F32 and Int8 Linears on RADV, so the
+planted test judges the metrics and sets the mixed failure aside.
 
 **Kv8 and FP8:** what would settle Kv8 is a measurement of the spread on the
 cells that fail today (the RDNA3 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3` entry)
@@ -12644,12 +12661,13 @@ noise there and the answer is no floor.
 `DefectMatch::Numeric` (`tolerance::known_defects`) matches on phase, metric and
 `max_measured` only; it has no prompt field. An entry written for one prompt's
 failure therefore also excuses the same phase and metric on every other prompt
-of that model and config, up to the same ceiling. For example, the
-`ernie-0.3b-q4-gpu-decode-kl-max-rdna3` entry exists for prompt 0 (`2.6301e-2`,
-row limit `1.6860e-2`), and its `2.80e-2` ceiling also covers prompt 2, whose
-decode bound is `1.0213e-2` with `9.4324e-3` measured. Prompt 2 could get about
-2.7 times worse than its bound without the gate reporting it. Every `Numeric`
-entry has this gap, not only the ERNIE ones.
+of that model and config, up to the same ceiling. For example, the former
+`ernie-0.3b-q4-gpu-decode-kl-max-rdna3` entry (pruned by the Int8 floor) existed
+for prompt 0 (`2.6301e-2`, row limit `1.6860e-2`), and its `2.80e-2` ceiling
+also covered prompt 2, whose decode bound is `1.0213e-2` with `9.4324e-3`
+measured. Prompt 2 could have got about 2.7 times worse than its bound without
+the gate reporting it. Every `Numeric` entry has this gap, not only the ERNIE
+ones.
 
 What would close it: either a prompt list on `Numeric`, or a ceiling expressed
 relative to each row's own limit instead of an absolute value. Either way, the

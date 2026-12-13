@@ -15,6 +15,12 @@
 //! the floor lifted and saved. The test asserts that the clean copy passes with the floor on,
 //! that the fine fault fails with it on, and that no fault the floor-off verdict catches is lost
 //! to the floor.
+//!
+//! A row counts as a detection of a fault only where the same row (prompt, phase, position)
+//! passes in the clean copy under the same setting. A clean copy can fail the floor-off verdict
+//! at a row of its own (the overrun the floor exists to absorb), and a fault that merely leaves
+//! that row failing has not been detected there. The comparison is [`detections`], a pure
+//! function over [`Row`]s, so its own checks run on synthetic rows.
 
 use super::patch::Patch;
 use super::{
@@ -28,6 +34,7 @@ use infr_llama::tolerance::shadow::{
     evaluate_prompt, ShadowBound, ShadowClass, ShadowFailure, ShadowVerdict,
 };
 use infr_llama::tolerance::PathClass::{self, Int8};
+use std::collections::HashSet;
 
 /// The planted scale factors of the target's `ffn_down` (the last weight its FFN output passes
 /// through), coarse to fine. The fault the Int8 phases are required to catch is the `fine` factor
@@ -35,6 +42,80 @@ use infr_llama::tolerance::PathClass::{self, Int8};
 const FACTORS: [f32; 6] = [2.0, 1.5, 1.25, 1.10, 1.05, BLOCK_SCALE];
 /// How many of a phase's rows are printed, the largest margin first.
 const WORST_ROWS: usize = 3;
+
+/// Where a scored row is: its prompt, phase and position.
+type RowAt = (usize, OffsetPhase, usize);
+
+/// One scored row of one arm (a copy of the model, judged with the floor on or off) with the
+/// limits that judge it. Plain data, so the comparison between arms can be checked on synthetic
+/// rows.
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    at: RowAt,
+    class: ShadowClass,
+    kl: f64,
+    bound: f64,
+    /// The largest KL between two emulated orders at this row (`0.0` where it has none).
+    floor: f64,
+    /// Whether the row's phase takes the floor at all.
+    takes_floor: bool,
+    /// The pair of orders that set `floor`.
+    pair: Option<String>,
+}
+
+impl Row {
+    /// The row's limit: the bound, raised to the floor with the floor on where the phase takes it.
+    fn limit(&self, floor_on: bool) -> f64 {
+        if floor_on && self.takes_floor && self.floor.is_finite() {
+            self.bound.max(self.floor)
+        } else {
+            self.bound
+        }
+    }
+
+    fn fails(&self, floor_on: bool) -> bool {
+        !(self.kl.is_finite() && self.kl <= self.limit(floor_on))
+    }
+}
+
+/// How many rows of a fault's arm fail, split into the ones that are detections of the fault and
+/// the ones discounted because the clean copy fails the same row under the same setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Detections {
+    found: usize,
+    discounted: usize,
+}
+
+impl Detections {
+    fn failing(self) -> usize {
+        self.found + self.discounted
+    }
+}
+
+/// The detections of `fault` against `clean`, judged with the floor on or off: a failing row of
+/// `fault` is one only where the same row passes in `clean`.
+fn detections(fault: &[Row], clean: &[Row], floor_on: bool) -> Detections {
+    let clean_fails: HashSet<RowAt> = clean
+        .iter()
+        .filter(|r| r.fails(floor_on))
+        .map(|r| r.at)
+        .collect();
+    let mut d = Detections::default();
+    for r in fault.iter().filter(|r| r.fails(floor_on)) {
+        if clean_fails.contains(&r.at) {
+            d.discounted += 1;
+        } else {
+            d.found += 1;
+        }
+    }
+    d
+}
+
+/// Whether the floor lost a detection: the floor-off verdict detects `fault` and the verdict with
+/// the floor does not.
+fn floor_lost_a_detection(fault: &[Row], clean: &[Row]) -> bool {
+    detections(fault, clean, false).found > 0 && detections(fault, clean, true).found == 0
+}
 
 /// One prompt's scored GPU run, its emulated offset, the floor and the report it was run under.
 struct Prompt {
@@ -147,28 +228,9 @@ impl Prompt {
             .collect()
     }
 
-    /// Whether the verdict fails `kl_max` in a phase of class `class` (`None`: any class).
-    fn fails_kl_max(&self, floor: bool, class: Option<ShadowClass>) -> bool {
-        let verdict = self.verdict(floor);
-        verdict.structured_failures().iter().any(|f| match f {
-            ShadowFailure::Numeric {
-                phase,
-                metric: "kl_max",
-                ..
-            } => class.is_none_or(|c| {
-                verdict
-                    .phases()
-                    .iter()
-                    .any(|p| p.phase.name() == *phase && p.bound.class == c)
-            }),
-            _ => false,
-        })
-    }
-
-    /// The worst `kl_max` margin of the prompt over its phases and rows (KL over `max(bound,
-    /// floor)`, or over the bound alone without the floor), and printed lines for the worst rows.
-    fn margins(&self, label: &str, pi: usize) -> f64 {
-        let mut worst = 0.0f64;
+    /// Every scored row of the prompt, `pi` its index, over all phases.
+    fn rows(&self, pi: usize) -> Vec<Row> {
+        let mut rows = Vec::new();
         for (phase, gpu, off) in [
             (OffsetPhase::First, &self.scored.first, &self.offset.first),
             (
@@ -188,22 +250,37 @@ impl Prompt {
             let class = ShadowClass::for_phase(&self.report, phase);
             let bound = ShadowBound::from_offset(class, phase, Some(off)).kl_max;
             let takes_floor = ShadowClass::phase_takes_order_floor(&self.report, phase);
-            let mut rows: Vec<(usize, f64, f64, Option<String>, f64)> = gpu
-                .kl_rows
-                .iter()
-                .map(|&(pos, kl)| {
-                    let f = self.floor.phase(phase).get(&pos);
-                    let floor = f.map_or(0.0, |f| f.kl);
-                    let limit = if takes_floor && floor.is_finite() {
-                        bound.max(floor)
-                    } else {
-                        bound
-                    };
-                    let pair = f.map(|f| format!("{:?}/{:?}", f.pair.0, f.pair.1));
-                    (pos, kl, floor, pair, kl / limit)
-                })
-                .collect();
-            rows.sort_by(|a, b| b.4.total_cmp(&a.4));
+            for &(pos, kl) in &gpu.kl_rows {
+                let f = self.floor.phase(phase).get(&pos);
+                rows.push(Row {
+                    at: (pi, phase, pos),
+                    class,
+                    kl,
+                    bound,
+                    floor: f.map_or(0.0, |f| f.kl),
+                    takes_floor,
+                    pair: f.map(|f| format!("{:?}/{:?}", f.pair.0, f.pair.1)),
+                });
+            }
+        }
+        rows
+    }
+
+    /// The worst `kl_max` margin of the prompt over its phases and rows (KL over the row's limit
+    /// with the floor), and printed lines per phase and for its worst rows. `clean` is the clean
+    /// copy's rows (empty for the clean copy itself): the floor-off failures it also fails are
+    /// counted apart, as discounted.
+    fn margins(&self, label: &str, pi: usize, clean: &[Row]) -> f64 {
+        let rows = self.rows(pi);
+        let mut worst = 0.0f64;
+        for phase in OffsetPhase::ALL {
+            let mut of_phase: Vec<&Row> = rows.iter().filter(|r| r.at.1 == phase).collect();
+            let (class, bound) = match of_phase.first() {
+                Some(r) => (r.class, r.bound),
+                None => continue,
+            };
+            let margin = |r: &Row| r.kl / r.limit(true);
+            of_phase.sort_by(|a, b| margin(b).total_cmp(&margin(a)));
             let used = match self.verdict(true) {
                 ShadowVerdict::Pass { phases, .. } | ShadowVerdict::Fail { phases, .. } => phases
                     .into_iter()
@@ -212,48 +289,61 @@ impl Prompt {
                     .unwrap_or_default(),
                 ShadowVerdict::NotEmulated(why) => panic!("{why}"),
             };
-            // The rows the floor-off gate fails, the rows the gate with the floor fails, and the
-            // difference: what the floor hides of this fault.
-            let over_bound = rows.iter().filter(|r| r.1 > bound).count();
-            let over_limit = rows.iter().filter(|r| r.4 > 1.0).count();
+            let owned: Vec<Row> = of_phase.iter().map(|r| (*r).clone()).collect();
+            let off = detections(&owned, clean, false);
+            let on = detections(&owned, clean, true);
             println!(
                 "PLANTED_SHADOW {label} prompt {pi} {phase:?} class={class} bound={bound:.4e} \
-                 lifted={}/{} saved={} max_floor/bound={:.2} rows_over_bound={over_bound} \
-                 rows_over_limit={over_limit} rows_hidden_by_floor={}",
+                 lifted={}/{} saved={} max_floor/bound={:.2} \
+                 rows_over_bound={} of_which_clean_also_fails={} \
+                 rows_over_limit={} of_which_clean_also_fails={} rows_hidden_by_floor={}",
                 used.lifted,
                 used.rows,
                 used.saved,
                 used.max_ratio,
-                over_bound.saturating_sub(over_limit)
+                off.failing(),
+                off.discounted,
+                on.failing(),
+                on.discounted,
+                off.found.saturating_sub(on.found)
             );
-            for (pos, kl, floor, pair, margin) in rows.iter().take(WORST_ROWS) {
+            for r in of_phase.iter().take(WORST_ROWS) {
                 println!(
-                    "PLANTED_SHADOW {label} prompt {pi} {phase:?} pos={pos} kl={kl:.4e} \
-                     floor={floor:.4e} set_by={} limit={:.4e} margin={margin:.3}",
-                    pair.as_deref().unwrap_or("-"),
-                    bound.max(*floor),
+                    "PLANTED_SHADOW {label} prompt {pi} {phase:?} pos={} kl={:.4e} \
+                     floor={:.4e} set_by={} limit={:.4e} margin={:.3}",
+                    r.at.2,
+                    r.kl,
+                    r.floor,
+                    r.pair.as_deref().unwrap_or("-"),
+                    r.limit(true),
+                    margin(r)
                 );
             }
-            worst = worst.max(rows.first().map_or(0.0, |r| r.4));
+            worst = worst.max(of_phase.first().map_or(0.0, |r| margin(r)));
         }
         worst
     }
 }
 
-/// Whether any prompt's verdict fails `kl_max` in a phase of class `class` (`None`: any class).
-/// The Int8 phases are the ones the floor was extended to; a run's other phases (here an
-/// F16-operand prefill, whose bound is far tighter) catch a fault with or without it.
-fn caught(ps: &[Prompt], floor: bool, class: Option<ShadowClass>) -> bool {
-    ps.iter().any(|p| p.fails_kl_max(floor, class))
+/// The rows of `ps`, a copy's prompts, in phases of class `class` (`None`: any class). The Int8
+/// phases are the ones the floor was extended to; a run's other phases (here an F16-operand
+/// prefill, whose bound is far tighter) catch a fault with or without it.
+fn arm_rows(ps: &[Prompt], class: Option<ShadowClass>) -> Vec<Row> {
+    ps.iter()
+        .enumerate()
+        .flat_map(|(pi, p)| p.rows(pi))
+        .filter(|r| class.is_none_or(|c| r.class == c))
+        .collect()
 }
 
 /// Score the clean copy and each planted scale of `t`'s `ffn_down` on `run`, floor on and off; the
 /// Int8 phases must catch the scale `fine` with the floor on.
 ///
-/// The check that no fault the floor-off verdict catches is lost to the floor cannot go red from
-/// the test's own inputs: the floor only raises a row's limit, so a run where it lifts a row above
-/// a planted fault's distance is what would turn it red, and the device this was measured on lifts
-/// none. It is the check to read on a device where the floor exceeds the bound.
+/// The check that no detection is lost to the floor works per fault: it goes red on hardware only
+/// when the floor lifts a row's limit above the fault's KL at a row that passes in the clean copy,
+/// and that row was the fault's only detection. A row the clean copy already fails is not a
+/// detection. [`floor_lost_a_detection`] is pure, and the tests at the bottom of the file show it
+/// red on synthetic rows.
 fn demonstrate_shadow(t: &Target, run: (&str, PathClass), fine: f32) {
     let Some(clean) = open_clean(t) else {
         return;
@@ -278,7 +368,11 @@ fn demonstrate_shadow(t: &Target, run: (&str, PathClass), fine: f32) {
             p.mixed()
         );
         let on = p.metric_failures(true);
-        let m_on = p.margins(&format!("model={} device={device} fault=clean", t.key), pi);
+        let m_on = p.margins(
+            &format!("model={} device={device} fault=clean", t.key),
+            pi,
+            &[],
+        );
         assert!(
             on.is_empty(),
             "the clean {} fails the shadow gate on {device}, prompt {pi}: {on:?}",
@@ -300,6 +394,8 @@ fn demonstrate_shadow(t: &Target, run: (&str, PathClass), fine: f32) {
          about it",
         t.key
     );
+    let clean_int8 = arm_rows(&control, Some(ShadowClass::Int8));
+    let clean_all = arm_rows(&control, None);
     let mut lost = Vec::new();
     let mut fine_caught = false;
     let (mut smallest_on, mut smallest_off) = (None, None);
@@ -319,28 +415,39 @@ fn demonstrate_shadow(t: &Target, run: (&str, PathClass), fine: f32) {
         let ps = prompts(t, &reference, &test, run);
         drop(test);
         let label = format!("model={} device={device} fault=ffn_down_x{factor}", t.key);
-        let int8 = Some(ShadowClass::Int8);
-        let (on, off) = (caught(&ps, true, int8), caught(&ps, false, int8));
         for (pi, p) in ps.iter().enumerate() {
-            p.margins(&label, pi);
+            p.margins(&label, pi, &clean_all);
         }
+        let fault_int8 = arm_rows(&ps, Some(ShadowClass::Int8));
+        let off = detections(&fault_int8, &clean_int8, false);
+        let on = detections(&fault_int8, &clean_int8, true);
+        let all_off = detections(&arm_rows(&ps, None), &clean_all, false);
+        let all_on = detections(&arm_rows(&ps, None), &clean_all, true);
         println!(
-            "PLANTED_SHADOW {label} caught_int8_floor_on={on} caught_int8_floor_off={off} \
+            "PLANTED_SHADOW {label} caught_int8_floor_on={} caught_int8_floor_off={} \
+             int8_floor_on_failures={} discounted_as_clean_failures={} \
+             int8_floor_off_failures={} discounted_as_clean_failures={} \
              caught_any_floor_on={} caught_any_floor_off={}",
-            caught(&ps, true, None),
-            caught(&ps, false, None)
+            on.found > 0,
+            off.found > 0,
+            on.failing(),
+            on.discounted,
+            off.failing(),
+            off.discounted,
+            all_on.found > 0,
+            all_off.found > 0,
         );
-        if off && !on {
+        if floor_lost_a_detection(&fault_int8, &clean_int8) {
             lost.push(factor);
         }
-        if on {
+        if on.found > 0 {
             smallest_on = Some(factor);
         }
-        if off {
+        if off.found > 0 {
             smallest_off = Some(factor);
         }
         if factor == fine {
-            fine_caught = on;
+            fine_caught = on.found > 0;
         }
     }
     println!(
@@ -378,4 +485,99 @@ fn gpu_planted_shadow_int8_llama32() {
 #[ignore = "needs ERNIE-4.5-0.3B Q4_K_M and a Vulkan GPU"]
 fn gpu_planted_shadow_int8_ernie_q4() {
     demonstrate_shadow(&ERNIE_Q4, ("gpu", Int8), 1.10);
+}
+
+mod tests {
+    use super::*;
+
+    /// A decode row of prompt 0 at `pos` in an Int8 phase whose bound is `bound`.
+    fn row(pos: usize, kl: f64, bound: f64, floor: f64) -> Row {
+        Row {
+            at: (0, OffsetPhase::Decode, pos),
+            class: ShadowClass::Int8,
+            kl,
+            bound,
+            floor,
+            takes_floor: true,
+            pair: None,
+        }
+    }
+
+    #[test]
+    fn a_floor_that_lifts_a_failing_row_above_its_fault_is_a_lost_detection() {
+        // The clean copy passes everywhere. The fault fails the floor-off verdict at row 5, where
+        // the floor lifts the limit above the fault's KL, and nowhere else: only the floor-off
+        // arm detects it.
+        let clean = [row(3, 0.1, 1.0, 0.2), row(5, 0.1, 1.0, 3.0)];
+        let fault = [row(3, 0.1, 1.0, 0.2), row(5, 2.0, 1.0, 3.0)];
+        assert_eq!(
+            detections(&fault, &clean, false),
+            Detections {
+                found: 1,
+                discounted: 0
+            }
+        );
+        assert_eq!(detections(&fault, &clean, true), Detections::default());
+        assert!(floor_lost_a_detection(&fault, &clean));
+    }
+
+    #[test]
+    fn a_fault_failing_only_where_the_clean_copy_fails_is_not_a_detection() {
+        // The clean copy fails the floor-off verdict at row 5 (the overrun the floor absorbs) and
+        // the fault fails there too, by less: nothing was detected, so nothing was lost.
+        let clean = [row(3, 0.1, 1.0, 0.2), row(5, 2.0, 1.0, 3.0)];
+        let fault = [row(3, 0.1, 1.0, 0.2), row(5, 1.5, 1.0, 3.0)];
+        assert_eq!(
+            detections(&fault, &clean, false),
+            Detections {
+                found: 0,
+                discounted: 1
+            }
+        );
+        assert!(!floor_lost_a_detection(&fault, &clean));
+    }
+
+    #[test]
+    fn the_overrun_row_of_a_clean_copy_is_not_a_loss_and_a_real_detection_is_kept() {
+        // The shape measured on the RX 7900 XTX, ERNIE-Q4 prompt 0 decode: the clean copy sits
+        // over the bound at position 36 and under the floor there, and the faults keep that row
+        // over the bound whatever their size. A fault that fails nowhere else is not detected by
+        // either arm; one that also fails another row is detected by both.
+        let bound = 1.686e-2;
+        let clean = [
+            row(20, 1.0e-3, bound, 1.0e-3),
+            row(36, 2.6301e-2, bound, 4.8013e-2),
+        ];
+        let small = [
+            row(20, 1.1e-3, bound, 1.0e-3),
+            row(36, 1.9956e-2, bound, 4.8013e-2),
+        ];
+        assert_eq!(
+            detections(&small, &clean, false),
+            Detections {
+                found: 0,
+                discounted: 1
+            }
+        );
+        assert!(!floor_lost_a_detection(&small, &clean));
+        let large = [
+            row(20, 2.5e-2, bound, 1.0e-3),
+            row(36, 2.8090e-2, bound, 4.8013e-2),
+        ];
+        assert_eq!(
+            detections(&large, &clean, false),
+            Detections {
+                found: 1,
+                discounted: 1
+            }
+        );
+        assert_eq!(
+            detections(&large, &clean, true),
+            Detections {
+                found: 1,
+                discounted: 0
+            }
+        );
+        assert!(!floor_lost_a_detection(&large, &clean));
+    }
 }

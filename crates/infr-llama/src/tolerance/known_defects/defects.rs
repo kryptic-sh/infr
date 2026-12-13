@@ -1108,48 +1108,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                device.",
     },
     KnownDefect {
-        id: "ernie-0.3b-q4-gpu-decode-kl-max-rdna3",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA3_RADV,
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 2.80e-2,
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu prompt 0 decode kl_max 2.6301e-2 at pos 36 over the \
-               1.6860e-2 shadow bound on RDNA3 RADV (RX 7900 XTX): GPU against f32 is 1.0125e-2, \
-               emulated against f32 6.7440e-3. Int8 decode is chaotic under summation order: the \
-               emulated reference's spread across the six SumOrders reaches 4.8e-2 (Blocked32 \
-               against Forward), against at most 6.6e-6 for Float. No kernel bug (the int8_mmv \
-               case passes at 0.0892 of its bound). Prune this entry once the Int8 order floor \
-               (B-INT8-ORDER-FLOOR) lands and an XTX run reports it stale; if that work \
-               concludes \"no floor\" the entry stays, as the record of int8 decode chaos on \
-               RDNA3 RADV, until a kernel or emulation change removes the overrun",
-    },
-    KnownDefect {
-        id: "ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna3",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA3_RADV,
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 2.80e-2,
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 0 decode kl_max 2.6301e-2 at pos 36 over the \
-               1.6860e-2 shadow bound on RDNA3 RADV (RX 7900 XTX): GPU against f32 is 1.0125e-2, \
-               emulated against f32 6.7440e-3. Int8 decode is chaotic under summation order: the \
-               emulated reference's spread across the six SumOrders reaches 4.8e-2 (Blocked32 \
-               against Forward), against at most 6.6e-6 for Float. No kernel bug (the int8_mmv \
-               case passes at 0.0892 of its bound). Prune this entry once the Int8 order floor \
-               (B-INT8-ORDER-FLOOR) lands and an XTX run reports it stale; if that work \
-               concludes \"no floor\" the entry stays, as the record of int8 decode chaos on \
-               RDNA3 RADV, until a kernel or emulation change removes the overrun",
-    },
-    KnownDefect {
         id: "ernie-0.3b-q4-gpu-decode-mixed-rdna3",
         backlog: "B-PRECISION-MIXED",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",

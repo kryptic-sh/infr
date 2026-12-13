@@ -165,53 +165,29 @@ Second part: size `size_cap` to the floor's working set across the devices a
 machine gates on, and measure a warm rerun's hit rate and time. Owner:
 windows-9060xt-infr, after the infr-hub flake fix.
 
-### B-STALE-CONFIG-CODE-COMMENTS — code comments that contradict the config docs (2026-12-13)
+### B-BDA-CHUNK-CAP-PANIC — BDA chunk caps can panic at record time, and an unattributed crossover figure (2026-12-13)
 
-**Kind:** comment fixes, plus one code defect (below) · **Found by:** the S10
-review of `docs/config.md` (plan 37), which checked each documented key against
-its read site. Three comments say something the code no longer does;
-`docs/config.md` now states the true behaviour, so the comments are the stale
-side. The comment fixes change no behaviour.
+**Kind:** code defect (below) · **Found by:** the S10 review of `docs/config.md`
+(plan 37), which checked each documented key against its read site.
+`docs/config.md` documents today's behaviour of the BDA chunk caps, panic
+included, and the code matches it. What is missing is the decided check below.
 
-- `crates/infr-vulkan/src/adapter.rs`, the comment on
-  `be_.cfg().kv.inline_decode` in the decode inline gate (the "OPT-IN (default
-  OFF). MEASURED: the per-element inline `dq()` decode is a growing DECODE
-  REGRESSION" block). The numbers (0.86x, 0.72x, 0.61x at depths 1024, 4096
-  and 8192) are from the old per-element decoder, which commit `633a4864`
-  replaced with the block-amortized `dqv4` decoder. It should say what that
-  commit measured on Qwen3-8B and a 7900 XTX: Q4_0 at 0.98, 1.00 and 1.00x, Q5_0
-  at 0.97, 0.97 and 0.95x, so the arm ties or slightly loses and stays opt-in.
-  Per the repo rule, measurements belong in the changelog and the pull request;
-  the comment can just say the arm is opt-in because it does not beat the
-  prepass.
-- `crates/infr-core/src/config/mod.rs`, the doc comment on
-  `VulkanCfg::bda_chunk_elems`: "a value below 2 is treated as unset". From the
-  environment a value below 2 is an error (`chunk_cap` and `MIN_CHUNK_CAP` in
-  `config/env.rs`); from the file or `--set` nothing filters it
-  (`bda_chunk_caps` in `infr-vulkan/src/recorder.rs`), and a too-small cap
-  panics from every source. By source: from the environment 0 and 1 are refused
-  at load, but 2, or any cap below what one 64-row group of a breaching weight's
-  rows needs, passes and panics at record time; from the file or `--set` 0
-  underflows `elem_cap - 1` in `bda_out_f_chunks` (a debug build panics; a
-  release build wraps the element limit to `u64::MAX`, and `bda_chunk_bytes`
-  still bounds the chunks) and 1 panics. The panic is `dispatch_gemv_chunked`'s
-  `.expect("chunked dense GEMV reached an un-chunkable weight ...")` (message
-  "cannot be split under the addressing caps"). The load-time guard
-  (`bda_weight_alloc` in `infr-vulkan/src/lib.rs`) checks only the fixed u32
-  limit, not the configured caps. It should say that, and that the caps split
-  the dense output-projection GEMV (LM head, embedding) and the embedding
-  gather, not "a decode GEMV".
-- `crates/infr-vulkan/src/recorder.rs`, the doc comment on `bda_chunk_caps`: the
-  same "a value below 2 ... = the real u32 cap" claim, and the same fix.
-
-**Code defect, not only a comment:** a config value must not panic, and this one
-does from the environment, the file and `--set` alike. "Enough for one 64-row
-chunk" depends on the weight's row size, so it cannot be checked when the config
-loads. The fix is a code slice that either validates the caps once the model's
-shapes are known (at load, in or beside `bda_weight_alloc`) or turns the
-`expect` into a reported error at record time. Decide with the owner which, and
-whether the file and `--set` paths should also refuse 0 and 1 as the environment
-does. Until then the docs describe the gap.
+**The defect:** a config value must not panic, and this one does from the
+environment, the file and `--set` alike. Whether a cap is big enough to split a
+weight depends on the weight's row size, so it cannot be checked when the config
+loads. **Decided (owner, 2026-12-13):** check at model load. Once the model's
+shapes are known (beside `bda_weight_alloc`), refuse a cap too small to split
+some weight that breaches it, with an error naming the key and the minimum. The
+check must cover every dense weight, not only the LM head and embedding tables:
+a lowered cap reaches them all. The file and `--set` paths also refuse 0 and 1,
+as the environment does. The same code slice fixes the `.expect` message in
+`dispatch_gemv_chunked`, which blames the load-time addressing guard
+(`check_bda_element_cap` / `bda_weight_alloc`), though neither checks the
+configured caps. It also corrects the two comments in
+`crates/infr-vulkan/src/adapter.rs` that say "Only lm_head/embed can breach"
+(beside the multi-warp int8 mmv decline and the int8 mmv tier decline): that
+holds only at the default caps, and a lowered cap makes any dense weight breach.
+Until the code lands the docs describe the gap.
 
 **Also:** `docs/internals/disk-streaming.md` §1.3's "measured crossover" (about
 a quarter of Qwen3-14B Q8_0 overflowing, where streaming starts to beat the CPU

@@ -916,9 +916,13 @@ fn expert_grid_x(
     }
 }
 
-/// `(elem_cap, byte_cap)` from a backend's Vulkan config. `None` (unset, or a value below 2, which
-/// can never fit even one row) = the real u32 cap — exactly what `cap_from_env`'s
-/// `.filter(|&n| n >= 2).unwrap_or(BDA_CHUNK_UNIT_MAX)` did.
+/// `(elem_cap, byte_cap)` from a backend's Vulkan config. `None` (unset) = the real u32 cap. A set
+/// value is used as given: only the environment refuses a value below `MIN_CHUNK_CAP` (at config
+/// load). A `0` underflows `elem_cap - 1` in `bda_out_f_chunks` (a debug build panics, a release
+/// build drops the element limit), and a cap too small for one `BDA_CHUNK_ROW_ALIGN` group of rows
+/// of a weight that reaches it panics in `dispatch_gemv_chunked`, from any source. A weight that
+/// reaches a cap is split into output-row chunks in the dense GEMV; the embedding gather folds
+/// rows into the 64-bit base instead (`embed_gather_folds`).
 pub(crate) fn bda_chunk_caps(vk: &infr_core::config::VulkanCfg) -> (u64, u64) {
     (
         vk.bda_chunk_elems.unwrap_or(BDA_CHUNK_UNIT_MAX),

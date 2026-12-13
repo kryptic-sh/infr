@@ -373,7 +373,13 @@ cfg_struct! {
         fuse_add: bool = true,
 
         /// `INFR_BDA_CHUNK_ELEMS`: element cap per BDA addressing unit. `None` =
-        /// `BDA_CHUNK_UNIT_MAX`; a value below 2 is treated as unset.
+        /// `BDA_CHUNK_UNIT_MAX`. Only the environment filters it: a value below
+        /// `MIN_CHUNK_CAP` is refused at load. A value from the file or `--set` is
+        /// used as given (a `0` panics in a debug build, and a release build drops
+        /// the element limit). A cap too small for one aligned group of rows of a
+        /// weight that reaches it panics at record time, from any source. A weight
+        /// that reaches a cap is split into output-row chunks in the dense GEMV,
+        /// and the embedding gather folds rows into the 64-bit base.
         bda_chunk_elems: Option<u64> = None,
         /// `INFR_BDA_CHUNK_BYTES`: byte cap per BDA addressing unit.
         bda_chunk_bytes: Option<u64> = None,

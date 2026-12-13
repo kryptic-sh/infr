@@ -3282,16 +3282,8 @@ fn lower_op(
                     && dec_span > dec_chunk
                     && kdt == vdt
                     && is_kv_inline_decode(kdt)
-                    // OPT-IN (default OFF). MEASURED: the per-element inline `dq()` decode is a
-                    // growing DECODE REGRESSION vs the dequant→f16 prepass on RDNA3 (Qwen3-8B, Q4_0
-                    // KV, 7900 XTX: d1024 0.86x, d4096 0.72x, d8192 0.61x). `dq()` per element does
-                    // UNCOALESCED scalar block reads (kv_word → global_load_b32 per word) and
-                    // RE-DECODES the block f16 scale for every element, so the KV-path ALU/latency
-                    // outweighs the ¼-byte-traffic saving — the prepass's one coalesced dequant pass
-                    // + coalesced f16 attention read is faster. A real win needs a BLOCK-AMORTIZED
-                    // coalesced vec4 decoder (scale-once, b128 nibble reads), not per-element dq().
-                    // Kept behind INFR_KV_INLINE=1 for that follow-up + A/B; the shader arm, builds,
-                    // recorder plumbing and bit-identity are all in place and gate-clean.
+                    // OPT-IN (default OFF): the inline block decode does not beat the
+                    // dequant→f16 prepass, so it stays behind `kv.inline_decode` for A/B runs.
                     && be_.cfg().kv.inline_decode;
                 // Lever 2 (`attn_flash.dequant`, kv-decode-perf-levers):
                 // dequant-in-flash. When the coopmat flash-prefill geometry holds AND the KV cache

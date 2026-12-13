@@ -126,7 +126,9 @@ all differ; run an infr-vs-infr A/B instead.
   The pattern is rows 2 to 4 falling behind at 16k and 32k (0.6B `pp4`: 0.77x at
   d0, 1.02x at d4096, 0.52x at 16k, 0.40x at 32k; the d4096 figure is from the
   separate `--sweep` run) while `pp8` at depth is well ahead; the cause is not
-  yet diagnosed.
+  yet diagnosed. (The 2026-12-14 section below changes this for 3 and 4 rows:
+  the row `radv-rdna4-mrows-min-rows` was written after this sweep, which the
+  table does not include.)
 - **Shallow short turns** (`@d0`) are mixed: `pp2` is -3% (0.6B), -17% (1.7B)
   and -29% (8B); `pp4` and `pp8` are -23% and -32% on the 0.6B, -2% and -11% on
   the 1.7B, and +6% and +6% on the 8B.
@@ -143,6 +145,251 @@ Earlier analysis of the depth kernels (not this sweep's measurements) is in
 figures are in [`../vulkan-uma-memory.md`](../vulkan-uma-memory.md).
 
 ## Dated sweeps and A/Bs
+
+### `attn_mrows.min_rows = 3` on RDNA4 under RADV (2026-12-14)
+
+The 2026-12-13 sweep above left 2- to 4-row turns at 16k and 32k at 0.40x to
+0.70x of llama.cpp. A per-op profile of Qwen3-1.7B at depth 16384 put 78 to 84%
+of device time in `attn_partial_bda`, whose time grows with the row count (496
+µs per layer at 2 rows, 881 µs at 4), where 8 rows take `attn_flash_sg` at 240
+µs per layer. The rows-batched split-K tier (`attn_partial_mrows_c256`) serves
+those shapes once `attn_mrows.min_rows` admits them, and its default is 12.
+`attn_flash.min_rows = 2` changed nothing. The row `radv-rdna4-mrows-min-rows`
+(`crates/infr-vulkan/src/tuning/table.toml`) sets `attn_mrows.min_rows = 3` on
+AMD RDNA4 under Mesa RADV; `attn_mrows.min_kv` stays at 8192.
+
+**Setup.** RX 9060 XT, Mesa RADV 26.3.1, kernel 7.3.7, `Vulkan0`. infr release
+build of `b97fc69c`, `--config` an empty file;
+`infr bench <model> -p P -n 0 -d D -r 3` with `INFR_TUNE` unset or set, the arms
+alternated over two rounds, under `gatr perf`, started at a 1-minute load below
+one. Qwen3-0.6B, 1.7B and 8B, all `Q4_K_M`, f16 KV. Each cell below is the two
+rounds' t/s. The `min_rows = 3` arm is a separate run of the same setup (release
+binary sha256 prefix `9299a815d2c4`, not recorded against a commit), so each
+table has its own default column.
+
+**Depth 0 and 4096.** `min_kv` 8192 gates the tier below 8192 keys, so the row
+should move nothing there. The first run (`min_rows = 2` against the default)
+read within -0.9% (1.7B pp2 at d0) to +1.8% (1.7B pp6 at d4096) on every pp2,
+pp3, pp4 and pp6 cell, but its raw cells were not kept and it did not run the
+`min_rows = 3` arm. The cells below are a later run of that arm, `-r 3` in the
+order default, 3, 3, default (the two default runs, then the two `min_rows = 3`
+runs, of each cell), under `gatr perf` started at a 1-minute load of 1.10 (above
+the 1.0 the setup asks for), on the tree with the row: the means differ by -1.4%
+(1.7B pp3 at d4096) to +3.8% (8B pp3 at d4096), the size of the run-to-run
+spread (0.6B pp2 at d4096 reads 364.68 and 393.37 in its two default runs).
+
+| Model      | Depth | Shape | default (t/s)     | min_rows 3 (t/s) |
+| ---------- | ----: | ----- | ----------------- | ---------------- |
+| Qwen3-0.6B |     0 | pp2   | 651.38 / 646.16   | 3 / 647.78       |
+| Qwen3-0.6B |     0 | pp3   | 868.31 / 859.01   | 3 / 868.02       |
+| Qwen3-0.6B |     0 | pp4   | 1027.98 / 1019.66 | 3 / 1018.55      |
+| Qwen3-0.6B |     0 | pp6   | 1203.71 / 1239.86 | 3 / 1228.84      |
+| Qwen3-0.6B |  4096 | pp2   | 364.68 / 393.37   | 3 / 386.72       |
+| Qwen3-0.6B |  4096 | pp3   | 501.97 / 498.66   | 3 / 495.75       |
+| Qwen3-0.6B |  4096 | pp4   | 550.24 / 556.92   | 3 / 553.77       |
+| Qwen3-0.6B |  4096 | pp6   | 651.19 / 647.25   | 3 / 642.48       |
+| Qwen3-1.7B |     0 | pp2   | 348.72 / 351.47   | 3 / 349.43       |
+| Qwen3-1.7B |     0 | pp3   | 538.25 / 545.58   | 3 / 543.62       |
+| Qwen3-1.7B |     0 | pp4   | 651.28 / 650.4    | 3 / 654.95       |
+| Qwen3-1.7B |     0 | pp6   | 816.05 / 816.9    | 3 / 811.47       |
+| Qwen3-1.7B |  4096 | pp2   | 272.01 / 271.58   | 3 / 268.61       |
+| Qwen3-1.7B |  4096 | pp3   | 375.23 / 367.78   | 3 / 365.68       |
+| Qwen3-1.7B |  4096 | pp4   | 425.72 / 424.79   | 3 / 423.43       |
+| Qwen3-1.7B |  4096 | pp6   | 520.59 / 527.55   | 3 / 507.52       |
+| Qwen3-8B   |     0 | pp2   | 91.18 / 90.51     | 3 / 90.69        |
+| Qwen3-8B   |     0 | pp3   | 166.19 / 166.46   | 3 / 164.58       |
+| Qwen3-8B   |     0 | pp4   | 208.36 / 207.25   | 3 / 208.68       |
+| Qwen3-8B   |     0 | pp6   | 283.27 / 281.39   | 3 / 280.17       |
+| Qwen3-8B   |  4096 | pp2   | 90.12 / 89.6      | 3 / 89.09        |
+| Qwen3-8B   |  4096 | pp3   | 122.52 / 123.9    | 3 / 124.91       |
+| Qwen3-8B   |  4096 | pp4   | 155.04 / 151.61   | 3 / 151.83       |
+| Qwen3-8B   |  4096 | pp6   | 197.37 / 195.48   | 3 / 194.84       |
+
+**Default against `attn_mrows.min_rows = 2`.** The 2-token turns split by model:
+the 0.6B and 1.7B gain 4 to 19% at 8k to 32k, and the 8B loses 6 to 9% (8192:
+72.6/72.1 to 67.5/67.8; 16384: 52.3/53.2 to 48.0/48.0; 32768: 34.7/34.4 to
+31.6/31.6 t/s). The Xe1 row stopped at 4 for the same kind of 2-token loss.
+
+| Model      | Depth | Shape | default (t/s) | min_rows 2 (t/s) |
+| ---------- | ----: | ----- | ------------- | ---------------- |
+| Qwen3-0.6B |  8192 | pp2   | 254.5 / 254.0 | 265.0 / 263.2    |
+| Qwen3-0.6B |  8192 | pp3   | 322.8 / 321.1 | 381.2 / 379.3    |
+| Qwen3-0.6B |  8192 | pp4   | 354.5 / 350.9 | 486.3 / 485.5    |
+| Qwen3-0.6B |  8192 | pp6   | 408.2 / 416.4 | 450.5 / 448.3    |
+| Qwen3-0.6B | 16384 | pp2   | 121.1 / 122.2 | 144.3 / 145.6    |
+| Qwen3-0.6B | 16384 | pp3   | 135.9 / 136.0 | 209.3 / 212.3    |
+| Qwen3-0.6B | 16384 | pp4   | 142.8 / 142.8 | 278.2 / 277.9    |
+| Qwen3-0.6B | 16384 | pp6   | 146.9 / 147.5 | 240.6 / 239.9    |
+| Qwen3-0.6B | 32768 | pp2   | 65.5 / 65.5   | 75.2 / 74.9      |
+| Qwen3-0.6B | 32768 | pp3   | 71.7 / 71.6   | 109.6 / 109.0    |
+| Qwen3-0.6B | 32768 | pp4   | 74.2 / 73.9   | 142.8 / 143.3    |
+| Qwen3-0.6B | 32768 | pp6   | 75.5 / 75.4   | 119.2 / 119.1    |
+| Qwen3-1.7B |  8192 | pp2   | 194.2 / 192.9 | 203.5 / 198.4    |
+| Qwen3-1.7B |  8192 | pp3   | 258.2 / 255.4 | 295.3 / 295.2    |
+| Qwen3-1.7B |  8192 | pp4   | 294.4 / 281.8 | 384.0 / 384.7    |
+| Qwen3-1.7B |  8192 | pp6   | 347.0 / 351.5 | 380.4 / 382.4    |
+| Qwen3-1.7B | 16384 | pp2   | 105.7 / 107.3 | 123.0 / 125.0    |
+| Qwen3-1.7B | 16384 | pp3   | 123.4 / 123.0 | 182.6 / 184.9    |
+| Qwen3-1.7B | 16384 | pp4   | 132.5 / 130.7 | 238.3 / 239.1    |
+| Qwen3-1.7B | 16384 | pp6   | 138.4 / 138.6 | 220.6 / 218.7    |
+| Qwen3-1.7B | 32768 | pp2   | 60.8 / 60.8   | 69.1 / 68.4      |
+| Qwen3-1.7B | 32768 | pp3   | 68.1 / 67.9   | 100.8 / 100.8    |
+| Qwen3-1.7B | 32768 | pp4   | 70.7 / 70.5   | 131.8 / 131.8    |
+| Qwen3-1.7B | 32768 | pp6   | 73.0 / 73.0   | 114.0 / 113.9    |
+| Qwen3-8B   |  8192 | pp2   | 72.6 / 72.1   | 67.5 / 67.8      |
+| Qwen3-8B   |  8192 | pp3   | 95.4 / 97.4   | 99.3 / 99.4      |
+| Qwen3-8B   |  8192 | pp4   | 112.0 / 110.9 | 130.9 / 130.5    |
+| Qwen3-8B   |  8192 | pp6   | 135.9 / 135.9 | 140.2 / 141.2    |
+| Qwen3-8B   | 16384 | pp2   | 52.3 / 53.2   | 48.0 / 48.0      |
+| Qwen3-8B   | 16384 | pp3   | 63.4 / 62.5   | 71.0 / 70.5      |
+| Qwen3-8B   | 16384 | pp4   | 69.4 / 68.8   | 91.7 / 91.8      |
+| Qwen3-8B   | 16384 | pp6   | 77.5 / 77.7   | 91.6 / 91.2      |
+| Qwen3-8B   | 32768 | pp2   | 34.7 / 34.4   | 31.6 / 31.6      |
+| Qwen3-8B   | 32768 | pp3   | 39.1 / 39.0   | 46.2 / 46.2      |
+| Qwen3-8B   | 32768 | pp4   | 41.3 / 41.3   | 60.2 / 60.5      |
+| Qwen3-8B   | 32768 | pp6   | 44.7 / 44.8   | 54.2 / 54.1      |
+
+**Default against `attn_mrows.min_rows = 3`.** pp2 stays on the default route
+(-0.8% to +1.6% of the default over the nine pp2 cells, means of the two
+rounds), and pp3 and pp4 take the win: at 16384 and 32768 +12% (8B pp3@16384) to
++94% (0.6B pp4@32768). Depth on the bigger model outweighs the small models'
+2-token gain, so 3 and not 2.
+
+| Model      | Depth | Shape | default (t/s) | min_rows 3 (t/s) |
+| ---------- | ----: | ----- | ------------- | ---------------- |
+| Qwen3-0.6B |  8192 | pp2   | 255.3 / 256.0 | 256.5 / 253.5    |
+| Qwen3-0.6B |  8192 | pp3   | 325.3 / 326.2 | 372.7 / 378.6    |
+| Qwen3-0.6B |  8192 | pp4   | 354.4 / 357.0 | 486.2 / 479.4    |
+| Qwen3-0.6B | 16384 | pp2   | 123.5 / 122.7 | 122.3 / 123.1    |
+| Qwen3-0.6B | 16384 | pp3   | 137.3 / 135.8 | 213.8 / 213.9    |
+| Qwen3-0.6B | 16384 | pp4   | 143.4 / 143.3 | 277.2 / 277.0    |
+| Qwen3-0.6B | 32768 | pp2   | 65.8 / 65.5   | 65.8 / 65.5      |
+| Qwen3-0.6B | 32768 | pp3   | 72.0 / 71.8   | 109.0 / 109.0    |
+| Qwen3-0.6B | 32768 | pp4   | 73.6 / 73.7   | 143.5 / 142.8    |
+| Qwen3-1.7B |  8192 | pp2   | 191.1 / 193.0 | 187.9 / 193.1    |
+| Qwen3-1.7B |  8192 | pp3   | 256.1 / 253.2 | 289.6 / 295.9    |
+| Qwen3-1.7B |  8192 | pp4   | 288.5 / 294.6 | 388.5 / 387.0    |
+| Qwen3-1.7B | 16384 | pp2   | 106.2 / 106.3 | 104.3 / 107.6    |
+| Qwen3-1.7B | 16384 | pp3   | 123.4 / 121.6 | 182.6 / 183.2    |
+| Qwen3-1.7B | 16384 | pp4   | 131.5 / 132.0 | 239.5 / 241.6    |
+| Qwen3-1.7B | 32768 | pp2   | 60.8 / 60.9   | 60.5 / 60.8      |
+| Qwen3-1.7B | 32768 | pp3   | 68.0 / 67.8   | 100.3 / 100.4    |
+| Qwen3-1.7B | 32768 | pp4   | 70.7 / 70.8   | 130.9 / 130.9    |
+| Qwen3-8B   |  8192 | pp2   | 73.4 / 72.1   | 73.6 / 74.2      |
+| Qwen3-8B   |  8192 | pp3   | 94.2 / 95.4   | 99.5 / 99.5      |
+| Qwen3-8B   |  8192 | pp4   | 110.9 / 112.1 | 129.7 / 129.4    |
+| Qwen3-8B   | 16384 | pp2   | 51.9 / 52.0   | 52.6 / 51.9      |
+| Qwen3-8B   | 16384 | pp3   | 62.8 / 62.6   | 70.3 / 70.3      |
+| Qwen3-8B   | 16384 | pp4   | 68.8 / 69.4   | 92.1 / 91.7      |
+| Qwen3-8B   | 32768 | pp2   | 34.4 / 34.4   | 34.4 / 34.4      |
+| Qwen3-8B   | 32768 | pp3   | 39.1 / 38.9   | 46.2 / 46.1      |
+| Qwen3-8B   | 32768 | pp4   | 41.3 / 41.3   | 60.3 / 60.0      |
+
+**Which kernel ran.**
+`INFR_UBATCH=4 INFR_PROF_OPS=1 infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M -p 64 -n 0 -d 8192 -r 1`
+on `Vulkan0` ran 16 forwards of 4 rows. With the row, the run's total line reads
+`76.6ms 67.89% 448 171.1us attn_partial_mrows_c256_bda` (device time, share of
+device time, dispatches, mean per dispatch: 28 a forward over 16 forwards, one
+per-forward line each); with `INFR_TUNE_DISABLE=radv-rdna4-mrows-min-rows`,
+`124.4ms 77.09% 448 277.7us attn_partial_bda`. Profiling slows a run, so these
+are not throughput figures.
+
+On Qwen3 (8 kv heads, hd 128) 8 or more rows take `attn_flash` at that depth
+(`rows * nkv >= attn_flash.min_head_rows` at `kv >= attn_flash.min_kv_deep`), so
+the row moves 3 to 7 rows there; 8 to 11 rows reach the tier only on shapes
+flash does not take.
+
+**Accuracy, the model.** `gate_deep` (`gpu_deep_tolerance_qwen3`) has no
+chunk-height knob: its GPU runs prefill in chunks of 1024 rows (`gpu`,
+`gpu-float`) or 32 (`gpu-float-ub32`), so it never takes the tier at 3 to 11
+rows. `measure_gpu_tolerance` can run the deep prompt at a small chunk height:
+
+```text
+INFR_DEV=Vulkan0 INFR_TOL_MODELS=qwen3-0.6b INFR_TOL_DEPTH=16384 INFR_TOL_UBATCH=4 \
+INFR_TOL_ONLY=gpu,gpu-float INFR_TOL_ROWS=1 cargo nextest run -p infr-llama --release \
+  --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture \
+  -E 'test(=measure_gpu_tolerance)'
+```
+
+once with the row and once with `INFR_TUNE_DISABLE=radv-rdna4-mrows-min-rows`,
+each under `gatr job`, serially, on `Vulkan0`. It is a measurement, not a gate:
+the values below are compared with the `DEEP_TABLE` rows of Qwen3-0.6B by hand.
+It does not read the reference cache (`INFR_TOL_REFCACHE=on` was set and had no
+effect), so each arm recomputed the 16449-token CPU reference (879.1 s and 874.5
+s); the GPU runs took 41.7 s (`gpu`) and 57.4 s (`gpu-float`) with the row, 63.7
+s and 80.1 s without it.
+
+That the chunks were 4 rows: the `KERNELS` line of the row arm lists
+`attn_partial_mrows_c256_bda`, and the other arm's lists none, and that kernel
+is built only by a 3- to 11-row chunk over 8192 or more keys (decode takes
+`attn_decode_g2_dynac`); and every KL below differs from the 1024-row run of the
+same model on this tree (`gpu-float` prefill worst 7.55e-05 there).
+
+Worst KL, mean KL, minimum cosine and worst logit deviation over the scored tail
+(128 prefill rows) and decode (32 rows), with the row, then without it; top-1
+agreed on every scored row in all four runs:
+
+| Run, phase          | with the row                              | without the row                           |
+| ------------------- | ----------------------------------------- | ----------------------------------------- |
+| `gpu` prefill       | 8.93e-05 / 3.02e-06 / 0.999977 / 1.10e-03 | 3.42e-05 / 3.34e-06 / 0.999975 / 9.15e-04 |
+| `gpu` decode        | 1.03e-03 / 8.86e-05 / 0.999582 / 5.85e-03 | 1.12e-03 / 9.67e-05 / 0.999694 / 6.87e-03 |
+| `gpu-float` prefill | 4.98e-05 / 3.90e-06 / 0.999966 / 1.01e-03 | 8.38e-05 / 4.82e-06 / 0.999942 / 1.09e-03 |
+| `gpu-float` decode  | 2.06e-04 / 1.12e-05 / 0.999807 / 1.62e-03 | 5.50e-05 / 5.54e-06 / 0.999945 / 1.51e-03 |
+| `DEEP_TABLE` Int8   | 4.0e-02 / 2.4e-03 / 0.9514 / 2.9e-02      | (the same row)                            |
+| `DEEP_TABLE` Float  | 2.0e-04 / 1.4e-05 / 0.9998 / 2.5e-03      | (the same row)                            |
+
+Every cell is inside its row except one: `gpu-float` decode with the row reads a
+worst KL of 2.06e-04 against the Float row's 2.0e-04 (its mean 1.12e-05 and
+every other measure are inside). Its worst position is 16461 in both arms, where
+the arm without the row reads 5.50e-05. One run per arm, not repeated, and the
+cells move in both directions between the arms (the row's prefill is lower in
+`gpu-float` and higher in `gpu`), so this does not say whether the kernel or
+rounding noise at a bound the 1024-row run also nears (1.54e-04 at decode) put
+it over. It is open: `docs/backlog.md`, `B-MROWS-MIN-ROWS-DEFAULT`.
+
+**Accuracy, the kernel.** The test
+`attn_partial_mrows_small_rows_deep_matches_host_reference`
+(`crates/infr-vulkan/src/attn_mrows_tests.rs`, `#[ignore]`, run with
+`INFR_DEV=Vulkan0`) holds the kernel alone. It runs 3, 4, 8 and 11 rows over
+8192 and 8269 keys (the second not a multiple of the 256-key chunk), on hd 128
+with 16/8 and 32/8 heads (Qwen3's shapes, 2 and 4 q-heads per kv head) and hd 64
+with 8/2 heads, through the rows-batched bound build, its pointer build (what
+the adapter dispatches) and the per-row `attn_partial_bda` that those row counts
+take without the row. All three are compared with an f64 host reference over the
+same f16 inputs, each under a bound derived from its own chunk and combine
+summation depths and the score's dot product (3.36e-04 to 4.32e-03 over the
+cases), and the test asserts that the route's kernel is the only pass-1 kernel
+dispatched. It exercises the kernels, not the adapter's routing decision, which
+the profile above shows and `batched_attn_ok`'s unit tests hold. Each row's own
+newest key is a dominant key whose K and V differ per kv head, so the rows see
+different numbers of dominant keys and the heads see different values.
+
+| Route                         | worst max_err over all 24 cases |
+| ----------------------------- | ------------------------------: |
+| `attn_partial_mrows_c256`     |                        3.01e-06 |
+| `attn_partial_mrows_c256_bda` |                        3.01e-06 |
+| `attn_partial_bda` (per row)  |                        3.01e-06 |
+
+Shown to fail, each by perturbing the host reference, at rows=3, kv=8192,
+16/8/128 over a bound of 2.99e-03: the mask one position long (max_err 1.18),
+the scale 1% off (1.57e-01) and the head mapping `h % nkv` (3.26); all three
+reverted. A wrong single non-dominant key, or a dropped chunk of them, is not
+claimed.
+
+The row's landing is held by `attn_mrows_thresholds_default_and_override`
+(`crates/infr-vulkan/src/tuning/tests.rs`), which expects `(3, 8192)` with the
+row's id as source on `rx9060xt-radv` and the generic `(12, 8192)` on every
+other fixture. Narrowed to another driver it fails on `rx9060xt-radv`; widened
+to every RADV device it fails on `rx7900xtx-radv`. The four parity tests of the
+Xe1 and MX550 rows (`attn_partial_mrows_bda_matches_bound`,
+`attention_prefill_nc_fa_gqa_is_bit_identical`,
+`attention_prefill_nc_fa_matches_cpu`, `attn_kv_split_mrows_masked_nonfinite_v`)
+pass on `Vulkan0`.
+
+**What this leaves.** 2-token turns at depth still trail llama.cpp (1.7B pp2@16k
+106 against 161 t/s in the 2026-12-13 sweep) and are the next diagnosis on this
+card; `docs/backlog.md` (`B-MROWS-MIN-ROWS-DEFAULT`). The sweep table above
+predates the row.
 
 ### 2026-12-13 sweep: setup, load and caveats
 

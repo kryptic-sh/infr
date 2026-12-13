@@ -11,6 +11,8 @@
 
 mod adapter;
 mod attn_chunk;
+#[cfg(test)]
+mod attn_mrows_tests;
 pub mod bench;
 mod caps;
 pub mod ep;

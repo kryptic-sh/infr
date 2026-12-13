@@ -343,8 +343,8 @@ act_recycle_mb = 64
 # Rows-batched split-K attention tier (attn_partial_mrows_c256) for small-m
 # deep-kv prefills. Defaults: mode = "auto" ("off", "force" bypasses the
 # min_rows / min_kv heuristic), min_rows = 12 (2..=64; 4 on
-# integrated Intel Xe1 under Mesa ANV, 2 on NVIDIA MX550), min_kv = 8192 (2048
-# on Xe1, 1024 on MX550).
+# integrated Intel Xe1 under Mesa ANV, 3 on AMD RDNA4 under Mesa RADV, 2 on
+# NVIDIA MX550), min_kv = 8192 (2048 on Xe1, 1024 on MX550).
 # "attn_mrows.mode" = "auto"
 # "attn_mrows.min_rows" = 12
 # "attn_mrows.min_kv" = 8192

@@ -481,6 +481,7 @@ fn defaults_are_the_pre_table_rules() {
         let rdna2_amdwin_igpu =
             f.arch == "AmdRdna2" && f.driver.as_deref() == Some("AMD_PROPRIETARY") && f.integrated;
         let mx550 = f.driver.as_deref() == Some("NVIDIA_PROPRIETARY") && f.device_id == 0x1f9f;
+        let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(t.flash_min_rows, 8, "{id}");
         assert_eq!(t.flash_min_head_rows, 64, "{id}");
         assert_eq!(
@@ -501,13 +502,15 @@ fn defaults_are_the_pre_table_rules() {
                 (4, 2048)
             } else if mx550 {
                 (2, 1024)
+            } else if rdna4_radv {
+                // `radv-rdna4-mrows-min-rows` lowers `min_rows` alone.
+                (3, 8192)
             } else {
                 (12, 8192)
             },
             "{id}"
         );
         // recorder.rs's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
-        let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(t.flash_force_bm32, rdna4_radv, "{id}");
         // `radv-rdna4-flash-sg-rows` (RDNA4 RADV) and `amd-proprietary-rdna3-flash-sg-rows`
         // (discrete RDNA3 AMD Windows) take attn_flash_sg.
@@ -3006,7 +3009,8 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
 
 /// `attn_mrows.{enabled,min_rows,min_kv}` default to `(true, 12, 8192)` on every fixture except
 /// integrated Intel Xe1 under Mesa ANV (`(true, 4, 2048)`), integrated AMD RDNA2 under
-/// `AMD_PROPRIETARY` (`(true, 4, 2048)`), and the NVIDIA MX550 (`(true, 2, 1024)`), restore
+/// `AMD_PROPRIETARY` (`(true, 4, 2048)`), AMD RDNA4 under Mesa RADV (`(true, 3, 8192)`, the one
+/// row that moves `min_rows` alone), and the NVIDIA MX550 (`(true, 2, 1024)`), restore
 /// generic defaults under `rows = false`, honor overrides from `INFR_TUNE`,
 /// `[kernels.vulkan.tune]`, and `--set`, and reject out-of-range `attn_mrows.min_rows` outside
 /// `2..=64`.
@@ -3015,9 +3019,11 @@ fn attn_mrows_thresholds_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
     const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";
+    const RDNA4_RADV: &str = "rx9060xt-radv";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
         let (want_rows, want_kv, want_src) = match id.as_str() {
+            RDNA4_RADV => (3, 8192, "row radv-rdna4-mrows-min-rows"),
             IGPU => (4, 2048, "row intel-xe-lp-anv-integrated-attn-depth-short"),
             RAPHAEL_WIN => (
                 4,
@@ -3046,16 +3052,22 @@ fn attn_mrows_thresholds_default_and_override() {
             (want_rows.to_string(), want_src.into()),
             "{id}"
         );
+        // The RDNA4 RADV row sets `min_rows` alone: its `min_kv` is the default's.
+        let kv_src = if id == RDNA4_RADV {
+            "default"
+        } else {
+            want_src
+        };
         assert_eq!(
             value_of(&r, "attn_mrows.min_kv"),
-            (want_kv.to_string(), want_src.into()),
+            (want_kv.to_string(), kv_src.into()),
             "{id}"
         );
     }
 
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
-    for id in [IGPU, MX550, RAPHAEL_WIN] {
+    for id in [IGPU, MX550, RAPHAEL_WIN, RDNA4_RADV] {
         let t = resolve_fixture(id, &no_rows).tuning;
         assert_eq!(
             (

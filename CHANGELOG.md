@@ -62,6 +62,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **RDNA4 under RADV takes the rows-batched attention tier from 3 query rows**
+  (new built-in tuning row `radv-rdna4-mrows-min-rows`, which sets
+  `attn_mrows.min_rows = 3` for AMD RDNA4 with the RADV driver; the default is
+  still `12`, and `attn_mrows.min_kv` stays `8192`). On the RX 9060 XT (Mesa
+  26.3.1, Qwen3 `Q4_K_M`) 3- and 4-token turns at 16k and 32k of cache run
+  `attn_partial_mrows_c256` instead of the per-row `attn_partial_bda`: +12%
+  (Qwen3-8B pp3@16384, 62.8/62.6 to 70.3/70.3 t/s) to +94% (Qwen3-0.6B
+  pp4@32768, 73.6/73.7 to 143.5/142.8 t/s); depth 0 and 4096 are unchanged, and
+  2-token turns stay on the per-row route, because at `min_rows = 2` Qwen3-8B
+  loses 6 to 9% (pp2@16384 52.3/53.2 to 48.0/48.0 t/s) while the 0.6B and 1.7B
+  gain 4 to 19%. On Qwen3 (8 kv heads) 8 or more rows take `attn_flash` at that
+  depth, so the row moves 3 to 7 rows there. A new kernel test holds the tier at
+  3, 4, 8 and 11 rows over 8192 and 8269 keys to 3.01e-06 worst error against an
+  f64 host reference, the same as the per-row route it replaces there; the deep
+  prompt at 16k scored in 4-row chunks with `measure_gpu_tolerance` stays inside
+  the `DEEP_TABLE` rows except one cell, `gpu-float` decode at 2.06e-04 worst KL
+  against 2.0e-04 (5.50e-05 without the row; `docs/backlog.md`
+  `B-MROWS-MIN-ROWS-DEFAULT`). Setup and every cell:
+  `docs/perf/devices/rx9060xt-radv.md`.
 - **`gemm.kq_fma` now runs the whole prefill on f32, short prompts included.**
   On a device the int8 dot serves, a prompt of 3 to 16 tokens still ran the int8
   multi-row GEMV (`mmv_mrow.enabled`) on the weights past `mmv_mrow.min_elems`,

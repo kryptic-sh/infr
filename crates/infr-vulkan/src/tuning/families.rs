@@ -1471,7 +1471,8 @@ pub(crate) static PARAMS: &[Param] = &[
         doc: "fewest query rows that take the rows-batched split-K tier at attn_mrows.min_kv+ \
               keys (hd=128 shapes below attn_flash.min_head_rows also enter from 8 rows)",
         rule: "12 (rows lower it to 4 for integrated Intel Xe1 under Mesa ANV and integrated AMD \
-               RDNA2 under AMD_PROPRIETARY, and to 2 for the NVIDIA MX550)",
+               RDNA2 under AMD_PROPRIETARY, to 3 for AMD RDNA4 under Mesa RADV, and to 2 for the \
+               NVIDIA MX550)",
         default: |_, _| Value::Uint(12),
         get: |t, _| Value::Uint(t.attn_mrows_min_rows as u64),
         set: |t, _, v| t.attn_mrows_min_rows = v.usize(),

@@ -713,7 +713,17 @@ deep-KV prefills:
   `12`; lowered to `4` for integrated Intel Xe1 under Mesa ANV
   (`intel-xe-lp-anv-integrated-attn-depth-short`) and integrated AMD RDNA2 under
   the AMD Windows driver (`amd-proprietary-rdna2-integrated-attn-depth-short`),
-  and to `2` for the NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
+  to `3` for AMD RDNA4 under Mesa RADV (`radv-rdna4-mrows-min-rows`, `min_kv`
+  stays `8192`), and to `2` for the NVIDIA MX550
+  (`nvidia-mx550-attn-depth-short`). On the RX 9060 XT 2-token turns split by
+  model: at 2, Qwen3-0.6B and 1.7B gain 4% to 19% at 8k to 32k but Qwen3-8B
+  loses 6% to 9% (pp2@16384 52.3 / 53.2 t/s default against 48.0 / 48.0 at 2,
+  51.9 / 52.0 against 52.6 / 51.9 at 3), so 3 keeps pp2 on the default route and
+  takes pp3 and pp4 (Qwen3-1.7B pp4@16384 131.5 / 132.0 t/s default against
+  239.5 / 241.6 at 3, 8B pp4@16384 68.8 / 69.4 against 92.1 / 91.7). On Qwen3 (8
+  kv heads, hd 128) 8 or more rows take `attn_flash` at that depth, so the RDNA4
+  row moves 3 to 7 rows there and 8 to 11 only on shapes flash does not take.
+  The full tables are in `docs/perf/devices/rx9060xt-radv.md`.
 - `attn_mrows.min_kv` is the fewest cached keys that take the rows-batched
   split-K tier. Default: `8192`; lowered to `2048` for integrated Intel Xe1
   under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and integrated

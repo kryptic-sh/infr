@@ -1,14 +1,14 @@
 # RX 9060 XT (RDNA4, 16 GB) — Mesa RADV
 
-| Row                  | Value                                                                                                                             |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| GPU and architecture | AMD Radeon RX 9060 XT, RDNA4 (gfx1200, Navi 44), 32 CUs                                                                           |
-| Device memory        | 16 GB GDDR6 (16304 MiB VRAM per `amdgpu` dmesg `VRAM RAM=16304M`); Resizable BAR on (`BAR=16384M`)                                |
-| Host                 | AMD Ryzen 5 7600; DDR5, 2 x 16 GB at a configured 5600 MT/s, dual channel, 32 GB                                                  |
-| Driver               | Mesa RADV 26.3.1 (`vulkaninfo` driverInfo `Mesa 26.3.1-arch1.3`) since 2026-12-07; earlier entries were on Mesa 25.3.5 and say so |
-| OS                   | Arch Linux, kernel 7.3.7-arch1-1 since 2026-12-07 (6.18.9 before)                                                                 |
-| Owner                | `linux-9060xt-infr` (the Ryzen 5 7600 box)                                                                                        |
-| Last full sweep      | none yet                                                                                                                          |
+| Row                  | Value                                                                                                                                                                 |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | AMD Radeon RX 9060 XT, RDNA4 (gfx1200, Navi 44), 32 CUs                                                                                                               |
+| Device memory        | 16 GB GDDR6 (16304 MiB VRAM per `amdgpu` dmesg `VRAM RAM=16304M`); Resizable BAR on (`BAR=16384M`)                                                                    |
+| Host                 | AMD Ryzen 5 7600; DDR5, 2 x 16 GB at a configured 5600 MT/s, dual channel, 32 GB                                                                                      |
+| Driver               | Mesa RADV 26.3.1 (`vulkaninfo` driverInfo `Mesa 26.3.1-arch1.3`) since 2026-12-07; earlier entries were on Mesa 25.3.5 and say so                                     |
+| OS                   | Arch Linux, kernel 7.3.7-arch1-1 since 2026-12-07 (6.18.9 before)                                                                                                     |
+| Owner                | `linux-9060xt-infr` (the Ryzen 5 7600 box)                                                                                                                            |
+| Last full sweep      | 2026-12-13 at `b97fc69c` (release); llama.cpp `db11654` (`llama-bench -ngl 999 -dev Vulkan0 -fa auto -r 3 -o json`, no `-ub`); Mesa RADV 26.3.1, kernel 7.3.7-arch1-1 |
 
 Performance figures recorded on this device. Each entry names its metric, the
 model or shape, the driver version and the date, and keeps the raw number beside
@@ -19,13 +19,215 @@ and one summary per device — is [`../results.md`](../results.md).
 
 ## Summary table
 
-No full sweep has been run here yet, so there is no table.
+The 2026-12-13 sweep: `infr compare --sweep` for `pp512`, `tg128`, `tg64@d4096`
+and `pp4@d4096`, and `infr compare --ctx 16384,32768` for the rest (the `@d0`
+short turns, `load`, `tg256`, `@16k`/`@32k` and `turn` rows), `-r 3`, one infr
+tree (`b97fc69c`, release) against `llama-bench` `db11654`, Mesa RADV 26.3.1,
+`Vulkan0`. Three dense models, all `Q4_K_M`: the 8B is `Q4_K_M` here (the RX
+7900 XTX page's 8B is `Q6_K`, so the two pages' 8B rows are different files).
+Setup, the load at each run and the caveats are in the 2026-12-13 section below;
+the `Qwen3-30B-A3B` offload row is its own table there, since its two sides are
+not the same placement. The `diff` column is `(infr / llama.cpp - 1)` taken from
+the ratio `infr compare` prints (two decimals), so it can differ by a point from
+the ratio of the rounded `t/s` shown. Do not diff a ratio here against another
+device's page or an earlier snapshot: the tree, the oracle build and the load
+all differ; run an infr-vs-infr A/B instead.
+
+| Model      | Quant  | Shape               |   infr | llama.cpp |  diff |
+| ---------- | ------ | ------------------- | -----: | --------: | ----: |
+| Qwen3-0.6B | Q4_K_M | pp512               | 18,093 |    17,057 |   +6% |
+| Qwen3-0.6B | Q4_K_M | tg128               |    467 |       429 |   +9% |
+| Qwen3-0.6B | Q4_K_M | tg64@d4096          |    279 |       256 |   +9% |
+| Qwen3-0.6B | Q4_K_M | pp4@d4096           |    563 |       550 |   +2% |
+| Qwen3-0.6B | Q4_K_M | pp2@d0              |    724 |       744 |   -3% |
+| Qwen3-0.6B | Q4_K_M | pp4@d0              |    949 |     1,239 |  -23% |
+| Qwen3-0.6B | Q4_K_M | pp8@d0              |  1,231 |     1,814 |  -32% |
+| Qwen3-0.6B | Q4_K_M | pp16@d0             |  2,178 |     2,543 |  -14% |
+| Qwen3-0.6B | Q4_K_M | load@16k            | 11,495 |    12,348 |   -7% |
+| Qwen3-0.6B | Q4_K_M | load@32k            |  7,261 |     7,749 |   -6% |
+| Qwen3-0.6B | Q4_K_M | tg256@16k           |    123 |       125 |   -1% |
+| Qwen3-0.6B | Q4_K_M | tg256@32k           |     66 |        72 |   -8% |
+| Qwen3-0.6B | Q4_K_M | pp2@16k             |    123 |       198 |  -38% |
+| Qwen3-0.6B | Q4_K_M | pp4@16k             |    143 |       277 |  -48% |
+| Qwen3-0.6B | Q4_K_M | pp8@16k             |    722 |       396 |  +82% |
+| Qwen3-0.6B | Q4_K_M | pp16@16k            |  1,198 |     1,248 |   -4% |
+| Qwen3-0.6B | Q4_K_M | pp2@32k             |     65 |       115 |  -43% |
+| Qwen3-0.6B | Q4_K_M | pp4@32k             |     74 |       183 |  -60% |
+| Qwen3-0.6B | Q4_K_M | pp8@32k             |    456 |       209 | +119% |
+| Qwen3-0.6B | Q4_K_M | pp16@32k            |    807 |       783 |   +3% |
+| Qwen3-0.6B | Q4_K_M | turn pg2048,256@16k |    885 |       916 |   -3% |
+| Qwen3-0.6B | Q4_K_M | turn pg2048,256@32k |    486 |       543 |  -11% |
+| Qwen3-0.6B | Q4_K_M | turn pg8192,512@16k |  1,200 |     1,261 |   -5% |
+| Qwen3-0.6B | Q4_K_M | turn pg8192,512@32k |    735 |       810 |   -9% |
+| Qwen3-1.7B | Q4_K_M | pp512               |  8,589 |     7,199 |  +19% |
+| Qwen3-1.7B | Q4_K_M | tg128               |    227 |       225 |   +1% |
+| Qwen3-1.7B | Q4_K_M | tg64@d4096          |    171 |       168 |   +2% |
+| Qwen3-1.7B | Q4_K_M | pp4@d4096           |    426 |       384 |  +11% |
+| Qwen3-1.7B | Q4_K_M | pp2@d0              |    333 |       400 |  -17% |
+| Qwen3-1.7B | Q4_K_M | pp4@d0              |    618 |       630 |   -2% |
+| Qwen3-1.7B | Q4_K_M | pp8@d0              |    868 |       975 |  -11% |
+| Qwen3-1.7B | Q4_K_M | pp16@d0             |  1,300 |     1,252 |   +4% |
+| Qwen3-1.7B | Q4_K_M | load@16k            |  6,766 |     7,287 |   -7% |
+| Qwen3-1.7B | Q4_K_M | load@32k            |  5,041 |     5,393 |   -7% |
+| Qwen3-1.7B | Q4_K_M | tg256@16k           |     94 |        97 |   -3% |
+| Qwen3-1.7B | Q4_K_M | tg256@32k           |     57 |        61 |   -7% |
+| Qwen3-1.7B | Q4_K_M | pp2@16k             |    105 |       161 |  -35% |
+| Qwen3-1.7B | Q4_K_M | pp4@16k             |    132 |       278 |  -52% |
+| Qwen3-1.7B | Q4_K_M | pp8@16k             |    584 |       347 |  +68% |
+| Qwen3-1.7B | Q4_K_M | pp16@16k            |  1,023 |       902 |  +13% |
+| Qwen3-1.7B | Q4_K_M | pp2@32k             |     60 |       100 |  -40% |
+| Qwen3-1.7B | Q4_K_M | pp4@32k             |     71 |       156 |  -55% |
+| Qwen3-1.7B | Q4_K_M | pp8@32k             |    400 |       193 | +107% |
+| Qwen3-1.7B | Q4_K_M | pp16@32k            |    716 |       573 |  +25% |
+| Qwen3-1.7B | Q4_K_M | turn pg2048,256@16k |    690 |       716 |   -4% |
+| Qwen3-1.7B | Q4_K_M | turn pg2048,256@32k |    422 |       465 |   -9% |
+| Qwen3-1.7B | Q4_K_M | turn pg8192,512@16k |    975 |     1,020 |   -4% |
+| Qwen3-1.7B | Q4_K_M | turn pg8192,512@32k |    645 |       703 |   -8% |
+| Qwen3-8B   | Q4_K_M | pp512               |  2,052 |     2,468 |  -17% |
+| Qwen3-8B   | Q4_K_M | tg128               |     61 |        63 |   -3% |
+| Qwen3-8B   | Q4_K_M | tg64@d4096          |     53 |        55 |   -4% |
+| Qwen3-8B   | Q4_K_M | pp4@d4096           |    150 |       190 |  -21% |
+| Qwen3-8B   | Q4_K_M | pp2@d0              |     83 |       118 |  -29% |
+| Qwen3-8B   | Q4_K_M | pp4@d0              |    202 |       191 |   +6% |
+| Qwen3-8B   | Q4_K_M | pp8@d0              |    317 |       300 |   +6% |
+| Qwen3-8B   | Q4_K_M | pp16@d0             |    396 |       373 |   +6% |
+| Qwen3-8B   | Q4_K_M | load@16k            |  1,584 |     1,919 |  -17% |
+| Qwen3-8B   | Q4_K_M | load@32k            |  1,320 |     1,557 |  -15% |
+| Qwen3-8B   | Q4_K_M | tg256@16k           |     39 |        42 |   -7% |
+| Qwen3-8B   | Q4_K_M | tg256@32k           |     27 |        32 |  -15% |
+| Qwen3-8B   | Q4_K_M | pp2@16k             |     52 |        75 |  -30% |
+| Qwen3-8B   | Q4_K_M | pp4@16k             |     69 |       135 |  -49% |
+| Qwen3-8B   | Q4_K_M | pp8@16k             |    220 |       186 |  +18% |
+| Qwen3-8B   | Q4_K_M | pp16@16k            |    366 |       348 |   +5% |
+| Qwen3-8B   | Q4_K_M | pp2@32k             |     34 |        55 |  -38% |
+| Qwen3-8B   | Q4_K_M | pp4@32k             |     41 |        74 |  -44% |
+| Qwen3-8B   | Q4_K_M | pp8@32k             |    159 |       121 |  +32% |
+| Qwen3-8B   | Q4_K_M | pp16@32k            |    275 |       259 |   +6% |
+| Qwen3-8B   | Q4_K_M | turn pg2048,256@16k |    271 |       300 |  -10% |
+| Qwen3-8B   | Q4_K_M | turn pg2048,256@32k |    193 |       227 |  -15% |
+| Qwen3-8B   | Q4_K_M | turn pg8192,512@16k |    404 |       436 |   -7% |
+| Qwen3-8B   | Q4_K_M | turn pg8192,512@32k |    230 |       337 |  -32% |
 
 ## What the table says
 
-Nothing yet; see the summary table.
+- **Shallow, the 0.6B and 1.7B are ahead**: `pp512` +6% and +19%, `tg128` +9%
+  and +1%, `tg64@d4096` +9% and +2%, `pp4@d4096` +2% and +11%. The 8B trails on
+  prefill: `pp512` -17% and `pp4@d4096` -21%; its decode is -3% (`tg128`) and
+  -4% (`tg64@d4096`).
+- **Context loads at 16k and 32k** are behind on all three models, at 0.83x to
+  0.94x of llama.cpp (-17% to -6%; the 8B is the low end, -17% and -15%).
+- **Decode replies at depth** are at 0.85x to 0.99x: `tg256@16k` -1% to -7% and
+  `tg256@32k` -7% to -15% (0.6B -8%, 1.7B -7%, 8B -15%).
+- **The biggest depth gap is the short turn of 2 and 4 rows at 16k and 32k**:
+  `pp2` and `pp4` at both depths, on all three models, are 0.40x to 0.70x (-60%
+  to -30%), with `pp4` the lowest on each model (0.40x at `pp4@32k` on the 0.6B,
+  0.45x at `pp4@32k` on the 1.7B, 0.51x at `pp4@16k` on the 8B). `pp8` at the
+  same depths is 1.18x to 2.19x (+18% to +119%), and `pp16` is 0.96x to 1.25x.
+  The pattern is rows 2 to 4 falling behind at 16k and 32k (0.6B `pp4`: 0.77x at
+  d0, 1.02x at d4096, 0.52x at 16k, 0.40x at 32k; the d4096 figure is from the
+  separate `--sweep` run) while `pp8` at depth is well ahead; the cause is not
+  yet diagnosed.
+- **Shallow short turns** (`@d0`) are mixed: `pp2` is -3% (0.6B), -17% (1.7B)
+  and -29% (8B); `pp4` and `pp8` are -23% and -32% on the 0.6B, -2% and -11% on
+  the 1.7B, and +6% and +6% on the 8B.
+- **Whole turns** are 0.89x to 0.97x on the 0.6B and 1.7B, and 0.85x to 0.93x on
+  the 8B except `pg8192,512@32k`, the low point at 0.68x (230 vs 337 t/s).
+- **The `Qwen3-30B-A3B` offload row** (a 16 GB card cannot hold the 18.55 GB
+  model): infr's automatic expert paging against `llama-bench -ncmoe 12`, two
+  different offload strategies. As measured, at a 1-minute load above 1 for most
+  runs (0.68 to 1.49), round 2 `pp512` is 939.9 vs 891.73 t/s and decode is
+  0.76x to 0.86x; see the 2026-12-13 section.
+
+Earlier analysis of the depth kernels (not this sweep's measurements) is in
+[`../vulkan-long-context.md`](../vulkan-long-context.md); the memory-path
+figures are in [`../vulkan-uma-memory.md`](../vulkan-uma-memory.md).
 
 ## Dated sweeps and A/Bs
+
+### 2026-12-13 sweep: setup, load and caveats
+
+Raw files (not in the repository): `~/infr-logs/sweep/` on this machine:
+`sweep.txt` (the shallow rows), `deep-<model>-Q4_K_M.txt` (the depth rows, one
+per model), `meta.txt` (shas, times and loads), `run.sh` and `moe.sh` (the exact
+commands), `moe.txt` with `moe-infr.err` (the offload row and infr's placement
+log).
+
+- **Builds:** infr release at `b97fc69c`; `llama-bench` from `ref/llama.cpp` at
+  `db11654` (`ref/llama.cpp/build-vulkan/bin/llama-bench`, Vulkan, static).
+- **Driver and device:** Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, `--dev Vulkan0`
+  (RX 9060 XT; `Vulkan1` is the Raphael iGPU and is not used).
+- **Models:** `unsloth/Qwen3-0.6B-GGUF`, `unsloth/Qwen3-1.7B-GGUF` and
+  `unsloth/Qwen3-8B-GGUF`, all `Q4_K_M`, from the HF cache; the offload row uses
+  `unsloth/Qwen3-30B-A3B-GGUF` `Q4_K_M`.
+- **Commands**, `-r 3`, `--config` pointing at an empty toml, `$LB` the
+  `llama-bench` path above; the shallow sweep once over all three models, then
+  one depth run per model:
+
+  ```sh
+  infr --config <empty.toml> compare --sweep --dev Vulkan0 -r 3 --llama-bench $LB <0.6B> <1.7B> <8B>
+  infr --config <empty.toml> compare --dev Vulkan0 -r 3 --ctx 16384,32768 --llama-bench $LB <model>
+  ```
+
+- **Load.** Run under `gatr perf`, started once the 1-minute load was below 1.
+  `/proc/loadavg` (1-, 5- and 15-minute) was read by the script at each stage;
+  times are +08:00. The 5- and 15-minute loads at the start were high (10.61 and
+  13.39) while the 1-minute load was 0.80, so the machine had been busy shortly
+  before. The load during each run was not logged, only at the stage starts:
+
+  | Stage                     | Time     | 1 min | 5 min | 15 min |
+  | ------------------------- | -------- | ----: | ----: | -----: |
+  | Shallow sweep start       | 20:06:32 |  0.80 | 10.61 |  13.39 |
+  | Shallow sweep end         | 20:10:44 |  0.61 |  5.02 |  10.40 |
+  | 0.6B depth run start      | 20:10:44 |  0.61 |  5.02 |  10.40 |
+  | 1.7B depth run start      | 20:19:10 |  0.28 |  1.24 |   6.20 |
+  | 8B depth run start        | 20:30:28 |  0.29 |  0.38 |   3.12 |
+  | Everything done (no load) | 21:06:16 |     - |     - |      - |
+
+  The 1-minute load was below 1 at every stage start. The `compare` tables print
+  one figure per cell and not the reps' spread, and no cell was re-run, so the
+  single-cell noise is not measured; the `pp2` to `pp8` rows at depth are the
+  cells to re-run before any conclusion rests on them.
+
+### 2026-12-13: Qwen3-30B-A3B offload on the 16 GB card
+
+The model (18.55 GB, `Q4_K_M`) does not fit the 16 GB card, so it is offloaded.
+This table is separate from the summary because **the two sides are not the same
+configuration**: infr pages experts over PCIe into a VRAM cache, while llama.cpp
+computes twelve layers' experts on the CPU. The ratio compares two offload
+strategies, not one placement.
+
+- **infr:** the default automatic expert paging
+  (`infr --config <empty.toml> bench <model> <shape> -r 3`, `INFR_DEV=Vulkan0`).
+  Its log says "MoE placement: the device stayed short for ... ms (16.75 GB
+  allocatable); paging every expert layer" (1008 ms to 1012 ms across the runs)
+  and "MoE pager: 48/48 expert layers PAGED". The VRAM expert budget it logs is
+  10.95 GB (`ctx=528`, the `pp512` runs), 11.22 GB (`ctx=145`, the `tg128` runs)
+  and 10.41 GB (`ctx=4177`, the `d4096` runs); the automatically sized host tier
+  is 15.58 GB to 15.64 GB of about 31.2 GB available host memory.
+- **llama-bench:** `-ngl 99 -ncmoe 12 -dev Vulkan0 -r 3`, so twelve layers'
+  experts stay on the CPU. N = 12 was chosen to leave headroom on the 16 GB
+  card. Probes at `-ncmoe` 4 to 16 all ran (unlogged), so running is no proof of
+  fit: RADV may spill to host memory silently.
+- **Lock:** run under `gatr perf`.
+- **Rounds:** two alternated rounds of `-r 3` per shape (infr, llama, infr,
+  llama); each figure is that round's mean. The 1-minute load read before each
+  run was 0.68 to 1.49, above the 1.0 start rule for most of the run.
+
+| Shape      | Round | infr (t/s) | infr reps (t/s, spread) | load | llama.cpp (t/s) | load | infr / llama.cpp |
+| ---------- | ----: | ---------: | ----------------------- | ---: | --------------: | ---: | ---------------: |
+| pp512      |     1 |      675.3 | 91.5 to 971.6, 130.3%   | 0.68 |   899.31 ± 1.41 | 1.23 |            0.751 |
+| pp512      |     2 |      939.9 | 925.0 to 948.0, 2.5%    | 1.21 |   891.73 ± 6.23 | 1.18 |            1.054 |
+| tg128      |     1 |       51.1 | 46.1 to 54.0, 15.6%     | 1.17 |    66.49 ± 0.23 | 0.91 |            0.769 |
+| tg128      |     2 |       50.4 | 45.5 to 53.1, 15.0%     | 0.84 |    66.67 ± 0.40 | 0.96 |            0.756 |
+| tg64@d4096 |     1 |       51.0 | 50.9 to 51.1, 0.3%      | 1.44 |    59.03 ± 0.29 | 1.31 |            0.864 |
+| tg64@d4096 |     2 |       50.0 | 48.6 to 51.0, 4.6%      | 1.49 |    59.74 ± 0.55 | 1.43 |            0.837 |
+
+The ratio column is the quotient of the two printed means, computed here, not
+printed by a tool. **The round-1 infr `pp512` of 675.3 t/s is not
+representative**: its spread is 130.3% because one rep ran cold at 91.5 t/s (the
+best rep reached 971.6), so the mean is dragged down; round 2 (925.0 to 948.0)
+is the figure to read. The runs were at a load above the start rule, so
+re-measure them at a load below 1 before quoting them.
 
 ### Decode GQA grouping on Mesa 26.3.1: the ladder `2@0;4@4` (2026-12-07)
 

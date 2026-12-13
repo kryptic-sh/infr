@@ -30,7 +30,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | --------------------------- | ------------------ | -------------------------------------------------------------------------------------- | ------------------------------ |
 | RX 7900 XTX (RDNA3, 24 GB)  | Mesa RADV 26.3.1   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)                               | 2026-12-12                     |
 | RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md)                           | 2026-12-05                     |
-| RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)                                 | no sweep                       |
+| RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)                                 | 2026-12-13                     |
 | RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | no sweep                       |
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | 2026-12-12 (0.6B shallow only) |
 | Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05                     |
@@ -57,6 +57,19 @@ are the exceptions). The weakest family is the short suffix at 32k depth
 (`pp8@32k` -44% to -35% on the dense models, -40% on the MoE). The `Qwen3-0.6B`
 depth rows were taken at a 1-minute load of 9.95 and are to be re-measured; the
 page has the raw `t/s`, the load of every run and the commands.
+
+RX 9060 XT / Mesa RADV 26.3.1, headline from its first full sweep (2026-12-13,
+infr release `b97fc69c`, llama.cpp `db11654`, `-r 3`, three dense Qwen3 models
+at `Q4_K_M`): the 0.6B and 1.7B are ahead shallow (`pp512` +6% and +19%, `tg128`
++9% and +1%), the 8B trails on `pp512` (-17%) and `pp4@d4096` (-21%). Context
+loads at 16k and 32k are 0.83x to 0.94x, replies at depth 0.85x to 0.99x. The
+biggest gap is the 2- and 4-row short turn at 16k and 32k on all three models
+(`pp2`/`pp4`, 0.40x to 0.70x) while `pp8` at the same depths is 1.18x to 2.19x,
+a pattern of rows 2 to 4 falling behind at 16k and 32k (cause not yet
+diagnosed); the 8B's `pg8192,512@32k` whole turn is at 0.68x. A `Qwen3-30B-A3B`
+offload row (infr's automatic expert paging against `llama-bench -ncmoe 12`, two
+different placements, taken at a load above 1) is on the page with both rounds'
+raw `t/s`.
 
 Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU, 64 GB DDR5-6000 MT/s) / Mesa RADV
 26.3.1, headline from its 2026-12-12 run (same builds as above, `-r 3`): only

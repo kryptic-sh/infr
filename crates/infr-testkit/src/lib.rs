@@ -58,13 +58,10 @@ use infr_core::tensor::{DType, TensorDesc, TensorId};
 /// Deterministic LCG byte stream — an arbitrary but reproducible payload for the code / nibble /
 /// grid-index fields of a quant block, all of which decode to FINITE values for ANY bit pattern.
 /// (Only a block's scale slots must be sane; [`synth_weight`] writes those from the spec.)
-pub fn lcg_bytes(mut seed: u32, n: usize) -> Vec<u8> {
-    (0..n)
-        .map(|_| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 16) as u8
-        })
-        .collect()
+pub fn lcg_bytes(seed: u32, n: usize) -> Vec<u8> {
+    let mut bytes = vec![0u8; n];
+    rngr::Lcg32::new(seed).fill_bytes(&mut bytes);
+    bytes
 }
 
 /// Deterministic small-magnitude f32 stream — activations that stay well inside f16 range so a
@@ -104,11 +101,8 @@ const IQ4_NL_VALUES: [i8; 16] = [
 /// fused with the add or subtract that follows it, then moves such an element across the point and
 /// changes its code. Blocks from different `seed`s differ. Count the near-ties with [`near_ties`].
 pub fn near_tie_block(seed: u32, kind: NearTie) -> Vec<f32> {
-    let mut state = seed.wrapping_mul(2654435761).wrapping_add(12345);
-    let mut next = move || {
-        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-        state >> 8
-    };
+    let mut lcg = rngr::Lcg32::new(seed.wrapping_mul(2654435761).wrapping_add(12345));
+    let mut next = move || lcg.next_u32() >> 8;
     // In [16, 1040), so the elements are far from f16's subnormals and its limit.
     let big = 16.0 + (next() % (1 << 16)) as f32 / (1 << 6) as f32 + (next() % 1000) as f32 * 1e-4;
     match kind {

@@ -54,15 +54,8 @@ impl BlockIo for MemIo {
 
 /// `n` values in `[-0.5, 0.5)` from a xorshift stream seeded by `seed`.
 fn rng(seed: u64, n: usize) -> Vec<f32> {
-    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-    (0..n)
-        .map(|_| {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            ((s >> 11) as f64 / (1u64 << 53) as f64) as f32 - 0.5
-        })
-        .collect()
+    let mut rng = rngr::XorShift64::new(seed.wrapping_mul(rngr::GOLDEN_GAMMA) | 1);
+    (0..n).map(|_| rng.next_f64() as f32 - 0.5).collect()
 }
 
 /// `rows` weight rows of `in_f` inputs in `dt`, deterministic in `seed`.

@@ -27,3 +27,4 @@ infr-plat.workspace = true
 [dev-dependencies]
 # The shared backend decode-parity harness (`tests/decode_parity.rs`).
 infr-testkit.workspace = true
+rngr.workspace = true

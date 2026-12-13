@@ -2135,13 +2135,8 @@ mod dequant_tests {
 
     /// Deterministic varied bytes (a 32-bit LCG's high byte), so a failure reproduces exactly.
     fn varied(n: usize, seed: u32) -> Vec<u8> {
-        let mut x = seed;
-        (0..n)
-            .map(|_| {
-                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (x >> 24) as u8
-            })
-            .collect()
+        let mut lcg = rngr::Lcg32::new(seed);
+        (0..n).map(|_| (lcg.next_u32() >> 24) as u8).collect()
     }
 
     fn put_f16(block: &mut [u8], at: usize, v: f32) {

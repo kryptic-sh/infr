@@ -27,4 +27,5 @@ serde.workspace = true
 
 [dev-dependencies]
 infr-plat = { workspace = true, features = ["test-support"] }
+rngr.workspace = true
 tempfile = "3"

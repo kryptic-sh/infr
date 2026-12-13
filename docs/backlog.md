@@ -100,22 +100,20 @@ measurements are in that entry). AMD Windows is not yet measured.
     with windows-9060xt running its A/B against gpu-allocator and a deep fill
     under WDDM from the sha and commands linux-9060xt sends. Both touch
     `Cargo.toml`/`Cargo.lock`: whoever lands second rebases and regenerates the
-    lockfile with cargo. The rngr dependency is in: slice 1 (sampling,
-    diffusion, pager shapes) moved to it with sequences unchanged. Left: slice 2
-    (the xorshift64/splitmix64/Lcg32 copies, mostly test modules, in infr-chat,
-    infr-core (`src/math/dd.rs` and `tests/`), infr-cpu, infr-gguf, infr-llama
-    (`src/util.rs`, `src/mtp/mod.rs`, `src/seam/runner.rs` and tests),
-    infr-testkit and infr-vulkan (`src/ops.rs`, `src/recorder.rs`,
-    `src/recorder/exl3_tests.rs`, `src/uma_probe.rs`, `src/wddm_probe.rs` and
-    `tests/`); confirm test-only versus production per site, and find them with
-    `grep -rnE '<< ?13|<< ?17|BF58_?476D|94D0_?49BB|1664525|9E37_?79B9' crates`,
+    lockfile with cargo. Left: slice 2b (the xorshift64/splitmix64/Lcg32 copies,
+    mostly test modules, in infr-llama (`src/util.rs`, `src/mtp/mod.rs`,
+    `src/seam/runner.rs` and tests) and infr-vulkan (`src/ops.rs`,
+    `src/recorder.rs`, `src/recorder/exl3_tests.rs`, `src/uma_probe.rs`,
+    `src/wddm_probe.rs` and `tests/`); confirm test-only versus production per
+    site, and find them with
+    `grep -rnE '<< ?13|<< ?17|BF58_?476D|94D0_?49BB|1_?664_?525|9E37_?79B9' crates`,
     whose matches also include hash multipliers (e.g. `0x9E37_79B9` in
     `infr-vulkan/src/recorder.rs`, `infr-llama/tests/dsv4_cpu_bench.rs` and
     `infr-vulkan/src/wddm_probe.rs`), shader code
-    (`infr-vulkan/shaders/exl3.glsl`) and the slice-1 sites already on rngr;
-    triage each), then slice 3 (infr-metal test copies, verified on macOS CI
-    from branch `windows-9060xt/rngr-metal`). The 64-bit LCG and xorshift32
-    sites stay local pending the owner's call on adding those types to rngr.
+    (`infr-vulkan/shaders/exl3.glsl`) and sites already on rngr; triage each),
+    then slice 3 (infr-metal test copies, verified on macOS CI from branch
+    `windows-9060xt/rngr-metal`). The 64-bit LCG and xorshift32 sites stay local
+    pending the owner's call on adding those types to rngr.
   - Parked: the AMD Windows RDNA4 `float_coopmat` row, branch
     `windows-9060xt/amdwin-float-coopmat-off` (`c155039a`, on `f96a26e8`),
     approved by the orchestrator. It adds `amd-win-rdna4-float-coopmat-off`

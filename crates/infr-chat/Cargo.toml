@@ -16,3 +16,6 @@ minijinja-contrib.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 infr-plat.workspace = true
+
+[dev-dependencies]
+rngr.workspace = true

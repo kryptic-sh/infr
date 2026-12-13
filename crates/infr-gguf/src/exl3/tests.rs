@@ -6,23 +6,20 @@ use crate::Gguf;
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// A deterministic xorshift64 stream, so no test depends on a random crate.
-struct Rng(u64);
+/// xorshift64 from rngr, with the test's own draw helpers.
+struct Rng(rngr::XorShift64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
+    fn new(seed: u64) -> Self {
+        Self(rngr::XorShift64::new(seed))
     }
     fn u16(&mut self) -> u16 {
-        (self.next() >> 24) as u16
+        (self.0.next_u64() >> 24) as u16
     }
     /// A uniform value in `[-1, 1)` with a few bits of exponent spread, as scale vectors have.
     fn unit(&mut self) -> f32 {
-        let m = (self.next() >> 40) as f32 / (1u64 << 24) as f32;
-        (2.0 * m - 1.0) * [0.25, 1.0, 4.0][(self.next() >> 60) as usize % 3]
+        let m = self.0.next_f32();
+        (2.0 * m - 1.0) * [0.25, 1.0, 4.0][(self.0.next_u64() >> 60) as usize % 3]
     }
 }
 
@@ -114,7 +111,7 @@ fn a_hand_built_k3_tile_shows_the_wrap_at_both_ends_of_the_ring() {
 
 #[test]
 fn unpack_inverts_an_independent_pack_for_every_bit_width() {
-    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut rng = Rng::new(0x9E37_79B9_7F4A_7C15);
     for bits in BITS {
         for _ in 0..8 {
             // Every bit pattern is a valid tile, and its windows are tail-biting by
@@ -194,7 +191,7 @@ fn random_trellis(rng: &mut Rng, tiles: usize, bits: usize) -> Vec<u8> {
 
 #[test]
 fn the_rotated_weight_places_each_window_at_its_tile_element() {
-    let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+    let mut rng = Rng::new(0xD1B5_4A32_D192_ED03);
     let (tk, tn, bits) = (2, 3, 5);
     let trellis = random_trellis(&mut rng, tk * tn, bits);
     let got = dequant_exl3_rotated(&trellis, tk * TILE, tn * TILE, bits).unwrap();
@@ -383,7 +380,7 @@ fn against_bound(got: &[f32], want: &[f32], bound: &[f64]) -> (f64, usize) {
 #[test]
 fn the_full_weight_matches_a_dense_f64_reference_within_the_bound() {
     // Unequal widths, so a transposed or swapped scale vector cannot fit.
-    let mut rng = Rng(0xA076_1D64_78BD_642F);
+    let mut rng = Rng::new(0xA076_1D64_78BD_642F);
     let (inf, outf, bits) = (2 * HADAMARD_BLOCK, HADAMARD_BLOCK, 2);
     let trellis = random_trellis(&mut rng, (inf / TILE) * (outf / TILE), bits);
     let suh: Vec<f32> = (0..inf)

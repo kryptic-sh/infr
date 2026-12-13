@@ -1511,11 +1511,8 @@ mod tests {
     fn the_explicit_sum_orders_all_sum_the_products_and_differ_from_each_other() {
         // 5000 terms of mixed magnitude (a fixed LCG, four decades) and sign, not a multiple of
         // 32, so every order meets a partial sub-block.
-        let mut seed = 0x9E37_79B9u32;
-        let mut next = || {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
-        };
+        let mut lcg = rngr::Lcg32::new(0x9E37_79B9);
+        let mut next = || (lcg.next_u32() >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0;
         let a: Vec<f32> = (0..5000).map(|i| next() * 10f32.powi(i % 4 - 1)).collect();
         let b: Vec<f32> = (0..5000).map(|_| next()).collect();
         let exact: f64 = a.iter().zip(&b).map(|(&x, &y)| x as f64 * y as f64).sum();
@@ -1582,11 +1579,8 @@ mod tests {
                 n => tree(&p[..n / 2]) + tree(&p[n / 2..]),
             }
         }
-        let mut seed = 7u32;
-        let mut next = || {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
-        };
+        let mut lcg = rngr::Lcg32::new(7);
+        let mut next = || (lcg.next_u32() >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
         let ones = |n: usize| vec![1f32; n];
         for n in [0usize, 1, 2, 4, 64, 1024] {
             let a: Vec<f32> = (0..n).map(|_| next() * 1000.0).collect();

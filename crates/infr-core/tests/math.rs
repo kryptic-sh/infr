@@ -160,11 +160,9 @@ fn pow_grid() -> Vec<(f32, f32)> {
             }
         }
     }
-    let mut s = 0x2545_f491_4f6c_dd1du64;
+    let mut rng = rngr::XorShift64::new(0x2545_f491_4f6c_dd1d);
     while v.len() < 200_000 {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
+        let s = rng.next_u64();
         let x = f32::from_bits(0x3000_0000 + (s as u32 % 0x1C00_0000)); // ~4.7e-10 .. 2.1e9
         let y =
             f32::from_bits((s >> 32) as u32 % 0x4200_0000) * if s & 1 == 1 { -1.0 } else { 1.0 };

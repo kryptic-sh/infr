@@ -214,17 +214,11 @@ pub(crate) fn select_top_k_scan(sc: &[f32], slots: &mut [f32]) {
 mod tests {
     use super::*;
     use infr_core::config::CpuCfg;
+    // splitmix64, for reproducible adversarial scores.
+    use rngr::splitmix64 as mix;
 
     fn ids(slots: &[f32]) -> Vec<u32> {
         slots.iter().map(|s| s.to_bits()).collect()
-    }
-
-    /// splitmix64, for reproducible adversarial scores.
-    fn mix(x: u64) -> u64 {
-        let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
     }
 
     /// Scores drawn from a few values so most keys tie: exact ties, both zeros, negatives and the

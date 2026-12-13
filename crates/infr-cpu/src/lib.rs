@@ -5697,15 +5697,8 @@ pub(crate) mod test_util {
         d_offs: &[usize],
         seed: u64,
     ) -> Vec<u8> {
-        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-        let mut w: Vec<u8> = (0..rows * nb * blk)
-            .map(|_| {
-                s ^= s << 13;
-                s ^= s >> 7;
-                s ^= s << 17;
-                s as u8
-            })
-            .collect();
+        let mut rng = rngr::XorShift64::new(seed.wrapping_mul(rngr::GOLDEN_GAMMA) | 1);
+        let mut w: Vec<u8> = (0..rows * nb * blk).map(|_| rng.next_u64() as u8).collect();
         for (k, b) in w.chunks_mut(blk).enumerate() {
             for (j, &off) in d_offs.iter().enumerate() {
                 let d = half::f16::from_f32(0.01 + 0.001 * ((k + j) % 7) as f32);
@@ -6258,18 +6251,16 @@ mod tests {
     /// everything, which is not a total order, and the selection then panicked.
     #[test]
     fn sample_token_survives_nan_logits() {
-        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rng = rngr::XorShift64::new(rngr::GOLDEN_GAMMA);
         for n in [600usize, 1590, 3000] {
             for every in [2usize, 3, 5] {
                 let logits: Vec<f32> = (0..n)
                     .map(|i| {
-                        state ^= state << 13;
-                        state ^= state >> 7;
-                        state ^= state << 17;
+                        let x = rng.next_f32();
                         if i % every == 0 {
                             f32::NAN
                         } else {
-                            (state >> 40) as f32 / (1u64 << 24) as f32 * 10.0
+                            x * 10.0
                         }
                     })
                     .collect();

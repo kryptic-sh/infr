@@ -235,16 +235,10 @@ mod tests {
     /// whose exact sums and products fit in an i128.
     #[test]
     fn two_sum_and_two_prod_are_exact() {
-        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rng = rngr::XorShift64::new(rngr::GOLDEN_GAMMA);
         for _ in 0..10_000 {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            let a = (s >> 11) as i64 - (1 << 52); // |a| < 2^53: exact in binary64
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            let b = (s >> 11) as i64 - (1 << 52);
+            let a = (rng.next_u64() >> 11) as i64 - (1 << 52); // |a| < 2^53: exact in binary64
+            let b = (rng.next_u64() >> 11) as i64 - (1 << 52);
             let (af, bf) = (a as f64, b as f64);
             let t = two_sum(af, bf);
             assert_eq!(t.hi as i128 + t.lo as i128, a as i128 + b as i128);

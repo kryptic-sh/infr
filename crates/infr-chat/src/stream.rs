@@ -1181,7 +1181,7 @@ mod chat_stream_tests {
             }
             (r, c, t)
         }
-        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut rng = rngr::XorShift64::new(0x2545_F491_4F6C_DD1D);
         for reply in replies {
             let chars: Vec<(usize, char)> = reply.char_indices().collect();
             let bytewise: Vec<&str> = chars
@@ -1191,10 +1191,7 @@ mod chat_stream_tests {
             let mut uneven = Vec::new();
             let mut at = 0;
             while at < reply.len() {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                let mut end = (at + 1 + (state % 7) as usize).min(reply.len());
+                let mut end = (at + 1 + (rng.next_u64() % 7) as usize).min(reply.len());
                 while !reply.is_char_boundary(end) {
                     end += 1;
                 }

@@ -152,10 +152,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   floor reads only the emulated runs, so a GPU defect cannot raise its own
   limit, and it never lowers a bound, `kl_mean`, top-1 or routing check. A known
   defect's `max_measured` is held to the largest KL among the failing rows. The
-  floor applies to the float classes only (`F32`, `F16-operand`,
-  `BF16-operand`); the quantized-KV, `Int8` and `FP8` classes keep plain
-  `kl_max` against the bound, print `floor=n/a`, and a run with no float phase
-  computes the `Forward` reference alone. Every float-class verdict line gains
+  floor applies to the float classes (`F32`, `F16-operand`, `BF16-operand`) and
+  to `Int8` on a float KV cache; the quantized-KV and `FP8` classes keep plain
+  `kl_max` against the bound, print `floor=n/a`, and a run with no float or Int8
+  phase computes the `Forward` reference alone. `Int8` is in by owner decision
+  (2026-12-13): the emulated reference's own choice of order moves
+  ERNIE-4.5-0.3B Q4_K_M's decode row at position 36 by up to `4.8e-2` on the RX
+  7900 XTX, past a `1.69e-2` limit and the GPU's `2.63e-2`, with no kernel
+  defect. A fault smaller than the spread at a row is not seen at that row.
+  `Int8` on a quantized KV cache takes no floor (its KV codes flip on rounding
+  boundaries, as `KV8`'s do). On the RX 9060 XT (RDNA4, RADV) a planted scale
+  error in an int8-read weight is caught down to `ffn_down` x1.10 with the floor
+  on and off alike, but the floor lifted no row there (`lifted=0`), so that
+  agreement is a given; the case where the floor exceeds the bound and could
+  mask a fault (the ERNIE row on the RX 7900 XTX, `Vulkan0`) is unmeasured and
+  owed, as is the Raphael iGPU (`Vulkan1`), whose row moves to `5.19e-2` against
+  the `Strided8` emulation (its floor there not measured)
+  (`docs/testing/gpu-tolerance.md`). Every verdict line of such a phase gains
   `floor=` (at the worst row) and
   `floor_rows: lifted=L/N saved=S max_floor/bound=R worst_lifted=pos P ... set_by=A/B`:
   how many rows the floor raised above the bound, how many passed only because
@@ -167,8 +180,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   orders are part of each emulated run's cache key (`Forward` keeps its table's
   fingerprint), but `infr-cpu` and `infr-llama` are part of the reference
   cache's code fingerprint, so every cached reference is recomputed once, and
-  each prompt with a float-class phase then costs five more emulated runs and
-  cache entries on a cold cache (`docs/testing/gpu-tolerance.md`).
+  each prompt with a float-class or Int8 phase then costs five more emulated
+  runs and cache entries on a cold cache (`docs/testing/gpu-tolerance.md`).
 - **The tolerance gate's watchdog excuses CPU reference compute.** The 20-minute
   `GATE_TIMEOUT` no longer counts the time the process spends computing CPU
   reference runs (`tolerance::oracle::reference_compute_time`), so a cold cache

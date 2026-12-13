@@ -961,8 +961,10 @@ impl<'a> Reference<'a> {
     /// ([`OrderFloor`]). It costs an emulated reference run per order and prompt on a cold cache,
     /// and holds every order's logits until the pairs are scored.
     ///
-    /// The floor applies to the float classes only ([`ShadowClass::takes_order_floor`]), so a GPU
-    /// run none of whose phases is of one runs [`SumOrder::Forward`] alone and has an empty floor.
+    /// The floor applies to the float classes and to `Int8` on a float KV cache; an `Int8` phase on
+    /// a quantized KV cache takes none, as the quantized-KV class does
+    /// ([`ShadowClass::phase_takes_order_floor`]). A GPU run none of whose phases takes it runs
+    /// [`SumOrder::Forward`] alone and has an empty floor.
     #[allow(clippy::too_many_arguments)]
     pub fn emulated_scored(
         &self,
@@ -977,8 +979,8 @@ impl<'a> Reference<'a> {
         let steps = r.positions.len() - r.prefill_rows;
         let head = self.case.head(&r.seq[..r.seq.len() - steps]);
         let q = Query::along(r, head, r.routing.as_ref(), kv);
-        // The other orders only feed the floor, which the float classes alone take: a run with no
-        // such phase computes the `Forward` reference alone, and its floor is empty.
+        // The other orders only feed the floor, which only some classes take: a run with no such
+        // phase computes the `Forward` reference alone, and its floor is empty.
         let orders: &[SumOrder] = match &g.precision {
             Some(report) if !ShadowClass::report_takes_order_floor(report) => &SumOrder::ALL[..1],
             _ => &SumOrder::ALL,

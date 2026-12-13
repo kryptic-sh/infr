@@ -788,10 +788,11 @@ fn a_verify_mismatch_on_an_emulated_entry_fails_the_run() {
     assert!(format!("{e:#}").contains("verify"), "{e:#}");
 }
 
-/// A run none of whose phases takes the order floor (an Int8 class) computes the `Forward`
-/// reference alone and gets an empty floor, where a float-class run computes every order.
+/// A run none of whose phases takes the order floor (a quantized KV cache, Int8 on one included)
+/// computes the `Forward` reference alone and gets an empty floor, where a float-class or an Int8
+/// run on a float KV cache computes every order.
 #[test]
-fn an_int8_run_computes_no_extra_orders_and_a_float_run_computes_all_of_them() {
+fn quantized_kv_runs_compute_no_extra_orders_and_float_or_int8_runs_every_order() {
     let case = synthetic();
     let near = (0.05, 0.05, 0.05);
     let table = || rounding_table(Round::F16);
@@ -827,6 +828,56 @@ fn an_int8_run_computes_no_extra_orders_and_a_float_run_computes_all_of_them() {
         &[],
         &[],
     );
+    // A float Linear in each phase and a q8_0 KV cache write in the prefill.
+    let kv8_report = PrecisionReport::from_tags(
+        &[
+            DispatchTag {
+                prec: Some(Precision::Linear {
+                    act: Act::F32,
+                    weight: Weight::Widened,
+                    acc: Acc::F32,
+                }),
+                ..int8_tag(Phase::Prefill)
+            },
+            DispatchTag {
+                role: OpRole::KvWrite,
+                op: "WriteKv",
+                index: 99,
+                prec: None,
+                kv: Some(infr_core::DType::Q8_0),
+                kernel: "write_kv",
+                ..int8_tag(Phase::Prefill)
+            },
+            DispatchTag {
+                prec: Some(Precision::Linear {
+                    act: Act::F32,
+                    weight: Weight::Widened,
+                    acc: Acc::F32,
+                }),
+                ..int8_tag(Phase::Decode)
+            },
+        ],
+        &[],
+        &[],
+    );
+    // The same Int8 Linears with a q8_0 KV cache write in the prefill.
+    let int8_kv8_report = PrecisionReport::from_tags(
+        &[
+            int8_tag(Phase::Prefill),
+            DispatchTag {
+                role: OpRole::KvWrite,
+                op: "WriteKv",
+                index: 99,
+                prec: None,
+                kv: Some(infr_core::DType::Q8_0),
+                kernel: "write_kv",
+                ..int8_tag(Phase::Prefill)
+            },
+            int8_tag(Phase::Decode),
+        ],
+        &[],
+        &[],
+    );
     // (a report, how many emulated entries it stores, whether its floor has rows)
     for (name, report, entries, has_floor) in [
         (
@@ -835,7 +886,9 @@ fn an_int8_run_computes_no_extra_orders_and_a_float_run_computes_all_of_them() {
             SumOrder::ALL.len(),
             true,
         ),
-        ("int8", int8_report, 1, false),
+        ("int8", int8_report, SumOrder::ALL.len(), true),
+        ("kv8", kv8_report, 1, false),
+        ("int8 on a kv8 cache", int8_kv8_report, 1, false),
     ] {
         let root = Root::new(&format!("emulated-class-{name}"));
         let (cache, lines) = open(&root, FP, Mode::On);

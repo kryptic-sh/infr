@@ -430,6 +430,17 @@ and green on the Xe1, then fixes the re-sum. It also greps the other attention
 kernels the MX550 takes for the same pattern, and states what the CPU reference
 and llama.cpp give for these rows.
 
+### B-NC-FA-PV-UNROLL-TEST-STALE — `attention_prefill_nc_fa_pv_unroll_is_bit_identical` expects the G=1 build names (2026-12-13)
+
+**Kind:** test defect (GPU test, `#[ignore]`d) · **Found by:** the
+`attn_nc_fa.rows` slice's coder; not re-run since. The test compares a backend
+at its defaults with `nc_fa_backend(false, 1)` and asserts the default built
+`attn_nc_fa_hd128`/`_hd256`/`_hd512`. The default `attn_nc_fa.gqa_heads` now
+selects the `_g2` build for a GQA shape, so the unroll8 side's list no longer
+names what ran. Fix: pin `gqa_heads` on both sides (as `nc_fa_backend` does),
+and keep the assertion on the dispatched pipelines. Natural to fold into the
+B-NC-FA-NONFINITE-V-NVIDIA fix slice, which works in the same tests.
+
 ### B-BDA-CHUNK-CAP-PANIC — BDA chunk caps can panic at record time, and an unattributed crossover figure (2026-12-13)
 
 **Kind:** code defect (below) · **Found by:** the S10 review of `docs/config.md`

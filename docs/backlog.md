@@ -35,10 +35,10 @@ and the like) wait.
 - windows-9060xt-infr: RX 9060 XT and the Ryzen 5 7600 iGPU (AMD Windows).
 
 **Shipped.** v0.7.0 (2026-12-12). Plan 23 S9's per-row order floor landed
-(`66199bc8`, Float classes only). The S9 switch-over, where `UNEXPECTED` shadow
-verdicts become binding (`B-PLAN23-S9-SWITCH-OVER`), is next, once every
-machine's default-tuning `UNEXPECTED` cells are fixed or entered as known
-defects.
+(`66199bc8`, Float classes only; `Int8` joined on 2026-12-13). The S9
+switch-over, where `UNEXPECTED` shadow verdicts become binding
+(`B-PLAN23-S9-SWITCH-OVER`), is next, once every machine's default-tuning
+`UNEXPECTED` cells are fixed or entered as known defects.
 
 **RDNA4 coopmat bias** (`B-RDNA4-COOPMAT-ACCUM`). F16 and BF16 prefill run on
 the fma GEMM by default under RADV (`7a6f2047`). K-quant stays on coopmat with
@@ -964,6 +964,12 @@ under `B-TOL-QWEN3-UB32-XTX` at `8.7249e-5 > 8.5e-5` but passes S7 cleanly at
 `kl_max = 3.545e-5` vs `bound = 1.026e-4`). Unmixed `qwen3-1.7b` `Int8` (`gpu`,
 `gpu-ub32`) and `KV8` (`gpu-kv-q8-float`) and `bonsai-1.7b-q1_0` `F32` all
 passed on `Vulkan1`.
+
+**Owed (see `B-INT8-ORDER-FLOOR`):** `gpu_planted_shadow_int8_ernie_q4`
+(`--features mutations`) on the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU
+(`Vulkan1`). It decides whether the Int8 order floor masks the `ffn_down` x1.10
+planted fault where the floor exceeds the bound (the ERNIE-Q4 decode row on the
+XTX; the Raphael iGPU's floor there is not measured).
 
 Every observed shadow failure and `NotEmulated` gap, ranked by severity (feeds
 plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
@@ -12016,35 +12022,64 @@ the norms' own row sums (`rmsnorm`, the norm inside `qk_norm_rope`), RoPE's sin
 and cos, and the activations' transcendental functions. The S9 per-row floor
 stays the gate's answer to those.
 
-### B-INT8-ORDER-FLOOR — an order floor for the Int8, Kv8 and FP8 classes is deferred (2026-12-13)
+### B-INT8-ORDER-FLOOR — the Int8 floor landed; other machines re-judge their Int8 `kl_max` entries, and Kv8 and FP8 have none (2026-12-13)
 
-**Tag:** tolerance · accuracy · plan 23 S9 · **Blocked on:** an analysis (below)
+**Tag:** tolerance · accuracy · plan 23 S9 · **Owed by:** office-infr (Xe1,
+MX550), windows-9060xt-infr (AMD Windows RDNA4 and RDNA2)
 
-The S9 per-row `kl_max` floor (`tolerance::order_floor`) applies to the float
-shadow classes only (`ShadowClass::takes_order_floor`: `F32`, `F16-operand`,
-`BF16-operand`). `Int8`, `Kv8` and `FP8` are held to the bound alone and print
-`floor=n/a`; a decode after an Int8 or q8-KV prefill inherits that class.
+The S9 per-row `kl_max` floor (`tolerance::order_floor`) now applies to `Int8`
+as well as the float classes (`ShadowClass::takes_order_floor`), by owner
+decision 2026-12-13 (reversing the 2026-12-12 "float classes only"), on the RX
+7900 XTX's ERNIE-Q4 Int8 decode row (`docs/testing/gpu-tolerance.md`, "The
+per-row `kl_max` floor"). The `Kv8` class (its KV codes flip on rounding
+boundaries; no floor was measured on it), an `Int8` phase on a quantized KV
+cache (same reason) and `FP8` (refused by the emulation today) still take none.
 
-Why: the emulated Int8 reference is chaotic under order flips. Its Linear dots
-are f32 over decoded values, and reordering them moves quantized activations
-across code boundaries. With a seventh, Kahan, order in the set, the Xe1 gemma3
-Int8 decode floor reached 8.61 x the bound (`lifted=9/32 saved=8`, KL about
-0.15); without Kahan, prompt 1 position 53 still fails (`3.6062e-2` against a
-row limit of `3.2494e-2`, bound `1.7367e-2`) on `gpu` and `gpu-ub32`, which is
-why the two Int8 decode `kl_max` S8 entries
-(`gemma3-1b-gpu-int8-decode-kl-max-xe1` and its `gpu-ub32` twin) stay. Kv8 was
-left out on the conservative reading (its KV codes flip on rounding boundaries);
-no floor was measured on it. FP8 is refused by the emulation today.
+**Owed on the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU (`Vulkan1`):**
+`gpu_planted_shadow_int8_ernie_q4` (`--features mutations`), the run that can
+show the floor masking a planted fault, which it can only where the floor
+exceeds the bound: on the XTX it does (position 36); on the Raphael iGPU the row
+moves to `5.19e-2` against the `Strided8` emulation, and its floor there is not
+measured. It prints the per-row KL, floor, limit and `rows_hidden_by_floor`. The
+9060 XT run lifted no row.
 
-What would settle it: a derivation of what an Int8 emulated spread means (the
-GPU's integer dot is exact within a block, but the per-block scale products are
-summed in f32, so the orders reorder the f32 dot of decoded values, which the
-GPU does not do), then a measurement of the spread on the Int8 and Kv8 cells
-that fail today (the Xe1 and MX550 Int8 decode rows, the RDNA3
-`qwen3-0.6b-kv-q8-float-decode-kl-rdna3` entry) against what those entries need,
-with a planted error still failing. If the spread is as wide as the failures it
-excuses, the floor cannot separate a defect from noise there and the answer is
-no floor.
+Owed re-judging on its own machine, each, after this floor lands: an entry the
+floor now passes goes stale and `forced::settle` fails the gate, and one it does
+not pass stays. Nothing was verified for them on the RDNA4 RADV machine (none is
+in its scope), and none was changed. All are `kl_max` entries on Int8 cells
+(`KNOWN_DEFECTS`, `known_defects/defects.rs`):
+
+- Intel Xe1, Mesa ANV (`arch IntelXe1`): `gemma3-1b-gpu-int8-decode-kl-max-xe1`,
+  `gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1`. The earlier Xe1 measurement said
+  prompt 1 position 53 still failed without Kahan (`3.6062e-2` against
+  `3.2494e-2`), so these may stay.
+- NVIDIA MX550, proprietary (`arch NvidiaPreTuring`):
+  `gemma3-1b-gpu-int8-decode-kl-max-mx550`,
+  `gemma3-1b-gpu-int8-first-kl-max-mx550`,
+  `gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550`,
+  `gemma3-1b-gpu-ub32-int8-first-kl-max-mx550`.
+- AMD Windows RDNA4 (`RDNA4_QUANT`, `AMD_PROPRIETARY`):
+  `ernie-0.3b-q4-gpu-decode-kl-max-rdna4-win`,
+  `ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna4-win` (the ERNIE position-36 row;
+  the entry's `3.35e-2` ceiling against a spread of up to `4.8e-2` there).
+- AMD Windows RDNA2 (`RDNA2_QUANT`, `AMD_PROPRIETARY`):
+  `gemma3-1b-gpu-first-kl-max-rdna2-win`,
+  `gemma3-1b-gpu-ub32-first-kl-max-rdna2-win`,
+  `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win`.
+
+Not covered: on the RX 9060 XT (RDNA4 RADV, Linux) ERNIE-Q4's Int8 decode does
+not overrun (kl_max `8.3e-4` to `1.5e-3`, floor `9e-4` to `1.1e-3`, bound
+`1.0e-2` to `2.6e-2`, `lifted=0`), so the floor is exercised there only as a
+no-op; the XTX (`Vulkan0`) is where it lifts a row (the orchestrator's entries
+for it). The Int8 phases of every Q4_K_M model measured here mix F32 and Int8
+Linears on RADV, so the planted test judges the metrics and sets the mixed
+failure aside.
+
+**Kv8 and FP8:** what would settle Kv8 is a measurement of the spread on the
+cells that fail today (the RDNA3 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3` entry)
+against what that entry needs, with a planted error still failing. If the spread
+is as wide as the failure it excuses, the floor cannot separate a defect from
+noise there and the answer is no floor.
 
 ### B-PLAN23-S9-SWITCH-OVER — make UNEXPECTED shadow verdicts binding in `forced::settle` (2026-12-13)
 

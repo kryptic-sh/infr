@@ -345,9 +345,15 @@ impl std::error::Error for Refusal {}
 /// is the effect a GPU's own accumulation has on its run (plan 23 S9).
 ///
 /// Where a table declares Int8 activations the dot is still over decoded f32 values, as every
-/// emulated Linear's is, so the orders reorder that f32 dot and not the GPU's integer one. The
-/// emulated reference is chaotic under such reorderings, so the shadow gate takes no order floor
-/// for the Int8 classes.
+/// emulated Linear's is, so the orders reorder that f32 dot and not the GPU's integer one.
+///
+/// The shadow gate's per-row order floor takes the spread of these orders for the float classes
+/// and for `Int8` on a float KV cache. The emulated Int8 reference itself moves under such
+/// reorderings (a reorder shifts quantized activations across code boundaries), so the Int8
+/// `kl_max` limit has to include that spread, as the float classes' does; a defect smaller than
+/// the spread at a row is not seen at that row. `Int8` with a quantized KV cache takes no floor,
+/// for the reason the quantized-KV class takes none: the KV codes flip on rounding boundaries.
+/// Plan 23 S9 and `docs/testing/gpu-tolerance.md` have the evidence and the measurements.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SumOrder {
     /// What the emulating backend computes by default. For a quantized dtype, or a table that

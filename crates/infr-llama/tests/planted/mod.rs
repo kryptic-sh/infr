@@ -18,6 +18,8 @@
 /// The greedy check's demonstrations.
 mod greedy;
 mod patch;
+/// The shadow gate's demonstrations, with the order floor on and off.
+mod shadow;
 
 use super::forced::{self, Case, Reference, Scored};
 use infr_llama::mutation::Planted;
@@ -207,6 +209,21 @@ const ERNIE_F16: Target = Target {
     fine_misses: &[],
 };
 
+/// ERNIE-4.5-0.3B Q4_K_M, laid out as the F16 file is.
+const ERNIE_Q4: Target = Target {
+    key: "ernie-0.3b-q4",
+    table: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
+    ffn_layer: 6,
+    ffn_last: "ffn_down",
+    resid_layer: 9,
+    neox: false,
+    synthetic: false,
+    batched_prefill: true,
+    smoke: &[],
+    gate_up: ("ffn_gate", "ffn_up"),
+    fine_misses: &[],
+};
+
 const SYNTHETIC: Target = Target {
     key: "synthetic-f32",
     table: "synthetic-f32",
@@ -326,15 +343,21 @@ fn open_planted(t: &Target, bug: Bug) -> Case {
         | Bug::ReplayRewritesLastRow
         | Bug::FullAttentionWindow => {}
     }
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let file = TempGguf::write_copy(dir, &format!("planted-{}-{bug:?}", t.key), &p.bytes);
-    drop(p);
-    drop(synth);
-    let mut case = forced::open_file(file, t.synthetic, t.batched_prefill);
+    let mut case = open_patched(t, &format!("{bug:?}"), p, synth);
     if let Some(planted) = bug.planted(t) {
         case.model.plant(planted);
     }
     case
+}
+
+/// The model `p` patched, written to a file named for `tag` and opened as a case; `synth` is the
+/// synthetic model's source file, kept until the copy is written.
+fn open_patched(t: &Target, tag: &str, p: Patch, synth: Option<TempGguf>) -> Case {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let file = TempGguf::write_copy(dir, &format!("planted-{}-{tag}", t.key), &p.bytes);
+    drop(p);
+    drop(synth);
+    forced::open_file(file, t.synthetic, t.batched_prefill)
 }
 
 /// One run of one prompt: the digests of what it computed before its first decode row and from

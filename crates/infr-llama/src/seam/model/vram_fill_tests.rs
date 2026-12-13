@@ -4,13 +4,19 @@
 //! The device is the one the test environment names (`INFR_DEV`), and the reserve is the one the
 //! environment resolves (`INFR_TUNE=memory.post_kv_reserve_mib=N`). Ignored by default like every
 //! other model-gated GPU test, and skipped without a GPU or without its model in the HF cache.
+//!
+//! The spill path has its own fill below: an explicit context f16 cannot hold in VRAM runs to its
+//! length with part of its cache in host memory, under the default configuration.
 
 #[cfg(test)]
 mod tests {
-    use super::super::vram_limit_tests::tests::{in_use, limited_cfg_with, qwen3_06b, reader};
+    use super::super::vram_limit_tests::tests::{
+        in_use, limited_cfg, limited_cfg_with, qwen3_06b, reader,
+    };
     use infr_core::backend::Backend;
+    use infr_core::DType;
 
-    use crate::seam::model::{DenseVulkanSession, SeamModel};
+    use crate::seam::model::{open_backend, DenseVulkanSession, SeamModel};
 
     /// Decode steps run after the prefill, so the first tokens past the full context's fill are
     /// fed too.
@@ -50,7 +56,7 @@ mod tests {
     /// The largest explicit context the fit accepts for `model`, in steps of [`CTX_STEP`], as a
     /// session opened at it: bisection between the context the fit picks by itself (accepted) and
     /// the trained window, a refusal counting as not accepted. Acceptance is assumed monotone in
-    /// the context, not guaranteed: the pre-load q8 rung and the load's re-clamp can disagree, and
+    /// the context, not guaranteed: the pre-load fit and the load's re-clamp can disagree, and
     /// the per-probe lines show it after the fact. Each probe's session is dropped before the
     /// next.
     fn largest_fitted(
@@ -90,7 +96,16 @@ mod tests {
         let model = SeamModel::load_with(
             path,
             None,
-            limited_cfg_with(u64::MAX, None, |c| c.kv.overflow = false),
+            limited_cfg_with(u64::MAX, None, |c| {
+                c.kv.overflow = false;
+                // The user's own q8_0 cache: half the bytes a token, so the fitted window is the
+                // deepest the card serves, where the reserve is at its boundary. The cache is no
+                // longer lowered to q8_0 on its own, and an f16 cache fits half the depth.
+                c.kv.type_k = Some(DType::Q8_0);
+                c.kv.type_k_specified = true;
+                c.kv.type_v = Some(DType::Q8_0);
+                c.kv.type_v_specified = true;
+            }),
         )
         .map_err(|e| format!("{name}: model load: {e:#}"))?;
         let (requested, mut sess) = largest_fitted(&model, name)?;
@@ -150,7 +165,7 @@ mod tests {
     /// guard's. Skipped on unified memory: the fit takes the whole trained window there, so the
     /// post-KV reserve is never at a boundary and the run is only a long fill. The model loads with
     /// `kv.overflow` pinned off: this test guards the VRAM post-KV reserve, and a cache spilled to
-    /// host would bypass it.
+    /// host would bypass it. It runs the user's q8_0 cache for the depth (see [`fill`]).
     #[test]
     #[ignore = "requires a Vulkan GPU: INFR_DEV names the device; Qwen3-0.6B and Ternary-Bonsai-1.7B in the HF cache"]
     fn a_fitted_ctx_fills_to_its_length_without_a_guard_refusal() {
@@ -179,5 +194,113 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    /// The spill path's deep fill, at the default `kv.overflow`: an explicit context f16 cannot
+    /// hold in VRAM beside the weights runs to its length with no error, part of its cache in host
+    /// memory and the rest within the room the weights left, in f16 (never a quantized cache).
+    /// The window is chosen past the f16 fit, so the placement must split the cache. Goes
+    /// red when the spill leaves the cache whole in VRAM (host bytes read zero), when a deep
+    /// prefill over the spilled cache fails, or when the precision was lowered to fit. Skipped on
+    /// unified memory, and on a driver without `VK_EXT_memory_budget`, where the spill stays off.
+    #[test]
+    #[ignore = "requires a Vulkan GPU: INFR_DEV names the device; Qwen3-0.6B in the HF cache"]
+    fn a_spilled_ctx_fills_to_its_length_with_part_of_the_kv_on_host() {
+        let Some(reader) = reader() else {
+            return;
+        };
+        if reader.capabilities().unified_memory {
+            eprintln!(
+                "skip: unified memory \u{2014} a spill frees nothing there, so it never arms"
+            );
+            return;
+        }
+        let Some(path) = qwen3_06b() else {
+            eprintln!("skip: Qwen3-0.6B is not in the HF cache");
+            return;
+        };
+        // The default configuration: nothing sets `kv.overflow`.
+        let probe =
+            SeamModel::load_with(&path, None, limited_cfg(u64::MAX, None)).expect("model load");
+        let fit = {
+            let vk = open_backend(None, probe.ecfg.clone()).expect("backend");
+            if !Backend::kv_spill_armed(&vk) {
+                // Only a driver with no live budget keeps the spill off on a discrete device;
+                // anywhere else an unarmed spill is the default failing, not a reason to skip.
+                assert!(
+                    !vk.vram().live,
+                    "the KV spill is not armed at the default configuration on a discrete device \
+                     with a live budget"
+                );
+                eprintln!("skip: no live memory budget on this driver, so the KV spill is off");
+                return;
+            }
+            let _scope = crate::seam::enter_backend_scope(&vk);
+            probe.kv_fit_ctx(&vk).expect("an attention model")
+        };
+        let want = (fit + fit / 2) / CTX_STEP * CTX_STEP;
+        let trained = probe.cfg.n_ctx_train;
+        if want <= fit || want > trained {
+            eprintln!("skip: f16 fits {fit}, so {want} is not a window past it within {trained}");
+            return;
+        }
+        drop(probe);
+        // The window is the user's (`--ctx`), as the load's re-clamp reads it: an explicit one is
+        // kept as asked, not clamped to the fit.
+        let model = SeamModel::load_with(&path, None, limited_cfg(u64::MAX, Some(want)))
+            .expect("model load");
+        in_use();
+        let mut sess = model
+            .vulkan_session(want)
+            .unwrap_or_else(|e| panic!("ctx {want} (f16 fits {fit}) was refused: {e:#}"));
+        let prompt = model.bench_prompt(want - TAIL);
+        eprintln!(
+            "f16 fits {fit}; filling {} tokens of ctx {want}",
+            prompt.len()
+        );
+        let ids = model
+            .generate_vulkan_session_ids(&mut sess, &prompt, DECODE_TOKENS, |_| {})
+            .unwrap_or_else(|e| panic!("the spilled ctx {want} failed its fill: {e:#}"));
+        let counts = sess.be.kv_spill_counts();
+        let kv = sess
+            .pool
+            .slots
+            .iter()
+            .flatten()
+            .next()
+            .expect("the run opened a slot");
+        eprintln!(
+            "served {} ({:?}/{:?}), {} rows cached, decoded {}; {counts:?}, room after the \
+             weights {:?}",
+            kv.max_ctx,
+            kv.k_fmt,
+            kv.v_fmt,
+            kv.cached_len(),
+            ids.len(),
+            kv.room_after_weights
+        );
+        assert_eq!(kv.max_ctx, want, "an explicit context is served as asked");
+        assert_eq!(
+            (kv.k_fmt, kv.v_fmt),
+            (DType::F16, DType::F16),
+            "the precision is never lowered to fit"
+        );
+        assert!(
+            counts.host_bytes > 0,
+            "part of the cache is on the host: {counts:?}"
+        );
+        if let Some(room) = kv.room_after_weights {
+            assert!(
+                counts.vram_bytes <= room,
+                "the device part of the cache {} is within the room the weights left {room}",
+                counts.vram_bytes
+            );
+        }
+        assert!(
+            !ids.is_empty() && kv.cached_len() >= prompt.len(),
+            "the fill ran to its length: {} rows cached for {} prompt tokens",
+            kv.cached_len(),
+            prompt.len()
+        );
     }
 }

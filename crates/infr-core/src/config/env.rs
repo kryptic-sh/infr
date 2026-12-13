@@ -219,7 +219,7 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     p.sampling.no_think = set_not_zero(get, "INFR_NO_THINK");
 
     // ── kv ───────────────────────────────────────────────────────────────────
-    // An unparseable name still counts as SPECIFIED (it suppresses auto-q8) while yielding no
+    // An unparseable name still counts as SPECIFIED (the SWA ring gate reads it) while yielding no
     // dtype (the runner falls through to f16). Both halves are recorded.
     p.kv.type_k = opt_kv_dtype(get, "INFR_KV_TYPE_K");
     p.kv.type_k_specified = presence(get, "INFR_KV_TYPE_K");

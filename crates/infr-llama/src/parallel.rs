@@ -201,12 +201,16 @@ pub struct ParallelSeam {
     /// token, and single-request decode speed is a hard non-regression requirement.
     gate: Option<Arc<StepGate>>,
     max_ctx: usize,
-    /// This model's OWN placement pins (pinned prefill chunk / auto-q8 KV — see
+    /// This model's OWN placement pins (the pinned prefill chunk — see
     /// [`crate::seam::PlacementPins`]). Per-engine so a multi-model host (`infr multi` runs N of
     /// these concurrently) never leaks one model's ladder decision to another. Entered as the
     /// current [`crate::seam::PlacementScope`] around placement (construction/warmup) and every
     /// request's decode; concurrent requests on THIS engine all point at this one shared cell.
     pins: Arc<crate::seam::PlacementPins>,
+    /// The startup warning for KV the forked slots placed in system RAM, kept for the tests that
+    /// read it ([`fork_spill_note`](Self::fork_spill_note)); `None` when every fork stayed in
+    /// device memory.
+    fork_spill_note: Option<String>,
 }
 
 impl ParallelSeam {
@@ -244,7 +248,7 @@ impl ParallelSeam {
         };
         // This engine's own placement pins, entered as the current scope for the whole
         // placement phase (the clamp inside `vulkan_slot_ctx` + the `init_slots` warmup, which is
-        // where the binder pins the prefill chunk / auto-q8 KV). See `PlacementPins`.
+        // where the binder pins the prefill chunk). See `PlacementPins`.
         let pins = Arc::new(
             crate::seam::PlacementPins::for_caps(&infr_core::backend::Backend::capabilities(&vk))
                 .with_decode_logits_of(&vk),
@@ -264,6 +268,7 @@ impl ParallelSeam {
             gate: (n_slots > 1).then(|| Arc::new(StepGate::new())),
             max_ctx,
             pins,
+            fork_spill_note: None,
         };
         engine.init_slots(n_slots)?;
         drop(scope);
@@ -322,6 +327,7 @@ impl ParallelSeam {
                 n_slots - 1
             )
         })?;
+        let spilled_before = self.vk.kv_spill_counts();
         let mut slots = Vec::with_capacity(n_slots);
         for i in 1..n_slots {
             // A fork shares the `Arc<SeamWeights>` — it costs only its own KV + IO buffers. If VRAM
@@ -340,6 +346,15 @@ impl ParallelSeam {
                 tick: 0,
                 tenant: None,
             });
+        }
+        if let Some(msg) = fork_spill_warning(
+            spilled_before,
+            self.vk.kv_spill_counts(),
+            n_slots - 1,
+            self.max_ctx,
+        ) {
+            tracing::warn!("{msg}");
+            self.fork_spill_note = Some(msg);
         }
         slots.insert(
             0,
@@ -382,6 +397,13 @@ impl ParallelSeam {
 
     pub fn model(&self) -> &SeamModel {
         &self.model
+    }
+
+    /// The warning logged at startup when the forked slots placed part of their KV cache in
+    /// system RAM (`None` when they did not).
+    #[cfg(test)]
+    pub(crate) fn fork_spill_note(&self) -> Option<&str> {
+        self.fork_spill_note.as_deref()
     }
 
     /// The backend every slot of this engine runs on — for its counters and test hooks
@@ -543,7 +565,7 @@ impl ParallelSeam {
         let budget = crate::seam::model::reply_budget(max_new, self.max_ctx, prompt_tokens.len());
         let mut acc: Vec<u32> = Vec::new();
         let mut printed = crate::StreamOffsets::default();
-        // Resolve `ubatch_rows`/`kv_auto_q8` against THIS engine's pins for the decode (warm calls
+        // Resolve `ubatch_rows` against THIS engine's pins for the decode (warm calls
         // must agree with the buffers placement sized). Concurrent requests share the one cell.
         let _scope = crate::seam::PlacementScope::enter(self.pins.clone());
         let (_ids, mut stats) = crate::seam::generate_dense_vulkan_session(
@@ -581,9 +603,76 @@ impl ParallelSeam {
     }
 }
 
+/// The startup warning for KV the forked slots placed in system RAM, from the backend's spill
+/// counters read before (`before`) and after (`after`) the `n_forks` forks: `None` when no fork
+/// buffer went to host. Slot 0's own placement is reported by the backend's `kv_overflow_report`
+/// right after its cold init; the forks come later, so without this a default `-np N` whose extra
+/// slots do not fit starts with part of their caches in host RAM and says nothing.
+fn fork_spill_warning(
+    before: infr_core::budget::SpillCounts,
+    after: infr_core::budget::SpillCounts,
+    n_forks: usize,
+    ctx: usize,
+) -> Option<String> {
+    let host_bytes = after.host_bytes.saturating_sub(before.host_bytes);
+    if host_bytes == 0 {
+        return None;
+    }
+    let host_bufs = after.host_bufs.saturating_sub(before.host_bufs);
+    Some(format!(
+        "KV overflow: the {n_forks} slots forked off the first (each a {ctx}-token context) placed \
+         {host_bufs} buffers, {:.1} MiB, of their KV cache in system RAM because device memory \
+         could not hold them beside the reserve (or `kv.overflow_vram_mb` capped it). \
+         Decode reads that part over PCIe, which is slower; INFR_KV_OVERFLOW=0 \
+         refuses such a start instead, or lower --parallel / --ctx",
+        host_bytes as f64 / (1u64 << 20) as f64,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{pick_continuation, seed_unlocked, Pool, Slot};
+    use super::{fork_spill_warning, pick_continuation, seed_unlocked, Pool, Slot};
+    use infr_core::budget::SpillCounts;
+
+    /// A fork that placed buffers in host RAM is named, with the amount, the PCIe cost and the
+    /// ways out; forks that stayed in device memory, or counters that did not move, are silent.
+    /// Goes red when the warning ignores the counters' rise (always or never warns).
+    #[test]
+    fn forks_that_spilled_are_warned_about_and_resident_ones_are_not() {
+        let counts = |vram_bufs, host_bufs, host_bytes| SpillCounts {
+            vram_bufs,
+            vram_bytes: vram_bufs * 4096,
+            host_bufs,
+            host_bytes,
+        };
+        let before = counts(56, 0, 0);
+        assert_eq!(
+            fork_spill_warning(before, counts(112, 0, 0), 1, 4096),
+            None,
+            "forks wholly in device memory"
+        );
+        assert_eq!(fork_spill_warning(before, before, 1, 4096), None);
+        let warn = fork_spill_warning(before, counts(100, 12, 12 << 20), 3, 4096)
+            .expect("12 MiB of the forks' cache went to host RAM");
+        for want in [
+            "3 slots",
+            "12 buffers",
+            "12.0 MiB",
+            "beside the reserve",
+            "kv.overflow_vram_mb",
+            "PCIe",
+            "INFR_KV_OVERFLOW=0",
+            "--parallel",
+            "--ctx",
+        ] {
+            assert!(warn.contains(want), "{want} missing from: {warn}");
+        }
+        assert!(!warn.contains('\n'), "{warn}");
+        // Slot 0's own spill, already counted before the forks, is not blamed on them.
+        let spilled = counts(40, 16, 16 << 20);
+        assert_eq!(fork_spill_warning(spilled, spilled, 1, 4096), None);
+    }
+
     use std::sync::{Condvar, Mutex};
 
     /// A panic inside the unlocked prefix seed frees both reserved slots. It used to unwind past

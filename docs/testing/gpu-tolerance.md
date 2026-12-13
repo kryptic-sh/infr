@@ -2737,10 +2737,10 @@ the per-token path bit for bit, which does not depend on the depth.
 gate's: the shipped kernels (`gpu`), and the int8-free ones at both chunk
 heights (`gpu-float`, `gpu-float-ub32`); the int8-free ones with the
 cooperative-matrix tier off for gemma-3 (`gpu-float-nocoopmat`); the q8 KV cache
-(`gpu-kv-q8-float`) for Qwen3, the format the automatic placement turns on when
-a long context does not fit in f16. The static decode and the int8 kernels at
-`SMALL_UBATCH` run the same attention as the replayed decode and the int8 ones
-at the default chunk. The rows are set by the rule "The table" gives, from
+(`gpu-kv-q8-float`) for Qwen3, the format a user sets to fit a long context that
+does not fit in f16. The static decode and the int8 kernels at `SMALL_UBATCH`
+run the same attention as the replayed decode and the int8 ones at the default
+chunk. The rows are set by the rule "The table" gives, from
 `measure_gpu_tolerance` at `INFR_TOL_DEPTH=16384` on the devices their comments
 name, and nothing in `TABLE` moved for them. A deep row looser than the same
 model's short row is an accuracy gap at depth, recorded in `docs/backlog.md` to

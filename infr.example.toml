@@ -85,8 +85,8 @@ no_think = false
 
 [kv]
 # K/V cache element format. Names: f16 f32 bf16 q8_0 q4_0 q4_1 q5_0 q5_1
-# iq4_nl turbo2 turbo3 turbo4. Default: unset = f16 (with the engine's auto-q8
-# policy, which naming EITHER of these suppresses).
+# iq4_nl turbo2 turbo3 turbo4. Default: unset = f16. The precision is never
+# lowered on its own: a q8_0 cache is only what you name here.
 # type_k = "q8_0"
 # type_v = "q8_0"
 
@@ -101,15 +101,21 @@ ring = true
 # slightly loses.
 inline_decode = false
 
-# Spill the KV cache to host RAM when VRAM runs out (VRAM-first, Vulkan). An
-# explicit context neither cache format fits beside the weights is kept with
-# the part that does not fit in host RAM; an auto-sized one is clamped first and
-# spilled only at the 1024-token minimum. A spilled cache leaves free what the
-# rest of the run is priced to need. Nothing spills on a unified-memory GPU,
-# where host RAM is the same memory, nor on a driver without
-# VK_EXT_memory_budget (startup logs a warning on a discrete GPU without it).
-# Note the grammar of the env twin: INFR_KV_OVERFLOW="" and ="0" are OFF.
-overflow = false
+# Spill the KV cache to host RAM when VRAM runs out (VRAM-first, Vulkan). On by
+# default. An explicit context the cache format does not fit beside the weights
+# is kept with the part that does not fit in host RAM (decode reads that part
+# over PCIe, which is slower); an auto-sized one is clamped first and spilled
+# only at the 1024-token minimum, and when that spill fails its room or host
+# check it is refitted with the experts paged or the layers streamed. A spilled
+# cache leaves free what the rest of the run is priced to need. Nothing spills
+# on a unified-memory GPU, where host RAM is the same memory, nor on a driver
+# without VK_EXT_memory_budget (startup logs a warning on a discrete GPU without
+# it, when kv.overflow was set): there it changes nothing.
+# Set false (INFR_KV_OVERFLOW=0) to refuse such a context instead. Note the
+# grammar of the env twin: INFR_KV_OVERFLOW="" and ="0" are OFF. Left commented
+# out: any layer that names the key counts as having set it, which is what
+# switches on the no-VK_EXT_memory_budget startup warning.
+# overflow = true
 # Diagnostic cap on the KV cache's VRAM, in MiB, to force a spill on a model
 # that fits. Default: unset = no cap.
 # overflow_vram_mb = 512

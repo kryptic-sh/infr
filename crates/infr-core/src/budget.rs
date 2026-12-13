@@ -114,7 +114,8 @@ pub fn kv_bytes_per_elem(dt: DType) -> f64 {
 // ── grammars + accessors shared by the spill knobs ───────────────────────────
 
 /// The boolean-flag grammar every overflow knob uses, over an explicit value: `Some(v)` with `v`
-/// neither empty nor `"0"` ⇒ on; unset ⇒ off. (`INFR_KV_OVERFLOW`.)
+/// neither empty nor `"0"` ⇒ on; unset ⇒ off. (The config layer leaves an unset
+/// `INFR_KV_OVERFLOW` to the field's own default, which is on.)
 /// NOT the same as the `is_ok()` presence grammar, where an empty
 /// value is ON — `config::env`'s `flag` reader calls this so the difference survives the
 /// migration; the read sites take the resolved `bool` off their backend's `Config`.
@@ -424,8 +425,11 @@ mod tests {
             let cfg = Config::load_from_layers(&[layer]);
             assert_eq!(cfg.kv.overflow, want, "{key}={raw:?}");
         }
-        // Unset ⇒ the shipped default, off.
-        assert!(!Config::default().kv.overflow);
+        // Unset ⇒ the shipped default, on: from the default itself and from an env layer that
+        // does not name the key.
+        assert!(Config::default().kv.overflow);
+        let unset = crate::config::env::parse(&|_: &str| None).expect("an empty environment");
+        assert!(Config::load_from_layers(&[unset]).kv.overflow);
     }
 
     /// MiB → bytes, with `0` distinct from unset (it forces whole-host placement) — over explicit

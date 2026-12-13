@@ -459,16 +459,25 @@ fn presence_inverted_knobs_have_the_right_polarity() {
 /// catches any `Grammar::Flag` entry wired through `presence()` instead of `flag()`.
 #[test]
 fn flag_knobs_have_the_right_polarity() {
+    /// Config paths of `Grammar::Flag` keys whose default is on.
+    const DEFAULT_ON_FLAGS: &[&str] = &["kv.overflow"];
+
     let defaults = Config::default();
     let mut checked = 0;
     for key in KEYS {
         if key.grammar != Grammar::Flag {
             continue;
         }
+        // The flags that default on, so `""` and `"0"` are what turn them off.
+        let unset = if DEFAULT_ON_FLAGS.contains(&key.path) {
+            "true"
+        } else {
+            "false"
+        };
         assert_eq!(
             defaults.get_path(key.path).as_deref(),
-            Some("false"),
-            "{} unset must leave `{}` at false",
+            Some(unset),
+            "{} unset must leave `{}` at {unset}",
             key.env,
             key.path
         );
@@ -668,7 +677,7 @@ fn serve_host_list_keepalive_and_body_limit_grammars() {
     assert_eq!(cfg.serve.max_body_bytes, 8 << 20);
 }
 
-/// An unparseable KV dtype still counts as SPECIFIED (so it keeps suppressing auto-q8) while
+/// An unparseable KV dtype still counts as SPECIFIED (so the SWA ring gate still sees it) while
 /// yielding no dtype (so the runner still falls through to f16).
 #[test]
 fn kv_dtype_presence_survives_an_unparseable_name() {
@@ -2521,4 +2530,29 @@ fn the_yarn_opt_in_resolves_or_names_the_key_it_refuses() {
         let why = rope(&pairs).yarn_opt_in().expect_err(&format!("{pairs:?}"));
         assert!(why.contains(key), "{pairs:?}: {why:?} must name {key}");
     }
+}
+
+/// `kv.overflow` is on by default, so whether the user supplied it is recorded beside it: the
+/// backend's no-driver-support warning reads it. Any layer counts (the TOML file, the environment
+/// with any value, `0` included, and `--set`), and a stack where none names it does not.
+#[test]
+fn kv_overflow_specified_is_set_by_any_layer_that_names_the_key() {
+    assert!(!Config::default().kv.overflow_specified);
+    let none = Config::load_from_layers(&[file_layer(""), env_layer(&[]), cli_layer(&[])]);
+    assert!(none.kv.overflow && !none.kv.overflow_specified);
+    for value in ["", "0", "1"] {
+        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_KV_OVERFLOW", value)])]);
+        assert!(cfg.kv.overflow_specified, "INFR_KV_OVERFLOW={value:?}");
+    }
+    let file = Config::load_from_layers(&[file_layer("[kv]\noverflow = false\n")]);
+    assert!(file.kv.overflow_specified && !file.kv.overflow, "TOML");
+    let cli = Config::load_from_layers(&[cli_layer(&["kv.overflow=false"])]);
+    assert!(cli.kv.overflow_specified && !cli.kv.overflow, "--set");
+    // A layer that names another key does not count, and a lower layer's mention survives a
+    // higher layer's silence.
+    let other = Config::load_from_layers(&[file_layer("[kv]\nslots = 9\n")]);
+    assert!(!other.kv.overflow_specified);
+    let stacked =
+        Config::load_from_layers(&[file_layer("[kv]\noverflow = true\n"), env_layer(&[])]);
+    assert!(stacked.kv.overflow_specified);
 }

@@ -639,7 +639,7 @@ impl VramInfo {
     /// ([`guard_headroom`](Self::guard_headroom), resolved from `memory.guard_headroom_mib`).
     ///
     /// **The ONE ceiling every sizing decision budgets against** — the context-fit math
-    /// (`SeamModel::kv_fit_ctx_fmt`) and the placement sweeps (`vulkan_moe_binder`'s residency /
+    /// (`SeamModel::kv_fit_ctx`) and the placement sweeps (`vulkan_moe_binder`'s residency /
     /// streaming / MoE-expert budgets) all derive their budget from THIS function, so a planner
     /// cannot place bytes the allocator will refuse. Budgeting against the raw `available` plans
     /// past what can ever be handed out, which surfaces as an allocation failure mid-prefill — the
@@ -1701,15 +1701,17 @@ fn probe_uma_overflow_type(mp: &vk::PhysicalDeviceMemoryProperties) -> Option<u3
     })
 }
 
-/// Opt-in: place the KV cache VRAM-FIRST, spilling to system RAM only what does not fit. Each
-/// per-layer/per-side KV buffer is tried in device-local VRAM; one that would leave less than the
-/// session's spill reserve free ([`kv_stays_in_vram`]) is placed in host RAM instead and read by
-/// attention over PCIe via its device address (the KV read seam is 100% `bufferDeviceAddress`, so
-/// off-device bytes need no shader change). So a context whose KV overflows VRAM by a modest amount
-/// keeps most layers resident and pays PCIe only on the spilled tail; a context that overflows
-/// entirely spills entirely (slice-1 whole-host as the limiting case). `INFR_KV_OVERFLOW=1` (config
-/// `kv.overflow`). Default OFF (empty or `0` = off) = today's VRAM-only behavior, unchanged. See
-/// [`VulkanBackend::alloc_kv_host`], [`kv_vram_bytes`], and the ctx-clamp ladder's spill rung.
+/// On by default: place the KV cache VRAM-FIRST, spilling to system RAM only what does not fit.
+/// Each per-layer/per-side KV buffer is tried in device-local VRAM; one that would leave less than
+/// the session's spill reserve free ([`kv_stays_in_vram`]) is placed in host RAM instead and read
+/// by attention over PCIe via its device address (the KV read seam is 100% `bufferDeviceAddress`,
+/// so off-device bytes need no shader change). So a context whose KV overflows VRAM by a modest
+/// amount keeps most layers resident and pays PCIe only on the spilled tail; a context that
+/// overflows entirely spills entirely (slice-1 whole-host as the limiting case).
+/// `INFR_KV_OVERFLOW=1` (config `kv.overflow`). Default ON (`INFR_KV_OVERFLOW=0` or empty = off =
+/// VRAM-only); a cache that fits VRAM is placed exactly as without it, and the flag spills only
+/// where [`kv_spill_armed`] allows. See [`VulkanBackend::alloc_kv_host`], [`kv_vram_bytes`], and
+/// the ctx-clamp ladder's spill rung.
 ///
 /// Read off the backend's `Config`, not the process environment; `budget::flag_from`'s grammar
 /// (empty and `"0"` are OFF, unlike every `is_ok()` knob) is preserved by the config layer.
@@ -1717,8 +1719,8 @@ fn kv_overflow_enabled(cfg: &infr_core::config::Config) -> bool {
     cfg.kv.overflow
 }
 
-/// Whether `INFR_KV_OVERFLOW` can spill on a device: the flag is on, the device is not
-/// unified-memory, and the driver reports a live memory budget (`VK_EXT_memory_budget`).
+/// Whether `INFR_KV_OVERFLOW` (on by default) can spill on a device: the flag is on, the device is
+/// not unified-memory, and the driver reports a live memory budget (`VK_EXT_memory_budget`).
 ///
 /// - On a unified-memory device the system RAM a spilled buffer takes is counted in the same
 ///   budget as its device memory (`vram_info` sums every heap there), so a spill frees nothing.
@@ -1735,17 +1737,19 @@ pub fn kv_spill_armed(overflow: bool, unified_memory: bool, live_budget: bool) -
     overflow && !unified_memory && live_budget
 }
 
-/// One-line startup warning when `kv.overflow` (`INFR_KV_OVERFLOW`) is set on a discrete device
-/// whose driver does not report `VK_EXT_memory_budget`, so [`kv_spill_armed`] keeps KV spill off.
+/// One-line startup warning when the user set `kv.overflow` (`INFR_KV_OVERFLOW`, `specified`) on a
+/// discrete device whose driver does not report `VK_EXT_memory_budget`, so [`kv_spill_armed`] keeps
+/// KV spill off. The flag is on by default, so a key the user never touched does not warn.
 ///
-/// Returns `None` in every other combination (flag off, live budget available, or unified memory
-/// where host RAM is already the same memory pool).
+/// Returns `None` in every other combination (flag off or not set by the user, live budget
+/// available, or unified memory where host RAM is already the same memory pool).
 pub fn kv_overflow_no_budget_warning(
     overflow: bool,
+    specified: bool,
     unified_memory: bool,
     live_budget: bool,
 ) -> Option<&'static str> {
-    (overflow && !unified_memory && !live_budget).then_some(
+    (overflow && specified && !unified_memory && !live_budget).then_some(
         "[infr] GPU: kv.overflow (INFR_KV_OVERFLOW) has no effect on this driver: \
          VK_EXT_memory_budget is unavailable, so live VRAM headroom cannot be measured and KV \
          spill stays off",
@@ -5628,6 +5632,7 @@ impl VulkanBackend {
         }
         if let Some(msg) = kv_overflow_no_budget_warning(
             kv_overflow_enabled(&backend.cfg),
+            backend.cfg.kv.overflow_specified,
             backend.shared.caps.unified_memory,
             backend.shared.has_mem_budget,
         ) {
@@ -8341,8 +8346,15 @@ impl Backend for VulkanBackend {
         if !self.spill_armed() {
             return;
         }
-        if let Some(line) = spill_report_line(self.shared.kv_spill.counts(), &KV_SPILL, fmt_bytes) {
-            tracing::info!("{line}");
+        let counts = self.shared.kv_spill.counts();
+        if let Some(line) = spill_report_line(counts, &KV_SPILL, fmt_bytes) {
+            // The spill is on by default, so a cache that stayed whole is the ordinary run: below
+            // the default level, where a split cache is worth saying.
+            if counts.host_bufs == 0 {
+                tracing::debug!("{line}");
+            } else {
+                tracing::info!("{line}");
+            }
         }
     }
 
@@ -10766,11 +10778,16 @@ mod tests {
                 expect_armed,
                 "kv_spill_armed({overflow}, {unified}, {live})"
             );
-            let warn = kv_overflow_no_budget_warning(overflow, unified, live);
+            let warn = kv_overflow_no_budget_warning(overflow, true, unified, live);
             assert_eq!(
                 warn.is_some(),
                 expect_warn,
-                "kv_overflow_no_budget_warning({overflow}, {unified}, {live})"
+                "kv_overflow_no_budget_warning({overflow}, true, {unified}, {live})"
+            );
+            // The default is on, so a key the user never set warns nobody.
+            assert!(
+                kv_overflow_no_budget_warning(overflow, false, unified, live).is_none(),
+                "an unset kv.overflow must not warn ({overflow}, {unified}, {live})"
             );
             if let Some(msg) = warn {
                 assert!(msg.contains("kv.overflow"), "{msg}");

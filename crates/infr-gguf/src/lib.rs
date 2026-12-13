@@ -609,7 +609,7 @@ fn tensor_nbytes(dtype: DType, numel: usize) -> usize {
 /// the signatures of the CPU kernels that call it (`kvquant::quantize_row`, the KV dequant prefix
 /// in `infr-cpu`, the seam runner's per-row weight stride). Making it fallible would push a
 /// `Result` into those hot loops for a condition their own callers already guarantee — the
-/// block-quant KV path is gated on `kv_q8_layout_ok`, and a weight row is `n_embd` elements wide.
+/// block-quant KV path is gated on `kv_row_align_ok`, and a weight row is `n_embd` elements wide.
 /// The contract is instead enforced by `tensor_nbytes`'s `debug_assert` plus its round-UP
 /// behaviour, so a violation is a loud test failure or an out-of-range slice panic, never a
 /// silently short buffer.

@@ -54,7 +54,7 @@ pub(super) mod tests {
 
     /// The test environment's configuration (the device it names and the GPU knobs every GPU test
     /// honours) with the device memory capped at `limit` bytes and, when given, an explicit context.
-    fn limited_cfg(limit: u64, ctx: Option<usize>) -> Arc<EngineConfig> {
+    pub(in crate::seam::model) fn limited_cfg(limit: u64, ctx: Option<usize>) -> Arc<EngineConfig> {
         limited_cfg_with(limit, ctx, |_| {})
     }
 
@@ -1281,11 +1281,16 @@ pub(super) mod tests {
         }
     }
 
-    /// The q8_0 rung for an explicit context (B12): on a limited device, a window between what f16 and
-    /// what q8_0 can hold beside the weights is served as asked, with a q8_0 cache.
+    /// The KV precision is never lowered to fit an explicit context (decided 2026-12-13): on a
+    /// limited device, the trained window Qwen3-0.6B's f16 cache cannot hold beside its weights
+    /// ([`B12_ROOM`]), under the default configuration, is kept as asked in f16 with the part of
+    /// the cache that does not fit placed in system RAM, where it used to be served in q8_0. The
+    /// placement is read off the backend: host bytes beyond zero, device bytes within the room the
+    /// weights left. On a unified-memory device, where the spill never arms, the window is refused
+    /// before any weight loads, with the ways out named, and is not served in q8_0 either.
     #[test]
     #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
-    fn explicit_ctx_f16_cannot_hold_is_served_in_q8() {
+    fn an_explicit_ctx_f16_cannot_hold_is_spilled_in_f16_never_served_in_q8() {
         let Some(path) = qwen3_06b() else {
             eprintln!("skip: Qwen3-0.6B is not in the HF cache");
             return;
@@ -1293,57 +1298,62 @@ pub(super) mod tests {
         let Some(reader) = reader_with_room(B12_ROOM) else {
             return;
         };
+        let unified = reader.capabilities().unified_memory;
         let run = || -> Result<(), String> {
-            let used = settled_use(reader);
-            let limit = used + B12_ROOM;
-            let probe = load(&path, limit, None);
+            let limit = settled_use(reader) + B12_ROOM;
+            let probe = SeamModel::load_with(&path, None, default_spill_cfg(limit, None))
+                .expect("model load");
+            let want = probe.cfg.n_ctx_train;
             let vk = open_backend(None, probe.ecfg.clone()).expect("backend");
             let _scope = crate::seam::enter_backend_scope(&vk);
-            let f16 = probe
-                .kv_fit_ctx_fmt(&vk, false)
-                .expect("an attention model");
-            let q8 = probe.kv_fit_ctx_fmt(&vk, true).expect("an attention model");
+            let f16 = probe.kv_fit_ctx(&vk).expect("an attention model");
             drop(vk);
             // What the probe backend freed lands before the session's own backend measures the
             // room.
             settled_use(reader);
-            let want = (f16 + q8) / 2;
-            ensure(f16 < want && want < q8, || {
-                format!("f16 {f16}, q8_0 {q8}: no window between them")
+            ensure(f16 < want, || {
+                format!("{want} tokens fit in f16 ({f16}): nothing would spill")
             })?;
 
-            let model = load(&path, limit, Some(want));
-            let mut sess = model
-                .vulkan_session(want)
-                .map_err(|e| format!("session: {e}"))?;
-            // The explicit-context rung pins q8_0 when the session opens, before any weight loads;
-            // the dense placement's own q8_0 rung would also catch this window later, so the
-            // served format alone cannot say which rung decided.
-            let scope = crate::seam::PlacementScope::enter(sess.pins().clone());
-            let pinned = crate::seam::kv_auto_q8();
-            drop(scope);
-            ensure(pinned, || {
-                "the session opened without the explicit-context q8_0 pin".to_string()
-            })?;
-            model
-                .generate_vulkan_session(&mut sess, "The capital of France is", 4, None, |_| {})
-                .map_err(|e| format!("the q8_0 window did not run: {e}"))?;
-            let (_, kv) = slot(&sess);
+            let model = SeamModel::load_with(&path, None, default_spill_cfg(limit, Some(want)))
+                .expect("model load");
+            if unified {
+                let err = match model.vulkan_session(want) {
+                    Ok(_) => return Err(format!("{want} opened on unified memory")),
+                    Err(e) => e.to_string(),
+                };
+                eprintln!("unified memory: {err}");
+                return ensure(
+                    err.contains(&format!("context {want} cannot be served on this device"))
+                        && err.contains("INFR_KV_TYPE_K=q8_0")
+                        && err.contains("INFR_DEV=cpu")
+                        && err.contains("INFR_KV_OVERFLOW"),
+                    || format!("not the refusal naming the ways out: {err}"),
+                );
+            }
+            let ran = spilled_run(&model, |m| m.vulkan_session(want))
+                .map_err(|e| format!("ctx {want}: {e}"))?;
             eprintln!(
-                "f16 fits {f16}, q8_0 fits {q8}; asked {want}, served {} at {:?}/{:?}",
-                kv.max_ctx, kv.k_fmt, kv.v_fmt
+                "f16 fits {f16}; asked {want}, served {} at {:?}/{:?}",
+                ran.ctx, ran.k_fmt, ran.v_fmt
             );
-            ensure(kv.max_ctx == want, || {
+            ensure(ran.ctx == want, || {
                 format!(
                     "an explicit context is served as asked: asked {want}, served {}",
-                    kv.max_ctx
+                    ran.ctx
                 )
             })?;
-            ensure((kv.k_fmt, kv.v_fmt) == (DType::Q8_0, DType::Q8_0), || {
-                format!("served in {:?}/{:?}, not q8_0", kv.k_fmt, kv.v_fmt)
-            })
+            ensure((ran.k_fmt, ran.v_fmt) == (DType::F16, DType::F16), || {
+                format!("served in {:?}/{:?}, not f16", ran.k_fmt, ran.v_fmt)
+            })?;
+            ensure(
+                ran.counts.host_bytes > 0 && ran.counts.vram_bytes > 0,
+                || format!("not a partial spill: {:?}", ran.counts),
+            )?;
+            ensure(!ran.streamed, || "the weights streamed".to_string())
         };
-        retry_if_moved("the q8_0 window", run).unwrap_or_else(|e| panic!("{e}"));
+        retry_if_moved("the explicit window under the default spill", run)
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// The runner's refusal after the weights load (B12), beside the largest window the pre-load
@@ -1378,9 +1388,7 @@ pub(super) mod tests {
             // either one past its edge.
             let vk = open_backend(None, limited_cfg(limit - SETTLE_SLACK, None)).expect("backend");
             let _scope = crate::seam::enter_backend_scope(&vk);
-            let fits = probe
-                .kv_fit_ctx_fmt(&vk, false)
-                .expect("an attention model");
+            let fits = probe.kv_fit_ctx(&vk).expect("an attention model");
             // Largest f16 window whose KV cache alone fits `vk.alloc_room() - 128 MiB`:
             // `refuse_explicit_ctx` checks the cache alone against the device's room, so it
             // accepts `over` with 128 MiB + `SETTLE_SLACK` to spare; once the weights and the
@@ -1445,7 +1453,10 @@ pub(super) mod tests {
             // room.
             settled_use(reader);
 
+            // The refusal after the weights is the one the spill would have prevented, so the
+            // spill is off: this is what a user who set `INFR_KV_OVERFLOW=0` meets.
             let f16 = limited_cfg_with(limit, Some(over), |c| {
+                c.kv.overflow = false;
                 c.kv.type_k = Some(DType::F16);
                 c.kv.type_k_specified = true;
                 c.kv.type_v = Some(DType::F16);
@@ -1478,12 +1489,12 @@ pub(super) mod tests {
         retry_if_moved("the windows beside the weights", run).unwrap_or_else(|e| panic!("{e}"));
     }
 
-    /// The ladder's order under `kv.overflow` (B62, plan 13 S3) on a device whose room holds
-    /// Qwen3-0.6B's trained window in neither cache format ([`B12_ROOM`]): the auto-sized window is
-    /// clamped to what fits in VRAM before the load and runs at that, with its cache allocated
-    /// whole in device memory. Before S3 the fit before the load kept the trained window under
-    /// `kv.overflow` (dense placement was then decided for it) and left the re-clamp after the
-    /// load to cut it.
+    /// The ladder's order under the default `kv.overflow` (B62, plan 13 S3) on a device whose room
+    /// holds Qwen3-0.6B's trained window in neither cache format ([`B12_ROOM`]): the auto-sized
+    /// window is clamped to what fits in VRAM before the load and runs at that, with its cache
+    /// allocated whole in device memory. Before S3 the fit before the load kept the trained
+    /// window under `kv.overflow` (dense placement was then decided for it) and left the re-clamp
+    /// after the load to cut it.
     ///
     /// The backend placed none of the cache in system RAM, on either kind of device: on a discrete
     /// one a window the ladder serves whole is allocated as without the flag (B13's few KB a buffer
@@ -1503,7 +1514,7 @@ pub(super) mod tests {
         };
         let run = || -> Result<(), String> {
             let limit = settled_use(reader) + B12_ROOM;
-            let cfg = limited_cfg_with(limit, None, |c| c.kv.overflow = true);
+            let cfg = limited_cfg(limit, None);
             let model = SeamModel::load_with(&path, None, cfg).expect("model load");
             let trained = model.cfg.n_ctx_train;
             let mut sess = model
@@ -1536,6 +1547,12 @@ pub(super) mod tests {
             ensure((MIN_SESSION_CTX..=opened).contains(&kv.max_ctx), || {
                 format!("opened with {opened} tokens, served {}", kv.max_ctx)
             })?;
+            ensure((kv.k_fmt, kv.v_fmt) == (DType::F16, DType::F16), || {
+                format!(
+                    "the clamp lowered the precision: served {:?}/{:?}, not f16",
+                    kv.k_fmt, kv.v_fmt
+                )
+            })?;
             let placed = sess.be.kv_spill_counts();
             ensure(placed.host_bufs == 0, || {
                 format!("a served cache placed buffers in system RAM: {placed:?}")
@@ -1567,8 +1584,18 @@ pub(super) mod tests {
     /// Tokens the spill tests decode after the prompt.
     const SPILL_DECODE: usize = 8;
 
-    /// [`limited_cfg_with`] under `kv.overflow` with the chunk pinned at [`SPILL_UBATCH`], and,
-    /// when `kv` is given, both cache sides set to it.
+    /// [`limited_cfg_with`] at the default `kv.overflow` with the chunk pinned at
+    /// [`SPILL_UBATCH`]: what a user who passes nothing about the spill meets.
+    fn default_spill_cfg(limit: u64, ctx: Option<usize>) -> Arc<EngineConfig> {
+        limited_cfg_with(limit, ctx, |c| {
+            c.device.ubatch = Some(SPILL_UBATCH);
+            c.device.ubatch_specified = true;
+        })
+    }
+
+    /// [`limited_cfg_with`] with `kv.overflow` set on explicitly (the default is on, so this only
+    /// keeps the test independent of an ambient `INFR_KV_OVERFLOW=0`), the chunk pinned at
+    /// [`SPILL_UBATCH`], and, when `kv` is given, both cache sides set to it.
     fn overflow_cfg(limit: u64, ctx: Option<usize>, kv: Option<DType>) -> Arc<EngineConfig> {
         limited_cfg_with(limit, ctx, |c| {
             c.kv.overflow = true;
@@ -1670,6 +1697,13 @@ pub(super) mod tests {
             // What the cache itself may not take: a buffer placed in device memory leaves the
             // reserve free. Where the weights already left less than the reserve, the whole cache
             // goes to system RAM.
+            ensure(run.counts.vram_bytes <= room, || {
+                format!(
+                    "the backend placed {} bytes in device memory, more than the {room} the \
+                     weights left",
+                    run.counts.vram_bytes
+                )
+            })?;
             ensure(
                 run.counts.vram_bufs == 0
                     || left + RESIDUAL_SLACK * run.counts.vram_bufs >= reserve,
@@ -1729,14 +1763,12 @@ pub(super) mod tests {
                 let want = probe.cfg.n_ctx_train;
                 let vk = open_backend(None, probe.ecfg.clone()).expect("backend");
                 let _scope = crate::seam::enter_backend_scope(&vk);
-                let f16 = probe
-                    .kv_fit_ctx_fmt(&vk, false)
-                    .expect("an attention model");
-                let q8 = probe.kv_fit_ctx_fmt(&vk, true).expect("an attention model");
+                // The fit in the session's own format: f16, or the q8_0 the user set.
+                let fit = probe.kv_fit_ctx(&vk).expect("an attention model");
                 drop(vk);
                 settled_use(reader);
-                ensure(f16 < want && q8 < want, || {
-                    format!("{want} tokens fit (f16 {f16}, q8_0 {q8}): nothing would spill")
+                ensure(fit < want, || {
+                    format!("{want} tokens fit (kv {kv:?}: {fit}): nothing would spill")
                 })?;
                 let model = SeamModel::load_with(&path, None, overflow_cfg(limit, Some(want), kv))
                     .expect("model load");
@@ -1771,7 +1803,7 @@ pub(super) mod tests {
         }
     }
 
-    /// The room above what is in use, in MiB, at which Qwen3-0.6B's q8_0 cache holds about half the
+    /// The room above what is in use, in MiB, at which Qwen3-0.6B's f16 cache holds about half the
     /// minimum session context beside its weights under `cfg_at`'s configuration: where the
     /// auto-sized window has nothing usable to clamp to, and a spill at the minimum keeps part of
     /// it in device memory.
@@ -1786,9 +1818,9 @@ pub(super) mod tests {
             let probe = SeamModel::load_with(path, None, cfg_at(limit)).expect("model load");
             let vk = open_backend(None, probe.ecfg.clone()).expect("backend");
             let _scope = crate::seam::enter_backend_scope(&vk);
-            let q8 = probe.kv_fit_ctx_fmt(&vk, true).expect("an attention model");
-            if q8 >= MIN_SESSION_CTX / 2 {
-                eprintln!("{room} MiB of room: q8_0 holds {q8} tokens");
+            let f16 = probe.kv_fit_ctx(&vk).expect("an attention model");
+            if f16 >= MIN_SESSION_CTX / 2 {
+                eprintln!("{room} MiB of room: f16 holds {f16} tokens");
                 return room;
             }
             room += 8;
@@ -1797,10 +1829,13 @@ pub(super) mod tests {
     }
 
     /// B62's second case: under `kv.overflow`, an auto-sized context for which not even the minimum
-    /// fits in either cache format opens at the minimum and runs a prefill of several chunks and a
-    /// decode, with part of its cache in system RAM and nothing later refused ([`spilled_run`]'s
-    /// checks). On a unified-memory device it is refused when the session opens, as it is without
-    /// `kv.overflow`.
+    /// fits in f16 opens at the minimum and runs a prefill of several chunks and a decode, with
+    /// part of its cache in system RAM and nothing later refused ([`spilled_run`]'s checks). The
+    /// weights stay resident: the spill passes its room and host checks, so the fit keeps it
+    /// instead of retaking with the layers streamed (decode re-reads every streamed weight each
+    /// token, where a spill costs PCIe in proportion to depth). Goes red when the clamp prefers the
+    /// streamed footprint to a spill that passes. On a unified-memory device it is refused when the
+    /// session opens, as it is without `kv.overflow`.
     #[test]
     #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
     fn overflow_spills_the_minimum_when_nothing_fits() {
@@ -1812,10 +1847,10 @@ pub(super) mod tests {
             return;
         };
         let unified = reader.capabilities().unified_memory;
-        let room = half_minimum_room(&path, reader, |limit| overflow_cfg(limit, None, None));
+        let room = half_minimum_room(&path, reader, |limit| default_spill_cfg(limit, None));
         let run = || -> Result<(), String> {
             let limit = settled_use(reader) + room * MIB;
-            let model = SeamModel::load_with(&path, None, overflow_cfg(limit, None, None))
+            let model = SeamModel::load_with(&path, None, default_spill_cfg(limit, None))
                 .expect("model load");
             if unified {
                 let err = match model.vulkan_session_default() {
@@ -1826,9 +1861,14 @@ pub(super) mod tests {
                     "unified memory, {room} MiB of room: {}",
                     err.lines().next().unwrap_or("")
                 );
-                return ensure(err.contains("no usable KV cache fits"), || {
-                    format!("not the refusal before the load: {err}")
-                });
+                return ensure(
+                    err.contains("no usable KV cache fits")
+                        && err.contains("--ctx N / INFR_CTX=N")
+                        && err.contains("INFR_KV_TYPE_K=q8_0")
+                        && err.contains("INFR_DEV=cpu")
+                        && err.contains("INFR_KV_OVERFLOW"),
+                    || format!("not the refusal naming the ways out: {err}"),
+                );
             }
             let ran = spilled_run(&model, |m| m.vulkan_session_default())
                 .map_err(|e| format!("{room} MiB of room: {e}"))?;
@@ -2026,9 +2066,7 @@ pub(super) mod tests {
                 SeamModel::load_with(&path, None, leg_cfg(u64::MAX, &|_| {})).expect("model load");
             let vk = open_backend(None, probe.ecfg.clone()).expect("backend");
             let _scope = crate::seam::enter_backend_scope(&vk);
-            probe
-                .kv_fit_ctx_fmt(&vk, false)
-                .expect("an attention model")
+            probe.kv_fit_ctx(&vk).expect("an attention model")
         };
         if fits < trained {
             eprintln!(
@@ -2271,6 +2309,13 @@ pub(super) mod tests {
             ensure(placed.host_bytes > 0, || {
                 format!("nothing spilled: {placed:?}")
             })?;
+            // The forks' spill is announced at startup (slot 0's own is reported by the backend
+            // before them), naming the PCIe cost and the way to refuse instead.
+            let note = engine.fork_spill_note();
+            ensure(
+                note.is_some_and(|n| n.contains("PCIe") && n.contains("INFR_KV_OVERFLOW=0")),
+                || format!("the forks spilled and said nothing: {note:?}"),
+            )?;
             ensure(placed.vram_bufs >= 2 * cfg.n_layer as u64, || {
                 format!("less than a whole cache in device memory: {placed:?}")
             })?;
@@ -2919,87 +2964,6 @@ pub(super) mod tests {
         );
     }
 
-    /// The "no usable KV cache fits" message names why the q8_0 fit was not priced: an MoE model
-    /// never gets the auto-q8 rung, a session already pinned to q8_0 prices nothing separately, a
-    /// dense model with a type named names that, and a model whose cache cannot be a q8_0 one (an
-    /// MLA model, or unaligned rows) says so instead of blaming an explicit type. Every gate of
-    /// `auto_q8_unavailable` is exercised, in its own order.
-    #[test]
-    fn the_refusal_names_why_q8_was_not_priced() {
-        let Some(dense) = qwen3_06b() else {
-            eprintln!("skip: Qwen3-0.6B is not in the HF cache");
-            return;
-        };
-        let g = Gguf::open(&dense).expect("open Qwen3-0.6B");
-        let cfg = crate::Config::from_gguf(&g).expect("its config");
-        // A scope of this test's own: another test thread must not leave a process-wide auto-q8
-        // pin behind that this reads as "already q8_0".
-        let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_model(
-            &infr_core::backend::Capabilities::default(),
-            &cfg,
-            false,
-        ));
-        let _scope = crate::seam::PlacementScope::enter(pins);
-        let ec = crate::EngineConfig::default();
-        assert_eq!(
-            crate::seam::auto_q8_unavailable(&cfg, &ec),
-            None,
-            "a dense model with no type set may auto-q8"
-        );
-        let mut explicit = ec.clone();
-        explicit.kv.type_k = Some(DType::F16);
-        explicit.kv.type_k_specified = true;
-        assert_eq!(
-            crate::seam::auto_q8_unavailable(&cfg, &explicit),
-            Some("an explicit INFR_KV_TYPE_K/V wins")
-        );
-
-        // Gate 2: a session whose cache is already pinned to q8_0 prices no q8_0 fit.
-        {
-            let q8_pins = std::sync::Arc::new(crate::seam::PlacementPins::for_model(
-                &infr_core::backend::Capabilities::default(),
-                &cfg,
-                false,
-            ));
-            let _q8_scope = crate::seam::PlacementScope::enter(q8_pins);
-            crate::seam::pin_kv_auto_q8();
-            assert_eq!(
-                crate::seam::auto_q8_unavailable(&cfg, &ec),
-                Some("not priced separately: this session's cache is already q8_0")
-            );
-        }
-
-        // Gate 4: a cache that cannot be q8_0 at all — an MLA model, whose rows are aligned but
-        // whose kernels read f16.
-        let mla = crate::Config {
-            deepseek2: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            crate::seam::auto_q8_unavailable(&mla, &ec),
-            Some(
-                "this model's KV cache cannot use q8_0 (rows not 32-block aligned, or MLA, \
-                 which reads f16)"
-            )
-        );
-
-        let Some(moe) = qwen3_30b() else {
-            eprintln!("skip: Qwen3-30B-A3B is not in the HF cache");
-            return;
-        };
-        let g = Gguf::open(&moe).expect("open Qwen3-30B-A3B");
-        let cfg = crate::Config::from_gguf(&g).expect("its config");
-        assert_eq!(
-            crate::seam::auto_q8_unavailable(&cfg, &ec),
-            Some("not applied to an MoE model")
-        );
-        // The MoE gate comes first: an explicit type does not change the reason.
-        assert_eq!(
-            crate::seam::auto_q8_unavailable(&cfg, &explicit),
-            Some("not applied to an MoE model")
-        );
-    }
-
     /// The regression B-VRAM-LIMIT-REFUSES-STREAM reports: a model larger than the device at
     /// `INFR_VRAM_LIMIT` is refused at its DEFAULT context instead of streamed, while an explicit
     /// `--ctx` of the same model pages and runs. Qwen3-30B-A3B at [`PAGED_ROOM`] opens and
@@ -3160,7 +3124,7 @@ pub(super) mod tests {
             .with_decode_logits_of(reader),
         );
         let scope = crate::seam::PlacementScope::enter(pins);
-        let (k_fmt, v_fmt) = crate::seam::kv_fit_fmts(&cfg, &ec, false);
+        let (k_fmt, v_fmt) = crate::seam::kv_fit_fmts(&cfg, &ec);
         // Priced as `SeamModel::paged_preload_fit` prices it: `paged_fit_ctx`, at the session's
         // chunk alone. The ladder fit (`kv_fit_ctx_for`) accepts a window at any shorter rung too,
         // so a room bisected with it can hold fewer tokens than it says where the default chunk is

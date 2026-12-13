@@ -238,20 +238,29 @@ key: ``config `sampling.temp`: must be between 0 and 2, got NaN``.
 **`[kv]`** — cache element format (`type_k` / `type_v`), prefix-cache `slots`,
 the sliding-window `ring`, and the host-overflow trio (`overflow`,
 `overflow_vram_mb`, `overflow_reserve_mb`) that spills KV to system RAM when
-VRAM runs out. Under `overflow` an explicit context that no cache format fits
-beside the weights keeps its window with the part of the cache that does not fit
-in system RAM, and an auto-sized one is clamped first and spills only at the
-1024-token minimum; a window that fits is sized exactly as without the flag. A
-spilled cache leaves free the device memory the rest of the run is priced to
-need, plus one more cache buffer (the placement's granularity) and
-`overflow_reserve_mb` (unset: nothing extra), and runs at the shortest prefill
-chunk unless `INFR_UBATCH` pins one. `overflow_vram_mb` caps the cache's device
-memory, to force a spill on a model that fits. `overflow` does nothing on a
-unified-memory GPU, which counts system RAM in the same budget, nor on a driver
-without `VK_EXT_memory_budget`, where the free memory measured after the load
-does not see what infr has allocated (on a discrete GPU without
-`VK_EXT_memory_budget`, startup logs a one-line warning that the flag has no
-effect and why).
+VRAM runs out. `overflow` is on by default (`INFR_KV_OVERFLOW`: unset is on, `0`
+or an empty value is off). The KV precision is never lowered on its own, so a
+window the cache format does not fit beside the weights is spilled or refused,
+and a q8_0 cache is only what `type_k` / `type_v` name. Under `overflow` an
+explicit context the cache does not fit keeps its window with the part of the
+cache that does not fit in system RAM (decode reads that part over PCIe, which
+is slower; the startup warning says so), and an auto-sized one is clamped first
+and spills only at the 1024-token minimum, and when that spill fails its room or
+host check the context is refitted with the experts paged or the layers
+streamed; a window that fits is sized exactly as without the flag. Turn it off
+(`overflow = false`, `INFR_KV_OVERFLOW=0`) to have such a context refused
+instead, the refusal naming a smaller `--ctx`, an explicit q8_0 cache and
+`INFR_DEV=cpu`. A spilled cache leaves free the device memory the rest of the
+run is priced to need, plus one more cache buffer (the placement's granularity)
+and `overflow_reserve_mb` (unset: nothing extra), and runs at the shortest
+prefill chunk unless `INFR_UBATCH` pins one. `overflow_vram_mb` caps the cache's
+device memory, to force a spill on a model that fits. `overflow` does nothing,
+so its default changes nothing, on a unified-memory GPU, which counts system RAM
+in the same budget, nor on a driver without `VK_EXT_memory_budget`, where the
+free memory measured after the load does not see what infr has allocated (on a
+discrete GPU without `VK_EXT_memory_budget`, startup logs a one-line warning
+that the flag has no effect and why, when `kv.overflow` was set in the file,
+`INFR_KV_OVERFLOW` or `--set`; the default says nothing).
 
 `kv.inline_decode` (`INFR_KV_INLINE`, any value turns it on; default off) makes
 the Vulkan decode attention read a quantized KV cache and decode it in the

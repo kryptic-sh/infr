@@ -285,12 +285,12 @@ fn cpu_committed_bytes(ec: &EngineConfig, g: &Gguf, cfg: &Config) -> u64 {
 }
 
 /// The KV cache a CPU run of `ctx` tokens allocates, as the arena budget holds it back: in the
-/// formats the runner resolves on the CPU backend ([`kv_ladder_fmts`], which never takes the
-/// Vulkan-only auto-q8 pin), without the sliding-window ring, which only shrinks it. No backend
+/// formats the runner resolves on the CPU backend ([`kv_ladder_fmts`]), without the sliding-window
+/// ring, which only shrinks it. No backend
 /// exists when the arena is budgeted; the CPU backend rounds its cache neither way, which
 /// `cpu_kv_alloc_is_the_estimate_without_the_snapshot` checks on `CpuBackend` itself.
 fn cpu_kv_bytes(cfg: &Config, ec: &EngineConfig, ctx: usize) -> u64 {
-    let (k, v) = kv_ladder_fmts(cfg, ec, "cpu", false);
+    let (k, v) = kv_ladder_fmts(cfg, ec, "cpu");
     kv_bytes_estimate_fmt(cfg, ctx, false, 1, KvAlign::NONE, k, v)
 }
 
@@ -1471,12 +1471,12 @@ pub(crate) const DENSE_UBATCH_LADDER: [usize; 3] = [512, 256, 128];
 /// BELOW it. A user-pinned `INFR_UBATCH` is authoritative — the sweeps skip themselves — so the
 /// list is then just that one height.
 ///
-/// **One ladder, two readers.** `vulkan_moe_binder`'s residency / auto-q8 / streaming sweeps walk
-/// this to pick a height, and `SeamModel::kv_fit_ctx_fmt` walks the SAME list to decide how much
+/// **One ladder, two readers.** `vulkan_moe_binder`'s residency / streaming sweeps walk
+/// this to pick a height, and `SeamModel::kv_fit_ctx` walks the SAME list to decide how much
 /// context fits: a context is accepted when it fits at ANY height placement could settle on.
 /// Before this was shared, the fit math priced the DEFAULT 1024-row chunk's reserve while
 /// placement went on to pick 512 — the KV format was chosen against an assumption the very next
-/// step abandoned (gemma-3-12b: an unnecessary auto-q8 at ctx 131072, while f16 at a 512-row
+/// step abandoned (gemma-3-12b: an unnecessary q8 cache at ctx 131072, while f16 at a 512-row
 /// chunk fits with room to spare). `dense_ubatch_ladder_is_the_only_one` guards the drift.
 ///
 /// Filtering to heights `< ubatch_rows(ec)` matters on an INTEGRATED GPU, whose default chunk is
@@ -1516,7 +1516,7 @@ fn default_ubatch_rows(caps: &infr_core::backend::Capabilities) -> usize {
 /// one-shot actually runs on. The multi-device wrappers need it: a world that mixes a discrete
 /// card with an integrated GPU must size every chunk for the integrated one (each wrapper reports
 /// its ranks' most conservative class). An explicit `device.ubatch` still wins (see
-/// [`ubatch_rows`]); a chunk or auto-q8 KV the enclosing scope already pinned carries over, the
+/// [`ubatch_rows`]); a chunk the enclosing scope already pinned carries over, the
 /// chunk lowered to the backend's default when that is smaller. The model `cfg`'s chunk cap
 /// ([`moe_small_m_chunk_cap`]) applies, as does one the enclosing scope held.
 fn backend_chunk_scope(be: &dyn Backend, cfg: &Config) -> PlacementScope {
@@ -1527,9 +1527,6 @@ fn backend_chunk_scope(be: &dyn Backend, cfg: &Config) -> PlacementScope {
         let pinned = cur.ubatch.load(Relaxed);
         pins.ubatch
             .store(if pinned == 0 { rows } else { pinned.min(rows) }, Relaxed);
-        if cur.kv_q8.get().is_some() {
-            let _ = pins.kv_q8.set(());
-        }
         let cap = cur.moe_chunk_cap.load(Relaxed);
         if cap != 0 {
             lower_moe_chunk_cap(&pins, cap);
@@ -1553,22 +1550,16 @@ pub(crate) fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
     ec.device.ubatch_parallel
 }
 
-/// The two placement decisions the VRAM ladder pins for a session and then keeps STABLE for its
-/// whole lifetime (set before the first KV allocation, never changed after — warm calls and rebuilt
-/// graphs must agree with the buffers they were sized with):
-///   - `ubatch`: the pinned prefill chunk (rows) when the dense try-resident sweep found a smaller
-///     chunk is what makes a big model fully resident (residency at a 512-row chunk decodes ~10x
-///     faster than streaming at the PCIe ceiling — see `vulkan_moe_binder`'s dense tier). Read by
-///     [`ubatch_rows`] when INFR_UBATCH is unset, so the prefill loop, the activation reserve, and
-///     the SWA ring sizing all agree on the same height.
-///   - `kv_q8`: auto-q8 KV, chosen to keep a session RESIDENT (dense try-resident tier) or to avoid
-///     shrinking a DEFAULT context (`SeamModel::clamp_default_ctx`) — the "q8 KV" rung of the VRAM
-///     ladder. Read by the runner's per-side KV-format selection (and every KV-footprint estimate)
-///     ONLY when the user set neither INFR_KV_TYPE_K nor INFR_KV_TYPE_V — an explicit
-///     setting always wins, both directions. Policy: BOTH sides go q8_0 (coupled Q8 keeps
-///     record-once decode replay and satisfies K>=V symmetrically); never below q8_0.
+/// The placement decision the VRAM ladder pins for a session and then keeps STABLE for its whole
+/// lifetime (set before the first KV allocation, never changed after — warm calls and rebuilt
+/// graphs must agree with the buffers they were sized with): `ubatch`, the pinned prefill chunk
+/// (rows) when the dense try-resident sweep found a smaller chunk is what makes a big model fully
+/// resident (residency at a 512-row chunk decodes ~10x faster than streaming at the PCIe ceiling —
+/// see `vulkan_moe_binder`'s dense tier). Read by [`ubatch_rows`] when INFR_UBATCH is unset, so the
+/// prefill loop, the activation reserve, and the SWA ring sizing all agree on the same height. The
+/// KV precision is not pinned: it is never lowered on its own, only by `INFR_KV_TYPE_K/V`.
 ///
-/// Beside the two pins, the session's DEFAULT prefill chunk (`default_ubatch`): what
+/// Beside it, the session's DEFAULT prefill chunk (`default_ubatch`): what
 /// [`ubatch_rows`] answers when nothing above pinned one, fixed when the pins are made
 /// ([`PlacementPins::for_caps`]) from the class of the backend the session runs on. It used to be
 /// a process-global published by the first Vulkan device the process opened, so a second backend
@@ -1578,7 +1569,7 @@ pub(crate) fn ubatch_rows_parallel(ec: &EngineConfig) -> usize {
 /// These were process-global `OnceLock`s, which LEAKED across models in a multi-model process
 /// (`infr multi` hosts N models, each its own `DenseVulkanSession`, and the server runs their
 /// generations CONCURRENTLY): a second model's `.set()` was a silent no-op, so it inherited model
-/// A's pinned chunk height / q8 decision — which may not fit B's VRAM. They now live PER SESSION
+/// A's pinned chunk height — which may not fit B's VRAM. They now live PER SESSION
 /// (owned by `DenseVulkanSession`, entered via [`PlacementScope`] around each placement + generate),
 /// so each model's ladder decision is isolated.
 /// The chunk height has ONE exception to "set once, then stable": the runner's post-load
@@ -1600,7 +1591,6 @@ pub(crate) struct PlacementPins {
     /// The prefill chunk when nothing pinned one ([`default_ubatch_rows`] of the backend these
     /// pins were made for). Never changes after construction.
     default_ubatch: usize,
-    kv_q8: std::sync::OnceLock<()>,
     /// Set by `SeamModel::clamp_default_ctx` when the resident default-context fit refused and
     /// `streamed_preload_fit` admitted a streamed dense window instead. Placement then takes the
     /// dense streaming tier rather than letting `dense_resident_fits` (which deliberately omits
@@ -1648,7 +1638,6 @@ impl PlacementPins {
             ubatch: Default::default(),
             moe_chunk_cap: Default::default(),
             default_ubatch: default_ubatch_rows(caps),
-            kv_q8: Default::default(),
             dense_stream_fit: Default::default(),
             act_over_reserve_reported: Default::default(),
             host_tier_bytes: Default::default(),
@@ -1695,7 +1684,7 @@ impl Default for PlacementPins {
 }
 
 thread_local! {
-    /// The session whose placement pins the current thread's `ubatch_rows`/`kv_auto_q8` reads and
+    /// The session whose placement pins the current thread's `ubatch_rows` reads and
     /// writes resolve against — set by [`PlacementScope`] for the duration of a placement + runner
     /// call. `None` outside any scope (the one-shot `generate_dense_*`, CPU/Metal, tests), which
     /// falls back to [`FALLBACK_PINS`].
@@ -1789,7 +1778,7 @@ pub(crate) fn enter_model_scope(be: &dyn Backend, cfg: &Config) -> Option<Placem
 /// RAII guard binding `pins` as the current thread's placement scope. Every seam entry that runs a
 /// placement decision or a runner step for a session (`DenseVulkanSession::generate*`, the
 /// default-ctx clamp) enters one around its work so the free-function readers
-/// ([`ubatch_rows`]/[`kv_auto_q8`]) resolve against THAT session's pins. Restores the previous
+/// ([`ubatch_rows`]) resolve against THAT session's pins. Restores the previous
 /// scope on drop (scopes may nest — the clamp runs inside session construction).
 pub(crate) struct PlacementScope {
     prev: Option<std::sync::Arc<PlacementPins>>,
@@ -1870,20 +1859,6 @@ pub(crate) fn host_tier_bytes() -> u64 {
     with_placement_pins(|p| p.host_tier_bytes.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-/// Whether the placement ladder pinned auto-q8 KV for the current session scope (see
-/// [`PlacementPins`]).
-pub(crate) fn kv_auto_q8() -> bool {
-    with_placement_pins(|p| p.kv_q8.get().is_some())
-}
-
-/// Pin auto-q8 KV for the current session scope (the default-ctx clamp path in `model.rs`, and the
-/// binder's own dense rung). Idempotent (OnceLock).
-pub(crate) fn pin_kv_auto_q8() {
-    with_placement_pins(|p| {
-        let _ = p.kv_q8.set(());
-    });
-}
-
 /// Whether `SeamModel::clamp_default_ctx` admitted this session through `streamed_preload_fit`.
 pub(crate) fn dense_stream_fit_pinned() -> bool {
     with_placement_pins(PlacementPins::is_dense_stream_fit)
@@ -1897,23 +1872,12 @@ pub(crate) fn pin_dense_stream_fit() {
     });
 }
 
-/// True when the user expressed NO explicit KV-format choice — the only state auto-q8 may fill.
-///
-/// Use the `*_specified` flags, NOT `type_k.is_some()`. An unrecognized format name
-/// (`INFR_KV_TYPE_K=nonsense`) parses to no dtype, so the runner falls through to f16 — but it was
-/// still SUPPLIED, and today's `is_err()` reads it as "the user chose", suppressing auto-q8. Both
-/// halves of that asymmetry are preserved. A model whose V follows K ([`kv_v_follows_k`]) has no V
-/// setting to supply.
-pub(crate) fn kv_unset(cfg: &Config, ec: &EngineConfig) -> bool {
-    !ec.kv.type_k_specified && (kv_v_follows_k(cfg) || !ec.kv.type_v_specified)
-}
-
 /// Does this model's V cache format follow its K format, whatever `INFR_KV_TYPE_V` says?
 ///
 /// True for deepseek4: it has no V cache at all (its attention reads the K cache as V, see
 /// [`kv_row_elems`]), so a V format would describe nothing. Every place a V format is chosen or
 /// gates something — the runner's format pick, the SWA ring gate, Metal's mixed-format clamp, the
-/// fit estimates and auto-q8 — reads it through [`kv_v_fmt`] or this predicate, so the setting is
+/// fit estimates — reads it through [`kv_v_fmt`] or this predicate, so the setting is
 /// ignored the same way everywhere rather than half-honoured.
 pub(crate) fn kv_v_follows_k(cfg: &Config) -> bool {
     cfg.deepseek4
@@ -2106,8 +2070,8 @@ pub(crate) fn kv_side_bytes(fmt: DType, elems: usize) -> usize {
 }
 
 /// Layout half of the Q8_0 / block-quant KV gate — every layer's KV row must be whole 32-elem
-/// blocks. Pure geometry: it says the format *fits* the rows, not that this model may use it (see
-/// [`kv_q8_layout_ok`], which adds the MLA exclusion).
+/// blocks. Pure geometry: it says the format *fits* the rows, not that this model may use it (an
+/// MLA session is held to f16 by [`mla_kv_fmt`]).
 pub(crate) fn kv_row_align_ok(cfg: &Config) -> bool {
     (0..cfg.n_layer).all(|l| {
         let (k, v) = kv_row_elems(cfg, l);
@@ -2134,19 +2098,6 @@ pub(crate) fn kv_turbo_align_ok(cfg: &Config) -> bool {
     })
 }
 
-/// Whether a Q8_0 KV cache may be CHOSEN for this model: the rows are 32-block aligned
-/// ([`kv_row_align_ok`]) **and** the model is not MLA.
-///
-/// The MLA exclusion is not about alignment (576 is 18 whole blocks) — it is that the Vulkan and
-/// Metal MLA kernels read the cache as f16 unconditionally, so `generate_dense_backend` forces f16
-/// there ([`mla_kv_fmt`]). This gate is what the Vulkan auto-q8 placement PIN consults before
-/// pricing the VRAM estimate at q8 (`model.rs`'s `clamp_default_ctx`), so excluding MLA here is
-/// what keeps the estimate and the allocation in agreement: a format the runner will refuse to
-/// build can never be pinned and priced in the first place.
-pub(crate) fn kv_q8_layout_ok(cfg: &Config) -> bool {
-    !cfg.deepseek2 && kv_row_align_ok(cfg)
-}
-
 /// The KV formats an MLA (deepseek2) session may actually run with on `backend`, given the pair
 /// the dtype ladder resolved.
 ///
@@ -2158,7 +2109,7 @@ pub(crate) fn kv_q8_layout_ok(cfg: &Config) -> bool {
 ///
 /// So on every backend but `cpu`, a deepseek2 session is f16 on both sides. A format the USER named
 /// is REFUSED rather than downgraded behind their back; a format nothing asked for (the ladder's
-/// own default, or a placement pin — which [`kv_q8_layout_ok`] already prevents for MLA) is forced.
+/// own default) is forced.
 pub(crate) fn mla_kv_fmt(
     cfg: &Config,
     backend: &str,
@@ -2369,8 +2320,8 @@ pub(crate) const MIN_SESSION_CTX: usize = 1024;
 
 // ── one budget, two families of callers ───────────────────────────────────────────────────────
 //
-// The context-fit math ([`kv_fit_ctx_for`], via `SeamModel::kv_fit_ctx_fmt`) and the placement
-// sweeps (`vulkan_moe_binder`'s residency / auto-q8 / streaming / MoE-expert budgets) are two
+// The context-fit math ([`kv_fit_ctx_for`], via `SeamModel::kv_fit_ctx`) and the placement
+// sweeps (`vulkan_moe_binder`'s residency / streaming / MoE-expert budgets) are two
 // readers of ONE question: what still fits this device? Every helper below takes the raw
 // [`infr_vulkan::VramInfo`] snapshot and derives its ceiling from [`VramInfo::alloc_room`] —
 // the allocator's own limit — so neither family can plan bytes `check_vram_budget` will refuse.
@@ -2437,8 +2388,8 @@ pub(crate) fn dense_placement_fits(
 }
 
 /// Dense placement's residency check at one chunk height: [`dense_placement_fits`] at the KV pair
-/// the runner will allocate ([`kv_fit_fmts`]), `q8` being the auto-q8 pin or the candidate a rung
-/// prices. An explicit side is priced as the user set it, so a pinned f32 pair cannot be placed
+/// the runner will allocate ([`kv_fit_fmts`]). An explicit side is priced as the user set it, so a
+/// pinned f32 pair cannot be placed
 /// against an f16-sized cache, nor a pinned q8_0 pair refused a tier it fits.
 pub(crate) fn dense_resident_fits(
     cfg: &Config,
@@ -2448,9 +2399,8 @@ pub(crate) fn dense_resident_fits(
     want_ctx: usize,
     ubatch: usize,
     align: KvAlign,
-    q8: bool,
 ) -> bool {
-    let (k, v) = kv_fit_fmts(cfg, ec, q8);
+    let (k, v) = kv_fit_fmts(cfg, ec);
     dense_placement_fits(cfg, ec, weights, vram, want_ctx, ubatch, align, k, v)
 }
 
@@ -2618,13 +2568,14 @@ pub(crate) fn dense_stream_fit_rung(
 }
 
 /// Pin the prefill chunk a streamed fit's session runs: the rung [`dense_stream_fit_rung`] answers
-/// for the window the session SERVES, `fit.min(want)` — [`preload_ctx`] serves `want` when the fit
-/// holds it whole, so a fit above `want` must pin the taller rung `want` admits, not the shorter
-/// one the raw fit would (which can land on the 128-row floor and pin away the streaming sweep's
-/// own choice, costing prefill throughput). A shorter window is always admissible where the fit is
-/// — the fit terms are monotone in the context — so `want`'s rung is the fit's rung or taller.
+/// for the window the session SERVES, `fit.min(want)` — [`post_load_ctx`] serves `want` when the
+/// fit holds it whole, so a fit above `want` must pin the taller rung `want` admits, not the
+/// shorter one the raw fit would (which can land on the 128-row floor and pin away the streaming
+/// sweep's own choice, costing prefill throughput). A shorter window is always admissible where the
+/// fit is — the fit terms are monotone in the context — so `want`'s rung is the fit's rung or
+/// taller.
 ///
-/// Nothing is pinned when the fit cannot serve at all: the boundary is `preload_ctx`'s own
+/// Nothing is pinned when the fit cannot serve at all: the boundary is `post_load_ctx`'s own
 /// `want.min(MIN_SESSION_CTX)`, so a model whose trained window is itself below the minimum still
 /// pins the rung it serves. The spill rung repins to its own chunk at placement.
 #[allow(clippy::too_many_arguments)]
@@ -3170,7 +3121,7 @@ pub(crate) fn paging_cache_budget(spec: infr_core::SizeSpec, vram: &infr_vulkan:
 const CTX_FIT_SEARCH_CAP: usize = 1 << 22;
 
 /// The EXACT largest context whose KV cache + activation reserve fit `available` bytes alongside
-/// `weights` — the arithmetic half of [`SeamModel::kv_fit_ctx_fmt`], split out so it is testable
+/// `weights` — the arithmetic half of [`SeamModel::kv_fit_ctx`], split out so it is testable
 /// without a GPU (`kv_fit_*` in `seam_helper_tests`). `weights` is everything the device holds
 /// beside the cache and the reserve: `SeamModel::preload_held` passes the weights as the arena
 /// commits them, the upload staging past the reserve ([`staging_past_reserve`]) and the snapshot's
@@ -3882,21 +3833,13 @@ pub(crate) fn dense_stream_load_held(
 ///   f16 attention, so there an f32 cache yields the f16 cache's numerics).
 ///
 /// Every one of those runs on cpu, vulkan and metal only. A side left unset, named with a word
-/// nothing parses, or gated out falls to the default ladder: `auto_q8` (the placement's q8 pin or
-/// a candidate it is pricing, honoured on Vulkan alone — the pin is a Vulkan placement decision
-/// and must not leak into a CPU oracle in the same process), then f16. The `*_specified` flags
-/// play no part here: an unparsed name still suppresses the auto-q8 pin ([`kv_unset`]), it just
-/// allocates f16.
+/// nothing parses, or gated out falls to f16: the KV precision is never lowered on its own. The
+/// `*_specified` flags play no part here: an unparsed name allocates f16.
 ///
 /// deepseek4's V side follows K ([`kv_v_fmt`]). Metal's q8 and f32 attention reads BOTH sides as
 /// one dtype, so there a mixed pair with either on one side is coupled to f16; the prepass formats
 /// expand each side to its own f16 scratch and compose freely.
-pub(crate) fn kv_ladder_fmts(
-    cfg: &Config,
-    ec: &EngineConfig,
-    backend: &str,
-    auto_q8: bool,
-) -> (DType, DType) {
+pub(crate) fn kv_ladder_fmts(cfg: &Config, ec: &EngineConfig, backend: &str) -> (DType, DType) {
     let backend_ok = matches!(backend, "cpu" | "vulkan" | "metal");
     let align_ok = kv_row_align_ok(cfg);
     let blk_ok = backend_ok && align_ok;
@@ -3913,7 +3856,6 @@ pub(crate) fn kv_ladder_fmts(
         ) if blk_ok => dt,
         Some(dt @ (DType::Bf16 | DType::F32)) if backend_ok => dt,
         Some(DType::F16) => DType::F16,
-        _ if auto_q8 && backend == "vulkan" && align_ok => DType::Q8_0,
         _ => DType::F16,
     };
     let k = side(ec.kv.type_k);
@@ -3932,22 +3874,20 @@ pub(crate) fn kv_session_fmts(
     cfg: &Config,
     ec: &EngineConfig,
     backend: &str,
-    auto_q8: bool,
 ) -> AResult<(DType, DType)> {
-    let (k, v) = kv_ladder_fmts(cfg, ec, backend, auto_q8);
+    let (k, v) = kv_ladder_fmts(cfg, ec, backend);
     mla_kv_fmt(cfg, backend, ec, k, v)
 }
 
 /// The per-side KV dtypes a Vulkan fit/footprint estimate prices: [`kv_session_fmts`] on `vulkan`,
-/// with `auto_q8` the placement's pin or the q8 candidate a rung is pricing, so every session the
-/// runner opens is priced at the formats it opens with.
+/// so every session the runner opens is priced at the formats it opens with.
 ///
 /// A request the runner refuses (a non-f16 format named for a GPU deepseek2 session) opens no
 /// session and allocates nothing; the runner reports that refusal itself, before any cache is
 /// allocated, so until then the estimate prices the ladder's pair.
-pub(crate) fn kv_fit_fmts(cfg: &Config, ec: &EngineConfig, auto_q8: bool) -> (DType, DType) {
-    let ladder = kv_ladder_fmts(cfg, ec, "vulkan", auto_q8);
-    kv_session_fmts(cfg, ec, "vulkan", auto_q8).unwrap_or(ladder)
+pub(crate) fn kv_fit_fmts(cfg: &Config, ec: &EngineConfig) -> (DType, DType) {
+    let ladder = kv_ladder_fmts(cfg, ec, "vulkan");
+    kv_session_fmts(cfg, ec, "vulkan").unwrap_or(ladder)
 }
 
 /// The KV bytes the MoE expert-placement budget holds back: [`kv_bytes_estimate_fmt`] at the pair
@@ -3963,7 +3903,7 @@ pub(crate) fn moe_kv_estimate(
     ubatch: usize,
     align: KvAlign,
 ) -> u64 {
-    let (k, v) = kv_fit_fmts(cfg, ec, kv_auto_q8());
+    let (k, v) = kv_fit_fmts(cfg, ec);
     kv_bytes_estimate_fmt(cfg, want_ctx, ring, ubatch, align, k, v)
 }
 
@@ -4146,6 +4086,61 @@ pub(crate) fn kv_spill_cap(ec: &EngineConfig) -> Option<u64> {
     infr_vulkan::kv_overflow_vram_cap(ec)
 }
 
+/// Refuse a spilled cache whose run cannot keep its reserve: `Err`, with the terms, when the
+/// `room` a session's weights leave allocatable is under what the run needs of it beside a cache
+/// kept wholly in system RAM (`terms`, [`kv_spill_reserve_terms`] at `ubatch`). `room_is` says
+/// when the room was read ("after its weights are resident" for the measured one, the pre-load
+/// estimate's wording before the load), so the refusal before the load is the one the re-clamp
+/// would give after it.
+pub(crate) fn refuse_spill_short_of_reserve(
+    ctx: usize,
+    ubatch: usize,
+    room: u64,
+    terms: &KvSpillReserve,
+    room_is: &str,
+) -> AResult<()> {
+    let reserve = terms.total();
+    if room >= reserve {
+        return Ok(());
+    }
+    let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+    Err(anyhow!(
+        "context {ctx} cannot be served on this device even with its KV cache in system RAM: \
+         {room_is} the device reports {:.2} GiB allocatable, and the run needs {:.2} GiB of it \
+         after the cache ({:.2} GiB of activations at a {ubatch}-row chunk, {:.2} GiB of \
+         layer-major prefill, {:.2} GiB held for the driver's own later allocations, {:.2} GiB of \
+         kv.overflow_reserve_mb), {:.2} GiB more than is left. Free device memory held by other \
+         applications, ask for a smaller window (--ctx N / INFR_CTX=N), run on the CPU backend \
+         (INFR_DEV=cpu), or use a smaller quant of the model. A quantized cache cannot help: \
+         the cache is already wholly in system RAM and this is the room the rest of the run \
+         needs.",
+        gib(room),
+        gib(reserve),
+        gib(terms.activations),
+        gib(terms.layer_major),
+        gib(terms.driver),
+        gib(terms.margin),
+        gib(reserve - room),
+    ))
+}
+
+/// The device room a load that holds `held_weights` and `held_staging` leaves `n_slots` caches and
+/// the run, on a device with `alloc_room` allocatable: the figure the pre-load spill checks read,
+/// the split ([`spill_split_held`]) and the reserve refusal alike.
+pub(crate) fn spill_room_held(
+    cfg: &Config,
+    alloc_room: u64,
+    held_weights: u64,
+    held_staging: u64,
+    n_slots: usize,
+) -> u64 {
+    alloc_room.saturating_sub(
+        held_weights
+            .saturating_add(held_staging)
+            .saturating_add(extra_slot_logits_rows(cfg, n_slots)),
+    )
+}
+
 /// The pre-load spill check's split for a load that holds `held_weights` and `held_staging` beside
 /// `n_slots` caches of `ctx` tokens on a device with `alloc_room` allocatable, where `streamed` is
 /// a load whose per-layer weights stream: the reserve then holds the layer-major prefill's residual
@@ -4177,11 +4172,7 @@ pub(crate) fn spill_split_held(
         k_fmt,
         v_fmt,
         n_slots,
-        alloc_room.saturating_sub(
-            held_weights
-                .saturating_add(held_staging)
-                .saturating_add(extra_slot_logits_rows(cfg, n_slots)),
-        ),
+        spill_room_held(cfg, alloc_room, held_weights, held_staging, n_slots),
         kv_spill_reserve(cfg, ec, ctx, ubatch, streamed, post_kv_reserve),
         kv_spill_cap(ec),
     )
@@ -4249,13 +4240,13 @@ pub(crate) fn refuse_unpriced_kv(
         String::new()
     };
     Err(anyhow!(
-        "context {ctx} cannot be served even with its KV cache spilled to system RAM \
-         (INFR_KV_OVERFLOW): {:.2} GiB of its {k_fmt:?}/{v_fmt:?} cache does not fit the device \
+        "context {ctx} cannot be served even with its KV cache spilled to system RAM: \
+         {:.2} GiB of its {k_fmt:?}/{v_fmt:?} cache does not fit the device \
          ({:.2} GiB does){beyond}, and of the {:.2} GiB the host reports it could commit, {:.2} \
          GiB is left for it after the {:.2} GiB the weights' host tier takes{priced_held} and the \
          {:.2} GiB kept for the rest of the machine. Ask for a smaller window (--ctx N / \
-         INFR_CTX=N), quantize the cache (INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0), {}or free \
-         host memory.",
+         INFR_CTX=N), use an explicit q8_0 cache (INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0), run on \
+         the CPU backend (INFR_DEV=cpu), {}or free host memory.",
         gib(split.host),
         gib(split.vram),
         gib(free),
@@ -4351,10 +4342,9 @@ pub(crate) struct LiveCtx {
 /// the activation reserve ([`dense_act_reserve_at`]) and [`POST_KV_DEVICE_RESERVE`].
 ///
 /// **Only ever shrinks**, only a context the SESSION chose, and never below the minimum
-/// ([`post_load_ctx`] has the rule): a window that would fall below it is served in q8_0 when the
-/// auto-q8 policy allows it, which re-pins the session's KV format before anything is allocated
-/// and is why the formats are returned, else spilled at the minimum under `kv.overflow`, else
-/// refused with the numbers. A user-pinned `--ctx`/`INFR_CTX` is documented as taken verbatim
+/// ([`post_load_ctx`] has the rule): a window that would fall below it is spilled at the minimum
+/// under `kv.overflow`, else refused with the numbers. The KV format is never lowered here: the
+/// formats come back as given. A user-pinned `--ctx`/`INFR_CTX` is documented as taken verbatim
 /// (never clamped), so it is warned about and honored — [`refuse_unallocatable_kv`] refuses one
 /// whose KV cache alone cannot land, and the alloc-time VRAM guard stays the backstop for the
 /// rest. Returns the window and formats unchanged on a backend with no budget to report
@@ -4435,22 +4425,13 @@ fn reclamp_ctx_with_host(
         return Ok(served(want_ctx, k_fmt, v_fmt));
     };
     let explicit = ec.device.ctx.is_some();
-    // q8_0 is tried only where the pre-load ladder may pick it on its own (`may_auto_q8`) and the
-    // runner reads a q8_0 pin (`kv_ladder_fmts`'s auto-q8 arm is Vulkan-only).
-    let q8_allowed =
-        be.name() == "vulkan" && (k_fmt, v_fmt) == (DType::F16, DType::F16) && may_auto_q8(cfg, ec);
-    let mut q8_walk = None;
-    let decision = post_load_ctx(want_ctx, explicit, spill, fit, || {
-        q8_walk = q8_allowed.then(|| walk(DType::Q8_0, DType::Q8_0)).flatten();
-        q8_walk.map(|(_, fit)| fit)
-    });
+    let decision = post_load_ctx(want_ctx, explicit, spill, fit);
     // The chunk the chosen cache was priced at. Lowered BEFORE the KV buffers are sized: the ring
     // is `window + chunk` rows, and the reserve the fit was priced with is that height's.
-    let chunk = match (decision, q8_walk) {
-        (CtxRung::ServeQ8(_), Some((q8_chunk, _))) => q8_chunk,
+    let chunk = match decision {
         // Nothing fits at any height, so the walk's pick says nothing: a spilled session runs at
         // its own chunk, and its reserve is priced there.
-        (CtxRung::Spill(_), _) => spill_ubatch(ec),
+        CtxRung::Spill(_) => spill_ubatch(ec),
         _ => chunk,
     };
     if chunk < ubatch_rows(ec) {
@@ -4502,21 +4483,6 @@ fn reclamp_ctx_with_host(
             );
             Ok(served(ctx, k_fmt, v_fmt))
         }
-        CtxRung::ServeQ8(ctx) => {
-            // Under the session's placement scope, so every later call of this session reads q8_0
-            // too (`kv_ladder_fmts`); nothing is allocated in either format yet.
-            pin_kv_auto_q8();
-            tracing::warn!(
-                requested_ctx = want_ctx,
-                f16_fit_ctx = fit,
-                q8_fit_ctx = ctx,
-                kv_dtype = "q8_0",
-                "kv auto-quant (measured): q8_0 KV cache — after the weights an f16 cache leaves \
-                 only {fit} tokens of context, below the usable minimum; serving {ctx} tokens in \
-                 q8_0 (decode is ~10-16% slower on q8). Set INFR_KV_TYPE_K/V=f16 to force f16."
-            );
-            Ok(served(ctx, DType::Q8_0, DType::Q8_0))
-        }
         CtxRung::Spill(ctx) => {
             let terms = kv_spill_reserve_terms(cfg, ec, ctx, ubatch, streamed, post_kv_reserve);
             let reserve = terms.total();
@@ -4538,25 +4504,13 @@ fn reclamp_ctx_with_host(
             // Placement admitted the session against a lower bound on the weights' arena, so it
             // can land short; refuse it here, before a KV buffer is allocated, rather than have
             // an activation refused mid-forward.
-            if room < reserve {
-                return Err(anyhow!(
-                    "context {ctx} cannot be served on this device even with its KV cache in \
-                     system RAM (INFR_KV_OVERFLOW): after its weights are resident the device \
-                     reports {:.2} GiB allocatable, and the run needs {:.2} GiB of it after the \
-                     cache ({:.2} GiB of activations at a {ubatch}-row chunk, {:.2} GiB of \
-                     layer-major prefill, {:.2} GiB held for the driver's own later allocations, \
-                     {:.2} GiB of kv.overflow_reserve_mb), {:.2} GiB more than is left. Free \
-                     device memory held by other applications, or use a smaller quant of the \
-                     model.",
-                    gib(room),
-                    gib(reserve),
-                    gib(terms.activations),
-                    gib(terms.layer_major),
-                    gib(terms.driver),
-                    gib(terms.margin),
-                    gib(reserve - room),
-                ));
-            }
+            refuse_spill_short_of_reserve(
+                ctx,
+                ubatch,
+                room,
+                &terms,
+                "after its weights are resident",
+            )?;
             refuse_unpriced_kv(
                 ctx,
                 split,
@@ -4577,10 +4531,11 @@ fn reclamp_ctx_with_host(
                     .sum::<u64>(),
                 "ctx overflow (measured): only {fit} tokens fit the {:.2} GiB the device reports \
                  free after the weights; keeping a {ctx}-token context with {:.2} GiB of its KV \
-                 cache in VRAM and {:.2} GiB in system RAM (INFR_KV_OVERFLOW), read over PCIe, \
-                 leaving {:.2} GiB free for the activations and the driver's own later \
-                 allocations (a recurrent-state snapshot is priced last and placed when first \
-                 taken, which can move it to system RAM)",
+                 cache in VRAM and {:.2} GiB in system RAM, leaving {:.2} GiB free for the \
+                 activations and the driver's own later allocations (a recurrent-state snapshot \
+                 is priced last and placed when first taken, which can move it to system RAM). \
+                 Decode reads the host part of the cache over PCIe, which is slower; \
+                 INFR_KV_OVERFLOW=0 turns the spill off",
                 gib(room),
                 gib(split.vram),
                 gib(split.host),
@@ -4604,41 +4559,32 @@ fn reclamp_ctx_with_host(
                  {floor} tokens, needs {:.2} GiB ({:.2} GiB of {k_fmt:?}/{v_fmt:?} KV cache, \
                  {:.2} GiB of activations at a {ubatch}-row chunk, and {:.2} GiB held for the \
                  driver's own later allocations), {:.2} GiB more than is left. What fits: {fit} \
-                 tokens in {k_fmt:?}/{v_fmt:?}{}. Free device memory held by other applications, \
-                 ask for a smaller window (--ctx N / INFR_CTX=N), {}use INFR_KV_OVERFLOW=1 to \
-                 place the cache in system RAM, cap the expert cache (INFR_CACHE / \
-                 paging.cache), or use a smaller quant of the model.",
+                 tokens in {k_fmt:?}/{v_fmt:?}. Free device memory held by other applications, \
+                 ask for a smaller window (--ctx N / INFR_CTX=N), use an explicit q8_0 cache \
+                 (INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0), run on the CPU backend \
+                 (INFR_DEV=cpu), cap the expert cache (INFR_CACHE / paging.cache), or use a \
+                 smaller quant of the model. The KV cache could not be spilled to system RAM \
+                 here: kv.overflow (INFR_KV_OVERFLOW) is on by default, so it was turned off, or \
+                 this device cannot spill (unified memory, or no VK_EXT_memory_budget).",
                 gib(room),
                 gib(need),
                 gib(kv),
                 gib(act),
                 gib(post_kv_reserve),
                 gib(need.saturating_sub(room)),
-                match q8_walk {
-                    Some((_, q8)) => format!(", {q8} in q8_0"),
-                    None => String::new(),
-                },
-                if q8_walk.is_none() && (k_fmt, v_fmt) != (DType::Q8_0, DType::Q8_0) {
-                    "try a q8_0 cache (INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0), "
-                } else {
-                    ""
-                },
             ))
         }
     }
 }
 
 /// What a session's window becomes against the room it is fitted to, from the fits alone: the
-/// answer of the fit before the load ([`preload_ctx`]) and of the post-load re-clamp
+/// answer of the fit before the load ([`post_load_ctx`]) and of the post-load re-clamp
 /// ([`post_load_ctx`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CtxRung {
     /// Serve this many tokens in the session's formats: the window asked for when it fits or was
     /// set explicitly, else the largest that fits.
     Serve(usize),
-    /// Serve this many tokens with a q8_0 cache, where the session's own formats cannot hold the
-    /// window and q8_0 can, or leave less than the minimum and q8_0 does not.
-    ServeQ8(usize),
     /// Keep this many tokens with the part of the cache that does not fit placed in system RAM
     /// (`kv.overflow`): the window a user set, or the minimum of one the session chose.
     Spill(usize),
@@ -4646,62 +4592,50 @@ pub(crate) enum CtxRung {
     Refuse,
 }
 
-/// The rule the fit before the load applies to a session's window, given `fit`, the largest window
-/// the session's formats hold per cache, and `q8_fit`, asked only when `fit` falls short: the q8_0
-/// cache's fit where the auto-q8 policy allows q8_0 for this session, else `None`; `overflow` is
-/// whether the cache can spill (`Backend::kv_spill_armed`). It is the ladder plan 13 decided for
-/// B62, in order:
-///
-/// 1. A window that fits is served as asked.
-/// 2. One a q8_0 cache holds whole is served as asked, in q8_0.
-/// 3. One the user set (`explicit`) is never cut: under `kv.overflow` it is kept with the cache
-///    spilled, else served as asked, where `refuse_unallocatable_kv` refuses one whose cache cannot
-///    land at all.
-/// 4. One the session chose is cut to the fit, never below the minimum; below it a q8_0 cache that
-///    holds the minimum is served at what it holds, then `kv.overflow` keeps the minimum with the
-///    cache spilled, then it is refused ([`post_load_ctx`]'s own rule, shared with it).
-///
-/// So turning `kv.overflow` on spills a session-chosen window only when nothing usable fits VRAM:
-/// the clamp comes first. Whatever this serves, [`post_load_ctx`] keeps for the same room.
-pub(crate) fn preload_ctx(
-    want: usize,
-    explicit: bool,
-    overflow: bool,
-    fit: usize,
-    q8_fit: impl FnOnce() -> Option<usize>,
-) -> CtxRung {
-    if fit >= want {
-        return CtxRung::Serve(want);
-    }
-    let q8 = q8_fit();
-    if q8.is_some_and(|q8| q8 >= want) {
-        return CtxRung::ServeQ8(want);
-    }
-    match (explicit, overflow) {
-        (true, true) => CtxRung::Spill(want),
-        (true, false) => CtxRung::Serve(want),
-        (false, _) => clamp_rung(want, overflow, fit, || q8),
+/// Whether the default context's resident rung (`resident`) cannot stand, so a footprint that
+/// pages experts or streams layers is tried instead: a refusal, or a spill the room or the host
+/// refuses (`resident_spill_refused`). A window served and a spill that passes both checks are
+/// kept: decode re-reads every streamed weight on each token, where a spill costs PCIe in
+/// proportion to depth.
+pub(crate) fn retake_needed(resident: CtxRung, resident_spill_refused: bool) -> bool {
+    match resident {
+        CtxRung::Serve(_) => false,
+        CtxRung::Spill(_) => resident_spill_refused,
+        CtxRung::Refuse => true,
     }
 }
 
-/// The rule [`reclamp_ctx_to_live_room`] applies once the weights are resident, given `fit`, the
-/// largest window the session's formats hold now, and `q8_fit`, asked only when needed: the q8_0
-/// cache's fit where the auto-q8 policy allows q8_0 for this session, else `None`. `overflow` is
-/// whether the cache can spill (`Backend::kv_spill_armed`).
+/// Whether the rung of the paged or streamed footprint (`retaken`) is taken: a window served, or a
+/// spill that passes the room and host checks at that footprint (`retaken_spill_refused` is false),
+/// the binder's "weights streamed, KV spilled" tier. A refusal, or a spill refused at the lighter
+/// footprint too, is not.
+pub(crate) fn adopt_retake(retaken: CtxRung, retaken_spill_refused: bool) -> bool {
+    match retaken {
+        CtxRung::Serve(_) => true,
+        CtxRung::Spill(_) => !retaken_spill_refused,
+        CtxRung::Refuse => false,
+    }
+}
+
+/// The rule the fit before the load and the re-clamp after the weights are resident both apply to a
+/// session's window, given `fit`, the largest window the session's formats hold per cache;
+/// `overflow` is whether the cache can spill (`Backend::kv_spill_armed`). It is the ladder plan 13
+/// decided for B62, in order:
 ///
-/// A window that fits is served as asked; one that the user set (`explicit`, taken verbatim) and
-/// does not fit is kept with its cache spilled under `overflow`, else served as asked. Else it is
-/// cut to the fit, but never below the minimum: `MIN_SESSION_CTX`, or the window itself when it
-/// asked for less. Below that, a q8_0 cache that holds the minimum is served at what it holds, up
-/// to the window, as the pre-load clamp's rung does; then `overflow` keeps the minimum with the
-/// cache spilled (B62); then it is refused.
-pub(crate) fn post_load_ctx(
-    want: usize,
-    explicit: bool,
-    overflow: bool,
-    fit: usize,
-    q8_fit: impl FnOnce() -> Option<usize>,
-) -> CtxRung {
+/// 1. A window that fits is served as asked.
+/// 2. One the user set (`explicit`) is never cut: under `kv.overflow` it is kept with the cache
+///    spilled, else served as asked, where `refuse_unallocatable_kv` refuses one whose cache cannot
+///    land at all.
+/// 3. One the session chose is cut to the fit, never below the minimum (`MIN_SESSION_CTX`, or the
+///    window itself when it asked for less); below it `kv.overflow` keeps the minimum with the
+///    cache spilled, else it is refused.
+///
+/// The KV format is never lowered on the way: a cache that does not fit in the session's formats is
+/// spilled or refused, and only a user-set `INFR_KV_TYPE_K/V` makes it q8_0. So `kv.overflow`
+/// spills a session-chosen window only when nothing usable fits VRAM: the clamp comes first.
+/// The two sides agree whenever their fits do, so whatever the fit before the load serves, the
+/// re-clamp keeps for the same room.
+pub(crate) fn post_load_ctx(want: usize, explicit: bool, overflow: bool, fit: usize) -> CtxRung {
     if fit >= want {
         return CtxRung::Serve(want);
     }
@@ -4712,53 +4646,13 @@ pub(crate) fn post_load_ctx(
             CtxRung::Serve(want)
         };
     }
-    clamp_rung(want, overflow, fit, q8_fit)
-}
-
-/// The clamp both sides apply to a session-chosen window that `fit` does not hold whole: cut to the
-/// fit, never below the minimum (`MIN_SESSION_CTX`, or the window when it asked for less); below
-/// it the q8_0 cache that holds the minimum, then the spill at the minimum, then the refusal.
-fn clamp_rung(
-    want: usize,
-    overflow: bool,
-    fit: usize,
-    q8_fit: impl FnOnce() -> Option<usize>,
-) -> CtxRung {
     let floor = want.min(MIN_SESSION_CTX);
     if fit >= floor {
-        return CtxRung::Serve(fit);
-    }
-    if let Some(q8) = q8_fit().filter(|&q8| q8 >= floor) {
-        return CtxRung::ServeQ8(q8.min(want));
-    }
-    if overflow {
-        return CtxRung::Spill(floor);
-    }
-    CtxRung::Refuse
-}
-
-/// Whether a fit may switch a session's KV cache to q8_0 on its own: the user set no KV format and
-/// no rung already pinned one, and the model is dense with a q8_0-compatible layout — the case the
-/// auto-q8 rungs were validated on (MoE placement budgets its pager arenas apart from the fit).
-pub(crate) fn may_auto_q8(cfg: &Config, ec: &EngineConfig) -> bool {
-    cfg.moe.is_none() && !kv_auto_q8() && kv_unset(cfg, ec) && kv_q8_layout_ok(cfg)
-}
-
-/// Why [`may_auto_q8`] is false for this session — the gate it stopped at, in that function's own
-/// order — for the "no usable KV cache fits" message's `fits at q8_0 KV` line, which used to name
-/// an explicit cache format even when the q8_0 fit was simply never asked for (an MoE model, say).
-/// `None` when auto-q8 IS available (so a q8_0 fit that came back `None` is a different problem).
-pub(crate) fn auto_q8_unavailable(cfg: &Config, ec: &EngineConfig) -> Option<&'static str> {
-    if cfg.moe.is_some() {
-        Some("not applied to an MoE model")
-    } else if kv_auto_q8() {
-        Some("not priced separately: this session's cache is already q8_0")
-    } else if !kv_unset(cfg, ec) {
-        Some("an explicit INFR_KV_TYPE_K/V wins")
-    } else if !kv_q8_layout_ok(cfg) {
-        Some("this model's KV cache cannot use q8_0 (rows not 32-block aligned, or MLA, which reads f16)")
+        CtxRung::Serve(fit)
+    } else if overflow {
+        CtxRung::Spill(floor)
     } else {
-        None
+        CtxRung::Refuse
     }
 }
 
@@ -4932,9 +4826,11 @@ pub(crate) fn refuse_unallocatable_kv(
     Err(anyhow!(
         "context {want_ctx} cannot be served on this device: its KV cache alone needs at least \
          {:.2} GiB (requested {k_fmt:?}/{v_fmt:?}), and only {:.2} GiB can be allocated {room_is}.\n  \
-         Try a smaller window (--ctx N / INFR_CTX=N{}), a more quantized cache (INFR_KV_TYPE_K / \
-         INFR_KV_TYPE_V), INFR_KV_OVERFLOW=1 to place the cache in system RAM, or a smaller quant \
-         of the model.",
+         Try a smaller window (--ctx N / INFR_CTX=N{}), an explicit q8_0 cache \
+         (INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0), the CPU backend (INFR_DEV=cpu), or a smaller \
+         quant of the model. The cache could not be spilled to system RAM here: kv.overflow \
+         (INFR_KV_OVERFLOW) is on by default, so it was turned off, or this device cannot spill \
+         (unified memory, or no VK_EXT_memory_budget).",
         gib(need),
         gib(room),
         match fit() {
@@ -5360,15 +5256,15 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // Per-layer rows ring at window+ubatch rows (see `kv_rows_at`) — what lets a mostly-SWA
         // model (gemma-4-31B: 50/60 layers SWA) price its KV small enough to take the try-resident
         // tier at real contexts instead of streaming.
-        let kv_fmts = |q8: bool| kv_fit_fmts(cfg, ec, q8);
+        let (kv_k, kv_v) = kv_fit_fmts(cfg, ec);
         // Does weights + KV + the honest activation reserve fit at this (chunk, fmt)? Through the
         // SHARED predicate, so this decision and `kv_fit_ctx_for`'s price the same session against
         // the same ceiling — the ALLOCATOR's (`VramInfo::alloc_room`), not the raw free figure.
         // Against `vram.available` this could declare a model resident while planning 256 MiB the
         // VRAM guard will refuse, and the two ladders picked different rungs (gemma-3-12b @131072:
         // the fit math validated the context at 256 rows while this went resident at 512).
-        let fits = |ubatch: usize, q8: bool| {
-            dense_resident_fits(cfg, ec, fp.total(), &vram, want_ctx, ubatch, align, q8)
+        let fits = |ubatch: usize| {
+            dense_resident_fits(cfg, ec, fp.total(), &vram, want_ctx, ubatch, align)
         };
         // If `clamp_default_ctx` already rejected the resident fit and admitted this window via
         // `streamed_preload_fit`, keep that streamed decision instead of letting
@@ -5380,9 +5276,8 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // allocatable VRAM; only a genuine miss streams. If residency is chosen but a later
         // activation alloc still misses (fragmentation, another process grabbing VRAM), the
         // alloc-time VRAM guard fails that request cleanly — INFR_CACHE=<size> is the escape hatch
-        // that forces streaming. `kv_auto_q8()` may already be pinned by the default-ctx clamp path
-        // (see `SeamModel::clamp_default_ctx`) — then every check here prices the q8 cache the
-        // runner will actually allocate.
+        // that forces streaming. Every check here prices the cache formats the runner will
+        // allocate: the user's own, else f16 (the precision is never lowered on its own).
         //
         // Residency sweep: when the FULL-chunk reserve is what tips a big model into streaming,
         // try smaller prefill chunks — a smaller chunk shrinks BOTH the activation reserve
@@ -5392,20 +5287,20 @@ pub(crate) fn vulkan_moe_binder<'a>(
         // height for residency is strictly the right call. Pinned per-session (`PlacementPins`)
         // so the prefill loop and the runner's ring sizing use exactly the priced height; an
         // explicit INFR_UBATCH disables the sweep (the user's height is authoritative). Runs
-        // BEFORE the auto-q8 rung below: a shorter prefill chunk costs only some prefill
-        // throughput, while q8 KV costs ~10-16% GQA decode — prefer the cheaper concession.
-        let mut resident = !forced_stream && fits(ubatch_rows(ec), kv_auto_q8());
+        // BEFORE the spill rung below: a shorter prefill chunk costs only some prefill
+        // throughput, while a spilled cache costs PCIe reads at depth — prefer the cheaper
+        // concession.
+        let mut resident = !forced_stream && fits(ubatch_rows(ec));
         if !resident && !forced_stream && !user_pinned_ubatch(ec) && cache_override.is_none() {
             // `dense_resident_rung` walks the shared ladder — the SAME walk `kv_fit_ctx_for` makes
             // to decide a context fits, so the rung it lands on here is the rung that math priced.
             // Its first entry is the height `resident` above already priced and rejected.
-            let (k, v) = kv_fmts(kv_auto_q8());
             if let Some(cand) =
-                dense_resident_rung(cfg, ec, fp.total(), &vram, want_ctx, align, k, v)
+                dense_resident_rung(cfg, ec, fp.total(), &vram, want_ctx, align, kv_k, kv_v)
             {
                 pin_ubatch(cand);
                 // Re-read through the pin (a racing earlier set wins — use whatever stuck).
-                if fits(ubatch_rows(ec), kv_auto_q8()) {
+                if fits(ubatch_rows(ec)) {
                     tracing::warn!(
                         "dense placement: resident with a {}-row prefill chunk (the default \
                          1024-row chunk's activation reserve wouldn't fit); set INFR_UBATCH \
@@ -5416,58 +5311,17 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 }
             }
         }
-        // ── auto-q8 KV rung (the placement-ladder step between the SWA ring and streaming):
-        // f16 KV missed residency at every chunk height, but a Q8_0 cache (roughly HALF the KV
-        // bytes) might fit — placing RESIDENT with q8 KV beats the remaining rungs by an order
-        // of magnitude (streaming decodes at the PCIe ceiling; the explicit-ctx path never
-        // clamps). Gates: the user set NO KV format (see `PlacementPins`'s policy doc — explicit
-        // settings always win, both sides go q8_0, never below q8), no INFR_CACHE override
-        // (that's the deterministic force-streaming hook), and the runner's own q8 layout gate
-        // (32-elem block alignment; this binder is the Vulkan path, a native q8-KV backend —
-        // decode reads Q8 natively and coupled K==V==Q8 keeps record-once replay; batched
-        // prefill reads it through the dequant prepass, which the SWA ring kept for q8).
-        // Tries the pinned/current chunk height first, then the same smaller-chunk ladder as
-        // the f16 sweep (floor 128).
-        if !resident
-            && !forced_stream
-            && cache_override.is_none()
-            && !kv_auto_q8()
-            && kv_unset(cfg, ec)
-            && kv_q8_layout_ok(cfg)
-        {
-            let (k, v) = kv_fmts(true);
-            if let Some(cand) =
-                dense_resident_rung(cfg, ec, fp.total(), &vram, want_ctx, align, k, v)
-            {
-                pin_kv_auto_q8();
-                if cand != ubatch_rows(ec) {
-                    pin_ubatch(cand);
-                }
-                // Re-read through the pins (racing earlier sets win — use whatever stuck).
-                if kv_auto_q8() && fits(ubatch_rows(ec), true) {
-                    tracing::warn!(
-                        requested_ctx = want_ctx,
-                        prefill_chunk = ubatch_rows(ec),
-                        kv_dtype = "q8_0",
-                        "kv auto-quant: q8_0 KV cache — an f16 cache would not fit resident \
-                         at ctx={want_ctx} at any prefill chunk height; set \
-                         INFR_KV_TYPE_K/V=f16 to force f16 (decode is ~10-16% slower on q8)"
-                    );
-                    resident = true;
-                }
-            }
-        }
-        // ── spill rung (`kv.overflow`, B62): no cache format fits beside the weights at any chunk
-        // height, but the weights fit without it, with the spill reserve (`kv_spill_reserve`: the
-        // activation reserve, the driver's later allocations, the user's margin) left free at the
-        // spilled session's chunk (`spill_ubatch`). Keep them resident and let the cache take what
-        // device memory is left, the rest in system RAM (`kv_spill_split`): reading the spilled
-        // rows costs PCIe in proportion to the depth reached, where streaming re-reads every
-        // streamed weight each token. The weights are priced at the least the arena commits for
-        // them plus the pre-load tail/driver allowance and the upload staging past the reserve
-        // (`resident_load_held`), as the fit before the load prices them; because the real tails
-        // and driver memory vary by model and driver, a session this keeps resident can still be
-        // refused by the re-clamp's measured check.
+        // ── spill rung (`kv.overflow`, B62): the session's cache format does not fit beside the
+        // weights at any chunk height, but the weights fit without it, with the spill reserve
+        // (`kv_spill_reserve`: the activation reserve, the driver's later allocations, the user's
+        // margin) left free at the spilled session's chunk (`spill_ubatch`). Keep them resident and
+        // let the cache take what device memory is left, the rest in system RAM (`kv_spill_split`):
+        // reading the spilled rows costs PCIe in proportion to the depth reached, where streaming
+        // re-reads every streamed weight each token. The weights are priced at the least the arena
+        // commits for them plus the pre-load tail/driver allowance and the upload staging past the
+        // reserve (`resident_load_held`), as the fit before the load prices them; because the real
+        // tails and driver memory vary by model and driver, a session this keeps resident can still
+        // be refused by the re-clamp's measured check.
         let spill_armed = vk.kv_spill_armed() && cache_override.is_none();
         if !resident && !forced_stream && spill_armed {
             let (held, staging) = resident_load_held(vk, g, cfg, ec);
@@ -5478,7 +5332,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
             let reserve = kv_spill_reserve(cfg, ec, want_ctx, ubatch, false, vram.post_kv_reserve);
             if room >= reserve {
                 repin_ubatch_lower(ubatch);
-                let (k, v) = kv_fit_fmts(cfg, ec, kv_auto_q8());
+                let (k, v) = (kv_k, kv_v);
                 let ring = placement_ring(cfg, ec, k, v);
                 let split = kv_spill_split(
                     cfg,
@@ -5500,7 +5354,9 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     kv_host_bytes = split.host,
                     "dense placement: weights resident, KV cache spilled — no {k:?}/{v:?} cache of \
                      {want_ctx} tokens fits beside the weights, so {:.2} GiB of it is placed in \
-                     VRAM and {:.2} GiB in system RAM (INFR_KV_OVERFLOW), at a {ubatch}-row chunk",
+                     VRAM and {:.2} GiB in system RAM, at a {ubatch}-row chunk. Decode reads the \
+                     host part of the cache over PCIe, which is slower; INFR_KV_OVERFLOW=0 \
+                     turns the spill off",
                     gib(split.vram),
                     gib(split.host),
                 );
@@ -5556,7 +5412,6 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 // INFR_CACHE tier above is untouched (its budget is the caller's, not derived
                 // from the reserve). Pinned via `PlacementPins` like the residency sweep, so the
                 // prefill loop, the runner's ring sizing, and this budget all agree.
-                let q8 = kv_auto_q8();
                 // The same terms as the streamed fit (`dense_stream_fit_ctx` beside
                 // `dense_stream_load_held`), on the same ceiling (`VramInfo::alloc_room`): the
                 // resident half at its arena floor, the upload staging past the reserve, the
@@ -5565,7 +5420,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 // refuses, and every byte it under-states is context the fit admits and the
                 // re-clamp then cuts.
                 let budget_at = |ub: usize| {
-                    let (k, v) = kv_fmts(q8);
+                    let (k, v) = (kv_k, kv_v);
                     dense_stream_budget_at(
                         cfg,
                         ec,
@@ -5632,7 +5487,8 @@ pub(crate) fn vulkan_moe_binder<'a>(
                         requested_ctx = want_ctx,
                         "dense placement: weights streamed, KV cache spilled — the weights do not \
                          fit resident and the cache leaves the streaming arenas less than their \
-                         floor, so the whole cache is placed in system RAM (INFR_KV_OVERFLOW)"
+                         floor, so the whole cache is placed in system RAM. Decode reads it \
+                         over PCIe, which is slower; INFR_KV_OVERFLOW=0 turns the spill off"
                     );
                     stream_spills = true;
                     Some(spilled)
@@ -5661,7 +5517,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
             // what the spill leaves of the same reading of host memory, and refused here, before
             // a weight is uploaded, when the two do not fit together.
             let spill = stream_spills.then(|| {
-                let (k_fmt, v_fmt) = kv_fit_fmts(cfg, ec, kv_auto_q8());
+                let (k_fmt, v_fmt) = kv_fit_fmts(cfg, ec);
                 let ring = placement_ring(cfg, ec, k_fmt, v_fmt);
                 let split = kv_spill_split(
                     cfg,
@@ -5720,7 +5576,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
                 // Auto tier only: the floors overran what's actually free — streaming can't help.
                 // Name the KV cache: it is what a too-big context fills the device with, and a
                 // message about the weights alone sends the user after the wrong thing.
-                let (k, v) = kv_fmts(kv_auto_q8());
+                let (k, v) = (kv_k, kv_v);
                 let ub = ubatch_rows(ec);
                 let kv = kv_bytes_estimate_fmt(
                     cfg,
@@ -5755,11 +5611,12 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     return Err(anyhow!(
                         "context {want_ctx} cannot be served on this device: even with its whole \
                          KV cache ({:.2} GiB in {k:?}/{v:?}, each buffer priced by {price:?}) in \
-                         system RAM (INFR_KV_OVERFLOW), the activation reserve and the driver's \
+                         system RAM, the activation reserve and the driver's \
                          own later allocations leave {:.2} GiB for streaming the {:.2} GiB of \
-                         dense weights, below the streaming floor ({:.2} GiB) — use a smaller \
-                         quant of the model, free device memory, or run on the CPU backend \
-                         (INFR_DEV=cpu)",
+                         dense weights, below the streaming floor ({:.2} GiB) — reduce ctx \
+                         (--ctx N / INFR_CTX=N), use a smaller quant of the \
+                         model, free device memory, or run on the CPU backend (INFR_DEV=cpu); \
+                         a quantized cache cannot help, the whole cache is already in system RAM",
                         gib(kv),
                         gib(spilled),
                         gib(fp.total()),
@@ -5770,8 +5627,11 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     "context {want_ctx} does not fit this device: after its KV cache ({:.2} GB in \
                      {k:?}/{v:?}, each buffer priced by {price:?}) and the activation reserve, \
                      {:.2} GB is left for streaming the {:.2} GB of dense weights, below the \
-                     streaming floor ({:.2} GB) — reduce ctx (--ctx N / INFR_CTX=N), quantize the \
-                     cache (INFR_KV_TYPE_K/V=q8_0), or run on the CPU backend (INFR_DEV=cpu)",
+                     streaming floor ({:.2} GB) — reduce ctx (--ctx N / INFR_CTX=N), use an \
+                     explicit q8_0 cache (INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0), or run on the \
+                     CPU backend (INFR_DEV=cpu). The KV cache could not be spilled to system RAM \
+                     here: kv.overflow (INFR_KV_OVERFLOW) is on by default, so it was turned off, \
+                     or this device cannot spill (unified memory, or no VK_EXT_memory_budget)",
                     kv as f64 / 1e9,
                     budget as f64 / 1e9,
                     fp.total() as f64 / 1e9,
@@ -8385,14 +8245,21 @@ mod seam_helper_tests {
         assert_eq!((ig, dc), (igpu, 1024), "on two threads at once");
     }
 
-    /// The `*_specified` rule: an UNRECOGNIZED KV format name still suppresses
-    /// auto-q8 (it was supplied) while yielding no dtype, and it is not ring-capable either.
+    /// The `*_specified` rule: an UNRECOGNIZED KV format name was still supplied while yielding no
+    /// dtype, so it is not ring-capable, where nothing supplied is.
     #[test]
     fn kv_specified_beats_a_parsed_dtype() {
+        let swa = Config {
+            n_layer: 2,
+            n_kv: 1,
+            head_dim: 128,
+            swa_window: 128,
+            ..Default::default()
+        };
         let unset = EngineConfig::default();
         assert!(
-            super::kv_unset(&Config::default(), &unset),
-            "nothing supplied ⇒ auto-q8 may fill"
+            super::kv_ring_wanted(&swa, &unset),
+            "nothing supplied ⇒ ring-capable"
         );
 
         // `INFR_KV_TYPE_K=nonsense`: specified, no dtype.
@@ -8405,7 +8272,7 @@ mod seam_helper_tests {
             ..Default::default()
         };
         assert!(
-            !super::kv_unset(&Config::default(), &nonsense),
+            !super::kv_ring_wanted(&swa, &nonsense),
             "an unparseable name still counts as an explicit choice"
         );
     }
@@ -8437,7 +8304,7 @@ mod seam_helper_tests {
     }
 
     /// Dense placement's residency check prices the KV pair the runner allocates: an explicit
-    /// side as the user set it, only an unset side falling to auto-q8 or f16. A pinned `f32` pair
+    /// side as the user set it, only an unset side falling to f16. A pinned `f32` pair
     /// priced as f16 is placed against half the cache the runner then allocates; a pinned `q8_0`
     /// pair priced as f16 is refused a tier it fits.
     #[test]
@@ -8449,7 +8316,7 @@ mod seam_helper_tests {
         let need =
             |k: DType, v: DType| super::dense_resident_need(&cfg, 0, ctx, false, ub, align, k, v);
         let fits = |ec: &EngineConfig, weights: u64| {
-            super::dense_resident_fits(&cfg, ec, weights, &vram, ctx, ub, align, false)
+            super::dense_resident_fits(&cfg, ec, weights, &vram, ctx, ub, align)
         };
 
         // Weights that leave exactly an f16 cache's room.
@@ -8484,7 +8351,7 @@ mod seam_helper_tests {
         let (no_turbo, no_blocks, aligned) =
             (kv_geometry(2, 64), kv_geometry(1, 40), kv_geometry(2, 128));
         let both = |dt| kv_ec(Some(dt), Some(dt));
-        let fmts = |cfg: &Config, ec: &EngineConfig| super::kv_fit_fmts(cfg, ec, false);
+        let fmts = |cfg: &Config, ec: &EngineConfig| super::kv_fit_fmts(cfg, ec);
         let f16 = (DType::F16, DType::F16);
 
         for turbo in [DType::Turbo2, DType::Turbo3, DType::Turbo4] {
@@ -8504,9 +8371,9 @@ mod seam_helper_tests {
             assert_eq!(fmts(&aligned, &both(blk)), (blk, blk), "{blk:?} aligned");
         }
         assert_eq!(
-            super::kv_fit_fmts(&no_blocks, &EngineConfig::default(), true),
+            super::kv_fit_fmts(&no_blocks, &EngineConfig::default()),
             f16,
-            "and so is the auto-q8 candidate"
+            "and so is an unset config"
         );
 
         // In bytes, through the MoE budget: the gated-out turbo request reserves the f16 cache.
@@ -8521,12 +8388,11 @@ mod seam_helper_tests {
     }
 
     /// The placement estimate's formats are the runner's (`kv_session_fmts` on Vulkan, which the
-    /// runner calls) for every session the runner opens, across formats, alignments, the
-    /// auto-q8 candidate and the MLA and V-follows-K architectures. Both sides call
+    /// runner calls) for every session the runner opens, across formats, alignments and
+    /// the MLA and V-follows-K architectures. Both sides call
     /// the one resolver today, so this holds by construction; it is here to fail the day an
-    /// estimate stops going through it. That the runner calls it with its backend's name and the
-    /// scope's auto-q8 pin is checked on a real run by the runner's
-    /// `runner_allocates_the_kv_pair_the_fit_prices`.
+    /// estimate stops going through it. That the runner calls it with its backend's name is
+    /// checked on a real run by the runner's `runner_allocates_the_kv_pair_the_fit_prices`.
     #[test]
     fn kv_fit_fmts_match_the_runner_resolution() {
         let mut dsv4 = kv_geometry(1, 128);
@@ -8563,19 +8429,17 @@ mod seam_helper_tests {
         let mut opened = 0;
         for cfg in &models {
             for ec in &ecs {
-                for auto_q8 in [false, true] {
-                    if let Ok(runner) = super::kv_session_fmts(cfg, ec, "vulkan", auto_q8) {
-                        opened += 1;
-                        assert_eq!(
-                            super::kv_fit_fmts(cfg, ec, auto_q8),
-                            runner,
-                            "{:?}/{:?} auto_q8={auto_q8} on {}x{}",
-                            ec.kv.type_k,
-                            ec.kv.type_v,
-                            cfg.n_kv,
-                            cfg.head_dim
-                        );
-                    }
+                if let Ok(runner) = super::kv_session_fmts(cfg, ec, "vulkan") {
+                    opened += 1;
+                    assert_eq!(
+                        super::kv_fit_fmts(cfg, ec),
+                        runner,
+                        "{:?}/{:?} on {}x{}",
+                        ec.kv.type_k,
+                        ec.kv.type_v,
+                        cfg.n_kv,
+                        cfg.head_dim
+                    );
                 }
             }
         }
@@ -8591,8 +8455,7 @@ mod seam_helper_tests {
     #[test]
     fn kv_ladder_couples_metal_mixed_native_pairs_to_f16() {
         let cfg = kv_geometry(2, 128);
-        let ladder =
-            |be: &str, k, v| super::kv_ladder_fmts(&cfg, &kv_ec(Some(k), Some(v)), be, false);
+        let ladder = |be: &str, k, v| super::kv_ladder_fmts(&cfg, &kv_ec(Some(k), Some(v)), be);
         let f16 = (DType::F16, DType::F16);
         for (k, v) in [
             (DType::Q8_0, DType::F16),
@@ -8619,24 +8482,26 @@ mod seam_helper_tests {
         }
     }
 
-    /// The placement's auto-q8 pin is a Vulkan decision: a CPU (or Metal) session in a scope that
-    /// carries the pin still allocates f16 for an unset pair, while a Vulkan one takes q8_0.
+    /// The KV precision is never lowered on its own: an unset pair is f16 on every backend (the
+    /// old Vulkan-only auto-q8 default is gone), while a named q8_0 pair is q8_0 on every backend
+    /// that reads it.
     #[test]
-    fn kv_ladder_honours_the_auto_q8_pin_on_vulkan_only() {
-        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
-        super::pin_kv_auto_q8();
+    fn kv_ladder_never_picks_q8_for_an_unset_pair() {
         let cfg = kv_geometry(2, 128);
         let unset = EngineConfig::default();
-        let pinned = |be: &str| super::kv_ladder_fmts(&cfg, &unset, be, super::kv_auto_q8());
-        assert_eq!(pinned("vulkan"), (DType::Q8_0, DType::Q8_0));
-        assert_eq!(pinned("cpu"), (DType::F16, DType::F16));
-        assert_eq!(pinned("metal"), (DType::F16, DType::F16));
-        // A named q8_0 pair is not the pin: it is q8_0 on every backend.
         let q8 = kv_ec(Some(DType::Q8_0), Some(DType::Q8_0));
-        assert_eq!(
-            super::kv_ladder_fmts(&cfg, &q8, "cpu", super::kv_auto_q8()),
-            (DType::Q8_0, DType::Q8_0)
-        );
+        for be in ["vulkan", "cpu", "metal"] {
+            assert_eq!(
+                super::kv_ladder_fmts(&cfg, &unset, be),
+                (DType::F16, DType::F16),
+                "{be}: unset"
+            );
+            assert_eq!(
+                super::kv_ladder_fmts(&cfg, &q8, be),
+                (DType::Q8_0, DType::Q8_0),
+                "{be}: named q8_0"
+            );
+        }
     }
 
     /// The CPU arena budget holds back the cache the CPU runner allocates, an explicit f32 pair at
@@ -8915,7 +8780,7 @@ mod seam_helper_tests {
     }
 
     /// deepseek4 has no V cache, so a V format setting must not gate anything for it: not the SWA
-    /// ring (`kv_ring_wanted`, `placement_ring`), not auto-q8 (`kv_unset`). The same settings on a
+    /// ring (`kv_ring_wanted`, `placement_ring`), not anything else. The same settings on a
     /// model with a real V cache keep gating, which is what shows the predicate is doing the work.
     #[test]
     fn v_kv_type_gates_nothing_for_deepseek4() {
@@ -8947,12 +8812,10 @@ mod seam_helper_tests {
                 "{dt:?}: placement ring gated"
             );
             assert_eq!(super::kv_v_fmt(&dsv4, DType::F16, dt), DType::F16);
-            assert!(super::kv_unset(&dsv4, &ec), "{dt:?}: auto-q8 suppressed");
             // The control: a V cache that exists is gated by its format.
             assert!(!super::kv_ring_wanted(&swa, &ec), "{dt:?}: control ring");
             assert!(!super::placement_ring(&swa, &ec, DType::F16, dt));
             assert_eq!(super::kv_v_fmt(&swa, DType::F16, dt), dt);
-            assert!(!super::kv_unset(&swa, &ec));
         }
     }
 
@@ -9023,19 +8886,16 @@ mod seam_helper_tests {
         assert_eq!(est, want as u64);
     }
 
-    /// `kv_q8_layout_ok` is the "may this model use a q8 cache" gate the Vulkan auto-q8 placement
-    /// PIN consults, so it must reject MLA — the pin is priced into the VRAM estimate, and
-    /// `generate_dense_backend` will build an f16 cache for MLA no matter what was pinned. The
-    /// LAYOUT question underneath it is separate and answers yes (576 is 18 whole 32-blocks),
-    /// which is what keeps the CPU backend — whose `Op::Mla` dequantizes every KV dtype — able to
-    /// honor an explicit q8 request.
+    /// An MLA model's rows are block-aligned (576 is 18 whole 32-blocks), so the layout gate
+    /// answers yes for it: the CPU backend, whose `Op::Mla` dequantizes every KV dtype, honors an
+    /// explicit q8 request; the GPU's f16-only MLA kernels are held to f16 by `mla_kv_fmt`.
     #[test]
-    fn q8_gate_rejects_mla_even_though_its_rows_are_block_aligned() {
-        let mla = deepseek_v2_lite_kv();
-        assert!(super::kv_row_align_ok(&mla), "576 % 32 == 0");
-        assert!(!super::kv_q8_layout_ok(&mla), "MLA may not be pinned to q8");
-        let dense = qwen3_14b();
-        assert!(super::kv_row_align_ok(&dense) && super::kv_q8_layout_ok(&dense));
+    fn mla_rows_are_block_aligned() {
+        assert!(
+            super::kv_row_align_ok(&deepseek_v2_lite_kv()),
+            "576 % 32 == 0"
+        );
+        assert!(super::kv_row_align_ok(&qwen3_14b()));
     }
 
     /// B42: the GPU MLA kernels read the cache as f16 unconditionally, so a deepseek2 session on a
@@ -9046,8 +8906,7 @@ mod seam_helper_tests {
         let mla = deepseek_v2_lite_kv();
         let unset = EngineConfig::default();
 
-        // Nothing named: whatever the ladder resolved is forced to f16 (this is the shape an
-        // auto-q8 placement pin would arrive in, which `kv_q8_layout_ok` also prevents upstream).
+        // Nothing named: whatever the ladder resolved is forced to f16.
         for be in ["vulkan", "metal"] {
             assert_eq!(
                 super::mla_kv_fmt(&mla, be, &unset, DType::Q8_0, DType::Q8_0).expect("forced"),
@@ -9475,7 +9334,7 @@ mod seam_helper_tests {
         .expect("has KV");
         assert!(
             fit >= want,
-            "f16 must reach the trained window ({want}); got {fit} — the auto-q8 rung would fire"
+            "f16 must reach the trained window ({want}); got {fit} — the clamp would cut the window"
         );
     }
 
@@ -9524,7 +9383,7 @@ mod seam_helper_tests {
         );
     }
 
-    /// The ladder is ONE list. Both readers — `vulkan_moe_binder`'s residency / auto-q8 /
+    /// The ladder is ONE list. Both readers — `vulkan_moe_binder`'s residency /
     /// streaming sweeps and `kv_fit_ctx_for` — call [`super::ubatch_candidates`], so a rung added
     /// or removed cannot reach one and miss the other. This pins its shape, including the two
     /// rules that are easy to lose in a refactor: the current height leads, and a user-pinned
@@ -10658,7 +10517,7 @@ mod seam_helper_tests {
     }
 
     /// [`super::pin_streamed_fit_rung`] pins the rung of the window the session SERVES, not of the
-    /// raw fit: when the fit holds more than `want`, [`super::preload_ctx`] serves `want`, whose
+    /// raw fit: when the fit holds more than `want`, [`super::post_load_ctx`] serves `want`, whose
     /// room admits a TALLER rung. Pinning the raw fit's shorter rung (often the 128-row floor)
     /// would pin away the streaming sweep's own choice and cost prefill throughput. The pin is the
     /// assertion's own state, so deleting it or passing the raw `fit` fails this test.
@@ -11894,7 +11753,7 @@ mod seam_helper_tests {
             }
         }
 
-        /// A backend named as Vulkan, whose runner reads a q8_0 pin (`kv_ladder_fmts`).
+        /// A backend named as Vulkan.
         fn vulkan(room: u64) -> Self {
             Self {
                 room: Some(room),
@@ -12027,7 +11886,7 @@ mod seam_helper_tests {
             assert_eq!(
                 (live.k_fmt, live.v_fmt),
                 (k, v),
-                "no backend here takes a q8_0 pin"
+                "a backend with a room is refused alike"
             );
             assert!(!live.spilled, "nothing spills without kv.overflow");
             live.ctx
@@ -12156,15 +12015,15 @@ mod seam_helper_tests {
     }
 
     /// `post_load_ctx` as it stood before B62's spill reached the explicit window (HEAD 21c005f6),
-    /// transcribed, for the equivalence check below.
+    /// transcribed without the q8_0 rung the automatic-q8 removal took out, for the equivalence
+    /// check below.
     fn post_load_ctx_before_b62(
         want: usize,
         explicit: bool,
         overflow: bool,
         fit: usize,
-        q8_fit: Option<usize>,
     ) -> super::CtxRung {
-        use super::CtxRung::{Refuse, Serve, ServeQ8, Spill};
+        use super::CtxRung::{Refuse, Serve, Spill};
         if fit >= want || explicit {
             return Serve(want);
         }
@@ -12172,17 +12031,14 @@ mod seam_helper_tests {
         if fit >= floor {
             return Serve(fit);
         }
-        if let Some(q8) = q8_fit.filter(|&q8| q8 >= floor) {
-            return ServeQ8(q8.min(want));
-        }
         if overflow {
             return Spill(floor);
         }
         Refuse
     }
 
-    /// The re-clamp's rule is the one it was wherever the spill is not armed, over every window,
-    /// fit and q8_0 fit at and around each boundary (zero, the minimum, the window), both window
+    /// The re-clamp's rule is the one it was wherever the spill is not armed, over every window
+    /// and fit at and around each boundary (zero, the minimum, the window), both window
     /// kinds; with the spill armed only an explicit window that does not fit changes, from
     /// "served as asked" to "spilled as asked", the same window either way.
     #[test]
@@ -12199,28 +12055,24 @@ mod seam_helper_tests {
         let mut checked = 0usize;
         for &want in &wants {
             for &fit in &points {
-                let q8s = std::iter::once(None).chain(points.iter().map(|&q| Some(q)));
-                for q8 in q8s {
-                    for explicit in [false, true] {
-                        for overflow in [false, true] {
-                            let now = super::post_load_ctx(want, explicit, overflow, fit, || q8);
-                            let was = post_load_ctx_before_b62(want, explicit, overflow, fit, q8);
-                            let case = format!(
-                                "want {want}, fit {fit}, q8_0 {q8:?}, explicit {explicit}, \
-                                 overflow {overflow}"
-                            );
-                            if overflow && explicit && fit < want {
-                                assert_eq!((was, now), (Serve(want), Spill(want)), "{case}");
-                            } else {
-                                assert_eq!(now, was, "{case}");
-                            }
-                            checked += 1;
+                for explicit in [false, true] {
+                    for overflow in [false, true] {
+                        let now = super::post_load_ctx(want, explicit, overflow, fit);
+                        let was = post_load_ctx_before_b62(want, explicit, overflow, fit);
+                        let case = format!(
+                            "want {want}, fit {fit}, explicit {explicit}, overflow {overflow}"
+                        );
+                        if overflow && explicit && fit < want {
+                            assert_eq!((was, now), (Serve(want), Spill(want)), "{case}");
+                        } else {
+                            assert_eq!(now, was, "{case}");
                         }
+                        checked += 1;
                     }
                 }
             }
         }
-        assert!(checked > 5000, "only {checked} cases checked");
+        assert!(checked > 400, "only {checked} cases checked");
     }
 
     /// A spilled session runs at the shortest chunk the ladder allows when `INFR_UBATCH` is not
@@ -12374,7 +12226,7 @@ mod seam_helper_tests {
                             "streamed {streamed}, layer_major {layer_major:?}, margin {margin:?}, \
                              room {room}"
                         );
-                        // Each in its own placement scope: a q8_0 pin one makes is the session's.
+                        // Each in its own placement scope, so the pins one makes are its own.
                         let reclamp = |armed: bool, ec: &EngineConfig| {
                             let _scope = PlacementScope::enter(Default::default());
                             super::reclamp_ctx_with_host(
@@ -12880,213 +12732,113 @@ mod seam_helper_tests {
     }
 
     /// The post-load rule, case by case: a window is never cut below the minimum —
-    /// `MIN_SESSION_CTX`, or the window itself when it asked for less — and below it the q8_0 cache
-    /// is tried (only then), then the spill, then the refusal. An explicit window is kept as asked
-    /// whatever fits: served without the spill armed, spilled with it when it does not fit.
+    /// `MIN_SESSION_CTX`, or the window itself when it asked for less — and below it the spill
+    /// keeps the minimum, else the refusal; a q8_0 cache is never a rung (a window the session's
+    /// own formats cannot hold is spilled or refused, not quantized). An explicit window is kept
+    /// as asked whatever fits: served without the spill armed, spilled with it when it does not
+    /// fit.
     #[test]
     fn post_load_ctx_never_serves_below_the_minimum() {
-        use super::CtxRung::{Refuse, Serve, ServeQ8, Spill};
+        use super::CtxRung::{Refuse, Serve, Spill};
         let min = super::MIN_SESSION_CTX;
-        let unasked = || -> Option<usize> { panic!("q8_0 is tried only below the minimum") };
-        let post = |want, explicit, overflow, fit, q8: Option<usize>| {
-            super::post_load_ctx(want, explicit, overflow, fit, || q8)
-        };
+        let post = super::post_load_ctx;
         // Fits, or set explicitly: as asked.
-        assert_eq!(
-            super::post_load_ctx(8192, false, false, 8192, unasked),
-            Serve(8192)
-        );
-        assert_eq!(
-            super::post_load_ctx(8192, true, false, 0, unasked),
-            Serve(8192)
-        );
+        assert_eq!(post(8192, false, false, 8192), Serve(8192));
+        assert_eq!(post(8192, true, false, 0), Serve(8192));
         // Cut, down to the minimum and no further.
-        assert_eq!(
-            super::post_load_ctx(8192, false, false, 5000, unasked),
-            Serve(5000)
-        );
-        assert_eq!(
-            super::post_load_ctx(8192, false, false, min, unasked),
-            Serve(min)
-        );
-        assert_eq!(post(8192, false, false, min - 1, None), Refuse);
-        assert_eq!(post(8192, false, false, 64, None), Refuse);
+        assert_eq!(post(8192, false, false, 5000), Serve(5000));
+        assert_eq!(post(8192, false, false, min), Serve(min));
+        assert_eq!(post(8192, false, false, min - 1), Refuse);
+        assert_eq!(post(8192, false, false, 64), Refuse);
         // A window below the minimum is its own minimum.
-        assert_eq!(
-            super::post_load_ctx(500, false, false, 500, unasked),
-            Serve(500)
-        );
-        assert_eq!(post(500, false, false, 499, None), Refuse);
-        // q8_0 rescues the minimum: served at what it holds, never past the window.
-        assert_eq!(post(8192, false, false, 64, Some(min)), ServeQ8(min));
-        assert_eq!(post(8192, false, false, 64, Some(3000)), ServeQ8(3000));
-        assert_eq!(post(500, false, false, 64, Some(3000)), ServeQ8(500));
-        assert_eq!(post(8192, false, false, 64, Some(min - 1)), Refuse);
-        // The spill keeps the minimum, after q8_0 and before the refusal.
-        assert_eq!(post(8192, false, true, 64, None), Spill(min));
+        assert_eq!(post(500, false, false, 500), Serve(500));
+        assert_eq!(post(500, false, false, 499), Refuse);
+        // The spill keeps the minimum, before the refusal.
+        assert_eq!(post(8192, false, true, 64), Spill(min));
+        assert_eq!(post(500, false, true, 64), Spill(500));
+        // A fit above the minimum is still clamped, never spilled: the clamp comes first.
+        assert_eq!(post(8192, false, true, 5000), Serve(5000));
         // An explicit window that does not fit is spilled as asked; one that fits is served.
-        assert_eq!(post(8192, true, true, 64, None), Spill(8192));
-        assert_eq!(
-            super::post_load_ctx(8192, true, true, 8192, unasked),
-            Serve(8192)
-        );
-        assert_eq!(post(8192, false, true, 64, Some(3000)), ServeQ8(3000));
-        assert_eq!(post(500, false, true, 64, None), Spill(500));
+        assert_eq!(post(8192, true, true, 64), Spill(8192));
+        assert_eq!(post(8192, true, true, 8192), Serve(8192));
     }
 
-    /// The pre-load ladder's order (B62): q8_0 first, then the clamp, then the spill, then the
-    /// refusal, for a window the session chose and one the user set, with `kv.overflow` off and
-    /// on, in every room shape: the window fits, fits only in q8_0, fits only cut, fits only below
-    /// the minimum where q8_0 still holds the minimum, and fits nowhere.
+    /// The pre-load ladder's order (B62): the clamp, then the spill, then the refusal, for a window
+    /// the session chose and one the user set, with `kv.overflow` off and on, in every room shape:
+    /// the window fits, fits only cut, fits only below the minimum, and fits nowhere. A q8_0 cache
+    /// is no rung: where f16 does not fit the answer is a clamp, a spill or a refusal, never a
+    /// lower precision.
     #[test]
-    fn preload_ctx_clamps_before_it_spills() {
-        use super::CtxRung::{Refuse, Serve, ServeQ8, Spill};
+    fn post_load_ctx_clamps_before_it_spills() {
+        use super::CtxRung::{Refuse, Serve, Spill};
         let min = super::MIN_SESSION_CTX;
         let want = 8 * min;
-        let pre = |explicit, overflow, fit, q8: Option<usize>| {
-            super::preload_ctx(want, explicit, overflow, fit, || q8)
-        };
-        // (room, f16 fit, q8_0 fit, [auto off, auto overflow, explicit off, explicit overflow]).
+        let pre = |explicit, overflow, fit| super::post_load_ctx(want, explicit, overflow, fit);
+        // (room, f16 fit, [auto off, auto overflow, explicit off, explicit overflow]).
         let rooms = [
-            ("fits", want, None, [Serve(want); 4]),
-            (
-                "fits only in q8_0",
-                5 * min,
-                Some(9 * min),
-                [ServeQ8(want); 4],
-            ),
+            ("fits", want, [Serve(want); 4]),
             (
                 "fits only cut",
                 5 * min,
-                Some(7 * min),
                 [Serve(5 * min), Serve(5 * min), Serve(want), Spill(want)],
             ),
             (
-                "fits only cut, no q8_0",
-                5 * min,
-                None,
-                [Serve(5 * min), Serve(5 * min), Serve(want), Spill(want)],
-            ),
-            (
-                "f16 below the minimum, q8_0 holds it",
+                "below the minimum",
                 min / 2,
-                Some(3 * min),
-                [ServeQ8(3 * min), ServeQ8(3 * min), Serve(want), Spill(want)],
-            ),
-            (
-                "below the minimum in both",
-                min / 2,
-                Some(min - 1),
                 [Refuse, Spill(min), Serve(want), Spill(want)],
             ),
             (
                 "nothing fits",
                 0,
-                None,
                 [Refuse, Spill(min), Serve(want), Spill(want)],
             ),
         ];
-        for (room, fit, q8, expect) in rooms {
+        for (room, fit, expect) in rooms {
             let got = [
-                pre(false, false, fit, q8),
-                pre(false, true, fit, q8),
-                pre(true, false, fit, q8),
-                pre(true, true, fit, q8),
+                pre(false, false, fit),
+                pre(false, true, fit),
+                pre(true, false, fit),
+                pre(true, true, fit),
             ];
             assert_eq!(
                 got, expect,
                 "{room}: [auto, auto + overflow, explicit, explicit + overflow]"
             );
         }
-        // The q8_0 fit is priced only when f16 falls short.
-        let unasked = || -> Option<usize> { panic!("q8_0 is priced only when f16 falls short") };
-        for (explicit, overflow) in [(false, false), (false, true), (true, false), (true, true)] {
-            assert_eq!(
-                super::preload_ctx(want, explicit, overflow, want, unasked),
-                Serve(want)
-            );
-        }
     }
 
-    /// The fit before the load and the re-clamp after it give the same answer for the same room:
-    /// whatever the pre-load ladder opens a session with, the re-clamp keeps — the same window,
-    /// with no switch to q8_0 — and a room the pre-load side refuses the re-clamp refuses too. For
-    /// an auto-sized window the re-clamp also spills exactly when the pre-load side did; an
-    /// explicit one it serves as asked by design (`post_load_ctx`), so only its window is
-    /// compared. Over a grid of windows, fits and q8_0 fits at and around every boundary the rules
-    /// compare against, for both kinds of window and both `kv.overflow` settings, with the same
-    /// kind of window on both sides (`ec.device.ctx` against the entry point is backlog B62's).
-    /// The re-clamp is fed what the session carries into it: the window it opened with, the fit
-    /// of the format it pinned, and no q8_0 retry once q8_0 is pinned (the re-clamp tries q8_0
-    /// only on an f16 cache). Agreement cannot see a pre-load side that cuts too much, since the
-    /// re-clamp keeps any smaller window: `preload_ctx_clamps_before_it_spills` pins that.
+    /// The order the default context takes its footprints in: the resident rung stands when it is
+    /// a window served or a spill that passes the room and host checks, even where a streamed
+    /// footprint would serve a window; only a refusal, or a resident spill that fails a check,
+    /// retakes the fit with the weights paged or streamed, and there a window served is taken as
+    /// it is and a spill is taken when it passes at the lighter footprint's own room.
     #[test]
-    fn preload_and_post_load_agree_for_the_same_room() {
-        use super::CtxRung::{Refuse, Serve, ServeQ8, Spill};
+    fn a_resident_spill_that_passes_beats_a_streamed_serve() {
+        use super::CtxRung::{Refuse, Serve, Spill};
         let min = super::MIN_SESSION_CTX;
-        let wants = [min / 2, min - 1, min, min + 1, 4 * min, 40 * min];
-        let mut points: Vec<usize> = vec![0, 1];
-        for &w in &wants {
-            points.extend([w.saturating_sub(1), w, w + 1]);
-        }
-        points.extend([min / 3, 3 * min, 20 * min, 50 * min]);
-        points.sort_unstable();
-        points.dedup();
-        let mut checked = 0usize;
-        for &want in &wants {
-            for &fit in &points {
-                let q8s = std::iter::once(None)
-                    .chain(points.iter().filter(|&&q8| q8 >= fit).map(|&q8| Some(q8)));
-                for q8 in q8s {
-                    for explicit in [false, true] {
-                        for overflow in [false, true] {
-                            let case = format!(
-                                "want {want}, f16 fit {fit}, q8_0 fit {q8:?}, explicit {explicit}, \
-                                 overflow {overflow}"
-                            );
-                            let pre = super::preload_ctx(want, explicit, overflow, fit, || q8);
-                            let (ctx, q8_pinned) = match pre {
-                                Serve(ctx) | Spill(ctx) => (ctx, false),
-                                ServeQ8(ctx) => (ctx, true),
-                                Refuse => {
-                                    assert_eq!(
-                                        super::post_load_ctx(want, explicit, overflow, fit, || q8),
-                                        Refuse,
-                                        "{case}: refused before the load only"
-                                    );
-                                    checked += 1;
-                                    continue;
-                                }
-                            };
-                            let (post_fit, post_q8) = if q8_pinned {
-                                (q8.expect("q8_0 was served"), None)
-                            } else {
-                                (fit, q8)
-                            };
-                            let post =
-                                super::post_load_ctx(ctx, explicit, overflow, post_fit, || post_q8);
-                            let kept = match post {
-                                Serve(c) | Spill(c) => c,
-                                ServeQ8(_) | Refuse => {
-                                    panic!("{case}: opened {pre:?}, the re-clamp gave {post:?}")
-                                }
-                            };
-                            assert_eq!(kept, ctx, "{case}: opened {pre:?}, re-clamped {post:?}");
-                            // Both sides spill the same windows, an explicit one included: the
-                            // re-clamp prices a spilled cache as the fit before the load did.
-                            assert_eq!(
-                                matches!(pre, Spill(_)),
-                                matches!(post, Spill(_)),
-                                "{case}: opened {pre:?}, re-clamped {post:?}"
-                            );
-                            checked += 1;
-                        }
-                    }
-                }
-            }
-        }
-        // The grid ran: every window against every fit pair, both window kinds and settings.
-        assert!(checked > 1000, "only {checked} rooms checked");
+        let want = 8 * min;
+        let resident_spill = super::post_load_ctx(want, false, true, 0);
+        let resident_refuse = super::post_load_ctx(want, false, false, 0);
+        assert_eq!((resident_spill, resident_refuse), (Spill(min), Refuse));
+        let streamed_serve = super::post_load_ctx(want, false, true, 5 * min);
+        assert_eq!(streamed_serve, Serve(5 * min));
+        // A window the resident weights serve, or a resident spill that passes: no retake, so the
+        // streamed serve is never reached.
+        assert!(!super::retake_needed(Serve(want), false));
+        assert!(!super::retake_needed(Serve(3 * min), false));
+        assert!(!super::retake_needed(resident_spill, false));
+        // A resident spill that fails the room or host check, or a refusal: retaken, and the
+        // streamed serve is taken.
+        assert!(super::retake_needed(resident_spill, true));
+        assert!(super::retake_needed(resident_refuse, false));
+        assert!(super::adopt_retake(streamed_serve, false));
+        // Both spill: the retake's spill is taken only when it passes at its own footprint.
+        assert!(super::adopt_retake(resident_spill, false));
+        assert!(!super::adopt_retake(resident_spill, true));
+        // A retake that refuses is never taken. The retake is fitted with the resident rung's own
+        // spill flag, so a resident refusal (spill off) is never retaken into a spill: that pair
+        // cannot occur and is not asserted.
+        assert!(!super::adopt_retake(Refuse, false));
     }
 
     /// An `INFR_CACHE` percentage is of the allocatable room (plan 13 S3), not of the free figure the
@@ -13105,12 +12857,13 @@ mod seam_helper_tests {
         assert_eq!(super::paging_cache_budget(Bytes(19 << 30), &vram), 19 << 30);
     }
 
-    /// The q8_0 retry inside the re-clamp itself, on a room where an f16 cache leaves less than the
-    /// minimum and a q8_0 one does not: a Vulkan session whose user set no format is switched to
-    /// q8_0 (and pinned, so its later calls read it), one whose user set f16 is refused with q8_0
-    /// named as the thing to try, and a backend the pin does not reach is refused.
+    /// The re-clamp never lowers the KV precision: on a room where an f16 cache leaves less than
+    /// the minimum and a q8_0 one would not, a Vulkan session whose user set no format is refused
+    /// (it is not switched to q8_0 and nothing is pinned), with the way out named: a smaller
+    /// window, an explicit q8_0 cache, the CPU backend and the spill switch. A user who set q8_0
+    /// gets the window that holds.
     #[test]
-    fn reclamp_retries_q8_below_the_minimum_where_the_policy_allows() {
+    fn reclamp_never_switches_to_q8_on_its_own() {
         let cfg = gemma3_12b();
         let (f16, q8) = ((DType::F16, DType::F16), (DType::Q8_0, DType::Q8_0));
         let min = super::MIN_SESSION_CTX;
@@ -13134,44 +12887,48 @@ mod seam_helper_tests {
         );
         let want = 32768;
 
-        let scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
-        let super::LiveCtx {
-            ctx,
-            k_fmt: k,
-            v_fmt: v,
-            ..
-        } = super::reclamp_ctx_to_live_room(&RoomOnly::vulkan(room), &cfg, &ec, want, f16.0, f16.1)
-            .expect("q8_0 holds the minimum");
-        assert_eq!((k, v), q8);
-        assert!(
-            (min..want).contains(&ctx),
-            "q8_0 holds at least the minimum here and not the window: {ctx}"
-        );
-        assert!(
-            super::kv_auto_q8(),
-            "the session's later calls must read q8_0 too"
-        );
-        drop(scope);
-
         let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
-        let mut user_f16 = EngineConfig::default();
-        user_f16.kv.type_k = Some(DType::F16);
-        user_f16.kv.type_k_specified = true;
-        user_f16.kv.type_v = Some(DType::F16);
-        user_f16.kv.type_v_specified = true;
-        let refused = |be: &RoomOnly, ec: &EngineConfig| {
-            super::reclamp_ctx_to_live_room(be, &cfg, ec, want, f16.0, f16.1)
-                .expect_err("f16 leaves less than the minimum")
-                .to_string()
-        };
-        let msg = refused(&RoomOnly::vulkan(room), &user_f16);
+        let msg =
+            super::reclamp_ctx_to_live_room(&RoomOnly::vulkan(room), &cfg, &ec, want, f16.0, f16.1)
+                .expect_err("f16 leaves less than the minimum and nothing lowers it")
+                .to_string();
+        for way_out in [
+            "--ctx N / INFR_CTX=N",
+            "INFR_KV_TYPE_K=q8_0",
+            "INFR_DEV=cpu",
+            "INFR_KV_OVERFLOW",
+        ] {
+            assert!(msg.contains(way_out), "{way_out} missing from: {msg}");
+        }
+        let msg = super::reclamp_ctx_to_live_room(
+            &RoomOnly::new(Some(room)),
+            &cfg,
+            &ec,
+            want,
+            f16.0,
+            f16.1,
+        )
+        .expect_err("a backend with a room is refused alike")
+        .to_string();
         assert!(msg.contains("INFR_KV_TYPE_K=q8_0"), "{msg}");
-        assert!(
-            !super::kv_auto_q8(),
-            "a format the user set is not overridden"
-        );
-        let msg = refused(&RoomOnly::new(Some(room)), &ec);
-        assert!(msg.contains("INFR_KV_TYPE_K=q8_0"), "{msg}");
+
+        // The user's own q8_0 cache is priced as such and holds the minimum.
+        let mut user_q8 = EngineConfig::default();
+        user_q8.kv.type_k = Some(DType::Q8_0);
+        user_q8.kv.type_k_specified = true;
+        user_q8.kv.type_v = Some(DType::Q8_0);
+        user_q8.kv.type_v_specified = true;
+        let live = super::reclamp_ctx_to_live_room(
+            &RoomOnly::vulkan(room),
+            &cfg,
+            &user_q8,
+            want,
+            q8.0,
+            q8.1,
+        )
+        .expect("the user's q8_0 cache holds the minimum");
+        assert_eq!((live.k_fmt, live.v_fmt), q8);
+        assert!((min..want).contains(&live.ctx), "{}", live.ctx);
     }
 
     /// The arena floor's rounding goes the safe way: never above what the arena's first-fit
@@ -13354,13 +13111,26 @@ mod seam_helper_tests {
                 Some(1024)
             })
         };
-        let ec = EngineConfig::default();
+        // The spill is on by default and refuses nothing; the refusal is what is left once the
+        // user turned it off (or the device cannot spill, below).
+        let default = EngineConfig::default();
+        call(&sizes, Some(1), &default).expect("the default spills, so it refuses nothing");
+        let mut ec = EngineConfig::default();
+        ec.kv.overflow = false;
 
         let err = call(&sizes, Some(need - 1), &ec).expect_err("one byte short must refuse");
-        assert!(
-            err.to_string().contains("cannot be served on this device"),
-            "{err}"
-        );
+        let msg = err.to_string();
+        assert!(msg.contains("cannot be served on this device"), "{msg}");
+        // Every way out the refusal can still name: a smaller window, an explicit q8_0 cache, the
+        // CPU backend and the spill switch.
+        for way_out in [
+            "--ctx N / INFR_CTX=N",
+            "INFR_KV_TYPE_K=q8_0",
+            "INFR_DEV=cpu",
+            "INFR_KV_OVERFLOW",
+        ] {
+            assert!(msg.contains(way_out), "{way_out} missing from: {msg}");
+        }
         call(&sizes, Some(need), &ec).expect("an exact fit must be allowed");
         call(&sizes, None, &ec).expect("no budget to report: nothing to prove");
 
@@ -13388,7 +13158,9 @@ mod seam_helper_tests {
             || None,
         )
         .expect_err("a unified-memory spill must refuse what the guard would");
+        // Overflow off, or the spill would let the sizes through and the assertion could not fail.
         let mut unguarded = EngineConfig::default();
+        unguarded.kv.overflow = false;
         unguarded.kernels.vulkan.no_vram_guard = true;
         call(&sizes, Some(1), &unguarded).expect("INFR_NO_VRAM_GUARD must not refuse");
     }
@@ -13755,9 +13527,7 @@ mod seam_helper_tests {
     /// One plain layer of 2 KV heads x 64 is 128 elements a side, and at 1000 rows with no
     /// rounding: f16 256 000 B a side, f32 512 000, q8_0 4000 blocks x 34 = 136 000.
     ///
-    /// The estimate reads the placement's auto-q8 pin as the runner does, from the scope in
-    /// force, so each half runs in a scope of its own: one with no pin, one with the pin set,
-    /// where an unset pair is the q8_0 pair a Vulkan session allocates.
+    /// An unset pair is the f16 pair a Vulkan session allocates; a named one is priced as named.
     #[test]
     fn moe_budget_prices_the_kv_pair_the_runner_allocates() {
         let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
@@ -13799,20 +13569,6 @@ mod seam_helper_tests {
             estimate(&pair(Some(DType::Q8_0), None)),
             392_000,
             "an explicit K alone leaves V at f16"
-        );
-
-        let _pinned = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
-        super::pin_kv_auto_q8();
-        assert!(super::kv_auto_q8());
-        assert_eq!(
-            estimate(&pair(None, None)),
-            272_000,
-            "an unset pair under the auto-q8 pin is the q8_0 pair"
-        );
-        assert_eq!(
-            estimate(&pair(Some(DType::F32), Some(DType::F32))),
-            1_024_000,
-            "the pin does not override an explicit pair"
         );
     }
 
@@ -13938,8 +13694,8 @@ mod seam_helper_tests {
 
     #[test]
     fn placement_pins_are_per_scope_not_process_global() {
-        // The multi-model fix: two independent sessions' pins are isolated. Session A pins a chunk
-        // and q8; inside A's scope the readers see them, and OUTSIDE any scope (or in a fresh
+        // The multi-model fix: two independent sessions' pins are isolated. Session A pins a chunk;
+        // inside A's scope the readers see it, and OUTSIDE any scope (or in a fresh
         // session B's scope) they are unset — the old process-global `OnceLock` leaked A's decision
         // into B (a silent no-op `.set()`).
         let a = std::sync::Arc::new(PlacementPins::default());
@@ -13947,13 +13703,10 @@ mod seam_helper_tests {
         {
             let _sa = PlacementScope::enter(a.clone());
             super::pin_ubatch(512);
-            super::pin_kv_auto_q8();
-            assert!(super::kv_auto_q8(), "A's scope sees its own q8 pin");
             assert_eq!(a.ubatch.load(std::sync::atomic::Ordering::Relaxed), 512);
         }
         {
             let _sb = PlacementScope::enter(b.clone());
-            assert!(!super::kv_auto_q8(), "B must NOT inherit A's q8 pin");
             assert_eq!(
                 b.ubatch.load(std::sync::atomic::Ordering::Relaxed),
                 0,

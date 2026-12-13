@@ -162,7 +162,7 @@ green; the guard, run on the first `csa` file (4 heads, salt 0), named its nine
 exact ties and the 2.45e-4 near-tie; ties broken toward the higher index turned
 only `seam_op_parity`'s `lightning_indexer_parity` and
 `lightning_indexer_block_ratio_parity` red (the oracle data hold no tie, by the
-guard's design); auto-q8 honoured on the CPU turned
+guard's design); auto-q8 honoured on the CPU (a rung since removed) turned
 `compressed_caches_default_to_f16_on_the_cpu` red.
 
 ### Before the first block (notes for S6 and S7)

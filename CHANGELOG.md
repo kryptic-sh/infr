@@ -8,6 +8,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **New public field `KvCfg::overflow_specified`.** It is true when any config
+  layer (file, environment or `--set`) named `kv.overflow`; code that builds a
+  `KvCfg` by struct literal must add it, and
+  `infr_vulkan::kv_overflow_no_budget_warning` takes it as a new `specified`
+  argument.
+- **`kv.overflow` (`INFR_KV_OVERFLOW`) defaults to on.** A context whose KV
+  cache does not fit VRAM beside the weights used to be refused, or served in a
+  q8_0 cache (below); it now keeps its window in f16 with the part that does not
+  fit placed in system RAM, and the warning says decode reads that part over
+  PCIe, which is slower, and names `INFR_KV_OVERFLOW=0`. An explicit `--ctx` is
+  kept as asked; a default or auto-sized one is clamped to what f16 fits first
+  and spills only at the 1024-token minimum. `INFR_KV_OVERFLOW=0` (or an empty
+  value, or `kv.overflow = false`) restores the old behaviour: such a context is
+  refused. Where the spill cannot arm the default changes nothing: on a
+  unified-memory GPU (host RAM is the same memory) and on a driver without
+  `VK_EXT_memory_budget`, where the startup warning that the flag has no effect
+  appears only if the key was set (the TOML file, `INFR_KV_OVERFLOW` or
+  `--set kv.overflow=`). The refusals now name every way out that remains: a
+  smaller `--ctx` / `INFR_CTX`, an explicit q8_0 cache
+  (`INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0`), the CPU backend (`INFR_DEV=cpu`),
+  and, where the spill is off, `kv.overflow`. `infr serve --parallel N` warns at
+  startup, naming the amount, the PCIe cost and `INFR_KV_OVERFLOW=0`, when the
+  slots forked off the first placed part of their cache in system RAM.
+- **The KV cache is never quantized on its own.** See the entry under Removed: a
+  q8_0 cache is now only what `INFR_KV_TYPE_K` / `INFR_KV_TYPE_V` name.
+
 - **`infr_vulkan::VramInfo` gains `pub weight_overhead_bp: u32`** (the
   snapshot's `memory.weight_overhead_bp`, default
   `infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP`, 200). A struct literal that names
@@ -115,6 +141,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `GATE_TIMEOUT` no longer counts the time the process spends computing CPU
   reference runs (`tolerance::oracle::reference_compute_time`), so a cold cache
   can fill without tripping it while a hung GPU run still does.
+
+### Removed
+
+- **The automatic q8_0 KV rung (`kv auto-quant`).** Where an f16 cache did not
+  fit, the default-context clamp, the explicit-context fit, the post-load
+  re-clamp and the dense resident placement switched both KV sides to q8_0 on
+  their own (decode about 10 to 16% slower on q8_0). None does now: the cache
+  stays f16, so such a context is clamped to what f16 fits, spilled (see
+  `kv.overflow` above) or refused. Unified memory, which cannot spill, now
+  refuses or streams a context the q8_0 rung used to serve. Set
+  `INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0` to ask for a q8_0 cache.
 
 ### Added
 

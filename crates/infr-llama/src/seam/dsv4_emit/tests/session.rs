@@ -467,9 +467,8 @@ fn shared_prefix_does_not_rewind_into_a_stale_ring() {
 /// format is asked for by name.** f16 is what the llama.cpp oracle checks; a quantized cache would
 /// round the unrotated compressed and LID rows where the reference rotates them first, which no
 /// oracle has measured. The file's widths are whole 32-element blocks (head 64, indexer 32), so a
-/// q8 cache fits it: with auto-q8 pinned for the session scope (the Vulkan placement's own
-/// default) the cache stays f16, and `INFR_KV_TYPE_K=q8_0` (explicit) does select q8, which shows
-/// the format was reachable.
+/// q8 cache fits it: by default the cache stays f16, and `INFR_KV_TYPE_K=q8_0` (explicit) does
+/// select q8, which shows the format was reachable.
 #[test]
 fn compressed_caches_default_to_f16_on_the_cpu() {
     let mut d = dsv4_dims();
@@ -486,9 +485,6 @@ fn compressed_caches_default_to_f16_on_the_cpu() {
         s.expect("a session").k_fmt
     };
     let auto = Model::open("dsv4-kv-auto", &m);
-    let _scope = crate::seam::PlacementScope::enter(std::sync::Arc::default());
-    crate::seam::pin_kv_auto_q8();
-    assert!(crate::seam::kv_auto_q8());
     assert_eq!(
         fmt(&auto),
         DType::F16,

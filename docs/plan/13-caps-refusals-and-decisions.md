@@ -94,14 +94,14 @@ resident at all (with the whole cache then spilled when it would leave the
 streaming arenas less than their floor).
 
 Departs from the slice as planned in two places. The pre-load rule
-(`seam::preload_ctx`) covers the explicit window too, so
-`SeamModel::fit_explicit_ctx` replaced `auto_q8_for_explicit_ctx` and the pure
-`explicit_ctx_rung` replaced `explicit_ctx_q8_fit`; and it shares its clamp with
-`seam::post_load_ctx` (`clamp_rung`), whose result enum is now `CtxRung`. The
-plan's account of the old behaviour was short of what a run showed: under
-`kv.overflow` the kept trained window was not cut after the load, it failed at
-dense placement's streaming floor first (Qwen3-0.6B, 1880 MiB of room, both
-GPUs).
+(`seam::post_load_ctx`, once named `preload_ctx`) covers the explicit window
+too, so `SeamModel::fit_explicit_ctx` replaced `auto_q8_for_explicit_ctx` and
+the pure `explicit_ctx_rung` replaced `explicit_ctx_q8_fit`; and it shares its
+clamp with `seam::post_load_ctx` (`clamp_rung`), whose result enum is now
+`CtxRung`. The plan's account of the old behaviour was short of what a run
+showed: under `kv.overflow` the kept trained window was not cut after the load,
+it failed at dense placement's streaming floor first (Qwen3-0.6B, 1880 MiB of
+room, both GPUs).
 
 ### S4 — the device class into the pins — done 2026-11-25
 

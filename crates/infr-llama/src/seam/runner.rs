@@ -944,8 +944,7 @@ pub(crate) fn generate_dense_backend_bound(
     // so a warm session and its rebuilt graphs always agree. `crate::seam::kv_session_fmts` owns
     // every gate (backend support, row alignment, Metal's coupled clamp, the MLA rule), and the
     // placement estimates price through the same ladder, so the cache they reserve is this one.
-    let (mut k_fmt, mut v_fmt) =
-        crate::seam::kv_session_fmts(c, ec, be.name(), crate::seam::kv_auto_q8())?;
+    let (mut k_fmt, mut v_fmt) = crate::seam::kv_session_fmts(c, ec, be.name())?;
 
     // SWA ring KV: window layers allocate `min(want_ctx, window + ubatch)` rows and the backend
     // writes/reads position p at row `p % rows` (see `crate::seam::kv_rows_at` for the sizing and
@@ -12347,36 +12346,44 @@ mod tests {
     }
 
     /// A run allocates the KV pair the placement estimates price for its backend: the runner
-    /// resolves the pair for its own backend's name and for the auto-q8 pin of the placement
-    /// scope it runs in, as `kv_fit_fmts` (Vulkan) and the CPU arena's `kv_ladder_fmts` on `cpu`
-    /// do. A CPU run under the name `vulkan` stands in for a Vulkan session (the CPU executes the
-    /// q8_0 cache that name's pin selects), so under the pin it must take q8_0 where the CPU's own
-    /// name keeps f16. Checked on the formats the slot holds and on the bytes the run asked for.
+    /// resolves the pair for its own backend's name, as `kv_fit_fmts` (Vulkan) and the CPU arena's
+    /// `kv_ladder_fmts` on `cpu` do. A CPU run under the name `vulkan` stands in for a Vulkan
+    /// session. With no KV format set the pair is f16 on both names (the precision is never
+    /// lowered on its own); a user-set q8_0 is taken on both. Checked on the formats the slot
+    /// holds and on the bytes the run asked for.
     #[test]
     fn runner_allocates_the_kv_pair_the_fit_prices() {
         use infr_core::backend::Backend as _;
         use infr_core::tensor::DType;
         let (g, cfg) = open_synthetic("kv-fmt-runner", &llama_gguf("llama", None));
-        let ec = EngineConfig::default();
+        let unset = EngineConfig::default();
+        let mut user_q8 = EngineConfig::default();
+        user_q8.kv.type_k = Some(DType::Q8_0);
+        user_q8.kv.type_k_specified = true;
+        user_q8.kv.type_v = Some(DType::Q8_0);
+        user_q8.kv.type_v_specified = true;
         let ctx = 64;
         let cpu = infr_cpu::CpuBackend::new();
-        for (name, pin, want) in [
+        for (name, user, want) in [
             ("vulkan", false, DType::F16),
             ("vulkan", true, DType::Q8_0),
-            ("cpu", true, DType::F16),
+            ("cpu", false, DType::F16),
+            ("cpu", true, DType::Q8_0),
         ] {
+            let ec = if user { &user_q8 } else { &unset };
             let _scope = crate::seam::PlacementScope::enter(std::sync::Arc::new(
                 crate::seam::PlacementPins::for_caps(&cpu.capabilities()),
             ));
-            if pin {
-                crate::seam::pin_kv_auto_q8();
-            }
             let priced = if name == "vulkan" {
-                crate::seam::kv_fit_fmts(&cfg, &ec, crate::seam::kv_auto_q8())
+                crate::seam::kv_fit_fmts(&cfg, ec)
             } else {
-                crate::seam::kv_ladder_fmts(&cfg, &ec, "cpu", false)
+                crate::seam::kv_ladder_fmts(&cfg, ec, "cpu")
             };
-            assert_eq!(priced, (want, want), "{name} pin={pin}: the priced pair");
+            assert_eq!(
+                priced,
+                (want, want),
+                "{name} user_q8={user}: the priced pair"
+            );
             let be = CountKv {
                 cpu: &cpu,
                 name,
@@ -12389,7 +12396,7 @@ mod tests {
                 &crate::seam::cpu_upload_bind(&cpu),
                 &g,
                 &cfg,
-                &ec,
+                ec,
                 TokenEmbd::new(&embd, &g, &cfg),
                 None,
                 &Q35_FIRST,
@@ -12410,7 +12417,7 @@ mod tests {
             assert_eq!(
                 (kv.k_fmt, kv.v_fmt),
                 priced,
-                "{name} pin={pin}: the pair the runner allocated"
+                "{name} user_q8={user}: the pair the runner allocated"
             );
             assert_eq!(
                 be.kv_bytes.load(std::sync::atomic::Ordering::Relaxed) as u64,
@@ -12423,7 +12430,7 @@ mod tests {
                     priced.0,
                     priced.1,
                 ),
-                "{name} pin={pin}: the bytes the runner allocated against the priced pair"
+                "{name} user_q8={user}: the bytes the runner allocated against the priced pair"
             );
         }
     }

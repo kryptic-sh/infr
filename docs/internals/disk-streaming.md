@@ -39,7 +39,7 @@ The residency machinery is already block-agnostic and already has two policies:
   field with `DenseBytes`, and `ExpertSource::bytes` with `ExpertBytes`, whose
   second arm reads the host tier instead (§3.7).
 - Placement is decided once per load in the seam: the MoE tier ladder, then the
-  dense try-resident → smaller-ubatch → auto-q8 → stream ladder, priced against
+  dense try-resident → smaller-ubatch → KV spill → stream ladder, priced against
   `Backend::device_alloc_room`.
 - The CPU backend never copies weights: `CpuBuffer::Mapped(TensorBytes)` reads
   straight out of the mapping (`CpuBackend::map_weight`).

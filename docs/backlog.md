@@ -12426,10 +12426,12 @@ committed or has, and flake on the Xe1 for that reason:
 - **`auto_ctx_before_the_load_is_the_ctx_after_it`.** Failed in 2 of 5 runs of
   the vram_limit and vram_fill suites on the Xe1 on 2026-12-13, both straight
   after other heavy jobs; it passed alone twice and in the next 3 suite runs.
-  The failure text was not captured. A passing run shows the mechanism: at 1400
-  MiB Qwen3.5-0.8B the budget moved −14,680,064 bytes across the load (+13 to
-  +28 MiB at every other room), the session opened 14848 and ran 14592, an
-  excess of 3,932,160 bytes, within `AGREEMENT_SLACK` that time.
+  Six more back-to-back runs of the vram_limit suite on a quiet machine, with
+  `--no-capture`, all passed (26/26 each), so the failure text is still not
+  captured. A passing run shows the mechanism: at 1400 MiB Qwen3.5-0.8B the
+  budget moved −14,680,064 bytes across the load (+13 to +28 MiB at every other
+  room), the session opened 14848 and ran 14592, an excess of 3,932,160 bytes,
+  within `AGREEMENT_SLACK` that time.
 
 Needs: the failure text of the `auto_ctx` case (run the suite with
 `--no-capture` right after a heavy job), then for each test either a process-own

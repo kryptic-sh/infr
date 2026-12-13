@@ -136,11 +136,14 @@ re-measured `706a435c` compared rows), Slices 11–13 pushed prefill and cold
 t/s +23.1%, `pp16@d0` 316.6 vs 308 t/s +2.8%), narrowed `pp8@2k` to -4.1% (258.8
 vs 270 t/s), and closed decode to near-parity (`tg128` 124.4 vs 127 t/s -2.0%,
 `tg64@d2048` 93.9 vs 94.36 t/s -0.5%, `tg256@2k` 92.8 vs 95 t/s -2.3%).
-Remaining gaps are `load@4k`/`@8k` (-59% / -53% under submit-cap watchdog
-throttling), `Qwen3-0.6B` `tg128` (132 vs 155 t/s, -15%), deep `pp8`/`pp16`
-(`gemma-3` `pp8@8k` narrowed to 191.9 vs 259 t/s -25.9% and `pp8@16k` to 137.6
-vs 252 t/s -45.4%), and `Bonsai-1.7B` `pp16` where `m16_wide_out_f_max` stays at
-`8192` because raising it regressed `gemma-3` `pp16` (-16.8%).
+Remaining gaps are `load@4k` (-16%, 1,237 vs 1,479 t/s at the default chunk,
+re-measured 2026-12-13, load 1.68 at the start; attention-bound;
+`docs/perf/devices/mx550.md`, "2026-12-13: `load@4k` at the default chunk"),
+`load@8k` (-53%, 768 vs 1,628 t/s, measured at the old 128-row chunk, re-measure
+owed), `Qwen3-0.6B` `tg128` (132 vs 155 t/s, -15%), deep `pp8`/`pp16` (`gemma-3`
+`pp8@8k` narrowed to 191.9 vs 259 t/s -25.9% and `pp8@16k` to 137.6 vs 252 t/s
+-45.4%), and `Bonsai-1.7B` `pp16` where `m16_wide_out_f_max` stays at `8192`
+because raising it regressed `gemma-3` `pp16` (-16.8%).
 
 Two rules that outlived the snapshots they came from:
 

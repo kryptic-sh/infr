@@ -2638,63 +2638,24 @@ vs `llama.cpp` (`d8c5a344f`) documented in
   heads cross the default floor `24` at 12 rows and 3-head ones at 8 rows; none
   was benchmarked.
 
-#### MX550 `load@4k` re-measured on driver 620.85.02 (2026-12-07)
+#### MX550 `load@4k`: the attention gap (re-measured 2026-12-13)
 
-The -59% is mostly not a kernel gap. It is the slow mode (B-MX550-SLOW-MODE),
-brought on by the 128-row chunk the post-load re-clamp picks for this cell.
-Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
-`d8c5a344f`, one process per figure, alternated under `agent-lock perf`:
+At the default chunk, `load@4k` is -16% against `llama.cpp` (1,237 vs 1,479 t/s,
+load 1.68 at the start), with no run in the slow mode. It is attention:
+`attn_nc_fa_hd128_g2` takes 2.13 s of a pass against about 1.40 s for
+`llama.cpp`'s `FLASH_ATTN_EXT`. The measurement, chunk A/B, op profiles and the
+ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
+`docs/perf/devices/mx550.md`, "2026-12-13: `load@4k` at the default chunk".
 
-- **`-p 4096 -n 0`:** infr 554.9 to 616.5 t/s in 14 of 16 processes, and 1,223.2
-  / 1,192.7 (2 of 16); `llama-bench` 1,451.6 to 1,508.9 t/s in 8 of 8. Every
-  infr run reports `ubatch 128`; the slow ones also an armed splitter
-  (`submit split/41` to `/62`).
-- **`-p 4000 -n 0`, chunk pinned, 3 rounds:** infr `--ubatch 512` 1,208.3 to
-  1,229.4 t/s with the splitter never armed, `--ubatch 128` 560.3 to 572.5 (slow
-  in 3 of 3); `llama-bench` default (`-ub 512`) 1,443.5 to 1,462.8, `-ub 128`
-  1,313.4 / 1,317.6 and once 754.8 (slow in 1 of 3). So the card does it to
-  `llama.cpp` too at that chunk, less often. The cell's kernel gap at equal
-  chunks is about -16%.
-- **Chunk 128 pinned, by prompt length:** `-p 3072` never slow (1,369.4 to
-  1,431.7 t/s, 6 of 6), `-p 3328` slow once in 2, `-p 3584` and above slow in 6
-  of 6. Not a VRAM overcommit: peak `nvidia-smi` `memory.used` was 1,298 MiB for
-  infr and 1,142 MiB for `llama-bench`, of 2,048.
-- **Why the chunk is 128:** `infr bench` asks for `depth + p + g + 16` tokens
-  (4,112); after the weights the device room is 864 MiB, held back by
-  `GUARD_HEADROOM` and `POST_KV_DEVICE_RESERVE` (256 MiB each), and at 512 rows
-  the window fits 4,096. `reclamp_ctx_with_host` then walks `ubatch_candidates`
-  down to 128 rows to serve the whole window. The adaptive policy picks 512 at
-  `-p 3072`.
-- **Slice 14B's profile below** (`attn_nc_fa_hd128_g2` 62.1% of GPU time, 4.8
-  ms/dispatch) was taken on this cell and very likely in the slow mode, where a
-  heavy dispatch takes whole quanta; re-profile at `--ubatch 512` before acting
-  on it.
-- **Decided (owner, 2026-12-07, through the orchestrator):** size
-  `GUARD_HEADROOM` (`infr-vulkan`) and `POST_KV_DEVICE_RESERVE` (`infr-llama`
-  seam) from what each guards, not a fixed 256 MiB each. The re-clamp keeps
-  lowering the chunk when the requested context needs it, and `infr bench`'s
-  `+16` stays (its untimed warmup turn runs through the same session).
-  office-infr takes it after Slice 15. Constraints:
-  - Never undercut today's margin on a large heap where it was measured
-    necessary: no return of the gemma-4-31B mid-prefill failure the code's docs
-    describe, re-checked with `INFR_VRAM_LIMIT`-tight runs.
-  - Fill the MX550's 2 GiB to the new limit with no device loss or OOM, on every
-    model tested there.
-  - The budget guard and `kv_stays_in_vram` agree to the byte.
-  - A test that goes red when the reserve undercuts real use.
-  - Then re-measure MX550 `load@4k` at the default chunk.
+- **Lever proposed, awaiting the orchestrator's decision:** a larger
+  `attn_nc_fa` row tile (BM 64) behind a tuning parameter, per the tuning rules
+  in `AGENTS.md`.
+- **Further options:** a subgroup variant of `attn_nc_fa`, and f16 math. Both
+  need tolerance rows before they land.
+- Slice 14B below is the older plan for the same kernel; its `-59%` and its
+  62.1% / 4.8 ms profile were taken in the slow mode.
 
-  Starting points from the orchestrator's read, unconfirmed: `PoolLedger`
-  (`pool.rs`) may already charge gpu-allocator's block rounding exactly, which
-  would leave `GUARD_HEADROOM` covering only driver-internal memory and
-  alignment (the pool's first block is 4 MiB since gpu-allocator 0.28,
-  B-POOL-GROWING-BLOCKS); and `POST_KV_DEVICE_RESERVE` was measured as pipeline
-  and descriptor growth during a deep prefill (187 to 368 MiB on the XTX), which
-  scales with the pipelines a run builds rather than with heap size. One design
-  to evaluate: where `VK_EXT_memory_budget` is present, measure the driver's
-  overhead live (its reported use minus the backend's tally) after the weight
-  load and after the warmup, and reserve that plus a stated growth margin; keep
-  a conservative fallback without a live budget.
+#### Post-load fit and the reserve (S2a, 2026-12-09)
 
 - **S2a ported onto `main` (2026-12-09): the post-load fit no longer counts the
   upload staging ring.** The runner's cold init ends the weight-load scope
@@ -2759,10 +2720,15 @@ Qwen3-0.6B `Q4_K_M`, `Vulkan1`, release build of `45cc3a80`, `llama.cpp`
     ring, so they skip or pick rooms conservatively; not changed in S2a (outside
     its file set).
 
+  2026-12-13: no resize is pending; see the decision in `B-MX550-VRAM-RESERVES`.
+
 #### Profiled Next Optimization Slices (Ready to Pick Up Cold)
 
 1. **Slice 14B — Optimize `attn_nc_fa.comp` (`MX550 Q06 load@4k` -59%,
    `G3 load@8k` -53%, `Xe1 G3 load@16k` -7%):**
+   - Status 2026-12-13: the `-59%` and this profile were the slow mode at a
+     128-row chunk. At the default chunk `load@4k` is -16% and attention is
+     still the gap (`docs/perf/devices/mx550.md`).
    - `INFR_PROF_OPS=1` on `MX550 Q06 load@4k` proved `attn_nc_fa_hd128_g2` takes
      **62.1% of total GPU time (4.29 s, 4.8 ms/dispatch)** — not submit-cap
      throttling.
@@ -5178,13 +5144,16 @@ submits work to it when the model is resident.
   at a pinned 128 rows; at 512 rows it never was. `llama-bench` at `-ub 128` hit
   it in 1 of 3. So it is the card or driver, and the re-clamp lowering the chunk
   is what reaches it (`B-XE1-MX550-BEAT-LLAMA`).
+- **Not a VRAM overcommit (2026-12-07):** peak `nvidia-smi` `memory.used` was
+  1,298 MiB for infr and 1,142 MiB for `llama-bench`, of 2,048.
 - **At the default chunk, one rep in three still meets it (2026-12-12, driver
   620.85.02, release `dc7c1144`):**
   `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p 4096 -n 0 -r 3` at
   the `ubatch 1024` the default config now picks gave 1,263.36 / 1,259.63 /
   388.78 t/s; the third is the slow mode, and the submit splitter armed in that
-  process (533 dispatches, 1186 ms). Bounded, not gone: `load@4k` at the default
-  chunk is 1,261 vs `llama.cpp`'s 1,463 (-14%, `docs/perf/devices/mx550.md`).
+  process (533 dispatches, 1186 ms). Not seen again in the 2026-12-13
+  re-measure: 8 of 8 default-chunk runs stayed out of it (`load@4k` is 1,237 vs
+  `llama.cpp`'s 1,479 t/s, -16%, `docs/perf/devices/mx550.md`).
 - **`gemm.kq_fma_split_k`** was first written to avoid this. One slice stalls
   too, so it does not fix the slow mode. It landed anyway, default on
   everywhere, as the one-slice variant behind its parameter for hardware where
@@ -12149,8 +12118,7 @@ switch-over is tracked in `B-PLAN23-S9-SWITCH-OVER`.
 ### B-MX550-VRAM-RESERVES — the 32 MiB reserve row was removed after a deep fill; the reserve is unsized (2026-12-11, updated 2026-12-13)
 
 **Tag:** vulkan · memory · **Blocked on:** plan 36 (heapr), which replaces the
-block growth the reserve pays for, and the `load@4k` re-measure at the default
-chunk (below)
+block growth the reserve pays for
 
 `memory.guard_headroom_mib` and `memory.post_kv_reserve_mib` exist (default 256
 MiB) and the guard, the fit and the VRAM-first KV placement read one snapshot
@@ -12356,6 +12324,35 @@ Decision (orchestrator, 2026-12-13):
   to an allocation of its own). The deep-fill test is plan 36 S2's acceptance
   check, with a target reserve of about the activation peak plus drift, 140–170
   MiB on the MX550.
+- Also decided (owner, 2026-12-07, through the orchestrator, carried over from
+  the old `load@4k` entry): the post-load re-clamp keeps lowering the chunk when
+  the requested context needs it, and `infr bench`'s `+16` stays, because its
+  untimed warmup turn runs through the same session.
+
+**Open: the guard headroom (`memory.guard_headroom_mib`, formerly the
+`GUARD_HEADROOM` constant in `infr-vulkan`).** The 2026-12-13 decision above
+covers only the post-KV reserve. No decision was made about the guard headroom:
+it is still the fixed generic 256 MiB default, owed either sizing from what it
+guards or an explicit decision to keep it. The 2026-12-07 owner decision asked
+for both reserves to be sized from what each guards; constraints that still
+apply to this one:
+
+- Never undercut today's margin on a large heap where it was measured necessary:
+  no return of the gemma-4-31B mid-prefill failure the code's docs describe,
+  re-checked with `INFR_VRAM_LIMIT`-tight runs.
+- The budget guard and `kv_stays_in_vram` agree to the byte.
+
+Starting point from the orchestrator's read, unconfirmed: `PoolLedger`
+(`pool.rs`) may already charge gpu-allocator's block rounding exactly, which
+would leave the guard headroom covering only driver-internal memory and
+alignment (the pool's first block is 4 MiB since gpu-allocator 0.28,
+B-POOL-GROWING-BLOCKS).
+
+One design to evaluate, open and possibly overtaken by plan 36 (heapr): where
+`VK_EXT_memory_budget` is present, measure the driver's overhead live (its
+reported use minus the backend's tally) after the weight load and after the
+warmup, and reserve that plus a stated growth margin; keep a conservative
+fallback without a live budget.
 
 **Premise cases, as found before the ring lever:** with the ring held back, the
 room a minimum-context session needs to load is above the room at which its
@@ -12387,10 +12384,10 @@ passed in 1209 s: the fit accepts the whole trained window (Qwen3-0.6B 40952 of
 40960 tokens, Bonsai-1.7B 32760 of 32768, f16 KV), so there is no boundary
 search and no reserve to undercut. The test now skips there, printing why.
 
-Still owed: the `load@4k` re-measure at the default chunk, the Qwen3-30B-A3B
-paged-model measurement above, and a check that `auto` leaves the ring alone on
-a Windows discrete device (it keys on the raw `heapBudget` of a separate small
-BAR heap, measured on the MX550 only). `docs/kernel-tuning.md` names this entry.
+Still owed: the Qwen3-30B-A3B paged-model measurement above, and a check that
+`auto` leaves the ring alone on a Windows discrete device (it keys on the raw
+`heapBudget` of a separate small BAR heap, measured on the MX550 only).
+`docs/kernel-tuning.md` names this entry.
 
 **KV fit slice, findings 2026-12-13 (the automatic q8 removal and the spill
 default).**

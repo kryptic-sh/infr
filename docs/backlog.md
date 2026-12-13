@@ -5198,6 +5198,27 @@ are `tolerance::DEEP_TABLE`.
     the deep verdict reports as not exercised is its greedy check.
   - The laptop's CPU took 883.9 s for gemma-3's 16K reference and 793.7 s for
     Qwen3.5's.
+- **The Intel laptop's host RAM now blocks most of the deep case (2026-12-14).**
+  The `attn_nc_fa.rows` slice ran `gpu_deep_tolerance_*` on both of its devices
+  with 7.3 to 7.5 GB of host memory available (15 GiB total, desktop and other
+  sessions up): the MX550 ran and passed gemma-3-1b and Qwen3.5-0.8B, but
+  Qwen3-0.6B skipped there ("needs 8.9 GB … 7.5 GB available"), and all three
+  skipped on the Xe1 (9.4, 13.4 and 9.8 GB needed for gemma-3, Qwen3 and
+  Qwen3.5). This laptop is the only box with these two GPUs, so nothing else can
+  run those cells. **Where the figure comes from** (`deep_host_verdict` in
+  `crates/infr-llama/tests/support/forced.rs`), for Qwen3-0.6B: the CPU
+  reference's model at `UNIFIED_RESIDENT_FACTOR` times the GGUF (0.79 GB), its
+  KV at depth as `kv_upper_bytes` prices it in f32 (16,481 positions × 28 layers
+  × K and V × 8 heads × 128 × 4 B = 3.78 GB), two sets of logit rows (0.19 GB),
+  and `unified_host_margin`, a quarter of the host's total (4.1 GB): 8.9 GB. On
+  an integrated GPU the reference's share is counted twice, since the device
+  run's model and KV are host memory too: 13.4 GB. The f32 reference KV and the
+  fixed-share margin are the bulk. **Two ways to close it:** more RAM in the
+  laptop, or a lower host peak for the deep gate's CPU reference: an f16 or
+  streamed reference KV (the reference's numerics would change, so it needs its
+  own accuracy argument), or computing the reference first and freeing it before
+  the device run on the integrated GPU, so the two are not counted together. Not
+  measured: the real peak against this estimate.
 - **Not covered by the deep case**: Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
   every MoE model (no deep rows); the int8 kernels at `SMALL_UBATCH` and the
   static per-token decode (`deep_runs_for` leaves them out as running the same

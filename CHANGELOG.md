@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-14
+
 ### Breaking
 
 - **New public field `KvCfg::overflow_specified`.** It is true when any config
@@ -15,14 +17,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   argument.
 - **`kv.overflow` (`INFR_KV_OVERFLOW`) defaults to on.** A context whose KV
   cache does not fit VRAM beside the weights used to be refused, or served in a
-  q8_0 cache (below); it now keeps its window in f16 with the part that does not
-  fit placed in system RAM, and the warning says decode reads that part over
-  PCIe, which is slower, and names `INFR_KV_OVERFLOW=0`. An explicit `--ctx` is
-  kept as asked; a default or auto-sized one is clamped to what f16 fits first
-  and spills only at the 1024-token minimum. `INFR_KV_OVERFLOW=0` (or an empty
-  value, or `kv.overflow = false`) restores the old behaviour: such a context is
-  refused. Where the spill cannot arm the default changes nothing: on a
-  unified-memory GPU (host RAM is the same memory) and on a driver without
+  q8_0 cache (see Removed); it now keeps its window in f16 with the part that
+  does not fit placed in system RAM, and the warning says decode reads that part
+  over PCIe, which is slower, and names `INFR_KV_OVERFLOW=0`. An explicit
+  `--ctx` is kept as asked; a default or auto-sized one is clamped to what f16
+  fits first and spills only at the 1024-token minimum. `INFR_KV_OVERFLOW=0` (or
+  an empty value, or `kv.overflow = false`) restores the old behaviour: such a
+  context is refused. Where the spill cannot arm the default changes nothing: on
+  a unified-memory GPU (host RAM is the same memory) and on a driver without
   `VK_EXT_memory_budget`, where the startup warning that the flag has no effect
   appears only if the key was set (the TOML file, `INFR_KV_OVERFLOW` or
   `--set kv.overflow=`). The refusals now name every way out that remains: a
@@ -33,21 +35,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   slots forked off the first placed part of their cache in system RAM.
 - **The KV cache is never quantized on its own.** See the entry under Removed: a
   q8_0 cache is now only what `INFR_KV_TYPE_K` / `INFR_KV_TYPE_V` name.
-
 - **`infr_vulkan::VramInfo` gains `pub weight_overhead_bp: u32`** (the
   snapshot's `memory.weight_overhead_bp`, default
   `infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP`, 200). A struct literal that names
   every field no longer compiles; the other public additions are
   `VulkanBackend::weight_overhead_bp` and the constant.
-- **Known-defect scoping sees `gemm.float_coopmat`.**
-  `infr_llama::seam::ForcedLogits` gains `pub float_coopmat: bool` (the
-  backend's resolved `gemm.float_coopmat` value; `false` on CPU runs),
-  `infr_llama::tolerance::known_defects::RunEnv` gains
-  `pub float_coopmat: bool`, and `DeviceScope::Targeted` gains
-  `float_coopmat: Option<bool>`. Code that builds these by field, or matches
-  `Targeted` without `..`, needs the new field.
+- **Known-defect scoping sees `gemm.float_coopmat`, `gemm.quant_coopmat` and
+  `gemm.coopmat_fresh_acc`.** `infr_llama::seam::ForcedLogits` and
+  `infr_llama::tolerance::known_defects::RunEnv` each gain
+  `pub float_coopmat: bool`, `pub quant_coopmat: bool` and
+  `pub coopmat_fresh_acc: bool` (the backend's resolved values; `false` on CPU
+  runs), and `DeviceScope::Targeted` gains `float_coopmat`, `quant_coopmat` and
+  `coopmat_fresh_acc`, each an `Option<bool>`. Code that builds these by field,
+  or matches `Targeted` without `..`, needs the new fields.
   `synthetic-f16-gpu-ub32-tail-conflict` now applies only where the float GEMMs
-  run on coopmat, so it no longer applies on RDNA4 under RADV.
+  run on coopmat, so it no longer applies on RDNA4 (RADV or the AMD Windows
+  driver).
 - **`tolerance::shadow::evaluate_prompt` takes the floor** as a new last
   argument (`Option<&OrderFloor>`), and the shadow verdicts' public types
   changed with it: `EmulatedOutcome::Scored` gains `floor: Box<OrderFloor>`,
@@ -55,17 +58,94 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   module holds `OrderFloor`, and `RunScore` gains `kl_rows: Vec<(usize, f64)>`
   (each scored row's KL by position). Pass `None` to keep every row at the
   bound.
-- **`infr_cpu::emulation` gains `SumOrder`** (`Forward`, `Reversed`, `Pairwise`,
+
+### Added
+
+- **`infr_cpu::emulation::SumOrder`** (`Forward`, `Reversed`, `Pairwise`,
   `LaneTree64`, `Blocked32`, `Strided8`; `SumOrder::ALL`), with
-  `Emulation::with_sum_order` and `Emulation::sum_order`. `Emulation` gains a
-  field, so a struct-literal construction no longer compiles.
+  `Emulation::with_sum_order` and `Emulation::sum_order`: the accumulation order
+  of an emulated Linear's dot, which the shadow gate's per-row floor (see
+  Changed) runs the reference under.
+- **`MetalBackend::observe_dispatches`, `dispatched_kernel_names`,
+  `replayed_kernel_names`, `kernel_fits`, `assert_kernel_dispatched` and
+  `assert_kernel_replayed`.** Test-side route observation for the Metal backend:
+  with observing on, every dispatch records its kernel's name, so a test can say
+  which kernel ran, and `kernel_fits` says why a device whose pipeline cap is
+  too small for a kernel cannot take it, instead of the test passing on the
+  fallback. Off by default.
+- **`attn_nc_fa.rows` tuning parameter** (32 or 64; default 32, no device row).
+  At 64 the non-coopmat flash prefill attention takes its `_r64` builds, which
+  hold 64 query rows a workgroup instead of 32, so each staged K/V block serves
+  twice the rows. They exist for a GQA tile (`attn_nc_fa.gqa_heads` 2 or 4,
+  after narrowing to the layer) of head dim up to 256 only, and are taken only
+  where `maxComputeSharedMemorySize` holds their tile (47872 bytes, above the 32
+  KB every device guarantees); every other layer, one-head tiles and head dim
+  512 included, takes its existing build as before. For finite inputs the output
+  is bit-identical to 32, windowed and ring-cache layers included; on the NVIDIA
+  MX550 the output for non-finite V differs from 32's
+  (B-NC-FA-NONFINITE-V-NVIDIA in `docs/backlog.md`).
+- **`memory.weight_overhead_bp` tuning parameter** (0 to 10000, parts per ten
+  thousand; default 200, the 2% allowance the fit always added). It replaces the
+  fixed `ceil(bytes / 50)` that every pre-load fit and placement added to the
+  weight arena's committed bytes for first-fit tails and driver memory; the
+  dense, paged and streamed fits, the streaming and paged arena grants and the
+  spill budgets all read the one value (`VramInfo::weight_overhead_bp`,
+  `VulkanBackend::weight_overhead_bp`). Parts per ten thousand express a share
+  below one percent exactly. The NVIDIA MX550 (driver 620.85.02) row
+  `nvidia-mx550-weight-overhead` sets 31, the largest of six cached models'
+  measured commitments over the arena floor (5.32 to 30.63, rounded up); every
+  other device keeps 200. `docs/kernel-tuning.md` documents it and the table.
+- **`memory.staging_ring` tuning parameter** (`auto`, `bar` or `system`; default
+  `auto`). It chooses the memory the weight-load upload staging ring lives in:
+  `bar` is the device-local host-visible heap, `system` is host-visible system
+  memory outside device-local memory (priced at 0 in the context fit and by
+  `VulkanBackend::weight_load_cost`, and a load fails naming the setting on a
+  device with no such memory type), and `auto` takes `system` only where the
+  driver itself reports a small separate BAR heap's budget (no ceiling applied)
+  below its size and the guard prices the ring at twice its bytes
+  (`VulkanBackend::staging_ring_doubled`), and `bar` everywhere else, so the
+  Windows `memory.wddm_budget_pct` cap alone never moves it. On unified memory a
+  pinned `system` ring is counted and admitted by the guard like the BAR ring.
+  `docs/kernel-tuning.md` documents it.
+- **`gemm.float_coopmat` tuning parameter** (default `true`, except where the
+  built-in rows `radv-rdna4-float-coopmat-off` and
+  `amd-proprietary-rdna4-float-coopmat-off` set it `false`: RDNA4 under RADV and
+  the AMD Windows driver). Set to `false`, float-weight prefill Linears (F16 and
+  BF16) take the non-coopmat fma GEMM (`native_gemm_fma_f16` /
+  `native_gemm_fma_bf16`) instead of the cooperative-matrix GEMMs; attention,
+  K-quant and int8 coopmat GEMMs are unchanged.
+- **`gemm.quant_coopmat` tuning parameter** (default `true` on every device; no
+  row sets it). Set to `false`, quantized-weight prefill Linears (K-quants, Q8_0
+  and the other native block formats) take the non-coopmat tier (the dp4a mmq
+  GEMM, the fp32 K-quant tile under `gemm.kq_fma`, else the scalar GEMV) instead
+  of the cooperative-matrix GEMMs; attention and float-weight GEMMs are
+  unchanged. It also turns off the int8 and fp8 coopmat tiers beside them (such
+  as `gemm_i8cm_kq`, on by default on AMD Windows outside RDNA4). It exists to
+  measure the RDNA4 coopmat accumulate bias on K-quant GEMMs on its own.
+- **`gemm.coopmat_fresh_acc` tuning parameter** (default `false`; the row
+  `radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV, see
+  Changed). Set to `true`, the cooperative-matrix f16 prefill GEMMs that F16,
+  BF16 and K-quant (Q2_K to Q6_K) weights take run their `_fa` twins
+  (`gemm_proj_fa`, `gemm_proj_warp_fa`, `native_gemm_warp_f16_sk_fa`,
+  `native_gemm_warp_bf16*_fa`, `native_gemm_warp_q2k` to `q6k` `*_fa`): each BK
+  k-tile multiply-accumulates into zeroed accumulators that are added into the
+  running ones in f32, so the matrix unit's accumulate runs over BK elements of
+  K at a time rather than the whole K range. RDNA4's accumulate floors every
+  term toward minus infinity, a bias that grows with that run length; this
+  variant keeps the speed of the coopmat GEMMs with the bias contained. It holds
+  a second accumulator set per tile and adds one f32 add per fragment per tile.
+  Other formats keep the plain accumulate. The per-kernel error against the host
+  model is measured on the RX 9060 XT (RMS 0.86 to 1.01 u·Σ|t| against 2.60 to
+  8.10 for the plain tiles in the harness cases). The default build of every
+  kernel is unchanged.
 
 ### Changed
 
-- **PRNGs come from the new `rngr` dependency**; every sequence is unchanged.
-- **`infr-vulkan` takes `heapr-vulkan`'s `Location`** (`GpuOnly`, `CpuToGpu`,
-  `GpuToCpu`) in place of `gpu_allocator::MemoryLocation`, as a new dependency;
-  gpu-allocator still does the allocating and every placement is unchanged.
+- **infr now depends on the new crates `rngr`, `heapr` and `heapr-vulkan`**
+  (`rngr` supplies the PRNGs, `heapr-vulkan` the `Location` enum `infr-vulkan`
+  uses in place of `gpu_allocator::MemoryLocation`); behaviour is unchanged:
+  every random sequence and every placement is the same, and gpu-allocator still
+  does the allocating.
 - **`gemm.kq_fma` now runs the whole prefill on f32, short prompts included.**
   On a device the int8 dot serves, a prompt of 3 to 16 tokens still ran the int8
   multi-row GEMV (`mmv_mrow.enabled`) on the weights past `mmv_mrow.min_elems`,
@@ -94,8 +174,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   first mean KL (7.212370e-6 over the 7.0e-6 tolerance row before, 3.583064e-6
   now) and the first `kl_mean` of `lfm3-q4` prompt 0 under `gpu-float`,
   `gpu-float-ub32` and `gpu-float-static` (2.8232e-5 over the 2.0e-5 shadow
-  bound), whose three `lfm3-q4-gpu-float*-first-kl-mean-rdna4` known defects are
-  removed. Prefill on the RX 9060 XT (Mesa 26.3.1) is faster at depth:
+  bound). Prefill on the RX 9060 XT (Mesa 26.3.1) is faster at depth:
   LFM3-1.7B-Q4_K_M pp512@d16384 7262.5 to 7444.6 t/s (+2.5%) and pp512@d32768
   6295.2 to 6425.5 (+2.1%), Qwen3-1.7B-Q6_K pp512@d16384 4133.3 to 4267.1
   (+3.2%) and pp512@d32768 2949.2 to 3012.9 (+2.2%), runs within 1%; pp2048
@@ -187,79 +266,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `kv.overflow` above) or refused. Unified memory, which cannot spill, now
   refuses or streams a context the q8_0 rung used to serve. Set
   `INFR_KV_TYPE_K=q8_0 INFR_KV_TYPE_V=q8_0` to ask for a q8_0 cache.
-
-### Added
-
-- **`MetalBackend::observe_dispatches`, `dispatched_kernel_names`,
-  `replayed_kernel_names`, `kernel_fits`, `assert_kernel_dispatched` and
-  `assert_kernel_replayed`.** Test-side route observation for the Metal backend:
-  with observing on, every dispatch records its kernel's name, so a test can say
-  which kernel ran, and `kernel_fits` says why a device whose pipeline cap is
-  too small for a kernel cannot take it, instead of the test passing on the
-  fallback. Off by default.
-- **`attn_nc_fa.rows` tuning parameter** (32 or 64; default 32, no device row).
-  At 64 the non-coopmat flash prefill attention takes its `_r64` builds, which
-  hold 64 query rows a workgroup instead of 32, so each staged K/V block serves
-  twice the rows. They exist for a GQA tile (`attn_nc_fa.gqa_heads` 2 or 4,
-  after narrowing to the layer) of head dim up to 256 only, and are taken only
-  where `maxComputeSharedMemorySize` holds their tile (47872 bytes, above the 32
-  KB every device guarantees); every other layer, one-head tiles and head dim
-  512 included, takes the 32-row build as before. For finite inputs the output
-  is bit-identical to 32, windowed and ring-cache layers included; on the NVIDIA
-  MX550 the output for non-finite V differs from 32's
-  (B-NC-FA-NONFINITE-V-NVIDIA in `docs/backlog.md`).
-- **`memory.weight_overhead_bp` tuning parameter** (0 to 10000, parts per ten
-  thousand; default 200, the 2% allowance the fit always added). It replaces the
-  fixed `ceil(bytes / 50)` that every pre-load fit and placement added to the
-  weight arena's committed bytes for first-fit tails and driver memory; the
-  dense, paged and streamed fits, the streaming and paged arena grants and the
-  spill budgets all read the one value (`VramInfo::weight_overhead_bp`,
-  `VulkanBackend::weight_overhead_bp`). Parts per ten thousand express a share
-  below one percent exactly. The NVIDIA MX550 (driver 620.85.02) row
-  `nvidia-mx550-weight-overhead` sets 31, the largest of six cached models'
-  measured commitments over the arena floor (5.32 to 30.63, rounded up); every
-  other device keeps 200. `docs/kernel-tuning.md` documents it and the table.
-- **`memory.staging_ring` tuning parameter** (`auto`, `bar` or `system`; default
-  `auto`). It chooses the memory the weight-load upload staging ring lives in:
-  `bar` is the device-local host-visible heap, `system` is host-visible system
-  memory outside device-local memory (priced at 0 in the context fit and by
-  `VulkanBackend::weight_load_cost`, and a load fails naming the setting on a
-  device with no such memory type), and `auto` takes `system` only where the
-  driver itself reports a small separate BAR heap's budget (no ceiling applied)
-  below its size and the guard prices the ring at twice its bytes
-  (`VulkanBackend::staging_ring_doubled`), and `bar` everywhere else, so the
-  Windows `memory.wddm_budget_pct` cap alone never moves it. On unified memory a
-  pinned `system` ring is counted and admitted by the guard like the BAR ring.
-  `docs/kernel-tuning.md` documents it.
-- **`gemm.float_coopmat` tuning parameter** (default `true`, except where the
-  built-in row `radv-rdna4-float-coopmat-off` sets it `false`: RDNA4 under
-  RADV). Set to `false`, float-weight prefill Linears (F16 and BF16) take the
-  non-coopmat fma GEMM (`native_gemm_fma_f16` / `native_gemm_fma_bf16`) instead
-  of the cooperative-matrix GEMMs; attention, K-quant and int8 coopmat GEMMs are
-  unchanged.
-- **`gemm.quant_coopmat` tuning parameter** (default `true` on every device; no
-  row sets it). Set to `false`, quantized-weight prefill Linears (K-quants, Q8_0
-  and the other native block formats) take the non-coopmat tier (the dp4a mmq
-  GEMM, the fp32 K-quant tile under `gemm.kq_fma`, else the scalar GEMV) instead
-  of the cooperative-matrix GEMMs; attention and float-weight GEMMs are
-  unchanged. It exists to measure the RDNA4 coopmat accumulate bias on K-quant
-  GEMMs on its own.
-- **`gemm.coopmat_fresh_acc` tuning parameter** (default `false`; the row
-  `radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV, see
-  Changed). Set to `true`, the cooperative-matrix f16 prefill GEMMs that F16,
-  BF16 and K-quant (Q2_K to Q6_K) weights take run their `_fa` twins
-  (`gemm_proj_fa`, `gemm_proj_warp_fa`, `native_gemm_warp_f16_sk_fa`,
-  `native_gemm_warp_bf16*_fa`, `native_gemm_warp_q2k` to `q6k` `*_fa`): each BK
-  k-tile multiply-accumulates into zeroed accumulators that are added into the
-  running ones in f32, so the matrix unit's accumulate runs over BK elements of
-  K at a time rather than the whole K range. RDNA4's accumulate floors every
-  term toward minus infinity, a bias that grows with that run length; this
-  variant keeps the speed of the coopmat GEMMs with the bias contained. It holds
-  a second accumulator set per tile and adds one f32 add per fragment per tile.
-  Other formats keep the plain accumulate. The per-kernel error against the host
-  model is measured on the RX 9060 XT (RMS 0.86 to 1.01 u·Σ|t| against 2.60 to
-  8.10 for the plain tiles in the harness cases). The default build of every
-  kernel is unchanged.
 
 ## [0.7.0] - 2026-12-12
 
@@ -7651,7 +7657,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pointer dereference in the `fmt::Pointer` impl for `Atomic`/`Shared`). Reached
   through `rayon`, so it applies to every CPU-backend build.
 
-[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/infr/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/kryptic-sh/infr/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/kryptic-sh/infr/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/kryptic-sh/infr/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/kryptic-sh/infr/compare/v0.4.0...v0.5.0

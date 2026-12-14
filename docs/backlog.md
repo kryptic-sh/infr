@@ -3727,16 +3727,26 @@ owed:**
     component whitelist stops at `floate4m3_t` / `floate5m2_t`). Only a
     hand-built SPIR-V type through `GL_EXT_spirv_intrinsics` would get past it,
     which was declined as unverifiable without hardware. Resume when glslang
-    accepts E2M1 coopmat components. Design notes for then: both operands must
-    be E2M1 (the probe requires it), so activations need per-block (block = 32
-    for MXFP4, 16 for NVFP4) scales and every K-block's sub-product needs the
-    outer-product rescale `s_act[row] * s_w[col]`, which a plain coopmat cannot
-    apply in-fragment without a known accumulator layout (store to shared and
-    read back per block, or use `coopMatPerElementNV` where coopmat2 exists).
-    The probe also only records `f4_coopmat: bool`, not the tile shape, and FP4
-    hardware tiles likely have K = 32 or 64 (wider than one NVFP4 scale block),
-    so the capability needs to carry the shape before a kernel can be gated on
-    it.
+    accepts E2M1 coopmat components. **Re-checked 2026-12-15: still blocked.**
+    glslang `main` at `235879694a` (2026-12-12) has the same coopmat whitelist
+    in `ParseHelper.cpp`. Its PR #4570 (merged 2026-12-11, "various fixes for
+    `GL_EXT_ocp_microscaling_types`") adds error checks for `floate2m1_t`,
+    `coopvecNV<floate2m1_t, N>` included, not coopmat support. No open or merged
+    pull request or issue in KhronosGroup/glslang or KhronosGroup/GLSL mentions
+    E2M1 or FP4 cooperative matrices. The one FP4 matrix change found upstream
+    is SPIRV-Headers #648 (merged 2026-11-25), FP4 and FP8 for
+    `SPV_INTEL_subgroup_matrix_multiply_accumulate`, an Intel extension that no
+    Vulkan GLSL path here uses. Searched with `gh search prs` and
+    `gh search issues` for `e2m1`, `floate2m1`, `fp4` and `microscaling`. Design
+    notes for then: both operands must be E2M1 (the probe requires it), so
+    activations need per-block (block = 32 for MXFP4, 16 for NVFP4) scales and
+    every K-block's sub-product needs the outer-product rescale
+    `s_act[row] * s_w[col]`, which a plain coopmat cannot apply in-fragment
+    without a known accumulator layout (store to shared and read back per block,
+    or use `coopMatPerElementNV` where coopmat2 exists). The probe also only
+    records `f4_coopmat: bool`, not the tile shape, and FP4 hardware tiles
+    likely have K = 32 or 64 (wider than one NVFP4 scale block), so the
+    capability needs to carry the shape before a kernel can be gated on it.
 
 ### B-CROSS-TIER-DEFAULTS — cross-tier Vulkan tuning wins to test on Intel Xe1 and MX550 (2026-12-05)
 

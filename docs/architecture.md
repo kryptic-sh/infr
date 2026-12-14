@@ -118,7 +118,7 @@ infr/
 │   ├── infr-core       # Tensor, dtypes/quant, Graph, Op, Backend trait, config, pagers, errors
 │   ├── infr-plat       # the platform seam: every OS-specific call (leaf crate — docs/internals/infr-plat.md)
 │   ├── infr-cpu        # Backend impl: the reference backend (also the correctness oracle)
-│   ├── infr-vulkan     # Backend impl: ash + gpu-allocator + SPIR-V dispatch, VRAM/expert pagers
+│   ├── infr-vulkan     # Backend impl: ash + heapr + SPIR-V dispatch, VRAM/expert pagers
 │   ├── infr-metal      # Backend impl: native MSL (Apple GPUs)
 │   ├── infr-gguf       # WeightSource impl: GGUF parse, plus HF safetensors/EXL3 directories (+ `examples/dump.rs`)
 │   ├── infr-hub        # model resolve + download into the shared HuggingFace Hub cache

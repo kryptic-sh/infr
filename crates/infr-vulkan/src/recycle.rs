@@ -1,23 +1,23 @@
 //! A cache of the per-forward `Activations` buffers, so a forward does not open and destroy
-//! gpu-allocator blocks.
+//! pool blocks.
 //!
-//! A forward allocates its transient buffers and frees them all again. gpu-allocator destroys a
+//! A forward allocates its transient buffers and frees them all again. The pool destroys a
 //! shared block the moment its last allocation is freed, unless it is the last open block of its
 //! memory type (`pool`'s module documentation), and a type's next block is a size the type's
-//! open blocks decide (`pool::memblock_size`): a forward whose buffers fill several blocks opens
+//! open blocks decide (`pool::allocation_sizes`): a forward whose buffers fill several blocks opens
 //! them and destroys them again every time, at a cost of a `vkAllocateMemory` and a
-//! `vkFreeMemory` each. gpu-allocator has no call to keep a block, so the backend keeps the
+//! `vkFreeMemory` each. The pool keeps no block but a type's last one, so the backend keeps the
 //! buffers instead: a dropped `Activations` buffer in a shared block goes into a [`Recycler`],
-//! still allocated from gpu-allocator, and the next `Activations` request of the same size takes
+//! still allocated from the pool, and the next `Activations` request of the same size takes
 //! it back out. In steady state a forward's live set repeats, so none of its allocations reaches
-//! gpu-allocator.
+//! the pool.
 //!
 //! What is held is what a free would have returned, so every tally that follows the allocator
-//! (`device_used`, `pooled_allocations`, the pool's ledger) still counts a held buffer; only the
+//! (`device_used`, `pooled_allocations`, the pool's blocks) still counts a held buffer; only the
 //! activation tally (`act_live`) does not, since the buffer is not live, and a buffer taken back
 //! out is charged to it again. The held bytes are [`VulkanShared::act_held`].
 //!
-//! They are given back to gpu-allocator ([`VulkanShared::release_recycled`]) when an allocation
+//! They are given back to the pool ([`VulkanShared::release_recycled`]) when an allocation
 //! is refused or fails (`make_buf_ex`, `check_vram_budget`), when a KV buffer is refused for the
 //! allocation count, when a unified-memory spill decision needs them, and at teardown. A reading
 //! of the free memory (`VulkanBackend::vram`) carries them in `VramInfo::held`, and the ceiling a
@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 
 use ash::vk;
-use gpu_allocator::vulkan::Allocation;
+use heapr::Allocation;
 use heapr_vulkan::Location;
 
 use crate::{Backing, VkBuffer, VulkanBackend, VulkanShared};
@@ -143,15 +143,23 @@ impl<T> Recycler<T> {
 pub(crate) struct HeldBuf {
     buffer: vk::Buffer,
     alloc: Allocation,
+    /// Where the allocation is in host memory (`Backing::Pooled`'s pointer), kept with it.
+    mapped: Option<*mut u8>,
     /// The buffer's `VkBuffer::mem_size`.
     mem_size: u64,
 }
 
 impl HeldBuf {
-    pub(crate) fn new(buffer: vk::Buffer, alloc: Allocation, mem_size: u64) -> Self {
+    pub(crate) fn new(
+        buffer: vk::Buffer,
+        alloc: Allocation,
+        mapped: Option<*mut u8>,
+        mem_size: u64,
+    ) -> Self {
         HeldBuf {
             buffer,
             alloc,
+            mapped,
             mem_size,
         }
     }
@@ -180,7 +188,7 @@ impl VulkanShared {
         }
     }
 
-    /// Give back to gpu-allocator everything the cache holds; the bytes freed. A poisoned backend
+    /// Give back to the pool everything the cache holds; the bytes freed. A poisoned backend
     /// leaks it instead, as it does any buffer (`gpu_wait`).
     pub(crate) fn release_recycled(&self) -> u64 {
         let all = {
@@ -225,7 +233,7 @@ impl VulkanBackend {
         let buf = VkBuffer {
             shared: std::sync::Arc::clone(&self.shared),
             buffer: held.buffer,
-            backing: Backing::Pooled(std::mem::ManuallyDrop::new(held.alloc)),
+            backing: Backing::Pooled(std::mem::ManuallyDrop::new(held.alloc), held.mapped),
             size: bytes,
             mem_size: held.mem_size,
             location: Location::GpuOnly,
@@ -243,7 +251,7 @@ impl VulkanBackend {
         self.shared.release_recycled()
     }
 
-    /// The bytes the cache holds now: allocated from gpu-allocator, owned by no live buffer.
+    /// The bytes the cache holds now: allocated from the pool, owned by no live buffer.
     pub fn activations_held(&self) -> u64 {
         self.shared.act_held.load(Ordering::Relaxed)
     }

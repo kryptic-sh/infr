@@ -93,9 +93,9 @@ on every command. Run GPU commands one at a time.
   `VkDeviceMemory` count (P2P and UMA-probe imports excluded) on every
   checkpoint line and a
   `vram forward N on <dev>: live memory objects BEFORE -> AFTER` line per
-  forward, taken around the backend's `execute` call only (each count walks the
-  allocator's report under the pool lock). Profiling slows the run: never quote
-  its `t/s`.
+  forward, taken around the backend's `execute` call only (each count takes the
+  pool lock to sum its block counters). Profiling slows the run: never quote its
+  `t/s`.
 - `infr tune show [--dev Vulkan0]`: the tuning rows the device matched and every
   parameter's value with where it came from. For an A/B, change one parameter
   and alternate the arms: `--set kernels.vulkan.tune.<family>.<param>=V` or

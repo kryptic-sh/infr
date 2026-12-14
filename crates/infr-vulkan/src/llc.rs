@@ -333,8 +333,10 @@ pub(crate) fn save(dir: &Path, facts: &DeviceFacts, llc_bytes: u64) -> std::io::
 /// spill past its device-local heap.
 fn device_local(buf: &VkBuffer) -> bool {
     match &buf.backing {
-        Backing::Pooled(a) => a
-            .memory_properties()
+        Backing::Pooled(a, _) => buf
+            .shared
+            .pool
+            .memory_flags(a)
             .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL),
         Backing::Vram { spilled, .. } => !spilled,
         _ => false,

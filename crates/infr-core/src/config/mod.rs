@@ -355,7 +355,7 @@ cfg_struct! {
         vram_limit: Option<SizeSpec> = None,
         /// `INFR_ACT_RECYCLE_MB`: the most device memory, in MiB, the Vulkan backend keeps
         /// allocated for the per-forward `Activations` buffers it hands out again. A forward
-        /// allocates and frees the same transient buffers, and gpu-allocator destroys a shared
+        /// allocates and frees the same transient buffers, and the pool destroys a shared
         /// block the moment its last buffer goes, so without this a forward opens and destroys
         /// memory blocks every time. A dropped buffer in a shared block is held, and the next
         /// request of exactly its size takes it back; the oldest are freed first when the cache

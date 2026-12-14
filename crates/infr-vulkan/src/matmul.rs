@@ -408,7 +408,7 @@ impl VulkanBackend {
         let c: Vec<f32> = bytemuck::cast_slice(&c_bytes).to_vec();
 
         // ── free transient Vulkan objects ──────────────────────────────────────
-        // buf_a / buf_b / buf_c drop here (VkBuffer + gpu-allocator sub-alloc freed); `tr` drops on
+        // buf_a / buf_b / buf_c drop here (VkBuffer + pool allocation freed); `tr` drops on
         // the way out and destroys the pool, pipeline, layouts and shader module — on this path and
         // on every early return above it.
         drop((buf_a, buf_b, buf_c));

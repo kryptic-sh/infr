@@ -81,13 +81,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Vulkan: every `vram checkpoint` line ends its own fields with
   `live memory objects N` (before the end-of-run peaks), and each forward logs
   one `vram forward N on <device>: live memory objects BEFORE -> AFTER` line to
-  stderr, so two builds' per-forward counts can be diffed. The count is
-  gpu-allocator's blocks plus the backend's own allocations (P2P and UMA-probe
-  imports are not counted), read at the start and end of the backend's `execute`
-  call alone: allocations between forwards show as a gap from one AFTER to the
-  next BEFORE, and a forward that opens and frees a block shows 0. Reading the
-  count walks the allocator's report under the pool lock; with the switch off
-  nothing is read.
+  stderr, so two builds' per-forward counts can be diffed. The count is the
+  pool's blocks plus the backend's own allocations (P2P and UMA-probe imports
+  are not counted), read at the start and end of the backend's `execute` call
+  alone: allocations between forwards show as a gap from one AFTER to the next
+  BEFORE, and a forward that opens and frees a block shows 0. Reading the count
+  takes the pool lock to sum its block counters; with the switch off nothing is
+  read.
 
 ### Changed
 
@@ -130,6 +130,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `floor=` and `floor_rows:` like the float classes', and each prompt with a
   float-class or Int8 phase costs five more emulated runs and cache entries on a
   cold cache (`docs/testing/gpu-tolerance.md`).
+- **The Vulkan backend's memory pool allocates through `heapr` instead of
+  gpu-allocator.** The VRAM guard now reads the heap's own plan of what an
+  allocation commits instead of a copy of gpu-allocator's blocks. The memory
+  type of every request, the 4 MiB doubling to 256 MiB (64 MiB for host-visible
+  types) block schedule, the personal block for a request larger than the next
+  block, the kept last block of a type and the dedicated blocks are unchanged.
+  Two things differ, both only on a device whose heap is smaller than a block or
+  a request. A `CpuToGpu` request bigger than its first memory type's heap still
+  falls back to host memory (the MX550's 256 MiB pager ring against its 246 MiB
+  BAR, and a `memory.staging_ring` = `bar` ring whose 32 MiB slots are bigger
+  than the BAR), but one bigger than the fallback's heap too now fails as too
+  big for its heap without asking the driver. A shared block is capped at its
+  heap, so a request smaller than a heap that is smaller than the block
+  schedule's next block stays in that heap, where gpu-allocator asked the driver
+  for the bigger block and, once it refused, sent a `CpuToGpu` request to host
+  memory and failed any other (a dedicated block, such as a staging ring slot,
+  is never capped). A shared block is also capped at `maxMemoryAllocationSize`,
+  which no block of the schedule reaches. gpu-allocator is now only a
+  dev-dependency of `infr-vulkan`, for the test that holds the two allocators
+  against each other.
 
 ### Fixed
 

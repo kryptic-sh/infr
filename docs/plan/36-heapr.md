@@ -4,8 +4,7 @@
 first; reviewed. S1 done in kryptic-sh/heapr: v0.1.0 and v0.2.0 are tagged, and
 `heapr-vulkan = "0.1"` is a workspace dependency on `main`. S2's first step is
 on `main` (`259042df`, memory locations from heapr-vulkan); S2's pool placement
-(`97b4fcd5`, branch `windows-9060xt/heapr-pool`) and S3's device-memory count
-(`68a89400`, branch `windows-9060xt/heapr-guard`) are pushed and not merged.
+(branch `windows-9060xt/heapr-pool`) is pushed and not merged.
 
 Source: a read-only research report on `main`, code reads with no runs. Where
 the report marks a claim as an inference, this plan says so. Nothing below was
@@ -535,10 +534,11 @@ In build order. Every test below is **proposed, not written**.
     BEFORE, where readback and other allocations outside the bracketed `execute`
     show), the `live memory objects` field of each checkpoint line, peak driver
     usage and `act_peak`, old build against new, on a single-sequence run. Opens
-    are not counted directly: gpu-allocator on this tree exposes no open
-    counter, and a forward that opens and frees a block nets to 0 in the counts.
-    Pass rule: the count sequences are equal between builds; peak driver usage
-    and `act_peak` are within the run-to-run spread;
+    are not counted directly: the pre-swap (gpu-allocator) build exposes no open
+    counter and heapr 0.2.0 only counts live blocks, not blocks ever made, so a
+    forward that opens and frees a block nets to 0 in the counts. Pass rule: the
+    count sequences are equal between builds; peak driver usage and `act_peak`
+    are within the run-to-run spread;
   - B-IGPU-STAGED-UPLOAD-CORRUPT, on Raphael under the AMD Windows driver, on
     both builds: the 40 MiB upload and download round trip, 40 iterations, every
     read checked. The corruption depends on allocation and free order, which the

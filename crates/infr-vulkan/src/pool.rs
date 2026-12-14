@@ -1,76 +1,67 @@
-//! What a device-local allocation commits, for the VRAM guard (`VulkanBackend::check_vram_commit`).
+//! What a device-local allocation commits, for the VRAM guard (`VulkanBackend::check_vram_commit`),
+//! and the pool that makes it.
 //!
-//! gpu-allocator sub-allocates a buffer below `DEDICATED_MIN` from a shared block of its own, and a
+//! A buffer below `DEDICATED_MIN` is sub-allocated from a shared block of its memory type, and a
 //! device's live memory budget counts each such block whole from the moment it is opened (on a
 //! driver whose own figure does not, the backend holds the reading at the budget it had at open,
-//! which makes it so: `VulkanShared::budget_ceiling`). A pooled buffer that lands in the free space
-//! of an open block therefore commits nothing new, and one that opens a block commits the whole
-//! block, whatever its own size. gpu-allocator can say which of the two a request will do only by
-//! walking every allocation it holds (`generate_report`), so
-//! [`PoolLedger`] keeps its own copy of the shared blocks, updated where the backend allocates and
-//! frees, and answers from that.
+//! which makes it so: `VulkanShared::budget_ceiling`). A pooled buffer that lands in the free
+//! space of an open block therefore commits nothing new, and one that opens a block commits the
+//! whole block, whatever its own size. [`heapr::Heap::alloc`] says which of the two a request will
+//! do before it does it: it hands the closure it is given the plan it is about to commit, and
+//! `Pool::allocate` turns that plan into a [`Commit`] for the guard, so the guard's check of what
+//! an allocation commits and the allocation itself cannot be split by another thread's.
 //!
-//! The copy follows gpu-allocator 0.28's rules, read in its source:
+//! The pool is a [`heapr::Heap`] over a [`heapr_vulkan::VkBackend`] and a
+//! [`heapr_vulkan::VkPolicy`] behind one lock, and is the only way to reach them:
 //!
-//! - `Allocator::new` keeps the `AllocationSizes` it is created with ([`allocation_sizes`]). The
-//!   shared block a memory type opens is `AllocationSizes::get_memblock_size`: the type's minimum
-//!   block size doubled once per shared block the type already has open (at most seven times),
-//!   capped at its maximum ([`memblock_size`]). The minimums are [`MIN_DEVICE_BLOCK`] and
-//!   [`MIN_HOST_BLOCK`], the maximums [`MAX_DEVICE_BLOCK`] and [`MAX_HOST_BLOCK`]; a type is
-//!   host-visible or not by its flags.
-//! - A request goes to the first memory type its buffer accepts that has the flags its location
-//!   prefers, else the first with the flags it requires (`Allocator::allocate`,
-//!   `find_memorytype_index`): device-local for `GpuOnly`; host-visible, coherent and device-local,
-//!   else host-visible and coherent, for `CpuToGpu`; host-visible, coherent and cached, else
-//!   host-visible and coherent, for `GpuToCpu`. (A `CpuToGpu` request that fails in its preferred
-//!   type is retried in the required one; only that failure path is not foreseen.)
-//! - Within that type a request takes a free range of any open shared block, and a new block is
-//!   opened only when none has room (`MemoryType::allocate`). A free range has room when the
-//!   request, placed at its alignment, ends inside it (`FreeListAllocator::allocate`); every
-//!   allocation this backend makes is linear, so the buffer-image granularity never moves one.
-//! - An allocation's chunk starts where the free range it was carved from started, so the padding
-//!   its alignment needed is part of it; adjacent free ranges merge when one is freed.
-//! - An emptied shared block is destroyed unless it is the last one open in its type
-//!   (`MemoryType::free`): whichever block empties while it is the only one left stays, whatever
-//!   its size, so the block kept is the last one to empty and not the first one opened. The type's
-//!   open count falls with each destroyed block, and so does the size of the next block.
-//! - A request larger than the block its type would open next (`get_memblock_size` at the type's
-//!   open block count now, so a small first block makes a mid-sized request one of these) gets a
-//!   block of its own, as a dedicated one does; the ledger leaves both out. Such a block is
-//!   destroyed when its allocation is freed and is not one of the type's open shared blocks.
+//! - The memory type is [`heapr_vulkan::memory_type_for`]: the first type the buffer accepts with
+//!   the flags its location prefers, else the first with the flags it requires (device-local for
+//!   `GpuOnly`; host-visible, coherent and device-local, else host-visible and coherent, for
+//!   `CpuToGpu`; host-visible, coherent and cached, else host-visible and coherent, for
+//!   `GpuToCpu`). A `CpuToGpu` request that fails in its preferred type is retried in the first
+//!   host-visible, coherent type, as gpu-allocator 0.28 did.
+//! - The shared block a memory type opens is the type's minimum block size doubled once per shared
+//!   block it already has open (at most seven times), capped at its maximum
+//!   ([`allocation_sizes`]: [`MIN_DEVICE_BLOCK`] and [`MAX_DEVICE_BLOCK`], [`MIN_HOST_BLOCK`] and
+//!   [`MAX_HOST_BLOCK`]; a type is host-visible by its flags). A request larger than the block its
+//!   type would open next gets a personal block of its own, with no dedicated info chained, and is
+//!   charged its size. A dedicated request ([`DedicatedBuffer`]) gets one with
+//!   `VkMemoryDedicatedAllocateInfo`.
+//! - An emptied shared block is destroyed unless it is the last one open in its type (the policy's
+//!   `retain_empty`), so the block kept is the last one to empty, whatever its size.
+//! - Every block carries `VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT` and every host-visible one is
+//!   mapped whole, which the host fill and copy paths rely on.
 //!
-//! [`Pool`] puts gpu-allocator and the ledger behind one lock and is the only way to reach
-//! gpu-allocator, so no allocation or free can miss the ledger, and the guard's check of what an
-//! allocation commits and the allocation itself cannot be split by another thread's.
+//! Two departures from gpu-allocator, both documented by `heapr_vulkan` and both reachable only
+//! on a device with a heap small enough to matter: a `CpuToGpu` request that does not fit its
+//! first type's heap falls back to host memory as it did, but a fallback that does not fit its
+//! heap either is refused ([`heapr_vulkan::VkErr::HeapTooSmall`]) without asking the driver, where
+//! gpu-allocator asked it; and a type's block size is capped at its heap's size, so a small heap
+//! (a 3 MiB BAR heap, say; host blocks stop at 64 MiB, so a 256 MiB window is never capped) opens
+//! the largest block it can hold, where gpu-allocator opened one the driver refused and sent the
+//! request to host memory (a `CpuToGpu` one) or failed it (any other).
 //!
 //! With `prof.vram` on, [`Pool`] also keeps every live allocation's memory type and kind, the
 //! memory the backend allocates itself included ([`Pool::raw_allocated`]), for the checkpoints'
 //! breakdown by memory type ([`Pool::breakdown`]).
-//!
-//! `ledger_matches_gpu_allocators_blocks` and `predicted_commits_are_what_gpu_allocator_opens`
-//! hold the copy against gpu-allocator's own report on a device, so a gpu-allocator release that
-//! changes any of this fails there; `the_mirror_is_of_the_resolved_gpu_allocator` fails without a
-//! GPU when the resolved version is not the one these rules were read in.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 use std::sync::Mutex;
 
 use ash::vk;
-use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
-use gpu_allocator::AllocationSizes;
-use heapr_vulkan::Location;
-use infr_core::error::{backend as be, Result};
+use heapr::{Allocation, AllocationKind, Heap, HeapErr};
+use heapr_vulkan::{
+    allocate, AllocationSizes, DedicatedBuffer, Location, VkBackend, VkErr, VkPolicy,
+};
+use infr_core::error::{backend as be, Error, Result};
 
 use crate::{DEDICATED_MIN, VRAM_GUARD_MIN_ALLOC};
 
-/// The gpu-allocator release whose source the module documentation's rules were read in.
-pub(crate) const MIRRORED_GPU_ALLOCATOR: &str = "0.28.0";
-
 /// The first shared block of a memory type that is not host-visible. The budget counts an open
-/// block whole and gpu-allocator keeps a type's last block for the whole session, so a small
-/// heap (2 GiB on a laptop GPU) must not lose a fixed 256 MiB to the few MiB of small buffers a
-/// model keeps in it. It is gpu-allocator's own floor for a block size (it clamps lower values up
-/// to it), the smallest block it will open.
+/// block whole and the policy keeps a type's last block for the whole session, so a small heap
+/// (2 GiB on a laptop GPU) must not lose a fixed 256 MiB to the few MiB of small buffers a model
+/// keeps in it. It is the smallest block gpu-allocator would open.
 pub(crate) const MIN_DEVICE_BLOCK: u64 = 4 << 20;
 
 /// The most a shared block of a device-local memory type grows to: the fixed size gpu-allocator
@@ -86,38 +77,28 @@ pub(crate) const MIN_HOST_BLOCK: u64 = 4 << 20;
 /// size for one.
 pub(crate) const MAX_HOST_BLOCK: u64 = 64 << 20;
 
-/// The gpu-allocator location a [`Location`] is asked of it as. The one place its own location type
-/// is named.
-fn ga_location(location: Location) -> gpu_allocator::MemoryLocation {
-    use gpu_allocator::MemoryLocation as G;
-    match location {
-        Location::GpuOnly => G::GpuOnly,
-        Location::CpuToGpu => G::CpuToGpu,
-        Location::GpuToCpu => G::GpuToCpu,
+/// The block sizes the pool opens, which `heapr_vulkan`'s own default also is.
+pub(crate) fn allocation_sizes() -> AllocationSizes {
+    AllocationSizes {
+        device_min: MIN_DEVICE_BLOCK,
+        device_max: MAX_DEVICE_BLOCK,
+        host_min: MIN_HOST_BLOCK,
+        host_max: MAX_HOST_BLOCK,
     }
 }
 
-/// The block sizes the backend builds gpu-allocator with.
-pub(crate) fn allocation_sizes() -> AllocationSizes {
-    AllocationSizes::new(MIN_DEVICE_BLOCK, MIN_HOST_BLOCK)
-        .with_max_device_memblock_size(MAX_DEVICE_BLOCK)
-        .with_max_host_memblock_size(MAX_HOST_BLOCK)
-}
-
-/// The shared block a memory type with `open` shared blocks open already would open next:
-/// `AllocationSizes::get_memblock_size` for [`allocation_sizes`]. Doubles from the minimum with
-/// each open block, and the doubling stops at the seventh as gpu-allocator's does.
-pub(crate) fn memblock_size(host: bool, open: usize) -> u64 {
-    let (min, max) = if host {
-        (MIN_HOST_BLOCK, MAX_HOST_BLOCK)
-    } else {
-        (MIN_DEVICE_BLOCK, MAX_DEVICE_BLOCK)
-    };
-    (min << open.min(7)).min(max)
+/// The block policy of a device with memory `props` and `max_allocation_size`
+/// (`maxMemoryAllocationSize`): [`allocation_sizes`], capped at `max_allocation_size` and at each
+/// type's heap.
+pub(crate) fn block_policy(
+    props: &vk::PhysicalDeviceMemoryProperties,
+    max_allocation_size: u64,
+) -> VkPolicy {
+    VkPolicy::new(props, max_allocation_size).with_sizes(allocation_sizes())
 }
 
 /// What admitting a device-local allocation commits on a device whose live budget counts
-/// gpu-allocator's blocks whole.
+/// the pool's blocks whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Commit {
     /// An allocation of its own (dedicated, a block of its own, or the unified-memory spill), or
@@ -167,307 +148,66 @@ pub(crate) fn fits_budget(used: u64, want: u64, budget: u64) -> bool {
     used.saturating_add(want) <= budget
 }
 
-/// One open shared block.
-struct Block {
-    ty: usize,
-    size: u64,
-    /// Every live chunk, start to end; the gaps between them are the block's free ranges.
-    chunks: BTreeMap<u64, u64>,
+/// What the guard is asked about a request that [`heapr::Heap::alloc`] plans to commit as `plan`:
+/// `size` is the request's size, and `live` a device with a live budget, without one of which the
+/// guard counts this backend's own allocations by their size, so every request is charged that. A
+/// request of at least [`DEDICATED_MIN`] is charged its size too.
+fn charged(plan: &heapr::Commit, size: u64, live: bool) -> Commit {
+    if !live || size >= DEDICATED_MIN {
+        return Commit::Own(size);
+    }
+    match *plan {
+        heapr::Commit::Own(bytes) | heapr::Commit::Personal(bytes) => Commit::Own(bytes),
+        heapr::Commit::InOpenBlock => Commit::InOpenBlock,
+        heapr::Commit::NewBlock {
+            block_size,
+            request,
+        } => Commit::NewBlock {
+            block: block_size,
+            request,
+        },
+    }
 }
 
-/// A copy of gpu-allocator's shared blocks: their chunks and free ranges, by memory type. See the
-/// module documentation for the rules it follows.
-pub(crate) struct PoolLedger {
-    /// Each memory type's property flags, by index.
-    types: Vec<vk::MemoryPropertyFlags>,
-    /// Open shared blocks by their `VkDeviceMemory` handle.
-    blocks: BTreeMap<u64, Block>,
-    /// Every free range of every open block, as (memory type, length, start, block), so the ranges
-    /// long enough for a request are one range query away.
-    free: BTreeSet<(usize, u64, u64, u64)>,
-    /// Open shared blocks per memory type: gpu-allocator's `active_general_blocks`.
-    open: Vec<usize>,
-    /// The pooled allocations that got a block of their own (larger than the shared block their
-    /// type would open), by `VkDeviceMemory` handle, with the block's size: left out of
-    /// [`PoolLedger::blocks`], kept for the tests that hold the ledger against gpu-allocator's
-    /// report.
-    #[cfg(test)]
-    personal: BTreeMap<u64, u64>,
-    /// Set once an update found the copy disagreeing with what gpu-allocator did. From then on
-    /// every pooled request is charged a whole block, which never admits more than the device
-    /// commits.
-    lost: bool,
+/// A failed allocation attempt, and whether giving the held activation buffers back and trying
+/// again ([`try_after_release`]) can change the answer.
+#[derive(Debug)]
+pub(crate) struct Failed {
+    pub(crate) error: Error,
+    retry: bool,
 }
 
-impl PoolLedger {
-    pub(crate) fn new(types: Vec<vk::MemoryPropertyFlags>) -> Self {
-        let open = vec![0; types.len()];
-        PoolLedger {
-            types,
-            blocks: BTreeMap::new(),
-            free: BTreeSet::new(),
-            open,
-            #[cfg(test)]
-            personal: BTreeMap::new(),
-            lost: false,
+impl From<Error> for Failed {
+    /// An error that freeing memory may cure: the guard's refusal, the driver's out of memory.
+    fn from(error: Error) -> Self {
+        Failed { error, retry: true }
+    }
+}
+
+impl From<HeapErr<VkErr, Error>> for Failed {
+    fn from(e: HeapErr<VkErr, Error>) -> Self {
+        match e {
+            HeapErr::Refused(error) => error.into(),
+            // The request is bigger than the heap its memory type is in: freeing memory cannot
+            // make the heap bigger, so nothing a retry does differs from the first attempt.
+            HeapErr::Backend(VkErr::HeapTooSmall) => Failed {
+                error: be(format!("heapr_vulkan::allocate: {}", VkErr::HeapTooSmall)),
+                retry: false,
+            },
+            other => be(format!("heapr_vulkan::allocate: {other}")).into(),
         }
     }
+}
 
-    /// The memory type gpu-allocator gives a request at `location` whose buffer accepts
-    /// `type_bits`: the first accepted type with the flags the location prefers, else the first
-    /// with the flags it requires.
-    pub(crate) fn type_for(&self, location: Location, type_bits: u32) -> Option<usize> {
-        use vk::MemoryPropertyFlags as F;
-        let host = F::HOST_VISIBLE | F::HOST_COHERENT;
-        let (preferred, required) = match location {
-            Location::GpuOnly => (F::DEVICE_LOCAL, F::DEVICE_LOCAL),
-            Location::CpuToGpu => (host | F::DEVICE_LOCAL, host),
-            Location::GpuToCpu => (host | F::HOST_CACHED, host),
-        };
-        let first = |flags: F| {
-            (0..self.types.len())
-                .find(|&i| type_bits & (1 << i) != 0 && self.types[i].contains(flags))
-        };
-        first(preferred).or_else(|| first(required))
-    }
-
-    /// The memory type an allocation with `props` was placed in: gpu-allocator takes the first
-    /// accepted type holding the flags it searched for, so no earlier accepted type has exactly
-    /// these.
-    fn type_of(&self, props: vk::MemoryPropertyFlags, type_bits: u32) -> Option<usize> {
-        (0..self.types.len()).find(|&i| type_bits & (1 << i) != 0 && self.types[i] == props)
-    }
-
-    /// The shared block memory type `ty` opens next: also the size a request must not exceed to be
-    /// sub-allocated rather than given a block of its own.
-    fn block_size(&self, ty: usize) -> u64 {
-        memblock_size(
-            self.types[ty].contains(vk::MemoryPropertyFlags::HOST_VISIBLE),
-            self.open[ty],
-        )
-    }
-
-    /// What an allocation with `req` at `location` commits. `own` is an allocation that gets
-    /// memory of its own (a dedicated scheme, or the unified-memory spill); a request of at least
-    /// [`DEDICATED_MIN`] is one too. `live` is a device with a live budget: without one the guard
-    /// counts this backend's own allocations by their size, so every request is charged that.
-    pub(crate) fn commit(
-        &self,
-        req: &vk::MemoryRequirements,
-        location: Location,
-        own: bool,
-        live: bool,
-    ) -> Commit {
-        if !live || own || req.size >= DEDICATED_MIN {
-            return Commit::Own(req.size);
-        }
-        self.pooled_commit(req, location)
-    }
-
-    /// What a request at `location` sub-allocated by gpu-allocator commits.
-    fn pooled_commit(&self, req: &vk::MemoryRequirements, location: Location) -> Commit {
-        // No type takes the buffer: gpu-allocator refuses it, so nothing is committed and nothing
-        // is lost by charging the request.
-        let Some(ty) = self.type_for(location, req.memory_type_bits) else {
-            return Commit::Own(req.size);
-        };
-        let block = self.block_size(ty);
-        if req.size > block {
-            return Commit::Own(req.size);
-        }
-        if !self.lost && self.has_room(ty, req.size, req.alignment.max(1)) {
-            Commit::InOpenBlock
-        } else {
-            Commit::NewBlock {
-                block,
-                request: req.size,
-            }
-        }
-    }
-
-    /// Whether an open block of type `ty` has a free range that holds `size` bytes at `align`.
-    /// Only ranges at least `size` long are visited, and any at least `size + align - 1` long
-    /// holds it, so the walk stops at the first such range.
-    fn has_room(&self, ty: usize, size: u64, align: u64) -> bool {
-        self.free
-            .range((ty, size, 0, 0)..(ty + 1, 0, 0, 0))
-            .any(|&(_, len, start, _)| start.next_multiple_of(align) + size <= start + len)
-    }
-
-    /// Record a pooled allocation gpu-allocator placed at `offset` in the block `memory`, of type
-    /// `props` (its `memory_properties`), for a buffer that accepts `type_bits`.
-    pub(crate) fn allocated(
-        &mut self,
-        memory: u64,
-        props: vk::MemoryPropertyFlags,
-        type_bits: u32,
-        offset: u64,
-        size: u64,
-    ) {
-        let Some(ty) = self.type_of(props, type_bits) else {
-            self.lose("an allocation in no memory type its buffer accepts");
-            return;
-        };
-        let block_size = self.block_size(ty);
-        if size > block_size {
-            #[cfg(test)]
-            self.personal.insert(memory, size);
-            return;
-        }
-        let (free, open) = (&mut self.free, &mut self.open);
-        let block = self.blocks.entry(memory).or_insert_with(|| {
-            free.insert((ty, block_size, 0, memory));
-            open[ty] += 1;
-            Block {
-                ty,
-                size: block_size,
-                chunks: BTreeMap::new(),
-            }
-        });
-        if block.ty != ty {
-            self.lose("an allocation in a block of another memory type");
-            return;
-        }
-        let before = block.chunks.range(..=offset).next_back();
-        if before.is_some_and(|(_, &end)| end > offset) {
-            self.lose("an allocation over a live chunk");
-            return;
-        }
-        let start = before.map_or(0, |(_, &end)| end);
-        let free_end = block
-            .chunks
-            .range(offset..)
-            .next()
-            .map_or(block.size, |(&s, _)| s);
-        let end = offset + size;
-        if end > free_end || !self.free.remove(&(ty, free_end - start, start, memory)) {
-            self.lose("an allocation past its free range");
-            return;
-        }
-        block.chunks.insert(start, end);
-        if end < free_end {
-            self.free.insert((ty, free_end - end, end, memory));
-        }
-    }
-
-    /// Record that the pooled allocation at `offset` in the block `memory` was freed. An
-    /// allocation the ledger never recorded (one with a block of its own) is ignored.
-    pub(crate) fn freed(&mut self, memory: u64, offset: u64) {
-        let Some(block) = self.blocks.get_mut(&memory) else {
-            #[cfg(test)]
-            self.personal.remove(&memory);
-            return;
-        };
-        let ty = block.ty;
-        let Some((start, end)) = block
-            .chunks
-            .range(..=offset)
-            .next_back()
-            .map(|(&s, &e)| (s, e))
-            .filter(|&(_, e)| e > offset)
-        else {
-            self.lose("a free of no live chunk");
-            return;
-        };
-        block.chunks.remove(&start);
-        let before = block
-            .chunks
-            .range(..start)
-            .next_back()
-            .map_or(0, |(_, &e)| e);
-        let after = block
-            .chunks
-            .range(end..)
-            .next()
-            .map_or(block.size, |(&s, _)| s);
-        let emptied = block.chunks.is_empty();
-        let mut merged = true;
-        if before < start {
-            merged &= self.free.remove(&(ty, start - before, before, memory));
-        }
-        if end < after {
-            merged &= self.free.remove(&(ty, after - end, end, memory));
-        }
-        if !merged {
-            self.lose("a free beside a free range it did not hold");
-            return;
-        }
-        if emptied && self.open[ty] > 1 {
-            self.blocks.remove(&memory);
-            self.open[ty] -= 1;
-        } else {
-            self.free.insert((ty, after - before, before, memory));
-        }
-    }
-
-    fn lose(&mut self, why: &str) {
-        if !self.lost {
-            tracing::warn!(
-                "[infr] VRAM guard: its copy of gpu-allocator's shared blocks no longer matches \
-                 them ({why}); every pooled allocation is charged a whole block from now on"
-            );
-            self.lost = true;
-        }
-    }
-
-    /// The open shared blocks of the memory types `counted` accepts (by type index), as (their
-    /// bytes, the bytes their live chunks hold, alignment padding included). The difference is
-    /// what a live budget counts as used that no sub-allocation holds. `None` once the copy has
-    /// lost track of gpu-allocator's blocks, when its figures no longer say anything.
-    pub(crate) fn open_blocks(&self, counted: impl Fn(usize) -> bool) -> Option<(u64, u64)> {
-        if self.lost {
-            return None;
-        }
-        Some(
-            self.blocks
-                .values()
-                .filter(|b| counted(b.ty))
-                .fold((0, 0), |(size, held), b| {
-                    let chunks: u64 = b.chunks.iter().map(|(&s, &e)| e - s).sum();
-                    (size + b.size, held + chunks)
-                }),
-        )
-    }
-
-    /// Every open block as (size, its chunks as (offset, size) in offset order), in no particular
-    /// order: gpu-allocator's report spells its blocks the same way.
-    #[cfg(test)]
-    pub(crate) fn layouts(&self) -> Vec<(u64, Vec<(u64, u64)>)> {
-        self.blocks
-            .values()
-            .map(|b| {
-                let chunks = b.chunks.iter().map(|(&s, &e)| (s, e - s)).collect();
-                (b.size, chunks)
-            })
-            .collect()
-    }
-
-    /// The blocks of their own the ledger left out, spelled as gpu-allocator's report spells a
-    /// block holding one allocation that fills it.
-    #[cfg(test)]
-    pub(crate) fn personal_layouts(&self) -> Vec<(u64, Vec<(u64, u64)>)> {
-        self.personal
-            .values()
-            .map(|&size| (size, vec![(0, size)]))
-            .collect()
-    }
-
-    /// [`PoolLedger::layouts`] of the open blocks of memory type `ty` alone.
-    #[cfg(test)]
-    pub(crate) fn layouts_of(&self, ty: usize) -> Vec<(u64, Vec<(u64, u64)>)> {
-        self.blocks
-            .values()
-            .filter(|b| b.ty == ty)
-            .map(|b| {
-                let chunks = b.chunks.iter().map(|(&s, &e)| (s, e - s)).collect();
-                (b.size, chunks)
-            })
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_lost(&self) -> bool {
-        self.lost
+/// `once`, and once more if it failed in a way a retry can cure and `release` gave memory back
+/// (`release` returns the bytes it freed).
+pub(crate) fn try_after_release<T>(
+    mut once: impl FnMut() -> std::result::Result<T, Failed>,
+    release: impl FnOnce() -> u64,
+) -> Result<T> {
+    match once() {
+        Err(Failed { retry: true, .. }) if release() > 0 => once().map_err(|f| f.error),
+        made => made.map_err(|f| f.error),
     }
 }
 
@@ -475,10 +215,10 @@ impl PoolLedger {
 /// ([`Pool::breakdown`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MemKind {
-    /// A gpu-allocator sub-allocation in one of its shared blocks, at the location it asked for.
+    /// A sub-allocation in one of a memory type's shared blocks, at the location it asked for.
     Sub(Location),
-    /// A gpu-allocator allocation with a block of its own: a dedicated one, or one larger than its
-    /// memory type's shared block.
+    /// An allocation with a block of its own: a dedicated one, or one larger than its memory
+    /// type's shared block (a personal block).
     Own(Location),
     /// A `VkDeviceMemory` the backend allocated and mapped itself (`alloc_vram_mapped`), charged to
     /// `device_used`.
@@ -492,136 +232,151 @@ pub(crate) enum MemKind {
 }
 
 /// Bytes in one memory type, of one kind: a single live allocation in [`Pool`]'s record of them,
-/// or the sum of every allocation of that type and kind in a [`Breakdown`]. The type is `None`
-/// for a gpu-allocator allocation whose properties name no type its buffer accepts (for a pooled
-/// one, that loses the ledger too).
-pub(crate) type Live = (Option<usize>, MemKind, u64);
+/// or the sum of every allocation of that type and kind in a [`Breakdown`].
+pub(crate) type Live = (usize, MemKind, u64);
 
 /// The live memory a `prof.vram` checkpoint breaks down, read at one instant.
 pub(crate) struct Breakdown {
     /// Live bytes by memory type and kind, each pair once.
     pub(crate) live: Vec<Live>,
-    /// Each memory type's open shared blocks' bytes, by type index; `None` once the ledger lost
-    /// track.
-    pub(crate) blocks: Option<Vec<u64>>,
-    /// The bytes of every block gpu-allocator's own report lists, shared and own.
+    /// Each memory type's open shared blocks' bytes, by type index.
+    pub(crate) blocks: Vec<u64>,
+    /// The bytes of every block the heap holds, shared, personal and dedicated.
     pub(crate) reserved: u64,
 }
 
-/// gpu-allocator and the ledger of its shared blocks behind one lock: the only way to allocate
-/// from gpu-allocator or free to it, so the two cannot go out of step. Must be dropped before the
-/// device it allocates from is destroyed.
-pub(crate) struct Pool {
-    inner: Mutex<PoolInner>,
-    /// `prof.vram`: keep [`PoolInner::live`]. Read outside the lock, so with it off allocating
-    /// and freeing pay for this check alone.
-    track: bool,
-}
-
+/// The heap behind [`Pool`]'s lock, with the record `prof.vram` keeps.
 struct PoolInner {
-    allocator: Allocator,
-    ledger: PoolLedger,
+    /// Taken out and destroyed by [`Pool`]'s `Drop`, which is the only place it is missing.
+    heap: ManuallyDrop<Heap<VkBackend, VkPolicy>>,
     /// With [`Pool::track`] on, every live allocation by its `(VkDeviceMemory, offset)`: its
     /// memory type, kind and bytes, for [`Pool::breakdown`]. Empty with it off.
     live: HashMap<(u64, u64), Live>,
 }
 
+/// A [`heapr::Heap`] of Vulkan memory behind one lock: the only way to allocate from it or free to
+/// it. Must be dropped before the device it allocates from is destroyed, once the GPU is done with
+/// every block (a hung device leaks it instead: `VulkanShared`'s `Drop`).
+pub(crate) struct Pool {
+    inner: Mutex<PoolInner>,
+    /// Each memory type's property flags, by index: what [`Pool::memory_flags`] answers without
+    /// the lock.
+    types: Vec<vk::MemoryPropertyFlags>,
+    /// `prof.vram`: keep [`PoolInner::live`]. Read outside the lock, so with it off allocating
+    /// and freeing pay for this check alone.
+    track: bool,
+}
+
 impl Pool {
-    /// `types` is each of the device's memory types' property flags, by index. `track` keeps the
+    /// A pool of `device`'s memory, of which `props` are the physical device's properties.
+    /// `max_allocation_size` is `maxMemoryAllocationSize` ([`block_policy`]). `track` keeps the
     /// live allocations [`Pool::breakdown`] reads (`prof.vram`).
-    pub(crate) fn new(
-        allocator: Allocator,
-        types: Vec<vk::MemoryPropertyFlags>,
+    ///
+    /// Every block carries the device-address flag, as the paged-MoE and resident-weight arena
+    /// buffers (created with `SHADER_DEVICE_ADDRESS` usage) need it before they can be bound.
+    ///
+    /// # Safety
+    ///
+    /// What [`VkBackend::new`] asks, with `bufferDeviceAddress` enabled on `device`:
+    ///
+    /// - `device` is valid, and outlives the pool: the pool is dropped before it is destroyed;
+    /// - `device` is Vulkan 1.1 or later;
+    /// - `props` are `device`'s physical device's;
+    /// - the GPU is done with a block's memory before it is freed ([`Pool::free`]) or the pool is
+    ///   dropped;
+    /// - nothing else frees or unmaps the blocks.
+    pub(crate) unsafe fn new(
+        device: ash::Device,
+        props: vk::PhysicalDeviceMemoryProperties,
+        max_allocation_size: u64,
         track: bool,
     ) -> Self {
+        let types: Vec<vk::MemoryPropertyFlags> = props.memory_types
+            [..props.memory_type_count as usize]
+            .iter()
+            .map(|t| t.property_flags)
+            .collect();
+        // SAFETY: the caller's contract is `VkBackend::new`'s, with the device-address feature
+        // enabled (`VulkanShared::new` requires it of the device).
+        let backend = unsafe { VkBackend::new(device, props, true) };
         Pool {
             inner: Mutex::new(PoolInner {
-                allocator,
-                ledger: PoolLedger::new(types),
+                heap: ManuallyDrop::new(Heap::new(
+                    backend,
+                    block_policy(&props, max_allocation_size),
+                )),
                 live: HashMap::new(),
             }),
+            types,
             track,
         }
     }
 
-    /// Allocate `requirements` at `location` under the debug label `name`, with gpu-allocator's
-    /// `scheme` (dedicated or shared), after `admit` has accepted what it commits
-    /// ([`PoolLedger::commit`]; `live` as there). `admit` runs under the pool's lock, so no other
-    /// allocation can take the free range it was told about before this one lands in it.
+    fn lock(&self) -> std::sync::MutexGuard<'_, PoolInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Allocate `requirements` at `location`: a block of its own for `dedicated`, else a range of
+    /// a shared block (or a personal block, when it is larger than the next shared one), after
+    /// `admit` has accepted what it commits ([`charged`]; `live` as there). `admit` runs under the
+    /// pool's lock, so no other allocation can take the free range it was told about before this
+    /// one lands in it; a `CpuToGpu` request that falls back to host memory asks it twice.
     pub(crate) fn allocate(
         &self,
-        name: &str,
         requirements: vk::MemoryRequirements,
         location: Location,
-        scheme: AllocationScheme,
+        dedicated: Option<DedicatedBuffer>,
         live: bool,
-        admit: impl FnOnce(Commit) -> Result<()>,
-    ) -> Result<Allocation> {
-        let mut inner = self.inner.lock().unwrap();
-        let own = scheme != AllocationScheme::GpuAllocatorManaged;
-        admit(inner.ledger.commit(&requirements, location, own, live))?;
-        let desc = AllocationCreateDesc {
-            name,
-            requirements,
-            location: ga_location(location),
-            // `pool` assumes every allocation is linear: gpu-allocator then never moves one off its
-            // alignment for the buffer-image granularity.
-            linear: true,
-            allocation_scheme: scheme,
-        };
-        let allocation = inner
-            .allocator
-            .allocate(&desc)
-            .map_err(|e| be(format!("gpu_allocator::allocate: {e}")))?;
-        let memory = vk::Handle::as_raw(unsafe { allocation.memory() });
-        if !allocation.is_dedicated() {
-            inner.ledger.allocated(
-                memory,
-                allocation.memory_properties(),
-                desc.requirements.memory_type_bits,
-                allocation.offset(),
-                allocation.size(),
-            );
-        }
+        mut admit: impl FnMut(Commit) -> Result<()>,
+    ) -> std::result::Result<Allocation, Failed> {
+        let size = requirements.size;
+        let mut inner = self.lock();
+        let placed = allocate(&mut inner.heap, location, requirements, dedicated, |plan| {
+            admit(charged(plan, size, live))
+        })?;
+        let allocation = placed.allocation;
         if self.track {
-            let PoolInner { ledger, live, .. } = &mut *inner;
-            let ty = ledger.type_of(
-                allocation.memory_properties(),
-                desc.requirements.memory_type_bits,
-            );
-            // gpu-allocator gives a request larger than its type's shared block a block of its
-            // own, as it does a dedicated one (`MemoryType::allocate`). `make_buf_ex` makes every
-            // such request dedicated today, so this mirrors gpu-allocator for a caller that does
-            // not.
-            let own = allocation.is_dedicated()
-                || ty.is_some_and(|ty| allocation.size() > ledger.block_size(ty));
-            let kind = if own {
-                MemKind::Own(location)
-            } else {
-                MemKind::Sub(location)
+            let PoolInner { heap, live } = &mut *inner;
+            let memory = vk::Handle::as_raw(heap.block(&allocation).memory());
+            let kind = match allocation.kind() {
+                AllocationKind::Shared => MemKind::Sub(location),
+                AllocationKind::Personal | AllocationKind::Dedicated => MemKind::Own(location),
             };
-            live.insert((memory, allocation.offset()), (ty, kind, allocation.size()));
+            live.insert(
+                (memory, allocation.offset()),
+                (placed.memory_type as usize, kind, allocation.size()),
+            );
         }
         Ok(allocation)
     }
 
-    /// Return `alloc` to gpu-allocator, and its chunk to the ledger once gpu-allocator has taken it
-    /// back. A free gpu-allocator refuses leaves the chunk in both.
-    pub(crate) fn free(&self, alloc: Allocation) -> std::result::Result<(), String> {
-        let (memory, offset) = (
-            vk::Handle::as_raw(unsafe { alloc.memory() }),
-            alloc.offset(),
-        );
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        inner.allocator.free(alloc).map_err(|e| e.to_string())?;
-        inner.ledger.freed(memory, offset);
+    /// Return `alloc` to the heap, which destroys its block when it was a block of its own, or
+    /// emptied a shared block that is not its type's last.
+    pub(crate) fn free(&self, alloc: Allocation) {
+        let mut inner = self.lock();
         if self.track {
-            inner.live.remove(&(memory, offset));
+            let memory = vk::Handle::as_raw(inner.heap.block(&alloc).memory());
+            inner.live.remove(&(memory, alloc.offset()));
         }
-        Ok(())
+        inner.heap.free(alloc);
+    }
+
+    /// The `VkDeviceMemory` `alloc` lives in, to bind its buffer to at [`Allocation::offset`].
+    pub(crate) fn memory(&self, alloc: &Allocation) -> vk::DeviceMemory {
+        self.lock().heap.block(alloc).memory()
+    }
+
+    /// Where `alloc` is in host memory, when its block is host-visible (every such block is
+    /// mapped whole).
+    pub(crate) fn mapped_ptr(&self, alloc: &Allocation) -> Option<*mut u8> {
+        self.lock().heap.mapped_ptr(alloc)
+    }
+
+    /// The property flags of the memory type `alloc` was placed in.
+    pub(crate) fn memory_flags(&self, alloc: &Allocation) -> vk::MemoryPropertyFlags {
+        self.types[alloc.memory_type() as usize]
     }
 
     /// Record a `VkDeviceMemory` of `size` bytes in memory type `ty` that the backend allocated
@@ -635,10 +390,11 @@ impl Pool {
         size: u64,
     ) {
         if self.track {
-            self.inner.lock().unwrap().live.insert(
-                (vk::Handle::as_raw(memory), 0),
-                (Some(ty as usize), kind, size),
-            );
+            self.inner
+                .lock()
+                .unwrap()
+                .live
+                .insert((vk::Handle::as_raw(memory), 0), (ty as usize, kind, size));
         }
     }
 
@@ -647,26 +403,18 @@ impl Pool {
     /// handle to another thread's allocation, whose record this would then remove.
     pub(crate) fn raw_freed(&self, memory: vk::DeviceMemory) {
         if self.track {
-            self.inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .live
-                .remove(&(vk::Handle::as_raw(memory), 0));
+            self.lock().live.remove(&(vk::Handle::as_raw(memory), 0));
         }
     }
 
-    /// The live allocations by memory type and kind, the ledger's shared blocks by type and
-    /// gpu-allocator's own report, at one instant; `None` with the breakdown off. Walks every live
-    /// allocation, and gpu-allocator's report clones a name per allocation: for a `prof.vram`
-    /// checkpoint, never for the allocation path.
+    /// The live allocations by memory type and kind, the shared blocks by type and the bytes of
+    /// every block, at one instant; `None` with the breakdown off. Walks every live allocation,
+    /// for a `prof.vram` checkpoint, never for the allocation path.
     pub(crate) fn breakdown(&self) -> Option<Breakdown> {
         if !self.track {
             return None;
         }
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inner = self.lock();
         let mut grouped: Vec<Live> = Vec::new();
         for &(ty, kind, bytes) in inner.live.values() {
             match grouped.iter_mut().find(|(t, k, _)| (*t, *k) == (ty, kind)) {
@@ -674,49 +422,77 @@ impl Pool {
                 None => grouped.push((ty, kind, bytes)),
             }
         }
-        let ledger = &inner.ledger;
-        let blocks = (0..ledger.types.len())
-            .map(|ty| ledger.open_blocks(|t| t == ty).map(|(bytes, _)| bytes))
-            .collect();
+        let heap = &inner.heap;
         Some(Breakdown {
             live: grouped,
-            blocks,
-            reserved: inner.allocator.generate_report().total_capacity_bytes,
+            blocks: (0..self.types.len() as u32)
+                .map(|ty| heap.type_stats(ty).shared_bytes)
+                .collect(),
+            reserved: heap.stats().block_bytes,
         })
     }
 
-    /// `VkDeviceMemory` blocks gpu-allocator holds, shared and dedicated, off its report: a walk of
-    /// every live allocation, never for the allocation path.
+    /// `VkDeviceMemory` blocks the heap holds, shared, personal and dedicated, by the backend's
+    /// own counters.
     pub(crate) fn blocks(&self) -> u64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .allocator
-            .generate_report()
-            .blocks
-            .len() as u64
+        self.lock().heap.backend().live_total().total() as u64
     }
 
-    /// [`PoolLedger::open_blocks`] at one instant.
-    pub(crate) fn open_blocks(&self, counted: impl Fn(usize) -> bool) -> Option<(u64, u64)> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ledger
-            .open_blocks(counted)
+    /// The open shared blocks of the memory types `counted` accepts (by type index), as (their
+    /// bytes, the bytes their live allocations hold). The difference is what a live budget counts
+    /// as used that no sub-allocation holds.
+    pub(crate) fn open_blocks(&self, counted: impl Fn(usize) -> bool) -> (u64, u64) {
+        let inner = self.lock();
+        inner
+            .heap
+            .types()
+            .filter(|&ty| counted(ty as usize))
+            .map(|ty| inner.heap.type_stats(ty))
+            .fold((0, 0), |(size, held), t| {
+                (size + t.shared_bytes, held + t.shared_used)
+            })
     }
 
-    /// `f` over gpu-allocator and the ledger at one instant.
+    /// `f` over the heap at one instant.
     #[cfg(test)]
-    pub(crate) fn inspect<R>(&self, f: impl FnOnce(&Allocator, &PoolLedger) -> R) -> R {
-        let inner = self.inner.lock().unwrap();
-        f(&inner.allocator, &inner.ledger)
+    pub(crate) fn inspect<R>(&self, f: impl FnOnce(&Heap<VkBackend, VkPolicy>) -> R) -> R {
+        f(&self.lock().heap)
+    }
+}
+
+impl Drop for Pool {
+    /// Destroy every block: the retained last block of each type, and any allocation the owner
+    /// leaked.
+    fn drop(&mut self) {
+        let inner = self
+            .inner
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: taken once, here, and `inner.heap` is not touched again: the pool is going away.
+        let heap = unsafe { ManuallyDrop::take(&mut inner.heap) };
+        heap.destroy_all();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use heapr::{Heap, HeapBackend, Request};
+    use heapr_vulkan::VkErr;
+
     use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    /// A device whose every Vulkan call panics: a test that builds a [`Pool`] on it proves that
+    /// what it does asks the driver for nothing.
+    fn stub_device() -> ash::Device {
+        // SAFETY: every function pointer the loader asks for is null, so `ash` fills each with
+        // a function that panics on a call, and a null device handle is never dereferenced by
+        // anything but those.
+        unsafe { ash::Device::load_with(|_| std::ptr::null(), vk::Device::null()) }
+    }
 
     const DL: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::DEVICE_LOCAL;
     const HOST: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
@@ -727,242 +503,138 @@ mod tests {
         vk::MemoryPropertyFlags::from_raw(DL.as_raw() | HOST.as_raw());
     const ALL: u32 = 0b111;
 
-    /// A discrete card's types as RADV lists them: plain VRAM, host memory, host-visible VRAM.
-    fn ledger() -> PoolLedger {
-        PoolLedger::new(vec![DL, HOST, REBAR])
+    /// A discrete card's types as RADV lists them: plain VRAM (type 0, heap 0), host memory
+    /// (type 1, heap 1), and the host-visible window of VRAM (type 2, heap 2), with the heaps'
+    /// sizes in MiB.
+    fn discrete(vram: u64, host: u64, window: u64) -> vk::PhysicalDeviceMemoryProperties {
+        let mut p = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: 3,
+            memory_heap_count: 3,
+            ..Default::default()
+        };
+        for (i, (flags, mib)) in [(DL, vram), (HOST, host), (REBAR, window)]
+            .into_iter()
+            .enumerate()
+        {
+            p.memory_types[i].property_flags = flags;
+            p.memory_types[i].heap_index = i as u32;
+            p.memory_heaps[i].size = mib * MIB;
+        }
+        p.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        p.memory_heaps[2].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        p
     }
 
-    fn req(size: u64, alignment: u64, bits: u32) -> vk::MemoryRequirements {
+    fn req(size: u64, bits: u32) -> vk::MemoryRequirements {
         vk::MemoryRequirements {
             size,
-            alignment,
+            alignment: 256,
             memory_type_bits: bits,
         }
     }
 
-    /// The charge for a `GpuOnly` request gpu-allocator sub-allocates, at any size: `commit` sends
-    /// only requests below `DEDICATED_MIN` here, and the block arithmetic is clearer at block
-    /// scale.
-    fn pooled(l: &PoolLedger, size: u64, alignment: u64) -> Commit {
-        l.pooled_commit(&req(size, alignment, ALL), Location::GpuOnly)
+    /// A pool on [`stub_device`]. Only a request the pool refuses before it makes a block is
+    /// allocated from it.
+    fn stub_pool(props: vk::PhysicalDeviceMemoryProperties, max_allocation_size: u64) -> Pool {
+        // SAFETY: the contract's device is the stub, which has no memory: no block is made, so
+        // nothing is freed, unmapped or in use by a GPU, and no call reaches it (one would panic).
+        // The props are the layout the test describes, which is the one it asks about.
+        unsafe { Pool::new(stub_device(), props, max_allocation_size, false) }
     }
 
-    const MIB: u64 = 1 << 20;
-
-    /// A pooled request is charged nothing when an open block of its memory type has a free range
-    /// that holds it at its alignment, and the whole block it opens otherwise.
-    #[test]
-    fn pooled_commit_charges_what_gpu_allocator_will_open() {
-        let mut l = ledger();
-        let first = MIN_DEVICE_BLOCK;
-        let new = |block, request| Commit::NewBlock { block, request };
-        // Nothing open: the first request opens a block of the minimum size.
-        assert_eq!(pooled(&l, 2 * MIB, 256), new(first, 2 * MIB));
-        // A request larger than that block is not sub-allocated: it gets a block of its own, and
-        // is charged its size.
-        assert_eq!(pooled(&l, first + 1, 256), Commit::Own(first + 1));
-        // A 100-byte chunk at the start of a block leaves its tail free from byte 100.
-        l.allocated(1, DL, ALL, 0, 100);
-        assert_eq!(pooled(&l, 2 * MIB, 256), Commit::InOpenBlock);
-        // The tail at alignment 256 starts at 256 and ends at the block's end: a request of exactly
-        // what is left fits, and one byte more, although shorter than the tail itself, does not.
-        // The block that one opens is the next in the doubling, and a request up to it is
-        // sub-allocated, though larger than the block that is open.
-        assert_eq!(pooled(&l, first - 256, 256), Commit::InOpenBlock);
-        assert_eq!(pooled(&l, first - 255, 256), new(2 * first, first - 255));
-        assert_eq!(pooled(&l, 2 * first, 256), new(2 * first, 2 * first));
-        assert_eq!(pooled(&l, 2 * first + 1, 256), Commit::Own(2 * first + 1));
-        // At alignment 4 the tail from byte 100 is all usable.
-        assert_eq!(pooled(&l, first - 100, 4), Commit::InOpenBlock);
-        assert_eq!(pooled(&l, first - 99, 4), new(2 * first, first - 99));
-        // A `GpuOnly` buffer that only the host type takes has no device-local type to go to:
-        // gpu-allocator refuses it, so the request is charged its own size. One that only the
-        // host-visible VRAM type takes goes there, and that type's block is gpu-allocator's host
-        // block.
-        assert_eq!(
-            l.pooled_commit(&req(MIB, 256, 0b010), Location::GpuOnly),
-            Commit::Own(MIB),
-            "no device-local type takes it: gpu-allocator refuses it"
-        );
-        assert_eq!(
-            l.pooled_commit(&req(MIB, 256, 0b100), Location::GpuOnly),
-            Commit::NewBlock {
-                block: MIN_HOST_BLOCK,
-                request: MIB
-            },
-            "only the host-visible VRAM type takes it, and it has no block open"
-        );
-        // Once a block of the host-visible VRAM type is open, a buffer only that type takes lands
-        // in it, although type 0's open block has room too.
-        l.allocated(2, REBAR, 0b100, 0, MIB);
-        assert_eq!(
-            l.pooled_commit(&req(MIB, 256, 0b100), Location::GpuOnly),
-            Commit::InOpenBlock
-        );
-        // Host locations: an upload buffer prefers host-visible VRAM (type 2, whose block is now
-        // open); a readback buffer finds no cached type and takes the first host-visible,
-        // coherent one (type 1), which has no block open, and a host block.
-        assert_eq!(
-            l.pooled_commit(&req(MIB, 256, ALL), Location::CpuToGpu),
-            Commit::InOpenBlock
-        );
-        assert_eq!(
-            l.pooled_commit(&req(MIB, 256, ALL), Location::GpuToCpu),
-            Commit::NewBlock {
-                block: MIN_HOST_BLOCK,
-                request: MIB
+    /// What a pool asks its guard for a request, and what the pool then does, on a stub device:
+    /// the commitment the guard saw, per attempt. A guard that refuses (`accept` false) stops the
+    /// request before a block is made; one that accepts lets the pool go on to the checks that come
+    /// before the driver, so only a request they refuse may be asked with it.
+    fn guard_sees(
+        pool: &Pool,
+        location: Location,
+        r: vk::MemoryRequirements,
+        live: bool,
+        accept: bool,
+    ) -> (Vec<Commit>, std::result::Result<Allocation, Failed>) {
+        let seen = Cell::new(Vec::new());
+        let out = pool.allocate(r, location, None, live, |commit| {
+            let mut all = seen.take();
+            all.push(commit);
+            seen.set(all);
+            if accept {
+                Ok(())
+            } else {
+                Err(be("refused by the test"))
             }
-        );
+        });
+        (seen.take(), out)
     }
 
-    /// A type's next block doubles from its minimum with each shared block it has open, to its
-    /// maximum, and the doubling stops at seven blocks; host-visible and other types have their
-    /// own minimum and maximum.
+    /// The guard is charged what the heap plans: nothing inside an open block, the whole block a
+    /// request opens, the request's own size for a block of its own, and its size whatever the
+    /// plan for a request of `DEDICATED_MIN` or more or on a device without a live budget.
     #[test]
-    fn the_next_block_doubles_with_the_blocks_open_up_to_the_type_maximum() {
-        let device: Vec<u64> = (0..10).map(|n| memblock_size(false, n) / MIB).collect();
-        assert_eq!(device, [4, 8, 16, 32, 64, 128, 256, 256, 256, 256]);
-        let host: Vec<u64> = (0..10).map(|n| memblock_size(true, n) / MIB).collect();
-        assert_eq!(host, [4, 8, 16, 32, 64, 64, 64, 64, 64, 64]);
-        // The ledger opens each block at the size its type's open count gives, by memory type.
-        let mut l = ledger();
-        for (n, handle) in (1..=4).zip(1u64..) {
-            let size = memblock_size(false, n - 1);
-            l.allocated(handle, DL, ALL, 0, size);
-            assert_eq!(l.open_blocks(|ty| ty == 0).map(|(b, _)| b), {
-                Some((0..n).map(|k| memblock_size(false, k)).sum())
-            });
-        }
-        assert_eq!(
-            l.layouts().iter().map(|(b, _)| b / MIB).collect::<Vec<_>>(),
-            [4, 8, 16, 32]
-        );
-        assert!(!l.is_lost());
-        // A request past the block the type opens next (64 MiB here) is not a shared block's.
-        l.allocated(9, DL, ALL, 0, 65 * MIB);
-        assert_eq!(l.layouts().len(), 4, "a block of its own is left out");
-        assert_eq!(
-            l.pooled_commit(&req(65 * MIB, 256, 0b001), Location::GpuOnly),
-            Commit::Own(65 * MIB)
-        );
-    }
-
-    /// The free ranges between chunks are found as well as the tail, frees merge ranges, and an
-    /// emptied block stays open (and so has room) while it is its type's last one.
-    #[test]
-    fn the_ledger_follows_frees_and_keeps_a_types_last_block() {
-        let mut l = ledger();
-        // Fill the first block with four quarter-blocks; the next one opens at twice its size.
-        let first = MIN_DEVICE_BLOCK;
-        let second = 2 * first;
-        let q = first / 4;
-        for i in 0..4 {
-            l.allocated(1, DL, ALL, i * q, q);
-        }
-        assert_eq!(
-            pooled(&l, MIB, 256),
-            Commit::NewBlock {
-                block: second,
-                request: MIB
-            }
-        );
-        // Freeing the second quarter opens a hole exactly a quarter long.
-        l.freed(1, q);
-        assert_eq!(pooled(&l, q, 256), Commit::InOpenBlock);
-        assert_eq!(
-            pooled(&l, q + 1, 1),
-            Commit::NewBlock {
-                block: second,
-                request: q + 1
-            }
-        );
-        // Freeing the third merges it with the hole: half a block.
-        l.freed(1, 2 * q);
-        assert_eq!(pooled(&l, 2 * q, 256), Commit::InOpenBlock);
-        // A second block, twice the first's size, then both emptied: the first emptied is
-        // destroyed, the last one kept, whichever it is and whatever its size.
-        l.allocated(2, DL, ALL, 0, second);
-        l.freed(1, 0);
-        l.freed(1, 3 * q);
-        assert_eq!(l.layouts().len(), 1, "block 1 emptied with block 2 open");
-        l.freed(2, 0);
-        assert_eq!(
-            l.layouts(),
-            vec![(second, vec![])],
-            "the type's last block stays open, empty, the second one opened"
-        );
-        assert_eq!(pooled(&l, second, 256), Commit::InOpenBlock);
-        // The open count fell with the destroyed block: one is open, so the next is the second
-        // size again, and a request past it is no longer sub-allocated.
-        assert_eq!(pooled(&l, second + 1, 256), Commit::Own(second + 1));
-        // A chunk whose alignment padded it: it owns its padding, so freeing it and allocating
-        // again sees the same ranges.
-        l.allocated(2, DL, ALL, 0, 100);
-        l.allocated(2, DL, ALL, 256, 100);
-        assert_eq!(
-            l.layouts(),
-            vec![(second, vec![(0, 100), (100, 256)])],
-            "the second chunk starts where the free range did"
-        );
-        l.freed(2, 0);
-        assert_eq!(l.layouts(), vec![(second, vec![(100, 256)])]);
-        // A free of an allocation never recorded (one with a block of its own) changes nothing.
-        l.freed(99, 0);
-        assert!(!l.is_lost());
-    }
-
-    /// The class boundaries: a request of `DEDICATED_MIN` or more, one that has memory of its own,
-    /// and any request on a device without a live budget are charged their size; below
-    /// `DEDICATED_MIN` a pooled request is charged by the block it lands in, and the guard checks a
-    /// block it opens even when the request itself is below `VRAM_GUARD_MIN_ALLOC`.
-    #[test]
-    fn the_commit_rule_at_the_class_boundaries() {
-        let mut l = ledger();
-        l.allocated(1, DL, ALL, 0, 100);
-        let at = |l: &PoolLedger, size, own, live| {
-            l.commit(&req(size, 256, ALL), Location::GpuOnly, own, live)
+    fn the_guard_is_charged_what_the_heap_plans_to_commit() {
+        let new = |block_size, request| heapr::Commit::NewBlock {
+            block_size,
+            request,
         };
         assert_eq!(
-            at(&l, DEDICATED_MIN, false, true),
-            Commit::Own(DEDICATED_MIN)
+            charged(&heapr::Commit::InOpenBlock, MIB, true),
+            Commit::InOpenBlock
         );
-        // One block open, so the next is twice the first: a request just below `DEDICATED_MIN` is
-        // still larger, and gets a block of its own.
         assert_eq!(
-            at(&l, DEDICATED_MIN - 1, false, true),
-            Commit::Own(DEDICATED_MIN - 1)
+            charged(&new(MAX_DEVICE_BLOCK, MIB), MIB, true),
+            Commit::NewBlock {
+                block: MAX_DEVICE_BLOCK,
+                request: MIB
+            }
         );
-        // With blocks open up to the one that would be `DEDICATED_MIN` long, it opens that block.
-        l.allocated(5, DL, ALL, 0, 100);
-        l.allocated(6, DL, ALL, 0, 100);
-        assert_eq!(memblock_size(false, 3), DEDICATED_MIN);
         assert_eq!(
-            at(&l, DEDICATED_MIN - 1, false, true),
+            charged(&heapr::Commit::Personal(5 * MIB), 5 * MIB, true),
+            Commit::Own(5 * MIB)
+        );
+        assert_eq!(
+            charged(&heapr::Commit::Own(MIB), MIB, true),
+            Commit::Own(MIB)
+        );
+        assert_eq!(
+            charged(&new(MAX_DEVICE_BLOCK, DEDICATED_MIN), DEDICATED_MIN, true),
+            Commit::Own(DEDICATED_MIN),
+            "a request of DEDICATED_MIN is charged its size"
+        );
+        // One byte under it is not dedicated (`make_buf_ex` keeps it in the pool): when it opens a
+        // block of that class, the guard is charged the block, not the request.
+        assert_eq!(
+            charged(
+                &new(DEDICATED_MIN, DEDICATED_MIN - 1),
+                DEDICATED_MIN - 1,
+                true
+            ),
             Commit::NewBlock {
                 block: DEDICATED_MIN,
                 request: DEDICATED_MIN - 1
-            }
+            },
+            "a request one under DEDICATED_MIN is charged the block it opens"
         );
-        assert_eq!(at(&l, MIB, false, true), Commit::InOpenBlock);
-        assert_eq!(at(&l, MIB, true, true), Commit::Own(MIB));
-        assert_eq!(at(&l, MIB, false, false), Commit::Own(MIB));
-        // The guard's own threshold.
+        assert_eq!(
+            charged(&heapr::Commit::InOpenBlock, MIB, false),
+            Commit::Own(MIB),
+            "without a live budget every request is charged its size"
+        );
+    }
+
+    /// The guard's own thresholds: nothing inside an open block is checked, nor a commitment below
+    /// `VRAM_GUARD_MIN_ALLOC`, but a block a small request opens is, whatever the request's size.
+    #[test]
+    fn the_guard_checks_a_block_a_small_request_opens() {
         assert_eq!(Commit::InOpenBlock.checked(), None);
         assert_eq!(Commit::Own(VRAM_GUARD_MIN_ALLOC - 1).checked(), None);
         assert_eq!(
             Commit::Own(VRAM_GUARD_MIN_ALLOC).checked(),
             Some(VRAM_GUARD_MIN_ALLOC)
         );
-        let small = VRAM_GUARD_MIN_ALLOC - 1;
-        let opens =
-            PoolLedger::new(vec![DL]).commit(&req(small, 256, 1), Location::GpuOnly, false, true);
-        assert_eq!(
-            opens,
-            Commit::NewBlock {
-                block: MIN_DEVICE_BLOCK,
-                request: small
-            }
-        );
+        let opens = Commit::NewBlock {
+            block: MIN_DEVICE_BLOCK,
+            request: VRAM_GUARD_MIN_ALLOC - 1,
+        };
         assert_eq!(opens.checked(), Some(MIN_DEVICE_BLOCK));
     }
 
@@ -998,118 +670,297 @@ mod tests {
         assert!(!fits_budget(u64::MAX, 1, budget), "saturates, never wraps");
     }
 
-    /// A ledger that finds itself out of step with gpu-allocator stops admitting anything into an
-    /// open block: every pooled request is charged a block from then on.
+    /// The first block a type opens is the schedule's minimum and the guard is told the whole
+    /// block: a fresh pool on a stub device refuses at the guard, so no block is made.
     #[test]
-    fn a_ledger_that_loses_track_charges_a_block() {
-        let mut l = ledger();
-        l.allocated(1, DL, ALL, 0, MIB);
-        assert_eq!(pooled(&l, MIB, 256), Commit::InOpenBlock);
-        // An allocation on top of a live chunk cannot have come from gpu-allocator.
-        l.allocated(1, DL, ALL, MIB / 2, MIB);
-        assert!(l.is_lost());
+    fn a_request_that_opens_a_block_asks_the_guard_for_the_block() {
+        let pool = stub_pool(discrete(8192, 8192, 256), u64::MAX);
+        let (seen, out) = guard_sees(&pool, Location::GpuOnly, req(MIB, ALL), true, false);
         assert_eq!(
-            pooled(&l, MIB, 256),
-            Commit::NewBlock {
-                block: 2 * MIN_DEVICE_BLOCK,
+            seen,
+            [Commit::NewBlock {
+                block: MIN_DEVICE_BLOCK,
                 request: MIB
-            },
-            "one block open, so the next is the second size"
+            }]
+        );
+        let failed = out.expect_err("the test's guard refuses");
+        assert!(failed.retry, "a refusal is worth a retry after a release");
+        assert!(failed.error.to_string().contains("refused by the test"));
+        // A request larger than the block it would open gets one of its own, charged its size.
+        let (seen, _) = guard_sees(
+            &pool,
+            Location::GpuOnly,
+            req(MIN_DEVICE_BLOCK + 1, ALL),
+            true,
+            false,
+        );
+        assert_eq!(seen, [Commit::Own(MIN_DEVICE_BLOCK + 1)]);
+        // A host-visible type's block is the host schedule's.
+        let (seen, _) = guard_sees(&pool, Location::GpuToCpu, req(MIB, ALL), true, false);
+        assert_eq!(
+            seen,
+            [Commit::NewBlock {
+                block: MIN_HOST_BLOCK,
+                request: MIB
+            }]
         );
     }
 
-    /// `open_blocks` sums only the counted types' blocks, and a chunk carries the alignment
-    /// padding before it: gpu-allocator carves a chunk from its free range's start. A lost copy
-    /// reports nothing.
+    /// The shared-block cap: a block is never above `maxMemoryAllocationSize`, so a request above
+    /// it is a block of its own, while a dedicated block is its buffer's size, uncapped.
     #[test]
-    fn open_blocks_counts_the_chosen_types_padded_chunks_until_the_copy_is_lost() {
-        let mut l = ledger();
-        assert_eq!(l.open_blocks(|_| true), Some((0, 0)));
-        l.allocated(1, DL, ALL, 0, 100);
-        // Placed at 256 by its alignment, so its chunk starts at 100, where the free range did.
-        l.allocated(1, DL, ALL, 256, MIB);
-        l.allocated(2, REBAR, 0b100, 0, MIB);
-        assert_eq!(
-            l.open_blocks(|ty| ty == 0),
-            Some((MIN_DEVICE_BLOCK, 256 + MIB)),
-            "the plain VRAM type's block alone"
-        );
-        assert_eq!(
-            l.open_blocks(|_| true),
-            Some((MIN_DEVICE_BLOCK + MIN_HOST_BLOCK, 256 + 2 * MIB))
-        );
-        l.freed(1, 0);
-        assert_eq!(
-            l.open_blocks(|ty| ty == 0),
-            Some((MIN_DEVICE_BLOCK, 256 + MIB - 100))
-        );
-        // An allocation on top of a live chunk loses the copy, and its figures with it.
-        l.allocated(1, DL, ALL, 512, MIB);
-        assert_eq!(l.open_blocks(|_| true), None);
-    }
-}
-
-/// The resolved gpu-allocator is the release the mirrored rules were read in: no GPU needed, so a
-/// version bump fails here, in every CI run, before any device test could be skipped.
-#[cfg(test)]
-mod version_tests {
-    /// Every version Cargo.lock resolves for gpu-allocator.
-    fn resolved_gpu_allocator() -> Vec<String> {
-        let lock = include_str!("../../../Cargo.lock");
-        lock.split("[[package]]")
-            .filter_map(|pkg| {
-                let mut name = None;
-                let mut version = None;
-                for line in pkg.lines() {
-                    if let Some(v) = line.strip_prefix("name = ") {
-                        name = Some(v.trim_matches('"'));
-                    } else if let Some(v) = line.strip_prefix("version = ") {
-                        version = Some(v.trim_matches('"'));
-                    }
-                }
-                (name == Some("gpu-allocator")).then(|| version.map(str::to_owned))?
+    fn a_shared_block_is_capped_at_the_allocation_limit_and_a_dedicated_one_is_not() {
+        let cap = 6 * MIB;
+        let props = discrete(8192, 8192, 256);
+        let heap = || Heap::new(MockBackend, block_policy(&props, cap));
+        // Open blocks double 4, 8, ... MiB: the second block of a type would be 8 MiB, which the
+        // cap holds to 6 MiB.
+        let mut h = heap();
+        let first = h
+            .alloc(&Request::<MockBackend>::shared(0, 4 * MIB, 256), |_| {
+                Ok::<(), ()>(())
             })
-            .collect()
+            .unwrap();
+        assert_eq!(
+            h.plan(&Request::<MockBackend>::shared(0, 6 * MIB, 256)),
+            Ok(heapr::Commit::NewBlock {
+                block_size: cap,
+                request: 6 * MIB
+            }),
+            "a second block is capped"
+        );
+        assert_eq!(
+            h.plan(&Request::<MockBackend>::shared(0, 6 * MIB + 1, 256)),
+            Ok(heapr::Commit::Personal(6 * MIB + 1)),
+            "a request above the cap is a block of its own, its own size"
+        );
+        assert_eq!(
+            h.plan(&Request::<MockBackend>::dedicated(0, 100 * MIB, ())),
+            Ok(heapr::Commit::Own(100 * MIB)),
+            "a dedicated block is not capped"
+        );
+        h.free(first);
     }
 
+    /// The schedule: 4 MiB doubling to 256 MiB for a device-local type and to 64 MiB for a
+    /// host-visible one, as gpu-allocator was configured, whatever heap a type is in.
     #[test]
-    fn the_mirror_is_of_the_resolved_gpu_allocator() {
-        let versions = resolved_gpu_allocator();
-        let [resolved] = &versions[..] else {
-            panic!(
-                "Cargo.lock resolves gpu-allocator {versions:?}, where `pool`'s ledger mirrors \
-                 exactly one, {}: the ledger cannot tell which one allocated a block",
-                super::MIRRORED_GPU_ALLOCATOR
-            );
+    fn the_block_schedule_is_infrs_gpu_allocator_schedule() {
+        use heapr::Policy;
+        let policy = block_policy(&discrete(8192, 8192, 8192), u64::MAX);
+        let mib = |ty| -> Vec<u64> { (0..10).map(|n| policy.block_size(ty, n, 1) / MIB).collect() };
+        assert_eq!(mib(0), [4, 8, 16, 32, 64, 128, 256, 256, 256, 256]);
+        assert_eq!(mib(1), [4, 8, 16, 32, 64, 64, 64, 64, 64, 64]);
+        assert_eq!(
+            mib(2),
+            mib(1),
+            "a host-visible device-local type is a host type"
+        );
+    }
+
+    /// A type keeps its last emptied block and no other: after everything is freed, every type
+    /// that was used still holds exactly one empty block, which is the most
+    /// `memory_allocations_bound` adds beyond its counters.
+    #[test]
+    fn a_used_type_keeps_one_empty_block_and_no_more() {
+        let props = discrete(8192, 8192, 256);
+        let mut h = Heap::new(MockBackend, block_policy(&props, u64::MAX));
+        let mut live = Vec::new();
+        for ty in 0..3 {
+            for _ in 0..12 {
+                live.push(
+                    h.alloc(&Request::<MockBackend>::shared(ty, 3 * MIB, 256), |_| {
+                        Ok::<(), ()>(())
+                    })
+                    .unwrap(),
+                );
+            }
+        }
+        assert!(h.type_stats(0).shared_blocks > 1, "the type grew");
+        for a in live {
+            h.free(a);
+        }
+        for ty in 0..3 {
+            let s = h.type_stats(ty);
+            assert_eq!((s.shared_blocks, s.empty_blocks), (1, 1), "type {ty}");
+        }
+        assert_eq!(h.stats().blocks, 3, "one per used type");
+    }
+
+    /// A block of its own is destroyed when its allocation is freed, and kept by no type.
+    #[test]
+    fn a_personal_or_dedicated_block_goes_when_its_allocation_does() {
+        let props = discrete(8192, 8192, 256);
+        let mut h = Heap::new(MockBackend, block_policy(&props, u64::MAX));
+        let ok = |_: &heapr::Commit| Ok::<(), ()>(());
+        let personal = h
+            .alloc(&Request::<MockBackend>::shared(0, 5 * MIB, 256), ok)
+            .unwrap();
+        let dedicated = h
+            .alloc(&Request::<MockBackend>::dedicated(0, MIB, ()), ok)
+            .unwrap();
+        assert_eq!(h.stats().blocks, 2);
+        h.free(personal);
+        h.free(dedicated);
+        assert_eq!(h.stats().blocks, 0);
+    }
+
+    /// `HeapTooSmall` is final: nothing a retry does differs from the first attempt, so
+    /// `try_after_release` does not give memory back for it, and every other failure is retried
+    /// once memory has been released.
+    #[test]
+    fn a_request_the_heap_cannot_hold_is_not_retried_after_a_release() {
+        let attempts = Cell::new(0);
+        let released = Cell::new(0);
+        let run = |fail: fn() -> Failed| {
+            attempts.set(0);
+            released.set(0);
+            try_after_release(
+                || {
+                    attempts.set(attempts.get() + 1);
+                    Err::<(), _>(fail())
+                },
+                || {
+                    released.set(released.get() + 1);
+                    1
+                },
+            )
+            .unwrap_err();
+            (attempts.get(), released.get())
         };
         assert_eq!(
-            resolved,
-            super::MIRRORED_GPU_ALLOCATOR,
-            "gpu-allocator resolves to {resolved}, but `pool`'s ledger copies the rules of {}: \
-             re-read its block sizes (`AllocationSizes::get_memblock_size`, whether \
-             `Allocator::new` honours the create info and when a request gets a block of its own), its memory type choice, `FreeListAllocator`'s placement and \
-             merging and `MemoryType::free`'s rule for an emptied block in the new source, update \
-             the ledger and the module documentation to match, run \
-             `ledger_matches_gpu_allocators_blocks` and \
-             `predicted_commits_are_what_gpu_allocator_opens` on a GPU, then update \
-             `MIRRORED_GPU_ALLOCATOR`",
-            super::MIRRORED_GPU_ALLOCATOR,
+            run(|| HeapErr::Backend(VkErr::HeapTooSmall).into()),
+            (1, 0),
+            "too small for its heap: one attempt, nothing released"
         );
+        assert_eq!(
+            run(|| HeapErr::Backend(VkErr::OutOfMemory).into()),
+            (2, 1),
+            "out of memory: released and tried once more"
+        );
+        assert_eq!(
+            run(|| HeapErr::Refused(be("budget")).into()),
+            (2, 1),
+            "the guard's refusal: released and tried once more"
+        );
+        assert_eq!(run(|| be("create_buffer failed").into()), (2, 1));
+        // Nothing to release, nothing to retry.
+        let attempts = Cell::new(0);
+        let out = try_after_release(
+            || {
+                attempts.set(attempts.get() + 1);
+                Err::<(), _>(Failed::from(be("x")))
+            },
+            || 0,
+        );
+        assert!(out.is_err());
+        assert_eq!(attempts.get(), 1);
+        // A success is returned as it is, with nothing released.
+        let out = try_after_release(|| Ok::<_, Failed>(7), || panic!("released after success"));
+        assert_eq!(out.unwrap(), 7);
+    }
+
+    /// Departure from gpu-allocator, a request no heap holds: a `CpuToGpu` request bigger than
+    /// the BAR window falls back to host memory (the MX550's staging ring), and one bigger than
+    /// the host heap too is refused as too small, with no call to the driver (the stub device
+    /// panics on any) and no retry.
+    #[test]
+    fn an_oversized_cpu_to_gpu_fallback_is_refused_without_a_driver_call() {
+        // A 256 MiB window, 1 GiB of host memory.
+        let pool = stub_pool(discrete(8192, 1024, 256), u64::MAX);
+        let (seen, out) = guard_sees(&pool, Location::CpuToGpu, req(2048 * MIB, ALL), false, true);
+        // Only the fallback is attempted: the first type's heap is too small, which needs no
+        // attempt to know. It asks the guard (a request of DEDICATED_MIN or more is charged its
+        // size) and is refused by the backend before the driver is called.
+        assert_eq!(seen, [Commit::Own(2048 * MIB)]);
+        let failed = out.expect_err("2 GiB fits neither heap");
+        assert!(!failed.retry);
+        assert!(
+            failed
+                .error
+                .to_string()
+                .contains("bigger than the memory heap"),
+            "{}",
+            failed.error
+        );
+    }
+
+    /// Departure from gpu-allocator, a block over its heap: the block a type opens is capped at the
+    /// heap holding it, so a request that fits a 3 MiB heap is sub-allocated from a 3 MiB block,
+    /// not a 4 MiB one the driver would refuse. (The guard is told the block, on a stub device.)
+    #[test]
+    fn a_block_is_capped_at_its_heap() {
+        let pool = stub_pool(discrete(3, 8192, 256), u64::MAX);
+        let (seen, _) = guard_sees(&pool, Location::GpuOnly, req(2 * MIB, 0b001), true, false);
+        assert_eq!(
+            seen,
+            [Commit::NewBlock {
+                block: 3 * MIB,
+                request: 2 * MIB
+            }]
+        );
+        // And a request bigger than the heap is refused as too small, without asking the guard.
+        let (seen, out) = guard_sees(&pool, Location::GpuOnly, req(4 * MIB, 0b001), true, true);
+        assert!(seen.is_empty());
+        assert!(!out.expect_err("bigger than the heap").retry);
+    }
+
+    /// A type no buffer accepts is refused before the guard is asked.
+    #[test]
+    fn a_buffer_no_memory_type_takes_is_refused_before_the_guard() {
+        let pool = stub_pool(discrete(8192, 8192, 256), u64::MAX);
+        let (seen, out) = guard_sees(&pool, Location::GpuOnly, req(MIB, 0b010), true, true);
+        assert!(seen.is_empty());
+        assert!(out
+            .expect_err("host memory is not device-local")
+            .error
+            .to_string()
+            .contains("no compatible memory type"));
+    }
+
+    /// A backend with no device: a block is its size, and nothing is mapped.
+    struct MockBackend;
+
+    impl HeapBackend for MockBackend {
+        type Block = u64;
+        type Err = std::convert::Infallible;
+        type DedicatedTo = ();
+
+        fn create_block(
+            &mut self,
+            _: u32,
+            size: u64,
+            _: heapr::BlockKind<'_, ()>,
+        ) -> std::result::Result<u64, Self::Err> {
+            Ok(size)
+        }
+
+        fn destroy_block(&mut self, _: u64) {}
+
+        fn mapped_ptr(&self, _: &u64) -> Option<*mut u8> {
+            None
+        }
     }
 }
 
-/// The ledger and the guard on a device. GPU tests: run serially, one device at a time, since each
+#[cfg(test)]
+mod type_tests;
+
+/// The pool and the guard on a device. GPU tests: run serially, one device at a time, since each
 /// reads the process's memory budget.
 #[cfg(test)]
 mod gpu_tests {
     use std::sync::Arc;
 
+    use heapr_vulkan::memory_type_for;
     use infr_core::backend::{Backend, Buffer, BufferUsage};
     use infr_core::config::Config;
     use infr_core::SizeSpec;
 
     use super::*;
-    use crate::{test_config, VkBuffer, VulkanBackend};
+    use crate::{host_mappable, test_config, Backing, VkBuffer, VulkanBackend};
+
+    const MIB: u64 = 1 << 20;
 
     /// The tests' configuration with the activation cache (`recycle.rs`) at `mb` MiB.
     fn recycling_config(mb: u64) -> Config {
@@ -1132,13 +983,26 @@ mod gpu_tests {
         }
     }
 
-    /// What the ledger predicts a `usage` buffer of `size` bytes commits now: its requirements
-    /// come from a buffer created as `make_buf_ex` creates one, then destroyed.
+    /// What the heap plans a `usage` buffer of `size` bytes commits now, as the guard is told it:
+    /// its requirements come from a buffer created as `make_buf_ex` creates one, then destroyed.
     fn commit_of(be: &VulkanBackend, size: usize, usage: BufferUsage) -> Commit {
         let req = requirements_of(be, size);
-        be.shared
-            .pool
-            .inspect(|_, l| l.commit(&req, location(usage), false, true))
+        be.shared.pool.inspect(|heap| {
+            let ty = memory_type_for(
+                heap.backend().memory_properties(),
+                location(usage),
+                req.memory_type_bits,
+            )
+            .expect("a memory type takes the buffer");
+            let plan = heap
+                .plan(&heapr::Request::<VkBackend>::shared(
+                    ty,
+                    req.size,
+                    req.alignment,
+                ))
+                .expect("a well-formed request");
+            charged(&plan, req.size, true)
+        })
     }
 
     /// The requirements of a buffer of `size` bytes as `make_buf_ex` creates one, which is then
@@ -1155,11 +1019,9 @@ mod gpu_tests {
         req
     }
 
-    /// Blocks gpu-allocator's own report lists, shared and dedicated.
+    /// Blocks the heap holds, shared, personal and dedicated, by the backend's own count.
     fn reported_blocks(be: &VulkanBackend) -> usize {
-        be.shared
-            .pool
-            .inspect(|a, _| a.generate_report().blocks.len())
+        be.shared.pool.blocks() as usize
     }
 
     /// A backend whose `kernels.vulkan.vram_limit` leaves its guard `room` bytes above what the
@@ -1214,202 +1076,41 @@ mod gpu_tests {
         (buf, be.alloc_room())
     }
 
-    /// Holds the ledger's blocks against gpu-allocator's report: every shared block it lists
-    /// holds exactly the chunks the ledger has for one of its blocks, of the same size, and the
-    /// other way round, including a shared block that one allocation fills. A block of its own
-    /// is a single allocation filling it too, so the report spells it the same way: each block
-    /// the ledger classed as personal (`PoolLedger::personal_layouts`) is matched one for one with
-    /// such a block of the report, and must have one. A single-allocation block the ledger does
-    /// not know of is a dedicated allocation (a KV buffer, one of `DEDICATED_MIN` or more, the
-    /// backend's own), which the ledger leaves out by design. Returns how many chunks of shared
-    /// blocks it compared.
-    fn assert_ledger_matches(be: &VulkanBackend, when: &str) -> usize {
-        be.shared.pool.inspect(|allocator, ledger| {
-            let report = allocator.generate_report();
-            assert!(!ledger.is_lost(), "{when}: the ledger lost track");
-            let mut theirs: Vec<(u64, Vec<(u64, u64)>)> = report
-                .blocks
-                .iter()
-                .map(|b| {
-                    let mut chunks: Vec<(u64, u64)> = report.allocations[b.allocations.clone()]
-                        .iter()
-                        .map(|a| (a.offset, a.size))
-                        .collect();
-                    chunks.sort_unstable();
-                    (b.size, chunks)
-                })
-                .collect();
-            let ours = ledger.layouts();
-            let shared_chunks = ours.iter().map(|(_, c)| c.len()).sum::<usize>();
-            // Each block the ledger holds is one of the report's, one for one.
-            for (kind, block) in ours.iter().map(|b| ("shared block", b.clone())).chain(
-                ledger
-                    .personal_layouts()
-                    .into_iter()
-                    .map(|b| ("block of its own", b)),
-            ) {
-                let at = theirs.iter().position(|t| *t == block);
-                assert!(
-                    at.is_some(),
-                    "{when}: the ledger's {kind} {block:?} is not in gpu-allocator's report: \
-                     {theirs:?}"
-                );
-                theirs.swap_remove(at.unwrap());
-            }
-            // What the report has more are dedicated blocks, each a single allocation filling it;
-            // any other block is one the ledger should have.
-            let strays: Vec<_> = theirs
-                .iter()
-                .filter(|(size, chunks)| chunks[..] != [(0, *size)])
-                .collect();
-            assert!(
-                strays.is_empty(),
-                "{when}: gpu-allocator's blocks the ledger lacks: {strays:?}"
-            );
-            shared_chunks
-        })
-    }
-
-    /// Pooled sizes on and off alignment boundaries, up to the largest whose requirements no
-    /// alignment rounds up to the dedicated class.
-    const SIZES: [usize; 8] = [
-        4,
-        300,
-        4096,
-        100_000,
-        1 << 20,
-        (3 << 20) + 12,
-        REQUEST as usize,
-        (DEDICATED_MIN - (64 << 10)) as usize,
-    ];
-
-    /// Every pooled usage, round-robin over rounds and sizes.
-    fn usage_at(round: usize, i: usize) -> BufferUsage {
-        match (round + i) % 4 {
-            0 | 1 => BufferUsage::Activations,
-            2 => BufferUsage::Staging,
-            _ => BufferUsage::Readback,
-        }
-    }
-
-    /// Drop every third buffer, so later rounds land in the holes and frees merge ranges.
-    fn free_every_third<T>(live: &mut Vec<T>) {
-        let mut i = 0;
-        live.retain(|_| {
-            i += 1;
-            i % 3 != 0
-        });
-    }
-
-    /// The ledger is gpu-allocator's own layout: after allocations and frees of pooled buffers
-    /// in every pooled memory location, at sizes on and off alignment boundaries, every shared
-    /// block gpu-allocator reports holds exactly the chunks the ledger has for one of its blocks,
-    /// and the other way round, down to a type's last block kept open empty.
-    #[test]
-    #[ignore = "requires a Vulkan-capable GPU"]
-    fn ledger_matches_gpu_allocators_blocks() {
-        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
-        let compare = |when: &str| assert_ledger_matches(&be, when);
-        // Each live buffer with whether the ledger predicted a block of its own for it.
-        let mut live = Vec::new();
-        for round in 0..4 {
-            for (i, &size) in SIZES.iter().enumerate() {
-                let usage = usage_at(round, i);
-                let own = matches!(commit_of(&be, size, usage), Commit::Own(_));
-                live.push((be.make_alloc(size, usage).expect("pooled alloc"), own));
-            }
-            free_every_third(&mut live);
-        }
-        let chunks = compare("with buffers live");
-        // A buffer is one chunk of a shared block unless it has a block of its own, and nothing
-        // else lives in the pool, so the count is exact. Some buffers must have one (they are
-        // larger than the block their type opens when made), or the exclusion is untested.
-        let own = live.iter().filter(|(_, own)| *own).count();
-        assert!(own > 0, "no buffer had a block of its own");
-        let personal = be.shared.pool.inspect(|_, l| l.personal_layouts().len());
-        assert_eq!(
-            personal, own,
-            "blocks of their own the ledger recorded against the buffers predicted to have one"
-        );
-        assert_eq!(
-            chunks,
-            live.len() - own,
-            "chunks of shared blocks against the {} buffers, {own} with a block of their own",
-            live.len()
-        );
-        drop(live);
-        compare("with every buffer freed");
-        assert!(
-            be.shared.pool.inspect(|_, l| !l.layouts().is_empty()),
-            "a type's last block stays open"
-        );
-    }
-
-    /// The guard's central prediction: before every pooled allocation, in every pooled memory
-    /// location, at sizes on and off alignment boundaries and across frees that leave holes and
-    /// merge ranges, gpu-allocator's own report gains a block exactly when the ledger predicted a
-    /// new one, and none when it predicted the buffer lands in an open block. Both outcomes must
-    /// occur in a device-local type and in a host-visible one.
-    #[test]
-    #[ignore = "requires a Vulkan-capable GPU"]
-    fn predicted_commits_are_what_gpu_allocator_opens() {
-        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
-        let mut live = Vec::new();
-        // (memory location, opened a block) pairs seen.
-        let mut seen = std::collections::BTreeSet::new();
-        for round in 0..12 {
-            for (i, &size) in SIZES.iter().enumerate() {
-                let usage = usage_at(round, i);
-                let predicted = commit_of(&be, size, usage);
-                let before = reported_blocks(&be);
-                live.push(be.make_alloc(size, usage).expect("pooled alloc"));
-                let opened = reported_blocks(&be) - before;
-                // A request larger than the shared block its type opens next gets a block of its
-                // own, which the report lists as one more block, as a shared block it opens.
-                let new_block = matches!(predicted, Commit::NewBlock { .. } | Commit::Own(_));
-                assert!(
-                    matches!(
-                        predicted,
-                        Commit::InOpenBlock | Commit::NewBlock { .. } | Commit::Own(_)
-                    ),
-                    "round {round}: a pooled {size} B {usage:?} buffer predicted {predicted:?}"
-                );
+    /// Holds the heap's books against the backend's own counters of live blocks, which the heap
+    /// does not feed: for every memory type, the shared, personal and dedicated blocks the heap
+    /// lists are the ones `vkAllocateMemory` made and `vkFreeMemory` has not freed, and `blocks()`
+    /// is their total. Returns how many blocks it compared.
+    fn assert_pool_consistent(be: &VulkanBackend, when: &str) -> usize {
+        be.shared.pool.inspect(|heap| {
+            let mut compared = 0;
+            for ty in heap.types() {
+                let s = heap.type_stats(ty);
+                let live = heap.backend().live_blocks(ty);
                 assert_eq!(
-                    opened,
-                    usize::from(new_block),
-                    "round {round}: a {size} B {usage:?} buffer predicted {predicted:?}, and \
-                     gpu-allocator opened {opened} blocks"
+                    (s.shared_blocks, s.personal_blocks, s.dedicated_blocks),
+                    (live.shared, live.personal, live.dedicated),
+                    "{when}: memory type {ty}: the heap's blocks against the backend's live ones"
                 );
-                seen.insert((format!("{:?}", location(usage)), new_block));
+                compared += live.total();
             }
-            free_every_third(&mut live);
-        }
-        // A device-local type (GpuOnly) and a host-visible one (CpuToGpu) both open blocks and
-        // land in them; readback buffers share a host block construction already opened.
-        for (loc, outcomes) in [
-            ("GpuOnly", &[false, true][..]),
-            ("CpuToGpu", &[false, true][..]),
-            ("GpuToCpu", &[false][..]),
-        ] {
-            for &new_block in outcomes {
-                assert!(
-                    seen.contains(&(loc.to_string(), new_block)),
-                    "no {loc} allocation {} a block: {seen:?}",
-                    if new_block { "opened" } else { "landed in" }
-                );
-            }
-        }
+            assert_eq!(
+                heap.stats().blocks,
+                heap.backend().live_total().total(),
+                "{when}: the heap's block count against the backend's"
+            );
+            compared
+        })
     }
 
     /// A type that holds several shared blocks, each opened at the size its open count gives, and
     /// the emptying of such a type: buffers of three quarters of the first block, so each of the
     /// first blocks takes fewer of them than the one before and the type grows through several
-    /// sizes. After every allocation the ledger's blocks are gpu-allocator's, down to their sizes.
-    /// Freeing the buffers in the order they were made destroys every block but the last one to
-    /// empty, which is the largest, and that one stays open and is reused.
+    /// sizes. After every allocation the heap's books are the backend's. Freeing the buffers in
+    /// the order they were made destroys every block but the last one to empty, which is the
+    /// largest, and that one stays open and is reused.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
-    fn ledger_follows_blocks_that_grow_and_a_type_that_empties() {
+    fn the_pool_follows_blocks_that_grow_and_a_type_that_empties() {
         let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
         let size = (MIN_DEVICE_BLOCK / 4 * 3) as usize;
         // The memory type the buffers land in; the backend may hold empty blocks of its own in it
@@ -1418,13 +1119,19 @@ mod gpu_tests {
         let ty = be
             .shared
             .pool
-            .inspect(|_, l| l.type_for(Location::GpuOnly, req.memory_type_bits))
+            .inspect(|heap| {
+                memory_type_for(
+                    heap.backend().memory_properties(),
+                    Location::GpuOnly,
+                    req.memory_type_bits,
+                )
+            })
             .expect("a device-local type takes the buffers");
-        let layouts = || be.shared.pool.inspect(|_, l| l.layouts_of(ty));
+        let stats = || be.shared.pool.inspect(|heap| heap.type_stats(ty));
+        let start = stats();
         assert!(
-            layouts().iter().all(|(_, chunks)| chunks.is_empty()) && layouts().len() <= 1,
-            "the type starts with at most one empty block: {:?}",
-            layouts()
+            start.shared_blocks <= 1 && start.empty_blocks == start.shared_blocks,
+            "the type starts with at most one empty block: {start:?}"
         );
         let mut live = Vec::new();
         for i in 0..14 {
@@ -1432,36 +1139,34 @@ mod gpu_tests {
                 be.make_alloc(size, BufferUsage::Activations)
                     .expect("pooled alloc"),
             );
-            assert_ledger_matches(&be, &format!("after {} buffers", i + 1));
+            assert_pool_consistent(&be, &format!("after {} buffers", i + 1));
         }
-        let mut grown: Vec<u64> = layouts().into_iter().map(|(s, _)| s).collect();
-        grown.sort_unstable();
-        let expected: Vec<u64> = (0..grown.len()).map(|n| memblock_size(false, n)).collect();
+        let grown = stats();
+        let sizes = allocation_sizes();
+        let expected: u64 = (0..grown.shared_blocks)
+            .map(|n| sizes.block_size(false, n))
+            .sum();
         assert_eq!(
-            grown, expected,
-            "each block opened at the size its open count gives"
+            grown.shared_bytes, expected,
+            "each block opened at the size its open count gives: {grown:?}"
         );
         assert!(
-            grown.len() >= 4,
+            grown.shared_blocks >= 4,
             "the type grew through several sizes: {grown:?}"
         );
         // Emptied in the order they were made: the first block empties first and goes, and so on,
         // until the newest, largest block empties alone and stays.
-        let largest = *grown.last().unwrap();
+        let largest = sizes.block_size(false, grown.shared_blocks - 1);
         for (i, buffer) in live.drain(..).enumerate() {
             drop(buffer);
-            assert_ledger_matches(&be, &format!("after {} buffers freed", i + 1));
+            assert_pool_consistent(&be, &format!("after {} buffers freed", i + 1));
         }
+        let kept = stats();
         assert_eq!(
-            layouts(),
-            vec![(largest, vec![])],
+            (kept.shared_blocks, kept.empty_blocks, kept.shared_bytes),
+            (1, 1, largest),
             "the last block to empty is kept, empty, at its own size"
         );
-        let reported_of_largest = be.shared.pool.inspect(|a, _| {
-            let report = a.generate_report();
-            report.blocks.iter().filter(|b| b.size == largest).count()
-        });
-        assert!(reported_of_largest >= 1, "gpu-allocator keeps that block");
         // It is reused: a buffer lands in it and opens nothing.
         assert_eq!(
             commit_of(&be, size, BufferUsage::Activations),
@@ -1472,8 +1177,8 @@ mod gpu_tests {
             .make_alloc(size, BufferUsage::Activations)
             .expect("pooled alloc");
         assert_eq!(reported_blocks(&be), blocks);
-        assert_eq!(layouts(), vec![(largest, vec![(0, size as u64)])]);
-        assert_ledger_matches(&be, "after reuse");
+        assert_eq!(stats().empty_blocks, 0, "the kept block is in use again");
+        assert_pool_consistent(&be, "after reuse");
         drop(again);
     }
 
@@ -1507,14 +1212,14 @@ mod gpu_tests {
         assert_eq!(
             reported_blocks(&be),
             blocks,
-            "gpu-allocator opened a block for the second buffer"
+            "the pool opened a block for the second buffer"
         );
         drop((first, second));
     }
 
     /// The mirror: a pooled buffer that no open block has room for opens a whole block, so with
     /// room for the buffer but not for the block, the guard refuses it, naming the block and the
-    /// limit, before gpu-allocator asks the driver for anything.
+    /// limit, before the pool asks the driver for anything.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard() {
@@ -1567,7 +1272,7 @@ mod gpu_tests {
             "refused by the guard, naming the block: {refused}"
         );
         assert!(refused.contains("INFR_VRAM_LIMIT"), "{refused}");
-        assert_eq!(reported_blocks(&be), blocks, "gpu-allocator opened a block");
+        assert_eq!(reported_blocks(&be), blocks, "the pool opened a block");
     }
 
     /// The bytes `be`'s activation cache holds, as its tally says, and as its entries add up.
@@ -1704,65 +1409,321 @@ mod gpu_tests {
 
         drop(b);
         assert!(held(&be) > 0);
-        assert_ledger_matches(&be, "with a buffer held");
+        assert_pool_consistent(&be, "with a buffer held");
         let freed = be.release_recycled();
         assert!(freed > 0);
         assert_eq!(held(&be), 0);
         assert_eq!(device_used(&be), used0, "releasing frees what was held");
         assert_eq!(pooled(&be), pooled0);
         assert_eq!(act_live(&be), live0);
-        assert_ledger_matches(&be, "after the release");
+        assert_pool_consistent(&be, "after the release");
     }
 
-    /// The pool's ledger is gpu-allocator's own layout through the cache's whole life: a buffer
-    /// held, taken back out, pushed out by the budget, and released all leave the two the same,
-    /// and the cache never holds more than its budget.
+    /// The counter each allocation is in, and comes out of: a shared range and a personal block
+    /// (a request larger than the next shared block, charged its own size) are pooled, as
+    /// gpu-allocator counted them, and only a block the caller asked for is dedicated.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
-    fn ledger_matches_gpu_allocator_after_reuse_eviction_and_release() {
-        let be = recycling_backend(1);
-        let budget = 1u64 << 20;
-        let sizes = [
-            300_000usize,
-            300_000,
-            300_000,
-            100_000,
-            100_000,
-            50_000,
-            50_000,
-            7_000,
-        ];
-        for round in 0..3 {
-            let live: Vec<_> = sizes
-                .iter()
-                .map(|&n| be.make_alloc(n, BufferUsage::Activations).expect("alloc"))
-                .collect();
-            assert_ledger_matches(&be, &format!("round {round}, all live"));
-            for (i, buf) in live.into_iter().enumerate() {
-                drop(buf);
-                assert!(
-                    held(&be) <= budget,
-                    "{} B held over a budget of {budget} B",
-                    held(&be)
-                );
-                assert_ledger_matches(&be, &format!("round {round}, {} dropped", i + 1));
-            }
-            // Some of the size mix is gone from the cache by now (their total is over the
-            // budget), so the next round takes some from it and allocates the rest.
-            assert!(held(&be) > 0);
-        }
-        let freed_before = device_used(&be);
-        assert!(be.release_recycled() > 0);
-        assert!(device_used(&be) < freed_before);
-        assert_eq!(held(&be), 0);
-        assert_ledger_matches(&be, "after the release");
-        // A buffer held when the backend goes is freed with it, before its allocator.
-        drop(
-            be.make_alloc(1 << 14, BufferUsage::Activations)
-                .expect("alloc"),
+    fn a_personal_block_is_counted_as_pooled_and_a_dedicated_one_is_not() {
+        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
+        let counts = || {
+            (
+                be.shared
+                    .dedicated_allocations
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                pooled(&be),
+            )
+        };
+        let kind_of = |buf: &VkBuffer| match &buf.backing {
+            Backing::Pooled(a, _) => a.kind(),
+            _ => panic!("a pooled buffer was expected"),
+        };
+        let (dedicated0, pooled0) = counts();
+
+        let shared = be
+            .make_alloc(1 << 20, BufferUsage::Activations)
+            .expect("shared");
+        assert_eq!(kind_of(&shared), AllocationKind::Shared);
+        assert_eq!(
+            counts(),
+            (dedicated0, pooled0 + 1),
+            "a shared range is pooled"
         );
-        assert!(held(&be) > 0);
-        drop(be);
+
+        // Just below the size a request is dedicated at, and past the next block of a backend
+        // that has opened few: a block of its own the heap made.
+        let personal_size = (DEDICATED_MIN - MIB) as usize;
+        let personal = be
+            .make_alloc(personal_size, BufferUsage::Activations)
+            .expect("personal");
+        assert_eq!(
+            kind_of(&personal),
+            AllocationKind::Personal,
+            "{personal_size} B must be past the next block of a fresh backend"
+        );
+        assert_eq!(
+            counts(),
+            (dedicated0, pooled0 + 2),
+            "a personal block is pooled, as gpu-allocator counted it"
+        );
+
+        let dedicated = be
+            .make_alloc(DEDICATED_MIN as usize, BufferUsage::Activations)
+            .expect("dedicated");
+        assert_eq!(kind_of(&dedicated), AllocationKind::Dedicated);
+        assert_eq!(counts(), (dedicated0 + 1, pooled0 + 2));
+
+        drop(personal);
+        assert_eq!(
+            counts(),
+            (dedicated0 + 1, pooled0 + 1),
+            "frees take their own out"
+        );
+        drop(dedicated);
+        assert_eq!(counts(), (dedicated0, pooled0 + 1));
+        drop(shared);
+        assert_eq!(counts(), (dedicated0, pooled0));
+        assert_pool_consistent(&be, "after the counters balanced");
+    }
+
+    /// `memory_allocations_bound` is the counters plus one block per memory type, which the
+    /// retained last block of a type can make live beyond its allocations, and it is never below
+    /// the blocks the heap holds: after a mix of every kind, and with everything freed, when the
+    /// blocks left are the retained ones.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn the_allocation_bound_adds_a_block_per_memory_type_for_the_retained_ones() {
+        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
+        let counters = || {
+            let s = &be.shared;
+            let load =
+                |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
+            load(&s.raw_memory_allocations)
+                + load(&s.dedicated_allocations)
+                + load(&s.pooled_allocations)
+        };
+        let check = |when: &str| {
+            let bound = be.memory_allocations_bound();
+            assert_eq!(
+                bound,
+                counters() + be.shared.memory_type_count,
+                "{when}: the counters and one block per memory type"
+            );
+            assert!(
+                be.device_memory_allocations() <= bound,
+                "{when}: {} blocks live against a bound of {bound}",
+                be.device_memory_allocations()
+            );
+        };
+        check("a fresh backend");
+        let mut live = Vec::new();
+        for (i, (size, usage)) in [
+            (1 << 20, BufferUsage::Activations),
+            (3 << 20, BufferUsage::Activations),
+            ((DEDICATED_MIN - MIB) as usize, BufferUsage::Activations),
+            (DEDICATED_MIN as usize, BufferUsage::Activations),
+            (1 << 20, BufferUsage::Staging),
+            (2 << 20, BufferUsage::Readback),
+            (9 << 20, BufferUsage::Staging),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            live.push(be.make_alloc(size, usage).expect("alloc"));
+            check(&format!("after {} buffers", i + 1));
+        }
+        drop(live);
+        check("with every buffer freed");
+        // What is left is the retained last block of each type that was used, which is what the
+        // bound's per-type term allows for.
+        let (retained, types) = be.shared.pool.inspect(|heap| {
+            let retained: usize = heap
+                .types()
+                .map(|ty| heap.type_stats(ty).empty_blocks)
+                .sum();
+            (retained as u64, heap.types().count() as u64)
+        });
+        assert!(
+            retained > 0,
+            "no block was retained, so the bound's term was not exercised"
+        );
+        assert_eq!(
+            be.device_memory_allocations(),
+            retained
+                + be.shared
+                    .raw_memory_allocations
+                    .load(std::sync::atomic::Ordering::Relaxed)
+        );
+        assert!(retained <= types && types <= be.shared.memory_type_count);
+    }
+
+    /// The MX550's staging ring, on a device that has not got its BAR: a slot bigger than the
+    /// host-visible device-local heap lands in system memory, and one that fits stays in the BAR,
+    /// as `staging_vram_cap_from` and `staging_vram_bytes_from` price them. The device's own BAR
+    /// heap is claimed to be 64 MiB to the pool (a smaller heap only makes it refuse more).
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_ring_slot_larger_than_the_bar_lands_in_host_ram() {
+        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
+        let s = &be.shared;
+        let mut props = unsafe {
+            s.instance
+                .get_physical_device_memory_properties(s.physical_device)
+        };
+        let bar =
+            memory_type_for(&props, Location::CpuToGpu, u32::MAX).expect("a staging type") as usize;
+        if s.caps.unified_memory
+            || !props.memory_types[bar]
+                .property_flags
+                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+        {
+            eprintln!("skip: no separate device-local host-visible type on this device");
+            return;
+        }
+        props.memory_heaps[props.memory_types[bar].heap_index as usize].size = 64 * MIB;
+        let types: Vec<(vk::MemoryPropertyFlags, u64)> = (0..props.memory_type_count as usize)
+            .map(|t| {
+                let ty = props.memory_types[t];
+                (
+                    ty.property_flags,
+                    props.memory_heaps[ty.heap_index as usize].size,
+                )
+            })
+            .collect();
+        let cap = crate::staging_vram_cap_from(false, &types);
+        assert_eq!(cap, 64 * MIB, "the mirror names the BAR's heap");
+        // SAFETY: `be` outlives the pool; the device is the one `props` describe but for the BAR
+        // heap's size, which only makes the pool refuse more; the pool is dropped with this
+        // function, after every allocation is freed, and nothing is submitted on the device.
+        let pool = unsafe { Pool::new(s.device.clone(), props, s.max_mem_alloc_size, false) };
+        // The ring's slots are buffers of `RING_SLOT_BYTES`, a dedicated block each (the same
+        // size `make_buf_ex` gives a block of its own), so those go through `DedicatedBuffer`; the
+        // 2 MiB one is a shared range of the BAR's first block, `MIN_HOST_BLOCK`, which the 64 MiB
+        // heap does not cap.
+        let make = |size: u64, dedicated: bool| {
+            let device = &s.device;
+            let ci = vk::BufferCreateInfo::default()
+                .size(size)
+                .usage(crate::BUFFER_USAGE)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            let buffer = unsafe { device.create_buffer(&ci, None) }.expect("create_buffer");
+            let reqs = unsafe { device.get_buffer_memory_requirements(buffer) };
+            // SAFETY: `buffer` is this request's, unbound, and destroyed below after the free;
+            // `reqs.size` is what the device reported for it.
+            let dedicated = dedicated.then(|| unsafe { DedicatedBuffer::new(buffer, reqs.size) });
+            let alloc = pool.allocate(reqs, Location::CpuToGpu, dedicated, false, |_| Ok(()));
+            (buffer, reqs.size, alloc)
+        };
+        for (size, dedicated, in_bar) in [
+            (2 * MIB, false, true),
+            (32 * MIB, true, true),
+            (48 * MIB, true, true),
+            (96 * MIB, true, false),
+            (256 * MIB, true, false),
+        ] {
+            let (buffer, got, alloc) = make(size, dedicated);
+            let alloc = alloc.unwrap_or_else(|f| panic!("a {size} B staging slot: {}", f.error));
+            assert_eq!(
+                alloc.kind(),
+                if dedicated {
+                    AllocationKind::Dedicated
+                } else {
+                    AllocationKind::Shared
+                },
+                "a {size} B slot is placed as the comment names"
+            );
+            if !dedicated {
+                assert_eq!(
+                    pool.inspect(|heap| heap.block(&alloc).size()),
+                    MIN_HOST_BLOCK,
+                    "a {size} B range is in the BAR's first block, which its heap does not cap"
+                );
+            }
+            assert_eq!(
+                alloc.memory_type() as usize == bar,
+                in_bar,
+                "a {size} B slot in memory type {}",
+                alloc.memory_type()
+            );
+            assert!(
+                host_mappable(pool.memory_flags(&alloc)),
+                "a slot the host fills is host-visible and coherent"
+            );
+            assert_eq!(
+                crate::staging_vram_bytes_from(cap, got) == got,
+                in_bar,
+                "the mirror prices a {size} B slot as the pool places it"
+            );
+            pool.free(alloc);
+            unsafe { s.device.destroy_buffer(buffer, None) };
+        }
+    }
+
+    /// Every kind of block carries the device-address memory flag: a `SHADER_DEVICE_ADDRESS`
+    /// buffer bound into a shared range, a personal block, a dedicated block, and a host-visible
+    /// shared range gets an address the driver can hand a shader, and two ranges of one block lie
+    /// as far apart as their offsets. Whether the flag was really on the block is the validation
+    /// layer's to say (VUID-vkBindBufferMemory-bufferDeviceAddress-03339, an error at the bind),
+    /// which a driver that never needs it does not check; the integration test
+    /// `device_address_blocks` runs under the layer and fails on it, and this one only
+    /// checks the addresses and the mapped pointers a driver gives. (A manual run with
+    /// `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` names a missing flag too.)
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn every_kind_of_block_gives_a_device_address() {
+        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
+        let make = |size: u64, location, force_dedicated| {
+            be.make_buf_ex(size as usize, location, "addr", force_dedicated, true)
+                .expect("a device-address buffer")
+        };
+        let kind_of = |buf: &VkBuffer| match &buf.backing {
+            Backing::Pooled(a, _) => (a.kind(), a.offset(), be.shared.pool.memory(a)),
+            _ => panic!("a pooled buffer was expected"),
+        };
+        let addr = |buf: &VkBuffer| buf.own_addr.expect("queried at allocation");
+
+        let a = make(MIB, Location::GpuOnly, false);
+        let b = make(MIB, Location::GpuOnly, false);
+        let personal = make(DEDICATED_MIN - MIB, Location::GpuOnly, false);
+        let dedicated = make(DEDICATED_MIN, Location::GpuOnly, true);
+        let host = make(MIB, Location::CpuToGpu, false);
+        let kinds: Vec<_> = [&a, &personal, &dedicated, &host]
+            .iter()
+            .map(|b| kind_of(b).0)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                AllocationKind::Shared,
+                AllocationKind::Personal,
+                AllocationKind::Dedicated,
+                AllocationKind::Shared
+            ]
+        );
+        for buf in [&a, &b, &personal, &dedicated, &host] {
+            assert_ne!(addr(buf), 0, "an address for every block");
+        }
+        let (_, offset_a, memory_a) = kind_of(&a);
+        let (_, offset_b, memory_b) = kind_of(&b);
+        assert_eq!(memory_a, memory_b, "two small buffers share a block");
+        assert_eq!(
+            addr(&b).wrapping_sub(addr(&a)),
+            offset_b.wrapping_sub(offset_a),
+            "two ranges of one block are as far apart as their offsets"
+        );
+
+        // The pointer a buffer was given at allocation is the pool's own mapping of its range,
+        // for every kind of block, and only a host-visible type has one.
+        for buf in [&a, &b, &personal, &dedicated, &host] {
+            let Backing::Pooled(alloc, _) = &buf.backing else {
+                unreachable!("checked above")
+            };
+            let want = host_mappable(be.shared.pool.memory_flags(alloc))
+                .then(|| be.shared.pool.mapped_ptr(alloc))
+                .flatten();
+            assert_eq!(buf.mapped_ptr(), want, "{:?}", alloc.kind());
+        }
+        assert!(host.mapped_ptr().is_some(), "a CpuToGpu range is mapped");
     }
 
     /// A budget of zero holds nothing: the drop frees the buffer as it did before the cache.
@@ -1838,7 +1799,7 @@ mod gpu_tests {
             .expect("the refusal gives the held buffers back and the retry fits");
         assert_eq!(held(&be), 0, "the cache was given back");
         assert!(reported_blocks(&be) <= blocks, "no block was opened");
-        assert_ledger_matches(&be, "after the guard drained the cache");
+        assert_pool_consistent(&be, "after the guard drained the cache");
         drop(buf);
     }
 
@@ -1872,3 +1833,6 @@ mod gpu_tests {
         assert_eq!(held(&be), held_bytes, "alloc_room drained the cache");
     }
 }
+
+#[cfg(test)]
+mod differential_tests;

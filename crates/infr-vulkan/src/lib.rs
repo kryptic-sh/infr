@@ -101,8 +101,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ash::vk;
-use gpu_allocator::vulkan::{Allocation, AllocationScheme, Allocator, AllocatorCreateDesc};
-use heapr_vulkan::Location;
+use heapr::{Allocation, AllocationKind};
+use heapr_vulkan::{DedicatedBuffer, Location};
 
 use infr_core::{
     backend::{Bindings, Buffer, BufferUsage, Capabilities, KvAllocCost, KvRowAlign, Plan},
@@ -762,9 +762,9 @@ struct VulkanShared {
     /// driving one backend from two threads at once — under `infr serve` that is the per-step GPU
     /// baton (`StepGate`).
     cmd_pool: Mutex<vk::CommandPool>,
-    /// gpu-allocator and the ledger of its shared blocks (see `pool`), the only way to reach
-    /// gpu-allocator, which tells the VRAM guard whether a pooled buffer opens a block or lands in
-    /// one already open. Must be dropped before the device is destroyed.
+    /// The heap of device memory (see `pool`), the only way to reach it, which tells the VRAM guard
+    /// whether a pooled buffer opens a block or lands in one already open. Must be dropped before
+    /// the device is destroyed.
     pool: ManuallyDrop<pool::Pool>,
     caps: Capabilities,
     /// VK_EXT_memory_budget enabled → `vram()` can report live free bytes (else total only).
@@ -794,15 +794,16 @@ struct VulkanShared {
     /// cache buffer is one, so a KV allocation that would pass it is refused by name
     /// ([`admit_memory_allocation`]) instead of failing inside the driver.
     max_memory_allocations: u64,
-    /// The device's memory type count: gpu-allocator keeps at most one emptied shared block per
+    /// The device's memory type count: the pool keeps at most one emptied shared block per
     /// memory type, which [`VulkanBackend::memory_allocations_bound`] has to count.
     memory_type_count: u64,
-    /// Live `VkDeviceMemory` objects this backend allocated itself rather than through
-    /// gpu-allocator (`alloc_vram_mapped`: the UMA spill and `INFR_KV_OVERFLOW`'s host KV).
+    /// Live `VkDeviceMemory` objects this backend allocated itself rather than through the pool
+    /// (`alloc_vram_mapped`: the UMA spill and `INFR_KV_OVERFLOW`'s host KV).
     raw_memory_allocations: AtomicU64,
-    /// Live gpu-allocator allocations with a dedicated block of their own (`make_buf_ex`).
+    /// Live allocations with a dedicated block of their own (`make_buf_ex`): the ones the caller
+    /// asked a block for ([`AllocationKind::Dedicated`]), not a personal block.
     dedicated_allocations: AtomicU64,
-    /// Live gpu-allocator allocations placed in a shared block (`make_buf_ex`): each lies in one
+    /// Live allocations placed in a shared block or a personal one (`make_buf_ex`): each lies in one
     /// block, so there are no more non-empty shared blocks than these.
     pooled_allocations: AtomicU64,
     /// `maxPushConstantsSize` and the compute workgroup limits — every kernel's push block and
@@ -892,7 +893,7 @@ struct VulkanShared {
     /// Dropped `Activations` buffers kept allocated for the next forward to take back
     /// (`recycle.rs`), sized by `kernels.vulkan.act_recycle_mb`. A held buffer is not live
     /// (`act_live` does not count it) and is still allocated, so `device_used`,
-    /// `pooled_allocations` and the pool's ledger do. Never locked while the pool's lock is held.
+    /// `pooled_allocations` and the pool's blocks do. Never locked while the pool's lock is held.
     act_recycler: Mutex<recycle::Recycler<recycle::HeldBuf>>,
     /// What `act_recycler` holds, in bytes of allocation: read without its lock.
     act_held: AtomicU64,
@@ -1062,8 +1063,9 @@ impl VulkanShared {
                 .iter()
                 .filter(|b| {
                     uma || match &b.backing {
-                        Backing::Pooled(a) => a
-                            .memory_properties()
+                        Backing::Pooled(a, _) => self
+                            .pool
+                            .memory_flags(a)
                             .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL),
                         Backing::Vram { spilled, .. } => !spilled,
                         Backing::BdaSub(_) | Backing::External { .. } => false,
@@ -1143,12 +1145,12 @@ unsafe impl Sync for VulkanShared {}
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanShared {
-    /// Live `VkDeviceMemory` objects: every gpu-allocator block (shared and dedicated) plus those
-    /// this backend allocated itself. A P2P export or import (`p2p.rs`, `Backing::External`) and
-    /// the UMA probe's imported host memory are not counted. Built off gpu-allocator's report,
-    /// which clones a name per live allocation under the pool lock, so it is for `prof.vram`, tests
-    /// and the near-limit path of the KV allocation-count check (`admit_memory_allocation`),
-    /// never per allocation. [`VulkanBackend::device_memory_allocations`] is this count.
+    /// Live `VkDeviceMemory` objects: every block the pool's heap holds (shared, personal and
+    /// dedicated) plus those this backend allocated itself. A P2P export or import (`p2p.rs`,
+    /// `Backing::External`) and the UMA probe's imported host memory are not counted. Takes the
+    /// pool's lock to sum the adapter's per-type counters, so it is for `prof.vram`, tests and the
+    /// near-limit path of the KV allocation-count check (`admit_memory_allocation`), never per
+    /// allocation. [`VulkanBackend::device_memory_allocations`] is this count.
     pub(crate) fn memory_objects(&self) -> u64 {
         self.pool.blocks() + self.raw_memory_allocations.load(Ordering::Relaxed)
     }
@@ -1161,21 +1163,26 @@ impl VulkanShared {
         }
     }
 
-    /// Free a gpu-allocator allocation of a buffer in `location`, and balance what
-    /// `make_buf_ex` charged for it: the allocation counts and the budget guard's fallback tally.
-    fn free_pooled(&self, alloc: Allocation, location: Location) {
-        if alloc.is_dedicated() {
-            &self.dedicated_allocations
-        } else {
-            &self.pooled_allocations
+    /// The tally `make_buf_ex` counts an allocation of `kind` in, and `free_pooled` takes it out
+    /// of: a block the caller asked for is dedicated; a shared range and a personal block (the
+    /// heap's own block for a request larger than the next shared one) are pooled, as
+    /// gpu-allocator counted them.
+    fn allocation_counter(&self, kind: AllocationKind) -> &AtomicU64 {
+        match kind {
+            AllocationKind::Dedicated => &self.dedicated_allocations,
+            AllocationKind::Shared | AllocationKind::Personal => &self.pooled_allocations,
         }
-        .fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Free an allocation of a buffer in `location`, and balance what `make_buf_ex` charged for
+    /// it: the allocation counts and the budget guard's fallback tally.
+    fn free_pooled(&self, alloc: Allocation, location: Location) {
+        self.allocation_counter(alloc.kind())
+            .fetch_sub(1, Ordering::Relaxed);
         if location == Location::GpuOnly {
             self.device_used.fetch_sub(alloc.size(), Ordering::Relaxed);
         }
-        if let Err(e) = self.pool.free(alloc) {
-            tracing::warn!("[infr] gpu_allocator::free on a buffer's drop: {e}");
-        }
+        self.pool.free(alloc);
     }
 
     /// [`Backend::kv_alloc_cost`] and whether any of it was measured, probing if it has not been
@@ -1269,9 +1276,14 @@ enum MappedUse {
 
 /// How a `VkBuffer`'s device memory is owned.
 enum Backing {
-    /// A gpu-allocator sub-allocation — freed back to the allocator on drop (transient buffers,
-    /// host-visible staging/readback).
-    Pooled(ManuallyDrop<Allocation>),
+    /// A pool allocation (a shared range, a personal block or a dedicated one), freed back to the
+    /// pool on drop (transient buffers, host-visible staging/readback), and where it is in host
+    /// memory when its type is [`host_mappable`]. The pointer is read once, at allocation, from the
+    /// pool's mapping of the allocation's whole block. A block is unmapped only when it is
+    /// destroyed, which happens only after its last allocation is freed, and this buffer owns its
+    /// allocation until `drop` frees it (or a recycler holds it with this pointer), so the pointer
+    /// is valid exactly as long as the buffer, and nothing needs the pool's lock to read it.
+    Pooled(ManuallyDrop<Allocation>, Option<*mut u8>),
     /// A DEDICATED `VkDeviceMemory` this buffer owns outright, PERSISTENTLY MAPPED
     /// ([`MappedUse`]): the unified-memory overflow spill (`spilled: true`, see
     /// `probe_uma_overflow_type`), a host KV buffer, or an upload staging slot in system memory.
@@ -1368,15 +1380,13 @@ impl VkBuffer {
     /// `None` for plain device-local or arena buffers, which are filled via a staging copy.
     /// Every "can I just memcpy into this?" decision (`upload`, `fill_buf`) keys off this.
     ///
-    /// gpu-allocator maps every host-visible block, including a device-local one a `GpuOnly`
+    /// The pool maps every host-visible block, including a device-local one a `GpuOnly`
     /// buffer lands in; a mapping on a type [`host_mappable`] rejects is not handed out, so such a
     /// buffer takes the staging path. The other backings are refused at allocation on such a type.
     fn mapped_ptr(&self) -> Option<*mut u8> {
         match &self.backing {
-            Backing::Pooled(a) => a
-                .mapped_ptr()
-                .filter(|_| host_mappable(a.memory_properties()))
-                .map(|p| p.as_ptr() as *mut u8),
+            // Recorded at allocation (see `Backing::Pooled`), so no pool lock on the host paths.
+            Backing::Pooled(_, mapped) => *mapped,
             Backing::Vram { ptr, .. } => Some(*ptr),
             // Defensive, not currently reachable: `bda_weight_alloc`'s blocks are plain `GpuOnly`
             // dedicated allocations (never host-mapped), so `buf.mapped_ptr()` is `None` today. If a
@@ -1413,12 +1423,12 @@ impl Drop for VkBuffer {
         // An `Activations` buffer in a shared block may be kept for the next forward instead (see
         // `recycle.rs`); then its buffer object and allocation are the cache's, not freed here.
         if self.act_bytes > 0 && self.location == Location::GpuOnly {
-            if let Backing::Pooled(alloc) = &mut self.backing {
+            if let Backing::Pooled(alloc, mapped) = &mut self.backing {
                 if !alloc.is_dedicated() {
                     // SAFETY: taken once, and this returns without touching `backing` again, as
                     // the `Pooled` arm below takes it once as well.
                     let alloc = unsafe { ManuallyDrop::take(alloc) };
-                    let held = recycle::HeldBuf::new(self.buffer, alloc, self.mem_size);
+                    let held = recycle::HeldBuf::new(self.buffer, alloc, *mapped, self.mem_size);
                     self.shared.hold_activations(self.size, held);
                     return;
                 }
@@ -1426,7 +1436,7 @@ impl Drop for VkBuffer {
         }
         unsafe {
             match &mut self.backing {
-                Backing::Pooled(alloc) => {
+                Backing::Pooled(alloc, _) => {
                     let alloc = ManuallyDrop::take(alloc);
                     self.shared.free_pooled(alloc, self.location);
                 }
@@ -1540,8 +1550,10 @@ fn host_mappable(flags: vk::MemoryPropertyFlags) -> bool {
 pub fn mapped_device_local(buf: &dyn Buffer) -> Option<bool> {
     let vk_buf = buf.as_any().downcast_ref::<VkBuffer>()?;
     let device_local = match &vk_buf.backing {
-        Backing::Pooled(a) => a
-            .memory_properties()
+        Backing::Pooled(a, _) => vk_buf
+            .shared
+            .pool
+            .memory_flags(a)
             .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL),
         Backing::Vram { spilled, .. } => !spilled,
         Backing::BdaSub(_) | Backing::External { .. } => false,
@@ -1689,7 +1701,7 @@ unsafe fn end_for_host(device: &ash::Device, cmd: vk::CommandBuffer) -> ash::pre
 ///
 /// This is the other half of the unified-memory fix, and without it widening the budget is not
 /// merely useless but actively harmful. `vram_info` budgets a UMA part against ALL heaps, but
-/// gpu-allocator, asked for `Location::GpuOnly` (`ga_location`), resolves it to the FIRST
+/// The pool, asked for `Location::GpuOnly` (`heapr_vulkan::memory_type_for`), resolves it to the FIRST
 /// DEVICE_LOCAL memory type and never falls back — so every allocation lands on the device-local
 /// heap no matter how full it is. RADV does not enforce the heap size (a 41 GiB run of 1 GiB
 /// allocations succeeded on a "21.47 GiB" heap), so nothing errors; the kernel simply can no longer
@@ -1873,9 +1885,34 @@ pub(crate) const GENERIC_RESERVE: u64 = 256 * 1024 * 1024;
 pub const GENERIC_WEIGHT_OVERHEAD_BP: u32 = 200;
 
 /// Smallest buffer [`VulkanBackend::make_buf_ex`] gives its own dedicated `VkDeviceMemory`; a
-/// smaller one is sub-allocated from one of gpu-allocator's shared blocks. KV cache buffers are
+/// smaller one is sub-allocated from one of the pool's shared blocks. KV cache buffers are
 /// dedicated whatever their size (see `make_alloc`).
 const DEDICATED_MIN: u64 = 32 * 1024 * 1024;
+
+/// Why a device is refused for lacking the device-address path: below Vulkan 1.1 the pool cannot
+/// chain `VkMemoryAllocateFlagsInfo` (core in 1.1) into its allocations, whatever the feature
+/// says; from 1.1 up it is the `bufferDeviceAddress` feature that is missing.
+fn device_address_refusal(name: &str, api_version: u32) -> String {
+    let (major, minor, patch) = (
+        vk::api_version_major(api_version),
+        vk::api_version_minor(api_version),
+        vk::api_version_patch(api_version),
+    );
+    if api_version < vk::API_VERSION_1_1 {
+        format!(
+            "this GPU/driver reports Vulkan {major}.{minor}.{patch}, and infr's device-address \
+             path (the paged-MoE arena and the pool's memory blocks) requires Vulkan 1.1 or \
+             later — {name}; update the driver or use a newer device."
+        )
+    } else {
+        format!(
+            "this GPU/driver does not support bufferDeviceAddress (the 64-bit shader address \
+             space), which infr's paged-MoE arena requires — {name} / Vulkan \
+             {major}.{minor}.{patch}. bufferDeviceAddress is core in Vulkan 1.2; update the \
+             driver or use a device that exposes it."
+        )
+    }
+}
 
 /// One of the two sizes [`kv_alloc_cost_from`] can split [`KvAllocCost`]'s classes at: 2 MiB,
 /// the large page GPU MMUs map big allocations with. The probes measure each class separately
@@ -2194,7 +2231,7 @@ fn wddm_discrete_budget_ceiling(s: &VulkanShared, pct: u32) -> Option<Vec<u64>> 
 
 /// What the driver commits for a dedicated allocation of `buffer`'s memory requirements `req`,
 /// measured as the process heap usage it adds, made in the first device-local type the buffer
-/// accepts (the one gpu-allocator picks for a `Location::GpuOnly` request) with the flags a KV
+/// accepts (the one the pool picks for a `Location::GpuOnly` request) with the flags a KV
 /// buffer's memory carries.
 ///
 /// Measured beside a warm-up allocation of the same size and type, held for the whole
@@ -2397,8 +2434,8 @@ fn probe_kv_alloc_cost(s: &VulkanShared) -> (KvAllocCost, bool) {
 /// (`maxMemoryAllocationCount`), else the error a KV allocation is refused with: every KV cache
 /// buffer is its own allocation, so the count grows with layers times slots. `bound` is an upper
 /// bound on the live count kept by counters (`VulkanBackend::memory_allocations_bound`); only when
-/// it reaches the limit is the exact count (`exact`, a walk of the allocator) taken, so the check
-/// costs a few atomic loads everywhere but near the limit.
+/// it reaches the limit is the exact count (`exact`, which sums the heap's block counters under the
+/// pool lock) taken, so the check costs a few atomic loads everywhere but near the limit.
 fn admit_memory_allocation(bound: u64, exact: impl FnOnce() -> u64, limit: u64) -> Result<()> {
     if bound < limit {
         return Ok(());
@@ -2733,11 +2770,15 @@ pub struct WeightLoadCost {
 /// counted by `vram_info`.
 ///
 /// Unified-memory devices count every heap, so any staging allocation is charged (`u64::MAX`).
-/// On a discrete card, `gpu-allocator 0.28.0`'s `find_memorytype_index` picks the FIRST memory
-/// type carrying `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` unconditionally (without inspecting
-/// heap sizes), and `Allocator::allocate` then rejects `size > memory_heaps[heap_index].size` and
-/// falls back to `HOST_VISIBLE | HOST_COHERENT` system RAM (not counted by `vram_info`, e.g. a
-/// 256 MiB pager ring on a 246 MiB non-ReBAR BAR). Returns `0` when no
+/// On a discrete card the pool (`heapr_vulkan::allocate`, with gpu-allocator 0.28's choice) places
+/// a `CpuToGpu` request in the FIRST memory type carrying
+/// `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` unconditionally (without inspecting heap sizes),
+/// refuses `size > memory_heaps[heap_index].size` for it without asking the driver, and retries the
+/// refusal in the first `HOST_VISIBLE | HOST_COHERENT` type, system RAM (not counted by
+/// `vram_info`, e.g. a 256 MiB pager ring on a 246 MiB non-ReBAR BAR). A request that fits the
+/// heap stays in it: the block it takes is capped at the heap, so even a heap under the block
+/// schedule's first block holds it. A request bigger than the fallback's heap too is refused as
+/// too big for it, and nothing is allocated or counted. Returns `0` when no
 /// `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` type exists.
 fn staging_vram_cap_from(unified_memory: bool, types: &[(vk::MemoryPropertyFlags, u64)]) -> u64 {
     if unified_memory {
@@ -2789,7 +2830,7 @@ fn staging_ring_vram_bytes_from(cap: u64, slots: u64, slot_bytes: u64) -> u64 {
 /// the ceilings the guard holds its readings at (`ceiling` is [`heap_ceiling`]).
 ///
 /// The heap is the one the first `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` memory type is in:
-/// the type `gpu-allocator` places a `CpuToGpu` staging allocation on, the same one
+/// the type the pool places a `CpuToGpu` staging allocation on, the same one
 /// [`staging_vram_cap_from`] sizes. `false` when the device has no such type or the reading has no
 /// heap for it (a device without the extension): there is no such heap, or no budget figure saying
 /// the driver lowers it.
@@ -3361,7 +3402,7 @@ fn vram_sample_forward(s: &VulkanShared, objects: (u64, u64)) {
 ///
 /// The point is the driver's own memory, which nothing in the backend tallies: `usage −
 /// device_used`. `device_used` charges each `GpuOnly` allocation by its own size, a sub-allocation
-/// in a pooled gpu-allocator block included, never the block whole, so that difference also holds
+/// in a pooled block included, never the block whole, so that difference also holds
 /// everything on the counted heaps the tally leaves out: the free space of the open blocks, every
 /// non-`GpuOnly` allocation (upload staging, readback), the unified-memory spill buffers (`GpuOnly`
 /// but uncharged, `spilled`), `kv.overflow` host KV buffers on unified memory and P2P
@@ -3374,17 +3415,14 @@ fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     let mib = |b: u64| b as f64 / MIB;
     let heaps = CountedHeaps::read(s);
     let tallied = s.device_used.load(Ordering::Relaxed);
-    let blocks = match s
+    let (blocks, chunks) = s
         .pool
-        .open_blocks(|ty| heaps.counted[heaps.mp.memory_types[ty].heap_index as usize])
-    {
-        Some((blocks, chunks)) => format!(
-            "open pool blocks {:.1} MiB, {:.1} MiB of them sub-allocated",
-            mib(blocks),
-            mib(chunks)
-        ),
-        None => "open pool blocks unknown (the pool ledger lost track)".to_string(),
-    };
+        .open_blocks(|ty| heaps.counted[heaps.mp.memory_types[ty].heap_index as usize]);
+    let blocks = format!(
+        "open pool blocks {:.1} MiB, {:.1} MiB of them sub-allocated",
+        mib(blocks),
+        mib(chunks)
+    );
     let act_live = s.act_live.load(Ordering::Relaxed);
     let act_peak = s.act_peak.load(Ordering::Relaxed);
     let act_held = s.act_held.load(Ordering::Relaxed);
@@ -3507,8 +3545,8 @@ fn mem_kind_order_and_name(kind: pool::MemKind) -> ((u8, u8), String) {
 /// with its flags and heap (`types`, by type index) and its bytes, which are its open shared
 /// blocks whole plus every allocation with memory of its own; what the shared blocks hold is
 /// listed inside them by location. Then the sum over the memory types on the `counted` heaps
-/// beside the driver's `usage` of them, and the ledger's and the tally's blocks beside
-/// gpu-allocator's own report of its blocks.
+/// beside the driver's `usage` of them, and the shared blocks and the tally's own blocks beside
+/// the bytes of every block the heap itself holds.
 fn vram_breakdown_lines(
     b: &pool::Breakdown,
     types: &[(vk::MemoryPropertyFlags, usize)],
@@ -3519,8 +3557,7 @@ fn vram_breakdown_lines(
     let mib = |v: u64| format!("{:.1} MiB", v as f64 / MIB);
     let mut lines = Vec::new();
     let mut on_counted = 0u64;
-    let rows = (0..types.len()).map(Some).chain([None]);
-    for ty in rows {
+    for (ty, &(flags, heap)) in types.iter().enumerate() {
         let mut kinds: Vec<_> = b
             .live
             .iter()
@@ -3528,12 +3565,8 @@ fn vram_breakdown_lines(
             .map(|&(_, kind, bytes)| (mem_kind_order_and_name(kind), kind, bytes))
             .collect();
         kinds.sort_by_key(|(order, _, _)| order.0);
-        let blocks = match (ty, &b.blocks) {
-            (Some(ty), Some(blocks)) => Some(blocks.get(ty).copied().unwrap_or(0)),
-            (None, Some(_)) => Some(0),
-            (_, None) => None,
-        };
-        if kinds.is_empty() && blocks.unwrap_or(0) == 0 {
+        let blocks = b.blocks.get(ty).copied().unwrap_or(0);
+        if kinds.is_empty() && blocks == 0 {
             continue;
         }
         let (subs, owns): (Vec<_>, Vec<_>) = kinds
@@ -3549,46 +3582,25 @@ fn vram_breakdown_lines(
         } else {
             held.join(", ")
         };
-        let mut parts = vec![match blocks {
-            Some(blocks) => format!("shared blocks {} holding {held}", mib(blocks)),
-            None => format!("shared blocks unknown holding {held}"),
-        }];
+        let mut parts = vec![format!("shared blocks {} holding {held}", mib(blocks))];
         parts.extend(
             owns.iter()
                 .map(|((_, name), _, bytes)| format!("{name} {}", mib(*bytes))),
         );
-        let total = blocks.map(|blocks| blocks + own);
-        let (head, is_counted) = match ty {
-            Some(ty) => {
-                let (flags, heap) = types[ty];
-                let is_counted = counted.get(heap).copied().unwrap_or(false);
-                let note = if is_counted { "" } else { ", not counted" };
-                (
-                    format!(
-                        "memory type {ty} ({}; heap {heap}{note})",
-                        mem_type_flags(flags)
-                    ),
-                    is_counted,
-                )
-            }
-            None => ("memory type unknown".to_string(), false),
-        };
+        let total = blocks + own;
+        let is_counted = counted.get(heap).copied().unwrap_or(false);
+        let note = if is_counted { "" } else { ", not counted" };
+        let head = format!(
+            "memory type {ty} ({}; heap {heap}{note})",
+            mem_type_flags(flags)
+        );
         if is_counted {
-            on_counted += total.unwrap_or(0);
+            on_counted += total;
         }
-        let total = total.map_or("unknown".to_string(), mib);
-        lines.push(format!("{head}: {total} = {}", parts.join(" + ")));
+        lines.push(format!("{head}: {} = {}", mib(total), parts.join(" + ")));
     }
-    let Some(blocks) = &b.blocks else {
-        lines.push(format!(
-            "by memory type on the counted heaps unknown (the pool ledger lost track); \
-             gpu-allocator's report holds {} of blocks",
-            mib(b.reserved)
-        ));
-        return lines;
-    };
-    let shared: u64 = blocks.iter().sum();
-    let gpu_allocator_own: u64 = b
+    let shared: u64 = b.blocks.iter().sum();
+    let own_blocks: u64 = b
         .live
         .iter()
         .filter(|(_, kind, _)| matches!(kind, pool::MemKind::Own(_)))
@@ -3603,15 +3615,15 @@ fn vram_breakdown_lines(
         ),
         None => "driver usage unknown (no VK_EXT_memory_budget)".to_string(),
     };
-    let ours = shared + gpu_allocator_own;
+    let ours = shared + own_blocks;
     let check = if ours == b.reserved {
         "agree".to_string()
     } else {
-        format!("DISAGREE: the report holds {}", mib(b.reserved))
+        format!("DISAGREE: the heap holds {}", mib(b.reserved))
     };
     lines.push(format!(
-        "by memory type on the counted heaps {}; {driver}; gpu-allocator's blocks by the ledger \
-         and tally {} ({check} with its own report)",
+        "by memory type on the counted heaps {}; {driver}; the heap's blocks by type and tally {} \
+         ({check} with the heap's own count)",
         mib(on_counted),
         mib(ours),
     ));
@@ -4442,7 +4454,11 @@ impl VulkanBackend {
         // Read AFTER the `feat2.features` access above: `feat2` holds a mutable borrow of every
         // pushed feature struct (incl. `bda_feat`) until its last use, so the pushed structs can
         // only be read once `feat2` itself is done being touched.
-        let has_bda = chain.bda && bda_feat.buffer_device_address != 0;
+        // Vulkan 1.1 or later too: the pool chains `VkMemoryAllocateFlagsInfo` and
+        // `VkMemoryDedicatedAllocateInfo` into every `vkAllocateMemory`, core in 1.1 (`Pool::new`).
+        let has_bda = chain.bda
+            && bda_feat.buffer_device_address != 0
+            && dev_props.api_version >= vk::API_VERSION_1_1;
         // The external-semaphore all-reduce needs BOTH the fd extension and the timeline feature
         // (read here, after `feat2`'s last use, for the same borrow reason as `has_bda`).
         let has_ext_sem =
@@ -4461,17 +4477,7 @@ impl VulkanBackend {
             let name = unsafe { CStr::from_ptr(p.device_name.as_ptr()) }
                 .to_string_lossy()
                 .into_owned();
-            let (major, minor, patch) = (
-                vk::api_version_major(p.api_version),
-                vk::api_version_minor(p.api_version),
-                vk::api_version_patch(p.api_version),
-            );
-            return Err(be(format!(
-                "this GPU/driver does not support bufferDeviceAddress (the 64-bit shader address \
-                 space), which infr's paged-MoE arena requires — {name} / Vulkan \
-                 {major}.{minor}.{patch}. bufferDeviceAddress is core in Vulkan 1.2; update the \
-                 driver or use a device that exposes it."
-            )));
+            return Err(be(device_address_refusal(&name, p.api_version)));
         }
         let has_f16 = chain.shader_f16_int8 && f16_feat.shader_float16 != 0;
         let has_memmodel = chain.memory_model && memmodel_feat.vulkan_memory_model != 0;
@@ -5447,20 +5453,6 @@ impl VulkanBackend {
             );
         }
 
-        // ── gpu-allocator ──────────────────────────────────────────────────────
-        let allocator = Allocator::new(&AllocatorCreateDesc {
-            instance: instance.clone(),
-            device: device.clone(),
-            physical_device,
-            debug_settings: Default::default(),
-            // Every gpu-allocator allocation gets VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, which the
-            // paged-MoE arena buffer (created with SHADER_DEVICE_ADDRESS usage) requires before it
-            // can be bound. Harmless for all other buffers. `has_bda` is hard-required above.
-            buffer_device_address: true,
-            allocation_sizes: pool::allocation_sizes(),
-        })
-        .map_err(|e| be(format!("gpu_allocator::Allocator::new: {e}")))?;
-
         // The held-buffer cache's budget, in bytes (`recycle.rs`).
         let act_recycle_bytes = vkcfg.act_recycle_mb.saturating_mul(1 << 20);
 
@@ -5523,6 +5515,29 @@ impl VulkanBackend {
 
         let vram_limit = cfg.kernels.vulkan.vram_limit;
         let vram_breakdown = cfg.prof.vram;
+        // SAFETY (`Pool::new`'s contract, where each part is upheld):
+        // - `device` outlives the pool, and the GPU is done with every block before it is freed or
+        //   the pool is dropped: `VulkanShared` owns both, and its `Drop` drains the queue
+        //   (`wait_queue_idle`), returns without touching either when that fails (a hung device
+        //   leaks the pool and the device), and otherwise drops the pool (`ManuallyDrop::drop`)
+        //   before `destroy_device`. A buffer's memory is freed in `VkBuffer::drop` next to its
+        //   `vkDestroyBuffer`, which Vulkan already requires the GPU to be done with, and a
+        //   poisoned backend (`gpu_wait`) leaks it instead of freeing it.
+        // - the device is Vulkan 1.1 or later, and its
+        //   `bufferDeviceAddress` feature is enabled: `has_bda` is hard-required above, and it
+        //   includes the 1.1 floor.
+        // - `mem_props` are `physical_device`'s.
+        // - nothing else frees or unmaps a pooled block: the pool is the only holder of its
+        //   `VkDeviceMemory` handles, which are used to bind buffers and nothing else, and the
+        //   backend's own allocations (`alloc_vram_mapped`, `p2p.rs`) are never pooled ones.
+        let pool = unsafe {
+            pool::Pool::new(
+                device.clone(),
+                mem_props,
+                max_mem_alloc_size,
+                vram_breakdown,
+            )
+        };
         let llc_store = llc::store_dir(&cfg);
         let backend = Self {
             moe_pager: Mutex::new(None),
@@ -5541,14 +5556,7 @@ impl VulkanBackend {
                 queue,
                 queue_family_index,
                 cmd_pool: Mutex::new(cmd_pool),
-                pool: ManuallyDrop::new(pool::Pool::new(
-                    allocator,
-                    mem_props.memory_types[..mem_props.memory_type_count as usize]
-                        .iter()
-                        .map(|t| t.property_flags)
-                        .collect(),
-                    vram_breakdown,
-                )),
+                pool: ManuallyDrop::new(pool),
                 caps,
                 has_mem_budget,
                 budget_ceiling: OnceLock::new(),
@@ -6499,7 +6507,7 @@ impl VulkanBackend {
 
     // ── internal helpers ──────────────────────────────────────────────────────
 
-    /// Create a `vk::Buffer` + gpu-allocator sub-allocation of the requested size/location.
+    /// Create a `vk::Buffer` + pool allocation of the requested size/location.
     /// Device-local VRAM: total heap size and currently-available bytes. `available` comes from
     /// VK_EXT_memory_budget (live, accounts for other processes + our own allocations) when the
     /// extension is present, held at `budget_ceiling` where installed (the Mesa ANV
@@ -6591,7 +6599,7 @@ impl VulkanBackend {
     /// Returns `u64::MAX` on unified-memory devices (every heap is counted); on discrete GPUs,
     /// returns the heap size of the first `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory
     /// type (the BAR), or `0` if none exists. A larger staging buffer falls back to uncounted
-    /// host RAM in `gpu-allocator`.
+    /// host RAM in the pool.
     pub fn staging_vram_cap(&self) -> u64 {
         if self.shared.caps.unified_memory {
             return staging_vram_cap_from(true, &[]);
@@ -6719,21 +6727,21 @@ impl VulkanBackend {
         staging_heap_budget_below_size_from(&mp, &reading, |heap| heap_ceiling(&self.shared, heap))
     }
 
-    /// Live `VkDeviceMemory` objects this backend holds, exactly: every gpu-allocator block
-    /// (shared and dedicated) plus those it allocated itself. A P2P export or import (`p2p.rs`,
+    /// Live `VkDeviceMemory` objects this backend holds, exactly: every pool block (shared,
+    /// personal and dedicated) plus those it allocated itself. A P2P export or import (`p2p.rs`,
     /// `Backing::External`) and the UMA probe's imported host memory are not counted. Built off
-    /// gpu-allocator's report, which clones a name per live allocation under the pool lock: for a
-    /// test, `prof.vram` or the near-limit path of the KV allocation-count check
-    /// (`admit_memory_allocation`), never per allocation.
+    /// the backend's own counters of live blocks under the pool's lock: for a test, `prof.vram`
+    /// or the near-limit path of the KV allocation-count check (`admit_memory_allocation`), never
+    /// per allocation.
     pub fn device_memory_allocations(&self) -> u64 {
         self.shared.memory_objects()
     }
 
     /// An upper bound on [`device_memory_allocations`](Self::device_memory_allocations), from
     /// counters kept where allocations are made and freed: exact for this backend's own
-    /// allocations and gpu-allocator's dedicated ones, and for its shared blocks the number of
+    /// allocations and the pool's dedicated ones, and for its shared blocks the number of
     /// live allocations in them (each lies in one block) plus one emptied block per memory type,
-    /// which gpu-allocator may keep. A few atomic loads.
+    /// which the pool may keep. A few atomic loads.
     fn memory_allocations_bound(&self) -> u64 {
         let s = &self.shared;
         s.raw_memory_allocations.load(Ordering::Relaxed)
@@ -6760,7 +6768,7 @@ impl VulkanBackend {
     /// LIVE per-heap budget when VK_EXT_memory_budget is present (it accounts for other processes
     /// and everything we already hold); otherwise falls back to this backend's tracked bytes
     /// against the total heap. The snapshot's `guard_headroom` (`memory.guard_headroom_mib`)
-    /// absorbs allocation slop (alignment, gpu-allocator block rounding) and driver-internal
+    /// absorbs allocation slop (alignment, pool block rounding) and driver-internal
     /// allocations. `INFR_NO_VRAM_GUARD=1` disables the check
     /// (restoring the old fail-late behavior).
     ///
@@ -6782,11 +6790,11 @@ impl VulkanBackend {
     }
 
     /// [`check_vram_budget`](Self::check_vram_budget) for what an allocation commits (see
-    /// [`pool::Commit`]). The live budget counts every gpu-allocator block whole from the moment
+    /// [`pool::Commit`]). The live budget counts every pool block whole from the moment
     /// it is opened (held at the budget at open where the driver's own figure does not:
     /// [`VulkanShared::budget_ceiling`]), so a pooled buffer that lands in an open block's free
     /// space is charged nothing, and is let through unasked, while one that opens a block is
-    /// charged the whole block, whatever its own size. Exact as far as the ledger of shared blocks
+    /// charged the whole block, whatever its own size. Exact as far as the heap's plan of its shared blocks
     /// (`pool`) is exact; `make_buf_ex` runs it under the pool's lock, so no other allocation can
     /// take the free range it counted on. The live budget it reads can still move between the
     /// check and the allocation: with other processes, and with this process's own allocations
@@ -6934,8 +6942,8 @@ impl VulkanBackend {
     /// block that spilled onto the UMA overflow heap), its backing memory MUST carry the
     /// `DEVICE_ADDRESS` alloc flag too, or binding it violates
     /// VUID-VkMemoryAllocateInfo-flags-03331 (validation error / a bogus 64-bit `device_addr()`).
-    /// This is the manual mirror of the flag gpu-allocator sets on its own path (it was built with
-    /// `buffer_device_address: true`). Every non-device_address caller passes `false`.
+    /// This is the manual mirror of the flag the pool sets on its own path (`Pool::new` makes every block with
+    /// the device-address flag). Every non-device_address caller passes `false`.
     fn alloc_vram_mapped(
         &self,
         buffer: vk::Buffer,
@@ -6996,7 +7004,7 @@ impl VulkanBackend {
             return Err(be(format!("rebar bind_buffer_memory: {e}")));
         }
 
-        // Count the `VkDeviceMemory` this owns outside gpu-allocator (balanced in
+        // Count the `VkDeviceMemory` this owns outside the pool (balanced in
         // `VkBuffer::drop`).
         self.shared
             .raw_memory_allocations
@@ -7290,12 +7298,12 @@ impl VulkanBackend {
     }
 
     /// [`make_buf`](Self::make_buf) with an explicit dedicated-allocation override. Post-load
-    /// memory hygiene: `force_dedicated` bypasses gpu-allocator's general (sub-allocating)
+    /// memory hygiene: `force_dedicated` bypasses the pool's shared (sub-allocating)
     /// memory blocks entirely, so a TRANSIENT buffer frees its `VkDeviceMemory` fully on drop.
-    /// Without it, sub-block transients grow general blocks the allocator then RETAINS: the
-    /// vendored gpu-allocator (0.28) frees an emptied general block only while another general
-    /// block exists in the same memory type (`active_general_blocks > 1` in its `free()`), and
-    /// exposes no purge/trim API — so the last host-visible block (up to `pool::MAX_HOST_BLOCK`,
+    /// Without it, sub-block transients grow shared blocks the pool then RETAINS: its policy
+    /// (`heapr_vulkan::VkPolicy`, gpu-allocator 0.28's rule) destroys an emptied shared block only
+    /// while another shared block exists in the same memory type, and nothing trims the last one
+    /// before plan 36's S4 — so the last host-visible block (up to `pool::MAX_HOST_BLOCK`,
     /// and a device-local one of up to `pool::MAX_DEVICE_BLOCK`) would sit empty in the ReBAR
     /// heap for the whole session. Used by the weight-upload staging path below and by every KV
     /// cache buffer (`make_alloc`); never on a per-token path (a dedicated allocation costs a
@@ -7313,14 +7321,20 @@ impl VulkanBackend {
         force_dedicated: bool,
         device_address: bool,
     ) -> Result<VkBuffer> {
-        let made = self.make_buf_ex_once(size, location, label, force_dedicated, device_address);
-        if made.is_err() && location == Location::GpuOnly && self.release_recycled() > 0 {
-            return self.make_buf_ex_once(size, location, label, force_dedicated, device_address);
-        }
-        made
+        pool::try_after_release(
+            || self.make_buf_ex_once(size, location, label, force_dedicated, device_address),
+            || {
+                if location == Location::GpuOnly {
+                    self.release_recycled()
+                } else {
+                    0
+                }
+            },
+        )
     }
 
-    /// One attempt at [`make_buf_ex`](Self::make_buf_ex).
+    /// One attempt at [`make_buf_ex`](Self::make_buf_ex). A request bigger than the heap its
+    /// memory type is in fails as [`pool::Failed`] that a retry cannot cure.
     fn make_buf_ex_once(
         &self,
         size: usize,
@@ -7328,12 +7342,12 @@ impl VulkanBackend {
         label: &str,
         force_dedicated: bool,
         device_address: bool,
-    ) -> Result<VkBuffer> {
+    ) -> std::result::Result<VkBuffer, pool::Failed> {
         // `device_address` (the paged-MoE / resident-BDA arena blocks): add SHADER_DEVICE_ADDRESS
         // so the buffer can be handed to a shader as a 64-bit pointer. Its backing memory needs the
-        // matching DEVICE_ADDRESS alloc flag — gpu-allocator sets it (built with
-        // `buffer_device_address: true`) on the pooled path below, and the UMA-overflow spill passes
-        // it through to `alloc_vram_mapped` explicitly.
+        // matching DEVICE_ADDRESS alloc flag — the pool sets it on every block (`Pool::new`) on the
+        // pooled path below, and the UMA-overflow spill passes it through to `alloc_vram_mapped`
+        // explicitly.
         let usage = if device_address {
             vk::BufferUsageFlags::from_raw(
                 BUFFER_USAGE.as_raw() | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw(),
@@ -7355,21 +7369,21 @@ impl VulkanBackend {
         let requirements = unsafe { self.shared.device.get_buffer_memory_requirements(buffer) };
 
         // Large buffers (KV cache, big weights) get a DEDICATED exact-size VkDeviceMemory;
-        // otherwise they sub-allocate into gpu-allocator's shared blocks (up to
+        // otherwise they sub-allocate into the pool's shared blocks (up to
         // `pool::MAX_DEVICE_BLOCK`) and waste the remainder (e.g. 3×67MB KV buffers per block
         // leave ~55MB unused — ~0.7GB across a long-context KV cache). Small/transient buffers
         // stay sub-allocated (cheap, pooled).
-        let dedicated = force_dedicated || requirements.size >= DEDICATED_MIN;
-        let scheme = if dedicated {
-            AllocationScheme::DedicatedBuffer(buffer)
-        } else {
-            AllocationScheme::GpuAllocatorManaged
-        };
+        let dedicated = (force_dedicated || requirements.size >= DEDICATED_MIN).then(|| {
+            // SAFETY: `buffer` was created above on this device, is not bound to memory and is
+            // destroyed only on the failure paths below, after the pool is done with it, and
+            // `requirements.size` is what `vkGetBufferMemoryRequirements` reported for it.
+            unsafe { DedicatedBuffer::new(buffer, requirements.size) }
+        });
 
         // ── UMA spill: device-local heap full, put this on the other heap ─────────────────────
         // UNIFIED-MEMORY PARTS ONLY (`uma_overflow_type` is `None` on every discrete GPU, so a dGPU
-        // never even evaluates this — it falls straight through to gpu-allocator exactly as
-        // before). Once the synthetic device-local heap is full, gpu-allocator would keep resolving
+        // never even evaluates this — it falls straight through to the pool exactly as
+        // before). Once the synthetic device-local heap is full, the pool would keep resolving
         // GpuOnly to it and RADV would keep saying yes, right up until the kernel can't validate
         // the buffer list and the SUBMIT dies. Place the overflow on the non-device-local heap
         // instead: the same DDR on an APU, though not read as fast under every driver (see
@@ -7402,13 +7416,13 @@ impl VulkanBackend {
 
         // Budget guard: fail fast, with a clear error, BEFORE committing device-local memory the
         // budget can't cover (host-visible staging/readback/host-weights are exempt — the guard
-        // protects VRAM only). A spilled buffer is charged its size here; a gpu-allocator one is
+        // protects VRAM only). A spilled buffer is charged its size here; a pooled one is
         // checked by `pool.allocate` under its lock, charged what it commits: nothing inside a
         // block already open, the whole block when it opens one.
         if let Some((ty, dl_avail)) = spill {
             if let Err(e) = self.check_vram_commit(pool::Commit::Own(requirements.size)) {
                 unsafe { self.shared.device.destroy_buffer(buffer, None) };
-                return Err(e);
+                return Err(e.into());
             }
             // Both heaps are out if this fails, so report it rather than retrying on the
             // device-local heap we just established has no room (that path would recurse
@@ -7437,7 +7451,8 @@ impl VulkanBackend {
                          too ({e})",
                         fmt_bytes(requirements.size),
                         fmt_bytes(dl_avail),
-                    )))
+                    ))
+                    .into())
                 }
             };
         }
@@ -7450,10 +7465,9 @@ impl VulkanBackend {
             .shared
             .pool
             .allocate(
-                label,
                 requirements,
                 location,
-                scheme,
+                dedicated,
                 self.shared.has_mem_budget,
                 admit,
             )
@@ -7463,42 +7477,34 @@ impl VulkanBackend {
             })?;
 
         // A host-visible location is one the host reads or writes through the mapping.
-        // gpu-allocator asks for a coherent type there; this holds the rule whatever it picks.
+        // The pool asks for a coherent type there; this holds the rule whatever it picks.
         if location != Location::GpuOnly {
-            if let Err(e) = check_host_mappable(label, allocation.memory_properties()) {
+            if let Err(e) = check_host_mappable(label, self.shared.pool.memory_flags(&allocation)) {
                 unsafe { self.shared.device.destroy_buffer(buffer, None) };
-                return Err(match self.shared.pool.free(allocation) {
-                    Ok(()) => e,
-                    Err(fe) => be(format!("{e} (freeing its allocation also failed: {fe})")),
-                });
+                self.shared.pool.free(allocation);
+                return Err(e.into());
             }
         }
 
         let bound = unsafe {
-            self.shared
-                .device
-                .bind_buffer_memory(buffer, allocation.memory(), allocation.offset())
+            self.shared.device.bind_buffer_memory(
+                buffer,
+                self.shared.pool.memory(&allocation),
+                allocation.offset(),
+            )
         };
         if let Err(e) = bound {
             // Nothing owns the buffer or its memory yet, so release both here, as the allocation
             // failure above does for the buffer.
             unsafe { self.shared.device.destroy_buffer(buffer, None) };
-            let freed = self.shared.pool.free(allocation);
-            return Err(be(match freed {
-                Ok(()) => format!("bind_buffer_memory: {e}"),
-                Err(fe) => {
-                    format!("bind_buffer_memory: {e} (freeing its allocation also failed: {fe})")
-                }
-            }));
+            self.shared.pool.free(allocation);
+            return Err(be(format!("bind_buffer_memory: {e}")).into());
         }
 
         // Count the allocation for `memory_allocations_bound` (balanced by `VkBuffer::drop`).
-        if allocation.is_dedicated() {
-            &self.shared.dedicated_allocations
-        } else {
-            &self.shared.pooled_allocations
-        }
-        .fetch_add(1, Ordering::Relaxed);
+        self.shared
+            .allocation_counter(allocation.kind())
+            .fetch_add(1, Ordering::Relaxed);
 
         // Charge the budget guard's fallback accounting (balanced by `VkBuffer::drop`).
         if location == Location::GpuOnly {
@@ -7508,19 +7514,24 @@ impl VulkanBackend {
         }
 
         // `device_address` callers added `SHADER_DEVICE_ADDRESS` to the buffer's usage above; the
-        // allocator itself was built with `buffer_device_address: true` (see `VulkanShared::new`),
-        // so every block it hands back — pooled sub-allocation or dedicated alike — already carries
-        // the matching memory-allocate flag and the query below is valid without any extra plumbing.
+        // pool carries the device-address flag on every block (see `Pool::new`), so every block it
+        // hands back — pooled sub-allocation, personal or dedicated alike — carries the matching
+        // memory-allocate flag and the query below is valid without any extra plumbing.
         let own_addr = device_address.then(|| unsafe {
             self.shared
                 .device
                 .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
         });
 
+        // Read once here: a mapping on a type [`host_mappable`] rejects is not handed out.
+        let mapped = host_mappable(self.shared.pool.memory_flags(&allocation))
+            .then(|| self.shared.pool.mapped_ptr(&allocation))
+            .flatten();
+
         Ok(VkBuffer {
             shared: Arc::clone(&self.shared),
             buffer,
-            backing: Backing::Pooled(ManuallyDrop::new(allocation)),
+            backing: Backing::Pooled(ManuallyDrop::new(allocation), mapped),
             size,
             mem_size: requirements.size,
             location,
@@ -7604,7 +7615,7 @@ impl VulkanBackend {
     fn make_alloc(&self, bytes: usize, usage: BufferUsage) -> Result<VkBuffer> {
         // Weights are addressed exclusively by 64-bit device address: every `BufferUsage::Weights`
         // alloc sub-allocates from the BDA arena (`bda_weight_alloc`), the ONE weight path. Every
-        // other `BufferUsage` takes the gpu-allocator path in `make_buf` below.
+        // other `BufferUsage` takes the pool path in `make_buf` below.
         if matches!(usage, BufferUsage::Activations | BufferUsage::KvCache) {
             check_bindable_size(bytes)?;
         }
@@ -7625,7 +7636,7 @@ impl VulkanBackend {
         // scratch/partial/logits allocation in the engine.
         //
         // Every KV buffer also gets its own DEDICATED `VkDeviceMemory`, whatever its size. A pooled
-        // one could open a whole gpu-allocator block that neither the context fit nor the VRAM
+        // one could open a whole pool block that neither the context fit nor the VRAM
         // guard prices; dedicated, the device commits what `Backend::kv_alloc_cost` prices, as far
         // as it was measured. KV buffers are allocated at a slot's cold init, at a fork and at its
         // first recurrent-state snapshot, never per token, so the `vkAllocateMemory` each costs
@@ -8298,7 +8309,7 @@ impl Backend for VulkanBackend {
                     .cmd_copy_buffer(cmd, stg_buf, dst_buf, &[region])
             };
         })?;
-        // `staging` is dropped here → frees vk::Buffer + gpu-allocator sub-allocation.
+        // `staging` is dropped here → frees vk::Buffer + pool allocation.
         Ok(())
     }
 
@@ -8957,7 +8968,7 @@ pub(crate) fn test_has_f16_coopmat(be: &VulkanBackend, test: &str) -> bool {
 #[cfg(test)]
 pub(crate) fn test_config() -> Config {
     let mut cfg = Config::default();
-    // The tests that count a forward's frees (the pool ledger's, the allocation tallies') see them
+    // The tests that count a forward's frees (the pool's block counts, the allocation tallies') see them
     // happen; the ones of the cache itself turn it on (`pool::gpu_tests::recycling_config`).
     cfg.kernels.vulkan.act_recycle_mb = 0;
     cfg.device.dev = VulkanBackend::cfg_from_env()
@@ -9369,9 +9380,7 @@ mod tests {
     /// The `prof.vram` breakdown prints one line per memory type holding memory, in type order,
     /// its shared blocks whole with what they hold by location and every allocation with memory
     /// of its own beside them; sums the types on the counted heaps against the driver's usage;
-    /// and holds the ledger and tally against gpu-allocator's report. An allocation of no known
-    /// memory type gets a row of its own, last, outside the counted sum. A lost ledger leaves the
-    /// blocks, and so every sum, unknown.
+    /// and holds the tally against the bytes of every block the heap itself holds.
     #[test]
     fn vram_breakdown_groups_by_memory_type_and_kind() {
         use pool::MemKind::{Mapped, MappedSpill, Own, Sub};
@@ -9388,27 +9397,20 @@ mod tests {
             (F::DEVICE_LOCAL, 0),
         ];
         let counted = [true, false];
-        let breakdown = |blocks: Option<Vec<u64>>, reserved: u64| pool::Breakdown {
+        let breakdown = |reserved: u64| pool::Breakdown {
             live: vec![
-                (Some(0), Own(GpuOnly), 400 * MIB),
-                (Some(0), Sub(GpuOnly), 10 * MIB),
-                (Some(1), MappedSpill, 32 * MIB),
-                (Some(2), Sub(GpuToCpu), MIB),
-                (Some(3), Mapped, 16 * MIB),
-                (Some(3), Sub(CpuToGpu), 64 * MIB),
-                (Some(3), Sub(GpuOnly), 2 * MIB),
-                (None, Own(GpuOnly), 8 * MIB),
+                (0, Own(GpuOnly), 400 * MIB),
+                (0, Sub(GpuOnly), 10 * MIB),
+                (1, MappedSpill, 32 * MIB),
+                (2, Sub(GpuToCpu), MIB),
+                (3, Mapped, 16 * MIB),
+                (3, Sub(CpuToGpu), 64 * MIB),
+                (3, Sub(GpuOnly), 2 * MIB),
             ],
-            blocks,
+            blocks: vec![256 * MIB, 0, 64 * MIB, 128 * MIB, 0],
             reserved,
         };
-        let blocks = Some(vec![256 * MIB, 0, 64 * MIB, 128 * MIB, 0]);
-        let lines = vram_breakdown_lines(
-            &breakdown(blocks.clone(), 856 * MIB),
-            &types,
-            &counted,
-            Some(1000 * MIB),
-        );
+        let lines = vram_breakdown_lines(&breakdown(848 * MIB), &types, &counted, Some(1000 * MIB));
         assert_eq!(
             lines,
             [
@@ -9421,47 +9423,27 @@ mod tests {
                 "memory type 3 (DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT; heap 0): 144.0 MiB = \
                  shared blocks 128.0 MiB holding GpuOnly 2.0 MiB, CpuToGpu 64.0 MiB + mapped by \
                  the backend 16.0 MiB",
-                "memory type unknown: 8.0 MiB = shared blocks 0.0 MiB holding nothing + GpuOnly \
-                 own blocks 8.0 MiB",
                 "by memory type on the counted heaps 800.0 MiB; driver usage 1000.0 MiB; usage - \
                  by type 200.0 MiB (the driver's own memory and anything allocated outside the \
-                 backend's allocators); gpu-allocator's blocks by the ledger and tally 856.0 MiB \
-                 (agree with its own report)",
+                 backend's allocators); the heap's blocks by type and tally 848.0 MiB \
+                 (agree with the heap's own count)",
             ]
         );
 
-        let off = vram_breakdown_lines(&breakdown(blocks, 900 * MIB), &types, &counted, None);
+        let off = vram_breakdown_lines(&breakdown(900 * MIB), &types, &counted, None);
         assert_eq!(
             off.last().unwrap(),
             "by memory type on the counted heaps 800.0 MiB; driver usage unknown (no \
-             VK_EXT_memory_budget); gpu-allocator's blocks by the ledger and tally 856.0 MiB \
-             (DISAGREE: the report holds 900.0 MiB with its own report)"
+             VK_EXT_memory_budget); the heap's blocks by type and tally 848.0 MiB \
+             (DISAGREE: the heap holds 900.0 MiB with the heap's own count)"
         );
-
-        let lost = vram_breakdown_lines(
-            &breakdown(None, 856 * MIB),
-            &types,
-            &counted,
-            Some(1000 * MIB),
-        );
-        assert_eq!(
-            lost[0],
-            "memory type 0 (DEVICE_LOCAL; heap 0): unknown = shared blocks unknown holding \
-             GpuOnly 10.0 MiB + GpuOnly own blocks 400.0 MiB"
-        );
-        assert_eq!(
-            lost.last().unwrap(),
-            "by memory type on the counted heaps unknown (the pool ledger lost track); \
-             gpu-allocator's report holds 856.0 MiB of blocks"
-        );
-        assert_eq!(lost.len(), 6, "{lost:?}");
     }
 
     /// With `prof.vram` on, the breakdown's tally moves by exactly a buffer's committed bytes, in
     /// the kind and memory type the buffer took, for one buffer of each kind the backend makes:
     /// pooled sub-allocations at every location, an own block, and a mapped allocation of its own,
-    /// charged and spilled. Each comes back to where it was when the buffer drops, and the ledger
-    /// and tally agree with gpu-allocator's report throughout.
+    /// charged and spilled. Each comes back to where it was when the buffer drops, and the tally
+    /// agrees with the heap's own count throughout.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn vram_breakdown_tally_follows_each_kind_of_allocation() {
@@ -9471,12 +9453,7 @@ mod tests {
         let be = VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend");
         let tally = || {
             let b = be.shared.pool.breakdown().expect("the breakdown is on");
-            let blocks: u64 = b
-                .blocks
-                .as_ref()
-                .expect("the ledger kept track")
-                .iter()
-                .sum();
+            let blocks: u64 = b.blocks.iter().sum();
             let own: u64 = b
                 .live
                 .iter()
@@ -9486,13 +9463,13 @@ mod tests {
             assert_eq!(
                 blocks + own,
                 b.reserved,
-                "the ledger and tally against the report"
+                "the tally against the heap's own count"
             );
             b.live
         };
         let bytes = |live: &[pool::Live], ty, kind| {
             live.iter()
-                .filter(|&&(t, k, _)| (t, k) == (Some(ty), kind))
+                .filter(|&&(t, k, _)| (t, k) == (ty, kind))
                 .map(|(_, _, bytes)| bytes)
                 .sum::<u64>()
         };
@@ -9501,19 +9478,9 @@ mod tests {
                 .instance
                 .get_physical_device_memory_properties(be.shared.physical_device)
         };
-        // The memory type a pooled buffer took: the first its buffer accepts whose properties
-        // are the allocation's, as gpu-allocator chose it.
+        // The memory type a pooled buffer took.
         let type_of = |buf: &VkBuffer| match &buf.backing {
-            Backing::Pooled(a) => {
-                let bits = unsafe { be.shared.device.get_buffer_memory_requirements(buf.buffer) }
-                    .memory_type_bits;
-                (0..mp.memory_type_count as usize)
-                    .find(|&t| {
-                        bits & (1 << t) != 0
-                            && mp.memory_types[t].property_flags == a.memory_properties()
-                    })
-                    .expect("a pooled buffer's memory type")
-            }
+            Backing::Pooled(a, _) => a.memory_type() as usize,
             _ => unreachable!("only pooled buffers are looked up"),
         };
         let check = |what: &str, make: &dyn Fn() -> (VkBuffer, usize, pool::MemKind)| {
@@ -11177,6 +11144,25 @@ mod tests {
         assert_eq!(resolved(&mx550, &[], None), RingPlacement::Bar);
     }
 
+    /// A device below Vulkan 1.1 is refused for its version, not for a feature it may have; from
+    /// 1.1 up the message names the feature.
+    #[test]
+    fn a_device_below_vulkan_1_1_is_refused_for_the_device_address_path() {
+        let old = device_address_refusal("old gpu", vk::API_VERSION_1_0);
+        assert!(old.contains("requires Vulkan 1.1 or later"), "{old}");
+        assert!(old.contains("1.0.0") && old.contains("old gpu"), "{old}");
+        let no_feature = device_address_refusal("new gpu", vk::API_VERSION_1_3);
+        assert!(
+            no_feature.contains("does not support bufferDeviceAddress"),
+            "{no_feature}"
+        );
+        assert!(!no_feature.contains("requires Vulkan 1.1"), "{no_feature}");
+        let boundary = device_address_refusal("gpu", vk::API_VERSION_1_1);
+        assert!(
+            boundary.contains("does not support bufferDeviceAddress"),
+            "{boundary}"
+        );
+    }
     /// `staging_vram_cap_from` and `staging_vram_bytes_from` across UMA, ReBAR discrete,
     /// non-ReBAR discrete (246 MiB BAR), and discrete devices without a host-visible device-local
     /// memory type.
@@ -11249,6 +11235,13 @@ mod tests {
         );
         assert_eq!(staging_ring_vram_bytes_from(16 * MIB, slots, slot), 0);
         assert_eq!(staging_ring_vram_bytes_from(no_bar_cap, slots, slot), 0);
+
+        // A BAR smaller than the ring's slot (the MX550's 246 MiB BAR against a 256 MiB pager
+        // ring, here a 16 MiB heap against 32 MiB slots): the pool refuses the slot for the BAR
+        // and places it in host RAM, so none of it is counted; a slot that fits is counted whole.
+        assert_eq!(staging_vram_bytes_from(16 * MIB, 32 * MIB), 0);
+        assert_eq!(staging_vram_bytes_from(48 * MIB, 32 * MIB), 32 * MIB);
+        assert_eq!(staging_vram_bytes_from(32 * MIB, 32 * MIB), 32 * MIB);
     }
 
     /// On real hardware: `kernels.vulkan.vram_limit` reaches the figures every budget reads and the
@@ -12586,7 +12579,7 @@ mod tests {
     /// 2 MiB, and one past the largest probe. Measured off the process heap usage
     /// (`VK_EXT_memory_budget`), so skipped, saying so, on a device where the cost could not be
     /// measured; where it was, a buffer must move the usage. Before KV buffers were dedicated, the
-    /// first small one opened a shared block of gpu-allocator's, far past its price, and several
+    /// first small one opened a shared block of the pool's, far past its price, and several
     /// shared one allocation.
     ///
     /// Nor is a buffer priced further past what it commits than [`kv_price_slack`] allows: a price

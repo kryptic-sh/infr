@@ -502,27 +502,27 @@ Placement").
 **`kernels.vulkan.act_recycle_mb`** (`INFR_ACT_RECYCLE_MB`, a MiB count, default
 64; `0` turns it off) is how much device memory the Vulkan backend keeps back,
 allocated, for the per-forward activation buffers. A forward allocates the same
-transient buffers and frees them all, and gpu-allocator destroys a shared block
-the moment its last buffer goes (except the last open block of a memory type),
-so a forward that fills several blocks opened and destroyed them every time.
-With the cache on, a dropped activation buffer in a shared block is held
-instead, and the next request of exactly its size takes it back; a forward whose
-buffers repeat then never reaches gpu-allocator. Held buffers beyond the budget
-are freed oldest first, so sizes that do not repeat (a last prefill chunk, a
-depth-dependent buffer) cannot pile up. The held bytes stay counted where
-gpu-allocator's blocks are (`device_used`, the pool blocks) and are not counted
-as live activations; `INFR_PROF_VRAM=1` prints them as `held for reuse`. They go
-back to gpu-allocator when an allocation is refused or fails (it is then tried
-once more), when a KV buffer is refused for the allocation count, when a
-unified-memory spill decision needs the room, and when the backend is torn down.
-Readings of the device's free memory (`VulkanBackend::vram`, so `infr serve`'s
-`/status`) report them as `VramInfo::held`, and the ceiling a plan budgets
-against (`VramInfo::alloc_room`) subtracts that field: the allocation guard
-counts the held buffers as in use, so a plan that counted them as room would
-plan memory the guard refuses. Reading changes nothing. KV, weights, staging,
-readback and the buffers large enough to be dedicated allocations are never
-held. The default covers the per-forward transient set of most of the models it
-was measured on, not every one (the exception that is known is recorded as
+transient buffers and frees them all, and the pool destroys a shared block the
+moment its last buffer goes (except the last open block of a memory type), so a
+forward that fills several blocks opened and destroyed them every time. With the
+cache on, a dropped activation buffer in a shared block is held instead, and the
+next request of exactly its size takes it back; a forward whose buffers repeat
+then never reaches the pool. Held buffers beyond the budget are freed oldest
+first, so sizes that do not repeat (a last prefill chunk, a depth-dependent
+buffer) cannot pile up. The held bytes stay counted where the pool's blocks are
+(`device_used`, the pool blocks) and are not counted as live activations;
+`INFR_PROF_VRAM=1` prints them as `held for reuse`. They go back to the pool
+when an allocation is refused or fails (it is then tried once more), when a KV
+buffer is refused for the allocation count, when a unified-memory spill decision
+needs the room, and when the backend is torn down. Readings of the device's free
+memory (`VulkanBackend::vram`, so `infr serve`'s `/status`) report them as
+`VramInfo::held`, and the ceiling a plan budgets against
+(`VramInfo::alloc_room`) subtracts that field: the allocation guard counts the
+held buffers as in use, so a plan that counted them as room would plan memory
+the guard refuses. Reading changes nothing. KV, weights, staging, readback and
+the buffers large enough to be dedicated allocations are never held. The default
+covers the per-forward transient set of most of the models it was measured on,
+not every one (the exception that is known is recorded as
 B-ACT-RECYCLE-MX550-CHURN in `docs/backlog.md`).
 
 ### Vulkan kernel tuning
@@ -584,10 +584,9 @@ after the first forward and at the end of the run. Each line gives the heaps the
 VRAM guard counts (device-local on a discrete card, every heap on unified
 memory), the driver's `VK_EXT_memory_budget` budget and usage over them (or says
 the extension is absent), the backend's own `device_used` tally,
-`usage - device_used`, the open gpu-allocator pool blocks and how much of them
-is sub-allocated (unknown once the pool's ledger has lost track), the live and
-peak activation bytes, and the live `VkDeviceMemory` object count
-(`live memory objects N`: gpu-allocator's blocks plus the backend's own
+`usage - device_used`, the open pool blocks and how much of them is
+sub-allocated, the live and peak activation bytes, and the live `VkDeviceMemory`
+object count (`live memory objects N`: the pool's blocks plus the backend's own
 allocations; P2P allocations and the UMA probe's imported memory are not
 counted). `device_used` charges a device-only buffer by its own size, never its
 pool block whole, so `usage - device_used` is the driver's own memory plus
@@ -600,15 +599,15 @@ Each checkpoint then breaks the backend's live memory down by Vulkan memory
 type, in further lines with the same prefix: one per memory type holding any,
 with its property flags (`DEVICE_LOCAL`, `HOST_VISIBLE`, `HOST_COHERENT`,
 `HOST_CACHED`), its heap (and whether the guard counts it), and its bytes. Those
-are its open gpu-allocator shared blocks whole, with what they hold by memory
-location (`GpuOnly`, `CpuToGpu`, `GpuToCpu`), plus every allocation with memory
-of its own: gpu-allocator blocks of their own by location, the backend's own
-mapped allocations (`mapped by the backend`, which nothing makes today), and the
-unified-memory spill and `kv.overflow` host KV (`mapped spill (uncharged)`). A
-last line sums the types on the counted heaps beside the driver's usage of them;
+are its open shared blocks whole, with what they hold by memory location
+(`GpuOnly`, `CpuToGpu`, `GpuToCpu`), plus every allocation with memory of its
+own: blocks of their own by location, the backend's own mapped allocations
+(`mapped by the backend`, which nothing makes today), and the unified-memory
+spill and `kv.overflow` host KV (`mapped spill (uncharged)`). A last line sums
+the types on the counted heaps beside the driver's usage of them;
 `usage - by type` is the driver's own memory and anything allocated outside the
-backend's allocators. That line also holds gpu-allocator's blocks by the pool's
-ledger and tally against gpu-allocator's own report, and says whether they
+backend's allocators. That line also holds the pool's blocks by memory type and
+the tally against the heap's own count of its blocks, and says whether they
 agree. P2P allocations (exported or imported) and the UMA probe test's imported
 host memory are not in the breakdown. With `vram` on, the backend keeps every
 live allocation's type and kind for this; with it off, nothing is kept.
@@ -617,11 +616,11 @@ Every forward is also sampled once its `execute` returns, which is after its
 last submit has completed: the reading holds everything still allocated then
 (the session's buffers, the pipelines and descriptor pools built so far), and
 misses memory allocated and freed again within the forward. Each sample is a
-`VK_EXT_memory_budget` query and a mutex, and each forward also walks
-gpu-allocator's report under the pool lock twice (the object counts below), so
-do not time runs with `vram` on. The end-of-run line gives the highest driver
-usage, `device_used` and `usage - device_used` that any checkpoint or forward
-saw, each with the checkpoint or forward number where it was reached.
+`VK_EXT_memory_budget` query and a mutex, and each forward also takes the pool's
+lock to sum its block counters twice (the object counts below), so do not time
+runs with `vram` on. The end-of-run line gives the highest driver usage,
+`device_used` and `usage - device_used` that any checkpoint or forward saw, each
+with the checkpoint or forward number where it was reached.
 
 Each forward also logs one line to stderr,
 `vram forward N on <device>: live memory objects BEFORE -> AFTER`: the live

@@ -1367,6 +1367,7 @@ dependencies = [
  "bytemuck",
  "gpu-allocator",
  "half",
+ "heapr",
  "heapr-vulkan",
  "indicatif",
  "infr-core",

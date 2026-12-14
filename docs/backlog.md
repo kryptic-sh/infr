@@ -2047,15 +2047,16 @@ policy evidence taken earlier would need retaking, and accounting and policy are
 reviewed separately. Assigned to office-infr after S3; the XTX evidence comes
 from the XTX session on request.
 
-### B-POOL-GROWING-BLOCKS — what gpu-allocator 0.28's growing blocks leave open (2026-12-07)
+### B-POOL-GROWING-BLOCKS — what the pool's growing blocks leave open (2026-12-07)
 
-gpu-allocator 0.28 sizes each memory type's next shared block from
-`MIN_DEVICE_BLOCK` / `MIN_HOST_BLOCK`, doubling up to `MAX_DEVICE_BLOCK` /
-`MAX_HOST_BLOCK` (`crates/infr-vulkan/src/pool.rs`); the activation cache that
-keeps the churn away is `kernels.vulkan.act_recycle_mb`
-(`crates/infr-vulkan/src/recycle.rs`, `docs/config.md`). Plan 36 (heapr)
-replaces the allocator; the pain points it cites from here stay below until it
-lands.
+The pool (`heapr` over `heapr_vulkan`, since plan 36's S2) sizes each memory
+type's next shared block from `MIN_DEVICE_BLOCK` / `MIN_HOST_BLOCK`, doubling up
+to `MAX_DEVICE_BLOCK` / `MAX_HOST_BLOCK` (`crates/infr-vulkan/src/pool.rs`), the
+schedule gpu-allocator 0.28 had; a block is capped at its heap, and the
+activation cache that keeps the churn away is `kernels.vulkan.act_recycle_mb`
+(`crates/infr-vulkan/src/recycle.rs`, `docs/config.md`). What is open here (the
+growth that sizes a block past its request near the budget) is plan 36's S4
+(block policy near the budget, and trimming the retained last block).
 
 Measured with `INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1`, Qwen3-0.6B
 and gemma-3-1b-it Q4_K_M: open pool blocks went from 320 to 8 MiB on the MX550
@@ -2066,11 +2067,11 @@ prefill).
 
 Open:
 
-- **Behaviour that is new and not a bug:** gpu-allocator gives a request its own
+- **Behaviour that is new and not a bug:** the pool gives a request its own
   block when it is larger than the type's current block size, so while few
   blocks are open a pooled buffer below `DEDICATED_MIN` but above the current
-  block gets its own `VkDeviceMemory`, freed when it drops. The ledger charges
-  it as `Commit::Own`.
+  block gets its own `VkDeviceMemory`, freed when it drops. The guard charges it
+  as `Commit::Own` (a personal block).
 - **Not measured:** the RX 7900 XTX and Raphael (where the old blocks were a far
   smaller share of the heap) and any Windows driver; and whether a workload that
   allocates many such mid-size pooled buffers at once comes near
@@ -8078,11 +8079,11 @@ measured it. Left:
 
 `VulkanBackend::check_vram_commit` charges a device-local allocation what it
 commits (`pool::Commit`): an allocation of its own its size, a pooled buffer
-nothing when it fits the free space of an open gpu-allocator block, and the
-whole block when it opens one (checked even below `VRAM_GUARD_MIN_ALLOC`).
-`pool::Pool` holds gpu-allocator and a copy of its shared blocks
-(`pool::PoolLedger`) behind one lock and is the only way to reach gpu-allocator;
-the guard's check runs under that lock, before the allocation it admits. Left:
+nothing when it fits the free space of an open block, and the whole block when
+it opens one (checked even below `VRAM_GUARD_MIN_ALLOC`). `pool::Pool` holds a
+heapr heap over `heapr_vulkan`'s backend behind one lock and is the only way to
+reach it; the guard's check runs under that lock, from the plan the heap is
+about to commit, before the allocation it admits. Left:
 
 - **The fit reserves activations in bytes; the estimate's margin is what covers
   the blocks.** The guard charges a new shared block whole, but the context fit,
@@ -8104,20 +8105,10 @@ the guard's check runs under that lock, before the allocation it admits. Left:
   under-counts blocks. Making it count blocks whole needs a decision on the
   unified-memory spill (`device_local_room` reads it too) and a device without
   the extension to test on; none here lacks it.
-- **Coupled to gpu-allocator's internals.** The ledger copies its block sizes
-  (`pool::allocation_sizes`, mirrored by `memblock_size` after
-  `AllocationSizes::get_memblock_size`: blocks that grow with the type's open
-  count, and a block of its own for a request above the current block size), its
-  memory type choice per location, its free-list placement and its
-  keep-the-last-block rule. `the_mirror_is_of_the_resolved_gpu_allocator` fails
-  without a GPU when Cargo.lock resolves another version than
-  `pool::MIRRORED_GPU_ALLOCATOR`; `ledger_matches_gpu_allocators_blocks` and
-  `predicted_commits_are_what_gpu_allocator_opens` compare the copy with
-  gpu-allocator's report on a device. A `CpuToGpu` request that fails in its
-  preferred type and is retried in another is not foreseen (only host-visible
-  types, which the guard does not check). A mismatch found at run time
-  (`PoolLedger::lose`) logs once and charges every pooled request a whole block
-  from then on.
+- **`Pool::allocate`'s `live` argument is always `has_mem_budget`.** `charged`
+  returns the request's size when it is false (the guard's fallback tally), so
+  the pool could hold the flag itself instead of every caller passing it; no
+  caller passes anything else.
 - **The unified-memory spill still diverts a buffer that fits an open block.**
   `make_buf_ex` spills any `GpuOnly` buffer to the overflow heap once
   `device_local_room` is short of its size plus a margin, block room or not; it
@@ -8129,21 +8120,11 @@ the guard's check runs under that lock, before the allocation it admits. Left:
   is not cached) skips on an integrated GPU: the integrated GPU here took 430 s
   for it (passing). It runs four rooms at the default chunk and at a pinned
   1024-row chunk.
-- **`PoolLedger::lose` is sticky.** After one mismatch between the ledger and
-  what gpu-allocator did, every pooled `GpuOnly` request is charged a whole
-  block until the process restarts, so a run within one block of its budget
-  would have every scratch allocation refused. Safe (it never admits more than
-  the device commits); no trigger is known and there is no path to resynchronise
-  from gpu-allocator's report.
 - **`a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard` on a
   unified-memory device.** Where the device-local heap's room is under the
   request plus `UMA_SPILL_MARGIN`, `make_buf_ex` spills the probe buffer to the
   overflow heap, charged its own size, and the test's expected refusal would not
   come. Not observed on the integrated GPU here.
-- **Without a live budget the ledger is kept but never read.**
-  `PoolLedger::commit` returns the request's size when `live` is false, and
-  `Pool::allocate`'s `live` argument always receives `has_mem_budget`, which
-  could live inside `Pool`.
 - **Not checked: that RADV's reported heap usage counts a shared block in full
   from the moment it is allocated,** which the whole-block charge relies on. The
   guard tests pass on RADV, which is indirect evidence only.
@@ -10992,10 +10973,10 @@ one:
   re-checked with `INFR_VRAM_LIMIT`-tight runs.
 - The budget guard and `kv_stays_in_vram` agree to the byte.
 
-Starting point from the orchestrator's read, unconfirmed: `PoolLedger`
-(`pool.rs`) may already charge gpu-allocator's block rounding exactly, which
-would leave the guard headroom covering only driver-internal memory and
-alignment (the pool's first block is 4 MiB since gpu-allocator 0.28,
+Starting point from the orchestrator's read, unconfirmed: the pool's plan
+(`heapr`'s `plan`, read by `check_vram_commit`) may already charge the block
+rounding exactly, which would leave the guard headroom covering only
+driver-internal memory and alignment (the pool's first block is 4 MiB,
 B-POOL-GROWING-BLOCKS).
 
 One design to evaluate, open and possibly overtaken by plan 36 (heapr): where

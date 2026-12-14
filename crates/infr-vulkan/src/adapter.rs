@@ -3743,11 +3743,11 @@ fn lower_op(
                     };
                     let mpad = rows.div_ceil(64) * 64;
                     let kv_pad = kv_len.div_ceil(256) * 256;
-                    // Pooled scores scratch [nh, mpad, kv_pad] f16 + split-K PV partials (≤8
+                    // Pooled scores scratch [nh, mpad, kv_pad] f32, then the f16 P region, + split-K PV partials (≤8
                     // splits) f32 — ~80MB per attention op, fully written before read (attn_qk
                     // fills every [mpad, kv_pad] row; PV partials are written per split before
                     // the reduce), and one set serves every same-shape layer.
-                    let s = pooled(pool, be_, "nonfa_s", nh * mpad * kv_pad * 2)?;
+                    let s = pooled(pool, be_, "nonfa_s", nh * mpad * kv_pad * 6)?;
                     let pv = pooled(
                         pool,
                         be_,

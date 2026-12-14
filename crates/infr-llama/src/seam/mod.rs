@@ -1022,12 +1022,13 @@ pub(crate) fn generate_dense_vulkan_session(
 ///   SWA(256)/full(512) head dims, so BOTH pools live at once →
 ///   `32*n_head*(head_dim + head_dim_swa-if-distinct)` per row.
 /// - `nonfa_s` (score tiles, non-flash tier only — any model with SWA layers or head_dim != 128):
-///   `n_head*rows*kv_pad*2`, kv_pad = kv_len rounded up to 256, i.e. `2*n_head*ctx_pad` per row at
-///   the final context. ONE live tile, not two: the pool key includes the byte size, so a deep
-///   prefill does allocate a fresh (larger) tile per chunk, but each chunk's `execute` drops its
-///   pool before the next one builds — and every layer of a chunk shares one kv_len, so one size
-///   is live at a time. Uniform-hd-128 no-SWA models (llama/qwen3) ride the single-pass flash
-///   tier: no score tiles, only the (negligible) flash_pm/pl partials — term skipped.
+///   `n_head*rows*kv_pad*6` (f32 scores, then f16 probabilities), kv_pad = kv_len rounded up to 256, i.e.
+///   `6*n_head*ctx_pad` per row at the final context. ONE live tile, not two: the pool key includes
+///   the byte size, so a deep prefill does allocate a fresh (larger) tile per chunk, but each
+///   chunk's `execute` drops its pool before the next one builds — and every layer of a chunk
+///   shares one kv_len, so one size is live at a time. Uniform-hd-128 no-SWA models (llama/qwen3)
+///   ride the single-pass flash tier: no score tiles, only the (negligible) flash_pm/pl partials —
+///   term skipped.
 ///
 /// Times [`ACT_RESERVE_PAD`]. What is deliberately NOT here any more: a fixed 256 MiB that stood
 /// in for gpu-allocator block granularity, retained upload staging and weight-buffer padding.
@@ -1065,7 +1066,7 @@ pub(crate) fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize)
         } else {
             want_ctx
         };
-        2 * cfg.n_head * kv_span.next_multiple_of(256)
+        6 * cfg.n_head * kv_span.next_multiple_of(256)
     };
     // MoE expert scratch (`moe_*` / `moe_pgb_*` in the Vulkan adapter). Its pools are sized by
     // (row, expert) PAIRS, not rows — the batched path buckets every row's `n_used` picks and runs

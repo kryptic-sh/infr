@@ -69,11 +69,12 @@ to "Measurements" below).
    Qwen3-0.6B away; with f32 prefill too, Qwen3-0.6B's decode `kl_max` fell from
    3.6e-3 to 8.3e-6). Why is not established. M1.
 2. **f16 scores and probabilities in the non-flash coopmat attention**
-   (verified). `attn_qk.comp` writes S as f16 and `attn_softmax.comp` writes P
-   as f16; at |s| near 30 the f16 step is 0.016, about 1.6% in exp(s). It serves
-   every gemma-3 and Qwen3.5 prefill on (d), and nothing isolates it from the
-   coopmat GEMMs; it is a candidate for gemma-3's Float 1.03e-2 against
-   FloatNoCoopmat 8.8e-4. M2.
+   (verified; the scores and probabilities are f32 now, P rounds to f16 only as
+   `attn_pv` stages its operand). `attn_qk.comp` wrote S as f16 and
+   `attn_softmax.comp` wrote P as f16; at |s| near 30 the f16 step is 0.016,
+   about 1.6% in exp(s). It serves every gemma-3 and Qwen3.5 prefill on (d), and
+   nothing isolated it from the coopmat GEMMs; it was a candidate for gemma-3's
+   Float 1.03e-2 against FloatNoCoopmat 8.8e-4. M2.
 3. **Format routing ignores weight precision** (verified). Q6_K decodes int8;
    Q8_0 prefills int8 on (b) and (c) and at m = 3..16. M3.
 4. **No float expert GEMM on any device** (verified). Even (d) prefills experts

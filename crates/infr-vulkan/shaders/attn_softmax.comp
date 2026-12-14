@@ -1,7 +1,9 @@
 #version 460
-// Non-FA prefill attention, stage 2: row-wise softmax of S[h,m,:] with causal masking, in place
-// (S → P). One workgroup per (head, query-row); 256 threads reduce over the kv dimension. Keys are
-// valid for n in [lo, min(qpos+1, kv_real)); padded/causally-masked/out-of-window keys get P=0
+// Non-FA prefill attention, stage 2: row-wise softmax of S[h,m,:] with causal masking. One
+// workgroup per (head, query-row); 256 threads reduce over the kv dimension. The scores are f32 and
+// stay untouched; the probabilities P are written as f16 to a separate region of the same scratch
+// buffer, from f16 element `p_off` on (binding 1 is that buffer again, seen as f16). Keys are valid
+// for n in [lo, min(qpos+1, kv_real)); padded/causally-masked/out-of-window keys get P=0
 // (attn_pv skips the keys masked for its whole tile and multiplies the rest by their P).
 // `window`>0 adds a sliding-window LOWER bound lo (gemma SWA layers): keys older than `window`
 // back from the query are masked.
@@ -12,12 +14,14 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
     uint m;          // query rows (padded)
-    uint kv_pad;     // padded kv width (row stride of S)
+    uint kv_pad;     // padded kv width (row stride of S and P)
     uint kv_real;    // true kv length (for masking)
     uint pos_offset; // absolute position of query row 0
     uint window;     // sliding-window span (0 = full causal); keys < qpos+1-window are masked
+    uint p_off;      // f16 element offset of the P region, past the m * nh * kv_pad f32 scores
 } pc;
-layout(binding = 0) buffer SB { float16_t s[]; }; // [nh, m, kv_pad], read+write
+layout(binding = 0) readonly buffer SB { float s[]; };      // [nh, m, kv_pad] f32 scores
+layout(binding = 1) writeonly buffer PB { float16_t p[]; }; // the same buffer; P at [p_off + (nh, m, kv_pad)]
 
 shared float red[256];
 
@@ -34,7 +38,7 @@ void main() {
     float pmax = -1e30;
     for (uint n = t; n < limit; n += 256u) {
         if (n >= lo) {
-            pmax = max(pmax, float(s[base + n]));
+            pmax = max(pmax, s[base + n]);
         }
     }
     red[t] = pmax;
@@ -52,7 +56,7 @@ void main() {
     float psum = 0.0;
     for (uint n = t; n < limit; n += 256u) {
         if (n >= lo) {
-            psum += exp(float(s[base + n]) - m0);
+            psum += exp(s[base + n] - m0);
         }
     }
     red[t] = psum;
@@ -67,7 +71,7 @@ void main() {
 
     // normalize (recompute exp; masked/padded/out-of-window keys → 0)
     for (uint n = t; n < pc.kv_pad; n += 256u) {
-        float v = (n >= lo && n < limit) ? exp(float(s[base + n]) - m0) * inv : 0.0;
-        s[base + n] = float16_t(v);
+        float v = (n >= lo && n < limit) ? exp(s[base + n] - m0) * inv : 0.0;
+        p[pc.p_off + base + n] = float16_t(v);
     }
 }

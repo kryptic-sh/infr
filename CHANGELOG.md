@@ -68,6 +68,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The non-flash cooperative-matrix prefill attention kept its scores and
+  probabilities in f16, which a deep prefill tail at head dim 256 (Qwen3.5)
+  exposed as a logit deviation past its bound (shipped since 0.6.0).**
+  `attn_qk`/`attn_qk_warp` rounded each score to f16 and `attn_softmax` wrote
+  its probabilities back as f16, so a score of magnitude 30 carried a step of
+  about 0.016 into `exp`. The tier took the last, short batch of a prefill only
+  from 0dd0ad6a on, when the KV cache rows were aligned to its 256-row tile
+  (before, a cache without slack sent that batch to the f32 split-K kernel). The
+  score and softmax kernels now keep both in f32; `attn_pv` and `attn_pv_warp`
+  round P to f16 as they stage it as the matrix operand, as before. The
+  `nonfa_s` scratch doubles (4 bytes per score), and the placement reserve
+  (`dense_act_reserve_at`) prices it so. Output bits move for every model that
+  takes this tier (head dim other than 128, or sliding-window layers) on a
+  cooperative-matrix device.
 - **`attn_nc_fa` returned NaN on NVIDIA for rows whose blocks held a non-finite
   V at a masked key.** The shader summed P·V as `p · V` and re-summed with the
   masked keys' V replaced by 0 only if the sum came out non-finite; that check

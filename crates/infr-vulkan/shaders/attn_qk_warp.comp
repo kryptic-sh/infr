@@ -37,7 +37,7 @@ layout(push_constant) uniform PC {
 } pc;
 layout(binding = 0) readonly buffer QB { float16_t q[]; };  // [m, nh, hd]
 layout(binding = 1) readonly buffer KB { float16_t k[]; };  // [kv, nkv, hd] (cache)
-layout(binding = 2) writeonly buffer SB { float16_t s[]; }; // [nh, m, kv_pad]
+layout(binding = 2) writeonly buffer SB { float s[]; };   // [nh, m, kv_pad], f32 scores
 
 shared float16_t As[BM * SAK];
 shared float16_t Bs[BN * SBK];
@@ -99,9 +99,7 @@ void main() {
         [[unroll]] for (uint j = 0u; j < CMS_N; j++) {
             uint cr = wgRow + warp_r * WM + i * 16u;
             uint cc = wgCol + warp_c * WN + j * 16u;
-            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> f =
-                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(acc[i][j]);
-            coopMatStore(f, s, sbase + cr * pc.kv_len + cc, pc.kv_len,
+            coopMatStore(acc[i][j], s, sbase + cr * pc.kv_len + cc, pc.kv_len,
                          gl_CooperativeMatrixLayoutRowMajor);
         }
     }

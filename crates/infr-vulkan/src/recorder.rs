@@ -7433,7 +7433,8 @@ impl<'a> Recorder<'a> {
 
     /// Non-FA prefill attention: clean coopmat QK → row softmax → coopmat PV (ollama's approach).
     /// `q`=\[mpad,nh,hd\] f16, `kc`/`vc`=\[kv_len,nkv,hd\] f16, `attn`=\[mpad,nh*hd\] f32 out, `s`=
-    /// \[nh,mpad,kv_pad\] f16 scratch (mpad=ceil(n/64)*64, kv_pad=ceil(kv_len/64)*64). `pos_offset` is
+    /// \[nh,mpad,kv_pad\] f32 scratch followed by the f16 P region (mpad=ceil(n/64)*64,
+    /// kv_pad=ceil(kv_len/256)*256; 6 bytes per score in all). `pos_offset` is
     /// the absolute position of query row 0 (for causal masking).
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_nonfa(
@@ -7492,7 +7493,7 @@ impl<'a> Recorder<'a> {
         p[16..20].copy_from_slice(&(nkv as u32).to_ne_bytes());
         p[20..24].copy_from_slice(&scale.to_ne_bytes());
         let qk_tiles = (mpad / 64) * (kv_pad / qk_bn);
-        self.math(om::ATTN_SPLIT_F16);
+        self.math(om::ATTN_SPLIT);
         self.dispatch3(
             kqk,
             &[Self::vkb(q), Self::vkb(kc), Self::vkb(s)],
@@ -7503,18 +7504,32 @@ impl<'a> Recorder<'a> {
             nh as u32,
         );
 
-        // stage 2: row softmax (causal + optional sliding window), in place S → P
+        // stage 2: row softmax (causal + optional sliding window), f32 scores S → f16 probabilities P
         let ksm = self
             .be
-            .kernel("attn_softmax", crate::gemm::attn_softmax_spv(), 1, 20);
-        let mut ps = [0u8; 20];
+            .kernel("attn_softmax", crate::gemm::attn_softmax_spv(), 2, 24);
+        // The f16 P region follows the m * nh * kv_pad f32 scores in the one scratch buffer; its
+        // offset is in f16 elements, as `attn_softmax` and `attn_pv{,_warp}` index it.
+        let p_off = u32::try_from(mpad as usize * nh * kv_pad as usize * 2).expect(
+            "attention_prefill_nonfa: the f16 P region offset must fit a 32-bit element index",
+        );
+        let mut ps = [0u8; 24];
         ps[0..4].copy_from_slice(&mpad.to_ne_bytes());
         ps[4..8].copy_from_slice(&kv_pad.to_ne_bytes());
         ps[8..12].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         ps[12..16].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
         ps[16..20].copy_from_slice(&(window as u32).to_ne_bytes());
+        ps[20..24].copy_from_slice(&p_off.to_ne_bytes());
         self.rounds(Rounds::ProbsF16);
-        self.dispatch3(ksm, &[Self::vkb(s)], 1, &ps, mpad, 1, nh as u32);
+        self.dispatch3(
+            ksm,
+            &[Self::vkb(s), Self::vkb(s)],
+            1,
+            &ps,
+            mpad,
+            1,
+            nh as u32,
+        );
 
         // stage 3: O = P·V  (one coopmat GEMM per head). Split-K when under-occupied: at high ctx
         // mpad is small so the base workgroup count ((mpad/64)*(hd/64)*nh) is far below the GPU's
@@ -7541,8 +7556,8 @@ impl<'a> Recorder<'a> {
             hdu.is_multiple_of(pv_bn),
             "attn_pv: hd ({hdu}) must be a multiple of BN ({pv_bn}); tilesN=hd/BN would truncate dims / div-by-zero"
         );
-        let kpv = self.be.kernel_sg(pv_name, pv_spv, 3, 40, 32);
-        let mut pp = [0u8; 40];
+        let kpv = self.be.kernel_sg(pv_name, pv_spv, 3, 44, 32);
+        let mut pp = [0u8; 44];
         pp[0..4].copy_from_slice(&mpad.to_ne_bytes());
         pp[4..8].copy_from_slice(&kv_pad.to_ne_bytes());
         pp[8..12].copy_from_slice(&hdu.to_ne_bytes());
@@ -7553,9 +7568,10 @@ impl<'a> Recorder<'a> {
         pp[28..32].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         pp[32..36].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
         pp[36..40].copy_from_slice(&(window as u32).to_ne_bytes());
+        pp[40..44].copy_from_slice(&p_off.to_ne_bytes());
         let pv_tiles = (mpad / 64) * (hdu / pv_bn);
         let pv_out = if n_splits == 1 { attn } else { pv_part };
-        self.math(om::ATTN_SPLIT_F16);
+        self.math(om::ATTN_SPLIT);
         self.dispatch3(
             kpv,
             &[Self::vkb(s), Self::vkb(vc), Self::vkb(pv_out)],
@@ -15316,7 +15332,7 @@ mod tests {
                             f(kv_rows * HD / 2),
                             f(kv_rows * HD / 2),
                             f(mpad * HD),
-                            f(mpad * NONFA_KV_TILE / 2),
+                            f(mpad * NONFA_KV_TILE * 3 / 2),
                             f(8 * mpad * HD),
                         ]
                     },
@@ -16778,7 +16794,7 @@ mod tests {
         let bv = upf16(be, &vp);
         let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
         let bs = be
-            .alloc(nh * mpad * kv_pad * 2, BufferUsage::Activations)
+            .alloc(nh * mpad * kv_pad * 6, BufferUsage::Activations)
             .unwrap();
         let bpv = be
             .alloc(8 * mpad * nh * hd * 4, BufferUsage::Activations)
@@ -18954,7 +18970,7 @@ mod tests {
                     let bv = upf16(be, &vc);
                     let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
                     let bs = be
-                        .alloc(nh * mpad * kv_pad * 2, BufferUsage::Activations)
+                        .alloc(nh * mpad * kv_pad * 6, BufferUsage::Activations)
                         .unwrap();
                     let bpv = be
                         .alloc(8 * mpad * nh * hd * 4, BufferUsage::Activations)

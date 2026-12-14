@@ -79,7 +79,7 @@ pub fn dense_act_reserve_at(s: &PlainShape, want_ctx: usize, ubatch: usize) -> u
         } else {
             want_ctx
         };
-        2 * s.n_head * kv_span.next_multiple_of(256)
+        6 * s.n_head * kv_span.next_multiple_of(256)
     };
     // The expert scratch, per (row, expert) pair: gate+up and the activated intermediate in f32,
     // the down-projection's f32 result, and the int8 activation-quant pools on both sides.

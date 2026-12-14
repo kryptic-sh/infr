@@ -22,7 +22,7 @@
 //! here catches a wrong unit on such a kernel; [`every_rows_compute_unit_is_the_scans`] does.
 
 use crate::precision::{
-    attn_f32, attn_flash, int8, ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_SPLIT_F16, F32_LINEAR,
+    attn_f32, attn_flash, int8, ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_SPLIT, F32_LINEAR,
     F32_WEIGHT_LINEAR, FP8, INT8_FUSED, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE,
 };
 use infr_core::precision::{Acc, Act, KvRead, Precision, Weight};
@@ -172,11 +172,11 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Prefix("attn_qk"),
         ],
         unit: Some(ComputeUnit::Coopmat),
-        allowed: &[ATTN_SPLIT_F16],
-        narrow: &[Store::F16],
+        allowed: &[ATTN_SPLIT],
+        narrow: &[],
         router: false,
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention (f16 scores, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the three-pass attention (f32 scores, f16 P, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -184,11 +184,11 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Exact("attn_pv_warp"),
         ],
         unit: Some(ComputeUnit::Coopmat),
-        allowed: &[ATTN_SPLIT_F16],
+        allowed: &[ATTN_SPLIT],
         narrow: &[],
         router: false,
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention (f16 scores, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the three-pass attention (f32 scores, f16 P, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -199,7 +199,7 @@ pub(crate) static TABLE: &[Row] = &[
         narrow: &[Store::F16],
         router: false,
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention's softmax and its f16 P store (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the three-pass attention's softmax over f32 scores and its f16 P store (B-S5F-LEFT)"),
     },
     Row {
         stems: &[

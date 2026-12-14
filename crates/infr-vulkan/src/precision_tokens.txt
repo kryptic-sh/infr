@@ -12,6 +12,7 @@ attn_combine_live
 attn_flash_combine
 attn_live
 attn_pv_reduce
+attn_softmax
 attn_temp
 bw_check
 bw_scan
@@ -697,8 +698,8 @@ attn_pv
   1 const BN=64u
   5 coopmat float
   4 coopmat float16_t
-  1 ctor float16_t
-  4 type float16_t
+  2 ctor float16_t
+  3 type float16_t
 
 attn_pv_warp
   1 const BK=32u
@@ -708,17 +709,17 @@ attn_pv_warp
   1 const WN=32u
   2 coopmat float
   2 coopmat float16_t
-  1 ctor float16_t
-  4 type float16_t
+  2 ctor float16_t
+  3 type float16_t
 
 attn_qk
   1 const BK=32u
   1 const BM=64u
   1 const BN=64u
   5 coopmat float
-  12 coopmat float16_t
+  4 coopmat float16_t
   1 ctor float16_t
-  5 type float16_t
+  4 type float16_t
 
 attn_qk_warp
   1 const BK=32u
@@ -727,15 +728,9 @@ attn_qk_warp
   1 const WM=32u
   1 const WN=64u
   2 coopmat float
-  4 coopmat float16_t
+  2 coopmat float16_t
   1 ctor float16_t
-  5 type float16_t
-
-attn_softmax
-store_f16
-store_f16_dyn
-  1 ctor float16_t
-  1 type float16_t
+  4 type float16_t
 
 coopmat_i8_layout
   2 coopmat int
@@ -2955,6 +2950,11 @@ rope_ff_neox
   1 const EXACT_DIV_NEWTON_STEPS=3
   1 const EXACT_DIV_SIGN=0x80000000u
   19 qual precise
+
+store_f16
+store_f16_dyn
+  1 ctor float16_t
+  1 type float16_t
 
 store_kv_bf16
   1 ctor float16_t

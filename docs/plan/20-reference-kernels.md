@@ -126,11 +126,12 @@ The f32 `attn.comp` exists, but only the op tests call it, with one thread per
   and non-flash coopmat `attn_qk` / `softmax` / `attn_pv`; `attn_nc_fa`; the
   rows-batched split (`attn_partial_mrows`); split-K `attn_partial` +
   `attn_combine`; `attn_kv`. **Decode:** `attn_decode`, or split-K.
-- **f16 scores and probabilities in the non-flash coopmat path:** `attn_qk.comp`
-  writes S to global memory as `float16_t`, and `attn_softmax.comp` writes P
-  back as f16, which `attn_pv` reads. This path serves every prefill at
-  `hd != 128` with at least 64 rows on a coopmat device (gemma-3, Qwen3.5), and
-  no switch isolates it from the coopmat GEMMs.
+- **f32 scores and probabilities in the non-flash coopmat path:** `attn_qk.comp`
+  writes S to global memory as f32, `attn_softmax.comp` writes P back as f32,
+  and `attn_pv` rounds P to f16 as it stages the A operand (the stores were f16
+  before the tier was fixed for a deep-tail accuracy regression). This path
+  serves every prefill at `hd != 128` with at least 64 rows on a coopmat device
+  (gemma-3, Qwen3.5), and no switch isolates it from the coopmat GEMMs.
 - **Measured:** only through model runs (gemma-3 FloatNoCoopmat 8.8e-4 against
   1.03e-2 with coopmat, coopmat attention and GEMMs not separated).
 - **Reference pick:** the non-coopmat ladder as FloatNoCoopmat runs it today,

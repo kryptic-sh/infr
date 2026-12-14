@@ -788,7 +788,7 @@ fn qwen35_dn_attn_bench() {
         .alloc(mpad * nh * hd * 4, BufferUsage::Activations)
         .unwrap();
     let s = be
-        .alloc(nh * mpad * kv_pad * 2, BufferUsage::Activations)
+        .alloc(nh * mpad * kv_pad * 6, BufferUsage::Activations)
         .unwrap();
     let pv = be
         .alloc(8 * mpad * nh * hd * 4, BufferUsage::Activations)

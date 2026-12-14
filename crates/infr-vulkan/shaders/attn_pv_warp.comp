@@ -39,8 +39,9 @@ layout(push_constant) uniform PC {
     uint kv_len;   // live keys; V rows from here to kv_pad are never read
     uint pos;      // absolute position of query row 0
     uint window;   // sliding-window span (0 = full causal), as attn_softmax
+    uint p_off;    // f16 element offset of the P region in the scratch buffer (attn_softmax's p_off)
 } pc;
-layout(binding = 0) readonly buffer PB { float16_t p[]; }; // [nh, m, kv_pad]
+layout(binding = 0) readonly buffer PB { float16_t p[]; }; // f16 P region of the score scratch, [nh, m, kv_pad] from `p_off`
 layout(binding = 1) readonly buffer VB { float16_t v[]; }; // [kv, nkv, hd]
 layout(binding = 2) writeonly buffer OB { float o[]; };    // [n_splits, m, nh*hd]
 
@@ -83,7 +84,7 @@ void main() {
         for (uint idx = li; idx < BM * BK; idx += THREADS) {
             uint r = idx / BK;
             uint cc = idx % BK;
-            As[r * SAK + cc] = p[pbase + (wgRow + r) * pc.kv_pad + (k0 + cc)];
+            As[r * SAK + cc] = p[pc.p_off + pbase + (wgRow + r) * pc.kv_pad + (k0 + cc)];
         }
         for (uint idx = li; idx < BK * BN; idx += THREADS) {
             uint kk = idx / BN;

@@ -445,13 +445,14 @@ pub(crate) const fn attn_flash(k: KvRead, v: KvRead) -> Precision {
 pub(crate) const ATTN_FLASH: Precision = attn_flash(KvRead::Stored, KvRead::Stored);
 
 /// The three-pass cooperative-matrix attention: Q scaled and rounded to f16 again by Q·Kᵀ, which
-/// stores f16 scores, and f16 probabilities stored by the softmax. Every dispatch of the op
-/// declares it alike, `attn_pv`'s too, so that the op files one precision.
-pub(crate) const ATTN_SPLIT_F16: Precision = Precision::Attention {
+/// stores f32 scores, and the softmax stores f16 probabilities in a region of its own.
+/// Every dispatch of the op declares it alike, `attn_pv`'s too, so that the op files one
+/// precision.
+pub(crate) const ATTN_SPLIT: Precision = Precision::Attention {
     q: Round::F16,
     k: KvRead::Stored,
     v: KvRead::Stored,
-    s: Round::F16,
+    s: Round::None,
     p: Round::F16,
     acc: Acc::F32,
     q_scaled: true,
@@ -994,8 +995,6 @@ mod tests {
     }
 
     const NARROW: &[(&str, Narrow)] = &[
-        ("attn_qk", Narrow::Math),
-        ("attn_qk_warp", Narrow::Math),
         ("attn_softmax", Narrow::Kernel("attn_softmax")),
         ("dequant_kv_f16", Narrow::Methods(&["dequant_kv_f16"])),
         ("dequant_q8_f16", Narrow::Methods(&["dequant_q8_f16"])),
@@ -1523,7 +1522,7 @@ mod tests {
             fields(attn_flash(KvRead::F16Inline, KvRead::Stored)),
             (false, tile)
         );
-        assert_eq!(fields(ATTN_SPLIT_F16), (true, None));
+        assert_eq!(fields(ATTN_SPLIT), (true, None));
         for scalar in [
             ATTN_F32,
             ATTN_F32_Q,

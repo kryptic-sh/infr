@@ -597,7 +597,9 @@ copy's own failures.
   logged figures; that the floor hid no detection and that the smallest fault
   caught with the floor on is x1.10 on the XTX too (as on the 9060 XT and the
   Raphael iGPU) is derived by applying the per-row rule to them. The corrected
-  test's XTX run is owed as the orchestrator's re-run on the landing sha.
+  test was re-run: `gpu_planted_shadow_int8_ernie_q4` passed on the RX 7900 XTX
+  (`Vulkan0`) and the Raphael iGPU (`Vulkan1`) on the branch tip `3939df77`,
+  RADV 26.3.1, `INFR_TOL_REFCACHE=on`.
 - A fault under the floor's KL at a row is hidden at that row only, and one is
   still caught at any other row it pushes past its limit. `rows_hidden_by_floor`
   counts the detections the floor removes: the rows that detect the fault with

@@ -82,8 +82,9 @@ impl OrderFloor {
 /// What the floor did to one phase's `kl_max` check, for the log.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FloorUse {
-    /// Whether a floor applied to the phase at all: false for a class that takes none, or a run
-    /// given none, where the bound alone held (the log prints `n/a`).
+    /// Whether a floor applied to the phase at all: false for a phase that takes none (its class
+    /// takes none, or it is Int8 on a quantized KV cache), or a run given none, where the bound
+    /// alone held (the log prints `n/a`).
     pub active: bool,
     /// Scored rows (`RunScore::kl_rows`); a worst row held apart from them is judged but not
     /// counted.

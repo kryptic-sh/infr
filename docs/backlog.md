@@ -79,14 +79,6 @@ measurements are in that entry). AMD Windows follows: the same fma default
   on `rdna4-linux/heapr-s2` (its user approved heapr and rngr as dependencies);
   the split with windows-9060xt is in its line below. Parked until heapr and
   rngr are adopted:
-  - The Int8 order floor, branch `rdna4-linux/int8-floor` (`d97e7903`, two
-    commits on `3760c705`), reviewed and gated green on this machine. Its
-    planted test now counts a floor-off detection only where the clean copy
-    passes the same row, and it prunes the two `ernie-0.3b-q4` RDNA3 decode
-    `kl_max` known defects. Owed before it lands: the orchestrator's run of
-    `gpu_planted_shadow_int8_ernie_q4` (`--features mutations`) on the RX 7900
-    XTX and the Raphael iGPU, and `gpu_seam_tolerance_ernie` on the XTX, whose
-    `gpu-ub32` config confirms the inferred ub32 prune.
   - The RDNA4 RADV `attn_mrows.min_rows = 3` row: written, held on
     `rdna4-linux/mrows-min-rows-3-wip`, not landed
     (`B-RDNA4-RADV-MROWS-MIN-ROWS`).
@@ -1487,15 +1479,6 @@ under `B-TOL-QWEN3-UB32-XTX` at `8.7249e-5 > 8.5e-5` but passes S7 cleanly at
 `kl_max = 3.545e-5` vs `bound = 1.026e-4`). Unmixed `qwen3-1.7b` `Int8` (`gpu`,
 `gpu-ub32`) and `KV8` (`gpu-kv-q8-float`) and `bonsai-1.7b-q1_0` `F32` all
 passed on `Vulkan1`.
-
-**Done (see `B-INT8-ORDER-FLOOR`):** `gpu_planted_shadow_int8_ernie_q4`
-(`--features mutations`) on the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU
-(`Vulkan1`) found the Int8 order floor hides no detection of the `ffn_down`
-x1.10 fault (derived from the logs for the XTX, see `B-INT8-ORDER-FLOOR`). The
-two `ernie-0.3b-q4` `-rdna3` `kl_max` entries are pruned: the `gpu` one rests on
-the XTX planted clean arm (`gpu` configuration), where position 36 passes with
-the floor on; the `gpu-ub32` one is inferred from it and is to be confirmed by
-the XTX `gpu_seam_tolerance_ernie` run (both configurations) on the landing sha.
 
 Every observed shadow failure and `NotEmulated` gap, ranked by severity (feeds
 plan 23 S8's known-defects list and follow-up kernel/emulation fixes):
@@ -12606,16 +12589,17 @@ first version of the test, on 6c09eae1; the XTX logs are on the orchestrating
 machine, `~/.cache/infr-int8floor-runs/`). That the floor hid no detection and
 that the smallest fault caught with the floor on is x1.10 on the XTX too, as on
 the 9060 XT and the Raphael iGPU, is derived by applying the per-row rule to
-them; the corrected test's XTX run is owed as the orchestrator's re-run on the
-landing sha.
+them. The corrected test was re-run: `gpu_planted_shadow_int8_ernie_q4` passed
+on the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU (`Vulkan1`) on the branch
+tip `3939df77`, RADV 26.3.1, `INFR_TOL_REFCACHE=on`.
 
 **The two pruned `-rdna3` `kl_max` entries:** the `gpu` entry
 (`ernie-0.3b-q4-gpu-decode-kl-max-rdna3`) rests on the XTX planted clean arm,
 which runs the `gpu` configuration. The `gpu-ub32` entry
 (`ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna3`) has its own precision report,
-reference and floor; its prune is inferred from the `gpu` one and is to be
-confirmed by the XTX `gpu_seam_tolerance_ernie` run (both configurations) on the
-landing sha, where `forced::settle` settles it either way.
+reference and floor; its prune is confirmed by the XTX
+`gpu_seam_tolerance_ernie` run, both configurations, passing on the landing tree
+`d8c11a26` (RADV 26.3.1, `INFR_TOL_REFCACHE=on`).
 
 Owed re-judging on its own machine, each, after this floor lands: an entry the
 floor now passes goes stale and `forced::settle` fails the gate, and one it does

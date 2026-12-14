@@ -6,6 +6,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`tolerance::shadow::ShadowClass::takes_order_floor` takes `kv_quant: bool`**
+  (it was `takes_order_floor(self)`), because `Int8` takes the floor only on a
+  float KV cache, and `ShadowClass::phase_takes_order_floor(report, phase)` is
+  new and public. Callers pass whether the phase's KV cache is quantized.
+
+### Changed
+
+- **The tolerance gate's order floor now also applies to `Int8` on a float KV
+  cache.** In 0.8.0 the floor covered the float classes only (`F32`,
+  `F16-operand`, `BF16-operand`); the quantized-KV and `FP8` classes keep plain
+  `kl_max` against the bound and print `floor=n/a`, and a run with no phase that
+  takes the floor (an `Int8` run on a quantized KV cache among them) computes
+  the `Forward` reference alone. `Int8` is in by owner decision (2026-12-13):
+  the emulated reference's own choice of order moves ERNIE-4.5-0.3B Q4_K_M's
+  decode row at position 36 by up to `4.8e-2` on the RX 7900 XTX, past a
+  `1.69e-2` limit and the GPU's `2.63e-2`, with no kernel defect. A fault
+  smaller than the spread at a row is not seen at that row. `Int8` on a
+  quantized KV cache takes no floor (its KV codes flip on rounding boundaries,
+  as `KV8`'s do). A planted scale error in an int8-read weight (`ffn_down`) is
+  caught with the floor on down to x1.10 on llama32-1b and ernie-0.3b-q4 and
+  x1.05 on qwen3-0.6b, on the RX 9060 XT (RDNA4, RADV; the floor lifted no row
+  there); the RX 7900 XTX and the Raphael iGPU ran ERNIE only. On the XTX the
+  clean ERNIE copy already fails the floor-off verdict at decode position 36,
+  which is the overrun the floor absorbs, so a row counts as a detection only
+  where it passes in the clean copy; the corrected test passed on both the XTX
+  and the Raphael iGPU, so the floor cost no fault a detection the floor-off
+  gate made. The two `ernie-0.3b-q4` RDNA3 `kl_max` known defects are removed
+  (the `gpu` one rests on the XTX planted clean arm, the `gpu-ub32` one was
+  confirmed by the XTX `gpu_seam_tolerance_ernie` run, both configurations,
+  passing on the landing tree) (`docs/testing/gpu-tolerance.md`). The verdict
+  line of an Int8 phase gains `floor=` and `floor_rows:` like the float
+  classes', and each prompt with a float-class or Int8 phase costs five more
+  emulated runs and cache entries on a cold cache
+  (`docs/testing/gpu-tolerance.md`).
+
 ## [0.8.0] - 2026-12-14
 
 ### Breaking
@@ -234,27 +271,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   floor reads only the emulated runs, so a GPU defect cannot raise its own
   limit, and it never lowers a bound, `kl_mean`, top-1 or routing check. A known
   defect's `max_measured` is held to the largest KL among the failing rows. The
-  floor applies to the float classes (`F32`, `F16-operand`, `BF16-operand`) and
-  to `Int8` on a float KV cache; the quantized-KV and `FP8` classes keep plain
-  `kl_max` against the bound, print `floor=n/a`, and a run with no float or Int8
-  phase computes the `Forward` reference alone. `Int8` is in by owner decision
-  (2026-12-13): the emulated reference's own choice of order moves
-  ERNIE-4.5-0.3B Q4_K_M's decode row at position 36 by up to `4.8e-2` on the RX
-  7900 XTX, past a `1.69e-2` limit and the GPU's `2.63e-2`, with no kernel
-  defect. A fault smaller than the spread at a row is not seen at that row.
-  `Int8` on a quantized KV cache takes no floor (its KV codes flip on rounding
-  boundaries, as `KV8`'s do). A planted scale error in an int8-read weight is
-  caught down to `ffn_down` x1.10 with the floor on, on the RX 9060 XT (RDNA4,
-  RADV; the floor lifted no row there), the RX 7900 XTX and the Raphael iGPU
-  alike. On the XTX the clean ERNIE copy already fails the floor-off verdict at
-  decode position 36, which is the overrun the floor absorbs, so a row counts as
-  a detection only where it passes in the clean copy; by that rule, applied to
-  the logs of the first version of the test, the floor hid no detection. The two
-  `ernie-0.3b-q4` RDNA3 `kl_max` known defects are removed (the `gpu` one rests
-  on the XTX planted clean arm, the `gpu-ub32` one is inferred from it and to be
-  confirmed by the XTX `gpu_seam_tolerance_ernie` run (both configurations) on
-  the landing sha) (`docs/testing/gpu-tolerance.md`). Every verdict line of such
-  a phase gains `floor=` (at the worst row) and
+  floor applies to the float classes only (`F32`, `F16-operand`,
+  `BF16-operand`); the quantized-KV, `Int8` and `FP8` classes keep plain
+  `kl_max` against the bound, print `floor=n/a`, and a run with no float phase
+  computes the `Forward` reference alone. Every float-class verdict line gains
+  `floor=` (at the worst row) and
   `floor_rows: lifted=L/N saved=S max_floor/bound=R worst_lifted=pos P ... set_by=A/B`:
   how many rows the floor raised above the bound, how many passed only because
   of it, the largest floor over bound, and which pair of orders set the largest
@@ -265,8 +286,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   orders are part of each emulated run's cache key (`Forward` keeps its table's
   fingerprint), but `infr-cpu` and `infr-llama` are part of the reference
   cache's code fingerprint, so every cached reference is recomputed once, and
-  each prompt with a float-class or Int8 phase then costs five more emulated
-  runs and cache entries on a cold cache (`docs/testing/gpu-tolerance.md`).
+  each prompt with a float-class phase then costs five more emulated runs and
+  cache entries on a cold cache (`docs/testing/gpu-tolerance.md`).
 - **The tolerance gate's watchdog excuses CPU reference compute.** The 20-minute
   `GATE_TIMEOUT` no longer counts the time the process spends computing CPU
   reference runs (`tolerance::oracle::reference_compute_time`), so a cold cache

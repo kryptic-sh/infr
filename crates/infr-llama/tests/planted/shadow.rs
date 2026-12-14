@@ -95,20 +95,33 @@ impl Detections {
 /// The detections of `fault` against `clean`, judged with the floor on or off: a failing row of
 /// `fault` is one only where the same row passes in `clean`.
 fn detections(fault: &[Row], clean: &[Row], floor_on: bool) -> Detections {
+    let found = detected_rows(fault, clean, floor_on).len();
+    let failing = fault.iter().filter(|r| r.fails(floor_on)).count();
+    Detections {
+        found,
+        discounted: failing - found,
+    }
+}
+
+/// The rows of `fault` that are detections of it: failing under the setting where the same row
+/// passes in `clean`.
+fn detected_rows(fault: &[Row], clean: &[Row], floor_on: bool) -> HashSet<RowAt> {
     let clean_fails: HashSet<RowAt> = clean
         .iter()
         .filter(|r| r.fails(floor_on))
         .map(|r| r.at)
         .collect();
-    let mut d = Detections::default();
-    for r in fault.iter().filter(|r| r.fails(floor_on)) {
-        if clean_fails.contains(&r.at) {
-            d.discounted += 1;
-        } else {
-            d.found += 1;
-        }
-    }
-    d
+    fault
+        .iter()
+        .filter(|r| r.fails(floor_on) && !clean_fails.contains(&r.at))
+        .map(|r| r.at)
+        .collect()
+}
+
+/// How many rows detect `fault` with the floor off and do not with it on.
+fn rows_hidden_by_floor(fault: &[Row], clean: &[Row]) -> usize {
+    let on = detected_rows(fault, clean, true);
+    detected_rows(fault, clean, false).difference(&on).count()
 }
 
 /// Whether the floor lost a detection: the floor-off verdict detects `fault` and the verdict with
@@ -305,7 +318,7 @@ impl Prompt {
                 off.discounted,
                 on.failing(),
                 on.discounted,
-                off.found.saturating_sub(on.found)
+                rows_hidden_by_floor(&owned, clean)
             );
             for r in of_phase.iter().take(WORST_ROWS) {
                 println!(
@@ -519,6 +532,18 @@ mod tests {
         );
         assert_eq!(detections(&fault, &clean, true), Detections::default());
         assert!(floor_lost_a_detection(&fault, &clean));
+    }
+
+    #[test]
+    fn the_rows_hidden_by_the_floor_are_the_set_difference_not_the_count_difference() {
+        // Row 5 detects the fault floor-off only. Row 7 is one the clean copy fails floor-off
+        // (discounted there) and passes floor-on, where the fault still fails it: detected only
+        // with the floor on. The counts are equal, so a count difference says 0 hidden.
+        let clean = [row(5, 0.1, 1.0, 3.0), row(7, 2.0, 1.0, 3.0)];
+        let fault = [row(5, 2.0, 1.0, 3.0), row(7, 5.0, 1.0, 3.0)];
+        assert_eq!(detections(&fault, &clean, false).found, 1);
+        assert_eq!(detections(&fault, &clean, true).found, 1);
+        assert_eq!(rows_hidden_by_floor(&fault, &clean), 1);
     }
 
     #[test]

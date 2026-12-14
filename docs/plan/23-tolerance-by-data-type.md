@@ -417,16 +417,18 @@ floor-off arm "caught" x1.05 and x1.01 only through that row, which the clean
 copy fails too: a row counts as a detection only where it passes in the clean
 copy. Those are the logged figures; that the floor hid no detection and that the
 smallest fault caught with the floor on is x1.10 on the XTX as on the 9060 XT
-and the Raphael iGPU is derived by applying that rule to them, and the corrected
-test's XTX run is owed as the orchestrator's re-run on the landing sha. The two
-`ernie-0.3b-q4` `kl_max` S8 entries for RDNA3 RADV are removed: the `gpu` one
-rests on the XTX planted clean arm (`gpu` configuration), where position 36
-passes with the floor on; the `gpu-ub32` one is inferred from it and is to be
-confirmed by the XTX `gpu_seam_tolerance_ernie` run (both configurations) on the
-landing sha. A fault that worsens a row the clean copy already overruns, but
-stays under the floor, is not seen at that row, which is the floor's documented
-cost. The planted test also holds that the Int8 phases did take the floor, so a
-verdict that ignores it cannot pass.
+and the Raphael iGPU is derived by applying that rule to them. The corrected
+test was re-run: `gpu_planted_shadow_int8_ernie_q4` passed on the RX 7900 XTX
+(`Vulkan0`) and the Raphael iGPU (`Vulkan1`) on the branch tip `3939df77`, RADV
+26.3.1, `INFR_TOL_REFCACHE=on`. The two `ernie-0.3b-q4` `kl_max` S8 entries for
+RDNA3 RADV are removed: the `gpu` one rests on the XTX planted clean arm (`gpu`
+configuration), where position 36 passes with the floor on; the `gpu-ub32` one
+is confirmed by the XTX `gpu_seam_tolerance_ernie` run, both configurations,
+passing on the landing tree `d8c11a26` (RADV 26.3.1, `INFR_TOL_REFCACHE=on`). A
+fault that worsens a row the clean copy already overruns, but stays under the
+floor, is not seen at that row, which is the floor's documented cost. The
+planted test also holds that the Int8 phases did take the floor, so a verdict
+that ignores it cannot pass.
 
 **Derivation.** A GPU kernel is one more valid accumulation of the same rounded
 operands: it picks which f32 additions happen first, and its compiler contracts

@@ -497,7 +497,8 @@ impl ShadowVerdict {
 
 fn write_phase_lines(out: &mut String, phases: &[ShadowPhaseResult], routing: Option<&RouteScore>) {
     for p in phases {
-        // `n/a`: the phase's class takes no floor (or the run had none), so the bound alone held.
+        // `n/a`: the phase takes no floor (its class takes none, it is Int8 on a quantized KV
+        // cache, or the run had none), so the bound alone held.
         let floor = if p.floor.active {
             format!(
                 "floor={:.4e}) floor_rows: lifted={}/{} saved={} max_floor/bound={:.2}{}",

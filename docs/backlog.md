@@ -359,10 +359,11 @@ times off their `time ... reference` lines.
 
 **The kernel tests, in `crates/infr-vulkan/src/attn_mrows_tests.rs` (ignored,
 `INFR_DEV=Vulkan0`).** Figures below are from the final run of both tests, one
-`gatr job` on `Vulkan0` (`final3.log`,
-`Summary [73.746s] 2 tests run: 2 passed`), and the three red runs
-(`red-scale.log`, `red-mask.log`, `red-chunk.log`), all in the same log
-directory.
+`gatr job` on `Vulkan0` (`final4.log`,
+`Summary [73.453s] 2 tests run: 2 passed`; after the switch to `rngr`'s
+`SplitMix64` it reproduces every result line of `final3.log` byte for byte, only
+the two `finished in` timings differ), and the three red runs (`red-scale.log`,
+`red-mask.log`, `red-chunk.log`), all in the same log directory.
 
 - `attn_partial_mrows_small_rows_deep_matches_host_reference`: 3, 4, 8 and 11
   rows over 8192 and 8269 keys, three routes against an f64 reference with

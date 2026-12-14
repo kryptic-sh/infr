@@ -338,22 +338,18 @@ mod tests {
     /// which is meaningless where a sum cancels.
     const ULP_FLOOR: f64 = V_MEAN / 4.0;
 
-    /// splitmix64: a seeded stream of bits.
-    struct Rng(u64);
+    /// A seeded stream of normal draws on top of `rngr`'s splitmix64 bits.
+    struct Rng(rngr::SplitMix64);
 
     impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
+        fn new(seed: u64) -> Self {
+            Self(rngr::SplitMix64::new(seed))
         }
 
         /// A standard normal draw (Box-Muller).
         fn normal(&mut self) -> f64 {
             let unit = |x: u64| ((x >> 11) as f64 + 0.5) / (1u64 << 53) as f64;
-            let (a, b) = (unit(self.next()), unit(self.next()));
+            let (a, b) = (unit(self.0.next_u64()), unit(self.0.next_u64()));
             (-2.0 * a.ln()).sqrt() * (2.0 * std::f64::consts::PI * b).cos()
         }
     }
@@ -368,7 +364,7 @@ mod tests {
         hd: usize,
         seed: u64,
     ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        let mut rng = Rng(seed);
+        let mut rng = Rng::new(seed);
         let std_qk = SCORE_STD.sqrt();
         let mut draw = |n: usize, mean: f64, std: f64| -> Vec<f32> {
             (0..n)

@@ -8,6 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr compare` prints different numbers and labels.** Tokens per second
+  print to one decimal below 100 and as integers from 100 (they were rounded to
+  integers), the infr/llama ratio prints as `0.000` (it was `0.00x`), and cells
+  carry canonical names with `@d` always present and D, and a `pp` size, in k
+  only when exactly divisible by 1024: `pp512@d0`, `tg64@d4k`, `pp4k@d16k`,
+  `pg2048,256@d16k` (they were `pp512`, `tg64@d4096`, `pp16000`,
+  `pg2048,256@16000`). Anything that parses the old table or compares its rows
+  to an archive breaks. `--ctx` defaults to `16384,32768` (it was
+  `8000,16000,32000`) and `--turn` to `2048,256` alone (it also ran `8192,512`;
+  pass `--turn 8192,512` for it).
 - **`tolerance::shadow::ShadowClass::takes_order_floor` takes `kv_quant: bool`**
   (it was `takes_order_floor(self)`), because `Int8` takes the floor only on a
   float KV cache, and `ShadowClass::phase_takes_order_floor(report, phase)` is
@@ -15,6 +25,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr compare --standard <models...>`** runs the standard benchmark set of
+  `docs/plan/40-benchmark-standard.md` on infr and llama.cpp: each cell twice
+  per tool in ABBA order, `-r` reps each, printed as a
+  `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown table
+  with a per-rep spread and load table and the build and placement of both tools
+  after it. `--json` prints one JSON object with each round's reps (infr's at
+  the 2 decimals `infr bench --json` reports, llama.cpp's at full precision) and
+  the means computed from them unrounded. A cell whose depth + prompt + reply
+  passes the model's `context_length`, or that does not fit the device, is
+  listed as `not run: context` or `not run: memory`, a tool failure as
+  `error: …`, and a cell where one tool failed on its second round keeps the
+  first as `<t/s> (partial: <cause>)` with no ratio; none is dropped. A model
+  that does not resolve, is not supported (diffusion-gemma) or whose context
+  cannot be read is a row of its own (`error: …`, `not run: unsupported`,
+  `not run: context unknown (…)`) and an entry in the JSON. The infr build is
+  recorded as `INFR_BUILD_SHA`, set by a new `crates/infr-cli/build.rs` from git
+  (`unknown` outside a checkout).
+- **`infr_llama::trained_context(path)`** returns a model's trained context
+  length, as `Config::n_ctx_train` reads it.
 - **`attn_flash.fresh_acc`** (`INFR_TUNE=attn_flash.fresh_acc=true`, default
   `false`, no built-in row sets it yet): the hd=128 cooperative-matrix flash
   prefill takes fresh-accumulator `_fa` builds (`attn_flash_sg_fa`,

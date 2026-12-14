@@ -333,11 +333,48 @@ noticeably — use it for correctness passes, never inside timed benches.
 
 `infr compare` shells out to `infr bench` and the system `llama-bench` with
 matching flags on coding-agent-shaped workloads (prefill, decode-at-depth, whole
-turns). `--ctx` is comma-delimited:
+turns). `--ctx` is the comma-delimited depth list, 16384 and 32768 by default:
 
 ```bash
-infr compare "$M" --ctx 8000,16000 --gen 256 --turn 2048,256 --reps 2
+infr compare "$M" --ctx 16384,32768 --gen 256 --turn 2048,256 --reps 2
 ```
+
+Cells print under canonical names: `pp<P>@d<D>`, `tg<G>@d<D>` and
+`pg<P>,<G>@d<D>`, always with `@d`. D, and the size of a `pp`, print in k when
+exactly divisible by 1024 (`pp4k@d16k`, `pp512@d0`), so 8000 stays `8000`. `tg`
+and `pg` token counts stay plain digits. Figures print to one decimal below 100
+`t/s` and as integers from 100; the ratio prints as `0.000`. `--json` carries
+each rep as its tool reports it (infr's at 2 decimals, llama.cpp's at full
+precision) and the means unrounded.
+
+`infr compare --standard <models...>` runs the standard set of
+`docs/plan/40-benchmark-standard.md` for each model:
+
+- The cells: `pp512`, `tg128` and `pp2/4/8/16` at `d0`; `tg64` and `pp4` at
+  `d4k`; `pp8k` and a `pp<D>` at `d0`; and at each `--ctx` depth `pp512`,
+  `pp4k`, `pp2/4/8/16`, `tg<--gen>` and one `pg<P>,<G>` per `--turn`.
+  `--turn 8192,512` adds the large turn, and `--ctx 16384,32768,65536` adds the
+  64k cells.
+- The method: each cell runs infr, llama.cpp, llama.cpp, infr (ABBA), each run
+  `-r` reps after the tool's own warm-up, and the figure is the mean of every
+  rep of the 2 rounds. A tool that fails on its second round keeps the first:
+  its figure is the mean of the rounds that ran, printed as
+  `<t/s> (partial: <cause>)`, with no ratio. The details table prints each
+  side's `min-max` over those reps and the 1-minute load at the cell's start
+  (read from `/proc/loadavg`, so `n/a` off Linux).
+- What it records: the infr build (`INFR_BUILD_SHA`, the short git sha, `-dirty`
+  when the tree had changes, `unknown` outside a checkout), llama.cpp's
+  `build_commit` and `build_number` (`llama-bench` does not report its build
+  type), each tool's ubatch and KV types, and the model's trained context.
+- A cell whose depth + prompt + reply passes the model's `context_length` is not
+  run (`not run: context`). One that does not fit the device is
+  `not run: memory`: `infr bench` refuses after its measured context clamp, and
+  `llama-bench` fails to allocate. Any other tool failure shows as `error:` and
+  its last line. No cell is dropped.
+- A model that does not run at all is a row of its own, and an entry in the
+  `--json` object with `"cells": []`: `error: …` when it does not resolve,
+  `not run: unsupported` for a diffusion-gemma model, and
+  `not run: context unknown (…)` when its trained context cannot be read.
 
 ### DiffusionGemma
 

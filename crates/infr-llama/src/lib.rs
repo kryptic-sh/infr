@@ -31,7 +31,7 @@ pub mod mutation;
 pub mod parallel;
 pub mod sampling;
 pub mod tolerance;
-pub use config::Config;
+pub use config::{trained_context, Config};
 
 /// The ENGINE configuration ([`infr_core::config::Config`]), re-exported under a name that cannot
 /// be confused with this crate's own MODEL [`Config`] (the GGUF-derived architecture description).

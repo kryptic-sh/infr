@@ -4,6 +4,12 @@
 
 use super::*;
 
+mod cells;
+mod standard;
+
+use cells::{fmt_k, fmt_ratio, fmt_ts, parse_turn, Cell};
+pub(crate) use standard::{cmd_compare_standard, StandardOpts};
+
 /// Total-order comparison of two f64 ratios for the sweep's worst-first ranking. `total_cmp` never
 /// panics (unlike `partial_cmp().unwrap()`) and puts any NaN at the `Greater` end, so a malformed
 /// subprocess-JSON value can't abort the whole sweep summary. Ascending order = worst ratio first.
@@ -48,7 +54,7 @@ pub(crate) fn cmd_compare_sweep(
     cfg: &Arc<Config>,
     globals: &[std::ffi::OsString],
 ) -> anyhow::Result<()> {
-    const METRICS: [&str; 4] = ["pp512", "tg128", "tg64@d", "pp4@d"];
+    const METRICS: [&str; 4] = ["pp512@d0", "tg128@d0", "tg64@d", "pp4@d"];
     // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
     println!(
         "\n{:<22} {:<10} | {:>9} | {:>9} | {:>10}",
@@ -95,14 +101,14 @@ pub(crate) fn cmd_compare_sweep(
         // pp4@d: the tiny-suffix-turn shape (m=2..8 Linears at session depth) — the multi-row
         // GEMV / spec-verify path; invisible in pp512/tg but it IS multi-turn serve TTFT.
         let runs: [(&str, Vec<&str>, (usize, usize)); 4] = [
-            ("pp512", vec!["-p", "512", "-n", "0"], (512, 0)),
-            ("tg128", vec!["-p", "0", "-n", "128"], (0, 128)),
+            (METRICS[0], vec!["-p", "512", "-n", "0"], (512, 0)),
+            (METRICS[1], vec!["-p", "0", "-n", "128"], (0, 128)),
             (METRICS[2], vec!["-p", "0", "-n", "64", "-d", &ds], (0, 64)),
             (METRICS[3], vec!["-p", "4", "-n", "0", "-d", &ds], (4, 0)),
         ];
         for (metric, args, (np, ng)) in runs {
             let metric_label = if metric.ends_with("@d") {
-                format!("{metric}{depth}") // "tg64@d" -> "tg64@d4096"
+                format!("{metric}{}", fmt_k(depth)) // "tg64@d" -> "tg64@d4k"
             } else {
                 metric.to_string()
             };
@@ -167,7 +173,12 @@ pub(crate) fn cmd_compare_sweep(
     println!("\nBIGGEST GAPS (infr/llama, worst first):");
     for (m, metric, i, l) in rows.iter().take(10) {
         // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
-        println!("  {:>5.2}x  {m:<22} {metric:<10} ({i:.0} vs {l:.0})", i / l);
+        println!(
+            "  {:>6}  {m:<22} {metric:<10} ({} vs {})",
+            fmt_ratio(i / l),
+            fmt_ts(*i),
+            fmt_ts(*l)
+        );
     }
     Ok(())
 }
@@ -382,6 +393,27 @@ impl ModelBench {
 
     /// Run `llama-bench -o json` and pick the row matching (n_prompt, n_gen): -pg adds extra rows.
     fn llama(&self, np: usize, ng: usize, args: &[&str]) -> Option<f64> {
+        let out = self.llama_command(args).output().ok()?;
+        let rows: serde_json::Value = match serde_json::from_slice(&out.stdout) {
+            Ok(v) => v,
+            Err(_) => {
+                tracing::warn!(
+                    "llama-bench failed (np={np} ng={ng}): {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+                return None;
+            }
+        };
+        rows.as_array()?.iter().find_map(|r| {
+            let p = r["n_prompt"].as_u64()? as usize;
+            let g = r["n_gen"].as_u64()? as usize;
+            (p == np && g == ng).then(|| r["avg_ts"].as_f64())?
+        })
+    }
+
+    /// The `llama-bench -o json` child [`llama`](Self::llama) runs: this harness's model, device
+    /// and repetitions, then the bench arguments matched to the infr arm.
+    fn llama_command(&self, args: &[&str]) -> std::process::Command {
         use std::process::Command;
         let mut c = Command::new(&self.llama_bench);
         c.args(&self.llama_model_args);
@@ -404,22 +436,7 @@ impl ModelBench {
             c.args(["-ub", &self.ubatch.to_string()]);
         }
         c.args(args);
-        let out = c.output().ok()?;
-        let rows: serde_json::Value = match serde_json::from_slice(&out.stdout) {
-            Ok(v) => v,
-            Err(_) => {
-                tracing::warn!(
-                    "llama-bench failed (np={np} ng={ng}): {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-                return None;
-            }
-        };
-        rows.as_array()?.iter().find_map(|r| {
-            let p = r["n_prompt"].as_u64()? as usize;
-            let g = r["n_gen"].as_u64()? as usize;
-            (p == np && g == ng).then(|| r["avg_ts"].as_f64())?
-        })
+        c
     }
 
     /// The fixed prompt both tools' MTP arm decodes from — the SAME raw sentence
@@ -751,11 +768,12 @@ fn dg_compare_measure(mb: &ModelBench) -> (anyhow::Result<DgBenchResult>, Option
 /// feed the ranked summary.
 ///
 /// The row's LAYOUT is the point of this helper. The sweep's output is diffed against archived runs
-/// (`docs/`-committed sweep tables), so the column widths and the three fallbacks —
-/// `ERR` when infr's run failed, `NA` when llama-bench produced nothing, `-` for a ratio that has
-/// no two finite numbers to divide — are a stable format, not a cosmetic choice. `cmd_compare_sweep`
-/// wrote this block out twice (once for the four standard metrics, once for the `mtp128` column)
-/// and the two copies could drift a space apart without any test noticing; they are one copy now.
+/// (`docs/`-committed sweep tables), so the column widths and the three fallbacks — `ERR` when
+/// infr's run failed, `NA` when llama-bench produced nothing, `-` for a ratio that has no two
+/// finite numbers to divide — are a stable format, not a cosmetic choice (the digits follow
+/// [`fmt_ts`] and [`fmt_ratio`]). `cmd_compare_sweep` wrote this block out twice (once for the
+/// four standard metrics, once for the `mtp128` column) and the two copies could drift a space
+/// apart without any test noticing; they are one copy now.
 ///
 /// Only rows where BOTH sides produced a positive number are pushed to `rows`: the summary ranks by
 /// `infr/llama`, and a missing side has no ratio to rank. `err_ctx` is the caller's stderr prefix
@@ -769,15 +787,15 @@ fn print_sweep_cell(
     err_ctx: &str,
     rows: &mut Vec<(String, String, f64, f64)>,
 ) {
-    let is = iv.as_ref().map(|v| format!("{v:.0}")).unwrap_or_else(|e| {
+    let is = iv.as_ref().map(|&v| fmt_ts(v)).unwrap_or_else(|e| {
         tracing::warn!("{err_ctx}: {e:#}");
         "ERR".into()
     });
-    let ls = lv.map(|v| format!("{v:.0}")).unwrap_or_else(|| "NA".into());
+    let ls = lv.map(fmt_ts).unwrap_or_else(|| "NA".into());
     let ratio = match (iv.as_ref().ok(), lv) {
         (Some(&i), Some(l)) if l > 0.0 => {
             rows.push((short.to_string(), metric_label.to_string(), i, l));
-            format!("{:.2}x", i / l)
+            fmt_ratio(i / l)
         }
         _ => "-".into(),
     };
@@ -793,14 +811,14 @@ fn print_dg_sweep_rows(mb: &ModelBench, short: &str, rows: &mut Vec<(String, Str
     let step_label = "dg-step".to_string();
     let is = infr
         .as_ref()
-        .map(|r| format!("{:.0}", r.parallel_ts))
+        .map(|r| fmt_ts(r.parallel_ts))
         .unwrap_or_else(|e| {
             tracing::warn!("infr DG bench failed ({short}): {e:#}");
             "ERR".into()
         });
     let ls = llama
         .as_ref()
-        .map(|r| format!("{:.0}", r.step_ts))
+        .map(|r| fmt_ts(r.step_ts))
         .unwrap_or_else(|| "NA".into());
     let ratio = match (infr.as_ref().ok(), llama.as_ref()) {
         (Some(i), Some(l)) if l.step_ts > 0.0 => {
@@ -810,7 +828,7 @@ fn print_dg_sweep_rows(mb: &ModelBench, short: &str, rows: &mut Vec<(String, Str
                 i.parallel_ts,
                 l.step_ts,
             ));
-            format!("{:.2}x", i.parallel_ts / l.step_ts)
+            fmt_ratio(i.parallel_ts / l.step_ts)
         }
         _ => "-".into(),
     };
@@ -882,11 +900,11 @@ pub(crate) fn cmd_compare(
     let row = |label: String, i: anyhow::Result<f64>, l: Option<f64>| {
         let is = i
             .as_ref()
-            .map(|v| format!("{v:.0}"))
+            .map(|&v| fmt_ts(v))
             .unwrap_or_else(|_| "ERR".into());
-        let ls = l.map(|v| format!("{v:.0}")).unwrap_or_else(|| "NA".into());
+        let ls = l.map(fmt_ts).unwrap_or_else(|| "NA".into());
         let ratio = match (i.as_ref().ok(), l) {
-            (Some(&iv), Some(lv)) if lv > 0.0 => format!("{:.2}x", iv / lv),
+            (Some(&iv), Some(lv)) if lv > 0.0 => fmt_ratio(iv / lv),
             _ => "-".into(),
         };
         // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
@@ -933,7 +951,7 @@ pub(crate) fn cmd_compare(
     for &n in ctx {
         let np = n.to_string();
         row(
-            format!("pp{n}"),
+            Cell::pp(n, 0).label(),
             infr_b(&["-p", &np, "-n", "0"]),
             llama_b(n, 0, &["-p", &np, "-n", "0"]),
         );
@@ -944,7 +962,7 @@ pub(crate) fn cmd_compare(
     for &d in ctx {
         let ds = d.to_string();
         row(
-            format!("tg{gen}@{d}"),
+            Cell::tg(gen, d).label(),
             infr_b(&["-p", "0", "-n", &g, "-d", &ds]),
             llama_b(0, gen, &["-p", "0", "-n", &g, "-d", &ds]),
         );
@@ -974,7 +992,7 @@ pub(crate) fn cmd_compare(
             (Some(b), Some(m)) if b > 0.0 => Some(m / b),
             _ => None,
         };
-        row(format!("tg{N}"), infr_base, llama_base); // infr-vs-llama @ baseline
+        row(Cell::tg(N, 0).label(), infr_base, llama_base); // infr-vs-llama @ baseline
         row(format!("mtp{N}"), infr_mtp, llama_mtp); // infr-vs-llama @ MTP
         let fmt_x = |v: Option<f64>| v.map(|v| format!("{v:.2}x")).unwrap_or_else(|| "-".into());
         // print-ok: program OUTPUT — an `infr compare` result table row; users pipe and diff it.
@@ -993,14 +1011,14 @@ pub(crate) fn cmd_compare(
     for &n in &[2usize, 4, 8, 16] {
         let np = n.to_string();
         row(
-            format!("pp{n}"),
+            Cell::pp(n, 0).label(),
             infr_b(&["-p", &np, "-n", "0"]),
             llama_b(n, 0, &["-p", &np, "-n", "0"]),
         );
         for &d in ctx {
             let ds = d.to_string();
             row(
-                format!("pp{n}@{d}"),
+                Cell::pp(n, d).label(),
                 infr_b(&["-p", &np, "-n", "0", "-d", &ds]),
                 llama_b(n, 0, &["-p", &np, "-n", "0", "-d", &ds]),
             );
@@ -1008,13 +1026,12 @@ pub(crate) fn cmd_compare(
     }
 
     for t in turns {
-        let (p, gg) = t.split_once(',').context("--turn expects `P,G`")?;
-        let (pn, gn): (usize, usize) = (p.trim().parse()?, gg.trim().parse()?);
+        let (pn, gn) = parse_turn(t)?;
         hdr(&format!("TURN {t}")); // ingest P then generate G at session depth
         for &d in ctx {
             let ds = d.to_string();
             row(
-                format!("pg{t}@{d}"),
+                Cell::pg(pn, gn, d).label(),
                 infr_b(&["--pg", t, "-d", &ds]),
                 llama_b(pn, gn, &["-p", "0", "-n", "0", "-pg", t, "-d", &ds]),
             );
@@ -1053,7 +1070,10 @@ mod tests {
 
     /// A bench harness whose `infr` is `exe`, for the compare tests below. No model is resolved:
     /// these exercise only how the child is spawned and how its outcome is read.
-    fn bench_harness(exe: std::path::PathBuf, globals: Vec<std::ffi::OsString>) -> ModelBench {
+    pub(super) fn bench_harness(
+        exe: std::path::PathBuf,
+        globals: Vec<std::ffi::OsString>,
+    ) -> ModelBench {
         ModelBench {
             exe,
             model: "org/repo:Q4_K_M".into(),

@@ -326,6 +326,12 @@ knobs! {
 /// "someone added a knob and forgot the manifest".
 pub const NOT_MIGRATED: &[(&str, &str)] = &[
     (
+        "INFR_BUILD_SHA",
+        "build-time constant, not a runtime knob: `infr-cli/build.rs` sets it from git for rustc \
+         and `infr-cli/src/compare/` reads it with `env!`, to record which build produced a \
+         `compare --standard` figure.",
+    ),
+    (
         "INFR_LLAMA_DIFFUSION_CLI",
         "test/dev fixture: points at a llama.cpp binary on disk (cli/main.rs).",
     ),

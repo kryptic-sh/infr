@@ -12,9 +12,9 @@ headline.
   carrying infr t/s, oracle t/s and the ratio. Regenerate the device file after
   a perf campaign and update its summary line here.
 - **[benchmarking.md](benchmarking.md)** — how to produce those numbers:
-  `infr bench` / `infr compare --sweep` flag-for-flag against `llama-bench`,
-  per-op GPU profiling with `INFR_PROF_OPS`, shape-itemised buckets, and the
-  CPU-side `samply` loop.
+  `infr bench` / `infr compare --sweep` / `--standard` flag-for-flag against
+  `llama-bench`, per-op GPU profiling with `INFR_PROF_OPS`, shape-itemised
+  buckets, and the CPU-side `samply` loop.
 - **[playbook.md](playbook.md)** — the optimization method: measure → profile →
   one lever at a time, the bottleneck taxonomy, and a long tail of dead ends
   recorded so they are not re-tried. Read before starting a perf slice.

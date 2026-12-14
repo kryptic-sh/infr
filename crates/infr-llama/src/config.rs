@@ -669,6 +669,25 @@ fn qwen35_recurrent_block(il: usize, n_layer: usize, full_attn_interval: usize) 
     il < n_layer && full_attn_interval > 0 && !(il + 1).is_multiple_of(full_attn_interval)
 }
 
+/// The `<arch>.context_length` a GGUF declares: the model's trained context, 8192 when the file
+/// names none. The one reading both [`Config::from_gguf`] (`n_ctx_train`) and
+/// [`trained_context`] use.
+fn declared_context_length(g: &Gguf, arch: &str) -> Result<usize> {
+    Ok(meta_u64(g, &format!("{arch}.context_length"))?.unwrap_or(8192) as usize)
+}
+
+/// The trained context length of the GGUF (or HF model directory) at `path`, as
+/// `Config::n_ctx_train` reads it, without building the rest of the configuration.
+pub fn trained_context(path: &std::path::Path) -> Result<usize> {
+    let g = Gguf::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let arch = g
+        .metadata()
+        .str("general.architecture")
+        .unwrap_or("")
+        .to_string();
+    declared_context_length(&g, &arch)
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl Config {
     /// Whether layer `il` uses sliding-window (vs full) attention. gemma interleaves SWA with full
@@ -1284,7 +1303,7 @@ impl Config {
             (0, false, 0.0)
         };
         // The model's trained context length (its default max context). Default 8192 if absent.
-        let n_ctx_train = meta_u64(g, &mk("context_length"))?.unwrap_or(8192) as usize;
+        let n_ctx_train = declared_context_length(g, &arch)?;
         let yarn_file = Yarn::declared(g, &arch, n_ctx_train)?;
         // DeepSeek V2+ YaRN: `rope.scaling.type` (string; `"yarn"` enables the full frequency
         // ramp), `rope.scaling.factor` (the interpolate factor; llama.cpp defaults it to 1.0 when
@@ -3835,6 +3854,29 @@ mod tests {
             Meta::U32Arr(vec![0]),
         ));
         model
+    }
+
+    /// `trained_context` reads the same `<arch>.context_length` `Config::n_ctx_train` does, with
+    /// the same 8192 default when the file names none.
+    #[test]
+    fn trained_context_is_the_files_context_length() {
+        let keys = |ctx: Option<u32>| {
+            let mut k = vec![
+                ("block_count", 1),
+                ("embedding_length", 8),
+                ("attention.head_count", 2),
+                ("feed_forward_length", 16),
+            ];
+            k.extend(ctx.map(|c| ("context_length", c)));
+            k
+        };
+        for (name, ctx, want) in [("tc-named", Some(40960), 40960), ("tc-absent", None, 8192)] {
+            let model = arch_fixture("llama", &keys(ctx));
+            let tmp = TempGguf::write(name, &model);
+            assert_eq!(trained_context(tmp.path()).unwrap(), want, "{name}");
+            let cfg = config_from_fixture(name, &model).expect("fixture parses");
+            assert_eq!(cfg.n_ctx_train, want, "{name}: Config agrees");
+        }
     }
 
     #[test]

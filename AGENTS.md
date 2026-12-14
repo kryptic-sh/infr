@@ -56,13 +56,20 @@ on every command. Run GPU commands one at a time.
   is random ids, as `llama-bench` feeds, so figures compare; `--workload text`
   is the opt-in real-text mode. A short run can measure clock ramping, so use
   pp2048 and more reps (`docs/perf/benchmarking.md`).
-- `infr compare <model> --ctx 8000,16000,32000 --gen 256 --turn 2048,256`: infr
-  against llama.cpp at depth. `--sweep <models...>` prints the gap matrix over
-  `pp512`, `tg128` and `tg@--sweep-depth`. It shells out to `llama-bench` (on
+- `infr compare <model> --ctx 16384,32768 --gen 256 --turn 2048,256`: infr
+  against llama.cpp at depth (these are the defaults; `--ctx` is the depth list,
+  16384 prints as `16k`). `--sweep <models...>` prints the gap matrix over
+  `pp512@d0`, `tg128@d0`, `tg64@d<--sweep-depth>` and `pp4@d<--sweep-depth>`.
+  `--standard <models...>` runs plan 40's standard set (`docs/plan/40-*`): every
+  cell twice per tool in ABBA order, `-r` reps each, as a
+  `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown table
+  (`--json` for one JSON object), with an unrunnable cell listed as
+  `not run: context` or `not run: memory`. It shells out to `llama-bench` (on
   `PATH`, or `--llama-bench <path>`; build it from `ref/llama.cpp` with Vulkan),
   same device and `-ngl` for both. `--dev` defaults to `Vulkan0` here, unlike
   `run` and `devices` (first discrete GPU). `--turn P,G` is one shape per flag;
-  repeat it for several. Record both tools' `t/s`.
+  repeat it for several (`--turn 8192,512` adds the large turn). Record both
+  tools' `t/s`.
 - Per-op profiler: `INFR_PROF_OPS=1` prints per-kernel device time at exit
   (`INFR_PROF_OP_SHAPES=1` itemizes by shape). Decode replays an untimed
   recording, so add `INFR_SEAM_NO_REPLAY=1` for decode op times.
@@ -414,15 +421,17 @@ missed in a pull request we then had to correct by hand:
   coding-agent workloads — long context with replies at depth — so a table that
   only shows shallow numbers cannot say whether a change helps or hurts where it
   matters, and a shallow win that costs deep throughput is not a win.
-  `infr compare`'s single-model mode already runs context loads and replies at
-  8k/16k/32k; use it (or `infr bench -d` for a single cell), and record each
-  depth's raw `t/s` with its ratio like every other column.
+  `infr compare`'s single-model mode runs context loads and replies at the
+  `--ctx` depths, 16k and 32k by default; use it (or `infr bench -d` for a
+  single cell), and record each depth's raw `t/s` with its ratio like every
+  other column.
 - **Re-run the full hardware sweep periodically (every 3–5 stacked perf
   changes).** Individual slices verify their own A/B cells to isolate one lever
   at a time, but stacked changes interact across models, depths, and memory
   tiers. Once 3–5 perf changes have landed on a device, run a fresh full
-  hardware sweep (`infr compare --sweep` plus the 16k/32k deep cells) and update
-  the device's table in `docs/perf/devices/` and `docs/perf/results.md`.
+  hardware sweep (`infr compare --standard`, which carries the 16k/32k deep
+  cells) and update the device's table in `docs/perf/devices/` and
+  `docs/perf/results.md`.
 
 ## Reviewing outside pull requests
 

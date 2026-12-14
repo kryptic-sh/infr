@@ -8,7 +8,9 @@ use std::sync::Arc;
 mod compare;
 mod tune_check;
 
-use compare::{cmd_compare, cmd_compare_sweep, global_flag_args};
+use compare::{
+    cmd_compare, cmd_compare_standard, cmd_compare_sweep, global_flag_args, StandardOpts,
+};
 
 #[derive(Parser)]
 #[command(
@@ -569,15 +571,38 @@ enum Cmd {
     /// Compare infr vs llama.cpp on coding-agent-shaped workloads (long context, replies at depth,
     /// whole turns). Shells out to `infr bench` and `llama-bench` with matching flags, same model+GPU.
     Compare {
-        /// Model(s): one for the deep coding-agent scenarios, several with --sweep.
+        /// Model(s): one for the deep coding-agent scenarios, several with --sweep or --standard.
         #[arg(num_args = 1.., required = true)]
         models: Vec<String>,
-        /// Survey mode: for EVERY model given, measure pp512 / tg128 / tg@depth on both tools and
-        /// print a gap matrix + the worst ratios — the recurring "where are we behind llama.cpp"
-        /// sweep. Without it, the single model gets the deep coding-agent scenarios below.
-        #[arg(long)]
+        /// Survey mode: for EVERY model given, measure pp512@d0 / tg128@d0 / tg64 and pp4 at
+        /// `--sweep-depth` on both tools and print a gap matrix + the worst ratios — the quick
+        /// "where are we behind llama.cpp" sweep. Without it, the single model gets the deep
+        /// coding-agent scenarios below.
+        #[arg(long, conflicts_with = "standard")]
         sweep: bool,
-        /// Decode depth for the sweep's at-depth metric.
+        /// The benchmark standard (docs/plan/40-benchmark-standard.md) on EVERY model given: the
+        /// shallow, continuity, first-prompt and per-depth cells, with the depths from `--ctx`,
+        /// the reply from `--gen` and the turns from `--turn`. Each cell runs twice per tool in
+        /// ABBA order (infr, llama.cpp, llama.cpp, infr) at `-r` reps each, and prints a
+        /// `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` markdown table. A cell
+        /// whose depth + prompt + reply passes the model's trained context, or that does not fit
+        /// the device, is listed as `not run: context` or `not run: memory`, a tool failure as
+        /// `error: <last line>`, and a cell where one tool failed on its second round keeps the
+        /// first as `<t/s> (partial: <cause>)` with no ratio; none is dropped. A model that does
+        /// not resolve, is not supported (diffusion-gemma) or whose context cannot be read is a
+        /// row of its own (`error: …`, `not run: unsupported`, `not run: context unknown (…)`).
+        /// A long run: each cell is four bench processes, so pick `--ctx` depths and models to
+        /// fit the time.
+        #[arg(long, conflicts_with = "sweep")]
+        standard: bool,
+        /// With `--standard`: print one JSON object on stdout instead of the table, with each
+        /// round's reps (infr's as `infr bench --json` writes them, llama.cpp's at full
+        /// precision), the means computed from them unrounded, the load, both tools' build and
+        /// placement, and every model including those that did not run. The progress rows go to
+        /// stderr.
+        #[arg(long, requires = "standard")]
+        json: bool,
+        /// Depth of the sweep's at-depth cells (`tg64@d<N>`, `pp4@d<N>`).
         #[arg(long, default_value_t = 4096)]
         sweep_depth: usize,
         /// GPU device for both tools (matches llama-bench --dev; override if device order differs).
@@ -596,14 +621,16 @@ enum Cmd {
         /// Pin the ubatch (per-forward chunk) on both tools. 0 = each tool's own default.
         #[arg(short = 'u', long = "ubatch-size", default_value_t = 0)]
         ubatch: usize,
-        /// Session depths / prefill sizes (coding-agent scale). Stay within the model's context.
-        #[arg(long, value_delimiter = ',', default_values_t = [8000usize, 16000, 32000])]
+        /// Session depths D and prefill sizes (coding-agent scale), comma-separated; 16384 is 16k.
+        /// `--standard` refuses a cell whose depth + prompt + reply passes the model's context.
+        #[arg(long, value_delimiter = ',', default_values_t = [16384usize, 32768])]
         ctx: Vec<usize>,
         /// Reply length for the decode-at-depth scenario.
         #[arg(long, default_value_t = 256)]
         gen: usize,
-        /// Session turns as `P,G` (ingest P tokens, generate G). Repeat the flag for several shapes.
-        #[arg(long = "turn", default_values_t = ["2048,256".to_string(), "8192,512".to_string()])]
+        /// Session turns as `P,G` (ingest P tokens, generate G). Repeat the flag for several
+        /// shapes; `--turn 8192,512` adds the large turn.
+        #[arg(long = "turn", default_values_t = ["2048,256".to_string()])]
         turns: Vec<String>,
         /// Path to the llama-bench binary.
         #[arg(long, default_value = "llama-bench")]
@@ -865,6 +892,8 @@ fn dispatch(
         Cmd::Compare {
             models,
             sweep,
+            standard,
+            json,
             sweep_depth,
             dev,
             ngl,
@@ -876,7 +905,25 @@ fn dispatch(
             turns,
             llama_bench,
         } => {
-            if sweep {
+            if standard {
+                cmd_compare_standard(
+                    &models,
+                    &StandardOpts {
+                        depths: &ctx,
+                        gen,
+                        turns: &turns,
+                        dev: &dev,
+                        ngl,
+                        threads,
+                        reps,
+                        ubatch,
+                        llama_bench: &llama_bench,
+                        json,
+                    },
+                    cfg,
+                    &global_flag_args(overrides),
+                )
+            } else if sweep {
                 cmd_compare_sweep(
                     &models,
                     sweep_depth,
@@ -892,8 +939,8 @@ fn dispatch(
             } else {
                 if models.len() > 1 {
                     anyhow::bail!(
-                        "compare without --sweep takes ONE model (got {}); pass --sweep for the \
-                         multi-model survey",
+                        "compare without --sweep or --standard takes ONE model (got {}); pass \
+                         --sweep or --standard for the multi-model runs",
                         models.len()
                     );
                 }

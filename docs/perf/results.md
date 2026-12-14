@@ -203,8 +203,10 @@ cmake --build ref/llama.cpp/build-vulkan --target llama-bench -j "$(nproc)"
 ```
 
 Then sweep every model at once (the recurring "where are we behind llama.cpp"
-shape: pp512, tg128, tg@4096), or run one model through the coding-agent
-scenarios (context loads and replies at 8k/16k/32k, short turns, whole turns):
+shape: `pp512@d0`, `tg128@d0`, `tg64@d4k`, `pp4@d4k`), run the standard set
+(`--standard`, below), or run one model through the coding-agent scenarios
+(context loads and replies at the `--ctx` depths, 16k and 32k by default, short
+turns, whole turns):
 
 ```sh
 infr compare --sweep --dev Vulkan0 \
@@ -212,6 +214,9 @@ infr compare --sweep --dev Vulkan0 \
 
 infr compare --dev Vulkan0 \
   --llama-bench ref/llama.cpp/build-vulkan/bin/llama-bench <model>
+
+infr compare --standard --dev Vulkan0 \
+  --llama-bench ref/llama.cpp/build-vulkan/bin/llama-bench <models...>
 ```
 
 `infr bench`'s default workload feeds exactly what `llama-bench` feeds, so the

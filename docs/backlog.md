@@ -902,6 +902,53 @@ backend (`docs/models/mtp.md`), and the doc puts it net-negative on Metal
 (acceptance 0.82 there, against about 0.95 on Vulkan). Add both ops when MTP is
 revisited; they are small kernels and parity-testable in CI.
 
+### B-MTP-VERIFY-BIT-IDENTITY — what keeps an MTP verify batch off the decode step's bits (2026-12-14)
+
+**Tag:** vulkan · mtp · correctness
+
+MTP is parked (`infr_llama::mtp::mtp_enabled` returns false, as it did at
+v0.7.0), so no shipped CLI or server build reaches this. Related entries:
+B-METAL-ARGMAX-ROWS (MTP on Metal), and the bullet on MTP verify on a MoE model
+with `mmv_mw.moe_float` in B-DECISIONS-2026-11-26, the same decode/verify
+bit-identity class on the Linear side. When MTP is revisited, a verify batch
+(`Graph::mtp_verify`) has to score its rows as the decode step does:
+
+- **Done:** a verify batch below `SPLIT_K_ROW_LIMIT` rows is kept off flash,
+  nc_fa and the rows-batched tier, in `flash_prefill_admits`, `nc_fa_admits` and
+  `batched_attn_ok`. Tests:
+  `an_mtp_verify_batch_is_not_admitted_to_flash_prefill`,
+  `an_mtp_verify_batch_is_not_admitted_to_nc_fa`,
+  `an_mtp_verify_batch_is_not_admitted_to_the_batched_attention_tier`, and the
+  GPU test `an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel`.
+- **What reached those tiers before:** flash needed hd 128, f16 coopmat,
+  `rows * nkv >= attn_flash.min_head_rows`, `rows >= attn_flash.min_rows` and
+  `attn_flash.min_kv_deep` keys. nc_fa needed no f16 coopmat,
+  `rows * nkv >= attn_nc_fa.min_head_rows`, the same `min_rows` and
+  `min_kv_deep`. On Intel Xe1 ANV, `intel-xe-lp-anv-integrated-attn-depth-short`
+  lowers `min_kv_deep` and `intel-xe-lp-anv-integrated-nc-fa-head-rows` lowers
+  `attn_nc_fa.min_head_rows`; on the integrated RDNA2 `AMD_PROPRIETARY` part,
+  `amd-proprietary-rdna2-integrated-attn-depth-short` lowers `min_kv_deep`; on
+  the MX550, `nvidia-mx550-nc-fa-head-rows` raises `attn_nc_fa.min_head_rows`.
+  The rows-batched tier needed `attn_mrows.min_rows` and `attn_mrows.min_kv`, or
+  its 8-row arm at hd 128 below `attn_flash.min_head_rows`.
+- **The only MTP model under test, Qwen3.5-4B-MTP, is hd 256.** It never
+  qualified for flash (hd 128 only) or the rows-batched tier (hd up to 128), so
+  for it only the nc_fa guard matters.
+- **Left as it was, by design:** a verify batch of `SPLIT_K_ROW_LIMIT` rows or
+  more (the MTP prime, one un-chunked verify over the whole prompt) still takes
+  flash or non-FA, and differs from decode there. The decode floor serves only
+  the rows `split_ok` takes, and non-FA's score scratch grows with the square of
+  the prompt.
+- **Gap, no end-to-end test:** `mtp_spec_matches_target_only_greedy`
+  (`crates/infr-llama/tests/cpu_backend.rs`) never reaches 8192 keys, so it
+  exercises none of these guards, and it already fails at shallow depth on int8
+  decode noise (its own doc). Nothing runs MTP against plain greedy at depth.
+- **Not fixed, can still break bit-identity** (reviewer's findings, not
+  confirmed on a device): with a Q8 KV cache, decode reads Q8 natively while a
+  verify batch dequantizes it to f16 first; and the chunk shape differs, since
+  decode under replay uses `baked_min_chunk` with a live chunk while verify uses
+  `static_chunk`.
+
 ### B-EXL3-CPU-NATIVE — the EXL3 CPU path keeps a dense F16 copy of every weight (2026-12-08)
 
 Plan 31 S7c dequantizes each EXL3 linear once at load (`seam/exl3.rs`, `wload`),

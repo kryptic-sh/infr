@@ -1265,7 +1265,34 @@ fn flash_prefill_covers(rows: usize, nkv: usize, kv_len: usize, t: &crate::tunin
     small_m_deep_covers(rows, nkv, kv_len, t.flash_min_head_rows, t)
 }
 
-/// The row floor both flash prefill tiers share: 64+ rows always; fewer rows from
+/// The query rows from which per-row split-K stops being the default tier of a static attention:
+/// flash (and, past it, non-FA) always admits this many rows, and `split_ok` serves fewer. Ring,
+/// capacity-limited and canvas shapes still take split-K above it.
+const SPLIT_K_ROW_LIMIT: usize = 64;
+
+/// Whether an attention of `rows` query rows must stay on the split-K tier with the decode chunk
+/// floor ([`crate::attn_chunk::uses_decode_floor`]): an MTP-verify batch (`Graph::mtp_verify`)
+/// whose rows must bit-match the plain decode step, which no other tier's accumulation order does.
+/// The decode floor serves only the rows `split_ok` takes, so a verify batch from
+/// [`SPLIT_K_ROW_LIMIT`] rows up (the MTP prime over a whole prompt) keeps its ordinary route.
+fn keeps_decode_split(rows: usize, mtp_verify: bool) -> bool {
+    mtp_verify && rows < SPLIT_K_ROW_LIMIT
+}
+
+/// [`flash_prefill_covers`] for a graph, less the MTP-verify batches [`keeps_decode_split`] names.
+/// The default `attn_flash.min_rows` already admits those from 8 rows at depth, and a lowered
+/// floor admits fewer.
+fn flash_prefill_admits(
+    rows: usize,
+    nkv: usize,
+    kv_len: usize,
+    mtp_verify: bool,
+    t: &crate::tuning::Tuning,
+) -> bool {
+    !keeps_decode_split(rows, mtp_verify) && flash_prefill_covers(rows, nkv, kv_len, t)
+}
+
+/// The row floor both flash prefill tiers share: [`SPLIT_K_ROW_LIMIT`] rows always; fewer rows from
 /// `attn_flash.min_rows` once `kv_len` reaches `attn_flash.min_kv_deep` and the `rows * nkv`
 /// tiles the per-chunk cost is paid over reach `min_head_rows` (each tier's own parameter), since
 /// too few tiles leave most of the GPU idle where the split-K tier spreads the keys instead.
@@ -1276,7 +1303,7 @@ fn small_m_deep_covers(
     min_head_rows: usize,
     t: &crate::tuning::Tuning,
 ) -> bool {
-    rows >= 64
+    rows >= SPLIT_K_ROW_LIMIT
         || (rows >= t.flash_min_rows
             && kv_len >= t.flash_min_kv_deep
             && rows.saturating_mul(nkv) >= min_head_rows)
@@ -1334,9 +1361,11 @@ fn nc_fa_admits(
     canvas: bool,
     kv_q8: bool,
     nc_fa_enabled: bool,
+    mtp_verify: bool,
     t: &crate::tuning::Tuning,
 ) -> bool {
     !f16_coopmat
+        && !keeps_decode_split(rows, mtp_verify)
         && small_m_deep_covers(rows, nkv, kv_len, t.attn_nc_fa_min_head_rows, t)
         && !canvas
         && hd.is_multiple_of(4)
@@ -1372,7 +1401,7 @@ pub(crate) const ATTN_SPLIT: infr_core::tier::AttnSplitCfg = infr_core::tier::At
 /// window), `auto` where that heuristic admits the shape. The tier's fixed [`ATTN_MROWS_CHUNK`]
 /// covers at most [`ATTN_MAX_CHUNKS`] chunks, so a longer span is left to the per-row split-K grid,
 /// whose chunk grows to its own bound; past that bound too, every tier declines and the scalar
-/// kernel runs.
+/// kernel runs. An MTP-verify batch [`keeps_decode_split`] names is never admitted, in any mode.
 fn batched_attn_ok(
     rows: usize,
     nkv: usize,
@@ -1381,10 +1410,14 @@ fn batched_attn_ok(
     att_cap_rows: usize,
     canvas: bool,
     kv_q8: bool,
+    mtp_verify: bool,
     t: &crate::tuning::Tuning,
 ) -> bool {
     use crate::tuning::AttnMrowsMode as Mode;
     rows >= 2
+        // An MTP-verify batch scores its rows as the decode step does (the decode chunk floor);
+        // this tier's fixed chunk would move the result's last bits, under `force` as well.
+        && !keeps_decode_split(rows, mtp_verify)
         && hd <= 128
         && kv_len <= att_cap_rows // the mrows kernel has no ring row mapping
         && kv_len <= ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS
@@ -3299,7 +3332,8 @@ fn lower_op(
                 let flash_read_rows = kv_len.div_ceil(FLASH_KV_TILE) * FLASH_KV_TILE;
                 let nonfa_read_rows = kv_len.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
                 // Plan 27 S5: the GQA fold takes flash-admitted small-m GQA prefills (`rows * nkv
-                // >= attn_flash.min_head_rows`, `rows < 64`, `kv_len >= attn_flash.min_kv_deep`)
+                // >= attn_flash.min_head_rows`, rows below `SPLIT_K_ROW_LIMIT`, `kv_len >=
+                // attn_flash.min_kv_deep`)
                 // and folds the query-head group into the tile's rows, raising the split count up
                 // to `attn_flash.fold_max_splits` to refill the shrunken grid. Shapes below
                 // `flash_row_gate` stay on `attn_partial` (measured faster there on 8B pp2@32k and
@@ -3318,7 +3352,8 @@ fn lower_op(
                 } else {
                     None
                 };
-                let flash_row_gate = flash_prefill_covers(rows, nkv, kv_len, be_.tuning());
+                let flash_row_gate =
+                    flash_prefill_admits(rows, nkv, kv_len, graph.mtp_verify, be_.tuning());
                 let flash_geom = flash_row_gate
                     && hd == 128
                     // The flash kernels read K in BN=64 column tiles, so the last tile over-reads up
@@ -3401,7 +3436,7 @@ fn lower_op(
                 };
                 let nonfa_ok = !flash_ok
                     && canvas_lo.is_none()
-                    && rows >= 64
+                    && rows >= SPLIT_K_ROW_LIMIT
                     // attn_qk reads K tiles up to ceil(kv_len/256)*256 rows (masked in softmax) —
                     // a ring cache past its wrap has neither those rows nor a direct position →
                     // row mapping the tile loads could use, so fall to the split path (which has
@@ -3500,6 +3535,7 @@ fn lower_op(
                         canvas_lo.is_some(),
                         k_q8_eff || v_q8_eff,
                         be_.cfg().kernels.vulkan.nc_fa,
+                        graph.mtp_verify,
                         be_.tuning(),
                     );
                 // Decode (rows==1) AND small-m suffix prefill (rows 2..63, below the flash/nonfa
@@ -3527,6 +3563,7 @@ fn lower_op(
                     att_cap_rows,
                     canvas_lo.is_some(),
                     k_q8_eff || v_q8_eff,
+                    graph.mtp_verify,
                     be_.tuning(),
                 );
                 // The batched kernel stages chunk scores in 4KB of LDS → chunk 256; the per-row
@@ -3595,7 +3632,7 @@ fn lower_op(
                     canvas_chunk(kv_len, be_.tuning().canvas_chunks)
                 } else if batched_attn {
                     ATTN_MROWS_CHUNK
-                } else if (ring_past || cap_short) && rows >= 64 {
+                } else if (ring_past || cap_short) && rows >= SPLIT_K_ROW_LIMIT {
                     // Large-rows ring/capacity-limited prefill: the pm/pl/pacc partials are [rows,
                     // nh, n_chunks, hd] — the ordinary ~32-chunk policy would balloon them (1024
                     // rows x 32 chunks x hd 256 ≈ 1 GB), and the span is already bounded (window +
@@ -3628,12 +3665,13 @@ fn lower_op(
                 };
                 // Canvas forces the split-K tier regardless of row count (see `canvas_lo` above) —
                 // `attn_partial` carries the fixed `lo` override this mask needs; flash/nonfa don't.
-                let split_ok = (rows < 64 || canvas_lo.is_some() || ring_past || cap_short)
-                    && chunk <= chunk_max
-                    && span > chunk
-                    && hd % 4 == 0
-                    && hd <= 512
-                    && (rows == 1 || !(k_q8_eff || v_q8_eff));
+                let split_ok =
+                    (rows < SPLIT_K_ROW_LIMIT || canvas_lo.is_some() || ring_past || cap_short)
+                        && chunk <= chunk_max
+                        && span > chunk
+                        && hd % 4 == 0
+                        && hd <= 512
+                        && (rows == 1 || !(k_q8_eff || v_q8_eff));
                 if flash_ok {
                     let mpad = rows.div_ceil(64) * 64;
                     // Opt-in coopmat-prefill BDA (`attn_flash.kv_bda`): fork to the `_bda` builds
@@ -9431,9 +9469,56 @@ mod tests {
         assert!(flash_prefill_covers(64, 4, 1_024, &t));
     }
 
-    /// `attn_nc_fa` takes the flash row floor with its own `attn_nc_fa.min_head_rows`: below 64
-    /// rows a shape stays on the split-K tier until `rows * nkv` clears it, whatever the coopmat
-    /// floor `attn_flash.min_head_rows` says, while 64+ rows are admitted at any depth.
+    /// An MTP-verify batch below the split-K row limit is never admitted to the coopmat flash
+    /// prefill, at any depth or floor: its rows have to bit-match the decode step's split-K
+    /// scoring. From the limit up (the MTP prime over a whole prompt) the route is unchanged.
+    #[test]
+    fn an_mtp_verify_batch_is_not_admitted_to_flash_prefill() {
+        let mut t = crate::tuning::tests::fixture_tuning("unknown");
+        // Lowered floors admit the few-row shapes too; verify is refused in every case.
+        for (rows, min_rows) in [(16, 8), (8, 8), (4, 2)] {
+            t.flash_min_rows = min_rows;
+            t.flash_min_head_rows = 16;
+            assert!(
+                flash_prefill_admits(rows, 8, 32_000, false, &t),
+                "{rows} rows"
+            );
+            assert!(
+                !flash_prefill_admits(rows, 8, 32_000, true, &t),
+                "{rows} rows, verify"
+            );
+        }
+        let last = SPLIT_K_ROW_LIMIT - 1;
+        assert!(flash_prefill_admits(last, 8, 32_000, false, &t));
+        assert!(!flash_prefill_admits(last, 8, 32_000, true, &t));
+        // From the limit up flash admits at any depth, a verify batch included.
+        assert!(flash_prefill_admits(SPLIT_K_ROW_LIMIT, 8, 1_024, false, &t));
+        assert!(flash_prefill_admits(SPLIT_K_ROW_LIMIT, 8, 1_024, true, &t));
+    }
+
+    /// The non-coopmat flash tier (`attn_nc_fa`) refuses an MTP-verify batch below the split-K row
+    /// limit on the same terms as the coopmat one, and keeps one of `SPLIT_K_ROW_LIMIT` rows or
+    /// more.
+    #[test]
+    fn an_mtp_verify_batch_is_not_admitted_to_nc_fa() {
+        let t = crate::tuning::tests::fixture_tuning("unknown");
+        let admits = |rows, mtp_verify| {
+            nc_fa_admits(
+                rows, 8, 128, 32_000, false, false, false, true, mtp_verify, &t,
+            )
+        };
+        let last = SPLIT_K_ROW_LIMIT - 1;
+        assert!(admits(16, false));
+        assert!(!admits(16, true));
+        assert!(admits(last, false));
+        assert!(!admits(last, true));
+        assert!(admits(SPLIT_K_ROW_LIMIT, true));
+    }
+
+    /// `attn_nc_fa` takes the flash row floor with its own `attn_nc_fa.min_head_rows`: below
+    /// `SPLIT_K_ROW_LIMIT` rows a shape stays on the split-K tier until `rows * nkv` clears it,
+    /// whatever the coopmat floor `attn_flash.min_head_rows` says, while that many rows or more
+    /// are admitted at any depth.
     #[test]
     fn nc_fa_admits_honors_its_own_min_head_rows() {
         let mut t = crate::tuning::tests::fixture_tuning("unknown");
@@ -9444,72 +9529,72 @@ mod tests {
         // Default 24: one KV head is refused at 8, 16 and 23 rows and admitted from 24, and 8
         // rows of 4 KV heads are admitted.
         assert!(!nc_fa_admits(
-            8, 1, 128, 8_192, false, false, false, true, &t
+            8, 1, 128, 8_192, false, false, false, true, false, &t
         ));
         assert!(!nc_fa_admits(
-            16, 1, 128, 8_192, false, false, false, true, &t
+            16, 1, 128, 8_192, false, false, false, true, false, &t
         ));
         assert!(!nc_fa_admits(
-            23, 1, 128, 8_192, false, false, false, true, &t
+            23, 1, 128, 8_192, false, false, false, true, false, &t
         ));
         assert!(nc_fa_admits(
-            24, 1, 128, 8_192, false, false, false, true, &t
+            24, 1, 128, 8_192, false, false, false, true, false, &t
         ));
         assert!(nc_fa_admits(
-            8, 4, 128, 8_192, false, false, false, true, &t
+            8, 4, 128, 8_192, false, false, false, true, false, &t
         ));
         // 64+ rows are admitted regardless of `nkv` or depth.
         assert!(nc_fa_admits(
-            64, 1, 128, 1_024, false, false, false, true, &t
+            64, 1, 128, 1_024, false, false, false, true, false, &t
         ));
 
         // The coopmat floor does not move it either way.
         t.flash_min_head_rows = 1;
         assert!(!nc_fa_admits(
-            16, 1, 128, 8_192, false, false, false, true, &t
+            16, 1, 128, 8_192, false, false, false, true, false, &t
         ));
         t.flash_min_head_rows = 128;
         assert!(nc_fa_admits(
-            24, 1, 128, 8_192, false, false, false, true, &t
+            24, 1, 128, 8_192, false, false, false, true, false, &t
         ));
 
         // Lowered to 16: one KV head is admitted at 16 rows on a deep cache, still refused at 8
         // rows and below `attn_flash.min_kv_deep`.
         t.attn_nc_fa_min_head_rows = 16;
         assert!(nc_fa_admits(
-            16, 1, 128, 8_192, false, false, false, true, &t
+            16, 1, 128, 8_192, false, false, false, true, false, &t
         ));
         assert!(!nc_fa_admits(
-            8, 1, 128, 8_192, false, false, false, true, &t
+            8, 1, 128, 8_192, false, false, false, true, false, &t
         ));
         assert!(!nc_fa_admits(
-            16, 1, 128, 8_191, false, false, false, true, &t
+            16, 1, 128, 8_191, false, false, false, true, false, &t
         ));
 
         // Every other term refuses on its own: a canvas mask, a q8 KV cache, a head size that is
         // not a multiple of 4 or is past 512.
         assert!(!nc_fa_admits(
-            8, 8, 128, 8_192, false, true, false, true, &t
+            8, 8, 128, 8_192, false, true, false, true, false, &t
         ));
         assert!(!nc_fa_admits(
-            8, 8, 128, 8_192, false, false, true, true, &t
+            8, 8, 128, 8_192, false, false, true, true, false, &t
         ));
         assert!(!nc_fa_admits(
-            8, 8, 130, 8_192, false, false, false, true, &t
+            8, 8, 130, 8_192, false, false, false, true, false, &t
         ));
         assert!(!nc_fa_admits(
-            8, 8, 516, 8_192, false, false, false, true, &t
+            8, 8, 516, 8_192, false, false, false, true, false, &t
         ));
         assert!(nc_fa_admits(
-            8, 8, 512, 8_192, false, false, false, true, &t
+            8, 8, 512, 8_192, false, false, false, true, false, &t
         ));
 
         // Coopmat capability and explicit disable still refuse `nc_fa`.
         assert!(!nc_fa_admits(
-            8, 8, 128, 8_192, true, false, false, true, &t
+            8, 8, 128, 8_192, true, false, false, true, false, &t
         ));
         assert!(!nc_fa_admits(
-            8, 8, 128, 8_192, false, false, false, false, &t
+            8, 8, 128, 8_192, false, false, false, false, false, &t
         ));
     }
 
@@ -10464,6 +10549,48 @@ mod tests {
         }
     }
 
+    /// An MTP-verify batch (`Graph::mtp_verify`) below the split-K row limit leaves the
+    /// rows-batched tier for the split-K path with the decode chunk floor, under every
+    /// `attn_mrows.mode`, at the row counts and depths where the tier admits an ordinary prefill.
+    #[test]
+    fn an_mtp_verify_batch_is_not_admitted_to_the_batched_attention_tier() {
+        use crate::tuning::AttnMrowsMode as Mode;
+        let t = crate::tuning::tests::fixture_tuning("unknown");
+        for mode in [Mode::Auto, Mode::Force] {
+            let tm = crate::tuning::Tuning {
+                attn_mrows_mode: mode,
+                ..t.clone()
+            };
+            let admits = |mtp_verify| {
+                batched_attn_ok(
+                    tm.attn_mrows_min_rows,
+                    8,
+                    128,
+                    tm.attn_mrows_min_kv,
+                    usize::MAX,
+                    false,
+                    false,
+                    mtp_verify,
+                    &tm,
+                )
+            };
+            assert!(admits(false), "{mode:?}: an ordinary prefill is admitted");
+            assert!(!admits(true), "{mode:?}: a verify batch is not");
+        }
+        // From the split-K row limit up the batch keeps its route.
+        assert!(batched_attn_ok(
+            SPLIT_K_ROW_LIMIT,
+            8,
+            128,
+            t.attn_mrows_min_kv,
+            usize::MAX,
+            false,
+            false,
+            true,
+            &t,
+        ));
+    }
+
     /// The rows-batched tier covers at most `ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS` keys; one key
     /// more leaves it (to per-row split-K), under `attn_mrows.mode` `auto` and `force` alike, while
     /// every other condition is held where it admits the tier.
@@ -10477,7 +10604,8 @@ mod tests {
                 attn_mrows_mode: mode,
                 ..t.clone()
             };
-            let ok = |kv_len| batched_attn_ok(16, 8, 128, kv_len, usize::MAX, false, false, &tm);
+            let ok =
+                |kv_len| batched_attn_ok(16, 8, 128, kv_len, usize::MAX, false, false, false, &tm);
             assert!(ok(bound), "{mode:?}: at the bound");
             assert!(!ok(bound + 1), "{mode:?}: past the bound");
         }
@@ -10491,6 +10619,7 @@ mod tests {
             128,
             8192,
             usize::MAX,
+            false,
             false,
             false,
             &off,
@@ -10526,6 +10655,7 @@ mod tests {
             usize::MAX,
             false,
             false,
+            false,
             &t,
         ));
         // 8 KV heads at 8 rows reach the flash floor (64 tiles): that tier takes them, so this one
@@ -10538,6 +10668,7 @@ mod tests {
             usize::MAX,
             false,
             false,
+            false,
             &t,
         ));
         assert!(batched_attn_ok(
@@ -10546,6 +10677,7 @@ mod tests {
             128,
             32_000,
             usize::MAX,
+            false,
             false,
             false,
             &t,
@@ -10559,6 +10691,7 @@ mod tests {
             usize::MAX,
             false,
             false,
+            false,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10567,6 +10700,7 @@ mod tests {
             128,
             8_191,
             usize::MAX,
+            false,
             false,
             false,
             &t,
@@ -10579,6 +10713,7 @@ mod tests {
             usize::MAX,
             false,
             false,
+            false,
             &t,
         ));
         // 16 rows and 2 KV heads is 32 tiles too, and its row count already clears the old floor.
@@ -10588,6 +10723,7 @@ mod tests {
             128,
             32_000,
             usize::MAX,
+            false,
             false,
             false,
             &t,
@@ -10603,6 +10739,7 @@ mod tests {
             usize::MAX,
             false,
             false,
+            false,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10611,6 +10748,7 @@ mod tests {
             128,
             32_000,
             usize::MAX,
+            false,
             false,
             false,
             &t,
@@ -10623,6 +10761,7 @@ mod tests {
             usize::MAX,
             false,
             false,
+            false,
             &force,
         ));
         assert!(!batched_attn_ok(
@@ -10631,6 +10770,7 @@ mod tests {
             128,
             32_000,
             usize::MAX,
+            false,
             false,
             false,
             &off,
@@ -10647,6 +10787,7 @@ mod tests {
             usize::MAX,
             false,
             false,
+            false,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10655,6 +10796,7 @@ mod tests {
             64,
             8_192,
             usize::MAX,
+            false,
             false,
             false,
             &t,
@@ -10671,6 +10813,7 @@ mod tests {
             usize::MAX,
             false,
             false,
+            false,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10679,6 +10822,7 @@ mod tests {
             64,
             4_095,
             usize::MAX,
+            false,
             false,
             false,
             &t,
@@ -10691,6 +10835,7 @@ mod tests {
             usize::MAX,
             false,
             false,
+            false,
             &t,
         ));
         assert!(!batched_attn_ok(
@@ -10699,6 +10844,7 @@ mod tests {
             128,
             4_095,
             usize::MAX,
+            false,
             false,
             false,
             &t,
@@ -10716,6 +10862,7 @@ mod tests {
             usize::MAX,
             false,
             false,
+            false,
             &t,
         ));
         assert!(batched_attn_ok(
@@ -10724,6 +10871,7 @@ mod tests {
             128,
             32_000,
             usize::MAX,
+            false,
             false,
             false,
             &t,
@@ -19384,6 +19532,146 @@ mod tests {
         );
         for t in dense_tags.iter().filter(|t| t.kernel != "zero_fill") {
             crate::precision_table::check_tag(t).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+        }
+    }
+
+    /// Through the adapter, an MTP-verify batch below the split-K row limit takes the per-row
+    /// split-K kernel where the same shape in an ordinary prefill takes the coopmat flash tier,
+    /// the non-coopmat flash tier or the rows-batched tier. The helpers' tests do not see a call
+    /// site that passes the wrong flag; this one reads the dispatched pass-1 kernels (not the
+    /// chunk they run at). The coopmat arms are skipped on a device without f16 cooperative
+    /// matrices, where an ordinary prefill takes `attn_nc_fa`.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel() {
+        use infr_core::graph::Op;
+        use infr_core::AttnMask;
+        let (rows, kv_len, nh, nkv, hd) = (16usize, 8192usize, 32usize, 8usize, 128usize);
+        let cap = kv_len + 64;
+        struct Arm {
+            name: &'static str,
+            coopmat: bool,
+            pins: &'static [(&'static str, &'static str)],
+            /// The pass-1 kernel prefix an ordinary prefill of the shape dispatches.
+            ordinary: &'static str,
+        }
+        let arms = [
+            Arm {
+                name: "coopmat flash",
+                coopmat: true,
+                pins: &[],
+                ordinary: "attn_flash",
+            },
+            // A row floor past this shape closes flash, leaving the rows-batched tier.
+            Arm {
+                name: "rows-batched",
+                coopmat: true,
+                pins: &[("attn_flash.min_rows", "1000")],
+                ordinary: "attn_partial_mrows",
+            },
+            Arm {
+                name: "nc_fa",
+                coopmat: false,
+                pins: &[],
+                ordinary: "attn_nc_fa",
+            },
+        ];
+        for Arm {
+            name: arm,
+            coopmat,
+            pins,
+            ordinary,
+        } in arms
+        {
+            let mut cfg = infr_testkit::env_config();
+            cfg.kernels.vulkan.coopmat = coopmat;
+            for (key, value) in pins {
+                cfg.kernels.vulkan.tune.pin(key, value);
+            }
+            let Some(be) =
+                infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+            else {
+                return;
+            };
+            if coopmat && !be.caps().f16_coopmat() {
+                // The flag cannot add cooperative matrices: an ordinary prefill takes `attn_nc_fa`.
+                eprintln!("skip: the {arm} arm needs f16 cooperative matrices");
+                continue;
+            }
+            let kernels = |mtp_verify: bool| -> Vec<&'static str> {
+                let n = rows * nh * hd;
+                let mut g = Graph::new();
+                g.mtp_verify = mtp_verify;
+                let qin = g.input(TensorDesc::new(vec![n], DType::F32));
+                let q = g.internal(TensorDesc::new(vec![n], DType::F16));
+                let kc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+                let vc = g.input(TensorDesc::new(vec![cap * nkv * hd], DType::F16));
+                let dst = g.internal(TensorDesc::new(vec![n], DType::F32));
+                let out = g.output(TensorDesc::new(vec![n], DType::F32));
+                let copy = |src, dst| Op::Copy {
+                    src,
+                    src_off: 0,
+                    dst,
+                    dst_off: 0,
+                    n: n as u32,
+                };
+                g.push(copy(qin, q));
+                g.push(Op::Attention {
+                    q,
+                    k_cache: kc,
+                    v_cache: vc,
+                    dst,
+                    rows: rows as u32,
+                    kv_len: kv_len as u32,
+                    n_head: nh as u32,
+                    n_kv: nkv as u32,
+                    head_dim: hd as u32,
+                    scale: 1.0 / (hd as f32).sqrt(),
+                    mask: AttnMask::Causal,
+                    pos: (kv_len - rows) as u32,
+                    sinks: None,
+                    key_bias: None,
+                    comp: None,
+                });
+                g.push(copy(dst, out));
+                let zeros = |len: usize| vec![0.0f32; len];
+                let (_, grids) = crate::recorder::capture_test_grids(|| {
+                    infr_testkit::run_graph(
+                        &be,
+                        &g,
+                        &[
+                            (qin, infr_testkit::f32_bytes(&zeros(n))),
+                            (kc, infr_testkit::f16_bytes(&zeros(cap * nkv * hd))),
+                            (vc, infr_testkit::f16_bytes(&zeros(cap * nkv * hd))),
+                        ],
+                        out,
+                        n,
+                    )
+                });
+                grids.into_iter().map(|(name, _)| name).collect()
+            };
+            let plain = kernels(false);
+            assert!(
+                plain.iter().any(|k| k.starts_with(ordinary)),
+                "{arm}: an ordinary prefill dispatched {plain:?}, not {ordinary}*"
+            );
+            let verify = kernels(true);
+            let attention: Vec<_> = verify
+                .iter()
+                .filter(|k| k.starts_with("attn_"))
+                .copied()
+                .collect();
+            assert!(
+                attention
+                    .iter()
+                    .any(|k| k.starts_with("attn_partial") && !k.starts_with("attn_partial_mrows"))
+                    && !attention.iter().any(|k| {
+                        k.starts_with("attn_flash")
+                            || k.starts_with("attn_nc_fa")
+                            || k.starts_with("attn_partial_mrows")
+                    }),
+                "{arm}: a verify batch dispatched {attention:?}"
+            );
         }
     }
 }

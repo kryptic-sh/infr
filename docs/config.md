@@ -587,8 +587,8 @@ the extension is absent), the backend's own `device_used` tally,
 `usage - device_used`, the open pool blocks and how much of them is
 sub-allocated, the live and peak activation bytes, and the live `VkDeviceMemory`
 object count (`live memory objects N`: the pool's blocks plus the backend's own
-allocations; P2P allocations and the UMA probe's imported memory are not
-counted). `device_used` charges a device-only buffer by its own size, never its
+allocations, P2P imports and exports and the UMA probe's imported memory
+included). `device_used` charges a device-only buffer by its own size, never its
 pool block whole, so `usage - device_used` is the driver's own memory plus
 everything on those heaps the tally leaves out: the free space of the open
 blocks, non-device-only allocations (upload staging, readback), unified-memory

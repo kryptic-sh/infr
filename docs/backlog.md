@@ -7947,21 +7947,19 @@ measured it. Left:
   allocations in all with its 56 KV buffers, and Qwen3.5-0.8B 57 with 48 (the
   `vram_limit_tests` lines), so the rest of a run is a handful. `make_alloc`
   refuses a KV allocation that would pass the limit, naming the count and the
-  limit (`admit_memory_allocation`, tested without a GPU). It reads counters
-  kept where allocations are made and freed
-  (`VulkanBackend::memory_allocations_bound`): exact for the backend's own
-  allocations and gpu-allocator's dedicated ones, an upper bound for its shared
-  blocks (one per live pooled allocation, plus one emptied block per memory
-  type); only when that bound reaches the limit does it walk gpu-allocator's
-  report for the exact count. P2P exports and imports (`p2p.rs`) are not
-  counted. Best-effort near the limit: the check and the allocation are not
-  atomic, and only KV allocations are admitted this way, so any other class past
-  the limit fails inside the driver. Where it fires: at serve startup for
-  `--parallel`; on a request for a session-pool fork (`SlotPool::pick`, which
-  then recycles the LRU slot) and for a slot's first recurrent snapshot (the
-  decode loop carries on, the MTP path fails the request, as for any refused
-  snapshot). No up-front check that a configuration fits the count before the
-  weights load; never exercised against a real 4096 limit.
+  limit (`admit_memory_allocation`, tested without a GPU). It reads the exact
+  count of live blocks from the pool's heap (`Pool::blocks`, under the pool's
+  lock) plus `raw_memory_allocations`, the ones the backend allocates itself
+  (the UMA spill, the host KV, and every P2P export or import, `p2p.rs`); there
+  is no separate tally of pooled allocations. Best-effort near the limit: the
+  check and the allocation are not atomic, and only KV allocations are admitted
+  this way, so any other class past the limit fails inside the driver. Where it
+  fires: at serve startup for `--parallel`; on a request for a session-pool fork
+  (`SlotPool::pick`, which then recycles the LRU slot) and for a slot's first
+  recurrent snapshot (the decode loop carries on, the MTP path fails the
+  request, as for any refused snapshot). No up-front check that a configuration
+  fits the count before the weights load; never exercised against a real 4096
+  limit.
 - **To measure on Windows:** a session-pool fork during a request
   (`SlotPool::pick`) now makes one `vkAllocateMemory` per KV buffer of the new
   slot (bounded by `INFR_KV_SLOTS`; each already did a one-shot submit for its

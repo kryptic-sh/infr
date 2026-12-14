@@ -56,6 +56,7 @@ mod tests {
     use std::alloc::Layout;
     use std::mem::ManuallyDrop;
     use std::ptr::NonNull;
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -372,6 +373,10 @@ mod tests {
             sh.device
                 .get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(buffer))
         };
+        // Counted as the memory the backend owns outside the pool (balanced in `VkBuffer::drop`).
+        be.shared
+            .raw_memory_allocations
+            .fetch_add(1, Ordering::Relaxed);
         // `Backing::External` frees the memory without unmapping it (it was never mapped) and
         // destroys the buffer: exactly the import's teardown.
         let buf = VkBuffer {
@@ -605,6 +610,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A host-pointer import is a live `VkDeviceMemory` that `device_memory_allocations` counts
+    /// from the import to the drop of its buffer, though the pool never made it.
+    #[test]
+    #[ignore = "requires a Vulkan GPU with VK_EXT_external_memory_host"]
+    fn a_host_import_is_counted_until_it_is_dropped() {
+        let cfg = infr_testkit::env_device_config();
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
+        else {
+            return;
+        };
+        let Some(align) = import_alignment(&be.shared) else {
+            eprintln!("skip: VK_EXT_external_memory_host is not enabled");
+            return;
+        };
+        let host_alloc = vk::ExternalMemoryHandleTypeFlags::HOST_ALLOCATION_EXT;
+        let probe = AlignedBytes::zeroed(align, align);
+        let Ok(types) = import_types(&be, &probe, host_alloc) else {
+            eprintln!("skip: no memory type takes a host allocation import");
+            return;
+        };
+        let mp = unsafe {
+            be.shared
+                .instance
+                .get_physical_device_memory_properties(be.shared.physical_device)
+        };
+        let before = be.device_memory_allocations();
+        let imported = (0..mp.memory_type_count)
+            .filter(|t| types & (1 << t) != 0)
+            .find_map(|ty| import(&be, AlignedBytes::zeroed(align, align), host_alloc, ty).ok());
+        let Some(imported) = imported else {
+            eprintln!("skip: the driver refused every import");
+            return;
+        };
+        assert_eq!(
+            be.device_memory_allocations(),
+            before + 1,
+            "the import is one VkDeviceMemory"
+        );
+        drop(imported);
+        assert_eq!(
+            be.device_memory_allocations(),
+            before,
+            "dropping it gives the count back"
+        );
     }
 
     #[test]

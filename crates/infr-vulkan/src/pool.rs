@@ -432,8 +432,9 @@ impl Pool {
         })
     }
 
-    /// `VkDeviceMemory` blocks the heap holds, shared, personal and dedicated, by the backend's
-    /// own counters.
+    /// `VkDeviceMemory` blocks the heap holds, shared, personal and dedicated, by the adapter's
+    /// counters of the blocks it made and has not destroyed (the heap's own `stats().blocks` is the
+    /// same number: `assert_pool_consistent`). Read under the pool's lock.
     pub(crate) fn blocks(&self) -> u64 {
         self.lock().heap.backend().live_total().total() as u64
     }
@@ -706,6 +707,41 @@ mod tests {
         );
     }
 
+    /// A refusal by the guard leaves no block, however the request is placed: a stub device makes
+    /// none (its every driver call panics), so a refusal that went on to make one would panic, and
+    /// the count the KV check reads, the heap's stats and its types are as they were.
+    #[test]
+    fn a_refused_request_leaves_the_heap_as_it_was() {
+        let pool = stub_pool(discrete(8192, 8192, 256), u64::MAX);
+        let books = || {
+            pool.inspect(|heap| {
+                (
+                    heap.stats(),
+                    heap.types()
+                        .map(|ty| heap.type_stats(ty))
+                        .collect::<Vec<_>>(),
+                )
+            })
+        };
+        let before = (books(), pool.blocks());
+        assert_eq!(before.1, 0, "a fresh pool holds no block");
+        for (location, size) in [
+            (Location::GpuOnly, MIB),
+            (Location::GpuOnly, MIN_DEVICE_BLOCK + 1),
+            (Location::CpuToGpu, MIB),
+            (Location::GpuToCpu, MIB),
+        ] {
+            let (seen, out) = guard_sees(&pool, location, req(size, ALL), true, false);
+            assert_eq!(seen.len(), 1, "{location:?} {size} B: asked once");
+            assert!(out.is_err(), "{location:?} {size} B: refused");
+            assert_eq!(
+                (books(), pool.blocks()),
+                before,
+                "{location:?} {size} B: a refusal changed the heap"
+            );
+        }
+    }
+
     /// The shared-block cap: a block is never above `maxMemoryAllocationSize`, so a request above
     /// it is a block of its own, while a dedicated block is its buffer's size, uncapped.
     #[test]
@@ -759,8 +795,7 @@ mod tests {
     }
 
     /// A type keeps its last emptied block and no other: after everything is freed, every type
-    /// that was used still holds exactly one empty block, which is the most
-    /// `memory_allocations_bound` adds beyond its counters.
+    /// that was used still holds exactly one empty block.
     #[test]
     fn a_used_type_keeps_one_empty_block_and_no_more() {
         let props = discrete(8192, 8192, 256);
@@ -956,6 +991,7 @@ mod gpu_tests {
     use infr_core::backend::{Backend, Buffer, BufferUsage};
     use infr_core::config::Config;
     use infr_core::SizeSpec;
+    use rngr::SplitMix64;
 
     use super::*;
     use crate::{host_mappable, test_config, Backing, VkBuffer, VulkanBackend};
@@ -1019,7 +1055,7 @@ mod gpu_tests {
         req
     }
 
-    /// Blocks the heap holds, shared, personal and dedicated, by the backend's own count.
+    /// Blocks the heap holds, shared, personal and dedicated, by the adapter's live-block counters.
     fn reported_blocks(be: &VulkanBackend) -> usize {
         be.shared.pool.blocks() as usize
     }
@@ -1301,10 +1337,10 @@ mod gpu_tests {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The bytes the heap has allocated: what a held buffer still counts, as a free would have
+    /// returned it.
     fn pooled(be: &VulkanBackend) -> u64 {
-        be.shared
-            .pooled_allocations
-            .load(std::sync::atomic::Ordering::Relaxed)
+        be.shared.pool.inspect(|heap| heap.stats().used_bytes)
     }
 
     fn handle_of(buf: &dyn Buffer) -> vk::Buffer {
@@ -1385,7 +1421,12 @@ mod gpu_tests {
         let a = be.make_alloc(n, BufferUsage::Activations).expect("alloc");
         assert_eq!(act_live(&be), live0 + n as u64);
         let (used_a, pooled_a) = (device_used(&be), pooled(&be));
-        assert!(used_a > used0 && pooled_a == pooled0 + 1);
+        assert!(used_a > used0);
+        assert_eq!(
+            pooled_a - pooled0,
+            used_a - used0,
+            "the heap and the guard's tally charge the same bytes"
+        );
         drop(a);
         assert_eq!(act_live(&be), live0, "a held buffer is not live");
         assert!(held(&be) > 0);
@@ -1419,35 +1460,37 @@ mod gpu_tests {
         assert_pool_consistent(&be, "after the release");
     }
 
-    /// The counter each allocation is in, and comes out of: a shared range and a personal block
-    /// (a request larger than the next shared block, charged its own size) are pooled, as
-    /// gpu-allocator counted them, and only a block the caller asked for is dedicated.
+    /// The heap's own kinds, by the adapter's count of the blocks each made: a shared range lies
+    /// in a block the type shares, a request larger than the next shared block gets a personal
+    /// block, and only a block the caller asked for is dedicated. Each kind moves its own count by
+    /// one and no other.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
-    fn a_personal_block_is_counted_as_pooled_and_a_dedicated_one_is_not() {
+    fn each_kind_of_allocation_adds_a_block_of_its_own_kind() {
         let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
-        let counts = || {
-            (
-                be.shared
-                    .dedicated_allocations
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                pooled(&be),
-            )
+        let live = || be.shared.pool.inspect(|heap| heap.backend().live_total());
+        // Memory the backend allocates itself, which construction may have made (on a
+        // unified-memory device).
+        let outside = || {
+            be.shared
+                .raw_memory_allocations
+                .load(std::sync::atomic::Ordering::Relaxed)
         };
         let kind_of = |buf: &VkBuffer| match &buf.backing {
             Backing::Pooled(a, _) => a.kind(),
             _ => panic!("a pooled buffer was expected"),
         };
-        let (dedicated0, pooled0) = counts();
+        let start = live();
 
         let shared = be
             .make_alloc(1 << 20, BufferUsage::Activations)
             .expect("shared");
         assert_eq!(kind_of(&shared), AllocationKind::Shared);
+        assert_eq!(live().personal, start.personal);
+        assert_eq!(live().dedicated, start.dedicated);
         assert_eq!(
-            counts(),
-            (dedicated0, pooled0 + 1),
-            "a shared range is pooled"
+            be.device_memory_allocations(),
+            live().total() as u64 + outside()
         );
 
         // Just below the size a request is dedicated at, and past the next block of a backend
@@ -1462,99 +1505,459 @@ mod gpu_tests {
             "{personal_size} B must be past the next block of a fresh backend"
         );
         assert_eq!(
-            counts(),
-            (dedicated0, pooled0 + 2),
-            "a personal block is pooled, as gpu-allocator counted it"
+            (live().personal, live().dedicated),
+            (start.personal + 1, start.dedicated)
         );
 
         let dedicated = be
             .make_alloc(DEDICATED_MIN as usize, BufferUsage::Activations)
             .expect("dedicated");
         assert_eq!(kind_of(&dedicated), AllocationKind::Dedicated);
-        assert_eq!(counts(), (dedicated0 + 1, pooled0 + 2));
-
-        drop(personal);
         assert_eq!(
-            counts(),
-            (dedicated0 + 1, pooled0 + 1),
-            "frees take their own out"
-        );
-        drop(dedicated);
-        assert_eq!(counts(), (dedicated0, pooled0 + 1));
-        drop(shared);
-        assert_eq!(counts(), (dedicated0, pooled0));
-        assert_pool_consistent(&be, "after the counters balanced");
-    }
-
-    /// `memory_allocations_bound` is the counters plus one block per memory type, which the
-    /// retained last block of a type can make live beyond its allocations, and it is never below
-    /// the blocks the heap holds: after a mix of every kind, and with everything freed, when the
-    /// blocks left are the retained ones.
-    #[test]
-    #[ignore = "requires a Vulkan-capable GPU"]
-    fn the_allocation_bound_adds_a_block_per_memory_type_for_the_retained_ones() {
-        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
-        let counters = || {
-            let s = &be.shared;
-            let load =
-                |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
-            load(&s.raw_memory_allocations)
-                + load(&s.dedicated_allocations)
-                + load(&s.pooled_allocations)
-        };
-        let check = |when: &str| {
-            let bound = be.memory_allocations_bound();
-            assert_eq!(
-                bound,
-                counters() + be.shared.memory_type_count,
-                "{when}: the counters and one block per memory type"
-            );
-            assert!(
-                be.device_memory_allocations() <= bound,
-                "{when}: {} blocks live against a bound of {bound}",
-                be.device_memory_allocations()
-            );
-        };
-        check("a fresh backend");
-        let mut live = Vec::new();
-        for (i, (size, usage)) in [
-            (1 << 20, BufferUsage::Activations),
-            (3 << 20, BufferUsage::Activations),
-            ((DEDICATED_MIN - MIB) as usize, BufferUsage::Activations),
-            (DEDICATED_MIN as usize, BufferUsage::Activations),
-            (1 << 20, BufferUsage::Staging),
-            (2 << 20, BufferUsage::Readback),
-            (9 << 20, BufferUsage::Staging),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            live.push(be.make_alloc(size, usage).expect("alloc"));
-            check(&format!("after {} buffers", i + 1));
-        }
-        drop(live);
-        check("with every buffer freed");
-        // What is left is the retained last block of each type that was used, which is what the
-        // bound's per-type term allows for.
-        let (retained, types) = be.shared.pool.inspect(|heap| {
-            let retained: usize = heap
-                .types()
-                .map(|ty| heap.type_stats(ty).empty_blocks)
-                .sum();
-            (retained as u64, heap.types().count() as u64)
-        });
-        assert!(
-            retained > 0,
-            "no block was retained, so the bound's term was not exercised"
+            (live().personal, live().dedicated),
+            (start.personal + 1, start.dedicated + 1)
         );
         assert_eq!(
             be.device_memory_allocations(),
-            retained
-                + be.shared
-                    .raw_memory_allocations
-                    .load(std::sync::atomic::Ordering::Relaxed)
+            live().total() as u64 + outside()
         );
-        assert!(retained <= types && types <= be.shared.memory_type_count);
+
+        drop(personal);
+        assert_eq!(
+            (live().personal, live().dedicated),
+            (start.personal, start.dedicated + 1),
+            "a free takes its own block out"
+        );
+        drop(dedicated);
+        assert_eq!(live().dedicated, start.dedicated);
+        drop(shared);
+        assert_pool_consistent(&be, "after every kind was freed");
+    }
+
+    /// What the count test's script holds.
+    enum Held {
+        /// A `make_buf_ex` buffer: a range of a shared block, a personal block or a dedicated one.
+        Pooled(VkBuffer),
+        /// A `VkDeviceMemory` the backend allocates itself (`alloc_host_mapped`).
+        Raw(VkBuffer),
+        /// A P2P export, which holds a `Backing::External` buffer.
+        External(crate::P2pExport),
+    }
+
+    /// What the script's live buffers account for, counted from the buffers themselves and not
+    /// from the heap: allocations by kind, the bytes `Allocation::size` says the pooled ones take,
+    /// and the `VkDeviceMemory` the backend made outside the pool.
+    #[derive(Default)]
+    struct Tally {
+        dedicated: usize,
+        personal: usize,
+        shared: usize,
+        pooled_bytes: u64,
+        outside_pool: u64,
+    }
+
+    impl Tally {
+        fn of<'a>(live: impl IntoIterator<Item = &'a Held>) -> Tally {
+            let mut t = Tally::default();
+            for held in live {
+                match held {
+                    Held::Pooled(buf) => {
+                        let Backing::Pooled(a, _) = &buf.backing else {
+                            panic!("a pooled buffer was expected")
+                        };
+                        match a.kind() {
+                            AllocationKind::Dedicated => t.dedicated += 1,
+                            AllocationKind::Personal => t.personal += 1,
+                            AllocationKind::Shared => t.shared += 1,
+                        }
+                        t.pooled_bytes += a.size();
+                    }
+                    Held::Raw(_) | Held::External(_) => t.outside_pool += 1,
+                }
+            }
+            t
+        }
+    }
+
+    /// What a backend holds before the script runs: its construction may open blocks, and on a
+    /// unified-memory device allocate some itself.
+    #[derive(Clone, Copy)]
+    struct Start {
+        blocks: heapr_vulkan::BlockCounts,
+        used_bytes: u64,
+        outside_pool: u64,
+    }
+
+    impl Start {
+        fn of(be: &VulkanBackend) -> Start {
+            let (blocks, used_bytes) = be
+                .shared
+                .pool
+                .inspect(|heap| (heap.backend().live_total(), heap.stats().used_bytes));
+            Start {
+                blocks,
+                used_bytes,
+                outside_pool: be
+                    .shared
+                    .raw_memory_allocations
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            }
+        }
+    }
+
+    /// The count the KV check reads (`device_memory_allocations`) against what the script's live
+    /// buffers account for, which is computed from the buffers and not read from the heap:
+    ///
+    /// - the memory the backend made outside the pool is the script's live raw and external
+    ///   buffers, so a drop that forgets its `raw_memory_allocations` decrement leaves it high;
+    /// - the adapter's dedicated and personal blocks are the script's live buffers of those kinds,
+    ///   so a free that leaves a block alive leaves them high;
+    /// - the heap's allocated bytes are the sizes of the script's live pooled buffers, so a
+    ///   shared range that is never freed leaves them high;
+    /// - each live shared range lies in one block, and a type keeps at most one empty block;
+    /// - the count is the adapter's live blocks plus the outside-the-pool count.
+    fn assert_count_is_exact(be: &VulkanBackend, start: Start, tally: &Tally, when: &str) {
+        let outside = be
+            .shared
+            .raw_memory_allocations
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            outside,
+            start.outside_pool + tally.outside_pool,
+            "{when}: memory made outside the pool against the script's live raw and \
+             external buffers"
+        );
+        let (adapter, stats, types) = be.shared.pool.inspect(|heap| {
+            (
+                heap.backend().live_total(),
+                heap.stats(),
+                heap.types().count(),
+            )
+        });
+        assert_eq!(
+            be.device_memory_allocations(),
+            adapter.total() as u64 + outside,
+            "{when}: the count the KV check reads against the adapter's live VkDeviceMemory"
+        );
+        assert_eq!(
+            adapter.dedicated,
+            start.blocks.dedicated + tally.dedicated,
+            "{when}: dedicated blocks against the script's live dedicated buffers"
+        );
+        assert_eq!(
+            adapter.personal,
+            start.blocks.personal + tally.personal,
+            "{when}: personal blocks against the script's live personal buffers"
+        );
+        assert_eq!(
+            stats.used_bytes,
+            start.used_bytes + tally.pooled_bytes,
+            "{when}: the heap's allocated bytes against the script's live pooled buffers"
+        );
+        assert!(
+            adapter.shared <= start.blocks.shared + tally.shared + types,
+            "{when}: {} shared blocks for {} live ranges in {types} types",
+            adapter.shared,
+            tally.shared
+        );
+        assert!(
+            tally.shared == 0 || adapter.shared > 0,
+            "{when}: {} live ranges and no shared block",
+            tally.shared
+        );
+        assert_pool_consistent(be, when);
+    }
+
+    /// After a seeded script of allocations and frees of every kind (shared ranges, personal and
+    /// dedicated blocks in every location, memory the backend allocates itself, and a P2P export
+    /// where the device has the extension), the count the KV check reads is what the script's own
+    /// tally of its live buffers says at every step (`assert_count_is_exact`), and once everything
+    /// is freed no block but a type's retained empty one is left.
+    ///
+    /// To see it fail, break a free path: skip the `heap.free` of a dedicated allocation in
+    /// `Pool::free` (the dedicated count and the heap's bytes stay high), skip the
+    /// `raw_memory_allocations` decrement in `VkBuffer::drop`'s `Vram` or `External` arm (the
+    /// outside-the-pool count stays high), or skip the heap free of a shared range (the heap's
+    /// allocated bytes stay high).
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn the_allocation_count_is_the_live_blocks_after_a_random_script() {
+        // Bytes the script holds at once: dedicated and personal blocks are the large ones.
+        const LIVE_CAP: u64 = 4 * DEDICATED_MIN;
+        let sizes: [u64; 8] = [
+            64 << 10,
+            256 << 10,
+            MIB,
+            3 * MIB,
+            5 * MIB,
+            DEDICATED_MIN - MIB,
+            DEDICATED_MIN,
+            2 * MIB,
+        ];
+        let mut seen = [0usize; 5];
+        let mut raw_possible = false;
+        let mut exports_possible = false;
+        for seed in [0x5eed_u64, 0xa110c, 0xf4ee] {
+            let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
+            let start = Start::of(&be);
+            // The memory type the script's raw allocations are made in, when a host-visible one
+            // takes a buffer; the export is made where the device has the extension.
+            let raw_type = be.shared.pool.inspect(|heap| {
+                memory_type_for(
+                    heap.backend().memory_properties(),
+                    Location::GpuToCpu,
+                    requirements_of(&be, MIB as usize).memory_type_bits,
+                )
+            });
+            raw_possible |= raw_type.is_some();
+            let exports = be.p2p_supported(crate::P2pHandleType::OpaqueFd);
+            exports_possible |= exports;
+            let mut rng = SplitMix64::new(seed);
+            let mut live: Vec<(Held, u64)> = Vec::new();
+            let mut live_bytes = 0u64;
+            for step in 0..300 {
+                let free = !live.is_empty() && (rng.below(100) < 45 || live_bytes > LIVE_CAP);
+                if free {
+                    let (held, bytes) = live.swap_remove(rng.below(live.len() as u64) as usize);
+                    drop(held);
+                    live_bytes -= bytes;
+                } else {
+                    let roll = rng.below(12);
+                    let made = match (roll, raw_type) {
+                        (0, Some(ty)) => be
+                            .alloc_host_mapped(MIB as usize, ty, false)
+                            .map(|b| (Held::Raw(b), MIB)),
+                        (1, _) if exports => be
+                            .p2p_export(MIB as usize, crate::P2pHandleType::OpaqueFd)
+                            .map(|e| (Held::External(e), MIB)),
+                        _ => {
+                            let size = sizes[rng.below(sizes.len() as u64) as usize];
+                            let location =
+                                [Location::GpuOnly, Location::CpuToGpu, Location::GpuToCpu]
+                                    [rng.below(3) as usize];
+                            let force_dedicated = rng.below(8) == 0;
+                            be.make_buf_ex(
+                                size as usize,
+                                location,
+                                "script",
+                                force_dedicated,
+                                false,
+                            )
+                            .map(|b| (Held::Pooled(b), size))
+                        }
+                    };
+                    let (held, bytes) =
+                        made.unwrap_or_else(|e| panic!("seed {seed:#x} step {step}: {e}"));
+                    live_bytes += bytes;
+                    live.push((held, bytes));
+                }
+                let tally = Tally::of(live.iter().map(|(h, _)| h));
+                seen[0] += tally.dedicated;
+                seen[1] += tally.personal;
+                seen[2] += tally.shared;
+                seen[3] += live
+                    .iter()
+                    .filter(|(h, _)| matches!(h, Held::Raw(_)))
+                    .count();
+                seen[4] += live
+                    .iter()
+                    .filter(|(h, _)| matches!(h, Held::External(_)))
+                    .count();
+                assert_count_is_exact(&be, start, &tally, &format!("seed {seed:#x} step {step}"));
+            }
+            drop(live);
+            assert_count_is_exact(
+                &be,
+                start,
+                &Tally::default(),
+                &format!("seed {seed:#x}, all freed"),
+            );
+            let left = be.shared.pool.blocks() - start.blocks.total() as u64;
+            let types = be.shared.pool.inspect(|heap| heap.types().count()) as u64;
+            assert!(
+                left <= types,
+                "seed {seed:#x}: {left} blocks left past the start's, for {types} types"
+            );
+        }
+        assert!(
+            seen[..3].iter().all(|&n| n > 0),
+            "the script never held a buffer of every pooled kind: {seen:?}"
+        );
+        assert!(
+            seen[3] > 0 || !raw_possible,
+            "the script never held memory the backend allocated itself"
+        );
+        assert!(
+            seen[4] > 0 || !exports_possible,
+            "the script never held a P2P export"
+        );
+    }
+
+    /// A request the guard refuses leaves the heap as it was: no block made, the heap's stats, its
+    /// types and the adapter's live blocks unchanged, for each commitment the guard can be asked
+    /// about: a range of an open block, a block the request opens, a personal block and a dedicated
+    /// one. The guard records what it was asked, so each case is checked to be the kind it names
+    /// before its refusal is. Then the adapter's own refusal, of a request past its heap, which it
+    /// makes before the driver is asked, leaves a pool with no block.
+    ///
+    /// The range of an open block is mandatory: the test holds a 1 MiB buffer first, so a block
+    /// is open, and the case fails if none has room. The block-opening and personal cases pick
+    /// their sizes from the heap as construction left it, and are skipped by name when none of
+    /// the candidates plans that kind (a block with more room than the largest candidate, say);
+    /// the CPU stub test `a_refused_request_leaves_the_heap_as_it_was` covers the personal and
+    /// new-block refusals on every run. The dedicated case always runs.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_refused_allocation_leaves_no_half_made_block() {
+        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
+        let s = &be.shared;
+        // One open block of the type, so a small request has a block to be refused inside.
+        let open = be
+            .make_alloc(MIB as usize, BufferUsage::Activations)
+            .expect("an open block");
+        let books = || {
+            s.pool.inspect(|heap| {
+                let types: Vec<_> = heap.types().map(|ty| heap.type_stats(ty)).collect();
+                (heap.stats(), types, heap.backend().live_total())
+            })
+        };
+        let buffer_of = |size: u64| {
+            let ci = vk::BufferCreateInfo::default()
+                .size(size)
+                .usage(crate::BUFFER_USAGE)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
+            let reqs = unsafe { s.device.get_buffer_memory_requirements(buffer) };
+            (buffer, reqs)
+        };
+        // What the guard would be asked for a shared request of `size`, from the heap's own plan.
+        let planned = |size: u64| {
+            let (buffer, reqs) = buffer_of(size);
+            unsafe { s.device.destroy_buffer(buffer, None) };
+            s.pool.inspect(|heap| {
+                let ty = memory_type_for(
+                    heap.backend().memory_properties(),
+                    Location::GpuOnly,
+                    reqs.memory_type_bits,
+                )
+                .expect("a device-local type");
+                let plan = heap
+                    .plan(&heapr::Request::<VkBackend>::shared(
+                        ty,
+                        reqs.size,
+                        reqs.alignment,
+                    ))
+                    .expect("a well-formed request");
+                charged(&plan, reqs.size, true)
+            })
+        };
+        // A size, from `candidates`, whose commitment `wanted` accepts: it is read from the heap
+        // as it is now, so the case is the kind it names whatever the backend opened already. A
+        // heap none of them suits (a construction that left a block with more room than the
+        // largest candidate, say) gives `None`, and the case is skipped by name.
+        let size_where = |candidates: &[u64], wanted: fn(&Commit) -> bool| {
+            candidates
+                .iter()
+                .copied()
+                .find(|&size| wanted(&planned(size)))
+        };
+        type Asked = fn(&Commit) -> bool;
+        let cases: [(&str, Option<u64>, bool, Asked); 4] = [
+            (
+                "a range of an open block",
+                Some(
+                    size_where(&[64 << 10, 256 << 10], |c| *c == Commit::InOpenBlock).expect(
+                        "the 1 MiB buffer held first sits in an open block, so a 64 KiB request \
+                         should land in it; no candidate planned InOpenBlock, so no open \
+                         block has room",
+                    ),
+                ),
+                false,
+                |c| *c == Commit::InOpenBlock,
+            ),
+            (
+                "a block the request opens",
+                size_where(&[3 * MIB, 6 * MIB, 12 * MIB, 24 * MIB], |c| {
+                    matches!(c, Commit::NewBlock { .. })
+                }),
+                false,
+                |c| matches!(c, Commit::NewBlock { .. }),
+            ),
+            (
+                "a personal block",
+                size_where(
+                    &[DEDICATED_MIN - MIB, 24 * MIB, 16 * MIB, 12 * MIB, 9 * MIB],
+                    |c| matches!(c, Commit::Own(_)),
+                ),
+                false,
+                |c| matches!(c, Commit::Own(_)),
+            ),
+            (
+                "a dedicated block",
+                Some(DEDICATED_MIN),
+                true,
+                |c| matches!(c, Commit::Own(bytes) if *bytes == DEDICATED_MIN),
+            ),
+        ];
+        for (name, size, dedicated, is_asked) in cases {
+            let Some(size) = size else {
+                eprintln!("skip: {name}: no candidate size commits that on this heap now");
+                continue;
+            };
+            let before = (books(), be.device_memory_allocations());
+            let (buffer, reqs) = buffer_of(size);
+            // SAFETY: `buffer` is unbound and destroyed below, after the request; `reqs.size` is
+            // what the device reported for it.
+            let dedicated = dedicated.then(|| unsafe { DedicatedBuffer::new(buffer, reqs.size) });
+            let asked = std::cell::RefCell::new(Vec::new());
+            let refused = s
+                .pool
+                .allocate(reqs, Location::GpuOnly, dedicated, true, |commit| {
+                    asked.borrow_mut().push(commit);
+                    Err(infr_core::error::backend("refused by the test"))
+                });
+            unsafe { s.device.destroy_buffer(buffer, None) };
+            let failed = refused.expect_err("a refusing guard stops the request");
+            assert!(failed.error.to_string().contains("refused by the test"));
+            let asked = asked.into_inner();
+            assert!(
+                asked.len() == 1 && is_asked(&asked[0]),
+                "{name} ({size} B): the guard was asked {asked:?}"
+            );
+            assert_eq!(
+                (books(), be.device_memory_allocations()),
+                before,
+                "{name} ({size} B): a refusal changed the heap"
+            );
+        }
+
+        // The adapter's side of it: a request past its heap is refused by the adapter before the
+        // driver is asked, and the pool it was made in holds no block.
+        let mut props = unsafe {
+            s.instance
+                .get_physical_device_memory_properties(s.physical_device)
+        };
+        let ty = memory_type_for(&props, Location::GpuOnly, u32::MAX).expect("a device-local type")
+            as usize;
+        props.memory_heaps[props.memory_types[ty].heap_index as usize].size = 64 * MIB;
+        // SAFETY: `be` outlives the pool; the device is the one `props` describe but for a heap's
+        // size, which only makes the pool refuse more; no block is made, so nothing is freed.
+        let small = unsafe { Pool::new(s.device.clone(), props, s.max_mem_alloc_size, false) };
+        let (buffer, reqs) = buffer_of(96 * MIB);
+        let reqs = vk::MemoryRequirements {
+            memory_type_bits: 1 << ty,
+            ..reqs
+        };
+        // SAFETY: as above.
+        let dedicated = Some(unsafe { DedicatedBuffer::new(buffer, reqs.size) });
+        let refused = small.allocate(reqs, Location::GpuOnly, dedicated, true, |_| Ok(()));
+        unsafe { s.device.destroy_buffer(buffer, None) };
+        let failed = refused.expect_err("96 MiB is past a 64 MiB heap");
+        assert!(!failed.retry, "freeing memory cannot grow a heap");
+        assert_eq!(small.blocks(), 0, "the refusal made no block");
+        drop(small);
+        drop(open);
+        assert_pool_consistent(&be, "after the refusals");
     }
 
     /// The MX550's staging ring, on a device that has not got its BAR: a slot bigger than the
@@ -1724,6 +2127,65 @@ mod gpu_tests {
             assert_eq!(buf.mapped_ptr(), want, "{:?}", alloc.kind());
         }
         assert!(host.mapped_ptr().is_some(), "a CpuToGpu range is mapped");
+    }
+
+    /// The cost of one pooled allocate-and-free cycle, for the A/B of a change to the pool's
+    /// bookkeeping (B-GUARD-POOLED): `CYCLES` cycles of `make_alloc` and drop of a `SIZE` buffer
+    /// with `LIVE` pooled buffers held, `ROUNDS` times, printing each round's ns per cycle and
+    /// their median. A cycle is the whole of it: the activation cache's lookup (off, with a budget
+    /// of zero), the buffer's create, memory bind and destroy, and the pool's allocate and free.
+    /// A timing, not a check: it asserts that the buffers came from the pool and that no round
+    /// opened or destroyed a block, and that the heap plans each cycle into an open block, since a
+    /// cycle that opens a block and frees it leaves the count where it was while it pays a
+    /// `vkAllocateMemory` and `vkFreeMemory`. Run it in a release build under `gatr perf`, and
+    /// alternate the two builds.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU; a timing, run under gatr perf"]
+    fn pooled_allocate_and_free_cycle_time() {
+        const SIZE: usize = 256 << 10;
+        const LIVE: usize = 300;
+        const CYCLES: usize = 2000;
+        const ROUNDS: usize = 7;
+        let be = recycling_backend(0);
+        let held: Vec<_> = (0..LIVE)
+            .map(|_| be.make_alloc(SIZE, BufferUsage::Activations).expect("held"))
+            .collect();
+        let mut rounds: Vec<f64> = (0..ROUNDS)
+            .map(|_| {
+                // Each cycle frees what it took, so what the heap plans for one holds for the
+                // round: a plan that opened a block would put a `vkAllocateMemory` and
+                // `vkFreeMemory` in every cycle, which the block count at the end of the round
+                // could not show.
+                assert_eq!(
+                    commit_of(&be, SIZE, BufferUsage::Activations),
+                    Commit::InOpenBlock,
+                    "a cycle would open a block"
+                );
+                let blocks = be.shared.pool.blocks();
+                let start = std::time::Instant::now();
+                for _ in 0..CYCLES {
+                    let buf = be
+                        .make_alloc(SIZE, BufferUsage::Activations)
+                        .expect("cycle");
+                    assert!(matches!(buf.backing, Backing::Pooled(..)), "from the pool");
+                    drop(buf);
+                }
+                let ns = start.elapsed().as_nanos() as f64 / CYCLES as f64;
+                assert_eq!(
+                    be.shared.pool.blocks(),
+                    blocks,
+                    "a round opened or destroyed a block"
+                );
+                ns
+            })
+            .collect();
+        eprintln!("pooled cycle ns per cycle, rounds: {rounds:.1?}");
+        rounds.sort_by(f64::total_cmp);
+        eprintln!(
+            "pooled cycle ns per cycle, median of {ROUNDS}: {:.1}",
+            rounds[ROUNDS / 2]
+        );
+        drop(held);
     }
 
     /// A budget of zero holds nothing: the drop frees the buffer as it did before the cache.

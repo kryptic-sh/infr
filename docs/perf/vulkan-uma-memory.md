@@ -515,6 +515,29 @@ RX 7900 XTX, 6 rounds alternating which build ran first, load average 1.92 to
 (22 642 to 24 134) and 24 048 (22 365 to 24 702). Measured with the block
 pricing still in the fit, which no allocation path read.
 
+Recorded 2026-12-14: plan 36's S3 (the count read from heapr's blocks)
+re-measured the cycle with the ignored test
+`pool::gpu_tests::pooled_allocate_and_free_cycle_time` (a `make_alloc` and drop
+of 256 KiB with 300 buffers held, median of 7 rounds), on the RX 9060 XT
+(Vulkan0, AMD Windows driver 26.11.2), under `gatr perf`, ABBA twice, release
+builds. The shas below name the builds measured, not live commits: c7fe601c is
+S2's pool placement and 4827f9c1 is S3, both before rebasing. Before (c7fe601c
+plus the harness): 271.8, 274.9, 267.3 and 284.4 ns per cycle. After (4827f9c1):
+293.6, 306.4, 295.5 and 294.4 ns. The median of the four medians is 273.35 ns
+before and 294.95 ns after, 21.6 ns (7.9%) more, outside both arms' spread. No
+operation was added to the path: `make_buf_ex` and `free_pooled` lost an atomic
+each, and `Pool::allocate` and `Pool::free` did not change. Variants built from
+exports and timed, not under `gatr perf`, were slower too when they only removed
+work: c7fe601c without the two atomics about 283 ns against about 275, and
+4827f9c1 without the new External-arm decrement about 326 against about 302. The
+change is therefore attributed to code layout; that is an inference from those
+variants, the binaries were not disassembled. End to end it does not show:
+`infr bench -r 3` on the same device, `gatr perf`, ABBA, S2's pool placement
+c7fe601c then S3 4827f9c1, in t/s. Qwen3-0.6B Q4_K_M pp512: 22893.8 and 22657.3,
+then 22791.9 and 22634.2; tg128: 425.9 and 426.0, then 424.9 and 428.3. Qwen3-8B
+Q4_K_M pp512: 2015.6 and 2011.1, then 2012.9 and 2011.6; tg128: 61.8 on all four
+runs.
+
 ## The WDDM video-memory budget probe (2026-12-13)
 
 Moved here on 2026-12-15 from `perf/devices/rx9060xt-amdwin.md` and

@@ -727,7 +727,7 @@ cfg_struct! {
         /// blocks and their sub-allocated bytes, and the activation bytes, then the backend's
         /// live memory by Vulkan memory type and allocation kind beside the driver's usage.
         /// Every checkpoint also gives the live `VkDeviceMemory` object count (the backend's own
-        /// blocks and allocations; P2P and UMA-probe imports are not counted), and every forward
+        /// blocks and allocations, P2P and UMA-probe imports included), and every forward
         /// logs a `vram forward N on <device>: live memory objects BEFORE -> AFTER` line: the count
         /// read at the start and at the end of the backend's `execute` call alone, so readback and
         /// other allocations between forwards show up as a gap from one forward's AFTER to the

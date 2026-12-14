@@ -48,6 +48,7 @@ use crate::{be, Backing, VkBuffer, VulkanBackend, BUFFER_USAGE};
 use heapr_vulkan::Location;
 use infr_core::backend::Buffer;
 use infr_core::error::Result;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 /// External-memory handle type for a P2P export/import.
@@ -251,6 +252,11 @@ impl VulkanBackend {
             }
         };
 
+        // Count the `VkDeviceMemory` this owns outside the pool (balanced in `VkBuffer::drop`).
+        self.shared
+            .raw_memory_allocations
+            .fetch_add(1, Ordering::Relaxed);
+
         Ok(P2pExport {
             buf: VkBuffer {
                 shared: Arc::clone(&self.shared),
@@ -405,6 +411,11 @@ impl VulkanBackend {
             return Err(be(format!("p2p_import bind_buffer_memory: {e}")));
         }
 
+        // Counted like the export's memory (balanced in `VkBuffer::drop`).
+        self.shared
+            .raw_memory_allocations
+            .fetch_add(1, Ordering::Relaxed);
+
         Ok(Box::new(VkBuffer {
             shared: Arc::clone(&self.shared),
             buffer,
@@ -497,5 +508,34 @@ mod tests {
             .expect_err("too small to bind")
             .to_string();
         assert!(err.contains("8192") && err.contains("4096"), "{err}");
+    }
+
+    /// A P2P export, and an import of it on the same device, are each a live `VkDeviceMemory` that
+    /// `device_memory_allocations` counts until its buffer drops. Skipped where the device has no
+    /// fd export (it is Linux-only), and where the driver refuses a same-device import.
+    #[test]
+    #[ignore = "requires a Vulkan GPU with VK_KHR_external_memory_fd"]
+    fn a_p2p_export_and_import_are_counted_until_they_drop() {
+        let Some(be) = infr_testkit::gpu_or_skip(crate::VulkanBackend::new()) else {
+            return;
+        };
+        let handle = super::P2pHandleType::OpaqueFd;
+        if !be.p2p_supported(handle) {
+            eprintln!("skip: no VK_KHR_external_memory_fd on this device");
+            return;
+        }
+        let before = be.device_memory_allocations();
+        let export = be.p2p_export(1 << 20, handle).expect("export");
+        assert_eq!(be.device_memory_allocations(), before + 1, "the export");
+        match be.p2p_import(&export) {
+            Ok(import) => {
+                assert_eq!(be.device_memory_allocations(), before + 2, "and the import");
+                drop(import);
+                assert_eq!(be.device_memory_allocations(), before + 1, "its drop");
+            }
+            Err(e) => eprintln!("note: the same-device import was refused: {e}"),
+        }
+        drop(export);
+        assert_eq!(be.device_memory_allocations(), before, "the export's drop");
     }
 }

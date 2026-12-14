@@ -13,7 +13,7 @@
 //! the pool.
 //!
 //! What is held is what a free would have returned, so every tally that follows the allocator
-//! (`device_used`, `pooled_allocations`, the pool's blocks) still counts a held buffer; only the
+//! (`device_used`, the pool's blocks) still counts a held buffer; only the
 //! activation tally (`act_live`) does not, since the buffer is not live, and a buffer taken back
 //! out is charged to it again. The held bytes are [`VulkanShared::act_held`].
 //!

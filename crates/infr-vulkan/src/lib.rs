@@ -101,7 +101,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ash::vk;
-use heapr::{Allocation, AllocationKind};
+use heapr::Allocation;
 use heapr_vulkan::{DedicatedBuffer, Location};
 
 use infr_core::{
@@ -794,18 +794,11 @@ struct VulkanShared {
     /// cache buffer is one, so a KV allocation that would pass it is refused by name
     /// ([`admit_memory_allocation`]) instead of failing inside the driver.
     max_memory_allocations: u64,
-    /// The device's memory type count: the pool keeps at most one emptied shared block per
-    /// memory type, which [`VulkanBackend::memory_allocations_bound`] has to count.
-    memory_type_count: u64,
-    /// Live `VkDeviceMemory` objects this backend allocated itself rather than through the pool
-    /// (`alloc_vram_mapped`: the UMA spill and `INFR_KV_OVERFLOW`'s host KV).
+    /// Live `VkDeviceMemory` objects this backend allocated itself rather than through the pool:
+    /// `alloc_vram_mapped` (the UMA spill and `INFR_KV_OVERFLOW`'s host KV) and every
+    /// [`Backing::External`] (a P2P export or import, `p2p.rs`, and `uma_probe.rs`'s host-pointer
+    /// import), each counted where it is made and balanced in `VkBuffer::drop`.
     raw_memory_allocations: AtomicU64,
-    /// Live allocations with a dedicated block of their own (`make_buf_ex`): the ones the caller
-    /// asked a block for ([`AllocationKind::Dedicated`]), not a personal block.
-    dedicated_allocations: AtomicU64,
-    /// Live allocations placed in a shared block or a personal one (`make_buf_ex`): each lies in one
-    /// block, so there are no more non-empty shared blocks than these.
-    pooled_allocations: AtomicU64,
     /// `maxPushConstantsSize` and the compute workgroup limits — every kernel's push block and
     /// `LocalSize` are checked against THESE rather than against the floors Vulkan merely
     /// guarantees (see `ops::try_make_compute_kernel`, which refuses an oversize kernel by name
@@ -892,8 +885,8 @@ struct VulkanShared {
     act_peak: AtomicU64,
     /// Dropped `Activations` buffers kept allocated for the next forward to take back
     /// (`recycle.rs`), sized by `kernels.vulkan.act_recycle_mb`. A held buffer is not live
-    /// (`act_live` does not count it) and is still allocated, so `device_used`,
-    /// `pooled_allocations` and the pool's blocks do. Never locked while the pool's lock is held.
+    /// (`act_live` does not count it) and is still allocated, so `device_used` and the pool's
+    /// blocks do. Never locked while the pool's lock is held.
     act_recycler: Mutex<recycle::Recycler<recycle::HeldBuf>>,
     /// What `act_recycler` holds, in bytes of allocation: read without its lock.
     act_held: AtomicU64,
@@ -1146,10 +1139,10 @@ unsafe impl Sync for VulkanShared {}
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanShared {
     /// Live `VkDeviceMemory` objects: every block the pool's heap holds (shared, personal and
-    /// dedicated) plus those this backend allocated itself. A P2P export or import (`p2p.rs`,
-    /// `Backing::External`) and the UMA probe's imported host memory are not counted. Takes the
+    /// dedicated) plus those this backend allocated itself, which include a P2P export or import
+    /// (`p2p.rs`, `Backing::External`) and the UMA probe's imported host memory. Takes the
     /// pool's lock to sum the adapter's per-type counters, so it is for `prof.vram`, tests and the
-    /// near-limit path of the KV allocation-count check (`admit_memory_allocation`), never per
+    /// KV allocation-count check (`admit_memory_allocation`, once per KV buffer), not for every
     /// allocation. [`VulkanBackend::device_memory_allocations`] is this count.
     pub(crate) fn memory_objects(&self) -> u64 {
         self.pool.blocks() + self.raw_memory_allocations.load(Ordering::Relaxed)
@@ -1163,22 +1156,9 @@ impl VulkanShared {
         }
     }
 
-    /// The tally `make_buf_ex` counts an allocation of `kind` in, and `free_pooled` takes it out
-    /// of: a block the caller asked for is dedicated; a shared range and a personal block (the
-    /// heap's own block for a request larger than the next shared one) are pooled, as
-    /// gpu-allocator counted them.
-    fn allocation_counter(&self, kind: AllocationKind) -> &AtomicU64 {
-        match kind {
-            AllocationKind::Dedicated => &self.dedicated_allocations,
-            AllocationKind::Shared | AllocationKind::Personal => &self.pooled_allocations,
-        }
-    }
-
     /// Free an allocation of a buffer in `location`, and balance what `make_buf_ex` charged for
-    /// it: the allocation counts and the budget guard's fallback tally.
+    /// it: the budget guard's fallback tally.
     fn free_pooled(&self, alloc: Allocation, location: Location) {
-        self.allocation_counter(alloc.kind())
-            .fetch_sub(1, Ordering::Relaxed);
         if location == Location::GpuOnly {
             self.device_used.fetch_sub(alloc.size(), Ordering::Relaxed);
         }
@@ -1328,6 +1308,9 @@ enum Backing {
     /// Freed with a plain `vkFreeMemory` on drop (no unmap). Deliberately OUTSIDE the VRAM budget
     /// accounting: this is a gated probe/transport capability, not wired into any model path, and
     /// the import side aliases memory already owned by the exporting backend.
+    ///
+    /// It is still a live `VkDeviceMemory`, so it counts in `raw_memory_allocations` from the moment
+    /// it is made to its drop.
     External { memory: vk::DeviceMemory },
 }
 
@@ -1475,6 +1458,9 @@ impl Drop for VkBuffer {
                 // an independent `VkDeviceMemory` over the same pages, freed independently).
                 Backing::External { memory } => {
                     self.shared.device.free_memory(*memory, None);
+                    self.shared
+                        .raw_memory_allocations
+                        .fetch_sub(1, Ordering::Relaxed);
                 }
             }
             // Every OTHER variant owns `self.buffer` outright and must destroy it here. A `BdaSub`
@@ -2432,15 +2418,10 @@ fn probe_kv_alloc_cost(s: &VulkanShared) -> (KvAllocCost, bool) {
 
 /// `Ok` when one more `VkDeviceMemory` fits under the device's `limit`
 /// (`maxMemoryAllocationCount`), else the error a KV allocation is refused with: every KV cache
-/// buffer is its own allocation, so the count grows with layers times slots. `bound` is an upper
-/// bound on the live count kept by counters (`VulkanBackend::memory_allocations_bound`); only when
-/// it reaches the limit is the exact count (`exact`, which sums the heap's block counters under the
-/// pool lock) taken, so the check costs a few atomic loads everywhere but near the limit.
-fn admit_memory_allocation(bound: u64, exact: impl FnOnce() -> u64, limit: u64) -> Result<()> {
-    if bound < limit {
-        return Ok(());
-    }
-    let live = exact();
+/// buffer is its own allocation, so the count grows with layers times slots. `live` is the exact
+/// count the heap holds (`VulkanBackend::device_memory_allocations`); the numbers and the message
+/// are the only part of the check infr keeps.
+fn admit_memory_allocation(live: u64, limit: u64) -> Result<()> {
     if live < limit {
         return Ok(());
     }
@@ -5564,10 +5545,7 @@ impl VulkanBackend {
                 max_mem_alloc_size,
                 kv_alloc_cost: OnceLock::new(),
                 max_memory_allocations: u64::from(props.limits.max_memory_allocation_count),
-                memory_type_count: u64::from(mem_props.memory_type_count),
                 raw_memory_allocations: AtomicU64::new(0),
-                dedicated_allocations: AtomicU64::new(0),
-                pooled_allocations: AtomicU64::new(0),
                 kernel_limits: crate::caps::KernelLimits::of(&props.limits),
                 rte_f16: AtomicBool::new(false),
                 wave64,
@@ -6727,27 +6705,14 @@ impl VulkanBackend {
         staging_heap_budget_below_size_from(&mp, &reading, |heap| heap_ceiling(&self.shared, heap))
     }
 
-    /// Live `VkDeviceMemory` objects this backend holds, exactly: every pool block (shared,
-    /// personal and dedicated) plus those it allocated itself. A P2P export or import (`p2p.rs`,
-    /// `Backing::External`) and the UMA probe's imported host memory are not counted. Built off
-    /// the backend's own counters of live blocks under the pool's lock: for a test, `prof.vram`
-    /// or the near-limit path of the KV allocation-count check (`admit_memory_allocation`), never
-    /// per allocation.
+    /// Live `VkDeviceMemory` objects this backend holds, exactly: every block the pool's heap holds
+    /// (shared, personal and dedicated; heapr owns them, so its count is the one) plus those the
+    /// backend allocated itself (`raw_memory_allocations`, which includes a P2P export or import
+    /// and a host-pointer import). Takes the pool's lock to sum the adapter's per-type counters,
+    /// so it is for a test, `prof.vram` and the KV allocation-count check
+    /// (`admit_memory_allocation`, once per KV buffer), not for every allocation.
     pub fn device_memory_allocations(&self) -> u64 {
         self.shared.memory_objects()
-    }
-
-    /// An upper bound on [`device_memory_allocations`](Self::device_memory_allocations), from
-    /// counters kept where allocations are made and freed: exact for this backend's own
-    /// allocations and the pool's dedicated ones, and for its shared blocks the number of
-    /// live allocations in them (each lies in one block) plus one emptied block per memory type,
-    /// which the pool may keep. A few atomic loads.
-    fn memory_allocations_bound(&self) -> u64 {
-        let s = &self.shared;
-        s.raw_memory_allocations.load(Ordering::Relaxed)
-            + s.dedicated_allocations.load(Ordering::Relaxed)
-            + s.pooled_allocations.load(Ordering::Relaxed)
-            + s.memory_type_count
     }
 
     /// `maxMemoryAllocationCount`, read at construction: how many `VkDeviceMemory` objects this
@@ -7501,11 +7466,6 @@ impl VulkanBackend {
             return Err(be(format!("bind_buffer_memory: {e}")).into());
         }
 
-        // Count the allocation for `memory_allocations_bound` (balanced by `VkBuffer::drop`).
-        self.shared
-            .allocation_counter(allocation.kind())
-            .fetch_add(1, Ordering::Relaxed);
-
         // Charge the budget guard's fallback accounting (balanced by `VkBuffer::drop`).
         if location == Location::GpuOnly {
             self.shared
@@ -7647,8 +7607,7 @@ impl VulkanBackend {
         if usage == BufferUsage::KvCache {
             let admit = || {
                 admit_memory_allocation(
-                    self.memory_allocations_bound(),
-                    || self.device_memory_allocations(),
+                    self.device_memory_allocations(),
                     self.shared.max_memory_allocations,
                 )
             };
@@ -12549,19 +12508,12 @@ mod tests {
 
     /// A KV allocation is refused by name, with the count and the limit, at the device's
     /// `maxMemoryAllocationCount` (4096 is the minimum Vulkan guarantees), and admitted below it.
-    /// The exact count is taken only once the counters' bound reaches the limit.
     #[test]
     fn kv_allocation_past_the_allocation_count_is_refused() {
         const LIMIT: u64 = 4096;
-        assert!(admit_memory_allocation(
-            LIMIT - 1,
-            || panic!("the exact count is not taken below the limit"),
-            LIMIT
-        )
-        .is_ok());
-        assert!(admit_memory_allocation(LIMIT + 7, || LIMIT - 1, LIMIT).is_ok());
+        assert!(admit_memory_allocation(LIMIT - 1, LIMIT).is_ok());
         for live in [LIMIT, LIMIT + 1] {
-            let msg = admit_memory_allocation(live + 7, || live, LIMIT)
+            let msg = admit_memory_allocation(live, LIMIT)
                 .expect_err("an allocation past the limit must be refused")
                 .to_string();
             assert!(

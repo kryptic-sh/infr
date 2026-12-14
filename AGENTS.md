@@ -90,7 +90,7 @@ on every command. Run GPU commands one at a time.
   recording, so add `INFR_SEAM_NO_REPLAY=1` for decode op times.
   `INFR_PROF_STAGES=1` prints host-side stage timing; `INFR_PROF_VRAM=1` logs
   VRAM checkpoints, each costing a budget query and a mutex, with the live
-  `VkDeviceMemory` count (P2P and UMA-probe imports excluded) on every
+  `VkDeviceMemory` count (P2P and UMA-probe imports included) on every
   checkpoint line and a
   `vram forward N on <dev>: live memory objects BEFORE -> AFTER` line per
   forward, taken around the backend's `execute` call only (each count takes the

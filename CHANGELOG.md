@@ -83,11 +83,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   one `vram forward N on <device>: live memory objects BEFORE -> AFTER` line to
   stderr, so two builds' per-forward counts can be diffed. The count is the
   pool's blocks plus the backend's own allocations (P2P and UMA-probe imports
-  are not counted), read at the start and end of the backend's `execute` call
-  alone: allocations between forwards show as a gap from one AFTER to the next
-  BEFORE, and a forward that opens and frees a block shows 0. Reading the count
-  takes the pool lock to sum its block counters; with the switch off nothing is
-  read.
+  are counted), read at the start and end of the backend's `execute` call alone:
+  allocations between forwards show as a gap from one AFTER to the next BEFORE,
+  and a forward that opens and frees a block shows 0. Reading the count takes
+  the pool lock to sum its block counters; with the switch off nothing is read.
 
 ### Changed
 
@@ -192,6 +191,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   whitespace, then the next parameter, `</function>` or the end, so it may
   contain `<parameter=` and a `</parameter>` mid-line; `</function>` is still
   not required.
+- **The KV allocation-count check now counts P2P export and import memory.**
+  `VulkanBackend::device_memory_allocations`, which the check against
+  `maxMemoryAllocationCount` reads before each KV buffer, left out the
+  `VkDeviceMemory` of every P2P export and import (`p2p.rs`, used by the
+  pipeline and tensor-parallel runs on several GPUs). A KV allocation near the
+  limit on such a run could pass the check and then fail inside the driver,
+  instead of getting the named refusal. The count is now the heap's live blocks
+  plus the memory the backend allocates itself, P2P included.
 - **`attn_nc_fa` returned NaN on NVIDIA for rows whose blocks held a non-finite
   V at a masked key.** The shader summed P·V as `p · V` and re-summed with the
   masked keys' V replaced by 0 only if the sum came out non-finite; that check

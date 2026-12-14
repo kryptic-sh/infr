@@ -2833,6 +2833,50 @@ changing; not done, because it flips a recorded decision.
   row is unexplained (the iGPU never takes flash, so the score-scale change
   cannot move it); the row stands (`docs/testing/gpu-tolerance.md`).
 
+### B-XTX-QWEN35-NONFA-F16-SCORES — `gpu_deep_tolerance_qwen35` fails on the RX 7900 XTX: the nonfa tier's f16 scores (2026-12-14)
+
+**Tag:** accuracy · vulkan · shipped regression (0.6.0 to 0.8.0)
+
+On the RX 7900 XTX (RADV, Mesa 26.3.1, `Vulkan0`) `gpu_deep_tolerance_qwen35`
+fails on main: `gpu-float` prompt 0 prefill logit deviation `1.3912e-3` at
+position 16442, over the `DEEP_TABLE` bound `1.3e-3` (the row was set from
+`8.08e-4` on this card on 2026-12-01). v0.6.0 and v0.7.0 fail the same way. The
+RX 9060 XT under AMD Windows passes at `8.672538e-4` on main `9f42c778`, so it
+is not every device.
+
+**Cause, traced.** `0dd0ad6a` ("take the flash prefill for 8-23 rows at depth")
+added `VulkanBackend::kv_row_align()` (`NONFA_KV_TILE`, 256). With the cache
+capacity aligned, the last prefill microbatch of a deep prompt at head dim 256
+(Qwen3.5) passes `nonfa_read_rows <= att_cap_rows` and takes the coopmat "nonfa"
+chain (`attn_qk_warp`, `attn_softmax`, `attn_pv_warp`, `attn_pv_reduce`), whose
+`nonfa_s` scratch holds scores in f16. Before, that tail fell back to split-K
+(`attn_partial`, f32 scores). A capture test (since removed) showed both routes.
+A first bisect blamed `5b2206d3`; it caught a decode failure at that commit
+(fixed later by `afafc120`), and `5b2206d3`'s prefill line is `9.349307e-4`, as
+on its parent.
+
+**Fix in progress, parked on `xtx/nonfa-f32-scores-parked`** (`7ed64dd5`, on
+main `17dd0ca0`):
+
+- Full f32 (scores and the stored P in f32; P rounded to f16 only at the PV
+  operand load): `gpu_deep_tolerance_qwen35` passes at `7.251356e-4`. The deep
+  qwen3 and gemma3 tests and the qwen35 and gemma3 seam tests pass, and no known
+  defect went stale. The infr-vulkan attention, precision and split GPU tests
+  pass 128/128 on `Vulkan0` and `Vulkan1`. Cost, ABBA -r 3, `--ctx 34000`, at a
+  1-minute load of 3.2 (over the project's rule, so retake it): Qwen3.5-0.8B
+  pp512@d16384 15300.0 → 13390.5 t/s (0.875), pp512@d32768 10069.9 → 8522.3
+  (0.846), pp64@d16384 7485.0 → 6897.7 (0.922); Qwen3-0.6B (head dim 128, flash
+  tier) unchanged.
+- The branch tip is a half-applied cheaper variant (f32 scores, f16 P written by
+  softmax) and may not build: the error is expected to come from f16 scores (an
+  ulp of about 0.016 near 30, so about 1.6% after `exp`), not from f16 P.
+
+**Left:** finish the variant; measure it and the full-f32 arm against main at
+load below 1 (Qwen3.5 pp512@d16k/d32k, pp64@d16k, pp512@d0); pass the deep
+qwen35 test on the XTX. The project rule takes the accuracy: the most accurate
+arm that passes lands with its cost stated, and the speed is won back after. The
+final pass/fail is the XTX's, the only device seen failing.
+
 ### B-TOL-QWEN3-UB32-XTX — `gpu_seam_tolerance_qwen3` misses one prefill KL bound on the RX 7900 XTX (2026-12-07)
 
 On the RX 7900 XTX (RADV), `gpu_seam_tolerance_qwen3` fails one row: run

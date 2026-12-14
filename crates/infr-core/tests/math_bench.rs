@@ -186,14 +186,9 @@ fn lin(n: usize, lo: f32, hi: f32) -> Vec<f32> {
 
 /// `n` values spread over `lo..hi` in a fixed scrambled order (xorshift32, seeded).
 fn scattered(n: usize, lo: f32, hi: f32, seed: u32) -> Vec<f32> {
-    let mut s = seed;
+    let mut rng = rngr::XorShift32::new(seed);
     (0..n)
-        .map(|_| {
-            s ^= s << 13;
-            s ^= s >> 17;
-            s ^= s << 5;
-            lo + (hi - lo) * (s >> 8) as f32 / (1u32 << 24) as f32
-        })
+        .map(|_| lo + (hi - lo) * (rng.next_u32() >> 8) as f32 / (1u32 << 24) as f32)
         .collect()
 }
 

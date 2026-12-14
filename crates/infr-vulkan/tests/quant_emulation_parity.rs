@@ -60,17 +60,14 @@ const PLAIN: Int8Quant = Int8Quant {
 const K: usize = 8 * BLOCK;
 
 /// A seeded generator of values spread over several orders of magnitude.
-struct Lcg(u64);
+struct Lcg(rngr::Lcg64);
 
 impl Lcg {
     fn next(&mut self) -> f32 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        let u = (self.0 >> 40) as f32 / (1u64 << 24) as f32; // [0, 1)
+        let bits = self.0.next_u64();
+        let u = (bits >> 40) as f32 / (1u64 << 24) as f32; // [0, 1)
         let mag = 10f32.powf(u * 6.0 - 3.0);
-        if self.0 & 1 == 0 {
+        if bits & 1 == 0 {
             mag
         } else {
             -mag
@@ -160,7 +157,7 @@ fn rows() -> Vec<Vec<f32>> {
         block(&[9.0e6, -1.0e6, 4.0e5]),
         block(&[2.0e8, 9.0e6]),
     ];
-    let mut rng = Lcg(0x5EED);
+    let mut rng = Lcg(rngr::Lcg64::new(0x5EED));
     let mut noise = || (0..BLOCK).map(|_| rng.next()).collect::<Vec<f32>>();
     let mut out = Vec::new();
     assert_eq!(special.len(), TIE_ROW, "TIE_ROW follows the special rows");

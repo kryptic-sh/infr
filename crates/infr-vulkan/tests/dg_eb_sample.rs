@@ -44,7 +44,8 @@ fn host_reduce(row: &[f32], temp_inv: f32, u: f32) -> (u32, f32, u32) {
     (amax, h, sampled)
 }
 
-/// Deterministic xorshift-ish LCG for reproducible test logits (no external RNG dep in this crate).
+/// Deterministic LCG for reproducible test logits. Its increment is 1, not the PCG increment of
+/// `rngr::Lcg64`, so it is a different generator and stays local to keep this test's sequence.
 struct Lcg(u64);
 impl Lcg {
     fn next_f32(&mut self) -> f32 {

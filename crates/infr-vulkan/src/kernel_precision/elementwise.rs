@@ -814,7 +814,7 @@ struct NormInputs {
 /// 9.5e-7), so an epsilon outside the root or of the wrong size moves it by tens of percent. The
 /// others span four decades with random signs. Every value of an f16 case is an f16.
 fn norm_inputs(c: &NormCase, seed: u64) -> NormInputs {
-    let mut rng = Lcg(seed ^ (c.rows * 7919 + c.dim) as u64);
+    let mut rng = Lcg::new(seed ^ (c.rows * 7919 + c.dim) as u64);
     let mut x = spread(&mut rng, c.rows * c.dim, 4.0);
     for (i, v) in x[..c.dim].iter_mut().enumerate() {
         *v = 20.0 + ((i * 7) % 13) as f32 * 0.3 - 1.8;
@@ -1420,7 +1420,7 @@ fn gelu(g: Bounded) -> Bounded {
 
 /// The gate and up operands of an activation case.
 fn act_inputs(seed: u64) -> (Vec<f32>, Vec<f32>) {
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     let n = ACT_ROWS * ACT_NFF;
     let gate = (0..n)
         .map(|_| uniform(&mut rng, -ACT_GATE, ACT_GATE))
@@ -1677,7 +1677,7 @@ fn run_rope(be: &VulkanBackend, kind: RopeKind, ff: bool, x: &[f32], pos0: u32) 
 
 /// A rope case's activations: four decades, random signs.
 fn rope_x(seed: u64) -> Vec<f32> {
-    spread(&mut Lcg(seed), ROPE_T * ROPE_NH * ROPE_HD, 4.0)
+    spread(&mut Lcg::new(seed), ROPE_T * ROPE_NH * ROPE_HD, 4.0)
 }
 
 fn rope_cases() -> Vec<Case> {
@@ -1715,7 +1715,7 @@ fn rope_cases() -> Vec<Case> {
 /// Logits over `[-30, 30)`, the range `logits_tail.rs`'s timing draws, with every 97th at ±400
 /// so the shader's clamp of `x / cap` runs too.
 fn logits(n: usize, seed: u64) -> Vec<f32> {
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     (0..n)
         .map(|i| match i % 97 {
             0 => 400.0,
@@ -1872,7 +1872,7 @@ const SOFTMAX_SHAPES: [(usize, usize, f32, bool); 3] = [
 
 /// A softmax case's logits: uniform over `[-30, 30)`.
 fn softmax_x(rows: usize, dim: usize) -> Vec<f32> {
-    let mut rng = Lcg(0x50f7 ^ dim as u64);
+    let mut rng = Lcg::new(0x50f7 ^ dim as u64);
     (0..rows * dim)
         .map(|_| uniform(&mut rng, -30.0, 30.0))
         .collect()
@@ -2071,7 +2071,7 @@ const COPY_STRIDE: usize = 1024;
 
 /// Run a plumbing case and its reference.
 fn plumb_outcome(be: &VulkanBackend, kind: Plumb) -> Outcome {
-    let mut rng = Lcg(0x91b ^ kind as u64);
+    let mut rng = Lcg::new(0x91b ^ kind as u64);
     let n = PLUMB_ROWS * PLUMB_N;
     let mut g = Graph::new();
     let (got, want): (Vec<f32>, Vec<Bounded>) = match kind {
@@ -2333,7 +2333,7 @@ fn a_planted_dropped_softmax_scale_exceeds_the_bound() {
     };
     let (dim, scale) = (1000, 0.7f32);
     let x: Vec<f32> = {
-        let mut rng = Lcg(0x5ca1);
+        let mut rng = Lcg::new(0x5ca1);
         (0..64 * dim)
             .map(|_| uniform(&mut rng, -30.0, 30.0))
             .collect()
@@ -2619,7 +2619,7 @@ const PRECISE_ONE_OVER_SQRT_LINE: &str =
 /// exact in f32), a 1 at element 1 so its output is the scale itself, a weight of ones, a
 /// power-of-two width (the mean square is the exact quotient) and no epsilon.
 fn scale_probe_rows(rows: usize, dim: usize) -> Vec<f32> {
-    let mut rng = Lcg(0x5c41e);
+    let mut rng = Lcg::new(0x5c41e);
     let mut x: Vec<f32> = (0..rows * dim)
         .map(|_| (rng.bits() % 61) as f32 - 30.0)
         .collect();
@@ -2751,7 +2751,7 @@ const ORDER_ROWS: usize = 64;
 /// the adds decides its bits. Each row starts with 1, the element the measured copies write their
 /// row's sum through unchanged.
 fn order_inputs(rows: usize, dim: usize) -> Vec<f32> {
-    let mut rng = Lcg(0x03d3 ^ dim as u64);
+    let mut rng = Lcg::new(0x03d3 ^ dim as u64);
     let mut x: Vec<f32> = (0..rows * dim)
         .map(|_| {
             let m = (rng.bits() % 4095 + 1) as f32;

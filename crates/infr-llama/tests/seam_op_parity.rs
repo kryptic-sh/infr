@@ -8582,13 +8582,8 @@ fn gather_rows_feeds_compress_pool() {
 /// A valid K-quant bank of `n_elems` weights: random quant and scale bits, small super-scales.
 fn kq_bank(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     let (epb, bpb) = infr_gguf::block_layout(dt);
-    let mut s = seed;
-    let mut byte = || {
-        s = s
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (s >> 33) as u8
-    };
+    let mut rng = rngr::Lcg64::new(seed);
+    let mut byte = || (rng.next_u64() >> 33) as u8;
     let mut out = Vec::with_capacity(n_elems / epb * bpb);
     for _ in 0..n_elems / epb {
         let mut b: Vec<u8> = (0..bpb).map(|_| byte()).collect();

@@ -49,14 +49,10 @@ mod tests {
     /// Output rows: two extra rows of sentinel past M, where a store past the last real row shows.
     const MPAD: usize = M + 2;
 
-    struct Rng(u64);
+    struct Rng(rngr::Lcg64);
     impl Rng {
         fn byte(&mut self) -> u8 {
-            self.0 = self
-                .0
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (self.0 >> 33) as u8
+            (self.0.next_u64() >> 33) as u8
         }
     }
 
@@ -71,7 +67,7 @@ mod tests {
     /// the plain synth's are a few times smaller.
     fn synth_bank_with(dt: DType, n_elems: usize, seed: u64, real_mins: bool) -> Vec<u8> {
         let (epb, bpb) = infr_gguf::block_layout(dt);
-        let mut rng = Rng(seed);
+        let mut rng = Rng(rngr::Lcg64::new(seed));
         let mut out = Vec::with_capacity(n_elems / epb * bpb);
         for _ in 0..n_elems / epb {
             let mut b: Vec<u8> = (0..bpb).map(|_| rng.byte()).collect();

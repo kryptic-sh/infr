@@ -1230,14 +1230,9 @@ mod tests {
         /// The report's own roundings: the binary32 logarithm of the normalizer and the final
         /// binary32 value, each half an ulp of a number below 32.
         const BOUND: f64 = 1e-5;
-        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rng = rngr::Lcg64::new(0x9E37_79B9_7F4A_7C15);
         let logits: Vec<f32> = (0..151_936)
-            .map(|_| {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                ((state >> 40) as f32 / (1u64 << 24) as f32) * 12.0 - 6.0
-            })
+            .map(|_| ((rng.next_u64() >> 40) as f32 / (1u64 << 24) as f32) * 12.0 - 6.0)
             .collect();
         let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let lse = f64::from(max)

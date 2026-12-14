@@ -501,7 +501,7 @@ fn f32_inputs(case: &AttnCase, seed: u64) -> AttnInputs {
 }
 
 fn inputs_rounded(case: &AttnCase, seed: u64, round: Round) -> AttnInputs {
-    let mut rng = Lcg(seed ^ (case.rows * 7919 + case.kv * 31 + case.hd) as u64);
+    let mut rng = Lcg::new(seed ^ (case.rows * 7919 + case.kv * 31 + case.hd) as u64);
     let cap = cache_rows(case.kv);
     let q = (0..case.rows * case.nh * case.hd)
         .map(|_| uniform(&mut rng, QK_SPREAD, round))
@@ -532,7 +532,7 @@ const RAMP_NOISE: f32 = 0.05;
 
 fn ramp_inputs(case: &AttnCase, seed: u64) -> AttnInputs {
     let mut inp = attn_inputs(case, seed);
-    let mut rng = Lcg(seed ^ 0x7a3d);
+    let mut rng = Lcg::new(seed ^ 0x7a3d);
     for x in &mut inp.q {
         *x = emulate::round(Round::F16, 1.0 + uniform_f16(&mut rng, RAMP_NOISE));
     }
@@ -564,7 +564,7 @@ struct MlaInputs {
 /// absorbed query's dot with the latent half alone. The weights are scaled so the absorbed query
 /// is about Q's size.
 fn mla_inputs(case: &AttnCase, seed: u64) -> MlaInputs {
-    let mut rng = Lcg(seed ^ (case.rows * 7919 + case.kv) as u64);
+    let mut rng = Lcg::new(seed ^ (case.rows * 7919 + case.kv) as u64);
     let qd = MLA_NOPE + MLA_ROPE;
     let mut q = vec![0.0f32; case.rows * case.nh * qd];
     for head in q.chunks_mut(qd) {
@@ -2043,7 +2043,7 @@ const EXACT_BIG: f32 = 2048.0;
 /// a masked key's zero product is a positive zero on the matrix unit): the first key's are
 /// [`EXACT_BIG`], the others 1 to 3 quanta.
 fn exact_inputs(case: &AttnCase) -> CaseInputs {
-    let mut rng = Lcg(0xe4ac ^ case.kv as u64);
+    let mut rng = Lcg::new(0xe4ac ^ case.kv as u64);
     let mut small = || (1 + rng.bits() % 3) as f32 * EXACT_QUANTUM;
     match case.kind {
         Kind::Mla { .. } => {

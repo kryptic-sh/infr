@@ -108,7 +108,7 @@ struct ConvInputs {
 }
 
 fn conv_inputs(c: &Conv, seed: u64) -> ConvInputs {
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     let width = if c.short { 3 * c.cc } else { c.cc };
     ConvInputs {
         // Inputs to 10 and taps to 1 keep every sum under 40, inside f32's `exp`: an overflow to
@@ -350,7 +350,7 @@ struct DeltaInputs {
 }
 
 fn delta_inputs(c: &Delta, seed: u64) -> DeltaInputs {
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     let mut spread = |n: usize, decades: f32, scale: f32| -> Vec<f32> {
         (0..n).map(|_| rng.value(false, decades) * scale).collect()
     };
@@ -360,7 +360,7 @@ fn delta_inputs(c: &Delta, seed: u64) -> DeltaInputs {
     );
     let v = spread(c.rows * c.nv * c.vd, 2.0, 1.0);
     let state = spread(c.nv * c.kd * c.vd, 2.0, 0.1);
-    let mut rng = Lcg(seed ^ 0xde17a);
+    let mut rng = Lcg::new(seed ^ 0xde17a);
     let mut uni = |n: usize, lo: f32, hi: f32| -> Vec<f32> {
         (0..n).map(|_| uniform(&mut rng, lo, hi)).collect()
     };

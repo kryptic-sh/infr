@@ -64,7 +64,7 @@ pub(super) const CASE_IDS: [&str; 4] = ["exl3_dequant", "exl3_mmv", "exl3_reduce
 
 /// A trellis of `in_f × out_f` weights at `bits` bits each: any bits are a valid trellis.
 fn trellis(in_f: usize, out_f: usize, bits: usize, seed: u64) -> Vec<u8> {
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     (0..in_f * out_f * bits / 8)
         .map(|_| rng.bits() as u8)
         .collect()
@@ -433,7 +433,7 @@ impl Had {
     }
 
     fn inputs(self) -> (Vec<f32>, Vec<f32>) {
-        let mut rng = Lcg((self.rows * self.n + self.block) as u64 + u64::from(self.inverse));
+        let mut rng = Lcg::new((self.rows * self.n + self.block) as u64 + u64::from(self.inverse));
         let x = (0..self.rows * self.n)
             .map(|_| rng.value(false, 3.0))
             .collect();
@@ -668,7 +668,7 @@ impl Mmv {
 
     fn inputs(self) -> MmvInputs {
         let seed = (self.in_f * 31 + self.bits * 7 + self.splits) as u64 + u64::from(self.rotated);
-        let mut rng = Lcg(seed);
+        let mut rng = Lcg::new(seed);
         let x = if self.rotated {
             let mut x: Vec<f32> = (0..self.in_f).map(|_| rng.value(false, 3.0)).collect();
             x[OUTLIER_COLUMN] = self.magnitude;
@@ -1053,7 +1053,7 @@ const PREFILL_ROWS: usize = 64;
 /// outlier, as [`super::moe::OUTLIER`] is), each row times random signs and through the normalized
 /// 128-block Walsh-Hadamard transform, in f64 then rounded once.
 fn rotated(m: usize, k: usize, seed: u64, magnitude: f32) -> Vec<f32> {
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     let mut x: Vec<f64> = (0..m * k)
         .map(|_| f64::from(rng.value(false, 3.0)) * if rng.bits() & 1 == 0 { 1.0 } else { -1.0 })
         .collect();

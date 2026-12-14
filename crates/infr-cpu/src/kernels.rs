@@ -7455,10 +7455,10 @@ mod kernel_tests {
     use infr_core::tensor::DType;
     use infr_gguf::dequant::{dequant_block, dequant_codebook};
 
+    /// Advances `seed` one step of `rngr::Lcg64` and returns the new state; the callers keep their
+    /// seeds as plain `u64`.
     fn lcg(seed: &mut u64) -> u64 {
-        *seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+        *seed = rngr::Lcg64::new(*seed).next_u64();
         *seed
     }
     fn det_bytes(n: usize, mut seed: u64) -> Vec<u8> {

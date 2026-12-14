@@ -71,15 +71,11 @@ const WARM_PSO_CATASTROPHIC_FACTOR: f64 = 4.0;
 /// jitter.
 const WARM_PSO_FLOOR_MS: f64 = 25.0;
 
-/// Deterministic inputs (LCG — no rng dependency), so "the same result" is a byte-exact claim.
-fn rand_f32(n: usize, mut s: u64) -> Vec<f32> {
+/// Deterministic inputs (`rngr::Lcg64`), so "the same result" is a byte-exact claim.
+fn rand_f32(n: usize, s: u64) -> Vec<f32> {
+    let mut rng = rngr::Lcg64::new(s);
     (0..n)
-        .map(|_| {
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((s >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
-        })
+        .map(|_| ((rng.next_u64() >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0)
         .collect()
 }
 

@@ -11,14 +11,10 @@ use infr_core::DType;
 use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::VulkanBackend;
 
-struct Rng(u64);
+struct Rng(rngr::Lcg64);
 impl Rng {
     fn byte(&mut self) -> u8 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) as u8
+        (self.0.next_u64() >> 33) as u8
     }
     fn f32(&mut self) -> f32 {
         self.byte() as f32 / 128.0 - 1.0
@@ -28,7 +24,7 @@ impl Rng {
 /// Valid Q4_K/Q6_K blocks: random payload with small positive scale fields.
 fn synth(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     let (epb, bpb) = infr_gguf::block_layout(dt);
-    let mut rng = Rng(seed);
+    let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_elems / epb * bpb);
     for _ in 0..n_elems / epb {
         let mut b: Vec<u8> = (0..bpb).map(|_| rng.byte()).collect();
@@ -71,7 +67,7 @@ fn kq_fma_gemv_parity() {
                 let bank = synth(dt, n, 0x6e ^ (in_f * out_f) as u64 ^ dt as u64);
                 let wq = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
                 let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
-                let mut rng = Rng(7 + in_f as u64);
+                let mut rng = Rng(rngr::Lcg64::new(7 + in_f as u64));
                 let xv: Vec<f32> = (0..in_f).map(|_| rng.f32()).collect();
                 let rv: Vec<f32> = (0..out_f).map(|_| rng.f32()).collect();
                 let x = upload(&be, bytemuck::cast_slice(&xv), BufferUsage::Activations);
@@ -251,7 +247,7 @@ fn kq_fma_mrow_parity() {
                 let bank = synth(dt, n, 0x6e ^ (in_f * out_f) as u64 ^ dt as u64);
                 let wq = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
                 let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
-                let mut rng = Rng(7 + in_f as u64 + rows as u64 * 131);
+                let mut rng = Rng(rngr::Lcg64::new(7 + in_f as u64 + rows as u64 * 131));
                 let xv: Vec<f32> = (0..rows * in_f).map(|_| rng.f32()).collect();
                 let x = upload(&be, bytemuck::cast_slice(&xv), BufferUsage::Activations);
                 let y = be
@@ -657,7 +653,7 @@ fn kq_warp_gemv_and_mrow_parity() {
             let bank = synth(dt, n, 0x9b ^ (in_f * out_f) as u64 ^ dt as u64);
             let wq = infr_gguf::dequant::dequant_block(dt, &bank).unwrap();
             let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
-            let mut rng = Rng(17 + in_f as u64 + out_f as u64);
+            let mut rng = Rng(rngr::Lcg64::new(17 + in_f as u64 + out_f as u64));
             let xv: Vec<f32> = (0..in_f).map(|_| rng.f32()).collect();
             let rv: Vec<f32> = (0..out_f).map(|_| rng.f32()).collect();
             let x = upload(&be, bytemuck::cast_slice(&xv), BufferUsage::Activations);
@@ -717,7 +713,9 @@ fn kq_warp_gemv_and_mrow_parity() {
             let w = upload(&be, &pad_to_u32_align(&bank), BufferUsage::Weights);
             for nr in [2usize, 4] {
                 for rows in [2usize, 4, 7] {
-                    let mut rng = Rng(31 + in_f as u64 + rows as u64 * 97 + nr as u64);
+                    let mut rng = Rng(rngr::Lcg64::new(
+                        31 + in_f as u64 + rows as u64 * 97 + nr as u64,
+                    ));
                     let xv: Vec<f32> = (0..rows * in_f).map(|_| rng.f32()).collect();
                     let x = upload(&be, bytemuck::cast_slice(&xv), BufferUsage::Activations);
                     let y = be

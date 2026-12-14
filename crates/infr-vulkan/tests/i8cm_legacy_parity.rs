@@ -20,14 +20,10 @@ use infr_core::{DType, Graph, Op, TensorDesc};
 use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::VulkanBackend;
 
-struct Rng(u64);
+struct Rng(rngr::Lcg64);
 impl Rng {
     fn byte(&mut self) -> u8 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) as u8
+        (self.0.next_u64() >> 33) as u8
     }
 }
 
@@ -36,7 +32,7 @@ impl Rng {
 fn synth_legacy(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     let (epb, bpb) = infr_gguf::block_layout(dt);
     assert_eq!(n_elems % epb, 0);
-    let mut rng = Rng(seed);
+    let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_elems / epb * bpb);
     for _ in 0..n_elems / epb {
         let df = 0.004 + (rng.byte() as f32) * 1e-5;

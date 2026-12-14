@@ -99,7 +99,7 @@ struct Mmq {
 /// Each token's two experts, drawn so the experts' row counts differ: the slots' experts in
 /// expert order, the bucket counts and offsets, and each slot's token.
 fn routing(tokens: usize, seed: u64) -> (Vec<usize>, Vec<u32>, Vec<u32>, Vec<u32>) {
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     let mut pick: Vec<[usize; 2]> = Vec::with_capacity(tokens);
     for _ in 0..tokens {
         // Skewed toward the low experts, so some segments span more than one row tile.

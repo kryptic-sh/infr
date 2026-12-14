@@ -429,7 +429,7 @@ fn weights(c: &Router, l: &[f32], ids: &[u32]) -> Vec<Bounded> {
 /// A router case's inputs: the logits, `[tokens, n_expert]`, and the bias, redrawn per token
 /// until group-limited routing's choice is determined, with token 0's tie planted.
 fn router_inputs(c: &Router, seed: u64) -> (Vec<f32>, Vec<f32>) {
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     let n = c.n_expert;
     let mut bias: Vec<f32> = (0..n)
         .map(|_| {
@@ -700,7 +700,7 @@ struct AccRun {
 const ACC_FLOOR: &str = FUSED;
 
 fn acc_run(be: &VulkanBackend, kind: Acc, drop_slot: bool) -> Result<AccRun, String> {
-    let mut rng = Lcg(0xacc ^ kind_seed(kind));
+    let mut rng = Lcg::new(0xacc ^ kind_seed(kind));
     let (rows, k, ne) = (ACC_ROWS, ACC_USED, ACC_NE);
     let slots = rows * k;
     let down: Vec<f32> = (0..slots * ne).map(|_| rng.value(false, 4.0)).collect();
@@ -937,7 +937,7 @@ pub(super) fn outlier_rows(rows: usize, k: usize, seed: u64, magnitude: f32) -> 
     // value beside it.
     assert!(magnitude > crate::recorder::QUANT_Q8_HI_RATIO * ORDINARY_MAX);
     assert!(k >= 8 * BLOCK);
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     let mut x: Vec<f32> = (0..rows * k)
         .map(|_| rng.value(false, 2.0) * (ORDINARY_MAX / 10.0))
         .collect();
@@ -1332,7 +1332,7 @@ fn a_planted_f16_expert_accumulate_exceeds_the_bound() {
         return;
     };
     let (rows, k, ne) = (ACC_ROWS, ACC_USED, ACC_NE);
-    let mut rng = Lcg(0xf16);
+    let mut rng = Lcg::new(0xf16);
     let y: Vec<f32> = (0..rows * k * ne).map(|_| rng.value(false, 2.0)).collect();
     let w: Vec<f32> = (0..rows * k)
         .map(|_| uniform(&mut rng, 0.01, 0.5))

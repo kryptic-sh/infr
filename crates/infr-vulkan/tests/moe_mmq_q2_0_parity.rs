@@ -26,14 +26,10 @@ use infr_vulkan::pager::GpuPager;
 use infr_vulkan::VulkanBackend;
 
 /// Deterministic byte stream so failures reproduce.
-struct Rng(u64);
+struct Rng(rngr::Lcg64);
 impl Rng {
     fn byte(&mut self) -> u8 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) as u8
+        (self.0.next_u64() >> 33) as u8
     }
 }
 
@@ -45,7 +41,7 @@ fn synth_q2(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
         DType::Pq2_0 => (128usize, 34usize),
         other => panic!("unexpected dtype {other:?}"),
     };
-    let mut rng = Rng(seed);
+    let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_elems / qk * bpb);
     for _ in 0..n_elems / qk {
         let d = half::f16::from_f32(0.004 + (rng.byte() as f32) * 1e-5).to_le_bytes();

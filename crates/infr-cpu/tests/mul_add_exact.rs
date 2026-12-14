@@ -106,13 +106,8 @@ fn mul_add_is_correctly_rounded() {
         .iter()
         .map(|&(a, b, c, _)| (a, b, c))
         .collect();
-    let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut next = || {
-        s = s
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (s >> 32) as u32
-    };
+    let mut rng = rngr::Lcg64::new(0x9E37_79B9_7F4A_7C15);
+    let mut next = || rng.next_u32();
     let finite = |bits: u32| {
         let f = f32::from_bits(bits);
         if f.is_finite() {

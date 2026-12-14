@@ -1059,12 +1059,10 @@ pub(crate) mod tests {
                 pairs.extend([pos as f32 * f, 1e30]);
             }
         }
-        let mut seed = 0x2545_f491u32;
+        let mut rng = rngr::XorShift32::new(0x2545_f491);
         for _ in 0..1 << 16 {
             let mut next = || {
-                seed ^= seed << 13;
-                seed ^= seed >> 17;
-                seed ^= seed << 5;
+                let seed = rng.next_u32();
                 // Exponents within 2^-20..2^20, any significand: normal operands and quotient.
                 f32::from_bits((seed & 0x007f_ffff) | ((107 + (seed >> 23) % 41) << 23))
             };
@@ -1145,13 +1143,8 @@ pub(crate) mod tests {
         // Positions to the domain limit, where pair 0's angle (its frequency is 1) is the
         // position itself: a spread, and dense samples around the odd multiples of pi/4, where
         // a rounded `x * 2/pi` picks the wrong quadrant.
-        let mut seed = 0x9e37_79b9u32;
-        let mut next = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            seed
-        };
+        let mut rng = rngr::XorShift32::new(0x9e37_79b9);
+        let mut next = move || rng.next_u32();
         let limit = infr_core::math::ROPE_ANGLE_MAX;
         xs.extend(
             (0..1 << 18).map(|_| 131072.0 + (next() >> 8) as f32 * (limit - 131072.0) / limit),

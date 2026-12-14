@@ -260,13 +260,8 @@ mod tests {
     // higher-bit formats are more accurate.
     #[test]
     fn quantize_dequant_roundtrip() {
-        let mut s: u64 = 0xC0FFEE;
-        let mut rnd = || {
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((s >> 33) as f32 / (1u32 << 31) as f32) - 1.0
-        };
+        let mut rng = rngr::Lcg64::new(0xC0FFEE);
+        let mut rnd = || ((rng.next_u64() >> 33) as f32 / (1u32 << 31) as f32) - 1.0;
         let mut src = [0f32; QK];
         for v in src.iter_mut() {
             *v = (rnd() + rnd() + rnd()) * 4.0;

@@ -223,7 +223,7 @@ fn scale_offsets(dtype: DType) -> &'static [usize] {
 pub(super) fn weight_bytes(dtype: DType, elems: usize, seed: u32) -> Vec<u8> {
     let mut w = infr_testkit::synth_weight(dtype, elems, seed);
     let (_, bpb) = infr_gguf::block_layout(dtype);
-    let mut rng = Lcg(u64::from(seed) ^ 0x5ca1e);
+    let mut rng = Lcg::new(u64::from(seed) ^ 0x5ca1e);
     for blk in w.chunks_mut(bpb) {
         for &at in scale_offsets(dtype) {
             let v = f16_at(blk, at) * rng.value(true, W_SCALE_DECADES);
@@ -253,7 +253,7 @@ pub(super) fn tensor_bytes(prefix: &[u8], rows: &[u8]) -> Vec<u8> {
 /// codes uniform in ±127, and one lane at ±127. Row `min(m, 2) − 1` has an all-zero block, whose
 /// scale and codes are zero.
 fn activations(m: usize, k: usize, seed: u64) -> Vec<f32> {
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     let mut x = Vec::with_capacity(m * k);
     for _ in 0..m * k / BLOCK {
         let d = f16::from_f32(rng.value(true, X_DECADES) / 127.0).to_f32();
@@ -1456,7 +1456,7 @@ fn encode_exact(dtype: DType, q: &[i8], scale_min: impl Fn(usize) -> (u8, u8)) -
 fn exact_int8_inputs(case: &Int8Case) -> (Vec<f32>, Vec<u8>, Vec<WBlock>) {
     let (m, k, n) = (case.m, case.k, case.n);
     let nb = k / BLOCK;
-    let mut rng = Lcg(0x0dd8 ^ (m * 131 + k) as u64);
+    let mut rng = Lcg::new(0x0dd8 ^ (m * 131 + k) as u64);
     let mut x = Vec::with_capacity(m * k);
     for _ in 0..m {
         for b in 0..nb {

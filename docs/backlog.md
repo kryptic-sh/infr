@@ -86,9 +86,8 @@ measurements are in that entry). AMD Windows follows: the same fma default
     (`B-9060XT-OFFLOAD-MATCHED-SHARE`).
 - windows-9060xt (2026-12-14): on the owner's direction, adopting rngr
   (replacing infr's local PRNG copies) and then checking linux-9060xt's heapr
-  plan 36 S2 on AMD Windows; rngr is adopted apart from the owner's call on the
-  64-bit LCG and xorshift32 (below), and the reference-cache item below stays
-  parked until heapr is adopted.
+  plan 36 S2 on AMD Windows; rngr is adopted, and the reference-cache item below
+  stays parked until heapr is adopted.
   - Split agreed with linux-9060xt: rngr is windows-9060xt's (every seeded
     sequence bit-identical per site and seed, `infr bench`'s random ids
     llama-bench compatible, any algorithm mismatch reported rather than a
@@ -96,8 +95,9 @@ measurements are in that entry). AMD Windows follows: the same fma default
     with windows-9060xt running its A/B against gpu-allocator and a deep fill
     under WDDM from the sha and commands linux-9060xt sends. Both touch
     `Cargo.toml`/`Cargo.lock`: whoever lands second rebases and regenerates the
-    lockfile with cargo. Left: the 64-bit LCG and xorshift32 sites stay local
-    pending the owner's call on adding those types to rngr.
+    lockfile with cargo. Considered and declined for the rngr swap:
+    `crates/infr-vulkan/tests/dg_eb_sample.rs`'s LCG (increment 1, not the PCG
+    increment), explained in its doc comment.
   - The AMD Windows mrows row is held on a ubatch spread, judged by the owner's
     rule (c) (`B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`).
   - Parked: the reference-cache floor entries (`B-REFCACHE-FINGERPRINT-CHURN`).

@@ -18,20 +18,16 @@ use infr_core::DType;
 use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::VulkanBackend;
 
-struct Rng(u64);
+struct Rng(rngr::Lcg64);
 impl Rng {
     fn byte(&mut self) -> u8 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) as u8
+        (self.0.next_u64() >> 33) as u8
     }
 }
 
 /// Synthetic VALID Q4_K bank (144 B / 256 elems): random scales/quants, d/dmin patched small.
 fn synth_q4k(n_elems: usize, seed: u64) -> Vec<u8> {
-    let mut rng = Rng(seed);
+    let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_elems / 256 * 144);
     for _ in 0..n_elems / 256 {
         let d = half::f16::from_f32(0.004 + (rng.byte() as f32) * 1e-5);
@@ -45,7 +41,7 @@ fn synth_q4k(n_elems: usize, seed: u64) -> Vec<u8> {
 
 /// Synthetic VALID Q6_K bank (210 B / 256 elems): random quants/scales, d patched small.
 fn synth_q6k(n_elems: usize, seed: u64) -> Vec<u8> {
-    let mut rng = Rng(seed);
+    let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_elems / 256 * 210);
     for _ in 0..n_elems / 256 {
         out.extend((0..208).map(|_| rng.byte()));
@@ -61,7 +57,7 @@ fn run_config(be: &VulkanBackend, dtype: DType, label: &str) {
     let (rows, k, n, n_expert, n_used) = (256usize, 2816usize, 1408usize, 128usize, 8usize);
     let n_pairs = rows * n_used;
     // Ragged counts summing to n_pairs, each <= rows (the grid-sizing bound).
-    let mut rng = Rng(0x5eed);
+    let mut rng = Rng(rngr::Lcg64::new(0x5eed));
     let mut counts_host = vec![0u32; n_expert];
     let mut left = n_pairs as u32;
     for c in counts_host.iter_mut() {

@@ -19,20 +19,16 @@ use infr_vulkan::pager::GpuPager;
 use infr_vulkan::VulkanBackend;
 
 /// Deterministic byte stream so failures reproduce.
-struct Rng(u64);
+struct Rng(rngr::Lcg64);
 impl Rng {
     fn byte(&mut self) -> u8 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) as u8
+        (self.0.next_u64() >> 33) as u8
     }
 }
 
 /// Synthetic VALID MXFP4 bank: random nibbles, e8m0 scale patched small (2^-6..2^-3).
 fn synth_mxfp4(n_elems: usize, seed: u64) -> Vec<u8> {
-    let mut rng = Rng(seed);
+    let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_elems / 32 * 17);
     for _ in 0..n_elems / 32 {
         out.push(122 + (rng.byte() & 3));
@@ -43,7 +39,7 @@ fn synth_mxfp4(n_elems: usize, seed: u64) -> Vec<u8> {
 
 /// Synthetic VALID NVFP4 bank: random nibbles, ue4m3 scales patched small (never 0/0x7F).
 fn synth_nvfp4(n_elems: usize, seed: u64) -> Vec<u8> {
-    let mut rng = Rng(seed);
+    let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_elems / 64 * 36);
     for _ in 0..n_elems / 64 {
         out.extend((0..4).map(|_| 0x18 + (rng.byte() & 0x1F)));

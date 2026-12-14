@@ -5,14 +5,9 @@ use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::VulkanBackend;
 
 fn logits(n: usize, seed: u64) -> Vec<f32> {
-    let mut s = seed;
+    let mut rng = rngr::Lcg64::new(seed);
     (0..n)
-        .map(|_| {
-            s = s
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((s >> 33) as u32 as f32 / u32::MAX as f32 - 0.5) * 60.0
-        })
+        .map(|_| ((rng.next_u64() >> 33) as u32 as f32 / u32::MAX as f32 - 0.5) * 60.0)
         .collect()
 }
 

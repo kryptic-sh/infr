@@ -22160,13 +22160,10 @@ mod tests {
         // the f16 cache cast is exact): a fixed column pattern makes every key row a constant
         // shift of the others, which once made the output invariant to a transposed wk_b. Random
         // rows make the scores, and hence the output, genuinely depend on the absorbed query.
-        let mut state = 0x1234_5678u32;
+        let mut rng = rngr::XorShift32::new(0x1234_5678);
         let mut ki = Vec::with_capacity(cap_rows * key_len);
         for _ in 0..cap_rows * key_len {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            ki.push(((state % 1999) as f32 - 999.0) / 1024.0);
+            ki.push(((rng.next_u32() % 1999) as f32 - 999.0) / 1024.0);
         }
         let bq = upf32(&be, &qi);
         let bwk = upf32(&be, &wk);

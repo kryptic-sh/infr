@@ -1301,6 +1301,7 @@ dependencies = [
  "infr-testkit",
  "metal",
  "objc",
+ "rngr",
  "tracing",
 ]
 
@@ -2209,9 +2210,9 @@ dependencies = [
 
 [[package]]
 name = "rngr"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4835ef9840b80c49b40666752daa353df88fbb71385d078c4b692db6c5d83dd4"
+checksum = "69e10eb623f2b7276580f92709d13271a48336087e942d7160b33f36ad6c2f60"
 
 [[package]]
 name = "roff"

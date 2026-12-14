@@ -50,8 +50,8 @@ infr-testkit = { path = "crates/infr-testkit" }
 thiserror = "2"
 anyhow = "1"
 half = "2"
-# The PRNGs (splitmix64, xorshift64) the sampler, the bench prompt and the pager shapes share.
-rngr = "0.1"
+# Seeded PRNGs (`rngr`): the sampler, the bench prompt, the pager shapes and the test fixtures.
+rngr = "0.1.1"
 bytemuck = "1"
 serde = { version = "1", features = ["derive"] }
 # preserve_order: chat templates `tojson` the request's tool definitions into the prompt — HF

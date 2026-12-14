@@ -330,15 +330,15 @@ fn family_of(stem: &str) -> Result<&'static str, String> {
 // ─── inputs and the reference ─────────────────────────────────────────────────────────────────
 
 /// A seeded generator of values spread over several decades.
-struct Lcg(u64);
+struct Lcg(rngr::Lcg64);
 
 impl Lcg {
+    fn new(seed: u64) -> Self {
+        Self(rngr::Lcg64::new(seed))
+    }
+
     fn bits(&mut self) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        self.0 >> 24
+        self.0.next_u64() >> 24
     }
 
     /// A value of `decades` decades of magnitude centred on 1, with a random sign, or the
@@ -396,7 +396,7 @@ fn pack_weight(dtype: DType, w: &[f32]) -> (Vec<f32>, Vec<u8>) {
 /// outliers out, so an output is its own `Σ|t|` and a rounding of the output shows against the
 /// bound.
 fn inputs(dtype: DType, m: usize, k: usize, same_sign: bool) -> Inputs {
-    let mut rng = Lcg(0x5eed ^ (m * 131 + k) as u64 ^ dtype as u64);
+    let mut rng = Lcg::new(0x5eed ^ (m * 131 + k) as u64 ^ dtype as u64);
     // Positive products sum to `k` times their mean, which an f16 store must not overflow: the
     // activations are scaled down, and the outliers left out.
     let scale = if same_sign { 1e-2 } else { 1.0 };
@@ -1501,7 +1501,7 @@ fn kq_fma_inputs(case: &KqFmaCase) -> Inputs {
     let seed = 0x5eed_c0de_u64
         ^ (case.m * 131 + case.k * 7 + case.n * 3 + case.bn + case.splits) as u64
         ^ ((case.dtype as u64) << 32);
-    let mut rng = Lcg(seed);
+    let mut rng = Lcg::new(seed);
     let mut x: Vec<f32> = (0..case.m * case.k)
         .map(|_| rng.value(false, X_DECADES))
         .collect();
@@ -1811,7 +1811,7 @@ fn a_planted_dropped_k_slice_exceeds_the_bound() {
 /// in the first chunk and the 37th element) and whose sums round, so a fused multiply-add cannot
 /// change a result and a kernel's output is determined by the order it adds in alone.
 fn exact_inputs(dtype: DType, m: usize, k: usize) -> Inputs {
-    let mut rng = Lcg(0x0dd ^ (m * 131 + k) as u64 ^ dtype as u64);
+    let mut rng = Lcg::new(0x0dd ^ (m * 131 + k) as u64 ^ dtype as u64);
     let mut small = || (rng.bits() % 7) as f32 - 3.0;
     let mut x: Vec<f32> = (0..m * k).map(|_| small()).collect();
     let mut w: Vec<f32> = (0..N * k).map(|_| small()).collect();
@@ -2884,7 +2884,7 @@ fn the_fresh_accumulator_run_follows_its_rule_on_hand_worked_steps() {
 #[test]
 fn the_fresh_accumulator_dot_sums_its_runs_in_order() {
     let k = 4 * SPLIT_K_TILE_BK;
-    let mut rng = Lcg(0xfa);
+    let mut rng = Lcg::new(0xfa);
     let x: Vec<f32> = (0..k).map(|_| rng.value(false, 3.0)).collect();
     let w: Vec<f32> = (0..k).map(|_| rng.value(false, 3.0)).collect();
     for (unit, dot) in [

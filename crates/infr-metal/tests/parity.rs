@@ -12,16 +12,11 @@ use infr_cpu::CpuBackend;
 use infr_metal::MetalBackend;
 use infr_testkit::lcg_bytes;
 
-// ---- deterministic test data (LCG, no rng dependency) ----
-fn lcg(s: &mut u64) -> u64 {
-    *s = s
-        .wrapping_mul(6364136223846793005)
-        .wrapping_add(1442695040888963407);
-    *s
-}
-fn rand_f32(n: usize, mut seed: u64) -> Vec<f32> {
+// ---- deterministic test data (`rngr::Lcg64`) ----
+fn rand_f32(n: usize, seed: u64) -> Vec<f32> {
+    let mut rng = rngr::Lcg64::new(seed);
     (0..n)
-        .map(|_| ((lcg(&mut seed) >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0)
+        .map(|_| ((rng.next_u64() >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0)
         .collect()
 }
 fn f32_bytes(v: &[f32]) -> Vec<u8> {

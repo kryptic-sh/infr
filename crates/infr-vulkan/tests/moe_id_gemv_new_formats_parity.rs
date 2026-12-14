@@ -23,15 +23,11 @@ use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::pager::GpuPager;
 use infr_vulkan::VulkanBackend;
 
-/// Deterministic byte stream (SplitMix64-ish) so failures reproduce.
-struct Rng(u64);
+/// Deterministic byte stream (`rngr::Lcg64`) so failures reproduce.
+struct Rng(rngr::Lcg64);
 impl Rng {
     fn byte(&mut self) -> u8 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) as u8
+        (self.0.next_u64() >> 33) as u8
     }
 }
 
@@ -140,7 +136,7 @@ fn synth_block(dt: DType, rng: &mut Rng) -> Vec<u8> {
 fn synth_bank(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     let (epb, bpb) = block_geom(dt);
     assert_eq!(n_elems % epb, 0, "bank must be block-aligned");
-    let mut rng = Rng(seed);
+    let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_elems / epb * bpb);
     for _ in 0..n_elems / epb {
         out.extend_from_slice(&synth_block(dt, &mut rng));

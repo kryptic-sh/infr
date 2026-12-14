@@ -26,14 +26,10 @@ use infr_vulkan::linear::pad_to_u32_align;
 use infr_vulkan::VulkanBackend;
 
 /// Deterministic byte stream so failures reproduce.
-struct Rng(u64);
+struct Rng(rngr::Lcg64);
 impl Rng {
     fn byte(&mut self) -> u8 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (self.0 >> 33) as u8
+        (self.0.next_u64() >> 33) as u8
     }
 }
 
@@ -50,7 +46,7 @@ fn block_geom(dt: DType) -> (usize, usize) {
 fn synth_bank(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     let (epb, bpb) = block_geom(dt);
     assert_eq!(n_elems % epb, 0);
-    let mut rng = Rng(seed);
+    let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_elems / epb * bpb);
     for _ in 0..n_elems / epb {
         let mut b: Vec<u8> = (0..bpb).map(|_| rng.byte()).collect();
@@ -374,7 +370,7 @@ fn run_mmq(be: &VulkanBackend, dt: DType) {
 /// which holds `native_gemm_fma_*` to a bound derived from the kernel's own sum.
 fn run_fma(be: &VulkanBackend, dt: DType, w_base: usize) -> Vec<f32> {
     let label = format!("{dt:?} fma-warp (w_base={w_base})");
-    let mut rng = Rng(0xfab ^ dt as u64);
+    let mut rng = Rng(rngr::Lcg64::new(0xfab ^ dt as u64));
     // The weight in the storage format, the same `N * K` elements whatever `w_base` is, behind
     // `w_base` elements of filler the GEMM must not read.
     let elem_bytes = if dt == DType::F32 { 4 } else { 2 };

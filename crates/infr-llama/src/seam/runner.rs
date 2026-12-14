@@ -7754,14 +7754,9 @@ mod tests {
 
     /// `n` values in `[base - 0.5, base + 0.5)` from a 64-bit LCG seeded by `seed`.
     fn q35_values(n: usize, seed: u64, base: f32) -> Vec<f32> {
-        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut rng = rngr::Lcg64::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         (0..n)
-            .map(|_| {
-                x = x
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                base + ((x >> 40) as f32 / (1u64 << 24) as f32) - 0.5
-            })
+            .map(|_| base + ((rng.next_u64() >> 40) as f32 / (1u64 << 24) as f32) - 0.5)
             .collect()
     }
 

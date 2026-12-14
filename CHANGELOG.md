@@ -44,6 +44,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`unknown` outside a checkout).
 - **`infr_llama::trained_context(path)`** returns a model's trained context
   length, as `Config::n_ctx_train` reads it.
+- **`attn_mrows.gqa_heads`** (`INFR_TUNE=attn_mrows.gqa_heads=2|4`, default `1`,
+  no built-in row sets it): the rows-batched split-K attention pass 1
+  (`attn_partial_mrows_c256`) can take 2 or 4 query heads of one KV head in a
+  workgroup, so each K/V element is loaded once for them instead of once per
+  head (`attn_partial_mrows_c256_g2` / `_g4` and their `_bda` twins). The output
+  is bit-identical to 1; a layer whose heads per KV head the value does not
+  divide, or a device whose shared memory does not hold the build, takes the
+  next smaller count. It loses where it was measured, so it stays off: on the
+  Xe1 under Mesa ANV Qwen3-0.6B pp4@d8192 went from 26.19 to 9.44 t/s (gqa_heads
+  1 to 2, -63.9%) and on the NVIDIA MX550 pp4@d4096 from 233.72 to 211.10 t/s
+  (-9.7%); 4 heads (Llama-3.2-1B) lost more still, on the MX550 pp4@d4096 192.03
+  to 144.30 t/s (-24.9%). It is kept for devices it may help, such as wave64
+  parts with large register files. `docs/kernel-tuning.md` has the cells, both
+  arms' t/s and what was not measured.
 - **`attn_flash.fresh_acc`** (`INFR_TUNE=attn_flash.fresh_acc=true`, default
   `false`, no built-in row sets it yet): the hd=128 cooperative-matrix flash
   prefill takes fresh-accumulator `_fa` builds (`attn_flash_sg_fa`,

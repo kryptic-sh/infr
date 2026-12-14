@@ -7,6 +7,7 @@
 // per-row kernel's (1 + 1 + 1) while serving 4 rows from one K/V stream. Selected by the tuning
 // parameter attn_mrows.mode (auto: the rows/kv_len heuristic in the adapter's batched_attn_ok).
 // f16 KV only, hd <= 128. Same 44-byte push + pm/pl/pacc layout as attn_partial.
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -46,14 +47,29 @@ layout(binding = 4) buffer PL { float pl[]; };               // [rows*nh, n_chun
 layout(binding = 5) buffer PACC { float pacc[]; };           // [rows*nh, n_chunks, hd]
 
 const uint RB = 4u; // rows per group
-// -DSC_MAX=256 variant: half the score staging (4KB) for chunk <= 256 — the residency probe.
+// -DGQA_G=2|4 (`attn_mrows.gqa_heads`): one workgroup takes GQA_G query heads of ONE kv head, so
+// each K and V element it loads serves GQA_G heads. Every head keeps its own scores, reduction
+// lanes and accumulators, in the same operations and the same order as the GQA_G = 1 build, so the
+// output is bit-identical to it; only the K/V loads are shared. The host narrows GQA_G to a
+// divisor of nh/nkv and to the device's shared memory (`gemm::attn_mrows_gqa_heads`), and the grid
+// shrinks to nh/GQA_G workgroups a chunk.
+#ifndef GQA_G
+#define GQA_G 1
+#endif
+#if GQA_G != 1 && GQA_G != 2 && GQA_G != 4
+#error "GQA_G must be 1, 2 or 4"
+#endif
+// One slot per (head, row): slot k = hi * RB + i.
+const uint NS = GQA_G * RB;
+// -DSC_MAX=256 variant: half the score staging for chunk <= 256 — the residency probe. The host's
+// byte count for each build is `gemm::attn_mrows_shared_bytes`.
 #ifndef SC_MAX
 #define SC_MAX 512u
 #endif
 const uint SC = SC_MAX;
-shared float sc[RB * SC]; // per-row chunk scores (chunk <= SC)
-shared float red[RB * 64u]; // 1KB
-shared vec4 vsh[RB * 32u];  // subgroup-1 V partials: 2KB
+shared float sc[NS * SC]; // per-(head, row) chunk scores (chunk <= SC)
+shared float red[NS * 64u]; // per-(head, row) reduction lanes
+shared vec4 vsh[NS * 32u];  // per-(head, row) subgroup-1 V partials
 
 void main() {
     uint t = gl_LocalInvocationIndex;
@@ -65,11 +81,12 @@ void main() {
     uint hd4 = hd >> 2u;
     uint g = pc.nh / pc.nkv;
     float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(hd));
-    uint hh = gl_WorkGroupID.x % g;
-    uint rest = gl_WorkGroupID.x / g;
+    uint ng = g / GQA_G;
+    uint hh = gl_WorkGroupID.x % ng;
+    uint rest = gl_WorkGroupID.x / ng;
     uint c = rest % pc.n_chunks;
     uint kvh = rest / pc.n_chunks;
-    uint h = kvh * g + hh;
+    uint h0 = kvh * g + hh * GQA_G; // the first of the workgroup's GQA_G heads
     uint row0 = gl_WorkGroupID.y * RB;
     uint rb = min(RB, pc.rows - row0);
 
@@ -85,118 +102,141 @@ void main() {
     uint lane = gl_SubgroupInvocationID;
     uint nsg = gl_NumSubgroups;
 
-    // Each lane holds one q vec4 per row (hd4 <= 32); rows past rb contribute zeros.
-    vec4 qreg[RB];
-    for (uint i = 0u; i < RB; i++) {
-        qreg[i] = (i < rb && lane < hd4)
-            ? vec4(q4[((row0 + i) * pc.nh + h) * hd4 + lane])
-            : vec4(0.0);
+    // Each lane holds one q vec4 per (head, row) (hd4 <= 32); rows past rb contribute zeros.
+    vec4 qreg[NS];
+    [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+        for (uint i = 0u; i < RB; i++) {
+            qreg[hi * RB + i] = (i < rb && lane < hd4)
+                ? vec4(q4[((row0 + i) * pc.nh + h0 + hi) * hd4 + lane])
+                : vec4(0.0);
+        }
     }
 
-    // QK: keys subgroup-strided; ONE coalesced K load and ONE subgroupAdd(vec4) per key serve
-    // the whole row group.
-    vec4 lmax = vec4(-3.0e38);
+    // QK: keys subgroup-strided; ONE coalesced K load serves every head and row of the group, and
+    // each head's rows take ONE subgroupAdd(vec4) of their own.
+    vec4 lmax[GQA_G];
+    [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) { lmax[hi] = vec4(-3.0e38); }
     for (uint j = j0 + sg; j < j1; j += nsg) {
         vec4 kv = (lane < hd4) ? KVEC4((j * pc.nkv + kvh) * hd4 + lane) : vec4(0.0);
-        vec4 d = subgroupAdd(vec4(
-                     dot(qreg[0], kv), dot(qreg[1], kv), dot(qreg[2], kv), dot(qreg[3], kv)))
-            * scale;
-        if (lane == 0u) {
-            sc[0u * SC + (j - j0)] = d.x;
-            sc[1u * SC + (j - j0)] = d.y;
-            sc[2u * SC + (j - j0)] = d.z;
-            sc[3u * SC + (j - j0)] = d.w;
-        }
         // Per-row causal mask on the max only (an out-of-range key's score never enters exp).
         bvec4 ok = lessThan(uvec4(j), uvec4(pc.pos + row0 + 1u, pc.pos + row0 + 2u,
                                             pc.pos + row0 + 3u, pc.pos + row0 + 4u));
-        lmax = mix(lmax, max(lmax, d), ok);
+        [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+            vec4 d = subgroupAdd(vec4(dot(qreg[hi * RB + 0u], kv), dot(qreg[hi * RB + 1u], kv),
+                                      dot(qreg[hi * RB + 2u], kv), dot(qreg[hi * RB + 3u], kv)))
+                * scale;
+            if (lane == 0u) {
+                sc[(hi * RB + 0u) * SC + (j - j0)] = d.x;
+                sc[(hi * RB + 1u) * SC + (j - j0)] = d.y;
+                sc[(hi * RB + 2u) * SC + (j - j0)] = d.z;
+                sc[(hi * RB + 3u) * SC + (j - j0)] = d.w;
+            }
+            lmax[hi] = mix(lmax[hi], max(lmax[hi], d), ok);
+        }
     }
-    for (uint i = 0u; i < RB; i++) { red[i * 64u + t] = lmax[i]; }
+    [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+        for (uint i = 0u; i < RB; i++) { red[(hi * RB + i) * 64u + t] = lmax[hi][i]; }
+    }
     barrier();
     for (uint s = 32u; s > 0u; s >>= 1u) {
         if (t < s) {
-            for (uint i = 0u; i < RB; i++) {
-                red[i * 64u + t] = max(red[i * 64u + t], red[i * 64u + t + s]);
+            for (uint k = 0u; k < NS; k++) {
+                red[k * 64u + t] = max(red[k * 64u + t], red[k * 64u + t + s]);
             }
         }
         barrier();
     }
-    vec4 m = vec4(red[0], red[64], red[128], red[192]);
+    vec4 m[GQA_G];
+    [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+        m[hi] = vec4(red[(hi * RB + 0u) * 64u], red[(hi * RB + 1u) * 64u],
+                     red[(hi * RB + 2u) * 64u], red[(hi * RB + 3u) * 64u]);
+    }
     barrier();
 
     // exp(s - m) with per-(row, key) validity: lo_i <= j < qpos1_i.
-    vec4 lsum = vec4(0.0);
+    vec4 lsum[GQA_G];
+    [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) { lsum[hi] = vec4(0.0); }
     for (uint j = j0 + t; j < j1; j += 64u) {
         for (uint i = 0u; i < RB; i++) {
             uint qpos1 = pc.pos + row0 + i + 1u;
             uint lo_i = (pc.window > 0u && qpos1 > pc.window) ? qpos1 - pc.window : 0u;
             bool valid = i < rb && j >= lo_i && j < qpos1;
-            float p = valid ? exp(sc[i * SC + (j - j0)] - m[i]) : 0.0;
-            sc[i * SC + (j - j0)] = p;
-            lsum[i] += p;
+            [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+                uint k = hi * RB + i;
+                float p = valid ? exp(sc[k * SC + (j - j0)] - m[hi][i]) : 0.0;
+                sc[k * SC + (j - j0)] = p;
+                lsum[hi][i] += p;
+            }
         }
     }
-    for (uint i = 0u; i < RB; i++) { red[i * 64u + t] = lsum[i]; }
+    [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+        for (uint i = 0u; i < RB; i++) { red[(hi * RB + i) * 64u + t] = lsum[hi][i]; }
+    }
     barrier();
     for (uint s = 32u; s > 0u; s >>= 1u) {
         if (t < s) {
-            for (uint i = 0u; i < RB; i++) { red[i * 64u + t] += red[i * 64u + t + s]; }
+            for (uint k = 0u; k < NS; k++) { red[k * 64u + t] += red[k * 64u + t + s]; }
         }
         barrier();
     }
 
-    // V: lane owns dim-vec4 `lane`; subgroups split keys; ONE V load per key serves all rows.
-    // Keys masked for a row carry p = 0 for it (see the masked re-sum below).
-    vec4 acc[RB];
-    for (uint i = 0u; i < RB; i++) { acc[i] = vec4(0.0); }
+    // V: lane owns dim-vec4 `lane`; subgroups split keys; ONE V load per key serves all heads and
+    // rows. Keys masked for a row carry p = 0 for it (see the masked re-sum below).
+    vec4 acc[NS];
+    for (uint k = 0u; k < NS; k++) { acc[k] = vec4(0.0); }
     if (lane < hd4) {
         uint base = kvh * hd4 + lane;
         uint stride = pc.nkv * hd4;
         for (uint j = j0 + sg; j < j1; j += nsg) {
             vec4 vv = VVEC4(j * stride + base);
-            acc[0] += sc[0u * SC + (j - j0)] * vv;
-            acc[1] += sc[1u * SC + (j - j0)] * vv;
-            acc[2] += sc[2u * SC + (j - j0)] * vv;
-            acc[3] += sc[3u * SC + (j - j0)] * vv;
+            [[unroll]] for (uint k = 0u; k < NS; k++) {
+                acc[k] += sc[k * SC + (j - j0)] * vv;
+            }
         }
         // A key one row of the group masks has p = 0 for that row, but 0·V is NaN where V is not
-        // finite, though the row never attends it. A finite sum read no non-finite V; a row whose
-        // sum is not finite is summed again with 0 in place of its masked keys' V. Its acc starts
-        // at +0 and is never -0, so adding +0 in place of ±0 keeps every bit where V is finite.
-        for (uint i = 0u; i < RB; i++) {
-            if (any(equal(floatBitsToUint(acc[i]) & 0x7f800000u, uvec4(0x7f800000u)))) {
-                uint qpos1 = pc.pos + row0 + i + 1u;
+        // finite, though the row never attends it. A finite sum read no non-finite V; a (head, row)
+        // whose sum is not finite is summed again with 0 in place of its masked keys' V. Its acc
+        // starts at +0 and is never -0, so adding +0 in place of ±0 keeps every bit where V is
+        // finite.
+        for (uint k = 0u; k < NS; k++) {
+            if (any(equal(floatBitsToUint(acc[k]) & 0x7f800000u, uvec4(0x7f800000u)))) {
+                uint qpos1 = pc.pos + row0 + (k % RB) + 1u;
                 uint lo_i = (pc.window > 0u && qpos1 > pc.window) ? qpos1 - pc.window : 0u;
-                acc[i] = vec4(0.0);
+                acc[k] = vec4(0.0);
                 for (uint j = j0 + sg; j < j1; j += nsg) {
                     bool live = j >= lo_i && j < qpos1;
-                    acc[i] += sc[i * SC + (j - j0)] * (live ? VVEC4(j * stride + base) : vec4(0.0));
+                    acc[k] += sc[k * SC + (j - j0)] * (live ? VVEC4(j * stride + base) : vec4(0.0));
                 }
             }
         }
     }
     if (sg == 1u && lane < hd4) {
-        for (uint i = 0u; i < RB; i++) { vsh[i * 32u + lane] = acc[i]; }
+        for (uint k = 0u; k < NS; k++) { vsh[k * 32u + lane] = acc[k]; }
     }
     barrier();
     if (sg == 0u && lane < hd4) {
-        for (uint i = 0u; i < RB; i++) {
-            if (i < rb) {
-                vec4 a = acc[i] + vsh[i * 32u + lane];
-                uint pbase = (((row0 + i) * pc.nh + h) * pc.n_chunks + c) * hd;
-                pacc[pbase + 4u * lane] = a.x;
-                pacc[pbase + 4u * lane + 1u] = a.y;
-                pacc[pbase + 4u * lane + 2u] = a.z;
-                pacc[pbase + 4u * lane + 3u] = a.w;
+        [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+            for (uint i = 0u; i < RB; i++) {
+                if (i < rb) {
+                    uint k = hi * RB + i;
+                    vec4 a = acc[k] + vsh[k * 32u + lane];
+                    uint pbase = (((row0 + i) * pc.nh + h0 + hi) * pc.n_chunks + c) * hd;
+                    pacc[pbase + 4u * lane] = a.x;
+                    pacc[pbase + 4u * lane + 1u] = a.y;
+                    pacc[pbase + 4u * lane + 2u] = a.z;
+                    pacc[pbase + 4u * lane + 3u] = a.w;
+                }
             }
         }
     }
     if (t == 0u) {
-        for (uint i = 0u; i < RB; i++) {
-            if (i < rb) {
-                pm[((row0 + i) * pc.nh + h) * pc.n_chunks + c] = m[i];
-                pl[((row0 + i) * pc.nh + h) * pc.n_chunks + c] = red[i * 64u];
+        [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+            for (uint i = 0u; i < RB; i++) {
+                if (i < rb) {
+                    uint at = ((row0 + i) * pc.nh + h0 + hi) * pc.n_chunks + c;
+                    pm[at] = m[hi][i];
+                    pl[at] = red[(hi * RB + i) * 64u];
+                }
             }
         }
     }

@@ -1527,6 +1527,22 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.attn_mrows_min_kv = v.usize(),
     },
     Param {
+        family: "attn_mrows",
+        name: "gqa_heads",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[1, 2, 4]),
+        axis: Axis::None,
+        doc: "heads of one kv group a rows-batched split-K attention (attn_mrows) workgroup \
+              takes, so each K/V element it loads serves that many heads (the _g2/_g4 builds, \
+              bit-identical to 1); a layer whose heads per kv head it does not divide, or a \
+              device whose shared memory does not hold the build, takes the largest of 2 and 1 \
+              that does",
+        rule: "1 on every device (rows can turn 2 or 4 on where it is measured faster)",
+        default: |_, _| Value::Uint(1),
+        get: |t, _| Value::Uint(t.attn_mrows_gqa_heads as u64),
+        set: |t, _, v| t.attn_mrows_gqa_heads = v.usize(),
+    },
+    Param {
         family: "mla",
         name: "sg_width",
         kind: Kind::Fixed,

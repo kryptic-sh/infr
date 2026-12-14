@@ -9230,8 +9230,9 @@ impl<'a> Recorder<'a> {
             }
         };
         // Rows-BATCHED pass 1 (`attn_mrows.mode`, see the adapter's `batched_attn_ok`): one
-        // workgroup per (head, chunk) streams K/V ONCE for a 4-row group — one subgroupAdd(vec4)
-        // per key, scores staged in LDS. The occupancy sweep on a 7900 XTX (pp4@d16384) was
+        // workgroup per (head, chunk) — or per `attn_mrows.gqa_heads` heads of one kv head and
+        // chunk — streams K/V ONCE for a 4-row group — one subgroupAdd(vec4) per key (per head),
+        // scores staged in LDS. The occupancy sweep on a 7900 XTX (pp4@d16384) was
         // monotone in LDS — 22KB (RB=8) 188 t/s, 11KB (RB=4) 325, 7KB (RB=4 + c256) 456, vs the
         // per-row grid's 548 — but even at 7KB the design beats per-row only in a NARROW band:
         // rows >= ~12 AND deep kv (pp16@d16384 832 -> 925, pp32 963 -> 1123; pp4-8 lose or wash,
@@ -9240,22 +9241,26 @@ impl<'a> Recorder<'a> {
         // (m <= 8) keeps per-row. If the m >= 12-at-depth band ever matters, route here on
         // (rows, kv_len) — or better, build the LDS-staged K-TILE kernel (per-thread full dots,
         // no cross-lane reductions), which is how llama.cpp wins that cell (1056 t/s).
-        // The batched kernel is built `attn_partial_mrows_c256` (-DSC_MAX=256u): its `sc[RB*SC]`
-        // score slab holds only SC=256 keys/row, so a chunk > 256 would overrun `sc` (nothing clamps
-        // the `sc[i*SC + (j-j0)]` write index in-shader). Pin chunk <= 256 = SC_MAX here.
+        // The batched kernel is built `attn_partial_mrows_c256` (-DSC_MAX=256u): its `sc[NS*SC]`
+        // score slab holds only SC=256 keys per (head, row) slot, so a chunk > 256 would overrun
+        // `sc` (nothing clamps the `sc[k*SC + (j-j0)]` write index in-shader). Pin chunk <= 256 =
+        // SC_MAX here.
         debug_assert!(!batched || (chunk <= 256 && hd <= 128 && !k_q8 && !v_q8 && rows >= 2));
+        // Query heads of one kv head a rows-batched workgroup takes (`attn_mrows.gqa_heads`): the
+        // `-DGQA_G` builds, whose grid has nh/mrows_gqa workgroups per chunk.
+        let mrows_gqa = if batched {
+            crate::gemm::attn_mrows_gqa_heads(
+                self.tuning().attn_mrows_gqa_heads,
+                nh,
+                nkv,
+                self.be.max_shared_memory_bytes(),
+            )
+        } else {
+            1
+        };
         let (p1name, p1spv) = if batched {
-            if bda {
-                (
-                    "attn_partial_mrows_c256_bda",
-                    crate::gemm::attn_partial_mrows_c256_bda_spv(),
-                )
-            } else {
-                (
-                    "attn_partial_mrows_c256",
-                    crate::gemm::attn_partial_mrows_c256_spv(),
-                )
-            }
+            crate::gemm::attn_mrows_kernel(mrows_gqa, bda)
+                .expect("attn_mrows_gqa_heads returns a built count")
         } else {
             (p1name, p1spv)
         };
@@ -9318,7 +9323,7 @@ impl<'a> Recorder<'a> {
         } else {
             None
         };
-        let gqa = if fast.is_some() { gqa } else { 1 };
+        let gqa = if fast.is_some() { gqa } else { mrows_gqa };
         let (p1name, p1spv) = fast.unwrap_or((p1name, p1spv));
         // The -DKV_BDA push grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits) → 60 bytes; the bound push is
         // the base 44. n_buf stays 6 (q, kc, vc, pm, pl, pacc): kc/vc are inert-but-bound under BDA.
@@ -20553,8 +20558,36 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_kv_split_mrows_masked_nonfinite_v() {
-        let be = be_with(|_| {});
-        let (rows, kv_len, nh, nkv, hd, chunk) = (8usize, 600usize, 4usize, 2usize, 128usize, 256);
+        mrows_masked_nonfinite_v(1, 4);
+    }
+
+    /// [`attn_kv_split_mrows_masked_nonfinite_v`] on the `-DGQA_G` builds (`attn_mrows.gqa_heads`
+    /// 2 over four heads and 4 over eight, two kv heads each): each head's masked-key re-sum
+    /// must read its own row's causal end and window base, and the shared build must have run.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_kv_split_mrows_gqa_masked_nonfinite_v() {
+        mrows_masked_nonfinite_v(2, 4);
+        mrows_masked_nonfinite_v(4, 8);
+    }
+
+    /// The body of the two tests above: the batched pass on a backend with
+    /// `attn_mrows.gqa_heads` = `gqa_heads` over `nh` heads and two kv heads, against the host
+    /// reference, and the build that name selects must have run.
+    fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize) {
+        let gqa = gqa_heads.to_string();
+        let be = be_with(|cfg| cfg.tune.pin("attn_mrows.gqa_heads", &gqa));
+        assert_eq!(be.tuning().attn_mrows_gqa_heads, gqa_heads);
+        // A device whose shared memory cannot hold the build runs the narrower one: say so.
+        let max_shared = be.max_shared_memory_bytes();
+        let taken = crate::gemm::attn_mrows_gqa_heads(gqa_heads, nh, 2, max_shared);
+        if crate::gemm::attn_mrows_shared_bytes(gqa_heads) > max_shared {
+            assert!(taken < gqa_heads, "narrowing ignored {max_shared} bytes");
+            println!("skipped: gqa_heads {gqa_heads} needs more than {max_shared} shared bytes");
+            return;
+        }
+        assert_eq!(taken, gqa_heads);
+        let (rows, kv_len, nkv, hd, chunk) = (8usize, 600usize, 2usize, 128usize, 256);
         let n_chunks = kv_len.div_ceil(chunk);
         let pos = kv_len - rows;
         let rw = nkv * hd;
@@ -20611,20 +20644,28 @@ mod tests {
                 let mut bytes = vec![0u8; rows * nh * hd * 4];
                 be.download(o.as_ref(), &mut bytes).unwrap();
                 let got: &[f32] = bytemuck::cast_slice(&bytes);
-                let label = format!("attn_partial_mrows_c256 window={window} planted={p}");
+                let label = format!(
+                    "attn_partial_mrows_c256 gqa_heads={gqa_heads} nh={nh} window={window} \
+                     planted={p}"
+                );
                 let (compared, poisoned) =
                     finite_rows_match(&label, got, &want, hd, nh, 5e-3, |_| false);
                 println!("{label}: {compared} slices match, {poisoned} poisoned");
                 assert!(compared > 0 && poisoned > 0, "{label}: nothing planted");
             }
         }
+        let name = if gqa_heads == 1 {
+            "attn_partial_mrows_c256".to_string()
+        } else {
+            format!("attn_partial_mrows_c256_g{gqa_heads}")
+        };
         let built = be
             .shared
             .kernels
             .lock()
             .unwrap()
-            .contains_key("attn_partial_mrows_c256");
-        assert!(built, "attn_partial_mrows_c256 never ran");
+            .contains_key(name.as_str());
+        assert!(built, "{name} never ran");
     }
 
     /// The logical (position-ordered) Q, K and V of one [`NcFaShape`], rounded to f16.

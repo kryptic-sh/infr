@@ -752,9 +752,9 @@ depth):
   integrated AMD RDNA2 under the AMD Windows driver
   (`amd-proprietary-rdna2-integrated-attn-depth-short`).
 
-`attn_mrows.mode`, `attn_mrows.min_rows`, and `attn_mrows.min_kv` control the
-rows-batched split-K attention tier (`attn_partial_mrows_c256`) for small-m
-deep-KV prefills:
+`attn_mrows.mode`, `attn_mrows.min_rows`, `attn_mrows.min_kv`, and
+`attn_mrows.gqa_heads` control the rows-batched split-K attention tier
+(`attn_partial_mrows_c256`) for small-m deep-KV prefills:
 
 - `attn_mrows.mode` picks when the tier runs: `auto` where the `min_rows` /
   `min_kv` heuristic below admits the shape, `off` never, `force` wherever the
@@ -774,6 +774,86 @@ deep-KV prefills:
   AMD RDNA2 under the AMD Windows driver
   (`amd-proprietary-rdna2-integrated-attn-depth-short`), and to `1024` for the
   NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
+- `attn_mrows.gqa_heads` (1, 2 or 4) is how many query heads of one KV group a
+  rows-batched workgroup takes. At 1 each of a KV head's `g` query heads streams
+  the same K/V chunk in a workgroup of its own; at 2 or 4 one workgroup loads
+  each K/V element once and applies it to its heads (`-DGQA_G`, the
+  `attn_partial_mrows_c256_g2` / `_g4` builds and their `_bda` twins). Every
+  head keeps its own scores, reductions and accumulators in the order the
+  one-head build uses, so the output is bit-identical to 1. A layer whose heads
+  per KV head the value does not divide takes the largest of 2 and 1 that does,
+  and a device whose shared memory does not hold the build (7168 bytes a head;
+  14336 at 2, 28672 at 4) takes the next one down. Default: `1`, and no device
+  row sets it: sharing lost on both devices it was measured on (below), so it is
+  kept for devices it may help, not enabled anywhere.
+
+  Measured 2026-12-15, release build,
+  `infr bench <model> -p P -n 0 -d D -r 3 --json` with
+  `INFR_TUNE=attn_mrows.gqa_heads=1` against `=2` (and `=4`), under `gatr perf`,
+  unsloth Q4_K_M, f16 KV. Both arms are one binary. Mean prompt-processing t/s
+  over two rounds; the first run (the Qwen3 cells) ran ABBA at 1-minute load
+  0.03 to 1.06, the second (the Llama and matched pp2 cells) at 0.00 to 0.95.
+  Qwen3-0.6B and 1.7B have two query heads per KV head, so only `gqa_heads` 2
+  applies; Llama-3.2-1B (unsloth Instruct, 32 query heads over 8 KV heads, head
+  dim 64) has four, and ran `1`, `2`, `4` in ABCCBA order.
+
+  | Device and driver                    | Model      | Cell        | 1 (t/s) | 2 (t/s) | Change |
+  | ------------------------------------ | ---------- | ----------- | ------- | ------- | ------ |
+  | NVIDIA MX550 (Vulkan1), 620.85.02    | Qwen3-0.6B | pp2@d4096   | 130.32  | 116.48  | -10.6% |
+  | NVIDIA MX550 (Vulkan1), 620.85.02    | Qwen3-0.6B | pp4@d4096   | 233.72  | 211.10  | -9.7%  |
+  | NVIDIA MX550 (Vulkan1), 620.85.02    | Qwen3-0.6B | pp8@d4096   | 287.88  | 260.07  | -9.7%  |
+  | Intel Xe1 (Vulkan0), Mesa ANV 26.3.1 | Qwen3-0.6B | pp2@d8192 ¹ | 13.61   | 4.81    | -64.6% |
+  | Intel Xe1 (Vulkan0), Mesa ANV 26.3.1 | Qwen3-0.6B | pp4@d8192   | 26.19   | 9.44    | -63.9% |
+  | Intel Xe1 (Vulkan0), Mesa ANV 26.3.1 | Qwen3-0.6B | pp8@d8192   | 43.92   | 43.76   | -0.4%  |
+  | Intel Xe1 (Vulkan0), Mesa ANV 26.3.1 | Qwen3-0.6B | pp4@d16384  | 15.35   | 5.27    | -65.7% |
+  | Intel Xe1 (Vulkan0), Mesa ANV 26.3.1 | Qwen3-1.7B | pp4@d8192   | 21.47   | 8.80    | -59.0% |
+  | Intel Xe1 (Vulkan0), Mesa ANV 26.3.1 | Qwen3-1.7B | pp8@d8192   | 34.10   | 34.02   | -0.2%  |
+
+  ¹ `attn_mrows.min_rows=2` in both arms, so both take this tier. At the default
+  `min_rows` (4 on this device) pp2 takes the per-row `attn_partial` instead,
+  which read 16.68 and 16.46 t/s in the first run (a different measurement run,
+  given only as context). That suggests the one-head batched tier is slower than
+  the per-row path for pp2 on the Xe1, but it is not a matched A/B: running
+  `min_rows` 2 against 4 at `gqa_heads` 1 in one run would confirm it.
+
+  `gqa_heads` 4, Llama-3.2-1B (`1` / `2` / `4`, t/s, change against `1`):
+
+  | Device                               | Cell      | 1      | 2               | 4               |
+  | ------------------------------------ | --------- | ------ | --------------- | --------------- |
+  | NVIDIA MX550 (Vulkan1), 620.85.02    | pp4@d4096 | 192.03 | 169.61 (-11.7%) | 144.30 (-24.9%) |
+  | NVIDIA MX550 (Vulkan1), 620.85.02    | pp8@d4096 | 230.73 | 199.41 (-13.6%) | 167.64 (-27.3%) |
+  | Intel Xe1 (Vulkan0), Mesa ANV 26.3.1 | pp4@d8192 | 26.32  | 9.00 (-65.8%)   | 4.86 (-81.5%)   |
+  | Intel Xe1 (Vulkan0), Mesa ANV 26.3.1 | pp8@d8192 | 55.09  | 54.98 (-0.2%)   | 55.03 (-0.1%)   |
+
+  Per-round t/s (round 1 / round 2), in the order the columns read.
+
+  | Device | Model        | Cell        | 1               | 2               | 4               |
+  | ------ | ------------ | ----------- | --------------- | --------------- | --------------- |
+  | MX550  | Qwen3-0.6B   | pp2@d4096   | 133.55 / 127.09 | 117.56 / 115.40 |                 |
+  | MX550  | Qwen3-0.6B   | pp4@d4096   | 235.06 / 232.38 | 210.77 / 211.43 |                 |
+  | MX550  | Qwen3-0.6B   | pp8@d4096   | 289.10 / 286.65 | 261.31 / 258.82 |                 |
+  | Xe1    | Qwen3-0.6B   | pp2@d8192 ¹ | 13.59 / 13.62   | 4.82 / 4.80     |                 |
+  | Xe1    | Qwen3-0.6B   | pp4@d8192   | 26.19 / 26.18   | 9.46 / 9.42     |                 |
+  | Xe1    | Qwen3-0.6B   | pp8@d8192   | 43.97 / 43.86   | 43.85 / 43.67   |                 |
+  | Xe1    | Qwen3-0.6B   | pp4@d16384  | 15.33 / 15.36   | 5.27 / 5.27     |                 |
+  | Xe1    | Qwen3-1.7B   | pp4@d8192   | 21.76 / 21.17   | 8.80 / 8.80     |                 |
+  | Xe1    | Qwen3-1.7B   | pp8@d8192   | 34.07 / 34.13   | 33.95 / 34.09   |                 |
+  | MX550  | Llama-3.2-1B | pp4@d4096   | 193.83 / 190.22 | 169.28 / 169.94 | 145.30 / 143.29 |
+  | MX550  | Llama-3.2-1B | pp8@d4096   | 231.11 / 230.35 | 199.83 / 198.99 | 167.89 / 167.38 |
+  | Xe1    | Llama-3.2-1B | pp4@d8192   | 26.32 / 26.31   | 8.99 / 9.00     | 4.86 / 4.86     |
+  | Xe1    | Llama-3.2-1B | pp8@d8192   | 55.29 / 54.88   | 54.95 / 55.00   | 54.97 / 55.08   |
+
+  Depth coverage is thin: the MX550 cells are at d4096, the Xe1 cells at d8192
+  with one d16384 cell, and nothing was run at d32768. The MX550 Qwen3 pp2
+  rounds started at 1-minute load 1.01 (`gqa_heads` 1, round 1) and 1.06
+  (`gqa_heads` 2, round 2), above the others'. Not measured: the RX 7900 XTX
+  under RADV and every other device, d32768, and why pp8@d8192 is flat on the
+  Xe1 (not checked; whether that cell takes this tier at all is one open
+  question). The Xe1 loss is consistent with register pressure (a shared
+  workgroup holds the query registers, accumulators and scores of every head it
+  takes, and the slice 16 profile in `docs/backlog.md` already blamed SIMD32
+  register spills on that device), but this is a hypothesis: no spill count was
+  taken.
 
 `attn_flash.row_own` puts the cooperative-matrix flash prefill's O tile in
 loop-carried accumulators (`attn_flash_own`) instead of the shared `Os` slab.

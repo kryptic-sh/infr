@@ -3650,7 +3650,36 @@ ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
    - Root cause: `attn_partial_mrows.comp` has `g = 1` head/workgroup
      (re-streaming K/V 2×–4× across GQA heads) and pins
      `requiredSubgroupSize = 32` (forcing SIMD32 register spilling on Intel
-     Xe1). Add `-DGQA_G=2|4` head sharing and native SIMD16 reduction.
+     Xe1). Head sharing now exists behind `attn_mrows.gqa_heads` and lost on the
+     Xe1 and MX550 (figures in `docs/kernel-tuning.md`); native SIMD16 reduction
+     (16b) remains.
+   - Open, `attn_mrows.gqa_heads` (default 1, figures in
+     `docs/kernel-tuning.md`): the same A/B on other devices, the RX 7900 XTX
+     under RADV among them (the orchestrator's follow-up); d32768, which was not
+     run; and `gqa_heads` 4 beyond the two cards measured.
+   - 16b is the next lever: a SIMD16 path for the Xe1, since the loss is
+     consistent with register pressure (hypothesis, no spill count taken). It is
+     a different reduction width, so it cannot be bit-identical to the 32-lane
+     builds.
+   - Open: why pp8@d8192 is flat on the Xe1 under `gqa_heads` when pp4 loses
+     most of its rate. Whether pp8 takes this tier at all at that depth was not
+     checked.
+   - Open, to measure: `attn_mrows.min_rows` 2 against 4 at `gqa_heads` 1 in one
+     run, on the Xe1 at pp2@d8192. The only figures are from two different runs
+     (13.61 t/s at `min_rows` 2, 16.68 and 16.46 at the default) and suggest the
+     one-head batched tier is slower than per-row `attn_partial` there; not a
+     matched A/B.
+   - Not done, 2026-12-15: `attn_partial` could share heads the same way,
+     bit-identically. At the defaults (`attn_mrows.min_rows` 12,
+     `attn_mrows.min_kv` 8192), rows 2-11 at depth, and every row count below 64
+     at shallow kv, take `attn_partial`; a device row that lowers `min_rows` to
+     4 leaves only rows 2-3 there. Decode is covered only where `attn_decode`'s
+     `-DGQA_G` builds reach: hd 128 without a window
+     (`attn_split.decode_gqa_heads`). Sharing in `attn_partial` would need its
+     own parameter, `attn_split.gqa_heads`, over the f16 static hd=128 builds
+     (bound and `_bda`). The cheaper route (lower `attn_mrows.min_rows` so 2-3
+     rows take the shared mrows builds) is no longer worth trying while sharing
+     loses on the measured devices.
 4. **Slice 17 — Bonsai short turns & MX550 `B17` decode
    (`Xe1 B17 pp2/pp4/pp8@d0` -11% to -33%, `MX550 B17 tg128` -2.0%):**
    - `INFR_PROF_OPS=1` on `Xe1 B17 pp4@d0` and `pp8@d0` proved **93.7%–94.0%**

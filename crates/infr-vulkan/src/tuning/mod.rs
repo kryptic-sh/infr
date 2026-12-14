@@ -640,6 +640,10 @@ pub(crate) struct Tuning {
     pub attn_mrows_mode: AttnMrowsMode,
     pub attn_mrows_min_rows: usize,
     pub attn_mrows_min_kv: usize,
+    /// `attn_mrows.gqa_heads`: the heads of one kv group a rows-batched workgroup takes (1, 2 or
+    /// 4; narrowed per layer by `crate::gemm::attn_mrows_gqa_heads` to a divisor of the heads per
+    /// kv head whose build fits the device's shared memory).
+    pub attn_mrows_gqa_heads: usize,
     /// `attn_canvas.chunks`: the canvas-mask split-K chunk divisor.
     pub canvas_chunks: usize,
     /// `mla.sg_enabled`: the subgroup single-pass MLA tier (`crate::gemm::mla_sg_tier`).

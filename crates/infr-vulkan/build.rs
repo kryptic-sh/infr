@@ -120,6 +120,26 @@ fn main() {
             "attn_partial_mrows_c256_bda",
             &["-DSC_MAX=256u", "-DKV_BDA"],
         ),
+        (
+            "attn_partial_mrows",
+            "attn_partial_mrows_c256_g2",
+            &["-DSC_MAX=256u", "-DGQA_G=2"],
+        ),
+        (
+            "attn_partial_mrows",
+            "attn_partial_mrows_c256_g2_bda",
+            &["-DSC_MAX=256u", "-DGQA_G=2", "-DKV_BDA"],
+        ),
+        (
+            "attn_partial_mrows",
+            "attn_partial_mrows_c256_g4",
+            &["-DSC_MAX=256u", "-DGQA_G=4"],
+        ),
+        (
+            "attn_partial_mrows",
+            "attn_partial_mrows_c256_g4_bda",
+            &["-DSC_MAX=256u", "-DGQA_G=4", "-DKV_BDA"],
+        ),
         // PROBE (B7 slice 1, tests/attn_ktile_probe.rs only — NOTHING in production dispatches
         // these): LDS-staged K-tile flash-decoding pass 1, one whole 128-dim dot per THREAD out of
         // shared memory, so attn_partial's per-key `subgroupAdd` disappears. Four configurations:

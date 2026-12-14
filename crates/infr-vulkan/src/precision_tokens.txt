@@ -674,17 +674,50 @@ attn_partial_ml_q5_1_nohd_bda
   2 type float16_t
 
 attn_partial_mrows
+  1 const NS=1
   1 const RB=4u
   1 const SC=512u
   3 type f16vec4
 
 attn_partial_mrows_c256
+  1 const NS=1
   1 const RB=4u
   1 const SC=256u
   3 type f16vec4
 
 attn_partial_mrows_c256_bda
   4 call unpackHalf2x16
+  1 const NS=1
+  1 const RB=4u
+  1 const SC=256u
+  1 ctor float16_t
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_g2
+  1 const NS=2
+  1 const RB=4u
+  1 const SC=256u
+  3 type f16vec4
+
+attn_partial_mrows_c256_g2_bda
+  4 call unpackHalf2x16
+  1 const NS=2
+  1 const RB=4u
+  1 const SC=256u
+  1 ctor float16_t
+  1 type f16vec4
+  2 type float16_t
+
+attn_partial_mrows_c256_g4
+  1 const NS=4
+  1 const RB=4u
+  1 const SC=256u
+  3 type f16vec4
+
+attn_partial_mrows_c256_g4_bda
+  4 call unpackHalf2x16
+  1 const NS=4
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t

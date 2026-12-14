@@ -4672,6 +4672,74 @@ dyn_spv!(
     attn_partial_mrows_c256_bda_spv,
     "attn_partial_mrows_c256_bda"
 );
+// The `-DGQA_G` rows-batched builds (`attn_mrows.gqa_heads`): one workgroup takes 2 or 4 query heads
+// of one kv head. Chosen by `attn_mrows_kernel`.
+dyn_spv!(attn_partial_mrows_c256_g2_spv, "attn_partial_mrows_c256_g2");
+dyn_spv!(
+    attn_partial_mrows_c256_g2_bda_spv,
+    "attn_partial_mrows_c256_g2_bda"
+);
+dyn_spv!(attn_partial_mrows_c256_g4_spv, "attn_partial_mrows_c256_g4");
+dyn_spv!(
+    attn_partial_mrows_c256_g4_bda_spv,
+    "attn_partial_mrows_c256_g4_bda"
+);
+
+/// The rows-batched split-K pass-1 build taking `gqa_heads` query heads of one kv head per
+/// workgroup (1, 2 or 4, already narrowed by [`attn_mrows_gqa_heads`]) in the bound or the
+/// device-address (`bda`) form. `None` for any other `gqa_heads`.
+pub(crate) fn attn_mrows_kernel(
+    gqa_heads: usize,
+    bda: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    Some(match (gqa_heads, bda) {
+        (1, false) => ("attn_partial_mrows_c256", attn_partial_mrows_c256_spv()),
+        (1, true) => (
+            "attn_partial_mrows_c256_bda",
+            attn_partial_mrows_c256_bda_spv(),
+        ),
+        (2, false) => (
+            "attn_partial_mrows_c256_g2",
+            attn_partial_mrows_c256_g2_spv(),
+        ),
+        (2, true) => (
+            "attn_partial_mrows_c256_g2_bda",
+            attn_partial_mrows_c256_g2_bda_spv(),
+        ),
+        (4, false) => (
+            "attn_partial_mrows_c256_g4",
+            attn_partial_mrows_c256_g4_spv(),
+        ),
+        (4, true) => (
+            "attn_partial_mrows_c256_g4_bda",
+            attn_partial_mrows_c256_g4_bda_spv(),
+        ),
+        _ => return None,
+    })
+}
+
+/// Shared memory, in bytes, of the `-DSC_MAX=256u` rows-batched builds taking `gqa_heads` heads:
+/// per (head, row) slot the score staging (`sc`), the reduction lanes (`red`) and the subgroup-1 V
+/// partials (`vsh`). `attn_mrows_shared_matches_shader` reads the declarations back out of the
+/// shader.
+pub(crate) const fn attn_mrows_shared_bytes(gqa_heads: usize) -> u32 {
+    const RB: usize = 4;
+    const SC: usize = crate::adapter::ATTN_MROWS_CHUNK;
+    const F32: usize = std::mem::size_of::<f32>();
+    const VEC4: usize = 4 * F32;
+    (gqa_heads * RB * (SC * F32 + 64 * F32 + 32 * VEC4)) as u32
+}
+
+/// The heads of one kv group a rows-batched attention workgroup takes (`attn_mrows.gqa_heads`)
+/// for a layer of `nh` heads over `nkv` kv heads: [`attn_gqa_heads`]'s narrowing, further
+/// narrowed to the largest count whose build fits `max_shared` bytes of shared memory.
+pub(crate) fn attn_mrows_gqa_heads(want: usize, nh: usize, nkv: usize, max_shared: u32) -> usize {
+    let mut g = attn_gqa_heads(want, nh, nkv);
+    while g > 1 && attn_mrows_shared_bytes(g) > max_shared {
+        g /= 2;
+    }
+    g
+}
 // B7 slice 3a: DECODE-ONLY specialization of the split-K pass 1 (`attn_decode.comp`) — the same
 // hd=128 f16-BDA inner loop `attn_partial_bda` runs, with every non-decode arm deleted so it fits
 // 96 VGPRs instead of 120 and 2.75 KB of LDS instead of 4.75 KB. Bit-identical output (the
@@ -5338,6 +5406,90 @@ mod tests {
                         assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
                     }
                 }
+            }
+        }
+    }
+
+    /// The shared-memory bytes the host counts for the rows-batched builds are the ones the shader
+    /// declares: its declarations (and no others) are the ones counted, and each shared build passes
+    /// the `-DSC_MAX` and `-DGQA_G` it is named for. Every build fits the 32 KB shared memory most
+    /// devices report.
+    #[test]
+    fn attn_mrows_shared_matches_shader() {
+        let src = include_str!("../shaders/attn_partial_mrows.comp");
+        for want in [
+            "const uint RB = 4u;",
+            "const uint NS = GQA_G * RB;",
+            "const uint SC = SC_MAX;",
+            "shared float sc[NS * SC];",
+            "shared float red[NS * 64u];",
+            "shared vec4 vsh[NS * 32u];",
+        ] {
+            assert!(src.contains(want), "attn_partial_mrows.comp lacks `{want}`");
+        }
+        let shared = src
+            .lines()
+            .filter(|l| l.trim_start().starts_with("shared "))
+            .count();
+        assert_eq!(
+            shared, 3,
+            "attn_partial_mrows.comp declares other shared memory"
+        );
+        let build = include_str!("../build.rs");
+        for (g, want) in [(1, 7168), (2, 14336), (4, 28672)] {
+            assert_eq!(attn_mrows_shared_bytes(g), want, "gqa_heads {g}");
+            assert!(want <= 32 * 1024, "gqa_heads {g} outgrew 32 KB");
+            for bda in [false, true] {
+                let (name, _) = attn_mrows_kernel(g, bda).expect("a build");
+                let at = build
+                    .find(&format!("\"{name}\""))
+                    .unwrap_or_else(|| panic!("{name} not in build.rs"));
+                let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+                let mut flags = vec!["\"-DSC_MAX=256u\"".to_string()];
+                if g > 1 {
+                    flags.push(format!("\"-DGQA_G={g}\""));
+                }
+                if bda {
+                    flags.push("\"-DKV_BDA\"".to_string());
+                }
+                for flag in flags {
+                    assert!(entry.contains(&flag), "{name}: {entry} lacks {flag}");
+                }
+                assert_eq!(entry.contains("GQA_G"), g > 1, "{name}: {entry}");
+                assert_eq!(entry.contains("KV_BDA"), bda, "{name}: {entry}");
+            }
+        }
+        assert!(attn_mrows_kernel(3, false).is_none());
+    }
+
+    /// `attn_mrows.gqa_heads` narrows like `attn_nc_fa.gqa_heads`, then to a build whose shared
+    /// memory the device has, and every count it returns has a build in both form factors.
+    #[test]
+    fn attn_mrows_gqa_heads_narrows_to_a_built_shape() {
+        // (want, nh, nkv, max_shared, taken)
+        for (want, nh, nkv, max_shared, g) in [
+            (1, 32, 8, 65536, 1),
+            (2, 32, 8, 65536, 2),
+            (4, 32, 8, 65536, 4),
+            (4, 32, 8, 32768, 4),
+            (4, 32, 8, 28671, 2),
+            (4, 32, 8, 16384, 2),
+            (4, 32, 8, 14335, 1),
+            (4, 16, 8, 65536, 2),
+            (2, 16, 8, 65536, 2),
+            (4, 8, 8, 65536, 1),
+            (4, 24, 8, 65536, 1),
+            (0, 32, 8, 65536, 1),
+        ] {
+            let taken = attn_mrows_gqa_heads(want, nh, nkv, max_shared);
+            assert_eq!(
+                taken, g,
+                "want {want}, nh {nh}, nkv {nkv}, shared {max_shared}"
+            );
+            for bda in [false, true] {
+                let (name, _) = attn_mrows_kernel(taken, bda).expect("a build for every count");
+                assert_eq!(name.contains(&format!("_g{taken}")), taken > 1, "{name}");
+                assert_eq!(name.ends_with("_bda"), bda, "{name}");
             }
         }
     }

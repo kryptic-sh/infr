@@ -14,6 +14,8 @@ mod attn_chunk;
 #[cfg(test)]
 mod attn_flash_few_rows_tests;
 #[cfg(test)]
+mod attn_mrows_gqa_tests;
+#[cfg(test)]
 mod attn_mrows_tests;
 pub mod bench;
 mod caps;

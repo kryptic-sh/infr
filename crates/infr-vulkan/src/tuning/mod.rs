@@ -605,6 +605,9 @@ pub(crate) struct Tuning {
     pub flash_stage: bool,
     /// `attn_flash.dequant`: the coopmat flash prefill decodes a low-bit KV cache in-kernel.
     pub flash_dequant: bool,
+    /// `attn_flash.fresh_acc`: the hd=128 coopmat flash prefill takes the `_fa` builds, in which
+    /// each KV block's P.V sums in a zeroed accumulator added into the running O in f32.
+    pub flash_fresh_acc: bool,
     /// `attn_pv.*`: the non-flash coopmat attention's P·V split.
     pub pv: AttnSplit,
     /// `attn_nonfa.qk_warp` / `attn_nonfa.pv_warp`: the non-flash coopmat attention prefill's

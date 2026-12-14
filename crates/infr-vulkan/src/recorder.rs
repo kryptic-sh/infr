@@ -1418,6 +1418,25 @@ fn gemm_proj_kernel(t: &crate::tuning::Tuning, m: usize, n: usize) -> &'static s
     }
 }
 
+/// The flash prefill partial `attention_prefill_flash` dispatches for the plain build `plain`: its
+/// `attn_flash.fresh_acc` twin where that switch is on and the build has one, else `plain`.
+fn flash_kernel(
+    t: &crate::tuning::Tuning,
+    plain: (&'static str, &'static [u32]),
+) -> (&'static str, &'static [u32]) {
+    if t.flash_fresh_acc {
+        crate::gemm::attn_flash_fresh_acc_spv(plain.0).unwrap_or(plain)
+    } else {
+        plain
+    }
+}
+
+/// The name [`flash_kernel`] gives the plain build `plain`.
+#[cfg(test)]
+pub(crate) fn flash_kernel_name(t: &crate::tuning::Tuning, plain: &'static str) -> &'static str {
+    flash_kernel(t, (plain, &[])).0
+}
+
 /// Rows per workgroup of the fp32 K-quant decode GEMV (`native_gemv_kq_fma`) on a device with `cu`
 /// compute units: `gemv_kq_fma.rows` when it names 4 or 8, else the heuristic. A workgroup runs
 /// `nr/4 * in_f/256` items over 8 slots; 8 rows only when that fills the last pass clearly better
@@ -7825,6 +7844,7 @@ impl<'a> Recorder<'a> {
         // BDA grows the push by four u32 (k_lo/k_hi/v_lo/v_hi) after the 8 base fields and the
         // scale; bound keeps those 9 words.
         let plen: usize = if bda { 52 } else { 36 };
+        let (pname, pspv) = flash_kernel(self.be.tuning(), (pname, pspv));
         let kp = self.be.kernel_sg(pname, pspv, 6, plen as u32, 32);
         let mut pp = [0u8; 52];
         pp[0..4].copy_from_slice(&mpad.to_ne_bytes());
@@ -17854,7 +17874,19 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_flash_warp_bm32_matches_bm64_bitwise() {
-        const NAME: &str = "attn_flash_warp_bm32_matches_bm64_bitwise";
+        attn_flash_warp_tiles_bitwise("attn_flash_warp_bm32_matches_bm64_bitwise", false);
+    }
+
+    /// [`attn_flash_warp_bm32_matches_bm64_bitwise`] with `attn_flash.fresh_acc` on: the `_fa`
+    /// twins of the warp tiles, the accumulator-O build and their BDA builds.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_flash_warp_bm32_fa_matches_bm64_fa_bitwise() {
+        attn_flash_warp_tiles_bitwise("attn_flash_warp_bm32_fa_matches_bm64_fa_bitwise", true);
+    }
+
+    fn attn_flash_warp_tiles_bitwise(name: &str, fresh_acc: bool) {
+        let fresh = if fresh_acc { "true" } else { "false" };
         // Pinned, not left at the defaults: a row may force the small tile or the accumulator-O
         // build on this device.
         let big = be_with(|v| {
@@ -17862,14 +17894,15 @@ mod tests {
             v.tune.pin("attn_flash.row_own", "false");
             v.tune.pin("attn_flash.sg_rows", "false");
             v.tune.pin("attn_flash.gqa_fold", "false");
+            v.tune.pin("attn_flash.fresh_acc", fresh);
         });
-        if !crate::test_has_f16_coopmat(&big, NAME) {
+        if !crate::test_has_f16_coopmat(&big, name) {
             return;
         }
         let need = 64 * crate::FLASH_SHARED_PER_ROW;
         if big.max_shared_memory_bytes() < need {
             eprintln!(
-                "skip: {NAME} needs {need} B of shared memory for the 64-row tile, the device has {}",
+                "skip: {name} needs {need} B of shared memory for the 64-row tile, the device has {}",
                 big.max_shared_memory_bytes()
             );
             return;
@@ -17879,12 +17912,14 @@ mod tests {
             v.tune.pin("attn_flash.row_own", "true");
             v.tune.pin("attn_flash.sg_rows", "false");
             v.tune.pin("attn_flash.gqa_fold", "false");
+            v.tune.pin("attn_flash.fresh_acc", fresh);
         });
         let small = be_with(|v| {
             v.tune.pin("attn_flash.force_bm32", "true");
             v.tune.pin("attn_flash.row_own", "false");
             v.tune.pin("attn_flash.sg_rows", "false");
             v.tune.pin("attn_flash.gqa_fold", "false");
+            v.tune.pin("attn_flash.fresh_acc", fresh);
         });
         assert!(!big.tuning().flash_force_bm32 && !big.tuning().flash_row_own);
         assert!(!own.tuning().flash_force_bm32 && own.tuning().flash_row_own);
@@ -18004,10 +18039,10 @@ mod tests {
                     }
                     bda_ran = true;
                 }
-                _ => eprintln!("skip: {NAME} BDA leg, the KV buffers have no device address"),
+                _ => eprintln!("skip: {name} BDA leg, the KV buffers have no device address"),
             }
             println!(
-                "{NAME}: q={q_len} kv={kv_len} splits={splits} stale_kv={stale_kv} \
+                "{name}: q={q_len} kv={kv_len} splits={splits} stale_kv={stale_kv} \
                  warp/own/bm32 bound and BDA identical"
             );
         }
@@ -18022,19 +18057,25 @@ mod tests {
         let want = |names: &[&'static str]| -> Vec<&'static str> {
             let mut v = vec!["attn_flash_combine"];
             v.extend_from_slice(if bda_ran { names } else { &names[..1] });
+            // `built_kernel_names` is sorted, and a twin's suffix reorders its pair.
+            v.sort_unstable();
             v
         };
+        let routed = |names: [&'static str; 2]| names.map(|n| flash_kernel_name(big.tuning(), n));
         assert_eq!(
             flash_kernels(&big),
-            want(&["attn_flash_warp", "attn_flash_warp_bda"])
+            want(&routed(["attn_flash_warp", "attn_flash_warp_bda"]))
         );
         assert_eq!(
             flash_kernels(&own),
-            want(&["attn_flash_own", "attn_flash_warp_bda"])
+            want(&routed(["attn_flash_own", "attn_flash_warp_bda"]))
         );
         assert_eq!(
             flash_kernels(&small),
-            want(&["attn_flash_warp_bm32", "attn_flash_warp_bm32_bda"])
+            want(&routed([
+                "attn_flash_warp_bm32",
+                "attn_flash_warp_bm32_bda"
+            ]))
         );
     }
 
@@ -18054,9 +18095,26 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_flash_sg_matches_warp_bitwise() {
-        const NAME: &str = "attn_flash_sg_matches_warp_bitwise";
-        let sg = be_with(|v| v.tune.pin("attn_flash.sg_rows", "true"));
-        if !crate::test_has_f16_coopmat(&sg, NAME) {
+        attn_flash_sg_vs_warp_bitwise("attn_flash_sg_matches_warp_bitwise", false);
+    }
+
+    /// [`attn_flash_sg_matches_warp_bitwise`] with `attn_flash.fresh_acc` on everywhere: the
+    /// `_fa` twins of `attn_flash_sg`, `attn_flash_warp`, `attn_flash_warp_bm32` and
+    /// `attn_flash_own` sum a block's P.V in the same order, so they are bit-identical to each
+    /// other as the plain builds are.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_flash_sg_fa_matches_warp_fa_bitwise() {
+        attn_flash_sg_vs_warp_bitwise("attn_flash_sg_fa_matches_warp_fa_bitwise", true);
+    }
+
+    fn attn_flash_sg_vs_warp_bitwise(name: &str, fresh_acc: bool) {
+        let fresh = if fresh_acc { "true" } else { "false" };
+        let sg = be_with(|v| {
+            v.tune.pin("attn_flash.sg_rows", "true");
+            v.tune.pin("attn_flash.fresh_acc", fresh);
+        });
+        if !crate::test_has_f16_coopmat(&sg, name) {
             return;
         }
         let gen = |n: usize, salt: u64| -> Vec<f32> {
@@ -18117,6 +18175,7 @@ mod tests {
                 be_with(|t| {
                     t.tune
                         .pin("attn_flash.sg_rows", if sg_rows { "true" } else { "false" });
+                    t.tune.pin("attn_flash.fresh_acc", fresh);
                     if let Some(n) = splits {
                         t.tune.pin("attn_flash.splits", n);
                     }
@@ -18130,15 +18189,19 @@ mod tests {
             let sg_be = with(&[("attn_flash.row_own", "true")], true);
             let (got, parts) = run(&sg_be, true);
             assert!(
-                sg_be.built_kernel_names().contains(&"attn_flash_sg"),
-                "{NAME}: the pin did not route to attn_flash_sg"
+                sg_be.built_kernel_names().contains(&if fresh_acc {
+                    "attn_flash_sg_fa"
+                } else {
+                    "attn_flash_sg"
+                }),
+                "{name}: the pin did not route to the sg build"
             );
             let out: &[f32] = bytemuck::cast_slice(&got);
             assert!(
                 out[..q_len * nh * hd]
                     .iter()
                     .any(|x| x.is_finite() && *x != 0.0),
-                "{NAME}: degenerate output at q={q_len} kv={kv_len}"
+                "{name}: degenerate output at q={q_len} kv={kv_len}"
             );
             let n_splits = sg_be
                 .tuning()
@@ -18158,14 +18221,14 @@ mod tests {
                                 && pm[i] >= -1e30
                                 && pl[i].is_finite()
                                 && pl[i] >= 0.0,
-                            "{NAME}: q={q_len} kv={kv_len} split {s} row {row} head {h}: \
+                            "{name}: q={q_len} kv={kv_len} split {s} row {row} head {h}: \
                              max {} sum {}",
                             pm[i],
                             pl[i]
                         );
                         assert!(
                             o.iter().all(|x| x.is_finite()),
-                            "{NAME}: q={q_len} kv={kv_len} split {s} row {row} head {h}: \
+                            "{name}: q={q_len} kv={kv_len} split {s} row {row} head {h}: \
                              non-finite partial O"
                         );
                         if pm[i] == -1e30 {
@@ -18176,7 +18239,7 @@ mod tests {
                     }
                     assert!(
                         real,
-                        "{NAME}: q={q_len} kv={kv_len} row {row} head {h} has no split with a \
+                        "{name}: q={q_len} kv={kv_len} row {row} head {h} has no split with a \
                          real max, so the combine would weigh a dead partial"
                     );
                 }
@@ -18184,7 +18247,7 @@ mod tests {
             assert_eq!(
                 deads > 0,
                 dead,
-                "{NAME}: q={q_len} kv={kv_len} ({n_splits} splits): {deads} dead partials"
+                "{name}: q={q_len} kv={kv_len} ({n_splits} splits): {deads} dead partials"
             );
             for &(bm32, row_own, label) in refs {
                 let be = with(
@@ -18203,13 +18266,13 @@ mod tests {
                     .count();
                 assert!(
                     diff == 0,
-                    "{NAME}: attn_flash_sg differs from {label} at \
+                    "{name}: attn_flash_sg differs from {label} at \
                      q={q_len} kv={kv_len} in {diff} of {} values",
                     n / 4
                 );
             }
             println!(
-                "{NAME}: q={q_len} kv={kv_len} ({n_splits} splits, {deads} dead partials) \
+                "{name}: q={q_len} kv={kv_len} ({n_splits} splits, {deads} dead partials) \
                  identical to warp, warp_bm32 and row_own"
             );
         }
@@ -18957,7 +19020,8 @@ mod tests {
     /// knobs: each tile of the direct-read kernels and their `-DKV_COOPMAT_BDA` twins, the
     /// staged f16 and dequant builds, the register-O kernel, and `attn_flash_sg`, with
     /// `attn_flash.sg_rows` also on for builds it has no twin of (hd 64, BDA, staged, dequant,
-    /// the non-warp partial), which must keep their own kernel. Each case asserts the build
+    /// the non-warp partial), which must keep their own kernel; the `attn_flash.fresh_acc` twins
+    /// of the direct-read builds run the same planted inputs. Each case asserts the build
     /// routing really made, which on a device short of shared memory is the small tile
     /// ([`flash_routed_build`]); a build the device cannot hold is listed, not run.
     #[test]
@@ -18972,32 +19036,26 @@ mod tests {
         use infr_core::DType;
         // Every knob the build pick reads is pinned: a tuning row may force the small tile or the
         // accumulator-O build (`radv-rdna3-flash-row-own`) or `attn_flash_sg`, so all are named.
-        let be = |splits: &str, bm32: bool, warp: bool| {
+        let pinned = |splits: &str, bm32: bool, warp: bool, sg_rows: bool, fresh_acc: bool| {
+            let on = |b: bool| if b { "true" } else { "false" };
             be_with(|v| {
                 v.tune.pin("attn_flash.splits", splits);
-                v.tune
-                    .pin("attn_flash.force_bm32", if bm32 { "true" } else { "false" });
+                v.tune.pin("attn_flash.force_bm32", on(bm32));
                 v.tune.pin("attn_flash.row_own", "false");
-                v.tune.pin("attn_flash.sg_rows", "false");
+                v.tune.pin("attn_flash.sg_rows", on(sg_rows));
                 v.tune.pin("attn_flash.gqa_fold", "false");
-                v.tune
-                    .pin("attn_flash.warp", if warp { "true" } else { "false" });
+                v.tune.pin("attn_flash.warp", on(warp));
+                v.tune.pin("attn_flash.fresh_acc", on(fresh_acc));
             })
         };
+        let be = |splits: &str, bm32: bool, warp: bool| pinned(splits, bm32, warp, false, false);
         // The same, with `attn_flash.sg_rows` on: its build where it has one, else the build
         // the other knobs pick.
-        let be_sg = |splits: &str, bm32: bool, warp: bool| {
-            be_with(|v| {
-                v.tune.pin("attn_flash.splits", splits);
-                v.tune
-                    .pin("attn_flash.force_bm32", if bm32 { "true" } else { "false" });
-                v.tune.pin("attn_flash.row_own", "false");
-                v.tune.pin("attn_flash.sg_rows", "true");
-                v.tune.pin("attn_flash.gqa_fold", "false");
-                v.tune
-                    .pin("attn_flash.warp", if warp { "true" } else { "false" });
-            })
-        };
+        let be_sg = |splits: &str, bm32: bool, warp: bool| pinned(splits, bm32, warp, true, false);
+        // The same two with `attn_flash.fresh_acc` on: the `_fa` twin where a build has one.
+        let be_fa = |splits: &str, bm32: bool, warp: bool| pinned(splits, bm32, warp, false, true);
+        let be_sg_fa =
+            |splits: &str, bm32: bool, warp: bool| pinned(splits, bm32, warp, true, true);
         if !crate::test_has_f16_coopmat(&be("1", false, true), NAME) {
             return;
         }
@@ -19100,6 +19158,43 @@ mod tests {
                 be("2", true, false),
                 128,
                 deq(DType::Q5_0),
+            ),
+            (
+                "attn_flash_warp_fa",
+                be_fa("2", false, true),
+                128,
+                flash(off, false),
+            ),
+            (
+                "attn_flash_warp_bda_fa",
+                be_fa("2", false, true),
+                128,
+                flash(off, true),
+            ),
+            (
+                "attn_flash_warp_bm32_fa",
+                be_fa("2", true, true),
+                128,
+                flash(off, false),
+            ),
+            (
+                "attn_flash_warp_bm32_bda_fa",
+                be_fa("2", true, true),
+                128,
+                flash(off, true),
+            ),
+            (
+                "attn_flash_sg_fa",
+                be_sg_fa("2", false, true),
+                128,
+                flash(off, false),
+            ),
+            // `attn_flash.fresh_acc` on where a build has no twin: the staged build keeps its own.
+            (
+                "attn_flash_partial_stage",
+                be_fa("2", false, true),
+                128,
+                flash(stage, false),
             ),
             (
                 "attn_flash_sg",
@@ -19350,7 +19445,9 @@ mod tests {
     /// recorder's own tile picks ([`flash_bm`], [`flash_reg_br`]). `intended` names the build on
     /// a 64 KB device; a `_br64` register-O name is a forced tile and kept.
     fn flash_routed_build(intended: &str, shared: u32, n: usize, force_bm32: bool) -> String {
-        if intended == "attn_flash_sg" {
+        if let Some(plain) = intended.strip_suffix("_fa") {
+            format!("{}_fa", flash_routed_build(plain, shared, n, force_bm32))
+        } else if intended == "attn_flash_sg" {
             intended.to_string()
         } else if let Some(rest) = intended.strip_prefix("attn_flash_reg") {
             if rest.starts_with("_br64") || flash_reg_br(shared) == 128 {
@@ -19379,6 +19476,8 @@ mod tests {
     /// ([`flash_tile_shared_bytes`], [`flash_own_tile_shared_bytes`],
     /// [`flash_fold_tile_shared_bytes`], [`flash_reg_tile_shared_bytes`]).
     fn flash_build_shared_bytes(name: &str) -> u32 {
+        // A fresh-accumulator twin has its plain build's shared memory.
+        let name = name.strip_suffix("_fa").unwrap_or(name);
         if name.starts_with("attn_flash_reg") {
             flash_reg_tile_shared_bytes(if name.contains("_br64") { 64 } else { 128 })
         } else if name == "attn_flash_sg" {
@@ -19399,6 +19498,64 @@ mod tests {
         } else {
             let bm = if name.contains("_bm32") { 32 } else { 64 };
             flash_tile_shared_bytes(bm, name.contains("_stage") || name.contains("_deq_"))
+        }
+    }
+
+    /// `attn_flash.fresh_acc` routes each hd=128 coopmat build of the bound and BDA f16 paths to
+    /// its `_fa` twin and every other flash build to itself, and off routes every build to
+    /// itself.
+    #[test]
+    fn flash_kernel_routes_the_direct_builds_to_their_twins() {
+        let with = |on: bool| crate::tuning::Tuning {
+            flash_fresh_acc: on,
+            ..Default::default()
+        };
+        let (off, on) = (with(false), with(true));
+        let spv: &[u32] = &[];
+        let routed = |t: &crate::tuning::Tuning, n: &'static str| flash_kernel(t, (n, spv)).0;
+        let twinned = [
+            "attn_flash_sg",
+            "attn_flash_own",
+            "attn_flash_own_bm32",
+            "attn_flash_own_bm16",
+            "attn_flash_own_fold",
+            "attn_flash_own_fold_bm32",
+            "attn_flash_own_fold_bm16",
+            "attn_flash_warp",
+            "attn_flash_warp_bm32",
+            "attn_flash_warp_bda",
+            "attn_flash_warp_bm32_bda",
+        ];
+        for name in twinned {
+            assert_eq!(routed(&off, name), name);
+            let twin = routed(&on, name);
+            assert_eq!(twin, format!("{name}_fa"));
+            assert!(
+                crate::precision_table::BUILT_STEMS.contains(&twin),
+                "`{twin}` is not built"
+            );
+            // The spv returned is the twin's, not the plain build's.
+            let words = crate::gemm::attn_flash_fresh_acc_spv(name)
+                .expect("a twin")
+                .1;
+            assert!(!words.is_empty());
+            assert_eq!(flash_kernel(&on, (name, spv)).1.as_ptr(), words.as_ptr());
+        }
+        for name in [
+            "attn_flash",
+            "attn_flash_bm32",
+            "attn_flash_partial",
+            "attn_flash_partial_bm32",
+            "attn_flash_partial_bda",
+            "attn_flash_partial_stage",
+            "attn_flash_partial_stage_bm32",
+            "attn_flash_partial_deq_q4_0",
+            "attn_flash_warp_deq_q4_0",
+            "attn_flash_warp_deq_q5_1_bm32",
+            "attn_flash_cm2",
+        ] {
+            assert_eq!(routed(&off, name), name);
+            assert_eq!(routed(&on, name), name);
         }
     }
 

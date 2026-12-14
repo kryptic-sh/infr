@@ -840,6 +840,56 @@ AMD Windows driver (`amd-proprietary-rdna3-flash-gqa-fold`)
   `Q5_1` KV cache (K and V in the same format) inside the flash kernel instead
   of a `dequant_kv_f16` prepass, and wins over `attn_flash.stage`.
 
+`attn_flash.fresh_acc` (default `false`; no built-in row sets it yet) selects
+the fresh-accumulator twins (suffix `_fa`) of the hd=128 coopmat flash prefill
+builds over an f16 KV cache: `attn_flash_sg`, `attn_flash_warp` and
+`attn_flash_warp_bm32` with their `_bda` twins, `attn_flash_own{,_bm32,_bm16}`
+and the GQA-fold `attn_flash_own_fold{,_bm32,_bm16}`. In a twin each 64-key
+block's P.V sums, per 16-column tile of O, in a zero-initialised accumulator
+over the block's four 16-key steps, and the tile is then added into the running
+O with an elementwise f32 add (round to nearest even). The rescale by the
+softmax correction, the masked V tiles, the split boundaries and everything else
+are the plain build's, and the plain builds are byte-identical to what they were
+before the variant existed. `attn_flash_sg_fa` and the warp twins sum the same
+products in the same order, so they stay bit-identical to each other, as the
+plain pair is. The score accumulate `Q.K^T` is not changed: it runs over the
+head dim within one block, a run whose length does not grow with the keys a
+split covers.
+
+Why: RDNA4's WMMA accumulate floors every term toward minus infinity
+(`B-RDNA4-COOPMAT-ACCUM`), and the plain flash kernels carry O in the
+accumulators across every block of a split, so the one-signed error grows with
+the keys a split covers: on the RX 9060 XT the plain `attn_flash_sg` reads a
+mean error against f64 of about -3.1e-6 at 16449 keys over 8 splits, and doubles
+each time the split count halves (`attn_flash_few_rows_bias_by_split_count`). A
+twin restarts the accumulator each block, so that error no longer compounds
+inside it. It does not vanish: each block's rounding is still one-signed and the
+blocks add. On the RX 9060 XT it removes 86 to 99% of the bias at the policy
+split counts and leaves a small negative residual (-4.3e-7 at 16449 keys over 8
+splits, resolved at 3.5 standard errors; +6.9e-8 at 8269 over 4 and -1.5e-7 at
+32833 over 8, both unresolved) with no trend in the keys per split or the split
+count and no monotone trend with depth in the pinned-split study; the per-row
+pass sits at about -1e-8. That shape fits a per-block one-signed chain (the
+within-block P.V chain, the score accumulate, the f16 rounding of P and exp are
+the candidates; the data do not separate them). The twin is not unbiased. The
+cost is one f32 add per O fragment per block; in the full-block arm P is loaded
+once and the column tiles run outermost, so one tile is live at a time, and the
+masked arm reloads P per column. The VGPR count, occupancy and (zero) spills of
+each twin equal its plain build's on the RX 9060 XT under RADV. The
+`attn_flash_few_rows_tests` gate runs both. For the twins it asserts, per cache
+depth, a derived worst-case guard on the signed mean of `flash - per-row`, which
+is wide and neither resolves the residual nor excludes the plain bias, and the
+gate that carries the weight: where the plain build's mean error against f64 is
+resolved (past 4 standard errors of zero, as on RDNA4) the twin must read below
+it by more than 4 standard errors of both. On a device that rounds to nearest
+the plain build shows no such bias, and the gate is printed, not asserted. A
+partly broken twin whose residual falls between about 1e-6 and the plain level
+passes both. The staged and dequant-in-flash builds (`attn_flash.stage`,
+`attn_flash.dequant`), `attn_flash_cm2`, the non-warp `attn_flash_partial`
+(`attn_flash.warp = false`), `attn_flash` and the other head dims have no twin
+and keep their accumulate with the switch on. The throughput of the twins
+against the plain builds is not measured yet, which is why no row turns it on.
+
 `attn_flash.coopmat2` sends the coopmat flash prefill at head dim 128 over a
 bound f16 KV cache to `attn_flash_cm2`, a `VK_NV_cooperative_matrix2` build that
 holds the 64-row tile's scores, probabilities and O as workgroup-scope

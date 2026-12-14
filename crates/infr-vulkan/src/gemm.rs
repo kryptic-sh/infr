@@ -3040,6 +3040,39 @@ pub(crate) fn attn_flash_own_fold_spv(bm: u32) -> (&'static str, &'static [u32])
 pub(crate) fn attn_flash_sg_spv() -> &'static [u32] {
     ATTN_FLASH_SG_SPV.get_or_init(|| spv_words(ATTN_FLASH_SG_SPV_BYTES))
 }
+/// The `attn_flash.fresh_acc` twin of the flash prefill build `plain`: its name and SPIR-V
+/// (`-DFRESH_ACC`: each KV block's P.V sums in a zeroed accumulator tile added into the running O
+/// in f32), or `None` for a build without one (the staged and dequant-in-flash builds, the
+/// non-warp partials and the hd-general `attn_flash`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_flash_fresh_acc_spv(plain: &str) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! twin {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            (
+                $name,
+                S.get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice(),
+            )
+        }};
+    }
+    Some(match plain {
+        "attn_flash_sg" => twin!("attn_flash_sg_fa"),
+        "attn_flash_own" => twin!("attn_flash_own_fa"),
+        "attn_flash_own_bm32" => twin!("attn_flash_own_bm32_fa"),
+        "attn_flash_own_bm16" => twin!("attn_flash_own_bm16_fa"),
+        "attn_flash_own_fold" => twin!("attn_flash_own_fold_fa"),
+        "attn_flash_own_fold_bm32" => twin!("attn_flash_own_fold_bm32_fa"),
+        "attn_flash_own_fold_bm16" => twin!("attn_flash_own_fold_bm16_fa"),
+        "attn_flash_warp" => twin!("attn_flash_warp_fa"),
+        "attn_flash_warp_bm32" => twin!("attn_flash_warp_bm32_fa"),
+        "attn_flash_warp_bda" => twin!("attn_flash_warp_bda_fa"),
+        "attn_flash_warp_bm32_bda" => twin!("attn_flash_warp_bm32_bda_fa"),
+        _ => return None,
+    })
+}
 /// The `VK_NV_cooperative_matrix2` flash partial (hd=128, `attn_flash.coopmat2`): workgroup-scope
 /// S/P/O with the online softmax done in-fragment (see `attn_flash_cm2.comp`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

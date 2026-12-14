@@ -182,6 +182,56 @@ void main() {
         subgroupBarrier();
 
         // O += P.V over keys 0, 16, 32, 48.
+#ifdef FRESH_ACC
+        // -DFRESH_ACC (`attn_flash.fresh_acc`): the block's products of a column tile sum in a
+        // zeroed accumulator that is then added into oacc[j] in f32. A coopmat multiply-add can
+        // round one way (RDNA4 rounds toward -inf), and a loop-carried O stacks that error over
+        // every block of the split. A fresh tile restarts the run each block: one block's rounding
+        // stays, but it no longer compounds inside the accumulator. The full-block arm loads P once
+        // and takes the columns outermost, so one tile is live at a time; the masked arm below
+        // reloads P per column and 16-key step instead.
+        if (kv0 + BN <= vlim) {
+            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> pa[BN / 16u];
+            [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
+                coopMatLoad(pa[kf / 16u], slab, sb + kf / 2u, P_STRIDE,
+                            gl_CooperativeMatrixLayoutRowMajor);
+            }
+            [[unroll]] for (uint j = 0u; j < HD / 16u; j++) {
+                coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> t =
+                    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+                [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
+                    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
+                    coopMatLoad(B, v, (kv0 + kf) * nkvhd + kvh * HD + j * 16u, nkvhd,
+                                gl_CooperativeMatrixLayoutRowMajor);
+                    t = coopMatMulAdd(pa[kf / 16u], B, t);
+                }
+                oacc[j] = oacc[j] + t;
+            }
+        } else {
+            // Keys from vlim on: the tile straddling it staged with zeros, the tiles past it
+            // skipped (attn_flash_vtile.glsl).
+            [[unroll]] for (uint j = 0u; j < HD / 16u; j++) {
+                coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> t =
+                    coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+                [[dont_unroll]] for (uint kf = 0u; kf < BN && kv0 + kf < vlim; kf += 16u) {
+                    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
+                    coopMatLoad(A, slab, sb + kf / 2u, P_STRIDE,
+                                gl_CooperativeMatrixLayoutRowMajor);
+                    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> B;
+                    if (kv0 + kf + 16u > vlim) {
+                        VT_STAGE_PACKED(v, kv0 + kf, vlim, kvh * HD + j * 16u, nkvhd, slab,
+                                        sb + VT_OFF)
+                        coopMatLoad(B, slab, sb + VT_OFF, 8u, gl_CooperativeMatrixLayoutRowMajor);
+                    } else {
+                        coopMatLoad(B, v, (kv0 + kf) * nkvhd + kvh * HD + j * 16u, nkvhd,
+                                    gl_CooperativeMatrixLayoutRowMajor);
+                    }
+                    t = coopMatMulAdd(A, B, t);
+                }
+                oacc[j] = oacc[j] + t;
+            }
+        }
+#else
         if (kv0 + BN <= vlim) {
             [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
                 coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> A;
@@ -213,6 +263,7 @@ void main() {
                 }
             }
         }
+#endif
     }
 
     uint sl = split * pc.q_len;

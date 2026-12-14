@@ -12635,13 +12635,14 @@ mod tests {
     }
 
     /// Every fresh-accumulator build the crate emits creates its compute pipeline, through the
-    /// path the recorder dispatches by (`VulkanBackend::kernel_sg`, three buffers, the push block
-    /// of its family, subgroup size 32): a driver that refuses a twin, or runs out of registers
-    /// building it, fails here (`kernel_sg` panics on a failed build, and each name must then be in
-    /// the backend's built set). The names come from the generated `FRESH_ACC_STEMS`, held equal to
-    /// the `_fa` stems of `BUILT_STEMS` and non-empty, so a skipped or missing twin cannot pass. Run it under
-    /// `RADV_DEBUG=shaderstats` with `INFR_NO_PIPELINE_CACHE=1 MESA_SHADER_CACHE_DISABLE=true`
-    /// to read each shader's VGPRs, spills and scratch.
+    /// path the recorder dispatches by (`VulkanBackend::kernel_sg`, three buffers for a GEMM and
+    /// six for a flash partial, the push block of its family, subgroup size 32): a driver that
+    /// refuses a twin, or runs out of registers building it, fails here (`kernel_sg` panics on a
+    /// failed build, and each name must then be in the backend's built set). The names come from
+    /// the generated `FRESH_ACC_STEMS`, held equal to the `_fa` stems of `BUILT_STEMS` and
+    /// non-empty, so a skipped or missing twin cannot pass. Run it under `RADV_DEBUG=shaderstats`
+    /// with `INFR_NO_PIPELINE_CACHE=1 MESA_SHADER_CACHE_DISABLE=true` to read each shader's
+    /// VGPRs, spills and scratch.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
     fn every_fresh_acc_twin_builds() {
@@ -12656,6 +12657,24 @@ mod tests {
         assert!(!built.is_empty(), "no `_fa` stem is built");
         assert_eq!(crate::gemm::FRESH_ACC_STEMS, built.as_slice());
         for &stem in crate::gemm::FRESH_ACC_STEMS {
+            // The flash twins (`attn_flash.fresh_acc`) are split-K partials: six buffers, and the
+            // push block of the bound build, or of the BDA one with the cache addresses.
+            if let Some(plain) = stem
+                .strip_suffix("_fa")
+                .filter(|p| p.starts_with("attn_flash"))
+            {
+                let (name, spv) = crate::gemm::attn_flash_fresh_acc_spv(plain)
+                    .unwrap_or_else(|| panic!("`{stem}` has no flash getter"));
+                assert_eq!(name, stem);
+                be_.kernel_sg(
+                    stem,
+                    spv,
+                    6,
+                    if plain.contains("_bda") { 52 } else { 36 },
+                    32,
+                );
+                continue;
+            }
             let (spv, push): (&[u32], u32) = match stem {
                 "gemm_proj_fa" => (crate::gemm::gemm_proj_fa_spv(), 20),
                 "gemm_proj_warp_fa" => (crate::gemm::gemm_proj_warp_fa_spv(), 20),

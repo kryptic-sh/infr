@@ -1,6 +1,6 @@
 device = "AMD Radeon(TM) Graphics (AmdRdna2, AMD_PROPRIETARY, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=AMD_PROPRIETARY integrated=true device_id=0x13c0 cu=2 subgroup=32-64 driver_version=0x800161"
-hash = "0877fc8d"
+hash = "ff307c2c"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
@@ -99,6 +99,7 @@ rows = [
 "attn_flash.kv_bda" = { value = "false", source = "default" }
 "attn_flash.stage" = { value = "false", source = "default" }
 "attn_flash.dequant" = { value = "false", source = "default" }
+"attn_flash.fresh_acc" = { value = "false", source = "default" }
 "attn_pv.splits" = { value = "0", source = "default" }
 "attn_pv.full_wg" = { value = "1024", source = "default" }
 "attn_pv.target_wg" = { value = "2048", source = "default" }

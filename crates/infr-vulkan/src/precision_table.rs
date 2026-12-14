@@ -284,14 +284,17 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Exact("attn_flash_partial"),
             Stem::Exact("attn_flash_partial_bda"),
             Stem::Exact("attn_flash_sg"),
+            Stem::Exact("attn_flash_sg_fa"),
             Stem::Exact("attn_flash_warp_bda"),
+            Stem::Exact("attn_flash_warp_bda_fa"),
+            Stem::Exact("attn_flash_warp_fa"),
         ],
         unit: Some(ComputeUnit::Coopmat),
         allowed: &[ATTN_FLASH],
         narrow: &[],
         router: false,
         case: None,
-        reason: Some("no per-kernel case yet: the other flash builds (bm16/bm32 tiles, the GQA fold, the fused, register-O, subgroup-row, cm2, staged and BDA builds) (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the other flash builds (bm16/bm32 tiles, the GQA fold, the fused, register-O, subgroup-row, cm2, staged, BDA and fresh-accumulator `_fa` builds) (B-S5F-LEFT)"),
     },
     Row {
         stems: &[

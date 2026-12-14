@@ -179,6 +179,19 @@ attn_flash_own_fold_bm16
   1 qual precise
   5 type float16_t
 
+attn_flash_own_bm16_fa
+attn_flash_own_fold_bm16_fa
+  1 const BM=16
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=16
+  1 const WARPS_N=2u
+  8 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
 attn_flash_own_bm32
 attn_flash_own_fold_bm32
   1 const BM=32
@@ -187,6 +200,32 @@ attn_flash_own_fold_bm32
   1 const WARPS_M=32
   1 const WARPS_N=2u
   4 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_bm32_fa
+attn_flash_own_fold_bm32_fa
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  8 coopmat float
+  7 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
+
+attn_flash_own_fa
+attn_flash_own_fold_fa
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  8 coopmat float
   7 coopmat float16_t
   2 ctor float16_t
   1 qual precise
@@ -309,6 +348,19 @@ attn_flash_sg
   1 qual precise
   4 type float16_t
 
+attn_flash_sg_fa
+  1 const BM=4
+  1 const BN=64u
+  1 const HD=128u
+  1 const SLAB=1024u
+  1 const VT_OFF=512u
+  9 coopmat float
+  6 coopmat float16_t
+  2 ctor f16vec2
+  1 ctor float16_t
+  1 qual precise
+  4 type float16_t
+
 attn_flash_warp
   1 const BM=64
   1 const BN=64u
@@ -328,6 +380,18 @@ attn_flash_warp_bda
   1 const WARPS_M=64
   1 const WARPS_N=2u
   3 coopmat float
+  6 coopmat float16_t
+  3 ctor float16_t
+  1 qual precise
+  6 type float16_t
+
+attn_flash_warp_bda_fa
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  7 coopmat float
   6 coopmat float16_t
   3 ctor float16_t
   1 qual precise
@@ -356,6 +420,30 @@ attn_flash_warp_bm32_bda
   3 ctor float16_t
   1 qual precise
   6 type float16_t
+
+attn_flash_warp_bm32_bda_fa
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  7 coopmat float
+  6 coopmat float16_t
+  3 ctor float16_t
+  1 qual precise
+  6 type float16_t
+
+attn_flash_warp_bm32_fa
+  1 const BM=32
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=32
+  1 const WARPS_N=2u
+  7 coopmat float
+  6 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
 
 attn_flash_warp_deq_q4_0
 attn_flash_warp_deq_q4_1
@@ -388,6 +476,18 @@ attn_flash_warp_deq_q5_1_bm32
   5 ctor float16_t
   1 qual precise
   3 type float16_t
+
+attn_flash_warp_fa
+  1 const BM=64
+  1 const BN=64u
+  1 const HD=128u
+  1 const WARPS_M=64
+  1 const WARPS_N=2u
+  7 coopmat float
+  6 coopmat float16_t
+  2 ctor float16_t
+  1 qual precise
+  5 type float16_t
 
 attn_ktile_w128
 attn_ktile_w64

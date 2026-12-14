@@ -326,6 +326,14 @@ act_recycle_mb = 64
 # shared-memory tile pick; output bits move against the warp builds).
 # Unvalidated on hardware. Default: false.
 # "attn_flash.coopmat2" = false
+# Fresh-accumulator twins (_fa) of the hd=128 coopmat flash prefill builds over
+# an f16 KV cache (attn_flash_sg, attn_flash_warp*, attn_flash_own* and the GQA
+# fold): each KV block's P.V sums in a zeroed accumulator tile added into the
+# running O in f32, which removes 86 to 99% of the one-signed bias RDNA4's WMMA
+# accumulate grows with the keys a split covers (a small residual remains), at
+# the cost of one f32 add per O fragment per block. The staged, dequant-in-flash,
+# cm2 and non-hd=128 builds keep their accumulate. Default: false.
+# "attn_flash.fresh_acc" = false
 # Non-flash coopmat attention prefill: the 8-warp attn_qk_warp / attn_pv_warp
 # builds (false takes the 4-warp attn_qk / attn_pv). Defaults: true.
 # "attn_nonfa.qk_warp" = true

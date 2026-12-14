@@ -536,7 +536,7 @@ enum Order {
 /// The cooperative-matrix unit of the device that ran a case, which decides the floor of a coopmat
 /// tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CoopmatUnit {
+pub(crate) enum CoopmatUnit {
     /// RDNA3's WMMA (the device's architecture bucket is `AmdRdna3`): its accumulate is
     /// [`coopmat_rdna3_dot`]. Fitted on the RX 7900 XTX under RADV only. Keyed on the
     /// architecture, not the driver, on the assumption that the rounding is the WMMA
@@ -554,7 +554,7 @@ enum CoopmatUnit {
 
 impl CoopmatUnit {
     /// The unit of a device whose architecture bucket is named `arch` (`DeviceFacts::arch`).
-    fn of(arch: &str) -> Self {
+    pub(crate) fn of(arch: &str) -> Self {
         if arch == crate::tuning::arch_name(crate::caps::DeviceArch::AmdRdna3) {
             CoopmatUnit::Rdna3
         } else if arch == crate::tuning::arch_name(crate::caps::DeviceArch::AmdRdna4) {

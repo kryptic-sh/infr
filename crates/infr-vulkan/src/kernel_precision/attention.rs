@@ -269,6 +269,7 @@ macro_rules! flash_tune {
             ("attn_flash.coopmat2", "false"),
             ("attn_flash.stage", "false"),
             ("attn_flash.kv_bda", "false"),
+            ("attn_flash.fresh_acc", "false"),
         ]
     };
 }

@@ -456,6 +456,53 @@ fn main() {
         ),
         // Each subgroup owns 16 rows outright (attn_flash.sg_rows): bit-identical to the above.
         ("attn_flash_sg", "attn_flash_sg", &[]),
+        // Fresh-accumulator twins (`-DFRESH_ACC`, `attn_flash.fresh_acc`) of the hd=128 builds the
+        // coopmat flash prefill takes over a bound or BDA f16 cache: each KV block's P.V sums in a
+        // zeroed tile added into the running O in f32. The plain builds stay byte-identical. The
+        // staged and dequant-in-flash builds get none.
+        ("attn_flash_sg", "attn_flash_sg_fa", &["-DFRESH_ACC"]),
+        ("attn_flash_own", "attn_flash_own_fa", &["-DFRESH_ACC"]),
+        (
+            "attn_flash_own",
+            "attn_flash_own_bm32_fa",
+            &["-DFRESH_ACC", "-DBM_TILE=32"],
+        ),
+        (
+            "attn_flash_own",
+            "attn_flash_own_bm16_fa",
+            &["-DFRESH_ACC", "-DBM_TILE=16"],
+        ),
+        (
+            "attn_flash_own",
+            "attn_flash_own_fold_fa",
+            &["-DFRESH_ACC", "-DGQA_FOLD"],
+        ),
+        (
+            "attn_flash_own",
+            "attn_flash_own_fold_bm32_fa",
+            &["-DFRESH_ACC", "-DGQA_FOLD", "-DBM_TILE=32"],
+        ),
+        (
+            "attn_flash_own",
+            "attn_flash_own_fold_bm16_fa",
+            &["-DFRESH_ACC", "-DGQA_FOLD", "-DBM_TILE=16"],
+        ),
+        ("attn_flash_warp", "attn_flash_warp_fa", &["-DFRESH_ACC"]),
+        (
+            "attn_flash_warp",
+            "attn_flash_warp_bm32_fa",
+            &["-DFRESH_ACC", "-DBM_TILE=32"],
+        ),
+        (
+            "attn_flash_warp",
+            "attn_flash_warp_bda_fa",
+            &["-DFRESH_ACC", "-DKV_COOPMAT_BDA"],
+        ),
+        (
+            "attn_flash_warp",
+            "attn_flash_warp_bm32_bda_fa",
+            &["-DFRESH_ACC", "-DKV_COOPMAT_BDA", "-DBM_TILE=32"],
+        ),
         // Opt-in VK_NV_cooperative_matrix2 build (`attn_flash.coopmat2`, gated on caps.coopmat2 +
         // the f16 coopmat tier): workgroup-scope S/P/O with the softmax done in-fragment
         // (coopMatPerElementNV / coopMatReduceNV). Compile-checked only on this box.

@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0"
-hash = "a8f63515"
+hash = "bbf57e3a"
 rows = []
 
 [params]
@@ -92,6 +92,7 @@ rows = []
 "attn_flash.kv_bda" = { value = "false", source = "default" }
 "attn_flash.stage" = { value = "false", source = "default" }
 "attn_flash.dequant" = { value = "false", source = "default" }
+"attn_flash.fresh_acc" = { value = "false", source = "default" }
 "attn_pv.splits" = { value = "0", source = "default" }
 "attn_pv.full_wg" = { value = "1024", source = "default" }
 "attn_pv.target_wg" = { value = "2048", source = "default" }

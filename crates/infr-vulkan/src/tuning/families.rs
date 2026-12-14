@@ -1165,6 +1165,27 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.flash_dequant = v.flag(),
     },
     Param {
+        family: "attn_flash",
+        name: "fresh_acc",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the hd=128 coopmat flash prefill over a bound or BDA f16 cache takes the \
+              fresh-accumulator twins (`_fa`) of attn_flash_sg, attn_flash_warp, attn_flash_own \
+              and the GQA-fold builds: each KV block's P.V sums in a zeroed accumulator tile \
+              that is then added into the running O in f32, so the matrix unit's accumulate \
+              restarts each block, not once per split. It removes 86 to 99% of the one-signed bias \
+              RDNA4's WMMA accumulate grows with the keys a split covers, though each block's \
+              rounding still adds across blocks, at the cost of one f32 add per O fragment per \
+              block. The staged and dequant-in-flash builds, attn_flash_cm2, the non-warp \
+              attn_flash_partial (attn_flash.warp = false) and the other head dims keep the \
+              plain accumulate",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_fresh_acc),
+        set: |t, _, v| t.flash_fresh_acc = v.flag(),
+    },
+    Param {
         family: "attn_pv",
         name: "splits",
         kind: Kind::Host,

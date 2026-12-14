@@ -13,6 +13,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   float KV cache, and `ShadowClass::phase_takes_order_floor(report, phase)` is
   new and public. Callers pass whether the phase's KV cache is quantized.
 
+### Added
+
+- **`attn_flash.fresh_acc`** (`INFR_TUNE=attn_flash.fresh_acc=true`, default
+  `false`, no built-in row sets it yet): the hd=128 cooperative-matrix flash
+  prefill takes fresh-accumulator `_fa` builds (`attn_flash_sg_fa`,
+  `attn_flash_warp{,_bm32}{,_bda}_fa`, `attn_flash_own{,_bm32,_bm16}_fa` and the
+  GQA-fold `attn_flash_own_fold{,_bm32,_bm16}_fa`), in which each 64-key block's
+  P.V sums in a zeroed accumulator tile added into the running O in f32. RDNA4's
+  matrix unit rounds its accumulate toward minus infinity, so the plain builds,
+  which carry O in the accumulators across every block of a split, are biased
+  low by an error that grows with the keys a split covers; the twins restart the
+  accumulator each block, as `gemm.coopmat_fresh_acc` does for the GEMMs, which
+  removes 86 to 99% of the bias (a small one-signed residual remains). The
+  staged, dequant-in-flash, cm2 and non-hd=128 builds keep the plain accumulate.
+  Output bits move against the plain builds where the switch is on.
+
 ### Changed
 
 - **The tolerance gate's order floor now also applies to `Int8` on a float KV

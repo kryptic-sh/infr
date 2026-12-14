@@ -448,9 +448,17 @@ depth 16384, `INFR_TOL_UBATCH=5` with the row on gave a prefill `kl_max` of
 not the repo's: `~/.cache/infr-flash-few-logs/sweep-ub5-B.log` on the
 linux-9060xt machine. The row does not ship while it is over.
 
-**Next.** Rerun ub5 with the row on and off on one build, before and with
-`attn_flash.fresh_acc` (`B-RDNA4-COOPMAT-ACCUM`, the flash paragraph): the flash
-P.V accumulate bias is the suspect, and the variant is the planned fix.
+**Owner's decision (rule "(c)").** A small-chunk route change passes if, for
+each gated `DEEP_TABLE` cell, its worst result over a ub2 to ub7 spread is no
+worse than the default route's worst over the same spread, on one build; the
+bounds stay as they are. This row fails (c) today: the ub5 prefill `kl_max` is
+2.241e-4 against the default's worst of 1.19e-4. A one-build rerun showed it
+deterministic: 2.2407e-4 in both reps, and 4.8550e-5 with the row off.
+
+**Next.** Rerun the full ub2 to ub7 spread for both arms on one build with
+`attn_flash.fresh_acc` on (`B-RDNA4-COOPMAT-ACCUM`, the flash paragraph, where
+the variant now exists, off by default; the flash P.V accumulate bias is the
+suspect), and judge by (c).
 
 ### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — the AMD Windows mrows row waits on its ubatch spread, judged by rule (c) (2026-12-14)
 
@@ -2612,17 +2620,160 @@ Measured: `attn_flash_sg`, `attn_flash_own_fold_bm16` and
 `attn_flash_warp_bm32`. Inferred, not run: `attn_flash_own_fold` and
 `_fold_bm32` (the same source with another tile, `attn_flash_own.comp`) and the
 64-row `attn_flash_warp` (the same accumulate loop as its bm32 build); they
-share the P.V accumulate and so the bias. That test is the gate for the fix, a
-variant `attn_flash.fresh_acc` (each key block's P.V accumulated into a zeroed
+share the P.V accumulate and so the bias.
+
+**The fix exists, off by default.** `attn_flash.fresh_acc` takes the `_fa` twins
+of the hd=128 flash builds (each key block's P.V accumulated into a zeroed
 accumulator and added to O in f32, as `gemm.coopmat_fresh_acc` does for the
-GEMMs); it stays red until then, and its second bias check (the mean error
-within the accumulate term) is green. Two gaps stay open: hd other than 128
-(Gemma's 256, on `attn_flash_partial` or the fused kernel) keeps the plain
-accumulate, and the dequant-in-flash `attn_flash_warp_deq_*` builds will get no
-`fresh_acc` twin. The score accumulate (`Q.K^T`, an 8-step chain) is biased the
-same way but only shows where V correlates with the score, which the noisy
-inputs do not exercise; a test with correlated V is owed before the score side
-is called clean.
+GEMMs): `attn_flash_sg_fa`, `attn_flash_warp{,_bm32}{,_bda}_fa`,
+`attn_flash_own{,_bm32,_bm16}_fa` and `attn_flash_own_fold{,_bm32,_bm16}_fa`.
+The few-rows test runs plain and `_fa` builds and gates the twins per cache
+depth. The same machine and inputs, per depth (36 cases for `attn_flash_sg`, 30
+for the fold; z is `flash - per-row`, then the mean error against f64 with its
+standard error; `Fold` is the GQA-fold build at the tile each case takes):
+
+| Depth | per-row mean error (z)    | Sg plain                      | Sg `_fa`                     | Fold plain                    | Fold `_fa`                   |
+| ----- | ------------------------- | ----------------------------- | ---------------------------- | ----------------------------- | ---------------------------- |
+| 8269  | -8.25e-9 +- 1.5e-9 (-5.5) | z -15.08, -2.595e-6 +- 1.7e-7 | z +0.32, +6.9e-8 +- 1.7e-7   | z -10.89, -1.823e-6 +- 1.6e-7 | z +0.04, +1.4e-8 +- 1.6e-7   |
+| 16449 | -1.12e-8 +- 1.4e-9 (-7.7) | z -24.38, -3.085e-6 +- 1.2e-7 | z -3.35, -4.251e-7 +- 1.2e-7 | z -29.05, -4.055e-6 +- 1.4e-7 | z -2.95, -3.830e-7 +- 1.4e-7 |
+| 32833 | -1.20e-8 +- 1.5e-9 (-8.1) | z -52.55, -5.557e-6 +- 1.0e-7 | z -1.70, -1.531e-7 +- 1.0e-7 | z -64.15, -7.640e-6 +- 1.1e-7 | z -0.85, -1.142e-7 +- 1.1e-7 |
+
+A pool across depths (-2.14 for `attn_flash_sg_fa`) hides that the 16449 cell
+carries the residual. `attn_flash_warp_bm32_fa` is bit-identical to
+`attn_flash_sg_fa` on every case, as the plain pair is.
+
+**What the twin removes and what stays.** Against the plain build at the same
+depth, `_fa` removes 86 to 99% of the bias (sg: 97%, 86%, 97%; fold: 99%, 91%,
+99% at the three depths). It does not make the build unbiased. A small real
+negative residual stays, which this test cannot resolve precisely. Per depth, as
+measured (sg, `_fa`; the fold agrees within its error):
+
+- 8269 keys: +6.9e-8 +- 1.7e-7 (z +0.4). Unresolved from zero; the plain build
+  reads -2.6e-6 there.
+- 16449 keys: -4.25e-7 +- 1.2e-7 (z -3.5). Resolved: negative, about 14% of the
+  plain build's -3.1e-6.
+- 32833 keys: -1.53e-7 +- 1.0e-7 (z -1.5). Unresolved (negative, 1.5 standard
+  errors), about 3% of the plain build's -5.6e-6.
+
+Across the twelve pinned-split `_fa` cells below, nine are negative. The three
+depths are independent draws of inputs; the split counts of a depth are only
+partly correlated (the f16 rounding of P is relative to each split's own max),
+so they are not one sample, and not four.
+
+**The per-row route has a small one-signed bias of its own.** The baseline
+`attn_partial_bda` reads -8.25e-9 +- 1.5e-9 (z -5.5) at 8269 keys, -1.12e-8 +-
+1.4e-9 (z -7.7) at 16449 and -1.20e-8 +- 1.5e-9 (z -8.1) at 32833 against f64:
+about 1e-8, growing with depth. Its source is unknown (the exp allowance, its
+combine, or the reference are candidates); nothing here isolates it. It is the
+bias test's baseline, so it belongs beside the `_fa` residual: the twin's
+residual is several times larger (up to about 40 times at 16449), so it is not
+the per-row bias.
+
+**What the residual fits.** `attn_flash_few_rows_bias_by_split_count` pins the
+split count at each depth (sg, 36 cases a cell). The plain build tracks the keys
+per split almost exactly, as a rounding relative to a running sum should:
+-1.115e-5, -5.39e-6, -2.60e-6, -1.51e-6 at 8269 keys over 1, 2, 4, 8 splits, and
+-2.246e-5 to -3.09e-6 over the same counts at 16449. The twin shows no trend
+with the keys per split or the split count, and no monotone trend with depth: at
+16449 keys it reads -5.7e-7, -4.6e-7, -3.0e-7, -4.3e-7 (z -2.97, -2.71, -2.04,
+-3.48; keys per split 16512 down to 2112), all negative and all at -2.0 to -3.5
+standard errors; at 8269 keys -1.7e-7, +5.3e-8, +6.9e-8, -2.1e-7, and at 32833
+keys -1.6e-7, +3.9e-8, -7.6e-8, -1.5e-7. The 8269 and 16449 cells of sg `_fa`
+differ by about 2.4 standard errors, so "constant" overstates it.
+
+That shape is what a per-block one-signed chain predicts, and it is not evidence
+against the accumulate: a per-block chain error is relative to the block's tile,
+and the output is N/l with l also growing with the blocks, so the relative error
+of the output is flat in blocks per split, while the plain build's rounding is
+relative to the running sum and grows. The estimate for the within-block P.V
+chain, about 1.5e-7 times the output magnitude, is the right order. The residual
+therefore fits a per-block one-signed chain. Candidates, which the split data
+cannot separate: the within-block P.V chain (the step the twin bounds, so the
+leading one), the score accumulate (also a per-block chain, over the head dim,
+unchanged), the f16 rounding of P, and exp.
+
+**Discriminators, not built.** The fitted RDNA4 rule in this entry has one K=16
+WMMA step as four 4-key groups, each flooring every product and the incoming
+accumulator. A block's fresh tile therefore takes 16 accumulator floors (four
+groups in each of four steps) plus the one-signed floors of every product, and
+the product floors do not depend on the accumulator at all: they are per key,
+and flat in the keys per split, which fits the data and makes them a candidate
+for the residual beside the ones above. A per-step fresh accumulator (a zeroed
+tile per MMA step, not per block) still leaves 3 accumulator floors per step and
+all the product floors, so its gain does not follow from the fitted rule; no
+gain is claimed, and its cost (3 more f32 adds per O fragment per block, and the
+VGPR, occupancy and spill check) is only worth paying if the data say the
+accumulator floors dominate. The cheapest discriminator is on the CPU, with no
+kernel: the existing per-kernel harness model (`coopmat_rdna4_dot`,
+`CoopmatUnit::Rdna4` in `kernel_precision.rs`) can predict the `_fa` P.V
+residual on these exact inputs. If it reproduces about -1.5e-7 to -4e-7, the P.V
+side is confirmed and the score side is not needed; if it falls well short, look
+at the score accumulate, the f16 rounding of P and exp. That is the next step,
+not built in this slice. Two more, cheaper than a kernel family: P carried as an
+f16 hi/lo split for the P.V MMA (a coopmat A operand must be f16) separates the
+f16 rounding of P, and an f32-exp variant separates exp.
+
+**What the gate can and cannot say.** The `_fa` builds are asserted per (build,
+depth) to satisfy `|mean(flash - per-row)| <= T + 4 standard errors`, with `T`
+derived from the twin's structure (`fresh_accumulate_term` and
+`signed_mean_term` in `attn_flash_few_rows_tests.rs`: one block's directed chain
+over `KV_BLOCK` keys, one f32 add per block, the per-block correction and exp,
+the combine, doubled for `l`, plus the flash and per-row score terms and the
+per-row pass's weight-sum error). It is a worst case over the signs of the
+products and it is wide: 4.4e-4 to 1.24e-3 in the pinned `_fa` cells and 4.5e-4
+to 6.5e-4 in the pooled policy cells (`fa-r5.log`), against measured `_fa`
+values of 5e-8 to 5.6e-7. It grows with depth mostly through the per-row route's
+worst-case weight error (`route_weight_err`) and the score terms, not through
+the twin's own depth. It does not resolve the residual, and the plain bias
+(1.5e-6 to 4.4e-5) passes it too.
+
+What catches what. On RDNA4, a broken twin is red through `bias_gate`: the
+twin's mean error against f64 must read below the plain build's (the plain
+build's mean error is past 4 standard errors of zero there, so the gate is
+asserted, and the test requires every cell to have been asserted). A scale break
+of 1.2e-4 was red under the earlier, narrower guard (8.5e-5); under the present
+guard it would pass it, and be caught by `bias_gate`. On a device that rounds to
+nearest there is no resolved plain bias and `bias_gate` is printed, not
+asserted: a broken twin there is caught only by the guard (above about 4.4e-4),
+the f64 mean check (about 1.7e-4, a scale break of 3e-4 failed it) and the
+elementwise bounds. Blind spot: a partly broken twin whose residual lands
+between about 1e-6 and the plain level, for example a tile reset only every few
+blocks, passes the guard and `bias_gate` alike. A tighter derived bound would
+need the sign structure of the sums, which is data, not structure.
+
+**Known risk: the gate's margin on other RDNA4 cards.** `bias_gate` needs the
+twin below the plain build by more than 4 standard errors of both, and the test
+requires that of every cell on RDNA4. The margin shrinks where the plain bias
+shrinks. A device with more compute units makes the fold pick more splits (a
+shorter run per split), which lowers the plain bias; a correct twin could then
+land where the plain bias is resolved and the margin is not met, and the test
+would read red. On the RX 9060 XT the smallest margin of the policy cells is
+5.3e-7 (the fold at 8269 keys), and `sg` pinned to 8 splits at 8269 keys is down
+to about 1.8e-7 (plain 1.51e-6, twin 2.06e-7, 1.4e-7 each). Only this one device
+has run it; other RDNA4 cards are unmeasured.
+
+No built-in row sets it: the twins' throughput against the plain builds is not
+measured, so a perf A/B (pp512 and the 16k and 32k deep cells, on RDNA4 and one
+other device class) comes first, then a row for RDNA4 under RADV, then the ub5
+rerun in `B-RADV-RDNA4-FLASH-FEW-ROWS`. On the RX 9060 XT under RADV
+(`RADV_DEBUG=shaderstats`, caches off) every twin has the same VGPR count,
+occupancy and LDS as its plain build and no spills; code size is smaller. Gaps
+that stay open: hd other than 128 (Gemma's 256, on `attn_flash_partial` or the
+fused kernel) keeps the plain accumulate; the dequant-in-flash
+`attn_flash_warp_deq_*` builds and the staged `attn_flash_partial_stage*` builds
+have no twin (the warp shader's STAGE arm has no `FRESH_ACC` code), and
+`attn_flash_cm2` keeps its own accumulate. The score accumulate (`Q.K^T`, an
+8-step chain, left plain) is biased the same way but only shows where V
+correlates with the score, which the noisy inputs do not exercise; a test with
+correlated V is owed before the score side is called clean. The per-kernel
+harness has no case for a `_fa` flash build (`kernel_precision/attention.rs`
+pins `attn_flash.fresh_acc` off, and the precision table lists the twins under
+"no per-kernel case yet"), so their accumulation order is not modelled.
+`attention_prefill_flash_masked_nonfinite_v` covers the warp, bm32, BDA and sg
+builds, plain and `_fa`, but not the `attn_flash_own*` or GQA-fold builds, plain
+or `_fa` (its closures pin `attn_flash.row_own` and `attn_flash.gqa_fold` off):
+the `_fa` masked-V arm of those builds runs only in their bit-identity and
+tolerance tests.
 
 ### B-ATTN-MROWS-NOISY-SEED-REUSE — `noisy_inputs` seeds every case from the seed alone, so the pairwise test's cases are correlated (2026-12-14)
 

@@ -12687,6 +12687,24 @@ attribution means building it locally. What is NOT done:
   distro. The smoke step runs `--version` on ubuntu-26.04 only, and aarch64
   Linux is never executed at all (it is cross-built).
 
+### B-CRATE-VERSIONS-SHARED — separate versions for the `infr-*` crates: declined for now (2026-12-14)
+
+**Tag:** release · **Decision:** the owner's, 2026-12-14 — keep one shared
+version
+
+Considered and declined, recorded so it is not re-argued from scratch. Every
+published `infr-*` crate takes the workspace version
+(`[workspace.package] version` in `Cargo.toml`) and is published together on
+each release. Separate versions would let a crate that did not change keep its
+number and skip the publish, but each cut would then need a per-crate bump
+decision and matching internal version pins, and a wrong pin publishes a crate
+that resolves to an incompatible sibling. Before 1.0 nearly every change is
+breaking (AGENTS.md, "No backward compatibility before 1.0"), so most crates
+would bump every release anyway, and no outside user is known to depend on any
+`infr-*` crate on its own. Revisit at 1.0, or when one crate gains outside
+users: then split that crate out into its own repository, as `heapr` and `rngr`
+were, rather than unlinking every crate's version.
+
 ### B79 — a GUI for infr: declined for now, service first (2026-10-28)
 
 **Tag:** product · **Decision:** the user's, 2026-10-28 — focus on infr as a

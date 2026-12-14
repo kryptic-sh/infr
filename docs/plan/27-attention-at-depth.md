@@ -3,23 +3,25 @@
 **Status:** planned 2026-12-03. S1 is built (`attn_flash_own.comp`, the
 `attn_flash.row_own` switch and the `radv-rdna3-flash-row-own` row;
 bit-identical, +3.7% on the 8B context load and +5.7% on its 8-row suffix at
-32k, recorded in `../perf/devices/rx7900xtx-radv.md`). S2 is built (`0bcbdb9d`,
-Q held in A fragments; bit-identical, 8B Q6_K pp32000 1543–1553 → 1577–1584 t/s
-and pp8@d32000 123.0 → 125.8–126.2 t/s on the same card). S1+S2 are on for the
-XTX under the AMD Windows driver too (the `amd-proprietary-rdna3-flash-row-own`
-row, 2026-12-04). S4 is built (`attn_flash_sg.comp`, `attn_flash.sg_rows`,
-2026-12-04): bit-identical to `attn_flash_warp` and `attn_flash_own` via
-`attn_flash_softmax.glsl` (`precise float fs_s`), enabled on RDNA4 RADV
-(`radv-rdna4-flash-sg-rows`) and discrete RDNA3 AMD Windows
-(`amd-proprietary-rdna3-flash-sg-rows`, +18.1% on 1.7B pp512@d32768 and +26.7%
-on 8B pp8@d32768 over `row_own`). S5 (`attn_flash.gqa_fold`) is built and landed
-on `main` (`931c1bb6`, `317f208c`, enabled on discrete AMD RDNA3 Windows via
+32k, recorded in
+[`../perf/vulkan-long-context.md`](../perf/vulkan-long-context.md), "The flash
+tier at depth"). S2 is built (`0bcbdb9d`, Q held in A fragments; bit-identical,
+8B Q6_K pp32000 1543–1553 → 1577–1584 t/s and pp8@d32000 123.0 → 125.8–126.2 t/s
+on the same card). S1+S2 are on for the XTX under the AMD Windows driver too
+(the `amd-proprietary-rdna3-flash-row-own` row, 2026-12-04). S4 is built
+(`attn_flash_sg.comp`, `attn_flash.sg_rows`, 2026-12-04): bit-identical to
+`attn_flash_warp` and `attn_flash_own` via `attn_flash_softmax.glsl`
+(`precise float fs_s`), enabled on RDNA4 RADV (`radv-rdna4-flash-sg-rows`) and
+discrete RDNA3 AMD Windows (`amd-proprietary-rdna3-flash-sg-rows`, +18.1% on
+1.7B pp512@d32768 and +26.7% on 8B pp8@d32768 over `row_own`). S5
+(`attn_flash.gqa_fold`) is built and landed on `main` (`931c1bb6`, `317f208c`,
+enabled on discrete AMD RDNA3 Windows via
 `amd-proprietary-rdna3-flash-gqa-fold`; Linux RADV A/B owed in `../backlog.md`,
 `B-PLAN27-S5-GQA-FOLD`); S3, S6 and S7 are not built. It starts from the
 measurements on this box (`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa RADV
 26.3.1, release at `4ac8c684`, recorded in
-[`../perf/devices/rx7900xtx-radv.md`](../perf/devices/rx7900xtx-radv.md), "The
-flash tier at depth" and "The split-chunk fix") against llama.cpp `89a6a470`. It
+[`../perf/vulkan-long-context.md`](../perf/vulkan-long-context.md), "The flash
+tier at depth" and "The split-chunk fix") against llama.cpp `89a6a470`. It
 closes the kernel half of `B-SHORT-TURN-DEPTH`.
 
 ## Why
@@ -27,16 +29,23 @@ closes the kernel half of `B-SHORT-TURN-DEPTH`.
 Two losses are left in attention at depth, and neither is a tier choice any
 more:
 
-- **The context load.** Qwen3-8B Q6_K pp32000 is 1488 t/s against 1688. A
-  profile of `-p 32000 -n 0 -d 0` puts 59.1% of the device time in
-  `attn_flash_warp` (37.6 s of 63.5 s, 10.9 ms a dispatch, 3456 dispatches) and
-  37% in the Q6_K prefill GEMMs. The QK+PV work is about 268 TFLOP, some 9 s at
-  the card's achievable fp16 rate; the kernel spends 37.6 s, about a quarter of
-  what the machine can do.
+- **The context load.** Qwen3-8B Q6_K pp32000 is 1488 t/s against 1688 (the 1688
+  is llama.cpp's Qwen3-8B Q6_K `load@32k` in
+  `../perf/devices/rx7900xtx-radv.md`, "2026-12-02 / 2026-12-03 sweep
+  (superseded by 2026-12-12)"; the 1488 is not recorded in the perf docs and
+  first appears in this plan). A profile of `-p 32000 -n 0 -d 0` puts 59.1% of
+  the device time in `attn_flash_warp` (37.6 s of 63.5 s, 10.9 ms a dispatch,
+  3456 dispatches) and 37% in the Q6_K prefill GEMMs. The QK+PV work is about
+  268 TFLOP, some 9 s at the card's achievable fp16 rate; the kernel spends 37.6
+  s, about a quarter of what the machine can do.
 - **The small-m suffix.** Qwen3-8B pp2/pp4 at d=32000 are 82/112 t/s against
-  105/180, Qwen3-1.7B 253/301 against 190/330, and Qwen3-30B-A3B pp8 is 114.1
-  against 232. A profile of the MoE at `-p 8 -d 32000` is 74.1%
-  `attn_partial_bda` (14.44 ms, 14 dispatches at 1.03 ms); the 1.7B is 83–92%.
+  105/180, Qwen3-1.7B 253/301 against 190/330 (all from the 2026-12-02/03 sweep
+  in `../perf/devices/rx7900xtx-radv.md`, "2026-12-02 / 2026-12-03 sweep
+  (superseded by 2026-12-12)"), and Qwen3-30B-A3B pp8 is 114.1 against 232 (the
+  114.1 is the pre-fix figure in `../perf/vulkan-long-context.md`; that sweep's
+  own 30B pp8@32k row is 139 against 232). A profile of the MoE at
+  `-p 8 -d 32000` is 74.1% `attn_partial_bda` (14.44 ms, 14 dispatches at 1.03
+  ms); the 1.7B is 83–92%.
 
 Knobs already A/B'd and **not** the answer, all within noise:
 `attn_flash.splits` 0/1/2/4/8 at pp16000 on the 8B (2040.6 t/s baseline,

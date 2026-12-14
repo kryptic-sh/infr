@@ -37,7 +37,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | no sweep                       |
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                       |
 | Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2026-12-05                     |
-| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.73.04   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-05                     |
+| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-05                     |
 
 **Deep cells taken 2026-12-03 for all four models** (16384 and 32768). They
 exposed `B-SHORT-TURN-DEPTH` — a 2–16-row turn at 32k depth at 0.27–0.58× of
@@ -121,57 +121,62 @@ of 15 cells**, including `pp512` (+13%), `tg128` (+27%), `tg256@8k` (+21%),
 shallow (-41% to -23%) remain the main gaps.
 
 Intel Xe1 (RPL-U iGPU) / Mesa ANV 26.3.1, headline from its 2026-12-05 sweeps
-(`e723a3e3` base for `Qwen3-0.6B`/`1.7B` and `gemma-3-1b-it` `Q4_K_M`, with nine
-Slice 12 `pp8`/`pp16` cells and the `Ternary-Bonsai-1.7B`/`4B`/`8B`/`2.5-27B`
-`Q2_0_g64` sweep updated at `706a435c`, llama.cpp `d8c5a344f`): **38 wins, 0
-ties, 17 losses across all 55 Qwen3/Gemma3 rows** (up from 35/0/20 at
-`e723a3e3`) — every decode cell beats `llama.cpp` across shallow (`tg128` +4% to
-+9%, `tg64@d4096` +3% to +5%) and 8k–16k depth (`tg256@8k`/`@16k` +1% to +4%),
-every whole turn wins (`pg2048,256@8k` +3% to +23%, `gemma-3` `@16k` +6%),
-context loads win on Qwen3 (`load@8k` +12% to +38%, `0.6B` `load@16k`/`@32k`
-+47% / +43%) and `gemma-3` `load@8k` (+2%), and Slice 12 flipped `Qwen3-1.7B`
-`pp8@d0` (91.4 vs 84 t/s, +8.8%), `gemma-3` `pp8@d0` (139.4 vs 109 t/s, +27.9%),
-and `gemma-3` `pp16@8k` (135.7 vs 124 t/s, +9.4%) into wins. On Ternary-Bonsai
-`Q2_0_g64` (**11 wins, 0 ties, 15 losses across 26 compared rows**, up from
-5/0/21 at `dcf4d07a`; 9W / 9L across the 18 re-measured `706a435c` compared
-rows), `infr` beats `llama.cpp` on **5/5 re-measured Bonsai decode cells across
-all four models** (`1.7B` `tg128` 38.0 vs 35 t/s +8.6% and `tg64@d4096` 21.1 vs
-20 t/s +5.5%, `4B` `tg128` 16.8 vs 15 t/s +12.0%, `8B` `tg128` 9.2 vs 8 t/s
-+15.0%, `2.5-27B` `tg32` 2.5 vs 1.84 t/s +35.9%) plus `1.7B` `load@8k` (199.3 vs
-161 t/s, +23.8%), `1.7B` `pp16@d0` (172.7 vs 94 t/s, +83.7%), `1.7B` `pp16@8k`
-(66.5 vs 44 t/s, +51.1%), and `2.5-27B` `pp512` (26.5 vs 25.92 t/s, +2.2%).
-Remaining gaps are shallow `pp512` (-33% to -18% on `Q4_K_M`, -17.6% to -10.5%
-on `Bonsai-1.7B`/`4B`/`8B`) under the two-code `-DACT_LO` tax required for
-`gemma-3` ANV int8 accuracy, plus `pp2`/`pp4@depth` on Qwen3/Bonsai
-(`attn_partial_mrows`, -49.1% to -24%) and residual `pp8@depth` (-40.5% to
--12.9%).
+(`e723a3e3` base for `Qwen3-0.6B`/`1.7B` and `gemma-3-1b-it` `Q4_K_M`, with
+seven Slice 12 `pp8`/`pp16` cells and the
+`Ternary-Bonsai-1.7B`/`4B`/`8B`/`2.5-27B` `Q2_0_g64` sweep updated at
+`706a435c`, two `gemma-3` `pp8` cells re-measured on 2026-12-07, llama.cpp
+`d8c5a344f`): **39 wins, 0 ties, 16 losses across all 55 Qwen3/Gemma3 rows** (up
+from 35/0/20 at `e723a3e3`) — every decode cell beats `llama.cpp` across shallow
+(`tg128` +4% to +9%, `tg64@d4096` +3% to +5%) and 8k–16k depth
+(`tg256@8k`/`@16k` +1% to +4%), every whole turn wins (`pg2048,256@8k` +3% to
++23%, `gemma-3` `@16k` +6%), context loads win on Qwen3 (`load@8k` +12% to +38%,
+`0.6B` `load@16k`/`@32k` +47% / +43%) and `gemma-3` `load@8k` (+2%), and Slice
+12 flipped `Qwen3-1.7B` `pp8@d0` (91.4 vs 84 t/s, +8.8%), `gemma-3` `pp8@d0`
+(139.4 vs 109 t/s, +27.9%), and `gemma-3` `pp16@8k` (135.7 vs 124 t/s, +9.4%)
+into wins. On Ternary-Bonsai `Q2_0_g64` (**11 wins, 0 ties, 15 losses across 26
+compared rows**, up from 5/0/21 at `dcf4d07a`; 9W / 9L across the 18 re-measured
+`706a435c` compared rows), `infr` beats `llama.cpp` on **5/5 re-measured Bonsai
+decode cells across all four models** (`1.7B` `tg128` 38.0 vs 35 t/s +8.6% and
+`tg64@d4096` 21.1 vs 20 t/s +5.5%, `4B` `tg128` 16.8 vs 15 t/s +12.0%, `8B`
+`tg128` 9.2 vs 8 t/s +15.0%, `2.5-27B` `tg32` 2.5 vs 1.84 t/s +35.9%) plus
+`1.7B` `load@8k` (199.3 vs 161 t/s, +23.8%), `1.7B` `pp16@d0` (172.7 vs 94 t/s,
++83.7%), `1.7B` `pp16@8k` (66.5 vs 44 t/s, +51.1%), and `2.5-27B` `pp512` (26.5
+vs 25.92 t/s, +2.2%). Remaining gaps are shallow `pp512` (-33% to -18% on
+`Q4_K_M`, -17.6% to -10.5% on `Bonsai-1.7B`/`4B`/`8B`) under the two-code
+`-DACT_LO` tax required for `gemma-3` ANV int8 accuracy, plus `pp2`/`pp4@depth`
+on Qwen3/Bonsai (`attn_partial_mrows`, -49.1% to -24%) and residual `pp8@depth`
+(-31.5% to -12.9%).
 
-NVIDIA MX550 (2 GB) / NVIDIA 620.73.04, headline from its 2026-12-05 sweeps
-(`e723a3e3` base for `Qwen3-0.6B` to 4k and `gemma-3-1b-it` to 16k, with three
-Slice 12 `gemma-3` `pp8` cells and the `Ternary-Bonsai-1.7B` `Q2_0_g64` sweep to
-2k updated at `706a435c`, llama.cpp `d8c5a344f`; `Qwen3-1.7B` and `Bonsai-4B` do
-not fit resident in 2.24 GiB VRAM): **21 wins, 1 tie, 15 losses across all 37
-Qwen3/Gemma3 rows**, with `B-MX550-GEMMA3-16K-LOST` fixed (zero device lost).
-Both `pp512` (+4% / +8%) and all cold short turns (`pp2`–`pp16@d0` +3% to
-+73.1%, with `gemma-3` `pp8@d0` at 507.3 vs 293 t/s, +73.1%) beat `llama.cpp`,
-and `gemma-3-1b-it` wins every decode cell (+5% to +8% from shallow to 16k),
-ties/matches whole turns (`0%` / `-1%`), and leads `load@16k` (1,305 vs 151 t/s,
-+762%). On `Ternary-Bonsai-1.7B` `Q2_0_g64` (**6 wins, 0 ties, 9 losses across
-15 compared rows**, up from 2/0/13 at `dcf4d07a`; 5W / 6L across the 11
-re-measured `706a435c` compared rows), Slices 11–13 pushed prefill and cold
-`pp8`/`pp16` ahead of `llama.cpp` (`pp512` 1,323.5 vs 1,037.21 t/s +27.6%,
-`pp128` 1,370.4 t/s, `load@2k` 1,041.7 vs 914 t/s +14.0%, `pp8@d0` 380.5 vs 309
-t/s +23.1%, `pp16@d0` 316.6 vs 308 t/s +2.8%), narrowed `pp8@2k` to -4.1% (258.8
-vs 270 t/s), and closed decode to near-parity (`tg128` 124.4 vs 127 t/s -2.0%,
-`tg64@d2048` 93.9 vs 94.36 t/s -0.5%, `tg256@2k` 92.8 vs 95 t/s -2.3%).
-Remaining gaps are `load@4k` (-16%, 1,237 vs 1,479 t/s at the default chunk,
-re-measured 2026-12-13, load 1.68 at the start; attention-bound;
+NVIDIA MX550 (2 GB) / NVIDIA 620.85.02 (the 2026-12-05 sweeps ran on 620.73.04),
+headline from its 2026-12-05 sweeps (`e723a3e3` base for `Qwen3-0.6B` to 4k and
+`gemma-3-1b-it` to 16k, with one Slice 12 `gemma-3` `pp8` cell and the
+`Ternary-Bonsai-1.7B` `Q2_0_g64` sweep to 2k updated at `706a435c`, four
+`gemma-3` `pp8`/`pp16` cells re-measured on 2026-12-07, llama.cpp `d8c5a344f`;
+`Qwen3-1.7B` and `Bonsai-4B` do not fit resident in 2.24 GiB VRAM): **24 wins, 1
+tie, 12 losses across all 37 Qwen3/Gemma3 rows**, with `B-MX550-GEMMA3-16K-LOST`
+fixed (zero device lost). Both `pp512` (+4% / +8%) and all cold short turns
+(`pp2`–`pp16@d0` +3% to +73.1%, with `gemma-3` `pp8@d0` at 507.3 vs 293 t/s,
++73.1%) beat `llama.cpp`, and `gemma-3-1b-it` wins every decode cell (+5% to +8%
+from shallow to 16k), ties/matches whole turns (`0%` / `-1%`), and leads
+`load@16k` (1,305 vs 151 t/s, +762%). On `Ternary-Bonsai-1.7B` `Q2_0_g64` (**6
+wins, 0 ties, 9 losses across 15 compared rows**, up from 2/0/13 at `dcf4d07a`;
+5W / 6L across the 11 re-measured `706a435c` compared rows), Slices 11–13 pushed
+prefill and cold `pp8`/`pp16` ahead of `llama.cpp` (`pp512` 1,323.5 vs 1,037.21
+t/s +27.6%, `pp128` 1,370.4 t/s, `load@2k` 1,041.7 vs 914 t/s +14.0%, `pp8@d0`
+380.5 vs 309 t/s +23.1%, `pp16@d0` 316.6 vs 308 t/s +2.8%), narrowed `pp8@2k` to
+-4.1% (258.8 vs 270 t/s), and closed decode to near-parity (`tg128` 124.4 vs 127
+t/s -2.0%, `tg64@d2048` 93.9 vs 94.36 t/s -0.5%, `tg256@2k` 92.8 vs 95 t/s
+-2.3%). Remaining gaps are `load@4k` (-16%, 1,237 vs 1,479 t/s at the default
+chunk, re-measured 2026-12-13, load 1.68 at the start; attention-bound;
 `docs/perf/devices/mx550.md`, "2026-12-13: `load@4k` at the default chunk"),
 `load@8k` (-53%, 768 vs 1,628 t/s, measured at the old 128-row chunk, re-measure
-owed), `Qwen3-0.6B` `tg128` (132 vs 155 t/s, -15%), deep `pp8`/`pp16` (`gemma-3`
-`pp8@8k` narrowed to 191.9 vs 259 t/s -25.9% and `pp8@16k` to 137.6 vs 252 t/s
--45.4%), and `Bonsai-1.7B` `pp16` where `m16_wide_out_f_max` stays at `8192`
-because raising it regressed `gemma-3` `pp16` (-16.8%).
+owed), `Qwen3-0.6B` `tg128` (132 vs 155 t/s, -15%), deep short turns
+(`Qwen3-0.6B` `pp4@d4096` -6%, `pp4@4k` -3%, `pp8@4k` -15%, `pp16@4k` -32% (263
+vs 387 t/s) and its whole turn `pg512,256@4k` -11%; `gemma-3` `pp16@16k` 282.7
+vs 306 t/s, -7.6%, while its `pp8@8k` and `pp8@16k` are wins since Slice 14A,
+342.0 vs 259 t/s +32.0% and 283.8 vs 252 t/s +12.6%), and `Bonsai-1.7B` `pp16`
+where `m16_wide_out_f_max` stays at `8192` because raising it regressed
+`gemma-3` `pp16` (-16.8%).
 
 Two rules that outlived the snapshots they came from:
 

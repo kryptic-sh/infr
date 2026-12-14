@@ -4567,18 +4567,18 @@ attention with GQA groups").
   NVIDIA MX550; `B-LLC-DECODE-GQA-CELLS` tracks remaining `auto` ladder
   evaluations). Measured before promotion: the RX 7900 XTX and the Raphael iGPU
   under the AMD Windows driver, the RX 9060 XT under RADV (2026-12-02;
-  `perf/vulkan-long-context.md`, "RX 9060 XT under RADV": Qwen3-8B tg64 gains
-  25.5% at G=2 and 28.8% at G=4 at d32768, loses 2.3% and 4.2% at d8192, and
-  Qwen3-1.7B loses 1.8% at d32768, 447.8 to 460.1 µs a layer), and the Intel Xe1
-  iGPU under ANV and the NVIDIA MX550 (2026-12-02;
-  `perf/vulkan-long-context.md`, "Intel Xe1 iGPU and NVIDIA MX550": Xe1 −2.7% at
-  d0 and −1.7% at d4096 on Qwen3-0.6B, −1.9% at d0 on Qwen3-1.7B, +11% / +43% at
-  d16384 / d32768, +7.0% for Qwen3-1.7B at d16384; MX550 −1.1% at d0, +3.5% at
-  d4096). G=4 is unmeasured on both Xe1 and MX550: the models that ran have two
-  query heads per KV head, and Qwen3-4B did not run cleanly in the 15 GiB host's
-  shared memory; the MX550 holds Qwen3-0.6B only to d4096. Unmeasured devices:
-  the RX 9060 XT under the AMD Windows driver, RADV on the Raphael (not timed),
-  other NVIDIA and Intel parts, and Apple.
+  `perf/vulkan-decode.md`, "RX 9060 XT under RADV": Qwen3-8B tg64 gains 25.5% at
+  G=2 and 28.8% at G=4 at d32768, loses 2.3% and 4.2% at d8192, and Qwen3-1.7B
+  loses 1.8% at d32768, 447.8 to 460.1 µs a layer), and the Intel Xe1 iGPU under
+  ANV and the NVIDIA MX550 (2026-12-02; `perf/vulkan-decode.md`, "Intel Xe1 iGPU
+  and NVIDIA MX550": Xe1 −2.7% at d0 and −1.7% at d4096 on Qwen3-0.6B, −1.9% at
+  d0 on Qwen3-1.7B, +11% / +43% at d16384 / d32768, +7.0% for Qwen3-1.7B at
+  d16384; MX550 −1.1% at d0, +3.5% at d4096). G=4 is unmeasured on both Xe1 and
+  MX550: the models that ran have two query heads per KV head, and Qwen3-4B did
+  not run cleanly in the 15 GiB host's shared memory; the MX550 holds Qwen3-0.6B
+  only to d4096. Unmeasured devices: the RX 9060 XT under the AMD Windows
+  driver, RADV on the Raphael (not timed), other NVIDIA and Intel parts, and
+  Apple.
 - **Raphael at d32768 was not run**: one Qwen3-8B run at d8192 takes 14 minutes
   there. Its d8192 profile already shows the gain (4.1 to 2.7 ms a layer).
 - **Shallow cost on the RX 7900 XTX and RX 9060 XT `auto` ladder tuning:** fixed
@@ -9314,10 +9314,10 @@ count
 
 The largest remaining gap to llama.cpp is decode at depth, not prefill.
 Qwen3-30B-A3B Q4_K_M on a 7900 XTX against `llama-bench c629da5` loses at depth
-while `pp512` holds parity; the depth rows are in
-`perf/devices/rx7900xtx-radv.md`. (Those are the PRE-slice-3a baselines;
-`INFR_NO_ATTN_DECODE=1` reproduces them.) `attn_partial_bda` is **59% of decode
-GPU time** at d32768 and scales exactly linearly with KV.
+while `pp512` holds parity; the depth rows are in `perf/vulkan-long-context.md`,
+"Decode at depth, pre-slice-3a (`backlog.md` B7)". (Those are the PRE-slice-3a
+baselines; `INFR_NO_ATTN_DECODE=1` reproduces them.) `attn_partial_bda` is **59%
+of decode GPU time** at d32768 and scales exactly linearly with KV.
 
 **Two designs are DECLINED — do not re-try either as written.** Both reached
 agreement with the reference (GQA bit-identically, the k-tile to 9.6e-7), so
@@ -11990,10 +11990,10 @@ llama.cpp's **Vulkan** backend, same GGUF, `build: c629da5 (417)`. `infr` rows
 are the means of three reps with the arms ALTERNATED (`INFR_NO_MLA_SG` toggled
 between reps, not run in blocks):
 
-The table is in `perf/devices/rx7900xtx-radv.md`. The pre-7e778ee numbers this
-entry used to carry are within noise of the "before" column, so the
-doubled-residual fix moved throughput by nothing — it removed one `Op::Add` per
-layer against a kernel that was 90%+ of the frame.
+The table is in `perf/vulkan-long-context.md`, "DeepSeek-V2-Lite MLA scalar
+tier". The pre-7e778ee numbers this entry used to carry are within noise of the
+"before" column, so the doubled-residual fix moved throughput by nothing — it
+removed one `Op::Add` per layer against a kernel that was 90%+ of the frame.
 
 **What shipped: `mla.comp`'s `-DMLA_SG` builds** (`mla_sg`, `mla_sg_ff`,
 `mla_sg_bias`, `mla_sg_ff_bias`), selected by `gemm::mla_sg_tier` and dispatched
@@ -20327,8 +20327,8 @@ per-segment GPU time through the driver, run on a Mac.
 **Tag:** vulkan · dispatch · **Kind:** decided, not done
 
 The dispatch-seam decision (owner, 2026-12-09, `docs/perf/benchmarking.md`, "The
-design choice") was one shared `Segmenter` core: the budget, the cut decision
-(`segment_cut`, `submit_cap_from_measurement`, `SUBMIT_BUDGET_NS`, the
+runner's design choice") was one shared `Segmenter` core: the budget, the cut
+decision (`segment_cut`, `submit_cap_from_measurement`, `SUBMIT_BUDGET_NS`, the
 `WorkModel` math), per-segment GPU time, and a "close and continue" step in the
 style of `Recorder::rollover`. No `Segmenter` type exists: the bench runner
 shares `segment_cut`, `MAX_INFLIGHT` and the budget lookup only. Settle

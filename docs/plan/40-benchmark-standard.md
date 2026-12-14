@@ -1,6 +1,6 @@
 # 40 — One benchmark standard for every device page
 
-**Status:** proposed; waiting on owner sign-off. Source: an audit of
+**Status:** approved by the owner (2026-12-14); S1 next. Source: an audit of
 `docs/perf/devices/`.
 
 ## Goal
@@ -30,11 +30,11 @@ native context is 131072, so it hosts the optional 64k cells.
 
 Optional: Qwen3-30B-A3B `Q4_K_M`, resident only.
 
-Open owner decisions:
+Owner decisions (2026-12-14):
 
 - The 8B quant is `Q4_K_M` everywhere; the XTX pages keep their `Q6_K` rows as
   history.
-- ERNIE as the F16 model.
+- ERNIE is the F16 model.
 
 ## Shapes
 

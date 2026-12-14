@@ -106,6 +106,8 @@ measurements are in that entry). AMD Windows follows: the same fma default
     `Cargo.toml`/`Cargo.lock`: whoever lands second rebases and regenerates the
     lockfile with cargo. Left: the 64-bit LCG and xorshift32 sites stay local
     pending the owner's call on adding those types to rngr.
+  - The AMD Windows mrows row is held on the owner's gate decision and a ubatch
+    spread (`B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`).
   - Parked: the reference-cache floor entries (`B-REFCACHE-FINGERPRINT-CHURN`).
   - The AMD Windows sweep against llama.cpp is recorded on
     `docs/perf/devices/rx9060xt-amdwin.md`; the three biggest gaps are with the
@@ -166,6 +168,12 @@ entry or doc it concerns and the line here is deleted.
   what shipped in `c7a2b623`: 500 when a grammar gets stuck mid-generation, 400
   at compile for a schema that accepts nothing, `finish_reason: "length"` when
   the token budget runs out. Revisit: confirm (delete the line) or overrule.
+- **Whether per-chunk-height cells gate a tuning row (undecided, 2026-12-14).**
+  Options (a) gate only at the shipped chunk heights, (b) require every cell of
+  a ubatch spread to pass, (c) judge the route's worst cell against the
+  default's worst cell over the same spread. windows-9060xt recommends (a), with
+  the spread recorded beside each row. Detail and trade-offs in
+  `B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`. Blocks the AMD Windows mrows row.
 
 ### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, written and held on a branch (2026-12-14)
 
@@ -429,6 +437,119 @@ differently: Xe1 (ANV) and RDNA2 under the AMD Windows driver set 4 with
 whichever of those rows it matches redundant. Two-token turns at depth trail
 llama.cpp (1.7B pp2@16k 106 against 161 t/s) and are the next diagnosis on this
 card.
+
+The deep-decode accuracy finding on AMD Windows, which bears on how any row for
+this knob is gated, is `B-MROWS-UB4-DEEP-DECODE-SENSITIVITY` (below).
+
+### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — deep decode KL at ub4 moves with the route, and the default route fails `DEEP_TABLE` at `INFR_TOL_UBATCH=4` on AMD Windows (2026-12-14)
+
+**The question for the owner.** At ub4, deep decode KL moves with the route
+(default against the row), and on AMD Windows the default route already fails
+the `DEEP_TABLE` Float decode bound at d16384 with `INFR_TOL_UBATCH=4`. Every
+run here was at ub4, so only the route effect was measured on this machine.
+These runs do not isolate why; linux-9060xt's finding that its off arm alone
+moves about 2x with chunk height (below) points at summation order. So whether
+per-chunk-height cells should gate a tuning row is a gate-design question, not a
+property of either route. The orchestrator has put it to the owner; the owner's
+decision is pending. Options:
+
+- (a) Gate a tuning row only at the chunk heights the shipped gate runs, as now
+  (`deep_runs_for`: the default ubatch and ub32). Per-ubatch cells stay
+  diagnosis only.
+- (b) Require every cell in a ubatch spread (for example ub 3 to 7 plus the
+  shipped heights) to pass. That is stricter, and today's default route fails it
+  here.
+- (c) Gate on a spread, but judge the route by its worst cell against the
+  default's worst cell across the same spread, so a route is held to "no worse
+  than the default" and no bound is widened.
+
+Trade-off: (a) cannot see chunk-height effects; (b) currently rejects the
+shipped default on AMD Windows; (c) needs the spread runs, up to about 1.8 h per
+run at d16384 (a full run took about 6600 s; runs restricted to the gated
+configurations not timed yet). windows-9060xt recommends (a), with the spread
+recorded as evidence beside each row; this is this machine's recommendation, and
+the owner decides. The line in "Owner decisions pending" carries the same
+question.
+
+**Setup.**
+`cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=measure_gpu_tolerance)'`
+on origin/main at `3dee7434`; RX 9060 XT, AMD Windows driver 26.11.2 (2.0.416),
+AMD_PROPRIETARY, `Vulkan0`. `INFR_TOL_MODELS=qwen3-0.6b`, `INFR_TOL_UBATCH=4`,
+`INFR_TOL_DEPTH=16384` or `4096`, `INFR_TOL_REFCACHE=on`. Two arms: default
+(`INFR_TUNE` unset) and row
+(`INFR_TUNE=attn_mrows.min_rows=3,attn_mrows.min_kv=4096`). Each run was under
+`gatr job`, and each printed `1 test run: 1 passed`; the measure test asserts no
+bound, so the verdicts below were scored by hand against `DEEP_TABLE`
+(`crates/infr-llama/src/tolerance/table.rs`) on the runs `deep_runs_for` gates,
+mapping `gpu` to Int8, `gpu-float` and `gpu-float-ub32` to Float, and
+`gpu-kv-q8-float` to KvQ8. The three Qwen3-0.6B rows, as
+`t(kl_max, kl_mean, topk_cos_min, logit_dev_max, near_tie, rank_max)`:
+
+- Float: `t(2.0e-4, 1.4e-5, 0.9998, 2.5e-3, 0.25, 1)`
+- Int8: `t(4.0e-2, 2.4e-3, 0.9514, 2.9e-2, 1.00, 1)`
+- KvQ8: `t(1.5e-1, 6.4e-3, 0.8539, 8.2e-2, 1.00, 3)`
+
+The scorer applies `Tolerance::checks` to the TOL line's fields. Top-1 misses
+were scored as the gate scores them: a miss counts only when its margin
+(`widest_miss`) is above the row's `near_tie`. The KvQ8 misses have
+`widest_miss` of at most 0.151 against a `near_tie` of 1.00, so `top1_misses`
+stays 0, even though the line's `near=0` uses a lower threshold.
+
+**Measured, d16384** (prompt length 16449; default / row; `gpu-float-ub32`
+printed the same as `gpu-float` in both arms, so it is not a separate row):
+
+| Run (bound class)      | Phase   | kl_max default | kl_max row | Other metric, default / row                | Verdict default / row |
+| ---------------------- | ------- | -------------- | ---------- | ------------------------------------------ | --------------------- |
+| gpu (Int8)             | prefill | 2.7940e-5      | 3.4951e-5  | none over                                  | ok / ok               |
+| gpu (Int8)             | decode  | 3.4580e-3      | 4.6672e-3  | none over                                  | ok / ok               |
+| gpu-float (Float)      | prefill | 3.2742e-5      | 1.3019e-4  | none over                                  | ok / ok               |
+| gpu-float (Float)      | decode  | 2.6575e-4      | 4.9185e-5  | cos_min 0.999735 / 0.999978 (bound 0.9998) | OVER / ok             |
+| gpu-kv-q8-float (KvQ8) | prefill | 4.4134e-2      | 4.9909e-2  | none over                                  | ok / ok               |
+| gpu-kv-q8-float (KvQ8) | decode  | 5.4341e-2      | 8.3898e-3  | none over                                  | ok / ok               |
+
+**Measured, d4096** (prompt length 4161; default / row):
+
+| Run (bound class)      | Phase   | kl_max default | kl_max row | Other metric, default / row                  | Verdict default / row |
+| ---------------------- | ------- | -------------- | ---------- | -------------------------------------------- | --------------------- |
+| gpu (Int8)             | prefill | 2.3614e-5      | 2.3614e-5  | none over                                    | ok / ok               |
+| gpu (Int8)             | decode  | 2.4931e-3      | 1.7132e-3  | dev_max 2.3067e-2 / 3.1543e-2 (bound 2.9e-2) | ok / OVER             |
+| gpu-float (Float)      | prefill | 2.7610e-5      | 2.7610e-5  | none over                                    | ok / ok               |
+| gpu-float (Float)      | decode  | 1.6434e-5      | 9.5880e-6  | none over                                    | ok / ok               |
+| gpu-kv-q8-float (KvQ8) | prefill | 1.4311e-2      | 1.4122e-2  | none over                                    | ok / ok               |
+| gpu-kv-q8-float (KvQ8) | decode  | 9.5228e-3      | 4.5367e-3  | none over                                    | ok / ok               |
+
+**Findings.**
+
+- At d16384, the default's `gpu-float` decode is over on `kl_max` and `cos_min`
+  (worst KL position 16461). With the row, every gated cell passes.
+- At d4096, the row's `gpu` decode logit `dev_max` is over 2.9e-2 (3.1543e-2).
+  The default passes everything.
+- Which half of the row matters: the tier is admitted only when
+  `kv_len >= attn_mrows.min_kv && rows >= attn_mrows.min_rows`
+  (`batched_attn_ok` in `crates/infr-vulkan/src/adapter.rs`). At ub4 a chunk has
+  4 rows and the default `attn_mrows.min_rows` is 12. At d16384 only the
+  `min_rows=3` half matters, since the default `min_kv` 8192 already admits
+  those chunks. At d4096 both halves are needed, and they affect only the
+  prefill chunks at `kv_len` of 4096 or more, the last 65 or so tokens of the
+  4161-token prompt. The same holds for `gpu-kv-q8-float`: for any multi-row
+  chunk the q8 cache is dequantized to f16 (`deq_k` and `k_q8_eff` in
+  `adapter.rs`, where the effective q8 flags are false by construction), so its
+  prefill reaches the mrows tier exactly like the other runs. Decode, at 1 row,
+  never takes the tier on either arm, so the decode differences can only come
+  through the prefill history, unless a run differs from itself; run-to-run
+  reproducibility was not checked.
+- linux-9060xt reported the `gpu-float` decode cell going the other way on RADV
+  (row over, default under at ub4), and found its off arm alone moving about 2x
+  with chunk height. That is reported by linux-9060xt, not measured here.
+
+**What is open.**
+
+- The owner's gate decision (above).
+- A ubatch spread on this machine: d16384 at ub 3, 5, 6, 7 and d4096 at ub 3, 5,
+  6, 7, 16, both arms, restricted with `INFR_TOL_ONLY` to the gated runs. It is
+  queued, not yet run. Each d16384 run took about 6600 s here (6821.331 s
+  default and 6597.491 s row); the d4096 runs took 804.522 s and 861.364 s.
+- The AMD Windows mrows row is held until both are done.
 
 ### B-9060XT-OFFLOAD-MATCHED-SHARE — the Qwen3-30B-A3B offload row needs its matched-share llama.cpp arm on the 9060 XT page (2026-12-14)
 

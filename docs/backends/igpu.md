@@ -66,11 +66,11 @@ The heap table on this iGPU:
   there spills across PCIe (a real bandwidth cliff). **So the device-local-only
   guard is LOAD-BEARING on discrete and must stay.** That asymmetry is the whole
   design.
-- Widening the budget is not enough alone: gpu-allocator resolves `GpuOnly` to
-  the first DEVICE_LOCAL type and never falls back, so a full heap silently
-  oversubscribes until a submit dies with "Not enough memory for command
-  submission". Overflow must be PLACED (`probe_uma_overflow_type` + spill), not
-  merely counted.
+- Widening the budget is not enough alone: the pool
+  (`heapr_vulkan::memory_type_for`) resolves `GpuOnly` to the first DEVICE_LOCAL
+  type and never falls back, so a full heap silently oversubscribes until a
+  submit dies with "Not enough memory for command submission". Overflow must be
+  PLACED (`probe_uma_overflow_type` + spill), not merely counted.
 
 Verified on the real iGPU (`--dev Vulkan1`): Gemma-4-31B UD-Q5_K_XL loads
 (UNIFIED MEMORY banner, 32.20 GiB budget, weights 20.37 GiB fit) and decodes

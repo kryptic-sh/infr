@@ -204,12 +204,12 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   idle budget.
 - `memory.guard_headroom_mib` (0 to 4096) is the headroom, in MiB, below the
   true heap that the allocation guard and the VRAM-first KV placement share. It
-  covers allocation slop (alignment, and gpu-allocator's block rounding where
-  the driver reports no live budget) and driver-internal memory; every
-  subtraction reads the one value the snapshot carries
-  (`VramInfo::guard_headroom`), so the guard and the placement cannot disagree.
-  Default: 256 on every device. The NVIDIA MX550 keeps the generic value: a
-  smaller headroom was not measured on it.
+  covers allocation slop (alignment, and the pool's block rounding where the
+  driver reports no live budget) and driver-internal memory; every subtraction
+  reads the one value the snapshot carries (`VramInfo::guard_headroom`), so the
+  guard and the placement cannot disagree. Default: 256 on every device. The
+  NVIDIA MX550 keeps the generic value: a smaller headroom was not measured on
+  it.
 - `memory.post_kv_reserve_mib` (0 to 4096) is the device memory, in MiB, a live
   session commits after its KV cache: the compute pipelines, descriptor pools
   and command buffers the driver builds while recording the first forwards. It
@@ -260,10 +260,16 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
 
 - `memory.staging_ring` chooses the memory the weight-load upload staging ring
   (four 32 MiB slots) lives in: `auto`, `bar` or `system`. `bar` is the
-  device-local host-visible heap (the BAR); a ring that does not fit it lands in
-  system memory regardless. `system` is host-visible system memory outside
-  device-local memory, which no counted heap holds on a discrete device (on
-  unified memory the guard counts every heap, so a pinned `system` ring is
+  device-local host-visible heap (the BAR); a ring that does not fit it, slot by
+  slot, lands in system memory regardless. A slot is as large as the size a
+  buffer gets a block of its own at (`RING_SLOT_BYTES` equals `DEDICATED_MIN`),
+  so it is a dedicated block, which the block-size cap on shared blocks never
+  touches: a slot bigger than the BAR's heap is refused there with no driver
+  call and goes to system memory, and a slot bigger than the system heap too
+  fails the load as too big for its heap, where gpu-allocator, which placed the
+  pool before heapr, asked the driver. `system` is host-visible system memory
+  outside device-local memory, which no counted heap holds on a discrete device
+  (on unified memory the guard counts every heap, so a pinned `system` ring is
   priced and admitted like the BAR ring), so the context fit prices the ring at
   0 and a load fails, naming the setting, on a device with no such memory type.
   `auto` (the default) takes `system` only where the driver itself reports a
@@ -598,8 +604,9 @@ Decision (orchestrator, 2026-12-13):
 
 - Keep the generic 256 MiB default. It is measured adequate on the MX550 with
   28–42 MiB of margin, and the deep-fill test guards it.
-- No component formula now. Its biggest term is gpu-allocator's block growth
-  (B-POOL-GROWING-BLOCKS), which plan 36 (heapr) replaces.
+- No component formula now. Its biggest term is the pool's block growth
+  (B-POOL-GROWING-BLOCKS), which was gpu-allocator's when this was decided and
+  is heapr's since plan 36's S2, on the same block schedule.
 - No interim dedicated-allocation retry: heapr would build it twice.
 - Plan 36 carries the requirement: near the budget, an allocation must not
   commit a block much larger than itself (size the block to need, or fall back

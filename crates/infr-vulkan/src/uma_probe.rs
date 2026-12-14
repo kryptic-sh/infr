@@ -7,7 +7,7 @@
 //!
 //! - `device_local/staged_today`: a `BufferUsage::Weights` buffer filled the way a model load
 //!   fills it today, block by block through the staging ring (`upload_staged_ring`), whose slots
-//!   go where gpu-allocator places a `Location::CpuToGpu` request.
+//!   go where the pool places a `Location::CpuToGpu` request.
 //! - `device_local/staged`: the same, with the ring's slots in host-visible system memory that is
 //!   not device-local (write-combined where the device offers it).
 //! - `device_local/direct`: a device-local, host-visible type the CPU writes straight into. With
@@ -48,7 +48,7 @@ mod tests {
         BUFFER_USAGE, RING_SLOTS, RING_SLOT_BYTES,
     };
     use ash::vk;
-    use heapr_vulkan::Location;
+    use heapr_vulkan::{memory_type_for, Location};
     use infr_core::backend::{Backend, Buffer, BufferUsage};
     use infr_core::error::Result;
     use infr_core::DType;
@@ -141,30 +141,6 @@ mod tests {
                 && !t.property_flags.intersects(avoid | AMD_BITS)
                 && heap_dl.is_none_or(|want_dl| dl == want_dl)
         })
-    }
-
-    /// The type gpu-allocator 0.28 picks for `loc` (`Allocator::allocate`): the first type in
-    /// `bits` with its preferred flags, else the first with its required ones.
-    fn allocator_pick(
-        mp: &vk::PhysicalDeviceMemoryProperties,
-        bits: u32,
-        loc: Location,
-    ) -> Option<u32> {
-        use vk::MemoryPropertyFlags as F;
-        let (preferred, required) = match loc {
-            Location::GpuOnly => (F::DEVICE_LOCAL, F::DEVICE_LOCAL),
-            Location::CpuToGpu => (
-                F::HOST_VISIBLE | F::HOST_COHERENT | F::DEVICE_LOCAL,
-                F::HOST_VISIBLE | F::HOST_COHERENT,
-            ),
-            _ => unreachable!("only the weight and staging locations are asked"),
-        };
-        let first = |flags: F| {
-            (0..mp.memory_type_count).find(|&i| {
-                bits & (1 << i) != 0 && mp.memory_types[i as usize].property_flags.contains(flags)
-            })
-        };
-        first(preferred).or_else(|| first(required))
     }
 
     /// The memory-type bits a device-addressed storage buffer accepts on this device.
@@ -596,7 +572,7 @@ mod tests {
     fn weights_flags(b: &dyn Buffer) -> Option<vk::MemoryPropertyFlags> {
         match &as_vk_buf(b).ok()?.backing {
             Backing::BdaSub(block) => match &block.buf.backing {
-                Backing::Pooled(a) => Some(a.memory_properties()),
+                Backing::Pooled(a, _) => Some(block.buf.shared.pool.memory_flags(a)),
                 _ => None,
             },
             _ => None,
@@ -701,8 +677,8 @@ mod tests {
             F::DEVICE_LOCAL,
             Some(false),
         );
-        let weights_ty = allocator_pick(&mp, bits, Location::GpuOnly);
-        let ring_ty = allocator_pick(&mp, bits, Location::CpuToGpu);
+        let weights_ty = memory_type_for(&mp, Location::GpuOnly, bits);
+        let ring_ty = memory_type_for(&mp, Location::CpuToGpu, bits);
         // Resizable BAR: the device-local, host-visible type sits on a heap as large as the
         // largest device-local heap, so the CPU can write all of VRAM; without it that type's
         // heap is a window of about 256 MiB.
@@ -724,7 +700,7 @@ mod tests {
             }
         );
         println!(
-            "gpu-allocator picks: GpuOnly (weights) -> {}; CpuToGpu (staging ring) -> {}",
+            "the pool picks: GpuOnly (weights) -> {}; CpuToGpu (staging ring) -> {}",
             weights_ty.map_or("none".into(), |t| describe(&mp, t)),
             ring_ty.map_or("none".into(), |t| describe(&mp, t)),
         );

@@ -260,7 +260,7 @@ mod tests {
 
         /// Where this work's buffers sit relative to heap `heap`. A pooled buffer is placed by
         /// the memory types its buffer accepts (`memoryTypeBits`) whose properties are its
-        /// allocation's, as gpu-allocator chose it: all on that heap, none of them, or (also for
+        /// allocation's, as the pool chose it: all on that heap, none of them, or (also for
         /// a buffer that is not pooled) undecided.
         fn heap_split(
             &self,
@@ -272,7 +272,7 @@ mod tests {
             for b in [&self.src, &self.out] {
                 let bytes = b.len_bytes() as u64;
                 let Ok(VkBuffer {
-                    backing: Backing::Pooled(a),
+                    backing: Backing::Pooled(a, _),
                     buffer,
                     ..
                 }) = as_vk_buf(b.as_ref())
@@ -285,7 +285,7 @@ mod tests {
                 let heaps: Vec<usize> = (0..mp.memory_type_count as usize)
                     .filter(|&t| {
                         bits & (1 << t) != 0
-                            && mp.memory_types[t].property_flags == a.memory_properties()
+                            && mp.memory_types[t].property_flags == be.shared.pool.memory_flags(a)
                     })
                     .map(|t| mp.memory_types[t].heap_index as usize)
                     .collect();

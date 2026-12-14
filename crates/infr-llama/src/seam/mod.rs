@@ -1030,7 +1030,7 @@ pub(crate) fn generate_dense_vulkan_session(
 ///   tier: no score tiles, only the (negligible) flash_pm/pl partials — term skipped.
 ///
 /// Times [`ACT_RESERVE_PAD`]. What is deliberately NOT here any more: a fixed 256 MiB that stood
-/// in for gpu-allocator block granularity, retained upload staging and weight-buffer padding.
+/// in for the pool's block granularity, retained upload staging and weight-buffer padding.
 /// Those are not activations at all — they are exactly what the runner's post-load re-clamp
 /// ([`reclamp_ctx_to_live_room`]) prices by ASKING the device, so carrying an estimate of them
 /// here as well is double-counting, and the estimate was 3.5x wrong at a 128-row chunk.
@@ -3633,7 +3633,7 @@ pub(crate) fn pager_ring_over(arena: u64, ring: Option<infr_core::SizeSpec>, max
 }
 
 /// Counted, priced VRAM bytes an upload `ring` of `ring_bytes` charges against the room the guard
-/// reports: `0` when the ring exceeds `staging_vram_cap` and `gpu-allocator` falls back to
+/// reports: `0` when the ring exceeds `staging_vram_cap` and the pool falls back to
 /// uncounted host RAM, else [`infr_vulkan::staging_ring_charge_from`] of its bytes at
 /// `staging_ring_doubled` — [`infr_vulkan::VulkanBackend::staging_ring_doubled`], the one place the
 /// heap test is decided.
@@ -3648,7 +3648,7 @@ fn staging_ring_vram_charge(
 /// Counted VRAM bytes a pager's upload ring at `budget` charges: [`pager_ring_bytes`] when the ring
 /// fits the device's `DEVICE_LOCAL | HOST_VISIBLE` BAR (or any heap on UMA, where
 /// `staging_vram_cap == u64::MAX`), priced by [`staging_ring_vram_charge`]; and `0` when it
-/// exceeds `staging_vram_cap` and `gpu-allocator` falls back to uncounted host RAM.
+/// exceeds `staging_vram_cap` and the pool falls back to uncounted host RAM.
 pub(crate) fn pager_ring_vram_bytes(
     budget: u64,
     ring: Option<infr_core::SizeSpec>,
@@ -5141,7 +5141,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
             // Subtract the session's pinned upload ring (two fence-rotated halves — see
             // `MoePagerSession`'s `ring` doc) from the VRAM budget BEFORE splitting arena shares
             // ONLY when it fits a counted heap ([`staging_ring_vram_charge`]): on a non-ReBAR
-            // discrete card whose BAR is smaller than the ring, `gpu-allocator` falls back to
+            // discrete card whose BAR is smaller than the ring, the pool falls back to
             // uncounted host RAM. The pager widens the ring to hold its largest slot, so the grant
             // is priced the same way, at what the guard charges for it — the bytes
             // [`paged_load_held`] holds back for it.
@@ -5500,7 +5500,7 @@ pub(crate) fn vulkan_moe_binder<'a>(
         if let (Some(mut budget), false) = (budget, groups.is_empty()) {
             // Subtract the pinned upload ring from the VRAM arena budget only when it fits a
             // counted heap ([`staging_ring_vram_charge`]): on a non-ReBAR discrete GPU whose BAR
-            // is smaller than the ring, `gpu-allocator` falls back to uncounted host RAM. Widened
+            // is smaller than the ring, the pool falls back to uncounted host RAM. Widened
             // to `max(ring_bytes, 2 * max_slot)` exactly as `DensePagerSession::new` allocates it
             // and as `dense_stream_load_held` prices it for the fit, at the price the guard charges
             // for it.

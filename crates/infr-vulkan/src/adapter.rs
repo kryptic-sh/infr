@@ -1255,7 +1255,7 @@ pub(crate) const ATTN_PARTIAL_MAX_CHUNK: usize = 1024;
 
 /// The rows-batched split-K tier (`attn_partial_mrows_c256`) stages its chunk scores in a shared
 /// array sized by its `-DSC_MAX` build define (`build.rs`): its fixed chunk, and its bound.
-const ATTN_MROWS_CHUNK: usize = 256;
+pub(crate) const ATTN_MROWS_CHUNK: usize = 256;
 
 /// Whether a prefill of `rows` query rows over a `kv_len`-deep cache takes the coopmat flash
 /// prefill: [`small_m_deep_covers`] with the coopmat floor `attn_flash.min_head_rows`. The rest of

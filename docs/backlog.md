@@ -87,7 +87,8 @@ measurements are in that entry). AMD Windows follows: the same fma default
     `gpu_planted_shadow_int8_ernie_q4` (`--features mutations`) on the RX 7900
     XTX and the Raphael iGPU, and `gpu_seam_tolerance_ernie` on the XTX, whose
     `gpu-ub32` config confirms the inferred ub32 prune.
-  - The RDNA4 RADV `attn_mrows.min_rows = 3` row: measured, not written
+  - The RDNA4 RADV `attn_mrows.min_rows = 3` row: written, held on
+    `rdna4-linux/mrows-min-rows-3-wip`, not landed
     (`B-RDNA4-RADV-MROWS-MIN-ROWS`).
   - The Qwen3-30B-A3B matched-share offload arm for the 9060 XT page
     (`B-9060XT-OFFLOAD-MATCHED-SHARE`).
@@ -166,7 +167,7 @@ entry or doc it concerns and the line here is deleted.
   at compile for a schema that accepts nothing, `finish_reason: "length"` when
   the token budget runs out. Revisit: confirm (delete the line) or overrule.
 
-### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, measured and not yet written (2026-12-14)
+### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, written and held on a branch (2026-12-14)
 
 **What it is.** On the RX 9060 XT (RADV), 2- to 4-token turns deep in the cache
 trail llama.cpp badly (0.40x to 0.70x at 16k and 32k in the 2026-12-13 sweep,
@@ -181,8 +182,7 @@ admits them; its default is 12. `attn_flash.min_rows = 2` changed nothing.
 `crates/infr-vulkan/src/tuning/table.toml` setting `attn_mrows.min_rows = 3`
 (`min_kv` stays 8192), not 2: at 2 the Qwen3-8B loses 6 to 9% on 2-token turns
 at depth, and depth on the bigger model outweighs the small models' 2-token
-gain. The pp2 split, both arms with raw t/s, goes into the row's evidence and
-the parameter's docs so the choice is visible.
+gain.
 
 **Measured** (RX 9060 XT, Mesa RADV 26.3.1, kernel 7.3.7, `Vulkan0`; infr
 release build of `b97fc69c`, `--config` an empty file;
@@ -272,30 +272,162 @@ alternated over two rounds, under `gatr perf`, started at a 1-minute load below
 | Qwen3-8B   | 32768 | pp3   | 39.1 / 38.9   | 46.2 / 46.1      |
 | Qwen3-8B   | 32768 | pp4   | 41.3 / 41.3   | 60.3 / 60.0      |
 
-**Left to do.** Write the row through a coder and a reviewer: the `table.toml`
-row with this evidence, the RDNA4 RADV snapshot, `docs/kernel-tuning.md` and the
-9060 XT device page. The accuracy check has to reach the route at the row counts
-it changes, which the existing checks do not:
-`attn_partial_mrows_bda_matches_bound` only compares the pointer build with the
-bound one, at 4 rows and 400 keys; the tolerance gate's prompts stay below the
-8192-key threshold; and the deep case (`gpu_deep_tolerance`, 16k) prefills in
-chunks of 32 rows or more. Run the deep case at a 3- or 4-row chunk height with
-and without the row, scored against the CPU reference within its rows, or add a
-kernel test of `attn_partial_mrows_c256` at 3 to 11 rows and 8192 keys or more
-against a host reference. Also run the precedent rows' four parity tests on
-`Vulkan0` (`attn_partial_mrows_bda_matches_bound`,
-`attention_prefill_nc_fa_gqa_is_bit_identical`,
-`attention_prefill_nc_fa_matches_cpu`,
-`attn_kv_split_mrows_masked_nonfinite_v`).
+**Status: held, not landed.** The row (`radv-rdna4-mrows-min-rows` in
+`table.toml`, its snapshot, tuning test, `docs/kernel-tuning.md`, the 9060 XT
+device page, `infr.example.toml` and the CHANGELOG entry) is written and parked
+on `rdna4-linux/mrows-min-rows-3-wip` (`027d722d`). It does not land while one
+deep-case cell is over its row, below. The speedups above stand.
+
+**Accuracy at the row's row counts, what was run.** The gate's deep case
+(`gate_deep`, `gpu_deep_tolerance`) has no chunk-height knob, so it never takes
+the tier at 3 to 11 rows (its runs prefill in 1024 or 32 rows).
+`measure_gpu_tolerance` does take one:
+`INFR_DEV=Vulkan0 INFR_TOL_MODELS=qwen3-0.6b INFR_TOL_DEPTH=16384 INFR_TOL_UBATCH=<n> INFR_TOL_ONLY=gpu-float INFR_TOL_ROWS=1`,
+with and without the row (`INFR_TUNE_DISABLE=radv-rdna4-mrows-min-rows`),
+release build, `Vulkan0`, Mesa RADV 26.3.1, `gatr job`, serially, one run per
+cell. It is a measurement, not a gate, and it does not read the reference cache:
+each run recomputed the 16449-token CPU reference (870.6 s to 879.1 s over the
+twelve runs, so a cell is about 16 minutes). Worst KL / mean KL @ worst position
+of the `gpu-float` run, against the Float `DEEP_TABLE` row for Qwen3-0.6B (worst
+2.0e-4, mean 1.4e-5, cosine 0.9998, logit deviation 2.5e-3):
+
+| ub  | prefill, row             | prefill, off             | decode, row                  | decode, off              |
+| --- | ------------------------ | ------------------------ | ---------------------------- | ------------------------ |
+| 3   | 6.40e-5 / 4.23e-6 @16347 | 5.53e-5 / 4.58e-6 @16347 | 9.23e-5 / 6.34e-6 @16476     | 1.00e-4 / 5.04e-6 @16476 |
+| 4   | 4.98e-5 / 3.90e-6 @16347 | 8.38e-5 / 4.82e-6 @16347 | **2.06e-4** / 1.12e-5 @16461 | 5.50e-5 / 5.54e-6 @16461 |
+| 5   | 4.69e-5 / 3.59e-6 @16347 | 4.86e-5 / 3.83e-6 @16347 | 1.38e-4 / 8.57e-6 @16461     | 7.85e-5 / 5.45e-6 @16476 |
+| 6   | 4.92e-5 / 4.03e-6 @16347 | 1.19e-4 / 6.04e-6 @16347 | 1.22e-4 / 8.67e-6 @16476     | 9.63e-5 / 8.32e-6 @16461 |
+| 7   | 3.93e-5 / 4.35e-6 @16392 | 4.70e-5 / 3.76e-6 @16347 | 5.20e-5 / 4.45e-6 @16459     | 8.36e-5 / 5.19e-6 @16476 |
+
+Sources, the machine's own logs in `~/.cache/infr-mrows-logs/` (not in the
+repository): the row arm is `sweep-ub3-B-1.log`, `sweep-ub4-B-2.log`,
+`sweep-ub5-B-1.log`, `sweep-ub6-B-1.log` and `sweep-ub7-B-1.log`; the off arm is
+the same names with `-A-`. The first ub 4 pair is `measure-B.log` (row) and
+`measure-A.log` (off), which also ran the `gpu` (Int8) configuration. Every cell
+above was read off those logs' `TOL` lines on 2026-12-14, and the reference
+times off their `time ... reference` lines.
+
+- **One cell is over its row:** ub 4 with the row, decode, worst KL 2.06e-4
+  against 2.0e-4. Every other KL cell, and every mean (the highest is 1.12e-5
+  against 1.4e-5), is inside.
+- **Two other measures are close to the Float row too:** the same ub 4 cell's
+  minimum cosine is 0.999807 against 0.9998 (`sweep-ub4-B-2.log`), and ub 5 with
+  the row, decode, has a worst logit deviation of 2.4220e-3 against 2.5e-3
+  (`sweep-ub5-B-1.log`; 1.8056e-3 without the row, `sweep-ub5-A-1.log`).
+- **The `gpu` (Int8) configuration at ub 4 is nowhere near its row:** decode
+  worst KL 1.0326e-3 with the row (`measure-B.log`) and 1.1213e-3 without it
+  (`measure-A.log`), against the Int8 row's 4.0e-2.
+- **The ub 4 pair was run twice** (the first pair in `measure-A.log` and
+  `measure-B.log`, a repeat in `sweep-ub4-A-2.log` and `sweep-ub4-B-2.log`): all
+  eight KL values and the four positions are bit-identical. A given binary and
+  configuration is deterministic, so the 2.06e-4 is that route's own result at
+  that chunk height, not run-to-run noise.
+- **What the data shows, and what it leaves open.** With the row, decode worst
+  KL is higher than off at ub 4, 5 and 6 and lower at ub 3 and 7. Decode mean KL
+  is higher with the row at ub 3 to 6, by ratios of 1.26, 2.02, 1.57 and 1.04
+  (6.34e-6 / 5.04e-6, 1.12e-5 / 5.54e-6, 8.57e-6 / 5.45e-6, 8.67e-6 / 8.32e-6),
+  and lower at ub 7 (4.45e-6 / 5.19e-6). Prefill worst KL is lower with the row
+  at ub 4 to 7 and higher at ub 3. One run per cell. Whether this is a shift
+  from the row or the spread of the chunk height is not settled by these runs.
+  The off arm alone moves decode worst KL from 5.50e-5 (ub 4) to 1.00e-4 (ub 3)
+  with the chunk height, so the 2.0e-4 bound sits inside the spread of one
+  route's results.
+- **Gate design is with the owner.** How the deep case should treat decode KL
+  that depends on the chunk height, and whether it should gain a small-chunk
+  configuration (hours of GPU time per run at 4 rows), is a question for the
+  owner, not decided here. No bound was widened.
+
+**To land the row, the owner's options:**
+
+1. Accept the cell, with a rationale written into the row's evidence: the ub 4
+   pair is deterministic, every other cell is inside, the off arm's own decode
+   worst KL spans 5.50e-5 to 1.00e-4 over chunk heights, and the Float row's
+   2.0e-4 was set from other devices. Cheapest and ships the speedups; it lands
+   a cell over its bound, which the accuracy rule forbids without the owner's
+   call, and the next device to run this case at ub 4 will see it.
+2. Give the deep case a small-chunk configuration (a chunk-height knob in
+   `gate_deep`, or a `gpu-float-ub4` entry), run it on this and the other
+   devices, and set the Float row from those runs with the usual margin. It
+   makes the row's accuracy a gated property, not a one-off measurement; it
+   costs hours of GPU time per run at 4 rows and a decision on which chunk
+   heights to gate.
+3. Hold the row until the 2-row diagnosis (the per-row route at 2 rows loses to
+   the rows-batched tier on the 0.6B and 1.7B and wins on the 8B), which may
+   change which route serves 3 to 4 rows. It keeps the question open without a
+   bound crossed, and leaves 3- and 4-token turns at depth at 0.40x to 0.70x of
+   llama.cpp meanwhile.
+
+**The kernel tests, in `crates/infr-vulkan/src/attn_mrows_tests.rs` (ignored,
+`INFR_DEV=Vulkan0`).** Figures below are from the final run of both tests, one
+`gatr job` on `Vulkan0` (`final3.log`,
+`Summary [73.746s] 2 tests run: 2 passed`), and the three red runs
+(`red-scale.log`, `red-mask.log`, `red-chunk.log`), all in the same log
+directory.
+
+- `attn_partial_mrows_small_rows_deep_matches_host_reference`: 3, 4, 8 and 11
+  rows over 8192 and 8269 keys, three routes against an f64 reference with
+  planted dominant keys (72 printed route-cases); worst error
+  3.0131522654741616e-6 on all three routes, under per-case bounds of
+  3.529484474792418e-4 to 4.394232071204823e-3 (`final3.log`). Red, at rows=3,
+  kv=8192, 16/8/128 over a bound of 2.98958740950012e-3 (the bound before the
+  `exp` slack, below), with the reference perturbed: the mask one position long,
+  max error 1.1788124492176535e0 (`red1-mask.log`); the scale 1% off,
+  1.570868559500731e-1 (`red1-scale.log`); the head mapping `h % nkv`,
+  3.262865520198078e0 (`red1-headmap.log`); each restored after.
+- `attn_partial_mrows_matches_per_row_route_on_noisy_inputs`, the tighter check:
+  `attn_partial_mrows_c256_bda` against `attn_partial_bda` on the same noisy
+  inputs (rows 3 to 7, 8269 and 16449 keys, three seeds, hd 128 with 16/8 and
+  32/8 heads and hd 64 with 8/2, 90 cases), each element's difference held to a
+  bound built from the f64 weights (`2 A (gamma_a + gamma_b) + 2 S`: each
+  route's summation depth, chunk plus combine plus the `exp` and division slack
+  (`EXP_ULPS`, which includes `DIV_ULPS`), over the weighted sum of `|v|`, and
+  the first-order effect of the score's own rounding error). Verdict: green. The
+  largest `|d|` is 6.822e-3 of its bound (`final3.log`), the largest ulp
+  distance on outputs above 0.25 is 20, and the largest per-case `|z|` of the
+  signed mean of mrows minus per-row is 2.80 (the assertion is 4); pooled over
+  the 90 cases that z is +1.44. Both routes share the inputs and
+  `attn_combine.comp`, so a bias they share cancels in that difference, and that
+  asserted mean test is the check that the rows-batched kernel is no more biased
+  than the per-row route.
+- **Observation, not asserted:** each route's signed mean error against the f64
+  reference, pooled over the 90 cases by inverse variance: mrows -3.748e-9 +-
+  1.1e-9, per-row -5.808e-9 +- 9.9e-10 (both negative, each a few standard
+  errors from zero, about 0.03 to 0.05 of an f32 ulp at 1). A small bias against
+  f64 is legitimate (Vulkan allows `exp` an error of `3 + 2|x|` ULP), so no
+  assertion rests on it. The per-case values are in `final3.log`.
+- Red cases of that test, failing at rows=3, kv=8269, 16/8/128, seed 1: the
+  per-row output times `1 + 2^-10` standing in for mrows, `|d|` 7.121 times its
+  bound (z +670.03, `red-scale.log`); the mrows mask one key too long, 4.773
+  times (`red-mask.log`); one 256-key chunk dropped from mrows, 150.8 times
+  (`red-chunk.log`); each restored after. The `red-*.log` runs (the pair test)
+  ran with `EXP_ULPS` at 43, so today's bound (46) is slightly looser: the
+  rows=3 kv=8269 16/8/128 seed=1 `max |d|/bound` was 2.070e-3 in `final.log`
+  (43) and is 2.064e-3 in `final3.log`, 0.29% looser, which scales the reds'
+  ratios down by that much (the mask 4.773 to 4.759). The `red1-*.log` runs (the
+  first test) ran with no `exp` slack, over a bound of 2.98958740950012e-3
+  against today's 3.0389418851295017e-3 (`final3.log`, rows=3 kv=8192 16/8/128),
+  1.7% looser. Against today's bounds every red still fails by at least 4.7
+  times its bound (the smallest is the pair mask, 4.759). The check does not
+  claim to see an error under about `2^-11` relative in one element, or a bias
+  under a few standard errors of the rounding noise.
+- This test says the kernel's output matches the per-row route within rounding
+  and its difference from it is not biased; it does not explain why the
+  model-level decode KL at ub 4 with the row is the highest in the sweep. The
+  arithmetic differences found in the two shaders (`attn_partial_mrows.comp`,
+  `attn_partial.comp`, the same `attn_combine.comp`) are the chunk (a fixed 256
+  against the adaptive one, so a different number of combine terms) and the V
+  accumulation depth that follows from it; no f16 rounding, scale placement or
+  `exp` variant differs. Whether the two `subgroupAdd` forms lower to the same
+  reduction order was not checked (no ISA dump).
 
 **Related, not this row.** Whether a lower `attn_mrows.min_rows` becomes the
 default waits on the orchestrator's RX 7900 XTX and Raphael A/B (12, 4, 3 and 2,
 at pp2 and pp4 at 16k and 32k, plus the shallow check). The existing rows choose
 differently: Xe1 (ANV) and RDNA2 under the AMD Windows driver set 4 with
 `min_kv` 2048, the MX550 sets 2 with `min_kv` 1024. A default flip would make
-whichever of those rows it matches redundant. Two-token turns at depth still
-trail llama.cpp after this row (1.7B pp2@16k 106 against 161 t/s) and are the
-next diagnosis on this card.
+whichever of those rows it matches redundant. Two-token turns at depth trail
+llama.cpp (1.7B pp2@16k 106 against 161 t/s) and are the next diagnosis on this
+card.
 
 ### B-9060XT-OFFLOAD-MATCHED-SHARE — the Qwen3-30B-A3B offload row needs its matched-share llama.cpp arm on the 9060 XT page (2026-12-14)
 

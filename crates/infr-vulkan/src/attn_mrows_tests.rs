@@ -1,0 +1,619 @@
+//! Accuracy of the rows-batched split-K attention kernel (`attn_partial_mrows_c256`, and its
+//! `_bda` twin the adapter dispatches) at the small row counts and cache depths that
+//! `attn_mrows.min_rows` and `attn_mrows.min_kv` admit when `min_rows` is lowered: 3 to 11 query
+//! rows over 8192 or more keys. On Qwen3 (8 kv heads, hd 128) 8 or more rows take `attn_flash` at
+//! that depth (`rows * nkv >= attn_flash.min_head_rows` at `kv >= attn_flash.min_kv_deep`), so a
+//! lowered `min_rows` moves 3 to 7 rows there; 8 to 11 rows reach the tier only on shapes flash
+//! does not take, which the hd 64 shape stands for. The context is `B-RDNA4-RADV-MROWS-MIN-ROWS`
+//! in `docs/backlog.md`.
+//!
+//! No other check reaches that corner. `attn_partial_mrows_bda_matches_bound` compares the pointer
+//! build with the bound build at 4 rows and 400 keys; the tolerance gate's prompts end below 8192
+//! keys; and the bounded deep case (`gate_deep`) has no chunk-height knob, so its runs prefill in
+//! chunks of 1024 or 32 rows (`measure_gpu_tolerance` with `INFR_TOL_DEPTH` and `INFR_TOL_UBATCH`
+//! can run the deep prompt at a small chunk height; the backlog entry has what it showed).
+//!
+//! Two tests. The first runs each case through three routes against one f64 host reference over
+//! the same f16 inputs: the bound build and the pointer build of the rows-batched kernel, and the
+//! per-row split-K pass (`attn_partial_bda`) that those row counts take at the default
+//! `min_rows`, so the errors of the route being replaced and the route being added read side by
+//! side. Its inputs are made sharp on purpose: near-uniform softmax weights over thousands of
+//! keys make any one key's share tiny, so a wrong mask would hide under any tolerance. Each row's
+//! own newest key (position `pos + i`, the diagonal) is a dominant key whose K and V differ per kv
+//! head, so a mask, a scale or a q-head to kv-head mapping that is wrong moves the output by far
+//! more than the bound. That was shown, by perturbing the host reference, for a mask one position
+//! long, a scale 1% off and the mapping `h % nkv`; a single wrong non-dominant key, or a dropped
+//! chunk of them, is not claimed.
+//!
+//! The second compares the rows-batched kernel with the per-row pass directly, on noisy inputs
+//! with no planted key, under a much tighter bound and with a signed-bias check. Both routes share
+//! `attn_combine.comp` and the inputs, so a bias they share cancels in their difference: the
+//! asserted bias check is on that difference, and "the rows-batched kernel is no more biased than
+//! the route it replaces" is exactly that mean being within noise of zero. Each route's own mean
+//! error against the f64 reference is printed in absolute units with its standard error, and not
+//! asserted: the GPU's `exp` may differ from f64 by up to 3 + 2|x| ULP, so a small bias against
+//! f64 is legitimate.
+#[cfg(test)]
+mod tests {
+    use crate::adapter::{ATTN_MROWS_CHUNK, ATTN_SPLIT};
+    use crate::recorder::capture_test_grids;
+    use crate::VulkanBackend;
+    use infr_core::backend::{Backend, Buffer, BufferUsage};
+
+    /// `(nh, nkv, hd)`: Qwen3's attention shapes (0.6B and 1.7B, 8B) with a q-heads to
+    /// kv-heads ratio above 1, and an hd = 64 shape the tier also admits (`hd <= 128`).
+    const SHAPES: &[(usize, usize, usize)] = &[(16, 8, 128), (32, 8, 128), (8, 2, 64)];
+    const ROWS: &[usize] = &[3, 4, 8, 11];
+    /// 8192 is the default `attn_mrows.min_kv` and a multiple of the chunk; 8192 + 77 is not.
+    const KV_LENS: &[usize] = &[8192, 8192 + 77];
+
+    fn f16_round(v: f32) -> f32 {
+        half::f16::from_f32(v).to_f32()
+    }
+
+    fn upload_f16(be: &VulkanBackend, usage: BufferUsage, v: &[f32]) -> Box<dyn Buffer> {
+        let bits: Vec<u16> = v
+            .iter()
+            .map(|&x| half::f16::from_f32(x).to_bits())
+            .collect();
+        let b = be.alloc(bits.len() * 2, usage).unwrap();
+        be.upload(b.as_ref(), bytemuck::cast_slice(&bits)).unwrap();
+        b
+    }
+
+    /// The f16-exact Q, K and V of one case. Q has a positive bias, so its dot with a dominant K
+    /// row is large; every other key is zero-mean noise. The dominant key of row `i` is at
+    /// position `pos + i`; on kv head `g` its K is `1 + g / 16` in every element and its V is
+    /// `1 + i / 2 + g`, so the heads, and the rows, see different values.
+    fn inputs(
+        rows: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let noise = |n: usize, salt: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| f16_round((((i * 13 + salt) % 29) as f32 - 14.0) * 0.05))
+                .collect()
+        };
+        let q: Vec<f32> = noise(rows * nh * hd, 1)
+            .into_iter()
+            .map(|x| f16_round(x + 0.5))
+            .collect();
+        let mut k = noise(kv_len * nkv * hd, 2);
+        let mut v = noise(kv_len * nkv * hd, 3);
+        let pos = kv_len - rows;
+        for i in 0..rows {
+            for g in 0..nkv {
+                let at = ((pos + i) * nkv + g) * hd;
+                k[at..at + hd].fill(1.0 + g as f32 / 16.0);
+                v[at..at + hd].fill(1.0 + (i / 2) as f32 + g as f32);
+            }
+        }
+        (q, k, v)
+    }
+
+    /// The pass-1 kernel a case is run through.
+    #[derive(Clone, Copy)]
+    enum Route {
+        /// `attn_partial_mrows_c256`, K/V bound.
+        MrowsBound,
+        /// `attn_partial_mrows_c256_bda`, K/V by device address: what the adapter dispatches.
+        MrowsBda,
+        /// `attn_partial_bda`, one row per workgroup: the route below `attn_mrows.min_rows`.
+        PerRowBda,
+    }
+
+    impl Route {
+        fn kernel(self) -> &'static str {
+            match self {
+                Route::MrowsBound => "attn_partial_mrows_c256",
+                Route::MrowsBda => "attn_partial_mrows_c256_bda",
+                Route::PerRowBda => "attn_partial_bda",
+            }
+        }
+
+        /// The chunk the adapter cuts `kv_len` keys into on this route: the rows-batched kernel's
+        /// fixed one, and the per-row split-K pass's adaptive one.
+        fn chunk(self, kv_len: usize) -> usize {
+            match self {
+                Route::PerRowBda => infr_core::tier::adaptive_chunk(kv_len, &ATTN_SPLIT),
+                Route::MrowsBound | Route::MrowsBda => ATTN_MROWS_CHUNK,
+            }
+        }
+    }
+
+    /// The worst-case error of one route on one case, from the shape and the inputs alone.
+    ///
+    /// An output is a convex combination of V rows, so it is at most `vmax` in magnitude, and a
+    /// relative error `e` in the normalised weights moves it by at most `2 * e * vmax` (the
+    /// numerator and the denominator each carry it). Each weight is an f32 evaluation of
+    /// `exp(score - max)` over the sum of a chunk's weights, so `e` collects: the sums within a
+    /// chunk (`chunk` terms: the weight sum, and the weighted V sum) and the combine over the
+    /// chunks (`n_chunks` terms), each `gamma_n = n u / (1 - n u)` with `u = 2^-24`, with
+    /// `EXP_ULPS` more terms for the `exp` and the `1/l` division (the same slack as
+    /// [`pair_bound`]); and the score itself, a dot product of `hd` terms, whose absolute error
+    /// `gamma_hd * hd * qmax * kmax * scale` shifts the exponent and so the weight by the same
+    /// relative amount.
+    fn bound(route: Route, (q, k, v): (&[f32], &[f32], &[f32]), kv_len: usize, hd: usize) -> f64 {
+        let max_abs = |x: &[f32]| x.iter().fold(0f64, |m, e| m.max(f64::from(e.abs())));
+        let chunk = route.chunk(kv_len);
+        let score_err = gamma(hd) * hd as f64 * max_abs(q) * max_abs(k) / (hd as f64).sqrt();
+        2.0 * max_abs(v) * (gamma(chunk + kv_len.div_ceil(chunk) + EXP_ULPS) + score_err)
+    }
+
+    /// The route ran: its kernel is the only pass-1 kernel among the dispatches.
+    fn assert_pass1(route: Route, dispatched: &[&'static str]) {
+        let pass1: Vec<_> = dispatched
+            .iter()
+            .filter(|n| n.starts_with("attn_partial"))
+            .collect();
+        assert_eq!(
+            pass1,
+            [&route.kernel()],
+            "pass-1 kernels dispatched, of all {dispatched:?}"
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_route(
+        be: &VulkanBackend,
+        route: Route,
+        (q, k, v): (&[f32], &[f32], &[f32]),
+        rows: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+    ) -> (Vec<f32>, Vec<&'static str>) {
+        let pos = kv_len - rows;
+        let batched = !matches!(route, Route::PerRowBda);
+        let chunk = route.chunk(kv_len);
+        let n_chunks = kv_len.div_ceil(chunk);
+        let bq = upload_f16(be, BufferUsage::Activations, q);
+        let bk = upload_f16(be, BufferUsage::KvCache, k);
+        let bv = upload_f16(be, BufferUsage::KvCache, v);
+        let o_bytes = rows * nh * hd * 4;
+        let o = be.alloc(o_bytes, BufferUsage::Activations).unwrap();
+        let pm = be
+            .alloc(rows * nh * n_chunks * 4, BufferUsage::Activations)
+            .unwrap();
+        let pl = be
+            .alloc(rows * nh * n_chunks * 4, BufferUsage::Activations)
+            .unwrap();
+        let pacc = be
+            .alloc(rows * nh * n_chunks * hd * 4, BufferUsage::Activations)
+            .unwrap();
+        let ((), grids) = capture_test_grids(|| {
+            let rec = be.recorder().unwrap();
+            if matches!(route, Route::MrowsBound) {
+                rec.attn_kv_split(
+                    bq.as_ref(),
+                    bk.as_ref(),
+                    bv.as_ref(),
+                    o.as_ref(),
+                    pm.as_ref(),
+                    pl.as_ref(),
+                    pacc.as_ref(),
+                    rows,
+                    pos,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    chunk,
+                    n_chunks,
+                    0.0,
+                    0,
+                    None,
+                    false,
+                    false,
+                    0,
+                    batched,
+                );
+            } else {
+                rec.attn_kv_split_at(
+                    bq.as_ref(),
+                    bk.as_ref(),
+                    bv.as_ref(),
+                    bk.device_addr().expect("a KvCache buffer has an address"),
+                    bv.device_addr().expect("a KvCache buffer has an address"),
+                    o.as_ref(),
+                    pm.as_ref(),
+                    pl.as_ref(),
+                    pacc.as_ref(),
+                    rows,
+                    pos,
+                    kv_len,
+                    nh,
+                    nkv,
+                    hd,
+                    chunk,
+                    n_chunks,
+                    0.0,
+                    0,
+                    None,
+                    false,
+                    false,
+                    0,
+                    batched,
+                    None,
+                );
+            }
+            rec.finish().unwrap();
+        });
+        let mut bytes = vec![0u8; o_bytes];
+        be.download(o.as_ref(), &mut bytes).unwrap();
+        (
+            bytemuck::cast_slice::<u8, f32>(&bytes).to_vec(),
+            grids.into_iter().map(|(name, _)| name).collect(),
+        )
+    }
+
+    /// Rows-batched split-K attention at 3 to 11 rows over 8192 or more keys, on the bound and the
+    /// pointer builds, against an f64 host reference over the same f16 inputs; the per-row
+    /// split-K pass it displaces is run on the same cases, each route held to its own [`bound`]
+    /// (derived from the summation depths of its chunk and combine, not fitted to the outputs).
+    /// The measured errors, printed per case, are far below it.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_partial_mrows_small_rows_deep_matches_host_reference() {
+        let be = VulkanBackend::new_with(std::sync::Arc::new(crate::test_config())).unwrap();
+        let routes = [Route::MrowsBound, Route::MrowsBda, Route::PerRowBda];
+        let mut worst = [0f64; 3];
+        for &(nh, nkv, hd) in SHAPES {
+            for &rows in ROWS {
+                for &kv_len in KV_LENS {
+                    let (q, k, v) = inputs(rows, kv_len, nh, nkv, hd);
+                    let want = reference((&q, &k, &v), rows, kv_len, nh, nkv, hd).o;
+                    for (r, route) in routes.into_iter().enumerate() {
+                        let (got, dispatched) =
+                            run_route(&be, route, (&q, &k, &v), rows, kv_len, nh, nkv, hd);
+                        assert_pass1(route, &dispatched);
+                        let tol = bound(route, (&q, &k, &v), kv_len, hd);
+                        let err = got
+                            .iter()
+                            .zip(&want)
+                            .map(|(a, b)| (f64::from(*a) - b).abs())
+                            .fold(
+                                0f64,
+                                |m, e| if e.is_nan() { f64::INFINITY } else { m.max(e) },
+                            );
+                        println!(
+                            "{} rows={rows} kv={kv_len} nh={nh}/{nkv} hd={hd}: max_err {err:e} \
+                             (bound {tol:e})",
+                            route.kernel()
+                        );
+                        assert!(
+                            err < tol,
+                            "{} rows={rows} kv={kv_len} nh={nh}/{nkv} hd={hd}: max_err {err:e} \
+                             over the bound {tol:e}",
+                            route.kernel()
+                        );
+                        worst[r] = worst[r].max(err);
+                    }
+                }
+            }
+        }
+        for (route, w) in routes.into_iter().zip(worst) {
+            println!("worst over every case: {} max_err {w:e}", route.kernel());
+        }
+    }
+
+    // ── The two routes against each other, on noisy inputs ───────────────────────────────────
+
+    /// Query rows of the pairwise check: 3 to 7, the rows a lowered `min_rows` moves on Qwen3.
+    const PAIR_ROWS: &[usize] = &[3, 4, 5, 6, 7];
+    /// 8269 is not a multiple of the 256-key chunk; 16449 is the deep gate's prompt length.
+    const PAIR_KV_LENS: &[usize] = &[8192 + 77, 16384 + 65];
+    const PAIR_SEEDS: &[u64] = &[1, 2, 3];
+    /// The spread of the scores `scale * q.k` over the keys: wide enough that the softmax weights
+    /// are far from uniform, as a trained model's are.
+    const SCORE_STD: f64 = 2.5;
+    /// V is `V_MEAN` plus unit noise, so the outputs do not cancel to near zero and a relative
+    /// error in one shows against the bound.
+    const V_MEAN: f64 = 1.0;
+    /// How many standard deviations of the scores (`SCORE_STD`) below the chunk's maximum a score
+    /// is still counted as weighing anything.
+    const SCORE_RANGE_SIGMAS: f64 = 8.0;
+    /// How far below the chunk's maximum a score can sit and still weigh anything, at
+    /// `SCORE_RANGE_SIGMAS` deviations. The first test's planted scores stay inside it too: its
+    /// dominant keys score at most about 8 over a noise of about 0.3.
+    const EXP_SCORE_RANGE: usize = (SCORE_RANGE_SIGMAS * SCORE_STD) as usize;
+    /// Ulps Vulkan allows a division, `x / y`, which is 2.5, rounded up.
+    const DIV_ULPS: usize = 3;
+    /// Ulps of slack, counted into the summation depth, for the elementary functions of a weight:
+    /// `exp` is allowed `3 + 2 |x|` ULP, which at `|x| = EXP_SCORE_RANGE` is that value, and the
+    /// `1.0 / l` in `attn_combine.comp` is one `DIV_ULPS`. The `1 / sqrt(hd)` score scale is not a
+    /// per-weight error: it shifts the exponents, so it belongs with the score error. In the pair
+    /// test it cancels, since both shaders compute the same `1.0 / sqrt(float(hd))`; in the first
+    /// test `score_err` covers it, with nothing added for it explicitly. Next to a summation depth
+    /// in the hundreds it moves the bound by a few to ten percent.
+    const EXP_ULPS: usize = 3 + 2 * EXP_SCORE_RANGE + DIV_ULPS;
+    /// A bias is flagged when the mean of the per-(row, head) means is past this many standard
+    /// errors of it.
+    const BIAS_SIGMAS: f64 = 4.0;
+    /// Outputs below this magnitude (a quarter of the V mean) are left out of the ulp distance,
+    /// which is meaningless where a sum cancels.
+    const ULP_FLOOR: f64 = V_MEAN / 4.0;
+
+    /// splitmix64: a seeded stream of bits.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        /// A standard normal draw (Box-Muller).
+        fn normal(&mut self) -> f64 {
+            let unit = |x: u64| ((x >> 11) as f64 + 0.5) / (1u64 << 53) as f64;
+            let (a, b) = (unit(self.next()), unit(self.next()));
+            (-2.0 * a.ln()).sqrt() * (2.0 * std::f64::consts::PI * b).cos()
+        }
+    }
+
+    /// Noisy f16-exact Q, K and V with no planted key: Q and K normal with
+    /// `std_q * std_k = SCORE_STD`, V normal around `V_MEAN`.
+    fn noisy_inputs(
+        rows: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        seed: u64,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let mut rng = Rng(seed);
+        let std_qk = SCORE_STD.sqrt();
+        let mut draw = |n: usize, mean: f64, std: f64| -> Vec<f32> {
+            (0..n)
+                .map(|_| f16_round((mean + std * rng.normal()) as f32))
+                .collect()
+        };
+        (
+            draw(rows * nh * hd, 0.0, std_qk),
+            draw(kv_len * nkv * hd, 0.0, std_qk),
+            draw(kv_len * nkv * hd, V_MEAN, 1.0),
+        )
+    }
+
+    /// The f64 reference and the data the per-element bound is built from, for every output
+    /// element: the output `o`, `abs_sum = sum_j w_j |v_j|` and `score_sens = sum_j w_j |v_j - o|
+    /// eps_j`, with `w_j` the softmax weights and `eps_j` the worst-case absolute error of key
+    /// `j`'s f32 score (a dot product of `hd` terms: `gamma_hd * sum_x |q_x k_jx| * scale`).
+    struct Reference {
+        o: Vec<f64>,
+        abs_sum: Vec<f64>,
+        score_sens: Vec<f64>,
+    }
+
+    /// `gamma_n = n u / (1 - n u)` with `u = 2^-24`: the worst-case relative error of an f32 sum of
+    /// `n` terms.
+    fn gamma(n: usize) -> f64 {
+        let u = f64::powi(2.0, -24);
+        n as f64 * u / (1.0 - n as f64 * u)
+    }
+
+    /// Row `i` attends to keys `0..=pos + i`; q head `h` reads kv head `h / (nh / nkv)`.
+    #[allow(clippy::too_many_arguments)]
+    fn reference(
+        (q, k, v): (&[f32], &[f32], &[f32]),
+        rows: usize,
+        kv_len: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+    ) -> Reference {
+        let scale = 1.0 / (hd as f64).sqrt();
+        let pos = kv_len - rows;
+        let mut r = Reference {
+            o: vec![0.0; rows * nh * hd],
+            abs_sum: vec![0.0; rows * nh * hd],
+            score_sens: vec![0.0; rows * nh * hd],
+        };
+        for i in 0..rows {
+            let n = pos + i + 1;
+            for h in 0..nh {
+                let kvh = h / (nh / nkv);
+                let qb = (i * nh + h) * hd;
+                let mut s = vec![0f64; n];
+                let mut eps = vec![0f64; n];
+                for j in 0..n {
+                    let kb = (j * nkv + kvh) * hd;
+                    let (mut dot, mut abs) = (0.0, 0.0);
+                    for x in 0..hd {
+                        let t = f64::from(q[qb + x]) * f64::from(k[kb + x]);
+                        dot += t;
+                        abs += t.abs();
+                    }
+                    s[j] = dot * scale;
+                    eps[j] = gamma(hd) * abs * scale;
+                }
+                let mx = s.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let l: f64 = s.iter().map(|x| (x - mx).exp()).sum();
+                let w: Vec<f64> = s.iter().map(|x| (x - mx).exp() / l).collect();
+                for (j, wj) in w.iter().enumerate() {
+                    let vb = (j * nkv + kvh) * hd;
+                    for x in 0..hd {
+                        r.o[qb + x] += wj * f64::from(v[vb + x]);
+                        r.abs_sum[qb + x] += wj * f64::from(v[vb + x]).abs();
+                    }
+                }
+                for (j, (wj, ej)) in w.iter().zip(&eps).enumerate() {
+                    let vb = (j * nkv + kvh) * hd;
+                    for x in 0..hd {
+                        r.score_sens[qb + x] +=
+                            wj * (f64::from(v[vb + x]) - r.o[qb + x]).abs() * ej;
+                    }
+                }
+            }
+        }
+        r
+    }
+
+    /// The most two routes can differ by on an element with `abs_sum` and `score_sens`:
+    /// `2 A (gamma_a + gamma_b) + 2 S`.
+    ///
+    /// Each route's output is an f32 evaluation of `sum_j w_j v_j` whose relative weight error is
+    /// at most `gamma_d`, `d` its summation depth: the chunk's own sums (the weight sum over
+    /// `chunk` keys and the weighted V sum over `chunk / 2`, so `chunk` covers both), the combine
+    /// over `n_chunks`, and `EXP_ULPS`. The numerator and the denominator each carry it, so the
+    /// error is at most `2 gamma_d A`, `A = sum_j w_j |v_j|`. A score error `eps_j` moves a weight
+    /// by `w_j eps_j` to first order, and the output by `w_j (v_j - o) eps_j`: `S` summed over
+    /// the keys, once per route. The two routes' errors add. The depth is the route's own chunk
+    /// and chunk count (`Route::chunk`).
+    fn pair_bound((a, b): (Route, Route), kv_len: usize, abs_sum: f64, score_sens: f64) -> f64 {
+        let depth = |r: Route| {
+            let chunk = r.chunk(kv_len);
+            chunk + kv_len.div_ceil(chunk) + EXP_ULPS
+        };
+        2.0 * abs_sum * (gamma(depth(a)) + gamma(depth(b))) + 2.0 * score_sens
+    }
+
+    /// The distance in representable f32 values between `a` and `b`.
+    fn ulp_distance(a: f32, b: f32) -> u64 {
+        let ordered = |x: f32| {
+            let bits = x.to_bits() as i64;
+            if bits < 0x8000_0000 {
+                bits
+            } else {
+                0x8000_0000 - bits
+            }
+        };
+        ordered(a).abs_diff(ordered(b))
+    }
+
+    /// The mean of `d` over (row, head) groups of `group` elements, from the per-group means, and
+    /// the standard error of that mean. The groups are the independent units: the elements of
+    /// one group share their softmax weights.
+    fn bias(d: &[f64], group: usize) -> (f64, f64) {
+        let means: Vec<f64> = d
+            .chunks(group)
+            .map(|c| c.iter().sum::<f64>() / group as f64)
+            .collect();
+        let n = means.len() as f64;
+        let mean = means.iter().sum::<f64>() / n;
+        let var = means.iter().map(|m| (m - mean).powi(2)).sum::<f64>() / (n - 1.0);
+        (mean, (var / n).sqrt())
+    }
+
+    /// How many standard errors a [`bias`] is from zero; 0 when every group's mean is the same
+    /// zero, infinite when they are the same and not zero.
+    fn z_score((mean, se): (f64, f64)) -> f64 {
+        if se == 0.0 {
+            return if mean == 0.0 { 0.0 } else { f64::INFINITY };
+        }
+        mean / se
+    }
+
+    /// The inverse-variance weighted mean of several [`bias`] values and its standard error.
+    fn pool(biases: &[(f64, f64)]) -> (f64, f64) {
+        let w: Vec<f64> = biases.iter().map(|(_, se)| 1.0 / (se * se)).collect();
+        let total: f64 = w.iter().sum();
+        let mean = biases.iter().zip(&w).map(|((m, _), w)| m * w).sum::<f64>() / total;
+        (mean, (1.0 / total).sqrt())
+    }
+
+    /// Rows-batched split-K attention against the per-row `attn_partial_bda`, on noisy inputs
+    /// with no planted key (3 to 7 rows, 8269 and 16449 keys, three seeds, hd 128 with GQA and
+    /// hd 64), each pass-1 kernel dispatched through the pointer build.
+    ///
+    /// Three checks, two of them asserted. Every element's difference is under [`pair_bound`];
+    /// the largest difference over its bound is printed and must stay below 1. The signed mean of
+    /// the difference over (row, head) groups is within `BIAS_SIGMAS` standard errors of zero in
+    /// every case and, pooled over the cases (the sum of the cases' z-scores over the square root
+    /// of their number, itself a z-score), overall: a shift of every output, which the elementwise
+    /// bound allows, would show here. The same inputs and the shared `attn_combine.comp` make a
+    /// bias the routes share cancel, so that mean test is the check that the rows-batched kernel
+    /// is no more biased than the route it replaces. Each route's own signed mean error against
+    /// the f64 reference is printed, in absolute units with its standard error, per case and
+    /// pooled by inverse variance, and is not asserted. The largest ulp distance on outputs above
+    /// `ULP_FLOOR` is printed.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_partial_mrows_matches_per_row_route_on_noisy_inputs() {
+        let be = VulkanBackend::new_with(std::sync::Arc::new(crate::test_config())).unwrap();
+        let (m, p) = (Route::MrowsBda, Route::PerRowBda);
+        let (mut max_ratio, mut max_ulp) = (0f64, 0u64);
+        let (mut z_d_worst, mut z_d_sum, mut cases) = (0f64, 0f64, 0f64);
+        let (mut errs_m, mut errs_p) = (Vec::new(), Vec::new());
+        for &(nh, nkv, hd) in SHAPES {
+            for &rows in PAIR_ROWS {
+                for &kv_len in PAIR_KV_LENS {
+                    for &seed in PAIR_SEEDS {
+                        let tag =
+                            format!("rows={rows} kv={kv_len} nh={nh}/{nkv} hd={hd} seed={seed}");
+                        let (q, k, v) = noisy_inputs(rows, kv_len, nh, nkv, hd, seed);
+                        let want = reference((&q, &k, &v), rows, kv_len, nh, nkv, hd);
+                        let (got_m, dispatched) =
+                            run_route(&be, m, (&q, &k, &v), rows, kv_len, nh, nkv, hd);
+                        assert_pass1(m, &dispatched);
+                        let (got_p, dispatched) =
+                            run_route(&be, p, (&q, &k, &v), rows, kv_len, nh, nkv, hd);
+                        assert_pass1(p, &dispatched);
+                        let mut ratio = 0f64;
+                        for e in 0..got_m.len() {
+                            let d = (f64::from(got_m[e]) - f64::from(got_p[e])).abs();
+                            let bound =
+                                pair_bound((m, p), kv_len, want.abs_sum[e], want.score_sens[e]);
+                            ratio = ratio.max(if d.is_nan() { f64::INFINITY } else { d / bound });
+                            if want.o[e].abs() >= ULP_FLOOR {
+                                max_ulp = max_ulp.max(ulp_distance(got_m[e], got_p[e]));
+                            }
+                        }
+                        let diff: Vec<f64> = got_m
+                            .iter()
+                            .zip(&got_p)
+                            .map(|(a, b)| f64::from(*a) - f64::from(*b))
+                            .collect();
+                        let err = |got: &[f32]| -> Vec<f64> {
+                            got.iter()
+                                .zip(&want.o)
+                                .map(|(a, b)| f64::from(*a) - b)
+                                .collect()
+                        };
+                        let b_d = bias(&diff, hd);
+                        let (b_m, b_p) = (bias(&err(&got_m), hd), bias(&err(&got_p), hd));
+                        let z_d = z_score(b_d);
+                        println!(
+                            "{tag}: max |d|/bound {ratio:.3e}, z(mrows - per-row) {z_d:+.2}; mean \
+                             error against f64: mrows {:+.3e} +- {:.1e}, per-row {:+.3e} +- {:.1e}",
+                            b_m.0, b_m.1, b_p.0, b_p.1
+                        );
+                        assert!(ratio < 1.0, "{tag}: |d| is {ratio} of its bound");
+                        assert!(
+                            z_d.abs() <= BIAS_SIGMAS,
+                            "{tag}: the mean of mrows - per-row is {z_d:+.2} standard errors \
+                             from zero"
+                        );
+                        max_ratio = max_ratio.max(ratio);
+                        z_d_worst = z_d_worst.max(z_d.abs());
+                        (z_d_sum, cases) = (z_d_sum + z_d, cases + 1.0);
+                        errs_m.push(b_m);
+                        errs_p.push(b_p);
+                    }
+                }
+            }
+        }
+        println!(
+            "worst over every case: max |d|/bound {max_ratio:.3e}, max ulp distance {max_ulp} \
+             (outputs >= {ULP_FLOOR}), max |z(mrows - per-row)| {z_d_worst:.2}"
+        );
+        let z_d = z_d_sum / cases.sqrt();
+        let (pm, pp) = (pool(&errs_m), pool(&errs_p));
+        println!(
+            "pooled over {cases} cases: z(mrows - per-row) {z_d:+.2}; mean error against f64: \
+             mrows {:+.3e} +- {:.1e}, per-row {:+.3e} +- {:.1e}",
+            pm.0, pm.1, pp.0, pp.1
+        );
+        assert!(
+            z_d.abs() <= BIAS_SIGMAS,
+            "mrows differs from per-row by a bias: pooled z {z_d:+.2}"
+        );
+    }
+}

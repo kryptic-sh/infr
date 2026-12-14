@@ -15555,7 +15555,10 @@ nothing in our manifests removes them. Re-checked at the `0.6.0` cut
 (2026-12-11): the same ten major updates remain waiting (`syn` is also a direct
 dependency of `crates/infr-prof/Cargo.toml`), and `cargo update` resolved
 `gpu-allocator 0.28.0`'s Windows dependency to `windows 0.62.2` alongside
-`infr-plat`'s `0.58.0`.
+`infr-plat`'s `0.58.0`. Re-checked at the `0.8.0` cut (2026-12-14):
+`cargo update` locked 0 packages, and the same major updates remain waiting.
+`generic-array` 0.14.7 → 0.14.9 is also held back, a patch release pinned by a
+transitive dependency (which one was not checked).
 
 ### B173 — what the CPU backend still leaves on dense prefill and decode (2026-11-14, re-measured 2026-11-15)
 

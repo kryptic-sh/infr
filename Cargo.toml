@@ -97,6 +97,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ash = "0.38"
 gpu-allocator = { version = "0.28", features = ["vulkan"] }
+# `Location` (where a buffer's memory lives: device-only, host-to-device, device-to-host) and the
+# Vulkan memory-type choice for it, from the heapr allocator family.
+heapr-vulkan = "0.1"
 metal = "0.33"
 objc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = [

@@ -84,8 +84,7 @@ understood.
 answers every allocation: memory type, whether it is mapped, and its upload
 mode. It pins memory types itself instead of relying on gpu-allocator's search
 order, charges each allocation to the heap it actually lands in, and replaces
-`uma_overflow_type`, `host_overflow_type` and the scattered `MemoryLocation`
-choices.
+`uma_overflow_type`, `host_overflow_type` and the scattered `Location` choices.
 
 **Per device (owner, 2026-12-02).** The `MemoryPlan` is resolved per device:
 several models sharing one card (`infr multi`, plan 18's manager) share that

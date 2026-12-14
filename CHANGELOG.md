@@ -63,6 +63,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - **PRNGs come from the new `rngr` dependency**; every sequence is unchanged.
+- **`infr-vulkan` takes `heapr-vulkan`'s `Location`** (`GpuOnly`, `CpuToGpu`,
+  `GpuToCpu`) in place of `gpu_allocator::MemoryLocation`, as a new dependency;
+  gpu-allocator still does the allocating and every placement is unchanged.
 - **`gemm.kq_fma` now runs the whole prefill on f32, short prompts included.**
   On a device the int8 dot serves, a prompt of 3 to 16 tokens still ran the int8
   multi-row GEMV (`mmv_mrow.enabled`) on the weights past `mmv_mrow.min_elems`,

@@ -7,7 +7,7 @@
 //!
 //! - `device_local/staged_today`: a `BufferUsage::Weights` buffer filled the way a model load
 //!   fills it today, block by block through the staging ring (`upload_staged_ring`), whose slots
-//!   gpu-allocator puts where `MemoryLocation::CpuToGpu` resolves.
+//!   go where gpu-allocator places a `Location::CpuToGpu` request.
 //! - `device_local/staged`: the same, with the ring's slots in host-visible system memory that is
 //!   not device-local (write-combined where the device offers it).
 //! - `device_local/direct`: a device-local, host-visible type the CPU writes straight into. With
@@ -48,7 +48,7 @@ mod tests {
         BUFFER_USAGE, RING_SLOTS, RING_SLOT_BYTES,
     };
     use ash::vk;
-    use gpu_allocator::MemoryLocation;
+    use heapr_vulkan::Location;
     use infr_core::backend::{Backend, Buffer, BufferUsage};
     use infr_core::error::Result;
     use infr_core::DType;
@@ -148,12 +148,12 @@ mod tests {
     fn allocator_pick(
         mp: &vk::PhysicalDeviceMemoryProperties,
         bits: u32,
-        loc: MemoryLocation,
+        loc: Location,
     ) -> Option<u32> {
         use vk::MemoryPropertyFlags as F;
         let (preferred, required) = match loc {
-            MemoryLocation::GpuOnly => (F::DEVICE_LOCAL, F::DEVICE_LOCAL),
-            MemoryLocation::CpuToGpu => (
+            Location::GpuOnly => (F::DEVICE_LOCAL, F::DEVICE_LOCAL),
+            Location::CpuToGpu => (
                 F::HOST_VISIBLE | F::HOST_COHERENT | F::DEVICE_LOCAL,
                 F::HOST_VISIBLE | F::HOST_COHERENT,
             ),
@@ -404,7 +404,7 @@ mod tests {
             backing: Backing::External { memory },
             size: len,
             mem_size: len as u64,
-            location: MemoryLocation::GpuOnly,
+            location: Location::GpuOnly,
             sub_offset: 0,
             own_addr: Some(addr),
             act_bytes: 0,
@@ -701,8 +701,8 @@ mod tests {
             F::DEVICE_LOCAL,
             Some(false),
         );
-        let weights_ty = allocator_pick(&mp, bits, MemoryLocation::GpuOnly);
-        let ring_ty = allocator_pick(&mp, bits, MemoryLocation::CpuToGpu);
+        let weights_ty = allocator_pick(&mp, bits, Location::GpuOnly);
+        let ring_ty = allocator_pick(&mp, bits, Location::CpuToGpu);
         // Resizable BAR: the device-local, host-visible type sits on a heap as large as the
         // largest device-local heap, so the CPU can write all of VRAM; without it that type's
         // heap is a window of about 256 MiB.

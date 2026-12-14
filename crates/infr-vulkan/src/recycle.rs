@@ -29,7 +29,7 @@ use std::sync::atomic::Ordering;
 
 use ash::vk;
 use gpu_allocator::vulkan::Allocation;
-use gpu_allocator::MemoryLocation;
+use heapr_vulkan::Location;
 
 use crate::{Backing, VkBuffer, VulkanBackend, VulkanShared};
 
@@ -205,7 +205,7 @@ impl VulkanShared {
         if self.poisoned() {
             return;
         }
-        self.free_pooled(held.alloc, MemoryLocation::GpuOnly);
+        self.free_pooled(held.alloc, Location::GpuOnly);
         unsafe { self.device.destroy_buffer(held.buffer, None) };
     }
 }
@@ -228,7 +228,7 @@ impl VulkanBackend {
             backing: Backing::Pooled(std::mem::ManuallyDrop::new(held.alloc)),
             size: bytes,
             mem_size: held.mem_size,
-            location: MemoryLocation::GpuOnly,
+            location: Location::GpuOnly,
             sub_offset: 0,
             own_addr: None,
             act_bytes: 0,

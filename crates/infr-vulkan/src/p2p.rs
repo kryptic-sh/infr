@@ -45,7 +45,7 @@ use std::os::fd::RawFd;
 use ash::vk;
 
 use crate::{be, Backing, VkBuffer, VulkanBackend, BUFFER_USAGE};
-use gpu_allocator::MemoryLocation;
+use heapr_vulkan::Location;
 use infr_core::backend::Buffer;
 use infr_core::error::Result;
 use std::sync::Arc;
@@ -258,7 +258,7 @@ impl VulkanBackend {
                 backing: Backing::External { memory },
                 size,
                 mem_size: req.size,
-                location: MemoryLocation::GpuOnly,
+                location: Location::GpuOnly,
                 sub_offset: 0,
                 own_addr: None,
                 act_bytes: 0,
@@ -411,7 +411,7 @@ impl VulkanBackend {
             backing: Backing::External { memory },
             size: export.size,
             mem_size: export.mem_size,
-            location: MemoryLocation::GpuOnly,
+            location: Location::GpuOnly,
             sub_offset: 0,
             own_addr: None,
             act_bytes: 0,

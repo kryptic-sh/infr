@@ -57,7 +57,8 @@ use std::sync::Mutex;
 
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
-use gpu_allocator::{AllocationSizes, MemoryLocation};
+use gpu_allocator::AllocationSizes;
+use heapr_vulkan::Location;
 use infr_core::error::{backend as be, Result};
 
 use crate::{DEDICATED_MIN, VRAM_GUARD_MIN_ALLOC};
@@ -84,6 +85,17 @@ pub(crate) const MIN_HOST_BLOCK: u64 = 4 << 20;
 /// The most a shared block of a host-visible memory type grows to: gpu-allocator's former fixed
 /// size for one.
 pub(crate) const MAX_HOST_BLOCK: u64 = 64 << 20;
+
+/// The gpu-allocator location a [`Location`] is asked of it as. The one place its own location type
+/// is named.
+fn ga_location(location: Location) -> gpu_allocator::MemoryLocation {
+    use gpu_allocator::MemoryLocation as G;
+    match location {
+        Location::GpuOnly => G::GpuOnly,
+        Location::CpuToGpu => G::CpuToGpu,
+        Location::GpuToCpu => G::GpuToCpu,
+    }
+}
 
 /// The block sizes the backend builds gpu-allocator with.
 pub(crate) fn allocation_sizes() -> AllocationSizes {
@@ -204,14 +216,13 @@ impl PoolLedger {
     /// The memory type gpu-allocator gives a request at `location` whose buffer accepts
     /// `type_bits`: the first accepted type with the flags the location prefers, else the first
     /// with the flags it requires.
-    pub(crate) fn type_for(&self, location: MemoryLocation, type_bits: u32) -> Option<usize> {
+    pub(crate) fn type_for(&self, location: Location, type_bits: u32) -> Option<usize> {
         use vk::MemoryPropertyFlags as F;
         let host = F::HOST_VISIBLE | F::HOST_COHERENT;
         let (preferred, required) = match location {
-            MemoryLocation::GpuOnly => (F::DEVICE_LOCAL, F::DEVICE_LOCAL),
-            MemoryLocation::CpuToGpu => (host | F::DEVICE_LOCAL, host),
-            MemoryLocation::GpuToCpu => (host | F::HOST_CACHED, host),
-            MemoryLocation::Unknown => (F::empty(), F::empty()),
+            Location::GpuOnly => (F::DEVICE_LOCAL, F::DEVICE_LOCAL),
+            Location::CpuToGpu => (host | F::DEVICE_LOCAL, host),
+            Location::GpuToCpu => (host | F::HOST_CACHED, host),
         };
         let first = |flags: F| {
             (0..self.types.len())
@@ -243,7 +254,7 @@ impl PoolLedger {
     pub(crate) fn commit(
         &self,
         req: &vk::MemoryRequirements,
-        location: MemoryLocation,
+        location: Location,
         own: bool,
         live: bool,
     ) -> Commit {
@@ -254,7 +265,7 @@ impl PoolLedger {
     }
 
     /// What a request at `location` sub-allocated by gpu-allocator commits.
-    fn pooled_commit(&self, req: &vk::MemoryRequirements, location: MemoryLocation) -> Commit {
+    fn pooled_commit(&self, req: &vk::MemoryRequirements, location: Location) -> Commit {
         // No type takes the buffer: gpu-allocator refuses it, so nothing is committed and nothing
         // is lost by charging the request.
         let Some(ty) = self.type_for(location, req.memory_type_bits) else {
@@ -465,10 +476,10 @@ impl PoolLedger {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MemKind {
     /// A gpu-allocator sub-allocation in one of its shared blocks, at the location it asked for.
-    Sub(MemoryLocation),
+    Sub(Location),
     /// A gpu-allocator allocation with a block of its own: a dedicated one, or one larger than its
     /// memory type's shared block.
-    Own(MemoryLocation),
+    Own(Location),
     /// A `VkDeviceMemory` the backend allocated and mapped itself (`alloc_vram_mapped`), charged to
     /// `device_used`.
     Mapped,
@@ -533,25 +544,34 @@ impl Pool {
         }
     }
 
-    /// Allocate `desc`, after `admit` has accepted what it commits ([`PoolLedger::commit`]; `live`
-    /// as there). `admit` runs under the pool's lock, so no other allocation can take the free
-    /// range it was told about before this one lands in it.
+    /// Allocate `requirements` at `location` under the debug label `name`, with gpu-allocator's
+    /// `scheme` (dedicated or shared), after `admit` has accepted what it commits
+    /// ([`PoolLedger::commit`]; `live` as there). `admit` runs under the pool's lock, so no other
+    /// allocation can take the free range it was told about before this one lands in it.
     pub(crate) fn allocate(
         &self,
-        desc: &AllocationCreateDesc<'_>,
+        name: &str,
+        requirements: vk::MemoryRequirements,
+        location: Location,
+        scheme: AllocationScheme,
         live: bool,
         admit: impl FnOnce(Commit) -> Result<()>,
     ) -> Result<Allocation> {
         let mut inner = self.inner.lock().unwrap();
-        let own = desc.allocation_scheme != AllocationScheme::GpuAllocatorManaged;
-        admit(
-            inner
-                .ledger
-                .commit(&desc.requirements, desc.location, own, live),
-        )?;
+        let own = scheme != AllocationScheme::GpuAllocatorManaged;
+        admit(inner.ledger.commit(&requirements, location, own, live))?;
+        let desc = AllocationCreateDesc {
+            name,
+            requirements,
+            location: ga_location(location),
+            // `pool` assumes every allocation is linear: gpu-allocator then never moves one off its
+            // alignment for the buffer-image granularity.
+            linear: true,
+            allocation_scheme: scheme,
+        };
         let allocation = inner
             .allocator
-            .allocate(desc)
+            .allocate(&desc)
             .map_err(|e| be(format!("gpu_allocator::allocate: {e}")))?;
         let memory = vk::Handle::as_raw(unsafe { allocation.memory() });
         if !allocation.is_dedicated() {
@@ -576,9 +596,9 @@ impl Pool {
             let own = allocation.is_dedicated()
                 || ty.is_some_and(|ty| allocation.size() > ledger.block_size(ty));
             let kind = if own {
-                MemKind::Own(desc.location)
+                MemKind::Own(location)
             } else {
-                MemKind::Sub(desc.location)
+                MemKind::Sub(location)
             };
             live.insert((memory, allocation.offset()), (ty, kind, allocation.size()));
         }
@@ -724,7 +744,7 @@ mod tests {
     /// only requests below `DEDICATED_MIN` here, and the block arithmetic is clearer at block
     /// scale.
     fn pooled(l: &PoolLedger, size: u64, alignment: u64) -> Commit {
-        l.pooled_commit(&req(size, alignment, ALL), MemoryLocation::GpuOnly)
+        l.pooled_commit(&req(size, alignment, ALL), Location::GpuOnly)
     }
 
     const MIB: u64 = 1 << 20;
@@ -760,12 +780,12 @@ mod tests {
         // host-visible VRAM type takes goes there, and that type's block is gpu-allocator's host
         // block.
         assert_eq!(
-            l.pooled_commit(&req(MIB, 256, 0b010), MemoryLocation::GpuOnly),
+            l.pooled_commit(&req(MIB, 256, 0b010), Location::GpuOnly),
             Commit::Own(MIB),
             "no device-local type takes it: gpu-allocator refuses it"
         );
         assert_eq!(
-            l.pooled_commit(&req(MIB, 256, 0b100), MemoryLocation::GpuOnly),
+            l.pooled_commit(&req(MIB, 256, 0b100), Location::GpuOnly),
             Commit::NewBlock {
                 block: MIN_HOST_BLOCK,
                 request: MIB
@@ -776,18 +796,18 @@ mod tests {
         // in it, although type 0's open block has room too.
         l.allocated(2, REBAR, 0b100, 0, MIB);
         assert_eq!(
-            l.pooled_commit(&req(MIB, 256, 0b100), MemoryLocation::GpuOnly),
+            l.pooled_commit(&req(MIB, 256, 0b100), Location::GpuOnly),
             Commit::InOpenBlock
         );
         // Host locations: an upload buffer prefers host-visible VRAM (type 2, whose block is now
         // open); a readback buffer finds no cached type and takes the first host-visible,
         // coherent one (type 1), which has no block open, and a host block.
         assert_eq!(
-            l.pooled_commit(&req(MIB, 256, ALL), MemoryLocation::CpuToGpu),
+            l.pooled_commit(&req(MIB, 256, ALL), Location::CpuToGpu),
             Commit::InOpenBlock
         );
         assert_eq!(
-            l.pooled_commit(&req(MIB, 256, ALL), MemoryLocation::GpuToCpu),
+            l.pooled_commit(&req(MIB, 256, ALL), Location::GpuToCpu),
             Commit::NewBlock {
                 block: MIN_HOST_BLOCK,
                 request: MIB
@@ -822,7 +842,7 @@ mod tests {
         l.allocated(9, DL, ALL, 0, 65 * MIB);
         assert_eq!(l.layouts().len(), 4, "a block of its own is left out");
         assert_eq!(
-            l.pooled_commit(&req(65 * MIB, 256, 0b001), MemoryLocation::GpuOnly),
+            l.pooled_commit(&req(65 * MIB, 256, 0b001), Location::GpuOnly),
             Commit::Own(65 * MIB)
         );
     }
@@ -900,7 +920,7 @@ mod tests {
         let mut l = ledger();
         l.allocated(1, DL, ALL, 0, 100);
         let at = |l: &PoolLedger, size, own, live| {
-            l.commit(&req(size, 256, ALL), MemoryLocation::GpuOnly, own, live)
+            l.commit(&req(size, 256, ALL), Location::GpuOnly, own, live)
         };
         assert_eq!(
             at(&l, DEDICATED_MIN, false, true),
@@ -934,12 +954,8 @@ mod tests {
             Some(VRAM_GUARD_MIN_ALLOC)
         );
         let small = VRAM_GUARD_MIN_ALLOC - 1;
-        let opens = PoolLedger::new(vec![DL]).commit(
-            &req(small, 256, 1),
-            MemoryLocation::GpuOnly,
-            false,
-            true,
-        );
+        let opens =
+            PoolLedger::new(vec![DL]).commit(&req(small, 256, 1), Location::GpuOnly, false, true);
         assert_eq!(
             opens,
             Commit::NewBlock {
@@ -1107,11 +1123,11 @@ mod gpu_tests {
     }
 
     /// The location `make_alloc` gives each pooled usage the tests allocate.
-    fn location(usage: BufferUsage) -> MemoryLocation {
+    fn location(usage: BufferUsage) -> Location {
         match usage {
-            BufferUsage::Activations => MemoryLocation::GpuOnly,
-            BufferUsage::Staging => MemoryLocation::CpuToGpu,
-            BufferUsage::Readback => MemoryLocation::GpuToCpu,
+            BufferUsage::Activations => Location::GpuOnly,
+            BufferUsage::Staging => Location::CpuToGpu,
+            BufferUsage::Readback => Location::GpuToCpu,
             other => panic!("{other:?} is not a pooled usage these tests allocate"),
         }
     }
@@ -1402,7 +1418,7 @@ mod gpu_tests {
         let ty = be
             .shared
             .pool
-            .inspect(|_, l| l.type_for(MemoryLocation::GpuOnly, req.memory_type_bits))
+            .inspect(|_, l| l.type_for(Location::GpuOnly, req.memory_type_bits))
             .expect("a device-local type takes the buffers");
         let layouts = || be.shared.pool.inspect(|_, l| l.layouts_of(ty));
         assert!(

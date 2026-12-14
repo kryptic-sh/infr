@@ -97,10 +97,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ash::vk;
-use gpu_allocator::vulkan::{
-    Allocation, AllocationCreateDesc, AllocationScheme, Allocator, AllocatorCreateDesc,
-};
-use gpu_allocator::MemoryLocation;
+use gpu_allocator::vulkan::{Allocation, AllocationScheme, Allocator, AllocatorCreateDesc};
+use heapr_vulkan::Location;
 
 use infr_core::{
     backend::{Bindings, Buffer, BufferUsage, Capabilities, KvAllocCost, KvRowAlign, Plan},
@@ -1149,14 +1147,14 @@ impl VulkanShared {
 
     /// Free a gpu-allocator allocation of a buffer in `location`, and balance what
     /// `make_buf_ex` charged for it: the allocation counts and the budget guard's fallback tally.
-    fn free_pooled(&self, alloc: Allocation, location: MemoryLocation) {
+    fn free_pooled(&self, alloc: Allocation, location: Location) {
         if alloc.is_dedicated() {
             &self.dedicated_allocations
         } else {
             &self.pooled_allocations
         }
         .fetch_sub(1, Ordering::Relaxed);
-        if location == MemoryLocation::GpuOnly {
+        if location == Location::GpuOnly {
             self.device_used.fetch_sub(alloc.size(), Ordering::Relaxed);
         }
         if let Err(e) = self.pool.free(alloc) {
@@ -1315,7 +1313,7 @@ struct VkBuffer {
     /// rounded up for alignment). Charged to / released from the VRAM budget guard's accounting
     /// by [`Backing::Vram`], which owns its `VkDeviceMemory` outright.
     mem_size: u64,
-    location: MemoryLocation,
+    location: Location,
     /// Byte offset of this tensor's logical range within `buffer` — `0` for every buffer except a
     /// resident-BDA weight sub-tensor (`Backing::BdaSub`, see [`BdaWeightArena`]), where several
     /// `VkBuffer` handles share ONE big `vk::Buffer` (the arena block) and this field is what tells
@@ -1398,7 +1396,7 @@ impl Drop for VkBuffer {
         }
         // An `Activations` buffer in a shared block may be kept for the next forward instead (see
         // `recycle.rs`); then its buffer object and allocation are the cache's, not freed here.
-        if self.act_bytes > 0 && self.location == MemoryLocation::GpuOnly {
+        if self.act_bytes > 0 && self.location == Location::GpuOnly {
             if let Backing::Pooled(alloc) = &mut self.backing {
                 if !alloc.is_dedicated() {
                     // SAFETY: taken once, and this returns without touching `backing` again, as
@@ -1675,12 +1673,13 @@ unsafe fn end_for_host(device: &ash::Device, cmd: vk::CommandBuffer) -> ash::pre
 ///
 /// This is the other half of the unified-memory fix, and without it widening the budget is not
 /// merely useless but actively harmful. `vram_info` budgets a UMA part against ALL heaps, but
-/// gpu-allocator resolves `MemoryLocation::GpuOnly` to the FIRST DEVICE_LOCAL memory type and
-/// never falls back — so every allocation lands on the device-local heap no matter how full it is.
-/// RADV does not enforce the heap size (a 41 GiB run of 1 GiB allocations succeeded on a
-/// "21.47 GiB" heap), so nothing errors; the kernel simply can no longer validate the buffer list
-/// and the next SUBMIT dies with "Not enough memory for command submission" — a device-lost, i.e.
-/// exactly the silent-degradation failure the guard exists to prevent, just moved later.
+/// gpu-allocator, asked for `Location::GpuOnly` (`ga_location`), resolves it to the FIRST
+/// DEVICE_LOCAL memory type and never falls back — so every allocation lands on the device-local
+/// heap no matter how full it is. RADV does not enforce the heap size (a 41 GiB run of 1 GiB
+/// allocations succeeded on a "21.47 GiB" heap), so nothing errors; the kernel simply can no longer
+/// validate the buffer list and the next SUBMIT dies with "Not enough memory for command
+/// submission" — a device-lost, i.e. exactly the silent-degradation failure the guard exists to
+/// prevent, just moved later.
 /// MEASURED on RAPHAEL_MENDOCINO with gemma-4-31B: weights + KV + activations cross the
 /// device-local heap's 21.47 GiB and the guard sits there reporting 10.70 GiB "available" (which
 /// is precisely heap 0's size — capacity nothing could reach) while the submit fails.
@@ -2179,7 +2178,7 @@ fn wddm_discrete_budget_ceiling(s: &VulkanShared, pct: u32) -> Option<Vec<u64>> 
 
 /// What the driver commits for a dedicated allocation of `buffer`'s memory requirements `req`,
 /// measured as the process heap usage it adds, made in the first device-local type the buffer
-/// accepts (the one gpu-allocator picks for `MemoryLocation::GpuOnly`) with the flags a KV
+/// accepts (the one gpu-allocator picks for a `Location::GpuOnly` request) with the flags a KV
 /// buffer's memory carries.
 ///
 /// Measured beside a warm-up allocation of the same size and type, held for the whole
@@ -2598,7 +2597,7 @@ const RING_SLOT_BYTES: usize = 32 * 1024 * 1024;
 /// a device ([`resolve_ring_placement`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RingPlacement {
-    /// `MemoryLocation::CpuToGpu`: the device-local host-visible heap (the BAR) where the slots
+    /// `Location::CpuToGpu`: the device-local host-visible heap (the BAR) where the slots
     /// fit it, else system memory.
     Bar,
     /// Host-visible system memory outside device-local memory ([`system_ring_type`]), which no
@@ -2714,7 +2713,7 @@ pub struct WeightLoadCost {
     pub staging: u64,
 }
 
-/// Largest `MemoryLocation::CpuToGpu` (`BufferUsage::Staging`) allocation that lands on a heap
+/// Largest `Location::CpuToGpu` (`BufferUsage::Staging`) allocation that lands on a heap
 /// counted by `vram_info`.
 ///
 /// Unified-memory devices count every heap, so any staging allocation is charged (`u64::MAX`).
@@ -2737,7 +2736,7 @@ fn staging_vram_cap_from(unified_memory: bool, types: &[(vk::MemoryPropertyFlags
         .map_or(0, |&(_, heap_size)| heap_size)
 }
 
-/// How many bytes of a `bytes`-sized `BufferUsage::Staging` (`MemoryLocation::CpuToGpu`)
+/// How many bytes of a `bytes`-sized `BufferUsage::Staging` (`Location::CpuToGpu`)
 /// allocation count against [`VulkanBackend::vram`] given its BAR / staging capacity `cap`.
 fn staging_vram_bytes_from(cap: u64, bytes: u64) -> u64 {
     if bytes <= cap {
@@ -3456,11 +3455,10 @@ fn mem_type_flags(flags: vk::MemoryPropertyFlags) -> String {
 /// Where a [`pool::MemKind`] sorts in a breakdown line, and what the line calls it.
 fn mem_kind_order_and_name(kind: pool::MemKind) -> ((u8, u8), String) {
     use pool::MemKind as K;
-    let loc = |l: MemoryLocation| match l {
-        MemoryLocation::GpuOnly => 0,
-        MemoryLocation::CpuToGpu => 1,
-        MemoryLocation::GpuToCpu => 2,
-        MemoryLocation::Unknown => 3,
+    let loc = |l: Location| match l {
+        Location::GpuOnly => 0,
+        Location::CpuToGpu => 1,
+        Location::GpuToCpu => 2,
     };
     match kind {
         K::Sub(l) => ((0, loc(l)), format!("{l:?}")),
@@ -6553,7 +6551,7 @@ impl VulkanBackend {
         self.shared.kv_spill.counts()
     }
 
-    /// Maximum byte size of a `BufferUsage::Staging` (`MemoryLocation::CpuToGpu`) allocation that
+    /// Maximum byte size of a `BufferUsage::Staging` (`Location::CpuToGpu`) allocation that
     /// lands on a heap counted by [`vram`](Self::vram).
     ///
     /// Returns `u64::MAX` on unified-memory devices (every heap is counted); on discrete GPUs,
@@ -7005,14 +7003,14 @@ impl VulkanBackend {
             // alignment, and `fill_buf`/`upload` must not touch past the logical extent.
             size,
             mem_size: requirements.size,
-            location: MemoryLocation::GpuOnly,
+            location: Location::GpuOnly,
             sub_offset: 0,
             own_addr,
             act_bytes: 0,
         })
     }
 
-    fn make_buf(&self, size: usize, location: MemoryLocation, label: &str) -> Result<VkBuffer> {
+    fn make_buf(&self, size: usize, location: Location, label: &str) -> Result<VkBuffer> {
         self.make_buf_ex(size, location, label, false, false)
     }
 
@@ -7135,7 +7133,7 @@ impl VulkanBackend {
     pub fn alloc_arena_bda(&self, bytes: usize) -> Result<(Box<dyn Buffer>, u64)> {
         // A poisoned backend allocates nothing (see `gpu_wait`).
         self.shared.live()?;
-        let buf = self.make_buf_ex(bytes, MemoryLocation::GpuOnly, "moe-arena", true, true)?;
+        let buf = self.make_buf_ex(bytes, Location::GpuOnly, "moe-arena", true, true)?;
         // `make_buf_ex(device_address=true)` already queried + stored this handle's address in
         // `own_addr` — reuse it rather than issuing a second identical `get_buffer_device_address`.
         let addr = buf
@@ -7186,7 +7184,7 @@ impl VulkanBackend {
                     backing: Backing::BdaSub(Arc::clone(&b.handle)),
                     size,
                     mem_size: 0,
-                    location: MemoryLocation::GpuOnly,
+                    location: Location::GpuOnly,
                     sub_offset: off as usize,
                     // `device_addr()` derives a `BdaSub`'s address from the block's `base_addr` +
                     // `sub_offset` — no own address needed here.
@@ -7211,7 +7209,7 @@ impl VulkanBackend {
         }
         let block_buf = self.make_buf_ex(
             block_bytes as usize,
-            MemoryLocation::GpuOnly,
+            Location::GpuOnly,
             "resident-bda",
             true,
             true,
@@ -7237,7 +7235,7 @@ impl VulkanBackend {
             backing: Backing::BdaSub(handle),
             size,
             mem_size: 0,
-            location: MemoryLocation::GpuOnly,
+            location: Location::GpuOnly,
             sub_offset: 0,
             own_addr: None,
             act_bytes: 0,
@@ -7275,13 +7273,13 @@ impl VulkanBackend {
     fn make_buf_ex(
         &self,
         size: usize,
-        location: MemoryLocation,
+        location: Location,
         label: &str,
         force_dedicated: bool,
         device_address: bool,
     ) -> Result<VkBuffer> {
         let made = self.make_buf_ex_once(size, location, label, force_dedicated, device_address);
-        if made.is_err() && location == MemoryLocation::GpuOnly && self.release_recycled() > 0 {
+        if made.is_err() && location == Location::GpuOnly && self.release_recycled() > 0 {
             return self.make_buf_ex_once(size, location, label, force_dedicated, device_address);
         }
         made
@@ -7291,7 +7289,7 @@ impl VulkanBackend {
     fn make_buf_ex_once(
         &self,
         size: usize,
-        location: MemoryLocation,
+        location: Location,
         label: &str,
         force_dedicated: bool,
         device_address: bool,
@@ -7343,7 +7341,7 @@ impl VulkanBackend {
         // `probe_uma_overflow_type`). Decided before the guard, which charges a spilled buffer the
         // memory of its own it takes.
         let spill = match (location, self.shared.uma_overflow_type) {
-            (MemoryLocation::GpuOnly, Some(ty)) => {
+            (Location::GpuOnly, Some(ty)) => {
                 // Leave the device-local heap a little slack rather than filling it to the last
                 // byte: the driver makes its own internal allocations there (descriptor pools,
                 // pipeline/shader memory, the command buffers themselves), and a heap with zero
@@ -7409,23 +7407,21 @@ impl VulkanBackend {
             };
         }
 
-        let desc = AllocationCreateDesc {
-            name: label,
-            requirements,
-            location,
-            // `pool` assumes every allocation is linear: gpu-allocator then never moves one off its
-            // alignment for the buffer-image granularity.
-            linear: true,
-            allocation_scheme: scheme,
-        };
         let admit = |commit| match location {
-            MemoryLocation::GpuOnly => self.check_vram_commit(commit),
+            Location::GpuOnly => self.check_vram_commit(commit),
             _ => Ok(()),
         };
         let allocation = self
             .shared
             .pool
-            .allocate(&desc, self.shared.has_mem_budget, admit)
+            .allocate(
+                label,
+                requirements,
+                location,
+                scheme,
+                self.shared.has_mem_budget,
+                admit,
+            )
             .inspect_err(|_| {
                 // Clean up the buffer we created if the guard or the allocation refuses it.
                 unsafe { self.shared.device.destroy_buffer(buffer, None) };
@@ -7433,7 +7429,7 @@ impl VulkanBackend {
 
         // A host-visible location is one the host reads or writes through the mapping.
         // gpu-allocator asks for a coherent type there; this holds the rule whatever it picks.
-        if location != MemoryLocation::GpuOnly {
+        if location != Location::GpuOnly {
             if let Err(e) = check_host_mappable(label, allocation.memory_properties()) {
                 unsafe { self.shared.device.destroy_buffer(buffer, None) };
                 return Err(match self.shared.pool.free(allocation) {
@@ -7470,7 +7466,7 @@ impl VulkanBackend {
         .fetch_add(1, Ordering::Relaxed);
 
         // Charge the budget guard's fallback accounting (balanced by `VkBuffer::drop`).
-        if location == MemoryLocation::GpuOnly {
+        if location == Location::GpuOnly {
             self.shared
                 .device_used
                 .fetch_add(allocation.size(), Ordering::Relaxed);
@@ -7639,7 +7635,7 @@ impl VulkanBackend {
                 // activations against true VRAM.
                 if self.kv_stays_in_vram(bytes as u64) {
                     if let Ok(buf) =
-                        self.make_buf_ex(bytes, MemoryLocation::GpuOnly, "kv-cache", true, true)
+                        self.make_buf_ex(bytes, Location::GpuOnly, "kv-cache", true, true)
                     {
                         self.shared.kv_spill.record_vram(bytes as u64);
                         return Ok(buf);
@@ -7649,17 +7645,17 @@ impl VulkanBackend {
                 self.shared.kv_spill.record_host(bytes as u64);
                 return Ok(buf);
             }
-            return self.make_buf_ex(bytes, MemoryLocation::GpuOnly, "kv-cache", true, true);
+            return self.make_buf_ex(bytes, Location::GpuOnly, "kv-cache", true, true);
         }
         let (location, label) = match usage {
             BufferUsage::Weights => unreachable!("Weights routed to bda_weight_alloc above"),
             BufferUsage::KvCache => unreachable!("KvCache routed to make_buf_ex above"),
-            BufferUsage::Activations => (MemoryLocation::GpuOnly, "activations"),
-            BufferUsage::Staging => (MemoryLocation::CpuToGpu, "staging"),
-            BufferUsage::Readback => (MemoryLocation::GpuToCpu, "readback"),
+            BufferUsage::Activations => (Location::GpuOnly, "activations"),
+            BufferUsage::Staging => (Location::CpuToGpu, "staging"),
+            BufferUsage::Readback => (Location::GpuToCpu, "readback"),
             // GpuToCpu = HOST_VISIBLE|HOST_CACHED system RAM — the point of the class is NOT
             // living in VRAM.
-            BufferUsage::HostWeights => (MemoryLocation::GpuToCpu, "host-weights"),
+            BufferUsage::HostWeights => (Location::GpuToCpu, "host-weights"),
         };
         // A forward's transient buffers come back from the cache of the last one's, when it has
         // one of this size (`recycle.rs`).
@@ -7804,7 +7800,7 @@ impl VulkanBackend {
     fn make_staging_ring(&self) -> Result<StagingRing> {
         match self.weight_ring_placement() {
             RingPlacement::Bar => self.staging_ring_with(|| {
-                self.make_buf(RING_SLOT_BYTES, MemoryLocation::CpuToGpu, "upload_staging")
+                self.make_buf(RING_SLOT_BYTES, Location::CpuToGpu, "upload_staging")
             }),
             RingPlacement::System => {
                 let ty = self.system_ring_memory_type().ok_or_else(|| {
@@ -7847,7 +7843,7 @@ impl VulkanBackend {
         };
         made.inspect_err(|_| unsafe { self.shared.device.destroy_buffer(buffer, None) })
             .map(|mut buf| {
-                buf.location = MemoryLocation::CpuToGpu;
+                buf.location = Location::CpuToGpu;
                 buf
             })
     }
@@ -8241,7 +8237,7 @@ impl Backend for VulkanBackend {
             return self.upload_staged_ring(vk_dst.buffer, vk_dst.sub_offset as u64, src);
         }
 
-        let staging = self.make_buf(src.len(), MemoryLocation::CpuToGpu, "upload_staging")?;
+        let staging = self.make_buf(src.len(), Location::CpuToGpu, "upload_staging")?;
         let stg_ptr = staging
             .mapped_ptr()
             .ok_or_else(|| be("staging buffer is not mapped"))?;
@@ -8308,7 +8304,7 @@ impl Backend for VulkanBackend {
             unsafe { std::ptr::copy_nonoverlapping(ptr as *const u8, dst.as_mut_ptr(), dst.len()) };
         } else {
             // Readback path: device-local → staging → host.
-            let staging = self.make_buf(dst.len(), MemoryLocation::GpuToCpu, "download_staging")?;
+            let staging = self.make_buf(dst.len(), Location::GpuToCpu, "download_staging")?;
 
             let src_buf = vk_src.buffer;
             let stg_buf = staging.buffer;
@@ -9211,7 +9207,7 @@ mod tests {
     fn vram_breakdown_groups_by_memory_type_and_kind() {
         use pool::MemKind::{Mapped, MappedSpill, Own, Sub};
         use vk::MemoryPropertyFlags as F;
-        use MemoryLocation::{CpuToGpu, GpuOnly, GpuToCpu};
+        use Location::{CpuToGpu, GpuOnly, GpuToCpu};
         const MIB: u64 = 1 << 20;
         let host = F::HOST_VISIBLE | F::HOST_COHERENT;
         // NVIDIA's discrete layout, plus a device-local type with nothing in it.
@@ -9368,9 +9364,9 @@ mod tests {
             );
         };
         for (usage, loc) in [
-            (BufferUsage::Activations, MemoryLocation::GpuOnly),
-            (BufferUsage::Staging, MemoryLocation::CpuToGpu),
-            (BufferUsage::Readback, MemoryLocation::GpuToCpu),
+            (BufferUsage::Activations, Location::GpuOnly),
+            (BufferUsage::Staging, Location::CpuToGpu),
+            (BufferUsage::Readback, Location::GpuToCpu),
         ] {
             check(&format!("a pooled {usage:?} buffer"), &|| {
                 let buf = be.make_alloc(1 << 20, usage).expect("pooled buffer");
@@ -9383,7 +9379,7 @@ mod tests {
                 .make_alloc(DEDICATED_MIN as usize, BufferUsage::Activations)
                 .expect("own block");
             let ty = type_of(&buf);
-            (buf, ty, Own(MemoryLocation::GpuOnly))
+            (buf, ty, Own(Location::GpuOnly))
         });
         for (usage, kind) in [
             (MappedUse::Device, Mapped),

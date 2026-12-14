@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use ash::vk;
-use gpu_allocator::MemoryLocation;
+use heapr_vulkan::Location;
 use infr_core::config::Config;
 use infr_core::error::Result;
 use infr_core::kernel_cache::{seal, unseal, write_sealed, Rejected};
@@ -529,7 +529,7 @@ impl VulkanBackend {
         let full_groups = cus * GROUPS_PER_CU;
         // Plain device buffers, not `BufferUsage::Activations`: the sweep is not a forward, and
         // must not raise the activation high-water mark the seam's reserve is checked against.
-        let src = self.make_buf(max as usize, MemoryLocation::GpuOnly, "llc-sweep")?;
+        let src = self.make_buf(max as usize, Location::GpuOnly, "llc-sweep")?;
         if !device_local(&src) {
             return Err(crate::be(
                 "the sweep's buffer is not in device-local memory",
@@ -537,7 +537,7 @@ impl VulkanBackend {
         }
         let out = self.make_buf(
             full_groups * WG_THREADS * 16,
-            MemoryLocation::GpuOnly,
+            Location::GpuOnly,
             "llc-sweep",
         )?;
         let mut points = Vec::with_capacity(sizes.len());

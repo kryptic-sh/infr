@@ -39,6 +39,7 @@ libc.workspace = true
 # arithmetic needs; single source of truth with the GGUF loader instead of a second hand-kept table.
 infr-gguf.workspace = true
 toml.workspace = true
+heapr-vulkan.workspace = true
 
 [dev-dependencies]
 memmap2.workspace = true

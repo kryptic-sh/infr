@@ -427,6 +427,31 @@ card.
 The deep-decode accuracy finding on AMD Windows, which bears on how any row for
 this knob is gated, is `B-MROWS-UB4-DEEP-DECODE-SENSITIVITY` (below).
 
+### B-RADV-RDNA4-FLASH-FEW-ROWS — a flash-prefill row for 2 to 7 query rows at depth is over the tolerance gate with it on (2026-12-14)
+
+A row for RDNA4 + `MESA_RADV` setting `attn_flash.min_rows = 2`,
+`attn_flash.min_head_rows = 16` and `attn_flash.gqa_fold = true` sends 2 to 7
+query rows over a deep cache to the flash builds (`attn_flash_sg`, and the
+folded `attn_flash_own` at the 16-row tile) instead of the per-row split-K pass.
+Qwen3-1.7B at depth 16384 on the RX 9060 XT: 224 us a layer for
+`attn_flash_own_fold_bm16` at 4 rows against 880 for `attn_partial_bda`, and 244
+against 493 for `attn_flash_sg` at 2 rows (one INFR_PROF_OPS profile, not a
+throughput measurement). The row is parked on branch
+`rdna4-linux/flash-few-rows` (`a4c2c397`) and does not ship.
+
+**Why it is held.** `measure_gpu_tolerance` on config `gpu-float`, Qwen3-0.6B,
+depth 16384, `INFR_TOL_UBATCH=5` with the row on gave a prefill `kl_max` of
+2.241e-4, over the `DEEP_TABLE` Float bound of 2.0e-4
+(`crates/infr-llama/src/tolerance/table.rs`). Ub5 is the case that dispatches
+`attn_flash_own_fold_bm16`: the KERNELS line of that run's tolerance log lists
+`attn_flash_own_fold_bm16` and `attn_flash_sg`. The evidence is this machine's,
+not the repo's: `~/.cache/infr-flash-few-logs/sweep-ub5-B.log` on the
+linux-9060xt machine. The row does not ship while it is over.
+
+**Next.** Rerun ub5 with the row on and off on one build, before and with
+`attn_flash.fresh_acc` (`B-RDNA4-COOPMAT-ACCUM`, the flash paragraph): the flash
+P.V accumulate bias is the suspect, and the variant is the planned fix.
+
 ### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — the AMD Windows mrows row waits on its ubatch spread, judged by rule (c) (2026-12-14)
 
 **Where it stands.** At ub4, deep decode KL moves with the route (default
@@ -2555,6 +2580,64 @@ to 2682.81 (-15.5%). All runs and the KL table are in
 `docs/perf/devices/rx9060xt-amdwin.md`. The target is a coopmat variant (or a
 faster fma GEMM) inside the fma path's accuracy class on both drivers; the deep
 cells lose least. BF16 is unmeasured.
+
+**Flash attention carries the same bias (2026-12-14).** The coopmat flash
+prefill accumulates P.V in the same unit, so its output is biased low too,
+one-signed and growing with the keys of a split. Measured by
+`attn_flash_few_rows_matches_per_row_route_on_noisy_inputs`
+(`crates/infr-vulkan/src/attn_flash_few_rows_tests.rs`) on the RX 9060 XT (RADV
+GFX1200, Mesa 26.3.1, `INFR_DEV=Vulkan0`, release build; full output in
+`~/.cache/infr-flash-few-logs/bias-test-r3.log` on the linux-9060xt machine, not
+in the repo): noisy inputs, one independent stream per case, 2 to 7 query rows
+over 8269 and 16449 keys, hd 128, 16/8 and 32/8 heads, three seeds. The pooled z
+of `flash - per-row`, per build over its own cases (the sg and fold builds see
+the same inputs, so they are not pooled together):
+
+| Build                      | Cases | Pooled z | Max \|z\| | Mean error against f64 |
+| -------------------------- | ----- | -------- | --------- | ---------------------- |
+| `attn_flash_sg`            | 72    | -27.90   | 7.79      | -2.915e-6 +- 9.9e-8    |
+| `attn_flash_own_fold_bm16` | 60    | -28.24   | 10.18     | -3.123e-6 +- 1.0e-7    |
+
+against -9.78e-9 +- 1.0e-9 for the per-row `attn_partial_bda`. The warp build
+`attn_flash_warp_bm32` (the default on AMD Windows RDNA4) is dispatched on this
+card with `attn_flash.sg_rows=false` and its output is bit-identical to
+`attn_flash_sg`'s on all 72 cases, so it reads the same figures. The bias
+follows mostly the keys a split covers, not the cache depth: `attn_flash_sg`
+reads -2.65e-6 at 8269 keys over 4 splits and -3.11e-6 at 16449 over 8 (the same
+keys a split, though the two still differ by about 2 to 3 standard errors), and
+the fold -1.28e-6 against -2.76e-6 when its splits go from 8 to 4 at 8269 keys.
+These per-depth figures are unweighted means of the per-case means.
+
+Measured: `attn_flash_sg`, `attn_flash_own_fold_bm16` and
+`attn_flash_warp_bm32`. Inferred, not run: `attn_flash_own_fold` and
+`_fold_bm32` (the same source with another tile, `attn_flash_own.comp`) and the
+64-row `attn_flash_warp` (the same accumulate loop as its bm32 build); they
+share the P.V accumulate and so the bias. That test is the gate for the fix, a
+variant `attn_flash.fresh_acc` (each key block's P.V accumulated into a zeroed
+accumulator and added to O in f32, as `gemm.coopmat_fresh_acc` does for the
+GEMMs); it stays red until then, and its second bias check (the mean error
+within the accumulate term) is green. Two gaps stay open: hd other than 128
+(Gemma's 256, on `attn_flash_partial` or the fused kernel) keeps the plain
+accumulate, and the dequant-in-flash `attn_flash_warp_deq_*` builds will get no
+`fresh_acc` twin. The score accumulate (`Q.K^T`, an 8-step chain) is biased the
+same way but only shows where V correlates with the score, which the noisy
+inputs do not exercise; a test with correlated V is owed before the score side
+is called clean.
+
+### B-ATTN-MROWS-NOISY-SEED-REUSE — `noisy_inputs` seeds every case from the seed alone, so the pairwise test's cases are correlated (2026-12-14)
+
+`noisy_inputs` (`crates/infr-vulkan/src/attn_mrows_tests.rs`) builds its `Rng`
+from `seed` only. Every case on one seed reads shifted slices of one stream: the
+rows=3 case reuses rows=2's Q and its K and V are offset by two positions, and a
+32/8-head case at rows=2 gets the bytes of the 16/8-head case at rows=4.
+`attn_partial_mrows_matches_per_row_route_on_noisy_inputs` pools the cases' z
+scores as independent (their sum over the square root of their number), so its
+pooled z has a wider null spread than it claims. The test is green with margin
+(max |z| 2.80 in the 2026-12-14 run), so nothing is known to be wrong; the
+pooled check is weaker than stated. Fixing it takes a per-case seed mixed from
+the seed, shape, rows and depth, as `case_seed` in
+`attn_flash_few_rows_tests.rs` does, passed from that test's call site, and a
+rerun to see the pooled z move.
 
 ### B-ROPE-SCALING — what is left of applying every rope scaling our architectures' models declare (owner, 2026-12-06)
 

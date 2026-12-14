@@ -585,13 +585,16 @@ VRAM guard counts (device-local on a discrete card, every heap on unified
 memory), the driver's `VK_EXT_memory_budget` budget and usage over them (or says
 the extension is absent), the backend's own `device_used` tally,
 `usage - device_used`, the open gpu-allocator pool blocks and how much of them
-is sub-allocated (unknown once the pool's ledger has lost track), and the live
-and peak activation bytes. `device_used` charges a device-only buffer by its own
-size, never its pool block whole, so `usage - device_used` is the driver's own
-memory plus everything on those heaps the tally leaves out: the free space of
-the open blocks, non-device-only allocations (upload staging, readback),
-unified-memory spill buffers, `kv.overflow` host KV buffers on unified memory
-and P2P allocations.
+is sub-allocated (unknown once the pool's ledger has lost track), the live and
+peak activation bytes, and the live `VkDeviceMemory` object count
+(`live memory objects N`: gpu-allocator's blocks plus the backend's own
+allocations; P2P allocations and the UMA probe's imported memory are not
+counted). `device_used` charges a device-only buffer by its own size, never its
+pool block whole, so `usage - device_used` is the driver's own memory plus
+everything on those heaps the tally leaves out: the free space of the open
+blocks, non-device-only allocations (upload staging, readback), unified-memory
+spill buffers, `kv.overflow` host KV buffers on unified memory and P2P
+allocations.
 
 Each checkpoint then breaks the backend's live memory down by Vulkan memory
 type, in further lines with the same prefix: one per memory type holding any,
@@ -614,10 +617,25 @@ Every forward is also sampled once its `execute` returns, which is after its
 last submit has completed: the reading holds everything still allocated then
 (the session's buffers, the pipelines and descriptor pools built so far), and
 misses memory allocated and freed again within the forward. Each sample is a
-`VK_EXT_memory_budget` query and a mutex, so do not time runs with `vram` on.
-The end-of-run line gives the highest driver usage, `device_used` and
-`usage - device_used` that any checkpoint or forward saw, each with the
-checkpoint or forward number where it was reached.
+`VK_EXT_memory_budget` query and a mutex, and each forward also walks
+gpu-allocator's report under the pool lock twice (the object counts below), so
+do not time runs with `vram` on. The end-of-run line gives the highest driver
+usage, `device_used` and `usage - device_used` that any checkpoint or forward
+saw, each with the checkpoint or forward number where it was reached.
+
+Each forward also logs one line to stderr,
+`vram forward N on <device>: live memory objects BEFORE -> AFTER`: the live
+`VkDeviceMemory` count read at the start and at the end of the backend's
+`execute` call (or of a decode chain that ran), numbered like the samples, so
+two builds' per-forward sequences can be diffed. Only that call is bracketed:
+the logits readback staging, a tensor-parallel backend's prepare and boundary
+buffers and a declined chain's recording can allocate outside it, and show up as
+a gap between one forward's AFTER and the next one's BEFORE. AFTER minus BEFORE
+is the net change, not the number of opens: a forward that opens a block and
+frees it again shows 0. Like the peaks, `N` counts calls on one device, so on a
+multi-device backend it counts segments, not forwards, and the line names the
+device, not the rank. The lines are meant for single-sequence runs (`run`,
+`bench`), not `serve` with several slots.
 
 On a tensor-, expert- or pipeline-parallel run each device logs its own lines,
 with two limits: the context-fit line is not logged (the session's buffers wrap

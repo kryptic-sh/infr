@@ -74,8 +74,13 @@ on every command. Run GPU commands one at a time.
   (`INFR_PROF_OP_SHAPES=1` itemizes by shape). Decode replays an untimed
   recording, so add `INFR_SEAM_NO_REPLAY=1` for decode op times.
   `INFR_PROF_STAGES=1` prints host-side stage timing; `INFR_PROF_VRAM=1` logs
-  VRAM checkpoints, each costing a budget query and a mutex. Profiling slows the
-  run: never quote its `t/s`.
+  VRAM checkpoints, each costing a budget query and a mutex, with the live
+  `VkDeviceMemory` count (P2P and UMA-probe imports excluded) on every
+  checkpoint line and a
+  `vram forward N on <dev>: live memory objects BEFORE -> AFTER` line per
+  forward, taken around the backend's `execute` call only (each count walks the
+  allocator's report under the pool lock). Profiling slows the run: never quote
+  its `t/s`.
 - `infr tune show [--dev Vulkan0]`: the tuning rows the device matched and every
   parameter's value with where it came from. For an A/B, change one parameter
   and alternate the arms: `--set kernels.vulkan.tune.<family>.<param>=V` or

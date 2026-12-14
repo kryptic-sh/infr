@@ -525,11 +525,16 @@ In build order. Every test below is **proposed, not written**.
     `crates/infr-llama/src/seam/model/vram_limit_tests.rs`, and equality of the
     context the fit chooses at several `INFR_VRAM_LIMIT` values (the fit was
     tuned against gpu-allocator's block sizes);
-  - memory, an `INFR_PROF_VRAM=1` A/B on each device below: the live
-    `VkDeviceMemory` count, block opens per forward, peak driver usage and
-    `act_peak`, old build against new. Pass rule: the live count and the opens
-    per forward are equal; peak driver usage and `act_peak` are within the
-    run-to-run spread;
+  - memory, an `INFR_PROF_VRAM=1` A/B on each device below: the per-forward live
+    `VkDeviceMemory` count sequence (the `vram forward N` lines' BEFORE and
+    AFTER, hence also the gaps between one forward's AFTER and the next one's
+    BEFORE, where readback and other allocations outside the bracketed `execute`
+    show), the `live memory objects` field of each checkpoint line, peak driver
+    usage and `act_peak`, old build against new, on a single-sequence run. Opens
+    are not counted directly: gpu-allocator on this tree exposes no open
+    counter, and a forward that opens and frees a block nets to 0 in the counts.
+    Pass rule: the count sequences are equal between builds; peak driver usage
+    and `act_peak` are within the run-to-run spread;
   - B-IGPU-STAGED-UPLOAD-CORRUPT, on Raphael under the AMD Windows driver, on
     both builds: the 40 MiB upload and download round trip, 40 iterations, every
     read checked. The corruption depends on allocation and free order, which the

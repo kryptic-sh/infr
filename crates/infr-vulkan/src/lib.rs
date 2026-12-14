@@ -1139,6 +1139,16 @@ unsafe impl Sync for VulkanShared {}
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanShared {
+    /// Live `VkDeviceMemory` objects: every gpu-allocator block (shared and dedicated) plus those
+    /// this backend allocated itself. A P2P export or import (`p2p.rs`, `Backing::External`) and
+    /// the UMA probe's imported host memory are not counted. Built off gpu-allocator's report,
+    /// which clones a name per live allocation under the pool lock, so it is for `prof.vram`, tests
+    /// and the near-limit path of the KV allocation-count check (`admit_memory_allocation`),
+    /// never per allocation. [`VulkanBackend::device_memory_allocations`] is this count.
+    pub(crate) fn memory_objects(&self) -> u64 {
+        self.pool.blocks() + self.raw_memory_allocations.load(Ordering::Relaxed)
+    }
+
     /// Debounced disk save of the pipeline cache — call after a NEW pipeline lands so long-lived
     /// processes (serve) persist without waiting for a clean Drop.
     pub(crate) fn persist_pipeline_cache(&self) {
@@ -3307,16 +3317,32 @@ impl CountedHeaps {
     }
 }
 
+/// `run`'s result with `count()` read before and after it: how `prof.vram` brackets a forward.
+fn vram_count_around<R>(count: impl Fn() -> u64, run: impl FnOnce() -> R) -> (R, (u64, u64)) {
+    let before = count();
+    let out = run();
+    (out, (before, count()))
+}
+
+/// The per-forward `prof.vram` line: forward `n` on `device`, with the live `VkDeviceMemory`
+/// object count before and after it. One fixed shape, so two builds' lines can be diffed.
+fn vram_forward_line(n: u64, device: &str, (before, after): (u64, u64)) -> String {
+    format!("vram forward {n} on {device}: live memory objects {before} -> {after}")
+}
+
 /// One `prof.vram` sample after a forward's `Backend::execute` or `execute_chain` returns: both
 /// wait for the forward's last submit to complete before returning, so the GPU work is done and
 /// the driver's usage holds everything still allocated at that moment (the session's buffers,
 /// pipelines and descriptor pools the forward built). Memory allocated and freed again within
 /// the forward is gone by then and is not seen. Only raises the running maxima, which the
-/// end-of-run line prints; logs nothing itself. Counted per call on this device: a multi-device
-/// backend calls each rank's `execute` once per segment of its forward, so there `n` counts
-/// segments, not forwards.
-fn vram_sample_forward(s: &VulkanShared) {
+/// end-of-run line prints, and logs the forward's `vram forward` line ([`vram_forward_line`]) from
+/// `objects`, the live memory object count `(before, after)` around the forward
+/// ([`vram_count_around`], which brackets only the backend's `execute` call).
+/// Counted per call on this device: a multi-device backend calls each rank's `execute` once per
+/// segment of its forward, so there `n` counts segments, not forwards.
+fn vram_sample_forward(s: &VulkanShared, objects: (u64, u64)) {
     let n = s.vram_checkpoints.forwards.fetch_add(1, Ordering::Relaxed) + 1;
+    tracing::info!("{}", vram_forward_line(n, &s.caps.name, objects));
     let usage = CountedHeaps::read(s).reading.map(|(_, usage)| usage);
     let tallied = s.device_used.load(Ordering::Relaxed);
     s.vram_checkpoints
@@ -3358,6 +3384,7 @@ fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     let act_live = s.act_live.load(Ordering::Relaxed);
     let act_peak = s.act_peak.load(Ordering::Relaxed);
     let act_held = s.act_held.load(Ordering::Relaxed);
+    let objects = s.memory_objects();
     let mut peaks = s
         .vram_checkpoints
         .peaks
@@ -3400,7 +3427,8 @@ fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     tracing::info!(
         "vram checkpoint '{at}' on {}: {} heap(s) {:.1} MiB; {driver}; device_used {:.1} MiB \
          (pooled sub-allocations by their own size); {blocks}; activations live {:.1} MiB, peak \
-         {:.1} MiB, held for reuse {:.1} MiB (allocated, in device_used and the pool blocks){peak}",
+         {:.1} MiB, held for reuse {:.1} MiB (allocated, in device_used and the pool blocks); live \
+         memory objects {objects}{peak}",
         s.caps.name,
         if s.caps.unified_memory {
             "unified"
@@ -6688,12 +6716,13 @@ impl VulkanBackend {
     }
 
     /// Live `VkDeviceMemory` objects this backend holds, exactly: every gpu-allocator block
-    /// (shared and dedicated) plus those it allocated itself. A P2P export or import (`p2p.rs`)
-    /// is not counted. Built off gpu-allocator's report, which clones a name per live allocation
-    /// under the allocator lock: for a test or the near-limit path of the KV allocation-count
-    /// check (`admit_memory_allocation`), never per allocation.
+    /// (shared and dedicated) plus those it allocated itself. A P2P export or import (`p2p.rs`,
+    /// `Backing::External`) and the UMA probe's imported host memory are not counted. Built off
+    /// gpu-allocator's report, which clones a name per live allocation under the pool lock: for a
+    /// test, `prof.vram` or the near-limit path of the KV allocation-count check
+    /// (`admit_memory_allocation`), never per allocation.
     pub fn device_memory_allocations(&self) -> u64 {
-        self.shared.pool.blocks() + self.shared.raw_memory_allocations.load(Ordering::Relaxed)
+        self.shared.memory_objects()
     }
 
     /// An upper bound on [`device_memory_allocations`](Self::device_memory_allocations), from
@@ -8396,10 +8425,15 @@ impl Backend for VulkanBackend {
     }
 
     fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> Result<()> {
-        adapter::execute(self, plan, bindings)?;
-        if self.cfg.prof.vram {
-            vram_sample_forward(&self.shared);
+        if !self.cfg.prof.vram {
+            return adapter::execute(self, plan, bindings);
         }
+        let (done, objects) = vram_count_around(
+            || self.shared.memory_objects(),
+            || adapter::execute(self, plan, bindings),
+        );
+        done?;
+        vram_sample_forward(&self.shared, objects);
         Ok(())
     }
 
@@ -8423,10 +8457,17 @@ impl Backend for VulkanBackend {
         bindings: &Bindings,
         n: usize,
     ) -> Result<Option<Vec<u32>>> {
-        let ids = adapter::execute_chain(self, plan, bindings, n)?;
+        if !self.cfg.prof.vram {
+            return adapter::execute_chain(self, plan, bindings, n);
+        }
+        let (ids, objects) = vram_count_around(
+            || self.shared.memory_objects(),
+            || adapter::execute_chain(self, plan, bindings, n),
+        );
+        let ids = ids?;
         // A declined chain (`None`) ran nothing; the caller's per-token `execute` samples instead.
-        if self.cfg.prof.vram && ids.is_some() {
-            vram_sample_forward(&self.shared);
+        if ids.is_some() {
+            vram_sample_forward(&self.shared, objects);
         }
         Ok(ids)
     }
@@ -9177,6 +9218,128 @@ mod tests {
         let padded = align.capacity(floor, rows);
         assert_eq!(padded, rows.next_multiple_of(tile));
         assert!(padded >= rows.next_multiple_of(crate::recorder::FLASH_KV_TILE));
+    }
+
+    #[test]
+    fn vram_forward_line_gives_the_count_before_and_after_the_forward() {
+        let live = std::cell::Cell::new(7u64);
+        let (ran, objects) = vram_count_around(
+            || live.get(),
+            || {
+                live.set(live.get() + 3);
+                "done"
+            },
+        );
+        assert_eq!(ran, "done");
+        assert_eq!(objects, (7, 10));
+        assert_eq!(
+            vram_forward_line(2, "Test GPU", objects),
+            "vram forward 2 on Test GPU: live memory objects 7 -> 10"
+        );
+    }
+
+    /// Collects the message of every `tracing` event, for the test below.
+    struct EventLines(Arc<Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for EventLines {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.is_event()
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Message(String);
+            impl tracing::field::Visit for Message {
+                fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                    if f.name() == "message" {
+                        self.0 = format!("{v:?}");
+                    }
+                }
+            }
+            let mut m = Message(String::new());
+            event.record(&mut m);
+            self.0.lock().unwrap().push(m.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// With `prof.vram` on, every `Backend::execute` logs one `vram forward N` line, numbered from
+    /// 1, whose counts equal the live object counts read just before and just after that execute;
+    /// with it off, none. The Add-only graph allocates nothing in an execute, so every forward
+    /// reads `k -> k`: this checks the numbering and that the logged numbers are the reads around
+    /// each execute, not which of the two reads is BEFORE. No cheap shape makes the count move
+    /// reliably: a dedicated block (a tensor of `DEDICATED_MIN` or more) is freed when the execute
+    /// ends, since only a buffer in a shared block is held for reuse (`VkBuffer::drop`), and a
+    /// smaller one may or may not open a shared block, which the blocks already open decide.
+    /// Run with
+    /// `cargo nextest run -p infr-vulkan --locked --run-ignored all -E 'test(=tests::vram_forward_lines_follow_each_execute)'`.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn vram_forward_lines_follow_each_execute() {
+        use infr_core::graph::{Graph, Op};
+        use infr_core::{DType, TensorDesc};
+        const N: usize = 64;
+        let mut g = Graph::new();
+        let desc = || TensorDesc::new(vec![N], DType::F32);
+        let (a, b, dst) = (g.input(desc()), g.input(desc()), g.output(desc()));
+        g.push(Op::Add {
+            a,
+            b,
+            dst,
+            n: N as u32,
+        });
+        let ones = infr_testkit::f32_bytes(&[1.0; N]);
+        // The logged lines, and the live object counts read around each execute.
+        let forwards = |vram: bool| {
+            let mut cfg = test_config();
+            cfg.prof.vram = vram;
+            let be = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))?;
+            let plan = be.compile(&g).expect("compile");
+            let bufs: Vec<_> = (0..3)
+                .map(|_| {
+                    let buf = be.alloc(N * 4, BufferUsage::Activations).expect("alloc");
+                    be.upload(buf.as_ref(), &ones).expect("upload");
+                    buf
+                })
+                .collect();
+            let mut binds = Bindings::new();
+            binds
+                .bind(a, bufs[0].as_ref())
+                .bind(b, bufs[1].as_ref())
+                .bind(dst, bufs[2].as_ref());
+            let lines = Arc::new(Mutex::new(Vec::new()));
+            let mut read = Vec::new();
+            tracing::subscriber::with_default(EventLines(lines.clone()), || {
+                for _ in 0..3 {
+                    let before = be.device_memory_allocations();
+                    be.execute(plan.as_ref(), &binds).expect("execute");
+                    read.push((before, be.device_memory_allocations()));
+                }
+            });
+            let lines = lines.lock().unwrap().clone();
+            let lines: Vec<String> = lines
+                .into_iter()
+                .filter(|l| l.starts_with("vram forward "))
+                .collect();
+            Some((lines, read))
+        };
+        let Some((on, read)) = forwards(true) else {
+            return; // no GPU: self-skip
+        };
+        assert_eq!(on.len(), 3, "{on:?}");
+        for (i, line) in on.iter().enumerate() {
+            let (before, after) = read[i];
+            assert!(
+                line.starts_with(&format!("vram forward {} on ", i + 1))
+                    && line.ends_with(&format!(": live memory objects {before} -> {after}")),
+                "{line} against the counts read around that execute: {before} -> {after}"
+            );
+        }
+        assert!(forwards(false).unwrap().0.is_empty());
     }
 
     /// Each `prof.vram` maximum keeps its own high point and where it was reached, and a reading

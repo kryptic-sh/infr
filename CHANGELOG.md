@@ -58,6 +58,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   staged, dequant-in-flash, cm2 and non-hd=128 builds keep the plain accumulate.
   Output bits move against the plain builds where the switch is on.
 
+- **`INFR_PROF_VRAM=1` reports the live `VkDeviceMemory` object count** on
+  Vulkan: every `vram checkpoint` line ends its own fields with
+  `live memory objects N` (before the end-of-run peaks), and each forward logs
+  one `vram forward N on <device>: live memory objects BEFORE -> AFTER` line to
+  stderr, so two builds' per-forward counts can be diffed. The count is
+  gpu-allocator's blocks plus the backend's own allocations (P2P and UMA-probe
+  imports are not counted), read at the start and end of the backend's `execute`
+  call alone: allocations between forwards show as a gap from one AFTER to the
+  next BEFORE, and a forward that opens and frees a block shows 0. Reading the
+  count walks the allocator's report under the pool lock; with the switch off
+  nothing is read.
+
 ### Changed
 
 - **The non-coopmat flash prefill (`attn_nc_fa`, the path where cooperative

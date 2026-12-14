@@ -564,9 +564,11 @@ op_shapes = false # vulkan only: itemize labels by shape instead of by kernel
 # diffusion per-step phases. Each section prints only if its pipeline ran.
 stages = false
 # Live VRAM in use after the session init, and on Vulkan `vram checkpoint`
-# lines (driver budget and usage, device_used, pool blocks, activations) at
-# backend open, the context fit, the session init, the first forward and the end
-# of the run, the last with the peaks over every forward. See docs/config.md.
+# lines (driver budget and usage, device_used, pool blocks, activations, live
+# VkDeviceMemory objects) at backend open, the context fit, the session init, the
+# first forward and the end of the run, the last with the peaks over every
+# forward, plus one `vram forward N` line per forward with the live object count
+# before and after it. See docs/config.md.
 vram = false
 diffusion_trace = false
 # out = "/tmp/infr-profile.json"   # ALSO write the exit report as JSON

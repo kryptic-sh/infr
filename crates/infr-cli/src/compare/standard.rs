@@ -614,7 +614,6 @@ pub(crate) fn cmd_compare_standard(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::bench_harness;
     use super::*;
 
     fn ran(rounds: &[&[f64]]) -> Side {
@@ -973,6 +972,7 @@ mod tests {
     /// parsing they reach is covered on every platform by the tests above.
     #[cfg(unix)]
     mod stubs {
+        use super::super::super::tests::bench_harness;
         use super::*;
         use std::os::unix::fs::PermissionsExt;
         use std::path::PathBuf;

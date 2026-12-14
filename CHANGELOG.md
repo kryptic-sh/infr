@@ -60,11 +60,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   gate made. The two `ernie-0.3b-q4` RDNA3 `kl_max` known defects are removed
   (the `gpu` one rests on the XTX planted clean arm, the `gpu-ub32` one was
   confirmed by the XTX `gpu_seam_tolerance_ernie` run, both configurations,
-  passing on the landing tree) (`docs/testing/gpu-tolerance.md`). The verdict
-  line of an Int8 phase gains `floor=` and `floor_rows:` like the float
-  classes', and each prompt with a float-class or Int8 phase costs five more
-  emulated runs and cache entries on a cold cache
-  (`docs/testing/gpu-tolerance.md`).
+  passing on the landing tree) (`docs/testing/gpu-tolerance.md`). The two
+  `gemma3-1b` `Int8` first-position `kl_max` known defects on the NVIDIA MX550
+  (`gpu` and `gpu-ub32`) are removed too: the floor passes those cells, and the
+  four Xe1 and MX550 `Int8` decode `kl_max` ones stay. The verdict line of an
+  Int8 phase gains `floor=` and `floor_rows:` like the float classes', and each
+  prompt with a float-class or Int8 phase costs five more emulated runs and
+  cache entries on a cold cache (`docs/testing/gpu-tolerance.md`).
 
 ### Fixed
 

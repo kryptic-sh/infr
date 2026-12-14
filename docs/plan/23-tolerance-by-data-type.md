@@ -456,9 +456,9 @@ prompt 1 at position 53 still failed at `3.6062e-2` against its row limit
 `3.2494e-2`. That was the evidence for leaving `Int8` out; the 2026-12-13
 reversal (above) takes it in, and the two Xe1 Int8 decode `kl_max` S8 entries
 (`gemma3-1b-gpu-int8-decode-kl-max-xe1`,
-`gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1`) stay as they were until that
-machine re-judges them (`B-INT8-ORDER-FLOOR`). Only the two float `ub32` prefill
-entries were retired by the original floor.
+`gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1`) stay: that machine re-judged them
+against the Int8 floor and both still fire (`B-INT8-ORDER-FLOOR`). Only the two
+float `ub32` prefill entries were retired by the original floor.
 
 **Cost.** Six emulated runs per prompt on a cold cache instead of one (one for a
 run with no Float or Int8 phase), and every cached reference is recomputed once:
@@ -479,11 +479,11 @@ doing the passing shows in the log (`docs/testing/gpu-tolerance.md`).
 **Not done.** The floor is a bound on the emulation's own spread, so a defect
 smaller than that spread at a row is not seen at that row; it is held at every
 other row. Reproducing the GPU's actual orders is `B-EMU-GPU-REDUCTION-ORDERS`.
-Other devices' `kl_max` known defects have not been re-judged against the floor:
-the MX550 ones still need re-checking on their own machine, and an entry the
-floor now passes goes stale and fails the gate. That now includes the Int8
-`kl_max` entries on other hardware (listed in `B-INT8-ORDER-FLOOR`, owed
-re-judging on their own machines); quantized-KV ones such as the RDNA3
+Other devices' `kl_max` known defects have not all been re-judged against the
+floor, and an entry the floor now passes goes stale and fails the gate. That
+includes the Int8 `kl_max` entries on AMD Windows (listed in
+`B-INT8-ORDER-FLOOR`, which records the Xe1 and MX550 re-judge; the rest are
+owed on their own machines); quantized-KV ones such as the RDNA3
 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3` (the Kv8 class takes no floor). The
 RDNA4 coopmat accumulate bias on LFM3-F16 is the real-data check of whether a
 GPU bias can hide under the floor. RADV now runs F16 prefill on the fma GEMM by

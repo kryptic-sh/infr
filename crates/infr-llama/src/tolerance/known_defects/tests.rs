@@ -862,6 +862,8 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
 /// office-infr, 2026-12-12), replayed through the real table. Every cell must match its
 /// entry: a ceiling below the measurement, a mistyped scope string or a missing entry fails
 /// here, where the table-with-shadow gate mode would only log an `UNEXPECTED:` line.
+/// The MX550 prompt 2 `first` `kl_max` cell was dropped after the Int8 floor re-judge
+/// (`B-INT8-ORDER-FLOOR`): the floor passes it.
 #[test]
 fn the_office_machine_cells_are_all_accounted_for() {
     let model = "gemma-3-1b-it-Q4_K_M.gguf";
@@ -936,7 +938,6 @@ fn the_office_machine_cells_are_all_accounted_for() {
                 (
                     2,
                     vec![
-                        numeric("first", "kl_max", 8.7616e-1),
                         numeric("first", "kl_mean", 6.2322e-1),
                         numeric("first", "top1", 1.586),
                         numeric("prefill", "top1", 1.682),
@@ -1102,7 +1103,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 18, "every office-infr entry must be checked");
+    assert_eq!(checked, 16, "every office-infr entry must be checked");
 }
 
 /// Replays `verdicts` of one `(model, config)` run through the real table and asserts every

@@ -1665,7 +1665,8 @@ New on these devices:
   to the MX550: its own capture has p1 mixed-only, and the S8 entries follow the
   capture. Those entries landed (`gemma3-1b-gpu-int8-decode-mixed-xe1` with its
   `kl-max`/`kl-mean` twins, the `gpu-ub32` set, and the twelve `mx550` entries
-  after them), scoped to the non-coopmat Xe1/ANV and NVIDIA buckets.
+  after them; the two Int8 first `kl_max` `mx550` ones were pruned later, under
+  `B-INT8-ORDER-FLOOR`), scoped to the non-coopmat Xe1/ANV and NVIDIA buckets.
 - **`NotEmulated` (71 on each):** the same device-independent family as above —
   qwen35's `GraphShape`/`gated_rmsnorm` mismatch (43), EXL3's dense-vs-native
   graph indices (23), and `ub32` conflicted tails (5) — none matched by an S8
@@ -12897,8 +12898,8 @@ stays the gate's answer to those.
 
 ### B-INT8-ORDER-FLOOR — the Int8 floor landed; other machines re-judge their Int8 `kl_max` entries, and Kv8 and FP8 have none (2026-12-13)
 
-**Tag:** tolerance · accuracy · plan 23 S9 · **Owed by:** office-infr (Xe1,
-MX550), windows-9060xt-infr (AMD Windows RDNA4 and RDNA2)
+**Tag:** tolerance · accuracy · plan 23 S9 · **Owed by:** windows-9060xt-infr
+(AMD Windows RDNA4 and RDNA2)
 
 The S9 per-row `kl_max` floor (`tolerance::order_floor`) now applies to `Int8`
 as well as the float classes (`ShadowClass::takes_order_floor`), by owner
@@ -12937,21 +12938,32 @@ reference and floor; its prune is confirmed by the XTX
 `gpu_seam_tolerance_ernie` run, both configurations, passing on the landing tree
 `d8c11a26` (RADV 26.3.1, `INFR_TOL_REFCACHE=on`).
 
-Owed re-judging on its own machine, each, after this floor lands: an entry the
-floor now passes goes stale and `forced::settle` fails the gate, and one it does
-not pass stays. Nothing was verified for them on the RDNA4 RADV machine (none is
-in its scope), and none was changed. All are `kl_max` entries on Int8 cells
-(`KNOWN_DEFECTS`, `known_defects/defects.rs`):
+Owed re-judging on its own machine, each, after this floor lands (office-infr's
+Xe1 and MX550 are done, below): an entry the floor now passes goes stale and
+`forced::settle` fails the gate, and one it does not pass stays. Nothing was
+verified for them on the RDNA4 RADV machine (none is in its scope), and none was
+changed. All are `kl_max` entries on Int8 cells (`KNOWN_DEFECTS`,
+`known_defects/defects.rs`):
 
-- Intel Xe1, Mesa ANV (`arch IntelXe1`): `gemma3-1b-gpu-int8-decode-kl-max-xe1`,
-  `gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1`. The earlier Xe1 measurement said
-  prompt 1 position 53 still failed without Kahan (`3.6062e-2` against
-  `3.2494e-2`), so these may stay.
-- NVIDIA MX550, proprietary (`arch NvidiaPreTuring`):
-  `gemma3-1b-gpu-int8-decode-kl-max-mx550`,
-  `gemma3-1b-gpu-int8-first-kl-max-mx550`,
-  `gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550`,
-  `gemma3-1b-gpu-ub32-int8-first-kl-max-mx550`.
+- Intel Xe1, Mesa ANV (`arch IntelXe1`), re-judged on office-infr (Mesa ANV
+  26.3.1, `Vulkan0`) with `gpu_seam_tolerance_gemma3` on tree `a2615032` (main
+  plus a bit-identical `attn_nc_fa` change), `INFR_TOL_REFCACHE=on`:
+  `1 test run: 1 passed (1 slow), 59 skipped`.
+  `gemma3-1b-gpu-int8-decode-kl-max-xe1` and
+  `gemma3-1b-gpu-ub32-int8-decode-kl-max-xe1` stay. Both still fire: prompt 1,
+  decode, kl_max `3.6062e-2` at pos 53, over its row limit `3.2494e-2`.
+- NVIDIA MX550, proprietary (`arch NvidiaPreTuring`), re-judged on office-infr
+  (driver 620.85.02, `Vulkan1`) with `gpu_seam_tolerance_gemma3` on tree
+  `a2615032`, `INFR_TOL_REFCACHE=on`, a separate run from the Xe1's. It failed
+  only through `forced::settle` naming two stale entries:
+  `gemma3-1b-gpu-int8-first-kl-max-mx550` and
+  `gemma3-1b-gpu-ub32-int8-first-kl-max-mx550` (the floor passes those cells),
+  which are pruned. `gemma3-1b-gpu-int8-decode-kl-max-mx550` and
+  `gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550` stay (prompt 0, decode, kl_max
+  `1.5125e-2` at pos 11, over its row limit `1.2035e-2`). The confirming run on
+  the pruned tree (main `a991dc33` plus this diff) passed with no `STALE` line:
+  `Summary [650.656s] 1 test run: 1 passed (1 slow), 59 skipped`. Every MX550
+  entry is a `gemma3-1b` Int8 entry, so this re-judged all of them.
 - AMD Windows RDNA4 (`RDNA4_QUANT`, `AMD_PROPRIETARY`):
   `ernie-0.3b-q4-gpu-decode-kl-max-rdna4-win`,
   `ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna4-win` (the ERNIE position-36 row;
@@ -13020,12 +13032,6 @@ there (LFM3-F16 prompts 1 and 2 `first` on the RX 9060 XT: prompt 1's offset
 `1.8629e-4` lifts the bound to `4.6573e-4`, while prompt 0 fails). The floor
 does not change this, and it does not hide the bias where the offset is small
 (`docs/plan/23-tolerance-by-data-type.md`, S9).
-
-Still owed under the floor: the MX550 known-defect entries have not been
-re-judged on a live run with the floor. The gemma3 run on the MX550 with the S9
-floor slice's tree, before its rebase onto main (now `66199bc8`), was clean,
-with no `STALE`, but entries the floor newly passes only show on the prompts and
-configs the run covers.
 
 ### B-TABLESHADOW-UNEXPECTED-SILENT — an unmatched shadow failure passes in `GateMode::TableWithShadow` (2026-12-12)
 

@@ -838,28 +838,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                NVIDIA MX550",
     },
     KnownDefect {
-        id: "gemma3-1b-gpu-int8-first-kl-max-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_max",
-            max_measured: 9.3e-1,
-        },
-        note: "gemma-3-1b gpu prompt 2 first kl_max 8.7616e-1 at pos 0 over the 7.1135e-1 shadow \
-               bound on NVIDIA MX550",
-    },
-    KnownDefect {
         id: "gemma3-1b-gpu-int8-first-kl-mean-mx550",
         backlog: "B-PLAN23-S7-FINDINGS",
         model: "gemma-3-1b-it-Q4_K_M.gguf",
@@ -967,28 +945,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "gemma-3-1b gpu-ub32 prompt 0 decode kl_max 1.5125e-2 over the 1.0e-2 shadow bound \
                on NVIDIA MX550",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-ub32-int8-first-kl-max-mx550",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: DeviceScope::Targeted {
-            coopmat: Some(false),
-            i8_dot: Some(true),
-            float_coopmat: None,
-            quant_coopmat: None,
-            coopmat_fresh_acc: None,
-            arch: Some("NvidiaPreTuring"),
-            driver: Some("NVIDIA_PROPRIETARY"),
-        },
-        matcher: DefectMatch::Numeric {
-            phase: "first",
-            metric: "kl_max",
-            max_measured: 9.3e-1,
-        },
-        note: "gemma-3-1b gpu-ub32 prompt 2 first kl_max 8.7616e-1 at pos 0 over the 7.1135e-1 \
-               shadow bound on NVIDIA MX550",
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-int8-first-kl-mean-mx550",

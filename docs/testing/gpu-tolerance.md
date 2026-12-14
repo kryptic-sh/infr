@@ -2950,7 +2950,33 @@ instead (`a_deep_case_canaries_its_deep_entry_without_a_stored_prefix`).
 
 **Measuring at another depth.** `INFR_TOL_DEPTH=<tokens>` makes
 `measure_gpu_tolerance` score the deep case at that depth (8192 and 32768 are
-the ones in use; no rows hold either), with the same knobs as above.
+the ones in use; no rows hold either), with the same knobs as above. Unlike the
+deep test, it does not go through the reference cache at any depth: it computes
+the CPU reference again on every run, whatever `INFR_TOL_REFCACHE` says, and a
+second one for each configuration with its own KV types (`gpu-kv-*`), whose time
+its `time` lines leave out (B-TOL-MEASURE-NO-REFCACHE). With `INFR_TOL_UBATCH`
+set, every configuration runs at that chunk height, its own included, so
+`gpu-float-ub32` then measures the same thing as `gpu-float`.
+
+**Gating a route change at depth (decided by the owner, 2026-12-14).** Deep KL
+moves with the prefill chunk height (`INFR_TOL_UBATCH`) as well as with the
+route, so a pass at the shipped heights alone says little about a tuning row or
+route change that alters small-chunk prefill at depth. Such a change is judged
+on a spread: `measure_gpu_tolerance` on one build, at each depth the change
+reaches, for chunk heights 2 to 7 and the default (`INFR_TOL_UBATCH` unset, the
+only point where `gpu-float-ub32` runs at 32), on the default route and on the
+changed one, restricted with `INFR_TOL_ONLY` to the runs `deep_runs_for` gates.
+Each gated cell (run and phase) and each of its checks against `DEEP_TABLE`'s
+row (KL, mean KL, top-k cosine, logit deviation, top-1 misses, rank) is judged
+on its own: take the change's worst value of that check over the whole spread.
+The change passes the check when that worst is within the row's bound, or, where
+it is over, when it is no worse than the default route's worst of the same check
+over the same spread. A change may move a check that stays inside its bound; it
+may not add an exceedance the default does not have, however small, nor make the
+default's worse. The change's report lists every check that moved, with both
+arms' worst values, so the trade-offs it makes inside the bounds are visible.
+The bounds themselves do not change, and a default route that is already over a
+bound at some height is a defect of its own, in `docs/backlog.md`.
 
 **Not covered.** The deep rows were measured on two GPUs of one machine, without
 forced wave64 or the tuning rows off; Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and

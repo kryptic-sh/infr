@@ -98,8 +98,8 @@ measurements are in that entry). AMD Windows follows: the same fma default
     `Cargo.toml`/`Cargo.lock`: whoever lands second rebases and regenerates the
     lockfile with cargo. Left: the 64-bit LCG and xorshift32 sites stay local
     pending the owner's call on adding those types to rngr.
-  - The AMD Windows mrows row is held on the owner's gate decision and a ubatch
-    spread (`B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`).
+  - The AMD Windows mrows row is held on a ubatch spread, judged by the owner's
+    rule (c) (`B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`).
   - Parked: the reference-cache floor entries (`B-REFCACHE-FINGERPRINT-CHURN`).
   - The AMD Windows sweep against llama.cpp is recorded on
     `docs/perf/devices/rx9060xt-amdwin.md`; the three biggest gaps are with the
@@ -160,12 +160,6 @@ entry or doc it concerns and the line here is deleted.
   what shipped in `c7a2b623`: 500 when a grammar gets stuck mid-generation, 400
   at compile for a schema that accepts nothing, `finish_reason: "length"` when
   the token budget runs out. Revisit: confirm (delete the line) or overrule.
-- **Whether per-chunk-height cells gate a tuning row (undecided, 2026-12-14).**
-  Options (a) gate only at the shipped chunk heights, (b) require every cell of
-  a ubatch spread to pass, (c) judge the route's worst cell against the
-  default's worst cell over the same spread. windows-9060xt recommends (a), with
-  the spread recorded beside each row. Detail and trade-offs in
-  `B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`. Blocks the AMD Windows mrows row.
 
 ### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, written and held on a branch (2026-12-14)
 
@@ -433,35 +427,20 @@ card.
 The deep-decode accuracy finding on AMD Windows, which bears on how any row for
 this knob is gated, is `B-MROWS-UB4-DEEP-DECODE-SENSITIVITY` (below).
 
-### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — deep decode KL at ub4 moves with the route, and the default route fails `DEEP_TABLE` at `INFR_TOL_UBATCH=4` on AMD Windows (2026-12-14)
+### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — the AMD Windows mrows row waits on its ubatch spread, judged by rule (c) (2026-12-14)
 
-**The question for the owner.** At ub4, deep decode KL moves with the route
-(default against the row), and on AMD Windows the default route already fails
-the `DEEP_TABLE` Float decode bound at d16384 with `INFR_TOL_UBATCH=4`. Every
-run here was at ub4, so only the route effect was measured on this machine.
-These runs do not isolate why; linux-9060xt's finding that its off arm alone
-moves about 2x with chunk height (below) points at summation order. So whether
-per-chunk-height cells should gate a tuning row is a gate-design question, not a
-property of either route. The orchestrator has put it to the owner; the owner's
-decision is pending. Options:
-
-- (a) Gate a tuning row only at the chunk heights the shipped gate runs, as now
-  (`deep_runs_for`: the default ubatch and ub32). Per-ubatch cells stay
-  diagnosis only.
-- (b) Require every cell in a ubatch spread (for example ub 3 to 7 plus the
-  shipped heights) to pass. That is stricter, and today's default route fails it
-  here.
-- (c) Gate on a spread, but judge the route by its worst cell against the
-  default's worst cell across the same spread, so a route is held to "no worse
-  than the default" and no bound is widened.
-
-Trade-off: (a) cannot see chunk-height effects; (b) currently rejects the
-shipped default on AMD Windows; (c) needs the spread runs, up to about 1.8 h per
-run at d16384 (a full run took about 6600 s; runs restricted to the gated
-configurations not timed yet). windows-9060xt recommends (a), with the spread
-recorded as evidence beside each row; this is this machine's recommendation, and
-the owner decides. The line in "Owner decisions pending" carries the same
-question.
+**Where it stands.** At ub4, deep decode KL moves with the route (default
+against the row). Every run below was at ub4, so only the route effect was
+measured on this machine; linux-9060xt's finding that its off arm alone moves
+about 2x with chunk height (below) points at summation order. The owner decided
+how such a row is gated (option (c), 2026-12-14, over (a) gating only at the
+shipped heights and (b) requiring every cell of a spread to pass): over chunk
+heights 2 to 7 plus the default, on one build, each gated cell's checks must
+stay within `DEEP_TABLE`'s bounds, or where one is over, be no worse than the
+default route's worst over the same spread; the bounds do not change. The rule,
+check by check, is in `docs/testing/gpu-tolerance.md` ("Gating a route change at
+depth"). The default route's own overshoot at ub4 is
+B-AMDWIN-DEEP-FLOAT-DECODE-UB4.
 
 **Setup.**
 `cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=measure_gpu_tolerance)'`
@@ -488,7 +467,9 @@ were scored as the gate scores them: a miss counts only when its margin
 stays 0, even though the line's `near=0` uses a lower threshold.
 
 **Measured, d16384** (prompt length 16449; default / row; `gpu-float-ub32`
-printed the same as `gpu-float` in both arms, so it is not a separate row):
+printed the same as `gpu-float` in both arms, because `INFR_TOL_UBATCH` sets
+every configuration's chunk height, its own 32 included, so it is not a separate
+row):
 
 | Run (bound class)      | Phase   | kl_max default | kl_max row | Other metric, default / row                | Verdict default / row |
 | ---------------------- | ------- | -------------- | ---------- | ------------------------------------------ | --------------------- |
@@ -536,12 +517,74 @@ printed the same as `gpu-float` in both arms, so it is not a separate row):
 
 **What is open.**
 
-- The owner's gate decision (above).
-- A ubatch spread on this machine: d16384 at ub 3, 5, 6, 7 and d4096 at ub 3, 5,
-  6, 7, 16, both arms, restricted with `INFR_TOL_ONLY` to the gated runs. It is
-  queued, not yet run. Each d16384 run took about 6600 s here (6821.331 s
-  default and 6597.491 s row); the d4096 runs took 804.522 s and 861.364 s.
-- The AMD Windows mrows row is held until both are done.
+- The spread rule (c) asks for, on this machine: `measure_gpu_tolerance` on one
+  build (main at `caa5c9be`), d4096 and d16384, ub 2 to 7 plus the default, both
+  arms, restricted with
+  `INFR_TOL_ONLY=gpu,gpu-float,gpu-float-ub32,gpu-kv-q8-float`: 28 runs. It is
+  queued behind other GPU work, not yet run. The ub4 runs above were on
+  `3dee7434`, so they are run again on the spread's build. The unrestricted
+  d16384 runs took about 6600 s here (6821.331 s default and 6597.491 s row) and
+  the d4096 ones 804.522 s and 861.364 s; the restricted runs are not timed yet.
+- The AMD Windows mrows row is held until the spread passes rule (c).
+
+### B-AMDWIN-DEEP-FLOAT-DECODE-UB4 — the default route's `gpu-float` decode is over `DEEP_TABLE`'s Float row at d16384 with `INFR_TOL_UBATCH=4` on AMD Windows (2026-12-14)
+
+**What was measured.** Qwen3-0.6B, `measure_gpu_tolerance` at
+`INFR_TOL_DEPTH=16384`, `INFR_TOL_UBATCH=4`, `INFR_TUNE` unset, on origin/main
+at `3dee7434`; RX 9060 XT, AMD Windows driver 26.11.2 (2.0.416),
+AMD_PROPRIETARY, `Vulkan0`; `INFR_TOL_REFCACHE=on`, under `gatr job`. The
+`gpu-float` decode's worst KL is 2.6575e-4 (position 16461) against the Float
+row's 2.0e-4, and its `topk_cos_min` is 0.999735 against 0.9998. `gpu-float`
+prefill passes (kl_max 3.2742e-5), and so does every other gated cell of that
+run. Scored by hand against `DEEP_TABLE`, as B-MROWS-UB4-DEEP-DECODE-SENSITIVITY
+describes. The shipped gate does not see it: `deep_runs_for` runs the default
+chunk height and ub32 only.
+
+**Why it matters.** It is the default route, no tuning row: a user who sets
+`device.ubatch` to 4 on this card gets decode at 16K past the bound the deep
+case holds every other configuration to. It also sets the bar rule (c) holds
+tuning rows to on this device, so closing it tightens that bar too.
+
+**What is not known.** The cause. Decode at 1 row never takes the mrows tier, so
+the chunk height can reach decode only through the K/V the prefill wrote
+(summation order in the small-chunk prefill attention is the guess, from
+linux-9060xt's report that its off arm moves about 2x with chunk height on
+RADV). Whether it reproduces run to run, at other heights (the spread in
+B-MROWS-UB4-DEEP-DECODE-SENSITIVITY will show 2 to 7 on this device), on other
+devices, or on RADV for the same card, was not checked.
+
+**Next.** Read the spread's default arm for which heights are over; then a
+per-op diff of the prefill K/V at ub4 against the CPU reference's (or against
+ub32 on the same device) to find the first layer that moves.
+
+### B-TOL-MEASURE-NO-REFCACHE — `measure_gpu_tolerance` recomputes the CPU reference on every run, whatever `INFR_TOL_REFCACHE` says (2026-12-14)
+
+`forced::measure` (`crates/infr-llama/tests/support/forced.rs`) takes its
+reference from `model.forced_logits(ForcedOn::CpuReference, ..)` at depth and
+from `forced_reference` otherwise, never through `forced::ref_cache()` the way
+the gate's cases and the deep test do. On top of that, each configuration with
+its own KV types (`gpu-kv-*`, `reference_kv` in `GPU_CONFIGS`) computes a second
+CPU reference with those types through
+`forced_with(.., ForcedOn::CpuReference, ..)` inside the configuration loop,
+before its timer starts, so neither the `reference` line nor the configuration's
+own `time` line counts it.
+
+What it costs, on the Ryzen 5 7600 host, Qwen3-0.6B, unrestricted runs: at
+d16384 the `time` lines gave `reference 902.2s` and `reference 977.9s` of runs
+of 6821.331 s and 6597.491 s, while each configuration's GPU time was 62 to 162
+s in the default run and 37.5 to 139.5 s in the row run. The float
+configurations finish about 1440 s into the default run, and the four KV ones
+then land about 1200 to 1440 s apart, so most of the roughly 5000 s left is
+their uncounted references. At d4096: `reference 118.9s` of an 804.522 s run,
+the KV configurations again spaced far wider than their 7 to 16 s of GPU time.
+Neither reference depends on the chunk height or the route, so a rule-(c) spread
+restricted to the gated runs (which include `gpu-kv-q8-float`) computes the same
+two references 14 times per depth, and they are most of its wall time.
+
+Wanted: the measure path serves and stores both kinds of reference through the
+cache, keyed as the deep test keys them, with the canary the deep test uses; and
+the `time` line counts the KV reference. Not a blocker for the spread, which
+runs as is.
 
 ### B-9060XT-OFFLOAD-MATCHED-SHARE — the Qwen3-30B-A3B offload row needs its matched-share llama.cpp arm on the 9060 XT page (2026-12-14)
 

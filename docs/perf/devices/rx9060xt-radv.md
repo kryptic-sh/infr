@@ -144,6 +144,93 @@ figures are in [`../vulkan-uma-memory.md`](../vulkan-uma-memory.md).
 
 ## Dated sweeps and A/Bs
 
+### Deep prefill against llama.cpp on v0.8.0 (2026-12-14)
+
+Setup: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel 7.3.7-arch1-1), `Vulkan0`.
+infr is a release build of v0.8.0 (`435af2cb`), exported with `git archive` and
+built outside the checkout, default tuning, no config:
+`INFR_DEV=Vulkan0 infr bench <gguf> -p 512 -n 0 -d D -r 3 --ctx 34000 --json`.
+llama.cpp is `ref/llama.cpp` at `db11654` (2026-11-29), Vulkan build:
+`llama-bench -m <gguf> -p 512 -n 0 -d D -r 3 -ngl 99 -dev Vulkan0 -o json`
+(`ref/llama.cpp/build/bin/llama-bench`, not the `build-vulkan` path of the
+2026-12-13 section), flash attention at its default (auto). No `-ub` was passed
+to either tool, so the batch sizes are each tool's own default: infr's JSON
+reports `ubatch` 1024, llama-bench's reports `n_ubatch` 512 and `n_batch` 2048.
+Models: `unsloth` Qwen3-0.6B, Qwen3-1.7B and Qwen3-8B, all `Q4_K_M`. Each cell
+ran infr, llama.cpp, llama.cpp, infr (ABBA), each `-r 3`, all in one command:
+`gatr perf --what "pp512 d16k/d32k on v0.8.0, ABBA vs llama.cpp" --expires 60 -- ~/.cache/infr-deep-pp512/v080.sh`
+(raw JSON, `.err` logs and `load.txt` in `~/.cache/infr-deep-pp512/v080/`; these
+paths are on the linux-9060xt machine, not in the repo). Times are +08:00: the
+first run started at 14:20:14 (`load.txt`) and the last output, the 8B d32768
+round 2 `infr` JSON, was written at 14:29:34 (file mtime). The script waits for
+the 1-minute load to fall below 1.0 before each run; the load at the start of
+each run was 0.22 to 0.81 (`load.txt`; the 5-minute load fell from 1.95 to 0.70
+over the window).
+
+`t/s` is each round's `avg_ts`; a mean is the mean of the two round averages.
+Round 1 is the first run of each tool in a cell, round 2 the second.
+
+| Model, cell                    | infr t/s, rounds 1, 2 | llama.cpp t/s, rounds 1, 2 | Mean infr | Mean llama.cpp | infr / llama.cpp |
+| ------------------------------ | --------------------- | -------------------------- | --------: | -------------: | ---------------: |
+| Qwen3-0.6B Q4_K_M pp512@d16384 | 6885.96, 6862.78      | 7433.87, 7205.77           |    6874.4 |         7319.8 |            0.939 |
+| Qwen3-0.6B Q4_K_M pp512@d32768 | 4088.58, 4088.54      | 3482.72, 4330.57 §         |    4088.6 |            - § |              - § |
+| Qwen3-1.7B Q4_K_M pp512@d16384 | 4903.01, 4928.93      | 5192.22, 5265.07           |    4916.0 |         5228.6 |            0.940 |
+| Qwen3-1.7B Q4_K_M pp512@d32768 | 3308.14, 3310.05      | 3476.56, 3470.05           |    3309.1 |         3473.3 |            0.953 |
+| Qwen3-8B Q4_K_M pp512@d16384   | 1331.00, 1331.44      | 1541.22, 1544.14           |    1331.2 |         1542.7 |            0.863 |
+| Qwen3-8B Q4_K_M pp512@d32768   | 1002.70, 1002.38      | 1116.28, 1106.31           |    1002.5 |         1111.3 |            0.902 |
+
+Per-rep t/s (`reps_ts` for infr, `samples_ts` for llama.cpp), rounds 1 and 2:
+
+| Model, cell                    | infr round 1              | infr round 2              | llama.cpp round 1         | llama.cpp round 2         |
+| ------------------------------ | ------------------------- | ------------------------- | ------------------------- | ------------------------- |
+| Qwen3-0.6B Q4_K_M pp512@d16384 | 6887.34, 6879.56, 6890.99 | 6874.59, 6878.20, 6835.54 | 7346.16, 7474.49, 7480.96 | 7474.12, 7123.72, 7019.47 |
+| Qwen3-0.6B Q4_K_M pp512@d32768 | 4092.60, 4087.92, 4085.21 | 4086.95, 4093.53, 4085.16 | 3363.01, 3397.08, 3688.08 | 4270.22, 4315.21, 4406.29 |
+| Qwen3-1.7B Q4_K_M pp512@d16384 | 4906.32, 4896.59, 4906.12 | 4920.92, 4936.89, 4928.97 | 5155.57, 5218.32, 5202.76 | 5211.04, 5298.30, 5285.86 |
+| Qwen3-1.7B Q4_K_M pp512@d32768 | 3308.83, 3312.22, 3303.36 | 3313.58, 3306.93, 3309.64 | 3443.67, 3487.29, 3498.71 | 3428.41, 3476.45, 3505.31 |
+| Qwen3-8B Q4_K_M pp512@d16384   | 1329.99, 1333.54, 1329.47 | 1331.45, 1331.63, 1331.23 | 1534.94, 1546.92, 1541.81 | 1538.13, 1548.34, 1545.96 |
+| Qwen3-8B Q4_K_M pp512@d32768   | 1002.50, 1003.70, 1001.89 | 1003.81, 1001.05, 1002.29 | 1098.88, 1125.05, 1124.90 | 1066.69, 1126.02, 1126.24 |
+
+§ **Qwen3-0.6B pp512@d32768: no ratio, the llama.cpp side is unstable here.**
+Its two rounds differ by more than the spread inside either: round 1's samples
+are 3363.01, 3397.08 and 3688.08 t/s (average 3482.72), round 2's are 4270.22,
+4315.21 and 4406.29 (average 4330.57). An earlier run the same day, outside this
+window, read 3073.28, 3105.64 and 3119.11 (average 3099.34;
+`~/.cache/infr-deep-pp512/llama-0.6B-d32768.json`). infr was steady across both
+rounds (4088.58 and 4088.54). The cause of the llama.cpp spread is not
+diagnosed, so no infr lead or trail is claimed for this cell. As a bound only:
+against the faster llama.cpp round (4330.57) infr's mean is 0.944x; against the
+slower round (3482.72) it would read 1.174x, which is why the cell is not
+summarised by a ratio.
+
+Reading the other cells:
+
+- infr trails llama.cpp on prefill at depth on all three models, in all five
+  cells with a ratio: 0.939x and 0.940x on the 0.6B and 1.7B at 16k, 0.953x on
+  the 1.7B at 32k, 0.863x and 0.902x on the 8B at 16k and 32k.
+- **The 8B gap is the largest**: 0.863x at 16k (1331.2 against 1542.7 t/s,
+  -13.7%) and 0.902x at 32k (1002.5 against 1111.3 t/s, -9.8%). Its rounds and
+  reps agree within about 1% (of the larger value) on both tools at 16k, so the
+  gap is not noise.
+- infr's runs are steady: each cell's two rounds agree within 0.6% of the larger
+  value (1.7B at 16k, 4903.01 and 4928.93, is the widest). llama.cpp's two
+  rounds agree within 3.1% of the larger value at the cells with a ratio (0.6B
+  at 16k, 7433.87 and 7205.77, is the widest), with spread inside a round up to
+  6.1% of the larger value (0.6B at 16k round 2, 7474.12 to 7019.47).
+- **The 8B d32768 infr cell ran with split submits.** Both
+  `infr-8B-d32768-1.err` and `infr-8B-d32768-2.err` log `submit splitter ARMED`:
+  round 1 "a forward kept the GPU busy 1009 ms over 793 dispatches (past the
+  1000 ms danger threshold), so forwards now split every 196 dispatches for the
+  rest of this process" (14:25:41), round 2 the same with 1008 ms (14:28:16).
+  The splitter is infr's default behaviour and it arms within the process, so
+  the timed reps of that cell probably ran with split submits (which rep it
+  armed on is not recorded in the logs). No other `.err` file has the line (all
+  24 were searched), so no other cell ran split. It bears on the 0.902x figure;
+  whether it costs throughput was not measured here (no run with
+  `INFR_SUBMIT_DISPATCHES=0`).
+- Two rounds per tool, one device, one driver, one load level: the ratios carry
+  the spread of those runs and are not a sweep. The 2026-12-13 sweep below is at
+  another infr tree (`b97fc69c`) and does not carry these cells.
+
 ### 2026-12-13 sweep: setup, load and caveats
 
 Raw files (not in the repository): `~/infr-logs/sweep/` on this machine:

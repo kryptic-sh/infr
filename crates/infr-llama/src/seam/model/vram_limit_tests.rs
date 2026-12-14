@@ -54,6 +54,14 @@ pub(super) mod tests {
     /// How far [`usable_room`] raises a room the session refused.
     const ROOM_STEP: u64 = 32;
 
+    /// How far above [`usable_room`]'s room the rest of a sweep starts. Every run reads the
+    /// device's memory in use afresh and sets its limit from that, so nothing carries over from the
+    /// probe; a run is refused when the system-wide reading rises within it, between that reading
+    /// and the session's fit. The probed room is the worst place for that, since it sits near where
+    /// the session is refused, and a run here has slack against the movement a quiet machine shows.
+    /// Movement past it is covered by [`retry_if_moved`], not by this margin.
+    const ROOM_MARGIN: u64 = ROOM_STEP;
+
     /// The test environment's configuration (the device it names and the GPU knobs every GPU test
     /// honours) with the device memory capped at `limit` bytes and, when given, an explicit context.
     pub(in crate::seam::model) fn limited_cfg(limit: u64, ctx: Option<usize>) -> Arc<EngineConfig> {
@@ -422,16 +430,18 @@ pub(super) mod tests {
     }
 
     /// The smallest room, from `start` MiB up in [`ROOM_STEP`]s and below `hi`, where the model at
-    /// `path` runs with a clamped context: below it the session refuses to open for want of a
-    /// usable cache, and a run never keeps less than [`MIN_SESSION_CTX`] (which
-    /// `clamped_default_ctx_allocates_its_estimate` asserts). Any other failure on the way up is a
-    /// failure, not a room to step past. Probed rather than computed: where the refusal falls moves
-    /// with what the device reports in use while the test runs.
-    fn usable_room(path: &std::path::Path, start: u64, hi: u64) -> u64 {
+    /// `path` runs with a clamped context, with the run that proved it: below it the session
+    /// refuses to open for want of a usable cache, and a run never keeps less than
+    /// [`MIN_SESSION_CTX`] (which `clamped_default_ctx_allocates_its_estimate` asserts). The run is
+    /// returned so that no caller has to run the room again: it sits near where the session is
+    /// refused, where a rise of the device's memory in use within a run refuses it. Any other
+    /// failure on the way up is a failure, not a room to step past. Probed rather than computed:
+    /// where the refusal falls moves with what the device reports in use while the test runs.
+    fn usable_room(path: &std::path::Path, start: u64, hi: u64) -> (u64, ClampedRun) {
         let mut room = start;
         while room < hi {
             match clamped_run(path, room) {
-                Ok(_) => return room,
+                Ok(run) => return (room, run),
                 Err(RunErr::NoUsableCache(_)) => {}
                 Err(e @ RunErr::Other(_)) => panic!("{e}"),
             }
@@ -442,9 +452,11 @@ pub(super) mod tests {
 
     /// Every clamped run both clamped-context tests check: Qwen3-0.6B (attention only) and
     /// Qwen3.5-0.8B (recurrent layers beside attention, so a snapshot in the estimate), each over
-    /// seeded rooms from its [`usable_room`] up. Qwen3-0.6B's loosest room is past the rooms where
-    /// its KV buffers, when they were sub-allocated from shared blocks, outgrew the room and the
-    /// guard refused one. `None` when no backend opens.
+    /// seeded rooms from its [`usable_room`] up. The probe's own run is the tightest result, and
+    /// the seeded draw starts [`ROOM_MARGIN`] above that room, so the probe's run is the only one
+    /// between the two. Qwen3-0.6B's loosest room is past the rooms where its KV buffers, when
+    /// they were sub-allocated from shared blocks, outgrew the room and the guard refused one.
+    /// `None` when no backend opens.
     fn clamped_sweeps() -> Option<Vec<Result<ClampedRun, RunErr>>> {
         reader()?;
         let mut runs = Vec::new();
@@ -456,9 +468,14 @@ pub(super) mod tests {
                 eprintln!("skip: {name} is not in the HF cache");
                 continue;
             };
-            let lo = usable_room(&path, start, hi);
+            let (lo, tightest) = usable_room(&path, start, hi);
+            assert!(
+                lo + ROOM_MARGIN < hi,
+                "{name}: the probed room {lo} MiB leaves no room below {hi} MiB for the sweep"
+            );
+            runs.push(Ok(tightest));
             runs.extend(
-                sweep(lo, hi, seed)
+                sweep(lo + ROOM_MARGIN, hi, seed)
                     .into_iter()
                     .map(|room| clamped_run(&path, room)),
             );

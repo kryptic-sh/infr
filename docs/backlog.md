@@ -2833,49 +2833,87 @@ changing; not done, because it flips a recorded decision.
   row is unexplained (the iGPU never takes flash, so the score-scale change
   cannot move it); the row stands (`docs/testing/gpu-tolerance.md`).
 
-### B-XTX-QWEN35-NONFA-F16-SCORES — `gpu_deep_tolerance_qwen35` fails on the RX 7900 XTX: the nonfa tier's f16 scores (2026-12-14)
+### B-XTX-QWEN35-NONFA-F16-SCORES — does the f32-score nonfa tier pass `gpu_deep_tolerance_qwen35` on the RX 7900 XTX, and what does it cost (2026-12-14)
 
 **Tag:** accuracy · vulkan · shipped regression (0.6.0 to 0.8.0)
 
 On the RX 7900 XTX (RADV, Mesa 26.3.1, `Vulkan0`) `gpu_deep_tolerance_qwen35`
-fails on main: `gpu-float` prompt 0 prefill logit deviation `1.3912e-3` at
+failed on main: `gpu-float` prompt 0 prefill logit deviation `1.3912e-3` at
 position 16442, over the `DEEP_TABLE` bound `1.3e-3` (the row was set from
 `8.08e-4` on this card on 2026-12-01). v0.6.0 and v0.7.0 fail the same way. The
 RX 9060 XT under AMD Windows passes at `8.672538e-4` on main `9f42c778`, so it
 is not every device.
 
-**Cause, traced.** `0dd0ad6a` ("take the flash prefill for 8-23 rows at depth")
-added `VulkanBackend::kv_row_align()` (`NONFA_KV_TILE`, 256). With the cache
-capacity aligned, the last prefill microbatch of a deep prompt at head dim 256
-(Qwen3.5) passes `nonfa_read_rows <= att_cap_rows` and takes the coopmat "nonfa"
-chain (`attn_qk_warp`, `attn_softmax`, `attn_pv_warp`, `attn_pv_reduce`), whose
-`nonfa_s` scratch holds scores in f16. Before, that tail fell back to split-K
-(`attn_partial`, f32 scores). A capture test (since removed) showed both routes.
-A first bisect blamed `5b2206d3`; it caught a decode failure at that commit
-(fixed later by `afafc120`), and `5b2206d3`'s prefill line is `9.349307e-4`, as
-on its parent.
+The cause was traced to the coopmat "nonfa" chain (`attn_qk_warp`,
+`attn_softmax`, `attn_pv_warp`, `attn_pv_reduce`) taking the last prefill
+microbatch of a deep head-dim-256 prompt since `0dd0ad6a` aligned the KV cache
+rows (`kv_row_align`, `NONFA_KV_TILE`), with scores stored f16 (an ulp of about
+0.016 near 30, so about 1.6% after `exp`). The tier now keeps its scores in f32
+and writes f16 P over them in place (4 bytes per score; it was 2). A chunk whose
+4-byte tile or split-K partials would exceed `maxStorageBufferRange` takes
+split-K where its partials bind, else the f16-score build of the tier (main's
+kernels and accuracy), and errors only where main did
+(B-SPLITK-PARTIALS-BINDING-RANGE). An earlier full-f32 run (scores and the
+stored P in f32, P rounded to f16 at the PV operand load) passed
+`gpu_deep_tolerance_qwen35` at `7.251356e-4`.
 
-**Fix in progress, parked on `xtx/nonfa-f32-scores-parked`** (`7ed64dd5`, on
-main `17dd0ca0`):
+**Left**, both needing the hardware:
 
-- Full f32 (scores and the stored P in f32; P rounded to f16 only at the PV
-  operand load): `gpu_deep_tolerance_qwen35` passes at `7.251356e-4`. The deep
-  qwen3 and gemma3 tests and the qwen35 and gemma3 seam tests pass, and no known
-  defect went stale. The infr-vulkan attention, precision and split GPU tests
-  pass 128/128 on `Vulkan0` and `Vulkan1`. Cost, ABBA -r 3, `--ctx 34000`, at a
-  1-minute load of 3.2 (over the project's rule, so retake it): Qwen3.5-0.8B
-  pp512@d16384 15300.0 → 13390.5 t/s (0.875), pp512@d32768 10069.9 → 8522.3
-  (0.846), pp64@d16384 7485.0 → 6897.7 (0.922); Qwen3-0.6B (head dim 128, flash
-  tier) unchanged.
-- The branch tip is a half-applied cheaper variant (f32 scores, f16 P written by
-  softmax) and may not build: the error is expected to come from f16 scores (an
-  ulp of about 0.016 near 30, so about 1.6% after `exp`), not from f16 P.
+- The pass or fail of `gpu_deep_tolerance_qwen35` with the in-place variant on
+  the XTX, the only device seen failing, and the qwen3 and gemma3 deep tests,
+  the qwen35 and gemma3 seam tests and the infr-vulkan attention, precision and
+  split GPU tests on it. The A/B patch with f32 P (over the scores in place, the
+  same scratch) is the fallback if f16 P is what fails; it has no f16-score
+  route.
+- The throughput cost against main at load below 1 (Qwen3.5 pp512@d16k/d32k,
+  pp64@d16k, pp512@d0), with the raw tokens per second beside each ratio. Those
+  cells stop at d32k, and a band deeper than them is unmeasured: a chunk whose
+  score tile fits main's 2-byte layout but not the 4-byte one, with split-K
+  partials that bind, ran the non-flash tier on main and now runs split-K,
+  probably slower. At 1024 rows that is 65,536 to 130,816 padded keys for 16
+  heads and 43,776 to 87,296 for 24 (head dim 256, a 4 GiB binding range). The
+  project rule takes the accuracy: the most accurate arm that passes lands with
+  its cost stated, and the speed is won back after.
 
-**Left:** finish the variant; measure it and the full-f32 arm against main at
-load below 1 (Qwen3.5 pp512@d16k/d32k, pp64@d16k, pp512@d0); pass the deep
-qwen35 test on the XTX. The project rule takes the accuracy: the most accurate
-arm that passes lands with its cost stated, and the speed is won back after. The
-final pass/fail is the XTX's, the only device seen failing.
+### B-SPLITK-PARTIALS-BINDING-RANGE — split-K prefill partials pass `maxStorageBufferRange` at about 131k keys on the 512 chunk (2026-12-14)
+
+**Tag:** limits · vulkan · not a regression
+
+A prefill chunk on the split-K tier (a ring past its wrap, or a short cache)
+pools `split_pacc` as `rows * nh * n_chunks * hd * 4` bytes in `adapter.rs`,
+with the fixed 512-key chunk for 64 or more rows. For a 1024-row chunk at 16
+heads and head dim 256 that passes a 4 GiB binding range at 131,072 keys (256
+chunks). The failure is an allocation error, read from the code and not run:
+`pooled` calls `alloc_uninit`, whose `make_alloc` runs `check_bindable_size` for
+activation buffers and returns an `Err` naming `maxStorageBufferRange`,
+host-side before any dispatch is recorded, so not a device loss. Options: split
+the chunk's rows across several split-K dispatches so each partials buffer fits,
+or bound the prefill microbatch by depth where the placement reserve is
+computed. Not decided.
+
+The non-flash coopmat tier (`nonfa_route`) now picks, for a chunk that passes
+its other gates: the 4-byte f32 score tile where it and the split-K partial
+scratch bind; else split-K (f32 scores) where its partials bind, with the
+smallest chunk of 512 or 1024 keys that fits (`nonfa_refused_split_chunk`); else
+the f16-score build of the tier (`attn_qk{,_warp}_s16`, `attn_softmax_s16`, 2
+bytes a score), which is the kernel and the accuracy main had; else the tiers
+below it, which fail where main failed (the f16 tile does not bind either): an
+error from `lower_op` where split-K cannot stage the chunk either (64 rows of 16
+heads past 2,096,896 keys), as main's tile allocation was. What is left, and no
+new error is:
+
+- **Slower, unmeasured:** a chunk whose tile fit main's 2-byte layout but not
+  the 4-byte one and whose split-K partials bind ran the non-flash tier on main
+  and runs split-K now (1024 rows, head dim 256: 65,536 to 130,816 padded keys
+  for 16 heads, 43,776 to 87,296 for 24). Split-K is probably slower there, and
+  more accurate. Nothing deeper than d32k is measured.
+- **Unverified on a device:** the f16-score build serves 1024 rows of 16 heads
+  at head dim 512 from 130,049 to 130,816 keys, and chunks of 64 rows past
+  1,048,576 keys (to 2,096,896 at 16 heads), where split-K cannot bind or stage.
+  It is built, its precision table row and tokens are checked, and the routing
+  is tested, but no GPU ran it in this slice; its accuracy is main's, being
+  main's kernel. Past a million keys only an `INFR_KV_OVERFLOW` context reaches
+  it.
 
 ### B-TOL-QWEN3-UB32-XTX — `gpu_seam_tolerance_qwen3` misses one prefill KL bound on the RX 7900 XTX (2026-12-07)
 
@@ -5281,8 +5319,9 @@ in `precision_table.rs` that name `B-S5F-LEFT` have no case:
 
 - The three-pass attention (`attn_qk*`, `attn_softmax`, `attn_pv*`,
   `attn_pv_reduce`), which the XTX takes for head dim 256 prefill: its scores
-  are stored f16 and its Q is scaled first (`ATTN_SPLIT_F16`), and `roundings`
-  refuses both, so the reference needs an s rounding and a pre-scaled Q first.
+  are f32 and its probabilities f16, and its Q is scaled first
+  (`ATTN_THREE_PASS`); `roundings` refuses the scaled Q, so the reference needs
+  a pre-scaled Q first.
 - Other builds: the decode replay (`attn_partial_dyn`, `_dynac`,
   `attn_combine_live`, `attn_live`), the BDA, Q8, rows-batched (`_mrows`),
   head-dim-general, sinks, bias and compressed-segment builds, `attn_decode`,
@@ -7229,10 +7268,10 @@ not attention).
    (read, certain; cost likely).** For hd ≠ 128 (gemma, qwen35) and windowed
    layers, `attention_prefill_nonfa` computes `[mpad × kv_pad]` scores including
    keys outside the causal or window range (masked only in softmax), writes and
-   rereads them in f16, and allocates a larger tile (`nonfa_s`) each chunk. A
-   window layer on a full-context cache therefore pays for the whole depth. A
-   flash kernel for hd 256, or limiting the QK pass to the window, is the
-   candidate.
+   rereads them in f32 (the softmax overwrites them with f16 P), and allocates a
+   larger tile (`nonfa_s`) each chunk. A window layer on a full-context cache
+   therefore pays for the whole depth. A flash kernel for hd 256, or limiting
+   the QK pass to the window, is the candidate.
 5. **The submit splitter caps a reset-prone device's learned rate (read, likely;
    modest).** In `work.rs`, `max_prior_gain` bounds a learned rate to a multiple
    of the prior, so Raphael's `nc_fa` estimate stays far above its measured cost

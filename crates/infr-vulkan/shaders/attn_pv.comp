@@ -1,9 +1,9 @@
 #version 460
 // Non-FA prefill attention, stage 3: O[m,h,:] = sum_n P[h,m,n] · V[n,kvh,:]. A clean coopmat GEMM
 // (A=P, B=V, C=A·B) per head, batched over heads via gl_WorkGroupID.z. P is f16 (softmax output,
-// 0 on masked keys), V is f16, O is f32 ([m, nh*hd]). Keys masked for every row of a tile are
-// neither read nor summed (see `vlo`/`vhi`); the rest are summed with their P, 0 where a row
-// masks them.
+// stored over the f32 scores; 0 on masked keys), V is f16, O is f32 ([m, nh*hd]). Keys masked for
+// every row of a tile are neither read nor summed (see `vlo`/`vhi`); the rest are summed with
+// their P, 0 where a row masks them.
 // Split-K: gl_WorkGroupID.y = split; each split reduces its [split*ksplit, +ksplit) slice of the kv
 // dim and writes a PARTIAL O into o[split*(m*nh*hd) + ...]; a reduce pass sums the splits. This adds
 // workgroups + shortens the serial K-loop (attn_pv at high ctx is occupancy/latency-bound: few
@@ -34,8 +34,9 @@ layout(push_constant) uniform PC {
     uint kv_len;   // live keys; V rows from here to kv_pad are never read
     uint pos;      // absolute position of query row 0
     uint window;   // sliding-window span (0 = full causal), as attn_softmax
+    uint p_mul;    // f16 P elements per key slot: 2 over f32 scores, 1 over f16 scores
 } pc;
-layout(binding = 0) readonly buffer PB { float16_t p[]; }; // [nh, m, kv_pad]
+layout(binding = 0) readonly buffer PB { float16_t p[]; }; // P rows, [nh, m, p_mul*kv_pad]
 layout(binding = 1) readonly buffer VB { float16_t v[]; }; // [kv, nkv, hd]
 layout(binding = 2) writeonly buffer OB { float o[]; };    // [m, nh*hd]
 
@@ -77,7 +78,7 @@ void main() {
         for (uint idx = li; idx < BM * BK; idx += 128u) {
             uint r = idx / BK;
             uint cc = idx % BK;
-            As[r * SAK + cc] = p[pbase + (wgRow + r) * pc.kv_pad + (k0 + cc)];
+            As[r * SAK + cc] = p[pc.p_mul * pbase + (wgRow + r) * pc.p_mul * pc.kv_pad + (k0 + cc)];
         }
         for (uint idx = li; idx < BK * BN; idx += 128u) {
             uint kk = idx / BN;

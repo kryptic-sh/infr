@@ -1,7 +1,11 @@
 #version 460
-// Non-FA prefill attention, stage 2: row-wise softmax of S[h,m,:] with causal masking, in place
-// (S → P). One workgroup per (head, query-row); 256 threads reduce over the kv dimension. Keys are
-// valid for n in [lo, min(qpos+1, kv_real)); padded/causally-masked/out-of-window keys get P=0
+// Non-FA prefill attention, stage 2: row-wise softmax of S[h,m,:] with causal masking. One
+// workgroup per (head, query-row); 256 threads reduce over the kv dimension. The scores are f32;
+// the probabilities P are f16 and overwrite the row's own score storage (binding 1 is the same
+// buffer as binding 0, seen as f16): P[n] of row r sits at f16 element 2*r*kv_pad + n, in the
+// first half of that row's f32 span. Under F16_SCORES the scores are f16 too and P overwrites
+// each one in place (one binding). Keys are valid for n in [lo, min(qpos+1, kv_real));
+// padded/causally-masked/out-of-window keys get P=0
 // (attn_pv skips the keys masked for its whole tile and multiplies the rest by their P).
 // `window`>0 adds a sliding-window LOWER bound lo (gemma SWA layers): keys older than `window`
 // back from the query are masked.
@@ -12,12 +16,17 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC {
     uint m;          // query rows (padded)
-    uint kv_pad;     // padded kv width (row stride of S)
+    uint kv_pad;     // padded kv width (row stride of S and P)
     uint kv_real;    // true kv length (for masking)
     uint pos_offset; // absolute position of query row 0
     uint window;     // sliding-window span (0 = full causal); keys < qpos+1-window are masked
 } pc;
-layout(binding = 0) buffer SB { float16_t s[]; }; // [nh, m, kv_pad], read+write
+#ifdef F16_SCORES
+layout(binding = 0) buffer SB { float16_t s[]; }; // [nh, m, kv_pad] f16 scores, read + write
+#else
+layout(binding = 0) readonly buffer SB { float s[]; };      // [nh, m, kv_pad] f32 scores
+layout(binding = 1) writeonly buffer PB { float16_t p[]; }; // same buffer: P rows, stride 2*kv_pad
+#endif
 
 shared float red[256];
 
@@ -66,8 +75,26 @@ void main() {
     float inv = 1.0 / red[0];
 
     // normalize (recompute exp; masked/padded/out-of-window keys → 0)
+#ifdef F16_SCORES
+    // F16_SCORES (the f16-score fallback): P is f16 over the f16 score of the same key, so each
+    // thread reads and writes only its own element and no barrier is needed.
     for (uint n = t; n < pc.kv_pad; n += 256u) {
         float v = (n >= lo && n < limit) ? exp(float(s[base + n]) - m0) * inv : 0.0;
         s[base + n] = float16_t(v);
     }
+#else
+    // Chunk i is the keys [i*256, (i+1)*256); its P writes land on f32 score slots
+    // [i*128, (i+1)*128) of the row. Every thread reads its score into a register and all threads
+    // barrier before any writes, so the chunk's own slots (only i = 0 overlaps it) are consumed;
+    // for i >= 1 those slots belong to chunks before i, already read, and the chunks after i
+    // (slots from (i+1)*256) are untouched. kv_pad is a multiple of 256 and uniform, so every
+    // thread runs every barrier.
+    for (uint c = 0u; c < pc.kv_pad; c += 256u) {
+        uint n = c + t;
+        float v = (n >= lo && n < limit) ? exp(float(s[base + n]) - m0) * inv : 0.0;
+        memoryBarrierBuffer();
+        barrier();
+        p[2u * base + n] = float16_t(v);
+    }
+#endif
 }

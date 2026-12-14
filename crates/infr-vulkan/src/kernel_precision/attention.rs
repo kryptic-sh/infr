@@ -623,7 +623,7 @@ struct Roundings {
 }
 
 /// The roundings `prec` declares, or why the reference cannot follow it: the three-pass
-/// attention's f16 scores and scaled Q have no case here (`B-S5F-LEFT`).
+/// attention's scaled Q has no case here (`B-S5F-LEFT`).
 fn roundings(prec: &Precision) -> Result<Roundings, String> {
     let Precision::Attention {
         q,

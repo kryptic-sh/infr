@@ -3,7 +3,7 @@
 // A clean coopmat GEMM (no softmax interleave) per head — batched over heads via gl_WorkGroupID.z.
 // This is the llama.cpp non-flash approach: QK as one big GEMM (K reused across the M tile, full
 // coopmat utilization) instead of the flash kernel's small 64x64 tiles interleaved with softmax.
-// Q,K are f16; S is written f16. M is padded to BM, kv_len to BN (extra cols masked in softmax).
+// Q,K are f16; S is written f32. M is padded to BM, kv_len to BN (extra cols masked in softmax).
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -29,7 +29,11 @@ layout(push_constant) uniform PC {
 } pc;
 layout(binding = 0) readonly buffer QB { float16_t q[]; };  // [m, nh, hd]
 layout(binding = 1) readonly buffer KB { float16_t k[]; };  // [kv_len, nkv, hd] (cache)
-layout(binding = 2) writeonly buffer SB { float16_t s[]; }; // [nh, m, kv_len]
+#ifdef F16_SCORES
+layout(binding = 2) writeonly buffer SB { float16_t s[]; }; // [nh, m, kv_len], f16 scores
+#else
+layout(binding = 2) writeonly buffer SB { float s[]; };    // [nh, m, kv_len], f32 scores
+#endif
 
 shared float16_t As[BM * SAK];
 shared float16_t Bs[BN * SBK];
@@ -85,10 +89,12 @@ void main() {
         barrier();
     }
 
-    // store S[h, wgRow+sgRow.., wgCol+sgCol..] (row stride kv_len), converting f32 acc → f16
+    // store S[h, wgRow+sgRow.., wgCol+sgCol..] (row stride kv_len), f32 acc stored as is (rounded
+    // to f16 first under F16_SCORES, the fallback for a tile too big to bind at 4 bytes a score)
     uint sbase = h * pc.m * pc.kv_len;
     uint cr = wgRow + sgRow;
     uint cc0 = wgCol + sgCol;
+#ifdef F16_SCORES
     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> f00 =
         coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(acc00);
     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> f01 =
@@ -106,3 +112,14 @@ void main() {
     coopMatStore(f11, s, sbase + (cr + 16u) * pc.kv_len + (cc0 + 16u), pc.kv_len,
                  gl_CooperativeMatrixLayoutRowMajor);
 }
+#else
+    coopMatStore(acc00, s, sbase + (cr + 0u) * pc.kv_len + (cc0 + 0u), pc.kv_len,
+                 gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(acc01, s, sbase + (cr + 0u) * pc.kv_len + (cc0 + 16u), pc.kv_len,
+                 gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(acc10, s, sbase + (cr + 16u) * pc.kv_len + (cc0 + 0u), pc.kv_len,
+                 gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(acc11, s, sbase + (cr + 16u) * pc.kv_len + (cc0 + 16u), pc.kv_len,
+                 gl_CooperativeMatrixLayoutRowMajor);
+}
+#endif

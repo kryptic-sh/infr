@@ -344,8 +344,9 @@ fn attention_rounds_q_k_and_v() {
     }
 }
 
-/// Each of the three-pass attention's roundings, and the flash kernels' block width, moves the
-/// output.
+/// The three-pass attention's f16 probabilities (its scores stay f32, so rounding them is the
+/// flip) and the flash kernels' block width move the output; its scaled Q does not, at this
+/// model's power-of-two score scale.
 #[test]
 fn attention_rounds_scores_probabilities_and_blocks() {
     let (_f, model) = open("emu-q8", &synthetic_llama(Fill::Quant(DType::Q8_0)));
@@ -356,7 +357,6 @@ fn attention_rounds_scores_probabilities_and_blocks() {
         ..AttnEmu::F32
     };
     let split = AttnEmu {
-        s: Round::F16,
         p: Round::F16,
         q_scaled: true,
         ..q
@@ -372,7 +372,7 @@ fn attention_rounds_scores_probabilities_and_blocks() {
         (
             "scores",
             AttnEmu {
-                s: Round::None,
+                s: Round::F16,
                 ..split
             },
         ),

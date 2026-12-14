@@ -7,7 +7,7 @@
 //! the reference's own, which it leaves alone:
 //!
 //! - The three-pass cooperative-matrix attention (`attn_qk`, `attn_softmax`, `attn_pv`): Q scaled
-//!   and rounded to f16 again, f16 scores that carry no later scale, the row's softmax over those
+//!   and rounded to f16 again, f32 scores that carry no later scale, the row's softmax over those
 //!   scores, and f16 probabilities (`exp(s - max) · (1 / sum)`) into P·V.
 //! - The flash kernels (`attn_flash_softmax.glsl`): f32 scores against a running max that moves
 //!   with each block of [`AttnEmu::kv_tile`] keys, f16 probabilities against that max into P·V, the
@@ -387,7 +387,10 @@ mod tests {
         assert!((got4 - whole).abs() < 1e-6, "{got4} against {whole}");
     }
 
-    /// Each rounding of a row moves its output: with it off the answer is another one.
+    /// Each rounding of a row moves its output: with it off the answer is another one. The base
+    /// turns every lever on, score rounding included, which no shipped kernel declares (the
+    /// three-pass attention keeps its scores in f32), so that the emulation's own `s` stays
+    /// covered for a table that declares it.
     #[test]
     fn each_rounding_of_a_row_moves_the_output() {
         let scores = [0.37, 1.13, 0.81, 2.29, 1.71, 0.53];
@@ -462,7 +465,7 @@ mod tests {
     }
 
     /// Known answer for a three-pass row with a sliding window: the window keeps the last
-    /// [`WINDOW`] keys, the score is the f16 of the f16 scaled Q times the key, and each
+    /// [`WINDOW`] keys, the score is the f16 scaled Q times the key left in f32, and each
     /// probability is the f16 of `exp(s - max) * (1 / sum)`, worked in f64.
     #[test]
     fn a_three_pass_row_with_a_window_matches_the_hand_worked_answer() {
@@ -472,7 +475,7 @@ mod tests {
         let values = [9.0f32, 8.0, 7.0, 1.0, -2.0, 3.5];
         let (pos, lo) = (keys.len() - 1, keys.len() - WINDOW);
         let qs = f16(f64::from(q) * f64::from(scale));
-        let s: Vec<f64> = keys[lo..].iter().map(|&k| f16(qs * f64::from(k))).collect();
+        let s: Vec<f64> = keys[lo..].iter().map(|&k| qs * f64::from(k)).collect();
         let max = s.iter().fold(f64::NEG_INFINITY, |m, &x| m.max(x));
         let e: Vec<f64> = s.iter().map(|&x| (x - max).exp()).collect();
         let inv = 1.0 / e.iter().sum::<f64>();
@@ -498,7 +501,6 @@ mod tests {
             extras: false,
         };
         let emu = AttnEmu {
-            s: Round::F16,
             p: Round::F16,
             q_scaled: true,
             ..AttnEmu::F32
@@ -631,12 +633,12 @@ mod tests {
                 ..AttnEmu::F32
             })
         );
-        // The three-pass attention: scaled Q, f16 scores and probabilities.
+        // The three-pass attention: scaled Q, f32 scores, f16 probabilities.
         let split = declared(
             Round::F16,
             stored,
             stored,
-            Round::F16,
+            Round::None,
             Round::F16,
             true,
             None,
@@ -648,7 +650,7 @@ mod tests {
             &[DType::F16],
         )
         .unwrap();
-        assert!(e.q_scaled && e.s == Round::F16 && e.p == Round::F16 && e.needs_rows());
+        assert!(e.q_scaled && e.s == Round::None && e.p == Round::F16 && e.needs_rows());
         assert!(ok(
             "Attention",
             declared(

@@ -2610,6 +2610,11 @@ const ATTN_COMBINE_LIVE_SPV_BYTES: &[u8] =
 const ATTN_LIVE_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_live.spv"));
 const ATTN_QK_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_qk.spv"));
 const ATTN_QK_WARP_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_qk_warp.spv"));
+const ATTN_QK_S16_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_qk_s16.spv"));
+const ATTN_QK_WARP_S16_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_qk_warp_s16.spv"));
+const ATTN_SM_S16_SPV_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/attn_softmax_s16.spv"));
 const ATTN_FLASH_SPV_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash.spv"));
 const ATTN_FLASH_BM32_SPV_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/attn_flash_bm32.spv"));
@@ -2762,6 +2767,9 @@ static GEMM_PROJ_WARP_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_PARTIAL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_QK_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_QK_WARP_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_QK_S16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_QK_WARP_S16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
+static ATTN_SM_S16_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_BM32_SPV: OnceLock<Vec<u32>> = OnceLock::new();
 static ATTN_FLASH_PARTIAL_SPV: OnceLock<Vec<u32>> = OnceLock::new();
@@ -2885,6 +2893,22 @@ pub(crate) fn attn_qk_spv() -> &'static [u32] {
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn attn_qk_warp_spv() -> &'static [u32] {
     ATTN_QK_WARP_SPV.get_or_init(|| spv_words(ATTN_QK_WARP_SPV_BYTES))
+}
+/// `attn_qk` with f16 scores (`-DF16_SCORES`): the non-FA fallback for a tile too big to bind at
+/// 4 bytes a score.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_qk_s16_spv() -> &'static [u32] {
+    ATTN_QK_S16_SPV.get_or_init(|| spv_words(ATTN_QK_S16_SPV_BYTES))
+}
+/// `attn_qk_warp` with f16 scores (`-DF16_SCORES`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_qk_warp_s16_spv() -> &'static [u32] {
+    ATTN_QK_WARP_S16_SPV.get_or_init(|| spv_words(ATTN_QK_WARP_S16_SPV_BYTES))
+}
+/// `attn_softmax` over f16 scores (`-DF16_SCORES`), P in place over them.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn attn_softmax_s16_spv() -> &'static [u32] {
+    ATTN_SM_S16_SPV.get_or_init(|| spv_words(ATTN_SM_S16_SPV_BYTES))
 }
 /// Fused flash-attention prefill (QK→softmax→PV, no materialized S). Recorder `attention_prefill_flash`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

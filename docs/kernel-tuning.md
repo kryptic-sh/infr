@@ -669,11 +669,13 @@ integrated Intel Xe1 under Mesa ANV, and NVIDIA MX550, while flat on discrete RX
 `attn_nc_fa.pv_unroll8` picks the P·V loop of the non-coopmat flash prefill
 attention (`attn_nc_fa_hd128`, `_hd256`, `_hd512`, the path a device without a
 usable f16 cooperative matrix takes). On, it unrolls `PV_UNROLL` keys at a time
-inside a loop the driver must not unroll, which avoids the register spill that
-the full unroll causes on RADV GCN; off, it takes the `_pvfull` twins
-(`-DPV_FULL_UNROLL`), whose plain loop over a block's keys the driver may unroll
-whole. Both sum the same products in the same order. Default: on, on every
-device; no table row turns it off yet (`CHANGELOG.md` has the measurements).
+(in groups of four, each group reading one vec4 of a row's probabilities) inside
+a loop the driver must not unroll, which avoids the register spill that the full
+unroll causes on RADV GCN; off, it takes the `_pvfull` twins
+(`-DPV_FULL_UNROLL`), whose plain loop over a block's groups of four keys the
+driver may unroll whole. Both sum the same products in the same order. Default:
+on, on every device; no table row turns it off yet (`CHANGELOG.md` has the
+measurements).
 
 `attn_nc_fa.gqa_heads` (1, 2 or 4) is how many query heads of one KV group a
 workgroup of the non-coopmat flash prefill attention takes. At 1 each workgroup

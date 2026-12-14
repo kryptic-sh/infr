@@ -31,6 +31,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The non-coopmat flash prefill (`attn_nc_fa`, the path where cooperative
+  matrix is unavailable) runs its P·V sum faster.** Each V row is now read once
+  per key for all of a thread's query rows, and the probabilities sit in shared
+  memory as vec4 read four keys at a time; the output is bit-identical. At the
+  deepest cell measured, 3 alternated rounds each: NVIDIA MX550 `gemma-3-1b-it`
+  `pp512@d32768` 757.32 → 922.87 t/s, Intel Xe1 `Qwen3-0.6B` `pp512@d32768`
+  37.01 → 38.98 t/s. Not yet measured on AMD.
 - **The tolerance gate's order floor now also applies to `Int8` on a float KV
   cache.** In 0.8.0 the floor covered the float classes only (`F32`,
   `F16-operand`, `BF16-operand`); the quantized-KV and `FP8` classes keep plain

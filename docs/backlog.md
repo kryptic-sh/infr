@@ -3443,9 +3443,13 @@ load 1.68 at the start), with no run in the slow mode. It is attention:
 ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
 `docs/perf/devices/mx550.md`, "2026-12-13: `load@4k` at the default chunk".
 
-- **Lever proposed, awaiting the orchestrator's decision:** a larger
-  `attn_nc_fa` row tile (BM 64) behind a tuning parameter, per the tuning rules
-  in `AGENTS.md`.
+- **Landed after that profile:** the P·V reorder of 2026-12-14 (`pp4096` prefill
+  throughput +15.1% on the MX550; `docs/perf/devices/mx550.md`, "2026-12-14:
+  `attn_nc_fa` P·V reorder"). The gap against `llama.cpp` and the
+  `attn_nc_fa_hd128_g2` op profile above are owed a re-measure.
+- **Larger row tile (BM 64): exists and was measured.** It is
+  `attn_nc_fa.rows = 64` (`-DROWS64`, `docs/kernel-tuning.md`), off by default
+  because it loses at depth on both devices; its table is in that paragraph.
 - **Further options:** a subgroup variant of `attn_nc_fa`, and f16 math. Both
   need tolerance rows before they land.
 - Slice 14B below is the older plan for the same kernel; its `-59%` and its

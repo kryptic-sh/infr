@@ -175,6 +175,38 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-14: `attn_nc_fa` P·V reorder
+
+Measured 2026-12-14 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`), release builds,
+under `gatr perf` (1-minute load 0.92 at the start, 0.05 at the end). Base is
+`79e645a9` (the `office/nc-fa-nonfinite` tip); new is that plus the change: the
+P·V loop of `attn_nc_fa.comp` runs keys outside and a thread's query rows
+inside, so each V row read from shared memory serves every row the thread owns,
+and P is read as one vec4 per row per four keys. The builds were alternated
+base/new for 3 rounds, one process per figure:
+`infr bench <model> -p P -n 0 [-d D] -r 1 --json`, the `llama-bench` random-id
+workload, `unsloth` `Qwen3-0.6B` `Q4_K_M`.
+
+Each figure is one `-r 1` rep after `infr bench`'s own untimed warmup
+(`Llama::warmup`, `docs/perf/benchmarking.md`), the three alternated rounds
+standing in for repetitions; no timed rep was dropped.
+
+Output is bit-identical to base: the per-tile dump over every `attn_nc_fa` build
+(`G` 1, 2, 4, `_pvfull` on and off, rows 32 and 64) compared 55,976,960 words,
+equal on this device and on the MX550.
+
+| Cell           | base t/s (3 rounds)    |   Mean | new t/s (3 rounds)     |   Mean | new / base |
+| -------------- | ---------------------- | -----: | ---------------------- | -----: | ---------: |
+| `pp512`        | 923.47, 919.35, 916.97 | 919.93 | 942.44, 940.22, 937.77 | 940.14 |      +2.2% |
+| `pp4096`       | 448.39, 447.63, 447.15 | 447.72 | 492.68, 491.77, 491.62 | 492.02 |      +9.9% |
+| `pp512@d16384` | 79.02, 79.05, 78.99    |  79.02 | 88.07, 87.92, 87.88    |  87.96 |     +11.3% |
+| `pp512@d32768` | 36.99, 37.01, 37.02    |  37.01 | 38.95, 38.98, 39.01    |  38.98 |      +5.3% |
+
+Not measured: no AMD device on the non-coopmat flash prefill path (RADV GCN,
+where the register spill `PV_UNROLL` exists for was seen; RDNA; and AMD
+Windows), though the change reaches every device that takes it; the `_r64`
+builds hold more per-thread registers (`part` and `p4` arrays at `RO` 4).
+
 ### 2026-12-10: `device.llc_bytes` sweep and `attn_split.decode_gqa_heads` ladder
 
 Measured 2026-12-10 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, Intel(R) Graphics

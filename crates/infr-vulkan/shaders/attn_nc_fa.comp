@@ -21,7 +21,9 @@
 // Register blocking, which is what makes the tier fast on a small GPU: shared-memory reads, not
 // arithmetic, bound the earlier one-score-column-per-load form. Each thread computes RS query
 // rows × 2 key columns of the score tile from vec4 reads (RS + 2 reads per 4·2·RS fmas), and
-// RO rows × 4 dims of the output per V chunk (RO + 4 reads per 16·RO fmas per 4 keys). The
+// RO rows × 4 dims of the output per V chunk. The P·V loop runs over keys outside and the
+// thread's RO rows inside: each V vec4 read from shared serves all RO rows, and each row's
+// probabilities come as one vec4 read per 4 keys (RO + 4 reads per 16·RO fmas per 4 keys). The
 // softmax runs SM_T threads per row with the row max and sum combined through shared memory.
 // Every score and output sum keeps the order of the scalar form it replaced (k ascending, keys
 // ascending within a block), so only the block partial's fold into the accumulator moved.
@@ -35,7 +37,7 @@
 //    The ring only recycles rows the window mask already excludes, so a recycled row's (real,
 //    newer) K value is always masked to −1e30 before softmax;
 //  • a masked key contributes nothing even where its V is not finite (0·inf would be NaN): the
-//    P·V sum selects 0 in place of a masked key's V (PV_TERM) in every block that holds one, as
+//    P·V sum selects 0 in place of a masked key's V (PV_GROUP) in every block that holds one, as
 //    attn_partial and the host reference never read them, and ggml-cpu's flash_attn_ext skips a
 //    masked key;
 //  • a row with no live key (its l stays 0) outputs 0, as `l > 0 ? acc/l : 0` gives;
@@ -53,7 +55,7 @@
 // tile's own causal end, which only drops trailing blocks wholly past every row's position. Such
 // a block is an exact no-op on a row (p = 0, rmax = mold, corr = exp(0) = 1, part = +0), so
 // dropping it changes no bit; its keys are masked for every row, so a non-finite V there is
-// selected as 0 (PV_TERM) and leaves the row finite in both builds.
+// selected as 0 (PV_GROUP) and leaves the row finite in both builds.
 //
 // Doubled row tile (`-DROWS64`, `attn_nc_fa.rows = 64`, GQA builds only): BM=64, so a tile holds
 // 64/GQA_G rows of each head, no more than the 32 of a G=1 tile, and its rows still sit in ONE G=1
@@ -103,51 +105,82 @@ uint gqa_tile_guard[(BMG <= BM_ONE && BM_ONE % BMG == 0u) ? 1 : -1];
 const uint BN = 64u;            // kv positions per block
 const uint PV_UNROLL = 8u;      // keys the P·V loop unrolls at a time
 // GLSL has no static_assert, so a negative array size is the compile-time check: BN must be a
-// multiple of the unroll step, or the inner loop reads past the block.
-uint pv_unroll_guard[BN % PV_UNROLL == 0u ? 1 : -1];
+// multiple of the unroll step, or the inner loop reads past the block, and the step a multiple
+// of 4, since each group reads one aligned vec4 of 4 keys' probabilities.
+uint pv_unroll_guard[(BN % PV_UNROLL == 0u && PV_UNROLL % 4u == 0u) ? 1 : -1];
 const uint THREADS = 256u;
 const uint KC = 32u;            // dims per QK chunk
 const uint VC = 64u;            // dims per PV chunk
 const uint QP4 = KC / 4u + 1u;  // vec4 pitch of a Q or K chunk row (+1 spreads banks)
 const uint VP4 = VC / 4u;       // vec4 pitch of a V chunk row
 const uint SP = BN + 4u;        // float pitch of a score row (+4 keeps rows 16-byte aligned)
+const uint SP4 = SP / 4u;       // vec4 pitch of a score row
+// A score row must hold whole vec4s, or the vec4 view of Ss splits a row.
+uint sp_guard[SP % 4u == 0u ? 1 : -1];
 // QK: thread (rg, cg) owns rows rg·RS .. +RS and key columns cg, cg + BN/2.
 const uint QK_COLS = BN / 2u;
 const uint RS = BM / (THREADS / QK_COLS);
 
-// The P·V sum over one block's keys, TERM(j) per key j in ascending order.
+// The P·V sum over one block's keys, GROUP(j) per group of 4 keys j .. j+3 in ascending order.
 #ifdef PV_FULL_UNROLL
 // The driver may unroll all BN keys (`attn_nc_fa.pv_unroll8 = false`), for a device where
 // hoisting every load does not spill.
-#define PV_KEYS(TERM)                                                                          \
-    for (uint j = 0u; j < BN; j++) {                                                           \
-        TERM(j);                                                                               \
+#define PV_KEYS(GROUP)                                                                         \
+    for (uint j = 0u; j < BN; j += 4u) {                                                       \
+        GROUP(j);                                                                              \
     }
 #else
 // Unrolled PV_UNROLL keys at a time: a full BN-key unroll hoists every load and spills past
 // 256 VGPRs on RADV GCN, which costs more than the hoisting buys. Same keys in the same order
 // as the PV_FULL_UNROLL loop.
-#define PV_KEYS(TERM)                                                                          \
+#define PV_KEYS(GROUP)                                                                         \
     [[dont_unroll]] for (uint j = 0u; j < BN; j += PV_UNROLL) {                                \
-        [[unroll]] for (uint jj = 0u; jj < PV_UNROLL; jj++) {                                  \
-            TERM(j + jj);                                                                      \
+        [[unroll]] for (uint jj = 0u; jj < PV_UNROLL; jj += 4u) {                              \
+            GROUP(j + jj);                                                                     \
         }                                                                                      \
     }
 #endif
-// P·V terms. Both accumulate with an explicit fma, so the rounding does not depend on the
-// compiler's choice of whether to contract a multiply and an add, and the two agree bit for bit
-// wherever every V is finite.
-// PV_TERM_LIVE: a block whose keys are all live for every row of the tile (`blk_live`), which is
+// P·V groups: keys outside, the thread's rows inside, so one V read serves every row. Each
+// row's `part[i]` takes its keys in ascending order, one fma per key, from +0, which is the
+// order of a loop over that row alone. Both accumulate with an explicit fma, so the rounding does
+// not depend on the compiler's choice of whether to contract a multiply and an add, and the two
+// agree bit for bit wherever every V is finite.
+// PV_GROUP_LIVE: a block whose keys are all live for every row of the tile (`blk_live`), which is
 // most blocks at depth.
-#define PV_TERM_LIVE(j) part = fma(vec4(Ss[r * SP + (j)]), KVs[(j) * VP4 + dq], part)
-// PV_TERM: a key outside the row's live keys [klo, khi] is dropped by a select on its V, not by
-// multiplying by p = 0: that product is NaN for a non-finite V, and the select excludes the key
-// whatever the driver does with a NaN. There p is exactly +0, so the select adds +0 in place of
-// the product's ±0, and `part` starts at +0 and is never -0 (a sum is -0 only if both terms
-// are), so part + (±0) == part.
-#define PV_TERM(j)                                                                             \
-    part = fma(vec4(Ss[r * SP + (j)]),                                                         \
-               ((b0 + (j) >= klo && b0 + (j) <= khi) ? KVs[(j) * VP4 + dq] : vec4(0.0)), part)
+#define PV_GROUP_LIVE(j)                                                                       \
+    {                                                                                          \
+        vec4 p4[RO];                                                                           \
+        [[unroll]] for (uint i = 0u; i < RO; i++) {                                            \
+            p4[i] = Ss[(rp * RO + i) * SP4 + ((j) >> 2u)];                                     \
+        }                                                                                      \
+        [[unroll]] for (uint k = 0u; k < 4u; k++) {                                            \
+            vec4 v = KVs[((j) + k) * VP4 + dq];                                                \
+            [[unroll]] for (uint i = 0u; i < RO; i++) {                                        \
+                part[i] = fma(vec4(p4[i][k]), v, part[i]);                                     \
+            }                                                                                  \
+        }                                                                                      \
+    }
+// PV_GROUP: a key outside a row's live keys [klo[i], khi[i]] is dropped by a select on its V, not
+// by multiplying by p = 0: that product is NaN for a non-finite V, and the select excludes the
+// key whatever the driver does with a NaN. The select is per row, so a V that one row masks is
+// still read by a row that holds the key live. There p is exactly +0, so the select adds +0 in
+// place of the product's ±0, and `part` starts at +0 and is never -0 (a sum is -0 only if both
+// terms are), so part + (±0) == part.
+#define PV_GROUP(j)                                                                            \
+    {                                                                                          \
+        vec4 p4[RO];                                                                           \
+        [[unroll]] for (uint i = 0u; i < RO; i++) {                                            \
+            p4[i] = Ss[(rp * RO + i) * SP4 + ((j) >> 2u)];                                     \
+        }                                                                                      \
+        [[unroll]] for (uint k = 0u; k < 4u; k++) {                                            \
+            vec4 v = KVs[((j) + k) * VP4 + dq];                                                \
+            [[unroll]] for (uint i = 0u; i < RO; i++) {                                        \
+                uint kp = b0 + (j) + k;                                                        \
+                part[i] = fma(vec4(p4[i][k]), (kp >= klo[i] && kp <= khi[i]) ? v : vec4(0.0),  \
+                              part[i]);                                                        \
+            }                                                                                  \
+        }                                                                                      \
+    }
 
 // PV: thread (rp, dq) owns rows rp·RO .. +RO and dims dq·4 .. +4 of each V chunk.
 const uint PV_DQ = VC / 4u;
@@ -180,12 +213,15 @@ layout(binding = 3) writeonly buffer OB { float o[]; };   // [q_len, nh, hd]
 
 shared vec4 Qs[BM * QP4];       // KC-dim chunk of the query tile
 shared vec4 KVs[BN * VP4];      // KC-dim chunk of the K block, then VC-dim chunks of V
-shared float Ss[BM * SP];       // masked scores, then probabilities
+shared vec4 Ss[BM * SP4];       // masked scores, then probabilities; SS(i) is float i of the tile
 shared float redm[BM * SM_T];   // per-thread partial row max
 shared float reds[BM * SM_T];   // per-thread partial row sum
 shared float mrow[BM];          // running row max
 shared float lrow[BM];          // running row sum
 shared float corr[BM];          // per-row rescale for the current block
+
+// Float i of the score tile, the row pitch being SP floats; vec4 reads of 4 keys use Ss directly.
+#define SS(i) Ss[(i) >> 2u][(i) & 3u]
 
 void main() {
 #ifdef GQA_G
@@ -317,7 +353,7 @@ void main() {
                 uint j = cg + e * QK_COLS;
                 uint kpos = b0 + j;
                 bool dead = kpos >= pc.kv_len || kpos > qpos[i] || kpos < lo_r[i];
-                Ss[(rg * RS + i) * SP + j] = dead ? -1e30 : s[i][e] * scale;
+                SS((rg * RS + i) * SP + j) = dead ? -1e30 : s[i][e] * scale;
             }
         }
         barrier();
@@ -328,7 +364,7 @@ void main() {
             uint row = srow + p * SM_RPASS;
             float pmax = -1e30;
             [[unroll]] for (uint c = 0u; c < SM_C; c++) {
-                sv[p][c] = Ss[row * SP + spart * SM_C + c];
+                sv[p][c] = SS(row * SP + spart * SM_C + c);
                 pmax = max(pmax, sv[p][c]);
             }
             redm[row * SM_T + spart] = pmax;
@@ -347,7 +383,7 @@ void main() {
                 // dead scores stay EXACTLY zero even in an all-dead block (where rmax would be
                 // -1e30 and exp(s - rmax) = exp(0) = 1 — pad rows / window edges hit this).
                 float pr = (sv[p][c] > -1e29) ? exp(sv[p][c] - rmax) : 0.0;
-                Ss[row * SP + spart * SM_C + c] = pr;
+                SS(row * SP + spart * SM_C + c) = pr;
                 psum += pr;
             }
             reds[row * SM_T + spart] = psum;
@@ -370,7 +406,7 @@ void main() {
         // Whether every key of this block is live for every row of the tile, pad rows included:
         // the block starts at or after the highest window base of the tile's rows and ends at or
         // before the lowest causal end (and kv_len - 1). Uniform across the workgroup, so the
-        // choice of PV_TERM_LIVE or PV_TERM below does not diverge. Any block that holds a key
+        // choice of PV_GROUP_LIVE or PV_GROUP below does not diverge. Any block that holds a key
         // masked for some row fails it and takes the select.
 #ifdef GQA_G
         uint qp_hi = pc.pos + qr0 + BMG - 1u;
@@ -395,22 +431,27 @@ void main() {
                                             : vec4(0.0);
                 }
                 barrier();
+                vec4 part[RO];
+                uint klo[RO];
+                uint khi[RO];
                 [[unroll]] for (uint i = 0u; i < RO; i++) {
                     uint r = rp * RO + i;
-                    vec4 part = vec4(0.0);
+                    part[i] = vec4(0.0);
 #ifdef GQA_G
                     uint qp = pc.pos + qr0 + r % BMG;
 #else
                     uint qp = pc.pos + qr0 + r;
 #endif
-                    uint klo = (pc.window > 0u && qp + 1u > pc.window) ? qp + 1u - pc.window : 0u;
-                    uint khi = min(qp, pc.kv_len - 1u);
-                    if (blk_live) {
-                        PV_KEYS(PV_TERM_LIVE)
-                    } else {
-                        PV_KEYS(PV_TERM)
-                    }
-                    acc_o[i][c] = acc_o[i][c] * corr[r] + part;
+                    klo[i] = (pc.window > 0u && qp + 1u > pc.window) ? qp + 1u - pc.window : 0u;
+                    khi[i] = min(qp, pc.kv_len - 1u);
+                }
+                if (blk_live) {
+                    PV_KEYS(PV_GROUP_LIVE)
+                } else {
+                    PV_KEYS(PV_GROUP)
+                }
+                [[unroll]] for (uint i = 0u; i < RO; i++) {
+                    acc_o[i][c] = acc_o[i][c] * corr[rp * RO + i] + part[i];
                 }
                 barrier();
             }

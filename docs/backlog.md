@@ -1931,18 +1931,14 @@ configuration.
 
 New on these devices, ranked:
 
-1. **`gemma3-1b` clean F32 prefill, prompt 2, over its bound on both (P5-shaped:
-   the former `B-XE1-UB32-FLOAT-PREFILL`, fixed on the Xe1 by the S9 order
-   floor, `66199bc8`, which landed after this sweep).** `Vulkan1`: `gpu-float`,
-   `gpu-float-static`, `gpu-float-nocoopmat` and `gpu-float-nocoopmat-static`
-   all give kl_max `1.1768e-4` at pos 115 over the `6.3913e-5` shadow bound
-   (1.84x; offset `2.5565e-5`); the `ub32` pair passes, the opposite of the Xe1,
-   where only `ub32` misses. `Vulkan0`: only the three `nocoopmat` configs miss
-   (`7.3260e-5` on `gpu-float-nocoopmat` and `-static`, 1.15x; `1.3496e-4` on
-   `gpu-float-nocoopmat-ub32`, 2.11x), while the coopmat float configs pass
-   prefill. After the S9 floor only the `ub32` one still fails there. So the F32
-   GEMM path under this driver is what under-emulates, on RDNA2 and RDNA4 alike.
-   Position 115 is the Xe1's too.
+1. **`gemma3-1b` clean F32 prefill, prompt 2, over its bound on `Vulkan0`
+   (P5-shaped: the former `B-XE1-UB32-FLOAT-PREFILL`, fixed on the Xe1 by the S9
+   order floor, `66199bc8`, which landed after this sweep).** Only the three
+   `nocoopmat` configs miss (`7.3260e-5` on `gpu-float-nocoopmat` and `-static`,
+   1.15x; `1.3496e-4` at pos 115 on `gpu-float-nocoopmat-ub32`, 2.11x), while
+   the coopmat float configs pass prefill. After the S9 floor only the `ub32`
+   one still fails there. The coopmat/`nocoopmat` split points at the F32 GEMM
+   path under this driver as what under-emulates. Position 115 is the Xe1's too.
 2. **`ernie-0.3b-q4` `Int8` decode kl_max `3.1501e-2` at pos 36 over `1.6860e-2`
    (1.87x), `Vulkan0` prompt 0, `gpu` and `gpu-ub32`.** `Vulkan1` passes the
    same cells numerically (only the mixed failure).
@@ -1985,10 +1981,11 @@ New on these devices, ranked:
    `ernie-0.3b-q4` 109 ops, `lfm3-q4` 119, `qwen3-0.6b` 169, `qwen3-1.7b` 169;
    `Vulkan1`, `ernie-0.3b-q4` 1, `lfm3-q4` 12, `qwen3-0.6b` 56.
 
-Entries landed: 71 `known_defects` entries scoped `Targeted` to
-`AMD_PROPRIETARY` and the arch, `AmdRdna4` (43) and `AmdRdna2` (28), each with
-`coopmat`, `i8_dot` and `float_coopmat` as the configuration ran: mixing under
-`B-PRECISION-MIXED` (22 and 10), numeric under this entry (10 and 9; the two
+Entries landed: 67 `known_defects` entries scoped `Targeted` to
+`AMD_PROPRIETARY` and the arch, `AmdRdna4` (43) and `AmdRdna2` (24, after the
+four `Vulkan1` float prefill entries were removed), each with `coopmat`,
+`i8_dot` and `float_coopmat` as the configuration ran: mixing under
+`B-PRECISION-MIXED` (22 and 10), numeric under this entry (10 and 5; the two
 `Vulkan0` `gemma3-1b` `gpu-float-nocoopmat` and `-static` prefill ones were
 removed after the live re-run, the S9 floor (`66199bc8`) clearing those cells),
 conflicts under `B-EMULATION-S3B-GAPS` (6 and 4) and the `qwen35-0.8b` graph
@@ -1998,8 +1995,9 @@ significant digits), which each note records; the two top-1 entries
 (`gemma3-1b-gpu-prefill-top1-rdna2-win` and its `ub32` twin) follow the existing
 1.8 ceiling (+7.0% over the 1.682-nat widest miss).
 `the_amd_windows_cells_are_all_accounted_for` replays the cells of the two logs
-that the older entries did not cover (the 77 and 51 `UNEXPECTED:` cells that
-remain after the two floor-cleared `Vulkan0` cells were dropped; not the 12
+that the older entries did not cover (the 77 and 47 `UNEXPECTED:` cells that
+remain after the two floor-cleared `Vulkan0` cells and the four `Vulkan1`
+`gemma3-1b` `gpu-float*` prompt 2 prefill cells were dropped; not the 12
 `known,` cells above, which the coopmat-scoped entries already matched) through
 the table, with each run's environment derived from its configuration by the
 shared `run_env_for`: no unexpected cell, no stale entry, every AMD Windows

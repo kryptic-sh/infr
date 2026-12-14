@@ -67,10 +67,8 @@ const RDNA4_QUANT: DeviceScope = amd_windows("AmdRdna4", true, true);
 const RDNA4_FLOAT: DeviceScope = amd_windows("AmdRdna4", true, false);
 const RDNA4_NOCOOPMAT: DeviceScope = amd_windows("AmdRdna4", false, false);
 /// The same driver on the Ryzen 5 7600 iGPU (RDNA2), which it gives no cooperative matrices.
-/// Its nocoopmat configs run as the float ones do, so they share `RDNA2_FLOAT`.
 const RDNA2_QUANT: DeviceScope = amd_windows("AmdRdna2", false, true);
 const RDNA2_FLOAT: DeviceScope = amd_windows("AmdRdna2", false, false);
-const RDNA2_NOCOOPMAT: DeviceScope = RDNA2_FLOAT;
 
 const fn amd_windows(arch: &'static str, coopmat: bool, i8_dot: bool) -> DeviceScope {
     DeviceScope::Targeted {
@@ -2528,62 +2526,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         },
         note: "gemma-3-1b gpu-ub32 prompt 2 prefill top-1 miss at pos 156, widest 1.682 nats \
                over the 1.50-nat near-tie margin, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-float-prefill-kl-max-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float",
-        scope: RDNA2_FLOAT,
-        matcher: DefectMatch::Numeric {
-            phase: "prefill",
-            metric: "kl_max",
-            max_measured: 1.25e-4,
-        },
-        note: "gemma-3-1b gpu-float prompt 2 prefill kl_max 1.1768e-4 at pos 115 over the \
-               6.3913e-5 shadow bound, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-float-static-prefill-kl-max-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float-static",
-        scope: RDNA2_FLOAT,
-        matcher: DefectMatch::Numeric {
-            phase: "prefill",
-            metric: "kl_max",
-            max_measured: 1.25e-4,
-        },
-        note: "gemma-3-1b gpu-float-static prompt 2 prefill kl_max 1.1768e-4 at pos 115 over \
-               the 6.3913e-5 shadow bound, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-float-nocoopmat-prefill-kl-max-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float-nocoopmat",
-        scope: RDNA2_NOCOOPMAT,
-        matcher: DefectMatch::Numeric {
-            phase: "prefill",
-            metric: "kl_max",
-            max_measured: 1.25e-4,
-        },
-        note: "gemma-3-1b gpu-float-nocoopmat prompt 2 prefill kl_max 1.1768e-4 at pos 115 \
-               over the 6.3913e-5 shadow bound, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
-    },
-    KnownDefect {
-        id: "gemma3-1b-gpu-float-nocoopmat-static-prefill-kl-max-rdna2-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float-nocoopmat-static",
-        scope: RDNA2_NOCOOPMAT,
-        matcher: DefectMatch::Numeric {
-            phase: "prefill",
-            metric: "kl_max",
-            max_measured: 1.25e-4,
-        },
-        note: "gemma-3-1b gpu-float-nocoopmat-static prompt 2 prefill kl_max 1.1768e-4 at pos \
-               115 over the 6.3913e-5 shadow bound, on AMD Windows RDNA2 (Ryzen 5 7600 iGPU)",
     },
     KnownDefect {
         id: "lfm3-q4-gpu-decode-mixed-f32-i8-rdna2-win",

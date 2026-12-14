@@ -455,26 +455,6 @@ const RDNA2_CELLS: &[Cell] = &[
         ],
     },
     Cell {
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float",
-        prompts: &[(2, &[Atom::Numeric("prefill", "kl_max", 1.1768e-4)])],
-    },
-    Cell {
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float-static",
-        prompts: &[(2, &[Atom::Numeric("prefill", "kl_max", 1.1768e-4)])],
-    },
-    Cell {
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float-nocoopmat",
-        prompts: &[(2, &[Atom::Numeric("prefill", "kl_max", 1.1768e-4)])],
-    },
-    Cell {
-        model: "gemma-3-1b-it-Q4_K_M.gguf",
-        config: "gpu-float-nocoopmat-static",
-        prompts: &[(2, &[Atom::Numeric("prefill", "kl_max", 1.1768e-4)])],
-    },
-    Cell {
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         prompts: &[
@@ -728,5 +708,5 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
             );
         }
     }
-    assert_eq!(checked, 72, "every AMD Windows entry must be checked");
+    assert_eq!(checked, 68, "every AMD Windows entry must be checked");
 }

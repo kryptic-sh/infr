@@ -82,7 +82,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   drivers fused the old multiply and add; on a driver that did not, each term's
   rounding may now differ by an ulp, expected within the tolerance rows.
   Measured at parity with the previous kernel on the Xe1 and the MX550, shallow
-  and at depth.
+  and at depth. A tolerance run on AMD Windows RDNA2 (the Ryzen 5 7600 iGPU)
+  reported the four gemma-3-1b float prefill `kl_max` known-defect entries
+  (`gpu-float`, `gpu-float-static`, `gpu-float-nocoopmat` and
+  `gpu-float-nocoopmat-static`) STALE, so the fix clears them and they are
+  removed.
 
 ## [0.8.0] - 2026-12-14
 

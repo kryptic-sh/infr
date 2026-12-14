@@ -1,9 +1,10 @@
 device = "AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna4 driver=MESA_RADV integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x6403005"
-hash = "77df44ab"
+hash = "4691af8b"
 rows = [
   "radv-rdna4-flash-bm32 [class row, maintainer] sets attn_flash.force_bm32",
   "radv-rdna4-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
+  "radv-rdna4-flash-few-rows [class row, maintainer] sets attn_flash.gqa_fold, attn_flash.min_head_rows, attn_flash.min_rows",
   "radv-rdna4-q4k-decode-float [class row, maintainer] sets mmv_mw.decode_int8@q4_k",
   "radv-rdna4-float-coopmat-off [class row, maintainer] sets gemm.float_coopmat",
   "radv-rdna4-coopmat-fresh-acc [class row, maintainer] sets gemm.coopmat_fresh_acc",
@@ -80,14 +81,14 @@ rows = [
 "mmv_mrow.o4_all_widths" = { value = "false", source = "default" }
 "mmv_mrow.q4k_packed_meta" = { value = "true", source = "default" }
 "mmv_decode.enabled" = { value = "true", source = "default" }
-"attn_flash.min_rows" = { value = "8", source = "default" }
-"attn_flash.min_head_rows" = { value = "64", source = "default" }
+"attn_flash.min_rows" = { value = "2", source = "row radv-rdna4-flash-few-rows" }
+"attn_flash.min_head_rows" = { value = "16", source = "row radv-rdna4-flash-few-rows" }
 "attn_flash.min_kv_deep" = { value = "8192", source = "default" }
 "attn_flash.force_bm32" = { value = "true", source = "row radv-rdna4-flash-bm32" }
 "attn_flash.row_own" = { value = "false", source = "default" }
 "attn_flash.sg_rows" = { value = "true", source = "row radv-rdna4-flash-sg-rows" }
 "attn_flash.coopmat2" = { value = "false", source = "default" }
-"attn_flash.gqa_fold" = { value = "false", source = "default" }
+"attn_flash.gqa_fold" = { value = "true", source = "row radv-rdna4-flash-few-rows" }
 "attn_flash.splits" = { value = "0", source = "default" }
 "attn_flash.full_wg" = { value = "1024", source = "default" }
 "attn_flash.target_wg" = { value = "2048", source = "default" }

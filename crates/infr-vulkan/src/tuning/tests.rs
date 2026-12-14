@@ -481,8 +481,14 @@ fn defaults_are_the_pre_table_rules() {
         let rdna2_amdwin_igpu =
             f.arch == "AmdRdna2" && f.driver.as_deref() == Some("AMD_PROPRIETARY") && f.integrated;
         let mx550 = f.driver.as_deref() == Some("NVIDIA_PROPRIETARY") && f.device_id == 0x1f9f;
-        assert_eq!(t.flash_min_rows, 8, "{id}");
-        assert_eq!(t.flash_min_head_rows, 64, "{id}");
+        // `radv-rdna4-flash-few-rows` (RDNA4 RADV) admits 2 to 7 query rows at depth to the flash
+        // tiers; every other device keeps the family defaults.
+        let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
+        assert_eq!(
+            (t.flash_min_rows, t.flash_min_head_rows),
+            if rdna4_radv { (2, 16) } else { (8, 64) },
+            "{id}"
+        );
         assert_eq!(
             t.flash_min_kv_deep,
             if xe1_anv_igpu || rdna2_amdwin_igpu {
@@ -508,14 +514,19 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         // recorder.rs's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
-        let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(t.flash_force_bm32, rdna4_radv, "{id}");
         // `radv-rdna4-flash-sg-rows` (RDNA4 RADV) and `amd-proprietary-rdna3-flash-sg-rows`
         // (discrete RDNA3 AMD Windows) take attn_flash_sg.
         let rdna3_amdwin_discrete =
             f.arch == "AmdRdna3" && f.driver.as_deref() == Some("AMD_PROPRIETARY") && !f.integrated;
         assert_eq!(t.flash_sg_rows, rdna4_radv || rdna3_amdwin_discrete, "{id}");
-        assert_eq!(t.flash_gqa_fold, rdna3_amdwin_discrete, "{id}");
+        // The fold is off by default; the discrete RDNA3 AMD Windows row and
+        // `radv-rdna4-flash-few-rows` turn it on.
+        assert_eq!(
+            t.flash_gqa_fold,
+            rdna3_amdwin_discrete || rdna4_radv,
+            "{id}"
+        );
         // The family default; `radv-rdna3-flash-row-own` (RADV) and
         // `amd-proprietary-rdna3-flash-row-own` (the AMD Windows driver) take the accumulator-O
         // prefill on the discrete RDNA3 parts they were measured on (bit-identical output).
@@ -2882,7 +2893,8 @@ fn mmv_mw_q2_warp_defaults_overrides_and_validation() {
     );
 }
 
-/// `attn_flash.min_head_rows` (default 64) and `attn_flash.min_kv_deep` (default 8192, lowered to
+/// `attn_flash.min_head_rows` (default 64, lowered to 16 on RDNA4 under RADV by
+/// `radv-rdna4-flash-few-rows`) and `attn_flash.min_kv_deep` (default 8192, lowered to
 /// 1024 on integrated Intel Xe1 under Mesa ANV and integrated AMD RDNA2 under `AMD_PROPRIETARY`)
 /// resolve per fixture, restore generic defaults under `rows = false`, and honor overrides from
 /// `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (including `0` and `max`). So does
@@ -2893,8 +2905,13 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
     const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";
+    const RDNA4_RADV: &str = "rx9060xt-radv";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        let (want_head_rows, want_head_rows_src) = match id.as_str() {
+            RDNA4_RADV => (16, "row radv-rdna4-flash-few-rows"),
+            _ => (64, "default"),
+        };
         let (want_kv_deep, want_kv_src) = match id.as_str() {
             IGPU => (1024, "row intel-xe-lp-anv-integrated-attn-depth-short"),
             RAPHAEL_WIN => (
@@ -2909,12 +2926,12 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
                 r.tuning.flash_min_kv_deep,
                 r.tuning.attn_nc_fa_gqa_heads,
             ),
-            (64, want_kv_deep, 2),
+            (want_head_rows, want_kv_deep, 2),
             "{id}"
         );
         assert_eq!(
             value_of(&r, "attn_flash.min_head_rows"),
-            ("64".into(), "default".into()),
+            (want_head_rows.to_string(), want_head_rows_src.into()),
             "{id}"
         );
         assert_eq!(
@@ -2941,7 +2958,7 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
 
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
-    for id in [IGPU, MX550, RAPHAEL_WIN] {
+    for id in [IGPU, MX550, RAPHAEL_WIN, RDNA4_RADV] {
         let t = resolve_fixture(id, &no_rows).tuning;
         assert_eq!(
             (

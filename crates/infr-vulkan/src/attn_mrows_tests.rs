@@ -34,7 +34,7 @@
 //! asserted: the GPU's `exp` may differ from f64 by up to 3 + 2|x| ULP, so a small bias against
 //! f64 is legitimate.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::adapter::{ATTN_MROWS_CHUNK, ATTN_SPLIT};
     use crate::recorder::capture_test_grids;
     use crate::VulkanBackend;
@@ -47,11 +47,11 @@ mod tests {
     /// 8192 is the default `attn_mrows.min_kv` and a multiple of the chunk; 8192 + 77 is not.
     const KV_LENS: &[usize] = &[8192, 8192 + 77];
 
-    fn f16_round(v: f32) -> f32 {
+    pub(crate) fn f16_round(v: f32) -> f32 {
         half::f16::from_f32(v).to_f32()
     }
 
-    fn upload_f16(be: &VulkanBackend, usage: BufferUsage, v: &[f32]) -> Box<dyn Buffer> {
+    pub(crate) fn upload_f16(be: &VulkanBackend, usage: BufferUsage, v: &[f32]) -> Box<dyn Buffer> {
         let bits: Vec<u16> = v
             .iter()
             .map(|&x| half::f16::from_f32(x).to_bits())
@@ -65,7 +65,7 @@ mod tests {
     /// row is large; every other key is zero-mean noise. The dominant key of row `i` is at
     /// position `pos + i`; on kv head `g` its K is `1 + g / 16` in every element and its V is
     /// `1 + i / 2 + g`, so the heads, and the rows, see different values.
-    fn inputs(
+    pub(crate) fn inputs(
         rows: usize,
         kv_len: usize,
         nh: usize,
@@ -96,7 +96,7 @@ mod tests {
 
     /// The pass-1 kernel a case is run through.
     #[derive(Clone, Copy)]
-    enum Route {
+    pub(crate) enum Route {
         /// `attn_partial_mrows_c256`, K/V bound.
         MrowsBound,
         /// `attn_partial_mrows_c256_bda`, K/V by device address: what the adapter dispatches.
@@ -106,7 +106,7 @@ mod tests {
     }
 
     impl Route {
-        fn kernel(self) -> &'static str {
+        pub(crate) fn kernel(self) -> &'static str {
             match self {
                 Route::MrowsBound => "attn_partial_mrows_c256",
                 Route::MrowsBda => "attn_partial_mrows_c256_bda",
@@ -116,7 +116,7 @@ mod tests {
 
         /// The chunk the adapter cuts `kv_len` keys into on this route: the rows-batched kernel's
         /// fixed one, and the per-row split-K pass's adaptive one.
-        fn chunk(self, kv_len: usize) -> usize {
+        pub(crate) fn chunk(self, kv_len: usize) -> usize {
             match self {
                 Route::PerRowBda => infr_core::tier::adaptive_chunk(kv_len, &ATTN_SPLIT),
                 Route::MrowsBound | Route::MrowsBda => ATTN_MROWS_CHUNK,
@@ -136,7 +136,12 @@ mod tests {
     /// [`pair_bound`]); and the score itself, a dot product of `hd` terms, whose absolute error
     /// `gamma_hd * hd * qmax * kmax * scale` shifts the exponent and so the weight by the same
     /// relative amount.
-    fn bound(route: Route, (q, k, v): (&[f32], &[f32], &[f32]), kv_len: usize, hd: usize) -> f64 {
+    pub(crate) fn bound(
+        route: Route,
+        (q, k, v): (&[f32], &[f32], &[f32]),
+        kv_len: usize,
+        hd: usize,
+    ) -> f64 {
         let max_abs = |x: &[f32]| x.iter().fold(0f64, |m, e| m.max(f64::from(e.abs())));
         let chunk = route.chunk(kv_len);
         let score_err = gamma(hd) * hd as f64 * max_abs(q) * max_abs(k) / (hd as f64).sqrt();
@@ -144,7 +149,7 @@ mod tests {
     }
 
     /// The route ran: its kernel is the only pass-1 kernel among the dispatches.
-    fn assert_pass1(route: Route, dispatched: &[&'static str]) {
+    pub(crate) fn assert_pass1(route: Route, dispatched: &[&'static str]) {
         let pass1: Vec<_> = dispatched
             .iter()
             .filter(|n| n.starts_with("attn_partial"))
@@ -157,7 +162,7 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_route(
+    pub(crate) fn run_route(
         be: &VulkanBackend,
         route: Route,
         (q, k, v): (&[f32], &[f32], &[f32]),
@@ -307,22 +312,22 @@ mod tests {
     const PAIR_ROWS: &[usize] = &[3, 4, 5, 6, 7];
     /// 8269 is not a multiple of the 256-key chunk; 16449 is the deep gate's prompt length.
     const PAIR_KV_LENS: &[usize] = &[8192 + 77, 16384 + 65];
-    const PAIR_SEEDS: &[u64] = &[1, 2, 3];
+    pub(crate) const PAIR_SEEDS: &[u64] = &[1, 2, 3];
     /// The spread of the scores `scale * q.k` over the keys: wide enough that the softmax weights
     /// are far from uniform, as a trained model's are.
-    const SCORE_STD: f64 = 2.5;
+    pub(crate) const SCORE_STD: f64 = 2.5;
     /// V is `V_MEAN` plus unit noise, so the outputs do not cancel to near zero and a relative
     /// error in one shows against the bound.
-    const V_MEAN: f64 = 1.0;
+    pub(crate) const V_MEAN: f64 = 1.0;
     /// How many standard deviations of the scores (`SCORE_STD`) below the chunk's maximum a score
     /// is still counted as weighing anything.
     const SCORE_RANGE_SIGMAS: f64 = 8.0;
     /// How far below the chunk's maximum a score can sit and still weigh anything, at
     /// `SCORE_RANGE_SIGMAS` deviations. The first test's planted scores stay inside it too: its
     /// dominant keys score at most about 8 over a noise of about 0.3.
-    const EXP_SCORE_RANGE: usize = (SCORE_RANGE_SIGMAS * SCORE_STD) as usize;
+    pub(crate) const EXP_SCORE_RANGE: usize = (SCORE_RANGE_SIGMAS * SCORE_STD) as usize;
     /// Ulps Vulkan allows a division, `x / y`, which is 2.5, rounded up.
-    const DIV_ULPS: usize = 3;
+    pub(crate) const DIV_ULPS: usize = 3;
     /// Ulps of slack, counted into the summation depth, for the elementary functions of a weight:
     /// `exp` is allowed `3 + 2 |x|` ULP, which at `|x| = EXP_SCORE_RANGE` is that value, and the
     /// `1.0 / l` in `attn_combine.comp` is one `DIV_ULPS`. The `1 / sqrt(hd)` score scale is not a
@@ -330,16 +335,16 @@ mod tests {
     /// test it cancels, since both shaders compute the same `1.0 / sqrt(float(hd))`; in the first
     /// test `score_err` covers it, with nothing added for it explicitly. Next to a summation depth
     /// in the hundreds it moves the bound by a few to ten percent.
-    const EXP_ULPS: usize = 3 + 2 * EXP_SCORE_RANGE + DIV_ULPS;
+    pub(crate) const EXP_ULPS: usize = 3 + 2 * EXP_SCORE_RANGE + DIV_ULPS;
     /// A bias is flagged when the mean of the per-(row, head) means is past this many standard
     /// errors of it.
-    const BIAS_SIGMAS: f64 = 4.0;
+    pub(crate) const BIAS_SIGMAS: f64 = 4.0;
     /// Outputs below this magnitude (a quarter of the V mean) are left out of the ulp distance,
     /// which is meaningless where a sum cancels.
-    const ULP_FLOOR: f64 = V_MEAN / 4.0;
+    pub(crate) const ULP_FLOOR: f64 = V_MEAN / 4.0;
 
     /// A seeded stream of normal draws on top of `rngr`'s splitmix64 bits.
-    struct Rng(rngr::SplitMix64);
+    pub(crate) struct Rng(rngr::SplitMix64);
 
     impl Rng {
         fn new(seed: u64) -> Self {
@@ -356,7 +361,7 @@ mod tests {
 
     /// Noisy f16-exact Q, K and V with no planted key: Q and K normal with
     /// `std_q * std_k = SCORE_STD`, V normal around `V_MEAN`.
-    fn noisy_inputs(
+    pub(crate) fn noisy_inputs(
         rows: usize,
         kv_len: usize,
         nh: usize,
@@ -382,22 +387,25 @@ mod tests {
     /// element: the output `o`, `abs_sum = sum_j w_j |v_j|` and `score_sens = sum_j w_j |v_j - o|
     /// eps_j`, with `w_j` the softmax weights and `eps_j` the worst-case absolute error of key
     /// `j`'s f32 score (a dot product of `hd` terms: `gamma_hd * sum_x |q_x k_jx| * scale`).
-    struct Reference {
-        o: Vec<f64>,
-        abs_sum: Vec<f64>,
-        score_sens: Vec<f64>,
+    pub(crate) struct Reference {
+        pub(crate) o: Vec<f64>,
+        pub(crate) abs_sum: Vec<f64>,
+        pub(crate) score_sens: Vec<f64>,
+        /// `sum_j |v_j| / l`, with `l = sum_j exp(s_j - max s)`: what an error of one unit in the
+        /// unnormalised weight `exp(s_j - max s)` of every key can move the output by at most.
+        pub(crate) abs_v_per_l: Vec<f64>,
     }
 
     /// `gamma_n = n u / (1 - n u)` with `u = 2^-24`: the worst-case relative error of an f32 sum of
     /// `n` terms.
-    fn gamma(n: usize) -> f64 {
+    pub(crate) fn gamma(n: usize) -> f64 {
         let u = f64::powi(2.0, -24);
         n as f64 * u / (1.0 - n as f64 * u)
     }
 
     /// Row `i` attends to keys `0..=pos + i`; q head `h` reads kv head `h / (nh / nkv)`.
     #[allow(clippy::too_many_arguments)]
-    fn reference(
+    pub(crate) fn reference(
         (q, k, v): (&[f32], &[f32], &[f32]),
         rows: usize,
         kv_len: usize,
@@ -411,6 +419,7 @@ mod tests {
             o: vec![0.0; rows * nh * hd],
             abs_sum: vec![0.0; rows * nh * hd],
             score_sens: vec![0.0; rows * nh * hd],
+            abs_v_per_l: vec![0.0; rows * nh * hd],
         };
         for i in 0..rows {
             let n = pos + i + 1;
@@ -438,6 +447,7 @@ mod tests {
                     for x in 0..hd {
                         r.o[qb + x] += wj * f64::from(v[vb + x]);
                         r.abs_sum[qb + x] += wj * f64::from(v[vb + x]).abs();
+                        r.abs_v_per_l[qb + x] += f64::from(v[vb + x]).abs() / l;
                     }
                 }
                 for (j, (wj, ej)) in w.iter().zip(&eps).enumerate() {
@@ -463,16 +473,25 @@ mod tests {
     /// by `w_j eps_j` to first order, and the output by `w_j (v_j - o) eps_j`: `S` summed over
     /// the keys, once per route. The two routes' errors add. The depth is the route's own chunk
     /// and chunk count (`Route::chunk`).
-    fn pair_bound((a, b): (Route, Route), kv_len: usize, abs_sum: f64, score_sens: f64) -> f64 {
-        let depth = |r: Route| {
-            let chunk = r.chunk(kv_len);
-            chunk + kv_len.div_ceil(chunk) + EXP_ULPS
-        };
-        2.0 * abs_sum * (gamma(depth(a)) + gamma(depth(b))) + 2.0 * score_sens
+    pub(crate) fn pair_bound(
+        (a, b): (Route, Route),
+        kv_len: usize,
+        abs_sum: f64,
+        score_sens: f64,
+    ) -> f64 {
+        route_weight_err(a, kv_len, abs_sum)
+            + route_weight_err(b, kv_len, abs_sum)
+            + 2.0 * score_sens
+    }
+
+    /// `2 A gamma_d` for one route's summation depth `d` (see [`pair_bound`]).
+    pub(crate) fn route_weight_err(r: Route, kv_len: usize, abs_sum: f64) -> f64 {
+        let chunk = r.chunk(kv_len);
+        2.0 * abs_sum * gamma(chunk + kv_len.div_ceil(chunk) + EXP_ULPS)
     }
 
     /// The distance in representable f32 values between `a` and `b`.
-    fn ulp_distance(a: f32, b: f32) -> u64 {
+    pub(crate) fn ulp_distance(a: f32, b: f32) -> u64 {
         let ordered = |x: f32| {
             let bits = x.to_bits() as i64;
             if bits < 0x8000_0000 {
@@ -487,7 +506,7 @@ mod tests {
     /// The mean of `d` over (row, head) groups of `group` elements, from the per-group means, and
     /// the standard error of that mean. The groups are the independent units: the elements of
     /// one group share their softmax weights.
-    fn bias(d: &[f64], group: usize) -> (f64, f64) {
+    pub(crate) fn bias(d: &[f64], group: usize) -> (f64, f64) {
         let means: Vec<f64> = d
             .chunks(group)
             .map(|c| c.iter().sum::<f64>() / group as f64)
@@ -500,7 +519,7 @@ mod tests {
 
     /// How many standard errors a [`bias`] is from zero; 0 when every group's mean is the same
     /// zero, infinite when they are the same and not zero.
-    fn z_score((mean, se): (f64, f64)) -> f64 {
+    pub(crate) fn z_score((mean, se): (f64, f64)) -> f64 {
         if se == 0.0 {
             return if mean == 0.0 { 0.0 } else { f64::INFINITY };
         }
@@ -508,7 +527,7 @@ mod tests {
     }
 
     /// The inverse-variance weighted mean of several [`bias`] values and its standard error.
-    fn pool(biases: &[(f64, f64)]) -> (f64, f64) {
+    pub(crate) fn pool(biases: &[(f64, f64)]) -> (f64, f64) {
         let w: Vec<f64> = biases.iter().map(|(_, se)| 1.0 / (se * se)).collect();
         let total: f64 = w.iter().sum();
         let mean = biases.iter().zip(&w).map(|((m, _), w)| m * w).sum::<f64>() / total;

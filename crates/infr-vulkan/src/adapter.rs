@@ -9496,6 +9496,35 @@ mod tests {
         assert!(flash_prefill_admits(SPLIT_K_ROW_LIMIT, 8, 1_024, true, &t));
     }
 
+    /// `radv-rdna4-flash-few-rows` sends 2 to 7 query rows at depth to the coopmat flash prefill on
+    /// RDNA4 under RADV, where the defaults keep them on the per-row split-K pass; a single row
+    /// (decode), a shallow cache, and an MTP-verify batch keep their routes, and a card the row
+    /// does not name keeps the defaults.
+    #[test]
+    fn the_rdna4_radv_row_admits_few_rows_at_depth_to_flash() {
+        let t = crate::tuning::tests::fixture_tuning("rx9060xt-radv");
+        let deep = t.flash_min_kv_deep;
+        for rows in 2..8 {
+            assert!(
+                flash_prefill_admits(rows, 8, deep, false, &t),
+                "{rows} rows"
+            );
+            assert!(
+                !flash_prefill_admits(rows, 8, deep - 1, false, &t),
+                "{rows} rows, shallow"
+            );
+            assert!(
+                !flash_prefill_admits(rows, 8, deep, true, &t),
+                "{rows} rows, verify"
+            );
+        }
+        assert!(!flash_prefill_admits(1, 8, deep, false, &t));
+        // Two rows over 4 KV heads are 8 tiles, under the floor of `min_head_rows`.
+        assert!(!flash_prefill_admits(2, 4, deep, false, &t));
+        let default = crate::tuning::tests::fixture_tuning("rx9060xt-amdwin");
+        assert!(!flash_prefill_admits(4, 8, deep, false, &default));
+    }
+
     /// The non-coopmat flash tier (`attn_nc_fa`) refuses an MTP-verify batch below the split-K row
     /// limit on the same terms as the coopmat one, and keeps one of `SPLIT_K_ROW_LIMIT` rows or
     /// more.

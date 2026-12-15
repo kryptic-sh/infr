@@ -10656,6 +10656,20 @@ buffer goes into the BAR whenever it fits, which spends device-local memory on a
 2 GiB card. Whether `CpuToGpu` should avoid a small BAR heap is plan 36 S4's
 block-policy question.
 
+### B-GUARD-TEST-FILL-TO-DRIFT — two pool GPU tests still size a filler from one reading of a drifting budget (2026-12-16)
+
+`pool::gpu_tests::a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard`
+places its room with `fill_to`, which reads the guard's settled room once,
+allocates the filler and rereads `be.alloc_room()`. Its second step asks for
+room below `REQUEST / 2` (half a MiB) and asserts `left < REQUEST`; on unified
+memory (the Xe1, ANV) the live budget moves 1 to 7 MiB between readings, the
+same drift that made the two tests `Room` now holds flaky. It passed in the
+land/heapr-s4 acceptance run on the Xe1, so this is a risk, not an observed
+failure. `a_kv_buffer_takes_vram_kept_by_empty_blocks` (the `kv.overflow` test)
+also uses `fill_to`, but skips on unified memory. Fix: move both onto
+`Room::place` with each step's window, and delete `fill_to` once nothing calls
+it. Not done in the guard-test slice, which was scoped to the two failing tests.
+
 ### B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS — four infr-vulkan GPU tests fail on the RX 9060 XT under RADV because its rows turn their path off (2026-12-15)
 
 Found by linux-9060xt while checking plan 36 S5 (`c269159f`); they fail the same

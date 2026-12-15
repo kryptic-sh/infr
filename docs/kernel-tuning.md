@@ -218,7 +218,7 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   Default: 256, the 181 MiB measured on the RX 7900 XTX during a deep
   gemma-4-31B prefill rounded up. Every device uses the default: a 32 MiB value
   on the NVIDIA MX550 was tried and removed, because a deep prefill there
-  outgrew it (`B-MX550-VRAM-RESERVES` in `docs/backlog.md`).
+  outgrew it ("The MX550's reserves, measured", below).
 - `memory.weight_overhead_bp` (0 to 10000) is the share, in parts per ten
   thousand, that every pre-load fit and placement adds to the bytes the weight
   arena commits (`weight_arena_floor`) for first-fit tails past the floor and
@@ -294,6 +294,283 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   it writes VRAM (Qwen3-0.6B `Q4_K_M` `tg128` 618.75 → 653.96 t/s). The per-call
   outputs (the prefill tap, the MTP verify batch and head) always write the host
   buffer. The output is bit-identical either way.
+
+**`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced.** Recorded 2026-11-22
+and 2026-11-23, when PRs 105 to 107 became tuning parameters:
+
+**Forced configurations, `Vulkan0`.** The slice's GPU test set (49 tests: the
+golden, `gpu_seam_tolerance_*`, the split and parity binaries, the new kernel
+tests) passed whole at the defaults on both devices and under `INFR_NO_I8DOT=1`,
+`INFR_NO_COOPMAT=1`, both together and `INFR_FORCE_WAVE64=1`. The two capability
+masks do not reach the whole-model tests of `infr-llama`
+(`docs/testing/gpu-tolerance.md`), so those runs exercise them in
+`infr-vulkan`'s tests only. Under `INFR_TUNE=gemv.kq_fma=true`, which does reach
+them, 48 passed and `gpu_seam_golden_qwen3` did not: the fp32 decode kernels
+give the continuation `0x94f246b09d34db5d`, the same one the 16-key floor gives,
+where the blessed hash is of the int8 decode path. Every tolerance test passed
+with it on, so the fp32 path is inside the CPU-reference tolerance; the golden
+is a hash of one device's default path and is not expected to hold under a
+forced kernel.
+
+Measured that day on the RX 7900 XTX under RADV with
+`INFR_TUNE=gemv.kq_fma=true,attn_split.decode_min_chunk=16` (both forced
+together; the built kernels show `native_gemv_kq_fma_*`): every model's
+`gpu_seam_tolerance_*` case passes, greedy check included. One test of the set
+fails under the two together,
+`gpu_seam_tolerance_float_runs_build_no_int8_kernel`, at its own guard: with
+`gemv.kq_fma` forced the shipped configuration builds no int8 kernel under RADV
+(the int8 prefill GEMM does not run there either, B231), so the check says it
+cannot fail. Each alone, the same day, device and driver, with `infr tune check`
+on Qwen3-0.6B Q4_K_M (every check of the model's six configurations and the
+greedy check; no default was changed):
+
+| Forced                                                     | Verdict | Closest to a bound                                                          | Decode worst KL, `gpu` (Int8) | Decode worst KL, `gpu-float` (Float, bound 8.5e-5) |
+| ---------------------------------------------------------- | ------- | --------------------------------------------------------------------------- | ----------------------------- | -------------------------------------------------- |
+| nothing                                                    | PASS    | 0.49 of it: `gpu-float` prefill mean KL 3.575e-6 against 7.3e-6             | 4.626e-3                      | 1.602e-5                                           |
+| `--set kernels.vulkan.tune.attn_split.decode_min_chunk=16` | PASS    | 0.53 of it: `gpu-float-ub32` decode logit deviation 1.014e-3 against 1.9e-3 | 7.588e-3                      | 1.411e-5                                           |
+| `INFR_TUNE=gemv.kq_fma=true`                               | PASS    | 0.57 of it: `gpu-float-ub32` decode logit deviation 1.091e-3 against 1.9e-3 | 1.564e-5                      | 1.564e-5                                           |
+
+Each override is seen in the values. Against the unforced run's table, 27 decode
+lines, one prefill line (`gpu-ub32`'s logit deviation) and one greedy token
+count differ with the floor at 16; 23 decode lines, the same prefill line and
+one token count with `gemv.kq_fma`, where the shipped configuration's decode
+lands at the int8-free one's distance (its decode GEMVs are then the fp32 ones).
+So on this device and driver, for this model, each is inside the rows on its
+own.
+
+**The MX550's reserves, measured.** Recorded 2026-12-12 and 2026-12-13, as the
+NVIDIA MX550 (driver 620.85.02) was tried with a 32 MiB post-KV reserve and the
+reserves were sized:
+
+Run:
+`INFR_DEV=Vulkan1 INFR_TUNE=memory.post_kv_reserve_mib=32 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --run-ignored only --no-fail-fast --test-threads 1 -E 'test(vram_limit_tests)'`
+(driver 620.85.02): 17/19 at 32 MiB; 19/19 at the default 256 MiB on the MX550
+(`Vulkan1`) and 19/19 on the Xe1 (`Vulkan0`). Run the set serially — parallel
+nextest on this box loses cross-test GPU contention (15/19 parallel, 19/19
+serial).
+
+**The two gaps that blocked it, closed 2026-12-12:**
+
+- **A whole-buffer placement past the price.**
+  `overflow_spills_an_explicit_ctx_that_does_not_fit` left 109,445,120 bytes
+  free against a 111,232,512 reserve: the split priced 1,174,405,120 bytes and
+  the backend committed 1,180,368,896. The 5,963,776 bytes are the 42 spilled KV
+  buffers' GPU page tables — host-mapped but device-addressed, so the driver
+  charges device heap 0 for them. Nothing priced it. `kv_stays_in_vram` now
+  keeps one more buffer's commitment free past the reserve, which is the
+  placement's granularity; the case passes at 32 MiB.
+- **The fit planned room the guard did not have.** Not `act_held`, which read 0
+  at the refusal. The 128 MiB upload staging ring is allocated on the device's
+  small device-local host-visible heap, and that driver lowers `heapBudget` by
+  what is allocated there, so the guard's free figure for that heap fell by
+  232,783,872 bytes (222 MiB) while the ring stood. The weight load is now
+  priced at twice the ring's bytes where the driver reports the heap's budget
+  below its size (`staging_ring_price`), and `VramInfo::held` keeps held
+  activations out of every plan; the 892 MiB case now loads instead of being
+  refused mid-way.
+
+**The ring lever, done 2026-12-13:** `memory.staging_ring` (`auto`, `bar`,
+`system`) places the weight-load ring in host-visible system memory, and `auto`
+does so where the driver itself reports a small separate BAR heap's budget (no
+ceiling) below its size and the guard prices the ring twice
+(`staging_heap_lowers_budget_from`, the MX550; the Windows budget cap alone does
+not move it), so `WeightLoadCost::staging` is 0 there and the fit,
+`staging_past_reserve` and the guard's held bytes agree. Measured on the MX550
+(driver 620.85.02): filling the ring runs 3.74 GB/s in system memory against
+5.03 GB/s in the BAR (`uma_probe`, 479 MiB, 7 rounds); a whole `infr run` load
+of Qwen3-1.7B `Q4_K_M` took 0.780, 0.783, 0.792, 0.857, 0.787 s with the BAR
+ring and 0.836, 0.834, 0.825, 0.847, 0.820 s with the system ring (6 alternated
+reps per arm, the first dropped), and 0.779, 0.793, 0.785, 0.823, 0.809 s with a
+32 MiB BAR ring. The 32 MiB set was 17/19 before, 18/19 with either alternative
+ring; with the system ring both premise cases below pass.
+
+**Finding, settled 2026-12-13 (the one remaining failure of the 32 MiB set):**
+`auto_ctx_before_the_load_is_the_ctx_after_it` bounded what the fit priced and
+the load did not take by the ring's price, which is 0 with a system ring. For
+Qwen3-0.6B it reported 8,604,242 bytes at every room. The diagnostic row showed
+what that figure was: the fit priced the arena floor (396,061,696) plus the 2%
+allowance (7,921,234); the load committed 396,361,728 bytes of heap usage on the
+device-local heap (the floor and 300,032 of the driver's own), and that heap's
+`heapBudget` rose 983,040 during the load. `alloc_room` reads `budget - usage`,
+so the room fell by 395,378,688, less than the floor: the 683,008-byte gap was
+the budget drift plus the driver's overhead, not an over-price in the floor. The
+test now measures the load as the usage delta and holds it to the fit (committed
+at most priced; priced at most committed plus the ring's price and the allowance
+the fit used), printing the budget drift. The allowance is now
+`memory.weight_overhead_bp` (default 200, 2%); the MX550's value comes from the
+`weight_commit_over_floor_by_model` probe (committed over floor, in parts per
+ten thousand, per cached model), which ran on the MX550 (Vulkan1, driver
+620.85.02) three times, byte-identical: over the floor, Qwen3-0.6B +300,032
+bytes (7.58 bp), Qwen3-1.7B +600,064 (5.32), Qwen3.5-0.8B +1,126,400 (20.70),
+Ternary-Bonsai-1.7B +718,848 (14.67), Ternary-Bonsai-4B +1,947,136 (16.46),
+Ternary-Bonsai-2-2B +1,671,168 (30.63); `heapBudget` +983,040 every time.
+Bonsai-8B did not fit and no MoE was cached, so none was measured. The row
+`nvidia-mx550-weight-overhead` sets 31 (the largest, rounded up); every other
+device keeps 200.
+
+**The 32 MiB row, shipped and removed 2026-12-13:** with the system ring and the
+31 row, the whole `vram_limit_tests` set, run serially on the MX550 (Vulkan1,
+driver 620.85.02) with `memory.post_kv_reserve_mib=32`, ran 20 tests and passed
+all 20, the probe included, and the row `nvidia-mx550-post-kv-reserve` set 32.
+
+That set is shallow, and a deep fill then showed 32 MiB undercuts real use. The
+row was removed; the MX550 is back at the generic 256.
+
+Verification of the removal, 2026-12-13: on the MX550 (Vulkan1, driver
+620.85.02) with the row removed (`memory.post_kv_reserve_mib` at the default
+256), the `vram_limit_tests` set ran 20 tests and passed all 20. Command:
+`INFR_DEV=Vulkan1 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --locked --run-ignored only --no-fail-fast --test-threads 1 -E 'test(vram_limit_tests)'`.
+
+The fill:
+`INFR_DEV=Vulkan1 INFR_PROF_VRAM=1 infr bench <model> -p 512 -n 16 -d 16384 -r 1`
+on the MX550, driver 620.85.02, release build of 7ec7fa86.
+
+- With the row, Qwen3-0.6B-Q4_K_M and Ternary-Bonsai-1.7B-Q2_0_g64 both get past
+  the context fit (q8_0 KV, resident) and then fail mid-prefill. The error is
+  "VRAM budget exceeded: 128.0 MiB requested (the new shared block a 24.0 MiB
+  buffer opens) + 1.89 GiB already in use (live driver budget) > 1.99 GiB
+  budget" for Qwen3-0.6B, and 1.98 GiB in use (26.5 MiB buffer) for Bonsai-1.7B.
+- The VRAM checkpoints for Qwen3-0.6B show three things during the deep prefill:
+  the driver's own memory (usage − device_used) grew from 26.9 MiB after session
+  init to 85.3 MiB at its high, at forward 16; activations peaked at 115.5 MiB,
+  served from a 128 MiB pool block; and the driver budget fell from 1928.8 to
+  1886.9 MiB. Highest usage was 1525.8 MiB at forward 16. These reconcile with
+  the error: the guard's "already in use" is the device-local total minus the
+  free figure the driver's budget reports (`budget_snapshot_of` in
+  `crates/infr-vulkan/src/lib.rs`), so a fall in the budget counts as use. The
+  2294.0 MiB is both device-local heaps summed (the 2.00 GiB VRAM heap plus the
+  246 MiB BAR heap), and 2294.0 − 1886.9 + 1525.8 ≈ 1932.9 MiB ≈ 1.89 GiB.
+- With `INFR_TUNE=memory.post_kv_reserve_mib=256`, the same two cells are
+  refused cleanly up front: "prompt 16385 + gen 0 exceeds the session KV
+  capacity" of 15360 and 13312 tokens.
+- Six other cells (Qwen3.5-0.8B, gemma-3-1b-it, Ternary-Bonsai-2-2B, each at
+  d16384 and d32768) ran to completion with no error, with the 32 MiB row in
+  place; only the two failing cells were re-run at 256.
+- Every remaining cell was refused up front with "context N does not fit this
+  device" under both reserves: Qwen3-1.7B, Bonsai-4B and Bonsai-8B at both
+  depths, plus Qwen3-0.6B and Bonsai-1.7B at d32768.
+
+**Finding, settled 2026-12-13: the up-front "context N does not fit this device"
+refusals.** At 16k and 32k on dense models whose KV exceeds the card, the fit
+gives up on weight streaming: "context N does not fit this device: after its KV
+cache (...) and the activation reserve, 0.00 GB is left for streaming the X GB
+of dense weights, below the streaming floor". It predates the 32 MiB row. The
+automatic q8 rung that sat before it in `vulkan_moe_binder` is gone (the owner
+decided 2026-12-13 that the KV precision is never lowered on its own), so the
+refusal prices the session's own format (f16 unless the user set one) and, where
+the spill is armed (the default now), the same placement spills the cache or
+refuses with "even with its whole KV cache in system RAM". The streaming-floor
+refusal is what remains where the spill cannot arm (unified memory, no
+`VK_EXT_memory_budget`, an `INFR_CACHE` override) or the user set
+`INFR_KV_OVERFLOW=0`; it now names a smaller `--ctx`, an explicit q8_0 cache,
+`INFR_DEV=cpu` and `kv.overflow`.
+
+**Finding, re-checked 2026-12-13: the pre-load check and the load do not price
+different KV formats; the late refusal is by design.** The earlier reading was
+that `vulkan_session(ctx)` accepted windows up to 28160 through a q8 pin the
+load did not see. The pin is gone, so both read one pair, `kv_fit_fmts()` (f16
+unless the user set a format). What survives is that the pre-load refusal
+(`refuse_unallocatable_kv`) is provable only: it prices the cheapest cache the
+window could allocate (`kv_floor_alloc_bytes`), so an explicit window between
+the f16 fit and that floor passes it and is refused at the load, with exact
+numbers. Evidence, MX550 (Vulkan1), driver 620.85.02, an f16 cache and the spill
+off, the probe lines of
+`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` run with
+`--no-capture` before that test was moved to a user-set q8_0 cache. Qwen3-0.6B:
+40960 refused before the load ("its KV cache alone needs at least 2.32 GiB
+(requested F16/F16), and only 1.60 GiB can be allocated"); 24576, 16384, 12288
+and 11776 refused at the load ("does not fit this device", caches of 2.82, 1.88,
+1.41 and 1.41 GB priced F16/F16); 10240 and 11264 accepted and served 8192 after
+the load. Ternary-Bonsai-1.7B: 32768 refused before the load, 19968, 13312,
+10240 and 9728 at the load, 8704 and 9216 accepted and served 7168. With the
+spill on such windows spill instead of being refused late. No test pins the late
+refusal's wording, and none is owed: the format both sides price is one value
+now.
+
+**Reserve sizing, measured and decided 2026-12-13.**
+
+Bisection: 111f53fc's deep-fill test
+`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` on the MX550
+(Vulkan1, driver 620.85.02), with `INFR_TUNE=memory.post_kv_reserve_mib=N`:
+
+| Reserve (MiB) | Result |
+| ------------- | ------ |
+| 144           | FAIL   |
+| 200           | FAIL   |
+| 214           | FAIL   |
+| 228           | PASS   |
+
+- The smallest passing reserve is in (214, 228] MiB.
+- Every failure was "128.0 MiB requested (the new shared block a 20.5–29.0 MiB
+  buffer opens)".
+- Served ctx at 214: Qwen3-0.6B 17152, Ternary-Bonsai-1.7B 15360.
+- Served ctx at 228: Qwen3-0.6B 15360, Ternary-Bonsai-1.7B 13312.
+
+Components at 228 MiB, measured with
+`INFR_PROF_VRAM=1 infr bench <model> -p 512 -n 4 -d D -r 1`: Qwen3-0.6B at
+D=14800 (ubatch 512, q8_0 KV), Bonsai-1.7B at D=12750 (ubatch 256, q8_0 KV).
+
+| Component                          | Qwen3-0.6B                     | Bonsai-1.7B                    |
+| ---------------------------------- | ------------------------------ | ------------------------------ |
+| Activation peak                    | 125.5 MiB                      | 105.6 MiB                      |
+| Open pool blocks at the end        | 248.0 MiB (62.7 sub-allocated) | 120.0 MiB (45.7 sub-allocated) |
+| Usage after session init → highest | 1289.8 → 1541.8 MiB            | 1267.8 → 1517.8 MiB            |
+| Driver budget                      | 1928.8 → 1898.8 MiB            | 1928.8 → 1887.1 MiB            |
+| Highest usage − device_used        | 205.3 MiB                      | 220.5 MiB                      |
+
+- "Usage − device_used" counts the free space inside open pool blocks. So the
+  driver's own growth is small, and the earlier 26.9 → 85.3 MiB "driver growth"
+  was mostly block slack.
+- What the reserve pays for: the activation peak, rounded up into 128 MiB shared
+  blocks (a second block can open for a 20–29 MiB buffer), plus 30–42 MiB of
+  budget drift.
+
+Decision (orchestrator, 2026-12-13):
+
+- Keep the generic 256 MiB default. It is measured adequate on the MX550 with
+  28–42 MiB of margin, and the deep-fill test guards it.
+- No component formula now. Its biggest term is gpu-allocator's block growth
+  (B-POOL-GROWING-BLOCKS), which plan 36 (heapr) replaces.
+- No interim dedicated-allocation retry: heapr would build it twice.
+- Plan 36 carries the requirement: near the budget, an allocation must not
+  commit a block much larger than itself (size the block to need, or fall back
+  to an allocation of its own). The deep-fill test is plan 36 S2's acceptance
+  check, with a target reserve of about the activation peak plus drift, 140–170
+  MiB on the MX550.
+- Also decided (owner, 2026-12-07, through the orchestrator, carried over from
+  the old `load@4k` entry): the post-load re-clamp keeps lowering the chunk when
+  the requested context needs it, and `infr bench`'s `+16` stays, because its
+  untimed warmup turn runs through the same session.
+
+**Premise cases, as found before the ring lever:** with the ring held back, the
+room a minimum-context session needs to load is above the room at which its
+cache would spill, so two cases fail on their premise rather than on the
+placement: `overflow_spills_the_minimum_when_nothing_fits` (the 1024-token
+minimum now runs whole in f16 VRAM — 56 buffers resident, 0 host) and
+`overflow_streams_weights_beside_a_wholly_spilled_cache` (the split keeps 2 of
+56 buffers in VRAM, 167,772,160 bytes, where the test wants a whole spill). The
+lever was the ring's placement, which landed (above).
+
+**The red test exists, 2026-12-13:**
+`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal`
+(`seam/model/vram_fill_tests.rs`, ignored). It searches the largest explicit ctx
+that opens and survives a one-token load (512-token steps, auto ctx to the
+trained ctx, acceptance assumed monotone; the device's memory in use is settled
+before every session), fills the capacity the session serves, decodes 4 tokens,
+and asserts at least one token decoded and at least the prompt's rows cached. On
+the MX550 (Vulkan1), driver 620.85.02, Qwen3-0.6B and Bonsai-1.7B, both on q8_0
+KV: at `INFR_TUNE=memory.post_kv_reserve_mib=32` it FAILS with the guard
+refusal. Qwen3-0.6B: ctx 20992 requested, 19200 served, filling 19195 tokens:
+"VRAM budget exceeded: 64.0 MiB requested (the new shared block a 16.0 MiB
+buffer opens) + 1.95 GiB already in use (live driver budget) > 1.99 GiB budget".
+Bonsai-1.7B: 16896 requested, 16896 served, filling 16891 tokens: 128.0 MiB
+requested (a 22.5 MiB buffer) + 1.98 GiB. At the default 256 it PASSES:
+Qwen3-0.6B 20992 requested, 15360 served, 15355 tokens filled (15358 rows
+cached); Bonsai-1.7B 16896 requested, 13312 served, 13307 tokens filled (13310
+rows cached). The Xe1 (Vulkan0, unified memory) was tried before the skip and
+passed in 1209 s: the fit accepts the whole trained window (Qwen3-0.6B 40952 of
+40960 tokens, Bonsai-1.7B 32760 of 32768, f16 KV), so there is no boundary
+search and no reserve to undercut. The test now skips there, printing why.
 
 `gemv_id_sg.rows`, `gemv_id_sg.min_out` and `gemv_id_sg.max_out` set the
 subgroup expert (id-indexed) decode GEMV's own rows per workgroup (only 2, 4 and
@@ -449,9 +726,96 @@ override; the 12-token kernel list is the `native_gemm_kq_fma_*` tiles with no
 RDNA4 K-quant default and contain the bias in the kernel instead, by
 `gemm.coopmat_fresh_acc` (row `radv-rdna4-coopmat-fresh-acc`, RDNA4 under RADV
 only, below); no K-quant default moves to OFF or KQ. The default is `true` and
-no row sets `gemm.quant_coopmat`. The full tables, the kernels each arm ran and
-the per-run figures are in `B-RDNA4-COOPMAT-ACCUM`, "K-quant three-arm
-measurement". `INFR_TUNE=gemm.quant_coopmat=false` switches it for a run.
+no row sets `gemm.quant_coopmat`. The tables and kernels are below, in "The
+K-quant three-arm measurement in full"; the per-run figures are in
+`speed-results.txt`. `INFR_TUNE=gemm.quant_coopmat=false` switches it for a run.
+
+**The K-quant three-arm measurement in full (2026-12-13).** Recorded when
+RDNA4's accumulate bias was measured on the K-quant GEMMs (the speed table is
+the one above). RX 9060 XT, RADV, Mesa 26.3.1. Arms: ON (the default: coopmat
+K-quant GEMMs), OFF (`gemm.quant_coopmat=false`: the int8 dp4a mmq GEMMs) and KQ
+(`gemm.quant_coopmat=false,gemm.kq_fma=true`: the fp32 K-quant tile). Accuracy
+is `acc-table3.txt`, from the tolerance run at tree `7a6f2047` plus a local diff
+(`29ebf381d23b`), release build; speed is `speed-results.txt`, a release build
+of `5fec828b` (`cargo build --release -p infr-cli`), `infr bench`, ABBA
+`ON OFF KQ KQ OFF ON`, the script launched inside one
+`gatr perf --what "quant_coopmat 3-arm speed A/B"` call (the kernel lists ran
+inside it too), `-r 3` at depth 0 and `-r 2` at depth, the warm-up kept, load
+0.05 to 0.94; the dispatched kernels are `kernels.txt` (`INFR_PROF_OPS=1`). The
+logs are on the linux-9060xt machine in `~/infr-logs/qcm/` (not in the
+repository).
+
+GPU vs the f32 reference, config `gpu`, kl_max (the `first` phase is the first
+position; the other columns are the prefill phase). Prompts p0 to p2 are the
+tolerance prompts: p0 is 12 tokens, which takes the int8 mmq GEMMs in both OFF
+and KQ (below), so those two columns are equal at p0.
+
+| Model, phase           | ON           | OFF (int8 dp4a) | KQ           |
+| ---------------------- | ------------ | --------------- | ------------ |
+| lfm3-q4 first          | p0 6.4004e-3 | p0 2.6836e-2    | p0 2.6836e-2 |
+|                        | p1 3.2739e-4 | p1 1.1088e-2    | p1 2.9897e-7 |
+|                        | p2 9.6261e-6 | p2 1.9878e-2    | p2 5.1910e-8 |
+| lfm3-q4 prefill        | p0 1.3751e-3 | p0 3.6567e-3    | p0 3.6567e-3 |
+|                        | p1 1.9411e-5 | p1 3.7514e-3    | p1 5.3810e-7 |
+|                        | p2 7.9258e-6 | p2 8.3213e-3    | p2 1.5865e-6 |
+| qwen3-1.7b-q6k first   | p0 1.2257e-3 | p0 1.2685e-3    | p0 1.2685e-3 |
+|                        | p1 6.0594e-6 | p1 2.0433e-3    | p1 8.9421e-8 |
+|                        | p2 4.9944e-6 | p2 1.7926e-3    | p2 2.3589e-8 |
+| qwen3-1.7b-q6k prefill | p0 1.1149e-3 | p0 2.1710e-3    | p0 2.1710e-3 |
+|                        | p1 8.7538e-6 | p1 4.7703e-3    | p1 3.0323e-6 |
+|                        | p2 4.8347e-5 | p2 1.6969e-2    | p2 1.1561e-5 |
+
+On `gpu-float` (float activations, so the int8 arms are not int8) OFF and KQ
+span 2.3169e-8 to 2.3896e-6 over the first-position cells, 2.0858e-7 to
+1.1561e-5 over the prefill cells and 2.8931e-7 to 4.2626e-6 over the decode
+cells (2.3169e-8 to 1.1561e-5 overall; the top is qwen3-1.7b-q6k p2 prefill, KQ
+1.1561e-5, OFF 8.4183e-6, ON 4.8347e-5), while ON keeps the bias at the first
+position: lfm3-q4 first p0 5.6931e-5 and p1 3.2739e-4 against OFF 5.1837e-8 and
+2.3896e-6 and KQ 6.9259e-8 and 2.9897e-7; qwen3-1.7b-q6k first p0 6.6497e-6
+against 2.5450e-7 and 2.3594e-7. `gpu-float-nocoopmat` is the arms' common
+floor.
+
+Kernels (`kernels.txt`): ON runs `native_gemm_warp_q4k_n128_ag`,
+`native_gemm_warp_q6k_n128_ag` and the `_sk_ag` tiles; OFF runs
+`native_gemm_dp4a_q4k` and `native_gemm_dp4a_q6k` at 512 tokens; KQ runs
+`native_gemm_kq_fma_q4k_t128`, `_q6k_t128` and the `t64` tiles. At 12 tokens
+both OFF and KQ run int8 throughout: `mmvr_streamed` (the int8 multi-row GEMV)
+on the big weights and `native_gemm_mmq_q4k_streamed` and
+`native_gemm_mmq_q6k_streamed` on the small ones. The `mmvr_streamed` rows are
+absent from `kernels.txt` because its grep (`gemm|mmq|kq|gemv|linear|native`)
+does not match that label. ON runs `native_gemm_warp_q4k_sk_ag` and `q6k_sk_ag`.
+
+Reading: at p1 and p2 of config `gpu`, KQ is 68x to 1095x closer to the
+reference than ON in the first-position cells (lfm3-q4 p1 3.2739e-4 over
+2.9897e-7 is 1095x; qwen3-1.7b-q6k p1 6.0594e-6 over 8.9421e-8 is 68x) and 2.9x
+to 36x closer in the prefill cells (lfm3-q4 p1 1.9411e-5 over 5.3810e-7 is 36x;
+qwen3-1.7b-q6k p1 8.7538e-6 over 3.0323e-6 is 2.9x), ratios of the kl_max values
+above, but it runs at 0.33 to 0.63x of ON, and OFF alone is both slower and far
+worse than ON at p1 and p2 (its int8 activations). **Decision (owner,
+2026-12-13): keep coopmat as the RDNA4 K-quant default and fix the bias in the
+kernel**, which is `gemm.coopmat_fresh_acc` (item 2 of "What remains" in
+`B-LFM3-F16-COOPMAT-PREFILL-FIRST`); no K-quant default moves to OFF or KQ. The
+`kq_fma` plan does cover m = 12; the earlier note that it did not was wrong. The
+p0 cells of KQ ran int8 because the 12-token rows take the int8 multi-row GEMV
+(`MrowArm::Int8`, rows 3 to 16 on a weight past `mmv_mrow.min_elems`) and the
+fp32 tile is never chosen beside an int8 Linear (the mixed-phase rule,
+`prefill_is_f32_only`). Fix: with `gemm.kq_fma` on, `kq_f32_prefill` demotes the
+int8 multi-row arm for the whole graph when every Linear would then be f32, and
+keeps today's routes for a graph with any Linear still on an int8 arm after
+that, and for MTP verify graphs. Measured on 23739571 plus this change
+(`measure_gpu_tolerance`, `INFR_TUNE=gemm.quant_coopmat=false,gemm.kq_fma=true`
+with no `mmv_mrow` override, `INFR_TOL_REFCACHE=on`, Vulkan0 RX 9060 XT RADV;
+the run predates the verify-graph guard, which touches only verify and decode),
+config `gpu`, `kl_max` before (the old KQ arm) to after: lfm3-q4 p0 first
+2.6836e-2 to 6.9259e-8 and prefill 3.6567e-3 to 4.5670e-7; qwen3-1.7b-q6k p0
+first 1.2685e-3 to 2.3594e-7 and prefill 2.1710e-3 to 2.7096e-7; p1 and p2
+unchanged from the old KQ arm, and every gpu-ref line is identical to the
+`mmv_mrow.enabled=false` run. The 12-token kernel list shows only
+`native_gemm_kq_fma_q4k` and `q6k` tiles and `splitk_reduce`, with no
+`mmvr_streamed` and no `mmq`. The logs (`acc-kqB.log`, `kernels12B.txt`) are on
+the linux-9060xt machine, not in the repo. Cost, from the profiler at 12 tokens
+(one rep, `INFR_PROF_OPS`, not a measurement): device time 11.0 to 68.6 ms for
+LFM3 and 12.1 to 68.0 ms for Qwen3, about 6x.
 
 `gemm.coopmat_fresh_acc` (default `false`; the row
 `radv-rdna4-coopmat-fresh-acc` sets it `true` on RDNA4 under RADV) selects the
@@ -472,13 +836,13 @@ Why: RDNA4's WMMA accumulate floors every term toward minus infinity relative to
 the accumulator's exponent (`B-RDNA4-COOPMAT-ACCUM`), and the bias grows with
 the length of the accumulation run, which in the plain tile is the whole K. A
 twin cuts the run to the tile's BK. The run-length model (a model, not a
-measurement) and the harness error measured on the RX 9060 XT are in
-`B-LFM3-F16-COOPMAT-PREFILL-FIRST`, "What remains" (`docs/backlog.md`). The
-tiles' BK is 32 (`gemm_proj`), 16 (`gemm_proj_warp`), 64 for the narrow
-`native_gemm_warp` tiles (split-K included; 32 under `BK32`) and 32 for the wide
-ones (64 under `BK64W`). The cost is a second accumulator set live per tile (the
-tile's accumulator fragments twice) and one f32 add per fragment per tile. No
-build uses the bm128 row tile; its accumulator set would be expected not to fit
+measurement) and the harness error measured on the RX 9060 XT are below, in "The
+coopmat accumulate bias and the fresh accumulators, measured". The tiles' BK is
+32 (`gemm_proj`), 16 (`gemm_proj_warp`), 64 for the narrow `native_gemm_warp`
+tiles (split-K included; 32 under `BK32`) and 32 for the wide ones (64 under
+`BK64W`). The cost is a second accumulator set live per tile (the tile's
+accumulator fragments twice) and one f32 add per fragment per tile. No build
+uses the bm128 row tile; its accumulator set would be expected not to fit
 alongside the second one. On the RX 9060 XT (RADV, release build,
 `RADV_DEBUG=shaderstats,nocache`, pipeline and shader caches off; logs in
 `~/infr-logs/qcm/`) every built twin compiles without spills: the ignored test
@@ -497,6 +861,115 @@ the LFM3-Q4_K_M histograms are identical, and in LFM3-F16 one shader goes from
 120 to 168 VGPRs. The per-kernel harness takes the matching order for each twin
 (`kernel_precision`, `Order::CoopmatRdna4 { fresh_bk }`), and
 `INFR_TUNE=gemm.coopmat_fresh_acc=true` switches it for a run.
+
+**The coopmat accumulate bias and the fresh accumulators, measured.** Recorded
+2026-12-12, when LFM3's first-position excess on RDNA4 was localised to the
+coopmat GEMMs, and 2026-12-13, when the fresh-accumulator twins were measured:
+
+**Per-kernel S5 cases.**
+`INFR_DEV=Vulkan0 cargo nextest run -p infr-vulkan --release --locked --run-ignored all --test-threads 1 --no-capture --no-fail-fast -E 'test(matches_its_emulation)'`
+gave `Summary [  22.572s] 30 tests run: 29 passed, 1 failed, 968 skipped`. The
+one failure is `float_gemm_coopmat_matches_its_emulation`. RMS / floor / mean,
+in u·Σ|t|:
+
+| Kernel                     | Case            | RMS    | Floor  | Mean                    |
+| -------------------------- | --------------- | ------ | ------ | ----------------------- |
+| gemm_proj                  | F16 m=4 k=512   | 5.8067 | 2.6812 | −3.6705                 |
+| gemm_proj                  | F16 m=64 k=512  | 3.1004 | 1.4184 | −2.5394                 |
+| gemm_proj                  | F16 m=130 k=512 | 3.0695 | 1.4259 | −2.5377                 |
+| native_gemm_warp_f16_sk    | F16 m=64 k=4096 | 2.5968 | 1.4351 | −2.5110 (passes, 1.81x) |
+| native_gemm_warp_bf16_n128 | m=64 k=512      | 2.9222 | 1.3857 | −2.3427                 |
+| native_gemm_warp_bf16_n128 | m=130 k=512     | 2.8263 | 1.3726 | −2.3120                 |
+| native_gemm_warp_bf16_n128 | m=64 k=4096     | 8.0985 | 1.4116 | −6.6295                 |
+
+The fma GEMMs (`float_gemm_fma_matches_its_emulation`) sit at 0.98 to 1.005x
+their floor.
+
+**Reading.** RDNA4's coopmat accumulate error is one-signed: the mean is −0.63
+(`gemm_proj` m=4) to −0.97 (`native_gemm_warp_f16_sk`) of the RMS. The RX 7900
+XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in
+B-XTX-COOPMAT-ACCUM-NOISE). RDNA4's accumulate is now fitted and modelled as
+`CoopmatUnit::Rdna4` in the per-kernel harness (`B-RDNA4-COOPMAT-ACCUM`, the
+one-signed bias is its plain floor on every addend); the whole-model emulation
+(infr-cpu) still models no coopmat unit. The earlier inference, that a bias adds
+up across layers where zero-mean noise averages out, no longer explains the XTX
+result: the XTX fails `lfm3-f16`'s first position too ("Also on RDNA3" above),
+and its unit is zero-mean.
+
+The run length below is a **model, not a measurement**: the fitted rule
+(`rdna4d.py`) over f16-rounded `N(0,1)` activations times `0.02 N(0,1)` weights,
+K = 4096, N = 4096 outputs, rng seed 7, from
+`~/.cache/infr-coopmat-diag/runlen.py` on the linux-9060xt machine; the fma row
+is a sequential f32 round-to-nearest loop on the same data. Mean and RMS of the
+error in u·Σ|t|:
+
+| Run length     | Mean  | RMS  |
+| -------------- | ----- | ---- |
+| one run over K | −1.51 | 1.91 |
+| 512            | −0.36 | 0.39 |
+| 128            | −0.14 | 0.16 |
+| 64             | −0.10 | 0.12 |
+| fma GEMM       | ≈ 0   | 0.46 |
+
+**Measured (2026-12-13)** on the RX 9060 XT with
+`INFR_TUNE=gemm.coopmat_fresh_acc=true,gemm.float_coopmat=true`, the per-kernel
+harness: `float_gemm_coopmat_matches_its_emulation` ran 13 cases at a worst RMS
+over its floor of 1.000, and every fresh-accumulator class of
+`measure_reduction_orders` matches its model bit for bit. RMS / mean in u·Σ|t|,
+fresh against the plain coopmat tile (the table of
+`B-LFM3-F16-COOPMAT-PREFILL-FIRST`, run at `9d93d266`):
+
+| Kernel, case                            | Fresh (`_fa`)    | Plain            |
+| --------------------------------------- | ---------------- | ---------------- |
+| gemm_proj, F16 m=4 k=512                | 0.9499 / −0.8055 | 5.8067 / −3.6705 |
+| gemm_proj, F16 m=64 k=512               | 0.8604 / −0.7882 | 3.1004 / −2.5394 |
+| gemm_proj, F16 m=130 k=512              | 0.8650 / −0.7922 | 3.0695 / −2.5377 |
+| native_gemm_warp_f16_sk, m=64 k=4096    | 1.0128 / −1.0011 | 2.5968 / −2.5110 |
+| native_gemm_warp_bf16_n128, m=64 k=512  | 0.9479 / −0.8655 | 2.9222 / −2.3427 |
+| native_gemm_warp_bf16_n128, m=130 k=512 | 0.9665 / −0.8866 | 2.8263 / −2.3120 |
+| native_gemm_warp_bf16_n128, m=64 k=4096 | 0.8992 / −0.8708 | 8.0985 / −6.6295 |
+
+Register budget, on the RX 9060 XT (Vulkan0, RADV, Mesa 26.3.1, release build of
+this tree, `INFR_NO_PIPELINE_CACHE=1`, `MESA_SHADER_CACHE_DISABLE=true`,
+`RADV_DEBUG=shaderstats,nocache`; blocks are counted by the
+`*** SHADER STATS ***` header; logs in `~/infr-logs/qcm/` on the linux-9060xt
+machine):
+
+- **Every twin** (`fa-every-nocache.log`): the ignored test
+  `adapter::tests::every_fresh_acc_twin_builds` creates the pipeline of every
+  `_fa` build (the generated `FRESH_ACC_STEMS`, so the plain and wide BN=256
+  tiles, the bm16 and bm32 row tiles, the bk32 tiles and the BF16 twins too):
+  `51 pipelines created`, `1 test run: 1 passed`. 52 stat blocks, every twin
+  plus one 12-VGPR helper; 49 distinct driver pipeline hashes, against 48
+  distinct SPIR-V binaries plus the helper. No spilled VGPRs, no spilled SGPRs,
+  no scratch. VGPR histogram, count x VGPRs: 1 x 12, 4 x 72, 10 x 96, 10 x 120,
+  14 x 144, 2 x 168, 10 x 192, 1 x 240. One shader reaches 240 VGPRs, which
+  costs occupancy but does not spill; the stats do not name shaders, so the 240
+  is unattributed to a twin. An earlier run without `nocache` printed 41 blocks,
+  because RADV's in-memory cache skipped repeats. So every built `_fa` twin
+  compiles without spills on RDNA4 RADV.
+- **Real prefills** (the `spill-*.log` files, `RADV_DEBUG=shaderstats` without
+  `nocache`, pp512 and pp2048 on LFM3-F16, ERNIE-0.3B-F16, LFM3-Q4_K_M and
+  Qwen3-1.7B-Q6_K, eight logs): 26 to 50 stat blocks per run, no spills, no
+  scratch, and a highest VGPR count of 192 in all eight. The `_fa` kernels that
+  ran were `gemm_proj_fa`, `gemm_proj_warp_fa`, `native_gemm_warp_f16_sk_fa`,
+  `native_gemm_warp_{q4k,q6k}_n128_ag_fa` and `_sk_ag_fa`.
+- **`gemm_warp.direct_a=true`** (`spill2-direct-q4.log`, `spill2-direct-q6.log`;
+  fresh on, p512, LFM3-Q4_K_M and Qwen3-1.7B-Q6_K): 48 and 29 blocks, no spills,
+  no scratch. The `_fa` kernels it added were
+  `native_gemm_warp_{q4k,q6k}_n128_direct_fa` and
+  `native_gemm_warp_{q4k,q6k}_sk_fa`.
+- **Fresh off against on**, p2048, `gemm.float_coopmat=true`
+  (`spill2-q4-fafalse.log` against `spill2-q4-fatrue.log`, and
+  `spill2-f16-fafalse.log` against `spill2-f16-fatrue.log`): LFM3-Q4_K_M has 51
+  blocks in both and identical histograms (13 x 12, 16 x 24, 4 x 48, 3 x 60, 1 x
+  72, 2 x 84, 4 x 96, 5 x 120, 1 x 144, 2 x 192); LFM3-F16 has 40 blocks in both
+  and one shader moves from 120 to 168 VGPRs (off 2 x 120 and 1 x 168, on 1 x
+  120 and 2 x 168). The two 192-VGPR shaders are present with fresh off too. No
+  spills anywhere.
+- An earlier `RADV_DEBUG=shaders` check over the 20 shaders the flip test builds
+  (one m=64, 256x256 Linear) found no `scratch_store` or `scratch_load` and a
+  highest VGPR index of v135.
 
 **Row (2026-12-13): `radv-rdna4-coopmat-fresh-acc` sets it to `true` on RDNA4
 under RADV** (`vendor = amd`, `arch = AmdRdna4`, `driver = MESA_RADV`), the
@@ -1286,24 +1759,62 @@ row where it wins:
   projection's forward and inverse Hadamard rotations into `exl3_mmv_had_w*` and
   `exl3_reduce_had` (two dispatches instead of up to four, bit-identical). Off
   runs `hadamard`, `exl3_mmv_w*`, `splitk_reduce` (while `split_k > 1`) and
-  `hadamard` separately. Measured on `Qwen3-0.6B-exl3` (3.0 bpw), two ABBA
-  blocks per cell under `gatr perf`:
-  - **RX 7900 XTX (`Vulkan0`, Mesa 26.3.1-arch1.3 RADV, 96 CUs, `-r 3`, 1-min
-    load 0.51 start / 0.44 end):** `tg128` 124.14 [123.99–124.23] → 131.71
-    [131.69–131.75] `t/s` (`1.061x`), `tg128@d4096` 117.14 [116.97–117.25] →
-    123.83 [123.74–123.96] `t/s` (`1.057x`), `tg128@d16384` 98.72 [98.55–98.87]
-    → 103.30 [103.21–103.40] `t/s` (`1.046x`), `pp512` 8637.85 → 8643.45 `t/s`
-    (`1.001x`, unchanged).
-  - **Raphael iGPU (`Vulkan1`, Mesa 26.3.1-arch1.3 RADV, 2 CUs, `-r 3`, 1-min
-    load 0.44 start / 0.31 end):** `tg128` 8.66 [8.66–8.67] → 7.62 [7.61–7.62]
-    `t/s` (`0.879x`), `tg128@d4096` 7.85 [7.85–7.86] → 6.97 [6.97–6.97] `t/s`
-    (`0.888x`).
-  - **Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV, `-r 2`, earlier build comparison in
-    `B-EXL3-NATIVE-SPEED`):** `tg128` 16.99 → 15.81 `t/s` (`0.931x`),
-    `tg128@d4096` 12.47 → 11.74 `t/s` (`0.941x`).
-  - **NVIDIA MX550 (`Vulkan1`, NVIDIA 620.85.02, `-r 2`):** `tg128` 48.55 →
-    46.50 `t/s` (`0.958x`). Not measured: RDNA4 (RX 9060 XT), Windows drivers,
-    Intel Arc, newer NVIDIA.
+  `hadamard` separately. Recorded 2026-12-10, when `exl3_mmv.fuse_had` landed:
+
+  **The fold loses on slow/bandwidth-bound GPUs and wins on RX 7900 XTX; gated
+  behind `exl3_mmv.fuse_had` (done 2026-12-10).** First measured on office-infr
+  with `gatr perf`, three builds interleaved (before, fix, fold, fold, fix,
+  before) over two blocks, `-r 2` each, so four runs per arm per cell; 1-minute
+  load 0.97 at the start, 0.20 at the end. Before is `17cf6224` (ahead of the
+  faster Hadamard), fix is `47f6a28d` (the faster Hadamard and the wide-block
+  fix), fold is `9a96868c` (plus the decode fold). Models: Qwen3-0.6B EXL3 3.0
+  bpw and Ternary-Bonsai-2-2B PQ2_0 (prism-ml). Means, with [min to max], `t/s`:
+
+  | Device                                | Cell                 | before                 | fix                    | fold                   | ratio             |
+  | ------------------------------------- | -------------------- | ---------------------- | ---------------------- | ---------------------- | ----------------- |
+  | Xe1 (Vulkan0, RPL-U, Mesa 26.3.1 ANV) | EXL3 pp512           | 292.65 [287.09-297.92] | 322.84 [321.16-326.13] | 324.27 [321.54-326.93] | fix/before 1.103  |
+  | Xe1                                   | EXL3 tg128           | 16.90 [16.84-16.92]    | 16.99 [16.93-17.14]    | 15.81 [15.74-15.89]    | fold/fix 0.931    |
+  | Xe1                                   | EXL3 tg128 at d4096  | 12.51 [12.28-12.69]    | 12.47 [12.36-12.70]    | 11.74 [11.29-11.95]    | fold/fix 0.941    |
+  | Xe1                                   | Bonsai-2 PQ2_0 tg128 | 7.74 [7.21-8.46]       | 7.66 [7.51-7.89]       | 7.72 [7.50-8.28]       | too noisy to read |
+  | MX550 (Vulkan1, NVIDIA 620.85.02)     | EXL3 pp512           | 777.07 [774.26-782.11] | 831.76 [827.76-835.81] | 831.21 [829.57-833.22] | fix/before 1.070  |
+  | MX550                                 | EXL3 tg128           | 48.75 [48.54-49.00]    | 48.55 [48.40-48.73]    | 46.50 [46.40-46.67]    | fold/fix 0.958    |
+  | MX550                                 | Bonsai-2 PQ2_0 tg128 | 7.11 [7.11-7.12]       | 7.11 [7.11-7.12]       | 7.11 [7.11-7.11]       | 1.000             |
+
+  Then measured on RX 7900 XTX (`Vulkan0`, Mesa 26.3.1-arch1.3 RADV, 96 CUs) and
+  Raphael iGPU (`Vulkan1`, Mesa 26.3.1-arch1.3 RADV, 2 CUs) with the new switch
+  `--set kernels.vulkan.tune.exl3_mmv.fuse_had=false|true`, `Qwen3-0.6B-exl3`
+  (3.0 bpw), two ABBA blocks (`false, true, true, false` x 2 = 4 runs per arm
+  per cell), `-r 3` each, under `gatr perf` (1-minute load 0.51 at the start,
+  0.44 between the two devices, 0.31 at the end). Means, with [min to max],
+  `t/s`:
+
+  | Device                                     | Cell              | `fuse_had=false`          | `fuse_had=true`           | `true/false` |
+  | ------------------------------------------ | ----------------- | ------------------------- | ------------------------- | ------------ |
+  | RX 7900 XTX (`Vulkan0`, Mesa 26.3.1 RADV)  | EXL3 tg128        | 124.14 [123.99-124.23]    | 131.71 [131.69-131.75]    | 1.061        |
+  | RX 7900 XTX                                | EXL3 tg128@d4096  | 117.14 [116.97-117.25]    | 123.83 [123.74-123.96]    | 1.057        |
+  | RX 7900 XTX                                | EXL3 tg128@d16384 | 98.72 [98.55-98.87]       | 103.30 [103.21-103.40]    | 1.046        |
+  | RX 7900 XTX                                | EXL3 pp512        | 8637.85 [8586.99-8699.95] | 8643.45 [8619.37-8684.88] | 1.001        |
+  | Raphael iGPU (`Vulkan1`, Mesa 26.3.1 RADV) | EXL3 tg128        | 8.66 [8.66-8.67]          | 7.62 [7.61-7.62]          | 0.879        |
+  | Raphael iGPU                               | EXL3 tg128@d4096  | 7.85 [7.85-7.86]          | 6.97 [6.97-6.97]          | 0.888        |
+
+  The Xe1's Bonsai-2 ranges overlap and span about 1 `t/s`, so it shows nothing.
+  The faster Hadamard's first version (`3c7658c2`) had cost Bonsai-2 decode
+  (same protocol, `t/s`, means [min to max]: Xe1 8.75 [8.75-8.75] to 8.65
+  [8.65-8.65], 0.989; MX550 7.07 [7.05-7.12] to 7.03 [7.02-7.04], 0.994; the
+  ranges do not overlap). The decode profile (`INFR_PROF_OPS`,
+  `INFR_SEAM_NO_REPLAY`) showed `hadamard` going from about 8.5 us to about 24
+  us per dispatch on the Xe1, which is what the wide-block fix addresses; it is
+  gone on the MX550 (1.000 above). Xe1 Bonsai-2 decode differs by about 1 `t/s`
+  across sessions (8.75 and 8.71 in other runs against 7.7 in this table), so
+  compare only within one run.
+
+  **Resolution (2026-12-10).** Added tuning parameter `exl3_mmv.fuse_had`
+  (checked by `exl3_linear::fold_of`), default `false` so integrated and
+  entry-discrete GPUs (Xe1 ANV, MX550, Raphael iGPU) keep the faster
+  four-dispatch path, and added built-in row `radv-rdna3-exl3-fuse-had` setting
+  `true` for discrete RDNA3 under RADV (`RX 7900 XTX`: +4.6 to +6.1% across all
+  depths). Not measured: RDNA4 (RX 9060 XT), Windows drivers, Intel Arc, newer
+  NVIDIA.
 
 `moe.int8_experts` (default `true`) is the routed experts' batched and paged
 int8 expert GEMMs (`matmul_mmq_experts` and `matmul_mmq_experts_paged`) past
@@ -1483,10 +1994,10 @@ The difference in speed is measured, not assumed: on an RX 7900 XTX under the
 AMD Windows driver the compute-only queue cost 4.2% of decode speed and 1.1% of
 prefill speed, on a Ryzen integrated GPU under the same driver nothing
 measurable, and the contributor measured about 6% of decode on an RX 580 under
-RADV (the figures are in the changelog and in backlog B227 and B228; Linux
-headless is not measured yet). An integrated GPU defaults to `graphics` unless a
-table row for its driver says otherwise (the AMD Windows driver's sets `auto`):
-under RADV the compute ring's hang budget measured tighter on one.
+RADV (the figures are below and in the changelog). An integrated GPU defaults to
+`graphics` unless a table row for its driver says otherwise (the AMD Windows
+driver's sets `auto`): under RADV the compute ring's hang budget measured
+tighter on one.
 
 Set it in any of the three places every tuning parameter is set from:
 
@@ -1522,6 +2033,110 @@ was taken and says why. The choice also decides which of the driver's watchdogs
 applies. amdgpu documents a longer job timeout for its compute rings than for
 the graphics ring, but the work budget does not count on it: the 2 s figure is
 the tighter one, and it is the one that was measured, on the graphics ring.
+
+Recorded 2026-11-22 to 2026-12-02, as `queue.family` was measured on Windows and
+Linux:
+
+**Measured on Windows** (this slice; AMD proprietary driver, desktop running,
+Qwen3-1.7B Q4_K_M, 6 interleaved rounds, the universal family against the
+compute-only one):
+
+The `Vulkan0` rows are in `perf/devices/rx7900xtx-amdwin.md`; the `Vulkan1` rows
+are in `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`.
+
+So on Windows it costs 4.2% of decode and 1.1% of prefill on the discrete card
+and nothing measurable on the integrated one (the device files have the samples'
+ranges and the load). **Desktop responsiveness was not measured there**: no
+objective method was found in that session (no frame-time or compositor
+statistic was taken while a forward ran), so on Windows the benefit the default
+is for is unmeasured, and with a desktop running on Linux it is too, beyond the
+contributor's glxgears figure.
+
+**Measured on Linux (2026-12-02).** RX 7900 XTX under Mesa RADV 26.3.1, kernel
+7.3.6-arch1-2, Qwen3-1.7B Q4_K_M, three interleaved rounds of `-r 3` per arm,
+with a desktop session running (Hyprland; whether it drives the measured GPU was
+not recorded):
+
+| Arm                      | tg128, t/s          | pp512, t/s                |
+| ------------------------ | ------------------- | ------------------------- |
+| compute-only (`compute`) | 463.8, 462.4, 463.3 | 14839.8, 14891.8, 14780.5 |
+| universal (`graphics`)   | 467.5, 466.4, 464.4 | 15090.8, 14893.0, 14859.1 |
+
+So the compute-only family costs 0.6% of decode (mean 463.2 against 466.1) and
+0.7% of prefill (14837.4 against 14947.6) here — an order of magnitude less than
+the 4.2% the same card shows under the AMD Windows driver. The startup line
+picked queue family 1, compute-only, with 64 valid timestamp bits. Desktop
+responsiveness was still not measured (no frame-time statistic taken while a
+forward ran), and the headless arm was not run: it needs the display manager
+stopped, which this session could not do. The work bound's checks pass on the
+compute family — `work_split_parity`'s and `first_forward_split`'s 8 GPU tests,
+run with `--run-ignored all`. `amdgpu.lockup_timeout` exists here with the
+`[GFX,Compute,SDMA,Video]` format and a 2000 ms default, and
+`/sys/module/amdgpu/parameters/lockup_timeout` is empty (the default applies),
+so `submit.budget_ms`'s 500 ms assumption against a ~2 s reset holds on the
+compute ring as it does on the graphics ring.
+
+**Measured on Linux, headless (2026-11-23).** infr at `a66f3d06`, RADV (Mesa
+26.3.1, kernel 7.3.5), no display server running (Hyprland closed; the monitor
+is cabled to the RX 7900 XTX and nothing drew to it), Qwen3-1.7B Q4_K_M, context
+8192, 6 interleaved rounds with the first arm alternating, one process per
+sample, `graphics` against `compute`. Each cell is the mean with the lowest and
+highest sample. The machine's CPU was between 89.8% and 96.8% idle over 3 s
+before each sample; no build, test or GPU work of ours was running, and what
+used the rest was not identified.
+
+| Device                                    | What, t/s | `graphics`                      | `compute`                       | Change |
+| ----------------------------------------- | --------- | ------------------------------- | ------------------------------- | ------ |
+| RX 7900 XTX (RADV NAVI31)                 | tg128     | 476.53 (476.07 to 477.22)       | 466.97 (466.56 to 467.36)       | -2.0%  |
+| RX 7900 XTX (RADV NAVI31)                 | pp512     | 15155.32 (15106.65 to 15308.38) | 15122.66 (14917.06 to 15278.53) | -0.2%  |
+| Ryzen integrated (RADV RAPHAEL_MENDOCINO) | tg128     | 28.84 (28.68 to 28.88)          | 28.86 (28.85 to 28.87)          | +0.1%  |
+| Ryzen integrated (RADV RAPHAEL_MENDOCINO) | pp512     | 240.44 (240.03 to 240.61)       | 240.28 (240.02 to 240.36)       | -0.1%  |
+
+So the owner's hypothesis, that the compute-only queue costs nothing headless,
+does not hold on the RX 7900 XTX: decode is 2.0% slower with samples that do not
+overlap, so part of the cost is the ring and not contention with a compositor.
+Prefill and the integrated GPU show nothing beyond the samples' spread. On both
+devices `compute` picked queue family 1 (compute-only, `timestampValidBits` 64),
+read from the startup line. A profiled pp512 (`INFR_PROF_OPS=1`) reported a
+device total of 31.8 ms on the universal family and 33.1 ms on the compute-only
+one on the RX 7900 XTX, and 2.12 s on both on the integrated GPU, so timestamps
+work on the compute-only family under RADV. `lockup_timeout` reads empty in
+`/sys/module/amdgpu/parameters`, and `modinfo amdgpu` gives its default as 2000
+ms with the format `[GFX,Compute,SDMA,Video]`: on this kernel one default covers
+every ring.
+
+**Measured on Linux, in a desktop session (2026-11-24).** The same pinned binary
+(`a66f3d06`) and script (`~/.cache/infr-queue-ab/run.sh desktop`), RADV (Mesa
+26.3.1, kernel 7.3.5), Hyprland running (Wayland, Xwayland beside it), DP-1
+connected on the RX 7900 XTX, Qwen3-1.7B Q4_K_M, 6 rounds with the first arm
+alternating, the CPU 99.4% to 99.7% idle in every reading before a sample.
+Medians, with the lowest and highest sample; the headless arm's medians beside
+them (a different window, so compare the changes, not the absolute figures):
+
+| Device                                    | What, t/s | `graphics`                      | `compute`                       | Change | Headless change (medians) |
+| ----------------------------------------- | --------- | ------------------------------- | ------------------------------- | ------ | ------------------------- |
+| RX 7900 XTX (RADV NAVI31)                 | tg128     | 476.02 (475.26 to 476.96)       | 466.11 (465.31 to 467.62)       | -2.1%  | 476.55 to 466.99, -2.0%   |
+| RX 7900 XTX (RADV NAVI31)                 | pp512     | 14805.47 (14611.26 to 14887.35) | 14718.94 (14636.36 to 14984.77) | -0.6%  | 15124.48 to 15134.65      |
+| Ryzen integrated (RADV RAPHAEL_MENDOCINO) | tg128     | 28.66 (28.64 to 28.68)          | 28.66 (28.65 to 28.69)          | 0      |                           |
+| Ryzen integrated (RADV RAPHAEL_MENDOCINO) | pp512     | 239.25 (239.04 to 239.31)       | 238.97 (238.83 to 239.13)       | -0.1%  |                           |
+
+So the compute-only family's decode cost on the RX 7900 XTX under RADV, about
+2%, is the same with and without a desktop session: it is not caused by the
+desktop sharing the GPU, and the hypothesis that it vanishes headless is
+refuted. Raw samples: `~/.cache/infr-queue-ab/headless.log` and `desktop.log`
+(the lines starting `sample dev=`).
+
+**Decided (owner, 2026-11-22): no display detection.** The compute-only queue is
+the default, and a user who wants the last of the throughput at the desktop's
+expense sets `queue.family = graphics` (the model runs faster, the desktop may
+lag while it does). `docs/kernel-tuning.md` states that trade-off. Detecting
+whether a GPU drives a display, and switching queues on it, was **considered and
+declined**: the setting already gives the choice to the one person who knows
+which they want, and detection would be per-platform code (Vulkan has no direct
+query; `VK_KHR_display`, DRM connector status and DXGI outputs were the
+candidates, none researched) for a queue family that is chosen once, at device
+creation. The measurements above are still worth taking, as figures for the
+docs, not to decide a mechanism.
 
 Each value is resolved once, when the backend is created, from these levels —
 the last one that sets a parameter wins, per parameter:

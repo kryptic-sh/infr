@@ -179,3 +179,11 @@ is the same-hardware baseline for S5's timings, as llama.cpp is for text.
 - **Licence:** Bonsai Image and FLUX.2 Klein 4B are Apache-2.0, which allows
   testing and redistributing a conversion. Other FLUX.2 variants have their own
   licences, to be checked per model.
+
+## Later: video
+
+Decided by the owner on 2026-11-30:
+
+Deferred until plan 30's image generation is solid: a few seconds of video is
+hundreds of thousands of non-causal tokens across space and time, practical only
+once the streaming and long-attention work matures.

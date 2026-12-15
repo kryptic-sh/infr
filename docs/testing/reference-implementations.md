@@ -108,3 +108,52 @@ duplicated here** — it is in
 [`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md), alongside the
 denoise-graph design. Read those values from GGUF metadata at runtime; do not
 hardcode them.
+
+## transformers' in-tree LFM3 rotates every rope pair
+
+Recorded 2026-12-06, when LFM3's rope was checked against transformers and
+llama.cpp:
+
+An upstream transformers discrepancy, not an infr defect. Already reported
+upstream as huggingface/transformers PR #50853 (2026-11-17), which LiquidAI
+acknowledged as a known discrepancy to be fixed by changing the Hub config's
+`rope_type` to `proportional`; infr's loader accepts both. With the owner's OK
+we added the numbers below there (2026-12-06,
+https://github.com/huggingface/transformers/pull/50853#issuecomment-7458072883)
+instead of opening a duplicate.
+
+`LiquidAI/LFM3-1.7B`'s `config.json` sets the full-attention rope to
+`rope_type: default` with `partial_rotary_factor: 0.5`. llama.cpp's converter
+writes `rope_freqs` (1.0 for the first 32 of 64 pairs, then 1e30), so the rest
+stay unrotated, and infr does the same for a GGUF and for a directory. The
+publisher's own modeling code does the same: the repo's `auto_map` files
+(`modeling_lfm3.py`, `configuration_lfm3.py`), which the model card loads with
+`trust_remote_code=True`, rotate the first `int(0.5 × head_dim) // 2` pairs on
+the full head-dimension progression and zero the rest. Those files are not in
+the cached snapshot (`infr pull` fetches only what the loader reads); they were
+fetched from the repo into a session scratchpad and read, never run.
+
+transformers 5.26.0 (the `ref/.venv` install, not the `ref/transformers`
+checkout) differs: its in-tree `Lfm3RotaryEmbedding` sends `default` to a
+`compute_default_rope_parameters` that ignores `partial_rotary_factor`, so all
+64 pairs rotate. Only its `proportional` type is the half rotation; `Lfm3Config`
+defaults to it, but only for a config with no `rope_parameters`, and this
+checkpoint has them, so the loaded config keeps `default`.
+
+Measured 2026-12-06 on CPU: llama.cpp `5676dfbe0` `llama-debug --save-logits` on
+`LFM3-1.7B-BF16.gguf` gave the token ids (378, past the 256-token window) and
+its last-row logits; transformers ran `Lfm3ForCausalLM` (in-tree,
+`trust_remote_code=False`, f32, eager attention) on the same ids; infr's numbers
+come from `cpu_prefill_matches_llama_debug_dump_lfm3` (`cpu_backend.rs`) on the
+same dump (where that test then fails its F16-file bound, `LFM3_F16_MAX_ABS`
+(`cpu_backend.rs`), because of llama.cpp's own BF16 offset below). The largest
+absolute logit difference over infr's top-5 ids: 0.26 for transformers as
+shipped, 0.0015 for transformers with the type forced to `proportional`. Against
+llama.cpp over the whole vocabulary: as shipped, max |Δ| 0.48, KL 6.8e-3, top-5
+4/5; `proportional`, max |Δ| 0.12, KL 3.0e-4, top-5 5/5; infr, max |Δ| 0.12,
+top-5 5/5. llama.cpp's BF16 CPU path sits about 0.12 off both infr and
+transformers, which agree with each other to f32 noise. So LFM3 runs correctly
+in infr; transformers' in-tree class is a valid reference for this checkpoint
+only with the type forced to `proportional`. The scripts (`oracle.py`,
+`top5.py`) live only in a session scratchpad, which is not durable; rerun them
+from this description.

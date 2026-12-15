@@ -496,6 +496,52 @@ arm; attention, the norms, the MoE router Linear (`moe_router_emu`), the
 routed-expert Linears and the MLA, DeltaNet and indexer dots keep their own
 sums. That is enough to move f16 roundings downstream.
 
+**The Xe1 float `ub32` miss, localised per op** (recorded 2026-12-12, as the
+evidence for reproducing the GPU's reduction orders in the emulated reference;
+the former `B-XE1-UB32-FLOAT-PREFILL`, fixed by the S9 floor): gemma3-1b
+`gpu-float-ub32` and `gpu-float-nocoopmat-ub32` prompt 2 prefill missed at
+kl_max `7.7389e-5` at position 115 over the `6.3913e-5` bound (2.5 x the F32
+offset `2.5565e-5`); it is not ANV-specific (the MX550 one-chunk run sat at
+99.2% of the same bound at the same position). The emulation is chunking-blind,
+and the one-chunk attention kernel computes what its inputs say (an f64
+recompute from its own tapped f16 Q, K, V matches to `1.27e-6`). Drift builds
+through layers 0 to 10 (row 115, GPU vs emulated relative distance `3.05e-6` at
+layer 0 to about `1.07e-4` at layer 10), and layer 11's attention amplifies it
+at some rows (5 to 6 times its input gap on the Xe1, about 9 times on the
+MX550).
+
+**Per-op localization, measured** (Xe1, gemma3-1b `gpu-float`, prompt 2;
+relative gaps, GPU vs emulated, with the emulation's own order noise, `Forward`
+vs `Reversed`, beside them):
+
+- Layer 0, row 115: attention rmsnorm `7.95e-8` (its input is exact); the q/k/v
+  projections about `1.7` to `2.0e-7` against order noise `2.0` to `2.3e-7`;
+  `qk_norm_rope`'s Q after the f16 rounding `3.8e-6` against `9.3e-7` (about one
+  flipped f16 element of 1024); the ffn steps carry their input gap at 2 to 5
+  times the residual's order noise and add nothing of their own.
+- Layer 0 attention output: `1.33e-5` against order noise `2.34e-6` (5.7 x). The
+  GPU attention kernel is exact on its own inputs: `1.8e-7` against an f64
+  recompute.
+- Swap attribution (f64 attention on mixed inputs against all-emulated, row
+  115): GPU V alone `1.34e-5` (the reversed-order emulation's V: `2.2e-6`), GPU
+  K `1.0e-6` (`8.2e-7`), GPU Q `3.8e-7` (`1.7e-7`). V carries it. But V's f32
+  values sit at order-noise level: GPU vs emulated `2.0e-7` (row 115) and
+  `4.4e-7` (row 91), against forward vs reversed emulation `2.3e-7` and
+  `2.7e-7`. The f16-rounded V over rows 0 to pos flips more (`2.08e-5` against
+  `9.7e-6`).
+- Layer 1: `qk_norm_rope`'s Q `6.2e-5` (order noise `1.09e-5`), attention output
+  `5.5e-5` (order noise `2.67e-5`).
+- RoPE's sin and cos are the precise Cephes polynomial (`rope_angle.glsl`,
+  `rope_sincos`), not native built-ins.
+
+Reading, a guess and not a proof: consistent with f32 accumulation-order noise
+quantized by the f16 stores; the six-order floor spans it at row 115. No native
+math function measurably adds error at layers 0 and 1. Two emulated orders
+`1.375e-6` apart did not span the effect; six (accumulation order and product
+contraction) do (`docs/plan/23-tolerance-by-data-type.md`, S9). The probe code
+is on `origin/office/xe1-localize` (`62183715` op taps and swap, `efce0b74`
+seven orders), diagnosis only.
+
 The floor applies to the float classes and to `Int8` on a float KV cache: a
 phase whose shadow class is `F32`, `F16-operand` or `BF16-operand`, or is `Int8`
 with no quantized KV cache (`ShadowClass::takes_order_floor`, applied per phase

@@ -439,6 +439,19 @@ it like `rope_freqs.weight`. **This is an inference from the maths, not
 something either codebase states — validate numerically against llama.cpp before
 relying on it.**
 
+#### A KV shift and the YaRN magnitude
+
+Recorded 2026-11-25, a finding read from the reference, not verified by a run:
+
+llama.cpp's KV shift (`build_rope_shift` in `llama-kv-cache.cpp`) re-ropes the
+cached K with `ggml_rope_ext(…, yarn_ext_factor, yarn_attn_factor, …)`, so it
+puts the YaRN magnitude on the cached rotary half again. infr caches an MLA
+`k_pe` without the magnitude and puts `m²` on the query instead
+(`mla_q_rope_gain`), so a shift ported from the reference would have to leave
+the magnitude out (or account for it) to stay equal. It matters only if infr
+ever shifts an MLA cache of a file whose magnitude is not 1; infr has no KV
+shift today and no published file has such a magnitude.
+
 ### MoE
 
 Order matters:
@@ -459,6 +472,29 @@ Order matters:
 9. SwiGLU experts, weighted sum
 10. add the shared expert; first `n_layer_dense_lead` layers instead run a plain
     dense SwiGLU with `n_ff` (not `n_ff_exp`) and no shared expert
+
+#### The renormalized weight sum's clamp in infr
+
+Recorded 2026-11-14, when ERNIE 4.5 MoE brought the first softmax router with a
+selection bias:
+
+llama.cpp's `build_moe_ffn` (`src/llama-graph.cpp`, the `norm_w` branch) clamps
+the selected weights' sum with
+`ggml_clamp(ctx0, weights_sum, 6.103515625e-5, INFINITY)` (the smallest normal
+f16) before dividing (except `LLM_ARCH_DEEPSEEK41`, which adds 1e-20). infr's
+CPU backend (`Op::MoeFfn`), the Metal host path, the Metal `moe_topk` kernel and
+the parity harness's `moe_ref` use `max(sum, 1e-20)` on the selected
+probabilities; Vulkan's `moe_topk.comp` renormalizes exponentials shifted by the
+selection's largest logit, whose sum is at least 1, so its clamp never acts and
+it divides by the true sum. The two rules differ only when the selected UNBIASED
+probabilities sum below 6.1e-5, which a selection bias can in principle cause:
+ERNIE 4.5 MoE is the first softmax model with one. On the 21B-A3B Q4_K_M file it
+does not come close: `llama-eval-callback` on the chat-rendered "What is the
+capital of France? Answer in one paragraph." (19 prompt tokens, one generated)
+printed 314 values of `ffn_moe_weights_sum` across the 27 MoE layers (it elides
+middle rows), between 0.1847 and 0.8639. No change made; matching the clamp
+would only matter for a router whose bias routinely selects
+near-zero-probability experts.
 
 ### What stage 2 had to add (landed)
 
@@ -547,6 +583,125 @@ Order matters:
       `freq_factors` divisors (`ff[p] = 1/s(p)` from the corr_dims spectral
       ramp) + the constant `mla_scale = mscale²/√(qk_nope+qk_rope)` landed in
       `784704e` (2026-08-07); verified numerically above.
+
+### Activation precision: int8 is not a DeepSeek defect
+
+Recorded 2026-08-11 and closed 2026-08-12, when DeepSeek-V2-Lite's decay into
+repetition on Vulkan was traced:
+
+This entry used to be B-DSV2-DEGENERATE — "DeepSeek-V2-Lite output decays into
+repetition on Vulkan". **That symptom is fixed** and its cause was not
+activation precision: `MixerW::Mla` in `seam/runner.rs` pushed its own
+`Op::Add{a: hidden, b: sub, dst: hidden}` AND fell through to the shared
+post-mixer residual add, so the attention output entered the residual stream
+TWICE on every DeepSeek2 layer, on both backends. Removed 2026-08-12; the
+generation that named this entry now reads
+
+```
+The sky appears blue because of a phenomenon called Rayleigh scattering. When
+sunlight enters the Earth's atmosphere, it collides with molecules and small
+particles in the air. …
+```
+
+on Vulkan (`--temp 0 --max-new 60`, `Why is the sky blue?`), with the CPU run
+differing in one word ("process" for "phenomenon") — a near-tie flip, not
+degeneration. `gpu_seam_matches_cpu_deepseek2` measures the whole-vocab
+CPU/Vulkan cosine at **0.99861** on the 55-token sky paragraph, against the
+0.9385 recorded here at 56 tokens before the fix, and that prompt + a 0.99 floor
+is now what the test carries.
+
+What is worth keeping is everything that was ruled OUT on the way, each by
+measurement, plus one decision.
+
+#### The activation-precision lead is DEAD — do not re-open it
+
+The reading that the Vulkan `Op::Linear` int8 activation prepass (`quant_q8`,
+per-32-block symmetric) was the error rested on a layer-0 isolation showing the
+int8 route at 6.423e-3 relative L2 against an f64 oracle where the
+f32-activation GEMV is 9.081e-8. That isolation is correct about the MATMUL and
+wrong about the CONCLUSION. Two independent measurements killed it, both taken
+while the doubled residual was still in the tree:
+
+**1. Taking every activation off int8 did not fix the output, and barely moved
+the agreement.** Whole-vocab CPU-vs-Vulkan logits cosine on llama.cpp's own 56
+token ids for the sky-scattering paragraph, one model load per row. The rows,
+the cosines and their pp512/tg64 prices are in `perf/playbook.md`.
+
+All three still degenerated end to end. The perf column there is the honest
+price of each, and the f32 row is the all-f32-activation route the reverted
+`exact_linear_acts` flag measured.
+
+Coverage was checked rather than assumed. `mmq` off removes the only int8
+dense-Linear arm a Q4_K prefill can take on this box (`nc_mmq` needs
+`!f16_coopmat()`, which is false on RADV); `moe_small_m = 64` routes the whole
+56-row MoE onto `linear_native_id_multi`'s native-block f32 GEMVs instead of
+`quant_q8_gather` + `matmul_mmq_experts`; the m=1 decode GEMV was already
+`linear_native` on AMD (`mmv_mw_choice` returns `None`, `mmv_decode` defaults
+off), which is why tg64 is flat across all three rows. `gemm_warp` off on top of
+the f16 row changed the output BIT-IDENTICALLY (cos 0.951823 twice), i.e. no
+warp-tile shape was in play to begin with.
+
+**2. llama.cpp's Vulkan backend uses the SAME int8 activation prepass here.**
+Read at pin 030ebb5. `ggml_vk_mul_mat_q_f16`
+(`ggml/src/ggml-vulkan/ggml-vulkan.cpp:9172`) sets `quantize_y` from
+`device->integer_dot_product && src1 is contiguous f32 && (ne11*ne10)%4==0` and
+then tries the mmq pipeline FIRST, with no perf heuristic — it is demoted only
+if no q8_1 pipeline exists for the dtype, and Q4_K has one. `quantize_q8_1.comp`
+is a per-32-block symmetric `d = amax/127` quantizer, and `mul_mmq_funcs.glsl`'s
+Q4_K arm is `dotPacked4x8EXT` integer dot. The gate is
+`VK_KHR_shader_integer_dot_product` +
+`integerDotProduct4x8BitPackedSignedAccelerated`, on by default (kill switch:
+`GGML_VK_DISABLE_INTEGER_DOT_PRODUCT`), which RADV satisfies. Decode is the same
+prepass behind a per-vendor `k` threshold (`ggml_vk_should_use_mmvq`: AMD uses
+int8 once `k >= 2048`). The one architecture that never gets int8 activations at
+prefill is coopmat2 (NVIDIA `VK_NV_cooperative_matrix2`), which force-converts
+src1 to f16 at `ggml-vulkan.cpp:9163` and builds no q8_1 pipelines at all.
+
+So **infr's int8-activation default is not a divergence from upstream**: the
+coherent reference implementation reduces activations exactly the same way on
+exactly this hardware.
+
+#### Also ruled OUT by measurement — do not re-walk these
+
+- **`mla.comp` is not a defect.** Two independent checks. (1) A DeepSeek-sized
+  sweep (`n_head` 16, `kv_lora_rank` 512, `qk_nope_dim` 128, `qk_rope_dim` 64,
+  `v_head_dim` 128) over `kv_len` 2…2048, with and without the `-DFREQ_FACTORS`
+  build, against an f64 reference: max relative error 6e-7…4e-6. (2) The REAL
+  layer-0 `Op::Mla` inputs (`q`, the f16 KV rows, `wk_b`, `wv_b`,
+  `freq_factors`, `rows`=59, `kv_len`=59) captured out of the CPU backend's own
+  arm and replayed through `Recorder::mla`: per-row cosine 1.00000000 against
+  the CPU's output, max absolute error 1.8e-7.
+- **Not the YaRN trunk scale, not the rope type, not the freq_factors ramp** —
+  every constant read out of llama.cpp at the pinned revision and compared to
+  what infr dispatches: `kq_scale` 0.11472137 on both,
+  `llama_model_rope_type(LLM_ARCH_DEEPSEEK2)` is `LLAMA_ROPE_TYPE_NORM`
+  (`neox: false`), and infr's `yarn_ff` divisors reproduce `rope_yarn_ramp`
+  exactly (p=0 → 1.0, p=11 → 1.081081, p≥23 → 40.0).
+- **Not the in-shader Q4_K WEIGHT dequant.** `native_decode.glsl`'s `dqblk` was
+  read out of the device for EVERY element of the real
+  `blk.0.attn_kv_a_mqa.weight` (Q4_K, 2048→576) by dispatching
+  `native_gemv.comp` with one-hot activations: 1179648 elements, **0 not
+  bit-identical** to `infr_gguf::dequant::dequant_block`.
+- **Not `Op::EmbedGather`'s dequant of `token_embd`** (Q4_K, 2048×102400): 64
+  rows spread across the vocabulary gathered on the GPU, 131072 elements, **0
+  not bit-identical**.
+- **Not `Op::RmsNorm` on `attn_norm`**: real weight, real embedding rows, eps
+  from the file, against an f64 reference — max relative error 2.365e-7
+  (256-thread prefill build) / 1.191e-7 (`-DWIDE` decode build).
+
+All three dequant/norm results are guarded by
+`crates/infr-vulkan/tests/weight_dequant_parity.rs`, and each assertion was
+shown to go red before being trusted.
+
+#### Considered and declined
+
+**Landing the f16 activation route for `cfg.deepseek2`.** It is nearly free (the
+pp512 prices are in `perf/playbook.md`) and its matmul really is more accurate
+than int8. Declined: it did not fix the reported bug (the residual did), its
+CPU-agreement gain was not even monotone across prompt lengths (worse than int8
+at len 16 and 32, better at 56), and upstream ships int8 on this exact path. The
+lever already exists as `INFR_NO_MMQ` if a later slice wants to A/B it again —
+nothing needs to be built.
 
 ## Stage 3 — `deepseek32` (V3.2)
 
@@ -836,6 +991,59 @@ assumption would have done. Item 7 is still open (backlog).
    distinguishable on disk.
 9. **llama.cpp's V4 support is young** — V4-only; see
    [deepseek-v4.md](deepseek-v4.md) § "Caveats".
+
+## The 2026-08-11 reference pull, itemised
+
+Recorded 2026-08-11, when the llama.cpp checkout was pulled to the pin this
+document names:
+
+`~/Projects/mxaddict/llama.cpp` was pulled from `b10218-1-gc629da5`
+(`c629da565c80b0b17fac6262acdca4d772e745d8`) to `b10356-2-g030ebb5`
+(`030ebb558a5820b444a8f836ed5cdd46c9b4bd7a`) — 139 commits, and all four files
+`docs/models/deepseek.md` names as the source of its maths changed.
+`docs/models/deepseek.md`'s pin line was updated to the new SHA in the same
+pass.
+
+**Re-verified unchanged** (each by extracting the block from both revisions and
+diffing a non-empty extraction, not by reading a diffstat):
+
+- The trunk **YaRN pre-scale** in `deepseek2.cpp`'s `graph::graph` —
+  `attn_factor_org`, `mscale`, `kq_scale` — byte-identical.
+- The **lightning indexer** in `deepseek32.cpp` — every line of the indexer body
+  is unchanged; the file's additions are all MTP.
+- The **hyper-connection helpers** in `deepseek4.cpp` — `build_hc_pre`,
+  `build_hc_post`, `build_hc_head` — 201 lines compared, identical.
+- **`build_moe_ffn`'s router bias** in `llama-graph.cpp` — the bias is still
+  added to `probs` (the gated/sigmoid output) and not to `logits`, which is the
+  semantics `fa6a7a8` fixed on the Vulkan side.
+
+**Changed, and worth knowing:**
+
+- `build_moe_ffn` changed by **exactly one line**: the asymmetric-gate SwiGLU
+  clamp arm, previously `arch == LLM_ARCH_DEEPSEEK4`, now also fires for
+  `LLM_ARCH_DFLASH` when `dsv4_hc_mult > 0`. The clamp maths itself
+  (`ggml_clamp(gate, -INFINITY, limit)` with a symmetric `[-limit, limit]` on
+  `up`) is untouched.
+- `deepseek4.cpp` now reads `swiglu_clamp_exp` / `swiglu_clamp_shexp` over
+  `n_layer_all` rather than `n_layer()` — an array **length** change to cover
+  MTP layers, not a change to the clamp.
+- `deepseek32.cpp`'s layer-count→model-type switch moved from `case 62` to
+  `case 61`, consistent with it now switching on `hparams.n_layer()` (trunk
+  only) rather than the all-layers count.
+- **A second copy of the YaRN pre-scale now exists** in `deepseek2.cpp`'s new
+  `graph_mtp`, and it divides by `n_embd_head_k_mla` where the trunk copy
+  divides by `n_embd_head_k`. Flagged because `docs/models/deepseek.md` treats
+  the YaRN block as having one home; anyone re-deriving it from upstream will
+  now find two, and should read the trunk one.
+- MTP/NextN support landed for **V3.2 and V4** (`graph_mtp` in both
+  `deepseek2.cpp` and `deepseek32.cpp`, plus `load_mtp`/`TENSOR_SKIP` loader
+  plumbing). `infr`'s MTP work may want to track it; not assessed here.
+
+**Not checked:** everything else in the 139 commits. The Vulkan backend moved
+only three commits in that range (a submission-batching fix,
+`GATED_LINEAR_ATTN`, and a `topk_moe` fusion extension), so the
+capability-probing findings elsewhere in this group are current; no other
+subsystem was diffed.
 
 ## What was not covered
 

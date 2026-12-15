@@ -141,6 +141,38 @@ one build agreed within 0.2%. So on that card and driver, compare kernels with
 pp2048 and more reps, or at a depth, and read sclk after each run; this was
 measured on no other card.
 
+## Run-to-run spread and the bench warmup
+
+Recorded 2026-08-02, when the prefill columns' run-to-run spread was diagnosed
+and fixed:
+
+The prefill columns' 6.8–34.5% run-to-run spread was **not** tier
+nondeterminism, which is what this entry originally claimed: `INFR_PROF_OPS=1`
+over six back-to-back runs produced a byte-identical (op name, dispatch count)
+signature while throughput moved 1029.5 → 1120.4 t/s, and nothing feeds a tier
+decision live VRAM at bench scale. The cause was that `bench_vulkan`'s untimed
+warmup was a hardcoded `(8, 2)` turn, so the first TIMED rep of any other shape
+paid that shape's one-time costs — pipeline variants, first-touch scratch pools
+— inside the measured window. Fixed by warming at the measured shape.
+`pp4@d4096` peak-to-peak went 8.4% / 20.2% to 4.3% / 7.9% over four sweeps each
+way, and the worst named row (Qwen3.6-35B-A3B UD-IQ3_S) 20.2% → **1.4%**.
+
+**The residual, accepted.** Qwen3-0.6B and gemma-3-1b keep ~8% peak-to-peak on
+`pp4@d4096`. That column times four tokens — ~3.7 ms wall per rep of which ~2.8
+ms is device time — so roughly a quarter is host-side record/submit/fence and
+its jitter is what is left. Options if it ever matters: raise `-r` for that
+column only, report the median instead of the mean, or accept that a four-token
+measurement resolves nothing under ~10%. `infr bench` prints the per-rep min-max
+and spread on every line, so this is visible in the output rather than inferred.
+
+**Methodology that outlived the diagnosis:** alternate A/B legs at least twice
+and report every repeat, never a single value or an average that hides the
+spread. A single-leg A/B on this box has been wrong by 9% — that outlier (one
+leg in thirteen, gemma-3-12b `tg128 @ d8192`, 75.9 against a 83.0–83.3 cluster,
+and it was the FIRST leg run against that model) was measured on the pre-fix
+binary and never re-run, so it is a reason for the rule and not evidence about
+the current tree.
+
 ## Profiling per-op time
 
 Profile per-op GPU time (timestamp queries) with `INFR_PROF_OPS=1`. Every

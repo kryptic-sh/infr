@@ -243,6 +243,114 @@ d32768, with its d32768 profile) moved to its device page,
 [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md),
 "Attention at depth against llama.cpp".
 
+## The non-coopmat flash prefill has no KV split
+
+Recorded 2026-11-30, by a read-only audit of the path a prefill chunk takes onto
+a long KV cache, then measured:
+
+**`attn_nc_fa` has no split over the KV length (read, certain; cost likely, not
+profiled).** The non-coopmat flash prefill (`recorder.rs`
+`attention_prefill_nc_fa`, `shaders/attn_nc_fa.comp`) launches
+`ceil(rows/32) × nh` workgroups, each walking its whole causal prefix in 64-key
+blocks; every 32-row tile re-reads the whole K/V prefix, and q-heads sharing a
+KV head read it separately. It is 78.7% of prefill at d8192 and 94.1% at d32768
+on Raphael, at an estimated 109 GFLOP/s (its FLOP formula over the profiled
+time, not a measurement). Its shared memory sits just under a 32 KiB limit,
+which caps occupancy. A split-K form (partials plus the existing combine, as the
+coopmat flash path does) and GQA-shared K/V tiles are the candidates; measured
+on Raphael and the RX 580-class devices plan 20 sends to the reference tier.
+**Split-K not built; GQA-shared tiles built, no gain (2026-11-30).** The rate
+above is `attn_nc_fa`'s own, falling with depth: one `INFR_PROF_OPS` profile per
+depth
+(`INFR_DEV=Vulkan1 INFR_PROF_OPS=1 infr bench unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p 512 -n 0 -d D -r 1`,
+`main` at 07f85355, Raphael under RADV, Mesa 25.3.5, the iGPU's 128-row ubatch,
+nh 16 / nkv 8 / hd 128, each depth profiled once) put `attn_nc_fa_hd128` at
+80.1% of device time at d8192 (112 dispatches × 75.6 ms); the d32768 share and
+rate are on the Raphael iGPU's device page ("Raphael iGPU", above). That is
+about 117 GFLOP/s at d8192 by `4 · rows · kv · hd · nh`, about 21% of an
+estimated 563 GFLOP/s peak. At that ubatch the grid is 4 tiles × 16 heads = 64
+workgroups, 32 for each of Raphael's 2 CUs, many more than either holds at once,
+so there is no occupancy shortfall for a K split to fill, and split-K was not
+built. GQA-shared tiles are now the tuning parameter `attn_nc_fa.gqa_heads` (1,
+2 or 4; default 2 today, 1 when this was written): a workgroup takes 2 or 4
+heads of one KV group, 16 or 8 rows each (8 or 4 at head dim 512), so each
+staged K/V block serves that many heads (`_g2`/`_g4` builds, bit-identical to
+the one-head tiles, `attention_prefill_nc_fa_gqa_is_bit_identical`). Neither
+device gained from them at 512 rows:
+
+- Raphael (RADV, Mesa 25.3.5), `attention_prefill_nc_fa_bench`, 3 alternated
+  runs per value: within about 1% of the one-head tiles at every cell
+  (Qwen3-1.7B shape 243.6 / 245.7 / 246.2 ms at d8192 and 993 / 1002 / 1002 ms
+  at d32768 for 1 / 2 / 4; Qwen3-8B shape 2010 / 2006 / 2023 ms at d32768; about
+  136 GFLOP/s over live keys, 24% of the estimated peak).
+- RX 9060 XT (RDNA4, RADV, Mesa 25.3.5), where `nc_fa` would run on RDNA4
+  without its coopmat path, as evidence only:
+  `INFR_DEV=Vulkan0 INFR_TUNE=attn_nc_fa.gqa_heads=G cargo test -p infr-vulkan --release --lib -- --ignored --exact recorder::tests::attention_prefill_nc_fa_bench --nocapture`,
+  6 rounds per value in rotating order (1 2 4, 4 1 2, 2 4 1, twice), each
+  round's cell the median of 5 dispatches (3 at d32768). Medians of the six
+  rounds, ms, G = 1 / 2 / 4, range over the rounds in brackets: Qwen3-1.7B shape
+  d512 0.64 [0.59–0.82] / 0.66 [0.59–0.75] / 0.61 [0.58–0.67], d8192 14.41
+  [13.98–18.22] / 14.27 [14.01–18.29] / 14.41 [13.99–16.35], d32768 65.44
+  [63.02–75.16] / 64.09 [62.25–75.22] / 66.53 [62.83–75.32]; Qwen3-8B shape d512
+  1.13 [1.13–1.46] / 1.13 [1.10–1.34] / 1.18 [1.14–1.34], d8192 27.73
+  [27.19–36.09] / 27.05 [26.82–32.28] / 28.07 [26.94–31.16], d32768 104.39
+  [103.36–145.99] / 102.27 [100.76–116.19] / 104.43 [100.58–108.48]; windowed
+  Gemma shape (hd 256, window 1024) d512 0.95 / 0.95 / 0.92, d8192 3.10 / 3.08 /
+  3.09, d32768 3.13 / 3.15 / 3.15. Every median is within about 4% of G = 1 and
+  inside G = 1's range; an earlier 3-run pass that showed 10 to 17% gains was
+  noise.
+
+So the kernel is not bound by its K/V reads; the lever is inside the tile (fewer
+shared-memory reads per FMA, occupancy under the 32 KiB shared limit). The tiles
+landed at `gqa_heads = 1` under the keep-kernels rule (AGENTS.md); the default
+is 2 now. Four more devices were measured the same way (the bench above; ms G =
+1 / 2 / 4, the mean over rounds of each run's median; bit identity,
+`matches_cpu` and the cut test passed on each):
+
+- **Intel Xe1** (i7-1355U, Mesa ANV 26.3.1, the office laptop; four rounds
+  rotated): Qwen3-1.7B shape d512 4.94 / 4.45 / 4.49 (G = 1's range 4.25 to
+  6.26, so not trusted), d8192 93.00 / 92.08 / 92.02, d32768 378.02 / 374.61 /
+  374.91; the nh 32/8 shape d32768 744.96 / 738.64 / 739.36; the windowed Gemma
+  shape flat. About +1% at depth.
+- **NVIDIA MX550** (TU117, driver 620.73.04; four rounds rotated): Qwen3-1.7B
+  shape d512 1.64 / 1.35 / 1.30, d8192 36.13 (one first-run outlier of 47.36
+  dropped) / 35.62 / 35.60, d32768 146.60 / 144.61 / 144.75; the nh 32/8 shape
+  d512 2.81 / 2.91 / 2.72, d8192 69.47 / 69.58 / 70.68 (G = 4's range clear of G
+  = 1's), d32768 284.03 / 286.57 / 287.50; the windowed Gemma shape d512 2.90 /
+  2.64 / 2.80, flat at depth.
+- **RX 7900 XTX and Raphael iGPU under the AMD Windows driver** (this box, three
+  rounds, G order 1 2 4 / 4 2 1 / 1 2 4): every XTX cell within about 3% of G =
+  1 and inside its spread (Qwen3-1.7B shape d32768 25.31 / 25.58 / 25.78); on
+  the iGPU G > 1 is 0.5 to 0.9% slower with ranges that do not overlap
+  (Qwen3-1.7B shape d32768 976.37 / 981.71 / 981.26).
+
+Under the depth rule as revised (a change that matches at depth and is faster
+shallow is taken), the MX550's G = 2 (+21% at d512 on the Qwen3-1.7B shape,
+matching at depth) and Xe1's G = 2 were row candidates, so each got an
+end-to-end A/B. Neither won, so neither device gets a row; nor do the two AMD
+Windows devices or RADV. The A/B:
+`infr bench <gguf> --dev D -p 512 -n 0 -d DEPTH -r REPS` (pp512) and
+`-p 0 -n 64` (tg64), with `INFR_TUNE=attn_nc_fa.gqa_heads=G`, G = 1 and 2 in
+three rounds ordered 1 2 / 2 1 / 1 2. Each model ran under its own
+`agent-lock perf` lock, with no other agent jobs. It used a release build of
+main from 2026-11-30 carrying the tiles as they landed. The figures are t/s: the
+mean of the three rounds' results, then G = 2 against G = 1, with each value's
+range over the rounds in brackets.
+
+- **Intel Xe1** (Vulkan0, i7-1355U, Mesa ANV 26.3.1; 128-row prefill chunks; pp
+  reps 3 / 2 / 1 at d0 / d8192 / d32768, tg reps 3 / 2):
+  - Qwen3-1.7B (16/8 heads): the cells are in `perf/devices/xe1-anv.md`.
+  - gemma-3-1b and Qwen3-4B: the cells are in "Prefill GQA-shared tiles on the
+    Xe1 and MX550 (2026-11-30)", below.
+
+  So the 32/8 model loses at depth, and no model wins shallow outside the noise.
+
+- **NVIDIA MX550** (Vulkan1, TU117, driver 620.73.04). Qwen3-1.7B does not fit
+  its 2.24 GiB, so Qwen3-0.6B and gemma-3-1b at depths each fits: the cells are
+  in "Prefill GQA-shared tiles on the Xe1 and MX550 (2026-11-30)", below.
+
+  The microbench's shallow gain does not reach the end-to-end rate.
+
 ## Prefill GQA-shared tiles on the Xe1 and MX550 (2026-11-30)
 
 The prefill counterpart of the decode parameter above: `attn_nc_fa.gqa_heads`

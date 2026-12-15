@@ -291,6 +291,48 @@ its steady state: that row's own outliers stand 8 to 16 times above the rest of
 their blocks (at ratio 8 it reaches 0.029). It is the place the ratio trade
 shows (B210).
 
+#### The position the split made worse
+
+Recorded 2026-11-19, when Qwen3-0.6B's position 18 was localised op by op:
+
+Qwen3-0.6B position 18 of `cpu_act_quant`'s first prompt (KL 0.109 before the
+split, 0.402 after) is the `assistant` token after `<|im_start|>`; the same
+token is the worst row of the two other chat prompts (prompt 1's position 23:
+0.033 to 0.203; prompt 2's position 23: 0.097 to 0.087, better). "Before" here
+is a scratch build with `HI_RATIO` infinite, which never splits and so quantizes
+exactly as before; it reproduced the review's 0.109 and 0.033.
+`localise_the_position_0_error` on rows 17 and 18, before against after, per
+`Op::Linear`:
+
+- Row 18's own blocks barely split: 0.1% of its blocks over all ops at ratio 16,
+  0.6 to 0.7% at ratio 8 (so about six times as many sit at 8 to 16 times their
+  next magnitude as split, the review's proportion, but on a tiny base). Each
+  op's own error on the row (`local`) is the same before and after to within
+  ±10% all the way down (ratios 0.85 to 1.15, apart from one op that is smaller
+  after: layer 7's FFN down, 0.56), and identical through the first two layers.
+- The first difference is at op 17, layer 2's attention output projection (its
+  input mixes earlier positions' values), and there the row's drift from the
+  reference is smaller after (0.038 against 0.043). Drift moves both ways (0.66
+  to 1.34 times its old value) until layer 24, then grows through the last four
+  layers: the attention output inputs 0.118 to 0.170 (layer 24) and 0.116 to
+  0.167 (layer 27), the output head's input 0.093 to 0.127.
+- Row 17 (control) ends lower after (output head input 0.082 to 0.079).
+
+So the worse KL is not this row's own quantization near the 16x threshold; it
+arrives through attention from other positions whose keys and values the split
+changed (position 0 the likeliest; no per-position ablation was run), and grows
+in the last layers on a row the model is likely very sensitive on. A hint, not a
+proof: the reference with the old 256-block quantizer simulated
+(`linear_tap::simulate`, `256:0:0:127`) scores the same position at 0.484, four
+times the real old production's 0.109. That simulation runs in reference mode
+(weights decoded to f32, f32 dots, the simulated quantizer applied to `Linear`
+inputs only), so the two differ in more than activation rounding, and part of
+the gap may be that difference rather than the row's sensitivity alone.
+Controlled here: the same prompt, tokens and teacher forcing, and the same
+production code with only the split switched off. Not controlled: which of the
+other positions' changes reach row 18 (no per-position ablation was run). Input
+for the ratio question above, not a defect to fix.
+
 ### MoE models, one row
 
 One-row `Op::MoeFfn` takes the int8 expert kernels since this change's companion
@@ -528,6 +570,59 @@ one from 0.52 to 0.09, on the 32-block weights (gemma's Q5_0 and Q8_0
 projections at width 1152) alone to 0.32, and on both to 1e-5: it is the int8
 activations' ordinary noise on a model that amplifies it, on both paths (backlog
 B209).
+
+## Q5_0 at one row: int8 activations over f32
+
+Decided 2026-11-17, when Q5_0 was the one weight dtype whose prefill and decode
+differed:
+
+**Was.** A one-row `Op::Linear` on a Q5_0 weight dequantized the row and took an
+f32 dot, while several rows quantized the activations to int8 per 32-element
+block and ran `vec_dot_q5_0_32_batch`, so Q5_0 was the one weight dtype whose
+prefill and decode were not bit-identical (2.6e-3 of the output's `Σ|w·x|` on
+ordinary rows of `tests/linear_batch_identity.rs`).
+
+**Decision (owner, 2026-11-17): int8 activations at one row**, for consistency
+with every other quantized dtype and decode speed, over the small distance to
+llama.cpp that f32 keeps. Landed the same day: one row runs the batch kernel on
+its own int8 activation, and the identity test checks Q5_0 bit for bit like
+every other dtype. The options as weighed:
+
+- **int8 at one row (taken).** Prefill and decode bit-identical, as for every
+  other dtype; one-row `Op::Linear` 2.2-8.8x faster on 4096×4096, 4096×14336 and
+  14336×4096 (CHANGELOG). Slightly further from llama.cpp's CPU logits: the
+  reviewer's measurement on gemma-3-1b Q4_K_M (50 prefix lengths, one row per
+  graph) gave mean KL 8.64e-3 for int8 against 7.04e-3 for f32, top-1 agreement
+  45/50 against 48/50, int8 closer on 17 of 50 prompts, max |logit difference|
+  between the two 1.315.
+- **f32 for batches too (declined).** Closest to the exact sum, and bit-identity
+  either way, but Q5_0 prefill would lose the int8 kernel. Measured (release,
+  the generic dequantize-then-`dot` arm infr would fall back to, medians, two
+  interleaved rounds, other builds sharing the machine), int8 against f32: 64
+  rows 4096×4096 3.85 / 19.7 ms, 4096×14336 12.2-12.3 / 72.6-78.3 ms, 14336×4096
+  12.6 / 74.2-75.2 ms; 512 rows 4096×4096 30.1-30.6 / 189-205 ms, 4096×14336
+  103-123 / 624-716 ms, 14336×4096 111-123 / 578-767 ms: 5 to 7 times slower. A
+  purpose-built f32 GEMM would narrow that; none exists.
+
+**Context for the next time this comes up.**
+
+- llama.cpp runs Q5_0 against int8 activations too (`ggml-cpu.c`:
+  `[GGML_TYPE_Q5_0]` has `vec_dot_type = GGML_TYPE_Q8_0`), with an fp16 block
+  scale (`block_q8_0`'s `ggml_half d`) where infr keeps the activation scale in
+  f32, so the two still round differently.
+- Cached models with Q5_0 tensors (read from their tensor-info headers):
+  gemma-3-1b-it Q4_K_M, 117 (every layer's `attn_q`, `attn_k`, `ffn_gate`,
+  `ffn_up`, and 13 `attn_v`); Qwen2.5-0.5B-Instruct q4_k_m, 133 (every layer's
+  `attn_q`, `attn_k`, `attn_output`, `ffn_gate`, `ffn_up`, 12 `attn_v`, and
+  `token_embd`, which is also its tied output head).
+- Batched prefill stops one token short: the prompt's last token always runs as
+  a one-row graph, so the first sampled token's logits come from the one-row
+  path. The choice therefore moves `SeamModel::prefill_logits_cpu` and the CPU
+  side of `prefill_matches_llama_debug_dump`, not only the decode steps.
+- `Op::MoeFfn`'s one-row Q5_0 expert path stays on f32 activations on purpose
+  (`int8_ok = rows >= 2 && !reference`, `crates/infr-cpu/src/moe.rs`); this
+  decision is about `Op::Linear` only.
+- What int8 activations cost in accuracy in general is B192.
 
 ## The emulated reference of production (plan 23 S4)
 

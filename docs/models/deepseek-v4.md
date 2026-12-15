@@ -926,6 +926,64 @@ the regenerator refuses data with any other row whose kept and dropped scores
 tie or come within 1e-3 relative. [deepseek-v4-oracle.md](deepseek-v4-oracle.md)
 has the bisect.
 
+## Where upstream's fused DeepSeek kernels live
+
+Recorded 2026-08-11 and updated 2026-11-16, from llama.cpp's backends:
+
+At llama.cpp `5676dfbe0` the DeepSeek ops `GGML_OP_LIGHTNING_INDEXER`,
+`GGML_OP_DSV4_HC_COMB` / `_PRE` / `_POST` and `GGML_OP_TOP_K_MASK` have a case
+in the CPU, CUDA and Metal backends' op switches. Vulkan has the indexer and the
+three hyper-connection ops (`lightning_indexer.comp`, `dsv4_hc_comb.comp`,
+`dsv4_hc_pre.comp`, `dsv4_hc_post.comp` under
+`ggml/src/ggml-vulkan/vulkan-shaders/`) but no `GGML_OP_TOP_K_MASK` case; SYCL
+likewise has the four but not the mask. Listed by grepping each backend's op
+switch and the Vulkan shader directory, not by reading the kernels. These are
+the reference kernels to read before writing or tuning infr's own (B-DSV4-HC and
+the indexer's Vulkan cost in plan 09 § 2).
+
+The reference's CSA attention is sparse where flash attention is on.
+`deepseek4.cpp`'s `build_top_k_mask` still expands the selected indices into a
+`-inf` mask over every compressed row, but `build_csa_attention` passes
+`n_kv_max` (the raw window plus the top-k count) through `build_attn_mha` to
+`ggml_flash_attn_ext_set_n_kv_max`, and the CUDA and Vulkan backends compact the
+mask and attend over at most that many columns (`fattn-common.cuh`'s
+`use_sparse`; `flash_attn_sparse_compact.comp`); Metal has `n_kv_max` handling
+in `fa_aux.metal`. Read on 2026-11-16, kernels not run. So infr's two-segment
+attention (`Op::Attention::comp`), which masks rather than gathers, does more
+work than the reference from position 2051 on, when a CSA row's visible blocks
+first outnumber the top-k; plan 09 § 2 lists gathering the CSA top-k as its
+answer. The OpenCL and Hexagon backends also have cases for these ops and were
+not looked at.
+
+## The shipped V4-Flash file's tensor shapes
+
+Recorded 2026-08-12, when the first real V4 GGUF was opened:
+
+**A real V4 GGUF HAS now been opened** (2026-08-12) —
+`ggml-org/DeepSeek-V4-Flash-0731-GGUF:Q2_K_S`, 43 layers, 1328 tensors. Every
+tensor name and every shape `dsv4_model`'s formulas derive, evaluated at the
+real file's hyperparameters, matches the file exactly: no missing tensor, no
+extra tensor, no shape mismatch. `Config::from_gguf` and `wload`'s `is_dsv4` arm
+both run clean and the model reaches the designed compressed-layer refusal. The
+formulas that were only inferred and are now MEASURED: `attn_output_a` =
+`[n_head·key_length/o_groups, o_lora_rank·o_groups]`, `attn_output_b` =
+`[o_groups·o_lora_rank, n_embd]`, `hc_*_fn` =
+`[hc_mult·n_embd, (2+hc_mult)·hc_mult]` with a `[3]` scale, the compressor's
+`coff = 2 iff ratio == 4` channel doubling, and `attn_compressor_norm` staying
+`[key_length]` in BOTH tiers while `_kv`/`_gate`/`_ape` widen with `coff`.
+
+Recorded 2026-08-13, from the same file's metadata:
+
+Measured from the file's metadata (`block_count = 43`, `hash_layer_count = 3`,
+`compress_ratios` = `[0, 0, 4, 128, 4, 128, …, 4]` over the 43 layers, then
+three surplus zeros): **no layer of the real model is both ratio-0 and
+bias-routed.** Layers 0 and 1 are the only ratio-0 layers and both are
+hash-routed; layers 2..42 are all compressed (alternating 4/128), and layer 2 is
+compressed AND hash-routed. The geometry
+`kv_footprint_of_deepseek4_flash_counts_its_compressed_tiers` prices: head 512
+with a 64-dim rope, indexer 64 heads × 128 with `top_k` 512, window 128,
+`compress_rope_freq_base` 160000, YaRN factor 16 over 65536.
+
 ## Caveats
 
 - **ggml type ids in V4 GGUFs.** The shipped V4-Flash file opens and every

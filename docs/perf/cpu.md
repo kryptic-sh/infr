@@ -1022,6 +1022,31 @@ The 48-token default run measured 815 ms/token as the 21.6 GB arena warmed
 (72.8% expert hits). At 12g a decode token reads 0.805 GB, at the 1.05 GB/s the
 drive's four concurrent positioned reads reach.
 
+Recorded 2026-11-16, with the run itself:
+
+**It runs.** `ggml-org/DeepSeek-V4-Flash-0731-GGUF:Q2_K_S` (98.6 GB) generates
+coherent text on the CPU backend of the 64 GB Windows box, through the host
+weight arena:
+`INFR_DRAM_CACHE=12g infr run ggml-org/DeepSeek-V4-Flash-0731-GGUF:Q2_K_S "Hi" --dev cpu --temp 0 --max-new 9 --ctx 1024 --no-think`
+printed `Hi! How can I help you today?`, and the default budget (no
+`INFR_DRAM_CACHE`) counted from one to twenty-three in words for "Count from one
+to forty in words." with `--max-new 48`. Those are the only two prompts run.
+
+**Speed, before and after 2026-11-16's fixes** (CPU, Ryzen 9950X3D, 32 threads,
+the box has a Samsung SSD 980 1TB and a KINGSTON SNVS1000G; which one holds the
+HF cache was not checked). The table is above.
+
+**Where a decode token's time went.** Before: every expert bank was ONE block of
+704.6 MB, so a routed expert dragged in its whole bank; 4 forward passes read
+336.11 GB of banks (477 reads) plus 24.83 GB of dense weights, which the
+proportional budget split had left few slots, at about 0.70 GB/s — about 90 GB
+per token. After (12g, tokens 2-9): 292.5 expert reads of 2.75 MB a token, 481.5
+expert hits (62%), no dense reads at all (every whole weight resident, 0
+evictions), 0.84 s a token waiting on residency and about 0.31 s of compute. The
+disk-bound estimate — the per-token expert bytes at the drive's measured four
+concurrent-read rate (a standalone positioned-read bench) — is 0.77 s, plus
+compute 1.08 s against 1.15 s measured.
+
 ### Qwen3-1.7B pp512 and decode (`backlog.md` B173)
 
 Entry dated 2026-11-14, re-measured 2026-11-15; Windows CPU, 16 threads,
@@ -1037,6 +1062,34 @@ Entry dated 2026-11-14, re-measured 2026-11-15; Windows CPU, 16 threads,
   Single-threaded it is level: 31.66 against 31.82 tg32.
 - A fresh process's first forward: single-thread pp512 first rep 70.37 t/s
   against 118.05–118.16 warm.
+
+#### Considered and declined, prefill and thread placement
+
+Recorded 2026-11-15, with the measurements above:
+
+**Considered and declined, with what was measured (2026-11-15):**
+
+- **Several 8-row groups per GEMM task with a 64-token block** (each task packs
+  four groups into thread-local scratch and walks token blocks across them, so
+  activations come from L2 rather than L3): LFM3 pp512 forward 389.3, 390.4 and
+  398.7 ms against 396.4, 398.1 and 399.7 without, interleaved. Within the
+  window's noise once the threads were pinned; not kept.
+- **Attention's PV accumulated in 64-element register chunks across the keys**
+  (the same FMA chain per element): 2797.1 to 2909.5 us per layer, no gain.
+- **Eight keys per `dot_n` in attention instead of four**: 20.37 to 20.86 ms on
+  the single-thread layer with `exp` and PV removed, no gain.
+- **`SetThreadIdealProcessorEx` as the placement**: Qwen3-1.7B pp512 reps
+  1074.94, 930.14, 748.02, 761.68, the same decay as no placement (1072.52,
+  991.43, 765.08, 750.60), against 1096.27-1152.17 with one fixed core per
+  thread.
+- **One fixed core per thread (hard affinity), the first version of the
+  placement**: no faster than the CPU-set placement that shipped (one window:
+  Qwen3-1.7B pp512 1099.74-1159.29 against 1115.18-1147.24, LFM3-1.7B
+  1212.47-1267.58 against 1212.27-1262.83), it overrode a restricted process
+  affinity, and every pool took the same cores, so two concurrent `-t 4` benches
+  ran at 218.77-225.92 t/s each against 392.25-412.41. The fallback the review
+  proposed, a group-affinity mask of first siblings, was not built, since CPU
+  sets held the rate.
 
 ### Expert dots through the shared decoders (`backlog.md` B177)
 
@@ -1127,6 +1180,35 @@ Whole-model, median paired gain of the baseline build: Qwen3-1.7B prefill
 
 2026-11-19. Medians −0.69% to +1.43% against `1b16e66b`, against an A-against-A
 noise of up to 1.22%.
+
+### Ternary-Bonsai-1.7B Q2_0 against llama.cpp
+
+Recorded 2026-12-06, as the baseline for the CPU Bonsai work:
+
+**Baseline, 2026-12-06** (Ryzen 9 9950X3D, 16 threads, `agent-lock perf`,
+`Ternary-Bonsai-1.7B` `Q2_0_g64`, infr `b8b45814` `--ngl 0`, against
+`llama-bench -ngl 0` from `ref/llama.cpp` `5676dfbe0` ("up") and the fork
+`ba8becb` ("fork"); two rounds, tools alternated):
+
+| Shape       |          infr |            up |          fork |
+| ----------- | ------------: | ------------: | ------------: |
+| pp512       | 244.8 / 240.9 | 379.4 / 379.9 | 374.7 / 364.1 |
+| pp8         | 191.5 / 188.7 | 306.1 / 317.7 | 310.0 / 296.2 |
+| tg128       |   45.5 / 45.3 | 129.5 / 122.4 | 126.5 / 124.6 |
+| tg64@d4096  |   13.1 / 13.0 |   56.4 / 59.1 |   58.5 / 60.2 |
+| tg64@d16384 |   3.72 / 3.65 |   23.8 / 23.7 |   24.8 / 24.1 |
+
+infr's prefill at depth was **not** measured in this run: the
+`infr bench --ngl 0` of the time ignored `-d` for prefill, so its `pp@dN`
+figures were depth-0 runs and were discarded (llama.cpp's were up 280.2 / 311.1
+and fork 309.6 / 294.9 at pp512@d4096, up 201.1 / 197.4 and fork 202.2 / 195.4
+at pp512@d16384, up 100.0 / 100.8 and fork 119.8 / 126.8 at pp4@d4096, up 32.4 /
+33.3 and fork 43.8 / 42.7 at pp4@d16384). The CPU bench now fills `-d` for
+prefill and `--pg`, so the prefill-at-depth and 32768 cells can be taken; any
+CPU `pp@dN` or `pg@dN` figure recorded before that change was taken at depth 0.
+The `tg64@d32768` run was stopped after 44 minutes in infr's first rep (the old
+tg arm prefilled the depth as its timed prompt; it now warms the depth untimed,
+once per rep).
 
 ### `target-cpu=native` (`setup.md`)
 

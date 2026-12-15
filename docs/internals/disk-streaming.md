@@ -171,6 +171,30 @@ qwen35/DeltaNet, DiffusionGemma and the paged Scout experts, proven by the
 `gpu_seam` goldens and the streamed-parity suites), and runs at or faster than
 that path on RDNA3 (7900 XTX) on the dense and qwen3-MoE paths.
 
+### 1.4 The slot-indexed `Pager`: decisions and surprises
+
+Recorded 2026-11-13, when the slot-indexed `Pager` (plan 06 step 2) landed and
+was checked against the old pager by a differential test:
+
+- **Behaviour that may surprise: the group-touch path's timing moves with code
+  it does not run.** Resident decode with group touches measured 4.2–4.7 ns per
+  group touch slower than `HEAD` with the first build of step 2 and 3–4 ns
+  faster with the final one, which changed only the id hash's finish and a pin
+  check on the miss path. Read a few nanoseconds per call on that path as code
+  placement, not as a change, unless it holds across builds.
+- **Considered and declined: a direct-index `id → slot` table.** Measured 1–4 ns
+  per call faster than the FxHash map, but it sizes itself to the largest id
+  named, and `BlockId` is opaque to the pager: a caller packing sparse ids would
+  allocate up to 16 GiB. Worth revisiting only with a constructor that takes the
+  id space (`trace::PoolInfo::n_blocks` already carries it for traced pools).
+- **Considered and declined: batch-aware victim selection.** A batch of k
+  cold-end misses walks past its own k earlier inserts, k²/2 steps; on the
+  DeepSeek-scale generated prefill that is 66–127 ns per miss all in.
+- **Behaviour that may surprise:** after a group touch the members' own list
+  nodes stay where they were, stale, and are unlinked when a victim walk reaches
+  them; a group's node is dropped once no member is left in its run. Neither
+  changes an outcome (the differential test), but a debugger shows both.
+
 ## 2. Physics — what this can and cannot deliver
 
 Per forward pass, with each block assigned one home tier (§3.5):
@@ -441,6 +465,18 @@ and what is left: `docs/models/deepseek-v4-prefill.md` § "Layer-major prefill o
 the CPU" (mechanism), `docs/perf/cpu.md` § "DeepSeek V4 prefill on the CPU"
 (numbers), `backlog.md` § B-CPU-EXPERT-PAGING.
 
+Recorded when layer-major prefill landed on the dense Vulkan path, re-measured
+on the shape of the 2026-08-04 paging review:
+
+The chunk loop now runs inside the layer loop for a streamed model
+(`seam::layer_major_prefill`, the `spans`/`chunks` walk in
+`generate_dense_backend`), so a prompt sweeps the weight set once instead of
+once per chunk. Re-measured on the B36 shape — Qwen3-14B Q8_0 / RX 7900 XTX,
+`MemoryMax=8G`, `paging.cache=2g`, `paging.dram=6g`, P=4096, three rounds with
+the arm order permuted and a cold page cache before every run — at the 1024-row
+default chunk: 25.27 → 6.31 GB read and 341.9 → 779.9 pp t/s, the read volume
+now exactly a single-chunk prefill's.
+
 **Prefetch:**
 
 - Dense, any backend: the order is known for the whole pass; issue block `l+k`'s
@@ -563,6 +599,49 @@ layer-major prefill exactly when the dense pager runs (`spill_split_held`);
 `refuse_explicit_ctx` keeps the resident pricing, and the `Resident` retake is
 byte-identical to before.
 
+### 3.9 Locks and panics in the CPU expert pager
+
+Recorded 2026-11-16 and 2026-11-17, after a broken bank stride hung a test for
+six minutes:
+
+**The six-minute hang on a broken bank stride (2026-11-16) is explained as far
+as it can be: not the pool; a same-thread double lock is the one mechanism
+found, and it now fails loudly.** Breaking `CpuBackend::moe_banks` so every bank
+held whole takes the gate bank's stride fails
+`paged_experts_compute_what_whole_banks_compute_while_evicting` in about a
+second (checked with and without `RUST_BACKTRACE=1`): `SpinPool::run` already
+caught task panics and waited for its workers. Writing that same break as
+`bufs[0].len_bytes()` inside the `.map` that holds `b.read()` hangs instead,
+with no panic at all: for bank 0, `len_bytes` relocks the `Mutex` whose guard
+`read()` holds, and a `std` mutex is not reentrant. Whether the original break
+was spelled that way is unknown. The graph-level form of the same deadlock — one
+owned buffer bound to two operands an op holds locked at once — is now refused
+by `refuse_relock` in `Op::MoeFfn` (router against every bank, `down_scale` and
+`exp_probs_b`; each bank against the others) and `Op::Mla` (`k_cache` against
+`wk_b`/`wv_b`), pinned by `moe_ffn_refuses_one_owned_buffer_bound_to_two_banks`
+and `mla_refuses_one_owned_buffer_bound_to_the_cache_and_a_weight` (both hang to
+the 60 s `within` limit with the check disabled). `Op::LightningIndexer` holds
+its k-cache lock for the op body but locks no other owned buffer (its `q` and
+`weights` come from the interpreter's f32 values), so it needs no guard. No
+other arm of `CpuBackend::execute` holds two owned locks at once (read
+2026-11-17: `Op::Attention` takes its K, V and compressed-cache guards one
+statement at a time; `Op::Linear` and the gathers hold one). A code path outside
+a graph that relocks, like the `len_bytes` break above, is not guarded.
+
+**Locks above the CPU backend after a panicking forward: settled for
+`infr serve`.** A panicking generation becomes a failed request
+(`spawn_blocking`; non-streaming gets a 500 carrying the panic message,
+streaming an error frame from `DoneGuard`), and no backend state is reused:
+`SeamModel::with_cpu`'s `Lease` drops the resident (backend, caches, paged
+store, bound weights) when `std::thread::panicking()`, and its slot lock uses
+`into_inner` and is never held across the closure; `generate_dense_cpu_mode`
+allocates a KV cache per call; `lock_recovered` resets DiffusionGemma's session
+(`reset_kv` drops it); MTP on the CPU builds a `CpuBackend` per call;
+`ParallelGenerator` is Vulkan-only; and no production code catches a panic
+around `execute` and keeps going. So clearing poison in `lock_bytes` changes
+nothing a `serve` user sees; it matters to a library caller that catches the
+panic and reuses the backend, which must then discard its session state.
+
 ## 4. Configuration
 
 Two new keys in the `paging` section of `infr-core/src/config/manifest.rs`,
@@ -629,6 +708,19 @@ where it should be, and that the arena above is sized sensibly out of shared RAM
 on such a part. Metal has no pager at all (phase 4) and is unaffected until it
 does.
 
+Recorded when integrated GPUs first selected the arena-less tier (the Windows
+run on 2026-11-15):
+
+The SELECTION is seen on the Ryzen 9950X3D's Raphael iGPU (RADV):
+`unified_memory` is set there and the banner prints `UNIFIED MEMORY` (run).
+Streamed models DO run on the Windows box's iGPU (`Vulkan1`, 2026-11-15, the
+arena-less `stream_only` host tier selected automatically): ERNIE-4.5-0.3B and
+LFM3-1.7B F16 at `paging.cache=200m` are token-identical to resident
+(`gpu_seam_dense_stream_f16_matches_resident`), and the GPU gate filter
+(`test(gpu_seam) | test(stream) | test(tier) | test(paged)`, the Qwen3-1.7B
+`gpu_seam_dense_stream_*` tests among them) passes there; ERNIE-4.5-0.3B F16
+measured pp512 271.1 and tg32 11.9 t/s streamed against 295.7 and 37.4 resident.
+
 ### 4.1 How the automatic budget is decided
 
 `infr_core::hostmem`. The probe and the arithmetic are separate so the policy is
@@ -679,6 +771,14 @@ testable without a machine that happens to have the right amount of RAM free.
   backend has to make it. Both answer with a reason when they decline, because
   "we cannot tell" and "it fits" lead to opposite advice and must never be
   collapsed into one silent `None`.
+
+Recorded 2026-11-16, when the rule changed from an eighth to half:
+
+The trade on the GPU side, measured on this box by forcing the two rules'
+budgets for a 9 GB-available machine on Qwen3-30B-A3B Q4_K_M (RX 7900 XTX,
+`paging.cache` 2 GiB): decode 7.96 → 7.53 tokens/s, host-tier hit rate 53-55% →
+37-39%. Run automatically on this box both rules size the whole 17.55 GB of
+experts, so comparing against the old tree there would measure nothing.
 
 ## 5. Phasing
 

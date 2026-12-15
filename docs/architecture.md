@@ -135,6 +135,22 @@ infr/
 └── scripts/            # perf sweep + profiling helpers
 ```
 
+### One version for every crate
+
+Decided by the owner on 2026-12-14, to keep one shared version:
+
+Declined: a separate version per crate. Every published `infr-*` crate takes the
+workspace version (`[workspace.package] version` in `Cargo.toml`) and is
+published together on each release. Separate versions would let a crate that did
+not change keep its number and skip the publish, but each cut would then need a
+per-crate bump decision and matching internal version pins, and a wrong pin
+publishes a crate that resolves to an incompatible sibling. Before 1.0 nearly
+every change is breaking (AGENTS.md, "No backward compatibility before 1.0"), so
+most crates would bump every release anyway, and no outside user is known to
+depend on any `infr-*` crate on its own. Revisit at 1.0, or when one crate gains
+outside users: then split that crate out into its own repository, as `heapr` and
+`rngr` were, rather than unlinking every crate's version.
+
 ---
 
 ## Product surface (the `infr` CLI)
@@ -167,6 +183,24 @@ Resumable HTTP Range with a progress bar; gated repos authenticate with
 
 Configuration (four layers, later wins: defaults < TOML file < `INFR_*` env <
 CLI flags/`--set`) is documented in [`config.md`](config.md).
+
+### A GUI: declined for now
+
+Decided by the owner on 2026-10-28, to focus on infr as a service:
+
+Declined: an infr chat app. Any chat GUI that speaks the OpenAI API (Open WebUI,
+Jan, Chatbox, Msty) already works against `infr serve` through
+`/v1/chat/completions` and `/v1/models`, so an infr chat app mostly duplicates
+them. A native desktop app (Tauri, egui) would add a new dependency tree, per-OS
+installers, code signing and notarization, and its own CI, all competing with
+engine and backend work.
+
+If it is reopened, the cheap shape is a status page compiled into the binary
+(`include_str!`) and served at `/` by the existing axum router in
+`crates/infr-server`, like llama-server's built-in UI, reading `GET /status` and
+`GET /metrics` (built 2026-10-29 for operating the service; see B80). Model
+management (pull with progress, cache listing, a fit estimate per quant) would
+come after that, and a native wrapper only if there were demand for a tray app.
 
 ---
 

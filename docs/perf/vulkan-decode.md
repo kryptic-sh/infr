@@ -283,3 +283,94 @@ tape when a layer has moved into another band (`DecodeReplay::gqa`,
 frozen at load. A chained decode is re-checked only at the chain's first
 position, so a band crossed inside a chain waits for the next one; it then
 declines and lets the per-token execute re-record.
+
+## A contributor's GQA-batched decode pass, parked
+
+Recorded 2026-11-28, considered and declined for now:
+
+Grouped decode attention has since landed in-tree as
+`attn_split.decode_gqa_heads` (B-DECODE-GQA-LEFT); what follows is about the
+contributor's separate kernel. PR #120's contributor wrote a decode attention
+pass that batches the query heads of one KV group, and measured it 1.8% slower
+on their RX 580; our notes record grouped decode attention as 1.87x slower on
+RDNA3. Asked on the PR (2026-11-28) to keep it on their branch. If it comes
+back, it should be a per-device tuning parameter in
+`crates/infr-vulkan/src/tuning/` rather than a global `kernels.vulkan.*` key,
+and needs: a test running every (head dim, group) build it adds, with a
+per-shape check that the batched kernel ran; timings out of code comments;
+`attn_decode_parity.rs`'s module doc updated; a Breaking entry for any new
+`VulkanCfg` field; and the MTP verify path gated the same way as decode.
+
+## The float Q4_K GEMV under the AMD Windows driver
+
+Recorded 2026-11-29 to 2026-12-02, when the float Q4_K decode GEMV was found far
+below bandwidth under the AMD Windows driver:
+
+**What the first table below measured (read 2026-11-30):** before `f895c2ed`,
+`decode_gemv_bw`'s Q4_K columns all dispatched one kernel, `native_q4k_rm2_reg`,
+whatever their labels said. `mode_tune` never set `gemv.variant` (default
+`reg`), and `Recorder::linear_native_routed_at` tries SG, then `gemv.variant`,
+then RM, while `native_sg_streamed_build_spv` builds SG for Q6_K only. So that
+table's Q4_K "tree", RM and SG figures are one kernel (their spread run-to-run
+noise), and its Q6_K figures are what they say. A model's Q4_K decode on a
+device with an int8 dot may not run that kernel at all: `mmv_mw.decode_int8` and
+`mmv_mw_choice` (`adapter.rs`) send large Q4_K layers to the int8
+`linear_mmv_mrow` path, which the bench did not measure then (`kq_fma_gemv` in
+`docs/perf/devices/rx9060xt-amdwin.md` put it at 270 GB/s on the 9060 XT under
+that driver, over a rotation small enough to be partly cached). Since `f895c2ed`
+every column pins its route and asserts the kernel it built, and the int8 path
+is its own column (item 1 below). On RDNA4 under RADV the row
+`radv-rdna4-q4k-decode-float` turns Q4_K's int8 decode off, so model decode
+there does run `native_q4k_rm2_reg`; the AMD Windows driver keeps int8.
+
+For that kernel: The same `decode_gemv_bw` kernels reach a far smaller share of
+each card's measured bandwidth (`bw_scan`, 2048 MiB) under the AMD Windows
+driver than under RADV. SG8 figures in GB/s (means of 3 runs except the RADV
+column, run 1), each as a share of that card's own `bw_scan` figure:
+
+| Shape (Q4_K)            | RX 9060 XT, AMD Windows 2.0.416 | RX 9060 XT, RADV 25.3.5 | RX 7900 XTX, AMD Windows |
+| ----------------------- | ------------------------------- | ----------------------- | ------------------------ |
+| `bw_scan` peak          | 311.4 GB/s                      | about 304 GB/s          | 874.5 GB/s               |
+| q in4096 out4096        | 129.3 (42%)                     | 249 (82%)               | 415.0 (47%)              |
+| down-q4 in12288 out4096 | 95 (31%)                        | 271 (89%)               | 287.7 (33%)              |
+| gate+up out24576        | 198.3 (64%)                     | 301 (99%)               | 495.3 (57%)              |
+| Q6_K lm_head out151936  | 301 (97%)                       | 285 (94%)               | 674.0 (77%)              |
+
+Sources: the 9060 XT AMD Windows column is
+`docs/perf/devices/rx9060xt-amdwin.md` (`main` at `d82a7611`); the RADV column
+is linux-9060xt-infr's run at `07f85355` (run 1; runs 2 and 3 within 1 GB/s),
+whose Q4_K rows are the `reg` kernel that the honest RADV run in item 1 puts at
+249, 271 and 300 GB/s. Its "about 304 GB/s" peak was recorded with that run; the
+`bw_scan` of 2026-11-29 on the same card and driver (item 1) read 304.4–313.3
+GB/s, 308.6 on average, against which its four rows are 81%, 88%, 98% and 92%.
+The XTX column was measured on the Windows box on 2026-11-30 at `172803d2` under
+`agent-lock perf`, release, `bw_scan` and `decode_gemv_bw` alternated three
+times (desktop apps open, no other agent job). So the XTX under the AMD Windows
+driver lands where the 9060 XT does on that driver, not where RADV takes the
+9060 XT: the gap is the Windows driver's handling of these kernels on both
+architectures, not RDNA4-specific and not the kernels' arithmetic. **The RDNA3
+RADV column was measured on 2026-12-02** (this box's RX 7900 XTX, Mesa RADV
+26.3.1, `decode_gemv_bw`, Q4K in GB/s, `tree` against the best variant of that
+shape): q 493/528 (`v.reg`, +7%), k/v 508/468 (`v.wg128`, −8% — `tree` wins
+there), qkv-fused 585/609 (`v.sg`, +4%), o 463/502 (`v.sg`, +8%), gate+up
+721/789 (`RM2`, +9%), down 595/628 (`v.reg`, +6%). Q6_K there is the int8
+kernel's shape: `i8` wins `lm_head` 861/671 (+28%), o-q6 547/494 (+11%) and
+down-q6 701/636 (+10%), while the SG variants fall to 342–588, and the float
+`v.*` variants are absent for Q6_K except `v.sg` (530 on o-q6, 630 on down-q6).
+`mmv_mw.decode_int8@q4_k` is on under RADV RDNA3, which is what the table's
+default rule reports.
+
+llama.cpp (checkout `5676dfbe0`, its Vulkan backend and issues, read 2026-11-30)
+has no mat-vec choice specific to this driver: its Windows-driver checks are
+miscompile workarounds and driver-version gates elsewhere. Its AMD decode is
+integer-dot (q8_1) for every K-quant but Q6_K at k ≥ 2048, with a workgroup of
+one subgroup pinned to the driver's width (`requiredSubgroupSize`, full
+subgroups) and a `subgroupAdd` reduction. Reports in its issues and discussions
+put the RX 7900 XTX at roughly 73% of its spec bandwidth in tg128 under the
+Windows driver, so the driver can run decode near the memory limit. Its
+discussion #21043 measured `rm_kq` 2 → 1 as +12.9% decode on AMDVLK and +1% on
+RADV (not merged). Our `native_q4k` kernel differs from theirs: one lane owns a
+whole sub-block, two lanes fetch each qs byte, the activations are read as 32
+scalar loads into a `float v[32]` array, the loops are not unrolled, and the
+pipeline does not pin its subgroup width. Our guess, not tested: the Windows
+compiler handles that array and those loops worse.

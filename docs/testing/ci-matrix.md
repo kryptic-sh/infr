@@ -181,3 +181,22 @@ because the toolchain action's `RUSTFLAGS` replaces `.cargo/config.toml`'s
   public repository, and the unauthenticated API allows 60 requests an hour,
   which `gh run watch` exceeds. The secondary sessions send the orchestrator the
   sha they pushed, and the orchestrator watches its CI run.
+
+## Temp files on Windows
+
+Recorded 2026-11-17 to 2026-12-06, as Windows test runs failed to create temp
+files:
+
+`tempfile::NamedTempFile::new()` (and `tempdir()`) in the shared temp root
+failed on the `cargo test (windows-2025)` runner with `PermissionDenied`,
+"Access is denied" (os error 5), before infr code ran: `infr-gguf`'s
+`write_temp_gguf`, in `tests::zero_alignment_errors` (2026-11-30, `967f3e72`)
+and `a_tensor_at_the_wrong_offset_is_refused` (2026-12-06, `959c43f4`), and a
+local failure of `tests::unquantised_numel_is_never_rejected` (2026-11-17, no
+message captured) may have been the same. Something on the host (antivirus, the
+indexer) holding the fresh path fits; `tempfile` 3.27 tries a fresh name only
+after `AlreadyExists` or `AddrInUse`, never after `PermissionDenied`. Every
+`tempfile` constructor call in the tests (`NamedTempFile::new`, `tempdir`) now
+goes through `infr_plat::test_support::retry_denied` (the `test-support`
+feature), which retries a denial with a doubling wait (`DENIED_ATTEMPTS`,
+`DENIED_BACKOFF`).

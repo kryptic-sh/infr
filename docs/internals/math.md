@@ -845,6 +845,47 @@ Where each column comes from:
 The cost is the reason for the change: a divide, square root or reciprocal
 square root cost 13 to 36 times the built-in on every device measured.
 
+### The rope on the built-ins, measured
+
+Recorded 2026-12-09, when plan 23 S5g judged the rope's workarounds:
+
+`measure_rope_native_sincos` (`kernel_precision/elementwise.rs`) runs edited
+copies of `rope.comp` and `rope_ff` with the `sin`, `cos` and `/` built-ins in
+place of the workaround, on pairs `(1, 0)` so each output is the kernel's cosine
+or sine, over 256 positions from each range's start (64 pairs a position, theta
+10000, the `ff` builds' divisors 1 to 36), and compares them with the sine and
+cosine of the CPU's f32 angle. Each variant is judged against the spec's bound
+for its own formula, per angle: for a native `/`, the quotient's 2.5 ulp plus
+the CPU quotient's half ulp, carried through sine and cosine at most unchanged;
+for the built-in `sin` and `cos`, `2^-11` absolute on `[-π, π]` and no bound at
+all outside it, so those angles are counted, not judged; for `rope_sincos`, the
+`2^-22` (`ROPE_SINCOS_ABS`) that `rope_angle_matches_f64` derives for it. Worst
+absolute error; the fraction of the variant's own spec bound over the angles the
+spec bounds; and how many of the 16384 angles the spec does not bound:
+
+| Positions        | Built `rope` (`rope_sincos`, CPU angle) | Native `sin`/`cos`     | `rope_ff`, native `/` only | `rope_ff`, native `sin`/`cos` and `/` |
+| ---------------- | --------------------------------------- | ---------------------- | -------------------------- | ------------------------------------- |
+| 0 to 255         | 8.73e-8; 0.366; 0                       | 2.13e-5; 0.0005; 6183  | 3.81e-6; 0.326; 0          | 2.13e-5; 0.0010; 2096                 |
+| 4096 to 4351     | 8.64e-8; 0.362; 0                       | 3.62e-4; 0.0005; 12962 | 6.10e-5; 0.333; 0          | 3.62e-4; 0.0008; 8448                 |
+| 130942 to 131197 | 8.54e-8; 0.358; 0                       | 1.12e-2; none; 16384   | 1.95e-3; 0.333; 0          | 1.12e-2; 0.0007; 14080                |
+| 16776961 to 2^24 | 9.25e-8; 0.388; 0                       | 0.994; none; 16384     | 0.249; 0.333; 0            | 0.994; none; 16384                    |
+
+The built `rope_ff` matches the built `rope` (at most 0.388 of `2^-22`). The
+figures were the same to every digit printed on `Vulkan0` (RX 7900 XTX) and
+`Vulkan1` (Raphael iGPU), both RADV with Mesa 26.3.1, so they show what RADV's
+compiler emits for the built-ins on RDNA2 and RDNA3, not Intel's or NVIDIA's,
+which were not run.
+
+**`rope_sincos` stays because the spec promises nothing for `sin` and `cos`
+outside `[-π, π]`**, and that is where the angles are: from a few thousand
+positions on, most of them, and at 131072 and beyond every angle of the plain
+build. A rope on the built-ins cannot be held to any spec bound there, and on
+RADV its error grows with the angle until, at the top of the range, the sine and
+cosine are unrelated to the angle's (0.994). Inside `[-π, π]` the built-ins meet
+the spec with room (at most 0.001 of `2^-11`). Measured against
+`ROPE_SINCOS_ABS` instead, which is the workaround's own bound and not the
+spec's, they are 89 times it at the start and 4.2e6 times it at `2^24`.
+
 ### Not covered
 
 `dot`, `mix`, the f16 conversions, float controls and contraction

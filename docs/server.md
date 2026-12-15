@@ -18,6 +18,55 @@ tools the request declares: a markerless JSON object (Llama-3.x) is a call only
 when its `name` is a declared tool, and a Qwen3.5/3.6 XML parameter the tool's
 schema declares a `string` stays the literal text instead of being read as JSON.
 
+## Chat templates
+
+Recorded 2026-11-13 (the llama.cpp survey re-run 2026-11-14), when infr's
+template renders were checked against Python's Jinja2:
+
+**The rule (decided 2026-11-13):** infr renders chat templates as Python's
+Jinja2 does in the environment Hugging Face transformers builds for
+`apply_chat_template` (`_cached_compile_jinja_template` in
+`transformers/utils/chat_template_utils.py`: `ImmutableSandboxedEnvironment`,
+`trim_blocks`, `lstrip_blocks`, `loopcontrols`, its own `tojson`), since that is
+what a model was trained on. Where llama.cpp's engine departs from Python, infr
+follows Python. The oracle is `crates/infr-chat/tests/fixtures/jinja2_text.py`
+(Jinja2 3.1.6 on Python 3.15.2 here); its table of how each construct turns each
+kind of value into text is checked row by row by `tests/jinja2_text.rs`, whose
+`KNOWN_GAPS` holds every row infr does not match, each pinned to today's output.
+
+**Real templates, checked 2026-11-13.** Each cached GGUF's template
+(Qwen2.5-0.5B, Qwen3-0.6B / 1.7B / 30B-A3B, Qwen3.5-0.8B, gemma-3-1b,
+Llama-3.2-1B, SmolLM3-3B, ERNIE-4.5-0.3B), nine conversations each (plain,
+system, multi-turn with and without thinking, one and two tools, tool-call
+history with none / bool / `1e-07` / `1e+16` / `1e+22` / nested arguments and
+tool results), through the oracle and infr: all 81 match (three are refused by
+both: Llama 3.2 with two tool calls, Gemma 3 on the tool role). The plain-chat
+renders are byte-identical to infr 0.3.0's. The 74 templates in llama.cpp's
+`models/templates` (at `5676dfbe0`), nine conversations with thinking on and off
+(1332 renders, scratch-only: that directory's README gives provenance but no
+licensing, so none is copied into this repo; re-run 2026-11-14 once the
+`{% generation %}` tag was supported, `crates/infr-chat/src/generation.rs`):
+1084 match, 178 are refused by both, 36 differ, 34 are refused by Python only,
+none by infr only. Every non-match:
+
+- **`~` on a float (26 of the 36 that differ):** GigaChat3 and GigaChat3.1
+  (`' // default: ' ~ default`, `minimum` / `maximum`) and functionary v3.2
+  (`' Default=' ~ default_value`, `Maximum=`, `Minimum=`) print a float default
+  or bound with Rust's digits: Python `// default: 1e-06`, `// maximum: 1e+16`;
+  infr `// default: 0.000001`, `// maximum: 10000000000000000.0`. A list default
+  now matches (`crates/infr-chat/src/pyvalue.rs`).
+- **functionary v3.1 and Markup (the other 10):** it writes
+  `"Use the function '"|safe + name + …`. In Python a `Markup` (`|safe`) plus a
+  plain string escapes the plain one even with autoescaping off, so the
+  reference prompt reads `&lt;now&gt; &amp; &#39;later&#39; &#34;x&#34;` and the
+  whole tool JSON is entity-escaped. minijinja concatenates a safe string
+  plainly. Surprising, not fixed: no other checked template relies on it.
+- **Python refuses, infr renders (34):** Cohere command-r-plus and Hermes 2 Pro
+  / Hermes 3 tool-use iterate `tools` when it is none (Python raises; minijinja
+  loops zero times, B170); llama.cpp's own `llama-cpp-deepseek-r1` passes a
+  `map` generator to `tojson` (Python cannot serialize a generator; infr's
+  `tojson` walks it).
+
 ## Metrics and status
 
 `GET /metrics` serves Prometheus counters and gauges (`infr_requests_total`,
@@ -73,6 +122,39 @@ accepting, is not a normal stop: a forced tool call and a `response_format`
 reply both answer `500`. A schema that accepts nothing is refused when it
 compiles (`400`), and a reply cut by its budget is `finish_reason: "length"`.
 These status codes are provisional.
+
+## Streamed tool calls
+
+Recorded 2026-11-12, when the chat stream was reworked:
+
+`ChatStream` streams a plain JSON answer as soon as its first object closes
+(with tools on, a reply starting with `{` used to be held to the end), streams
+content that precedes a late `<think>`, and settles every stretch it held at a
+tool-call opener: calls fire, reasoning inside the stretch goes out as reasoning
+where it sits, and the rest is content, in the order it was written. A lead-in
+held at an opener before `<think>` is settled when the `<think>` arrives (its
+end is known then), ahead of the reasoning; a stretch in the main content region
+is settled at `finish`. Decided on the way, and worth knowing:
+
+- **A tool-call block that does not parse is shown as content**, alone or beside
+  a valid call, in both the Hermes and the pipe dialect. A block cut off by
+  `max_tokens` appears in the reply. A reply with no parsed call is emitted byte
+  for byte (`a_reply_with_no_parsed_call_is_byte_identical`).
+- **Whitespace changes only at a removed call.** Where a removed call had
+  whitespace on both sides, one gap survives: the side holding a line break (the
+  longer if both do), else one space — so a call on its own line does not join
+  the paragraphs or list items around it, and `A <call> B` reads `A B`. This is
+  in `tools::remove_spans`, so the non-streaming parsers' `clean` text follows
+  it too. In the stream, a call that opens a text span is judged against the
+  content actually shown so far, and only the stretch's last text span loses a
+  trailing gap, at the end of the reply.
+- **Mixed dialects fire Hermes calls first, then pipe calls**, not in the order
+  they appear in the text; every call in a stretch fires after the stretch's
+  text.
+- **The cut detection is textual** (`cut_edges` compares the span with the
+  parser's output from both ends). A removed call whose neighbouring text
+  happens to repeat the characters it shares with the output can be misjudged;
+  only whitespace is affected. Not seen in a test.
 
 ## Truncated multi-byte replies
 
@@ -152,3 +234,36 @@ clients, give each its own key and set `serve.prefix_cache_per_key`
 (`INFR_SERVE_PREFIX_CACHE_PER_KEY=1`): a request then reuses only what its own
 key cached, at the price of no reuse across keys. The server refuses to start
 with it on and no key. See [Configuration](config.md).
+
+## Cancellation, errors and slot reuse
+
+Recorded 2026-12-07, by a read-only review of the server's request handling:
+
+**What held up (traced by reading):** on an error, a cancel or a panic, the
+server's slot permit and the engine's KV slot (`SlotGuard::drop` in
+`infr-llama`'s `parallel.rs`) both come back. A cancelled, failed or panicked
+turn cannot leak KV into the next request: `generate_dense_backend_bound` cuts
+the slot's token record back to the reused prefix before any GPU work, recurrent
+state that cannot be rewound is restored from the delta snapshot or zeroed, and
+the SWA ring is checked through `written_end`. Sampler, stop matcher,
+`ChatStream`, grammar `Constraint` and the abort latch are per-call locals. A
+schema llguidance cannot compile comes back as `GrammarRejected`, a `400`, and
+is compiled on its own large stack, so it is refused rather than crashing the
+process.
+
+## Rate limiting
+
+Decided 2026-08-01, when the per-request deadline landed:
+
+The per-request wall-clock deadline landed (`serve.request_timeout_secs`), which
+bounds how long one request can hold a `--parallel` slot. Rate limiting —
+bounding how many requests one client may make — deliberately did not.
+
+**Reasoning:** every operator exposing this to a network already has a reverse
+proxy, and that is where connection limits, per-IP quotas and burst control
+belong. Reimplementing them in a single-binary inference server means owning a
+worse version of solved infrastructure.
+
+**Revisit if:** someone wants to expose `infr serve` directly to untrusted
+traffic with no proxy in front. That is a different product decision, not a
+missing feature.

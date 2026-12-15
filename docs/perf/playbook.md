@@ -695,6 +695,49 @@ the source.
 - **`INFR_NO_ATTN_HD=1`** is a diagnostic, not a bitwise A/B: −4.2% at d4096 and
   −11.7% at d32768.
 
+Recorded 2026-08-02, with the timings above: why both designs were declined, and
+what llama.cpp's decode attention does instead.
+
+**Two designs are DECLINED — do not re-try either as written.** Both reached
+agreement with the reference (GQA bit-identically, the k-tile to 9.6e-7), so
+they were correct, just slower:
+
+- **GQA head-grouping**, one workgroup per (KV-head, chunk) covering all
+  `g = nh/nkv` query heads: cuts K/V traffic 8× (537 → 67 MB per layer-token)
+  and measures 1.87× slower (the timings are in `perf/playbook.md`). Grouping
+  serializes 8 cross-lane reductions into one wave that previously ran on 8 CUs;
+  the re-read it eliminates was nearly free out of Infinity Cache. Not
+  starvation either: the matched-parallelism re-run and the smaller-chunk
+  comparison are in `perf/playbook.md`, with `attn_combine` going 24.5 → 146 µs
+  on the 8× larger `pacc`. So neither traffic nor occupancy is the lever.
+  Reverted; the tree is unchanged. **That verdict holds only while a layer's K/V
+  fits the last-level cache** (67 MB a layer there, against 96 MB of Infinity
+  Cache). Past it the repeated loads reach memory: Qwen3-8B (134 MB a layer at
+  d32768) gained 24% from grouping on the same card, with each head's arithmetic
+  kept so the output is bit-identical; it is the tuning parameter
+  `attn_split.decode_gqa_heads` (B-DECODE-GQA-LEFT,
+  `perf/vulkan-long-context.md`).
+- **The LDS-staged K-tile** — the design `recorder.rs`'s `attn_kv_split_impl`
+  comment names ("per-thread full dots, no cross-lane reductions, which is how
+  llama.cpp wins that cell"). Best of four configs is slower than the shipped
+  kernel; the timings and the LDS-budget ladder are in `perf/playbook.md`. Not
+  an implementation miss: the ISA shows **0 cross-lane ops** against
+  `attn_partial_bda`'s 54, so the reduction really is gone — the LDS transpose
+  that buys its removal costs more than the reduction saved, because the K tile
+  has ZERO data reuse (every byte written once, read once) and time is monotone
+  in LDS budget. Survives unwired as `tests/attn_ktile_probe.rs` +
+  `shaders/attn_ktile.comp` because it is the measurement rig for the next
+  attempt.
+
+**What the oracle actually does**, read rather than guessed (`ggml-vulkan.cpp`,
+`get_fa_tuning_params_scalar`, our shape on RDNA3): `path = FA_SCALAR` — coopmat
+is **deliberately avoided at decode** ("scalar is faster than coopmat when
+N==1"), which kills the matrix-core / `gqa_ratio` idea this entry once proposed;
+`shmem_staging = 0` on AMD, independently corroborating the k-tile negative;
+`block_rows = 1`, `block_cols = 64`, `workgroup_size = 128`; and
+**`d_split = 8`** — the width of the group that cooperates on one key's dot, the
+one parameter none of the experiments varied.
+
 ### The held-K MLA variant (`backlog.md` B-DSHW-MLA-SCALAR-TIER)
 
 Entry dated 2026-08-11, re-measured 2026-08-12. DeepSeek-V2-Lite-Chat Q4_K_M on

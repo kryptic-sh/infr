@@ -10456,6 +10456,31 @@ not diffed against main to confirm.
 **Left:** compare the branch with `memory.staging_ring`; delete the branch if it
 is covered, otherwise rebase the missing knob and its measurement into a slice.
 
+### B-AMDWIN-9060-LIB-TEST-FAILS — nine infr-vulkan GPU lib tests fail on the RX 9060 XT under AMD Windows, before heapr too (2026-12-15)
+
+Found by windows-9060xt while checking plan 36 S5: on `Vulkan0` (RX 9060 XT, AMD
+Windows 26.11.2, driverVersion 2.0.416),
+`cargo nextest run -p infr-vulkan --release --lib --run-ignored only` fails nine
+tests, and the same nine fail identically on `86854ce2` (S3) and `6a8aa363`
+(before heapr). The Raphael iGPU under the same driver passes all 290. Not
+diagnosed:
+
+- Routing the card's rows change (the same shape as
+  B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS):
+  `a_planted_wrong_kv_tile_exceeds_the_bound`,
+  `attn_flash_matches_its_emulation` and `measure_reduction_orders`
+  (`attn_flash_own` and `attn_flash_warp` dispatch their bm32 builds);
+  `float_gemm_coopmat_matches_its_emulation`, `measure_exl3_prefill_coopmat` and
+  `exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for`
+  (`native_gemm_fma_f16`, since the RDNA4 AMD Windows row turns the float
+  coopmat off).
+- `attn_mrows_gqa_heads_are_bit_identical`: "the shared build moved a bit" (pacc
+  18).
+- `mmq_wide_matches_mmq_and_decomposition_across_all_20_builds`: one ulp
+  (1103297385 against 1103297386).
+- `tests::config_vram_limit_caps_the_budget_and_the_guard`: "the fit's ceiling
+  under the limit: 1587402343".
+
 ### B-HEAPR-DIFFERENTIAL-SHARED-BAR — the pool's differential test fails on the MX550 because both sides share the BAR heap (2026-12-15)
 
 **Kind:** test defect, not a heapr divergence (diagnosed by office-infr).

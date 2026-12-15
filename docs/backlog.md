@@ -10353,6 +10353,108 @@ declines it there while the streamed one does not. Fix: either build the Q5_K
 `_sg16` twins (as Q2_K, Q3_K, Q4_K and Q6_K have) or decline Q5_K on a 16-lane
 device at the routing gate, and replace the `.expect` with an error.
 
+### B-XE1-MROWS-SG16 — 16-lane `attn_partial_mrows` builds parked on `intel/mrows-sg16` (2026-12-15)
+
+**Kind:** perf, parked mid-slice. **Branch:** `intel/mrows-sg16` (`73df9ab0`,
+one commit, `feat(vulkan): add 16-lane attn_partial_mrows builds`, rebased on
+main 890b11ec). Not landed: it must not reach main as is.
+
+**What it is.** `attn_mrows.subgroup` (`16|32`, default `32`) and `_sg16` twins
+(g1, g2, g4; bound and BDA) of the rows-batched split-K pass 1. On the Intel Xe1
+under Mesa ANV 26.3.1 the 32-lane pin makes the kernel spill: `INTEL_DEBUG=cs`
+shows g1 BDA SIMD32 at 66 spills and 268 fills, and g2 at 492 and 814, which is
+why `attn_mrows.gqa_heads` lost there. The 16-lane g1 build is at 13 and 89. The
+32-lane SPIR-V is cmp-identical to main's, and `precision_tokens.txt` has
+additions only. Where 16 cannot be pinned (fixed-32 NVIDIA, the wave64 path, no
+subgroup size control) it falls back to 32, with a CPU test. GPU tests pass on
+the Xe1 and the MX550, each shown red by a mutation. Reviewed twice, with no
+blockers.
+
+**Measured speed** (Xe1, `Vulkan0`, same binary, `INFR_TUNE` 32 against 16,
+ABBA, two rounds of `infr bench -p P -n 0 -d D -r 3`, `gatr perf`, load 0.02 to
+0.72; Qwen3 Q4_K_M from unsloth):
+
+| Model      | Cell       | 32 lanes (t/s) | 16 lanes (t/s) |
+| ---------- | ---------- | -------------- | -------------- |
+| Qwen3-0.6B | pp4@d8192  | 26.16, 26.18   | 46.81, 46.99   |
+| Qwen3-0.6B | pp8@d8192  | 44.51, 44.13   | 44.11, 43.96   |
+| Qwen3-0.6B | pp4@d16384 | 15.33, 15.31   | 27.83, 27.91   |
+| Qwen3-0.6B | pp8@d16384 | 24.84, 24.70   | 24.82, 24.63   |
+| Qwen3-1.7B | pp4@d8192  | 21.78, 21.74   | 34.55, 34.60   |
+| Qwen3-1.7B | pp8@d8192  | 34.14, 34.02   | 34.33, 34.40   |
+
+The pp512@d16384/d32768 cells against llama.cpp were not run: the A/B stopped
+for the heapr work.
+
+**Measured accuracy** (`measure_gpu_tolerance`, Qwen3-0.6B deep case at
+`INFR_TOL_DEPTH=4096`, Xe1, `attn_mrows.mode=force` plus
+`attn_nc_fa.min_head_rows=1000000` so the chunks take the tier; `INFR_TOL_ROWS`
+shows `_sg16` built in every 16-lane cell). Worst values, 32 → 16:
+
+- `gpu` (Int8), ub8 and ub4: prefill `kl_max` 7.79e-3 → 2.60e-2, `cos_min`
+  0.99336 → 0.98449, `dev_max` 1.72e-2 → 2.64e-2, top-1 127/128 → 126/128;
+  decode `dev_max` 2.37e-2 → 2.98e-2.
+- `gpu-ub32` (Int8): prefill `kl_max` 9.26e-6 → 1.79e-5; decode `dev_max`
+  6.92e-4 → 1.12e-3.
+- `gpu-float`: `kl_max` 2.08e-5 → 1.65e-5, `dev_max` 7.75e-4 → 1.04e-3.
+
+Against the Qwen3-0.6B Int8 `DEEP_TABLE` row (measured at 16384 on other
+devices), 16 lanes passes every check except decode logit deviation (2.98e-2
+against 2.9e-2). The kernel's host-reference error is about 3e-6. Per
+office-infr, the Xe1 row is to be judged by plan 23's emulated shadow and its S9
+order floor, not by "no worse than 32".
+
+**Left:**
+
+1. Finish the slice: the review nits (the overlong V-section comment in the
+   shader, "the original builds" in `docs/kernel-tuning.md`); the figures above
+   in the parameter's `docs/kernel-tuning.md` entry; a note in
+   `docs/testing/gpu-tolerance.md` that the standard gate's prompts never reach
+   `attn_partial_mrows` (nc_fa takes short prompts first, split-K needs more
+   than one 256-key chunk, and only hd ≤ 128 models reach it); a final review
+   and the full gate. It lands at default 32 with no row.
+2. A test-support slice: `forced::gate_deep` honours `INFR_TOL_DEPTH`, as
+   `forced::measure` does, with a test that fails without it; no default depth
+   or row changes.
+3. The deep gate (TableWithShadow) at d4096 on Qwen3-0.6B, Xe1, mrows forced and
+   nc_fa declined, 32 against 16. If 16 sits inside the order floor, an Xe1 row
+   lands as its own slice, stating d4096 (16384 is out of reach on a 15 GiB
+   host), that the `DEEP_TABLE` row was measured at 16384, that the verdict is
+   the shadow's order floor, and that the emulation models `attn_partial_mrows*`
+   as generic F32 FMA; with the floor's width beside 16's excess over 32.
+4. A per-kernel precision case for `attn_partial_mrows` (sg16 and sg32), so the
+   order floor models its real reduction order.
+
+**Open:** `gpu-float` gave byte-identical per-row results at `INFR_TOL_UBATCH`
+4, 8 and 32 at both widths with nearly unchanged run time, while Int8 differed
+between ub8 and ub4; whether `INFR_TOL_UBATCH` reaches the float configs was not
+checked (if not, it is a knob that silently does nothing there). pp8 is flat at
+16 lanes (and was under `gqa_heads`); whether pp8 at these depths takes this
+tier on the Xe1 was not checked.
+
+**Not pursued:** a `deep_host_verdict` change so a cached reference is not
+priced, which would let the hd-256 gemma3 and qwen35 deep cases run on this 15
+GiB host (estimated need 9.4 → about 6.9 GB and 9.8 → about 7.1 GB; Qwen3-0.6B
+would still be about 0.5 GB short). Those never reach this tier. Low priority.
+
+### B-RING-PLACEMENT-MEASURE-BRANCH — measure-only staging-ring knobs parked on `nvidia/ring-placement-measure` (2026-12-15)
+
+**Kind:** parked measurement code, likely superseded. **Branch:**
+`nvidia/ring-placement-measure` (`da246d56`, one commit,
+`test(vulkan): measure-only knobs for the ring placement`, 2026-12-13, on a
+parent that is on main), first pushed in office-infr's wrap-up of 2026-12-15.
+
+It adds `INFR_RING_PLACEMENT=system` and `INFR_RING_SLOT_MIB` (read once by
+`ring_knobs` in `crates/infr-vulkan/src/lib.rs`, listed in `NOT_MIGRATED`) to
+measure the weight-load staging ring in host memory against a ring sized to the
+reserve on the MX550 (`B-MX550-VRAM-RESERVES`). Main now has the tuning
+parameter `memory.staging_ring` and `system_ring_type`, the function this branch
+adds under the same name, so the measurement it served is most likely covered;
+not diffed against main to confirm.
+
+**Left:** compare the branch with `memory.staging_ring`; delete the branch if it
+is covered, otherwise rebase the missing knob and its measurement into a slice.
+
 ### B-HEAPR-DIFFERENTIAL-SHARED-BAR — the pool's differential test fails on the MX550 because both sides share the BAR heap (2026-12-15)
 
 **Kind:** test defect, not a heapr divergence (diagnosed by office-infr).

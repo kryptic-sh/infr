@@ -137,14 +137,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   destroys every empty shared block the pool keeps (each memory type's last
   block, at the default `memory.retain_mib` of 0, and the blocks a non-zero
   value keeps) and, with `VK_EXT_memory_budget`, waits briefly for the driver's
-  free figure to show them gone. On such a device `VramInfo::held`, and so the
-  `available` figure of `infr serve`'s `/status` and `infr tune show`, also
-  counts the empty device-local blocks; `VramInfo::alloc_room`, which every
-  context fit and placement budgets against, is unchanged. The `kv.overflow`
-  placement (`INFR_KV_OVERFLOW`) and the unified-memory spill now give back the
-  held buffers and the empty blocks before they send a buffer off the device for
-  want of room, so memory the backend held but did not use no longer pushes a KV
-  buffer to system RAM.
+  `heapBudget - heapUsage`, summed over the heaps the allocation guard counts
+  (every heap on unified memory, the device-local heaps on a discrete card), to
+  show them gone, so the retry is judged on the release. On such a device
+  `VramInfo::held`, and so the `available` figure of `infr serve`'s `/status`
+  and `infr tune show`, also counts the empty device-local blocks;
+  `VramInfo::alloc_room`, which every context fit and placement budgets against,
+  is unchanged. The `kv.overflow` placement (`INFR_KV_OVERFLOW`) and the
+  unified-memory spill now give back the held buffers and the empty blocks
+  before they send a buffer off the device for want of room, so memory the
+  backend held but did not use no longer pushes a KV buffer to system RAM.
 
 - **The non-coopmat flash prefill (`attn_nc_fa`, the path where cooperative
   matrix is unavailable) runs its P·V sum faster.** Each V row is now read once

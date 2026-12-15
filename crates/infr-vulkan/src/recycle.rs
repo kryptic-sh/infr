@@ -36,7 +36,7 @@ use ash::vk;
 use heapr::Allocation;
 use heapr_vulkan::Location;
 
-use crate::{Backing, VkBuffer, VulkanBackend, VulkanShared};
+use crate::{heap_readings_from, Backing, VkBuffer, VulkanBackend, VulkanShared};
 
 /// The longest [`VulkanShared::release_recycled`] waits for the driver's reading to show what it
 /// freed.
@@ -44,6 +44,52 @@ const RELEASE_SETTLE: Duration = Duration::from_millis(250);
 
 /// How often [`VulkanShared::release_recycled`] reads the driver's budget while it waits.
 const RELEASE_POLL: Duration = Duration::from_millis(1);
+
+/// A heap's `(size, device-local, heapBudget, heapUsage)`, as [`crate::heap_readings_from`] reads
+/// it.
+type HeapReading = (u64, bool, u64, u64);
+
+/// `heapBudget` less `heapUsage`, summed over the heaps the allocation guard counts
+/// ([`crate::heap_counted`]), signed and unclamped. The guard's own free figure clamps each heap
+/// at 0 and at the heap's size and saturates at `vram_limit`, so on an oversubscribed heap or
+/// under a limit it does not rise by what a release freed; this difference does, and it is over
+/// the guard's heap set so that, on unified memory, a heap losing budget as another loses usage
+/// shows as no rise.
+fn guard_headroom(readings: &[HeapReading], uma: bool) -> i128 {
+    readings
+        .iter()
+        .filter(|&&(_, device_local, _, _)| crate::heap_counted(uma, device_local))
+        .map(|&(_, _, budget, usage)| i128::from(budget) - i128::from(usage))
+        .sum()
+}
+
+/// Whether a settle has done: the headroom reached `target` (or passed it), or `waited` reached
+/// `cap`, after which the decision is taken on what is read.
+fn settled(headroom: i128, target: i128, waited: Duration, cap: Duration) -> bool {
+    headroom >= target || waited >= cap
+}
+
+/// Poll `read` every `poll` until the guard's headroom over its readings has risen by at least
+/// `gone` from `before`, or `cap` has passed. A rise past `gone` ends it at once: a driver can
+/// move several heaps for one block. Returns whether the rise was seen.
+fn wait_for_rise(
+    uma: bool,
+    before: &[HeapReading],
+    gone: u64,
+    mut read: impl FnMut() -> Vec<HeapReading>,
+    cap: Duration,
+    poll: Duration,
+) -> bool {
+    let target = guard_headroom(before, uma).saturating_add(i128::from(gone));
+    let started = Instant::now();
+    loop {
+        let headroom = guard_headroom(&read(), uma);
+        if settled(headroom, target, started.elapsed(), cap) {
+            return headroom >= target;
+        }
+        std::thread::sleep(poll);
+    }
+}
 
 /// The bookkeeping of the cache: items by the exact size they serve, a budget in bytes, and
 /// least-recently-put eviction. Holds no device state, so what it decides is tested without a GPU.
@@ -231,31 +277,49 @@ impl VulkanShared {
     /// plus the trimmed blocks' bytes, so non-zero whenever either gave anything back. A poisoned
     /// backend leaks both instead, as it does any buffer (`gpu_wait`).
     ///
-    /// With a live memory budget it then waits, for at most [`RELEASE_SETTLE`], until the free
-    /// memory the driver reports on the device-local heaps has risen by the device-local block
-    /// bytes the release destroyed: every caller decides on a budget reading taken next, and a
-    /// driver can go on counting a freed block against its budget for a while after
-    /// `vkFreeMemory`, even once its `heapUsage` has dropped (plan 36, S4b). Without a live budget
-    /// the guard reads `device_used`, which the frees have already moved; under Mesa ANV's budget
-    /// ceiling (`BudgetCeiling::AnvTracked`) the driver's free figure does not follow this
-    /// process's own allocations, so there is nothing to wait for either. A caller that reads no
-    /// budget next takes [`release_recycled_unsettled`](Self::release_recycled_unsettled).
+    /// With a live memory budget it then waits, for at most [`RELEASE_SETTLE`], until the headroom
+    /// ([`guard_headroom`]) has risen by at least the bytes of the blocks (shared, personal and
+    /// dedicated) the release destroyed in the memory types of the heaps the guard counts. Every
+    /// caller decides on a budget reading taken next, and a driver can go on counting a freed
+    /// block against its budget for a while after `vkFreeMemory`, even once its `heapUsage` has
+    /// dropped (plan 36, S4b). The headroom is summed over the heaps the guard counts, which on
+    /// unified memory is every heap: the guard judges the retried allocation on that sum, and a
+    /// heap can lose budget as another loses usage, so a device-local reading alone would end the
+    /// wait while the guard still sees nothing. The destroyed bytes are taken over the same heaps,
+    /// host types included on unified memory, so the target is the whole rise the guard's sum
+    /// should show. The unified-memory spill's own first decision (`device_local_room`) reads the
+    /// device-local heaps alone, which the wait does not single out: the sum can reach its target
+    /// while the device-local part still lags. The headroom is signed and unclamped because the
+    /// guard's own free figure is clamped per heap and at `vram_limit` and would then never show
+    /// the release. A larger rise ends the wait at once. Without a live budget the guard reads
+    /// `device_used`, which the frees have already moved; under Mesa ANV's budget ceiling
+    /// (`BudgetCeiling::AnvTracked`) the driver's free figure does not follow this process's own
+    /// allocations, so there is nothing to wait for either. A caller that reads no budget next
+    /// takes [`release_recycled_unsettled`](Self::release_recycled_unsettled).
     pub(crate) fn release_recycled(&self) -> u64 {
         let anv = matches!(
             self.budget_ceiling.get(),
             Some(Some(crate::BudgetCeiling::AnvTracked(_)))
         );
         let settle = self.has_mem_budget && !anv && !self.poisoned();
-        let watch = settle.then(|| (self.pool.device_local_bytes(), self.device_local_headroom()));
+        let uma = self.caps.unified_memory;
+        let watch = settle.then(|| {
+            let counted = crate::CountedHeaps::read(self).counted_types();
+            let bytes = self.pool.block_bytes(|ty| counted[ty]);
+            (counted, bytes, heap_readings_from(self))
+        });
         let freed = self.release_recycled_unsettled();
-        if let Some((bytes, headroom)) = watch {
-            let gone = bytes.saturating_sub(self.pool.device_local_bytes());
+        if let Some((counted, bytes, before)) = watch {
+            let gone = bytes.saturating_sub(self.pool.block_bytes(|ty| counted[ty]));
             if gone > 0 {
-                let target = headroom.saturating_add(i128::from(gone));
-                let deadline = Instant::now() + RELEASE_SETTLE;
-                while self.device_local_headroom() < target && Instant::now() < deadline {
-                    std::thread::sleep(RELEASE_POLL);
-                }
+                wait_for_rise(
+                    uma,
+                    &before,
+                    gone,
+                    || heap_readings_from(self),
+                    RELEASE_SETTLE,
+                    RELEASE_POLL,
+                );
             }
         }
         freed
@@ -290,18 +354,6 @@ impl VulkanShared {
             self.free_held(held);
         }
         freed
-    }
-
-    /// `heapBudget` less `heapUsage` on the device-local heaps now, summed, signed and unclamped
-    /// (`VK_EXT_memory_budget`): on an oversubscribed heap (usage past the budget, as RADV reports
-    /// on an APU) the free figure the guard reads is clamped at 0 and would never show a release,
-    /// while this difference still rises by what was freed.
-    fn device_local_headroom(&self) -> i128 {
-        crate::heap_readings_from(self)
-            .iter()
-            .filter(|&&(_, device_local, _, _)| device_local)
-            .map(|&(_, _, budget, usage)| i128::from(budget) - i128::from(usage))
-            .sum()
     }
 
     /// Free one buffer that was held: its allocation, then the buffer object.
@@ -446,5 +498,165 @@ mod tests {
         assert_eq!(r.take(1), None);
         assert!(r.drain().is_empty());
         assert!(r.put(1, 64, 1).is_empty(), "it holds again after a drain");
+    }
+
+    const MIB: u64 = 1 << 20;
+    const POLL: Duration = Duration::from_millis(1);
+    const CAP: Duration = Duration::from_millis(40);
+
+    /// A two-heap part's heaps: host (heap 0) and device-local (heap 1), with the host heap's
+    /// budget and the device-local heap's usage as given.
+    fn two_heaps(host_budget: u64, dl_usage: u64) -> Vec<HeapReading> {
+        vec![
+            (10_000 * MIB, false, host_budget, 500 * MIB),
+            (20_000 * MIB, true, 19_000 * MIB, dl_usage),
+        ]
+    }
+
+    /// Plays `seq` as the successive readings, repeating the last.
+    fn playing(seq: Vec<Vec<HeapReading>>) -> impl FnMut() -> Vec<HeapReading> {
+        let mut i = 0;
+        move || {
+            let r = seq[i.min(seq.len() - 1)].clone();
+            i += 1;
+            r
+        }
+    }
+
+    #[test]
+    fn a_settle_keeps_waiting_while_the_guards_sum_has_not_moved() {
+        let gone = 33 * MIB;
+        let before = two_heaps(9_000 * MIB, 600 * MIB);
+        // The host heap loses budget as the device-local heap loses usage: the device-local
+        // reading rises at once and the guard's sum does not.
+        let lagging = two_heaps(9_000 * MIB - 37 * MIB, 600 * MIB - gone);
+        let caught_up = two_heaps(9_000 * MIB, 600 * MIB - gone);
+        let started = Instant::now();
+        assert!(
+            !wait_for_rise(
+                true,
+                &before,
+                gone,
+                playing(vec![lagging.clone()]),
+                CAP,
+                POLL
+            ),
+            "a device-local rise the host heap's budget loss cancels is not the release"
+        );
+        assert!(started.elapsed() >= CAP, "it waited out its cap");
+        assert!(
+            wait_for_rise(
+                true,
+                &before,
+                gone,
+                playing(vec![lagging, caught_up]),
+                CAP,
+                POLL
+            ),
+            "a rise of the destroyed bytes ends the wait"
+        );
+    }
+
+    #[test]
+    fn a_discrete_card_waits_on_its_device_local_heaps_alone() {
+        let gone = 33 * MIB;
+        let before = two_heaps(9_000 * MIB, 600 * MIB);
+        // The host heap's budget loss is not the guard's business on a discrete card.
+        let after = two_heaps(9_000 * MIB - 37 * MIB, 600 * MIB - gone);
+        assert!(wait_for_rise(
+            false,
+            &before,
+            gone,
+            playing(vec![after]),
+            CAP,
+            POLL
+        ));
+    }
+
+    #[test]
+    fn an_oversubscribed_heap_still_shows_the_release() {
+        let gone = 33 * MIB;
+        // Usage past budget: the guard's clamped free figure reads 0 before and after.
+        let before = vec![(10_000 * MIB, true, 9_000 * MIB, 9_500 * MIB)];
+        let after = vec![(10_000 * MIB, true, 9_000 * MIB, 9_500 * MIB - gone)];
+        assert!(wait_for_rise(
+            true,
+            &before,
+            gone,
+            playing(vec![after]),
+            CAP,
+            POLL
+        ));
+    }
+
+    #[test]
+    fn a_rise_past_the_destroyed_bytes_ends_the_settle_at_once() {
+        let before = two_heaps(9_000 * MIB, 600 * MIB);
+        let after = two_heaps(9_000 * MIB, 600 * MIB - 3 * 33 * MIB);
+        let started = Instant::now();
+        assert!(wait_for_rise(
+            true,
+            &before,
+            33 * MIB,
+            playing(vec![after]),
+            CAP,
+            POLL
+        ));
+        assert!(started.elapsed() < CAP);
+    }
+
+    #[test]
+    fn the_settle_ends_at_its_cap_whatever_the_figure_reads() {
+        assert!(!settled(0, 1, CAP - POLL, CAP));
+        assert!(settled(0, 1, CAP, CAP));
+        assert!(settled(1, 1, Duration::ZERO, CAP));
+    }
+
+    #[test]
+    fn a_target_that_includes_the_host_bytes_is_not_met_by_a_host_only_rise() {
+        let before = two_heaps(9_000 * MIB, 600 * MIB);
+        // The release destroyed 20 MiB of device-local blocks and 10 MiB of host ones. The
+        // host heap's headroom has risen by more than its blocks (its budget came back) while
+        // the device-local heap has not moved: the device-local bytes alone would call that
+        // settled.
+        let host_back = two_heaps(9_000 * MIB + 25 * MIB, 600 * MIB);
+        assert!(wait_for_rise(
+            true,
+            &before,
+            20 * MIB,
+            playing(vec![host_back.clone()]),
+            CAP,
+            POLL
+        ));
+        assert!(!wait_for_rise(
+            true,
+            &before,
+            30 * MIB,
+            playing(vec![host_back]),
+            CAP,
+            POLL
+        ));
+    }
+
+    #[test]
+    fn a_memory_type_takes_its_heaps_counted_flag() {
+        let mut mp = vk::PhysicalDeviceMemoryProperties {
+            memory_type_count: 4,
+            ..Default::default()
+        };
+        for (ty, heap) in [0, 1, 1, 2].into_iter().enumerate() {
+            mp.memory_types[ty].heap_index = heap;
+        }
+        let heaps = |counted: [bool; 3]| crate::CountedHeaps {
+            mp,
+            counted: counted.to_vec(),
+            total: 0,
+            reading: None,
+        };
+        assert_eq!(heaps([true; 3]).counted_types(), [true; 4]);
+        assert_eq!(
+            heaps([false, true, true]).counted_types(),
+            [false, true, true, true]
+        );
     }
 }

@@ -2142,21 +2142,39 @@ Open:
 
 ### B-UMA-SPILL-RELEASE-WAIT — a unified-memory spill near the edge can wait on the driver every forward (2026-12-15)
 
-Since plan 36's S4b, `VulkanShared::release_recycled` waits for the driver's
-device-local budget to show the blocks it destroyed (at most `RELEASE_SETTLE`,
-in `recycle.rs`). The unified-memory spill check in `make_buf_ex_once` calls it
-whenever a `GpuOnly` buffer fits the device-local heap only with the held
-activations and empty blocks counted (`VulkanShared::reclaimable`). A run whose
-device-local heap sits at that edge can take that path on every forward: the
-release frees the cache and the kept blocks, the forward reallocates them, and
-the next forward's spill check releases again. Each time it pays the wait
-(measured at 2.6 to 3.7 ms for a whole KV allocation on the RX 7900 XTX; not
-measured on an APU) on top of the block churn, which predates S4b
-(B-ACT-RECYCLE-MX550-CHURN). The wait is bounded, so this is a cost, not a hang.
-Not observed in a run; inferred from the code. To act on it: measure a run
-pinned at the edge on Raphael (`INFR_PROF_VRAM=1`'s `opened` count per forward
-and the forward time), and if it shows, stop releasing for a spill decision more
-than once per forward, or decide the spill without the wait.
+Since plan 36's S4b, `VulkanShared::release_recycled` waits for the signed
+headroom (`heapBudget - heapUsage`) over the heaps the allocation guard counts
+to show the blocks it destroyed (at most `RELEASE_SETTLE`, in `recycle.rs`). The
+unified-memory spill check in `make_buf_ex_once` calls it whenever a `GpuOnly`
+buffer fits the device-local heap only with the held activations and empty
+blocks counted (`VulkanShared::reclaimable`). A run whose device-local heap sits
+at that edge can take that path on every forward: the release frees the cache
+and the kept blocks, the forward reallocates them, and the next forward's spill
+check releases again. Each time it pays the wait: up to `RELEASE_SETTLE` when
+the driver's figure lags the release, a few milliseconds or less when it does
+not. The 2.6 to 3.7 ms for a whole KV allocation was measured on the RX 7900
+XTX, a discrete card that never takes this spill path, with the earlier
+device-local reading, so the cost on unified memory is unmeasured. It comes on
+top of the block churn, which predates S4b (B-ACT-RECYCLE-MX550-CHURN). The wait
+is bounded, so this is a cost, not a hang. Not observed in a run; inferred from
+the code. To act on it: measure a run pinned at the edge on Raphael
+(`INFR_PROF_VRAM=1`'s `opened` count per forward and the forward time), and if
+it shows, stop releasing for a spill decision more than once per forward, or
+decide the spill without the wait.
+
+### B-SETTLE-GONE-UNLOCKED-READINGS — the settle's destroyed-bytes figure can undercount under concurrent allocation (2026-12-16)
+
+`VulkanShared::release_recycled` (`recycle.rs`) sizes its wait from `gone`, the
+difference of two `Pool::block_bytes` readings taken before and after the
+release. Each reading takes the pool's lock on its own, so the two are not one
+snapshot: a block another thread opens between them raises the second reading
+and lowers `gone`, possibly to 0, which skips the wait. The wait is then missed
+for that release and the retry is judged on the driver's figure as it reads. It
+predates the settle's move onto the guard's heap set (the earlier device-local
+reading was taken the same way). Not observed in a run; inferred from the code.
+To act on it: have the pool report the bytes of the blocks its frees and trim
+destroyed, counted inside each locked call, instead of differencing two
+readings.
 
 ### B-ACT-RECYCLE-MX550-CHURN — the activation cache at its 64 MiB default still churns blocks on the MX550 (2026-12-08)
 

@@ -1109,6 +1109,7 @@ impl SeamModel {
             &self.ecfg,
             infr_core::backend::Backend::kv_spill_armed(vk),
             &sizes,
+            // A pre-load refusal: the bare room (`refuse_unallocatable_kv`'s doc has the rule).
             Some(vk.alloc_room()),
             want,
             k_fmt,
@@ -1314,7 +1315,9 @@ impl SeamModel {
     /// How `n_slots` caches of `ctx` tokens would divide between device memory and system RAM
     /// under `kv.overflow`, priced before the load: the room `held` leaves — the footprint the
     /// refusal retake took, never a heavier one — less the spill reserve
-    /// ([`crate::seam::spill_split_held`]), in the formats the runner will allocate.
+    /// ([`crate::seam::spill_split_held`]), in the formats the runner will allocate. The room
+    /// counts what the backend gives back before it places a buffer in system RAM
+    /// ([`infr_vulkan::VramInfo::held`]), as the placement and the re-clamp's split do.
     fn preload_spill_split(
         &self,
         vk: &infr_vulkan::VulkanBackend,
@@ -1325,6 +1328,7 @@ impl SeamModel {
     ) -> (crate::seam::KvSplit, DType, DType) {
         crate::seam::debug_assert_scope_for(vk);
         let (k_fmt, v_fmt) = self.kv_fit_fmts();
+        let vram = vk.vram();
         let split = crate::seam::spill_split_held(
             &self.cfg,
             &self.ecfg,
@@ -1333,11 +1337,11 @@ impl SeamModel {
             crate::seam::KvAlign::of(vk),
             k_fmt,
             v_fmt,
-            vk.alloc_room(),
+            vram.alloc_room().saturating_add(vram.held),
             held.weights,
             held.staging,
             streamed,
-            vk.vram().post_kv_reserve,
+            vram.post_kv_reserve,
         );
         (split, k_fmt, v_fmt)
     }

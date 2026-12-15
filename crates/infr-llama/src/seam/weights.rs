@@ -389,6 +389,11 @@ pub(crate) struct SeamKv {
     /// compare it with what the fit before the load expected.
     #[cfg(test)]
     pub(super) room_after_weights: Option<u64>,
+    /// `Backend::device_reclaimable` beside `room_after_weights`: what the KV placement counted
+    /// as room on top of it. `None` as for `room_after_weights`. Kept for the test that prices the
+    /// spill split from the room the placement allocated from.
+    #[cfg(test)]
+    pub(super) reclaimable_after_weights: Option<u64>,
     /// The bytes of the weight-upload staging ring alive on this slot's device after the cold
     /// init's last weight upload, and when its re-clamp read the room
     /// (`infr_vulkan::staging_ring_bytes`). `None` off single-device Vulkan, and on a fork. Kept
@@ -850,6 +855,8 @@ impl SeamKv {
             kv_committed: None,
             #[cfg(test)]
             room_after_weights: None,
+            #[cfg(test)]
+            reclaimable_after_weights: None,
             #[cfg(test)]
             staging_ring: None,
             #[cfg(test)]

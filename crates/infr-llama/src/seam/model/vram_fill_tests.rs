@@ -289,7 +289,12 @@ mod tests {
             counts.host_bytes > 0,
             "part of the cache is on the host: {counts:?}"
         );
-        if let Some(room) = kv.room_after_weights {
+        // Bounded by the room the placement allocated from: the guard's, plus what the backend
+        // gave back before it sent a buffer to system RAM.
+        if let Some(room) = kv
+            .room_after_weights
+            .map(|room| room + kv.reclaimable_after_weights.unwrap_or(0))
+        {
             assert!(
                 counts.vram_bytes <= room,
                 "the device part of the cache {} is within the room the weights left {room}",

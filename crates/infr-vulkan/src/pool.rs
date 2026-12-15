@@ -31,7 +31,8 @@
 //! - An emptied shared block is destroyed unless it is the last one open in its type, or its type
 //!   is device-local and not host-visible and its empty blocks, this one included, fit
 //!   `memory.retain_mib` (the policy's `retain_empty`). At the default of 0 the block kept is the
-//!   last one to empty, whatever its size.
+//!   last one to empty, whatever its size. [`Pool::trim`] destroys every empty block, the kept ones
+//!   included.
 //! - Every block carries `VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT` and every host-visible one is
 //!   mapped whole, which the host fill and copy paths rely on.
 //!
@@ -676,6 +677,31 @@ impl Pool {
         empty_bytes_of(&inner.heap, |ty| {
             self.types[ty as usize].contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
         })
+    }
+
+    /// The bytes of every block of the device-local memory types: shared, personal and dedicated,
+    /// whether in use or empty. What a device-local heap's usage counts of this pool. Read under
+    /// the pool's lock.
+    pub(crate) fn device_local_bytes(&self) -> u64 {
+        let inner = self.lock();
+        inner
+            .heap
+            .types()
+            .filter(|&ty| self.types[ty as usize].contains(vk::MemoryPropertyFlags::DEVICE_LOCAL))
+            .map(|ty| {
+                let t = inner.heap.type_stats(ty);
+                t.shared_bytes + t.personal_bytes + t.dedicated_bytes
+            })
+            .sum()
+    }
+
+    /// Destroy every empty shared block of every memory type ([`Heap::trim`]): each type's last
+    /// block and the ones `memory.retain_mib` kept. Returns their bytes. A trimmed block holds no
+    /// live allocation, so the breakdown's record ([`PoolInner::live`]) has nothing in it to drop,
+    /// and [`Pool::blocks`] reads the adapter's counters, which the destroy itself moves. The
+    /// opens count ([`Pool::opens`]) counts blocks made, so a trim leaves it as it is.
+    pub(crate) fn trim(&self) -> u64 {
+        self.lock().heap.trim()
     }
 
     /// `f` over the heap at one instant.
@@ -1793,7 +1819,9 @@ mod gpu_tests {
             (REQUEST..block).contains(&left),
             "the room ({left} B) must hold the request and not its block"
         );
-        let blocks = reported_blocks(&be);
+        // The refusal's release trims the empty blocks of every type before the retry, so the
+        // block count can drop; the opens count says whether a block was made.
+        let opens = be.shared.pool.opens();
         let refused = be
             .make_alloc(REQUEST as usize, BufferUsage::Activations)
             .err()
@@ -1804,7 +1832,7 @@ mod gpu_tests {
             "refused by the guard, naming the block: {refused}"
         );
         assert!(refused.contains("INFR_VRAM_LIMIT"), "{refused}");
-        assert_eq!(reported_blocks(&be), blocks, "the pool opened a block");
+        assert_eq!(be.shared.pool.opens(), opens, "the pool opened a block");
     }
 
     /// The bytes `be`'s activation cache holds, as its tally says, and as its entries add up.
@@ -2959,96 +2987,476 @@ mod gpu_tests {
         assert_eq!(device_used(&be), used0, "freed, not held");
     }
 
-    /// The guard counts the blocks the held buffers keep open: with room for a request but not
-    /// for the block it would open, it refuses, and the refusal gives the held buffers back and
-    /// tries again, which then lands in a block they emptied.
-    #[test]
-    #[ignore = "requires a Vulkan-capable GPU"]
-    fn a_guard_refusal_drains_the_cache_and_then_succeeds() {
-        let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, recycling_config(64)) else {
-            return;
-        };
-        // Fill the open blocks until the next request would open one of a block's worth the room
-        // cannot hold, then drop everything into the cache.
+    /// The tests' configuration with the activation cache at `recycle_mb` MiB and
+    /// `memory.retain_mib` at `retain_mib`.
+    fn retaining_config(recycle_mb: u64, retain_mib: u32) -> Config {
+        let mut cfg = recycling_config(recycle_mb);
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("memory.retain_mib", &retain_mib.to_string());
+        cfg
+    }
+
+    /// The memory type a pooled `GpuOnly` buffer of `size` bytes lands in.
+    fn device_type_of(be: &VulkanBackend, size: usize) -> u32 {
+        let req = requirements_of(be, size);
+        be.shared
+            .pool
+            .inspect(|heap| {
+                memory_type_for(
+                    heap.backend().memory_properties(),
+                    Location::GpuOnly,
+                    req.memory_type_bits,
+                )
+            })
+            .expect("a device-local type takes the buffer")
+    }
+
+    /// Allocate pooled `Activations` buffers of [`REQUEST`] bytes until the next one would open a
+    /// shared block of at least [`DEDICATED_MIN`], and return them with that block's size.
+    fn fill_blocks(be: &VulkanBackend) -> (Vec<Box<dyn Buffer>>, u64) {
         let mut live = Vec::new();
-        let block = loop {
-            match commit_of(&be, REQUEST as usize, BufferUsage::Activations) {
-                Commit::NewBlock { block, .. } if block >= DEDICATED_MIN => break block,
+        loop {
+            match commit_of(be, REQUEST as usize, BufferUsage::Activations) {
+                Commit::NewBlock { block, .. } if block >= DEDICATED_MIN => return (live, block),
                 Commit::NewBlock { .. } | Commit::InOpenBlock => live.push(
-                    be.make_alloc(REQUEST as usize, BufferUsage::Activations)
+                    be.alloc(REQUEST as usize, BufferUsage::Activations)
                         .expect("pooled buffer"),
                 ),
                 other => panic!("a pooled request charged {other:?}"),
             }
             assert!(live.len() < 1000, "the blocks never filled");
-        };
-        drop(live);
-        assert!(held(&be) > 0, "the buffers are held");
+        }
+    }
 
-        // Leave room for the request and not for its block. The room is read from the guard's own
-        // figure, without the held bytes `alloc_room` adds to it.
-        let room = infr_testkit::settle::settled("the guard's room", || {
+    /// The room the guard itself sees, settled: without the held bytes `alloc_room` adds back.
+    fn guard_room(be: &VulkanBackend) -> u64 {
+        infr_testkit::settle::settled("the guard's room", || {
             crate::vram_info(&be.shared, true).alloc_room()
-        });
-        let filler = room - (REQUEST + block) / 2;
+        })
+    }
+
+    /// The guard counts the blocks the held buffers keep open: with room for a request but not
+    /// for the block it would open, it refuses, and the refusal gives the held buffers back,
+    /// destroys the blocks they emptied (`Pool::trim`), and tries again, which then fits.
+    ///
+    /// The same with no cache and the blocks kept empty by `memory.retain_mib`: a request no kept
+    /// block can hold opens a block the room cannot, and the refusal trims the kept blocks, whose
+    /// bytes the guard counted as used, and the retry fits. To see it fail, leave `Pool::trim`
+    /// out of `VulkanShared::release_recycled`: the second case is refused outright.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_guard_refusal_drains_the_cache_and_then_succeeds() {
+        {
+            let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, recycling_config(64)) else {
+                return;
+            };
+            // Fill the open blocks until the next request would open one of a block's worth the
+            // room cannot hold, then drop everything into the cache.
+            let (live, block) = fill_blocks(&be);
+            drop(live);
+            assert!(held(&be) > 0, "the buffers are held");
+
+            // Leave room for the request and not for its block. The room is read from the guard's
+            // own figure, without the held bytes `alloc_room` adds to it.
+            let filler = guard_room(&be) - (REQUEST + block) / 2;
+            assert!(filler >= DEDICATED_MIN);
+            let _filler = be
+                .make_alloc(filler as usize, BufferUsage::Activations)
+                .expect("filler");
+            assert!(
+                held(&be) > 0,
+                "the filler fitted without asking for the cache"
+            );
+            let blocks = reported_blocks(&be);
+
+            // A size no held buffer has, so the request reaches the allocator, and no open block
+            // has room for it: the guard is asked about a new block.
+            let size = REQUEST as usize + 4096;
+            let want = commit_of(&be, size, BufferUsage::Activations);
+            assert!(matches!(want, Commit::NewBlock { .. }), "{want:?}");
+            assert!(
+                be.check_vram_commit(want).is_err(),
+                "without the cache's memory the guard refuses {want:?}"
+            );
+            assert_eq!(reported_blocks(&be), blocks);
+
+            let buf = be
+                .make_alloc(size, BufferUsage::Activations)
+                .expect("the refusal gives the held buffers back and the retry fits");
+            assert_eq!(held(&be), 0, "the cache was given back");
+            assert!(
+                reported_blocks(&be) < blocks,
+                "the blocks the cache emptied were destroyed, the last one included"
+            );
+            assert_pool_consistent(&be, "after the guard drained the cache");
+            drop(buf);
+        }
+
+        let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, retaining_config(0, 1024)) else {
+            return;
+        };
+        let ty = device_type_of(&be, REQUEST as usize);
+        let (live, block) = fill_blocks(&be);
+        assert_eq!(
+            block, DEDICATED_MIN,
+            "the first block past the pooled sizes"
+        );
+        drop(live);
+        assert_eq!(held(&be), 0, "no cache");
+        let kept = be
+            .shared
+            .pool
+            .inspect(|heap| heap.type_stats(ty).empty_blocks);
+        assert!(
+            kept > 1,
+            "memory.retain_mib keeps the emptied blocks, not only the last: {kept}"
+        );
+        // The smallest pooled size (below `DEDICATED_MIN`, in MiB steps) no open block has room
+        // for, so it opens a block: the kept blocks are empty, so it is bigger than the largest.
+        let opens_block = |size: u64| {
+            matches!(
+                commit_of(&be, size as usize, BufferUsage::Activations),
+                Commit::NewBlock { block: b, .. } if b == block
+            )
+        };
+        let mut size = DEDICATED_MIN - MIB;
+        assert!(
+            opens_block(size),
+            "a {size} B request opens the {block} B block"
+        );
+        while opens_block(size - MIB) {
+            size -= MIB;
+        }
+        assert!(
+            block - size >= 4 * MIB,
+            "room enough between the request ({size} B) and its block ({block} B) to place the \
+             limit in"
+        );
+        let filler = guard_room(&be) - (size + block) / 2;
         assert!(filler >= DEDICATED_MIN);
         let _filler = be
             .make_alloc(filler as usize, BufferUsage::Activations)
             .expect("filler");
-        assert!(
-            held(&be) > 0,
-            "the filler fitted without asking for the cache"
-        );
-        let blocks = reported_blocks(&be);
-
-        // A size no held buffer has, so the request reaches the allocator, and no open block has
-        // room for it: the guard is asked about a new block.
-        let size = REQUEST as usize + 4096;
-        let want = commit_of(&be, size, BufferUsage::Activations);
-        assert!(matches!(want, Commit::NewBlock { .. }), "{want:?}");
+        let want = commit_of(&be, size as usize, BufferUsage::Activations);
         assert!(
             be.check_vram_commit(want).is_err(),
-            "without the cache's memory the guard refuses {want:?}"
+            "with the kept blocks counted as used the guard refuses {want:?}"
         );
-        assert_eq!(reported_blocks(&be), blocks);
-
+        let blocks = reported_blocks(&be);
         let buf = be
-            .make_alloc(size, BufferUsage::Activations)
-            .expect("the refusal gives the held buffers back and the retry fits");
-        assert_eq!(held(&be), 0, "the cache was given back");
-        assert!(reported_blocks(&be) <= blocks, "no block was opened");
-        assert_pool_consistent(&be, "after the guard drained the cache");
+            .make_alloc(size as usize, BufferUsage::Activations)
+            .expect("the refusal trims the kept blocks and the retry fits");
+        assert_eq!(
+            be.shared.pool.inspect(|heap| heap.empty_bytes(ty)),
+            0,
+            "the kept blocks were trimmed"
+        );
+        assert!(
+            reported_blocks(&be) < blocks,
+            "the trim destroyed more blocks than the retry opened"
+        );
+        assert_pool_consistent(&be, "after the guard trimmed the kept blocks");
         drop(buf);
     }
 
-    /// A reading of the free memory counts the held bytes as available, as an upper bound on the
-    /// room they give, and drains nothing: the cache holds the same buffers after it.
+    /// Open shared blocks with pooled `GpuOnly` buffers that are not activations (so no cache
+    /// holds them), the last one of at least [`DEDICATED_MIN`], and free them again, so the
+    /// blocks `memory.retain_mib` keeps are left empty. Returns the device-local empty bytes then.
+    fn keep_empty_blocks(be: &VulkanBackend) -> u64 {
+        let (mut live, _) = fill_blocks_unheld(be);
+        live.push(opening_buffer(be));
+        drop(live);
+        let empty = be.shared.pool.empty_bytes();
+        assert!(empty > 0, "the emptied blocks are kept");
+        empty
+    }
+
+    /// A pooled `GpuOnly` buffer just below [`DEDICATED_MIN`], which no block [`fill_blocks`]
+    /// leaves open has room for, so it opens a block of its own size or more; no cache holds it.
+    fn opening_buffer(be: &VulkanBackend) -> crate::VkBuffer {
+        let opens = be.shared.pool.opens();
+        let buf = be
+            .make_buf_ex(
+                (DEDICATED_MIN - MIB) as usize,
+                Location::GpuOnly,
+                "test",
+                false,
+                false,
+            )
+            .expect("pooled buffer");
+        assert_eq!(be.shared.pool.opens(), opens + 1, "it opened a block");
+        buf
+    }
+
+    /// [`fill_blocks`] with buffers no cache holds: `make_buf_ex` without `make_alloc`'s
+    /// activation tally.
+    fn fill_blocks_unheld(be: &VulkanBackend) -> (Vec<crate::VkBuffer>, u64) {
+        let mut live = Vec::new();
+        loop {
+            match commit_of(be, REQUEST as usize, BufferUsage::Activations) {
+                Commit::NewBlock { block, .. } if block >= DEDICATED_MIN => return (live, block),
+                Commit::NewBlock { .. } | Commit::InOpenBlock => live.push(
+                    be.make_buf_ex(REQUEST as usize, Location::GpuOnly, "test", false, false)
+                        .expect("pooled buffer"),
+                ),
+                other => panic!("a pooled request charged {other:?}"),
+            }
+            assert!(live.len() < 1000, "the blocks never filled");
+        }
+    }
+
+    /// A reading of the free memory counts what the backend holds that nothing uses as available
+    /// (the held activation buffers and, with a live budget, the empty device-local blocks the
+    /// pool keeps), as an estimate of the room they give, and drains nothing: the cache holds
+    /// the same buffers after it and the pool the same empty blocks. To see it fail, have
+    /// `VulkanBackend::vram` read `act_held` alone.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn a_reading_of_room_adds_the_held_bytes_and_drains_nothing() {
-        let be = recycling_backend(64);
+        let be = VulkanBackend::new_with(Arc::new(retaining_config(64, 1024))).expect("backend");
+        let empty = keep_empty_blocks(&be);
         let buf = be
             .make_alloc(1 << 20, BufferUsage::Activations)
             .expect("alloc");
         drop(buf);
         let held_bytes = held(&be);
         assert!(held_bytes > 0, "the buffer is held");
+        // The buffer may have landed in a kept block: the empty bytes are read again.
+        let reclaimable = if be.shared.has_mem_budget {
+            held_bytes + be.shared.pool.empty_bytes()
+        } else {
+            held_bytes
+        };
+        assert!(
+            !be.shared.has_mem_budget || reclaimable > held_bytes,
+            "the kept blocks ({empty} B before the buffer) count with a live budget"
+        );
+        assert_eq!(be.vram().held, reclaimable, "VramInfo::held");
         // The driver's figure can move between two reads; the sum must hold at some pair.
         let mut last = (0, 0);
         let matched = (0..20).any(|_| {
             let raw = crate::vram_info(&be.shared, true);
             let counted = be.vram();
             last = (raw.available, counted.available);
-            counted.available == raw.available.saturating_add(held_bytes).min(raw.total)
+            counted.available == raw.available.saturating_add(reclaimable).min(raw.total)
         });
         assert!(
             matched,
-            "vram() is the guard's available ({}) plus the held {held_bytes} B, up to the total; got {}",
+            "vram() is the guard's available ({}) plus the held {reclaimable} B, up to the total; \
+             got {}",
             last.0, last.1
         );
+        let kept = be.shared.pool.empty_bytes();
         assert_eq!(held(&be), held_bytes, "a reading drained the cache");
         let _ = be.alloc_room();
         assert_eq!(held(&be), held_bytes, "alloc_room drained the cache");
+        assert_eq!(
+            be.shared.pool.empty_bytes(),
+            kept,
+            "a reading trimmed the pool"
+        );
+    }
+
+    /// `INFR_KV_OVERFLOW`'s VRAM-first placement counts the empty blocks the pool keeps
+    /// (`memory.retain_mib`) as room: a KV buffer that fits only once they are destroyed has them
+    /// trimmed and stays in device memory, where without them it would go to system RAM. To see it
+    /// fail, have `VulkanBackend::kv_stays_in_vram` decide on its first reading alone, or take the
+    /// wait for the driver's reading out of `VulkanShared::release_recycled` (on RADV the KV
+    /// buffer is then refused by the guard's stale figure and goes to system RAM).
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_kv_buffer_takes_vram_kept_by_empty_blocks() {
+        let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, retaining_config(0, 1024)) else {
+            return;
+        };
+        if !be.spill_armed() {
+            eprintln!("skip: kv.overflow's placement is not armed on this device (unified memory)");
+            return;
+        }
+        // The placement's price of a KV buffer is probed once, with allocations of its own: done
+        // before the room is measured.
+        let _ = be.shared.kv_alloc_cost();
+        let empty = keep_empty_blocks(&be);
+        assert!(empty >= 16 * MIB, "kept {empty} B");
+        // Room for less than two buffers (the placement keeps one more of its size free) until the
+        // kept blocks are counted, and for two with them.
+        const LEAVE: u64 = 16 * MIB;
+        let (_filler, _) = fill_to(&be, LEAVE);
+        let room = guard_room(&be);
+        let bytes = (room + empty / 2) / 2;
+        let committed = be.shared.kv_alloc_cost().0.committed(bytes);
+        assert!(
+            2 * committed > room && 2 * committed + 4 * MIB < room + empty,
+            "a {bytes} B buffer (committing {committed} B) needs the {empty} B kept with {room} B \
+             of room"
+        );
+        let before = be.kv_spill_counts();
+        let kv = be
+            .alloc(bytes as usize, BufferUsage::KvCache)
+            .expect("the KV buffer");
+        let after = be.kv_spill_counts();
+        assert_eq!(
+            (
+                after.vram_bufs - before.vram_bufs,
+                after.host_bufs - before.host_bufs
+            ),
+            (1, 0),
+            "the buffer stays in device memory"
+        );
+        assert_eq!(
+            be.shared.pool.empty_bytes(),
+            0,
+            "the kept blocks were trimmed"
+        );
+        assert_pool_consistent(&be, "after the KV placement trimmed the kept blocks");
+        drop(kv);
+    }
+
+    /// On unified memory, the spill to the other heap counts the empty blocks the pool keeps
+    /// (`memory.retain_mib`) as device-local room: a buffer that fits the device-local heap only
+    /// once they are destroyed has them trimmed and stays there, where without them it would be
+    /// spilled. To see it fail, have `make_buf_ex_once`'s spill check add `act_held` alone.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_uma_buffer_takes_device_local_room_kept_by_empty_blocks() {
+        let be = VulkanBackend::new_with(Arc::new(retaining_config(0, 1024))).expect("backend");
+        if be.shared.uma_overflow_type.is_none() {
+            eprintln!("skip: not a unified-memory device with an overflow heap");
+            return;
+        }
+        if !be.shared.has_mem_budget {
+            eprintln!("skip: no VK_EXT_memory_budget, so empty blocks are not reclaimable room");
+            return;
+        }
+        let empty = keep_empty_blocks(&be);
+        assert!(empty >= 32 * MIB, "kept {empty} B");
+        // The margin `make_buf_ex_once` leaves the device-local heap, and the room the test
+        // leaves above it once the filler is placed.
+        const MARGIN: u64 = 256 * MIB;
+        const LEAVE: u64 = 16 * MIB;
+        let room = || {
+            infr_testkit::settle::settled("the device-local room", || {
+                crate::device_local_room(&be.shared)
+            })
+        };
+        let filler = room()
+            .checked_sub(MARGIN + LEAVE)
+            .expect("device-local room above the spill margin");
+        let filler = be
+            .make_buf_ex(filler as usize, Location::GpuOnly, "filler", true, false)
+            .expect("filler");
+        assert!(
+            !matches!(filler.backing, Backing::Vram { spilled: true, .. }),
+            "the filler fitted the device-local heap"
+        );
+        let left = room();
+        // Past the room left above the margin, within it once the kept blocks are counted.
+        let size = left.saturating_sub(MARGIN) + empty / 2;
+        assert!(
+            size + MARGIN > left && size + MARGIN + 4 * MIB < left + empty,
+            "a {size} B buffer needs the {empty} B kept with {left} B of device-local room"
+        );
+        let buf = be
+            .make_buf_ex(size as usize, Location::GpuOnly, "test", true, false)
+            .expect("the buffer");
+        assert!(
+            !matches!(buf.backing, Backing::Vram { spilled: true, .. }),
+            "the buffer stays in the device-local heap"
+        );
+        assert_eq!(
+            be.shared.pool.empty_bytes(),
+            0,
+            "the kept blocks were trimmed"
+        );
+        assert_pool_consistent(&be, "after the spill check trimmed the kept blocks");
+        drop(buf);
+        drop(filler);
+    }
+
+    /// `Pool::trim` destroys every empty shared block and touches nothing live: the bytes it
+    /// returns are the empty blocks' of every type, the device-local ones `Pool::empty_bytes`
+    /// counted among them; the block count drops by the blocks destroyed and the opens count
+    /// does not move; and the `prof.vram` record of live allocations and the heap's own books are
+    /// what they were, so the buffers still live are freed exactly. To see it fail, have
+    /// `Pool::trim` clear the live record, or return 0.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_trim_frees_the_empty_blocks_and_keeps_the_pool_tally_exact() {
+        let mut cfg = retaining_config(0, 1024);
+        cfg.prof.vram = true;
+        let be = VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend");
+        let pool = &be.shared.pool;
+        // Keep one buffer live in each block, so some blocks survive the trim, and empty the
+        // rest of them.
+        let (mut live, _) = fill_blocks_unheld(&be);
+        let mut kept = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for buf in live.drain(..) {
+            if let Backing::Pooled(alloc, _) = &buf.backing {
+                if seen.insert(vk::Handle::as_raw(pool.memory(alloc))) {
+                    kept.push(buf);
+                }
+            }
+        }
+        drop(opening_buffer(&be));
+        assert_pool_consistent(&be, "before the trim");
+
+        let sorted = |b: Breakdown| {
+            let mut live = b.live;
+            live.sort_by_key(|&(ty, kind, bytes)| (ty, format!("{kind:?}"), bytes));
+            (live, b.reserved)
+        };
+        let (live_before, reserved_before) = sorted(pool.breakdown().expect("prof.vram is on"));
+        let (all_empty, empty_blocks, used_before) = pool.inspect(|heap| {
+            (
+                heap.types().map(|ty| heap.empty_bytes(ty)).sum::<u64>(),
+                heap.types()
+                    .map(|ty| heap.type_stats(ty).empty_blocks)
+                    .sum::<usize>(),
+                heap.stats().used_bytes,
+            )
+        });
+        let device_local = pool.empty_bytes();
+        assert!(
+            device_local > 0 && empty_blocks > 0,
+            "blocks were kept empty"
+        );
+        let (blocks, opens) = (pool.blocks(), pool.opens());
+
+        let freed = pool.trim();
+        assert_eq!(freed, all_empty, "trim returns the empty blocks' bytes");
+        assert!(freed >= device_local);
+        assert_eq!(pool.empty_bytes(), 0);
+        assert_eq!(pool.blocks(), blocks - empty_blocks as u64);
+        assert_eq!(pool.opens(), opens, "a trim opens nothing");
+        let (live_after, reserved_after) = sorted(pool.breakdown().expect("prof.vram is on"));
+        assert_eq!(live_after, live_before, "the live record is untouched");
+        assert_eq!(reserved_after, reserved_before - freed);
+        assert_eq!(pool.inspect(|heap| heap.stats().used_bytes), used_before);
+        assert_pool_consistent(&be, "after the trim");
+
+        // The buffers kept live are freed through the record the trim left: it holds exactly
+        // their bytes fewer afterwards.
+        let sub = |live: &[Live]| -> u64 {
+            live.iter()
+                .filter(|&&(_, kind, _)| kind == MemKind::Sub(Location::GpuOnly))
+                .map(|&(_, _, bytes)| bytes)
+                .sum()
+        };
+        let kept_bytes: u64 = kept
+            .iter()
+            .map(|buf| match &buf.backing {
+                Backing::Pooled(alloc, _) => alloc.size(),
+                _ => unreachable!("kept only pooled buffers"),
+            })
+            .sum();
+        assert!(!kept.is_empty());
+        drop(kept);
+        let left = pool.breakdown().expect("prof.vram is on");
+        assert_eq!(sub(&left.live), sub(&live_after) - kept_bytes);
+        assert_pool_consistent(&be, "after the buffers kept live were freed");
     }
 }
 

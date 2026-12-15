@@ -17,21 +17,33 @@
 //! activation tally (`act_live`) does not, since the buffer is not live, and a buffer taken back
 //! out is charged to it again. The held bytes are [`VulkanShared::act_held`].
 //!
-//! They are given back to the pool ([`VulkanShared::release_recycled`]) when an allocation
-//! is refused or fails (`make_buf_ex`, `check_vram_budget`), when a KV buffer is refused for the
-//! allocation count, when a unified-memory spill decision needs them, and at teardown. A reading
-//! of the free memory (`VulkanBackend::vram`) carries them in `VramInfo::held`, and the ceiling a
-//! plan budgets against (`VramInfo::alloc_room`) leaves them out, exactly as the allocation guard
-//! counts them as in use; a reading drains nothing.
+//! They are given back to the pool ([`VulkanShared::release_recycled`]), which then destroys its
+//! empty blocks (`Pool::trim`), when an allocation is refused or fails (`make_buf_ex`,
+//! `check_vram_budget`), when a KV buffer is refused for the allocation count, when a
+//! unified-memory spill or an `INFR_KV_OVERFLOW` placement would send a buffer off the device
+//! without them, and at teardown, without the trim ([`VulkanShared::drain_recycled`]). With the
+//! pool's empty device-local blocks they are what this backend holds that nothing uses
+//! ([`VulkanShared::reclaimable`], an estimate). A reading of the free memory
+//! (`VulkanBackend::vram`) carries that in `VramInfo::held`, and the ceiling a plan budgets
+//! against (`VramInfo::alloc_room`) leaves it out, exactly as the allocation guard counts it as in
+//! use; a reading drains nothing.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use ash::vk;
 use heapr::Allocation;
 use heapr_vulkan::Location;
 
 use crate::{Backing, VkBuffer, VulkanBackend, VulkanShared};
+
+/// The longest [`VulkanShared::release_recycled`] waits for the driver's reading to show what it
+/// freed.
+const RELEASE_SETTLE: Duration = Duration::from_millis(250);
+
+/// How often [`VulkanShared::release_recycled`] reads the driver's budget while it waits.
+const RELEASE_POLL: Duration = Duration::from_millis(1);
 
 /// The bookkeeping of the cache: items by the exact size they serve, a budget in bytes, and
 /// least-recently-put eviction. Holds no device state, so what it decides is tested without a GPU.
@@ -188,9 +200,81 @@ impl VulkanShared {
         }
     }
 
-    /// Give back to the pool everything the cache holds; the bytes freed. A poisoned backend
-    /// leaks it instead, as it does any buffer (`gpu_wait`).
+    /// An estimate of the device memory this backend holds that nothing uses, which
+    /// [`release_recycled`] gives back: the bytes of the held activation buffers
+    /// ([`VulkanShared::act_held`]) plus, on a device that reports a live memory budget, the
+    /// bytes of the pool's empty device-local blocks ([`crate::pool::Pool::empty_bytes`]). The
+    /// allocation guard counts both as in use. Without a live budget the guard charges each
+    /// allocation its own size from `device_used`, which an empty block is not in, so those blocks
+    /// are already room there and are not counted again.
+    ///
+    /// Neither a lower nor an upper bound on what a release returns to the device. A held buffer
+    /// is a live allocation, so a block holding one is not empty and not in the second term; the
+    /// release frees the buffer, and the trim then destroys the whole block when nothing else
+    /// lives in it, which returns the block's size, more than the buffers' bytes. A held buffer
+    /// that shares its block with a live one returns nothing.
+    ///
+    /// Takes the pool's lock, so it is never read under it.
+    ///
+    /// [`release_recycled`]: Self::release_recycled
+    pub(crate) fn reclaimable(&self) -> u64 {
+        let empty = if self.has_mem_budget {
+            self.pool.empty_bytes()
+        } else {
+            0
+        };
+        self.act_held.load(Ordering::Relaxed).saturating_add(empty)
+    }
+
+    /// Give back to the pool everything the cache holds, then destroy the pool's empty blocks
+    /// ([`crate::pool::Pool::trim`]), among them those the held buffers emptied: the held bytes
+    /// plus the trimmed blocks' bytes, so non-zero whenever either gave anything back. A poisoned
+    /// backend leaks both instead, as it does any buffer (`gpu_wait`).
+    ///
+    /// With a live memory budget it then waits, for at most [`RELEASE_SETTLE`], until the free
+    /// memory the driver reports on the device-local heaps has risen by the device-local block
+    /// bytes the release destroyed: every caller decides on a budget reading taken next, and a
+    /// driver can go on counting a freed block against its budget for a while after
+    /// `vkFreeMemory`, even once its `heapUsage` has dropped (plan 36, S4b). Without a live budget
+    /// the guard reads `device_used`, which the frees have already moved; under Mesa ANV's budget
+    /// ceiling (`BudgetCeiling::AnvTracked`) the driver's free figure does not follow this
+    /// process's own allocations, so there is nothing to wait for either. A caller that reads no
+    /// budget next takes [`release_recycled_unsettled`](Self::release_recycled_unsettled).
     pub(crate) fn release_recycled(&self) -> u64 {
+        let anv = matches!(
+            self.budget_ceiling.get(),
+            Some(Some(crate::BudgetCeiling::AnvTracked(_)))
+        );
+        let settle = self.has_mem_budget && !anv && !self.poisoned();
+        let watch = settle.then(|| (self.pool.device_local_bytes(), self.device_local_headroom()));
+        let freed = self.release_recycled_unsettled();
+        if let Some((bytes, headroom)) = watch {
+            let gone = bytes.saturating_sub(self.pool.device_local_bytes());
+            if gone > 0 {
+                let target = headroom.saturating_add(i128::from(gone));
+                let deadline = Instant::now() + RELEASE_SETTLE;
+                while self.device_local_headroom() < target && Instant::now() < deadline {
+                    std::thread::sleep(RELEASE_POLL);
+                }
+            }
+        }
+        freed
+    }
+
+    /// [`release_recycled`](Self::release_recycled) without the wait for the driver's budget
+    /// reading: for a caller that decides on something the release has already moved, such as the
+    /// count of live `VkDeviceMemory` objects.
+    pub(crate) fn release_recycled_unsettled(&self) -> u64 {
+        let freed = self.drain_recycled();
+        if self.poisoned() {
+            return freed;
+        }
+        freed + self.pool.trim()
+    }
+
+    /// Give back to the pool everything the cache holds, and nothing more: the bytes freed. For
+    /// the teardown, where the pool goes next. A poisoned backend leaks it instead.
+    pub(crate) fn drain_recycled(&self) -> u64 {
         let all = {
             let mut cache = self
                 .act_recycler
@@ -206,6 +290,18 @@ impl VulkanShared {
             self.free_held(held);
         }
         freed
+    }
+
+    /// `heapBudget` less `heapUsage` on the device-local heaps now, summed, signed and unclamped
+    /// (`VK_EXT_memory_budget`): on an oversubscribed heap (usage past the budget, as RADV reports
+    /// on an APU) the free figure the guard reads is clamped at 0 and would never show a release,
+    /// while this difference still rises by what was freed.
+    fn device_local_headroom(&self) -> i128 {
+        crate::heap_readings_from(self)
+            .iter()
+            .filter(|&&(_, device_local, _, _)| device_local)
+            .map(|&(_, _, budget, usage)| i128::from(budget) - i128::from(usage))
+            .sum()
     }
 
     /// Free one buffer that was held: its allocation, then the buffer object.

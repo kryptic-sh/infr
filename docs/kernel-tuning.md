@@ -310,9 +310,10 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   by their own size and would never see a kept block; `infr tune show` says so
   there. Default: 0 on every device, which keeps only each type's last block,
   gpu-allocator's rule, which the heapr pool kept. The kept bytes show in
-  `empty kept` on `INFR_PROF_VRAM=1`'s per-forward lines. Nothing yet counts
-  kept blocks as room or destroys them on a refusal (plan 36, S4b), so a
-  non-zero value is for measurement, not for a run near its memory budget.
+  `empty kept` on `INFR_PROF_VRAM=1`'s per-forward lines. They are counted as
+  reclaimable room (`VramInfo::held`, the unified-memory spill and the
+  `kv.overflow` placement), and an allocation the guard or the driver refuses
+  destroys them before it is tried again.
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads, unless the `Readback`

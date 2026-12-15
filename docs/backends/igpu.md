@@ -190,3 +190,16 @@ RADV then drops the iGPU from enumeration until reboot
 slower than the dGPU — a long prompt + decode is minutes) and never wrap them in
 a tool call that can time out first. GPU runs are **serial**; on UMA, two big
 models concurrently = GTT exhaustion = wedge.
+
+## Tuning rows the Ryzen 5 7600 iGPU matches under the AMD Windows driver (2026-11-28/29)
+
+Moved here on 2026-12-15 from `perf/devices/raphael-amdwin-ddr5-5600-32gb.md`
+("2026-11-28/29 — bring-up and ubench at `d82a7611`", "`infr tune show`"): the
+build was `main` `d82a7611`, release, on AMD proprietary 26.11.2.
+
+The iGPU matches `amd-proprietary-split-k`, `amd-proprietary-i8cm-kq`,
+`amd-proprietary-integrated-compute-queue` and
+`amd-proprietary-rdna2-integrated-q4k-packed-meta`. Its f16 coopmat is refused,
+as expected for this driver on RDNA2. The dump is
+[`../rdna4-amdwin/tune-show-Vulkan1.json`](../rdna4-amdwin/tune-show-Vulkan1.json)
+(`infr tune show --json` from that build).

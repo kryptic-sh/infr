@@ -1587,6 +1587,58 @@ tree with a temporary comment in `known_defects/defects.rs` gave the same
 verdicts (82 / 52 / 22, 89 `known,`, 0 `UNEXPECTED:`, 0 `STALE:`,
 `Summary [8135.267s] … 26 passed`).
 
+### windows-9060xt-infr: the 2026-11-28/29 bring-up gate runs
+
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-amdwin.md` and
+`perf/devices/raphael-amdwin-ddr5-5600-32gb.md` ("2026-11-28/29 — bring-up and
+ubench at `d82a7611`"): every run at `main` `d82a7611`, release build, AMD
+proprietary 26.11.2.
+
+**RX 9060 XT (`Vulkan0`).**
+
+`INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture --no-fail-fast -E 'test(gpu_seam_tolerance)'`,
+reference cache `on`, every small model in `MODELS` on disk (not `ernie-21b-moe`
+or `qwen3-30b-moe`).
+
+- `Summary [ 776.251s] 14 tests run: 14 passed (5 slow), 13 skipped`.
+- `gpu_seam_tolerance_moe` skips the whole test without `ernie-21b-moe`.
+
+**Ryzen 5 7600 iGPU (`Vulkan1`).**
+
+`INFR_DEV=Vulkan1 cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture --no-fail-fast -E 'test(gpu_seam_tolerance)'`,
+reference cache `on`, every small model in `MODELS` on disk (not `ernie-21b-moe`
+or `qwen3-30b-moe`).
+
+- `Summary [1439.121s] 14 tests run: 13 passed (4 slow), 1 failed, 13 skipped`.
+- The failure is `gpu_seam_tolerance_gemma3` (since fixed: on 2026-12-08 the
+  test passes on this iGPU on 5d61ac4a and on f9e1a0d3, float greedy 105 of 105
+  on both; the commit that fixed it was not identified):
+  `95 of 126 are the reference's above a 0.250-nat margin (6 near ties left out; widest miss at a 8.311-nat margin)`.
+  It fails identically under `INFR_TOL_REFCACHE=verify`
+  (`Summary [ 431.295s] 1 test run: 0 passed, 1 failed`).
+- `gpu_seam_tolerance_moe` skips the whole test without `ernie-21b-moe`.
+
+### windows-9060xt-infr: the flash prefill score-scale input, accuracy (2026-12-07)
+
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-amdwin.md` ("2026-12-07 —
+flash prefill score-scale input"), which keeps the speed A/B of `8915c110`
+against `47a42c3b`. Accuracy, on `Vulkan0`, both run on Windows 11 Home
+10.0.26200 before the restart, while the 26H2 install was in progress:
+
+- Flash op tests, at `main` `fbbf2f56` (which includes `7fca4085`, the
+  `gqa_fold` test fix), under `agent-lock job`, about 10:18:16 to 10:20:21
+  +08:00:
+  `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --locked --lib flash -- --ignored --test-threads=1`
+  gave
+  `test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 535 filtered out; finished in 99.46s`.
+  `attention_prefill_flash_takes_any_score_scale` is among the 12.
+- `gpu_seam_tolerance_bonsai_q1_0`, at `main` `631b91d3`, reference cache mode
+  `on`, about 10:07:45 to 10:17:12 +08:00:
+  `Summary [ 264.407s] 1 test run: 1 passed (1 slow), 47 skipped`. The worst KL
+  across all prompts and configurations is 3.023139e-6, on prompt 2 (180 tokens)
+  prefill, in both `gpu` and `gpu-float-static` (Float). Greedy:
+  `116 of 116 are the reference's above a 0.250-nat margin (13 near ties left out; widest miss at a 0.000-nat margin)`.
+
 ## The RDNA4 cooperative-matrix accumulate
 
 Recorded 2026-12-12, when RDNA4's WMMA accumulate was fitted bit for bit on the
@@ -4267,6 +4319,61 @@ default's worse. The change's report lists every check that moved, with both
 arms' worst values, so the trade-offs it makes inside the bounds are visible.
 The bounds themselves do not change, and a default route that is already over a
 bound at some height is a defect of its own, in `docs/backlog.md`.
+
+**The AMD Windows mrows row at ub4 (2026-12-14).** Moved here on 2026-12-15 from
+`B-MROWS-UB4-DEEP-DECODE-SENSITIVITY` in `docs/backlog.md`, which keeps the
+findings and the spread still owed. The chunk height was 4 in every run below
+(`INFR_TOL_UBATCH=4`), so only the route's effect was measured; the spread rule
+above is what the row waits on.
+
+**Setup.**
+`cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=measure_gpu_tolerance)'`
+on origin/main at `3dee7434`; RX 9060 XT, AMD Windows driver 26.11.2 (2.0.416),
+AMD_PROPRIETARY, `Vulkan0`. `INFR_TOL_MODELS=qwen3-0.6b`, `INFR_TOL_UBATCH=4`,
+`INFR_TOL_DEPTH=16384` or `4096`, `INFR_TOL_REFCACHE=on`. Two arms: default
+(`INFR_TUNE` unset) and row
+(`INFR_TUNE=attn_mrows.min_rows=3,attn_mrows.min_kv=4096`). Each run was under
+`gatr job`, and each printed `1 test run: 1 passed`; the measure test asserts no
+bound, so the verdicts below were scored by hand against `DEEP_TABLE`
+(`crates/infr-llama/src/tolerance/table.rs`) on the runs `deep_runs_for` gates,
+mapping `gpu` to Int8, `gpu-float` and `gpu-float-ub32` to Float, and
+`gpu-kv-q8-float` to KvQ8. The three Qwen3-0.6B rows, as
+`t(kl_max, kl_mean, topk_cos_min, logit_dev_max, near_tie, rank_max)`:
+
+- Float: `t(2.0e-4, 1.4e-5, 0.9998, 2.5e-3, 0.25, 1)`
+- Int8: `t(4.0e-2, 2.4e-3, 0.9514, 2.9e-2, 1.00, 1)`
+- KvQ8: `t(1.5e-1, 6.4e-3, 0.8539, 8.2e-2, 1.00, 3)`
+
+The scorer applies `Tolerance::checks` to the TOL line's fields. Top-1 misses
+were scored as the gate scores them: a miss counts only when its margin
+(`widest_miss`) is above the row's `near_tie`. The KvQ8 misses have
+`widest_miss` of at most 0.151 against a `near_tie` of 1.00, so `top1_misses`
+stays 0, even though the line's `near=0` uses a lower threshold.
+
+**Measured, d16384** (prompt length 16449; default / row; `gpu-float-ub32`
+printed the same as `gpu-float` in both arms, because `INFR_TOL_UBATCH` sets
+every configuration's chunk height, its own 32 included, so it is not a separate
+row):
+
+| Run (bound class)      | Phase   | kl_max default | kl_max row | Other metric, default / row                | Verdict default / row |
+| ---------------------- | ------- | -------------- | ---------- | ------------------------------------------ | --------------------- |
+| gpu (Int8)             | prefill | 2.7940e-5      | 3.4951e-5  | none over                                  | ok / ok               |
+| gpu (Int8)             | decode  | 3.4580e-3      | 4.6672e-3  | none over                                  | ok / ok               |
+| gpu-float (Float)      | prefill | 3.2742e-5      | 1.3019e-4  | none over                                  | ok / ok               |
+| gpu-float (Float)      | decode  | 2.6575e-4      | 4.9185e-5  | cos_min 0.999735 / 0.999978 (bound 0.9998) | OVER / ok             |
+| gpu-kv-q8-float (KvQ8) | prefill | 4.4134e-2      | 4.9909e-2  | none over                                  | ok / ok               |
+| gpu-kv-q8-float (KvQ8) | decode  | 5.4341e-2      | 8.3898e-3  | none over                                  | ok / ok               |
+
+**Measured, d4096** (prompt length 4161; default / row):
+
+| Run (bound class)      | Phase   | kl_max default | kl_max row | Other metric, default / row                  | Verdict default / row |
+| ---------------------- | ------- | -------------- | ---------- | -------------------------------------------- | --------------------- |
+| gpu (Int8)             | prefill | 2.3614e-5      | 2.3614e-5  | none over                                    | ok / ok               |
+| gpu (Int8)             | decode  | 2.4931e-3      | 1.7132e-3  | dev_max 2.3067e-2 / 3.1543e-2 (bound 2.9e-2) | ok / OVER             |
+| gpu-float (Float)      | prefill | 2.7610e-5      | 2.7610e-5  | none over                                    | ok / ok               |
+| gpu-float (Float)      | decode  | 1.6434e-5      | 9.5880e-6  | none over                                    | ok / ok               |
+| gpu-kv-q8-float (KvQ8) | prefill | 1.4311e-2      | 1.4122e-2  | none over                                    | ok / ok               |
+| gpu-kv-q8-float (KvQ8) | decode  | 9.5228e-3      | 4.5367e-3  | none over                                    | ok / ok               |
 
 Recorded 2026-12-01 and 2026-12-02, from deep runs on devices the rows were not
 set from:

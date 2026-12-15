@@ -375,3 +375,162 @@ whole sub-block, two lanes fetch each qs byte, the activations are read as 32
 scalar loads into a `float v[32]` array, the loops are not unrolled, and the
 pipeline does not pin its subgroup width. Our guess, not tested: the Windows
 compiler handles that array and those loops worse.
+
+## Microbenchmarks at the AMD Windows bring-up (2026-11-28/29)
+
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-amdwin.md` and
+`perf/devices/raphael-amdwin-ddr5-5600-32gb.md` ("2026-11-28/29 — bring-up and
+ubench at `d82a7611`"): the first run of infr on the AMD proprietary Windows
+driver, from the bring-up record of the `windows-9060xt-infr` session.
+
+### RX 9060 XT
+
+The build, device, toolchain and load notes of this session stay on
+`perf/devices/rx9060xt-amdwin.md` ("2026-11-28/29 — bring-up at `d82a7611`").
+
+The list was agreed with `linux-9060xt-infr`, so RADV and AMD proprietary
+numbers line up on one card. Each test ran 3 times
+(`cargo test -p infr-vulkan --release --locked --test <t> -- <flags>`, with
+`INFR_DEV=Vulkan0`):
+
+1. `INFR_BW_SCAN_MIB=2048 … --test bw_scan -- --ignored --nocapture`
+2. `--test gemm_bench -- --include-ignored --nocapture --test-threads=1`
+3. `--test decode_gemv_bw -- --ignored --nocapture`
+4. `--test float_gemv_bw -- --ignored --nocapture`
+5. `--test small_m_bench -- --include-ignored --nocapture --test-threads=1`
+6. `--test kq_fma_gemv -- --include-ignored --nocapture --test-threads=1`
+7. `--test mmv_q4k_meta -- --include-ignored --nocapture --test-threads=1`
+8. `--test attn_ktile_probe` and `--test attn_dsplit_probe`, each
+   `-- --include-ignored --nocapture --test-threads=1`
+9. `INFR_PROF_OPS=1 infr bench Qwen3-1.7B-Q4_K_M.gguf -p 512 -n 0 -d D -r 1` and
+   `-p 0 -n 32 -d D -r 1`, D = 8192 and 32768, one run each
+
+Items 1–9 are complete on this device. Item 9 was run without
+`INFR_SEAM_NO_REPLAY=1`, so the decode (`tg32`) runs carry no per-op profile:
+decode replays a tape without timestamps. The prefill runs do carry one.
+
+`decode_gemv_bw` (item 3) ignored `INFR_DEV` in that build and always ran on the
+default device, this card. So the three runs logged under Vulkan1 in that
+session are RX 9060 XT runs too, and there is no iGPU figure for item 3. It now
+opens the device `INFR_DEV` names. It skipped an integrated GPU then, whose hang
+watchdog its one-submit rep loop ran past; it now runs there through the
+segmented bench runner (`infr_vulkan::bench::run`).
+
+Each figure below is run 1, then the mean and range over the runs (n=3 unless
+stated). The Q4_K `decode_gemv_bw` rows' "SG8 / tree" labels are not separate
+kernels: in that bench every Q4_K column dispatches `native_q4k_rm2_reg`, so the
+two figures are two samples of one kernel (backlog B-AMDWIN-Q4K-GEMV). Values
+are taken from the first matching line of each run's log.
+
+| Item | Figure                                                                   | Run 1         | Mean          | Range                     |
+| ---- | ------------------------------------------------------------------------ | ------------- | ------------- | ------------------------- |
+| 1    | `bw_scan` best, GB/s                                                     | 311.3         | 311.4         | 311.3–311.5               |
+| 2    | `gemm_bench` MoE `avg~128` routing-default, TFLOP/s useful               | 22.71         | 22.61         | 22.44–22.71               |
+| 2    | `gemm_bench` MoE `avg~256(pp8000)` routing-default, TFLOP/s useful (n=1) | 22.68         | 22.68         | –                         |
+| 2    | `gemm_bench` `n128_ag gate_up` m=32 default, TFLOP/s                     | 13.00         | 13.43         | 13.00–13.69               |
+| 3    | `decode_gemv_bw` Q4_K `q` in4096 out4096, SG8 / tree, GB/s               | 137 / 131     | 129.3 / 121.3 | 114–137 / 104–131         |
+| 3    | `decode_gemv_bw` Q4_K `down-q4` in12288 out4096, SG8 / tree              | 97 / 88       | 95 / 86.7     | 93–97 / 85–88             |
+| 3    | `decode_gemv_bw` Q4_K `gate+up` out24576, SG8 / tree                     | 198 / 180     | 198.3 / 182   | 194–203 / 180–184         |
+| 3    | `decode_gemv_bw` Q6_K `down-q6`, SG8 / tree                              | 170 / 106     | 190.7 / 118.3 | 170–231 / 105–144         |
+| 3    | `decode_gemv_bw` Q6_K `v-q6` out1024, SG8 / tree                         | 88 / 152      | 88 / 152.7    | 85–91 / 150–156           |
+| 3    | `decode_gemv_bw` Q6_K `lm_head` out151936, SG8 / tree                    | 301 / 289     | 301 / 288.7   | 301–301 / 288–289         |
+| 4    | `float_gemv_bw` `inp_gate` F32 `linear_f32`, GB/s                        | 398           | 391.3         | 382–398                   |
+| 4    | `float_gemv_bw` `per_layer_model_proj` `linear_bf16`, GB/s               | 295           | 292.7         | 291–295                   |
+| 5    | `small_m_bench` first m=2 line, mrow µs                                  | 122.8         | 101.1         | 90.0–122.8                |
+| 6    | `kq_fma_gemv` `down q4` m=1, `quant_q8+mrow` GB/s                        | 256           | 269.7         | 256–277                   |
+| 6    | `kq_fma_gemv` `down q4` m=8, int8-mrow / kq_fma-mrow GB/s                | 166.0 / 55.9  | 179.7 / 60.9  | 166.0–186.6 / 55.9–63.9   |
+| 7    | `mmv_q4k_meta` Q4K 1024x8192, packed / scalar GB/s (first lines)         | 204.8 / 213.7 | 243.8 / 248.6 | 204.8–263.6 / 213.7–268.1 |
+| 8    | `attn_ktile_probe` reference `mean_us` (n=2)                             | 63.7          | 63.8          | 63.7–63.8                 |
+| 8    | `attn_ktile_probe` `w64` `mean_us` (n=2)                                 | 145.8         | 145.7         | 145.7–145.8               |
+| 8    | `attn_dsplit_probe` first complete `mean_us` (n=2)                       | 63.1          | 63.3          | 63.1–63.5                 |
+
+Which kernel each Q4_K decode site takes: `small_m_bench` lists the kernels a
+backend has dispatched so far, and the list accumulates over the shapes it runs.
+So only its first shape is attributable: `qkv` m=1 GEMV took
+`native_q4k_rm2_reg` (on both devices of that session). The later sites (`o`,
+`gate+up`, `down`) need a decode profile with `INFR_SEAM_NO_REPLAY=1`, which was
+not run.
+
+The mid-size Q4_K decode GEMVs reach 30–45% of the measured DRAM peak, while the
+large Q6_K head reaches it. This is the biggest gap the list shows on this card
+(backlog B-AMDWIN-Q4K-GEMV).
+
+#### Open items from the bring-up
+
+In `docs/backlog.md`: B-AMDWIN-Q4K-GEMV (the Q4_K decode GEMVs far below the
+card's bandwidth), B-BENCH-DEPTH-REFILL (the bench refills the depth on every
+rep) and B-RDNA4-I8CM-LAYOUT (the int8 coopmat GEMMs on gfx12's layout, which
+still owe their check on this driver).
+
+### Ryzen 5 7600 iGPU
+
+Copied from the bring-up record of the `windows-9060xt-infr` session; the raw
+logs stayed on that box under `%LOCALAPPDATA%\infr-logs\`. The RX 9060 XT's
+figures from the same session are on [`rx9060xt-amdwin.md`](rx9060xt-amdwin.md).
+
+- Every run is at `main` `d82a7611`, release build.
+- Device: Vulkan1, AMD Radeon(TM) Graphics (Raphael, RDNA2, 2 CUs), device ID
+  0x164e, AMD proprietary 26.11.2, driverVersion 2.0.353, 10.5 GiB.
+- Toolchain: rustup stable-x86_64-pc-windows-msvc, Visual Studio 2022 Build
+  Tools (C++ workload), Vulkan SDK 1.4.363.0 (`glslc` shaderc v2026.4, on `PATH`
+  as `/c/VulkanSDK/1.4.363.0/Bin`), cargo-nextest 0.9.152. Windows 11 Home
+  10.0.26200, Git Bash.
+- Load: not under `agent-lock`, which did not exist on this box then (it was
+  installed here on 2026-12-07, from the owner's dotfiles via krypt); the owner
+  allowed running without it because only this session used the machine. No
+  other agent job ran during any measurement; desktop load was not recorded.
+  These figures are owed a re-measurement under `agent-lock perf` on the current
+  build.
+- No oracle: no llama.cpp figure was taken.
+
+The list was agreed with `linux-9060xt-infr`. Each test ran 3 times
+(`cargo test -p infr-vulkan --release --locked --test <t> -- <flags>`, with
+`INFR_DEV=Vulkan1`):
+
+1. `INFR_BW_SCAN_MIB=2048 … --test bw_scan -- --ignored --nocapture`
+2. `--test gemm_bench -- --include-ignored --nocapture --test-threads=1`
+3. `--test decode_gemv_bw -- --ignored --nocapture`
+4. `--test float_gemv_bw -- --ignored --nocapture`
+5. `--test small_m_bench -- --include-ignored --nocapture --test-threads=1`
+6. `--test kq_fma_gemv -- --include-ignored --nocapture --test-threads=1`
+7. `--test mmv_q4k_meta -- --include-ignored --nocapture --test-threads=1`
+8. `--test attn_ktile_probe` and `--test attn_dsplit_probe`, each
+   `-- --include-ignored --nocapture --test-threads=1`
+9. `INFR_PROF_OPS=1 infr bench Qwen3-1.7B-Q4_K_M.gguf -p 512 -n 0 -d D -r 1` and
+   `-p 0 -n 32 -d D -r 1`, D = 8192 and 32768, one run each
+
+Coverage:
+
+- Items 1–2 and 4–9 are complete, except `tg32 @ d32768`. The owner skipped that
+  cell, because the iGPU's 32K numbers already show where its time goes, and its
+  untimed 32K depth fill takes about 40 minutes here.
+- There is no figure for item 3. `decode_gemv_bw` ignored `INFR_DEV` in that
+  build and always ran on the default device, the RX 9060 XT, so the three runs
+  logged under Vulkan1 are RX 9060 XT runs. It now opens the device `INFR_DEV`
+  names. It skipped an integrated GPU then, whose hang watchdog its one-submit
+  rep loop ran past; it now runs there through the segmented bench runner
+  (`infr_vulkan::bench::run`).
+- Item 9 was run without `INFR_SEAM_NO_REPLAY=1`, so the decode (`tg32`) run
+  carries no per-op profile: decode replays a tape without timestamps. The
+  prefill runs do carry one.
+
+Each figure below is run 1, then the mean and range over the 3 runs. Values are
+taken from the first matching line of each run's log.
+
+| Item | Figure                                                                       | Run 1      | Mean        | Range               |
+| ---- | ---------------------------------------------------------------------------- | ---------- | ----------- | ------------------- |
+| 1    | `bw_scan` best, GB/s                                                         | 42.1       | 40.2        | 35.4–43.1           |
+| 2    | `gemm_bench` `down integrated balanced high` routing-default, TFLOP/s useful | 0.31       | 0.31        | 0.31–0.31           |
+| 4    | `float_gemv_bw` `inp_gate` F32 `linear_f32`, GB/s                            | 53         | 47.3        | 35–54               |
+| 4    | `float_gemv_bw` `per_layer_model_proj` `linear_bf16`, GB/s                   | 20         | 19          | 18–20               |
+| 6    | `kq_fma_gemv` `down q4` m=1, `quant_q8+mrow` GB/s                            | 46         | 46.7        | 45–49               |
+| 6    | `kq_fma_gemv` `down q4` m=8, int8-mrow / kq_fma-mrow GB/s                    | 13.9 / 3.2 | 13.87 / 3.2 | 13.8–13.9 / 3.2–3.2 |
+| 7    | `mmv_q4k_meta` Q4K 1024x2048, packed GB/s (first packed line)                | 14.6       | 13.1        | 12.1–14.6           |
+| 8    | `attn_ktile_probe` reference `mean_us`                                       | 138.4      | 95.7        | 72.8–138.4          |
+| 8    | `attn_ktile_probe` `w64` `mean_us`                                           | 135.6      | 92.9        | 69.3–135.6          |
+| 8    | `attn_dsplit_probe` first complete `mean_us`                                 | 162.6      | 105.3       | 73.3–162.6          |
+
+`small_m_bench` (item 5) reports 1–3 GB/s at 68–101 µs per m=1 GEMV. At those
+sizes the time is dispatch latency, not bandwidth. Its first shape, the `qkv`
+m=1 GEMV, took `native_q4k_rm2_reg`; the later sites' kernels are not
+attributable from that bench.

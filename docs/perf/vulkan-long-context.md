@@ -862,3 +862,102 @@ MoE's prefill without touching attention.
    move it, since the MoE's 4 KV heads are what keeps it off the flash tier.
 3. Decode (0.90× shallow, 0.65× at 32k) has no profile in this doc yet; take one
    before attributing it.
+
+## The AMD Windows driver at depth: the RX 9060 XT and the Ryzen 5 7600 iGPU
+
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-amdwin.md` and
+`perf/devices/raphael-amdwin-ddr5-5600-32gb.md`.
+
+### Attention kernels of the short turns at 32k, RX 9060 XT (2026-12-14)
+
+From "2026-12-14 — attention kernels of the short turns at 32k" on
+`perf/devices/rx9060xt-amdwin.md`.
+
+Which attention kernel the 2- to 16-row prefill takes at depth, measured on this
+machine after the sweep above.
+
+- Build: the sweep's release build, `633b548e`. Device: `Vulkan0`, RX 9060 XT,
+  AMD Windows driver (driverVersion 2.0.416).
+- Command, for P = 2, 4, 8 and 16, one run each:
+  `INFR_DEV=Vulkan0 INFR_PROF_OPS=1 infr --config <empty.toml> bench <Qwen3-1.7B-Q4_K_M.gguf> -p P -n 0 -d 32768 -r 1`.
+  The runs were wrapped in `gatr job`, not taken under the perf lock, so the
+  per-op times are not a perf-lock measurement. The profiler slows the run, so
+  no `t/s` is quoted: only the attention kernel the per-op report names and its
+  average time per dispatch, over 28 dispatches (one per layer).
+
+| P   | Attention kernel       | Average per dispatch | Share of GPU time |
+| --- | ---------------------- | -------------------: | ----------------: |
+| 2   | `attn_partial_bda`     |             992.8 µs |             88.0% |
+| 4   | `attn_partial_bda`     |            1800.4 µs |             92.0% |
+| 8   | `attn_flash_warp_bm32` |             914.8 µs |             79.8% |
+| 16  | `attn_flash_warp_bm32` |             919.7 µs |             76.4% |
+
+`infr tune show --dev Vulkan0` reports `attn_mrows.min_rows` 12,
+`attn_mrows.min_kv` 8192 and `attn_flash.min_rows` 8, all at their defaults,
+with no `AMD_PROPRIETARY` row setting them.
+
+What it shows: `attn_partial_bda` takes 1.8x the time per dispatch at 4 rows
+that it takes at 2 (one decode pass per row), and `attn_mrows` is not taken
+below its `min_rows` default of 12. `attn_flash_warp_bm32` takes nearly the same
+time at 8 and 16 rows. So on this cell, the 1.7B at 32k, a `min_rows` row can
+reach only 2 to 7 rows, and `pp8` and `pp16` spend 76% to 80% of their GPU time
+in `attn_flash_warp_bm32`. llama.cpp's attention time was not measured. The
+other models and depths were not profiled.
+
+### Qwen3-1.7B at depth, RX 9060 XT (2026-11-28/29 bring-up)
+
+From "2026-11-28/29 — bring-up at `d82a7611`" on
+`perf/devices/rx9060xt-amdwin.md` (the build, device, toolchain and load notes
+stay there).
+
+Qwen3-1.7B Q4_K_M, ubatch 1024, kv f16, one run each:
+
+| Cell           | t/s    |
+| -------------- | ------ |
+| pp512 @ d8192  | 4502.3 |
+| pp512 @ d32768 | 1801.2 |
+| tg32 @ d8192   | 135.6  |
+| tg32 @ d32768  | 59.4   |
+
+Per-op profile of the timed pp512 (the exit `== per-op device report`):
+
+- d8192, device total 108.8 ms: `attn_flash_warp_bm32` 55.1% (2.1 ms × 28),
+  `native_gemm_warp_q4k_n128_ag` 25.3% (280.9 µs × 98),
+  `native_gemm_warp_q6k_n128_ag` 4.7%, `silu_mul_fused` 3.5%.
+- d32768, device total 279.6 ms: `attn_flash_warp_bm32` 81.8% (8.2 ms × 28),
+  `native_gemm_warp_q4k_n128_ag` 9.8% (279.8 µs × 98),
+  `native_gemm_warp_q6k_n128_ag` 1.8%, `attn_flash_combine` 1.6%.
+- Only attention grows with depth: 2.1 to 8.2 ms per dispatch for 4x the depth.
+  The GEMMs stay flat.
+
+For the d8192 profile, the same kernel source under RADV takes about 40% longer
+per dispatch. See [`rx9060xt-radv.md`](rx9060xt-radv.md) for the RADV column.
+
+### Qwen3-1.7B at depth, Ryzen 5 7600 iGPU (2026-11-28/29 bring-up)
+
+From "2026-11-28/29 — bring-up and ubench at `d82a7611`" on
+`perf/devices/raphael-amdwin-ddr5-5600-32gb.md`; the build, device and load
+notes are under "Microbenchmarks at the AMD Windows bring-up" in
+[`vulkan-decode.md`](vulkan-decode.md).
+
+Qwen3-1.7B Q4_K_M, ubatch 128, kv f16, one run each:
+
+| Cell           | t/s     |
+| -------------- | ------- |
+| pp512 @ d8192  | 50.4    |
+| pp512 @ d32768 | 13.5    |
+| tg32 @ d8192   | 7.5     |
+| tg32 @ d32768  | skipped |
+
+Per-op profile of the timed pp512:
+
+- d8192, device total 9.99 s: `attn_nc_fa_hd128` 78.7% (70.2 ms × 112),
+  `native_gemm_dp4a_q4k` 16.3% (2.9 ms × 560), `native_gemm_dp4a_q6k` 2.9%.
+- d32768, device total 37.6 s: `attn_nc_fa_hd128` 94.1% (316.3 ms × 112),
+  `native_gemm_dp4a_q4k` 4.3% (2.9 ms × 560), `native_gemm_dp4a_q6k` 0.8%.
+- Attention grows 4.5x for 4x the depth, and the GEMMs stay flat. The
+  non-coopmat flash attention is the iGPU's whole long-context cost.
+- The untimed 32K depth fill took about 41 minutes of wall time, against about
+  21 minutes from the per-dispatch costs above over the fill's 256 chunks of 128
+  rows. Explained since: the bench refills the depth on every rep, the discarded
+  warm rep included, so `-r 1` ran two fills (backlog B-BENCH-DEPTH-REFILL).

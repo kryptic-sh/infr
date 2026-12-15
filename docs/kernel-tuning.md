@@ -1635,10 +1635,7 @@ work the cache a model can count on is smaller; a fixed value is the override
 for that.
 
 The sweep on the 9950X3D PC, moved here on 2026-12-15 from its Mesa RADV device
-pages as they recorded it. The RX 7900 XTX entry and the Raphael entry's single
-run (463,621 bytes, knee 0.44 MiB, 198 against 64 GB/s, 0.90 s) are Mesa RADV
-figures; the Raphael entry's six-run range and the two-step curve are the AMD
-Windows driver's (`plan/26-cache-aware-gpu-sizing.md`, "S1, as built").
+pages:
 
 RX 7900 XTX (`perf/devices/rx7900xtx-radv.md`). Measured 2026-12-02 with the
 rows bypassed (`llc::tests::llc_sweep`), Mesa RADV 26.3.1 (commit `96b75260`).
@@ -1654,12 +1651,16 @@ Raphael iGPU (`perf/devices/raphael-radv-ddr5-6000-64gb.md`). Measured
 2026-12-02; Mesa RADV, driver version not stated in the source.
 
 - `device.llc_bytes`: 463,621 bytes.
-- Knee at 0.44 MiB (six runs 0.33 to 0.41 MiB); it moves within its shallow step
-  between 0.25 and 0.6 MiB.
+- Knee at 0.44 MiB.
 - 198 GB/s in cache against 64 GB/s from memory.
 - 57 sizes from 0.06 to 1024 MiB in 0.90 s.
-- Two-step curve: about 190 GB/s up to 0.25 MiB, then about 85 to 90 GB/s from
-  0.7 to 1.4 MiB, then 63 GB/s from 2.8 MiB. The knee rule takes the first drop.
+- The same two-step shape was seen under RADV (`9982284a`); the figures in the
+  next bullet are the AMD Windows driver's.
+- Under the AMD Windows driver, not RADV (`plan/26-cache-aware-gpu-sizing.md`,
+  "S1, as built"): six runs 0.33 to 0.41 MiB; the knee moves within its shallow
+  step between 0.25 and 0.6 MiB (`3bef0ce8`). Two-step curve: about 190 GB/s up
+  to 0.25 MiB, then about 85 to 90 GB/s from 0.7 to 1.4 MiB, then 63 GB/s from
+  2.8 MiB. The knee rule takes the first drop.
 
 `gemm.mmq` (default `true`) is the non-coopmat tier's dense dp4a prefill GEMM
 (the `native_gemm_mmq_*` tile, `NcGemm::Mmq`) and the coopmat tier's Q4_K

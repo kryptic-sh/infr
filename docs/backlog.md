@@ -89,19 +89,29 @@ edited only by their own machine.
 
   **Assigned while this machine is paused (owner, 2026-12-16):**
   - **office-infr:** the 8 MiB MX550 fix, on `nvidia/heapr-s4b-spill-fix` from
-    `59e884a5`. The test fails before the fix and passes after; the one-buffer
-    check is never widened.
-  - **linux-9060xt:** the settle fix, as its own commit under S4c on
-    `rdna4-linux/heapr-s4c`. The wait reads the same figure the retry is judged
-    on, through one function for both memory kinds, still bounded by
-    `RELEASE_SETTLE`. Evidence: S4c's two rewritten GPU tests fail on Raphael
-    without it.
-  - **windows-9060xt:** checks both branches on AMD Windows, including the
-    settle bound in wall time, since a 1 ms sleep takes about 15 ms there.
+    `59e884a5`. Not pushed yet.
+  - **linux-9060xt:** done. Pushed `rdna4-linux/heapr-s4c` at `231a1e7a`, two
+    commits on `59e884a5`:
+    - `68216de4`, the settle fix: the wait reads the guard's own summed figure;
+    - `231a1e7a`, S4c.
 
-  This machine lands them once it resumes: S4b, then the MX550 fix, then the
-  settle fix and S4c, rebased where needed, each after CI and an XTX/Raphael
-  check.
+    Both had a clean last review and a full gate with 2993 passed. On the RX
+    9060 XT and Raphael under RADV: only known lib and vram failures,
+    `INFR_PROF_VRAM` identical, tokens identical to `59e884a5`. Raphael shows
+    the settle fix's red to green. CI run 49619943696 was dispatched on
+    `231a1e7a`.
+
+  - **windows-9060xt:** checks `rdna4-linux/heapr-s4c` on AMD Windows, including
+    the settle bound in wall time (a 1 ms sleep takes about 15 ms there), then
+    office-infr's branch.
+
+  This machine lands them once it resumes:
+  1. S4b and office-infr's MX550 fix;
+  2. then `68216de4` and S4c, rebased onto the fix if it moved anything (expect
+     text conflicts in `CHANGELOG.md` and plan 36's S4b paragraph);
+  3. each after CI and an XTX/Raphael check.
+
+  The MX550 reserve bisection in plan 36's S4c goes to office-infr after that.
 
 - **Next, S4c** (near-budget block sizing, refusal-driven: plan 36's S4c). A
   coder was briefed and stopped before it edited anything. Its code and mock
@@ -10522,6 +10532,17 @@ diagnosed:
   (1103297385 against 1103297386).
 - `tests::config_vram_limit_caps_the_budget_and_the_guard`: "the fit's ceiling
   under the limit: 1587402343".
+
+### B-GPU-TEST-LIMITED-STALE-READING — a GPU pool test can derive its VRAM limit from a lagging budget reading (2026-12-16)
+
+`pool::gpu_tests`' `limited_with` can derive its `INFR_VRAM_LIMIT` from a budget
+reading that still lags an earlier test's frees on RADV. It happened once, in a
+full `infr-vulkan --lib` run on the RX 9060 XT (linux-9060xt, on
+`rdna4-linux/heapr-s4c`): the guard read 5703282688 B of room under a limit
+meant for about 1 GiB, and `a_guard_refusal_drains_the_cache_and_then_succeeds`
+failed at its first filler, on `maxStorageBufferRange`. That line predates S4c.
+It did not reproduce in five later runs. Fix idea: settle the reading before
+deriving the limit.
 
 ### B-HEAPR-DIFFERENTIAL-SHARED-BAR — the pool's differential test fails on the MX550 because both sides share the BAR heap (2026-12-15)
 

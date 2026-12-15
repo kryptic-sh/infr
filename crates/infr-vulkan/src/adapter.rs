@@ -7721,7 +7721,7 @@ fn quant_linear(
             // wide tile amortizes staging; RADV can't use int8 WMMA). mmq stays for shapes NO
             // warp tile can cover — n%128≠0 (the NARROW_N tile covers n%128; gemma3-1b's
             // ne=1152 projections sat on scalar mmq at ~10 TF under the old n%256 gate).
-            // INFR_NO_MMQ also skips mmq for A/B.
+            // `gemm.mmq` off also skips mmq for A/B.
             let warp_ok = out_f.is_multiple_of(128)
                 && crate::gemm::native_gemm_warp_kernel_name(dt).is_some()
                 && be_.cfg().kernels.vulkan.gemm_warp;
@@ -7937,7 +7937,6 @@ fn quant_linear(
                 && !warp_ok
                 && be_.caps().i8_dot
                 && be_.tuning().gemm_mmq
-                && be_.cfg().kernels.vulkan.mmq
             {
                 // mmq (dp4a int8): quantize activations once, integer matmul on raw blocks.
                 // Scratch is pooled — every same-shape Linear in the graph reuses one set.

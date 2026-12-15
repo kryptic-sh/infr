@@ -757,11 +757,11 @@ Entry dated 2026-08-11, closed 2026-08-12. DeepSeek-V2-Lite-Chat Q4_K_M on
 Vulkan under RADV (driver version not stated in the source), whole-vocab
 CPU-vs-Vulkan logits cosine on llama.cpp's 56-token sky-scattering ids:
 
-| activation route                                                     | cos(cpu, vk) | pp512     | tg64  |
-| -------------------------------------------------------------------- | -----------: | --------- | ----- |
-| int8 `quant_q8` + dp4a mmq (shipping default)                        |       0.9385 | 977.6 t/s | 111.5 |
-| f16 (`INFR_NO_MMQ=1` → coopmat GEMM, f16 A staging)                  |       0.9503 | 968.0 t/s | 111.6 |
-| f32 (`INFR_NO_COOPMAT=1 INFR_NO_MMQ_FALLBACK=1 INFR_MOE_SMALL_M=64`) |       0.9625 | 708.6 t/s | 111.2 |
+| activation route                                                                                     | cos(cpu, vk) | pp512     | tg64  |
+| ---------------------------------------------------------------------------------------------------- | -----------: | --------- | ----- |
+| int8 `quant_q8` + dp4a mmq (shipping default)                                                        |       0.9385 | 977.6 t/s | 111.5 |
+| f16 (`INFR_NO_MMQ=1` → coopmat GEMM, f16 A staging; since removed, today `INFR_TUNE=gemm.mmq=false`) |       0.9503 | 968.0 t/s | 111.6 |
+| f32 (`INFR_NO_COOPMAT=1 INFR_NO_MMQ_FALLBACK=1 INFR_MOE_SMALL_M=64`)                                 |       0.9625 | 708.6 t/s | 111.2 |
 
 f16 costs 1.0% of pp512 and f32 costs 27.5%; all three still degenerated end to
 end.

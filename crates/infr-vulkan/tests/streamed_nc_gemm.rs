@@ -34,7 +34,8 @@
 //!    int8 dot (there no streamed shape routes to a non-warp tiled GEMM).
 //!  • `streamed_quant_takes_the_resident_kernels`: any device.
 //!
-//! All assume the default kernel config otherwise (no `INFR_NO_MMQ*` / `INFR_NO_GEMM_WARP`).
+//! All assume the default kernel config otherwise (no `INFR_NO_MMQ_FALLBACK`, `gemm.mmq=false`
+//! or `INFR_NO_GEMM_WARP`).
 //!
 //! Run: `cargo test -p infr-vulkan --release --test streamed_nc_gemm -- --ignored --nocapture`
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};

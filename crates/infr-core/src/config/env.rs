@@ -253,7 +253,6 @@ pub fn parse(get: Get) -> Result<PartialConfig, ConfigError> {
     v.force_wave64 = presence(get, "INFR_FORCE_WAVE64");
 
     v.gemm_warp = presence_inv(get, "INFR_NO_GEMM_WARP");
-    v.mmq = presence_inv(get, "INFR_NO_MMQ");
     v.mmq_fallback = presence_inv(get, "INFR_NO_MMQ_FALLBACK");
     v.mmv = presence_inv(get, "INFR_NO_MMV");
     v.mmv_decode = presence(get, "INFR_MMV_DECODE");

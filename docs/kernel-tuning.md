@@ -1761,10 +1761,9 @@ Raphael iGPU (`perf/devices/raphael-radv-ddr5-6000-64gb.md`). Measured
 (the `native_gemm_mmq_*` tile, `NcGemm::Mmq`) and the coopmat tier's Q4_K
 `matmul_mmq_q4k` arm. Off, a `Linear` the non-coopmat tier would give that tile
 takes `gemm.kq_fma` where its plan covers the shape, else the fma warptile or
-the scalar GEMV; the coopmat tier's Q4_K `Linear` keeps `native_warp_gemm`. It
-is an additional AND with the older config keys: `kernels.vulkan.mmq`
-(`INFR_NO_MMQ`) turns the coopmat arm off, and `kernels.vulkan.mmq_fallback`
-(`INFR_NO_MMQ_FALLBACK`) turns the whole non-coopmat tier off.
+the scalar GEMV; the coopmat tier's Q4_K `Linear` keeps `native_warp_gemm`.
+`kernels.vulkan.mmq_fallback` (`INFR_NO_MMQ_FALLBACK`) turns the whole
+non-coopmat tier off.
 
 `gemm.mmq_lo` runs the non-coopmat tier's int8 prefill GEMMs (the dense `mmq`
 tiles and the dp4a K-quant GEMM) on two int8 codes per activation: the quantizer

@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`kernels.vulkan.mmq` and `INFR_NO_MMQ` are removed**, with no alias. They
+  duplicated `gemm.mmq`, which now alone gates the coopmat tier's Q4_K
+  `matmul_mmq_q4k` arm as well as the non-coopmat tier's dense dp4a tile. Use
+  `kernels.vulkan.tune.gemm.mmq=false` or `INFR_TUNE=gemm.mmq=false` instead;
+  the default (arm on) is unchanged. `kernels.vulkan.mmq_fallback` is untouched.
 - **`infr compare` prints different numbers and labels.** Tokens per second
   print to one decimal below 100 and as integers from 100 (they were rounded to
   integers), the infr/llama ratio prints as `0.000` (it was `0.00x`), and cells

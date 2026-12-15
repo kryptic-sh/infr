@@ -311,8 +311,6 @@ cfg_struct! {
 
         /// `INFR_NO_GEMM_WARP` (inverted).
         gemm_warp: bool = true,
-        /// `INFR_NO_MMQ` (inverted).
-        mmq: bool = true,
         /// `INFR_NO_MMQ_FALLBACK` (inverted).
         mmq_fallback: bool = true,
         /// `INFR_NO_MMV` (inverted). NOT a presence knob — both sites are `is_err()`. Getting

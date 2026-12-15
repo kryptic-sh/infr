@@ -1879,8 +1879,7 @@ pub(crate) static PARAMS: &[Param] = &[
               coopmat tier's Q4_K matmul_mmq_q4k arm; off, a Linear the non-coopmat tier would \
               give that tile takes gemm.kq_fma where its plan covers the shape, else the fma \
               warptile or the scalar GEMV",
-        rule: "true (kernels.vulkan.mmq / INFR_NO_MMQ turns the coopmat tier's Q4_K arm off too, \
-               and kernels.vulkan.mmq_fallback turns the whole non-coopmat tier off)",
+        rule: "true (kernels.vulkan.mmq_fallback turns the whole non-coopmat tier off)",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.gemm_mmq),
         set: |t, _, v| t.gemm_mmq = v.flag(),

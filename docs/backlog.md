@@ -269,24 +269,6 @@ entry or doc it concerns and the line here is deleted.
   but breaks clients that always send `high`. Recommended: (a) now, and (c) over
   (b) when the field lands. From phase 28's S7.
 
-### B-VULKAN-MMQ-ALIAS — the legacy `kernels.vulkan.mmq` switch still gates the Q4_K mmq arm beside `gemm.mmq` (2026-12-15)
-
-**Kind:** open work, code; plan 10 S13 ("every kernel switch through
-`INFR_TUNE`, no aliases"). Plan 10's S13d added the tuning parameter `gemm.mmq`
-(`tuning/families.rs`), but the coopmat tier's Q4_K `matmul_mmq_q4k` arm in
-`adapter.rs` still requires the config switch too
-(`be_.tuning().gemm_mmq && be_.cfg().kernels.vulkan.mmq`), and the parameter's
-own `rule` text names `kernels.vulkan.mmq / INFR_NO_MMQ` as turning that arm
-off. The config key is still `kernels.vulkan.mmq` in `infr_core::config` with
-`INFR_NO_MMQ` mapped to it in `config/manifest.rs`, and is set by
-`tolerance::gate`'s tests, `tests/support/forced.rs` and
-`infr-vulkan/tests/bench_support`. Per the no-backward-compatibility rule the
-config key and `INFR_NO_MMQ` go, every caller moves to `gemm.mmq`, the `rule`
-text and `docs/kernel-tuning.md` (which documents the AND) follow, and the
-change is a `Breaking` entry in `CHANGELOG.md`. `kernels.vulkan.mmq_fallback` is
-S13f's (`gemm_tile.mmq_fallback`) and is not part of this. Found by the plans
-audit of 2026-12-15; not started.
-
 ### B-RELEASE-SHARED-ACTIONS — move the release publish jobs onto kryptic-sh/actions (2026-12-15)
 
 **Kind:** CI work, unassigned. It was queued for office-infr and taken off its

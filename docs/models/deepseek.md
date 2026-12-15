@@ -701,8 +701,8 @@ pp512 prices are in `perf/playbook.md`) and its matmul really is more accurate
 than int8. Declined: it did not fix the reported bug (the residual did), its
 CPU-agreement gain was not even monotone across prompt lengths (worse than int8
 at len 16 and 32, better at 56), and upstream ships int8 on this exact path. The
-lever already exists as `INFR_NO_MMQ` if a later slice wants to A/B it again —
-nothing needs to be built.
+lever already exists as `INFR_TUNE=gemm.mmq=false` if a later slice wants to A/B
+it again — nothing needs to be built.
 
 ## Stage 3 — `deepseek32` (V3.2)
 

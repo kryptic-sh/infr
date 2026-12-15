@@ -3625,10 +3625,10 @@ configuration without the dp4a K-quant prefill GEMM. Every diagnosis
 configuration splits the int8 kernels, so each turns int8 on (`forced::int8_on`:
 the `kernels.vulkan.i8_dot` mask set in code over any config layer that turns it
 off, and `gemm.mmq`, `mmv_mrow.enabled`, `moe.int8_experts` and
-`mmv_decode.enabled` pinned on), though the route masks (`kernels.vulkan.mmq`,
-`.mrow`, `.mmv`) still apply and a device's fp32 decode GEMV (`gemv.kq_fma`)
-still decides its decode route: where the environment or a user's tuning turns
-them off, they score the int8 kernels a run with that setting does not take. The
+`mmv_decode.enabled` pinned on), though the route masks (`kernels.vulkan.mrow`,
+`.mmv`) still apply and a device's fp32 decode GEMV (`gemv.kq_fma`) still
+decides its decode route: where the environment or a user's tuning turns them
+off, they score the int8 kernels a run with that setting does not take. The
 three `gpu-float-nocoopmat*` configurations (the Float ones with the whole
 cooperative-matrix tier off) were diagnosis too until 2026-11-23; they are gated
 now, for gemma-3, and a default measurement runs them for every model.
@@ -4907,7 +4907,7 @@ Float runs, ERNIE):
 - **The integrated GPU**: the same, plus the dense prefill GEMM
   (`native_gemm_mmq_q4k_streamed`, `native_gemm_mmq_q5k`,
   `native_gemm_mmq_q6k_streamed`). `nc_gemm_choice` gives it the int8 `mmq` tile
-  whenever `i8_dot` is on, whatever `kernels.vulkan.mmq` says; with
+  whenever `i8_dot` is on and `gemm.mmq` is on; with
   `kernels.vulkan.mmq_fallback` off it returns no tile and the dense prefill
   takes the float GEMVs (`linear_native_routed_at`).
 
@@ -5113,7 +5113,7 @@ INFR_DEV=Vulkan0 infr bench -p 512 -n 128 -r 5 <model.gguf>
 INFR_DEV=Vulkan0 infr bench -p 512 -n 128 -r 5 <model.gguf> \
   --set kernels.vulkan.i8_dot=false \
   --set kernels.vulkan.tune.gemm_i8cm_kq.enabled=false \
-  --set kernels.vulkan.mmq=false \
+  --set kernels.vulkan.tune.gemm.mmq=false \
   --set kernels.vulkan.tune.mmv_mw.decode_int8=false \
   --set kernels.vulkan.mrow=false
 ```
@@ -5759,11 +5759,13 @@ On the 180-token prompt (prompt 2) the same runs give a prefill mean of 9.64e-3
 What it says:
 
 - **The prefill GEMM carries it.** In the non-coopmat tier `nc_gemm_choice`
-  picks the int8 `mmq` tile on `caps.i8_dot` and reads neither
-  `kernels.vulkan.mmq` (which names the coopmat tier's `mmq` arm) nor `mmv`;
+  picks the int8 `mmq` tile on `caps.i8_dot` and reads neither the removed
+  `kernels.vulkan.mmq` key (which named the coopmat tier's `mmq` arm) nor `mmv`;
   only `mmq_fallback=false`, which takes the whole tier away (the prefill then
-  runs the float per-row GEMVs), or `i8_dot=false` moves it. With the prefill on
-  float the prefill rows come to the float runs' level on both devices.
+  runs the float per-row GEMVs), `i8_dot=false`, or `gemm.mmq=false` (which
+  removes `NcGemm::Mmq` from that tier; not in this table) moves it. With the
+  prefill on float the prefill rows come to the float runs' level on both
+  devices.
 - **The decode rows inherit it.** They attend to the KV the int8 prefill wrote:
   with every int8 decode GEMV off they barely move (9.18e-3 to 7.20e-3), and
   with only the prefill on float, the int8 decode GEMVs alone leave 1.45e-3 and

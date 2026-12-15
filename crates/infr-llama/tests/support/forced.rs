@@ -496,8 +496,8 @@ pub fn line(tag: &str, s: &Scored) -> String {
 
 /// Configurations for diagnosis, run by [`measure`] only when `INFR_TOL_ONLY` names them and
 /// scored by no gate. Each turns int8 on ([`int8_on`]: the `kernels.vulkan.i8_dot` mask set in
-/// code and the four route switches pinned), though the route masks (`kernels.vulkan.mmq`,
-/// `.mrow`, `.mmv`) and a device's fp32 decode GEMV (`gemv.kq_fma`) still decide which int8
+/// code and the four route switches pinned), though the route masks (`kernels.vulkan.mrow`,
+/// `.mmv`) and a device's fp32 decode GEMV (`gemv.kq_fma`) still decide which int8
 /// kernels run.
 pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
     // The shipped configuration without the dp4a K-quant prefill GEMM (`gemm.dp4a_kq`): its
@@ -532,7 +532,7 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
     // the device's dot and `moe.int8_experts`, which [`int8_on`] pins on) with the plain quantizer
     // (`quant_q8.experts_hi` off). A device without cooperative matrices keeps its dense prefill
     // GEMM on int8 here too: `nc_gemm_choice` picks the int8 `mmq` tile on `i8_dot` and
-    // `gemm.mmq` (the config `kernels.vulkan.mmq` turns only the coopmat tier's Q4_K arm off);
+    // `gemm.mmq`, which also gates the coopmat tier's Q4_K arm;
     // only `mmq_fallback` off takes that GEMM away (the last entry).
     GpuConfig {
         name: "gpu-ub32-dense-float",

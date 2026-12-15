@@ -1649,7 +1649,6 @@ fn migrated_keys_are_exactly_the_landed_slices() {
         "INFR_NO_F32_V4",
         "INFR_NO_GEMM_WARP",
         "INFR_NO_GPU_POS",
-        "INFR_NO_MMQ",
         "INFR_NO_MMQ_FALLBACK",
         "INFR_NO_MMV",
         "INFR_NO_MMV_M4",

@@ -379,7 +379,6 @@ pub fn vulkan_float(c: &mut EngineConfig) {
     let v = &mut c.kernels.vulkan;
     v.tune.pin("gemm_i8cm_kq.enabled", "false");
     v.tune.pin("mmv_mw.decode_int8", "false");
-    v.mmq = false;
     v.mrow = false;
     v.i8_dot = false;
 }
@@ -2327,10 +2326,10 @@ mod tests {
         let paths: Vec<&str> = kv.iter().map(|o| o.0.as_str()).collect();
         assert_eq!(paths, ["kv.type_k", "kv.type_v"], "{kv:?}");
         assert!(kv.iter().all(|o| o.1 != o.2), "{kv:?}");
-        // An int8 switch the user turned off is left as set by the int8-free runs, which turn
+        // An int8 route mask the user turned off is left as set by the int8-free runs, which turn
         // it off too.
         let mut user = EngineConfig::default();
-        user.kernels.vulkan.mmq = false;
+        user.kernels.vulkan.mrow = false;
         assert_eq!(over("gpu-float", &user), []);
         // A user's tuning value is overridden only where the edit pins that same parameter: the
         // float runs pin `gemm_i8cm_kq.enabled` and leave `attn_flash.splits` in effect.

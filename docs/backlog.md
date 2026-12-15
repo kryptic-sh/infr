@@ -10353,24 +10353,41 @@ declines it there while the streamed one does not. Fix: either build the Q5_K
 `_sg16` twins (as Q2_K, Q3_K, Q4_K and Q6_K have) or decline Q5_K on a 16-lane
 device at the routing gate, and replace the `.expect` with an error.
 
-### B-HEAPR-MX550-CPUTOGPU-TYPE — on the MX550 the heapr pool puts a 128 MiB `CpuToGpu` buffer in the BAR window where gpu-allocator did not (2026-12-15)
+### B-HEAPR-DIFFERENTIAL-SHARED-BAR — the pool's differential test fails on the MX550 because both sides share the BAR heap (2026-12-15)
 
-**Kind:** plan 36 S2 fidelity gap, on `main` since `3c4b1bf1`; diagnosis
-delegated to office-infr. Found after S2 landed: office-infr's S2 acceptance ran
-the parity and vram sets but not the full infr-vulkan ignored lib suite.
-
+**Kind:** test defect, not a heapr divergence (diagnosed by office-infr).
 `pool::differential_tests::the_pool_places_what_gpu_allocator_places` fails on
-the MX550 (`Vulkan1`, NVIDIA 620.85.02) on `97b4fcd5` and `a7eba6d7`, and passes
-on the Xe1: "seed 2, Lifo, op 14: Req { location: CpuToGpu, size: 134217984,
-type_bits: 63, dedicated: None }: gpu-allocator Ok(Outcome { memory_type: 3,
-placed: NewBlock(134217984) }), the pool Ok(Outcome { memory_type: 5, placed:
-NewBlock(134217984) })". Type 5 on that card is
-`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` in heap 2, the BAR window, so the
-pool spends VRAM there that gpu-allocator left in system memory. Tokens are
-identical on every device checked, so it is placement, not accuracy. Open:
-whether gpu-allocator fell back from type 5 after a driver refusal or its own
-check, or the two sides saw different heap occupancy; then either match the rule
-in heapr-vulkan's `CpuToGpu` placement or correct the test's oracle.
+the MX550 (`Vulkan1`, NVIDIA 620.85.02) at seed 2, Lifo, op 14: a 134217984-byte
+`CpuToGpu` request lands in type 5
+(`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT`, the only type on heap 2, the
+246.00 MiB BAR window) on the pool side and in type 3 (host memory) on the
+gpu-allocator side. Both sides apply the same rule: type 5 preferred, the
+heap-size precheck (passes, 128 MiB < 246 MiB), a personal block above the 64
+MiB host cap, and a fallback to the first host-visible coherent type on any
+error. Both sides are real allocators on one backend (`Sides::new`), and
+`run_script` allocates the pool side first, so the pool's block fills heap 2 and
+the driver refuses gpu-allocator's second one, which falls back. Swapping the
+order swaps the outcomes. Fix the test: free each side's block before the other
+allocates, or count "the second side fell back because the first side's block
+filled the heap" as a known departure, as `is_an_oversized_fallback` does for
+oversized requests. Not run: other seeds, or heap 2's budget captured at op 14.
+
+The placement itself is gpu-allocator's policy, copied: a large `CpuToGpu`
+buffer goes into the BAR whenever it fits, which spends device-local memory on a
+2 GiB card. Whether `CpuToGpu` should avoid a small BAR heap is plan 36 S4's
+block-policy question.
+
+### B-XE1-OPEN-BLOCK-ADMIT-TEST-FLAKY — `a_pooled_buffer_in_an_open_block_is_admitted_below_its_size` is flaky on the Xe1 (2026-12-15)
+
+`pool::gpu_tests::a_pooled_buffer_in_an_open_block_is_admitted_below_its_size`
+fails its own precondition (`left < REQUEST`) intermittently on the Xe1 (ANV,
+UMA), on every build tried including the one before heapr: `dfcfbf9d` failed 3
+of 4 runs, and the heapr builds failed 1 of 2 or passed both (office-infr,
+2026-12-15). `fill_to` reads the guard's settled room, allocates a filler of
+room minus 524288 bytes and rereads the room; on the Xe1 the room comes from the
+live UMA driver budget, which moves with system memory, so the reread came back
+1.5 to 5.5 MiB higher than intended. Fix: settle or retry the fill until the
+room is below the request, or skip loudly on unified memory.
 
 ### B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS — four infr-vulkan GPU tests fail on the RX 9060 XT under RADV because its rows turn their path off (2026-12-15)
 

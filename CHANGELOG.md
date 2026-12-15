@@ -128,6 +128,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An XML tool-call block that does not parse completely is shown, not
+  called.** `<function=f><parameter=a>1</parameter><parameter=b>2</function>`
+  used to fire `f` with `{"a":1}`. Now an unclosed `<parameter=…>`, a compact
+  value (no leading newline) containing another `<parameter=` opener, and any
+  text other than whitespace between `<function=NAME>`, the parameters and an
+  optional trailing `</function>` each leave the block as content. A
+  newline-framed value ends at the first `\n</parameter>` followed only by
+  whitespace, then the next parameter, `</function>` or the end, so it may
+  contain `<parameter=` and a `</parameter>` mid-line; `</function>` is still
+  not required.
 - **`attn_nc_fa` returned NaN on NVIDIA for rows whose blocks held a non-finite
   V at a masked key.** The shader summed P·V as `p · V` and re-summed with the
   masked keys' V replaced by 0 only if the sum came out non-finite; that check

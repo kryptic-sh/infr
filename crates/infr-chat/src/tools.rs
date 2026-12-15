@@ -722,10 +722,20 @@ fn parse_hermes_body(body: &str, tools: &ToolSchemas) -> Option<ToolCall> {
     parse_xml_function_body(body, tools)
 }
 
-/// The XML-parameter dialect: `<function=NAME>` then zero or more
-/// `<parameter=KEY>\nVALUE\n</parameter>` blocks (values may span lines), `</function>`.
+const PARAM_OPEN: &str = "<parameter=";
+const PARAM_CLOSE: &str = "</parameter>";
+
+/// The XML-parameter dialect: `<function=NAME>`, zero or more
+/// `<parameter=KEY>\nVALUE\n</parameter>` blocks (values may span lines), then an optional
+/// `</function>`. Whitespace may surround each piece.
 /// Each value is typed by the parameter's declared kinds in `tools` ([`coerce_xml_value`]), as
 /// llama.cpp's qwen3-coder parser types it: a parameter declared a string stays the literal text.
+///
+/// A block that does not parse completely is `None` (not a call), so it is shown: a parameter
+/// with no closing `</parameter>`, a compact value (one not starting with a newline) that
+/// contains another `<parameter=` opener, or any text other than whitespace around the
+/// parameters (a `</function>` aside, and only at the end). A newline-framed value is read as
+/// [`framed_value_end`] says and may contain these tags.
 fn parse_xml_function_body(body: &str, tools: &ToolSchemas) -> Option<ToolCall> {
     let body = body.trim();
     let rest = body.strip_prefix("<function=")?;
@@ -735,26 +745,73 @@ fn parse_xml_function_body(body: &str, tools: &ToolSchemas) -> Option<ToolCall> 
         return None;
     }
     let mut args = serde_json::Map::new();
-    let mut rest = &rest[name_end + 1..];
-    while let Some(pstart) = rest.find("<parameter=") {
-        let after = &rest[pstart + "<parameter=".len()..];
-        let Some(key_end) = after.find('>') else {
-            break;
-        };
+    let mut rest = rest[name_end + 1..].trim_start();
+    while let Some(after) = rest.strip_prefix(PARAM_OPEN) {
+        let key_end = after.find('>')?;
         let key = after[..key_end].trim().to_owned();
         let val_area = &after[key_end + 1..];
-        let Some(vend) = val_area.find("</parameter>") else {
-            break;
+        let (raw, after_value) = match framed_value_end(val_area) {
+            Some(end) => (&val_area[..end.value_end], &val_area[end.rest_start..]),
+            None => {
+                let vend = val_area.find(PARAM_CLOSE)?;
+                let raw = &val_area[..vend];
+                if raw.contains(PARAM_OPEN) {
+                    return None;
+                }
+                (raw, &val_area[vend + PARAM_CLOSE.len()..])
+            }
         };
-        let value = coerce_xml_value(&val_area[..vend], tools.param_types(&name, &key));
+        let value = coerce_xml_value(raw, tools.param_types(&name, &key));
         args.insert(key, value);
-        rest = &val_area[vend + "</parameter>".len()..];
+        rest = after_value.trim_start();
+    }
+    let tail = rest.strip_prefix("</function>").unwrap_or(rest);
+    if !tail.trim().is_empty() {
+        return None;
     }
     Some(ToolCall {
         name,
         arguments: Value::Object(args),
         id: None,
     })
+}
+
+/// Where a newline-framed parameter value ends: `value_end` is just past the newline before the
+/// closing tag (the framing newline stays in the value, as [`coerce_xml_value`] expects) and
+/// `rest_start` just past `</parameter>`.
+struct FramedEnd {
+    value_end: usize,
+    rest_start: usize,
+}
+
+/// The end of a value area that starts with `\n`, close to llama.cpp's qwen3-coder parser: at the
+/// first `\n</parameter>` followed, after any whitespace, by the next `<parameter=`, a
+/// `</function>` or the end of the text. Such a value may mention `<parameter=` or a
+/// `</parameter>` that no newline precedes. `None` when the area is not framed or never closes
+/// that way, leaving the compact rules to the caller.
+fn framed_value_end(val_area: &str) -> Option<FramedEnd> {
+    const FRAMED_CLOSE: &str = "\n</parameter>";
+    if !val_area.starts_with('\n') {
+        return None;
+    }
+    let mut from = 0;
+    while let Some(i) = val_area[from..].find(FRAMED_CLOSE) {
+        let close = from + i;
+        let rest_start = close + FRAMED_CLOSE.len();
+        let after = &val_area[rest_start..];
+        let after_ws = after.trim_start();
+        if after_ws.is_empty()
+            || after_ws.starts_with(PARAM_OPEN)
+            || after_ws.starts_with("</function>")
+        {
+            return Some(FramedEnd {
+                value_end: close + 1,
+                rest_start,
+            });
+        }
+        from = close + 1;
+    }
+    None
 }
 
 /// One XML parameter's value, typed by the kinds its schema declares (`types`; `None` when the
@@ -1484,6 +1541,118 @@ mod tests {
             xml_call("<parameter=zzz>\n5\n</parameter>\n<parameter=any>\ntrue\n</parameter>\n");
         let (_, calls) = parse_hermes_tool_calls(&text, &write_file_tools());
         assert_eq!(calls[0].arguments, json!({"zzz": 5, "any": true}));
+    }
+
+    #[test]
+    fn an_xml_block_with_an_unclosed_parameter_is_shown_not_called() {
+        let text = "<tool_call>\n<function=f><parameter=a>1</parameter><parameter=b>2</function>\n</tool_call>";
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert!(calls.is_empty());
+        assert_eq!(clean, text);
+    }
+
+    #[test]
+    fn an_xml_parameter_with_no_key_terminator_is_shown_not_called() {
+        let text = "<tool_call>\n<function=f><parameter=a>1</parameter><parameter=b</function>\n</tool_call>";
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert!(calls.is_empty());
+        assert_eq!(clean, text);
+    }
+
+    #[test]
+    fn an_xml_value_containing_another_parameter_opener_is_shown_not_called() {
+        let text = "<tool_call>\n<function=f><parameter=a>1<parameter=b>2</parameter></function>\n</tool_call>";
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert!(calls.is_empty());
+        assert_eq!(clean, text);
+    }
+
+    #[test]
+    fn a_framed_xml_value_may_mention_the_parameter_tag() {
+        let text = "<tool_call>\n<function=f>\n<parameter=content>\nUse <parameter=x> tags\n</parameter>\n</function>\n</tool_call>";
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert_eq!(clean, "");
+        assert_eq!(
+            calls[0].arguments,
+            json!({"content": "Use <parameter=x> tags"})
+        );
+    }
+
+    #[test]
+    fn a_framed_xml_value_keeps_a_literal_close_tag_that_no_newline_precedes() {
+        let text = "<tool_call>\n<function=f>\n<parameter=content>\nend with </parameter> mid-line\nmore\n</parameter>\n<parameter=n>\n7\n</parameter>\n</function>\n</tool_call>";
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert_eq!(clean, "");
+        assert_eq!(
+            calls[0].arguments,
+            json!({"content": "end with </parameter> mid-line\nmore", "n": 7})
+        );
+    }
+
+    #[test]
+    fn a_framed_value_closed_with_the_next_parameter_directly_after_still_parses() {
+        for gap in ["", " ", "\r\n"] {
+            let text = format!(
+                "<tool_call>\n<function=f>\n<parameter=a>\nfoo\n</parameter>{gap}<parameter=b>\n2\n</parameter>\n</function>\n</tool_call>"
+            );
+            let (clean, calls) = parse_hermes_tool_calls(&text, &no_tools());
+            assert_eq!(clean, "", "{gap:?}");
+            assert_eq!(calls[0].arguments, json!({"a": "foo", "b": 2}), "{gap:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_framed_xml_value_is_an_empty_string() {
+        let text =
+            "<tool_call>\n<function=f>\n<parameter=a>\n</parameter>\n</function>\n</tool_call>";
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert_eq!(clean, "");
+        assert_eq!(calls[0].arguments, json!({"a": ""}));
+    }
+
+    #[test]
+    fn a_framed_value_close_followed_by_other_text_is_shown_not_called() {
+        let text = "<tool_call>\n<function=f>\n<parameter=a>\nfoo\n</parameter>\nstray words\n</function>\n</tool_call>";
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert!(calls.is_empty());
+        assert_eq!(clean, text);
+    }
+
+    #[test]
+    fn a_framed_value_close_before_another_parameter_ends_the_value() {
+        // Ambiguous: the text may be one value holding a close line, or two parameters. Pinned as
+        // two, the reading the format's own framing gives.
+        let text = "<tool_call>\n<function=f>\n<parameter=content>\nx\n</parameter>\n<parameter=y>\nz\n</parameter>\n</function>\n</tool_call>";
+        let (clean, calls) = parse_hermes_tool_calls(text, &no_tools());
+        assert_eq!(clean, "");
+        assert_eq!(calls[0].arguments, json!({"content": "x", "y": "z"}));
+    }
+
+    #[test]
+    fn xml_text_around_the_parameters_makes_the_block_shown_not_called() {
+        for body in [
+            "<function=f>junk<parameter=a>1</parameter></function>",
+            "<function=f><parameter=a>1</parameter>junk<parameter=b>2</parameter></function>",
+            "<function=f><parameter=a>1</parameter>junk</function>",
+            "<function=f><parameter=a>1</parameter></function>junk",
+        ] {
+            let text = format!("<tool_call>\n{body}\n</tool_call>");
+            let (clean, calls) = parse_hermes_tool_calls(&text, &no_tools());
+            assert!(calls.is_empty(), "{body}");
+            assert_eq!(clean, text);
+        }
+    }
+
+    #[test]
+    fn a_compact_xml_call_with_no_newlines_or_closing_function_tag_parses() {
+        for tail in ["</function>", ""] {
+            let text = format!(
+                "<tool_call><function=f><parameter=a>1</parameter><parameter=b>hi</parameter>{tail}</tool_call>"
+            );
+            let (clean, calls) = parse_hermes_tool_calls(&text, &no_tools());
+            assert_eq!(clean, "");
+            assert_eq!(calls[0].arguments, json!({"a": 1, "b": "hi"}));
+        }
     }
 
     #[test]

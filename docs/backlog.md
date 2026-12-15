@@ -16766,20 +16766,38 @@ reasoning-between-calls tests of the rule in `docs/server.md`, "Streamed tool
 calls") or "later blocks in plain content are reasoning too" (`emit_with` would
 need a reasoning region per block). Not tried.
 
-### B-CHAT-XML-PARAM-TRUNCATION — an unclosed XML parameter fires the call without it (2026-12-07)
+### B-CHAT-XML-PARAM-LITERAL-CLOSE — what the XML tool-call parse still gets wrong or leaves loose (2026-12-15)
 
-`parse_xml_function_body` stops at a parameter with no `</parameter>` and still
-returns the call with the parameters parsed so far; `</function>` is never
-required, and a value containing a literal `</parameter>` is cut there with the
-remainder skipped.
-`<function=f><parameter=a>1</parameter><parameter=b>2</function>` fires `f` with
-`{"a":1}`. That contradicts `parse_hermes_tool_calls`' doc, "every block is
-either a call or shown", which is the decision recorded in `docs/server.md`,
-"Streamed tool calls". Fix: a block that does not parse completely is not a call
-(it is shown as content); end a value at `\n</parameter>\n` as llama.cpp does,
-which shrinks the literal case. Whether real models always close with
-`</function>` is unverified, so requiring it is a risk to check against real
-output first. Verified by reading.
+`parse_xml_function_body` ends a newline-framed value (one that starts with
+`\n`) at the first `\n</parameter>` followed, after any whitespace, by the next
+`<parameter=`, `</function>` or the end of the text. That is close to llama.cpp,
+which requires `\n</parameter>\n`
+(`ref/llama.cpp/common/parsers/qwen3-coder.cpp`, the `until` on lines 89-91).
+Still open:
+
+- **A framed value whose text holds a `\n</parameter>` line followed (after
+  whitespace) by `<parameter=` or `</function>`** is cut at that close, and the
+  rest parses, so the call fires with wrong arguments: for
+  `<parameter=content>\nx\n</parameter>\n<parameter=y>\nz\n</parameter>\n</function>`
+  the result is `{"content":"x","y":"z"}`
+  (`a_framed_value_close_before_another_parameter_ends_the_value` pins it).
+  Parsing alone cannot fix it: the text is ambiguous there. A possible
+  mitigation: llama.cpp accepts only declared parameter names
+  (`p.literal(param.name)`, `qwen3-coder.cpp` line 110), so when the tool
+  declares its parameters, an undeclared key after a framed close could be taken
+  as part of the value. The improvement already made: a `\n</parameter>` line
+  followed by other text no longer cuts the value, which stays whole.
+- **A compact value** (no leading newline, as in
+  `a_compact_xml_call_with_no_newlines_or_closing_function_tag_parses`) ends at
+  the bare `</parameter>`, so a literal `</parameter>` in it cuts it, and a
+  `<parameter=` in it makes the whole block shown as content instead of called.
+  llama.cpp has no compact form. Kept because real models may emit it;
+  unverified.
+- **`</function>` stays optional**, while llama.cpp requires `</function>\n`
+  (line 154). Whether real models always emit it is unverified, so requiring it
+  is a risk to check against real output first.
+
+Verified by reading.
 
 ### B-GRAMMAR-STUCK-LEFTOVERS — what the stuck-grammar outcome left open (2026-12-07)
 

@@ -137,9 +137,12 @@ end is known then), ahead of the reasoning; a stretch in the main content region
 is settled at `finish`. Decided on the way, and worth knowing:
 
 - **A tool-call block that does not parse is shown as content**, alone or beside
-  a valid call, in both the Hermes and the pipe dialect. A block cut off by
-  `max_tokens` appears in the reply. A reply with no parsed call is emitted byte
-  for byte (`a_reply_with_no_parsed_call_is_byte_identical`).
+  a valid call, in both the Hermes and the pipe dialect (an XML block with an
+  unclosed `<parameter=…>`, a compact value holding a `<parameter=` opener, or
+  stray text around the parameters is one; a newline-framed value may contain
+  these tags). A block cut off by `max_tokens` appears in the reply. A reply
+  with no parsed call is emitted byte for byte
+  (`a_reply_with_no_parsed_call_is_byte_identical`).
 - **Whitespace changes only at a removed call.** Where a removed call had
   whitespace on both sides, one gap survives: the side holding a line break (the
   longer if both do), else one space — so a call on its own line does not join

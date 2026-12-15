@@ -27,7 +27,9 @@
 //!   [`MAX_HOST_BLOCK`] for a host-visible one, by its flags). A request larger than the block its
 //!   type would open next gets a personal block of its own, with no dedicated info chained, and is
 //!   charged its size. A dedicated request ([`DedicatedBuffer`]) gets one with
-//!   `VkMemoryDedicatedAllocateInfo`.
+//!   `VkMemoryDedicatedAllocateInfo`. When the guard refuses a block bigger than the request that
+//!   opens it, the allocation is planned again once with a block the request's size
+//!   ([`BlockPolicy`]'s `fit_request`).
 //! - An emptied shared block is destroyed unless it is the last one open in its type, or its type
 //!   is device-local and not host-visible and its empty blocks, this one included, fit
 //!   `memory.retain_mib` (the policy's `retain_empty`). At the default of 0 the block kept is the
@@ -55,10 +57,11 @@
 //! checkpoints' breakdown by memory type ([`Pool::breakdown`]). It always counts the blocks it
 //! opens ([`Pool::opens`]).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ash::vk;
 use heapr::{Allocation, AllocationKind, Heap, HeapErr, Policy};
@@ -181,6 +184,16 @@ pub(crate) struct BlockPolicy {
     retaining: u32,
     /// [`BlockSizing::retain_bytes`].
     retain_bytes: u64,
+    /// While set, `block_size` answers the request itself, so the heap opens a shared block that
+    /// holds exactly that request: what [`allocate_fitted`] asks for once, after the guard refused
+    /// a block bigger than the request. It is an `Arc` of an atomic so that the [`Fitting`] that
+    /// clears it can outlive the borrow of the heap the allocation needs, and so that a panic
+    /// inside the allocation still clears it. A clone of the policy shares it.
+    ///
+    /// A right-sized block is a shared block like any other: it counts in `open_blocks`, which
+    /// advances [`VkPolicy`]'s doubling schedule, so the block the type opens next is bigger for
+    /// it, as it is for a block the schedule sized.
+    fit_request: Arc<AtomicBool>,
 }
 
 impl BlockPolicy {
@@ -196,6 +209,7 @@ impl BlockPolicy {
             inner: VkPolicy::new(props, max_allocation_size).with_sizes(sizing.sizes()),
             retaining: retaining_mask(props),
             retain_bytes: sizing.retain_bytes,
+            fit_request: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -207,6 +221,12 @@ impl BlockPolicy {
 
 impl Policy for BlockPolicy {
     fn block_size(&self, memory_type: u32, open_blocks: usize, request: u64) -> u64 {
+        if self.fit_request.load(Ordering::Relaxed) {
+            // heapr opens a shared block of this size, not a personal one, for a request that is
+            // not bigger than the answer; a fresh block starts at offset 0, so the alignment needs
+            // no room.
+            return request;
+        }
         self.inner.block_size(memory_type, open_blocks, request)
     }
 
@@ -256,11 +276,12 @@ fn empty_bytes_of<A: heapr::HeapBackend, P: Policy>(
         .sum()
 }
 
-/// `attempts` (the one or two `Heap::alloc` calls of an allocation, each telling the callback the
-/// plan it is about to commit) and whether what it returned opened a block: a successful
-/// allocation's plan is the last one any attempt reported, since an attempt that fails after its
-/// plan is followed by the retry or by the error. A shared block, a personal one and a dedicated
-/// one each open a `VkDeviceMemory`; a range of an open block does not.
+/// `attempts` (the `Heap::alloc` calls of an allocation: a fallback to another memory type, or the
+/// re-plan after a refusal, each telling the callback the plan it is about to commit) and whether
+/// what it returned opened a block: a successful allocation's plan is the last one any attempt
+/// reported, since an attempt that fails after its plan is followed by the retry or by the error.
+/// A shared block, a personal one and a dedicated one each open a `VkDeviceMemory`; a range of an
+/// open block does not.
 fn opening<T, E>(
     attempts: impl FnOnce(&mut dyn FnMut(&heapr::Commit)) -> std::result::Result<T, E>,
 ) -> (std::result::Result<T, E>, bool) {
@@ -295,7 +316,10 @@ impl Commit {
 
     /// The bytes the guard checks against the budget, or `None` when it lets this through
     /// unasked: below [`VRAM_GUARD_MIN_ALLOC`], so a sub-allocation inside an open block never
-    /// costs a driver query, while one that opens a block is checked whatever its own size.
+    /// costs a driver query, while one that opens a block is checked whatever its own size, except
+    /// the block of exactly the request's size that follows a refused schedule block
+    /// ([`allocate_fitted`]), which is let through when it is below the minimum
+    /// (B-POOL-FIT-REQUEST-UNTRACKED).
     pub(crate) fn checked(self) -> Option<u64> {
         let bytes = self.bytes();
         (bytes >= VRAM_GUARD_MIN_ALLOC).then_some(bytes)
@@ -340,6 +364,66 @@ fn charged(plan: &heapr::Commit, size: u64, live: bool) -> Commit {
             request,
         },
     }
+}
+
+/// Sets [`BlockPolicy::fit_request`] for as long as it lives, and clears it when dropped, whichever
+/// way the allocation under it ends.
+struct Fitting(Arc<AtomicBool>);
+
+impl Fitting {
+    fn set(flag: &Arc<AtomicBool>) -> Self {
+        flag.store(true, Ordering::Relaxed);
+        Fitting(Arc::clone(flag))
+    }
+}
+
+impl Drop for Fitting {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+/// `place` (which commits one request to `heap`, handing the closure it is given the plan it is
+/// about to commit), with the guard asked about each plan as `charged` makes of it (`size` and
+/// `live` as there), and `saw` told each plan first.
+///
+/// When the guard refuses a block the request opens that is bigger than the request, the whole
+/// allocation is planned again, once and under the same lock, with the block sized to the request
+/// ([`BlockPolicy::fit_request`]): near the budget a block the room cannot hold is no reason to
+/// refuse a request it can. Any other refusal, or the backend's error, is returned as it came, and
+/// the answer to the second attempt is the answer. It reads no budget itself: the guard's
+/// refusal is the signal, so nothing is asked of the driver that the guard did not ask.
+fn allocate_fitted<A: heapr::HeapBackend, T, E>(
+    heap: &mut Heap<A, BlockPolicy>,
+    size: u64,
+    live: bool,
+    saw: &mut dyn FnMut(&heapr::Commit),
+    mut admit: impl FnMut(Commit) -> std::result::Result<(), E>,
+    mut place: impl FnMut(
+        &mut Heap<A, BlockPolicy>,
+        &mut dyn FnMut(&heapr::Commit) -> std::result::Result<(), E>,
+    ) -> std::result::Result<T, HeapErr<A::Err, E>>,
+) -> std::result::Result<T, HeapErr<A::Err, E>> {
+    let fit = Arc::clone(&heap.policy().fit_request);
+    let block_refused = Cell::new(false);
+    let mut attempt = |heap: &mut Heap<A, BlockPolicy>| {
+        place(heap, &mut |plan| {
+            saw(plan);
+            let commit = charged(plan, size, live);
+            let verdict = admit(commit);
+            if verdict.is_err() {
+                block_refused
+                    .set(matches!(commit, Commit::NewBlock { block, request } if block > request));
+            }
+            verdict
+        })
+    };
+    let first = attempt(heap);
+    if !(matches!(first, Err(HeapErr::Refused(_))) && block_refused.get()) {
+        return first;
+    }
+    let _fitting = Fitting::set(&fit);
+    attempt(heap)
 }
 
 /// A failed allocation attempt, and whether giving the held activation buffers back and trying
@@ -509,7 +593,9 @@ impl Pool {
     /// a shared block (or a personal block, when it is larger than the next shared one), after
     /// `admit` has accepted what it commits ([`charged`]; `live` as there). `admit` runs under the
     /// pool's lock, so no other allocation can take the free range it was told about before this
-    /// one lands in it; a `CpuToGpu` request that falls back to host memory asks it twice.
+    /// one lands in it. It is asked again for each further plan the allocation makes: a `CpuToGpu`
+    /// request that falls back to host memory, and a request whose block the guard refused, which
+    /// is planned again with a block sized to the request ([`allocate_fitted`]).
     pub(crate) fn allocate(
         &self,
         requirements: vk::MemoryRequirements,
@@ -521,10 +607,14 @@ impl Pool {
         let size = requirements.size;
         let mut inner = self.lock();
         let (placed, opened) = opening(|saw| {
-            allocate(&mut inner.heap, location, requirements, dedicated, |plan| {
-                saw(plan);
-                admit(charged(plan, size, live))
-            })
+            allocate_fitted(
+                &mut inner.heap,
+                size,
+                live,
+                saw,
+                &mut admit,
+                |heap, admit| allocate(heap, location, requirements, dedicated, admit),
+            )
         });
         let allocation = placed?.allocation;
         self.count_open(opened);
@@ -727,8 +817,6 @@ impl Drop for Pool {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use heapr::{Heap, HeapBackend, Request};
     use heapr_vulkan::VkErr;
 
@@ -881,7 +969,8 @@ mod tests {
     }
 
     /// The guard's own thresholds: nothing inside an open block is checked, nor a commitment below
-    /// `VRAM_GUARD_MIN_ALLOC`, but a block a small request opens is, whatever the request's size.
+    /// `VRAM_GUARD_MIN_ALLOC`, but a block a small request opens is, whatever the request's size,
+    /// unless the block is the request's own size (a small one is then let through too).
     #[test]
     fn the_guard_checks_a_block_a_small_request_opens() {
         assert_eq!(Commit::InOpenBlock.checked(), None);
@@ -895,6 +984,15 @@ mod tests {
             request: VRAM_GUARD_MIN_ALLOC - 1,
         };
         assert_eq!(opens.checked(), Some(MIN_DEVICE_BLOCK));
+        let fitted = Commit::NewBlock {
+            block: VRAM_GUARD_MIN_ALLOC - 1,
+            request: VRAM_GUARD_MIN_ALLOC - 1,
+        };
+        assert_eq!(
+            fitted.checked(),
+            None,
+            "a right-sized block below the minimum"
+        );
     }
 
     /// The guard's decision (`admits`, which `VulkanBackend::check_vram_commit` makes) sees what
@@ -903,7 +1001,8 @@ mod tests {
     /// only when the whole block fits, so with room between the request and the block it is
     /// refused. The device tests `a_pooled_buffer_in_an_open_block_is_admitted_below_its_size` and
     /// `a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard` drive the same decision
-    /// through `make_buf_ex`.
+    /// through `make_buf_ex`, the second with the pool's re-plan on a refusal
+    /// ([`allocate_fitted`]) on top of it.
     #[test]
     fn a_commit_is_admitted_by_what_it_opens() {
         let budget = 8 * MAX_DEVICE_BLOCK;
@@ -930,17 +1029,25 @@ mod tests {
     }
 
     /// The first block a type opens is the schedule's minimum and the guard is told the whole
-    /// block: a fresh pool on a stub device refuses at the guard, so no block is made.
+    /// block, and after refusing it a block the request's size ([`allocate_fitted`]): a fresh pool
+    /// on a stub device refuses at the guard, so no block is made.
     #[test]
     fn a_request_that_opens_a_block_asks_the_guard_for_the_block() {
         let pool = stub_pool(discrete(8192, 8192, 256), u64::MAX);
         let (seen, out) = guard_sees(&pool, Location::GpuOnly, req(MIB, ALL), true, false);
         assert_eq!(
             seen,
-            [Commit::NewBlock {
-                block: MIN_DEVICE_BLOCK,
-                request: MIB
-            }]
+            [
+                Commit::NewBlock {
+                    block: MIN_DEVICE_BLOCK,
+                    request: MIB
+                },
+                Commit::NewBlock {
+                    block: MIB,
+                    request: MIB
+                }
+            ],
+            "the block the schedule opens, refused, then a block the request's size"
         );
         let failed = out.expect_err("the test's guard refuses");
         assert!(failed.retry, "a refusal is worth a retry after a release");
@@ -958,10 +1065,16 @@ mod tests {
         let (seen, _) = guard_sees(&pool, Location::GpuToCpu, req(MIB, ALL), true, false);
         assert_eq!(
             seen,
-            [Commit::NewBlock {
-                block: MIN_HOST_BLOCK,
-                request: MIB
-            }]
+            [
+                Commit::NewBlock {
+                    block: MIN_HOST_BLOCK,
+                    request: MIB
+                },
+                Commit::NewBlock {
+                    block: MIB,
+                    request: MIB
+                }
+            ]
         );
     }
 
@@ -983,14 +1096,16 @@ mod tests {
         };
         let before = (books(), pool.blocks());
         assert_eq!(before.1, 0, "a fresh pool holds no block");
-        for (location, size) in [
-            (Location::GpuOnly, MIB),
-            (Location::GpuOnly, MIN_DEVICE_BLOCK + 1),
-            (Location::CpuToGpu, MIB),
-            (Location::GpuToCpu, MIB),
+        // A request that opens a block is asked about it and then about a block its own size; one
+        // that gets a block of its own is asked once.
+        for (location, size, asked) in [
+            (Location::GpuOnly, MIB, 2),
+            (Location::GpuOnly, MIN_DEVICE_BLOCK + 1, 1),
+            (Location::CpuToGpu, MIB, 2),
+            (Location::GpuToCpu, MIB, 2),
         ] {
             let (seen, out) = guard_sees(&pool, location, req(size, ALL), true, false);
-            assert_eq!(seen.len(), 1, "{location:?} {size} B: asked once");
+            assert_eq!(seen.len(), asked, "{location:?} {size} B: {seen:?}");
             assert!(out.is_err(), "{location:?} {size} B: refused");
             assert_eq!(
                 (books(), pool.blocks()),
@@ -1362,6 +1477,253 @@ mod tests {
         assert_eq!(h.stats().blocks, 0);
     }
 
+    /// The heap, the commitments the guard saw and the outcome of [`fitted`].
+    type Fitted<B> = (
+        Heap<B, BlockPolicy>,
+        Vec<Commit>,
+        std::result::Result<Allocation, HeapErr<<B as HeapBackend>::Err, Error>>,
+    );
+
+    /// What `allocate_fitted` does for one request on a heap of `backend`, behind a guard
+    /// that admits a block of at most `room` bytes: the commitments the guard saw, in order, and
+    /// the outcome. The schedule opens `schedule` for the type's first block.
+    fn fitted<B: HeapBackend<DedicatedTo = ()>>(
+        backend: B,
+        schedule: u64,
+        room: u64,
+        request: u64,
+        live: bool,
+    ) -> Fitted<B> {
+        let sizing = BlockSizing {
+            device_min: schedule,
+            device_max: schedule,
+            ..BlockSizing::default()
+        };
+        fitted_with(backend, sizing, room, request, live)
+    }
+
+    /// [`fitted`] at the block `sizing`.
+    fn fitted_with<B: HeapBackend<DedicatedTo = ()>>(
+        backend: B,
+        sizing: BlockSizing,
+        room: u64,
+        request: u64,
+        live: bool,
+    ) -> Fitted<B> {
+        let mut heap = Heap::new(
+            backend,
+            BlockPolicy::new(&discrete(8192, 8192, 256), u64::MAX, sizing),
+        );
+        let mut asked = Vec::new();
+        let out = allocate_fitted(
+            &mut heap,
+            request,
+            live,
+            &mut |_| {},
+            |commit| {
+                asked.push(commit);
+                if commit.bytes() <= room {
+                    Ok(())
+                } else {
+                    Err(be("refused by the test"))
+                }
+            },
+            |heap, admit| heap.alloc(&Request::<B>::shared(0, request, 256), admit),
+        );
+        (heap, asked, out)
+    }
+
+    fn fit_flag<B: HeapBackend>(heap: &Heap<B, BlockPolicy>) -> bool {
+        heap.policy().fit_request.load(Ordering::Relaxed)
+    }
+
+    /// Near the budget a block is sized to the request: the schedule opens 128 MiB, the guard
+    /// refuses it and admits 24 MiB, and the request lands in a 24 MiB shared block, asked about
+    /// the 128 MiB block first and then about the 24 MiB one.
+    #[test]
+    fn near_the_budget_a_block_is_sized_to_the_request() {
+        let (heap, asked, out) = fitted(MockBackend, 128 * MIB, 64 * MIB, 24 * MIB, true);
+        let alloc = out.expect("the right-sized block fits the room");
+        assert_eq!(
+            asked,
+            [
+                Commit::NewBlock {
+                    block: 128 * MIB,
+                    request: 24 * MIB
+                },
+                Commit::NewBlock {
+                    block: 24 * MIB,
+                    request: 24 * MIB
+                },
+            ]
+        );
+        assert_eq!(alloc.kind(), AllocationKind::Shared, "not a personal block");
+        let stats = heap.type_stats(0);
+        assert_eq!(
+            (
+                stats.shared_blocks,
+                stats.shared_bytes,
+                stats.personal_blocks
+            ),
+            (1, 24 * MIB, 0)
+        );
+        assert!(!fit_flag(&heap), "the flag is cleared after a success");
+        // The block counts as open, and the flag no longer answers the request.
+        assert_eq!(heap.open_blocks(0), 1);
+        assert_eq!(
+            heap.plan(&Request::<MockBackend>::shared(0, 30 * MIB, 256)),
+            Ok(heapr::Commit::NewBlock {
+                block_size: 128 * MIB,
+                request: 30 * MIB
+            })
+        );
+        // With room for the schedule's block there is no second attempt.
+        let (_, asked, out) = fitted(MockBackend, 128 * MIB, 128 * MIB, 24 * MIB, true);
+        assert!(out.is_ok());
+        assert_eq!(asked.len(), 1, "{asked:?}");
+    }
+
+    /// A request that does not fit at all is refused after exactly one re-plan, whose refusal is
+    /// the one returned, and nothing is opened.
+    #[test]
+    fn a_request_that_does_not_fit_is_replanned_exactly_once() {
+        let (heap, asked, out) = fitted(MockBackend, 128 * MIB, 16 * MIB, 24 * MIB, true);
+        assert!(matches!(out, Err(HeapErr::Refused(_))), "{out:?}");
+        assert_eq!(
+            asked,
+            [
+                Commit::NewBlock {
+                    block: 128 * MIB,
+                    request: 24 * MIB
+                },
+                Commit::NewBlock {
+                    block: 24 * MIB,
+                    request: 24 * MIB
+                },
+            ],
+            "the schedule's block, then the request's, and no more"
+        );
+        assert_eq!(heap.stats().blocks, 0, "nothing was opened");
+        assert!(!fit_flag(&heap), "the flag is cleared after a refusal");
+    }
+
+    /// A refusal a smaller block cannot cure is returned at once: a block already the request's
+    /// size, a block of its own (personal or without a live budget, where the guard is charged the
+    /// request's size whatever the plan), and a request that is not refused at all.
+    #[test]
+    fn a_refusal_a_smaller_block_cannot_cure_is_not_replanned() {
+        // The block the schedule opens is the request: nothing smaller to ask for.
+        let (_, asked, out) = fitted(MockBackend, 24 * MIB, 16 * MIB, 24 * MIB, true);
+        assert!(out.is_err());
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        // Bigger than the schedule's block: a personal block, charged its size.
+        let (_, asked, out) = fitted(MockBackend, 16 * MIB, 16 * MIB, 24 * MIB, true);
+        assert!(out.is_err());
+        assert_eq!(asked, [Commit::Own(24 * MIB)]);
+        // Without a live budget every request is charged its size, whatever block it opens.
+        let (_, asked, out) = fitted(MockBackend, 128 * MIB, 16 * MIB, 24 * MIB, false);
+        assert!(out.is_err());
+        assert_eq!(asked, [Commit::Own(24 * MIB)]);
+    }
+
+    /// A backend that cannot make a block.
+    struct NoMemory;
+
+    impl HeapBackend for NoMemory {
+        type Block = u64;
+        type Err = &'static str;
+        type DedicatedTo = ();
+
+        fn create_block(
+            &mut self,
+            _: u32,
+            _: u64,
+            _: heapr::BlockKind<'_, ()>,
+        ) -> std::result::Result<u64, Self::Err> {
+            Err("no memory")
+        }
+
+        fn destroy_block(&mut self, _: u64) {}
+
+        fn mapped_ptr(&self, _: &u64) -> Option<*mut u8> {
+            None
+        }
+    }
+
+    /// The flag answers the request only inside the re-plan: it is clear after the re-plan fails
+    /// in the backend, as after one that is refused or lands.
+    #[test]
+    fn the_fit_flag_is_cleared_after_a_backend_error() {
+        let (heap, asked, out) = fitted(NoMemory, 128 * MIB, 64 * MIB, 24 * MIB, true);
+        assert!(
+            matches!(out, Err(HeapErr::Backend("no memory"))),
+            "the re-plan reached the backend: {out:?}"
+        );
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(!fit_flag(&heap), "the flag is cleared after an error");
+        let policy = heap.policy();
+        assert_eq!(policy.block_size(0, 0, 24 * MIB), 128 * MIB);
+    }
+
+    /// The flag is set while the re-plan runs and cleared when that panics, so the poisoned lock
+    /// the pool recovers from does not leave the policy answering every request with its own size.
+    #[test]
+    fn the_fit_flag_is_cleared_when_the_replan_panics() {
+        let props = discrete(8192, 8192, 256);
+        let sizing = BlockSizing {
+            device_min: 128 * MIB,
+            device_max: 128 * MIB,
+            ..BlockSizing::default()
+        };
+        let mut heap = Heap::new(MockBackend, BlockPolicy::new(&props, u64::MAX, sizing));
+        let flag = Arc::clone(&heap.policy().fit_request);
+        let asked = Cell::new(0);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            allocate_fitted(
+                &mut heap,
+                24 * MIB,
+                true,
+                &mut |_| {},
+                |_| {
+                    asked.set(asked.get() + 1);
+                    if asked.get() == 1 {
+                        return Err(be("refused by the test"));
+                    }
+                    assert!(flag.load(Ordering::Relaxed), "set while the re-plan runs");
+                    panic!("inside the re-plan");
+                },
+                |heap, admit| heap.alloc(&Request::<MockBackend>::shared(0, 24 * MIB, 256), admit),
+            )
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(asked.get(), 2, "the panic was the re-plan's");
+        assert!(!fit_flag(&heap), "the flag is cleared after a panic");
+    }
+
+    /// A right-sized block is an open block like any other, so the schedule goes on from it: with
+    /// a minimum below the maximum, the block the type opens next is the schedule's second, not
+    /// its first again.
+    #[test]
+    fn a_right_sized_block_advances_the_schedule() {
+        let sizing = BlockSizing {
+            device_min: 128 * MIB,
+            device_max: 256 * MIB,
+            ..BlockSizing::default()
+        };
+        let (heap, asked, out) = fitted_with(MockBackend, sizing, 64 * MIB, 24 * MIB, true);
+        assert!(out.is_ok());
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        let next = Request::<MockBackend>::shared(0, 30 * MIB, 256);
+        assert_eq!(
+            heap.plan(&next),
+            Ok(heapr::Commit::NewBlock {
+                block_size: 256 * MIB,
+                request: 30 * MIB
+            }),
+            "the block after a right-sized one is the schedule's second"
+        );
+    }
+
     /// `HeapTooSmall` is final: nothing a retry does differs from the first attempt, so
     /// `try_after_release` does not give memory back for it, and every other failure is retried
     /// once memory has been released.
@@ -1444,17 +1806,25 @@ mod tests {
 
     /// Departure from gpu-allocator, a block over its heap: the block a type opens is capped at the
     /// heap holding it, so a request that fits a 3 MiB heap is sub-allocated from a 3 MiB block,
-    /// not a 4 MiB one the driver would refuse. (The guard is told the block, on a stub device.)
+    /// not a 4 MiB one the driver would refuse. The guard is told that block, on a stub device.
     #[test]
     fn a_block_is_capped_at_its_heap() {
         let pool = stub_pool(discrete(3, 8192, 256), u64::MAX);
         let (seen, _) = guard_sees(&pool, Location::GpuOnly, req(2 * MIB, 0b001), true, false);
+        // The guard refuses it, and is then asked about a block the request's size, which it
+        // refuses too.
         assert_eq!(
             seen,
-            [Commit::NewBlock {
-                block: 3 * MIB,
-                request: 2 * MIB
-            }]
+            [
+                Commit::NewBlock {
+                    block: 3 * MIB,
+                    request: 2 * MIB
+                },
+                Commit::NewBlock {
+                    block: 2 * MIB,
+                    request: 2 * MIB
+                }
+            ]
         );
         // And a request bigger than the heap is refused as too small, without asking the guard.
         let (seen, out) = guard_sees(&pool, Location::GpuOnly, req(4 * MIB, 0b001), true, true);
@@ -1775,15 +2145,19 @@ mod gpu_tests {
         drop((first, second));
     }
 
-    /// The mirror: a pooled buffer that no open block has room for opens a whole block, so with
-    /// room for the buffer but not for the block, the guard refuses it, naming the block and the
-    /// limit, before the pool asks the driver for anything.
+    /// The mirror: a pooled buffer that no open block has room for opens a whole block, which the
+    /// guard checks. With room for the buffer but not for the block the schedule would open, the
+    /// guard refuses that block, and the pool plans the allocation again with a block the buffer's
+    /// own size, which fits: the buffer lands in a shared block of exactly its size. With room for
+    /// less than the buffer, that block is refused too, naming it and the limit, before the pool
+    /// asks the driver for anything.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard() {
         let Some(be) = limited(4 * MAX_DEVICE_BLOCK) else {
             return;
         };
+        let ty = device_type_of(&be, REQUEST as usize);
         // Fill the open blocks of the type until the next request would open one.
         let mut held = Vec::new();
         // Blocks grow as the type fills, so the refusal is tested at a block that dwarfs the
@@ -1811,7 +2185,9 @@ mod gpu_tests {
                 other => panic!("a pooled request charged {other:?}"),
             }
         };
-        let (_filler, left) = fill_to(&be, (REQUEST + block) / 2);
+        // Room for the request and not for the schedule's block: the guard refuses that block,
+        // and the pool opens one the request's size instead.
+        let (filler, left) = fill_to(&be, (REQUEST + block) / 2);
         eprintln!(
             "room left {left} B for a pooled {REQUEST} B buffer that opens a {block} B block"
         );
@@ -1819,8 +2195,43 @@ mod gpu_tests {
             (REQUEST..block).contains(&left),
             "the room ({left} B) must hold the request and not its block"
         );
-        // The refusal's release trims the empty blocks of every type before the retry, so the
-        // block count can drop; the opens count says whether a block was made.
+        let opens = be.shared.pool.opens();
+        let shared_before = be.shared.pool.inspect(|heap| heap.type_stats(ty));
+        let fitted = be
+            .make_alloc(REQUEST as usize, BufferUsage::Activations)
+            .expect("the schedule's block is refused, so the pool opens one the request's size");
+        assert_eq!(be.shared.pool.opens(), opens + 1, "one block was opened");
+        let shared_now = be.shared.pool.inspect(|heap| heap.type_stats(ty));
+        assert_eq!(
+            shared_now.personal_blocks, shared_before.personal_blocks,
+            "a shared block, not a personal one"
+        );
+        assert_eq!(
+            shared_now.shared_bytes - shared_before.shared_bytes,
+            REQUEST,
+            "the new shared block is the request's size, not the schedule's {block} B"
+        );
+        drop(fitted);
+        drop(filler);
+
+        // Room for less than the request: the block its size is refused too, and the refusal names
+        // that block, not the schedule's. The refusal releases what the pool and the cache hold
+        // that nothing uses and tries again when that gave anything back (`make_buf_ex`), so the
+        // release is made first, to leave it nothing to free, and the room is read after it.
+        be.release_recycled();
+        assert_eq!(
+            be.shared
+                .pool
+                .inspect(|heap| heap.types().map(|ty| heap.empty_bytes(ty)).sum::<u64>()),
+            0,
+            "an empty block is left for the refusal to free"
+        );
+        let (_filler, left) = fill_to(&be, REQUEST / 2);
+        eprintln!("room left {left} B for a pooled {REQUEST} B buffer");
+        assert!(
+            left < REQUEST,
+            "the room ({left} B) must not hold the request"
+        );
         let opens = be.shared.pool.opens();
         let refused = be
             .make_alloc(REQUEST as usize, BufferUsage::Activations)
@@ -1828,8 +2239,17 @@ mod gpu_tests {
             .expect("the guard must refuse a block the budget cannot hold")
             .to_string();
         assert!(
-            refused.contains("budget exceeded") && refused.contains("the new shared block"),
-            "refused by the guard, naming the block: {refused}"
+            refused.contains("budget exceeded"),
+            "refused by the guard: {refused}"
+        );
+        let named = format!(
+            "{} requested (the new shared block a {} buffer opens)",
+            crate::fmt_bytes(REQUEST),
+            crate::fmt_bytes(REQUEST),
+        );
+        assert!(
+            refused.contains(&named),
+            "the refusal names the request's own block: {refused}"
         );
         assert!(refused.contains("INFR_VRAM_LIMIT"), "{refused}");
         assert_eq!(be.shared.pool.opens(), opens, "the pool opened a block");
@@ -2463,6 +2883,10 @@ mod gpu_tests {
     /// before its refusal is. Then the adapter's own refusal, of a request past its heap, which it
     /// makes before the driver is asked, leaves a pool with no block.
     ///
+    /// A refused block the request opens is asked about twice, the schedule's block and then a
+    /// block the request's size (`allocate_fitted`), and both leave no block; every other kind of
+    /// refusal is asked once. The fit flag is clear after each.
+    ///
     /// The range of an open block is mandatory: the test holds a 1 MiB buffer first, so a block
     /// is open, and the case fails if none has room. The block-opening and personal cases pick
     /// their sizes from the heap as construction left it, and are skipped by name when none of
@@ -2525,7 +2949,7 @@ mod gpu_tests {
                 .find(|&size| wanted(&planned(size)))
         };
         type Asked = fn(&Commit) -> bool;
-        let cases: [(&str, Option<u64>, bool, Asked); 4] = [
+        let cases: [(&str, Option<u64>, bool, Asked, bool); 4] = [
             (
                 "a range of an open block",
                 Some(
@@ -2537,14 +2961,17 @@ mod gpu_tests {
                 ),
                 false,
                 |c| *c == Commit::InOpenBlock,
+                false,
             ),
             (
                 "a block the request opens",
-                size_where(&[3 * MIB, 6 * MIB, 12 * MIB, 24 * MIB], |c| {
-                    matches!(c, Commit::NewBlock { .. })
-                }),
+                size_where(
+                    &[3 * MIB, 6 * MIB, 12 * MIB, 24 * MIB],
+                    |c| matches!(c, Commit::NewBlock { block, request } if block > request),
+                ),
                 false,
-                |c| matches!(c, Commit::NewBlock { .. }),
+                |c| matches!(c, Commit::NewBlock { block, request } if block > request),
+                true,
             ),
             (
                 "a personal block",
@@ -2554,15 +2981,17 @@ mod gpu_tests {
                 ),
                 false,
                 |c| matches!(c, Commit::Own(_)),
+                false,
             ),
             (
                 "a dedicated block",
                 Some(DEDICATED_MIN),
                 true,
                 |c| matches!(c, Commit::Own(bytes) if *bytes == DEDICATED_MIN),
+                false,
             ),
         ];
-        for (name, size, dedicated, is_asked) in cases {
+        for (name, size, dedicated, is_asked, replanned) in cases {
             let Some(size) = size else {
                 eprintln!("skip: {name}: no candidate size commits that on this heap now");
                 continue;
@@ -2583,9 +3012,26 @@ mod gpu_tests {
             let failed = refused.expect_err("a refusing guard stops the request");
             assert!(failed.error.to_string().contains("refused by the test"));
             let asked = asked.into_inner();
+            // A refused block the request opens is asked about again as a block the request's size
+            // (`allocate_fitted`); every other refusal is final at once.
             assert!(
-                asked.len() == 1 && is_asked(&asked[0]),
+                asked.len() == 1 + usize::from(replanned) && is_asked(&asked[0]),
                 "{name} ({size} B): the guard was asked {asked:?}"
+            );
+            if replanned {
+                assert_eq!(
+                    asked[1],
+                    Commit::NewBlock {
+                        block: reqs.size,
+                        request: reqs.size
+                    },
+                    "{name} ({size} B): the second ask is the request's own block"
+                );
+            }
+            assert!(
+                !s.pool
+                    .inspect(|heap| heap.policy().fit_request.load(Ordering::Relaxed)),
+                "{name} ({size} B): the fit flag is left set"
             );
             assert_eq!(
                 (books(), be.device_memory_allocations()),
@@ -3037,14 +3483,17 @@ mod gpu_tests {
         })
     }
 
-    /// The guard counts the blocks the held buffers keep open: with room for a request but not
-    /// for the block it would open, it refuses, and the refusal gives the held buffers back,
-    /// destroys the blocks they emptied (`Pool::trim`), and tries again, which then fits.
+    /// The guard counts the blocks the held buffers keep open. With room for a request but not for
+    /// the block the schedule would open, the pool opens a block the request's size and the cache
+    /// is left alone; only when the room cannot hold even that block does the refusal give the held
+    /// buffers back, destroy the blocks they emptied (`Pool::trim`), and try again, which then
+    /// fits.
     ///
-    /// The same with no cache and the blocks kept empty by `memory.retain_mib`: a request no kept
-    /// block can hold opens a block the room cannot, and the refusal trims the kept blocks, whose
-    /// bytes the guard counted as used, and the retry fits. To see it fail, leave `Pool::trim`
-    /// out of `VulkanShared::release_recycled`: the second case is refused outright.
+    /// The same with no cache and the blocks kept empty by `memory.retain_mib`: the refusal trims
+    /// the kept blocks, whose bytes the guard counted as used, and the retry fits. Only this case
+    /// depends on `Pool::trim`: leave it out of `VulkanShared::release_recycled` and the second
+    /// step here is refused outright, while draining the cache empties blocks that the policy
+    /// destroys unless they are a type's last.
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn a_guard_refusal_drains_the_cache_and_then_succeeds() {
@@ -3056,19 +3505,22 @@ mod gpu_tests {
             // room cannot hold, then drop everything into the cache.
             let (live, block) = fill_blocks(&be);
             drop(live);
-            assert!(held(&be) > 0, "the buffers are held");
+            let cached = held(&be);
+            assert!(cached > 0, "the buffers are held");
 
             // Leave room for the request and not for its block. The room is read from the guard's
             // own figure, without the held bytes `alloc_room` adds to it.
             let filler = guard_room(&be) - (REQUEST + block) / 2;
             assert!(filler >= DEDICATED_MIN);
-            let _filler = be
+            let filler = be
                 .make_alloc(filler as usize, BufferUsage::Activations)
                 .expect("filler");
-            assert!(
-                held(&be) > 0,
+            assert_eq!(
+                held(&be),
+                cached,
                 "the filler fitted without asking for the cache"
             );
+
             let blocks = reported_blocks(&be);
 
             // A size no held buffer has, so the request reaches the allocator, and no open block
@@ -3080,8 +3532,47 @@ mod gpu_tests {
                 be.check_vram_commit(want).is_err(),
                 "without the cache's memory the guard refuses {want:?}"
             );
-            assert_eq!(reported_blocks(&be), blocks);
+            assert_eq!(
+                reported_blocks(&be),
+                blocks,
+                "asking the guard opened nothing"
+            );
 
+            // The block the request's size fits the room: no drain.
+            let opens = be.shared.pool.opens();
+            let buf = be
+                .make_alloc(size, BufferUsage::Activations)
+                .expect("the pool opens a block the request's size, which fits");
+            assert_eq!(be.shared.pool.opens(), opens + 1);
+            assert_eq!(held(&be), cached, "the cache was not drained");
+            drop(buf);
+            drop(filler);
+
+            // Room for less than the request: even its own block is refused, so the cache is
+            // given back. A new size, so the buffer just dropped into the cache does not serve it.
+            let filler = guard_room(&be) - REQUEST / 2;
+            assert!(filler >= DEDICATED_MIN);
+            let _filler = be
+                .make_alloc(filler as usize, BufferUsage::Activations)
+                .expect("filler");
+            let size = REQUEST as usize + 8192;
+            let want = commit_of(&be, size, BufferUsage::Activations);
+            assert!(matches!(want, Commit::NewBlock { .. }), "{want:?}");
+            let blocks = reported_blocks(&be);
+            let own = requirements_of(&be, size).size;
+            assert!(
+                be.check_vram_commit(Commit::NewBlock {
+                    block: own,
+                    request: own
+                })
+                .is_err(),
+                "without the cache's memory not even a block the request's size fits"
+            );
+            assert_eq!(
+                reported_blocks(&be),
+                blocks,
+                "asking the guard opened nothing"
+            );
             let buf = be
                 .make_alloc(size, BufferUsage::Activations)
                 .expect("the refusal gives the held buffers back and the retry fits");
@@ -3136,13 +3627,39 @@ mod gpu_tests {
         );
         let filler = guard_room(&be) - (size + block) / 2;
         assert!(filler >= DEDICATED_MIN);
-        let _filler = be
+        let filler = be
             .make_alloc(filler as usize, BufferUsage::Activations)
             .expect("filler");
         let want = commit_of(&be, size as usize, BufferUsage::Activations);
         assert!(
             be.check_vram_commit(want).is_err(),
             "with the kept blocks counted as used the guard refuses {want:?}"
+        );
+        // The block the request's size fits the room, so the kept blocks stay. The buffer is held
+        // to the end, so no block it leaves behind has room for the request below.
+        let kept_bytes = be.shared.pool.inspect(|heap| heap.empty_bytes(ty));
+        assert!(kept_bytes > 0);
+        let first = be
+            .make_alloc(size as usize, BufferUsage::Activations)
+            .expect("the pool opens a block the request's size, which fits");
+        assert_eq!(
+            be.shared.pool.inspect(|heap| heap.empty_bytes(ty)),
+            kept_bytes,
+            "the kept blocks were not trimmed"
+        );
+        drop(filler);
+
+        // Room for less than the request: its own block is refused too, and the refusal trims the
+        // kept blocks.
+        let filler = guard_room(&be) - size / 2;
+        assert!(filler >= DEDICATED_MIN);
+        let _filler = be
+            .make_alloc(filler as usize, BufferUsage::Activations)
+            .expect("filler");
+        let want = commit_of(&be, size as usize, BufferUsage::Activations);
+        assert!(
+            matches!(want, Commit::NewBlock { .. }),
+            "no open block has room for a second {size} B request: {want:?}"
         );
         let blocks = reported_blocks(&be);
         let buf = be
@@ -3158,7 +3675,7 @@ mod gpu_tests {
             "the trim destroyed more blocks than the retry opened"
         );
         assert_pool_consistent(&be, "after the guard trimmed the kept blocks");
-        drop(buf);
+        drop((first, buf));
     }
 
     /// Open shared blocks with pooled `GpuOnly` buffers that are not activations (so no cache

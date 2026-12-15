@@ -508,34 +508,35 @@ the blocks the `memory.retain_mib` tuning parameter keeps, none by default), so
 a forward that fills several blocks opened and destroyed them every time. The
 pool's block sizes and that retention budget are the `memory.block_min_mib`,
 `memory.block_max_mib` and `memory.retain_mib` tuning parameters, described in
-[kernel-tuning.md](kernel-tuning.md). With the cache on, a dropped activation
-buffer in a shared block is held instead, and the next request of exactly its
-size takes it back; a forward whose buffers repeat then never reaches the pool.
-Held buffers beyond the budget are freed oldest first, so sizes that do not
-repeat (a last prefill chunk, a depth-dependent buffer) cannot pile up. The held
-bytes stay counted where the pool's blocks are (`device_used`, the pool blocks)
-and are not counted as live activations; `INFR_PROF_VRAM=1` prints them as
-`held for reuse`. They go back to the pool when an allocation is refused or
-fails (it is then tried once more), when a KV buffer is refused for the
-allocation count, when a unified-memory spill or a `kv.overflow` placement would
-otherwise send a buffer off the device, and when the backend is torn down. Each
-of those releases (all but the teardown) also destroys the pool's empty shared
-blocks, each memory type's last block among them (and those `memory.retain_mib`
-keeps), and, on a device that reports `VK_EXT_memory_budget`, waits briefly for
-the driver's free figure to show the freed blocks before the decision is taken
-again. Readings of the device's free memory (`VulkanBackend::vram`, so
-`infr serve`'s `/status` and `infr tune show`'s `memory:` line) add what the
-backend holds that nothing uses, and report it as `VramInfo::held`: the held
-buffers, plus, on a device with a live budget, the empty blocks of the
-device-local memory types. So `available` there can read higher than the
-driver's free figure by up to the cache's budget and those blocks. The ceiling a
-plan budgets against (`VramInfo::alloc_room`) subtracts that field: the
-allocation guard counts held buffers and empty blocks as in use, so a plan that
-counted them as room would plan memory the guard refuses. Reading changes
-nothing. KV, weights, staging, readback and the buffers large enough to be
-dedicated allocations are never held. The default covers the per-forward
-transient set of most of the models it was measured on, not every one (the
-exception that is known is recorded as B-ACT-RECYCLE-MX550-CHURN in
+[kernel-tuning.md](kernel-tuning.md); a block the allocation guard refuses is
+replaced once by a block the buffer's own size before the allocation fails. With
+the cache on, a dropped activation buffer in a shared block is held instead, and
+the next request of exactly its size takes it back; a forward whose buffers
+repeat then never reaches the pool. Held buffers beyond the budget are freed
+oldest first, so sizes that do not repeat (a last prefill chunk, a
+depth-dependent buffer) cannot pile up. The held bytes stay counted where the
+pool's blocks are (`device_used`, the pool blocks) and are not counted as live
+activations; `INFR_PROF_VRAM=1` prints them as `held for reuse`. They go back to
+the pool when an allocation is refused or fails (it is then tried once more),
+when a KV buffer is refused for the allocation count, when a unified-memory
+spill or a `kv.overflow` placement would otherwise send a buffer off the device,
+and when the backend is torn down. Each of those releases (all but the teardown)
+also destroys the pool's empty shared blocks, each memory type's last block
+among them (and those `memory.retain_mib` keeps), and, on a device that reports
+`VK_EXT_memory_budget`, waits briefly for the driver's free figure to show the
+freed blocks before the decision is taken again. Readings of the device's free
+memory (`VulkanBackend::vram`, so `infr serve`'s `/status` and
+`infr tune show`'s `memory:` line) add what the backend holds that nothing uses,
+and report it as `VramInfo::held`: the held buffers, plus, on a device with a
+live budget, the empty blocks of the device-local memory types. So `available`
+there can read higher than the driver's free figure by up to the cache's budget
+and those blocks. The ceiling a plan budgets against (`VramInfo::alloc_room`)
+subtracts that field: the allocation guard counts held buffers and empty blocks
+as in use, so a plan that counted them as room would plan memory the guard
+refuses. Reading changes nothing. KV, weights, staging, readback and the buffers
+large enough to be dedicated allocations are never held. The default covers the
+per-forward transient set of most of the models it was measured on, not every
+one (the exception that is known is recorded as B-ACT-RECYCLE-MX550-CHURN in
 `docs/backlog.md`).
 
 ### Vulkan kernel tuning

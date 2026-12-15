@@ -6,8 +6,8 @@ are on crates.io (`heapr = "0.2"` and `heapr-vulkan = "0.2"` are workspace
 dependencies). S2's first step is on `main` (`259042df`, memory locations from
 heapr-vulkan). S2's pool placement, S3's device-memory count and S5's
 explicit-type requests are stacked on the branch `land/heapr-s2s3` and not
-merged to `main` yet. S4 is split into S4a to S4d (below); S4a and S4b are built
-on that branch, and S4c and S4d are open.
+merged to `main` yet. S4 is split into S4a to S4d (below); S4a, S4b and S4c are
+built on that branch, and S4d is open.
 
 Source: a read-only research report on `main`, code reads with no runs. Where
 the report marks a claim as an inference, this plan says so. Nothing below was
@@ -744,21 +744,63 @@ In build order. Every test below is **proposed, not written**.
     not read as memory freed. `overflow_spills_the_minimum_when_nothing_fits`
     then priced and placed 71303168 bytes alike. The near-budget case on the
     MX550 is not run.
-  - **S4c: near-budget block sizing, driven by a refusal.** heapr already lets a
-    policy answer `block_size` with the request itself. S4c adds the signal:
-    when the guard refuses a block-opening request, the retry asks for a block
-    sized to the request (a `fit_request` flag on `BlockPolicy`, set for the
-    retry only), so a 24 MiB buffer near the budget opens a 24 MiB block, not a
-    128 MiB one. Its check is
-    `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` on the MX550 at a
-    lower `memory.post_kv_reserve_mib` (about 140 to 170 MiB, from office-infr's
-    report of 2026-12-13); the decision on the reserve value waits for that run.
-    Two tests pin today's refusal and must be rewritten on purpose, saying so:
-    `a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard` (it expects the
-    refusal that S4c turns into a request-sized block) and
-    `a_guard_refusal_drains_the_cache_and_then_succeeds` (its retry would no
-    longer need the cache's memory). Machines: the MX550 (office-infr), then the
-    RX 7900 XTX.
+  - **S4c: near-budget block sizing, driven by a refusal.** Done on the landing
+    branch `land/heapr-s2s3`, not merged to `main`. Both device tests below pass
+    on the RX 9060 XT (one run) and on the Raphael iGPU (8 of 8 runs), with the
+    S4b settle fix underneath, under RADV (Mesa 26.3.1), 2026-12-16; the RX 7900
+    XTX, the MX550 and AMD Windows are not run yet (the orchestrator,
+    office-infr and the windows-9060xt session check them). When the guard
+    refuses a shared block that a request opens and that is bigger than the
+    request, `Pool::allocate` plans the allocation again once, under the same
+    lock, with `BlockPolicy`'s `fit_request` set: `block_size` then answers the
+    request itself, which heapr opens as a shared block (a request not bigger
+    than the answer is shared, not personal) holding exactly it, a fresh block
+    starting at offset 0 so the alignment needs no room. `allocate_fitted` makes
+    the decision from the refusal alone, reading no budget in `block_size`; the
+    flag is an `Arc<AtomicBool>` cleared by a drop guard (`Fitting`) on every
+    path, a panic included. A right-sized block counts in `open_blocks`, so it
+    advances `VkPolicy`'s doubling schedule. A refusal the smaller block cannot
+    cure (a block already the request's size, a personal or dedicated block, a
+    device without a live budget, which charges every request its size) is not
+    planned again. The order on a refusal is the right-sized plan first, then
+    S4b's `try_after_release`, which lives outside `Pool::allocate` in
+    `make_buf_ex`: a refusal the right-sized block cures never drains the cache.
+    `Pool::allocate_in_type` is dedicated-only and asks the guard nothing, so it
+    needs no change. Tests, each shown to fail with a planted defect (no
+    re-plan, a second re-plan, the flag left set, a re-plan on a refusal that is
+    not a block's, and a re-plan on a block already the request's size):
+    `near_the_budget_a_block_is_sized_to_the_request`,
+    `a_request_that_does_not_fit_is_replanned_exactly_once`,
+    `a_refusal_a_smaller_block_cannot_cure_is_not_replanned`,
+    `the_fit_flag_is_cleared_after_a_backend_error`,
+    `the_fit_flag_is_cleared_when_the_replan_panics`,
+    `a_right_sized_block_advances_the_schedule`; three existing tests that
+    refuse every commitment now expect the second question
+    (`a_request_that_opens_a_block_asks_the_guard_for_the_block`,
+    `a_refused_request_leaves_the_heap_as_it_was`,
+    `a_block_is_capped_at_its_heap`). The three device tests whose premise S4c
+    reverses are rewritten on purpose:
+    `a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard` now has room
+    for the request and not for the schedule's block and expects a shared block
+    of exactly the request, then room for less than the request and expects the
+    refusal to name the request's own block; and
+    `a_guard_refusal_drains_the_cache_and_then_succeeds` expects the cache and
+    the kept blocks left alone while the request's own block fits, and drained
+    or trimmed only when even that block is refused; and
+    `a_refused_allocation_leaves_no_half_made_block` expects the guard asked
+    twice for a refused block the request opens (the schedule's block, then a
+    block the request's size), once for every other kind, and the fit flag clear
+    after each, with the heap unchanged as before.
+
+    The MX550 check is a procedure for office-infr, not yet run:
+    `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` on the MX550 with
+    `memory.post_kv_reserve_mib` started at 256 and bisected down (each step the
+    midpoint between the last passing and the last failing value). A table row
+    for the MX550 lands only if the smallest passing value is in 140 to 170 MiB
+    (office-infr's report of 2026-12-13); otherwise the default stays, the
+    result goes in the backlog, and no reserve value moves. Machines: the MX550
+    (office-infr), then the RX 7900 XTX.
+
   - **S4d: the large-activation and recycler decision.** Decided only on the
     measurements above: the XTX streamed-model runs and the MX550 baseline.
     Retention helps pooled activations only. An activation of `DEDICATED_MIN`

@@ -119,6 +119,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Near the Vulkan allocation guard's budget, a pooled buffer opens a block its
+  own size.** When the guard refuses the shared block a pooled `GpuOnly` buffer
+  would open (the whole block counts against the budget, so a 24 MiB buffer
+  could be refused for the 128 MiB block of the `memory.block_min_mib` to
+  `memory.block_max_mib` schedule), the pool plans the allocation once more with
+  a shared block holding exactly that buffer, and the buffer is refused only if
+  that block does not fit either. A refusal the smaller block cures no longer
+  gives back the held activation buffers (`kernels.vulkan.act_recycle_mb`), as
+  every refused allocation did before; they are given back only when that block
+  is refused too. The guard is asked once more per such refusal, and a block
+  made this way counts among the type's open blocks, so the schedule's next
+  block is larger by one doubling step. Nothing changes while the schedule's
+  block fits the room.
+
 - **A refused Vulkan allocation now also frees the pool's empty blocks, and the
   backend counts them as room it can reclaim.** When the allocation guard or the
   driver refuses an allocation, the backend gave back the held activation

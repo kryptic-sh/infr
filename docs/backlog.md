@@ -2056,7 +2056,10 @@ schedule gpu-allocator 0.28 had; a block is capped at its heap, and the
 activation cache that keeps the churn away is `kernels.vulkan.act_recycle_mb`
 (`crates/infr-vulkan/src/recycle.rs`, `docs/config.md`). What is open here (the
 growth that sizes a block past its request near the budget) is plan 36's S4
-(block policy near the budget, and trimming the retained last block).
+(block policy near the budget, and trimming the retained last block). S4c now
+sizes a refused block-opening request to the request itself (plan 36, S4c; the
+MX550 run that decides the reserve is still owed, and
+B-POOL-FIT-REQUEST-UNTRACKED lists what it leaves open).
 
 Measured with `INFR_PROF_VRAM=1 infr bench <gguf> --pg 4096,64 -r 1`, Qwen3-0.6B
 and gemma-3-1b-it Q4_K_M: open pool blocks went from 320 to 8 MiB on the MX550
@@ -2087,6 +2090,33 @@ Open:
   device-local heap. The pool's unit tests run with the cache off
   (`test_config`) so they keep counting frees; only the tests in `pool.rs`'s
   `gpu_tests` that name it run with it on.
+
+### B-POOL-FIT-REQUEST-UNTRACKED — what a request-sized block near the budget leaves unchecked (2026-12-16)
+
+**Tag:** vulkan · pool · **Kind:** consequences of plan 36's S4c, not bugs found
+**Evidence:** read from the code (`allocate_fitted`, `Commit::checked`,
+`BlockPolicy::block_size` in `crates/infr-vulkan/src/pool.rs`); no run measured
+either
+
+When the guard refuses a block that a pooled `GpuOnly` request opens and that is
+bigger than the request, the pool plans the allocation again with a shared block
+holding exactly the request. Two things are left open that nothing tracks:
+
+- **A right-sized block below `VRAM_GUARD_MIN_ALLOC` is admitted without a
+  budget reading.** `Commit::checked` lets a commitment below that size through
+  unasked, so after the schedule's block was refused, a request under it opens
+  its own block with no check against the budget, as the small allocations of
+  their own already are. The overshoot is at most one such block per refused
+  opening. Settled by: deciding whether the second attempt should ask the guard
+  whatever the size.
+- **Near the budget every opening becomes right-sized.** A right-sized block
+  counts in `open_blocks`, so the schedule's next block doubles and is likelier
+  to be refused in turn, and small activations can each become their own
+  `VkDeviceMemory`: one `vkAllocateMemory` per opening, destroyed when the block
+  empties at `memory.retain_mib` of 0. Nothing checks `maxMemoryAllocationCount`
+  on this path. Settled by: a deep prefill on the MX550 at the lowered reserve
+  (the plan's bisection) counting `Pool::opens` and the live block count per
+  forward (`INFR_PROF_VRAM=1`), against that limit.
 
 ### B-UMA-SPILL-RELEASE-WAIT — a unified-memory spill near the edge can wait on the driver every forward (2026-12-15)
 

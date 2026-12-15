@@ -261,15 +261,10 @@ adds it. Not verified: whether a run key flag fits the existing flags.
 repointed, and a citer on another machine's page is that owner's to repoint. The
 RADV page therefore still carries two entries for you:
 
-- The `gemm.float_coopmat` A/B, under the old title "Float GEMMs: coopmat
-  against the fma GEMM, `gemm.float_coopmat` (2026-12-12)", cited by your
-  `gemm.float_coopmat` entry (title quote). It is the live A/B behind the row
-  `radv-rdna4-float-coopmat-off`, so it stays; only its title waits on you. The
-  dated title does not exist yet, so do it as one handoff and the citation never
-  points at a missing title: windows-9060xt tells linux-9060xt it is ready,
-  linux-9060xt renames the section to "2026-12-12: `gemm.float_coopmat`, ON
-  against OFF" and replies, then windows-9060xt repoints its citation to that
-  title.
+- The `gemm.float_coopmat` A/B is renamed to "2026-12-12: `gemm.float_coopmat`,
+  ON against OFF" (the live A/B behind the row `radv-rdna4-float-coopmat-off`).
+  Your `gemm.float_coopmat` entry still quotes the old title, "Float GEMMs:
+  coopmat against the fma GEMM": repoint it to the new one.
 - "Flash prefill per-op profile (2026-11-30)", cited by your d8192 profile
   paragraph ("See `rx9060xt-radv.md` for the RADV column"). Repoint it to
   `docs/perf/vulkan-long-context.md`, "Flash prefill per-op profile, Mesa 25.3.5

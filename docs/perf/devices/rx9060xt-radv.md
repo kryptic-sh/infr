@@ -416,11 +416,7 @@ those of Qwen3-Q6_K 6587.47 and 5956.16), so the shallow gain is not resolved.
 Verdict: C is +2.1% to +3.2% at depth (runs within 1%) and costs no speed in any
 cell; backs the row `radv-rdna4-coopmat-fresh-acc`.
 
-### Float GEMMs: coopmat against the fma GEMM, `gemm.float_coopmat` (2026-12-12)
-
-Kept under this title because `rx9060xt-amdwin.md` cites it
-(`B-AMDWIN-PAGE-RADV-CITERS`); it is the A/B of `gemm.float_coopmat`, ON against
-OFF.
+### 2026-12-12: `gemm.float_coopmat`, ON against OFF
 
 - Tree: release build of `c5ea4e31`.
 - Device and driver: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel

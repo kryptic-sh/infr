@@ -198,9 +198,10 @@ engine and backend work.
 If it is reopened, the cheap shape is a status page compiled into the binary
 (`include_str!`) and served at `/` by the existing axum router in
 `crates/infr-server`, like llama-server's built-in UI, reading `GET /status` and
-`GET /metrics` (built 2026-10-29 for operating the service; see B80). Model
-management (pull with progress, cache listing, a fit estimate per quant) would
-come after that, and a native wrapper only if there were demand for a tray app.
+`GET /metrics` (built 2026-10-29 for operating the service; see
+`docs/backlog.md`, B80). Model management (pull with progress, cache listing, a
+fit estimate per quant) would come after that, and a native wrapper only if
+there were demand for a tray app.
 
 ---
 

@@ -1336,8 +1336,9 @@ row. What to build, in the order the evidence points:
   device being bandwidth-bound; a device with cheap bandwidth and costly
   dispatches shows the count, and the RX 7900 XTX is such a device: native
   decode there was 0.52x dense shallow and 0.63x at d16384 (the table under
-  (c)). The RX 7900 XTX and Raphael iGPU fold measurements landed below
-  (2026-12-10); **Pending:** the RX 9060 XT measurement.
+  (c)). The RX 7900 XTX and Raphael iGPU fold measurements are recorded in
+  `docs/kernel-tuning.md`, `exl3_mmv.fuse_had` (2026-12-10); **Pending:** the RX
+  9060 XT measurement.
 - **Open from the rotation fold.** Each `exl3_mmv_had` workgroup rotates the
   128-blocks of its k range itself, so every workgroup of a split repeats the
   same rotation (the price of no extra dispatch and no intermediate write); a
@@ -1511,10 +1512,10 @@ prompt 0 (kl_max 1.9181e-4 against offset 1.6801e-5, kl_mean 1.0126e-4 against
 about 2.7x on `lfm3-f16` `gpu-ub32` prompt 2 (3.4098e-5 against 1.2703e-5), in
 the `first` phase only; the other phases of these runs stay inside their bounds
 (only the mixed-phase failures, recorded separately, fail there). **Localised
-(2026-12-12), not yet confirmed:** the per-kernel cases below point at the
-coopmat GEMMs. **Confirmed (2026-12-12)** by the `gemm.float_coopmat` A/B on
-LFM3, which leaves attention on coopmat: see the Decision below (the whole-model
-mask below also masked attention coopmat).
+(2026-12-12), not yet confirmed:** the per-kernel S5 cases, recorded in
+`docs/kernel-tuning.md`, point at the coopmat GEMMs. **Confirmed (2026-12-12)**
+by the `gemm.float_coopmat` A/B on LFM3, which leaves attention on coopmat: see
+the Decision below (the whole-model mask below also masked attention coopmat).
 
 **Also on RDNA3 (RX 7900 XTX, 2026-12-13).** The S7 run on the XTX (`Vulkan0`,
 Mesa RADV 26.3.1, `main` at `8b9589ae`, `INFR_TOL_REFCACHE=on`; see the
@@ -1682,10 +1683,11 @@ measured. The nine `lfm3-f16-*-rdna4` `KNOWN_DEFECTS` entries are removed.
 
    Still to do: flip `radv-rdna4-float-coopmat-off` and
    `amd-proprietary-rdna4-float-coopmat-off` back (delete them) only when a
-   coopmat variant lands within the fma path's accuracy class: the harness error
-   above is still one-signed (means −0.79 to −1.00 against the fma GEMM's about
-   0), and the F16 excess just above is unexplained. Other formats (Q4_0, Q5_0,
-   Q5_1, Q8_0, the i-quants) and the `_cm8` and `_bf16cm` tiles have no twin.
+   coopmat variant lands within the fma path's accuracy class: the per-kernel
+   harness error (`docs/kernel-tuning.md`) is still one-signed (means −0.79 to
+   −1.00 against the fma GEMM's about 0), and the F16 excess just above is
+   unexplained. Other formats (Q4_0, Q5_0, Q5_1, Q8_0, the i-quants) and the
+   `_cm8` and `_bf16cm` tiles have no twin.
 
 ### B-RDNA4-COOPMAT-ACCUM — RDNA4's WMMA accumulate, fitted bit for bit; modelled as `CoopmatUnit::Rdna4` (2026-12-12)
 
@@ -8672,13 +8674,13 @@ residue worth tracking; what follows is that plus what was deliberately left.
   Recorded in `docs/internals/disk-streaming.md`, "Prefill order decides what a
   sweep costs". The residue:
   - **The remaining gap to the single-chunk arm is HOST cost, not I/O.** Same
-    6.31 GB, but 779.9 t/s against 1049.6: layer-major builds and compiles a
-    graph per (layer, chunk) — 40 x 4 here — where the one-chunk arm builds one.
-    `build` re-declares every weight handle for the whole model on each call and
-    `alloc_scratch` re-allocates the whole Internal set per execute, so both
-    scale with the dispatch count. A per-(layer, batch-shape) plan cache, or a
-    span band wider than one layer, is the obvious next lever; neither was
-    tried.
+    6.31 GB read as the single-chunk arm, but 779.9 t/s against its 1049.6:
+    layer-major builds and compiles a graph per (layer, chunk) — 40 x 4 here —
+    where the one-chunk arm builds one. `build` re-declares every weight handle
+    for the whole model on each call and `alloc_scratch` re-allocates the whole
+    Internal set per execute, so both scale with the dispatch count. A
+    per-(layer, batch-shape) plan cache, or a span band wider than one layer, is
+    the obvious next lever; neither was tried.
   - **The activation reserve is priced at the FULL context, not the prompt.**
     `layer_major_act_bytes` reserves `ctx * n_embd` f32 out of the streaming
     budget (`dense_stream_budget_at`) because those buffers are allocated
@@ -9167,8 +9169,7 @@ breaks). What is left:
 - **A real V4 GGUF has been opened (2026-08-12):** recorded in
   `docs/models/deepseek-v4.md`, "The shipped V4-Flash file's tensor shapes".
   What is still NOT verified against a real file: any NUMBER the graph computes
-  — the refusal fires before a single forward pass, so shapes and names are all
-  this proves.
+  (see "The shipped V4-Flash file's numbers" above).
 
 ### B-DSV4 — what the V4 attention primitives do NOT cover yet (2026-08-10)
 
@@ -10229,8 +10230,9 @@ DeepSeek defect".
 
 #### Coverage gaps, stated plainly
 
-- The f32-activation row above also drops coopmat from the ATTENTION kernels
-  (`INFR_NO_COOPMAT` disables the device feature wholesale), so it is not a pure
+- The f32-activation row (`docs/perf/playbook.md`, "The activation-route
+  ladder") also drops coopmat from the ATTENTION kernels (`INFR_NO_COOPMAT`
+  disables the device feature wholesale), so it is not a pure
   activation-precision A/B. Its pp512 matching the earlier `exact_linear_acts`
   measurement to within a point is what makes it trustworthy as one anyway.
 - The Metal MLA path was not looked at at all, and the residual fix was verified
@@ -10802,10 +10804,10 @@ answer).
 **Superseded diagnosis branches, a decision for the user: delete?**
 `office/s9-row-floor` (the parked two-order attempt),
 `office/xe1-ub32-tap-probe` (the first tap probe) and `office/xe1-localize` (the
-localization probe above). The numbers they produced are recorded in
+localization probe). The numbers they produced are recorded in
 `docs/testing/gpu-tolerance.md`, "The Xe1 float `ub32` miss, localised per op",
 but deleting `office/xe1-localize` drops the probe code in `62183715` and
-`efce0b74`, which the evidence above cites.
+`efce0b74`, which that section cites.
 
 Start with the f32 float GEMV family (`native_gemv`: `native_q4k`, `native_q6k`,
 `native_q5_0`, `native_q8_0`, declared `F32_LINEAR`), which gemma3-1b's float
@@ -10923,7 +10925,7 @@ block growth the reserve pays for
 MiB) and the guard, the fit and the VRAM-first KV placement read one snapshot
 value. A 32 MiB post-KV reserve on the MX550 was tried again on 2026-12-12 after
 the two placement defects it exposed were fixed; the row shipped on 2026-12-13
-and was removed the same day after a deep fill (below), so the MX550 uses the
+and was removed the same day after a deep fill, so the MX550 uses the
 generic 256.
 
 Recorded in `docs/kernel-tuning.md`, "The MX550's reserves, measured": the
@@ -10938,12 +10940,13 @@ refusals were not re-measured at 16k and 32k with the spill on (the `infr bench`
 cells at those depths were not run after the change).
 
 **Open: the guard headroom (`memory.guard_headroom_mib`, formerly the
-`GUARD_HEADROOM` constant in `infr-vulkan`).** The 2026-12-13 decision above
-covers only the post-KV reserve. No decision was made about the guard headroom:
-it is still the fixed generic 256 MiB default, owed either sizing from what it
-guards or an explicit decision to keep it. The 2026-12-07 owner decision asked
-for both reserves to be sized from what each guards; constraints that still
-apply to this one:
+`GUARD_HEADROOM` constant in `infr-vulkan`).** The 2026-12-13 reserve decision
+(`docs/kernel-tuning.md`, "The MX550's reserves, measured") covers only the
+post-KV reserve. No decision was made about the guard headroom: it is still the
+fixed generic 256 MiB default, owed either sizing from what it guards or an
+explicit decision to keep it. The 2026-12-07 owner decision asked for both
+reserves to be sized from what each guards; constraints that still apply to this
+one:
 
 - Never undercut today's margin on a large heap where it was measured necessary:
   no return of the gemma-4-31B mid-prefill failure the code's docs describe,
@@ -10965,7 +10968,6 @@ fallback without a live budget.
 Still owed: the Qwen3-30B-A3B paged-model measurement above, and a check that
 `auto` leaves the ring alone on a Windows discrete device (it keys on the raw
 `heapBudget` of a separate small BAR heap, measured on the MX550 only).
-`docs/kernel-tuning.md` names this entry.
 
 **KV fit slice, findings 2026-12-13 (the automatic q8 removal and the spill
 default).**
@@ -13030,8 +13032,9 @@ What is left:
     way the request's lists and dicts are, since it must stay a number. Outside
     `1e-4 <= |x| < 1e16` it comes out in fixed notation, `nan` as `NaN`, and a
     tie rounds up (Rust's `{}`). Reached by GigaChat3 / 3.1 and functionary v3.2
-    (above). A list or dict the template builds itself (`'x' ~ [1, 'a']`) is
-    also written JSON-style; no checked template does that.
+    (`docs/server.md`, "Chat templates"). A list or dict the template builds
+    itself (`'x' ~ [1, 'a']`) is also written JSON-style; no checked template
+    does that.
   - minijinja has no tuple and no range type: `(1, 2)`, `dictsort`, `items` and
     `range(3)` print as lists.
   - A float in a `str.format` field with a spec but no type (`{:>20}`) gets
@@ -13467,11 +13470,11 @@ final build, 16 threads:
 - **Attention.** Single-threaded on a Qwen3 pp512 layer (34.49 ms): taking the
   `exp` out left 32.62 ms, taking the PV accumulation out as well left 20.37 ms,
   so the q·k dots and their bookkeeping are about 60% and PV about a third
-  (measured with the PV chunking declined below in place, which changed
-  nothing). A register-blocked q·k tile (several queries against several keys,
+  (measured with the PV chunking in place, which changed nothing and was
+  declined). A register-blocked q·k tile (several queries against several keys,
   each dot keeping `dot`'s eight-lane FMA order so the result stays
-  bit-identical) is the untried next step; see "considered and declined" for
-  what did not help.
+  bit-identical) is the untried next step; what did not help is in
+  `perf/cpu.md`, "Considered and declined, prefill and thread placement".
 - **Decode**: Qwen3-1.7B's tg128 against llama.cpp, and the single-threaded
   comparison, are in `perf/cpu.md`. The gap is in scaling past 8 threads; not
   profiled further. Candidates: the per-op handoff (about 480 ops per token),
@@ -15938,7 +15941,7 @@ the parameter list ("`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced").
   `infr tune check <model>` under it for one model at a time. If it is taken, a
   class row in `table.toml` for
   `vendor = "amd", driver = "AMD_PROPRIETARY", integrated = false` is the place,
-  with these figures as its source.
+  with the table in `perf/devices/rx7900xtx-amdwin.md` as its source.
 
 - **The decode floor on the integrated GPU** stays 64: 16 measured slower there
   at depths 256 and 1024 and within the samples' spread elsewhere.
@@ -15947,8 +15950,8 @@ the parameter list ("`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced").
   there; whether that buys a more responsive desktop on Windows was not measured
   (no frame-time or compositor statistic was taken while a forward ran). B228
   has the conditional follow-up.
-- **`gemv.kq_fma` on devices with an accelerated dot** stays off: the table
-  above has what on costs.
+- **`gemv.kq_fma` on devices with an accelerated dot** stays off: the
+  `gemv.kq_fma` rows in the device files have what on costs.
 
 **Left inline, measured on Polaris only (PR 107):** the rows-per-workgroup
 picker `Recorder::kq_fma_gemv_rows` (8 rows only when that fills the last pass
@@ -16034,20 +16037,21 @@ infr submits on a COMPUTE-only queue family by default where a device has one
 (tuning parameter `queue.family`, default `auto`;
 `VulkanBackend::pick_queue_family`). The reason is a responsive desktop: the
 compositor renders on the universal family's ring, and a long forward on that
-ring stalls its frames. Nothing about it has been measured on Linux by the
-project. The owner has a Linux machine and will run this.
+ring stalls its frames. Its cost on Linux under RADV has since been measured on
+the RX 7900 XTX and the Raphael iGPU, headless and in a desktop session
+(recorded below).
 
-**What is unmeasured.** The cost or gain of the compute-only queue on Linux
-under RADV (amdgpu), on whatever GPU that machine has, in two states:
-**headless** (no compositor or display server running) and **with a desktop
-session running**. The owner's hypothesis is that headless it costs nothing. The
-only Linux figure is the contributor's, on an RX 580 under RADV (Polaris10), in
-the description of pull request 106 under "Cost": qwen2.5-0.5b Q4_K_M, pp512
-1311.6 to 1299.9 t/s and tg256 161.6 to 152.2 t/s, "about 6% decode", prefill
-unchanged; and in the same description and the changelog, zeta-2.1 Q4_K_M,
-prefill 153 to 166 tok/s and decode 31.2 to 30.7 tok/s while glxgears held 130
-fps where it had dropped to 7. Whether a desktop was running during the qwen2.5
-re-measurement is not stated (glxgears implies one for the zeta run).
+**What is still unmeasured on Linux.** Desktop responsiveness under either
+family (no frame-time statistic was taken while a forward ran), and any GPU but
+those two. The owner's hypothesis, that headless it costs nothing, was refuted
+on the RX 7900 XTX. The only other Linux figure is the contributor's, on an RX
+580 under RADV (Polaris10), in the description of pull request 106 under "Cost":
+qwen2.5-0.5b Q4_K_M, pp512 1311.6 to 1299.9 t/s and tg256 161.6 to 152.2 t/s,
+"about 6% decode", prefill unchanged; and in the same description and the
+changelog, zeta-2.1 Q4_K_M, prefill 153 to 166 tok/s and decode 31.2 to 30.7
+tok/s while glxgears held 130 fps where it had dropped to 7. Whether a desktop
+was running during the qwen2.5 re-measurement is not stated (glxgears implies
+one for the zeta run).
 
 The measurements on Windows and Linux, and the owner's decision against display
 detection: recorded in `docs/kernel-tuning.md`, "Which queue inference runs on".
@@ -16056,11 +16060,12 @@ detection: recorded in `docs/kernel-tuning.md`, "Which queue inference runs on".
 during those runs was not recorded. The owner's reading is that the integrated
 GPU showed no cost because it was not driving any display, while the RX 7900
 XTX, which was, showed 4.2%. If that is right, the cost follows the display, not
-the device: it is one more reason the default is the compute-only queue (below),
-and it means the tuning row that sets `queue.family = auto` for AMD integrated
-GPUs on the proprietary driver rests on a measurement of an integrated GPU with
-no display attached. To settle it on Windows: repeat the A/B with the monitor on
-the integrated GPU's output, and again with the RX 7900 XTX driving nothing.
+the device: it is one more reason the default is the compute-only queue
+(`docs/kernel-tuning.md`, "Which queue inference runs on"), and it means the
+tuning row that sets `queue.family = auto` for AMD integrated GPUs on the
+proprietary driver rests on a measurement of an integrated GPU with no display
+attached. To settle it on Windows: repeat the A/B with the monitor on the
+integrated GPU's output, and again with the RX 7900 XTX driving nothing.
 
 **Commands.** Build `infr` in release. The model is `Qwen3-1.7B-Q4_K_M.gguf`
 from the `unsloth/Qwen3-1.7B-GGUF` repository (`$M` below). Pick the device with
@@ -16131,10 +16136,9 @@ benchmark is labelled with that load or retaken.
   submit had run is the missing number (a failure lists the last forward
   segments with their GPU times).
 
-**Still not measured on Linux:** any measure of desktop responsiveness, and the
-work bound's tests on the compute-only family. The transfer-queue candidate
-(B230) and the Windows side (the display confound above) stay open. llama.cpp
-makes the same default choice (`ggml-vulkan.cpp`,
+**Still not measured on Linux:** any measure of desktop responsiveness. The
+transfer-queue candidate (B230) and the Windows side (the display confound
+above) stay open. llama.cpp makes the same default choice (`ggml-vulkan.cpp`,
 `ggml_vk_find_queue_family_index` avoiding the graphics bit) and has the same
 escape hatch, `GGML_VK_ALLOW_GRAPHICS_QUEUE`, commented "it can increase
 performance on RADV"; it does nothing else about the cost.
@@ -16142,9 +16146,10 @@ performance on RADV"; it does nothing else about the cost.
 **Left to do, code, not started:** the integrated-GPU rule. By rule an
 integrated GPU still defaults to `graphics` (the contributor's reason: under
 RADV the compute ring's hang budget measured tighter on one), with a table row
-setting `auto` for the AMD proprietary driver. The decision above reads as
-`auto` everywhere a usable compute-only family exists. Before changing the rule
-(`queue.family`'s default in `tuning/families.rs`, the snapshots and
+setting `auto` for the AMD proprietary driver. The owner's decision
+(`docs/kernel-tuning.md`) reads as `auto` everywhere a usable compute-only
+family exists. Before changing the rule (`queue.family`'s default in
+`tuning/families.rs`, the snapshots and
 `queue_family_follows_the_device_facts`), check the contributor's hang-budget
 finding on an integrated GPU under RADV, since the work bound assumes 2 s.
 

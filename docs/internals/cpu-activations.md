@@ -300,7 +300,7 @@ split, 0.402 after) is the `assistant` token after `<|im_start|>`; the same
 token is the worst row of the two other chat prompts (prompt 1's position 23:
 0.033 to 0.203; prompt 2's position 23: 0.097 to 0.087, better). "Before" here
 is a scratch build with `HI_RATIO` infinite, which never splits and so quantizes
-exactly as before; it reproduced the review's 0.109 and 0.033.
+exactly as before; it reproduced the activation-split review's 0.109 and 0.033.
 `localise_the_position_0_error` on rows 17 and 18, before against after, per
 `Op::Linear`:
 
@@ -331,7 +331,7 @@ the gap may be that difference rather than the row's sensitivity alone.
 Controlled here: the same prompt, tokens and teacher forcing, and the same
 production code with only the split switched off. Not controlled: which of the
 other positions' changes reach row 18 (no per-position ablation was run). Input
-for the ratio question above, not a defect to fix.
+for the ratio question (`quant::HI_RATIO`, backlog B210), not a defect to fix.
 
 ### MoE models, one row
 

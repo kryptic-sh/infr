@@ -416,26 +416,27 @@ pooled buffer the block it opens:
 measured 2026-11-24 (`Backend::activation_block`, the reserve rounded up to
 whole gpu-allocator blocks plus one) and taken out: no run with the reserve in
 bytes failed under the new guard, and the block pricing cost context that
-worked. RX 7900 XTX, auto context, HEAD against blocks: Qwen3-0.6B with 1150 to
-1536 MiB of room 1 637 to 4 400 tokens against refused, 2600 MiB 14 090 against
-9 746; Qwen3.5-0.8B 1280 to 1700 MiB 1 280 to 29 696 against refused, 3200 MiB
-132 096 against 104 980; gemma-4-12b under `INFR_VRAM_LIMIT` 10 500 MiB 32 000
-against 14 080. **What would reopen it:** a guard refusal during prefill or
-decode on a context the fit admitted.
+worked. RX 7900 XTX, auto context, the reserve in bytes against blocks:
+Qwen3-0.6B with 1150 to 1536 MiB of room 1 637 to 4 400 tokens against refused,
+2600 MiB 14 090 against 9 746; Qwen3.5-0.8B 1280 to 1700 MiB 1 280 to 29 696
+against refused, 3200 MiB 132 096 against 104 980; gemma-4-12b under
+`INFR_VRAM_LIMIT` 10 500 MiB 32 000 against 14 080. **What would reopen it:** a
+guard refusal during prefill or decode on a context the fit admitted.
 
 **Cost.** Each pooled allocation and free updates the ledger under the pool's
 lock. Release build, in-process, 2000 allocate-and-free cycles with 300 pooled
 buffers live, medians of 7 rounds over 3 alternated runs, load average 4.05
 (from the builds just before; the CPU was otherwise idle): a 256 KiB buffer 284
-to 292 ns on HEAD and 451 to 458 ns now on the RX 7900 XTX, 410 to 469 against
-576 to 595 on the integrated GPU; a 2 MiB buffer (one the guard checks), which
-no longer queries the driver's budget when it lands in an open block, 535 to 559
-against 444 to 450, and 574 to 595 against 576 to 580. Decode and prefill do not
-move: `infr bench` on Qwen3.5-0.8B Q4_K_M, RX 7900 XTX, 6 rounds alternating
-which build ran first, load average 1.92 to 2.17: decode (`-p 0 -n 128`) median
-452.26 tok/s on HEAD (450.78 to 453.33) and 452.52 now (451.44 to 452.95);
-prefill (`-p 512 -n 0`) 23 449 (22 642 to 24 134) and 24 048 (22 365 to 24 702).
-Measured with the block pricing still in the fit, which no allocation path read.
+to 292 ns before the charge and 451 to 458 ns with it on the RX 7900 XTX, 410 to
+469 against 576 to 595 on the integrated GPU; a 2 MiB buffer (one the guard
+checks), which no longer queries the driver's budget when it lands in an open
+block, 535 to 559 against 444 to 450, and 574 to 595 against 576 to 580. Decode
+and prefill do not move: `infr bench` on Qwen3.5-0.8B Q4_K_M, RX 7900 XTX, 6
+rounds alternating which build ran first, load average 1.92 to 2.17: decode
+(`-p 0 -n 128`) median 452.26 tok/s before the charge (450.78 to 453.33) and
+452.52 with it (451.44 to 452.95); prefill (`-p 512 -n 0`) 23 449 (22 642 to
+24 134) and 24 048 (22 365 to 24 702). Measured with the block pricing still in
+the fit, which no allocation path read.
 
 ## Owed
 

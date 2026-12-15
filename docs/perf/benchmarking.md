@@ -147,15 +147,16 @@ Recorded 2026-08-02, when the prefill columns' run-to-run spread was diagnosed
 and fixed:
 
 The prefill columns' 6.8–34.5% run-to-run spread was **not** tier
-nondeterminism, which is what this entry originally claimed: `INFR_PROF_OPS=1`
-over six back-to-back runs produced a byte-identical (op name, dispatch count)
-signature while throughput moved 1029.5 → 1120.4 t/s, and nothing feeds a tier
-decision live VRAM at bench scale. The cause was that `bench_vulkan`'s untimed
-warmup was a hardcoded `(8, 2)` turn, so the first TIMED rep of any other shape
-paid that shape's one-time costs — pipeline variants, first-touch scratch pools
-— inside the measured window. Fixed by warming at the measured shape.
-`pp4@d4096` peak-to-peak went 8.4% / 20.2% to 4.3% / 7.9% over four sweeps each
-way, and the worst named row (Qwen3.6-35B-A3B UD-IQ3_S) 20.2% → **1.4%**.
+nondeterminism, which is what the backlog entry B6 originally claimed:
+`INFR_PROF_OPS=1` over six back-to-back runs produced a byte-identical (op name,
+dispatch count) signature while throughput moved 1029.5 → 1120.4 t/s, and
+nothing feeds a tier decision live VRAM at bench scale. The cause was that
+`bench_vulkan`'s untimed warmup was a hardcoded `(8, 2)` turn, so the first
+TIMED rep of any other shape paid that shape's one-time costs — pipeline
+variants, first-touch scratch pools — inside the measured window. Fixed by
+warming at the measured shape. `pp4@d4096` peak-to-peak went 8.4% / 20.2% to
+4.3% / 7.9% over four sweeps each way, and the worst named row (Qwen3.6-35B-A3B
+UD-IQ3_S) 20.2% → **1.4%**.
 
 **The residual, accepted.** Qwen3-0.6B and gemma-3-1b keep ~8% peak-to-peak on
 `pp4@d4096`. That column times four tokens — ~3.7 ms wall per rep of which ~2.8

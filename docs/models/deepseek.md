@@ -45,7 +45,8 @@ each maths claim was re-checked at the new pin: the trunk YaRN pre-scale, the
 lightning indexer, the V4 hyper-connection helpers and `build_moe_ffn`'s router
 bias are all **unchanged**. What did move — a second YaRN copy in the new
 `graph_mtp`, the SwiGLU-clamp arm widening to `LLM_ARCH_DFLASH`, and the V3.2
-layer-count switch — is itemised in `backlog.md` § B-DSHW-PULL.
+layer-count switch — is itemised in "The 2026-08-11 reference pull, itemised",
+below.
 
 Re-verified against both trees on 2026-08-05. That pass corrected the stage-1
 rope-type mapping (it prescribed a permute that would have corrupted output),
@@ -589,13 +590,13 @@ near-zero-probability experts.
 Recorded 2026-08-11 and closed 2026-08-12, when DeepSeek-V2-Lite's decay into
 repetition on Vulkan was traced:
 
-This entry used to be B-DSV2-DEGENERATE — "DeepSeek-V2-Lite output decays into
-repetition on Vulkan". **That symptom is fixed** and its cause was not
-activation precision: `MixerW::Mla` in `seam/runner.rs` pushed its own
-`Op::Add{a: hidden, b: sub, dst: hidden}` AND fell through to the shared
-post-mixer residual add, so the attention output entered the residual stream
-TWICE on every DeepSeek2 layer, on both backends. Removed 2026-08-12; the
-generation that named this entry now reads
+The backlog entry B-DSV2-ACTIVATION-PRECISION used to be B-DSV2-DEGENERATE —
+"DeepSeek-V2-Lite output decays into repetition on Vulkan". **That symptom is
+fixed** and its cause was not activation precision: `MixerW::Mla` in
+`seam/runner.rs` pushed its own `Op::Add{a: hidden, b: sub, dst: hidden}` AND
+fell through to the shared post-mixer residual add, so the attention output
+entered the residual stream TWICE on every DeepSeek2 layer, on both backends.
+Removed 2026-08-12; the generation that named that entry now reads
 
 ```
 The sky appears blue because of a phenomenon called Rayleigh scattering. When
@@ -607,8 +608,8 @@ on Vulkan (`--temp 0 --max-new 60`, `Why is the sky blue?`), with the CPU run
 differing in one word ("process" for "phenomenon") — a near-tie flip, not
 degeneration. `gpu_seam_matches_cpu_deepseek2` measures the whole-vocab
 CPU/Vulkan cosine at **0.99861** on the 55-token sky paragraph, against the
-0.9385 recorded here at 56 tokens before the fix, and that prompt + a 0.99 floor
-is now what the test carries.
+0.9385 measured at 56 tokens before the fix, and that prompt + a 0.99 floor is
+now what the test carries.
 
 What is worth keeping is everything that was ruled OUT on the way, each by
 measurement, plus one decision.
@@ -1041,9 +1042,8 @@ diffing a non-empty extraction, not by reading a diffstat):
 
 **Not checked:** everything else in the 139 commits. The Vulkan backend moved
 only three commits in that range (a submission-batching fix,
-`GATED_LINEAR_ATTN`, and a `topk_moe` fusion extension), so the
-capability-probing findings elsewhere in this group are current; no other
-subsystem was diffed.
+`GATED_LINEAR_ATTN`, and a `topk_moe` fusion extension), so none of them touched
+its capability probing; no other subsystem was diffed.
 
 ## What was not covered
 

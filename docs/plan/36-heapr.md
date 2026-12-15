@@ -585,18 +585,18 @@ In build order. Every test below is **proposed, not written**.
 
   **Near the budget, a block is sized to the request (new requirement, owner,
   2026-12-13, from office-infr's measurements on the MX550, driver 620.85.02).**
-  `B-MX550-VRAM-RESERVES` records the failure: a deep prefill is refused when a
-  24.0 MiB or 26.5 MiB buffer opens a new 128 MiB shared block with the driver
-  budget nearly used. office-infr's report (2026-12-13) adds that, near the
-  budget, the biggest waste is a small buffer (20 to 29 MiB) opening such a
-  block, and that the bisected smallest passing post-KV reserve on that card is
-  in (214, 228] MiB; the default stays 256. Neither the 20 to 29 MiB range nor
-  the (214, 228] MiB bound is in the backlog entry yet. heapr must let a policy
-  size a block to the request, or fall back to an allocation of its own, when
-  the budget is near. Then the reserve can drop to about the activation peak
-  plus drift, about 140 to 170 MiB on that card (also from office-infr's report
-  of 2026-12-13, not yet in the backlog). This is a block-policy change, so it
-  is S4's, after S2's faithful copy. Its check is
+  `docs/kernel-tuning.md`, "The MX550's reserves, measured", records the
+  failure: a deep prefill is refused when a 24.0 MiB or 26.5 MiB buffer opens a
+  new 128 MiB shared block with the driver budget nearly used. office-infr's
+  report (2026-12-13) adds that, near the budget, the biggest waste is a small
+  buffer (20 to 29 MiB) opening such a block, and that the bisected smallest
+  passing post-KV reserve on that card is in (214, 228] MiB; the default
+  stays 256. Both are recorded in the same section. heapr must let a policy size
+  a block to the request, or fall back to an allocation of its own, when the
+  budget is near. Then the reserve can drop to about the activation peak plus
+  drift, about 140 to 170 MiB on that card (also from office-infr's report of
+  2026-12-13, recorded in the same section). This is a block-policy change, so
+  it is S4's, after S2's faithful copy. Its check is
   `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal`: it must pass at
   the lower reserve, and the decision on the reserve value waits for that run.
   The `Policy::block_size` hook already takes the request size; whether the

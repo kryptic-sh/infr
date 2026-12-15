@@ -471,11 +471,11 @@ on the shape of the 2026-08-04 paging review:
 The chunk loop now runs inside the layer loop for a streamed model
 (`seam::layer_major_prefill`, the `spans`/`chunks` walk in
 `generate_dense_backend`), so a prompt sweeps the weight set once instead of
-once per chunk. Re-measured on the B36 shape — Qwen3-14B Q8_0 / RX 7900 XTX,
-`MemoryMax=8G`, `paging.cache=2g`, `paging.dram=6g`, P=4096, three rounds with
-the arm order permuted and a cold page cache before every run — at the 1024-row
-default chunk: 25.27 → 6.31 GB read and 341.9 → 779.9 pp t/s, the read volume
-now exactly a single-chunk prefill's.
+once per chunk. Re-measured on the paging review's shape — Qwen3-14B Q8_0 / RX
+7900 XTX, `MemoryMax=8G`, `paging.cache=2g`, `paging.dram=6g`, P=4096, three
+rounds with the arm order permuted and a cold page cache before every run — at
+the 1024-row default chunk: 25.27 → 6.31 GB read and 341.9 → 779.9 pp t/s, the
+read volume now exactly a single-chunk prefill's.
 
 **Prefetch:**
 
@@ -698,15 +698,14 @@ than the mmap path it replaces for the same reason the discrete tier is — the
 page cache evicts by recency, which is the pathological policy for a cyclic
 sweep.
 
-**Unverified on unified hardware**: none was available. What IS verified, on a
-discrete GPU via `INFR_DRAM_BYPASS`, is the mechanism — `dense_tier_parity`'s
-third leg content-checks the arena-less dense path, and
-`gpu_seam_paged_moe_host_tier_matches_resident`'s bypass leg is token-identical
-on the MoE path (both shown to fail when the tier serves a neighbouring block).
-What is NOT verified is the SELECTION: that `DeviceCaps::unified_memory` is set
-where it should be, and that the arena above is sized sensibly out of shared RAM
-on such a part. Metal has no pager at all (phase 4) and is unaffected until it
-does.
+**Verified first on a discrete GPU** via `INFR_DRAM_BYPASS`, which covers the
+mechanism — `dense_tier_parity`'s third leg content-checks the arena-less dense
+path, and `gpu_seam_paged_moe_host_tier_matches_resident`'s bypass leg is
+token-identical on the MoE path (both shown to fail when the tier serves a
+neighbouring block). The SELECTION, that `DeviceCaps::unified_memory` is set
+where it should be, has since been seen on integrated GPUs (below). What is NOT
+verified is that the arena above is sized sensibly out of shared RAM on such a
+part. Metal has no pager at all (phase 4) and is unaffected until it does.
 
 Recorded when integrated GPUs first selected the arena-less tier (the Windows
 run on 2026-11-15):

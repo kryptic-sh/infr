@@ -184,6 +184,6 @@ is the same-hardware baseline for S5's timings, as llama.cpp is for text.
 
 Decided by the owner on 2026-11-30:
 
-Deferred until plan 30's image generation is solid: a few seconds of video is
+Deferred until this plan's image generation is solid: a few seconds of video is
 hundreds of thousands of non-causal tokens across space and time, practical only
 once the streaming and long-attention work matures.

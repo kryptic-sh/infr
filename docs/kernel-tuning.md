@@ -298,21 +298,21 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
 **`attn_split.decode_min_chunk` and `gemv.kq_fma`, forced.** Recorded 2026-11-22
 and 2026-11-23, when PRs 105 to 107 became tuning parameters:
 
-**Forced configurations, `Vulkan0`.** The slice's GPU test set (49 tests: the
-golden, `gpu_seam_tolerance_*`, the split and parity binaries, the new kernel
-tests) passed whole at the defaults on both devices and under `INFR_NO_I8DOT=1`,
-`INFR_NO_COOPMAT=1`, both together and `INFR_FORCE_WAVE64=1`. The two capability
-masks do not reach the whole-model tests of `infr-llama`
-(`docs/testing/gpu-tolerance.md`), so those runs exercise them in
-`infr-vulkan`'s tests only. Under `INFR_TUNE=gemv.kq_fma=true`, which does reach
-them, 48 passed and `gpu_seam_golden_qwen3` did not: the fp32 decode kernels
-give the continuation `0x94f246b09d34db5d`, the same one the 16-key floor gives,
-where the blessed hash is of the int8 decode path. Every tolerance test passed
-with it on, so the fp32 path is inside the CPU-reference tolerance; the golden
-is a hash of one device's default path and is not expected to hold under a
-forced kernel.
+**Forced configurations, `Vulkan0`.** The GPU test set of the slice that made
+them tuning parameters (49 tests: the golden, `gpu_seam_tolerance_*`, the split
+and parity binaries, the new kernel tests) passed whole at the defaults on both
+devices and under `INFR_NO_I8DOT=1`, `INFR_NO_COOPMAT=1`, both together and
+`INFR_FORCE_WAVE64=1`. The two capability masks do not reach the whole-model
+tests of `infr-llama` (`docs/testing/gpu-tolerance.md`), so those runs exercise
+them in `infr-vulkan`'s tests only. Under `INFR_TUNE=gemv.kq_fma=true`, which
+does reach them, 48 passed and `gpu_seam_golden_qwen3` did not: the fp32 decode
+kernels give the continuation `0x94f246b09d34db5d`, the same one the 16-key
+floor gives, where the blessed hash is of the int8 decode path. Every tolerance
+test passed with it on, so the fp32 path is inside the CPU-reference tolerance;
+the golden is a hash of one device's default path and is not expected to hold
+under a forced kernel.
 
-Measured that day on the RX 7900 XTX under RADV with
+Measured 2026-11-23 on the RX 7900 XTX under RADV with
 `INFR_TUNE=gemv.kq_fma=true,attn_split.decode_min_chunk=16` (both forced
 together; the built kernels show `native_gemv_kq_fma_*`): every model's
 `gpu_seam_tolerance_*` case passes, greedy check included. One test of the set
@@ -538,9 +538,9 @@ Decision (orchestrator, 2026-12-13):
   check, with a target reserve of about the activation peak plus drift, 140–170
   MiB on the MX550.
 - Also decided (owner, 2026-12-07, through the orchestrator, carried over from
-  the old `load@4k` entry): the post-load re-clamp keeps lowering the chunk when
-  the requested context needs it, and `infr bench`'s `+16` stays, because its
-  untimed warmup turn runs through the same session.
+  the backlog's old `load@4k` entry): the post-load re-clamp keeps lowering the
+  chunk when the requested context needs it, and `infr bench`'s `+16` stays,
+  because its untimed warmup turn runs through the same session.
 
 **Premise cases, as found before the ring lever:** with the ring held back, the
 room a minimum-context session needs to load is above the room at which its
@@ -887,14 +887,14 @@ their floor.
 
 **Reading.** RDNA4's coopmat accumulate error is one-signed: the mean is −0.63
 (`gemm_proj` m=4) to −0.97 (`native_gemm_warp_f16_sk`) of the RMS. The RX 7900
-XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in
+XTX's RDNA3 unit is zero-mean (means −0.186 to +0.210 in `docs/backlog.md`,
 B-XTX-COOPMAT-ACCUM-NOISE). RDNA4's accumulate is now fitted and modelled as
 `CoopmatUnit::Rdna4` in the per-kernel harness (`B-RDNA4-COOPMAT-ACCUM`, the
 one-signed bias is its plain floor on every addend); the whole-model emulation
 (infr-cpu) still models no coopmat unit. The earlier inference, that a bias adds
 up across layers where zero-mean noise averages out, no longer explains the XTX
-result: the XTX fails `lfm3-f16`'s first position too ("Also on RDNA3" above),
-and its unit is zero-mean.
+result: the XTX fails `lfm3-f16`'s first position too (`docs/backlog.md`,
+B-LFM3-F16-COOPMAT-PREFILL-FIRST, "Also on RDNA3"), and its unit is zero-mean.
 
 The run length below is a **model, not a measurement**: the fitted rule
 (`rdna4d.py`) over f16-rounded `N(0,1)` activations times `0.02 N(0,1)` weights,
@@ -916,8 +916,8 @@ error in u·Σ|t|:
 harness: `float_gemm_coopmat_matches_its_emulation` ran 13 cases at a worst RMS
 over its floor of 1.000, and every fresh-accumulator class of
 `measure_reduction_orders` matches its model bit for bit. RMS / mean in u·Σ|t|,
-fresh against the plain coopmat tile (the table of
-`B-LFM3-F16-COOPMAT-PREFILL-FIRST`, run at `9d93d266`):
+fresh against the plain coopmat tile (the "Per-kernel S5 cases" table above, run
+at `9d93d266`):
 
 | Kernel, case                            | Fresh (`_fa`)    | Plain            |
 | --------------------------------------- | ---------------- | ---------------- |
@@ -930,10 +930,10 @@ fresh against the plain coopmat tile (the table of
 | native_gemm_warp_bf16_n128, m=64 k=4096 | 0.8992 / −0.8708 | 8.0985 / −6.6295 |
 
 Register budget, on the RX 9060 XT (Vulkan0, RADV, Mesa 26.3.1, release build of
-this tree, `INFR_NO_PIPELINE_CACHE=1`, `MESA_SHADER_CACHE_DISABLE=true`,
-`RADV_DEBUG=shaderstats,nocache`; blocks are counted by the
-`*** SHADER STATS ***` header; logs in `~/infr-logs/qcm/` on the linux-9060xt
-machine):
+the tree that added the twins, `INFR_NO_PIPELINE_CACHE=1`,
+`MESA_SHADER_CACHE_DISABLE=true`, `RADV_DEBUG=shaderstats,nocache`; blocks are
+counted by the `*** SHADER STATS ***` header; logs in `~/infr-logs/qcm/` on the
+linux-9060xt machine):
 
 - **Every twin** (`fa-every-nocache.log`): the ignored test
   `adapter::tests::every_fresh_acc_twin_builds` creates the pipeline of every
@@ -2037,9 +2037,9 @@ the tighter one, and it is the one that was measured, on the graphics ring.
 Recorded 2026-11-22 to 2026-12-02, as `queue.family` was measured on Windows and
 Linux:
 
-**Measured on Windows** (this slice; AMD proprietary driver, desktop running,
-Qwen3-1.7B Q4_K_M, 6 interleaved rounds, the universal family against the
-compute-only one):
+**Measured on Windows** (in the slice that made `queue.family` a tuning
+parameter; AMD proprietary driver, desktop running, Qwen3-1.7B Q4_K_M, 6
+interleaved rounds, the universal family against the compute-only one):
 
 The `Vulkan0` rows are in `perf/devices/rx7900xtx-amdwin.md`; the `Vulkan1` rows
 are in `perf/devices/raphael-amdwin-ddr5-6000-64gb.md`.
@@ -2129,14 +2129,14 @@ refuted. Raw samples: `~/.cache/infr-queue-ab/headless.log` and `desktop.log`
 **Decided (owner, 2026-11-22): no display detection.** The compute-only queue is
 the default, and a user who wants the last of the throughput at the desktop's
 expense sets `queue.family = graphics` (the model runs faster, the desktop may
-lag while it does). `docs/kernel-tuning.md` states that trade-off. Detecting
-whether a GPU drives a display, and switching queues on it, was **considered and
-declined**: the setting already gives the choice to the one person who knows
-which they want, and detection would be per-platform code (Vulkan has no direct
-query; `VK_KHR_display`, DRM connector status and DXGI outputs were the
-candidates, none researched) for a queue family that is chosen once, at device
-creation. The measurements above are still worth taking, as figures for the
-docs, not to decide a mechanism.
+lag while it does). The trade-off is stated above. Detecting whether a GPU
+drives a display, and switching queues on it, was **considered and declined**:
+the setting already gives the choice to the one person who knows which they
+want, and detection would be per-platform code (Vulkan has no direct query;
+`VK_KHR_display`, DRM connector status and DXGI outputs were the candidates,
+none researched) for a queue family that is chosen once, at device creation. The
+measurements above were taken as figures for the docs, not to decide a
+mechanism.
 
 Each value is resolved once, when the backend is created, from these levels —
 the last one that sets a parameter wins, per parameter:

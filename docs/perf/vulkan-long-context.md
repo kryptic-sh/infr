@@ -266,8 +266,8 @@ depth
 `main` at 07f85355, Raphael under RADV, Mesa 25.3.5, the iGPU's 128-row ubatch,
 nh 16 / nkv 8 / hd 128, each depth profiled once) put `attn_nc_fa_hd128` at
 80.1% of device time at d8192 (112 dispatches × 75.6 ms); the d32768 share and
-rate are on the Raphael iGPU's device page ("Raphael iGPU", above). That is
-about 117 GFLOP/s at d8192 by `4 · rows · kv · hd · nh`, about 21% of an
+rate are on the Raphael iGPU's device page (linked under "Raphael iGPU", above).
+That is about 117 GFLOP/s at d8192 by `4 · rows · kv · hd · nh`, about 21% of an
 estimated 563 GFLOP/s peak. At that ubatch the grid is 4 tiles × 16 heads = 64
 workgroups, 32 for each of Raphael's 2 CUs, many more than either holds at once,
 so there is no occupancy shortfall for a K split to fill, and split-K was not

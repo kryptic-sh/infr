@@ -319,9 +319,10 @@ device with an int8 dot may not run that kernel at all: `mmv_mw.decode_int8` and
 `docs/perf/devices/rx9060xt-amdwin.md` put it at 270 GB/s on the 9060 XT under
 that driver, over a rotation small enough to be partly cached). Since `f895c2ed`
 every column pins its route and asserts the kernel it built, and the int8 path
-is its own column (item 1 below). On RDNA4 under RADV the row
-`radv-rdna4-q4k-decode-float` turns Q4_K's int8 decode off, so model decode
-there does run `native_q4k_rm2_reg`; the AMD Windows driver keeps int8.
+is its own column (item 1 of B-AMDWIN-Q4K-GEMV's to-do list in
+`docs/backlog.md`). On RDNA4 under RADV the row `radv-rdna4-q4k-decode-float`
+turns Q4_K's int8 decode off, so model decode there does run
+`native_q4k_rm2_reg`; the AMD Windows driver keeps int8.
 
 For that kernel: The same `decode_gemv_bw` kernels reach a far smaller share of
 each card's measured bandwidth (`bw_scan`, 2048 MiB) under the AMD Windows
@@ -339,26 +340,26 @@ column, run 1), each as a share of that card's own `bw_scan` figure:
 Sources: the 9060 XT AMD Windows column is
 `docs/perf/devices/rx9060xt-amdwin.md` (`main` at `d82a7611`); the RADV column
 is linux-9060xt-infr's run at `07f85355` (run 1; runs 2 and 3 within 1 GB/s),
-whose Q4_K rows are the `reg` kernel that the honest RADV run in item 1 puts at
-249, 271 and 300 GB/s. Its "about 304 GB/s" peak was recorded with that run; the
-`bw_scan` of 2026-11-29 on the same card and driver (item 1) read 304.4–313.3
-GB/s, 308.6 on average, against which its four rows are 81%, 88%, 98% and 92%.
-The XTX column was measured on the Windows box on 2026-11-30 at `172803d2` under
-`agent-lock perf`, release, `bw_scan` and `decode_gemv_bw` alternated three
-times (desktop apps open, no other agent job). So the XTX under the AMD Windows
-driver lands where the 9060 XT does on that driver, not where RADV takes the
-9060 XT: the gap is the Windows driver's handling of these kernels on both
-architectures, not RDNA4-specific and not the kernels' arithmetic. **The RDNA3
-RADV column was measured on 2026-12-02** (this box's RX 7900 XTX, Mesa RADV
-26.3.1, `decode_gemv_bw`, Q4K in GB/s, `tree` against the best variant of that
-shape): q 493/528 (`v.reg`, +7%), k/v 508/468 (`v.wg128`, −8% — `tree` wins
-there), qkv-fused 585/609 (`v.sg`, +4%), o 463/502 (`v.sg`, +8%), gate+up
-721/789 (`RM2`, +9%), down 595/628 (`v.reg`, +6%). Q6_K there is the int8
-kernel's shape: `i8` wins `lm_head` 861/671 (+28%), o-q6 547/494 (+11%) and
-down-q6 701/636 (+10%), while the SG variants fall to 342–588, and the float
-`v.*` variants are absent for Q6_K except `v.sg` (530 on o-q6, 630 on down-q6).
-`mmv_mw.decode_int8@q4_k` is on under RADV RDNA3, which is what the table's
-default rule reports.
+whose Q4_K rows are the `reg` kernel that the honest RADV run in that backlog
+item puts at 249, 271 and 300 GB/s. Its "about 304 GB/s" peak was recorded with
+that run; the `bw_scan` of 2026-11-29 on the same card and driver (that backlog
+item) read 304.4–313.3 GB/s, 308.6 on average, against which its four rows are
+81%, 88%, 98% and 92%. The XTX column was measured on the Windows box on
+2026-11-30 at `172803d2` under `agent-lock perf`, release, `bw_scan` and
+`decode_gemv_bw` alternated three times (desktop apps open, no other agent job).
+So the XTX under the AMD Windows driver lands where the 9060 XT does on that
+driver, not where RADV takes the 9060 XT: the gap is the Windows driver's
+handling of these kernels on both architectures, not RDNA4-specific and not the
+kernels' arithmetic. **The RDNA3 RADV column was measured on 2026-12-02** (this
+box's RX 7900 XTX, Mesa RADV 26.3.1, `decode_gemv_bw`, Q4K in GB/s, `tree`
+against the best variant of that shape): q 493/528 (`v.reg`, +7%), k/v 508/468
+(`v.wg128`, −8% — `tree` wins there), qkv-fused 585/609 (`v.sg`, +4%), o 463/502
+(`v.sg`, +8%), gate+up 721/789 (`RM2`, +9%), down 595/628 (`v.reg`, +6%). Q6_K
+there is the int8 kernel's shape: `i8` wins `lm_head` 861/671 (+28%), o-q6
+547/494 (+11%) and down-q6 701/636 (+10%), while the SG variants fall to
+342–588, and the float `v.*` variants are absent for Q6_K except `v.sg` (530 on
+o-q6, 630 on down-q6). `mmv_mw.decode_int8@q4_k` is on under RADV RDNA3, which
+is what the table's default rule reports.
 
 llama.cpp (checkout `5676dfbe0`, its Vulkan backend and issues, read 2026-11-30)
 has no mat-vec choice specific to this driver: its Windows-driver checks are

@@ -49,15 +49,36 @@ edited only by their own machine.
   `INFR_PROF_VRAM` forward line) up to `3624a284`. heapr 0.2.1, 0.2.2 and
   heapr-vulkan 0.2.0 are on crates.io. Every slice was checked on all four
   machines (tokens identical, tolerance and parity unchanged, no speed loss).
-- **Parked, ready to land: S4b** (reclaimable memory counted as room; a
-  defaulted `Backend::device_reclaimable`; a bounded settle wait after a
-  release) on `land/heapr-s2s3` at `59e884a5`, one commit on main. Its review
-  found nothing. Owed before it lands: CI run 49576051569 on that branch
-  (dispatched with `gh workflow run ci.yml --ref land/heapr-s2s3`, since CI does
-  not run on branch pushes; read every job, a macOS job cancelled with no steps
-  had no runner and does not block), and the S4b GPU reports requested from
-  windows-9060xt and office-infr. Then `git push origin 59e884a5:main` (rebase
-  first if main moved) and delete the branch.
+- **Parked, blocked: S4b** (reclaimable memory counted as room; a defaulted
+  `Backend::device_reclaimable`; a bounded settle wait after a release) on
+  `land/heapr-s2s3` at `59e884a5`, one commit on main. Its review found nothing,
+  but office-infr's check (2026-12-16) found a deterministic MX550 regression:
+  `seam::model::vram_limit_tests::tests::overflow_spills_the_minimum_when_nothing_fits`
+  fails 3 of 3 at `59e884a5` and passes 3 of 3 at `a7eba6d7` on the same card
+  ("1044 MiB of room: the backend placed 77594624 bytes in device memory, the
+  split priced 69206016"). The panic comes through `retry_if_moved`, in S4b's
+  changed `spilled_run` comparison (placed against priced, to within one
+  buffer). Placed exceeds priced by exactly 8 MiB, which looks like one block,
+  or the reclaimable term counted on one side only. Not diagnosed. The Xe1 takes
+  the refusal branch, so it never reaches the comparison. Everything else
+  matched `a7eba6d7` on the Xe1 and MX550:
+  - the lib GPU tests;
+  - parity;
+  - the other vram tests;
+  - `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal`;
+  - tokens identical to `97b4fcd5`;
+  - MX550 opens unchanged (21 over forwards 5 to 15; "empty kept" 0);
+  - no sign of a slow settle wait. ANV skips the wait; the MX550's vram tests
+    are within 1.3 s per test.
+
+  Next: a coder diagnoses and fixes the 8 MiB (the fix decides whether the
+  pricing or the placement is wrong, never the tolerance). office-infr reruns
+  the test on the MX550 at the fix's sha. Then a review, CI on the branch (CI
+  does not run on branch pushes, so dispatch it with
+  `gh workflow run ci.yml --ref land/heapr-s2s3`; run 49576051569 was the first
+  try), and windows-9060xt's S4b report, requested and not yet received.
+  `git push origin <sha>:main` once all are green.
+
 - **Next, S4c** (near-budget block sizing, refusal-driven: plan 36's S4c). A
   coder was briefed and stopped before it edited anything. Its code and mock
   tests fit low compute mode and CI; the two GPU tests whose premises it

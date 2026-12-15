@@ -21,12 +21,10 @@ correctness reviews (2026-08); the tag is a historical marker, not a link.
 Read this first when picking up the project. Replace it, don't append to it,
 whenever the state below changes.
 
-**Paused (2026-12-15 evening).** The owner paused all work on the orchestrating
-machine (mxaddict-pc: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV);
-nothing runs there until a session picks this handoff up. Low compute mode is
-off (`gatr mode` reads `normal`), so GPU work and measurements are allowed when
-work resumes. The other three machines have wrapped up their non-heapr work and
-stand by for heapr checks only.
+**State (2026-12-16).** The orchestrating machine (mxaddict-pc: RX 7900 XTX
+`Vulkan0`, Raphael iGPU `Vulkan1`, RADV) is back in normal mode and finishing
+heapr. The owner's goal: heapr fully done, and every slice tested on every
+machine with a session.
 
 **Priority.** heapr (plan 36, `docs/plan/36-heapr.md`) first, on the owner's
 direction of 2026-12-15; then back to the accuracy and perf queue (owner,
@@ -43,91 +41,35 @@ edited only by their own machine.
 
 **heapr, plan 36.**
 
-- On main: S1; S2 (pool placement) and S3 (device-memory count) as `3c4b1bf1`;
-  S5 (explicit memory types) and S4a (`memory.block_min_mib`,
-  `memory.block_max_mib`, `memory.retain_mib`; the opens counter on the
-  `INFR_PROF_VRAM` forward line) up to `3624a284`. heapr 0.2.1, 0.2.2 and
-  heapr-vulkan 0.2.0 are on crates.io. Every slice was checked on all four
-  machines (tokens identical, tolerance and parity unchanged, no speed loss).
-- **Parked, blocked: S4b** (reclaimable memory counted as room; a defaulted
-  `Backend::device_reclaimable`; a bounded settle wait after a release) on
-  `land/heapr-s2s3` at `59e884a5`, one commit on main. Its review found nothing,
-  but office-infr's check (2026-12-16) found a deterministic MX550 regression:
-  `seam::model::vram_limit_tests::tests::overflow_spills_the_minimum_when_nothing_fits`
-  fails 3 of 3 at `59e884a5` and passes 3 of 3 at `a7eba6d7` on the same card
-  ("1044 MiB of room: the backend placed 77594624 bytes in device memory, the
-  split priced 69206016"). The panic comes through `retry_if_moved`, in S4b's
-  changed `spilled_run` comparison (placed against priced, to within one
-  buffer). Placed exceeds priced by exactly 8 MiB, which looks like one block,
-  or the reclaimable term counted on one side only. Not diagnosed. The Xe1 takes
-  the refusal branch, so it never reaches the comparison. Everything else
-  matched `a7eba6d7` on the Xe1 and MX550:
-  - the lib GPU tests;
-  - parity;
-  - the other vram tests;
-  - `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal`;
-  - tokens identical to `97b4fcd5`;
-  - MX550 opens unchanged (21 over forwards 5 to 15; "empty kept" 0);
-  - no sign of a slow settle wait. ANV skips the wait; the MX550's vram tests
-    are within 1.3 s per test.
-
-  CI run 49576051569 on `59e884a5`: every job green except two macOS jobs
-  cancelled with no runner, so it passes. windows-9060xt (2026-12-16, AMD
-  Windows 26.11.2, RX 9060 XT and Raphael) found no S4b regression:
-  - the same lib failures as before heapr (`B-AMDWIN-9060-LIB-TEST-FAILS`);
-  - parity 51/51;
-  - only the known `spilled_kv` failure in the vram suite;
-  - `overflow_spills_the_minimum_when_nothing_fits` passes on both devices;
-  - memory profiles and tokens identical;
-  - a probe found the settle wait never waits there.
-
-  A second S4b defect, found by linux-9060xt on Raphael under RADV: on unified
-  memory the guard sums every heap. After a release, heap 1's usage drops at
-  once, but heap 0's budget dips by about the same amount, so the guard's sum
-  only moves about 500 ms later. The settle wait reads device-local headroom
-  alone, returns at once, and the retry is judged on the stale sum and refused.
-
-  **Assigned while this machine is paused (owner, 2026-12-16):**
-  - **office-infr:** the 8 MiB MX550 fix, on `nvidia/heapr-s4b-spill-fix` from
-    `59e884a5`. Not pushed yet.
-  - **linux-9060xt:** done. Pushed `rdna4-linux/heapr-s4c` at `231a1e7a`, two
-    commits on `59e884a5`:
-    - `68216de4`, the settle fix: the wait reads the guard's own summed figure;
-    - `231a1e7a`, S4c.
-
-    Both had a clean last review and a full gate with 2993 passed. On the RX
-    9060 XT and Raphael under RADV: only known lib and vram failures,
-    `INFR_PROF_VRAM` identical, tokens identical to `59e884a5`. Raphael shows
-    the settle fix's red to green. CI run 49619943696 was dispatched on
-    `231a1e7a`.
-
-  - **windows-9060xt:** checks `rdna4-linux/heapr-s4c` on AMD Windows, including
-    the settle bound in wall time (a 1 ms sleep takes about 15 ms there), then
-    office-infr's branch.
-
-  This machine lands them once it resumes:
-  1. S4b and office-infr's MX550 fix;
-  2. then `68216de4` and S4c, rebased onto the fix if it moved anything (expect
-     text conflicts in `CHANGELOG.md` and plan 36's S4b paragraph);
-  3. each after CI and an XTX/Raphael check.
-
-  The MX550 reserve bisection in plan 36's S4c goes to office-infr after that.
-
-- **Next, S4c** (near-budget block sizing, refusal-driven: plan 36's S4c). A
-  coder was briefed and stopped before it edited anything. Its code and mock
-  tests fit low compute mode and CI; the two GPU tests whose premises it
-  reverses are rewritten assertion by assertion and run on GPU machines. Its
-  MX550 reserve bisection
-  (`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal`) goes to
-  office-infr; a reserve row lands only in 140 to 170 MiB.
-- **Then S4d** (large activations and the recycler; removes
-  `kernels.vulkan.act_recycle_mb`, Breaking). Needs normal mode: the XTX
-  streamed-model measurements (Qwen3-30B-A3B Q4_K_M under a low
-  `INFR_VRAM_LIMIT`, and a real model over 24 GB such as Qwen3-30B-A3B Q8_0, at
-  d0/16k/32k, the pooling threshold kept against lowered) and the MX550 baseline
-  (21 opens over forwards 5 to 15, office-infr, at `a7eba6d7`).
-- **Then remove gpu-allocator**, deciding whether the differential test keeps it
+- On main: S1, S2, S3, S5, S4a, S4b (with office-infr's MX550 KV-pricing fix and
+  linux-9060xt's unified-memory settle fix) and S4c, plus office-infr's
+  drift-proof guard tests. heapr 0.2.1, 0.2.2 and heapr-vulkan 0.2.0 are on
+  crates.io. The S4b-to-S4c stack was checked at `3caa274e` against `2f213db8`
+  on all four machines: tokens identical everywhere, tolerance and parity
+  unchanged, and only failures already in the backlog. One test S4c rewrote
+  failed on the Xe1 from its own drifting precondition; office-infr's test fix
+  closed that.
+- **S4d** (the large-activation and recycler decision) is in progress on
+  `xtx/heapr-s4d`. Part 1 adds `memory.act_pool_max_mib`, which pools
+  activations below it; the default of 32 changes nothing. Reviewed clean, not
+  pushed yet. Measured on the RX 7900 XTX with Qwen3-30B-A3B streamed (Q4_K_M
+  under a 10 GB `INFR_VRAM_LIMIT`, and Q8_0 at 30.3 GiB), pp2048 at ubatch 512
+  and tg128, at d0, 16k and 32k, arms interleaved under `gatr perf`. Activations
+  pooled cut prefill opens from 27 to 19 per 11 forwards, and to 5 with
+  `memory.retain_mib=512` at about 320 MiB more peak. Every cell's speed was
+  within 1% of the default. The recycler's own on/off timing is the last
+  measurement; it decides whether `kernels.vulkan.act_recycle_mb` goes.
+- **Then remove gpu-allocator,** deciding whether the differential test keeps it
   as a dev-dependency (`B-HEAPR-DIFFERENTIAL-SHARED-BAR`).
+- **Acceptance per slice:**
+  - linux-9060xt: RX 9060 XT and 7600 iGPU, RADV;
+  - windows-9060xt: RX 9060 XT and Raphael, AMD Windows. Its Raphael 8B step is
+    waived, since its memory guard kills it;
+  - office-infr: Xe1 ANV and MX550 NVIDIA.
+
+  Each gets NEW and OLD shas and runs the infr-vulkan ignored lib GPU tests,
+  parity, `vram_limit_tests` + `vram_fill_tests`, `INFR_PROF_VRAM` on 0.6B and
+  8B, and the token cmp. Each sends one report.
 
 **Parked branches.** Each is named in its own entry; grep the backlog for the
 branch name. linux-9060xt: `rdna4-linux/flash-few-rows`,

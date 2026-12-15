@@ -10370,7 +10370,13 @@ on `Vulkan0` (RADV GFX1200, Mesa 26.3.1):
 
 Each asserts a dispatched kernel that the RADV RDNA4 tuning rows route away from
 (the float coopmat off, the float Q4_K decode). Not checked against the rows by
-name. Fix: each test pins the parameter it is about (`--set`/`INFR_TUNE` in the
+name. `moe_decode_float_switch` is not RDNA4's alone: office-infr saw it fail
+the same way on the Xe1 (ANV) and the MX550 (NVIDIA 620.85.02), on `a7eba6d7`,
+`97b4fcd5` and, on the MX550, `dfcfbf9d` before heapr ("switch off took no int8
+GEMV at one of the decode sites: [moe_accumulate, moe_topk,
+native_gemv_kq_warp_q4k, native_gemv_kq_warp_q4k_res, native_idm_q4k,
+native_q8_0, silu_mul]"), so its premise may be wrong on more than one device
+class. Fix: each test pins the parameter it is about (`--set`/`INFR_TUNE` in the
 test's config) or asks the tuning what the device resolves and asserts that,
 rather than assuming the generic default.
 

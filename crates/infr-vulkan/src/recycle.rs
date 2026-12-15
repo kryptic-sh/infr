@@ -6,11 +6,11 @@
 //! memory type (`pool`'s module documentation), and a type's next block is a size the type's
 //! open blocks decide (`pool::allocation_sizes`): a forward whose buffers fill several blocks opens
 //! them and destroys them again every time, at a cost of a `vkAllocateMemory` and a
-//! `vkFreeMemory` each. The pool keeps no block but a type's last one, so the backend keeps the
-//! buffers instead: a dropped `Activations` buffer in a shared block goes into a [`Recycler`],
-//! still allocated from the pool, and the next `Activations` request of the same size takes
-//! it back out. In steady state a forward's live set repeats, so none of its allocations reaches
-//! the pool.
+//! `vkFreeMemory` each. At the default `memory.retain_mib` of 0 the pool keeps no block but a
+//! type's last one, so the backend keeps the buffers instead: a dropped `Activations` buffer in a
+//! shared block goes into a [`Recycler`], still allocated from the pool, and the next
+//! `Activations` request of the same size takes it back out. In steady state a forward's live set
+//! repeats, so none of its allocations reaches the pool.
 //!
 //! What is held is what a free would have returned, so every tally that follows the allocator
 //! (`device_used`, the pool's blocks) still counts a held buffer; only the

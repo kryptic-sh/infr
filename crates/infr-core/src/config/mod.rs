@@ -726,10 +726,12 @@ cfg_struct! {
         /// live memory by Vulkan memory type and allocation kind beside the driver's usage.
         /// Every checkpoint also gives the live `VkDeviceMemory` object count (the backend's own
         /// blocks and allocations, P2P and UMA-probe imports included), and every forward
-        /// logs a `vram forward N on <device>: live memory objects BEFORE -> AFTER` line: the count
-        /// read at the start and at the end of the backend's `execute` call alone, so readback and
-        /// other allocations between forwards show up as a gap from one forward's AFTER to the
-        /// next one's BEFORE, and a forward that opens and frees a block nets to 0. The lines suit
+        /// logs a `vram forward N on <device>: live memory objects BEFORE -> AFTER, opened K, empty
+        /// kept X MiB` line: the count read at the start and at the end of the backend's `execute`
+        /// call alone, so readback and other allocations between forwards show up as a gap from
+        /// one forward's AFTER to the next one's BEFORE, and a forward that opens and frees a
+        /// block nets to 0; K is the blocks the pool made in the call, and X the bytes of the
+        /// device-local empty blocks it holds after it. The lines suit
         /// single-sequence runs (`run`, `bench`), not `serve` with several slots. The last
         /// checkpoint gives the peaks over the forwards and the checkpoints. Memory hygiene, not
         /// timing.

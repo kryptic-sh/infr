@@ -90,6 +90,8 @@ struct Outcome {
 struct Sides<'a> {
     be: &'a VulkanBackend,
     props: vk::PhysicalDeviceMemoryProperties,
+    /// The block tunables the pool was built with.
+    sizing: BlockSizing,
     ga: Allocator,
     pool: Pool,
     buffers: Vec<vk::Buffer>,
@@ -124,10 +126,13 @@ impl<'a> Sides<'a> {
         // drops (a field of it) before `be`; the device is the one `props` describe, Vulkan 1.1
         // with `bufferDeviceAddress` enabled (`VulkanShared` requires both); nothing is submitted
         // on it by this test, so the GPU is done with every block; the blocks are this pool's.
-        let pool = unsafe { Pool::new(s.device.clone(), props, s.max_mem_alloc_size, false) };
+        let sizing = be.block_sizing();
+        let pool =
+            unsafe { Pool::new(s.device.clone(), props, s.max_mem_alloc_size, sizing, false) };
         Sides {
             be,
             props,
+            sizing,
             ga,
             pool,
             buffers: Vec::new(),
@@ -297,13 +302,15 @@ fn is_an_oversized_fallback(props: &vk::PhysicalDeviceMemoryProperties, req: &Re
 /// The second departure: the pool placed a request in a new block capped at its type's heap,
 /// where the block gpu-allocator's schedule gives is bigger than the heap, which the driver
 /// refuses, so gpu-allocator did not place it (a `CpuToGpu` request went to its fallback, another
-/// type, instead). `true` when the pool's `outcome` is that block.
+/// type, instead). `true` when the pool's `outcome` is that block, `sizing` being the pool's block
+/// tunables.
 fn is_a_block_capped_at_its_heap(
     props: &vk::PhysicalDeviceMemoryProperties,
+    sizing: BlockSizing,
     req: &Req,
     outcome: &Outcome,
 ) -> bool {
-    let schedule = allocation_sizes();
+    let schedule = sizing.sizes();
     let host = props.memory_types[outcome.memory_type]
         .property_flags
         .contains(vk::MemoryPropertyFlags::HOST_VISIBLE);
@@ -330,9 +337,11 @@ enum Verdict {
     Differs,
 }
 
-/// Judge `ga`'s and `hp`'s answers to `req`, each `None` for a refusal.
+/// Judge `ga`'s and `hp`'s answers to `req`, each `None` for a refusal, on a pool built with
+/// `sizing`.
 fn judge(
     props: &vk::PhysicalDeviceMemoryProperties,
+    sizing: BlockSizing,
     req: &Req,
     ga: Option<Outcome>,
     hp: Option<Outcome>,
@@ -340,11 +349,13 @@ fn judge(
     match (ga, hp) {
         (None, None) => Verdict::Alike,
         (Some(ga), Some(hp)) if ga == hp => Verdict::Alike,
-        (None, Some(hp)) if is_a_block_capped_at_its_heap(props, req, &hp) => Verdict::CappedBlock,
+        (None, Some(hp)) if is_a_block_capped_at_its_heap(props, sizing, req, &hp) => {
+            Verdict::CappedBlock
+        }
         (Some(ga), Some(hp))
             if req.location == Location::CpuToGpu
                 && ga.memory_type != hp.memory_type
-                && is_a_block_capped_at_its_heap(props, req, &hp) =>
+                && is_a_block_capped_at_its_heap(props, sizing, req, &hp) =>
         {
             Verdict::CappedBlock
         }
@@ -533,6 +544,7 @@ fn run_script(be: &VulkanBackend, seed: u64, discipline: Discipline, seen: &mut 
         seen.compared += 1;
         let verdict = judge(
             &sides.props,
+            sides.sizing,
             &req,
             ga.as_ref().ok().map(|(_, out)| *out),
             hp.as_ref().ok().map(|(_, out)| *out),
@@ -732,19 +744,27 @@ fn only_the_two_departures_are_explained_away() {
         placed: Placed::NewBlock(block * MIB),
     };
     let small = req(Location::GpuOnly, 2);
-    assert!(is_a_block_capped_at_its_heap(&props, &small, &placed(0, 3)));
+    assert!(is_a_block_capped_at_its_heap(
+        &props,
+        BlockSizing::default(),
+        &small,
+        &placed(0, 3)
+    ));
     assert!(!is_a_block_capped_at_its_heap(
         &props,
+        BlockSizing::default(),
         &small,
         &placed(0, 4)
     ));
     assert!(!is_a_block_capped_at_its_heap(
         &props,
+        BlockSizing::default(),
         &small,
         &placed(1, 64)
     ));
     assert!(!is_a_block_capped_at_its_heap(
         &props,
+        BlockSizing::default(),
         &req(Location::GpuOnly, 4),
         &placed(0, 3)
     ));
@@ -752,7 +772,12 @@ fn only_the_two_departures_are_explained_away() {
         memory_type: 0,
         placed: Placed::InOpenBlock,
     };
-    assert!(!is_a_block_capped_at_its_heap(&props, &small, &in_open));
+    assert!(!is_a_block_capped_at_its_heap(
+        &props,
+        BlockSizing::default(),
+        &small,
+        &in_open
+    ));
 }
 
 /// A `CpuToGpu` request the pool places in a BAR heap smaller than the schedule's first block, and
@@ -796,20 +821,38 @@ fn a_cpu_to_gpu_request_gpu_allocator_retried_elsewhere_is_a_capped_block() {
     let cpu = req(Location::CpuToGpu);
     // The pool: the BAR, capped at its 3 MiB heap. gpu-allocator: system memory, a 4 MiB block.
     assert_eq!(
-        judge(&props, &cpu, Some(block(1, 4)), Some(block(2, 3))),
+        judge(
+            &props,
+            BlockSizing::default(),
+            &cpu,
+            Some(block(1, 4)),
+            Some(block(2, 3))
+        ),
         Verdict::CappedBlock
     );
     // The same request on a device where the BAR is not too small for the first block is not.
     props.memory_heaps[2].size = 256 * MIB;
     assert_eq!(
-        judge(&props, &cpu, Some(block(1, 4)), Some(block(2, 4))),
+        judge(
+            &props,
+            BlockSizing::default(),
+            &cpu,
+            Some(block(1, 4)),
+            Some(block(2, 4))
+        ),
         Verdict::Differs
     );
     props.memory_heaps[2].size = 3 * MIB;
     // Another location is not retried by gpu-allocator, so a different type there is a real one.
     let gpu_to_cpu = req(Location::GpuToCpu);
     assert_eq!(
-        judge(&props, &gpu_to_cpu, Some(block(1, 4)), Some(block(2, 3))),
+        judge(
+            &props,
+            BlockSizing::default(),
+            &gpu_to_cpu,
+            Some(block(1, 4)),
+            Some(block(2, 3))
+        ),
         Verdict::Differs
     );
     // Placed in a block already open, the pool did not open a capped one.
@@ -818,22 +861,49 @@ fn a_cpu_to_gpu_request_gpu_allocator_retried_elsewhere_is_a_capped_block() {
         placed: Placed::InOpenBlock,
     };
     assert_eq!(
-        judge(&props, &cpu, Some(block(1, 4)), Some(in_open)),
+        judge(
+            &props,
+            BlockSizing::default(),
+            &cpu,
+            Some(block(1, 4)),
+            Some(in_open)
+        ),
         Verdict::Differs
     );
     // Both refused, or both placed alike, is not a departure either.
-    assert_eq!(judge(&props, &cpu, None, None), Verdict::Alike);
     assert_eq!(
-        judge(&props, &cpu, Some(block(2, 3)), Some(block(2, 3))),
+        judge(&props, BlockSizing::default(), &cpu, None, None),
+        Verdict::Alike
+    );
+    assert_eq!(
+        judge(
+            &props,
+            BlockSizing::default(),
+            &cpu,
+            Some(block(2, 3)),
+            Some(block(2, 3))
+        ),
         Verdict::Alike
     );
     // A request only the pool placed, in a capped block, is the other shape of the departure.
     assert_eq!(
-        judge(&props, &cpu, None, Some(block(2, 3))),
+        judge(
+            &props,
+            BlockSizing::default(),
+            &cpu,
+            None,
+            Some(block(2, 3))
+        ),
         Verdict::CappedBlock
     );
     assert_eq!(
-        judge(&props, &cpu, Some(block(1, 4)), None),
+        judge(
+            &props,
+            BlockSizing::default(),
+            &cpu,
+            Some(block(1, 4)),
+            None
+        ),
         Verdict::Differs
     );
 }

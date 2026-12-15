@@ -788,6 +788,17 @@ pub(crate) struct Tuning {
     /// `memory.staging_ring`: which memory the weight-load upload staging ring lives in
     /// (`VulkanBackend::weight_ring_placement`).
     pub staging_ring: StagingRing,
+    /// `memory.block_min_mib`: the first shared block, in MiB, the pool opens in a memory type
+    /// that is not host-visible (`pool::BlockSizing`).
+    pub block_min_mib: u32,
+    /// `memory.block_max_mib`: the largest shared block, in MiB, such a type grows to
+    /// (`pool::BlockSizing`).
+    pub block_max_mib: u32,
+    /// `memory.retain_mib`: the cap, in MiB, on the empty shared blocks a memory type that is
+    /// device-local and not host-visible keeps while it has more than one block open, the last
+    /// block's included (`pool::BlockPolicy`); a type with one block open keeps it whatever this
+    /// is. Forced to 0 without a live memory budget.
+    pub retain_mib: u32,
     /// `logits.decode_row`: where the LM head writes a session's decode logits row.
     pub logits_decode_row: LogitsDecodeRow,
     /// `submit.initial_dispatches`: the submit splitter's cap before any forward has been

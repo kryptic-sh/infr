@@ -1,13 +1,13 @@
 # 36 — heapr, a GPU memory allocator crate
 
 **Status:** Approved by the owner 2026-12-13, on condition that it was reviewed
-first; reviewed. S1 done in kryptic-sh/heapr: v0.1.0 and v0.2.0 are tagged, and
-`heapr-vulkan = "0.1"` is a workspace dependency on `main`. S2's first step is
-on `main` (`259042df`, memory locations from heapr-vulkan); S2's pool placement
-(branch `windows-9060xt/heapr-pool`) and S3's device-memory count (branch
-`windows-9060xt/heapr-guard`) are pushed and not merged. S5 (explicit-type
-requests, on heapr-vulkan 0.2.0 from heapr's `v0.2.1` tag) is built on top of S2
-and S3 and not merged either.
+first; reviewed. S1 done in kryptic-sh/heapr: heapr 0.2.2 and heapr-vulkan 0.2.0
+are on crates.io (`heapr = "0.2"` and `heapr-vulkan = "0.2"` are workspace
+dependencies). S2's first step is on `main` (`259042df`, memory locations from
+heapr-vulkan). S2's pool placement, S3's device-memory count and S5's
+explicit-type requests are stacked on the branch `land/heapr-s2s3` and not
+merged to `main` yet. S4 is split into S4a to S4d (below); S4a is built on that
+branch, and S4b to S4d are open.
 
 Source: a read-only research report on `main`, code reads with no runs. Where
 the report marks a claim as an inference, this plan says so. Nothing below was
@@ -199,7 +199,7 @@ leaves:
 | KV overflow to host (`make_alloc`, `kv_stays_in_vram`, `alloc_kv_host`)                                                                                       | A VRAM-first decision from the budget, then a host-visible non-device-local type, BDA   | Policy stays in infr. heapr gained an explicit-type request (`MemoryTypeSel::Explicit`, S5), which `alloc_vram_mapped` makes dedicated, mapped and BDA.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | UMA handling (`uma_overflow_type`, `device_local_room`, `uma_probe.rs`)                                                                                       | An explicit memory-type override per request, and room per heap                         | Policy and probes stay in infr. heapr offers `MemoryTypeSel::{Location(loc), Explicit(ty)}`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Weight pager and eviction (`pager.rs`, `GpuPager`, `FillReader`)                                                                                              | One huge dedicated BDA buffer                                                           | Stays in infr. It is a slot free-list with LRU eviction inside one buffer, not an allocator eviction. Nothing evicts allocator memory today, and heapr has no eviction hook (see the design notes below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Transient pool (`recycle.rs`, `Recycler<T>`)                                                                                                                  | Keep empty blocks, and an explicit trim                                                 | The strongest case for moving: block retention and `trim()` move into heapr (S4). The exact-size buffer cache above could shrink or go away after measurement. `act_held`, `device_local_room` and `vram` report held bytes, which no plan may count as room (`VramInfo::alloc_room` leaves them out), so heapr must report reclaimable bytes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Transient pool (`recycle.rs`, `Recycler<T>`)                                                                                                                  | Keep empty blocks, and an explicit trim                                                 | The strongest case for moving: block retention and `trim()` move into heapr (S4). The exact-size buffer cache above could shrink or go away after measurement. `act_held` and `vram` (`VramInfo::held`) report held bytes, which no plan may count as room (`VramInfo::alloc_room` leaves them out); `device_local_room` and `kv_stays_in_vram` read no held figure until S4b. heapr reports reclaimable bytes (`Heap::empty_bytes`, 0.2.2).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Staging ring (`make_staging_ring`, `upload_staged_ring`)                                                                                                      | Persistently mapped host-visible slots; fences are infr's                               | Stays in infr: the ring needs a fence per slot, and heapr builds no ring primitive. Its sizing and type choice (`staging_vram_cap_from`, `staging_ring_vram_bytes_from`, `staging_heap_budget_below_size_from`, `staging_ring_charge_from`, `pager_ring_vram_over`) are the second gpu-allocator mirror: S2 replaces them with heapr's own `CpuToGpu` rule or keeps them in step with it. `memory.staging_ring` has landed (7ec7fa86): `resolve_ring_placement` picks `RingPlacement::Bar` or `RingPlacement::System` once per device (`weight_ring_placement`), and `auto` takes system memory only where `staging_heap_lowers_budget_from` holds on the live reading, `staging_ring_doubled` is true and `system_ring_type` finds a type. `make_staging_ring` then allocates a `Bar` ring through `make_buf` at `CpuToGpu` (gpu-allocator's `CpuToGpu` rule today, heapr's after S2), and a `System` ring through `alloc_host_mapped`, which goes through `alloc_vram_mapped`: an explicit-type heapr request since S5. The guard prices the ring with `staging_ring_price_from` and `weight_ring_counted_bytes`, 0 for a `System` ring on a discrete device. `memory.weight_overhead_bp` (the fit's allowance over the weight floor) does not touch the ring. |
 | Allocation count (`admit_memory_allocation`, `raw_memory_allocations`; `memory_allocations_bound`, `dedicated_allocations` and `pooled_allocations` are gone) | The exact count of live `VkDeviceMemory`                                                | Moved to heapr (S3, shipped). `Pool::blocks` (the adapter's live-block counters, equal to heapr's `stats().blocks`) is the exact count, and the two-tier bound-then-exact check and the fallback that walked gpu-allocator's report are gone. `raw_memory_allocations` stays for what the backend allocates outside the heap, which since S5 is only every `Backing::External`: a P2P export or import and `uma_probe.rs`'s host-pointer import.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `device_used` tally                                                                                                                                           | Per-location committed bytes                                                            | Stays in infr: charged in `make_buf_ex` and credited in `free_pooled` (device-local only), as the guard's fallback tally, through S2 to S4. heapr's per-location stats are exposed beside it; the tally moves only in a later slice that shows the two equal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -290,7 +290,7 @@ impl TlsfRange {
     pub fn free(&mut self, r: Region);
     pub fn stats(&self) -> RangeStats;    // used, largest_free, free_ranges
 }
-pub struct Heap<A: HeapBackend> { /* blocks per memory type, policy */ }
+pub struct Heap<A: HeapBackend, P: Policy> { /* blocks per memory type, policy */ }
 pub struct Request<A: HeapBackend> {
     pub size: u64, pub align: u64, pub memory_type: u32,
     pub dedicated: Option<A::DedicatedTo>,   // Some(..) means a dedicated block
@@ -298,23 +298,28 @@ pub struct Request<A: HeapBackend> {
 pub trait HeapBackend {               // the thin adapter
     type Block; type Err;
     type DedicatedTo;   // opaque to the core; Vulkan: the VkBuffer to chain
-    fn create_block(&mut self, memory_type: u32, size: u64, dedicated: Option<&Self::DedicatedTo>)
-        -> Result<Self::Block, Self::Err>;
+    fn create_block(&mut self, memory_type: u32, size: u64, kind: BlockKind<'_, Self::DedicatedTo>)
+        -> Result<Self::Block, Self::Err>;     // BlockKind: Shared, Personal or Dedicated(&to)
     fn destroy_block(&mut self, b: Self::Block);
     fn mapped_ptr(&self, b: &Self::Block) -> Option<*mut u8>;
 }
 pub trait Policy {                    // the hooks
     fn block_size(&self, memory_type: u32, open_blocks: usize, request: u64) -> u64;
-    fn retain_empty(&self, memory_type: u32, empty_bytes: u64) -> bool; // keep or destroy an emptied block
+    // Keep or destroy a shared block that just emptied: its size, the type's open shared blocks
+    // (this one included) and the bytes of the type's empty blocks (this one included).
+    fn retain_empty(&self, memory_type: u32, block_size: u64, open_blocks: usize,
+                    empty_bytes: u64) -> bool;
 }
-pub enum Commit { Own(u64), InOpenBlock, NewBlock { block: u64, request: u64 } }
-impl<A: HeapBackend> Heap<A> {
-    pub fn plan(&self, req: &Request<A>) -> Commit;  // dry-run of what alloc would commit
-    // Commits exactly plan(req). `admit` runs once, under the heap lock, on that
-    // plan, before anything is created; an Err from it is returned and nothing is made.
-    pub fn alloc<E>(&mut self, req: &Request<A>,
-                    admit: impl FnOnce(&Commit) -> Result<(), E>) -> Result<Allocation, HeapErr<E>>;
+pub enum Commit { Own(u64), Personal(u64), InOpenBlock, NewBlock { block_size: u64, request: u64 } }
+impl<A: HeapBackend, P: Policy> Heap<A, P> {
+    pub fn plan(&self, req: &Request<A>) -> Result<Commit, BadRequest>; // dry run of alloc
+    // Commits exactly plan(req). `admit` runs once, on that plan, before anything is
+    // created; an Err from it is returned and nothing is made. heapr has no lock of its own
+    // (`&mut self`): infr's pool lock is held around the call, so `admit` runs under it.
+    pub fn alloc<E>(&mut self, req: &Request<A>, admit: impl FnOnce(&Commit) -> Result<(), E>)
+        -> Result<Allocation, HeapErr<A::Err, E>>;
     pub fn trim(&mut self) -> u64;               // destroy emptied blocks; bytes freed
+    pub fn empty_bytes(&self, memory_type: u32) -> u64; // what trim would free there (0.2.2)
 }
 ```
 
@@ -577,51 +582,111 @@ In build order. Every test below is **proposed, not written**.
   rests on a run on Vulkan0 (RX 9060 XT, AMD Windows driver 26.11.2): "33 tests
   run: 33 passed", and each of the five deliberate breaks of the code under test
   went red.
-- **S4: block retention and trim, replacing the `Recycler` churn.** Delivers
-  `retain_empty`, `trim()` and reclaimable-bytes reporting; `act_held`,
-  `device_local_room` and `kv_stays_in_vram` read heapr's figure. Tests: a unit
-  test that an emptied block is kept under `retain_empty` and destroyed by
-  `trim` (it fails against free-on-empty); a GPU measurement against
-  B-ACT-RECYCLE-MX550-CHURN (opens over the same 11 forwards, activation peak),
-  to be taken on the MX550 under `gatr perf`. The `Recycler` shrinks or goes
-  only on that evidence.
+- **S4: block retention and trim, replacing the `Recycler` churn.** The design
+  was decided in a design pass on 2026-12-15 and accepted: S4 is four slices,
+  S4a to S4d, each with its own check. heapr 0.2.2 adds the one call S4 needed
+  from the core, `Heap::empty_bytes(memory_type)`: the bytes of the type's
+  shared blocks with no live allocation, which is what `trim` would free there.
+  The `empty_bytes` heapr passes to `Policy::retain_empty` counts the same
+  blocks, the one that just emptied included.
 
-  **Large activations are the limit of S4.** An activation of 32 MiB or more
-  (`DEDICATED_MIN`) is dedicated, so it costs a `vkAllocateMemory` every forward
-  whatever the retention rule. Retention helps only pooled activations. Keeping
-  the pooled high-water costs the memory the backlog already declined on a 2 GiB
-  card (peak 1040.2 MiB against 976.2 MiB). S4 therefore does one of two things,
-  chosen with the measurement: lower the threshold above which an activation is
-  pooled when retention is on (trading fewer opens for more resident memory), or
-  leave the large activations dedicated and keep the exact-size cache in
-  `recycle.rs` for them. It does not claim to fix the MX550 churn alone, and
-  states the trade-off it chose.
+  **The owner's requirement (2026-12-15).** S4's evidence includes the RX 7900
+  XTX with streamed models, not only the MX550: Qwen3-30B-A3B `Q4_K_M` under a
+  low `INFR_VRAM_LIMIT`, and a real model larger than the card's 24 GB, such as
+  Qwen3-30B-A3B `Q8_0`. Each run measures the opens per forward (the S4a
+  counter) and decode and prefill t/s at depth 0, 16k and 32k, with the pooling
+  threshold kept and lowered. The motivation is DeepSeek V4 and the large models
+  after it, once they run on Vulkan: they stream, and a streamed forward's
+  allocation churn is where retention and the threshold matter most.
 
-  **Near the budget, a block is sized to the request (new requirement, owner,
-  2026-12-13, from office-infr's measurements on the MX550, driver 620.85.02).**
-  `docs/kernel-tuning.md`, "The MX550's reserves, measured", records the
+  - **S4a: the mechanism, with behaviour identical at the defaults.** Done on
+    the landing branch `land/heapr-s2s3` with S2, S3 and S5, and not merged to
+    `main` (verified on mxaddict-pc under RADV). infr's own heapr policy,
+    `pool::BlockPolicy`, wraps `heapr_vulkan::VkPolicy`: `block_size` delegates
+    to it at the tuned sizes, and `retain_empty` is
+    `open_blocks == 1 || (retaining && empty_bytes <= retain_bytes)`, where a
+    retaining type is device-local and not host-visible (the types the tuned
+    block sizes apply to, so a ReBAR window or a unified-memory host-visible
+    type keeps only its last block); at a budget of 0 it is `VkPolicy`'s
+    keep-the-last-block rule. Three `memory.*` tuning parameters:
+    `memory.block_min_mib` and `memory.block_max_mib` (4 and 256 by default, the
+    device pair of `pool::allocation_sizes`; host-visible types keep 4 to 64)
+    and `memory.retain_mib` (0 by default), which is forced to 0 on a device
+    without `VK_EXT_memory_budget` (`has_mem_budget`), where the guard charges
+    allocations from `device_used` and would never see a kept block.
+    `Pool::empty_bytes` (summed over the device-local types) exists, and nothing
+    reads it for a decision: only `INFR_PROF_VRAM=1` does. `Pool::trim` waits
+    for S4b, with its caller. The pool counts the blocks it opens
+    (`Pool::opens`: shared, personal and dedicated, one per allocation that
+    landed, so a `CpuToGpu` fallback counts once), and the per-forward line
+    reads
+    `vram forward N on <dev>: live memory objects BEFORE -> AFTER, opened K, empty kept X MiB`;
+    the blocks a forward destroyed are K - (AFTER - BEFORE) when nothing outside
+    the pool (P2P, UMA-probe imports) changed during it. Tests:
+    `the_default_block_policy_answers_as_vkpolicy` (every fixture device's
+    resolved defaults against `VkPolicy` over a grid of both hooks),
+    `the_tuned_block_sizes_and_retention_reach_the_policy`,
+    `a_retention_budget_keeps_emptied_blocks_and_trim_destroys_them`,
+    `the_opens_count_takes_every_block_made_and_a_fallback_once` and, on a
+    device, `the_pool_counts_the_blocks_it_opens`, each shown to fail with a
+    planted defect. The opens over B-ACT-RECYCLE-MX550-CHURN's 11 forwards (19,
+    counted before this counter existed) need a new baseline on the S4a counter,
+    taken on the MX550 before S4b changes anything there.
+  - **S4b: reclaimable bytes counted as room.** `device_local_room` and
+    `kv_stays_in_vram` do not read a held figure today (the recycler's held
+    bytes reach only `vram()`, and `VramInfo::alloc_room` leaves them out); S4b
+    makes them, and the guard's refusal path counts the pool's empty bytes as
+    reclaimable: S4b adds `Pool::trim` (heapr's `Heap::trim` under the pool's
+    lock) and `release_recycled` calls it, so a refusal frees the kept blocks
+    before the retry. Check: the budget tests (`vram_limit_tests`, the guard's
+    GPU tests in `pool.rs`) with `memory.retain_mib` above 0, and a test that a
+    refusal with kept blocks trims them and succeeds. Machines: the RX 7900 XTX
+    and Raphael (RADV) here; the MX550 for the near-budget case.
+  - **S4c: near-budget block sizing, driven by a refusal.** heapr already lets a
+    policy answer `block_size` with the request itself. S4c adds the signal:
+    when the guard refuses a block-opening request, the retry asks for a block
+    sized to the request (a `fit_request` flag on `BlockPolicy`, set for the
+    retry only), so a 24 MiB buffer near the budget opens a 24 MiB block, not a
+    128 MiB one. Its check is
+    `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` on the MX550 at a
+    lower `memory.post_kv_reserve_mib` (about 140 to 170 MiB, from office-infr's
+    report of 2026-12-13); the decision on the reserve value waits for that run.
+    Two tests pin today's refusal and must be rewritten on purpose, saying so:
+    `a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard` (it expects the
+    refusal that S4c turns into a request-sized block) and
+    `a_guard_refusal_drains_the_cache_and_then_succeeds` (its retry would no
+    longer need the cache's memory). Machines: the MX550 (office-infr), then the
+    RX 7900 XTX.
+  - **S4d: the large-activation and recycler decision.** Decided only on the
+    measurements above: the XTX streamed-model runs and the MX550 baseline.
+    Retention helps pooled activations only. An activation of `DEDICATED_MIN`
+    (32 MiB) or more is dedicated and costs a `vkAllocateMemory` every forward
+    whatever the retention rule, and the recycler's exact-size cache does not
+    hold it either: `VkBuffer::drop` recycles only buffers that are not
+    dedicated, so the cache keeps shared ranges and personal blocks below 32
+    MiB. S4d either lowers the pooling threshold for activations when retention
+    is on (fewer opens, more resident memory), or leaves the large activations
+    dedicated and keeps the recycler for what it serves. Lowering the threshold
+    needs three things: `block_size` at least the request (else the request is a
+    personal block, which is destroyed on free like a dedicated one), a change
+    to `charged()`, which charges any request of `DEDICATED_MIN` or more its own
+    size, and the change limited to activations (KV, weights and the arenas stay
+    dedicated). Keeping the pooled high-water costs the memory the backlog
+    already declined on a 2 GiB card (peak 1040.2 MiB against 976.2 MiB), so S4d
+    states the trade-off it chose. The `Recycler` shrinks or goes only on that
+    evidence; removing `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`)
+    is then a Breaking entry in `CHANGELOG.md`. heapr itself reads no
+    environment variable or config.
+
+  **Near the budget, a block is sized to the request (owner, 2026-12-13, from
+  office-infr's measurements on the MX550, driver 620.85.02).** This is S4c's
+  reason. `docs/kernel-tuning.md`, "The MX550's reserves, measured", records the
   failure: a deep prefill is refused when a 24.0 MiB or 26.5 MiB buffer opens a
   new 128 MiB shared block with the driver budget nearly used. office-infr's
   report (2026-12-13) adds that, near the budget, the biggest waste is a small
   buffer (20 to 29 MiB) opening such a block, and that the bisected smallest
   passing post-KV reserve on that card is in (214, 228] MiB; the default
-  stays 256. Both are recorded in the same section. heapr must let a policy size
-  a block to the request, or fall back to an allocation of its own, when the
-  budget is near. Then the reserve can drop to about the activation peak plus
-  drift, about 140 to 170 MiB on that card (also from office-infr's report of
-  2026-12-13, recorded in the same section). This is a block-policy change, so
-  it is S4's, after S2's faithful copy. Its check is
-  `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal`: it must pass at
-  the lower reserve, and the decision on the reserve value waits for that run.
-  The `Policy::block_size` hook already takes the request size; whether the
-  budget's nearness reaches it or the adapter decides is settled in S4.
-
-  **Tunables (S4).** The block minimum and maximum, the retention budget and the
-  replacement for `act_recycle_mb` become `memory.*` parameters in
-  `crates/infr-vulkan/src/tuning/families.rs`, with the usual `docs/config.md`,
-  `docs/kernel-tuning.md` and `infr.example.toml` entries. Removing
-  `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`) is a Breaking entry in
-  `CHANGELOG.md`. heapr itself reads no environment variable or config.
+  stays 256. Both are recorded in the same section.
 
 - **S5: explicit-type requests for the UMA spill, the KV host overflow and the
   system-placed staging ring. Shipped.** Delivers `MemoryTypeSel::Explicit`, and

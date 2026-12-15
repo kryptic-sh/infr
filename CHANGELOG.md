@@ -30,6 +30,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **The Vulkan pool's block schedule and block retention are tuning parameters:
+  `memory.block_min_mib`, `memory.block_max_mib` and `memory.retain_mib`.** The
+  first two set the first and the largest shared block of a memory type that is
+  not host-visible (default 4 and 256 MiB, the schedule so far);
+  `memory.retain_mib` keeps emptied shared blocks of a memory type that is
+  device-local and not host-visible for the next forward: while the type has
+  more than one block open, it caps the type's empty bytes, the last block's
+  included, at that many MiB (default 0, which keeps only each type's last
+  block, as before). It is forced to 0 on a device without
+  `VK_EXT_memory_budget`. At the defaults the pool allocates exactly as before.
+  `docs/kernel-tuning.md` describes them.
 - **`infr compare --standard <models...>`** runs the standard benchmark set of
   `docs/plan/40-benchmark-standard.md` on infr and llama.cpp: each cell twice
   per tool in ABBA order, `-r` reps each, printed as a
@@ -80,10 +91,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`INFR_PROF_VRAM=1` reports the live `VkDeviceMemory` object count** on
   Vulkan: every `vram checkpoint` line ends its own fields with
   `live memory objects N` (before the end-of-run peaks), and each forward logs
-  one `vram forward N on <device>: live memory objects BEFORE -> AFTER` line to
-  stderr, so two builds' per-forward counts can be diffed. The count is the
-  pool's blocks plus the backend's own allocations (P2P and UMA-probe imports
-  are counted), read at the start and end of the backend's `execute` call alone:
+  one
+  `vram forward N on <device>: live memory objects BEFORE -> AFTER, opened K, empty kept X MiB`
+  line to stderr, so two builds' per-forward counts can be diffed. K counts the
+  blocks the pool made during the call, which the net change hides when a
+  forward opens a block and destroys it again, and X is the bytes of the
+  device-local empty blocks the pool holds after it. The count is the pool's
+  blocks plus the backend's own allocations (P2P and UMA-probe imports are
+  counted), read at the start and end of the backend's `execute` call alone:
   allocations between forwards show as a gap from one AFTER to the next BEFORE,
   and a forward that opens and frees a block shows 0. Reading the count takes
   the pool lock to sum its block counters; with the switch off nothing is read.

@@ -288,6 +288,31 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   resolved once per device, so the price a fit reads and the ring the load
   allocates agree. It does not move the pager's and the dense stream's rings,
   which have their own allocations.
+- `memory.block_min_mib` and `memory.block_max_mib` (1 to 4096 each) are the
+  block schedule of the Vulkan pool (plan 36's heapr) for a memory type that is
+  not host-visible: a type's first shared block is the minimum, each further
+  open block doubles it (at most seven times), and the maximum caps it, as do
+  the device's `maxMemoryAllocationSize` and the size of the type's heap. A
+  buffer larger than the block its type would open next gets a block of its own.
+  A minimum above the maximum opens every block at the maximum. Host-visible
+  types keep their own 4 to 64 MiB schedule. Default: 4 and 256 on every device
+  (`pool::MIN_DEVICE_BLOCK` and `pool::MAX_DEVICE_BLOCK`), the doubling schedule
+  infr has run since `aad0c0d6` (gpu-allocator 0.28), which the heapr pool kept.
+- `memory.retain_mib` (0 to 65536) is how many MiB of emptied shared blocks the
+  pool keeps open per memory type that is device-local and not host-visible (the
+  types the two block sizes apply to; a ReBAR window or a unified-memory
+  host-visible type keeps only its last block), so the next forward reuses them
+  instead of making them again. A type with one block open keeps it whatever
+  this says; while a type has more than one open, a block that empties is kept
+  while the type's empty blocks, it included, fit this budget, and destroyed
+  otherwise. It is forced to 0 on a device that does not report
+  `VK_EXT_memory_budget`, because the allocation guard there counts allocations
+  by their own size and would never see a kept block; `infr tune show` says so
+  there. Default: 0 on every device, which keeps only each type's last block,
+  gpu-allocator's rule, which the heapr pool kept. The kept bytes show in
+  `empty kept` on `INFR_PROF_VRAM=1`'s per-forward lines. Nothing yet counts
+  kept blocks as room or destroys them on a refusal (plan 36, S4b), so a
+  non-zero value is for measurement, not for a run near its memory budget.
 - `logits.decode_row` chooses where the LM head writes a session's decode logits
   row (`auto` or `direct`). `auto` (the default) writes a device-local buffer
   that the host reads through one copy per row it reads, unless the `Readback`

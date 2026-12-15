@@ -1772,6 +1772,55 @@ pub(crate) static PARAMS: &[Param] = &[
                 super::StagingRing::from_name(v.text()).expect("validated as a staging ring");
         },
     },
+    Param {
+        family: "memory",
+        name: "block_min_mib",
+        kind: Kind::Host,
+        ty: uint(1, 4096),
+        axis: Axis::None,
+        doc: "the first shared block, in MiB, the Vulkan pool opens in a memory type that is not \
+              host-visible; each further open block of the type doubles it (at most seven \
+              times), up to memory.block_max_mib. A minimum above the maximum opens every block \
+              at the maximum. Host-visible types keep their own 4 to 64 MiB schedule",
+        rule: "4, the first block of the doubling schedule infr has run since aad0c0d6 \
+               (gpu-allocator 0.28), which the heapr pool kept",
+        default: |_, _| Value::Uint(crate::pool::MIN_DEVICE_BLOCK >> 20),
+        get: |t, _| Value::Uint(u64::from(t.block_min_mib)),
+        set: |t, _, v| t.block_min_mib = v.u32(),
+    },
+    Param {
+        family: "memory",
+        name: "block_max_mib",
+        kind: Kind::Host,
+        ty: uint(1, 4096),
+        axis: Axis::None,
+        doc: "the largest shared block, in MiB, a memory type that is not host-visible grows \
+              to; a buffer larger than the block its type would open next gets a block of its \
+              own. The device's maxMemoryAllocationSize and the type's heap cap it further",
+        rule: "256, gpu-allocator's former fixed device block, the cap of the doubling \
+               schedule infr has run since aad0c0d6 (gpu-allocator 0.28)",
+        default: |_, _| Value::Uint(crate::pool::MAX_DEVICE_BLOCK >> 20),
+        get: |t, _| Value::Uint(u64::from(t.block_max_mib)),
+        set: |t, _, v| t.block_max_mib = v.u32(),
+    },
+    Param {
+        family: "memory",
+        name: "retain_mib",
+        kind: Kind::Host,
+        ty: uint(0, 65_536),
+        axis: Axis::None,
+        doc: "the emptied shared blocks, in MiB per memory type that is device-local and not \
+              host-visible, the Vulkan pool keeps open for the next forward instead of \
+              destroying them: while a type has more than one block open, the budget caps its \
+              empty bytes, the last block's included; a type with one block open keeps it \
+              whatever this says. 0 keeps only that last block. Forced to 0 on a device \
+              without VK_EXT_memory_budget, whose guard counts allocations by their own size \
+              and would never see a kept block",
+        rule: "0, gpu-allocator's keep-the-last-block rule, which the heapr pool kept",
+        default: |_, _| Value::Uint(0),
+        get: |t, _| Value::Uint(u64::from(t.retain_mib)),
+        set: |t, _, v| t.retain_mib = v.u32(),
+    },
     // ── logits ───────────────────────────────────────────────────────────────
     Param {
         family: "logits",

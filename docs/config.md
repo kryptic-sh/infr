@@ -503,19 +503,23 @@ Placement").
 64; `0` turns it off) is how much device memory the Vulkan backend keeps back,
 allocated, for the per-forward activation buffers. A forward allocates the same
 transient buffers and frees them all, and the pool destroys a shared block the
-moment its last buffer goes (except the last open block of a memory type), so a
-forward that fills several blocks opened and destroyed them every time. With the
-cache on, a dropped activation buffer in a shared block is held instead, and the
-next request of exactly its size takes it back; a forward whose buffers repeat
-then never reaches the pool. Held buffers beyond the budget are freed oldest
-first, so sizes that do not repeat (a last prefill chunk, a depth-dependent
-buffer) cannot pile up. The held bytes stay counted where the pool's blocks are
-(`device_used`, the pool blocks) and are not counted as live activations;
-`INFR_PROF_VRAM=1` prints them as `held for reuse`. They go back to the pool
-when an allocation is refused or fails (it is then tried once more), when a KV
-buffer is refused for the allocation count, when a unified-memory spill decision
-needs the room, and when the backend is torn down. Readings of the device's free
-memory (`VulkanBackend::vram`, so `infr serve`'s `/status`) report them as
+moment its last buffer goes (except the last open block of a memory type, and
+the blocks the `memory.retain_mib` tuning parameter keeps, none by default), so
+a forward that fills several blocks opened and destroyed them every time. The
+pool's block sizes and that retention budget are the `memory.block_min_mib`,
+`memory.block_max_mib` and `memory.retain_mib` tuning parameters, described in
+[kernel-tuning.md](kernel-tuning.md). With the cache on, a dropped activation
+buffer in a shared block is held instead, and the next request of exactly its
+size takes it back; a forward whose buffers repeat then never reaches the pool.
+Held buffers beyond the budget are freed oldest first, so sizes that do not
+repeat (a last prefill chunk, a depth-dependent buffer) cannot pile up. The held
+bytes stay counted where the pool's blocks are (`device_used`, the pool blocks)
+and are not counted as live activations; `INFR_PROF_VRAM=1` prints them as
+`held for reuse`. They go back to the pool when an allocation is refused or
+fails (it is then tried once more), when a KV buffer is refused for the
+allocation count, when a unified-memory spill decision needs the room, and when
+the backend is torn down. Readings of the device's free memory
+(`VulkanBackend::vram`, so `infr serve`'s `/status`) report them as
 `VramInfo::held`, and the ceiling a plan budgets against
 (`VramInfo::alloc_room`) subtracts that field: the allocation guard counts the
 held buffers as in use, so a plan that counted them as room would plan memory
@@ -629,16 +633,23 @@ runs with `vram` on. The end-of-run line gives the highest driver usage,
 with the checkpoint or forward number where it was reached.
 
 Each forward also logs one line to stderr,
-`vram forward N on <device>: live memory objects BEFORE -> AFTER`: the live
-`VkDeviceMemory` count read at the start and at the end of the backend's
-`execute` call (or of a decode chain that ran), numbered like the samples, so
-two builds' per-forward sequences can be diffed. Only that call is bracketed:
-the logits readback staging, a tensor-parallel backend's prepare and boundary
-buffers and a declined chain's recording can allocate outside it, and show up as
-a gap between one forward's AFTER and the next one's BEFORE. AFTER minus BEFORE
-is the net change, not the number of opens: a forward that opens a block and
-frees it again shows 0. Like the peaks, `N` counts calls on one device, so on a
-multi-device backend it counts segments, not forwards, and the line names the
+`vram forward N on <device>: live memory objects BEFORE -> AFTER, opened K, empty kept X MiB`:
+the live `VkDeviceMemory` count read at the start and at the end of the
+backend's `execute` call (or of a decode chain that ran), numbered like the
+samples, so two builds' per-forward sequences can be diffed. Only that call is
+bracketed: the logits readback staging, a tensor-parallel backend's prepare and
+boundary buffers and a declined chain's recording can allocate outside it, and
+show up as a gap between one forward's AFTER and the next one's BEFORE. AFTER
+minus BEFORE is the net change, not the number of opens: a forward that opens a
+block and frees it again shows 0. `opened K` is the number of opens: the blocks
+the pool made during the call (shared, personal and dedicated, counted once per
+allocation that landed), so K - (AFTER - BEFORE) is the blocks destroyed in it,
+when nothing outside the pool (a P2P export or import, a UMA-probe import)
+changed during the call. `empty kept X MiB` is the bytes of the empty shared
+blocks of the device-local memory types the pool holds after the call: each
+type's last block, and the blocks `memory.retain_mib` keeps
+(`docs/kernel-tuning.md`). Like the peaks, `N` counts calls on one device, so on
+a multi-device backend it counts segments, not forwards, and the line names the
 device, not the rank. The lines are meant for single-sequence runs (`run`,
 `bench`), not `serve` with several slots.
 

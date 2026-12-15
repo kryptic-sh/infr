@@ -11,8 +11,8 @@
 //! `Pool::allocate` turns that plan into a [`Commit`] for the guard, so the guard's check of what
 //! an allocation commits and the allocation itself cannot be split by another thread's.
 //!
-//! The pool is a [`heapr::Heap`] over a [`heapr_vulkan::VkBackend`] and a
-//! [`heapr_vulkan::VkPolicy`] behind one lock, and is the only way to reach them:
+//! The pool is a [`heapr::Heap`] over a [`heapr_vulkan::VkBackend`] and a [`BlockPolicy`] (infr's
+//! own, around [`heapr_vulkan::VkPolicy`]) behind one lock, and is the only way to reach them:
 //!
 //! - The memory type is [`heapr_vulkan::memory_type_for`]: the first type the buffer accepts with
 //!   the flags its location prefers, else the first with the flags it requires (device-local for
@@ -22,13 +22,16 @@
 //!   host-visible, coherent type, as gpu-allocator 0.28 did.
 //! - The shared block a memory type opens is the type's minimum block size doubled once per shared
 //!   block it already has open (at most seven times), capped at its maximum
-//!   ([`allocation_sizes`]: [`MIN_DEVICE_BLOCK`] and [`MAX_DEVICE_BLOCK`], [`MIN_HOST_BLOCK`] and
-//!   [`MAX_HOST_BLOCK`]; a type is host-visible by its flags). A request larger than the block its
+//!   ([`BlockSizing`]: `memory.block_min_mib` and `memory.block_max_mib` for a type that is not
+//!   host-visible, by default [`MIN_DEVICE_BLOCK`] and [`MAX_DEVICE_BLOCK`]; [`MIN_HOST_BLOCK`] and
+//!   [`MAX_HOST_BLOCK`] for a host-visible one, by its flags). A request larger than the block its
 //!   type would open next gets a personal block of its own, with no dedicated info chained, and is
 //!   charged its size. A dedicated request ([`DedicatedBuffer`]) gets one with
 //!   `VkMemoryDedicatedAllocateInfo`.
-//! - An emptied shared block is destroyed unless it is the last one open in its type (the policy's
-//!   `retain_empty`), so the block kept is the last one to empty, whatever its size.
+//! - An emptied shared block is destroyed unless it is the last one open in its type, or its type
+//!   is device-local and not host-visible and its empty blocks, this one included, fit
+//!   `memory.retain_mib` (the policy's `retain_empty`). At the default of 0 the block kept is the
+//!   last one to empty, whatever its size.
 //! - Every block carries `VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT` and every host-visible one is
 //!   mapped whole, which the host fill and copy paths rely on.
 //!
@@ -48,14 +51,16 @@
 //! host-pointer import.
 //!
 //! With `prof.vram` on, [`Pool`] also keeps every live allocation's memory type and kind, for the
-//! checkpoints' breakdown by memory type ([`Pool::breakdown`]).
+//! checkpoints' breakdown by memory type ([`Pool::breakdown`]). It always counts the blocks it
+//! opens ([`Pool::opens`]).
 
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use ash::vk;
-use heapr::{Allocation, AllocationKind, Heap, HeapErr};
+use heapr::{Allocation, AllocationKind, Heap, HeapErr, Policy};
 use heapr_vulkan::{
     allocate, AllocationSizes, DedicatedBuffer, Location, MemoryTypeSel, VkBackend, VkErr, VkPolicy,
 };
@@ -82,7 +87,8 @@ pub(crate) const MIN_HOST_BLOCK: u64 = 4 << 20;
 /// size for one.
 pub(crate) const MAX_HOST_BLOCK: u64 = 64 << 20;
 
-/// The block sizes the pool opens, which `heapr_vulkan`'s own default also is.
+/// The block sizes the pool opens at the default `memory.block_min_mib` and
+/// `memory.block_max_mib`, which `heapr_vulkan`'s own default also is.
 pub(crate) fn allocation_sizes() -> AllocationSizes {
     AllocationSizes {
         device_min: MIN_DEVICE_BLOCK,
@@ -92,14 +98,175 @@ pub(crate) fn allocation_sizes() -> AllocationSizes {
     }
 }
 
-/// The block policy of a device with memory `props` and `max_allocation_size`
+/// `heapr_vulkan`'s own policy for a device with memory `props` and `max_allocation_size`
 /// (`maxMemoryAllocationSize`): [`allocation_sizes`], capped at `max_allocation_size` and at each
-/// type's heap.
+/// type's heap, keeping a type's last block. The rule [`BlockPolicy`] follows at its defaults,
+/// which its tests hold it to.
+#[cfg(test)]
 pub(crate) fn block_policy(
     props: &vk::PhysicalDeviceMemoryProperties,
     max_allocation_size: u64,
 ) -> VkPolicy {
     VkPolicy::new(props, max_allocation_size).with_sizes(allocation_sizes())
+}
+
+/// The pool's block tunables, resolved for one device: the schedule of a memory type that is not
+/// host-visible (`memory.block_min_mib`, `memory.block_max_mib`) and the emptied blocks a
+/// device-local type that is not host-visible keeps (`memory.retain_mib`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BlockSizing {
+    /// The first shared block of a type that is not host-visible, in bytes.
+    pub(crate) device_min: u64,
+    /// The largest shared block of such a type, in bytes.
+    pub(crate) device_max: u64,
+    /// The most bytes of empty shared blocks a device-local type that is not host-visible keeps
+    /// while it has more than one shared block open: the cap is on the type's empty bytes, its
+    /// last block's included. A type with one block open keeps it whatever this is; at 0 a type
+    /// keeps only that last block.
+    pub(crate) retain_bytes: u64,
+}
+
+impl BlockSizing {
+    /// The values `tuning` resolved, on a device that reports a live memory budget or not
+    /// (`live_budget`). Without one the guard charges each allocation its own size from
+    /// `device_used`, which a kept empty block is not in, so `retain_bytes` is 0 (each type keeps
+    /// only its last block) whatever `memory.retain_mib` says.
+    pub(crate) fn from_tuning(tuning: &crate::tuning::Tuning, live_budget: bool) -> Self {
+        let mib = |v: u32| u64::from(v) << 20;
+        BlockSizing {
+            device_min: mib(tuning.block_min_mib),
+            device_max: mib(tuning.block_max_mib),
+            retain_bytes: if live_budget {
+                mib(tuning.retain_mib)
+            } else {
+                0
+            },
+        }
+    }
+
+    /// The block schedule: these device sizes, and the host-visible pair as it always is.
+    fn sizes(self) -> AllocationSizes {
+        AllocationSizes {
+            device_min: self.device_min,
+            device_max: self.device_max,
+            ..allocation_sizes()
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for BlockSizing {
+    /// The tunables' generic defaults: [`allocation_sizes`], and a retention budget of 0, so each
+    /// type keeps only its last block.
+    fn default() -> Self {
+        let sizes = allocation_sizes();
+        BlockSizing {
+            device_min: sizes.device_min,
+            device_max: sizes.device_max,
+            retain_bytes: 0,
+        }
+    }
+}
+
+/// The pool's block policy: [`VkPolicy`]'s block schedule at the sizes [`BlockSizing`] gives, and
+/// its keep-the-last-block rule widened by a retention budget for the types the tuned schedule
+/// applies to that are device-local: device-local and not host-visible, so a ReBAR window or a
+/// unified-memory host-visible type keeps only its last block.
+#[derive(Debug, Clone)]
+pub(crate) struct BlockPolicy {
+    inner: VkPolicy,
+    /// Bit `t` is set when memory type `t` may keep emptied blocks: device-local and not
+    /// host-visible (a device has at most 32 types).
+    retaining: u32,
+    /// [`BlockSizing::retain_bytes`].
+    retain_bytes: u64,
+}
+
+impl BlockPolicy {
+    /// The policy of a device with memory `props` and `max_allocation_size`
+    /// (`maxMemoryAllocationSize`), at `sizing`: the schedule is capped at `max_allocation_size`
+    /// and at each type's heap, as [`VkPolicy`] caps it.
+    pub(crate) fn new(
+        props: &vk::PhysicalDeviceMemoryProperties,
+        max_allocation_size: u64,
+        sizing: BlockSizing,
+    ) -> Self {
+        BlockPolicy {
+            inner: VkPolicy::new(props, max_allocation_size).with_sizes(sizing.sizes()),
+            retaining: retaining_mask(props),
+            retain_bytes: sizing.retain_bytes,
+        }
+    }
+
+    fn retains(&self, memory_type: u32) -> bool {
+        1u32.checked_shl(memory_type)
+            .is_some_and(|bit| self.retaining & bit != 0)
+    }
+}
+
+impl Policy for BlockPolicy {
+    fn block_size(&self, memory_type: u32, open_blocks: usize, request: u64) -> u64 {
+        self.inner.block_size(memory_type, open_blocks, request)
+    }
+
+    /// A type's last block is kept, as [`VkPolicy`] keeps it; so is any emptied block of a
+    /// device-local type that is not host-visible while that type's empty blocks, this one
+    /// included (heapr's `empty_bytes`), fit the retention budget.
+    fn retain_empty(
+        &self,
+        memory_type: u32,
+        _block_size: u64,
+        open_blocks: usize,
+        empty_bytes: u64,
+    ) -> bool {
+        open_blocks == 1
+            || (self.retain_bytes > 0
+                && self.retains(memory_type)
+                && empty_bytes <= self.retain_bytes)
+    }
+}
+
+/// The memory types of `props` that may keep emptied blocks ([`BlockPolicy`]): device-local and
+/// not host-visible, as a bit per type index.
+fn retaining_mask(props: &vk::PhysicalDeviceMemoryProperties) -> u32 {
+    let count = (props.memory_type_count as usize).min(props.memory_types.len());
+    props.memory_types[..count]
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            t.property_flags
+                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                && !t
+                    .property_flags
+                    .contains(vk::MemoryPropertyFlags::HOST_VISIBLE)
+        })
+        .fold(0, |mask, (i, _)| mask | 1 << i)
+}
+
+/// The bytes held by empty shared blocks of the memory types `counted` accepts: what
+/// [`Heap::trim`] would free there now.
+fn empty_bytes_of<A: heapr::HeapBackend, P: Policy>(
+    heap: &Heap<A, P>,
+    counted: impl Fn(u32) -> bool,
+) -> u64 {
+    heap.types()
+        .filter(|&ty| counted(ty))
+        .map(|ty| heap.empty_bytes(ty))
+        .sum()
+}
+
+/// `attempts` (the one or two `Heap::alloc` calls of an allocation, each telling the callback the
+/// plan it is about to commit) and whether what it returned opened a block: a successful
+/// allocation's plan is the last one any attempt reported, since an attempt that fails after its
+/// plan is followed by the retry or by the error. A shared block, a personal one and a dedicated
+/// one each open a `VkDeviceMemory`; a range of an open block does not.
+fn opening<T, E>(
+    attempts: impl FnOnce(&mut dyn FnMut(&heapr::Commit)) -> std::result::Result<T, E>,
+) -> (std::result::Result<T, E>, bool) {
+    let mut last = None;
+    let out = attempts(&mut |plan| last = Some(*plan));
+    let opened = out.is_ok() && last.is_some_and(|plan| plan != heapr::Commit::InOpenBlock);
+    (out, opened)
 }
 
 /// What admitting a device-local allocation commits on a device whose live budget counts
@@ -261,7 +428,7 @@ pub(crate) struct Breakdown {
 /// The heap behind [`Pool`]'s lock, with the record `prof.vram` keeps.
 struct PoolInner {
     /// Taken out and destroyed by [`Pool`]'s `Drop`, which is the only place it is missing.
-    heap: ManuallyDrop<Heap<VkBackend, VkPolicy>>,
+    heap: ManuallyDrop<Heap<VkBackend, BlockPolicy>>,
     /// With [`Pool::track`] on, every live allocation by its `(VkDeviceMemory, offset)`: its
     /// memory type, kind and bytes, for [`Pool::breakdown`]. Empty with it off.
     live: HashMap<(u64, u64), Live>,
@@ -275,6 +442,9 @@ pub(crate) struct Pool {
     /// Each memory type's property flags, by index: what [`Pool::memory_flags`] answers without
     /// the lock.
     types: Vec<vk::MemoryPropertyFlags>,
+    /// Blocks made since the pool was: shared, personal and dedicated, counted when the
+    /// allocation that opened one succeeds. Written under the lock.
+    opens: AtomicU64,
     /// `prof.vram`: keep [`PoolInner::live`]. Read outside the lock, so with it off allocating
     /// and freeing pay for this check alone.
     track: bool,
@@ -282,8 +452,9 @@ pub(crate) struct Pool {
 
 impl Pool {
     /// A pool of `device`'s memory, of which `props` are the physical device's properties.
-    /// `max_allocation_size` is `maxMemoryAllocationSize` ([`block_policy`]). `track` keeps the
-    /// live allocations [`Pool::breakdown`] reads (`prof.vram`).
+    /// `max_allocation_size` is `maxMemoryAllocationSize` and `sizing` the block tunables
+    /// ([`BlockPolicy::new`]). `track` keeps the live allocations [`Pool::breakdown`] reads
+    /// (`prof.vram`).
     ///
     /// Every block carries the device-address flag, as the paged-MoE and resident-weight arena
     /// buffers (created with `SHADER_DEVICE_ADDRESS` usage) need it before they can be bound.
@@ -302,6 +473,7 @@ impl Pool {
         device: ash::Device,
         props: vk::PhysicalDeviceMemoryProperties,
         max_allocation_size: u64,
+        sizing: BlockSizing,
         track: bool,
     ) -> Self {
         let types: Vec<vk::MemoryPropertyFlags> = props.memory_types
@@ -316,11 +488,12 @@ impl Pool {
             inner: Mutex::new(PoolInner {
                 heap: ManuallyDrop::new(Heap::new(
                     backend,
-                    block_policy(&props, max_allocation_size),
+                    BlockPolicy::new(&props, max_allocation_size, sizing),
                 )),
                 live: HashMap::new(),
             }),
             types,
+            opens: AtomicU64::new(0),
             track,
         }
     }
@@ -346,10 +519,14 @@ impl Pool {
     ) -> std::result::Result<Allocation, Failed> {
         let size = requirements.size;
         let mut inner = self.lock();
-        let placed = allocate(&mut inner.heap, location, requirements, dedicated, |plan| {
-            admit(charged(plan, size, live))
-        })?;
-        let allocation = placed.allocation;
+        let (placed, opened) = opening(|saw| {
+            allocate(&mut inner.heap, location, requirements, dedicated, |plan| {
+                saw(plan);
+                admit(charged(plan, size, live))
+            })
+        });
+        let allocation = placed?.allocation;
+        self.count_open(opened);
         let kind = match allocation.kind() {
             AllocationKind::Shared => MemKind::Sub(location),
             AllocationKind::Personal | AllocationKind::Dedicated => MemKind::Own(location),
@@ -371,16 +548,30 @@ impl Pool {
         kind: MemKind,
     ) -> Result<Allocation> {
         let mut inner = self.lock();
-        let placed = allocate(
-            &mut inner.heap,
-            MemoryTypeSel::Explicit(ty),
-            requirements,
-            Some(dedicated),
-            |_| Ok::<(), std::convert::Infallible>(()),
-        )
-        .map_err(|e| be(format!("heapr_vulkan::allocate in memory type {ty}: {e}")))?;
+        let (placed, opened) = opening(|saw| {
+            allocate(
+                &mut inner.heap,
+                MemoryTypeSel::Explicit(ty),
+                requirements,
+                Some(dedicated),
+                |plan| {
+                    saw(plan);
+                    Ok::<(), std::convert::Infallible>(())
+                },
+            )
+        });
+        let placed =
+            placed.map_err(|e| be(format!("heapr_vulkan::allocate in memory type {ty}: {e}")))?;
+        self.count_open(opened);
         self.record(&mut inner, &placed.allocation, kind);
         Ok(placed.allocation)
+    }
+
+    /// Count a block an allocation opened ([`Pool::opens`]); called under the lock.
+    fn count_open(&self, opened: bool) {
+        if opened {
+            self.opens.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Keep `allocation`, of `kind`, in the breakdown's record ([`PoolInner::live`]), with the
@@ -470,9 +661,26 @@ impl Pool {
             })
     }
 
+    /// The `VkDeviceMemory` blocks the pool has made since it was: shared, personal and dedicated,
+    /// whether still live or destroyed since. Opens less the change in [`Pool::blocks`] over a span
+    /// are the blocks destroyed in it.
+    pub(crate) fn opens(&self) -> u64 {
+        self.opens.load(Ordering::Relaxed)
+    }
+
+    /// The bytes held by the empty shared blocks of the device-local memory types: the blocks a
+    /// type kept when they emptied ([`BlockPolicy`]), which [`Heap::trim`] would destroy. Read
+    /// under the pool's lock.
+    pub(crate) fn empty_bytes(&self) -> u64 {
+        let inner = self.lock();
+        empty_bytes_of(&inner.heap, |ty| {
+            self.types[ty as usize].contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+        })
+    }
+
     /// `f` over the heap at one instant.
     #[cfg(test)]
-    pub(crate) fn inspect<R>(&self, f: impl FnOnce(&Heap<VkBackend, VkPolicy>) -> R) -> R {
+    pub(crate) fn inspect<R>(&self, f: impl FnOnce(&Heap<VkBackend, BlockPolicy>) -> R) -> R {
         f(&self.lock().heap)
     }
 }
@@ -556,7 +764,15 @@ mod tests {
         // SAFETY: the contract's device is the stub, which has no memory: no block is made, so
         // nothing is freed, unmapped or in use by a GPU, and no call reaches it (one would panic).
         // The props are the layout the test describes, which is the one it asks about.
-        unsafe { Pool::new(stub_device(), props, max_allocation_size, false) }
+        unsafe {
+            Pool::new(
+                stub_device(),
+                props,
+                max_allocation_size,
+                BlockSizing::default(),
+                false,
+            )
+        }
     }
 
     /// What a pool asks its guard for a request, and what the pool then does, on a stub device:
@@ -764,7 +980,12 @@ mod tests {
     fn a_shared_block_is_capped_at_the_allocation_limit_and_a_dedicated_one_is_not() {
         let cap = 6 * MIB;
         let props = discrete(8192, 8192, 256);
-        let heap = || Heap::new(MockBackend, block_policy(&props, cap));
+        let heap = || {
+            Heap::new(
+                MockBackend,
+                BlockPolicy::new(&props, cap, BlockSizing::default()),
+            )
+        };
         // Open blocks double 4, 8, ... MiB: the second block of a type would be 8 MiB, which the
         // cap holds to 6 MiB.
         let mut h = heap();
@@ -799,7 +1020,11 @@ mod tests {
     #[test]
     fn the_block_schedule_is_infrs_gpu_allocator_schedule() {
         use heapr::Policy;
-        let policy = block_policy(&discrete(8192, 8192, 8192), u64::MAX);
+        let policy = BlockPolicy::new(
+            &discrete(8192, 8192, 8192),
+            u64::MAX,
+            BlockSizing::default(),
+        );
         let mib = |ty| -> Vec<u64> { (0..10).map(|n| policy.block_size(ty, n, 1) / MIB).collect() };
         assert_eq!(mib(0), [4, 8, 16, 32, 64, 128, 256, 256, 256, 256]);
         assert_eq!(mib(1), [4, 8, 16, 32, 64, 64, 64, 64, 64, 64]);
@@ -815,7 +1040,10 @@ mod tests {
     #[test]
     fn a_used_type_keeps_one_empty_block_and_no_more() {
         let props = discrete(8192, 8192, 256);
-        let mut h = Heap::new(MockBackend, block_policy(&props, u64::MAX));
+        let mut h = Heap::new(
+            MockBackend,
+            BlockPolicy::new(&props, u64::MAX, BlockSizing::default()),
+        );
         let mut live = Vec::new();
         for ty in 0..3 {
             for _ in 0..12 {
@@ -838,11 +1066,263 @@ mod tests {
         assert_eq!(h.stats().blocks, 3, "one per used type");
     }
 
+    /// The pool's own policy at the resolved defaults is `heapr_vulkan`'s, on every device the
+    /// tuning fixtures describe: the same block size for every memory type, open count and
+    /// request, and the same keep-or-destroy answer for every emptied block, on a layout with
+    /// room, one with a heap small enough to cap the blocks, and under an allocation limit. A
+    /// retention budget set on a device without a live memory budget is the default too.
+    #[test]
+    fn the_default_block_policy_answers_as_vkpolicy() {
+        use crate::tuning::tests::{fixture_tuning, fixture_tuning_env, fixtures};
+        let layouts = [
+            (discrete(8192, 8192, 256), u64::MAX),
+            (discrete(3, 1024, 48), u64::MAX),
+            (discrete(8192, 8192, 8192), 6 * MIB),
+        ];
+        let mut sizings: Vec<(String, BlockSizing)> = fixtures()
+            .into_iter()
+            .map(|(id, _)| {
+                let sizing = BlockSizing::from_tuning(&fixture_tuning(&id), true);
+                (id, sizing)
+            })
+            .collect();
+        let unbudgeted = fixture_tuning_env("unknown", &[("INFR_TUNE", "memory.retain_mib=512")]);
+        assert_eq!(unbudgeted.retain_mib, 512, "the setting resolved");
+        sizings.push((
+            "unknown, retain_mib=512, no live budget".into(),
+            BlockSizing::from_tuning(&unbudgeted, false),
+        ));
+        assert!(sizings.len() > 2, "the fixtures were read");
+        let mut asked = 0;
+        for (id, sizing) in &sizings {
+            for (props, max) in &layouts {
+                let ours = BlockPolicy::new(props, *max, *sizing);
+                let theirs = block_policy(props, *max);
+                for ty in 0..4 {
+                    for open in 0..10 {
+                        for request in [1, MIB, 5 * MIB, 300 * MIB] {
+                            assert_eq!(
+                                ours.block_size(ty, open, request),
+                                theirs.block_size(ty, open, request),
+                                "{id}: block_size({ty}, {open}, {request})"
+                            );
+                            asked += 1;
+                        }
+                    }
+                    for block in [4 * MIB, 256 * MIB] {
+                        for open in [0, 1, 2, 5] {
+                            for empty in [0, block, 64 * MIB, 2 * block, u64::MAX] {
+                                assert_eq!(
+                                    ours.retain_empty(ty, block, open, empty),
+                                    theirs.retain_empty(ty, block, open, empty),
+                                    "{id}: retain_empty({ty}, {block}, {open}, {empty})"
+                                );
+                                asked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(asked > 0);
+    }
+
+    /// The three tunables reach the policy: set away from their defaults through `INFR_TUNE`,
+    /// they move the schedule of a type that is not host-visible and set the retention budget,
+    /// while the host-visible types (host memory and the ReBAR window) keep their 4 to 64 MiB
+    /// schedule and only their last block.
+    #[test]
+    fn the_tuned_block_sizes_and_retention_reach_the_policy() {
+        use crate::tuning::tests::fixture_tuning_env;
+        let tuning = fixture_tuning_env(
+            "unknown",
+            &[(
+                "INFR_TUNE",
+                "memory.block_min_mib=8,memory.block_max_mib=64,memory.retain_mib=96",
+            )],
+        );
+        let sizing = BlockSizing::from_tuning(&tuning, true);
+        assert_eq!(
+            sizing,
+            BlockSizing {
+                device_min: 8 * MIB,
+                device_max: 64 * MIB,
+                retain_bytes: 96 * MIB,
+            }
+        );
+        let policy = BlockPolicy::new(&discrete(8192, 8192, 8192), u64::MAX, sizing);
+        let mib = |ty| -> Vec<u64> { (0..8).map(|n| policy.block_size(ty, n, 1) / MIB).collect() };
+        assert_eq!(
+            mib(0),
+            [8, 16, 32, 64, 64, 64, 64, 64],
+            "the tuned schedule"
+        );
+        for ty in [1, 2] {
+            assert_eq!(
+                mib(ty),
+                [4, 8, 16, 32, 64, 64, 64, 64],
+                "host-visible type {ty}"
+            );
+        }
+        assert!(
+            policy.retain_empty(0, 8 * MIB, 3, 96 * MIB),
+            "within the budget"
+        );
+        assert!(!policy.retain_empty(0, 8 * MIB, 3, 96 * MIB + 1), "past it");
+        for ty in [1, 2] {
+            assert!(
+                !policy.retain_empty(ty, 8 * MIB, 3, 8 * MIB),
+                "type {ty} keeps none"
+            );
+            assert!(policy.retain_empty(ty, 8 * MIB, 1, 8 * MIB), "but its last");
+        }
+    }
+
+    /// With a retention budget, a device-local type that is not host-visible keeps its emptied
+    /// blocks while their bytes fit the budget; host memory and the device-local host-visible
+    /// window (ReBAR) still keep only their last; and heapr's `trim` destroys every empty block
+    /// and leaves none for `empty_bytes_of` to count. At the default (no budget) the same frees
+    /// leave one block per type, which is what makes the test fail against keep-last-only.
+    #[test]
+    fn a_retention_budget_keeps_emptied_blocks_and_trim_destroys_them() {
+        let props = discrete(8192, 8192, 256);
+        let device_local = |ty: u32| {
+            props.memory_types[ty as usize]
+                .property_flags
+                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+        };
+        let run = |retain_bytes: u64| {
+            let sizing = BlockSizing {
+                retain_bytes,
+                ..BlockSizing::default()
+            };
+            let mut h = Heap::new(MockBackend, BlockPolicy::new(&props, u64::MAX, sizing));
+            let mut live = Vec::new();
+            for ty in [0, 1, 2] {
+                for _ in 0..12 {
+                    live.push(
+                        h.alloc(&Request::<MockBackend>::shared(ty, 3 * MIB, 256), |_| {
+                            Ok::<(), ()>(())
+                        })
+                        .unwrap(),
+                    );
+                }
+            }
+            // Blocks of 4, 8, 16 and 32 MiB in each type, 60 MiB of them.
+            for ty in [0, 1, 2] {
+                assert_eq!(h.type_stats(ty).shared_bytes, 60 * MIB, "type {ty}");
+            }
+            for a in live {
+                h.free(a);
+            }
+            h
+        };
+
+        // Freed in the order they were made, the 4, 8 and 16 MiB blocks empty first and fit the
+        // budget together (28 MiB); the 32 MiB block, emptied last, would take the type's empty
+        // bytes to 60 MiB and is destroyed, though it is the last to empty.
+        let budget = 32 * MIB;
+        let mut h = run(budget);
+        let kept = h.type_stats(0);
+        assert_eq!(
+            (kept.shared_blocks, kept.empty_blocks, kept.shared_bytes),
+            (3, 3, 28 * MIB),
+            "the device-local type kept what fits the budget"
+        );
+        for (ty, what) in [(1, "host memory"), (2, "the ReBAR window")] {
+            let s = h.type_stats(ty);
+            assert_eq!(
+                (s.shared_blocks, s.empty_blocks, s.shared_bytes),
+                (1, 1, 32 * MIB),
+                "{what} keeps its last block only"
+            );
+        }
+        assert_eq!(
+            empty_bytes_of(&h, device_local),
+            (28 + 32) * MIB,
+            "the device-local types' empty blocks: type 0's kept ones and the window's last"
+        );
+        let all_empty: u64 = h.types().map(|ty| h.empty_bytes(ty)).sum();
+        assert_eq!(h.trim(), all_empty, "trim frees every empty block");
+        assert_eq!(h.stats().blocks, 0, "nothing is left after a trim");
+        assert_eq!(empty_bytes_of(&h, device_local), 0);
+
+        let h = run(0);
+        for ty in [0, 1, 2] {
+            let s = h.type_stats(ty);
+            assert_eq!((s.shared_blocks, s.empty_blocks), (1, 1), "type {ty}");
+        }
+        assert_eq!(
+            empty_bytes_of(&h, device_local),
+            2 * 32 * MIB,
+            "without a budget each device-local type keeps its last block, the 32 MiB one"
+        );
+    }
+
+    /// The pool counts a block for every plan that makes one, shared, personal and dedicated, and
+    /// none for a range of an open block or a request that fails; an allocation that is tried
+    /// twice (a `CpuToGpu` fallback) counts the plan of the attempt that landed, once.
+    #[test]
+    fn the_opens_count_takes_every_block_made_and_a_fallback_once() {
+        let props = discrete(8192, 8192, 256);
+        let mut h = Heap::new(
+            MockBackend,
+            BlockPolicy::new(&props, u64::MAX, BlockSizing::default()),
+        );
+        let mut alloc = |req: Request<MockBackend>| {
+            opening(|saw| {
+                h.alloc(&req, |plan| {
+                    saw(plan);
+                    Ok::<(), ()>(())
+                })
+            })
+        };
+        let (first, opened) = alloc(Request::shared(0, MIB, 256));
+        assert!(opened, "a new shared block");
+        let (_, opened) = alloc(Request::shared(0, MIB, 256));
+        assert!(!opened, "a range of the open block");
+        // Past the 8 MiB block a type with one block open would open next.
+        let (personal, opened) = alloc(Request::shared(0, 9 * MIB, 256));
+        assert_eq!(personal.unwrap().kind(), AllocationKind::Personal);
+        assert!(opened, "a personal block");
+        let (dedicated, opened) = alloc(Request::dedicated(0, MIB, ()));
+        assert_eq!(dedicated.unwrap().kind(), AllocationKind::Dedicated);
+        assert!(opened, "a dedicated block");
+        assert!(first.is_ok());
+
+        // Two attempts, as `heapr_vulkan::allocate` makes for a `CpuToGpu` request whose first
+        // type fails after its plan: only the one that landed is counted.
+        let new_block = heapr::Commit::NewBlock {
+            block_size: 4 * MIB,
+            request: MIB,
+        };
+        let (out, opened) = opening(|saw| {
+            saw(&new_block);
+            saw(&heapr::Commit::InOpenBlock);
+            Ok::<_, ()>(())
+        });
+        assert!(out.is_ok() && !opened, "the landed attempt opened nothing");
+        let (_, opened) = opening(|saw| {
+            saw(&heapr::Commit::InOpenBlock);
+            saw(&heapr::Commit::Personal(MIB));
+            Ok::<_, ()>(())
+        });
+        assert!(opened, "the landed attempt made a block, counted once");
+        let (_, opened) = opening(|saw| {
+            saw(&new_block);
+            Err::<(), _>(())
+        });
+        assert!(!opened, "a failed allocation made nothing");
+    }
+
     /// A block of its own is destroyed when its allocation is freed, and kept by no type.
     #[test]
     fn a_personal_or_dedicated_block_goes_when_its_allocation_does() {
         let props = discrete(8192, 8192, 256);
-        let mut h = Heap::new(MockBackend, block_policy(&props, u64::MAX));
+        let mut h = Heap::new(
+            MockBackend,
+            BlockPolicy::new(&props, u64::MAX, BlockSizing::default()),
+        );
         let ok = |_: &heapr::Commit| Ok::<(), ()>(());
         let personal = h
             .alloc(&Request::<MockBackend>::shared(0, 5 * MIB, 256), ok)
@@ -1633,7 +2113,7 @@ mod gpu_tests {
 
     /// The memory types holding at least one shared block: each may keep one empty, and a type
     /// that only ever held dedicated blocks (the mapped buffers') keeps none.
-    fn types_with_shared_blocks(heap: &Heap<VkBackend, VkPolicy>) -> usize {
+    fn types_with_shared_blocks(heap: &Heap<VkBackend, BlockPolicy>) -> usize {
         heap.types()
             .filter(|&ty| heap.type_stats(ty).shared_blocks > 0)
             .count()
@@ -2097,7 +2577,15 @@ mod gpu_tests {
         props.memory_heaps[props.memory_types[ty].heap_index as usize].size = 64 * MIB;
         // SAFETY: `be` outlives the pool; the device is the one `props` describe but for a heap's
         // size, which only makes the pool refuse more; no block is made, so nothing is freed.
-        let small = unsafe { Pool::new(s.device.clone(), props, s.max_mem_alloc_size, false) };
+        let small = unsafe {
+            Pool::new(
+                s.device.clone(),
+                props,
+                s.max_mem_alloc_size,
+                be.block_sizing(),
+                false,
+            )
+        };
         let (buffer, reqs) = buffer_of(96 * MIB);
         let reqs = vk::MemoryRequirements {
             memory_type_bits: 1 << ty,
@@ -2113,6 +2601,111 @@ mod gpu_tests {
         drop(small);
         drop(open);
         assert_pool_consistent(&be, "after the refusals");
+    }
+
+    /// The pool's own count of the blocks it opens (`Pool::opens`), on a device: up one for a
+    /// request the heap plans into a new shared block, not at all for a range of an open block or
+    /// for a request the guard refuses, and up one for a dedicated block in an explicit memory
+    /// type (`Pool::allocate_in_type`).
+    ///
+    /// To see it fail, skip `count_open` in `Pool::allocate` or `Pool::allocate_in_type`.
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn the_pool_counts_the_blocks_it_opens() {
+        let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
+        let pool = &be.shared.pool;
+        let s = &be.shared;
+        let plan_of = |reqs: vk::MemoryRequirements| {
+            pool.inspect(|heap| {
+                let ty = memory_type_for(
+                    heap.backend().memory_properties(),
+                    Location::GpuOnly,
+                    reqs.memory_type_bits,
+                )
+                .expect("a device-local type");
+                heap.plan(&heapr::Request::<VkBackend>::shared(
+                    ty,
+                    reqs.size,
+                    reqs.alignment,
+                ))
+                .expect("a well-formed request")
+            })
+        };
+        let allocate = |reqs| {
+            pool.allocate(reqs, Location::GpuOnly, None, true, |_| Ok(()))
+                .unwrap_or_else(|f| panic!("{}", f.error))
+        };
+        let mut held = Vec::new();
+
+        // Fill the open blocks until a request plans a new one, counting nothing on the way.
+        let mib = requirements_of(&be, MIB as usize);
+        while plan_of(mib) == heapr::Commit::InOpenBlock {
+            let before = pool.opens();
+            held.push(allocate(mib));
+            assert_eq!(
+                pool.opens(),
+                before,
+                "a range of an open block opens nothing"
+            );
+            assert!(held.len() < 1024, "the open blocks never filled");
+        }
+        assert!(
+            matches!(plan_of(mib), heapr::Commit::NewBlock { .. }),
+            "{:?}",
+            plan_of(mib)
+        );
+        let before = pool.opens();
+        held.push(allocate(mib));
+        assert_eq!(pool.opens(), before + 1, "a new shared block");
+
+        let small = requirements_of(&be, 64 << 10);
+        assert_eq!(plan_of(small), heapr::Commit::InOpenBlock);
+        let before = pool.opens();
+        held.push(allocate(small));
+        assert_eq!(pool.opens(), before, "a range of the block just opened");
+
+        let ci = vk::BufferCreateInfo::default()
+            .size(MIB)
+            .usage(crate::BUFFER_USAGE)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
+        let reqs = unsafe { s.device.get_buffer_memory_requirements(buffer) };
+        let ty = pool
+            .inspect(|heap| {
+                memory_type_for(
+                    heap.backend().memory_properties(),
+                    Location::GpuOnly,
+                    reqs.memory_type_bits,
+                )
+            })
+            .expect("a device-local type");
+        // A dedicated request plans a block of its own whatever is open: refused, it opens none.
+        let before = pool.opens();
+        // SAFETY: `buffer` is unbound and destroyed below; `reqs.size` is what the device reported
+        // for it.
+        let dedicated = Some(unsafe { DedicatedBuffer::new(buffer, reqs.size) });
+        let refused = pool.allocate(reqs, Location::GpuOnly, dedicated, true, |commit| {
+            assert!(matches!(commit, Commit::Own(_)), "{commit:?}");
+            Err(infr_core::error::backend("refused by the test"))
+        });
+        assert!(refused.is_err());
+        assert_eq!(pool.opens(), before, "a refused request opens nothing");
+
+        let before = pool.opens();
+        // SAFETY: `buffer` is unbound and destroyed below, after its allocation is freed;
+        // `reqs.size` is what the device reported for it.
+        let dedicated = unsafe { DedicatedBuffer::new(buffer, reqs.size) };
+        let explicit = pool
+            .allocate_in_type(reqs, ty, dedicated, MemKind::Mapped)
+            .expect("a dedicated block in an explicit type");
+        assert_eq!(pool.opens(), before + 1, "a block in an explicit type");
+        pool.free(explicit);
+        unsafe { s.device.destroy_buffer(buffer, None) };
+
+        for a in held {
+            pool.free(a);
+        }
+        assert_pool_consistent(&be, "after the opens test");
     }
 
     /// The MX550's staging ring, on a device that has not got its BAR: a slot bigger than the
@@ -2153,7 +2746,15 @@ mod gpu_tests {
         // SAFETY: `be` outlives the pool; the device is the one `props` describe but for the BAR
         // heap's size, which only makes the pool refuse more; the pool is dropped with this
         // function, after every allocation is freed, and nothing is submitted on the device.
-        let pool = unsafe { Pool::new(s.device.clone(), props, s.max_mem_alloc_size, false) };
+        let pool = unsafe {
+            Pool::new(
+                s.device.clone(),
+                props,
+                s.max_mem_alloc_size,
+                be.block_sizing(),
+                false,
+            )
+        };
         // The ring's slots are buffers of `RING_SLOT_BYTES`, a dedicated block each (the same
         // size `make_buf_ex` gives a block of its own), so those go through `DedicatedBuffer`; the
         // 2 MiB one is a shared range of the BAR's first block, `MIN_HOST_BLOCK`, which the 64 MiB

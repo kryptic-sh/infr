@@ -10273,6 +10273,24 @@ them. GPU tests in `vram_limit_tests` (`overflow_*`,
   the spilled layers over PCIe), and the integrated GPU's behaviour under a real
   (not `INFR_VRAM_LIMIT`) memory shortage.
 
+### B-MMV-MW-Q5K-SG16-STREAMED-PANIC — a streamed Q5_K multi-warp GEMV panics on a 16-lane-subgroup device (2026-12-15)
+
+**Kind:** defect, Intel-only. Found by office-infr during plan 36 S2's
+acceptance on the Xe1 (ANV): `weight_addr_parity::mmv_mw_matches_resident` fails
+on both heapr builds (`dfcfbf9d` and `97b4fcd5`, the same line), 50 of 51 parity
+tests passing there; the MX550 passes 51 of 51.
+
+`Recorder::linear_mmv_mw_at` (the streamed path) asks
+`gemm::native_mmv_mw_spv(dtype, res, warps, self.sg16())` and
+`.expect("native mmv_mw streamed spv")`s the result. That table has Q5_K only at
+`sg16 == false` (`native_mmv_mw_q5k_w{4,8}` and their `_res` twins; `build.rs`
+builds no Q5_K `_sg16` variant), so on a device whose subgroup is 16 lanes a
+streamed Q5_K weight routed to the multi-warp GEMV panics. Not traced: which
+gate routes Q5_K to `mmv_mw` on a 16-lane device, and whether the resident path
+declines it there while the streamed one does not. Fix: either build the Q5_K
+`_sg16` twins (as Q2_K, Q3_K, Q4_K and Q6_K have) or decline Q5_K on a 16-lane
+device at the routing gate, and replace the `.expect` with an error.
+
 ### B-VRAM-LIMIT-TESTS-DISCRETE-FAILS — three `vram_limit_tests` fail on the discrete RADV cards, on both heapr builds (2026-12-15)
 
 Found while running plan 36 S2's acceptance on mxaddict-pc, RX 7900 XTX

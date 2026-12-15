@@ -2192,6 +2192,12 @@ the code. To act on it: measure a run pinned at the edge on Raphael
 it shows, stop releasing for a spill decision more than once per forward, or
 decide the spill without the wait.
 
+On Windows a wait that loops costs more per poll: `thread::sleep` of
+`RELEASE_POLL` (1 ms) typically sleeps about 15 ms there, the timer's resolution
+(windows-9060xt, 2026-12-16). Its probe found no wait that looped on AMD Windows
+at S4b or S4c, so this has not cost anything yet. If the wait above shows up on
+a Windows APU, poll with a finer timer or by a count of reads.
+
 ### B-SETTLE-GONE-UNLOCKED-READINGS — the settle's destroyed-bytes figure can undercount under concurrent allocation (2026-12-16)
 
 `VulkanShared::release_recycled` (`recycle.rs`) sizes its wait from `gone`, the
@@ -10610,6 +10616,22 @@ failed at its first filler, on `maxStorageBufferRange`. That line predates S4c.
 It did not reproduce in five later runs. Fix idea: settle the reading before
 deriving the limit.
 
+### B-NVIDIA-BAR-ROOM-OVERSTATED — on the MX550 a freed device-local block raises the guard's room about three times its size (2026-12-16)
+
+**Tag:** vulkan · memory · nvidia
+
+office-infr, diagnosing plan 36 S4b's MX550 spill regression: freeing one 4 MiB
+empty device-local block moved heap 0's usage by -4 MiB and heap 2's (the 246
+MiB `DEVICE_LOCAL | HOST_VISIBLE` BAR heap) usage by -4 MiB and budget by +4
+MiB. The guard sums the device-local heaps, so its room rose by about 12 MiB.
+The fix in `15b45dfe` makes the KV pricing and the placement read the same
+figure after the release, so they agree, but both still read that sum, and
+`device_alloc_room` overstates the room on this driver by the BAR heap's
+movement. Not measured beyond that one case. To act on it: decide whether the
+guard should count the BAR heap's budget at all on NVIDIA. It is also what
+`B-HEAPR-DIFFERENTIAL-SHARED-BAR` trips over, and linux-9060xt saw it end S4b's
+settle wait early on the MX550 (harmless there).
+
 ### B-HEAPR-DIFFERENTIAL-SHARED-BAR — the pool's differential test fails on the MX550 because both sides share the BAR heap (2026-12-15)
 
 **Kind:** test defect, not a heapr divergence (diagnosed by office-infr).
@@ -10700,7 +10722,10 @@ The Raphael iGPU (`Vulkan1`) passed all 26. Run with
   25919488 bytes promised and not held". The fit's figure moves between runs of
   the same cell on this discrete card too: `INFR_VRAM_LIMIT=9g` on Qwen3-8B gave
   a `device_used` of 6708.7 and 6744.7 MiB after the session init on two runs of
-  the old build. Not investigated.
+  the old build. Not investigated. Seen again on 2026-12-16 on the XTX alone: 3
+  of 3 runs on `land/heapr-s4` (`3caa274e`) and 2 of 2 on `main` (`2f213db8`),
+  22 to 29 MiB short each time. Once on Raphael in a full vram run on
+  `3caa274e`; it then passed 3 of 3 alone.
 
 ### B-HEAPR-S5-UNRUN — plan 36 S5's mapped placements were run on RADV only (2026-12-15)
 
@@ -11292,6 +11317,19 @@ one:
   no return of the gemma-4-31B mid-prefill failure the code's docs describe,
   re-checked with `INFR_VRAM_LIMIT`-tight runs.
 - The budget guard and `kv_stays_in_vram` agree to the byte.
+
+**The post-KV reserve after plan 36's S4c (office-infr, 2026-12-16, on
+`land/heapr-s4` at `3caa274e`).** S4c sizes a refused shared block to its
+request. With it, the smallest `memory.post_kv_reserve_mib` with which
+`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` passes on the MX550
+is in (124, 128] MiB; before S4c it was in (214, 228] MiB. The bisection went
+256, 128 pass, then 64, 96, 112, 120, 124 fail, one run per step. The failing
+steps were refused at a 32.0 MiB request (Qwen3-0.6B) or a 23.5 to 26.8 MiB new
+shared block (Bonsai-1.7B). Plan 36 lands a row only in 140 to 170 MiB, so no
+row landed and the default stays 256. At 128 Qwen3-0.6B served 17152 tokens
+against 15360 at 256, and Bonsai-1.7B 18944 against 13312. A row is open: it
+would need a margin above 128 and a deep fill, as the 32 MiB row did before it
+was removed.
 
 Starting point from the orchestrator's read, unconfirmed: the pool's plan
 (`heapr`'s `plan`, read by `check_vram_commit`) may already charge the block

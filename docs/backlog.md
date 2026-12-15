@@ -762,6 +762,34 @@ backend) comes from the README section added in `9bfd76df` (2026-07-11), which
 does not name the device. A re-measurement on a named device, recorded on its
 page under `docs/perf/devices/`, would replace it.
 
+### B-NATIVE-BACKENDS-LATER — CUDA, ROCm and MLX: revisit once the hardware is on the project (2026-12-15)
+
+**Kind:** deferred decision · **Blocked on:** a real NVIDIA card (for CUDA) and
+a Mac (for MLX's kernels). Owner, 2026-12-15: not now; look at it again once the
+hardware is here.
+
+- **ROCm: no.** infr had a native ROCm backend until 2026-07-31 and deleted it
+  (`a922820`): a second AMD seam cost more to maintain than it returned. The
+  wins in that campaign came from our own kernels' memory traffic and loads, not
+  from the API, and Vulkan reaches the AMD features infr uses (cooperative
+  matrix, int8 dot, subgroups). Revisit only if a measured AMD gap is traced to
+  a feature Vulkan cannot reach.
+- **CUDA: likely headroom on NVIDIA, deferred.** CUDA exposes more than Vulkan
+  does there (the full tensor-core instruction set, asynchronous copies into
+  shared memory, larger shared memory, FP8/FP4); llama.cpp's own CUDA backend is
+  reported to be faster than its Vulkan one on NVIDIA, prefill above all (not
+  measured here). Not taken now: the only NVIDIA card is the 2 GB MX550, so CUDA
+  kernels would ship untuned, and a second backend doubles every kernel and its
+  accuracy gates. The Vulkan route (office-infr's NVIDIA kernels,
+  cooperative-matrix-2) comes first. Revisit when infr matches llama.cpp's
+  Vulkan backend on NVIDIA and a real NVIDIA card can be measured.
+- **MLX: no backend; its kernels as the Metal reference.** MLX runs its own
+  Metal kernels, so as a backend it adds a C++ dependency and no hardware access
+  the Metal backend lacks. Its tiled and quantized matrix multiplies, its
+  attention and its use of Apple's Metal tensor APIs (MIT, already in `ref/mlx`)
+  are the reference for tuning `infr-metal` once a Mac is here (see
+  `B-MAC-PARITY`). Loading MLX-format models is plans 29 to 31, separately.
+
 ### B-MAC-PARITY — the Metal backend's gaps against Vulkan, as one index (2026-12-12)
 
 **Kind:** index of Mac work · **Blocked on:** a Mac on the project. Nobody runs

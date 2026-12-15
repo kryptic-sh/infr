@@ -10285,8 +10285,8 @@ The Raphael iGPU (`Vulkan1`) passed all 26. Run with
   with the same resident-leg counts that `B-SPILLED-KV-RESIDENT-LEG-COUNTS`
   records for the RX 9060 XT.
 - **`a_streamed_spill_is_priced_before_an_automatic_host_tier`** fails on the
-  XTX on both builds, and on the RX 9060 XT under RADV on the new build
-  (linux-9060xt; whether its old build fails was still running). The child
+  XTX on both builds, and on the RX 9060 XT under RADV on both builds
+  (linux-9060xt, the same message on `dfcfbf9d` and `97b4fcd5`). The child
   refuses the run, "context 32256 cannot be served on this device: even with its
   whole KV cache (3.45 GiB in F16/F16 …) in system RAM, the activation reserve
   and the driver's own later allocations …", and the parent reports that the

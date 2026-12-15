@@ -145,6 +145,70 @@ measurements are in that entry). AMD Windows follows: the same fma default
 - **PQ2_0M KV cache (2026-12-13):** support it, scheduled after the accuracy
   fixes. The plan is `docs/plan/38-pq2_0m-kv-cache.md`.
 
+### B-AMDWIN-UB-SPREAD-PARKED — the rule (c) ub spread for the AMD Windows mrows row: 23 of 28 runs done, parked (2026-12-15)
+
+**For B-MROWS-UB4-DEEP-DECODE-SENSITIVITY.** The spread that rule (c) asks for
+ran on windows-9060xt:
+
+- `measure_gpu_tolerance` on `caa5c9be`;
+- `Vulkan0`, RX 9060 XT, AMD Windows 26.11.2;
+- `INFR_TOL_MODELS=qwen3-0.6b`,
+  `INFR_TOL_ONLY=gpu,gpu-float,gpu-float-ub32,gpu-kv-q8-float`,
+  `INFR_TOL_REFCACHE=on`;
+- the default arm and the row arm
+  (`INFR_TUNE=attn_mrows.min_rows=3,attn_mrows.min_kv=4096`).
+
+It stopped when windows-9060xt wound down its non-heapr work.
+
+**Done (23 runs):**
+
+- d4096: heights 2 to 7 and the default, both arms (14 runs).
+- d16384: the default height and ub2 to ub4, both arms, plus ub5 default (9
+  runs).
+
+Every run's test passed. The restricted d16384 runs took 2555 to 4001 s each.
+
+**Owed (5 runs):** d16384 ub5 row, ub6 both arms, ub7 both arms.
+
+**Not done:** the rule (c) judgement itself. Read each gated check's `TOL` lines
+against `DEEP_TABLE` over the full spread (`docs/testing/gpu-tolerance.md`,
+"Gating a route change at depth").
+
+**Where the data is:** branch `windows-9060xt/ub-spread-parked` (`d085d12e`,
+based on `caa5c9be`):
+
+- `parked/ub-spread/`: the 24 logs, one of them the killed partial run
+  `spread-d16384-ub2-def.killed.log`; `history.txt`; and the queue script
+  `spread2.sh`, which skips finished cells and resumes.
+- The test binary's sha256 was `4864e80d…2005`. A resume must rebuild it from
+  `caa5c9be` and should check that the hash matches. If it doesn't, rerun every
+  cell on one build, since the rule needs one build.
+- `parked/sweep-2026-12-14/`: the scratch behind the ub4 records (route A/Bs,
+  profiles, unrestricted runs).
+- `parked/gate-logs-2026-12-14/`: that day's gate logs, including the fresh_acc
+  gate on `9f42c778` (5/5), which the fresh_acc A/B wants as evidence.
+
+Delete this entry once the spread is finished and judged, or moved to another
+machine.
+
+### B-GQA-FOLD-AMDWIN-AB-PARKED — the `attn_flash.gqa_fold` A/B on the RX 9060 XT under AMD Windows: scripted, not run (2026-12-15)
+
+`attn_flash.gqa_fold` has a row only for RDNA3 under AMD Windows
+(`amd-proprietary-rdna3-flash-gqa-fold`), so it is off on RDNA4. The queued A/B:
+
+- `Vulkan0`, RX 9060 XT, AMD Windows;
+- Qwen3 0.6B, 1.7B and 8B Q4_K_M;
+- cells: pp8 and pp16 at d16384 and d32768, and pp512 at d0 and d16384;
+- one main build with the parameter alternated false/true/true/false per cell,
+  `-r 3` after bench's untimed warm-up, under `gatr perf`, raw t/s.
+
+Nothing was measured. The script is `parked/gqa-fold/ab.sh` on branch
+`windows-9060xt/gqa-fold-parked` (`a8d720ec`, based on main `6a8aa363`). It
+needs a release build of main beside it as `infr-main.exe`, and it reads CPU
+utilisation before each cell. Bench's refill-per-rep cost (plan 40 S2) makes the
+d32768 cells slow there too. Delete this entry once the A/B is run and recorded
+on the device page, or moved to another machine.
+
 ### Owner decisions pending
 
 The owner's rule (2026-12-06): a question that would block the session is
@@ -10292,6 +10356,35 @@ them. GPU tests in `vram_limit_tests` (`overflow_*`,
   changed: the KV read seam was always by device address; a spilled run reads
   the spilled layers over PCIe), and the integrated GPU's behaviour under a real
   (not `INFR_VRAM_LIMIT`) memory shortage.
+
+### B-VRAM-LIMIT-TESTS-DISCRETE-FAILS — three `vram_limit_tests` fail on the discrete RADV cards, on both heapr builds (2026-12-15)
+
+Found while running plan 36 S2's acceptance on mxaddict-pc, RX 7900 XTX
+(`Vulkan0`, RADV, Mesa 26.3.1). The build without heapr (`dfcfbf9d`) and the
+build with it (`97b4fcd5`) fail the same way, so none of the three is heapr's.
+The Raphael iGPU (`Vulkan1`) passed all 26. Run with
+`cargo nextest run --release -p infr-llama --run-ignored all --test-threads 1 --no-fail-fast -E 'test(vram_limit_tests)'`.
+
+- **`spilled_kv_gives_the_logits_of_a_resident_one`** fails on the XTX as well,
+  with the same resident-leg counts that `B-SPILLED-KV-RESIDENT-LEG-COUNTS`
+  records for the RX 9060 XT.
+- **`a_streamed_spill_is_priced_before_an_automatic_host_tier`** fails on the
+  XTX on both builds, and on the RX 9060 XT under RADV on the new build
+  (linux-9060xt; whether its old build fails was still running). The child
+  refuses the run, "context 32256 cannot be served on this device: even with its
+  whole KV cache (3.45 GiB in F16/F16 …) in system RAM, the activation reserve
+  and the driver's own later allocations …", and the parent reports that the
+  child under its `MemoryMax` failed. The test exercises the R0 pricing order
+  above; whether it ever passed on a discrete card was not checked.
+- **`auto_ctx_before_the_load_is_the_ctx_after_it` is flaky on the XTX**, not
+  only on the Xe1 (`B-UMA-BUDGET-DRIFT-TESTS`). Run alone three times per build,
+  interleaved, it failed in 2 of 3 runs on the old build and 3 of 3 on the new,
+  each time at a different room and model, always 22 to 26 MiB short. For
+  example: "Qwen3-0.6B at 1100 MiB: opened with 1474 tokens, ran with 1248:
+  25919488 bytes promised and not held". The fit's figure moves between runs of
+  the same cell on this discrete card too: `INFR_VRAM_LIMIT=9g` on Qwen3-8B gave
+  a `device_used` of 6708.7 and 6744.7 MiB after the session init on two runs of
+  the old build. Not investigated.
 
 ### B-SPILLED-KV-RESIDENT-LEG-COUNTS — `spilled_kv_gives_the_logits_of_a_resident_one` fails its resident-leg assertion on the RX 9060 XT (2026-12-15)
 

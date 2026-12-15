@@ -254,15 +254,6 @@ pages'", which is then not quite true. Either make `--standard` print the `Run`
 column (taking a run key from a flag) or fix the doc comment to say the page
 adds it. Not verified: whether a run key flag fits the existing flags.
 
-### B-AMDWIN-PAGE-RADV-CITERS — linux-9060xt: delete the duplicate profile from the RADV page (2026-12-15)
-
-**For linux-9060xt, the owner of `docs/perf/devices/rx9060xt-radv.md`.** Both
-citations into the RADV page are repointed: `docs/perf/vulkan-long-context.md`'s
-d8192 paragraph cites that doc's own copy of the profile, and
-`rx9060xt-amdwin.md`'s `gemm.float_coopmat` entry quotes the dated title. What
-is left: delete "Flash prefill per-op profile (2026-11-30)" from the RADV page,
-with its lead-in, then delete this entry.
-
 ### B-TABLE-TOML-RADV-9060-EVIDENCE — two `table.toml` evidence strings cite RADV-page content that moved (2026-12-15)
 
 The device-page restructure could not touch `crates/`. Two rows cite the RX 9060

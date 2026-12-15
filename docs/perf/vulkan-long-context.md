@@ -606,7 +606,7 @@ done.
 
 ### Flash prefill per-op profile, Mesa 25.3.5 (2026-11-30)
 
-Copied here on 2026-12-15 from `perf/devices/rx9060xt-radv.md`.
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md`.
 
 Mesa RADV 25.3.5, `main` at `07f85355`, recorded 2026-11-30, Qwen3-1.7B Q4_K_M,
 pp512 at d8192, Vulkan0, default config (the 64-row tile;

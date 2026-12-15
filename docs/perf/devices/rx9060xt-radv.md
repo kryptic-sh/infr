@@ -615,23 +615,3 @@ Verdict: the 32-row tile wins by 5.4% and 7.5%; backs the row
 
 Verdict: float wins by 1.2% to 2.3% and in every cell its slowest run beats the
 fastest int8 run; backs the row `radv-rdna4-q4k-decode-float`.
-
-### Flash prefill per-op profile (2026-11-30)
-
-Kept on this page because `rx9060xt-amdwin.md` cites it
-(`B-AMDWIN-PAGE-RADV-CITERS`); `../vulkan-long-context.md`, "Flash prefill
-per-op profile, Mesa 25.3.5 (2026-11-30)" holds the same text, and this entry
-goes when the owner repoints.
-
-Mesa RADV 25.3.5, `main` at `07f85355`, recorded 2026-11-30, Qwen3-1.7B Q4_K_M,
-pp512 at d8192, Vulkan0, default config (the 64-row tile;
-`prof_pp512_d8192.run1.log`); the bm32 figure is the A/B that landed the row
-(release at `14549709`; between runs the junction read 63 to 85 °C at d8192,
-below the card's 91 °C limit, which the d32768 runs reached).
-
-| Metric                         | Value                                                    |
-| ------------------------------ | -------------------------------------------------------- |
-| pp512 @ d8192                  | 3444.8 t/s                                               |
-| device total                   | 146.0 ms                                                 |
-| flash                          | bm64 `attn_flash_warp` 3.3 ms × 28 (63.9%); bm32 2.97 ms |
-| `native_gemm_warp_q4k_n128_ag` | 298.8 µs × 98                                            |

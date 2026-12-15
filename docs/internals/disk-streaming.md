@@ -40,7 +40,9 @@ The residency machinery is already block-agnostic and already has two policies:
   second arm reads the host tier instead (§3.7).
 - Placement is decided once per load in the seam: the MoE tier ladder, then the
   dense try-resident → smaller-ubatch → KV spill → stream ladder, priced against
-  `Backend::device_alloc_room`.
+  `Backend::device_alloc_room`. The KV spill split adds
+  `Backend::device_reclaimable` to it, the memory the backend's KV placement
+  gives back before it sends a buffer to system RAM.
 - The CPU backend never copies weights: `CpuBuffer::Mapped(TensorBytes)` reads
   straight out of the mapping (`CpuBackend::map_weight`).
 - The Metal backend has **no pager at all** and does not mmap: `alloc`/`upload`

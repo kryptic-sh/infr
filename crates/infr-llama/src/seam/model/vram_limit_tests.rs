@@ -682,7 +682,8 @@ pub(super) mod tests {
         {
             return AutoEnd::RefusedAfterLoad {
                 opened,
-                weights_took: before.saturating_sub(sess.be.alloc_room()),
+                weights_took: (before + held_before)
+                    .saturating_sub(sess.be.alloc_room() + sess.be.vram().held),
                 err: e.to_string(),
             };
         }
@@ -703,6 +704,7 @@ pub(super) mod tests {
                 driver_free_before,
                 before,
                 room_after,
+                reclaimable_after: kv.reclaimable_after_weights.unwrap_or(0),
                 heaps_before,
                 held_before,
                 heaps_mid: kv.heaps_after_weights.clone(),
@@ -734,6 +736,8 @@ pub(super) mod tests {
         before: u64,
         /// `Backend::device_alloc_room` where the cold init's re-clamp read it.
         room_after: u64,
+        /// `Backend::device_reclaimable` beside `room_after`.
+        reclaimable_after: u64,
         heaps_before: Heaps,
         held_before: u64,
         /// The heaps where the cold init read `room_after`, `None` where it recorded none.
@@ -776,8 +780,9 @@ pub(super) mod tests {
     /// the readings behind them as one line of the row (diagnostic output).
     ///
     /// `unused` in the row is `(held.weights + held.staging) - took`, where
-    /// `took = before - room_after_weights` is the difference of two `alloc_room()` readings: the
-    /// guard's free figure less held activations and the guard headroom. It moves with the
+    /// `took = (before + held_before) - (room_after_weights + reclaimable_after_weights)` is the
+    /// difference of two readings of the guard's room plus what the backend holds that nothing
+    /// uses, so a release between them is not counted as the load's. It moves with the
     /// driver's `heapBudget` as well as with the load, which is why the assertions read the usage
     /// delta instead.
     fn load_check(
@@ -794,7 +799,7 @@ pub(super) mod tests {
             .heaps_mid
             .as_ref()
             .map(|mid| heap_deltas(uma, &r.heaps_before, mid));
-        let took = r.before.saturating_sub(r.room_after);
+        let took = (r.before + r.held_before).saturating_sub(r.room_after + r.reclaimable_after);
         let split = floor_allowance.map_or(
             "floor n/a (streamed fit) allowance n/a".to_string(),
             |(floor, allowance)| format!("floor {floor} allowance {allowance}"),
@@ -825,8 +830,8 @@ pub(super) mod tests {
             .collect();
         let readings = format!(
             "priced {priced} (weights {} = {split}, staging {}); committed {} budget drift {}; \
-             unused {}; {}; held_activations {} -> {}; in_use {} driver_free_after_open {} \
-             before {} room_after_weights {} took {took}",
+             unused {}; {}; held (activations and empty blocks) {} -> {}; in_use {} \
+             driver_free_after_open {} before {} room_after_weights {} took {took}",
             held.weights,
             held.staging,
             deltas.map_or("n/a".to_string(), |d| d.0.to_string()),
@@ -1648,7 +1653,8 @@ pub(super) mod tests {
     /// memory, the device memory free after it is at least the spill reserve the run was priced
     /// with (`kv_spill_reserve`), short by no more than [`RESIDUAL_SLACK`] a buffer placed there
     /// (what the driver takes per buffer past its price, B13); and the bytes the backend placed in
-    /// device memory are the split `kv_spill_split` priced from the same room, to within one
+    /// device memory are the split `kv_spill_split` priced from the room the placement allocated
+    /// from (the room after the weights plus `Backend::device_reclaimable`), to within one
     /// buffer.
     fn spilled_run(
         model: &SeamModel,
@@ -1688,6 +1694,10 @@ pub(super) mod tests {
             .zip(kv.kv_committed)
             .filter(|_| vram.live && !vram.uma);
         if let Some((room, committed)) = measured {
+            // The room the placement allocated from: the guard's, plus what the backend gives
+            // back before it sends a buffer to system RAM, as the runner reads it. The cache's
+            // commitment is a difference of two readings of the same figure.
+            let room = room + kv.reclaimable_after_weights.unwrap_or(0);
             let align = KvAlign::of(&sess.be);
             let split = kv_spill_split(
                 &model.cfg,
@@ -2178,13 +2188,16 @@ pub(super) mod tests {
             let err = match model.vulkan_session(want) {
                 Err(e) => e.to_string(),
                 Ok(mut sess) => {
-                    let before = sess.be.alloc_room();
+                    // The room plus what the backend holds that nothing uses, on both sides: the
+                    // refusal releases that before it refuses, which a bare room reads as taken.
+                    let room = |be: &infr_vulkan::VulkanBackend| be.alloc_room() + be.vram().held;
+                    let before = room(&sess.be);
                     let err = match model.generate_vulkan_session(&mut sess, "Hi", 1, None, |_| {})
                     {
                         Ok(_) => return Err(format!("{want} ran at 500 MiB of room")),
                         Err(e) => e.to_string(),
                     };
-                    let after = sess.be.alloc_room();
+                    let after = room(&sess.be);
                     ensure(after + SETTLE_SLACK >= before, || {
                         format!("the refusal came after {} bytes were taken", before - after)
                     })?;

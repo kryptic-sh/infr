@@ -2140,6 +2140,24 @@ Open:
   (`test_config`) so they keep counting frees; only the tests in `pool.rs`'s
   `gpu_tests` that name it run with it on.
 
+### B-UMA-SPILL-RELEASE-WAIT — a unified-memory spill near the edge can wait on the driver every forward (2026-12-15)
+
+Since plan 36's S4b, `VulkanShared::release_recycled` waits for the driver's
+device-local budget to show the blocks it destroyed (at most `RELEASE_SETTLE`,
+in `recycle.rs`). The unified-memory spill check in `make_buf_ex_once` calls it
+whenever a `GpuOnly` buffer fits the device-local heap only with the held
+activations and empty blocks counted (`VulkanShared::reclaimable`). A run whose
+device-local heap sits at that edge can take that path on every forward: the
+release frees the cache and the kept blocks, the forward reallocates them, and
+the next forward's spill check releases again. Each time it pays the wait
+(measured at 2.6 to 3.7 ms for a whole KV allocation on the RX 7900 XTX; not
+measured on an APU) on top of the block churn, which predates S4b
+(B-ACT-RECYCLE-MX550-CHURN). The wait is bounded, so this is a cost, not a hang.
+Not observed in a run; inferred from the code. To act on it: measure a run
+pinned at the edge on Raphael (`INFR_PROF_VRAM=1`'s `opened` count per forward
+and the forward time), and if it shows, stop releasing for a spill decision more
+than once per forward, or decide the spill without the wait.
+
 ### B-ACT-RECYCLE-MX550-CHURN — the activation cache at its 64 MiB default still churns blocks on the MX550 (2026-12-08)
 
 At the default `kernels.vulkan.act_recycle_mb` of 64 MiB, Qwen3.5-0.8B Q4_K_M

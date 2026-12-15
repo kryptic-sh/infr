@@ -754,6 +754,22 @@ pub trait Backend: Send + Sync {
     fn device_alloc_room(&self) -> Option<u64> {
         None
     }
+    /// An estimate of the device memory this backend holds that nothing uses, which it gives back
+    /// before it refuses an allocation or sends a KV buffer to system RAM for want of room (on
+    /// Vulkan: the activation buffers held for reuse and the allocator's empty blocks,
+    /// `VulkanShared::reclaimable`). It is not in [`device_alloc_room`](Self::device_alloc_room),
+    /// which stays what the allocation guard sees before that release.
+    ///
+    /// Add it to that room where the room prices where a `kv.overflow` placement puts a KV cache
+    /// (`kv_spill_split`), since the placement counts it, and in the runner's KV refusal after the
+    /// load (`refuse_unallocatable_kv`), which must not be stricter than the guard's
+    /// release-and-retry; every other refusal reads the bare room. A difference of two room
+    /// readings takes it on both readings or on neither. The seam states the rule once, with
+    /// every caller, in `refuse_unallocatable_kv`'s doc. `None` (the default) for a backend that
+    /// holds nothing back.
+    fn device_reclaimable(&self) -> Option<u64> {
+        None
+    }
     /// The device memory a live session commits AFTER its KV cache — compute pipelines, descriptor
     /// pools, command buffers — that the post-load context fit and every placement budget after the
     /// cache must hold free. `None` (the default) for a backend with no such reserve to report,

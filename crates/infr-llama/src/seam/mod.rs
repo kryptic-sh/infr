@@ -2904,10 +2904,12 @@ fn confirm_promotion(
 /// budget, an explicit `paging.cache` (which pins paging), or no expert layer paged.
 #[derive(Clone)]
 pub(crate) struct MoePromotion {
-    /// `device_alloc_room()` when the load finished. A promotion budgets the DELTA above this, so
-    /// it only spends room freed since the load — never room the placement decision already
-    /// reserved. Recomputing `moe_expert_budget` here instead would double-count the resident
-    /// weights, staging, reserve and KV a live `available` has already had taken out.
+    /// [`room_with_reclaimable`] when the load finished. A promotion budgets the DELTA above this,
+    /// read the same way, so a release of held memory in between (which turns reclaimable bytes
+    /// into room) is not counted as freed, and it only spends room freed since the load — never
+    /// room the placement decision already reserved. Recomputing `moe_expert_budget` here instead
+    /// would double-count the resident weights, staging, reserve and KV a live `available` has
+    /// already had taken out.
     baseline: u64,
     /// After a refused allocation, the next instant the policy may ask the allocator again.
     retry_at: Option<std::time::Instant>,
@@ -2921,7 +2923,7 @@ impl MoePromotion {
             be.capabilities().unified_memory,
             be.live_budget(),
             ec.paging.cache.is_some(),
-            be.device_alloc_room(),
+            room_with_reclaimable(be),
         )
     }
 
@@ -2995,7 +2997,7 @@ pub(crate) fn promote_moe_expert_layer(
     let Some(layer) = plan_promotion(
         promo,
         now,
-        || be.device_alloc_room(),
+        || room_with_reclaimable(be),
         be.activation_peak(),
         be.moe_paged_layers(),
         || std::thread::sleep(MOE_PROMOTE_CONFIRM),
@@ -3931,6 +3933,15 @@ pub(crate) fn moe_kv_estimate(
 /// measured to commit after the cache.
 pub(crate) const POST_KV_DEVICE_RESERVE: u64 = 256 * 1024 * 1024;
 
+/// [`Backend::device_alloc_room`] plus [`Backend::device_reclaimable`]: the room an allocation
+/// that releases before it gives up (the guard's retry, the `kv.overflow` placement) can take, and
+/// the one figure a difference of two room readings is taken over, so a release between them is
+/// not read as memory the device freed. `None` where the backend reports no room.
+pub(crate) fn room_with_reclaimable(be: &dyn Backend) -> Option<u64> {
+    be.device_alloc_room()
+        .map(|room| room.saturating_add(be.device_reclaimable().unwrap_or(0)))
+}
+
 /// [`Backend::post_kv_reserve`], or [`POST_KV_DEVICE_RESERVE`] from a backend that does not report
 /// one (every backend without a live room to fit, which never reaches a reserve).
 pub(crate) fn backend_post_kv_reserve(be: &dyn Backend) -> u64 {
@@ -4279,7 +4290,8 @@ pub(crate) fn refuse_unhostable_forks(
     if n_forks == 0 || !be.kv_spill_armed() {
         return Ok(());
     }
-    let Some(room) = be.device_alloc_room() else {
+    // The forks are placed by the same placement, which counts what the backend gives back.
+    let Some(room) = room_with_reclaimable(be) else {
         return Ok(());
     };
     let reserve = kv_spill_reserve(
@@ -4486,6 +4498,9 @@ fn reclamp_ctx_with_host(
         CtxRung::Spill(ctx) => {
             let terms = kv_spill_reserve_terms(cfg, ec, ctx, ubatch, streamed, post_kv_reserve);
             let reserve = terms.total();
+            // The split is priced from the room the placement allocates from, which counts what
+            // the backend gives back first (`Backend::device_reclaimable`); the window served
+            // above keeps the guard's room, as the fit before the load does.
             let split = kv_spill_split(
                 cfg,
                 ctx,
@@ -4495,7 +4510,7 @@ fn reclamp_ctx_with_host(
                 k_fmt,
                 v_fmt,
                 1,
-                room,
+                room.saturating_add(be.device_reclaimable().unwrap_or(0)),
                 reserve,
                 kv_spill_cap(ec),
             );
@@ -4798,8 +4813,26 @@ fn kv_guarded_bytes(
 /// the device reports is left). `fit` supplies the window to suggest instead, when one is known.
 /// `spill` is whether the cache can spill (`Backend::kv_spill_armed`), which refuses nothing.
 ///
+/// **Which room a check reads, and where it counts reclaimable bytes** (the one statement of the
+/// rule `Backend::device_reclaimable` points to):
+/// - Before the load, every refusal reads the bare `VramInfo::alloc_room`: this function's
+///   pre-load call, the streaming floor and `refuse_spill_short_of_room`. A fresh backend's
+///   reclaimable bytes are only a leftover block, the bare room is the conservative side, and one
+///   room for every pre-load refusal keeps two of them from disagreeing at an edge.
+/// - Every split price reads the room plus what the backend gives back first (`VramInfo::held`
+///   before the load, [`room_with_reclaimable`] after it): `preload_spill_split`, dense
+///   placement's resident spill rung, the re-clamp's split and the forks' check, since the price
+///   must match what the `kv.overflow` placement does.
+/// - After the load, the runner's call here reads [`room_with_reclaimable`]: by then held memory
+///   is real, and the guard gives it back and retries before it refuses a KV buffer, so a refusal
+///   at the bare room would refuse a run the guard admits. The re-clamp's
+///   `refuse_spill_short_of_reserve` (in `reclamp_ctx_with_host`) reads the bare live room: it
+///   checks that the spill reserve is free, as its pre-load twin `refuse_spill_short_of_room`
+///   does, and stands in for no guard admission.
+/// - A difference of two room readings takes reclaimable bytes on both readings or on neither.
+///
 /// Provable, so it can never refuse a run that would have worked: it counts only the buffers the
-/// guard checks ([`kv_guarded_bytes`]), against the guard's own ceiling, with no weights and no
+/// guard checks ([`kv_guarded_bytes`]), against the room its caller passes, with no weights and no
 /// activation reserve. If they sum past `room`, the first buffer that crosses it is refused, and
 /// the room only shrinks as the earlier ones land. Without this an oversized explicit window failed
 /// on a misleading streaming-floor error or on one layer's buffer with the guard's generic message.
@@ -5343,7 +5376,9 @@ pub(crate) fn vulkan_moe_binder<'a>(
                     k,
                     v,
                     1,
-                    room,
+                    // The placement also counts what the backend gives back first
+                    // (`VramInfo::held`, `Backend::device_reclaimable`).
+                    room.saturating_add(vram.held),
                     reserve,
                     kv_spill_cap(ec),
                 );

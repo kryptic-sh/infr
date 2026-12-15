@@ -30,6 +30,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr_core::backend::Backend::device_reclaimable`**, defaulted to `None`: an
+  estimate of the device memory a backend holds that nothing uses and gives back
+  before it refuses an allocation or sends a KV buffer to system RAM. The Vulkan
+  backend returns the held activation buffers and, with `VK_EXT_memory_budget`,
+  the pool's empty device-local blocks. The seam adds it to
+  `Backend::device_alloc_room` where the room prices the `kv.overflow` spill
+  split (the forks' host check, the re-clamp's spill rung, the pre-load spill
+  check and dense placement's resident spill rung), so the priced split is the
+  one the backend places, and where the cold init refuses a KV cache that cannot
+  be allocated, so it refuses nothing the guard's release-and-retry admits. The
+  served context does not take it, and the differences of two room readings (the
+  KV cache's measured commitment, the MoE promotion's room freed since the load)
+  take it on both readings.
+
 - **The Vulkan pool's block schedule and block retention are tuning parameters:
   `memory.block_min_mib`, `memory.block_max_mib` and `memory.retain_mib`.** The
   first two set the first and the largest shared block of a memory type that is
@@ -104,6 +118,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the pool lock to sum its block counters; with the switch off nothing is read.
 
 ### Changed
+
+- **A refused Vulkan allocation now also frees the pool's empty blocks, and the
+  backend counts them as room it can reclaim.** When the allocation guard or the
+  driver refuses an allocation, the backend gave back the held activation
+  buffers (`kernels.vulkan.act_recycle_mb`) and tried again; it now also
+  destroys every empty shared block the pool keeps (each memory type's last
+  block, at the default `memory.retain_mib` of 0, and the blocks a non-zero
+  value keeps) and, with `VK_EXT_memory_budget`, waits briefly for the driver's
+  free figure to show them gone. On such a device `VramInfo::held`, and so the
+  `available` figure of `infr serve`'s `/status` and `infr tune show`, also
+  counts the empty device-local blocks; `VramInfo::alloc_room`, which every
+  context fit and placement budgets against, is unchanged. The `kv.overflow`
+  placement (`INFR_KV_OVERFLOW`) and the unified-memory spill now give back the
+  held buffers and the empty blocks before they send a buffer off the device for
+  want of room, so memory the backend held but did not use no longer pushes a KV
+  buffer to system RAM.
 
 - **The non-coopmat flash prefill (`attn_nc_fa`, the path where cooperative
   matrix is unavailable) runs its P·V sum faster.** Each V row is now read once

@@ -1715,6 +1715,13 @@ pub(crate) fn generate_dense_backend_bound(
         .collect();
         let kv_sizes = &guarded[..c.n_layer];
         let room = be.device_alloc_room();
+        // The guard's room plus what the backend gives back before it refuses a KV buffer
+        // (`Backend::device_reclaimable`): what `refuse_unallocatable_kv` may refuse against
+        // without refusing a run the guard's release-and-retry admits, and the first of the two
+        // readings `kv_committed` is taken over, so the placement's own release is not counted as
+        // the cache's commitment.
+        let reclaimable = be.device_reclaimable();
+        let placement_room = room.map(|r| r.saturating_add(reclaimable.unwrap_or(0)));
         // The heap readings behind `room`, taken beside it, for the test that compares the fit
         // with what the load took.
         #[cfg(test)]
@@ -1729,13 +1736,14 @@ pub(crate) fn generate_dense_backend_bound(
             ec,
             spill,
             &guarded,
-            room,
+            placement_room,
             want_ctx,
             k_fmt,
             v_fmt,
             "after the weights",
             || {
-                let budget = room?.saturating_sub(crate::seam::backend_post_kv_reserve(be));
+                let budget =
+                    placement_room?.saturating_sub(crate::seam::backend_post_kv_reserve(be));
                 crate::seam::kv_fit_ctx_in_budget(
                     c,
                     ec,
@@ -1820,7 +1828,7 @@ pub(crate) fn generate_dense_backend_bound(
         // process's own commitment, which `heaps_after_kv` (usage) is. One driver query, made
         // only when the debug line below is on or a test reads the figure.
         let kv_committed = (cfg!(test) || tracing::enabled!(tracing::Level::DEBUG))
-            .then(|| room.zip(be.device_alloc_room()))
+            .then(|| placement_room.zip(crate::seam::room_with_reclaimable(be)))
             .flatten()
             .map(|(before, after)| before.saturating_sub(after));
         // What the buffers just allocated hold, beside the estimate the context was fitted with.
@@ -1938,6 +1946,8 @@ pub(crate) fn generate_dense_backend_bound(
             #[cfg(test)]
             room_after_weights: room,
             #[cfg(test)]
+            reclaimable_after_weights: room.and(reclaimable),
+            #[cfg(test)]
             staging_ring,
             #[cfg(test)]
             heaps_after_weights,
@@ -1977,6 +1987,8 @@ pub(crate) fn generate_dense_backend_bound(
             kv_committed: _,
         #[cfg(test)]
             room_after_weights: _,
+        #[cfg(test)]
+            reclaimable_after_weights: _,
         #[cfg(test)]
             staging_ring: _,
         #[cfg(test)]
@@ -9362,6 +9374,9 @@ mod tests {
         }
         fn device_alloc_room(&self) -> Option<u64> {
             self.0.vk().device_alloc_room()
+        }
+        fn device_reclaimable(&self) -> Option<u64> {
+            self.0.vk().device_reclaimable()
         }
         fn activation_peak(&self) -> Option<u64> {
             self.0.vk().activation_peak()

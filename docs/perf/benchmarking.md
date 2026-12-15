@@ -174,6 +174,33 @@ and it was the FIRST leg run against that model) was measured on the pre-fix
 binary and never re-run, so it is a reason for the rule and not evidence about
 the current tree.
 
+### Short-turn cells re-run one at a time (2026-12-12)
+
+Moved here on 2026-12-15 from `perf/devices/rx7900xtx-radv.md` (the RX 7900 XTX
+under Mesa 26.3.1 RADV, `Vulkan0`, infr release `c3367895`, `llama-bench`
+`89a6a470`), where it checked that page's 2026-12-12 sweep; the raw files are
+the ones its `Runs` list names.
+
+Each model's `.cells.txt` re-runs the short-turn cells one at a time, at depth
+0, 16384 and 32768: `pp2`, `pp4`, `pp8`, `pp16` (`-n 0`) and a 64-token decode,
+both tools, `-r 3`, with the load at each cell. The commands, per cell and depth
+`D`, with `--ctx` set to `D` plus 1024:
+
+```sh
+infr bench <model> --dev Vulkan0 --ctx <D+1024> -p P -n N -d D -r 3 --json
+llama-bench -m <gguf> -dev Vulkan0 -ngl 999 -p P -n N -d D -r 3 -o json
+```
+
+They reproduce the short-turn rows to within 4.3% (0.6B, from
+`Vulkan0-q06deep.cells.txt`), 5.6% (1.7B), 4.6% (8B) and 13.3% (30B-A3B,
+`pp4@d0`: 313.85 t/s there at load 1.61 against 277 in the sweep) on either
+tool, so single short-turn cells are good to a few percent and the MoE's
+`pp4@d0` less. `Vulkan0-q06.cells.txt` is the same cells for the first 0.6B pass
+(load about 1.9 at its start, 1.04 (`pp8@d32768`) to 1.90 (the `@d0` cells) per
+cell), run before the depth rerun; its figures sit within a few percent of the
+rerun's (for example `pp8@16k` 705.95 against 718.48 t/s infr, 892.88 against
+900.90 llama.cpp).
+
 ## Profiling per-op time
 
 Profile per-op GPU time (timestamp queries) with `INFR_PROF_OPS=1`. Every

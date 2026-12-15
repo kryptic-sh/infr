@@ -1137,3 +1137,62 @@ went from 56.2-56.9 t/s (`origin/main`) and 57.2-58.2 (S2 before) to 64.7-65.3.
 gemma-3-1b tg64 in the same rounds: 35.5-36.6, 39.2-39.7 and 37.4-38.0; the last
 build's `Linear m=1 1152x6912 Q5_0` took 280-282 µs per call against 249-259 in
 the other two, a kernel no change here touches (see `docs/backlog.md`).
+
+## Measured (2026-12-08, Ryzen 9 9950X3D, Linux)
+
+Moved here on 2026-12-15 from `perf/devices/rx7900xtx-radv.md`, where it was
+recorded as "2026-12-08: CPU math against std (`d9e509ba`)"; a CPU measurement
+is not about the card.
+
+Release build of `d9e509ba` (`main`), 3 runs under `gatr perf`. The 1-minute
+load was 0.90 at the start and 0.90 at the end, and the script's marker before
+every run read 0.90.
+
+`infr_core::math` against std on this machine's CPU, an AMD Ryzen 9 9950X3D (16
+cores, one thread), Linux 7.3.7, compiled-in features
+`sse4.2 avx avx2 fma avx512f avx512dq avx512vl avx512bw`, slice tiers
+`baseline`, `avx2` and `avx512`,
+`cargo nextest run -p infr-core --release --locked --test math_bench --run-ignored all --no-capture -E 'test(=measure_math_against_std)'`,
+with the test's default size (65536 inputs per case, 15 timed reps per arm after
+one warm-up each, arms alternated), the check "all 36 cases agree with their
+baselines" passing in every run. Each figure is the median ns per call (per
+element for a slice function) of its run:
+
+| Case                                            | `infr_core::math` ns (runs 1/2/3) | Baseline ns (runs 1/2/3) | Ratio (runs 1/2/3) |
+| ----------------------------------------------- | --------------------------------- | ------------------------ | ------------------ |
+| exp (softmax, -20..0)                           | 2.40 / 2.41 / 2.41                | 1.18 / 1.18 / 1.18       | 2.03 / 2.04 / 2.04 |
+| ln (1e-6..4)                                    | 5.92 / 5.97 / 5.96                | 1.35 / 1.37 / 1.35       | 4.39 / 4.37 / 4.41 |
+| ln_1p (-0.9..4)                                 | 6.70 / 6.70 / 6.74                | 2.38 / 2.39 / 2.39       | 2.82 / 2.81 / 2.82 |
+| tanh (-6..6)                                    | 4.51 / 4.52 / 4.53                | 2.75 / 2.75 / 2.76       | 1.64 / 1.65 / 1.64 |
+| sin (RoPE angles)                               | 7.38 / 7.36 / 7.41                | 2.04 / 2.14 / 2.05       | 3.62 / 3.44 / 3.61 |
+| cos (RoPE angles)                               | 7.38 / 7.37 / 7.40                | 2.11 / 2.10 / 2.12       | 3.51 / 3.51 / 3.49 |
+| sin_cos (RoPE angles; two calls)                | 7.53 / 7.50 / 7.58                | 3.73 / 3.73 / 3.75       | 2.02 / 2.01 / 2.02 |
+| powf (RoPE theta^e)                             | 21.50 / 21.49 / 21.61             | 2.93 / 2.92 / 2.94       | 7.33 / 7.35 / 7.35 |
+| powf (0.01..100 ^ -8..8)                        | 22.38 / 22.34 / 22.46             | 2.84 / 2.84 / 2.86       | 7.88 / 7.87 / 7.85 |
+| sigmoid (-6..6)                                 | 3.15 / 3.15 / 3.17                | 1.50 / 1.49 / 1.51       | 2.11 / 2.11 / 2.10 |
+| silu (-6..6)                                    | 3.26 / 3.25 / 3.28                | 1.54 / 1.54 / 1.55       | 2.12 / 2.11 / 2.12 |
+| gelu_tanh (-6..6)                               | 6.59 / 6.57 / 6.63                | 4.16 / 4.19 / 4.23       | 1.59 / 1.57 / 1.57 |
+| softplus (-20..20)                              | 10.49 / 10.46 / 10.58             | 3.70 / 3.69 / 3.72       | 2.84 / 2.84 / 2.84 |
+| rope_sin_cos (pos, freq, divisor; two calls)    | 4.19 / 4.11 / 4.14                | 2.32 / 2.31 / 2.33       | 1.80 / 1.77 / 1.78 |
+| rope_freqs (theta, rope_dim 128; per row of 64) | 1417.72 / 1413.44 / 1421.63       | 148.82 / 147.96 / 148.79 | 9.53 / 9.55 / 9.55 |
+| exp_slice (-20..0) [baseline]                   | 0.64 / 0.64 / 0.64                | 0.99 / 0.98 / 0.98       | 0.65 / 0.65 / 0.65 |
+| exp_slice_to (-20..0) [baseline]                | 0.65 / 0.65 / 0.65                | 1.01 / 1.00 / 1.01       | 0.65 / 0.65 / 0.65 |
+| exp_sub_slice (-10..10, m = 3) [baseline]       | 0.70 / 0.69 / 0.69                | 1.09 / 1.09 / 1.09       | 0.64 / 0.63 / 0.64 |
+| tanh_slice (-6..6) [baseline]                   | 0.90 / 0.90 / 0.90                | 2.27 / 2.26 / 2.27       | 0.40 / 0.40 / 0.40 |
+| sigmoid_slice (-6..6) [baseline]                | 0.74 / 0.74 / 0.74                | 1.18 / 1.18 / 1.18       | 0.63 / 0.63 / 0.62 |
+| silu_slice (-6..6) [baseline]                   | 0.75 / 0.75 / 0.75                | 1.19 / 1.18 / 1.19       | 0.63 / 0.63 / 0.63 |
+| gelu_tanh_slice (-6..6) [baseline]              | 1.07 / 1.07 / 1.07                | 3.45 / 3.44 / 3.46       | 0.31 / 0.31 / 0.31 |
+| exp_slice (-20..0) [avx2]                       | 0.64 / 0.64 / 0.64                | 1.01 / 1.00 / 1.01       | 0.64 / 0.64 / 0.64 |
+| exp_slice_to (-20..0) [avx2]                    | 0.65 / 0.64 / 0.65                | 1.02 / 1.01 / 1.01       | 0.64 / 0.64 / 0.64 |
+| exp_sub_slice (-10..10, m = 3) [avx2]           | 0.68 / 0.68 / 0.68                | 1.10 / 1.09 / 1.10       | 0.62 / 0.62 / 0.62 |
+| tanh_slice (-6..6) [avx2]                       | 0.89 / 0.88 / 0.89                | 2.28 / 2.27 / 2.28       | 0.39 / 0.39 / 0.39 |
+| sigmoid_slice (-6..6) [avx2]                    | 0.72 / 0.71 / 0.72                | 1.19 / 1.18 / 1.19       | 0.60 / 0.60 / 0.60 |
+| silu_slice (-6..6) [avx2]                       | 0.72 / 0.71 / 0.72                | 1.19 / 1.18 / 1.20       | 0.60 / 0.60 / 0.60 |
+| gelu_tanh_slice (-6..6) [avx2]                  | 1.10 / 1.09 / 1.10                | 3.46 / 3.43 / 3.45       | 0.32 / 0.32 / 0.32 |
+| exp_slice (-20..0) [avx512]                     | 0.64 / 0.64 / 0.64                | 1.01 / 1.00 / 1.01       | 0.64 / 0.64 / 0.63 |
+| exp_slice_to (-20..0) [avx512]                  | 0.65 / 0.65 / 0.65                | 1.02 / 1.01 / 1.02       | 0.64 / 0.64 / 0.64 |
+| exp_sub_slice (-10..10, m = 3) [avx512]         | 0.68 / 0.68 / 0.68                | 1.10 / 1.10 / 1.10       | 0.62 / 0.62 / 0.62 |
+| tanh_slice (-6..6) [avx512]                     | 0.90 / 0.89 / 0.90                | 2.28 / 2.27 / 2.29       | 0.39 / 0.39 / 0.39 |
+| sigmoid_slice (-6..6) [avx512]                  | 0.72 / 0.71 / 0.72                | 1.19 / 1.18 / 1.19       | 0.60 / 0.60 / 0.60 |
+| silu_slice (-6..6) [avx512]                     | 0.72 / 0.71 / 0.72                | 1.19 / 1.21 / 1.20       | 0.60 / 0.59 / 0.60 |
+| gelu_tanh_slice (-6..6) [avx512]                | 1.10 / 1.09 / 1.10                | 3.46 / 3.43 / 3.47       | 0.32 / 0.32 / 0.32 |

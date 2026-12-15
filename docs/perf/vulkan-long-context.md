@@ -589,8 +589,9 @@ alternated (`INFR_NO_MLA_SG` toggled between reps):
 
 ## Deep context, 16k and 32k — the three fixes (2026-12-03)
 
-The numbers are in `devices/rx7900xtx-radv.md`; this is what was wrong and what
-each change bought, measured on Qwen3-1.7B Q4_K_M unless said otherwise.
+The numbers are in `devices/rx7900xtx-radv.md` at `0896dcde` ("2026-12-02 /
+2026-12-03 sweep"); this is what was wrong and what each change bought, measured
+on Qwen3-1.7B Q4_K_M unless said otherwise.
 
 ### The split-chunk fix (2026-12-03) and what it bought
 
@@ -821,12 +822,12 @@ widest, and both are below the flash tier's row floor.
 
 Qwen3-30B-A3B Q4_K_M is the one model of the four-model set behind llama.cpp on
 every shape, and it is behind by more at depth than at the surface. From
-[`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md): `pp512` 0.94×, `tg128`
-0.90×, `tg64@d4096` 0.92×, `pp4@d4096` 1.02×; the context loads 0.85× at 16k and
-0.80× at 32k; decode at depth 0.79× / 0.65×; and the short prefills 0.85 / 0.76
-/ 0.75 / 0.74× at 16k and 0.69 / 0.59 / 0.60 / 0.65× at 32k for 2, 4, 8 and 16
-rows — 8 rows being the worst until the rows-batched tier was admitted there on
-2026-12-03 (113.8 → 140.0 t/s).
+`devices/rx7900xtx-radv.md` at `0896dcde` ("2026-12-02 / 2026-12-03 sweep"):
+`pp512` 0.94×, `tg128` 0.90×, `tg64@d4096` 0.92×, `pp4@d4096` 1.02×; the context
+loads 0.85× at 16k and 0.80× at 32k; decode at depth 0.79× / 0.65×; and the
+short prefills 0.85 / 0.76 / 0.75 / 0.74× at 16k and 0.69 / 0.59 / 0.60 / 0.65×
+at 32k for 2, 4, 8 and 16 rows — 8 rows being the worst until the rows-batched
+tier was admitted there on 2026-12-03 (113.8 → 140.0 t/s).
 
 **Where the time goes.**
 `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench ... -p 8 -n 0 -d 32000` on the

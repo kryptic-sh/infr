@@ -599,6 +599,16 @@ layer-major prefill exactly when the dense pager runs (`spill_split_held`);
 `refuse_explicit_ctx` keeps the resident pricing, and the `Resident` retake is
 byte-identical to before.
 
+**Streaming under `INFR_VRAM_LIMIT`, measured.** Moved here on 2026-12-15 from
+the 9950X3D PC's device pages. RX 7900 XTX (`perf/devices/rx7900xtx-radv.md`):
+Measured 2026-12-02 under Mesa RADV 26.3.1 (commit `a38dcb82`), Qwen3-8B Q6_K at
+`INFR_VRAM_LIMIT=3g`, no `--ctx`: the default context opened at 4144 tokens,
+streaming, and four tokens decoded (before the fix the run was refused). Raphael
+iGPU (`perf/devices/raphael-radv-ddr5-6000-64gb.md`): Measured 2026-12-02 under
+Mesa RADV 26.3.1 (commit `a38dcb82`), Qwen3-8B Q6_K at `INFR_VRAM_LIMIT=3g`, no
+`--ctx`: the default context opened at 3592 tokens, streaming, and four tokens
+decoded (before the fix the run was refused).
+
 ### 3.9 Locks and panics in the CPU expert pager
 
 Recorded 2026-11-16 and 2026-11-17, after a broken bank stride hung a test for

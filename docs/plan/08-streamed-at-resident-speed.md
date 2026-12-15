@@ -132,8 +132,8 @@ carrying the cadence across a ring rotation, a fixed-count cadence.
    resident on the iGPU). It was the streamed GEMV route, removed by step 4:
    streamed Qwen3 decode holding every block went from 308 to 387 t/s on the RX
    7900 XTX (resident with replay: 479), and from 9.3 to 26.9 on the iGPU
-   against 27.5 resident. Whether anything is left once replay lands is step 3's
-   to measure.
+   (Qwen3-1.7B Q4_K_M, `Vulkan1`, 2026-11-15) against 27.5 resident. Whether
+   anything is left once replay lands is step 3's to measure.
 7. **Only if a gap remains:** early submit off for static forwards of a session
    that holds every block, decided by measurement.
 

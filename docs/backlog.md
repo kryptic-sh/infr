@@ -2390,7 +2390,8 @@ other sessions.
 `HostLogits` (8915c110) gives the decode logits row a device-local buffer where
 the `Readback` buffer is not mapped device-local memory. On the RX 7900 XTX
 (`Vulkan0`, RADV, Mesa 26.3.1) it costs `tg128` on Qwen3-0.6B `Q4_K_M` 652.8 →
-617.9 t/s (-5.3%); `logits.decode_row = direct` (row
+617.9 t/s (-5.3%) (`docs/perf/devices/rx7900xtx-radv.md` at `0896dcde`,
+2026-12-07 entry); `logits.decode_row = direct` (row
 `radv-rx7900xtx-logits-direct`) puts it back at 653.96 t/s. The mechanism is not
 found, which is why the row exists as a tuning parameter and not as a rule.
 
@@ -2813,8 +2814,8 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
   confirm the range against its page (`bc26efcd` shows 1.62–1.65 s); delete this
   bullet once it does.
 - **Few runs per device.** The run-to-run spread is from five XTX runs (98.67 to
-  100.50 MiB) and six Raphael runs, no more (the Raphael figures are in
-  `perf/devices/raphael-radv-ddr5-6000-64gb.md`).
+  100.50 MiB) and six Raphael runs, no more, both under the AMD Windows driver
+  (the figures are in `plan/26-cache-aware-gpu-sizing.md`, "S1, as built").
 - **No forcing switch.** Measuring again means deleting the kept file
   (`vk-llc-<vendor>-<device>-<name-hash>.bin` in the infr cache directory);
   there is no `INFR_TUNE`-style switch to force a sweep. A new driver version
@@ -3076,14 +3077,14 @@ both decode and short-turn prefill (AGENTS.md, "Performance claims", "Record
 both ends of the context range").
 
 - **One gap in the 30B MoE's row** (all four models' 16k and 32k cells are in
-  `docs/perf/devices/rx7900xtx-radv.md`; the three dense ones exposed
-  `B-SHORT-TURN-DEPTH`): its placement was not captured — the log was filtered
-  to the comparison rows — so whether it paged at 32k is unrecorded. Re-run it
-  keeping `experts paged N/M`, as the rule asks. `infr compare` on one model
-  runs the coding-agent scenarios (context loads and replies at 8k / 16k / 32k);
-  `infr bench -d 16384` / `-d 32768` fills a single cell. The XTX is the device
-  with the oracle built (`ref/llama.cpp/build-vulkan/bin/llama-bench`), so this
-  is the box to take them on.
+  `docs/perf/devices/rx7900xtx-radv.md` at `0896dcde`; the three dense ones
+  exposed `B-SHORT-TURN-DEPTH`): its placement was not captured — the log was
+  filtered to the comparison rows — so whether it paged at 32k is unrecorded.
+  Re-run it keeping `experts paged N/M`, as the rule asks. `infr compare` on one
+  model runs the coding-agent scenarios (context loads and replies at 8k / 16k /
+  32k); `infr bench -d 16384` / `-d 32768` fills a single cell. The XTX is the
+  device with the oracle built (`ref/llama.cpp/build-vulkan/bin/llama-bench`),
+  so this is the box to take them on.
 - **Record the KV dtype at 32k.** At that depth a context may not fit in f16 and
   spill to host (`kv.overflow`, on by default) or run in a q8_0 cache the user
   set, so the row can measure a different cache from the 4k one — record the KV
@@ -3103,8 +3104,9 @@ The 2026-12-02/03 deep sweep found a 4/8/16-row suffix prefill at 32k running at
 `attn_partial_bda`. The policy fixes (the split-K chunk ceiling, the coopmat
 flash prefill from 8 rows, `14430f2a`'s 8-row `attn_partial_mrows` admission,
 `attn_flash_own` / `attn_flash_sg` / `attn_flash.gqa_fold`) are recorded with
-their raw t/s in `docs/perf/vulkan-long-context.md` and
-`docs/perf/devices/rx7900xtx-radv.md` / `rx7900xtx-amdwin.md`.
+their raw t/s in `docs/perf/vulkan-long-context.md`,
+`docs/perf/devices/rx7900xtx-radv.md` at `0896dcde` and
+`docs/perf/devices/rx7900xtx-amdwin.md`.
 
 **What is left, and it is not a policy lever any more:**
 
@@ -3233,7 +3235,7 @@ Open:
    there) are not in this sweep and were not re-measured.
 
 **Still owed from the 2026-12-12 sweep** (the raw files and the commands are in
-the two device pages' 2026-12-12 sections):
+the two device pages' `Runs` lists):
 
 - The Raphael iGPU runs for `Qwen3-1.7B`, `Qwen3-8B` and `Qwen3-30B-A3B`, and
   the `Qwen3-0.6B` deep cells. Only the 0.6B shallow cells exist. The queue's
@@ -11367,8 +11369,9 @@ Correctness on the iGPU is complete (`docs/backends/igpu.md`); perf was never
 started. In the order the iGPU campaign left them (not re-measured since):
 
 1. **The no-coopmat prefill tier is the whole gap** (the figure is in
-   `perf/devices/raphael-radv-ddr5-6000-64gb.md`). RDNA2 has no cooperative
-   matrix, so prefill falls to the scalar / f16-warp ladder. The dominant lever.
+   `backends/igpu.md`, "Prefill without coopmat, measured"). RDNA2 has no
+   cooperative matrix, so prefill falls to the scalar / f16-warp ladder. The
+   dominant lever.
 2. **Re-audit the UMA placement for headroom.** The UMA slice (`4771cda`) made
    `unified_memory` real in the Vulkan caps, skipped the pointless host →
    staging → device copy, and let the VRAM guard treat GTT as system RAM; the
@@ -14227,8 +14230,8 @@ at the arena slot's address. What that slice did not do:
   for a multi-chunk prompt on a cache that cannot hold every block, and the
   arena barriers only around a staging copy. The ERNIE-4.5-0.3B F16 and
   Qwen3-1.7B Q4_K_M figures are in `perf/devices/rx7900xtx-amdwin.md`; the
-  integrated GPU's are in `perf/devices/raphael-radv-ddr5-6000-64gb.md`. Step 4
-  landed the same day: a streamed quantised Linear now takes the resident
+  integrated GPU's are in `plan/08-streamed-at-resident-speed.md`, step 6. Step
+  4 landed the same day: a streamed quantised Linear now takes the resident
   routing (`adapter::quant_linear`) at every row count — that was the old
   streamed GEMV route, the suspect named here before. Step 3 landed the same
   day: a session whose cache holds every block now decodes through the

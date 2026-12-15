@@ -32,6 +32,11 @@ to confirm or kill:
 | `maxComputeSharedMemorySize` | 64 KB          | 64 KB          | same                                                                                       |
 | cooperative matrix           | **absent**     | present        | RDNA2 has NO coopmat (`f16cm:n i8cm:n`) → fallback tier; a perf hit, not a correctness one |
 
+**Prefill without coopmat, measured.** Moved here on 2026-12-15 from
+`perf/devices/raphael-radv-ddr5-6000-64gb.md` ("No-coopmat prefill tier"): iGPU
+campaign figure, not re-measured since 2026-11-10; driver not stated in the
+source. Prefill on the iGPU reads pp 11–200 tok/s against thousands on the dGPU.
+
 ## The UMA insight (the solid deliverable)
 
 On an APU the "VRAM" carveout is not a real boundary — it is the same physical

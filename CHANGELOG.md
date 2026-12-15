@@ -25,6 +25,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`scripts/perf-sweep.sh --standard-json`** archives the standard ABBA
+  comparison as JSON under `target/perf/`, retaining per-round measurements
+  and skipped cells for analysis. The default text sweep is unchanged.
 - **`infr compare --standard <models...>`** runs the standard benchmark set of
   `docs/plan/40-benchmark-standard.md` on infr and llama.cpp: each cell twice
   per tool in ABBA order, `-r` reps each, printed as a

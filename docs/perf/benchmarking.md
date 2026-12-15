@@ -407,6 +407,14 @@ and `pg` token counts stay plain digits. Figures print to one decimal below 100
 each rep as its tool reports it (infr's at 2 decimals, llama.cpp's at full
 precision) and the means unrounded.
 
+To archive the standard comparison for later analysis, run
+`scripts/perf-sweep.sh --standard-json model1.gguf model2.gguf` from the
+checkout. This builds the CLI and saves its unmodified JSON to a unique
+`target/perf/<utc>-<sha>[-dirty].<suffix>.json` file. A command failure
+does not publish a partial file; per-cell errors and skips reported by a
+successful comparison remain in the JSON. Without `--standard-json`,
+the script still archives the quick text sweep.
+
 `infr compare --standard <models...>` runs the standard set of
 `docs/plan/40-benchmark-standard.md` for each model:
 

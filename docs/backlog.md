@@ -152,6 +152,11 @@ recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry or doc it concerns and the line here is deleted.
 
+- **heapr S2's Intel and NVIDIA runs (undecided, 2026-12-15).** Plan 36 S2's
+  acceptance list names the Xe1 and the MX550, which only office-infr has, and
+  the owner has given that machine to Intel and NVIDIA kernels only.
+  Recommended: one short request to office-infr after the AMD runs, rather than
+  landing S2 without them.
 - **Bespoke-crate ranking (undecided, 2026-12-09).** Proposed priority order for
   replacing external dependencies with bespoke crates: tokenizer, then the
   allocator (`docs/plan/36-heapr.md`), then `llguidance`, then Metal bindings.

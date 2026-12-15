@@ -260,6 +260,20 @@ pub(crate) fn try_make_compute_kernel(
     })
 }
 
+/// The outcome of creating kernel `name`'s `DISPATCH_BASE` twin as an error the forward can
+/// return: a Vulkan failure, or a null handle reported as success, is refused alike.
+fn twin_pipeline(
+    name: &str,
+    built: std::result::Result<vk::Pipeline, vk::Result>,
+) -> Result<vk::Pipeline> {
+    match built {
+        Ok(p) if p != vk::Pipeline::null() => Ok(p),
+        other => Err(be(format!(
+            "creating the DISPATCH_BASE twin of kernel {name:?} failed ({other:?}) although its own pipeline was created from the same module"
+        ))),
+    }
+}
+
 /// Create one compute pipeline of `shader` under `layout`: the wave64 specialization when
 /// `wave64`, the subgroup `pin`, and `flags`. Shared by a kernel's own pipeline and its
 /// `DISPATCH_BASE` twin, so the two can only differ by `flags`.
@@ -508,10 +522,10 @@ impl VulkanBackend {
     /// specialization and subgroup pin, so it runs the same code. Built on first use and cached
     /// by kernel name; only a dispatch the work bound cuts into ranges ever asks for one, so a
     /// device that never cuts creates none and its kernels' own pipelines are untouched.
-    pub(crate) fn dispatch_base_pipeline(&self, k: &ComputeKernel) -> vk::Pipeline {
+    pub(crate) fn dispatch_base_pipeline(&self, k: &ComputeKernel) -> Result<vk::Pipeline> {
         let mut map = self.shared.base_pipelines.lock().unwrap();
         if let Some(&p) = map.get(k.name) {
-            return p;
+            return Ok(p);
         }
         let built = create_pipeline(
             &self.shared.device,
@@ -522,21 +536,11 @@ impl VulkanBackend {
             self.shared.wave64,
             vk::PipelineCreateFlags::DISPATCH_BASE,
         );
-        match built {
-            Ok(p) if p != vk::Pipeline::null() => {
-                map.insert(k.name, p);
-                drop(map);
-                self.shared.persist_pipeline_cache();
-                p
-            }
-            other => {
-                drop(map);
-                panic!(
-                    "creating the DISPATCH_BASE twin of kernel {:?} failed ({other:?}) although its own pipeline was created from the same module",
-                    k.name
-                )
-            }
-        }
+        let p = twin_pipeline(k.name, built)?;
+        map.insert(k.name, p);
+        drop(map);
+        self.shared.persist_pipeline_cache();
+        Ok(p)
     }
 
     /// Build the [`EagerBind`] for one one-shot dispatch of `k`: with push descriptors the
@@ -730,8 +734,22 @@ impl VulkanBackend {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use ash::vk::Handle;
     use infr_core::backend::Buffer;
     use std::sync::Arc;
+
+    #[test]
+    fn a_failed_dispatch_base_twin_is_an_error_not_a_panic() {
+        let err = twin_pipeline("rope", Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY))
+            .expect_err("a Vulkan failure must be returned");
+        assert!(err
+            .to_string()
+            .contains("DISPATCH_BASE twin of kernel \"rope\""));
+        // A null handle reported as success is refused too.
+        assert!(twin_pipeline("rope", Ok(vk::Pipeline::null())).is_err());
+        let live = vk::Pipeline::from_raw(1);
+        assert_eq!(twin_pipeline("rope", Ok(live)).unwrap(), live);
+    }
 
     /// Host RoPE over `x` `[t, nh, hd]` as `rope.comp` computes it: token `p` at position
     /// `pos0 + p`, the first `rd` lanes rotated (interleaved NORM pairs, or NEOX split halves), the

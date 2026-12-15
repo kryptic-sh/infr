@@ -72,7 +72,7 @@ The known gaps in this coverage are in `docs/backlog.md`:
 `B-DECODE-REPLAY-FROZEN-CAP`, `B-CHAINED-DECODE-UNBOUNDED`, B226 (untagged
 dispatches and the never-raised prior on a cap-0 device),
 `B-SUBMIT-CAP-RATCHET-ONE-WAY`, `B-WATCHDOG-CEILING-NO-MARGIN`,
-`B-DISPATCH-BASE-TWIN-PANIC`, `B-INDIRECT-STALE-WORK-TAG` and B222.
+`B-DISPATCH-BASE-TWIN-WIRING-UNTESTED`, `B-INDIRECT-STALE-WORK-TAG` and B222.
 
 ## The watchdog and the work bound, measured (2026-11-18 to 2026-11-22)
 

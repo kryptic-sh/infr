@@ -128,6 +128,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A failed `DISPATCH_BASE` pipeline build returns an error.** Cutting a
+  dispatch into ranges panicked the forward's thread when the twin pipeline
+  could not be created (for example out of memory); the forward now returns an
+  `Err`.
 - **An XML tool-call block that does not parse completely is shown, not
   called.** `<function=f><parameter=a>1</parameter><parameter=b>2</function>`
   used to fire `f` with `{"a":1}`. Now an unclosed `<parameter=…>`, a compact

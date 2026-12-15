@@ -142,7 +142,8 @@ impl<'a> Recorder<'a> {
     /// splitter's kill switch `device.submit_dispatches = 0`) keeps the dispatch whole, as does
     /// a kernel whose grid cannot be cut the way its tag says. A grid has no more ranges than
     /// workgroups along the dimension that is cut, so a range can still be estimated past the
-    /// budget.
+    /// budget. If the twin cannot be built the dispatch is not recorded and the error is kept
+    /// ([`Self::fail`]) for the forward to return.
     pub(super) fn record_dispatch(
         &self,
         k: ComputeKernel,
@@ -196,7 +197,13 @@ impl<'a> Recorder<'a> {
             }
             return;
         }
-        let twin = self.be.dispatch_base_pipeline(&k);
+        let twin = match self.be.dispatch_base_pipeline(&k) {
+            Ok(twin) => twin,
+            Err(e) => {
+                self.fail(e);
+                return;
+            }
+        };
         // Same layout as `k.pipeline`: the descriptors and push constants bound for it stay bound.
         unsafe { device.cmd_bind_pipeline(self.cmd.get(), vk::PipelineBindPoint::COMPUTE, twin) };
         for (i, (base, n)) in crate::work::ranges(extent, pieces).enumerate() {

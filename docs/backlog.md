@@ -16223,21 +16223,24 @@ collapses to one step. What stays unbounded is the chain while the cap is still
   `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
-### B-DISPATCH-BASE-TWIN-PANIC — `dispatch_base_pipeline` panics when the `DISPATCH_BASE` twin cannot be built (2026-12-08)
+### B-DISPATCH-BASE-TWIN-WIRING-UNTESTED — the twin-build error path is only tested in part (2026-12-15)
 
-**Tag:** vulkan · dispatch · **Kind:** defect · **Severity:** low
+**Tag:** vulkan · dispatch · **Kind:** coverage gap · **Severity:** low
 
-`ops.rs::dispatch_base_pipeline` panics instead of returning an error. That it
-is a thread panic rather than an `Err` in the serve loop is inferred, not
-traced.
+`dispatch_base_pipeline` returns `Err` now instead of panicking, but the test
+covers only `twin_pipeline`, the pure mapping of the build result. Neither the
+`?` in `dispatch_base_pipeline` nor `work_cut.rs`'s `self.fail(e); return;` is
+exercised: reverting either to a panic leaves every test green.
 
-- **Evidence:** the panic verified by reading; the serve-loop consequence
-  inferred.
 - **Proposed test (not written):** force the twin build to fail and assert the
-  forward returns an `Err`.
-- **Origin:** found by the production dispatch review (2026-12-08, `main` at
-  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
-  it.
+  forward returns an `Err`. It needs a fault-injection seam or a GPU; no
+  production hook was added for it.
+- **Not traced:** the serve-loop consequence of the error.
+- **Known behaviour:** after `fail`, `record_dispatch` keeps going, and a later
+  cut can still call `rollover`, which submits the open buffer without checking
+  `self.failed`. That runs GPU work whose input was never written. The forward
+  still returns `Err`, so it wastes GPU time and is not a soundness problem. The
+  twin build is also retried per cut, because failures are not cached.
 
 ### B-WATCHDOG-CEILING-NO-MARGIN — `floor_submit_ceiling_ns(false)` is `WATCHDOG_NS` with no margin (2026-12-08)
 

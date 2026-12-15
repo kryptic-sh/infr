@@ -71,13 +71,37 @@ edited only by their own machine.
   - no sign of a slow settle wait. ANV skips the wait; the MX550's vram tests
     are within 1.3 s per test.
 
-  Next: a coder diagnoses and fixes the 8 MiB (the fix decides whether the
-  pricing or the placement is wrong, never the tolerance). office-infr reruns
-  the test on the MX550 at the fix's sha. Then a review, CI on the branch (CI
-  does not run on branch pushes, so dispatch it with
-  `gh workflow run ci.yml --ref land/heapr-s2s3`; run 49576051569 was the first
-  try), and windows-9060xt's S4b report, requested and not yet received.
-  `git push origin <sha>:main` once all are green.
+  CI run 49576051569 on `59e884a5`: every job green except two macOS jobs
+  cancelled with no runner, so it passes. windows-9060xt (2026-12-16, AMD
+  Windows 26.11.2, RX 9060 XT and Raphael) found no S4b regression:
+  - the same lib failures as before heapr (`B-AMDWIN-9060-LIB-TEST-FAILS`);
+  - parity 51/51;
+  - only the known `spilled_kv` failure in the vram suite;
+  - `overflow_spills_the_minimum_when_nothing_fits` passes on both devices;
+  - memory profiles and tokens identical;
+  - a probe found the settle wait never waits there.
+
+  A second S4b defect, found by linux-9060xt on Raphael under RADV: on unified
+  memory the guard sums every heap. After a release, heap 1's usage drops at
+  once, but heap 0's budget dips by about the same amount, so the guard's sum
+  only moves about 500 ms later. The settle wait reads device-local headroom
+  alone, returns at once, and the retry is judged on the stale sum and refused.
+
+  **Assigned while this machine is paused (owner, 2026-12-16):**
+  - **office-infr:** the 8 MiB MX550 fix, on `nvidia/heapr-s4b-spill-fix` from
+    `59e884a5`. The test fails before the fix and passes after; the one-buffer
+    check is never widened.
+  - **linux-9060xt:** the settle fix, as its own commit under S4c on
+    `rdna4-linux/heapr-s4c`. The wait reads the same figure the retry is judged
+    on, through one function for both memory kinds, still bounded by
+    `RELEASE_SETTLE`. Evidence: S4c's two rewritten GPU tests fail on Raphael
+    without it.
+  - **windows-9060xt:** checks both branches on AMD Windows, including the
+    settle bound in wall time, since a 1 ms sleep takes about 15 ms there.
+
+  This machine lands them once it resumes: S4b, then the MX550 fix, then the
+  settle fix and S4c, rebased where needed, each after CI and an XTX/Raphael
+  check.
 
 - **Next, S4c** (near-budget block sizing, refusal-driven: plan 36's S4c). A
   coder was briefed and stopped before it edited anything. Its code and mock

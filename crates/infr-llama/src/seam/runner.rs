@@ -8051,13 +8051,7 @@ mod tests {
         a.iter()
             .zip(b)
             .map(|(x, y)| (x - y).abs())
-            .fold(0f32, |m, d| {
-                if m.is_nan() || d.is_nan() {
-                    f32::NAN
-                } else {
-                    m.max(d)
-                }
-            })
+            .fold(0f32, infr_testkit::nan_max)
     }
 
     /// The bound a folded model's CPU logits stay within of the unfolded model's: the fold is
@@ -8552,13 +8546,7 @@ mod tests {
             .iter()
             .zip(&want)
             .map(|(a, b)| (a - b).abs())
-            .fold(0f32, |m, d| {
-                if m.is_nan() || d.is_nan() {
-                    f32::NAN
-                } else {
-                    m.max(d)
-                }
-            });
+            .fold(0f32, infr_testkit::nan_max);
         println!("strided DeltaNet vulkan-vs-cpu max err {err:e}");
         assert!(
             err < 2e-2,
@@ -8587,13 +8575,7 @@ mod tests {
             a.iter()
                 .zip(b)
                 .map(|(x, y)| (x - y).abs())
-                .fold(0f32, |m, d| {
-                    if m.is_nan() || d.is_nan() {
-                        f32::NAN
-                    } else {
-                        m.max(d)
-                    }
-                })
+                .fold(0f32, infr_testkit::nan_max)
         };
         assert_eq!(fresh.len(), Q35_VOCAB);
         // What `second` reads off a state that skipped the zeroing: the first call fed all of
@@ -8728,13 +8710,7 @@ mod tests {
             .iter()
             .zip(&extended)
             .map(|(a, b)| (a - b).abs())
-            .fold(0f32, |m, d| {
-                if m.is_nan() || d.is_nan() {
-                    f32::NAN
-                } else {
-                    m.max(d)
-                }
-            });
+            .fold(0f32, infr_testkit::nan_max);
         assert!(
             err < 1e-4,
             "an extending turn misses a fresh prefill by {err}"
@@ -10371,7 +10347,7 @@ mod tests {
             a.iter()
                 .zip(b)
                 .map(|(x, y)| (x - y).abs())
-                .fold(0f32, f32::max)
+                .fold(0f32, infr_testkit::nan_max)
         };
         let (on, plain) = logits("qkvb-none", &llama_gguf("ernie4_5", None));
         assert!(!on, "a file without biases must not turn the bias path on");
@@ -10474,7 +10450,7 @@ mod tests {
                 .iter()
                 .zip(&none)
                 .map(|(a, b)| (a - b).abs())
-                .fold(0f32, f32::max);
+                .fold(0f32, infr_testkit::nan_max);
             assert!(
                 moved > 1e-3,
                 "{arch}: rope_freqs.weight was ignored (logits moved by {moved})"
@@ -10545,7 +10521,7 @@ mod tests {
             a.iter()
                 .zip(b)
                 .map(|(x, y)| (x - y).abs())
-                .fold(0f32, f32::max)
+                .fold(0f32, infr_testkit::nan_max)
         };
         let (plain_cfg, plain) = run("plain", &qwen3_gguf(None, 1.0));
         assert!(plain_cfg.yarn_rope_divisors().is_none() && plain_cfg.yarn_score_gain() == 1.0);
@@ -10666,7 +10642,7 @@ mod tests {
                 .iter()
                 .zip(&plain)
                 .map(|(a, b)| (a - b).abs())
-                .fold(0f32, f32::max);
+                .fold(0f32, infr_testkit::nan_max);
             assert!(
                 moved > 1e-3,
                 "YaRN left the logits where they were ({moved})"
@@ -10690,7 +10666,7 @@ mod tests {
             a.iter()
                 .zip(b)
                 .map(|(x, y)| (x - y).abs())
-                .fold(0f32, f32::max)
+                .fold(0f32, infr_testkit::nan_max)
         };
         assert!(moved(&scaled, &plain) > 1e-3, "a rope layer ignored YaRN");
 
@@ -10816,7 +10792,7 @@ mod tests {
                 .iter()
                 .zip(&want)
                 .map(|(a, b)| (a - b).abs())
-                .fold(0f32, f32::max);
+                .fold(0f32, infr_testkit::nan_max);
             eprintln!("nope={nope}: recordings={recordings} max|vk-cpu|={diff} scale={scale}");
             // One recording serves the whole decode when it is replayed; a plan compiled per
             // token would record once per token, and the NoPE graph cannot be recorded at all.
@@ -11868,13 +11844,7 @@ mod tests {
                     .iter()
                     .zip(&want)
                     .map(|(a, b)| (a - b).abs())
-                    .fold(0f32, |m, d| {
-                        if m.is_nan() || d.is_nan() {
-                            f32::NAN
-                        } else {
-                            m.max(d)
-                        }
-                    });
+                    .fold(0f32, infr_testkit::nan_max);
                 println!("{arch} n={n}: vulkan-vs-cpu max err {err:e}");
                 assert!(err < 2e-2, "{arch} n={n}: Vulkan misses the CPU by {err}");
             }

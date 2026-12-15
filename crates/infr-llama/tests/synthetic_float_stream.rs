@@ -23,7 +23,10 @@
 //! INFR_DEV=Vulkan0 cargo test -p infr-llama --release --test synthetic_float_stream -- --ignored
 //! ```
 
+#[path = "support/llama_fixture.rs"]
+mod llama_fixture;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+use llama_fixture::token_text;
 
 const N_LAYER: usize = 3;
 const NE: usize = 128;
@@ -35,12 +38,6 @@ const NFF: usize = 1024;
 const VOCAB: usize = 64;
 /// Tokens to generate.
 const N_GEN: usize = 12;
-
-/// Token `id`'s text: the printable ASCII characters from `!` on, each its own GPT-2 byte-level
-/// symbol, so a string of them encodes back to exactly these ids.
-fn token_text(id: usize) -> char {
-    char::from(b'!' + u8::try_from(id).expect("a vocab id"))
-}
 
 /// A llama whose every projection (and embedding and output) is `float`; the norms stay f32, as
 /// in a real f16 checkpoint.
@@ -67,7 +64,11 @@ fn llama(float: Float) -> SyntheticModel {
         ),
         (
             "tokenizer.ggml.tokens".to_string(),
-            Meta::StrArr((0..VOCAB).map(|i| token_text(i).to_string()).collect()),
+            Meta::StrArr(
+                (0..VOCAB as u32)
+                    .map(|i| token_text(i).to_string())
+                    .collect(),
+            ),
         ),
         (
             "tokenizer.ggml.merges".to_string(),
@@ -147,7 +148,9 @@ fn check(float: Float) {
     let tag = format!("float-stream-{float:?}");
     let tmp = TempGguf::write(&tag, &llama(float));
     // Long enough for a tiled prefill GEMM (well past the multi-row GEMV bands).
-    let prompt: String = (0..40).map(|i| token_text((i * 7 + 3) % VOCAB)).collect();
+    let prompt: String = (0..40u32)
+        .map(|i| token_text((i * 7 + 3) % VOCAB as u32))
+        .collect();
 
     // The fused-gate/up capability the seam's group enumeration reads (`fuse_gu_decision`).
     let combined_gu = {
@@ -231,8 +234,8 @@ const EVICTS: u64 = 64 * 1024;
 
 /// A prompt of `n` tokens; its prefill is `n - 1` rows (the decode loop feeds the last one).
 fn prompt_of(n: usize, salt: usize) -> String {
-    (0..n)
-        .map(|i| token_text((i * 7 + 3 + salt) % VOCAB))
+    (0..n as u32)
+        .map(|i| token_text((i * 7 + 3 + salt as u32) % VOCAB as u32))
         .collect()
 }
 

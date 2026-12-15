@@ -24,7 +24,10 @@ use std::path::PathBuf;
 /// (`src/tolerance/oracle/tests.rs`, through `#[path]`).
 #[path = "support/hf_dir.rs"]
 mod hf_dir;
+#[path = "support/llama_fixture.rs"]
+mod llama_fixture;
 use hf_dir::{synthetic_config, synthetic_dir, synthetic_qwen3_dir, StTensor};
+use llama_fixture::max_abs_diff;
 
 /// Where a pair's GGUF comes from.
 enum Twin {
@@ -928,22 +931,6 @@ fn an_exl3_weight_stored_at_the_wrong_width_is_refused() {
         why.contains("is stored as") && why.contains("[128, 384]"),
         "{why}"
     );
-}
-
-/// Max |a - b|, NaN if any difference is NaN: `f32::max` returns its non-NaN operand, so folding
-/// it would score an all-NaN output as an exact match.
-fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len(), "logit vector lengths");
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0, |m, d| {
-            if m.is_nan() || d.is_nan() {
-                f32::NAN
-            } else {
-                m.max(d)
-            }
-        })
 }
 
 /// The bound on the GPU's logits against the CPU reference, relative to the largest reference

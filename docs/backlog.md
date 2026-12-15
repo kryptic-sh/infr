@@ -2039,19 +2039,6 @@ pp2048 on the MX550: main 1531.8 t/s, 0.28 without the cache 1521.7 t/s, cache
 at 64 MiB 1551.2 t/s. Even churning, the cell is faster than both; what the
 churn costs against a churn-free budget was not measured within one run.
 
-### B-SYNTHETIC-FIXTURE-HELPERS — the oracle tests' shared helpers still have copies (2026-12-07)
-
-`tests/support/llama_fixture.rs` holds `token_text`, `max_abs_diff` and
-`read_oracle_fixture`, which the qwen3 YaRN and gemma3 linear llama.cpp tests
-share. Copies of the same helpers remain, to move onto it: `token_text` in
-`synthetic_gemma4.rs` and `synthetic_lfm3.rs` (and the renamed `ml3_token_text`
-in `synthetic_deepseek2.rs` and `dsv4_token_text` in the DeepSeek V4 fixture);
-`max_abs_diff` in `synthetic_gemma4.rs`, `synthetic_lfm3.rs`,
-`synthetic_deepseek2.rs`, `synthetic_deepseek4_llama_cpp.rs` and
-`hf_safetensors.rs`; and `synthetic_float_stream.rs`'s `usize` variant of the
-token text. Not compared beyond the names: each needs checking that the copy is
-identical before it moves.
-
 ### B-FLASH-SCORE-SCALE — what the score-scale input to the flash kernels left (2026-12-07)
 
 The flash prefill kernels (`attn_flash`, `attn_flash_partial`,
@@ -11970,19 +11957,11 @@ it to UTF-8 in Rust.
 
 ### B139 — NaN-aware comparisons: what the sweep could have missed (2026-11-12)
 
-`infr-testkit` exports `nan_max` / `nan_max64`, and every pass/fail maximum
-found in the test suites now propagates NaN (an `f32::max` fold scores an
-all-NaN output as error 0). The sites were found by grepping for `f32::max` /
-`f64::max`, `fold(0…max`, `x = x.max(` and `if e > m`; a gate written another
-way is not covered. `infr-testkit` is a `[dev-dependencies]` entry of
-`infr-llama`, yet its tests still carry local NaN-aware maxima:
-`seam_op_parity.rs` keeps `nan_max` / `nan_max64` under a stale comment (about
-line 155) saying `infr-llama` does not depend on `infr-testkit`;
-`synthetic_deepseek2.rs` has its own `max_abs_diff`; `cpu_backend.rs` has an
-inline NaN-propagating fold (about line 3058); and the qwen35 reset test in
-`seam/runner.rs` has an inline `diff` closure. Follow-up: fix that comment and
-switch these to the testkit's `nan_max`. The Metal sites compile for the Apple
-target but were not run.
+`infr-testkit` exports `nan_max` / `nan_max64`, and the pass/fail maximums found
+in the test suites propagate NaN (an `f32::max` fold scores an all-NaN output as
+error 0). The sites were found by grepping for `f32::max` / `f64::max`,
+`fold(0…max`, `x = x.max(` and `if e > m`; a gate written another way is not
+covered. The Metal sites compile for the Apple target but were not run.
 
 ### B140 — tests that CI reports as passed without running them (2026-11-11)
 

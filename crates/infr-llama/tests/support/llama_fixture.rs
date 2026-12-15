@@ -4,27 +4,24 @@
 /// Token `id`'s text: the printable ASCII characters from `!` on, each its own GPT-2 byte-level
 /// symbol, so with no merges llama.cpp's tokenizer reads a string of them back as exactly these
 /// ids.
+#[allow(dead_code)]
 pub fn token_text(id: u32) -> char {
     char::from(b'!' + u8::try_from(id).expect("a vocab id"))
 }
 
 /// The largest `|a - b|` over two logit vectors of one length; NaN if either holds one.
+#[allow(dead_code)]
 pub fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
     assert_eq!(a.len(), b.len(), "logit vector lengths");
     a.iter()
         .zip(b)
         .map(|(x, y)| (x - y).abs())
-        .fold(0.0, |m, d| {
-            if m.is_nan() || d.is_nan() {
-                f32::NAN
-            } else {
-                m.max(d)
-            }
-        })
+        .fold(0.0, infr_testkit::nan_max)
 }
 
 /// The token ids and logits of the fixture at `fixture` (relative to the crate): `# tokens:` names
 /// the ids, every other non-`#` line is one logit.
+#[allow(dead_code)]
 pub fn read_oracle_fixture(fixture: &str) -> (Vec<u32>, Vec<f32>) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture);
     let text =

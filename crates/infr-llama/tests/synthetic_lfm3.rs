@@ -22,12 +22,15 @@
 //!   cargo test -p infr-llama --test synthetic_lfm3 -- --ignored synthetic_lfm3_regenerate_llama_cpp_fixture
 //! ```
 
+#[path = "support/llama_fixture.rs"]
+mod llama_fixture;
 #[path = "support/row_identity.rs"]
 mod row_identity;
 
 use infr_core::tensor::DType;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 use infr_testkit::llama_cpp::{llama_cpp_version, llama_debug_logits, write_or_compare_fixture};
+use llama_fixture::{max_abs_diff, token_text};
 
 const N_LAYER: usize = 4;
 const NE: usize = 64;
@@ -54,13 +57,6 @@ const ORACLE_FIXTURE: &str = "tests/fixtures/synthetic_lfm3_llama_cpp.txt";
 /// The bound on infr's CPU logits against the fixture: f32 on both sides, so only summation
 /// order separates them (the measured gap is in the git history of docs/plan/03-lfm3.md).
 const ORACLE_MAX_ABS: f32 = 1e-4;
-
-/// Token `id`'s text: the printable ASCII characters from `!` on, each its own GPT-2 byte-level
-/// symbol, so with no merges llama.cpp's tokenizer reads a string of them back as exactly these
-/// ids.
-fn token_text(id: u32) -> char {
-    char::from(b'!' + u8::try_from(id).expect("a vocab id"))
-}
 
 fn lfm3_model() -> SyntheticModel {
     lfm3_model_with(NE, false)
@@ -273,21 +269,6 @@ fn with_constant(model: &SyntheticModel, name: &str, v: f32) -> SyntheticModel {
         .unwrap_or_else(|| panic!("no tensor {name}"));
     t.fill = Fill::Exact(vec![v; t.shape.iter().product()]);
     m
-}
-
-/// Max |a - b|, NaN if any difference is NaN (`f32::max` would drop a NaN operand).
-fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len(), "logit vector lengths");
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0, |m, d| {
-            if m.is_nan() || d.is_nan() {
-                f32::NAN
-            } else {
-                m.max(d)
-            }
-        })
 }
 
 /// The loader reads the layer kinds, the window pattern and the kernel width the way

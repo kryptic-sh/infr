@@ -14,7 +14,10 @@
 //! cargo test -p infr-llama --test synthetic_gemma4 -- --include-ignored   # + Vulkan
 //! ```
 
+#[path = "support/llama_fixture.rs"]
+mod llama_fixture;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+use llama_fixture::{max_abs_diff, token_text};
 
 const N_LAYER: usize = 6;
 /// `attention.shared_kv_layers`: layers `N_LAYER - SHARED..` read an earlier layer's cache.
@@ -37,10 +40,6 @@ const SWA: [bool; N_LAYER] = [true, true, false, true, true, false];
 const PROMPT: &[u32] = &[3, 11, 5, 40, 27, 8, 61, 14, 33, 20];
 /// The tensors llama.cpp treats as optional on a layer that shares its KV.
 const SHARED_OPTIONAL: [&str; 3] = ["attn_k", "attn_v", "attn_k_norm"];
-
-fn token_text(id: u32) -> char {
-    char::from(b'!' + u8::try_from(id).expect("a vocab id"))
-}
 
 /// The model with the K/V tensors on every layer, shared or not.
 fn gemma4_model() -> SyntheticModel {
@@ -180,21 +179,6 @@ fn cpu_logits(tag: &str, model: &SyntheticModel) -> Vec<f32> {
         .expect("synthetic model load")
         .prefill_logits_cpu(PROMPT)
         .unwrap_or_else(|e| panic!("{tag}: cpu prefill: {e:#}"))
-}
-
-/// Max |a - b|, NaN if any difference is NaN (`f32::max` would drop a NaN operand).
-fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len(), "logit vector lengths");
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0, |m, d| {
-            if m.is_nan() || d.is_nan() {
-                f32::NAN
-            } else {
-                m.max(d)
-            }
-        })
 }
 
 /// The fixture is laid out the way the test means it: the metadata marks layers 3.. shared, each

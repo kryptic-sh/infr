@@ -41,7 +41,8 @@
 
 mod dsv4_fixture;
 
-use dsv4_fixture::{dsv4_dims, dsv4_indexer, dsv4_model, dsv4_token_text, Dsv4Dims, IndexerDims};
+use dsv4_fixture::llama_fixture::{max_abs_diff, token_text};
+use dsv4_fixture::{dsv4_dims, dsv4_indexer, dsv4_model, Dsv4Dims, IndexerDims};
 use infr_testkit::gguf::{fnv1a64, splitmix64, Fill, Meta, SyntheticModel, TempGguf};
 use infr_testkit::llama_cpp::{
     llama_cpp_version, llama_debug_logits, run_headless, write_or_compare_fixture,
@@ -352,7 +353,7 @@ fn with_indexer_noise(model: &SyntheticModel, amp: f32, seed: u64) -> SyntheticM
 /// the EOS id.
 fn oracle_prompt(case: &OracleCase, len: usize) -> Vec<u32> {
     let vocab = dsv4_dims().vocab as u32;
-    let skip = |id: u32| matches!(dsv4_token_text(id), '"' | '\\') || id == 2;
+    let skip = |id: u32| matches!(token_text(id), '"' | '\\') || id == 2;
     let ids: Vec<u32> = (0..vocab).filter(|&id| !skip(id)).collect();
     (0..len as u64)
         .map(|i| {
@@ -501,20 +502,6 @@ fn argmax(v: &[f32]) -> usize {
             }
         })
         .0
-}
-
-fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len(), "logit vector lengths");
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0f32, |m, d| {
-            if m.is_nan() || d.is_nan() {
-                f32::NAN
-            } else {
-                m.max(d)
-            }
-        })
 }
 
 /// How far infr's logits are from llama.cpp's on one run.
@@ -927,7 +914,7 @@ fn synthetic_dsv4_selection_log_parses() {
 
 /// The text a prompt of `ids` is typed as.
 fn prompt_text(ids: &[u32]) -> String {
-    ids.iter().map(|&id| dsv4_token_text(id)).collect()
+    ids.iter().map(|&id| token_text(id)).collect()
 }
 
 /// llama.cpp's logits for `model` (written to a temp file tagged `tag`) on `ids`, checking it

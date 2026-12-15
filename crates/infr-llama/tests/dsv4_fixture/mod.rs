@@ -5,7 +5,14 @@
 //! [`IndexerDims`] is here because [`dsv4_model`] reads it; `deepseek32`'s fixture in
 //! `synthetic_deepseek2.rs` uses it too.
 
+/// The helpers the oracle tests share. They reach them through this fixture, not by a `#[path]` of
+/// their own: the test binaries and the lib's unit tests (`src/seam/dsv4_emit`) all include
+/// `dsv4_fixture`, and clippy's `duplicate_mod` rejects a file loaded as a module twice in one
+/// crate.
+#[path = "../support/llama_fixture.rs"]
+pub mod llama_fixture;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
+use llama_fixture::token_text;
 
 /// The `deepseek32` lightning indexer's three hyperparameters — the only metadata V3.2 adds to
 /// `Ds2Dims` (synthetic_deepseek2.rs). See `docs/models/deepseek.md` § Stage 3.
@@ -163,13 +170,6 @@ pub fn dsv4_dims() -> Dsv4Dims {
     }
 }
 
-/// Token `id`'s text in the V4 fixture's vocabulary: the printable ASCII characters from `!` on,
-/// each its own GPT-2 byte-level symbol, so with no merges llama.cpp's tokenizer reads a string of
-/// them back as exactly these ids (the scheme `synthetic_lfm3.rs`'s `token_text` uses).
-pub fn dsv4_token_text(id: u32) -> char {
-    char::from(b'!' + u8::try_from(id).expect("a vocab id"))
-}
-
 /// `LLAMA_EXPERT_GATING_FUNC_TYPE_SQRT_SOFTPLUS` — the only value `deepseek4.cpp` accepts.
 pub const SQRT_SOFTPLUS: u32 = 4;
 
@@ -238,7 +238,7 @@ pub fn dsv4_model(d: &Dsv4Dims) -> SyntheticModel {
         ),
         // The minimum tokenizer `build_tokenizer` accepts (`mla_model` in synthetic_deepseek2.rs
         // explains why), spelled so llama.cpp reads a prompt back as chosen ids: see
-        // [`dsv4_token_text`]. No BOS, as on the real file, so a prompt is exactly its ids.
+        // [`token_text`]. No BOS, as on the real file, so a prompt is exactly its ids.
         (
             "tokenizer.ggml.model".to_string(),
             Meta::Str("gpt2".to_string()),
@@ -247,7 +247,7 @@ pub fn dsv4_model(d: &Dsv4Dims) -> SyntheticModel {
             "tokenizer.ggml.tokens".to_string(),
             Meta::StrArr(
                 (0..d.vocab as u32)
-                    .map(|i| dsv4_token_text(i).to_string())
+                    .map(|i| token_text(i).to_string())
                     .collect(),
             ),
         ),

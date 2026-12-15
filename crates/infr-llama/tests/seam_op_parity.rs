@@ -6,6 +6,7 @@ use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::graph::{check_attention, Activation, AttnMask, CompSegment, Graph, MoeGating, Op};
 use infr_core::tensor::TensorDesc;
 use infr_core::{DType, TensorId};
+use infr_testkit::{nan_max, nan_max64};
 
 fn f32d(n: usize) -> TensorDesc {
     TensorDesc::new(vec![n], DType::F32)
@@ -148,26 +149,6 @@ fn state_persists_across_executes() {
         maxerr(&c, &v) < 1e-3,
         "recurrent state does NOT persist across executes on Vulkan"
     );
-}
-
-/// The larger of `a` and `b`, or NaN if either is NaN — `f32::max` returns its non-NaN operand,
-/// so folding it over the errors of an all-NaN backend output scores it as exact. This crate does
-/// not depend on `infr-testkit`, whose `nan_max` this mirrors.
-fn nan_max(a: f32, b: f32) -> f32 {
-    if a.is_nan() || b.is_nan() {
-        f32::NAN
-    } else {
-        a.max(b)
-    }
-}
-
-/// [`nan_max`] for `f64`.
-fn nan_max64(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else {
-        a.max(b)
-    }
 }
 
 /// Max |a - b|, NaN if any difference is NaN.

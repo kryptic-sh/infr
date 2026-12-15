@@ -49,6 +49,7 @@
 //! ```
 
 mod dsv4_fixture;
+use dsv4_fixture::llama_fixture::{max_abs_diff, token_text};
 
 use dsv4_fixture::{dsv4_dims, dsv4_indexer, dsv4_model, Dsv4Dims, IndexerDims};
 use infr_core::WeightSource;
@@ -514,22 +515,6 @@ fn vulkan_logits(tag: &str, model: &SyntheticModel) -> Vec<f32> {
     load(&tmp)
         .prefill_logits_vulkan(PROMPT)
         .expect("vulkan prefill")
-}
-
-/// Max |a - b|, NaN if any difference is NaN: `f32::max` returns its non-NaN operand, so folding
-/// it would score an all-NaN output as an exact match.
-fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
-    assert_eq!(a.len(), b.len(), "logit vector lengths");
-    a.iter()
-        .zip(b)
-        .map(|(x, y)| (x - y).abs())
-        .fold(0.0, |m, d| {
-            if m.is_nan() || d.is_nan() {
-                f32::NAN
-            } else {
-                m.max(d)
-            }
-        })
 }
 
 fn rms(v: &[f32]) -> f32 {
@@ -3878,13 +3863,6 @@ const ML3_EXPERT_DTYPE: infr_core::tensor::DType = infr_core::tensor::DType::Q8_
 /// `expert_gating_func` softmax, the scoring Mistral-Large-3's converter declares.
 const SOFTMAX_GATING: u32 = 1;
 
-/// Token `id`'s text in the oracle file's vocabulary: the printable ASCII characters from `!` on,
-/// each its own GPT-2 byte-level symbol, so with no merges llama.cpp's tokenizer reads a string of
-/// them back as exactly these ids (the scheme `synthetic_lfm3.rs`'s `token_text` uses).
-fn ml3_token_text(id: u32) -> char {
-    char::from(b'!' + u8::try_from(id).expect("a vocab id"))
-}
-
 /// A Mistral-Large-3-shaped `deepseek2` file: the canonical MLA model with softmax routing and no
 /// router bias, YaRN with the multiplier its converter writes (`mscale_all_dim` 1), the attention
 /// temperature, and a vocabulary llama.cpp tokenizes back to chosen ids, with no BOS.
@@ -3904,7 +3882,7 @@ fn mistral_large3_model() -> SyntheticModel {
         "tokenizer.ggml.tokens",
         Meta::StrArr(
             (0..d.vocab as u32)
-                .map(|i| ml3_token_text(i).to_string())
+                .map(|i| token_text(i).to_string())
                 .collect(),
         ),
     );
@@ -3961,7 +3939,7 @@ fn mistral_large3_quantized_model() -> SyntheticModel {
 /// the EOS id.
 fn ml3_prompt(len: usize) -> Vec<u32> {
     let vocab = ds2_dims(N_GROUPS, N_GROUPS_USED, None).vocab as u32;
-    let skip = |id: u32| matches!(ml3_token_text(id), '"' | '\\') || id == 2;
+    let skip = |id: u32| matches!(token_text(id), '"' | '\\') || id == 2;
     let ids: Vec<u32> = (0..vocab).filter(|&id| !skip(id)).collect();
     (0..len as u64)
         .map(|i| ids[(infr_testkit::gguf::splitmix64(i) % ids.len() as u64) as usize])
@@ -4360,7 +4338,7 @@ fn synthetic_mistral_large3_regenerate_llama_cpp_fixture() {
     let mut body = String::new();
     for len in ML3_PROMPT_LENS {
         let ids = ml3_prompt(len);
-        let prompt: String = ids.iter().map(|&id| ml3_token_text(id)).collect();
+        let prompt: String = ids.iter().map(|&id| token_text(id)).collect();
         let (tokens, logits) = llama_debug_logits(&exe, tmp.path(), &prompt, &args);
         assert_eq!(tokens, ids, "llama.cpp tokenized the prompt differently");
         assert!(

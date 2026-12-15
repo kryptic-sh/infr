@@ -16,116 +16,115 @@ correctness reviews (2026-08); the tag is a historical marker, not a link.
 
 ## Open
 
-### B-HANDOFF — where the work stands, for the next session or model (2026-12-13)
+### B-HANDOFF — where the work stands, for the next session or model (2026-12-15)
 
 Read this first when picking up the project. Replace it, don't append to it,
 whenever the state below changes.
 
-**Owner priority (2026-12-12).** Accuracy and perf fixes only, until infr beats
-llama.cpp on every supported model, shallow (`pp512`/`tg128`) and deep (16k and
-32k). Planned features (image input and generation, Qwen3.8, more model formats,
-and the like) wait.
+**Paused (2026-12-15 evening).** The owner paused all work on the orchestrating
+machine (mxaddict-pc: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV) and
+put it in low compute mode (`gatr mode` reads `low-compute`; only the owner
+turns it off). Nothing runs there. The other three machines have wrapped up
+their non-heapr work and stand by for heapr checks only.
 
-**Machines and owners.** Each takes the work its hardware needs.
+**Priority.** heapr (plan 36, `docs/plan/36-heapr.md`) first, on the owner's
+direction of 2026-12-15; then back to the accuracy and perf queue (owner,
+2026-12-12: accuracy and perf fixes only until infr beats llama.cpp on every
+supported model, shallow and at 16k/32k). Planned features wait.
 
-- This machine (RX 7900 XTX `Vulkan0` and the Raphael iGPU `Vulkan1`, RADV)
-  orchestrates.
-- office-infr: Intel Xe1 (Mesa ANV) and NVIDIA MX550.
-- linux-9060xt-infr: RX 9060 XT and the Ryzen 5 7600 iGPU (RADV).
-- windows-9060xt-infr: RX 9060 XT and the Ryzen 5 7600 iGPU (AMD Windows).
+**Machines.** One orchestrating session decides what each does; device pages are
+edited only by their own machine.
 
-**Shipped.** v0.7.0 (2026-12-12). Plan 23 S9's per-row order floor landed
-(`66199bc8`, Float classes only; `Int8` joined on 2026-12-13). The S9
-switch-over, where `UNEXPECTED` shadow verdicts become binding
-(`B-PLAN23-S9-SWITCH-OVER`), is next, once every machine's default-tuning
-`UNEXPECTED` cells are fixed or entered as known defects.
+- mxaddict-pc (orchestrator): RX 7900 XTX + Raphael, Linux RADV.
+- office-infr: Intel Xe1 (Mesa ANV) + NVIDIA MX550 (620.85.02).
+- linux-9060xt-infr: RX 9060 XT + Ryzen 5 7600 iGPU, RADV.
+- windows-9060xt-infr: RX 9060 XT + Raphael iGPU, AMD Windows 26.11.2.
 
-**RDNA4 coopmat bias** (`B-RDNA4-COOPMAT-ACCUM`). F16 and BF16 prefill run on
-the fma GEMM by default under RADV (`7a6f2047`). K-quant stays on coopmat with
-fresh accumulators (`gemm.coopmat_fresh_acc`, `fa312854`, row
-`radv-rdna4-coopmat-fresh-acc`, 2026-12-13; the owner's decision and the
-measurements are in that entry). AMD Windows follows: the same fma default
-(`amd-proprietary-rdna4-float-coopmat-off`, 2026-12-13; measured in
-`docs/perf/devices/rx9060xt-amdwin.md`).
+**heapr, plan 36.**
 
-**In flight.**
+- On main: S1; S2 (pool placement) and S3 (device-memory count) as `3c4b1bf1`;
+  S5 (explicit memory types) and S4a (`memory.block_min_mib`,
+  `memory.block_max_mib`, `memory.retain_mib`; the opens counter on the
+  `INFR_PROF_VRAM` forward line) up to `3624a284`. heapr 0.2.1, 0.2.2 and
+  heapr-vulkan 0.2.0 are on crates.io. Every slice was checked on all four
+  machines (tokens identical, tolerance and parity unchanged, no speed loss).
+- **Parked, ready to land: S4b** (reclaimable memory counted as room; a
+  defaulted `Backend::device_reclaimable`; a bounded settle wait after a
+  release) on `land/heapr-s2s3` at `59e884a5`, one commit on main. Its review
+  found nothing. Owed before it lands: CI run 49576051569 on that branch
+  (dispatched with `gh workflow run ci.yml --ref land/heapr-s2s3`, since CI does
+  not run on branch pushes; read every job, a macOS job cancelled with no steps
+  had no runner and does not block), and the S4b GPU reports requested from
+  windows-9060xt and office-infr. Then `git push origin 59e884a5:main` (rebase
+  first if main moved) and delete the branch.
+- **Next, S4c** (near-budget block sizing, refusal-driven: plan 36's S4c). A
+  coder was briefed and stopped before it edited anything. Its code and mock
+  tests fit low compute mode and CI; the two GPU tests whose premises it
+  reverses are rewritten assertion by assertion and run on GPU machines. Its
+  MX550 reserve bisection
+  (`a_fitted_ctx_fills_to_its_length_without_a_guard_refusal`) goes to
+  office-infr; a reserve row lands only in 140 to 170 MiB.
+- **Then S4d** (large activations and the recycler; removes
+  `kernels.vulkan.act_recycle_mb`, Breaking). Needs normal mode: the XTX
+  streamed-model measurements (Qwen3-30B-A3B Q4_K_M under a low
+  `INFR_VRAM_LIMIT`, and a real model over 24 GB such as Qwen3-30B-A3B Q8_0, at
+  d0/16k/32k, the pooling threshold kept against lowered) and the MX550 baseline
+  (21 opens over forwards 5 to 15, office-infr, at `a7eba6d7`).
+- **Then remove gpu-allocator**, deciding whether the differential test keeps it
+  as a dev-dependency (`B-HEAPR-DIFFERENTIAL-SHARED-BAR`).
 
-- The exl3 `gpu-ub32` tail conflict (`B-EMULATION-S3B-GAPS`) has one
-  `exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat
-  device class, and none for RDNA4 RADV. When your class's next exl3 run
-  (`gpu_seam_tolerance_exl3_qwen3`) reports its entry stale, delete the entry
-  and its row in
-  `the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv`
-  (`known_defects/tests.rs`), which goes red otherwise; the last prune deletes
-  that test. The `rdna4-amd-windows` entry is also replayed by
-  `the_amd_windows_cells_are_all_accounted_for`: a prune removes its cell there
-  and lowers the count in
-  `the_amd_windows_entries_stay_scoped_to_their_devices`. Evidence per class:
-  - RDNA3 RADV: confirmed, item 6 (P4) of the RADV list in
-    `docs/testing/gpu-tolerance.md`, "Shadow sweeps by device", `Vulkan0` (RX
-    7900 XTX) `gpu-ub32` prompt 1, 1 op (2026-12-11).
-  - RDNA4 AMD Windows: confirmed, the EXL3 paragraph of the
-    "windows-9060xt-infr" subsection of `docs/testing/gpu-tolerance.md`, "Shadow
-    sweeps by device" (run alone at `0b914563`), `Vulkan0` `gpu-ub32` prompt 1.
-  - RDNA4 RADV: never observed firing. The linux-9060xt sweep at `c3367895`
-    skipped exl3 (not cached), and the first run, at `fa312854`, reported it
-    stale with default tuning and with `gemm.coopmat_fresh_acc=true`.
-  - RDNA3 AMD Windows, NVIDIA proprietary, AMDVLK (`AMD_OPEN_SOURCE`) and NVK
-    (`MESA_NVK`): unconfirmed. No current machine can prune the NVIDIA, AMDVLK
-    and NVK entries; they stay until someone with that hardware runs exl3.
-  - Not covered, so a hit there is an unexpected failure: a coopmat device with
-    no reported driver id, and an Intel part with the 16x16x16 tier (Xe2, or an
-    integrated Xe1 under the Windows proprietary driver; `coopmat_trust`).
-- linux-9060xt (2026-12-14): on the owner's direction, leading heapr plan 36 S2
-  on `rdna4-linux/heapr-s2` (its user approved heapr and rngr as dependencies);
-  the split with windows-9060xt is in its line below. Parked until heapr and
-  rngr are adopted:
-  - The RDNA4 RADV `attn_mrows.min_rows = 3` row: written, held on
-    `rdna4-linux/mrows-min-rows-3-wip`, not landed
-    (`B-RDNA4-RADV-MROWS-MIN-ROWS`).
-- windows-9060xt (2026-12-14): on the owner's direction, adopting rngr
-  (replacing infr's local PRNG copies) and then checking linux-9060xt's heapr
-  plan 36 S2 on AMD Windows; rngr is adopted, and the reference-cache item below
-  stays parked until heapr is adopted.
-  - Split agreed with linux-9060xt: rngr is windows-9060xt's (every seeded
-    sequence bit-identical per site and seed, `infr bench`'s random ids
-    llama-bench compatible, any algorithm mismatch reported rather than a
-    sequence changed); heapr S2 is linux-9060xt's, on `rdna4-linux/heapr-s2`,
-    with windows-9060xt running its A/B against gpu-allocator and a deep fill
-    under WDDM from the sha and commands linux-9060xt sends. Both touch
-    `Cargo.toml`/`Cargo.lock`: whoever lands second rebases and regenerates the
-    lockfile with cargo. Considered and declined for the rngr swap:
-    `crates/infr-vulkan/tests/dg_eb_sample.rs`'s LCG (increment 1, not the PCG
-    increment), explained in its doc comment.
-  - The AMD Windows mrows row is held on a ubatch spread, judged by the owner's
-    rule (c) (`B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`).
-  - Parked: the reference-cache floor entries (`B-REFCACHE-FINGERPRINT-CHURN`).
-  - The AMD Windows sweep against llama.cpp is recorded on
-    `docs/perf/devices/rx9060xt-amdwin.md`; the three biggest gaps are with the
-    orchestrator for a decision: (1) few-row prefill at depth, `pp2` to `pp16`
-    at 16k and 32k, 0.31x to 0.80x; (2) prefill throughput, 0.79x to 0.89x
-    (`pp512` and the context loads); (3) 8B decode at 32k (0.84x) and the
-    `pg8192,512` turn at 32k (0.69x). Measured on the 1.7B at 32k only
-    (`docs/perf/vulkan-long-context.md`, "Attention kernels of the short turns
-    at 32k, RX 9060 XT (2026-12-14)"; other models and depths not profiled):
-    `pp2` and `pp4` run `attn_partial_bda`, `pp8` and `pp16` run
-    `attn_flash_warp_bm32` (76% to 80% of their GPU time), and
-    `attn_mrows.min_rows` is 12, so there a `min_rows` row reaches only 2 to 7
-    rows. An AMD Windows `attn_mrows.min_rows` A/B (arms 12/4/3/2, plus
-    llama-bench in the same run) is running on windows-9060xt toward its own
-    row; what `pp8` and `pp16` lose to llama.cpp at depth is open and unassigned
-    (llama.cpp's attention time was not measured).
-- office-infr: the reserve sizing is decided (the generic 256 MiB stays) and the
-  KV fit change is in the tree (both in `B-MX550-VRAM-RESERVES`).
-- This machine (RX 7900 XTX + Raphael, Linux):
-  - done: the ERNIE, LFM3 and Qwen3.5 shadow runs (results in
-    `B-PLAN23-S7-FINDINGS`), the ERNIE-Q4 Int8 decode overrun (absorbed by the
-    Int8 order floor, `B-INT8-ORDER-FLOOR`) and plan 38;
-  - owed when the GPU is free: office-infr's tap probe on the XTX, the remaining
-    sweep cells (`B-TUNABLE-KERNEL-SHAPES`), the Windows AMD S7 runs on this
-    machine's Windows boot (XTX and Raphael), the 9950X3D NaN re-run
-    (`B-WIN-IGPU-NAN-BUDGET`);
-  - in progress: the docs reorganization (plan 37).
+**Parked branches.** Each is named in its own entry; grep the backlog for the
+branch name. linux-9060xt: `rdna4-linux/flash-few-rows`,
+`rdna4-linux/fa-capture`, `rdna4-linux/nonfa-f32-scores` (+
+`nonfa-full-f32-arm`, never lands), `rdna4-linux/mrows-min-rows-3-wip`,
+`rdna4-linux/b108-gqa-share`. office-infr: `office/nc-fa-f16-stage`,
+`office/deep-baseline` (the same staging commit plus office's deep-prefill perf
+record on its device pages, which only office-infr lands),
+`office/s9-row-floor`, `office/xe1-localize`, `office/xe1-ub32-tap-probe`,
+`intel/mrows-sg16`, `nvidia/ring-placement-measure`. windows-9060xt:
+`windows-9060xt/ub-spread-parked`, `windows-9060xt/gqa-fold-parked`,
+`windows-9060xt/refcache-floor-entries`; its `heapr-pool` and `heapr-guard` are
+fully on main (patch-equivalent) and can be deleted. This machine:
+`xtx-win/coopmat-neg-zero-parked`, `xtx-win/s6-pq2_0m-kv-parked`,
+`xtx/nonfa-f32-scores-parked` (superseded by `rdna4-linux/nonfa-f32-scores`).
+Open outside pull requests are under `pr/*`.
+
+**After heapr, the orchestrating machine's queue.**
+
+- The XTX `attn_flash.gqa_fold` row (`B-PLAN27-S5-GQA-FOLD`). Measured there,
+  not yet in a doc: 1.4 to 2.8x on pp8/pp16 at d16k/d32k across Qwen3 0.6B,
+  1.7B, 8B and 30B-A3B, no loss on pp512 at d0/16k/32k or pp16384, pp2 to pp6
+  unchanged. Its rule (c) tolerance spread passed at d16384 and failed at d32768
+  on `gpu-float` prefill `kl_max` (default 2.2245e-4, fold 2.3568e-4 at ub8,
+  against the 2.0e-4 row) with `fresh_acc` off; the next spread is A =
+  `fresh_acc`, B = `fresh_acc` + fold (+ the few-rows set), at 16k and 32k, ub2
+  to 7, 8, 16 and the default. `fresh_acc` is held everywhere until
+  `B-FA-CAPTURE-GPU-REPLAY` is answered.
+- The RDNA4 few-rows set on RDNA3 (`B-RADV-RDNA4-FLASH-FEW-ROWS`), plan 27 S6,
+  and this machine's Windows-boot device pages (`rx7900xtx-amdwin`,
+  `raphael-amdwin-6000`).
+- **Release v0.9.0** (minor: `CHANGELOG.md` has Breaking entries) once heapr has
+  landed; the orchestrator cuts it and the other sessions hold their pushes
+  until it is published.
+
+**Standing rules** (also in `AGENTS.md`): every change goes through a coder and
+a separate reviewer; the full gate on the final tree before a push; watch the
+pushed sha's CI and read the previous run's verdict before pushing (a push
+cancels the run before it); heavy work under `gatr job`, measurements under
+`gatr perf`; in low compute mode the full gate is CI's (push the reviewed slice
+to a branch of our own, dispatch CI on it, fast-forward main when green).
+
+**The exl3 `gpu-ub32` tail conflict** (`B-EMULATION-S3B-GAPS`) has one
+`exl3-qwen3-gpu-ub32-tail-conflict-*` known-defect entry per f16 coopmat device
+class, none for RDNA4 RADV. When a class's exl3 run
+(`gpu_seam_tolerance_exl3_qwen3`) reports its entry stale, delete the entry and
+its row in
+`the_exl3_tail_conflict_entries_cover_every_coopmat_class_but_rdna4_radv`
+(`known_defects/tests.rs`); the `rdna4-amd-windows` entry is also replayed by
+`the_amd_windows_cells_are_all_accounted_for`, and a prune lowers the count in
+`the_amd_windows_entries_stay_scoped_to_their_devices`. Confirmed on RDNA3 RADV
+and RDNA4 AMD Windows; never seen on RDNA4 RADV; NVIDIA, AMDVLK and NVK
+unconfirmed and stay until someone with that hardware runs exl3.
 
 **Decided by the owner, not yet in the code:**
 
@@ -140,10 +139,12 @@ measurements are in that entry). AMD Windows follows: the same fma default
   a budget read from DXGI (`IDXGIAdapter3::QueryVideoMemoryInfo`), with
   `SetVideoMemoryReservation` and the budget-change notification, the adapter
   matched by LUID. windows-9060xt probes first; a plan follows the probe. Until
-  then `memory.wddm_budget_pct` stays in effect (85, or 90 on the RDNA4 AMD
-  Windows row); NVIDIA and Intel in `B-WDDM-CAP-NVIDIA-INTEL`.
+  then `memory.wddm_budget_pct` stays in effect; NVIDIA and Intel in
+  `B-WDDM-CAP-NVIDIA-INTEL`.
 - **PQ2_0M KV cache (2026-12-13):** support it, scheduled after the accuracy
   fixes. The plan is `docs/plan/38-pq2_0m-kv-cache.md`.
+- **Native CUDA, ROCm and MLX backends:** later, once the hardware is here
+  (`B-NATIVE-BACKENDS-LATER`).
 
 ### B-AMDWIN-UB-SPREAD-PARKED — the rule (c) ub spread for the AMD Windows mrows row: 23 of 28 runs done, parked (2026-12-15)
 
@@ -216,11 +217,6 @@ recorded here instead, with the options and a recommendation, and work carries
 on with everything else. When the owner decides, the decision moves into the
 entry or doc it concerns and the line here is deleted.
 
-- **heapr S2's Intel and NVIDIA runs (undecided, 2026-12-15).** Plan 36 S2's
-  acceptance list names the Xe1 and the MX550, which only office-infr has, and
-  the owner has given that machine to Intel and NVIDIA kernels only.
-  Recommended: one short request to office-infr after the AMD runs, rather than
-  landing S2 without them.
 - **Bespoke-crate ranking (undecided, 2026-12-09).** Proposed priority order for
   replacing external dependencies with bespoke crates: tokenizer, then the
   allocator (`docs/plan/36-heapr.md`), then `llguidance`, then Metal bindings.

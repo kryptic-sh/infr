@@ -16917,14 +16917,8 @@ Follow-up questions left open from the GGUF parser hardening slice:
   `Gguf::open` down the single-file path where llama.cpp throws; decide whether
   to enforce the expected integer type on `split.*` keys at parse or open time.
 
-### B-META-WRONG-TYPE-LEFTOVERS — remaining metadata array-length and type checks (2026-12-09)
+### B-META-WRONG-TYPE-LEFTOVERS — diffusion-gemma `diffusion.eb_*` metadata types (2026-12-09)
 
-Remaining follow-up items from `B-META-WRONG-TYPE-SILENT` (tokenizer/chat/EOG
-wrong-type strictness and `u32`/`u8` narrowing overflow checks are fixed):
-
-- **Per-layer array length parity:** `llama.cpp` requires per-layer arrays to
-  match `block_count` exactly, whereas `infr` takes a prefix of `swiglu_clamp_*`
-  and `compress_ratios` and checks no length for `feed_forward_length`.
 - **Real `diffusion-gemma` `diffusion.eb_*` types:** verify on a real GGUF
   whether `diffusion.eb_*` keys are numeric or strings (if strings, parse them
   explicitly).

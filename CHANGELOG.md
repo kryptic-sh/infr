@@ -133,6 +133,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A per-layer `feed_forward_length`, `swiglu_clamp_exp` or
+  `swiglu_clamp_shexp` array without exactly `block_count` entries is now
+  refused**, as llama.cpp refuses it (`get_key_or_arr`). `infr` used to take a
+  prefix of a longer clamp array, and a longer or shorter `feed_forward_length`
+  array went unchecked (a shorter one fell back silently).
+
 - **A forced tool call is generated with thinking off.** A request whose
   `tool_choice` is `"required"` or names a function (with `tools`) rendered its
   prompt with thinking on (unless `sampling.no_think`), so on a template that

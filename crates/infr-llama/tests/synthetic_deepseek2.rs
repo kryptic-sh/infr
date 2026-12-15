@@ -2013,6 +2013,35 @@ fn synthetic_deepseek4_shared_expert_clamp_is_read_when_present() {
     assert_eq!(cfg.swiglu_clamp_shexp, vec![2.5; dsv4_dims().n_layer()]);
 }
 
+/// `get_key_or_arr(.., n_layer_all)` throws "wrong array length" for any `swiglu_clamp_*` array
+/// that is not exactly `block_count` entries: a longer one is refused as a shorter one is, and an
+/// exact one loads.
+#[test]
+fn synthetic_deepseek4_clamp_arrays_must_have_block_count_entries() {
+    let n_layer = dsv4_dims().n_layer();
+    let with_clamp = |key: &str, len: usize| {
+        let full = format!("deepseek4.{key}");
+        let mut m = deepseek4_model();
+        m.meta.retain(|(k, _)| *k != full);
+        m.meta.push((full, Meta::F32Arr(vec![7.0; len])));
+        m.meta.sort_by(|a, b| a.0.cmp(&b.0));
+        m
+    };
+    for key in ["swiglu_clamp_exp", "swiglu_clamp_shexp"] {
+        let tmp = TempGguf::write("ds4-clamp-exact", &with_clamp(key, n_layer));
+        let g = infr_gguf::Gguf::open(tmp.path()).expect("open synthetic GGUF");
+        infr_llama::Config::from_gguf(&g).expect("an exact-length array loads");
+        for (tag, len) in [("long", n_layer + 1), ("short", n_layer - 1)] {
+            let err = config_err(&format!("ds4-clamp-{key}-{tag}"), &with_clamp(key, len));
+            assert_eq!(
+                err,
+                format!("deepseek4.{key} has {len} entries; block_count is {n_layer}"),
+                "{tag} {key}"
+            );
+        }
+    }
+}
+
 /// **The CPU host tier pages a V4 expert bank per expert.** With `paging.dram` set, a generation
 /// reads from the file only the experts its routing picks, and its tokens are the mapped run's.
 ///

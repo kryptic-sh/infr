@@ -724,26 +724,38 @@ pub(crate) fn md_u64_arr<'a>(
     Ok(Some(arr))
 }
 
+/// The length rule of llama.cpp's `get_key_or_arr(.., n_layer_all)`: a per-layer metadata array has
+/// exactly `block_count` entries, so a longer one is refused as a shorter one is.
+pub(crate) fn check_per_layer_len(key: &str, len: usize, n_layer_all: usize) -> Result<()> {
+    if len != n_layer_all {
+        anyhow::bail!("{key} has {len} entries; block_count is {n_layer_all}");
+    }
+    Ok(())
+}
+
 /// llama.cpp's `get_key_or_arr` for a per-layer float array: a numeric scalar broadcast to
-/// `n_layer` entries, or an array of at least `n_layer` numeric entries (taking the first
-/// `n_layer`). Absent returns `Ok(None)`; a wrong type on the value or any read element is an
-/// error naming `key`.
+/// `n_layer_all` entries, or an array of exactly `n_layer_all` numeric entries (`block_count`,
+/// which counts any NextN layers: the reference compares against `n_layer_all`, and throws "wrong
+/// array length" on a longer array as on a shorter one). Absent returns `Ok(None)`; a wrong type
+/// on the value or any element, or a wrong length, is an error naming `key`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub(crate) fn meta_f32_per_layer(g: &Gguf, key: &str, n_layer: usize) -> Result<Option<Vec<f32>>> {
+pub(crate) fn meta_f32_per_layer(
+    g: &Gguf,
+    key: &str,
+    n_layer_all: usize,
+) -> Result<Option<Vec<f32>>> {
     let Some(v) = g.metadata().get(key) else {
         return Ok(None);
     };
     match v {
         infr_core::MetaValue::Arr(a) => {
-            let mut out = Vec::with_capacity(a.len().min(n_layer));
-            for (i, e) in a.iter().take(n_layer).enumerate() {
+            check_per_layer_len(key, a.len(), n_layer_all)?;
+            let mut out = Vec::with_capacity(n_layer_all);
+            for (i, e) in a.iter().enumerate() {
                 let Some(x) = e.as_f64() else {
                     anyhow::bail!("{key}[{i}] is {}, not a number", meta_value_kind(e));
                 };
                 out.push(x as f32);
-            }
-            if a.len() < n_layer {
-                anyhow::bail!("{key} has {} entries for {n_layer} layers", a.len());
             }
             Ok(Some(out))
         }
@@ -754,7 +766,7 @@ pub(crate) fn meta_f32_per_layer(g: &Gguf, key: &str, n_layer: usize) -> Result<
                     meta_value_kind(other)
                 );
             };
-            Ok(Some(vec![x as f32; n_layer]))
+            Ok(Some(vec![x as f32; n_layer_all]))
         }
     }
 }

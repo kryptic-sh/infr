@@ -1,8 +1,8 @@
 //! Model hyper-parameters parsed from GGUF metadata. Mechanically split out of `lib.rs`.
 use crate::yarn::{yarn_freq_divisors, Yarn, YARN_BETA_FAST, YARN_BETA_SLOW, YARN_EXT_FACTOR};
 use crate::{
-    md_arr, meta_bool, meta_f32_per_layer, meta_f64, meta_u32, meta_u64, meta_u8, meta_value_kind,
-    MoeConfig,
+    check_per_layer_len, md_arr, meta_bool, meta_f32_per_layer, meta_f64, meta_u32, meta_u64,
+    meta_u8, meta_value_kind, MoeConfig,
 };
 use anyhow::{bail, Context, Result};
 use infr_core::config::RopeCfg;
@@ -541,12 +541,7 @@ fn read_kv_heads_key<'a>(
         return kv_heads_dimension(key, value, wrong_type, head_key, n_head)
             .map(KvHeadsKey::Uniform);
     };
-    if values.len() != n_layer {
-        bail!(
-            "{key} has {} entries; block_count is {n_layer}",
-            values.len()
-        );
-    }
+    check_per_layer_len(key, values.len(), n_layer)?;
     Ok(KvHeadsKey::PerLayer(values))
 }
 
@@ -637,9 +632,7 @@ fn check_swa_pattern_periodic(
     n_layer: usize,
     pattern: usize,
 ) -> Result<()> {
-    if arr.len() != n_layer {
-        bail!("{key} has {} entries; block_count is {n_layer}", arr.len());
-    }
+    check_per_layer_len(key, arr.len(), n_layer)?;
     for (il, v) in arr.iter().enumerate() {
         let MetaValue::Bool(window) = *v else {
             bail!("{key}[{il}] holds {v:?}, not a bool");
@@ -1627,11 +1620,18 @@ impl Config {
         } else {
             Vec::new()
         };
-        // `get_key_or_arr(.., n_layer)` in the reference: ONE scalar broadcast to every layer, or a
+        // `get_key_or_arr(.., n_layer_all)` in the reference: ONE scalar broadcast to every layer, or a
         // per-layer array. `swiglu_clamp_shexp` is the same key with `required = 0` and falls back
         // to the routed clamp when absent, which is what a GGUF declaring only `_exp` means.
-        let clamp_arr =
-            |k: &str| -> Result<Option<Vec<f32>>> { meta_f32_per_layer(g, &mk(k), n_layer) };
+        // The reference sizes it by `n_layer_all` (`block_count`), so that is the length checked;
+        // only the first `n_layer` entries are layers infr runs (the truncate matters once deepseek4
+        // NextN is supported; it is refused today, so `n_layer == n_layer_all` here).
+        let clamp_arr = |k: &str| -> Result<Option<Vec<f32>>> {
+            Ok(meta_f32_per_layer(g, &mk(k), n_layer_all)?.map(|mut v| {
+                v.truncate(n_layer);
+                v
+            }))
+        };
         let (swiglu_clamp_exp, swiglu_clamp_shexp) = if deepseek4 {
             let key = mk("swiglu_clamp_exp");
             let exp = clamp_arr("swiglu_clamp_exp")?.with_context(|| format!("{key} missing"))?;
@@ -1701,6 +1701,9 @@ impl Config {
         let ff_key = mk("feed_forward_length");
         let n_ff_layers: Vec<usize> = match g.metadata().get(&ff_key) {
             Some(MetaValue::Arr(arr)) => {
+                // `llama-model.cpp` reads it with `get_key_or_arr(.., n_layer_all)`, which throws
+                // "wrong array length" unless the array has exactly `block_count` entries.
+                check_per_layer_len(&ff_key, arr.len(), n_layer_all)?;
                 let mut widths = Vec::with_capacity(arr.len());
                 for (i, v) in arr.iter().enumerate() {
                     let w = match v {
@@ -2533,12 +2536,7 @@ fn check_recurrent_layers(
     };
     let declared: Vec<bool> = match v {
         MetaValue::Arr(a) => {
-            if a.len() != n_layer_all {
-                bail!(
-                    "{key} has {} entries; block_count is {n_layer_all}",
-                    a.len()
-                );
-            }
+            check_per_layer_len(key, a.len(), n_layer_all)?;
             a.iter()
                 .map(|x| flag(x).with_context(|| format!("{key}: not a bool array")))
                 .collect::<Result<_>>()?
@@ -4580,6 +4578,40 @@ mod tests {
         );
     }
 
+    /// `llama-model.cpp` reads `feed_forward_length` with `get_key_or_arr(.., n_layer_all)`, which
+    /// throws on an array of any other length than `block_count`, longer or shorter.
+    #[test]
+    fn a_per_layer_feed_forward_array_must_have_block_count_entries() {
+        let parse = |tag: &str, widths: Vec<u32>| {
+            let mut m = arch_fixture(
+                "llama",
+                &[
+                    ("block_count", 2),
+                    ("embedding_length", 8),
+                    ("attention.head_count", 2),
+                ],
+            );
+            m.meta
+                .push(("llama.feed_forward_length".into(), Meta::U32Arr(widths)));
+            config_from_fixture(tag, &m)
+        };
+        let cfg = parse("ff-arr-exact", vec![16, 24]).expect("one width per layer parses");
+        assert_eq!(cfg.n_ff_layers, vec![16, 24]);
+        for (tag, widths) in [
+            ("ff-arr-long", vec![16, 24, 32]),
+            ("ff-arr-short", vec![16]),
+        ] {
+            let err = parse(tag, widths.clone()).expect_err("a wrong-length array is refused");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "llama.feed_forward_length has {} entries; block_count is 2",
+                    widths.len()
+                )
+            );
+        }
+    }
+
     /// ernie4_5 is the llama block parsed as written: the head width comes from
     /// `attention.key_length` (wider than `n_embd / n_head` in the 0.3B file), Q/K stay in the
     /// file's row order (its converter does not permute them and the reference ropes them NORM),
@@ -5135,6 +5167,43 @@ mod tests {
             err.to_string(),
             "qwen35.attention.head_count_kv has 4 entries; block_count is 5"
         );
+    }
+
+    /// The `feed_forward_length` array is sized by `block_count` (`n_layer_all`), NextN block
+    /// included, not by the trunk's `n_layer`: five entries load for four trunk layers and one
+    /// NextN block, four and six are refused.
+    #[test]
+    fn a_feed_forward_array_counts_the_nextn_block() {
+        let with = |tag: &str, len: usize| {
+            let mut model = qwen35_kv_fixture(Meta::U32Arr(vec![0, 2, 0, 2, 0]));
+            for (key, value) in &mut model.meta {
+                if key == "qwen35.block_count" {
+                    *value = Meta::U32(5);
+                }
+            }
+            model
+                .meta
+                .retain(|(k, _)| k != "qwen35.feed_forward_length");
+            model.meta.push((
+                "qwen35.feed_forward_length".into(),
+                Meta::U32Arr(vec![16; len]),
+            ));
+            model
+                .meta
+                .push(("qwen35.nextn_predict_layers".into(), Meta::U32(1)));
+            config_from_fixture(tag, &model)
+        };
+        let cfg = with("q35-nextn-ff-5", 5).expect("one width per block loads");
+        assert_eq!((cfg.n_layer, cfg.n_layer_nextn), (4, 1));
+        for len in [4, 6] {
+            let Err(err) = with("q35-nextn-ff-bad", len) else {
+                panic!("{len} entries for block_count 5 must be refused");
+            };
+            assert_eq!(
+                err.to_string(),
+                format!("qwen35.feed_forward_length has {len} entries; block_count is 5")
+            );
+        }
     }
 
     /// LFM3's per-layer array: a zero is a short-convolution layer, and every other entry must

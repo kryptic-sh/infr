@@ -479,20 +479,19 @@ doing the passing shows in the log (`docs/testing/gpu-tolerance.md`).
 **Not done.** The floor is a bound on the emulation's own spread, so a defect
 smaller than that spread at a row is not seen at that row; it is held at every
 other row. Reproducing the GPU's actual orders is `B-EMU-GPU-REDUCTION-ORDERS`.
-Other devices' `kl_max` known defects have not all been re-judged against the
-floor, and an entry the floor now passes goes stale and fails the gate. That
-includes the Int8 `kl_max` entries on AMD Windows (listed in
-`B-INT8-ORDER-FLOOR`, which records the Xe1 and MX550 re-judge; the rest are
-owed on their own machines); quantized-KV ones such as the RDNA3
-`qwen3-0.6b-kv-q8-float-decode-kl-rdna3` (the Kv8 class takes no floor). The
-RDNA4 coopmat accumulate bias on LFM3-F16 is the real-data check of whether a
-GPU bias can hide under the floor. RADV now runs F16 prefill on the fma GEMM by
-default, so the check forced `gemm.float_coopmat=true` (the coopmat GEMMs
-confirmed dispatched) on the RX 9060 XT on the S9 floor slice, and the floor
-does not hide the bias: every LFM3-F16 `first` and prefill row has
-`lifted=0 saved=0`; prompt 0 `first` fails `UNEXPECTED` `kl_max` `1.9181e-4`
-over a row limit of `1.0e-4` (floor `5.3089e-5`) and `kl_mean` `1.0126e-4` over
-`2.3032e-5`, and prefill reports `UNEXPECTED` mixed.
+An entry the floor passes goes stale and fails the gate. The Int8 `kl_max`
+entries on every machine have been re-judged against the floor
+(`B-INT8-ORDER-FLOOR` records the Xe1, MX550 and AMD Windows results); the
+quantized-KV ones such as the RDNA3 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3` are
+not (the Kv8 class takes no floor). The RDNA4 coopmat accumulate bias on
+LFM3-F16 is the real-data check of whether a GPU bias can hide under the floor.
+RADV now runs F16 prefill on the fma GEMM by default, so the check forced
+`gemm.float_coopmat=true` (the coopmat GEMMs confirmed dispatched) on the RX
+9060 XT on the S9 floor slice, and the floor does not hide the bias: every
+LFM3-F16 `first` and prefill row has `lifted=0 saved=0`; prompt 0 `first` fails
+`UNEXPECTED` `kl_max` `1.9181e-4` over a row limit of `1.0e-4` (floor
+`5.3089e-5`) and `kl_mean` `1.0126e-4` over `2.3032e-5`, and prefill reports
+`UNEXPECTED` mixed.
 
 **Known limit (the offset-scaled bound's, not the floor's).** On LFM3-F16
 prompts 1 and 2 `first`, the same bias passes `kl_max` because the emulated

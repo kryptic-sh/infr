@@ -1883,10 +1883,10 @@ New on these devices, ranked (accuracy first):
   Int8/b32 `native_mmv_mrow_q4k_m4_res`,
   `native_mmv_mrow_q4k_o4_m4_packed_meta`, `native_mmv_mrow_q6k_m4_res`,
   `native_mmv_mrow_q6k_o4_m4`). The Raphael iGPU passes (prompt 0 decode kl_max
-  1.0047e-2 against a bound of 1.1888e-2); the AMD Windows 3.15e-2 (item 2
-  below) is likely the same effect. `ernie-0.3b-f16` is clean on both devices
-  (all 9 cells PASS). Evidence: XTX logs of the diagnosis run, kept under
-  `~/.cache/infr-ernie-xtx-2026-12-13/`.
+  1.0047e-2 against a bound of 1.1888e-2); the AMD Windows 3.15e-2 was the same
+  effect: the Int8 floor clears it (`B-INT8-ORDER-FLOOR`). `ernie-0.3b-f16` is
+  clean on both devices (all 9 cells PASS). Evidence: XTX logs of the diagnosis
+  run, kept under `~/.cache/infr-ernie-xtx-2026-12-13/`.
   - Entries (`RDNA3_RADV` scope: RDNA3 under Mesa RADV only; the RDNA4 RADV,
     Raphael and AMD Windows runs do not use them):
     `ernie-0.3b-q4-gpu-decode-mixed-rdna3` (`B-PRECISION-MIXED`, prompts 0,
@@ -1976,9 +1976,8 @@ New on these devices, ranked:
    the coopmat float configs pass prefill. After the S9 floor only the `ub32`
    one still fails there. The coopmat/`nocoopmat` split points at the F32 GEMM
    path under this driver as what under-emulates. Position 115 is the Xe1's too.
-2. **`ernie-0.3b-q4` `Int8` decode kl_max `3.1501e-2` at pos 36 over `1.6860e-2`
-   (1.87x), `Vulkan0` prompt 0, `gpu` and `gpu-ub32`.** `Vulkan1` passes the
-   same cells numerically (only the mixed failure).
+2. Closed; the number stays because other entries cite this list's items by
+   number.
 3. **`lfm3` first-token kl_mean on `Vulkan0`'s coopmat float runs.** `lfm3-q4`
    `gpu-float`, `gpu-float-ub32`, `gpu-float-static` prompt 0: `3.3415e-5` over
    `2.0000e-5` (1.67x); `lfm3-f16` `gpu`, `gpu-ub32`, `gpu-float-static`:
@@ -12971,10 +12970,9 @@ the norms' own row sums (`rmsnorm`, the norm inside `qk_norm_rope`), RoPE's sin
 and cos, and the activations' transcendental functions. The S9 per-row floor
 stays the gate's answer to those.
 
-### B-INT8-ORDER-FLOOR — the Int8 floor landed; other machines re-judge their Int8 `kl_max` entries, and Kv8 and FP8 have none (2026-12-13)
+### B-INT8-ORDER-FLOOR — the Int8 floor landed and every machine has re-judged its Int8 `kl_max` entries; Kv8 and FP8 still have none (2026-12-13)
 
-**Tag:** tolerance · accuracy · plan 23 S9 · **Owed by:** windows-9060xt-infr
-(AMD Windows RDNA4 and RDNA2)
+**Tag:** tolerance · accuracy · plan 23 S9
 
 The S9 per-row `kl_max` floor (`tolerance::order_floor`) now applies to `Int8`
 as well as the float classes (`ShadowClass::takes_order_floor`), by owner
@@ -13013,12 +13011,12 @@ reference and floor; its prune is confirmed by the XTX
 `gpu_seam_tolerance_ernie` run, both configurations, passing on the landing tree
 `d8c11a26` (RADV 26.3.1, `INFR_TOL_REFCACHE=on`).
 
-Owed re-judging on its own machine, each, after this floor lands (office-infr's
-Xe1 and MX550 are done, below): an entry the floor now passes goes stale and
-`forced::settle` fails the gate, and one it does not pass stays. Nothing was
-verified for them on the RDNA4 RADV machine (none is in its scope), and none was
-changed. All are `kl_max` entries on Int8 cells (`KNOWN_DEFECTS`,
-`known_defects/defects.rs`):
+Each machine re-judged its Int8 `kl_max` entries on its own hardware after this
+floor landed (below): an entry the floor passes goes stale and `forced::settle`
+fails the gate, and one it does not pass stays. Nothing was verified for them on
+the RDNA4 RADV machine (none is in its scope). They are `kl_max` entries on Int8
+cells (`KNOWN_DEFECTS`, `known_defects/defects.rs`); every one has now been
+re-judged, so only the Kv8 and FP8 question below is still open:
 
 - Intel Xe1, Mesa ANV (`arch IntelXe1`), re-judged on office-infr (Mesa ANV
   26.3.1, `Vulkan0`) with `gpu_seam_tolerance_gemma3` on tree `a2615032` (main
@@ -13039,11 +13037,24 @@ changed. All are `kl_max` entries on Int8 cells (`KNOWN_DEFECTS`,
   the pruned tree (main `a991dc33` plus this diff) passed with no `STALE` line:
   `Summary [650.656s] 1 test run: 1 passed (1 slow), 59 skipped`. Every MX550
   entry is a `gemma3-1b` Int8 entry, so this re-judged all of them.
-- AMD Windows RDNA4 (`RDNA4_QUANT`, `AMD_PROPRIETARY`):
-  `ernie-0.3b-q4-gpu-decode-kl-max-rdna4-win`,
-  `ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna4-win` (the ERNIE position-36 row;
-  the entry's `3.35e-2` ceiling against a spread of up to `4.8e-2` there).
-- AMD Windows RDNA2 (`RDNA2_QUANT`, `AMD_PROPRIETARY`):
+- AMD Windows RDNA4 (`RDNA4_QUANT`, `AMD_PROPRIETARY`), re-judged on
+  windows-9060xt-infr (AMD Windows driver 26.11.2, RX 9060 XT, `Vulkan0`) with
+  `gpu_seam_tolerance_ernie` on main `fde40810`, `INFR_TOL_REFCACHE=on`. It
+  failed only through `forced::settle` naming two stale entries:
+  `ernie-0.3b-q4-gpu-decode-kl-max-rdna4-win` and
+  `ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna4-win` (the floor passes the ERNIE
+  position-36 row), which are pruned:
+  `1 test run: 0 passed, 1 failed, 59 skipped` (`469.709s`). The ERNIE
+  mixed-math and `ub32` conflict entries stay. The confirming run on the pruned
+  tree (main `80b9b612` plus this diff, `Vulkan0`, `INFR_TOL_REFCACHE=on`)
+  passed with no `STALE` line:
+  `Summary [1107.079s] 1 test run: 1 passed (1 slow), 59 skipped`.
+- AMD Windows RDNA2 (`RDNA2_QUANT`, `AMD_PROPRIETARY`), re-judged on
+  windows-9060xt-infr (driver 26.11.2, Raphael iGPU, `Vulkan1`) with
+  `gpu_seam_tolerance_gemma3` and `gpu_seam_tolerance_qwen3_1_7b` on main
+  `fde40810`, `INFR_TOL_REFCACHE=on`:
+  `2 tests run: 2 passed (2 slow), 58 skipped` (`4311.919s`), with no `STALE`
+  line. All three entries stay, since each still matches a real failure:
   `gemma3-1b-gpu-first-kl-max-rdna2-win`,
   `gemma3-1b-gpu-ub32-first-kl-max-rdna2-win`,
   `qwen3-1.7b-gpu-ub32-decode-kl-max-rdna2-win`.

@@ -1774,20 +1774,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
     //    RDNA4 part under this driver is held to these ceilings, not just the 9060 XT; the
     //    numbers are the 9060 XT's.
     KnownDefect {
-        id: "ernie-0.3b-q4-gpu-decode-kl-max-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 3.35e-2,
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu prompt 0 decode kl_max 3.1501e-2 at pos 36 over the \
-               1.6860e-2 shadow bound, on AMD Windows RDNA4 (RX 9060 XT)",
-    },
-    KnownDefect {
         id: "ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna4-win",
         backlog: "B-PRECISION-MIXED",
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
@@ -1800,20 +1786,6 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         note: "ERNIE-4.5-0.3B Q4_K_M gpu decode on AMD Windows RDNA4 (RX 9060 XT) mixes F32 \
                native_q4k_rm2_reg/native_q6k GEMVs with Int8/b32 native_mmv_mrow_* (prompts 0, \
                1, 2)",
-    },
-    KnownDefect {
-        id: "ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna4-win",
-        backlog: "B-PLAN23-S7-FINDINGS",
-        model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
-        config: "gpu-ub32",
-        scope: RDNA4_QUANT,
-        matcher: DefectMatch::Numeric {
-            phase: "decode",
-            metric: "kl_max",
-            max_measured: 3.35e-2,
-        },
-        note: "ERNIE-4.5-0.3B Q4_K_M gpu-ub32 prompt 0 decode kl_max 3.1501e-2 at pos 36 over \
-               the 1.6860e-2 shadow bound, on AMD Windows RDNA4 (RX 9060 XT)",
     },
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-ub32-decode-mixed-f32-i8-rdna4-win",

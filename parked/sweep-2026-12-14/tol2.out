@@ -1,0 +1,47 @@
+int8 floor rejudge at fde40810
+int8-rdna4 exit 100      Summary [ 469.709s] 1 test run: 0 passed, 1 failed, 59 skipped
+int8-rdna2 exit 0      Summary [4311.919s] 2 tests run: 2 passed (2 slow), 58 skipped
+int8 rejudge done 09:55:14
+fresh_acc at 9f42c778
+fresh-acc exit 0      Summary [ 528.689s] 5 tests run: 5 passed (2 slow), 1036 skipped
+seam-fix-rest at 79e645a9
+seam-fix-rest exit 0      Summary [5071.604s] 23 tests run: 23 passed (4 slow), 37 skipped
+deep-qwen35-main at 9f42c778
+deep-qwen35-main exit 0      Summary [ 563.738s] 1 test run: 1 passed (1 slow), 59 skipped
+build caa5c9be
+=== d4096 ubdef def 11:50:14
+exit 0      Summary [ 267.340s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ubdef row 11:59:38
+exit 0      Summary [ 274.918s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub2 def 12:04:13
+exit 0      Summary [ 331.167s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub2 row 12:09:45
+exit 0      Summary [ 326.331s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub3 def 12:15:13
+exit 0      Summary [ 320.729s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub3 row 12:20:34
+exit 0      Summary [ 318.121s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub4 def 12:25:57
+exit 0      Summary [ 311.425s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub4 row 12:31:09
+exit 0      Summary [ 313.634s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub5 def 12:36:23
+exit 0      Summary [ 357.593s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub5 row 12:42:24
+exit 0      Summary [ 329.703s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub6 def 12:48:02
+exit 0      Summary [ 354.551s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub6 row 12:53:57
+exit 0      Summary [ 515.824s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub7 def 13:02:34
+exit 0      Summary [ 373.512s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 ub7 row 13:08:54
+exit 0      Summary [ 380.820s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d16384 ubdef def 13:15:16
+exit 0      Summary [3294.814s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d16384 ubdef row 14:10:12
+exit 0      Summary [2998.758s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d16384 ub2 def 15:00:15
+=== PAUSED 15:28:43: tol2.sh stopped while d16384 ub2 def runs (started 15:00:15); it finishes on its own; resume at d16384 ub2 row with the same binary (sha256 4864e80d...2005)
+=== CORRECTION 15:28:54: stopping tol2.sh also killed the d16384 ub2 def run (about 28 min in, incomplete); resume AT d16384 ub2 def, rerun from the start, same binary
+=== RESUME 22:19:01: spread2.sh, from d16384 ub2 def (rerun from the start), same binary verified (sha256 4864e80d...2005), one gatr job per cell, pausable

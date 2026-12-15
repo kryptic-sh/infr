@@ -1,0 +1,9 @@
+   Compiling infr-core v0.7.0 (C:\Users\xy\Projects\infr\crates\infr-core)
+   Compiling infr-vulkan v0.7.0 (C:\Users\xy\Projects\infr\crates\infr-vulkan)
+   Compiling infr-llama v0.7.0 (C:\Users\xy\Projects\infr\crates\infr-llama)
+   Compiling infr-gguf v0.7.0 (C:\Users\xy\Projects\infr\crates\infr-gguf)
+   Compiling infr-chat v0.7.0 (C:\Users\xy\Projects\infr\crates\infr-chat)
+   Compiling infr-cpu v0.7.0 (C:\Users\xy\Projects\infr\crates\infr-cpu)
+   Compiling infr-hub v0.7.0 (C:\Users\xy\Projects\infr\crates\infr-hub)
+   Compiling infr-testkit v0.7.0 (C:\Users\xy\Projects\infr\crates\infr-testkit)
+    Finished `release` profile [optimized + debuginfo] target(s) in 4m 58s

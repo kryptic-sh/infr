@@ -1,0 +1,39 @@
+[2m2026-12-13T19:57:27.554820Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T19:57:27.554910Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T19:57:27.554931Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T19:57:27.556338Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T19:57:27.565045Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T19:57:27.584105Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[prof:vulkan] per-op device time — 54.8 ms over 505 dispatches
+[prof:vulkan]         ms   share    count     us/ea  op
+[prof:vulkan]      50.41   92.0%       28    1800.4  attn_partial_bda
+[prof:vulkan]       1.82    3.3%       42      43.3  native_mmv_mrow_q4k_m4
+[prof:vulkan]       1.27    2.3%       98      12.9  native_mrow_q4k
+[prof:vulkan]       0.58    1.1%       14      41.1  native_mmv_mrow_q6k_m4
+[prof:vulkan]       0.23    0.4%       56       4.1  rmsnorm
+[prof:vulkan]       0.19    0.3%       28       6.7  attn_combine
+[prof:vulkan]       0.12    0.2%       56       2.2  quant_q8
+[prof:vulkan]       0.06    0.1%       14       4.4  native_mrow_q6k
+[prof:vulkan]       0.06    0.1%       28       2.1  qk_norm_rope_bda
+[prof:vulkan]       0.03    0.1%       56       0.6  add
+[prof:vulkan]       0.03    0.1%       28       1.1  silu_mul_fused
+[prof:vulkan]       0.02    0.0%       28       0.7  qk_norm_rope
+[prof:vulkan]       0.01    0.0%       28       0.3  store_f16_bda
+[prof:vulkan]       0.00    0.0%        1       2.4  embed_gather_q6k
+
+== per-op device report: 14 ops, 505 dispatches, device total 54.8ms (every backend, all submits; warmup excluded where the bench resets) ==
+       total    gpu%   dispatches        avg  gpu op
+      50.4ms  91.96%           28      1.8ms  attn_partial_bda
+       1.8ms   3.32%           42     43.3us  native_mmv_mrow_q4k_m4
+       1.3ms   2.31%           98     12.9us  native_mrow_q4k
+     576.0us   1.05%           14     41.1us  native_mmv_mrow_q6k_m4
+     228.1us   0.42%           56      4.1us  rmsnorm
+     188.3us   0.34%           28      6.7us  attn_combine
+     122.0us   0.22%           56      2.2us  quant_q8
+      61.3us   0.11%           14      4.4us  native_mrow_q6k
+      58.8us   0.11%           28      2.1us  qk_norm_rope_bda
+      32.5us   0.06%           56      579ns  add
+      29.4us   0.05%           28      1.1us  silu_mul_fused
+      19.2us   0.03%           28      684ns  qk_norm_rope
+       7.7us   0.01%           28      274ns  store_f16_bda
+       2.4us   0.00%            1      2.4us  embed_gather_q6k

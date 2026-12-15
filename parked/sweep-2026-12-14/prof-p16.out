@@ -1,0 +1,1 @@
+pp16 @ d32768: 427.8 t/s  (1 reps) [ubatch 1024, kv f16, submit unlimited] [workload llama-bench]

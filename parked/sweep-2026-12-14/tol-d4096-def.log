@@ -1,0 +1,66 @@
+warning: ignoring --test-threads because --no-capture is specified
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.45s
+────────────
+ Nextest run ID ce7a46ea-b96c-42bb-8af2-66284911491b with nextest profile: default
+    Starting 1 test across 1 binary (59 tests skipped)
+       START [         ] (1/1) infr-llama::gpu_tolerance measure_gpu_tolerance
+
+running 1 test
+        SLOW [> 60.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+test measure_gpu_tolerance has been running for over 60 seconds
+        SLOW [>120.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-ref phase=prefill n=128 kl_max=2.3614e-5 kl_mean=1.4953e-6 cos_min=0.999982 cos_mean=0.999999 dev_max=8.1358e-4 dev_mean=3.1372e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4049
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-ref phase=decode n=32 kl_max=2.4931e-3 kl_mean=5.0875e-4 cos_min=0.998987 cos_mean=0.999806 dev_max=2.3067e-2 dev_mean=7.9759e-3 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4180
+time qwen3-0.6b prompt 0 gpu: 6.4s
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-ub32-ref phase=prefill n=128 kl_max=2.3614e-5 kl_mean=1.4953e-6 cos_min=0.999982 cos_mean=0.999999 dev_max=8.1358e-4 dev_mean=3.1372e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4049
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-ub32-ref phase=decode n=32 kl_max=2.4931e-3 kl_mean=5.0875e-4 cos_min=0.998987 cos_mean=0.999806 dev_max=2.3067e-2 dev_mean=7.9759e-3 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4180
+time qwen3-0.6b prompt 0 gpu-ub32: 6.4s
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-ref phase=prefill n=128 kl_max=2.7610e-5 kl_mean=3.5218e-6 cos_min=0.999980 cos_mean=0.999998 dev_max=1.6089e-3 dev_mean=5.2023e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4049
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-ref phase=decode n=32 kl_max=1.6434e-5 kl_mean=1.8511e-6 cos_min=0.999997 cos_mean=1.000000 dev_max=6.2353e-4 dev_mean=4.0936e-4 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4180
+time qwen3-0.6b prompt 0 gpu-float: 9.5s
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-ub32-ref phase=prefill n=128 kl_max=2.7610e-5 kl_mean=3.5218e-6 cos_min=0.999980 cos_mean=0.999998 dev_max=1.6089e-3 dev_mean=5.2023e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4049
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-ub32-ref phase=decode n=32 kl_max=1.6434e-5 kl_mean=1.8511e-6 cos_min=0.999997 cos_mean=1.000000 dev_max=6.2353e-4 dev_mean=4.0936e-4 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4180
+time qwen3-0.6b prompt 0 gpu-float-ub32: 9.4s
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-static-ref phase=prefill n=128 kl_max=2.7610e-5 kl_mean=3.5218e-6 cos_min=0.999980 cos_mean=0.999998 dev_max=1.6089e-3 dev_mean=5.2023e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4049
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-static-ref phase=decode n=32 kl_max=1.6434e-5 kl_mean=1.8511e-6 cos_min=0.999997 cos_mean=1.000000 dev_max=6.2353e-4 dev_mean=4.0936e-4 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4180
+time qwen3-0.6b prompt 0 gpu-float-static: 9.5s
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-nocoopmat-ref phase=prefill n=128 kl_max=2.0953e-5 kl_mean=1.5890e-6 cos_min=0.999985 cos_mean=0.999999 dev_max=8.4611e-4 dev_mean=3.1649e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4136
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-nocoopmat-ref phase=decode n=32 kl_max=7.7069e-6 kl_mean=1.2718e-6 cos_min=0.999993 cos_mean=0.999999 dev_max=8.9270e-4 dev_mean=3.6143e-4 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4163
+time qwen3-0.6b prompt 0 gpu-float-nocoopmat: 8.6s
+        SLOW [>180.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-nocoopmat-ub32-ref phase=prefill n=128 kl_max=2.0953e-5 kl_mean=1.5890e-6 cos_min=0.999985 cos_mean=0.999999 dev_max=8.4611e-4 dev_mean=3.1649e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4136
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-nocoopmat-ub32-ref phase=decode n=32 kl_max=7.7069e-6 kl_mean=1.2718e-6 cos_min=0.999993 cos_mean=0.999999 dev_max=8.9270e-4 dev_mean=3.6143e-4 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4163
+time qwen3-0.6b prompt 0 gpu-float-nocoopmat-ub32: 8.6s
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-nocoopmat-static-ref phase=prefill n=128 kl_max=2.0953e-5 kl_mean=1.5890e-6 cos_min=0.999985 cos_mean=0.999999 dev_max=8.4611e-4 dev_mean=3.1649e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4136
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-nocoopmat-static-ref phase=decode n=32 kl_max=7.7069e-6 kl_mean=1.2718e-6 cos_min=0.999993 cos_mean=0.999999 dev_max=8.9270e-4 dev_mean=3.6143e-4 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4163
+time qwen3-0.6b prompt 0 gpu-float-nocoopmat-static: 8.6s
+        SLOW [>240.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>300.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-kv-q8-ref phase=prefill n=128 kl_max=1.5687e-2 kl_mean=1.7638e-3 cos_min=0.993029 cos_mean=0.999304 dev_max=3.3395e-2 dev_mean=1.0475e-2 rank_max=1 top1=124/128 near=0 widest_miss=0.160 worst_kl_pos=4072
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-kv-q8-ref phase=decode n=32 kl_max=9.5335e-3 kl_mean=1.7399e-3 cos_min=0.994408 cos_mean=0.999242 dev_max=2.9732e-2 dev_mean=1.3058e-2 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4163
+time qwen3-0.6b prompt 0 gpu-kv-q8: 7.1s
+        SLOW [>360.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>420.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-kv-q4v-ref phase=prefill n=128 kl_max=8.4264e-2 kl_mean=8.4891e-3 cos_min=0.943745 cos_mean=0.996400 dev_max=3.9800e-2 dev_mean=2.5041e-2 rank_max=1 top1=120/128 near=0 widest_miss=0.287 worst_kl_pos=4124
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-kv-q4v-ref phase=decode n=32 kl_max=5.2364e-2 kl_mean=6.4372e-3 cos_min=0.954681 cos_mean=0.996463 dev_max=5.7915e-2 dev_mean=2.5397e-2 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4163
+time qwen3-0.6b prompt 0 gpu-kv-q4v: 6.8s
+        SLOW [>480.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>540.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>600.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-kv-turbo3v-ref phase=prefill n=128 kl_max=1.9001e-1 kl_mean=2.8834e-2 cos_min=0.880834 cos_mean=0.988481 dev_max=1.0278e-1 dev_mean=4.5268e-2 rank_max=4 top1=118/128 near=0 widest_miss=0.756 worst_kl_pos=4124
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-kv-turbo3v-ref phase=decode n=32 kl_max=1.1387e-1 kl_mean=2.3630e-2 cos_min=0.912234 cos_mean=0.991070 dev_max=9.9474e-2 dev_mean=4.6409e-2 rank_max=3 top1=29/32 near=0 widest_miss=0.291 worst_kl_pos=4180
+time qwen3-0.6b prompt 0 gpu-kv-turbo3v: 16.5s
+        SLOW [>660.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>720.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>780.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-kv-q8-float-ref phase=prefill n=128 kl_max=1.4311e-2 kl_mean=1.6956e-3 cos_min=0.993371 cos_mean=0.999349 dev_max=2.3268e-2 dev_mean=1.0154e-2 rank_max=1 top1=126/128 near=0 widest_miss=0.047 worst_kl_pos=4137
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-kv-q8-float-ref phase=decode n=32 kl_max=9.5228e-3 kl_mean=1.2022e-3 cos_min=0.995370 cos_mean=0.999519 dev_max=3.9544e-2 dev_mean=1.0448e-2 rank_max=1 top1=31/32 near=0 widest_miss=0.047 worst_kl_pos=4164
+time qwen3-0.6b prompt 0 gpu-kv-q8-float: 12.2s
+time qwen3-0.6b prompt 0: reference 118.9s, cpu production 0.0s
+test measure_gpu_tolerance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 804.48s
+
+        PASS [ 804.522s] (1/1) infr-llama::gpu_tolerance measure_gpu_tolerance
+────────────
+     Summary [ 804.522s] 1 test run: 1 passed (1 slow), 59 skipped

@@ -1,0 +1,482 @@
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T21:54:47.815112Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:54:47.815177Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:54:47.815195Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:54:47.817046Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:54:47.825141Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T21:54:47.846990Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:54:55.913569Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:54:55.913635Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:54:55.913650Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:54:55.915118Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:54:55.923621Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T21:54:55.942364Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:55:03.976415Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:55:03.976475Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:55:03.976489Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:55:03.977916Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:55:03.986209Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T21:55:04.002876Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:55:12.036131Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:55:12.036209Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:55:12.036224Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:55:12.037595Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:55:12.045739Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T21:55:12.064310Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T21:55:32.405193Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:55:32.405251Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:55:32.405264Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:55:32.406625Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:55:32.418044Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T21:55:32.440737Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:55:57.564365Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:55:57.564429Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:55:57.564444Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:55:57.565869Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:55:57.574819Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T21:55:57.593927Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:56:22.686570Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:56:22.686631Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:56:22.686646Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:56:22.688024Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:56:22.696561Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T21:56:22.713666Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:56:47.800005Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:56:47.800068Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:56:47.800082Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:56:47.801534Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:56:47.810430Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T21:56:47.828741Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T21:57:26.894707Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:57:26.894771Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:57:26.894784Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:57:26.896138Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:57:26.903917Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T21:57:26.921723Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:57:38.975015Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:57:38.975075Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:57:38.975089Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:57:38.976479Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:57:38.984920Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T21:57:39.003614Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:57:51.081706Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:57:51.081766Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:57:51.081780Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:57:51.083194Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:57:51.091467Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T21:57:51.110098Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:58:03.190214Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:58:03.190276Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:58:03.190291Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:58:03.191699Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:58:03.201221Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T21:58:03.219860Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T21:58:31.767502Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:58:31.767571Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:58:31.767585Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:58:31.768928Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:58:31.777192Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T21:58:31.793902Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:59:04.152719Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:59:04.152778Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:59:04.152792Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:59:04.154171Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:59:04.164567Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T21:59:04.183146Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T21:59:36.532453Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T21:59:36.532514Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T21:59:36.532528Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T21:59:36.533907Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T21:59:36.543821Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T21:59:36.562275Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:00:08.956956Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:00:08.957012Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:00:08.957026Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:00:08.958408Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:00:08.966868Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T22:00:08.984691Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T22:01:11.400880Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:01:11.400949Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:01:11.400964Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:01:11.402279Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:01:11.410196Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T22:01:11.428603Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:01:31.269650Z[0m [33m WARN[0m [2minfr_vulkan[0m[2m:[0m [infr] submit splitter ARMED: a forward kept the GPU busy 1031 ms over 793 dispatches (past the 1000 ms danger threshold), so forwards now split every 192 dispatches for the rest of this process. Set INFR_SUBMIT_DISPATCHES=0 to disable.
+[2m2026-12-13T22:01:57.801814Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:01:57.801877Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:01:57.801892Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:01:57.803307Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:01:57.811338Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:01:57.829785Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:02:17.703298Z[0m [33m WARN[0m [2minfr_vulkan[0m[2m:[0m [infr] submit splitter ARMED: a forward kept the GPU busy 1033 ms over 793 dispatches (past the 1000 ms danger threshold), so forwards now split every 191 dispatches for the rest of this process. Set INFR_SUBMIT_DISPATCHES=0 to disable.
+[2m2026-12-13T22:02:44.181832Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:02:44.181893Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:02:44.181907Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:02:44.183285Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:02:44.191464Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:02:44.209275Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:03:04.067167Z[0m [33m WARN[0m [2minfr_vulkan[0m[2m:[0m [infr] submit splitter ARMED: a forward kept the GPU busy 1033 ms over 793 dispatches (past the 1000 ms danger threshold), so forwards now split every 192 dispatches for the rest of this process. Set INFR_SUBMIT_DISPATCHES=0 to disable.
+[2m2026-12-13T22:03:30.564009Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:03:30.564070Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:03:30.564084Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:03:30.565484Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:03:30.574630Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T22:03:30.593626Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:03:50.441626Z[0m [33m WARN[0m [2minfr_vulkan[0m[2m:[0m [infr] submit splitter ARMED: a forward kept the GPU busy 1032 ms over 793 dispatches (past the 1000 ms danger threshold), so forwards now split every 192 dispatches for the rest of this process. Set INFR_SUBMIT_DISPATCHES=0 to disable.
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T22:05:11.607811Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:05:11.607874Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:05:11.607887Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:05:11.609221Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:05:11.617654Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T22:05:11.635303Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:05:31.565485Z[0m [33m WARN[0m [2minfr_vulkan[0m[2m:[0m [infr] submit splitter ARMED: a forward kept the GPU busy 1030 ms over 793 dispatches (past the 1000 ms danger threshold), so forwards now split every 192 dispatches for the rest of this process. Set INFR_SUBMIT_DISPATCHES=0 to disable.
+[2m2026-12-13T22:07:01.264417Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:07:01.264477Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:07:01.264491Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:07:01.265892Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:07:01.274081Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:07:01.292042Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:07:21.250138Z[0m [33m WARN[0m [2minfr_vulkan[0m[2m:[0m [infr] submit splitter ARMED: a forward kept the GPU busy 1031 ms over 793 dispatches (past the 1000 ms danger threshold), so forwards now split every 192 dispatches for the rest of this process. Set INFR_SUBMIT_DISPATCHES=0 to disable.
+[2m2026-12-13T22:08:50.988933Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:08:50.988993Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:08:50.989007Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:08:50.990458Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:08:51.000459Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:08:51.018875Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:09:09.985736Z[0m [33m WARN[0m [2minfr_vulkan[0m[2m:[0m [infr] submit splitter ARMED: a forward kept the GPU busy 1003 ms over 793 dispatches (past the 1000 ms danger threshold), so forwards now split every 197 dispatches for the rest of this process. Set INFR_SUBMIT_DISPATCHES=0 to disable.
+[2m2026-12-13T22:10:40.914101Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:10:40.914167Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:10:40.914181Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:10:40.915611Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:10:40.924025Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:e6968427
+[2m2026-12-13T22:10:40.942699Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:11:00.921559Z[0m [33m WARN[0m [2minfr_vulkan[0m[2m:[0m [infr] submit splitter ARMED: a forward kept the GPU busy 1034 ms over 793 dispatches (past the 1000 ms danger threshold), so forwards now split every 191 dispatches for the rest of this process. Set INFR_SUBMIT_DISPATCHES=0 to disable.
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T22:13:08.385647Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:08.385708Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:08.385723Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:08.387069Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:08.395597Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:13:08.411784Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:10.453642Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:10.453702Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:10.453716Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:10.455071Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:10.463526Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:13:10.482148Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:12.527183Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:12.527245Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:12.527259Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:12.528617Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:12.538038Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:13:12.556278Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:14.583903Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:14.583981Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:14.583996Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:14.585430Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:14.594178Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:13:14.612701Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:16.637608Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:16.637667Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:16.637682Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:16.639056Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:16.649164Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:13:16.666126Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:18.692205Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:18.692265Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:18.692279Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:18.693710Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:18.702283Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:13:18.720969Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T22:13:23.262232Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:23.262297Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:23.262311Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:23.263624Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:23.272361Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:13:23.289387Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:25.321024Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:25.321081Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:25.321095Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:25.322534Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:25.331803Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:13:25.350702Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:27.362838Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:27.362898Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:27.362912Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:27.364291Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:27.373754Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:13:27.392068Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:29.399571Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:29.399649Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:29.399664Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:29.401060Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:29.409887Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:13:29.428218Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:31.466885Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:31.466943Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:31.466957Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:31.468401Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:31.478012Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:13:31.496597Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:33.535448Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:33.535509Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:33.535524Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:33.536922Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:33.545037Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:13:33.563577Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T22:13:39.079278Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:39.079342Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:39.079356Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:39.080678Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:39.090123Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:13:39.107703Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:43.013491Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:43.013549Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:43.013563Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:43.015031Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:43.023511Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:13:43.042030Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:46.953275Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:46.953337Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:46.953351Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:46.954729Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:46.963849Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:13:46.982254Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:50.934091Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:50.934151Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:50.934186Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:50.935584Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:50.943983Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:13:50.962536Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:54.901774Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:54.901839Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:54.901853Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:54.903237Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:54.912169Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:13:54.930540Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:13:58.876734Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:13:58.876790Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:13:58.876804Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:13:58.878241Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:13:58.886408Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:13:58.904772Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T22:14:07.195633Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:14:07.195702Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:14:07.195723Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:14:07.197031Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:14:07.205545Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:14:07.223276Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:14:11.143863Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:14:11.143923Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:14:11.143937Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:14:11.145386Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:14:11.155176Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:14:11.173703Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:14:15.115572Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:14:15.115638Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:14:15.115653Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:14:15.117070Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:14:15.127190Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:14:15.145525Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:14:19.079068Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:14:19.079132Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:14:19.079167Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:14:19.080631Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:14:19.089491Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:14:19.107985Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:14:23.057320Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:14:23.057382Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:14:23.057396Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:14:23.058813Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:14:23.068449Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:14:23.086927Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:14:27.029767Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:14:27.029827Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:14:27.029841Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:14:27.031214Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:14:27.039698Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:14:27.058052Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T22:14:42.749873Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:14:42.749940Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:14:42.749954Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:14:42.751260Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:14:42.758720Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:14:42.776479Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:14:59.946412Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:14:59.946476Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:14:59.946491Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:14:59.947881Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:14:59.956545Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:14:59.975330Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:15:17.185253Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:15:17.185315Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:15:17.185329Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:15:17.186732Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:15:17.195500Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:15:17.213810Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:15:34.386453Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:15:34.386514Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:15:34.386550Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:15:34.387985Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:15:34.396455Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:15:34.414924Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:15:51.639187Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:15:51.639283Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:15:51.639297Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:15:51.640675Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:15:51.650304Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:15:51.668970Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:16:08.855583Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:16:08.855643Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:16:08.855658Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:16:08.857072Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:16:08.865178Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:16:08.884033Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T22:16:46.479988Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:16:46.480049Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:16:46.480063Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:16:46.481361Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:16:46.489061Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:16:46.506853Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:17:04.426135Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:17:04.426199Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:17:04.426213Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:17:04.427621Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:17:04.436036Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:17:04.454770Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:17:22.533440Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:17:22.533502Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:17:22.533516Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:17:22.534921Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:17:22.543253Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:17:22.561863Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:17:40.267820Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:17:40.267878Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:17:40.267893Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:17:40.269357Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:17:40.279770Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:6e8ec79d
+[2m2026-12-13T22:17:40.298456Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:17:58.942189Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:17:58.942249Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:17:58.942263Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:17:58.943674Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:17:58.951974Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5a164554
+[2m2026-12-13T22:17:58.970680Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:18:16.492672Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:18:16.492738Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:18:16.492753Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:18:16.494312Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:18:16.502803Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:74484985
+[2m2026-12-13T22:18:16.521335Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none
+[2m2026-12-13T22:18:54.698724Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:18:54.698787Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:18:54.698801Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:18:54.700092Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:18:54.707741Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5c78d484
+[2m2026-12-13T22:18:54.725243Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:19:12.946813Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:19:12.946873Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:19:12.946887Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:19:12.948309Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:19:12.956755Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:3fbafbf8
+[2m2026-12-13T22:19:12.976777Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:19:31.178029Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:19:31.178094Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:19:31.178109Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:19:31.179555Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:19:31.188532Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:715eebf6
+[2m2026-12-13T22:19:31.207439Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:19:48.376485Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:19:48.376546Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:19:48.376560Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:19:48.377966Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:19:48.387731Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:715eebf6
+[2m2026-12-13T22:19:48.406261Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:20:05.617872Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:20:05.617947Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:20:05.617962Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:20:05.619633Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:20:05.628585Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:3fbafbf8
+[2m2026-12-13T22:20:05.646600Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+[2m2026-12-13T22:20:22.894106Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan0: AMD Radeon RX 9060 XT (discrete, 15.92 GiB)
+[2m2026-12-13T22:20:22.894170Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan device Vulkan1: AMD Radeon(TM) Graphics (integrated, 10.54 GiB)
+[2m2026-12-13T22:20:22.894184Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: selected Vulkan0=AMD Radeon RX 9060 XT (discrete)
+[2m2026-12-13T22:20:22.895601Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: queue.family = auto, picked queue family 1 (compute-only, timestampValidBits 64): a compute-only family that writes timestamps
+[2m2026-12-13T22:20:22.904503Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] GPU: AMD Radeon RX 9060 XT | AmdRdna4/AMD_PROPRIETARY | f16:y f16cm:y bf16:y bf16dot:y bf16cm:y f8:y f8cm:y f4cm:n i8:y i8dot:y i8cm:y cm2:n cvec:n cvecf16:n sgrot:y subgroup:32-64 sgp:32 cores:32 shared:32KB tune:5c78d484
+[2m2026-12-13T22:20:22.922956Z[0m [32m INFO[0m [2minfr_vulkan[0m[2m:[0m [infr] vulkan: device-local memory budget held at 90% of each heap, below the driver's idle budget (memory.wddm_budget_pct; 100 turns the cap off)
+ggml_vulkan: Found 2 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX 9060 XT (AMD proprietary driver) | uma: 0 | rebar: 1 | fp16: 1 | bf16: 1 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: KHR_coopmat_m1
+ggml_vulkan: 1 = AMD Radeon(TM) Graphics (AMD proprietary driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 32 | shared memory: 32768 | int dot: 1 | matrix cores: none

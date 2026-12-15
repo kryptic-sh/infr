@@ -1,0 +1,1 @@
+pp4 @ d32768: 69.0 t/s  (1 reps) [ubatch 1024, kv f16, submit unlimited] [workload llama-bench]

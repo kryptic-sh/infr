@@ -1,0 +1,30 @@
+
+model                  metric     |      infr | llama.cpp | infr/llama
+----------------------------------+-----------+-----------+------------
+Qwen3-0.6B-Q4_K_M.gguf pp512      |     22575 |     25561 |      0.88x
+Qwen3-0.6B-Q4_K_M.gguf tg128      |       423 |       481 |      0.88x
+Qwen3-0.6B-Q4_K_M.gguf tg64@d4096 |       264 |       270 |      0.98x
+Qwen3-0.6B-Q4_K_M.gguf pp4@d4096  |       559 |       683 |      0.82x
+Qwen3-0.6B-Q4_K_M.gguf mtp128     |         - |         - |          -
+Qwen3-1.7B-Q4_K_M.gguf pp512      |      9411 |     10628 |      0.89x
+Qwen3-1.7B-Q4_K_M.gguf tg128      |       221 |       227 |      0.97x
+Qwen3-1.7B-Q4_K_M.gguf tg64@d4096 |       166 |       167 |      0.99x
+Qwen3-1.7B-Q4_K_M.gguf pp4@d4096  |       445 |       370 |      1.20x
+Qwen3-1.7B-Q4_K_M.gguf mtp128     |         - |         - |          -
+Qwen3-8B-Q4_K_M.gguf   pp512      |      2015 |      2412 |      0.84x
+Qwen3-8B-Q4_K_M.gguf   tg128      |        62 |        62 |      1.00x
+Qwen3-8B-Q4_K_M.gguf   tg64@d4096 |        54 |        55 |      0.98x
+Qwen3-8B-Q4_K_M.gguf   pp4@d4096  |       157 |       170 |      0.92x
+Qwen3-8B-Q4_K_M.gguf   mtp128     |         - |         - |          -
+
+BIGGEST GAPS (infr/llama, worst first):
+   0.82x  Qwen3-0.6B-Q4_K_M.gguf pp4@d4096  (559 vs 683)
+   0.84x  Qwen3-8B-Q4_K_M.gguf   pp512      (2015 vs 2412)
+   0.88x  Qwen3-0.6B-Q4_K_M.gguf tg128      (423 vs 481)
+   0.88x  Qwen3-0.6B-Q4_K_M.gguf pp512      (22575 vs 25561)
+   0.89x  Qwen3-1.7B-Q4_K_M.gguf pp512      (9411 vs 10628)
+   0.92x  Qwen3-8B-Q4_K_M.gguf   pp4@d4096  (157 vs 170)
+   0.97x  Qwen3-1.7B-Q4_K_M.gguf tg128      (221 vs 227)
+   0.98x  Qwen3-0.6B-Q4_K_M.gguf tg64@d4096 (264 vs 270)
+   0.98x  Qwen3-8B-Q4_K_M.gguf   tg64@d4096 (54 vs 55)
+   0.99x  Qwen3-1.7B-Q4_K_M.gguf tg64@d4096 (166 vs 167)

@@ -1,0 +1,9 @@
+gatr: waiting: perf lock held by claude (20261213T222108Z-FINN-WIN-8004-7849352d, session 01bcccc0-3266-4bf0-ac34-3283770d322b) in infr-sweep-amdwin-rqkTF1 on FINN-WIN: attn_mrows candidate row controls, RX 9060 XT AMD Windows until 2026-12-14T00:21:08Z (jobs go ahead after 2026-12-14T00:51:08Z)
+=== d16384 def 22:40:39
+exit 0      Summary [6821.331s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d16384 row 00:34:21
+exit 0      Summary [6597.491s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 def 02:24:25
+exit 0      Summary [ 804.522s] 1 test run: 1 passed (1 slow), 59 skipped
+=== d4096 row 02:37:50
+exit 0      Summary [ 861.364s] 1 test run: 1 passed (1 slow), 59 skipped

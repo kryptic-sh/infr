@@ -10656,18 +10656,6 @@ buffer goes into the BAR whenever it fits, which spends device-local memory on a
 2 GiB card. Whether `CpuToGpu` should avoid a small BAR heap is plan 36 S4's
 block-policy question.
 
-### B-XE1-OPEN-BLOCK-ADMIT-TEST-FLAKY — `a_pooled_buffer_in_an_open_block_is_admitted_below_its_size` is flaky on the Xe1 (2026-12-15)
-
-`pool::gpu_tests::a_pooled_buffer_in_an_open_block_is_admitted_below_its_size`
-fails its own precondition (`left < REQUEST`) intermittently on the Xe1 (ANV,
-UMA), on every build tried including the one before heapr: `dfcfbf9d` failed 3
-of 4 runs, and the heapr builds failed 1 of 2 or passed both (office-infr,
-2026-12-15). `fill_to` reads the guard's settled room, allocates a filler of
-room minus 524288 bytes and rereads the room; on the Xe1 the room comes from the
-live UMA driver budget, which moves with system memory, so the reread came back
-1.5 to 5.5 MiB higher than intended. Fix: settle or retry the fill until the
-room is below the request, or skip loudly on unified memory.
-
 ### B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS — four infr-vulkan GPU tests fail on the RX 9060 XT under RADV because its rows turn their path off (2026-12-15)
 
 Found by linux-9060xt while checking plan 36 S5 (`c269159f`); they fail the same

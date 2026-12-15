@@ -2127,16 +2127,22 @@ mod gpu_tests {
             Commit::InOpenBlock,
             "the block the first buffer is in has room for a second"
         );
-        let (_filler, left) = fill_to(&be, REQUEST / 2);
-        eprintln!("room left {left} B for a pooled {REQUEST} B buffer");
-        assert!(
-            left < REQUEST,
-            "the room ({left} B) must be below the request"
-        );
+        let step = "room below the request, with a second pooled buffer in the open block";
+        let Some((_filler, mut room)) = Room::place(&be, 0..REQUEST, step) else {
+            return;
+        };
         let blocks = reported_blocks(&be);
-        let second = be
-            .make_alloc(REQUEST as usize, BufferUsage::Activations)
-            .expect("a pooled buffer inside an open block commits nothing");
+        room.read();
+        let second = be.make_alloc(REQUEST as usize, BufferUsage::Activations);
+        // The buffer commits nothing, so the reading after it is the room it was admitted
+        // against. A room that reached the request admits the buffer even charged its size, so
+        // the outcome says nothing then, whichever it is.
+        room.read();
+        if room.moved() {
+            room.skipped(step);
+            return;
+        }
+        let second = second.expect("a pooled buffer inside an open block commits nothing");
         assert_eq!(
             reported_blocks(&be),
             blocks,
@@ -3476,11 +3482,216 @@ mod gpu_tests {
         }
     }
 
-    /// The room the guard itself sees, settled: without the held bytes `alloc_room` adds back.
+    /// The room the guard itself sees right now, without the held bytes `alloc_room` adds to it:
+    /// one reading, as one admission decision takes.
+    fn room_now(be: &VulkanBackend) -> u64 {
+        crate::vram_info(&be.shared, true).alloc_room()
+    }
+
+    /// [`room_now`], settled.
     fn guard_room(be: &VulkanBackend) -> u64 {
-        infr_testkit::settle::settled("the guard's room", || {
-            crate::vram_info(&be.shared, true).alloc_room()
-        })
+        infr_testkit::settle::settled("the guard's room", || room_now(be))
+    }
+
+    /// How many times [`Room::place`] sizes a filler on a fresh reading before it gives up.
+    const PLACE_TRIES: usize = 6;
+
+    /// A step's precondition: the guard's room sits inside `window`, the room the step is about.
+    ///
+    /// On unified memory the room is the live driver budget, which moves with system memory by
+    /// more than a step's margin, so no reading taken earlier decides what the guard sees later.
+    /// The step takes a reading before and after each guarded action instead ([`Room::read`]),
+    /// and a failed expectation ([`Room::ensure`]) is a failure while every reading is inside the
+    /// window, and a skipped step once one is not: the room demonstrably left what the step is
+    /// about. A reading is never taken after an action that moves the room itself (a block it
+    /// opens, a cache it gives back), since that reading leaves the window on a code path that
+    /// works and on one that does not alike.
+    struct Room<'a> {
+        be: &'a VulkanBackend,
+        window: std::ops::Range<u64>,
+        seen: Vec<u64>,
+    }
+
+    impl<'a> Room<'a> {
+        /// Take all but the window's middle of `be`'s room with one allocation of its own, so the
+        /// room lands inside `window` with half its width to either side, and return that filler
+        /// with the precondition, whose readings start with the settled one taken after the
+        /// filler.
+        ///
+        /// The room is settled and read again before each sizing; a filler the room would not
+        /// leave inside `window` is not allocated, and the sizing is done again, up to
+        /// [`PLACE_TRIES`] times. A filler is a block of its own, so dropping one frees it and
+        /// leaves the cache and the kept blocks as they were: one that leaves the settled room
+        /// outside `window` is dropped and the next is sized again, corrected by the misses so
+        /// far, since a driver may account for an allocation by more or less than its size. A
+        /// downward miss is made up by aiming the leftover at the window's middle plus the
+        /// miss. An upward one (the driver charged less than the filler's size) is made up by a
+        /// filler that leaves less than the middle, down to two margins above the window's
+        /// start, one of them slack for the room to fall before the sizing is rejected: the
+        /// guard decides on the size, so a filler that leaves the margin is admitted
+        /// whatever the driver charges for it. That holds for any size of upward miss.
+        ///
+        /// What ends the step, `None` with the readings printed under `step`:
+        /// - the room would not hold still, or a filler would be too small to be an allocation
+        ///   of its own;
+        /// - the miss cannot be made up. After an upward miss the room is predicted at the
+        ///   leftover plus the misses so far, and the smallest leftover aimed at is two margins
+        ///   above the window's start, so a miss of the window's width less two margins or more
+        ///   ends the step, whichever window it is;
+        /// - what cannot be put back: a filler goes through the guard like any buffer, and a
+        ///   refusal gives the held buffers back and trims the kept blocks before it retries,
+        ///   which destroys what the step is about. So the guard refusing a filler, or a filler
+        ///   or its drop changing the held bytes or the empty device-local bytes.
+        fn place(
+            be: &'a VulkanBackend,
+            window: std::ops::Range<u64>,
+            step: &str,
+        ) -> Option<(crate::VkBuffer, Room<'a>)> {
+            let aim = window.start + (window.end - window.start) / 2;
+            let mut before = Vec::new();
+            // Each missed filler's predicted leftover, the room read right after it, and the
+            // room settled after it: a reading that lags shows as a gap between the last two.
+            let mut missed = Vec::new();
+            let mut correction = 0i64;
+            // The tries that allocated nothing, the room having moved since the sizing.
+            let mut rejected = 0;
+            // What an upward miss's filler leaves above the window's start at least: the
+            // guard's slack against the room moving down between its reading and the
+            // allocation's, at most half the window so that a narrow window keeps an aim.
+            let margin = MIB.min(aim - window.start);
+            let why = 'tries: {
+                for _ in 0..PLACE_TRIES {
+                    let room = guard_room(be);
+                    let target = if correction > 0 {
+                        aim.saturating_add_signed(-correction)
+                            .max(window.start + 2 * margin)
+                    } else {
+                        aim.saturating_add_signed(-correction)
+                    };
+                    if correction > 0 && target.saturating_add_signed(correction) >= window.end {
+                        break 'tries format!(
+                            "the room after a filler reads above the window by more than a \
+                             filler can make up (misses so far {correction} B, the least \
+                             leftover {target} B)"
+                        );
+                    }
+                    let filler = room.saturating_sub(target);
+                    if filler < DEDICATED_MIN {
+                        assert!(
+                            correction != 0,
+                            "the filler ({filler} B of {room} B of room) must be an allocation \
+                             of its own"
+                        );
+                        break 'tries format!(
+                            "a filler of {filler} B, corrected by the misses so far \
+                             ({correction} B), is too small to be an allocation of its own"
+                        );
+                    }
+                    let now = room_now(be);
+                    before.extend([room, now]);
+                    // A filler leaving less than the window's start (the margin above it, after
+                    // an upward miss) may be refused by the guard whatever the driver charges
+                    // for it, and a refusal drains the cache: the room moved down since the
+                    // sizing, so it is sized again.
+                    let least = if correction > 0 {
+                        window.start + margin
+                    } else {
+                        window.start
+                    };
+                    let raw = now.checked_sub(filler).filter(|left| *left >= least);
+                    let Some(predicted) = raw
+                        .and_then(|left| left.checked_add_signed(correction))
+                        .filter(|left| window.contains(left))
+                    else {
+                        rejected += 1;
+                        continue;
+                    };
+                    let (cache, kept) = (held(be), be.shared.pool.empty_bytes());
+                    let Ok(buf) = be.make_alloc(filler as usize, BufferUsage::Activations) else {
+                        break 'tries "the guard refused the filler".to_string();
+                    };
+                    let right_after = room_now(be);
+                    let after = guard_room(be);
+                    if (held(be), be.shared.pool.empty_bytes()) != (cache, kept) {
+                        break 'tries "the filler took the cache's or the kept blocks' memory"
+                            .to_string();
+                    }
+                    if !window.contains(&after) {
+                        missed.push((predicted, right_after, after));
+                        drop(buf);
+                        if (held(be), be.shared.pool.empty_bytes()) != (cache, kept) {
+                            break 'tries "dropping a filler changed the cache or the kept blocks"
+                                .to_string();
+                        }
+                        correction += after as i64 - predicted as i64;
+                        continue;
+                    }
+                    return Some((
+                        buf,
+                        Room {
+                            be,
+                            window,
+                            seen: vec![after],
+                        },
+                    ));
+                }
+                if missed.is_empty() {
+                    format!("the room would not hold still ({rejected} sizings rejected)")
+                } else {
+                    format!(
+                        "the room after a filler stayed outside the window through every \
+                         correction (misses so far {correction} B, {rejected} sizings \
+                         rejected after the room moved)"
+                    )
+                }
+            };
+            eprintln!(
+                "skip: {step}: {why}, for {window:?}, readings before the filler {before:?}, \
+                 (predicted leftover, room right after, room settled after) of each filler \
+                 {missed:?}"
+            );
+            None
+        }
+
+        /// Take a reading of the room.
+        fn read(&mut self) {
+            self.seen.push(room_now(self.be));
+        }
+
+        /// The room left the window in some reading.
+        fn moved(&self) -> bool {
+            self.seen.iter().any(|room| !self.window.contains(room))
+        }
+
+        /// `step`'s expectation `ok`. Whether the step goes on: it does when `ok`; when not, a
+        /// room that stayed in the window makes it a failure, and one that left it a skip.
+        fn ensure(&self, ok: bool, step: &str) -> bool {
+            ok || self.failed(step)
+        }
+
+        /// [`ensure`](Self::ensure) of an expectation already known false: always `false`, or a
+        /// panic.
+        fn failed(&self, step: &str) -> bool {
+            assert!(
+                self.moved(),
+                "{step}: with the room inside {:?} in every reading {:?}",
+                self.window,
+                self.seen
+            );
+            self.skipped(step);
+            false
+        }
+
+        /// Print that `step` is skipped, with the readings and the margin they overran.
+        fn skipped(&self, step: &str) {
+            eprintln!(
+                "skip: {step}: the room left {:?} (a margin of {} B either side of its middle), \
+                 readings {:?}",
+                self.window,
+                (self.window.end - self.window.start) / 2,
+                self.seen
+            );
+        }
     }
 
     /// The guard counts the blocks the held buffers keep open. With room for a request but not for
@@ -3497,94 +3708,146 @@ mod gpu_tests {
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn a_guard_refusal_drains_the_cache_and_then_succeeds() {
-        {
-            let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, recycling_config(64)) else {
-                return;
-            };
-            // Fill the open blocks until the next request would open one of a block's worth the
-            // room cannot hold, then drop everything into the cache.
-            let (live, block) = fill_blocks(&be);
-            drop(live);
-            let cached = held(&be);
-            assert!(cached > 0, "the buffers are held");
+        the_refusal_gives_the_cache_back();
+        the_refusal_trims_the_kept_blocks();
+    }
 
-            // Leave room for the request and not for its block. The room is read from the guard's
-            // own figure, without the held bytes `alloc_room` adds to it.
-            let filler = guard_room(&be) - (REQUEST + block) / 2;
-            assert!(filler >= DEDICATED_MIN);
-            let filler = be
-                .make_alloc(filler as usize, BufferUsage::Activations)
-                .expect("filler");
-            assert_eq!(
-                held(&be),
-                cached,
-                "the filler fitted without asking for the cache"
-            );
+    /// The first half of [`a_guard_refusal_drains_the_cache_and_then_succeeds`]: the activation
+    /// cache. Each step places its own room ([`Room`]) and is skipped, with the readings printed,
+    /// only where that room left the window it is about; a skipped step leaves the next one to
+    /// run on what it left.
+    fn the_refusal_gives_the_cache_back() {
+        let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, recycling_config(64)) else {
+            return;
+        };
+        // Fill the open blocks until the next request would open one of a block's worth the
+        // room cannot hold, then drop everything into the cache.
+        let (live, block) = fill_blocks(&be);
+        drop(live);
+        let cached = held(&be);
+        assert!(cached > 0, "the buffers are held");
 
-            let blocks = reported_blocks(&be);
-
-            // A size no held buffer has, so the request reaches the allocator, and no open block
-            // has room for it: the guard is asked about a new block.
-            let size = REQUEST as usize + 4096;
-            let want = commit_of(&be, size, BufferUsage::Activations);
-            assert!(matches!(want, Commit::NewBlock { .. }), "{want:?}");
-            assert!(
-                be.check_vram_commit(want).is_err(),
-                "without the cache's memory the guard refuses {want:?}"
-            );
-            assert_eq!(
-                reported_blocks(&be),
-                blocks,
-                "asking the guard opened nothing"
-            );
-
-            // The block the request's size fits the room: no drain.
-            let opens = be.shared.pool.opens();
-            let buf = be
-                .make_alloc(size, BufferUsage::Activations)
-                .expect("the pool opens a block the request's size, which fits");
-            assert_eq!(be.shared.pool.opens(), opens + 1);
-            assert_eq!(held(&be), cached, "the cache was not drained");
-            drop(buf);
-            drop(filler);
-
-            // Room for less than the request: even its own block is refused, so the cache is
-            // given back. A new size, so the buffer just dropped into the cache does not serve it.
-            let filler = guard_room(&be) - REQUEST / 2;
-            assert!(filler >= DEDICATED_MIN);
-            let _filler = be
-                .make_alloc(filler as usize, BufferUsage::Activations)
-                .expect("filler");
-            let size = REQUEST as usize + 8192;
-            let want = commit_of(&be, size, BufferUsage::Activations);
-            assert!(matches!(want, Commit::NewBlock { .. }), "{want:?}");
-            let blocks = reported_blocks(&be);
-            let own = requirements_of(&be, size).size;
-            assert!(
-                be.check_vram_commit(Commit::NewBlock {
-                    block: own,
-                    request: own
-                })
-                .is_err(),
-                "without the cache's memory not even a block the request's size fits"
-            );
-            assert_eq!(
-                reported_blocks(&be),
-                blocks,
-                "asking the guard opened nothing"
-            );
-            let buf = be
-                .make_alloc(size, BufferUsage::Activations)
-                .expect("the refusal gives the held buffers back and the retry fits");
-            assert_eq!(held(&be), 0, "the cache was given back");
-            assert!(
-                reported_blocks(&be) < blocks,
-                "the blocks the cache emptied were destroyed, the last one included"
-            );
-            assert_pool_consistent(&be, "after the guard drained the cache");
-            drop(buf);
+        // The cache is what the step below gives back, and a refusal that drains it cannot be
+        // undone: a step above that lost it leaves the step below nothing to test.
+        if !the_request_block_fits_and_the_cache_stays(&be, block, cached) {
+            eprintln!("skip: the cache was given back before the next step placed its room");
+            return;
         }
+        the_cache_is_given_back_when_not_even_the_request_block_fits(&be);
+    }
 
+    /// Room for the request and not for its block: the pool opens a block the request's size and
+    /// the cache (`cached` bytes) is left alone. Whether the cache is still held on return, on
+    /// every path: a step skipped before it allocates leaves it as it found it, and one where a
+    /// refusal gave it back (the filler's, which [`Room::place`] detects, or the request's own)
+    /// reports that.
+    ///
+    /// The asserts that read no room are the heap's plan and the guard's bookkeeping, which the
+    /// room does not move: the open blocks are the ones the cache left, since the filler is a
+    /// block of its own, and the guard is only asked, never allocated against.
+    fn the_request_block_fits_and_the_cache_stays(
+        be: &VulkanBackend,
+        block: u64,
+        cached: u64,
+    ) -> bool {
+        // A size no held buffer has, so the request reaches the allocator, and no open block has
+        // room for it: the guard is asked about a new block.
+        let size = REQUEST as usize + 4096;
+        let own = requirements_of(be, size).size;
+        let step = "room for the request and not for its block";
+        let Some((_filler, mut room)) = Room::place(be, own..block, step) else {
+            return held(be) == cached;
+        };
+        let blocks = reported_blocks(be);
+        let want = commit_of(be, size, BufferUsage::Activations);
+        assert!(matches!(want, Commit::NewBlock { .. }), "{want:?}");
+        room.read();
+        let refused = be.check_vram_commit(want).is_err();
+        room.read();
+        if !room.ensure(
+            refused,
+            &format!("without the cache's memory the guard refuses {want:?}"),
+        ) {
+            return held(be) == cached;
+        }
+        assert_eq!(
+            reported_blocks(be),
+            blocks,
+            "asking the guard opened nothing"
+        );
+
+        // The block the request's size fits the room: no drain.
+        let opens = be.shared.pool.opens();
+        let Ok(_buf) = be.make_alloc(size, BufferUsage::Activations) else {
+            room.failed("the pool opens a block the request's size, which fits");
+            return held(be) == cached;
+        };
+        if !room.ensure(
+            be.shared.pool.opens() == opens + 1,
+            "the pool opened one block, the request's size",
+        ) {
+            return held(be) == cached;
+        }
+        let intact = held(be) == cached;
+        room.ensure(intact, "the cache was not drained");
+        intact
+    }
+
+    /// Room for less than the request: even its own block is refused, so the refusal gives the
+    /// held buffers back and the retry fits.
+    ///
+    /// Runs only with the cache the step above started from still held, so the asserts that read
+    /// no room (the request opens a block, the guard's question opens none, the pool's books
+    /// agree) hold on correct code whatever the room does.
+    fn the_cache_is_given_back_when_not_even_the_request_block_fits(be: &VulkanBackend) {
+        // A new size, so a buffer dropped into the cache does not serve it.
+        let size = REQUEST as usize + 8192;
+        let own = requirements_of(be, size).size;
+        let step = "room for less than the request";
+        let Some((_filler, mut room)) = Room::place(be, 0..own, step) else {
+            return;
+        };
+        let want = commit_of(be, size, BufferUsage::Activations);
+        assert!(matches!(want, Commit::NewBlock { .. }), "{want:?}");
+        let blocks = reported_blocks(be);
+        room.read();
+        let refused = be
+            .check_vram_commit(Commit::NewBlock {
+                block: own,
+                request: own,
+            })
+            .is_err();
+        room.read();
+        if !room.ensure(
+            refused,
+            "without the cache's memory not even a block the request's size fits",
+        ) {
+            return;
+        }
+        assert_eq!(
+            reported_blocks(be),
+            blocks,
+            "asking the guard opened nothing"
+        );
+        let Ok(buf) = be.make_alloc(size, BufferUsage::Activations) else {
+            room.failed("the refusal gives the held buffers back and the retry fits");
+            return;
+        };
+        if !room.ensure(held(be) == 0, "the cache was given back")
+            || !room.ensure(
+                reported_blocks(be) < blocks,
+                "the blocks the cache emptied were destroyed, the last one included",
+            )
+        {
+            return;
+        }
+        assert_pool_consistent(be, "after the guard drained the cache");
+        drop(buf);
+    }
+
+    /// The second half of [`a_guard_refusal_drains_the_cache_and_then_succeeds`]: the blocks
+    /// `memory.retain_mib` keeps, held to the same terms as the first.
+    fn the_refusal_trims_the_kept_blocks() {
         let Some(be) = limited_with(4 * MAX_DEVICE_BLOCK, retaining_config(0, 1024)) else {
             return;
         };
@@ -3625,57 +3888,102 @@ mod gpu_tests {
             "room enough between the request ({size} B) and its block ({block} B) to place the \
              limit in"
         );
-        let filler = guard_room(&be) - (size + block) / 2;
-        assert!(filler >= DEDICATED_MIN);
-        let filler = be
-            .make_alloc(filler as usize, BufferUsage::Activations)
-            .expect("filler");
-        let want = commit_of(&be, size as usize, BufferUsage::Activations);
-        assert!(
-            be.check_vram_commit(want).is_err(),
-            "with the kept blocks counted as used the guard refuses {want:?}"
-        );
-        // The block the request's size fits the room, so the kept blocks stay. The buffer is held
-        // to the end, so no block it leaves behind has room for the request below.
+        let own = requirements_of(&be, size as usize).size;
+
+        // The first buffer is held to the end, so no block it leaves behind has room for the
+        // request of the step below.
+        let (_first, intact) =
+            the_request_block_fits_and_the_kept_blocks_stay(&be, ty, size, own, block);
+        // The kept blocks are what the step below trims, and a refusal that trims them cannot be
+        // undone: a step above that lost them leaves the step below nothing to test.
+        if !intact {
+            eprintln!("skip: the kept blocks were trimmed before the next step placed its room");
+            return;
+        }
+        the_kept_blocks_are_trimmed_when_not_even_the_request_block_fits(&be, ty, size, own);
+    }
+
+    /// Room for the request and not for its block, with the blocks kept: the pool opens a block
+    /// the request's size and the kept blocks stay. The buffer it opened, if the step got that
+    /// far, which the caller keeps alive whether or not the step ended there: freed, its block
+    /// would be kept empty and take the place of the one the next step needs absent. And whether
+    /// the kept blocks are all still there on return, on every path: a step skipped before it
+    /// allocates leaves them as it found them, and one where a refusal trimmed them (the
+    /// filler's, which [`Room::place`] detects, or the request's own) reports that.
+    ///
+    /// The assert that reads no room is the kept blocks existing before anything is placed.
+    fn the_request_block_fits_and_the_kept_blocks_stay(
+        be: &VulkanBackend,
+        ty: u32,
+        size: u64,
+        own: u64,
+        block: u64,
+    ) -> (Option<crate::VkBuffer>, bool) {
         let kept_bytes = be.shared.pool.inspect(|heap| heap.empty_bytes(ty));
         assert!(kept_bytes > 0);
-        let first = be
-            .make_alloc(size as usize, BufferUsage::Activations)
-            .expect("the pool opens a block the request's size, which fits");
-        assert_eq!(
-            be.shared.pool.inspect(|heap| heap.empty_bytes(ty)),
-            kept_bytes,
-            "the kept blocks were not trimmed"
-        );
-        drop(filler);
+        let kept_still = || be.shared.pool.inspect(|heap| heap.empty_bytes(ty)) == kept_bytes;
+        let step = "room for the request and not for its block, with the blocks kept";
+        let Some((_filler, mut room)) = Room::place(be, own..block, step) else {
+            return (None, kept_still());
+        };
+        let want = commit_of(be, size as usize, BufferUsage::Activations);
+        room.read();
+        let refused = be.check_vram_commit(want).is_err();
+        room.read();
+        if !room.ensure(
+            refused,
+            &format!("with the kept blocks counted as used the guard refuses {want:?}"),
+        ) {
+            return (None, kept_still());
+        }
+        // The block the request's size fits the room, so the kept blocks stay.
+        let Ok(first) = be.make_alloc(size as usize, BufferUsage::Activations) else {
+            room.failed("the pool opens a block the request's size, which fits");
+            return (None, kept_still());
+        };
+        let intact = kept_still();
+        room.ensure(intact, "the kept blocks were not trimmed");
+        (Some(first), intact)
+    }
 
-        // Room for less than the request: its own block is refused too, and the refusal trims the
-        // kept blocks.
-        let filler = guard_room(&be) - size / 2;
-        assert!(filler >= DEDICATED_MIN);
-        let _filler = be
-            .make_alloc(filler as usize, BufferUsage::Activations)
-            .expect("filler");
-        let want = commit_of(&be, size as usize, BufferUsage::Activations);
+    /// Room for less than the request, with the blocks kept: its own block is refused too, and
+    /// the refusal trims the kept blocks.
+    ///
+    /// Runs only with the kept blocks still there, and with the step above's buffer, if it made
+    /// one, still held, so the assert that reads no room (the request opens a block, as it did
+    /// before anything was placed) holds on correct code whatever the room does.
+    fn the_kept_blocks_are_trimmed_when_not_even_the_request_block_fits(
+        be: &VulkanBackend,
+        ty: u32,
+        size: u64,
+        own: u64,
+    ) {
+        let step = "room for less than the request, with the blocks kept";
+        let Some((_filler, mut room)) = Room::place(be, 0..own, step) else {
+            return;
+        };
+        let want = commit_of(be, size as usize, BufferUsage::Activations);
         assert!(
             matches!(want, Commit::NewBlock { .. }),
             "no open block has room for a second {size} B request: {want:?}"
         );
-        let blocks = reported_blocks(&be);
-        let buf = be
-            .make_alloc(size as usize, BufferUsage::Activations)
-            .expect("the refusal trims the kept blocks and the retry fits");
-        assert_eq!(
-            be.shared.pool.inspect(|heap| heap.empty_bytes(ty)),
-            0,
-            "the kept blocks were trimmed"
-        );
-        assert!(
-            reported_blocks(&be) < blocks,
-            "the trim destroyed more blocks than the retry opened"
-        );
-        assert_pool_consistent(&be, "after the guard trimmed the kept blocks");
-        drop((first, buf));
+        let blocks = reported_blocks(be);
+        room.read();
+        let Ok(buf) = be.make_alloc(size as usize, BufferUsage::Activations) else {
+            room.failed("the refusal trims the kept blocks and the retry fits");
+            return;
+        };
+        if !room.ensure(
+            be.shared.pool.inspect(|heap| heap.empty_bytes(ty)) == 0,
+            "the kept blocks were trimmed",
+        ) || !room.ensure(
+            reported_blocks(be) < blocks,
+            "the trim destroyed more blocks than the retry opened",
+        ) {
+            return;
+        }
+        assert_pool_consistent(be, "after the guard trimmed the kept blocks");
+        drop(buf);
     }
 
     /// Open shared blocks with pooled `GpuOnly` buffers that are not activations (so no cache

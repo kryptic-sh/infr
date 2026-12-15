@@ -10353,6 +10353,25 @@ declines it there while the streamed one does not. Fix: either build the Q5_K
 `_sg16` twins (as Q2_K, Q3_K, Q4_K and Q6_K have) or decline Q5_K on a 16-lane
 device at the routing gate, and replace the `.expect` with an error.
 
+### B-HEAPR-MX550-CPUTOGPU-TYPE — on the MX550 the heapr pool puts a 128 MiB `CpuToGpu` buffer in the BAR window where gpu-allocator did not (2026-12-15)
+
+**Kind:** plan 36 S2 fidelity gap, on `main` since `3c4b1bf1`; diagnosis
+delegated to office-infr. Found after S2 landed: office-infr's S2 acceptance ran
+the parity and vram sets but not the full infr-vulkan ignored lib suite.
+
+`pool::differential_tests::the_pool_places_what_gpu_allocator_places` fails on
+the MX550 (`Vulkan1`, NVIDIA 620.85.02) on `97b4fcd5` and `a7eba6d7`, and passes
+on the Xe1: "seed 2, Lifo, op 14: Req { location: CpuToGpu, size: 134217984,
+type_bits: 63, dedicated: None }: gpu-allocator Ok(Outcome { memory_type: 3,
+placed: NewBlock(134217984) }), the pool Ok(Outcome { memory_type: 5, placed:
+NewBlock(134217984) })". Type 5 on that card is
+`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` in heap 2, the BAR window, so the
+pool spends VRAM there that gpu-allocator left in system memory. Tokens are
+identical on every device checked, so it is placement, not accuracy. Open:
+whether gpu-allocator fell back from type 5 after a driver refusal or its own
+check, or the two sides saw different heap occupancy; then either match the rule
+in heapr-vulkan's `CpuToGpu` placement or correct the test's oracle.
+
 ### B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS — four infr-vulkan GPU tests fail on the RX 9060 XT under RADV because its rows turn their path off (2026-12-15)
 
 Found by linux-9060xt while checking plan 36 S5 (`c269159f`); they fail the same

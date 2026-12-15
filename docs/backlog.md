@@ -550,6 +550,24 @@ regenerate anywhere.
 per-head signed mean error; run the per-position KL (`INFR_TOL_ROWS`) for 1.7B
 at d16384, row against default; then decide whether the harness lands as a test.
 
+### B-NC-FA-F16-STAGE-BIT-IDENTITY — `attn_nc_fa`'s raw-f16 staging waits on its bit-identity check (2026-12-15)
+
+**Parked:** `office/nc-fa-f16-stage` (`a2615032`, on `17dd0ca0`). It binds
+`attn_nc_fa`'s Q, K and V as `uvec2`, keeps them in shared memory as raw 16-bit
+pairs widened with `unpackHalf2x16` where read, and stages the hd=128 and hd=512
+tile's whole Q once. Its claims: the output is bit-identical (f16 widens
+exactly), the hd=128 tile needs 27520 shared bytes instead of 32128, the modules
+declare no 16-bit capability, and Xe1 Qwen3-0.6B pp512@d32768 goes from 39.00 to
+52.05 t/s. It also edits `docs/perf/devices/mx550.md` and `xe1-anv.md`, which
+only office-infr may land.
+
+**Left:** the bit-identity check, never run: `17dd0ca0` against `a2615032`, on
+an RDNA device (`Vulkan0` and `Vulkan1`), the masked-plain and subnormal
+`attn_nc_fa` bit tests with `cmp` of their outputs, the `nc_fa` GPU tests, and
+the gemma3 and qwen3 seam tolerance tests. Then rebase onto main and land it
+through review. linux-9060xt's exported trees for it were deleted, so it starts
+from a fresh build.
+
 ### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — the AMD Windows mrows row waits on its ubatch spread, judged by rule (c) (2026-12-14)
 
 **Where it stands.** At ub4, deep decode KL moves with the route (default

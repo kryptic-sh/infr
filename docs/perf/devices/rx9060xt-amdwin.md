@@ -194,12 +194,12 @@ and `docs/perf/devices/rx9060xt-amdwin.md` at `90540239` has it verbatim.
 The row `amd-proprietary-rdna4-float-coopmat-off` sets
 `gemm.float_coopmat = false` on this device (`vendor = amd`, `arch = AmdRdna4`,
 `driver = AMD_PROPRIETARY`), the RADV row's counterpart
-([`rx9060xt-radv.md`](rx9060xt-radv.md), "Float GEMMs: coopmat against the fma
-GEMM"). Decision: accuracy first (the owner's rule for RDNA4), so the float
-coopmat GEMMs are off by default; `gemm.float_coopmat=true` restores them. Every
-figure is from F16 models; BF16 takes the same route and is unmeasured. One-row
-decode takes the GEMV path, which this setting does not route, and was not
-measured.
+([`rx9060xt-radv.md`](rx9060xt-radv.md), "2026-12-12: `gemm.float_coopmat`, ON
+against OFF"). Decision: accuracy first (the owner's rule for RDNA4), so the
+float coopmat GEMMs are off by default; `gemm.float_coopmat=true` restores them.
+Every figure is from F16 models; BF16 takes the same route and is unmeasured.
+One-row decode takes the GEMV path, which this setting does not route, and was
+not measured.
 
 - Build: release build of `main` at `3760c705`, `--config` an empty file.
 - Device: `Vulkan0`, RX 9060 XT, AMD Software Adrenalin 26.11.2, Vulkan

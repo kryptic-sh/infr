@@ -10400,9 +10400,9 @@ shows `_sg16` built in every 16-lane cell). Worst values, 32 → 16:
 
 Against the Qwen3-0.6B Int8 `DEEP_TABLE` row (measured at 16384 on other
 devices), 16 lanes passes every check except decode logit deviation (2.98e-2
-against 2.9e-2). The kernel's host-reference error is about 3e-6. Per
-office-infr, the Xe1 row is to be judged by plan 23's emulated shadow and its S9
-order floor, not by "no worse than 32".
+against 2.9e-2). The kernel's host-reference error is about 3e-6. **Decision
+(owner, 2026-12-15, on office-infr's recommendation):** the Xe1 row is judged by
+plan 23's emulated shadow and its S9 order floor, not by "no worse than 32".
 
 **Left:**
 

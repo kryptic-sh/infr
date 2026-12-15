@@ -236,12 +236,174 @@ and B-LONG-CONTEXT-AUDIT):
    d8192 (re-measured above; 9.2% and 14.1% at `cf9a274b`), which MoE work alone
    does not explain.
 
+## RX 9060 XT RADV: the 2026-12-13 sweep and the 2026-12-14 deep prefill, read
+
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md`, where the figures
+stay (its summary table and `Runs` list). "The table" below is that page's
+summary table as it stood on 2026-12-14, whose last column was `diff`, the ratio
+less one; "the 2026-12-13 section" is its Run 1 and Run 3.
+
+**What the sweep says.**
+
+- **Shallow, the 0.6B and 1.7B are ahead**: `pp512` +6% and +19%, `tg128` +9%
+  and +1%, `tg64@d4096` +9% and +2%, `pp4@d4096` +2% and +11%. The 8B trails on
+  prefill: `pp512` -17% and `pp4@d4096` -21%; its decode is -3% (`tg128`) and
+  -4% (`tg64@d4096`).
+- **Context loads at 16k and 32k** are behind on all three models, at 0.83x to
+  0.94x of llama.cpp (-17% to -6%; the 8B is the low end, -17% and -15%).
+- **Decode replies at depth** are at 0.85x to 0.99x: `tg256@16k` -1% to -7% and
+  `tg256@32k` -7% to -15% (0.6B -8%, 1.7B -7%, 8B -15%).
+- **The biggest depth gap is the short turn of 2 and 4 rows at 16k and 32k**:
+  `pp2` and `pp4` at both depths, on all three models, are 0.40x to 0.70x (-60%
+  to -30%), with `pp4` the lowest on each model (0.40x at `pp4@32k` on the 0.6B,
+  0.45x at `pp4@32k` on the 1.7B, 0.51x at `pp4@16k` on the 8B). `pp8` at the
+  same depths is 1.18x to 2.19x (+18% to +119%), and `pp16` is 0.96x to 1.25x.
+  The pattern is rows 2 to 4 falling behind at 16k and 32k (0.6B `pp4`: 0.77x at
+  d0, 1.02x at d4096, 0.52x at 16k, 0.40x at 32k; the d4096 figure is from the
+  separate `--sweep` run) while `pp8` at depth is well ahead; the cause is not
+  yet diagnosed.
+- **Shallow short turns** (`@d0`) are mixed: `pp2` is -3% (0.6B), -17% (1.7B)
+  and -29% (8B); `pp4` and `pp8` are -23% and -32% on the 0.6B, -2% and -11% on
+  the 1.7B, and +6% and +6% on the 8B.
+- **Whole turns** are 0.89x to 0.97x on the 0.6B and 1.7B, and 0.85x to 0.93x on
+  the 8B except `pg8192,512@32k`, the low point at 0.68x (230 vs 337 t/s).
+- **The `Qwen3-30B-A3B` offload row** (a 16 GB card cannot hold the 18.55 GB
+  model): infr's automatic expert paging against `llama-bench -ncmoe 12`, two
+  different offload strategies. As measured, at a 1-minute load above 1 for most
+  runs (0.68 to 1.49), round 2 `pp512` is 939.9 vs 891.73 t/s and decode is
+  0.76x to 0.86x; see the 2026-12-13 section.
+
+**Deep prefill on v0.8.0 (2026-12-14), the cells read.**
+
+§ **Qwen3-0.6B pp512@d32768: no ratio, the llama.cpp side is unstable here.**
+Its two rounds differ by more than the spread inside either: round 1's samples
+are 3363.01, 3397.08 and 3688.08 t/s (average 3482.72), round 2's are 4270.22,
+4315.21 and 4406.29 (average 4330.57). An earlier run the same day, outside this
+window, read 3073.28, 3105.64 and 3119.11 (average 3099.34;
+`~/.cache/infr-deep-pp512/llama-0.6B-d32768.json`). infr was steady across both
+rounds (4088.58 and 4088.54). The cause of the llama.cpp spread is not
+diagnosed, so no infr lead or trail is claimed for this cell. As a bound only:
+against the faster llama.cpp round (4330.57) infr's mean is 0.944x; against the
+slower round (3482.72) it would read 1.174x, which is why the cell is not
+summarised by a ratio.
+
+Reading the other cells:
+
+- infr trails llama.cpp on prefill at depth on all three models, in all five
+  cells with a ratio: 0.939x and 0.940x on the 0.6B and 1.7B at 16k, 0.953x on
+  the 1.7B at 32k, 0.863x and 0.902x on the 8B at 16k and 32k.
+- **The 8B gap is the largest**: 0.863x at 16k (1331.2 against 1542.7 t/s,
+  -13.7%) and 0.902x at 32k (1002.5 against 1111.3 t/s, -9.8%). Its rounds and
+  reps agree within about 1% (of the larger value) on both tools at 16k, so the
+  gap is not noise.
+- infr's runs are steady: each cell's two rounds agree within 0.6% of the larger
+  value (1.7B at 16k, 4903.01 and 4928.93, is the widest). llama.cpp's two
+  rounds agree within 3.1% of the larger value at the cells with a ratio (0.6B
+  at 16k, 7433.87 and 7205.77, is the widest), with spread inside a round up to
+  6.1% of the larger value (0.6B at 16k round 2, 7474.12 to 7019.47).
+- **The 8B d32768 infr cell ran with split submits.** Both
+  `infr-8B-d32768-1.err` and `infr-8B-d32768-2.err` log `submit splitter ARMED`:
+  round 1 "a forward kept the GPU busy 1009 ms over 793 dispatches (past the
+  1000 ms danger threshold), so forwards now split every 196 dispatches for the
+  rest of this process" (14:25:41), round 2 the same with 1008 ms (14:28:16).
+  The splitter is infr's default behaviour and it arms within the process, so
+  the timed reps of that cell probably ran with split submits (which rep it
+  armed on is not recorded in the logs). No other `.err` file has the line (all
+  24 were searched), so no other cell ran split. It bears on the 0.902x figure;
+  whether it costs throughput was not measured here (no run with
+  `INFR_SUBMIT_DISPATCHES=0`).
+- Two rounds per tool, one device, one driver, one load level: the ratios carry
+  the spread of those runs and are not a sweep. The 2026-12-13 sweep below is at
+  another infr tree (`b97fc69c`) and does not carry these cells.
+
+**The sweep's loads.**
+
+The 5- and 15-minute loads at the start were high (10.61 and 13.39) while the
+1-minute load was 0.80, so the machine had been busy shortly before. The load
+during each run was not logged, only at the stage starts (the stage table is in
+Run 1 on the device page).
+
+**The sweep's caveat.**
+
+The 1-minute load was below 1 at every stage start. The `compare` tables print
+one figure per cell and not the reps' spread, and no cell was re-run, so the
+single-cell noise is not measured; the `pp2` to `pp8` rows at depth are the
+cells to re-run before any conclusion rests on them.
+
 ## Raphael iGPU
 
-The Ryzen 5 7600 iGPU's figures (Qwen3-1.7B against llama.cpp at d0, d8192 and
-d32768, with its d32768 profile) moved to its device page,
-[`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md),
-"Attention at depth against llama.cpp".
+### Attention at depth against llama.cpp (2026-12-01)
+
+Moved back here on 2026-12-15 from
+`perf/devices/raphael-radv-ddr5-5600-32gb.md`, where the figures stay (its
+summary table and Run 1, with the ranges across rounds). It shares this
+document's "Setup": Mesa RADV 25.3.5, Arch Linux; infr a release build at
+`cf9a274b`, llama.cpp's `llama-bench` built with Vulkan at `db11654`; each tool
+with its own defaults:
+
+- infr, prefill and decode run separately:
+  `infr --config <empty file> bench --dev Vulkan1 MODEL -p 512 -n 0 -d D -r 3`
+  and
+  `infr --config <empty file> bench --dev Vulkan1 MODEL -p 0 -n 64 -d D -r 3`
+  (f16 KV; decode on the model's own tokens at this build, the same work as
+  random ids for a dense model);
+- llama.cpp: `llama-bench -m GGUF -dev Vulkan1 -ngl 99 -p 512 -n 64 -d D -r 3`
+  (ubatch 512, f16 KV, `-fa` auto).
+
+`-r 1` at d32768 (below). Runs were serialized by hand, with no `agent-lock` on
+this box; clocks and temperatures were not recorded.
+
+Qwen3-1.7B Q4_K_M only. The Ryzen 5 7600's iGPU (RDNA2, 2 CUs, no usable
+cooperative matrix) as Vulkan1, under the same driver and builds. It ran three
+alternated rounds at d0 and d8192; each cell there is the mean of the three
+rounds' 3-rep averages, in t/s, with the range across rounds.
+
+d32768 ran one round of one rep per tool. infr fills the cache at about 12 t/s
+here, so each infr run took about 45 minutes (47.6 for pp, 46.5 for tg, from the
+logs' timestamps). llama-bench's whole d32768 cell, fill, pp512 and tg64
+together, took 9.5 minutes. So on this device infr's depth fill is at least
+about five times slower than llama.cpp's, a gap of its own beside the timed
+cells.
+
+At d0 and d8192 llama.cpp was ahead in all three rounds.
+
+**The prefill chunk differs, by design.** infr prefilled in 128-row chunks at
+every depth, d0 included; `llama-bench` used its 512-row default.
+
+- 128 rows is infr's default chunk on an integrated GPU (`default_ubatch_rows`
+  in `infr-llama`'s seam). It keeps each command buffer under the GPU watchdog's
+  timeout, rather than being a clamp at depth.
+- The pp cells are therefore infr as it runs on this device, not the same chunk
+  as llama.cpp's.
+- A forced `-ub 512` row at d32768 would compare the same chunk. It was not run:
+  it needs another 45-minute fill, and it risks the watchdog this default
+  avoids. At d8192 it was run, and the chunk height does not matter there (see
+  "The chunk height on Raphael", below).
+- The submit splitter was armed throughout: 128, 50 to 54 and 16 dispatches a
+  submit at d0, d8192 and d32768.
+
+**Where the time goes at d32768** (the profile commands of "Where the time goes
+(RX 9060 XT)" above, on Vulkan1):
+
+- **Prefill:** 44.3 s of device time. `attn_nc_fa_hd128` takes 95.2% of it, at
+  377 ms a dispatch over 112 dispatches (4 chunks × 28 layers). That matches the
+  figure in B-LONG-CONTEXT-AUDIT item 2 (now the section "The non-coopmat flash
+  prefill has no KV split", below): the non-coopmat flash kernel accounts for
+  the gap here, since infr's other prefill work is 2.1 s against llama.cpp's
+  15.4 s total. Part of its time may come from the 128-row chunk rather than the
+  kernel alone: each chunk re-reads the whole 32K K/V prefix, four times for 512
+  rows, where llama.cpp reads it once. At d8192 a `-ub 512` row separated the
+  two: the chunk height does not matter, the kernel does (see "The chunk height
+  on Raphael", below); d32768 was not run.
+- **Decode:** 14.0 s for 64 tokens, which is 219 ms a token. That run, profiled
+  and with replay off, timed 4.1 t/s (244 ms); the unprofiled run above timed
+  222 ms. `attn_decode` takes 77.3%, at 6.0 ms a layer per token. That is about
+  22 GB/s for one layer's 134 MB of K and V. Over 28 layers it is 168 ms a
+  token, more than llama.cpp's whole token (150 ms; 6.65 t/s from its jsonl).
+  Whether the per-query-head read seen on the 9060 XT (2 query heads per KV head
+  here) is the cause is an inference, not shown: 22 GB/s is well below the
+  memory bandwidth this iGPU shares with the CPU. A fix that shares the read
+  across a KV group would reach this path too.
 
 ## The non-coopmat flash prefill has no KV split
 
@@ -442,12 +604,134 @@ waves, ACO is free to take all 256 VGPRs, though the code needs 69. The AMD
 Windows side of B-RADV-RDNA4-FLASH's comparison (Radeon GPU Analyzer) is not
 done.
 
+### Flash prefill per-op profile, Mesa 25.3.5 (2026-11-30)
+
+Copied here on 2026-12-15 from `perf/devices/rx9060xt-radv.md`, which keeps its
+copy until `rx9060xt-amdwin.md`'s citation is repointed.
+
+Mesa RADV 25.3.5, `main` at `07f85355`, recorded 2026-11-30, Qwen3-1.7B Q4_K_M,
+pp512 at d8192, Vulkan0, default config (the 64-row tile;
+`prof_pp512_d8192.run1.log`); the bm32 figure is the A/B that landed the row
+(release at `14549709`; between runs the junction read 63 to 85 °C at d8192,
+below the card's 91 °C limit, which the d32768 runs reached).
+
+| Metric                         | Value                                                    |
+| ------------------------------ | -------------------------------------------------------- |
+| pp512 @ d8192                  | 3444.8 t/s                                               |
+| device total                   | 146.0 ms                                                 |
+| flash                          | bm64 `attn_flash_warp` 3.3 ms × 28 (63.9%); bm32 2.97 ms |
+| `native_gemm_warp_q4k_n128_ag` | 298.8 µs × 98                                            |
+
+### Notes on the 2026-12-07 re-measure of the three RDNA4 RADV rows
+
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md`; the A/Bs
+(`attn_flash.sg_rows`, `attn_flash.force_bm32`) stay there.
+
+**`attn_flash.sg_rows`.**
+
+The Qwen3-1.7B d0 cell's first `false` run, the session's first run, is
+unexplained: it ran faster than every later run of the cell (even its slowest
+rep, 8044.90, beats them), its reps rising within the run (8044.90, 8439.73,
+8761.46). sclk read after each of that cell's six runs was 1201 to 1418 MHz, and
+the 1-minute load read 0.98 at each of their starts. Without that run `false`
+averages 7212.035 (7219.53, 7204.54) and true/false is +2.4%. The row's case
+rests on depth, where every round agrees. At Qwen3-8B d32768 the JSON's
+`submit_cap` reads 121 on the `false` runs and 191 on the `true` runs (0 on
+every other run of the session).
+
+**`attn_flash.force_bm32`.**
+
+The `true` arm is the configuration the `sg_rows` A/B's `false` arm ran, and the
+two agree (4609.31 against 4614.01 at d8192, 1860.76 against 1860.76 at d32768).
+
+### Flash score-scale input on Bonsai-1.7B Q1_0 (2026-12-07)
+
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (the RX 9060 XT
+under RADV; a code change with no tuning row on this card, so no A/B stays
+there).
+
+A = `8915c110`, B = `47a42c3b` ("perf(vulkan)!: give flash prefill a score-scale
+input"). Model `prism-ml/Bonsai-1.7B-gguf` `Bonsai-1.7B-Q1_0.gguf` (snapshot
+`210a9e99`), Vulkan0, Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, under
+`agent-lock perf`; VRAM settled below 1 GiB before each run. Command, the
+default `llama-bench` workload at ubatch 1024:
+
+```sh
+infr bench <model> --dev Vulkan0 --ctx 33536 -r R --json -p 512 -n 0 -d D
+```
+
+Order A B B A A B at each depth. d16384 and d32768 ran with `-r 1`, 2026-12-07
+09:41 to 09:47. d0 ran with `-r 3`, re-taken once the 1-minute load was under 1
+(0.94 at the start, 0.86 throughout), 2026-12-07 09:54:50 to 09:54:56.
+
+| Depth | A pp512 t/s (mean) | B pp512 t/s (mean) | B/A    |
+| ----- | -----------------: | -----------------: | ------ |
+| 0     |            3147.66 |            3264.60 | +3.7%  |
+| 16384 |            1331.75 |            2402.06 | +80.4% |
+| 32768 |             627.92 |            1914.89 | +205%  |
+
+Raw t/s per run, in run order, with the 1-minute load read beside each:
+
+- **d0** (`-r 3`; each run's mean, then its reps):
+  - A 3093.74 (2920.33, 3175.87, 3185.03), load 0.86
+  - B 3271.63 (3260.01, 3267.01, 3287.87), load 0.86
+  - B 3272.39 (3259.29, 3278.69, 3279.20), load 0.86
+  - A 3177.97 (3186.85, 3173.20, 3173.86), load 0.86
+  - A 3171.28 (3170.50, 3165.22, 3178.12), load 0.86
+  - B 3249.77 (3248.00, 3253.66, 3247.65), load 0.86
+- **d16384** (`-r 1`): A 1335.40 (load 2.46), B 2406.19 (2.08), B 2402.92
+  (1.69), A 1333.84 (1.21), A 1326.00 (1.09), B 2397.08 (0.91).
+- **d32768** (`-r 1`): A 627.78 (load 0.41), B 1915.18 (0.27), B 1915.78 (0.29),
+  A 627.18 (0.37), A 628.81 (0.40), B 1913.72 (0.24). The JSON's `submit_cap`
+  reads 73 on A's three runs at this depth and 0 on B's (0 on every other run).
+
+At d0, A's first rep of the sequence's first run read 2920.33; A's other eight
+reps read 3165.22 to 3186.85. Without that rep A's mean is 3176.08, and B/A
++2.8%.
+
+Checks run for that change on this card (tree `7772c0f1`, Mesa 26.3.1):
+
+```sh
+INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib flash -- --ignored --test-threads=1
+INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on cargo nextest run --release -p infr-llama --test gpu_tolerance --run-ignored only -E 'test(=gpu_seam_tolerance_bonsai_q1_0)' --no-capture
+```
+
+- The flash tests: 11 passed, 1 failed.
+  `attention_prefill_flash_takes_any_score_scale` passed. The failure was
+  `attention_prefill_flash_gqa_fold_matches_cpu` at q=6 ("folded and unfolded
+  outputs are bit-identical; the fold did not run"): both builds took 4 splits
+  there, and `7fca4085` changed the test to check the fold by its dispatch.
+- `gpu_seam_tolerance_bonsai_q1_0` passed (reference cache `on`, greedy check
+  included). Worst over the Float configurations: KL 4.684168e-6 (mean
+  4.719524e-7), logit deviation 4.560187e-4 (`gpu-ub32`, prompt 2, prefill). The
+  `gpu` and `gpu-float-static` configurations' own worst: KL 2.686190e-6 (mean
+  3.794613e-7), logit deviation 4.264863e-4 (prompt 2, prefill). On prompt 2 the
+  top-1 token agrees 2 of 2 (first), 147 of 147 (prefill) and 25 of 25 (decode)
+  above a 0.25-nat margin, in every configuration; the greedy check took the
+  reference's token 116 of 116.
+
 ### The chunk height on Raphael
 
-The Ryzen 5 7600 iGPU's 128-row against 512-row chunk at d8192 moved to its
-device page,
-[`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md),
-"The chunk height".
+Moved back here on 2026-12-15 from
+`perf/devices/raphael-radv-ddr5-5600-32gb.md`. It shares the release build
+(`440c828e`), driver (Mesa RADV 25.3.5), model (Qwen3-1.7B Q4_K_M pp512) and
+command of "Flash prefill at depth: what limits the kernel" above, on Vulkan1.
+The default arm, then the 512-row arm (the source names it by `INFR_UBATCH=512`
+on the same command):
+
+```sh
+INFR_PROF_OPS=1 infr --config <empty file> bench --dev Vulkan1 \
+  unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p 512 -n 0 -d 8192 -r 1
+INFR_PROF_OPS=1 INFR_UBATCH=512 infr --config <empty file> bench --dev Vulkan1 \
+  unsloth/Qwen3-1.7B-GGUF:Q4_K_M -p 512 -n 0 -d 8192 -r 1
+```
+
+At d8192, the iGPU's default 128-row chunk against `INFR_UBATCH=512`, one run of
+one rep each (not the two passes the topic doc's RX 9060 XT figures took):
+`attn_nc_fa_hd128` took 8.09 s over 112 dispatches against 8.24 s over 28, and
+pp512 49.7 against 48.4 t/s. Re-reading the K/V prefix once per 128-row chunk
+costs nothing measurable there; the kernel's own rate is the gap. With one run
+each, a difference of a few percent would not show. d32768 was not run.
 
 ### llama.cpp's kernel, read from the code
 
@@ -664,6 +948,37 @@ the two-head `attn_nc_fa` tile in place, 8 wins on both RADV iGPUs, pp8 17.50 �
 (24-row floor to 8-row floor, pp8 and pp16 at d8192, Qwen3-1.7B Q4_K_M). Every
 RADV iGPU now takes the default 8-row floor.
 
+**Detail of the 2026-12-07 Ryzen 5 7600 A/Bs.** Moved here on 2026-12-15 from
+`perf/devices/raphael-radv-ddr5-5600-32gb.md`; the A/Bs stay there.
+
+Two tuning decisions on this iGPU (Vulkan1 on the RX 9060 XT box), both from one
+script run on 2026-12-07 (`~/infr-logs/remeasure/step2.sh`, the `ncfa` and
+`minrows` parts, between 11:24 and 14:41 +08:00). Decisions: the row
+`radv-igpu-flash-min-rows` (`attn_flash.min_rows` = 24 on every RADV iGPU) was
+deleted (`d09859d6`), so the default 8-row floor applies; `attn_nc_fa.gqa_heads`
+gets no row.
+
+The ranges do not overlap at either shape. A profile of Qwen3-1.7B pp16 at d8192
+(`INFR_PROF_OPS=1`, `-r 1`, `probe2.sh`) confirmed the dispatches: `24` ran
+`attn_partial_mrows_c256_bda` and `attn_combine` (12 each), `8` ran
+`attn_nc_fa_hd128_g2` (12). The row's own evidence (2026-12-03, `7a706517`, one
+pair per shape, before `attn_nc_fa`'s two-head build) read the other way, pp8
+14.7 → 10.6 and pp16 31.6 → 24.4 t/s for 8 against 24, and no longer holds. The
+9950X3D iGPU gives the same answer
+([`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)).
+The decision follows the two iGPUs measured: 8 wins on both, so the row is gone
+and the default stands for every RADV iGPU.
+
+Flat: every cell is within 0.8% of `1` except Qwen3-1.7B pp512 d0, where `2`
+reads −2.0% from one slow run (203.93 t/s, against 211.35 in its other round)
+and its rep range (203.83 to 211.44) overlaps `1`'s (210.92 to 212.59). Qwen3-8B
+does not move (−0.5% to +0.4%). Dispatches (`probe2.sh` and `probe3.sh`,
+`INFR_PROF_OPS=1`, `-p 512 -n 0 -d 0 -r 1`): `1` runs `attn_nc_fa_hd128`, `2`
+and (on Qwen3-0.6B) `4` run `attn_nc_fa_hd128_g2`, and on Qwen3-8B `4` runs
+`attn_nc_fa_hd128_g4` (73 dispatches). The default `2` stays, since `1`, `2` and
+`4` are level here, and no row is added; `4` stays behind `attn_nc_fa.gqa_heads`
+under the keep-a-correct-kernel rule.
+
 **Plan 27 S1 (2026-12-03): the prefill's O in the loop-carried accumulators.**
 `attn_flash_warp` keeps the output tile in a 32 KB shared slab, reloads it into
 the accumulators every 64-key block and rescales it there; `attn_flash_own`
@@ -723,9 +1038,10 @@ it on for AMD RDNA4 under RADV (RX 9060 XT, Mesa 25.3.5, `attn_flash_warp_bm32`
 +44.5%; Qwen3-8B Q4_K_M pp512 530.8 → 775.3 t/s at d32768, +46.0%). Re-measured
 on Mesa 26.3.1 (2026-12-07, three alternated rounds of `-r 3`) the row held, by
 more at depth: Qwen3-1.7B 1860.76 → 3297.83 t/s at d32768 (+77.2%), Qwen3-8B
-616.74 → 997.13 (+61.7%); the per-run figures, the d0 and d8192 cells and the
-unexplained fast first run at Qwen3-1.7B d0 are in
-[`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md).
+616.74 → 997.13 (+61.7%); the per-run figures and the d0 and d8192 cells are in
+[`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md), and the unexplained fast
+first run at Qwen3-1.7B d0 is under "Notes on the 2026-12-07 re-measure of the
+three RDNA4 RADV rows" above.
 
 On the RX 7900 XTX under AMD Windows driver 2.0.353 (`AMD_PROPRIETARY`,
 0x800161), A/B of `INFR_TUNE=attn_flash.sg_rows=false|true`

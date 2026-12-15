@@ -10,343 +10,505 @@
 | Owner                | `linux-9060xt-infr` (the Ryzen 5 7600 box)                                                                                                                            |
 | Last full sweep      | 2026-12-13 at `b97fc69c` (release); llama.cpp `db11654` (`llama-bench -ngl 999 -dev Vulkan0 -fa auto -r 3 -o json`, no `-ub`); Mesa RADV 26.3.1, kernel 7.3.7-arch1-1 |
 
-Performance figures recorded on this device. Each entry names its metric, the
-model or shape, the driver version and the date, and keeps the raw number beside
-any ratio (AGENTS.md, "Performance claims").
-
 The index — what a column means, how to rebuild the oracle and rerun a sweep,
 and one summary per device — is [`../results.md`](../results.md).
 
 ## Summary table
 
-The 2026-12-13 sweep: `infr compare --sweep` for `pp512`, `tg128`, `tg64@d4096`
-and `pp4@d4096`, and `infr compare --ctx 16384,32768` for the rest (the `@d0`
-short turns, `load`, `tg256`, `@16k`/`@32k` and `turn` rows), `-r 3`, one infr
-tree (`b97fc69c`, release) against `llama-bench` `db11654`, Mesa RADV 26.3.1,
-`Vulkan0`. Three dense models, all `Q4_K_M`: the 8B is `Q4_K_M` here (the RX
-7900 XTX page's 8B is `Q6_K`, so the two pages' 8B rows are different files).
-Setup, the load at each run and the caveats are in the 2026-12-13 section below;
-the `Qwen3-30B-A3B` offload row is its own table there, since its two sides are
-not the same placement. The `diff` column is `(infr / llama.cpp - 1)` taken from
-the ratio `infr compare` prints (two decimals), so it can differ by a point from
-the ratio of the rounded `t/s` shown. Do not diff a ratio here against another
-device's page or an earlier snapshot: the tree, the oracle build and the load
-all differ; run an infr-vs-infr A/B instead.
+Latest figure per (model, quant, shape). `infr t/s` and `llama.cpp t/s` are as
+the run printed them; Qwen3-8B is `Q4_K_M` here (the RX 7900 XTX page's 8B is
+`Q6_K`, so the two pages' 8B rows are different files). `owed` is a shape with
+no run on this card yet; for the 0.6B `pp512@d32k` llama.cpp's two rounds
+(3482.72 and 4330.57 t/s) disagree, so the cell says so and has no ratio (§, the
+note under Run 2's detail table). Run 3 (`Qwen3-30B-A3B`) compares two offload
+strategies, not one placement: infr's automatic expert paging against
+`llama-bench -ncmoe 12`.
 
-| Model      | Quant  | Shape               |   infr | llama.cpp |  diff |
-| ---------- | ------ | ------------------- | -----: | --------: | ----: |
-| Qwen3-0.6B | Q4_K_M | pp512               | 18,093 |    17,057 |   +6% |
-| Qwen3-0.6B | Q4_K_M | tg128               |    467 |       429 |   +9% |
-| Qwen3-0.6B | Q4_K_M | tg64@d4096          |    279 |       256 |   +9% |
-| Qwen3-0.6B | Q4_K_M | pp4@d4096           |    563 |       550 |   +2% |
-| Qwen3-0.6B | Q4_K_M | pp2@d0              |    724 |       744 |   -3% |
-| Qwen3-0.6B | Q4_K_M | pp4@d0              |    949 |     1,239 |  -23% |
-| Qwen3-0.6B | Q4_K_M | pp8@d0              |  1,231 |     1,814 |  -32% |
-| Qwen3-0.6B | Q4_K_M | pp16@d0             |  2,178 |     2,543 |  -14% |
-| Qwen3-0.6B | Q4_K_M | load@16k            | 11,495 |    12,348 |   -7% |
-| Qwen3-0.6B | Q4_K_M | load@32k            |  7,261 |     7,749 |   -6% |
-| Qwen3-0.6B | Q4_K_M | tg256@16k           |    123 |       125 |   -1% |
-| Qwen3-0.6B | Q4_K_M | tg256@32k           |     66 |        72 |   -8% |
-| Qwen3-0.6B | Q4_K_M | pp2@16k             |    123 |       198 |  -38% |
-| Qwen3-0.6B | Q4_K_M | pp4@16k             |    143 |       277 |  -48% |
-| Qwen3-0.6B | Q4_K_M | pp8@16k             |    722 |       396 |  +82% |
-| Qwen3-0.6B | Q4_K_M | pp16@16k            |  1,198 |     1,248 |   -4% |
-| Qwen3-0.6B | Q4_K_M | pp2@32k             |     65 |       115 |  -43% |
-| Qwen3-0.6B | Q4_K_M | pp4@32k             |     74 |       183 |  -60% |
-| Qwen3-0.6B | Q4_K_M | pp8@32k             |    456 |       209 | +119% |
-| Qwen3-0.6B | Q4_K_M | pp16@32k            |    807 |       783 |   +3% |
-| Qwen3-0.6B | Q4_K_M | turn pg2048,256@16k |    885 |       916 |   -3% |
-| Qwen3-0.6B | Q4_K_M | turn pg2048,256@32k |    486 |       543 |  -11% |
-| Qwen3-0.6B | Q4_K_M | turn pg8192,512@16k |  1,200 |     1,261 |   -5% |
-| Qwen3-0.6B | Q4_K_M | turn pg8192,512@32k |    735 |       810 |   -9% |
-| Qwen3-1.7B | Q4_K_M | pp512               |  8,589 |     7,199 |  +19% |
-| Qwen3-1.7B | Q4_K_M | tg128               |    227 |       225 |   +1% |
-| Qwen3-1.7B | Q4_K_M | tg64@d4096          |    171 |       168 |   +2% |
-| Qwen3-1.7B | Q4_K_M | pp4@d4096           |    426 |       384 |  +11% |
-| Qwen3-1.7B | Q4_K_M | pp2@d0              |    333 |       400 |  -17% |
-| Qwen3-1.7B | Q4_K_M | pp4@d0              |    618 |       630 |   -2% |
-| Qwen3-1.7B | Q4_K_M | pp8@d0              |    868 |       975 |  -11% |
-| Qwen3-1.7B | Q4_K_M | pp16@d0             |  1,300 |     1,252 |   +4% |
-| Qwen3-1.7B | Q4_K_M | load@16k            |  6,766 |     7,287 |   -7% |
-| Qwen3-1.7B | Q4_K_M | load@32k            |  5,041 |     5,393 |   -7% |
-| Qwen3-1.7B | Q4_K_M | tg256@16k           |     94 |        97 |   -3% |
-| Qwen3-1.7B | Q4_K_M | tg256@32k           |     57 |        61 |   -7% |
-| Qwen3-1.7B | Q4_K_M | pp2@16k             |    105 |       161 |  -35% |
-| Qwen3-1.7B | Q4_K_M | pp4@16k             |    132 |       278 |  -52% |
-| Qwen3-1.7B | Q4_K_M | pp8@16k             |    584 |       347 |  +68% |
-| Qwen3-1.7B | Q4_K_M | pp16@16k            |  1,023 |       902 |  +13% |
-| Qwen3-1.7B | Q4_K_M | pp2@32k             |     60 |       100 |  -40% |
-| Qwen3-1.7B | Q4_K_M | pp4@32k             |     71 |       156 |  -55% |
-| Qwen3-1.7B | Q4_K_M | pp8@32k             |    400 |       193 | +107% |
-| Qwen3-1.7B | Q4_K_M | pp16@32k            |    716 |       573 |  +25% |
-| Qwen3-1.7B | Q4_K_M | turn pg2048,256@16k |    690 |       716 |   -4% |
-| Qwen3-1.7B | Q4_K_M | turn pg2048,256@32k |    422 |       465 |   -9% |
-| Qwen3-1.7B | Q4_K_M | turn pg8192,512@16k |    975 |     1,020 |   -4% |
-| Qwen3-1.7B | Q4_K_M | turn pg8192,512@32k |    645 |       703 |   -8% |
-| Qwen3-8B   | Q4_K_M | pp512               |  2,052 |     2,468 |  -17% |
-| Qwen3-8B   | Q4_K_M | tg128               |     61 |        63 |   -3% |
-| Qwen3-8B   | Q4_K_M | tg64@d4096          |     53 |        55 |   -4% |
-| Qwen3-8B   | Q4_K_M | pp4@d4096           |    150 |       190 |  -21% |
-| Qwen3-8B   | Q4_K_M | pp2@d0              |     83 |       118 |  -29% |
-| Qwen3-8B   | Q4_K_M | pp4@d0              |    202 |       191 |   +6% |
-| Qwen3-8B   | Q4_K_M | pp8@d0              |    317 |       300 |   +6% |
-| Qwen3-8B   | Q4_K_M | pp16@d0             |    396 |       373 |   +6% |
-| Qwen3-8B   | Q4_K_M | load@16k            |  1,584 |     1,919 |  -17% |
-| Qwen3-8B   | Q4_K_M | load@32k            |  1,320 |     1,557 |  -15% |
-| Qwen3-8B   | Q4_K_M | tg256@16k           |     39 |        42 |   -7% |
-| Qwen3-8B   | Q4_K_M | tg256@32k           |     27 |        32 |  -15% |
-| Qwen3-8B   | Q4_K_M | pp2@16k             |     52 |        75 |  -30% |
-| Qwen3-8B   | Q4_K_M | pp4@16k             |     69 |       135 |  -49% |
-| Qwen3-8B   | Q4_K_M | pp8@16k             |    220 |       186 |  +18% |
-| Qwen3-8B   | Q4_K_M | pp16@16k            |    366 |       348 |   +5% |
-| Qwen3-8B   | Q4_K_M | pp2@32k             |     34 |        55 |  -38% |
-| Qwen3-8B   | Q4_K_M | pp4@32k             |     41 |        74 |  -44% |
-| Qwen3-8B   | Q4_K_M | pp8@32k             |    159 |       121 |  +32% |
-| Qwen3-8B   | Q4_K_M | pp16@32k            |    275 |       259 |   +6% |
-| Qwen3-8B   | Q4_K_M | turn pg2048,256@16k |    271 |       300 |  -10% |
-| Qwen3-8B   | Q4_K_M | turn pg2048,256@32k |    193 |       227 |  -15% |
-| Qwen3-8B   | Q4_K_M | turn pg8192,512@16k |    404 |       436 |   -7% |
-| Qwen3-8B   | Q4_K_M | turn pg8192,512@32k |    230 |       337 |  -32% |
+| Model                        | Quant  | Shape                | infr t/s |     llama.cpp t/s | infr/llama | Run |
+| ---------------------------- | ------ | -------------------- | -------: | ----------------: | ---------: | --- |
+| Qwen3-0.6B                   | Q4_K_M | pp512@d0             |   18,093 |            17,057 |       1.06 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | tg128@d0             |      467 |               429 |       1.09 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp2@d0               |      724 |               744 |       0.97 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp4@d0               |      949 |             1,239 |       0.77 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp8@d0               |    1,231 |             1,814 |       0.68 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp16@d0              |    2,178 |             2,543 |       0.86 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | tg64@d4k             |      279 |               256 |       1.09 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp4@d4k              |      563 |               550 |       1.02 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp8k@d0              |     owed |              owed |       owed | —   |
+| Qwen3-0.6B                   | Q4_K_M | pp16k@d0             |   11,495 |            12,348 |       0.93 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp32k@d0             |    7,261 |             7,749 |       0.94 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp512@d16k           |  6,874.4 |           7,319.8 |      0.939 | 2   |
+| Qwen3-0.6B                   | Q4_K_M | pp512@d32k           |  4,088.6 | rounds disagree § | no ratio § | 2   |
+| Qwen3-0.6B                   | Q4_K_M | pp4k@d16k            |     owed |              owed |       owed | —   |
+| Qwen3-0.6B                   | Q4_K_M | pp4k@d32k            |     owed |              owed |       owed | —   |
+| Qwen3-0.6B                   | Q4_K_M | pp2@d16k             |      123 |               198 |       0.62 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp4@d16k             |      143 |               277 |       0.52 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp8@d16k             |      722 |               396 |       1.82 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp16@d16k            |    1,198 |             1,248 |       0.96 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp2@d32k             |       65 |               115 |       0.57 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp4@d32k             |       74 |               183 |       0.40 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp8@d32k             |      456 |               209 |       2.19 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pp16@d32k            |      807 |               783 |       1.03 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | tg256@d16k           |      123 |               125 |       0.99 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | tg256@d32k           |       66 |                72 |       0.92 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pg2048,256@d16k      |      885 |               916 |       0.97 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pg2048,256@d32k      |      486 |               543 |       0.89 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pg8192,512@d16k      |    1,200 |             1,261 |       0.95 | 1   |
+| Qwen3-0.6B                   | Q4_K_M | pg8192,512@d32k      |      735 |               810 |       0.91 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp512@d0             |    8,589 |             7,199 |       1.19 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | tg128@d0             |      227 |               225 |       1.01 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp2@d0               |      333 |               400 |       0.83 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp4@d0               |      618 |               630 |       0.98 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp8@d0               |      868 |               975 |       0.89 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp16@d0              |    1,300 |             1,252 |       1.04 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | tg64@d4k             |      171 |               168 |       1.02 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp4@d4k              |      426 |               384 |       1.11 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp8k@d0              |     owed |              owed |       owed | —   |
+| Qwen3-1.7B                   | Q4_K_M | pp16k@d0             |    6,766 |             7,287 |       0.93 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp32k@d0             |    5,041 |             5,393 |       0.93 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp512@d16k           |  4,916.0 |           5,228.6 |      0.940 | 2   |
+| Qwen3-1.7B                   | Q4_K_M | pp512@d32k           |  3,309.1 |           3,473.3 |      0.953 | 2   |
+| Qwen3-1.7B                   | Q4_K_M | pp4k@d16k            |     owed |              owed |       owed | —   |
+| Qwen3-1.7B                   | Q4_K_M | pp4k@d32k            |     owed |              owed |       owed | —   |
+| Qwen3-1.7B                   | Q4_K_M | pp2@d16k             |      105 |               161 |       0.65 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp4@d16k             |      132 |               278 |       0.48 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp8@d16k             |      584 |               347 |       1.68 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp16@d16k            |    1,023 |               902 |       1.13 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp2@d32k             |       60 |               100 |       0.60 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp4@d32k             |       71 |               156 |       0.45 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp8@d32k             |      400 |               193 |       2.07 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pp16@d32k            |      716 |               573 |       1.25 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | tg256@d16k           |       94 |                97 |       0.97 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | tg256@d32k           |       57 |                61 |       0.93 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pg2048,256@d16k      |      690 |               716 |       0.96 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pg2048,256@d32k      |      422 |               465 |       0.91 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pg8192,512@d16k      |      975 |             1,020 |       0.96 | 1   |
+| Qwen3-1.7B                   | Q4_K_M | pg8192,512@d32k      |      645 |               703 |       0.92 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp512@d0             |    2,052 |             2,468 |       0.83 | 1   |
+| Qwen3-8B                     | Q4_K_M | tg128@d0             |       61 |                63 |       0.97 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp2@d0               |       83 |               118 |       0.71 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp4@d0               |      202 |               191 |       1.06 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp8@d0               |      317 |               300 |       1.06 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp16@d0              |      396 |               373 |       1.06 | 1   |
+| Qwen3-8B                     | Q4_K_M | tg64@d4k             |       53 |                55 |       0.96 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp4@d4k              |      150 |               190 |       0.79 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp8k@d0              |     owed |              owed |       owed | —   |
+| Qwen3-8B                     | Q4_K_M | pp16k@d0             |    1,584 |             1,919 |       0.83 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp32k@d0             |    1,320 |             1,557 |       0.85 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp512@d16k           |  1,331.2 |           1,542.7 |      0.863 | 2   |
+| Qwen3-8B                     | Q4_K_M | pp512@d32k           |  1,002.5 |           1,111.3 |      0.902 | 2   |
+| Qwen3-8B                     | Q4_K_M | pp4k@d16k            |     owed |              owed |       owed | —   |
+| Qwen3-8B                     | Q4_K_M | pp4k@d32k            |     owed |              owed |       owed | —   |
+| Qwen3-8B                     | Q4_K_M | pp2@d16k             |       52 |                75 |       0.70 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp4@d16k             |       69 |               135 |       0.51 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp8@d16k             |      220 |               186 |       1.18 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp16@d16k            |      366 |               348 |       1.05 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp2@d32k             |       34 |                55 |       0.62 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp4@d32k             |       41 |                74 |       0.56 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp8@d32k             |      159 |               121 |       1.32 | 1   |
+| Qwen3-8B                     | Q4_K_M | pp16@d32k            |      275 |               259 |       1.06 | 1   |
+| Qwen3-8B                     | Q4_K_M | tg256@d16k           |       39 |                42 |       0.93 | 1   |
+| Qwen3-8B                     | Q4_K_M | tg256@d32k           |       27 |                32 |       0.85 | 1   |
+| Qwen3-8B                     | Q4_K_M | pg2048,256@d16k      |      271 |               300 |       0.90 | 1   |
+| Qwen3-8B                     | Q4_K_M | pg2048,256@d32k      |      193 |               227 |       0.85 | 1   |
+| Qwen3-8B                     | Q4_K_M | pg8192,512@d16k      |      404 |               436 |       0.93 | 1   |
+| Qwen3-8B                     | Q4_K_M | pg8192,512@d32k      |      230 |               337 |       0.68 | 1   |
+| ERNIE-4.5-0.3B-PT            | F16    | every required shape |     owed |              owed |       owed | —   |
+| Qwen3-30B-A3B (MoE, offload) | Q4_K_M | pp512@d0             |    939.9 |            891.73 |      1.054 | 3   |
+| Qwen3-30B-A3B (MoE, offload) | Q4_K_M | tg128@d0             |     50.4 |             66.67 |      0.756 | 3   |
+| Qwen3-30B-A3B (MoE, offload) | Q4_K_M | tg64@d4k             |     50.0 |             59.74 |      0.837 | 3   |
 
-## What the table says
+### Runs
 
-- **Shallow, the 0.6B and 1.7B are ahead**: `pp512` +6% and +19%, `tg128` +9%
-  and +1%, `tg64@d4096` +9% and +2%, `pp4@d4096` +2% and +11%. The 8B trails on
-  prefill: `pp512` -17% and `pp4@d4096` -21%; its decode is -3% (`tg128`) and
-  -4% (`tg64@d4096`).
-- **Context loads at 16k and 32k** are behind on all three models, at 0.83x to
-  0.94x of llama.cpp (-17% to -6%; the 8B is the low end, -17% and -15%).
-- **Decode replies at depth** are at 0.85x to 0.99x: `tg256@16k` -1% to -7% and
-  `tg256@32k` -7% to -15% (0.6B -8%, 1.7B -7%, 8B -15%).
-- **The biggest depth gap is the short turn of 2 and 4 rows at 16k and 32k**:
-  `pp2` and `pp4` at both depths, on all three models, are 0.40x to 0.70x (-60%
-  to -30%), with `pp4` the lowest on each model (0.40x at `pp4@32k` on the 0.6B,
-  0.45x at `pp4@32k` on the 1.7B, 0.51x at `pp4@16k` on the 8B). `pp8` at the
-  same depths is 1.18x to 2.19x (+18% to +119%), and `pp16` is 0.96x to 1.25x.
-  The pattern is rows 2 to 4 falling behind at 16k and 32k (0.6B `pp4`: 0.77x at
-  d0, 1.02x at d4096, 0.52x at 16k, 0.40x at 32k; the d4096 figure is from the
-  separate `--sweep` run) while `pp8` at depth is well ahead; the cause is not
-  yet diagnosed.
-- **Shallow short turns** (`@d0`) are mixed: `pp2` is -3% (0.6B), -17% (1.7B)
-  and -29% (8B); `pp4` and `pp8` are -23% and -32% on the 0.6B, -2% and -11% on
-  the 1.7B, and +6% and +6% on the 8B.
-- **Whole turns** are 0.89x to 0.97x on the 0.6B and 1.7B, and 0.85x to 0.93x on
-  the 8B except `pg8192,512@32k`, the low point at 0.68x (230 vs 337 t/s).
-- **The `Qwen3-30B-A3B` offload row** (a 16 GB card cannot hold the 18.55 GB
-  model): infr's automatic expert paging against `llama-bench -ncmoe 12`, two
-  different offload strategies. As measured, at a 1-minute load above 1 for most
-  runs (0.68 to 1.49), round 2 `pp512` is 939.9 vs 891.73 t/s and decode is
-  0.76x to 0.86x; see the 2026-12-13 section.
+1. **2026-12-13, sweep, Qwen3-0.6B, Qwen3-1.7B and Qwen3-8B.** Shallow cells
+   from `infr compare --sweep` (`pp512@d0`, `tg128@d0`, `tg64@d4k`, `pp4@d4k`),
+   everything else from `infr compare --ctx 16384,32768`. The ratio is the one
+   `infr compare` printed (two decimals); `load@16k` and `load@32k` are
+   `pp16k@d0` and `pp32k@d0`. Raw files (not in the repository):
+   `~/infr-logs/sweep/` on this machine: `sweep.txt` (the shallow rows),
+   `deep-<model>-Q4_K_M.txt` (the depth rows, one per model), `meta.txt` (shas,
+   times and loads), `run.sh` (the exact commands).
+   - infr: release at `b97fc69c`.
+   - llama.cpp: `db11654` (`ref/llama.cpp/build-vulkan/bin/llama-bench`, Vulkan,
+     static); build type not recorded.
+   - Driver and device: Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, `--dev Vulkan0`
+     (RX 9060 XT; `Vulkan1` is the Raphael iGPU and is not used).
+   - Models: `unsloth/Qwen3-0.6B-GGUF`, `unsloth/Qwen3-1.7B-GGUF` and
+     `unsloth/Qwen3-8B-GGUF`, all `Q4_K_M`, from the HF cache.
+   - Commands, `-r 3`, `--config` pointing at an empty toml, `$LB` the
+     `llama-bench` path above; the shallow sweep once over all three models,
+     then one depth run per model:
 
-Earlier analysis of the depth kernels (not this sweep's measurements) is in
-[`../vulkan-long-context.md`](../vulkan-long-context.md); the memory-path
-figures are in [`../vulkan-uma-memory.md`](../vulkan-uma-memory.md).
+     ```sh
+     infr --config <empty.toml> compare --sweep --dev Vulkan0 -r 3 --llama-bench $LB <0.6B> <1.7B> <8B>
+     infr --config <empty.toml> compare --dev Vulkan0 -r 3 --ctx 16384,32768 --llama-bench $LB <model>
+     ```
 
-## Dated sweeps and A/Bs
+   - Arm order: not recorded. Reps: `-r 3`. Ubatch: each tool's default (the raw
+     output prints `ubatch: tool-default`).
+   - Load: run under `gatr perf`, started once the 1-minute load was below 1.
+     `/proc/loadavg` (1-, 5- and 15-minute) was read by the script at each
+     stage, times +08:00; the load during each run was not logged, only at the
+     stage starts. Spread: not recorded (the `compare` tables print one figure
+     per cell, and no cell was re-run).
 
-### Deep prefill against llama.cpp on v0.8.0 (2026-12-14)
+   | Stage                     | Time     | 1 min | 5 min | 15 min |
+   | ------------------------- | -------- | ----: | ----: | -----: |
+   | Shallow sweep start       | 20:06:32 |  0.80 | 10.61 |  13.39 |
+   | Shallow sweep end         | 20:10:44 |  0.61 |  5.02 |  10.40 |
+   | 0.6B depth run start      | 20:10:44 |  0.61 |  5.02 |  10.40 |
+   | 1.7B depth run start      | 20:19:10 |  0.28 |  1.24 |   6.20 |
+   | 8B depth run start        | 20:30:28 |  0.29 |  0.38 |   3.12 |
+   | Everything done (no load) | 21:06:16 |     - |     - |      - |
 
-Setup: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel 7.3.7-arch1-1), `Vulkan0`.
-infr is a release build of v0.8.0 (`435af2cb`), exported with `git archive` and
-built outside the checkout, default tuning, no config:
-`INFR_DEV=Vulkan0 infr bench <gguf> -p 512 -n 0 -d D -r 3 --ctx 34000 --json`.
-llama.cpp is `ref/llama.cpp` at `db11654` (2026-11-29), Vulkan build:
-`llama-bench -m <gguf> -p 512 -n 0 -d D -r 3 -ngl 99 -dev Vulkan0 -o json`
-(`ref/llama.cpp/build/bin/llama-bench`, not the `build-vulkan` path of the
-2026-12-13 section), flash attention at its default (auto). No `-ub` was passed
-to either tool, so the batch sizes are each tool's own default: infr's JSON
-reports `ubatch` 1024, llama-bench's reports `n_ubatch` 512 and `n_batch` 2048.
-Models: `unsloth` Qwen3-0.6B, Qwen3-1.7B and Qwen3-8B, all `Q4_K_M`. Each cell
-ran infr, llama.cpp, llama.cpp, infr (ABBA), each `-r 3`, all in one command:
-`gatr perf --what "pp512 d16k/d32k on v0.8.0, ABBA vs llama.cpp" --expires 60 -- ~/.cache/infr-deep-pp512/v080.sh`
-(raw JSON, `.err` logs and `load.txt` in `~/.cache/infr-deep-pp512/v080/`; these
-paths are on the linux-9060xt machine, not in the repo). Times are +08:00: the
-first run started at 14:20:14 (`load.txt`) and the last output, the 8B d32768
-round 2 `infr` JSON, was written at 14:29:34 (file mtime). The script waits for
-the 1-minute load to fall below 1.0 before each run; the load at the start of
-each run was 0.22 to 0.81 (`load.txt`; the 5-minute load fell from 1.95 to 0.70
-over the window).
+2. **2026-12-14, `pp512@d16k` and `pp512@d32k`, v0.8.0, Qwen3-0.6B, Qwen3-1.7B
+   and Qwen3-8B.** Raw JSON, `.err` logs and `load.txt` (not in the repository):
+   `~/.cache/infr-deep-pp512/v080/` on this machine (script
+   `~/.cache/infr-deep-pp512/v080.sh`). Ratios are the mean infr over the mean
+   llama.cpp of the two rounds' `avg_ts`, at three decimals, from the kept raw
+   output; the table's means are those round averages to one decimal.
+   - infr: release build of v0.8.0 (`435af2cb`), exported with `git archive` and
+     built outside the checkout, default tuning, no config.
+   - llama.cpp: `ref/llama.cpp` at `db11654` (2026-11-29), Vulkan build
+     `ref/llama.cpp/build/bin/llama-bench` (not the `build-vulkan` path of Run
+     1); build type not recorded; flash attention at its default (auto).
+   - Driver and device: Mesa 26.3.1, kernel 7.3.7-arch1-1, RADV GFX1200,
+     `Vulkan0`.
+   - Models: `unsloth` Qwen3-0.6B, Qwen3-1.7B and Qwen3-8B, all `Q4_K_M`.
+   - Commands:
+     `INFR_DEV=Vulkan0 infr bench <gguf> -p 512 -n 0 -d D -r 3 --ctx 34000 --json`
+     and
+     `llama-bench -m <gguf> -p 512 -n 0 -d D -r 3 -ngl 99 -dev Vulkan0 -o json`,
+     all in one command:
+     `gatr perf --what "pp512 d16k/d32k on v0.8.0, ABBA vs llama.cpp" --expires 60 -- ~/.cache/infr-deep-pp512/v080.sh`.
+   - Arm order: infr, llama.cpp, llama.cpp, infr (ABBA) in each cell; round 1 is
+     the first run of each tool, round 2 the second. Reps: `-r 3`.
+   - Ubatch: no `-ub` passed to either tool; infr's JSON reports `ubatch` 1024,
+     llama-bench's reports `n_ubatch` 512 and `n_batch` 2048.
+   - Load: the script waits for the 1-minute load to fall below 1.0 before each
+     run; the load at the start of each run was 0.22 to 0.81 (`load.txt`; the
+     5-minute load fell from 1.95 to 0.70 over the window). The first run
+     started at 14:20:14 (`load.txt`) and the last output, the 8B d32768 round 2
+     `infr` JSON, was written at 14:29:34 (file mtime). Times are +08:00.
+   - `Qwen3-8B` d32768, infr: both `infr-8B-d32768-1.err` and
+     `infr-8B-d32768-2.err` log `submit splitter ARMED` (1009 ms over 793
+     dispatches at 14:25:41 and 1008 ms at 14:28:16); no other `.err` file has
+     the line.
 
-`t/s` is each round's `avg_ts`; a mean is the mean of the two round averages.
-Round 1 is the first run of each tool in a cell, round 2 the second.
+   `t/s` is each round's `avg_ts`, rounds 1 and 2 (the infr and llama.cpp means
+   are the means of the two round averages):
 
-| Model, cell                    | infr t/s, rounds 1, 2 | llama.cpp t/s, rounds 1, 2 | Mean infr | Mean llama.cpp | infr / llama.cpp |
-| ------------------------------ | --------------------- | -------------------------- | --------: | -------------: | ---------------: |
-| Qwen3-0.6B Q4_K_M pp512@d16384 | 6885.96, 6862.78      | 7433.87, 7205.77           |    6874.4 |         7319.8 |            0.939 |
-| Qwen3-0.6B Q4_K_M pp512@d32768 | 4088.58, 4088.54      | 3482.72, 4330.57 §         |    4088.6 |            - § |              - § |
-| Qwen3-1.7B Q4_K_M pp512@d16384 | 4903.01, 4928.93      | 5192.22, 5265.07           |    4916.0 |         5228.6 |            0.940 |
-| Qwen3-1.7B Q4_K_M pp512@d32768 | 3308.14, 3310.05      | 3476.56, 3470.05           |    3309.1 |         3473.3 |            0.953 |
-| Qwen3-8B Q4_K_M pp512@d16384   | 1331.00, 1331.44      | 1541.22, 1544.14           |    1331.2 |         1542.7 |            0.863 |
-| Qwen3-8B Q4_K_M pp512@d32768   | 1002.70, 1002.38      | 1116.28, 1106.31           |    1002.5 |         1111.3 |            0.902 |
+   | Model, cell                    | infr t/s, rounds 1, 2 | llama.cpp t/s, rounds 1, 2 | Mean infr | Mean llama.cpp | infr / llama.cpp |
+   | ------------------------------ | --------------------- | -------------------------- | --------: | -------------: | ---------------: |
+   | Qwen3-0.6B Q4_K_M pp512@d16384 | 6885.96, 6862.78      | 7433.87, 7205.77           |    6874.4 |         7319.8 |            0.939 |
+   | Qwen3-0.6B Q4_K_M pp512@d32768 | 4088.58, 4088.54      | 3482.72, 4330.57 §         |    4088.6 |            - § |              - § |
+   | Qwen3-1.7B Q4_K_M pp512@d16384 | 4903.01, 4928.93      | 5192.22, 5265.07           |    4916.0 |         5228.6 |            0.940 |
+   | Qwen3-1.7B Q4_K_M pp512@d32768 | 3308.14, 3310.05      | 3476.56, 3470.05           |    3309.1 |         3473.3 |            0.953 |
+   | Qwen3-8B Q4_K_M pp512@d16384   | 1331.00, 1331.44      | 1541.22, 1544.14           |    1331.2 |         1542.7 |            0.863 |
+   | Qwen3-8B Q4_K_M pp512@d32768   | 1002.70, 1002.38      | 1116.28, 1106.31           |    1002.5 |         1111.3 |            0.902 |
 
-Per-rep t/s (`reps_ts` for infr, `samples_ts` for llama.cpp), rounds 1 and 2:
+   Per-rep t/s (`reps_ts` for infr, `samples_ts` for llama.cpp), rounds 1 and 2:
 
-| Model, cell                    | infr round 1              | infr round 2              | llama.cpp round 1         | llama.cpp round 2         |
-| ------------------------------ | ------------------------- | ------------------------- | ------------------------- | ------------------------- |
-| Qwen3-0.6B Q4_K_M pp512@d16384 | 6887.34, 6879.56, 6890.99 | 6874.59, 6878.20, 6835.54 | 7346.16, 7474.49, 7480.96 | 7474.12, 7123.72, 7019.47 |
-| Qwen3-0.6B Q4_K_M pp512@d32768 | 4092.60, 4087.92, 4085.21 | 4086.95, 4093.53, 4085.16 | 3363.01, 3397.08, 3688.08 | 4270.22, 4315.21, 4406.29 |
-| Qwen3-1.7B Q4_K_M pp512@d16384 | 4906.32, 4896.59, 4906.12 | 4920.92, 4936.89, 4928.97 | 5155.57, 5218.32, 5202.76 | 5211.04, 5298.30, 5285.86 |
-| Qwen3-1.7B Q4_K_M pp512@d32768 | 3308.83, 3312.22, 3303.36 | 3313.58, 3306.93, 3309.64 | 3443.67, 3487.29, 3498.71 | 3428.41, 3476.45, 3505.31 |
-| Qwen3-8B Q4_K_M pp512@d16384   | 1329.99, 1333.54, 1329.47 | 1331.45, 1331.63, 1331.23 | 1534.94, 1546.92, 1541.81 | 1538.13, 1548.34, 1545.96 |
-| Qwen3-8B Q4_K_M pp512@d32768   | 1002.50, 1003.70, 1001.89 | 1003.81, 1001.05, 1002.29 | 1098.88, 1125.05, 1124.90 | 1066.69, 1126.02, 1126.24 |
+   | Model, cell                    | infr round 1              | infr round 2              | llama.cpp round 1         | llama.cpp round 2         |
+   | ------------------------------ | ------------------------- | ------------------------- | ------------------------- | ------------------------- |
+   | Qwen3-0.6B Q4_K_M pp512@d16384 | 6887.34, 6879.56, 6890.99 | 6874.59, 6878.20, 6835.54 | 7346.16, 7474.49, 7480.96 | 7474.12, 7123.72, 7019.47 |
+   | Qwen3-0.6B Q4_K_M pp512@d32768 | 4092.60, 4087.92, 4085.21 | 4086.95, 4093.53, 4085.16 | 3363.01, 3397.08, 3688.08 | 4270.22, 4315.21, 4406.29 |
+   | Qwen3-1.7B Q4_K_M pp512@d16384 | 4906.32, 4896.59, 4906.12 | 4920.92, 4936.89, 4928.97 | 5155.57, 5218.32, 5202.76 | 5211.04, 5298.30, 5285.86 |
+   | Qwen3-1.7B Q4_K_M pp512@d32768 | 3308.83, 3312.22, 3303.36 | 3313.58, 3306.93, 3309.64 | 3443.67, 3487.29, 3498.71 | 3428.41, 3476.45, 3505.31 |
+   | Qwen3-8B Q4_K_M pp512@d16384   | 1329.99, 1333.54, 1329.47 | 1331.45, 1331.63, 1331.23 | 1534.94, 1546.92, 1541.81 | 1538.13, 1548.34, 1545.96 |
+   | Qwen3-8B Q4_K_M pp512@d32768   | 1002.50, 1003.70, 1001.89 | 1003.81, 1001.05, 1002.29 | 1098.88, 1125.05, 1124.90 | 1066.69, 1126.02, 1126.24 |
 
-§ **Qwen3-0.6B pp512@d32768: no ratio, the llama.cpp side is unstable here.**
-Its two rounds differ by more than the spread inside either: round 1's samples
-are 3363.01, 3397.08 and 3688.08 t/s (average 3482.72), round 2's are 4270.22,
-4315.21 and 4406.29 (average 4330.57). An earlier run the same day, outside this
-window, read 3073.28, 3105.64 and 3119.11 (average 3099.34;
-`~/.cache/infr-deep-pp512/llama-0.6B-d32768.json`). infr was steady across both
-rounds (4088.58 and 4088.54). The cause of the llama.cpp spread is not
-diagnosed, so no infr lead or trail is claimed for this cell. As a bound only:
-against the faster llama.cpp round (4330.57) infr's mean is 0.944x; against the
-slower round (3482.72) it would read 1.174x, which is why the cell is not
-summarised by a ratio.
+   § **Qwen3-0.6B pp512@d32768: no ratio.** llama.cpp's round 1 averaged 3482.72
+   t/s and round 2 4330.57, a difference larger than the spread inside either
+   round; an earlier run the same day, outside this window, read an average of
+   3099.34 (`~/.cache/infr-deep-pp512/llama-0.6B-d32768.json`).
 
-Reading the other cells:
+3. **2026-12-13, Qwen3-30B-A3B offload, 16 GB card.** The model (18.55 GB,
+   `Q4_K_M`, `unsloth/Qwen3-30B-A3B-GGUF`) does not fit the 16 GB card. Raw
+   files (not in the repository): `~/infr-logs/sweep/moe.sh`, `moe.txt` and
+   `moe-infr.err` (infr's placement log) on this machine.
+   - infr: the default automatic expert paging
+     (`infr --config <empty.toml> bench <model> <shape> -r 3`,
+     `INFR_DEV=Vulkan0`); tree not recorded for this run (Run 1's sweep, in the
+     same directory, was at `b97fc69c`). Its log says "MoE placement: the device
+     stayed short for ... ms (16.75 GB allocatable); paging every expert layer"
+     (1008 ms to 1012 ms across the runs) and "MoE pager: 48/48 expert layers
+     PAGED". The VRAM expert budget it logs is 10.95 GB (`ctx=528`, the `pp512`
+     runs), 11.22 GB (`ctx=145`, the `tg128` runs) and 10.41 GB (`ctx=4177`, the
+     `d4096` runs); the automatically sized host tier is 15.58 GB to 15.64 GB of
+     about 31.2 GB available host memory.
+   - llama.cpp: `db11654` (`build: db11654 (1)`),
+     `llama-bench -ngl 99 -ncmoe 12 -dev Vulkan0 -r 3`, so twelve layers'
+     experts stay on the CPU. N = 12 was chosen to leave headroom on the 16 GB
+     card. Probes at `-ncmoe` 4 to 16 all ran (unlogged), so running is no proof
+     of fit: RADV may spill to host memory silently. The `-ncmoe 20` arm (28 of
+     48 layers resident) was added on 2026-12-14 from `docs/backlog.md`, same
+     setup and two rounds; its loads and raw file are not recorded.
+   - Driver and device: Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, `Vulkan0`.
+   - Arm order and reps: two alternated rounds of `-r 3` per shape (infr,
+     llama.cpp, infr, llama.cpp); each figure is that round's mean. Ubatch: infr
+     1024 (the raw output prints it); llama-bench's not recorded.
+   - Load: under `gatr perf`; the 1-minute load read before each run was 0.68 to
+     1.49, above the 1.0 start rule for most of the run, so re-measure at a load
+     below 1 before quoting.
 
-- infr trails llama.cpp on prefill at depth on all three models, in all five
-  cells with a ratio: 0.939x and 0.940x on the 0.6B and 1.7B at 16k, 0.953x on
-  the 1.7B at 32k, 0.863x and 0.902x on the 8B at 16k and 32k.
-- **The 8B gap is the largest**: 0.863x at 16k (1331.2 against 1542.7 t/s,
-  -13.7%) and 0.902x at 32k (1002.5 against 1111.3 t/s, -9.8%). Its rounds and
-  reps agree within about 1% (of the larger value) on both tools at 16k, so the
-  gap is not noise.
-- infr's runs are steady: each cell's two rounds agree within 0.6% of the larger
-  value (1.7B at 16k, 4903.01 and 4928.93, is the widest). llama.cpp's two
-  rounds agree within 3.1% of the larger value at the cells with a ratio (0.6B
-  at 16k, 7433.87 and 7205.77, is the widest), with spread inside a round up to
-  6.1% of the larger value (0.6B at 16k round 2, 7474.12 to 7019.47).
-- **The 8B d32768 infr cell ran with split submits.** Both
-  `infr-8B-d32768-1.err` and `infr-8B-d32768-2.err` log `submit splitter ARMED`:
-  round 1 "a forward kept the GPU busy 1009 ms over 793 dispatches (past the
-  1000 ms danger threshold), so forwards now split every 196 dispatches for the
-  rest of this process" (14:25:41), round 2 the same with 1008 ms (14:28:16).
-  The splitter is infr's default behaviour and it arms within the process, so
-  the timed reps of that cell probably ran with split submits (which rep it
-  armed on is not recorded in the logs). No other `.err` file has the line (all
-  24 were searched), so no other cell ran split. It bears on the 0.902x figure;
-  whether it costs throughput was not measured here (no run with
-  `INFR_SUBMIT_DISPATCHES=0`).
-- Two rounds per tool, one device, one driver, one load level: the ratios carry
-  the spread of those runs and are not a sweep. The 2026-12-13 sweep below is at
-  another infr tree (`b97fc69c`) and does not carry these cells.
+   The ratio column is the quotient of the two printed means, computed here, not
+   printed by a tool. **The round-1 infr `pp512` of 675.3 t/s is not
+   representative**: its spread is 130.3% because one rep ran cold at 91.5 t/s
+   (the best rep reached 971.6), so the mean is dragged down; round 2 (925.0 to
+   948.0) is the figure to read. The runs were at a load above the start rule,
+   so re-measure them at a load below 1 before quoting them.
 
-### 2026-12-13 sweep: setup, load and caveats
+   | Shape      | Round | infr (t/s) | infr reps (t/s, spread) | load | llama.cpp `-ncmoe 12` (t/s) | load | llama.cpp `-ncmoe 20` (t/s) | infr / llama.cpp `-ncmoe 12` |
+   | ---------- | ----: | ---------: | ----------------------- | ---: | --------------------------: | ---: | --------------------------: | ---------------------------: |
+   | pp512      |     1 |      675.3 | 91.5 to 971.6, 130.3%   | 0.68 |               899.31 ± 1.41 | 1.23 |                      674.14 |                        0.751 |
+   | pp512      |     2 |      939.9 | 925.0 to 948.0, 2.5%    | 1.21 |               891.73 ± 6.23 | 1.18 |                      670.11 |                        1.054 |
+   | tg128      |     1 |       51.1 | 46.1 to 54.0, 15.6%     | 1.17 |                66.49 ± 0.23 | 0.91 |                       52.59 |                        0.769 |
+   | tg128      |     2 |       50.4 | 45.5 to 53.1, 15.0%     | 0.84 |                66.67 ± 0.40 | 0.96 |                       52.51 |                        0.756 |
+   | tg64@d4096 |     1 |       51.0 | 50.9 to 51.1, 0.3%      | 1.44 |                59.03 ± 0.29 | 1.31 |                       48.50 |                        0.864 |
+   | tg64@d4096 |     2 |       50.0 | 48.6 to 51.0, 4.6%      | 1.49 |                59.74 ± 0.55 | 1.43 |                       49.05 |                        0.837 |
 
-Raw files (not in the repository): `~/infr-logs/sweep/` on this machine:
-`sweep.txt` (the shallow rows), `deep-<model>-Q4_K_M.txt` (the depth rows, one
-per model), `meta.txt` (shas, times and loads), `run.sh` and `moe.sh` (the exact
-commands), `moe.txt` with `moe-infr.err` (the offload row and infr's placement
-log).
+   Analysis of the table (the share match, what infr's placement is):
+   [`../../internals/disk-streaming.md`](../../internals/disk-streaming.md),
+   "Qwen3-30B-A3B offload on the 16 GB card, measured".
 
-- **Builds:** infr release at `b97fc69c`; `llama-bench` from `ref/llama.cpp` at
-  `db11654` (`ref/llama.cpp/build-vulkan/bin/llama-bench`, Vulkan, static).
-- **Driver and device:** Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, `--dev Vulkan0`
-  (RX 9060 XT; `Vulkan1` is the Raphael iGPU and is not used).
-- **Models:** `unsloth/Qwen3-0.6B-GGUF`, `unsloth/Qwen3-1.7B-GGUF` and
-  `unsloth/Qwen3-8B-GGUF`, all `Q4_K_M`, from the HF cache; the offload row uses
-  `unsloth/Qwen3-30B-A3B-GGUF` `Q4_K_M`.
-- **Commands**, `-r 3`, `--config` pointing at an empty toml, `$LB` the
-  `llama-bench` path above; the shallow sweep once over all three models, then
-  one depth run per model:
+Where each run's reading is written down:
+[`../vulkan-long-context.md`](../vulkan-long-context.md), "RX 9060 XT RADV: the
+2026-12-13 sweep and the 2026-12-14 deep prefill, read".
 
-  ```sh
-  infr --config <empty.toml> compare --sweep --dev Vulkan0 -r 3 --llama-bench $LB <0.6B> <1.7B> <8B>
-  infr --config <empty.toml> compare --dev Vulkan0 -r 3 --ctx 16384,32768 --llama-bench $LB <model>
-  ```
+## Dated A/Bs
 
-- **Load.** Run under `gatr perf`, started once the 1-minute load was below 1.
-  `/proc/loadavg` (1-, 5- and 15-minute) was read by the script at each stage;
-  times are +08:00. The 5- and 15-minute loads at the start were high (10.61 and
-  13.39) while the 1-minute load was 0.80, so the machine had been busy shortly
-  before. The load during each run was not logged, only at the stage starts:
+### 2026-12-14: `attn_mrows.min_rows`, default against 3
 
-  | Stage                     | Time     | 1 min | 5 min | 15 min |
-  | ------------------------- | -------- | ----: | ----: | -----: |
-  | Shallow sweep start       | 20:06:32 |  0.80 | 10.61 |  13.39 |
-  | Shallow sweep end         | 20:10:44 |  0.61 |  5.02 |  10.40 |
-  | 0.6B depth run start      | 20:10:44 |  0.61 |  5.02 |  10.40 |
-  | 1.7B depth run start      | 20:19:10 |  0.28 |  1.24 |   6.20 |
-  | 8B depth run start        | 20:30:28 |  0.29 |  0.38 |   3.12 |
-  | Everything done (no load) | 21:06:16 |     - |     - |      - |
+- Tree: release binary with sha256 prefix `9299a815d2c4`, not recorded against a
+  commit. Held row, not landed: `docs/backlog.md`,
+  `B-RDNA4-RADV-MROWS-MIN-ROWS`.
+- Device and driver: RX 9060 XT, Mesa RADV 26.3.1, kernel 7.3.7, `Vulkan0`.
+- Command: `infr --config <empty file> bench <model> -p P -n 0 -d D -r 3`, with
+  `INFR_TUNE` unset (default, `attn_mrows.min_rows` 12) or
+  `INFR_TUNE=attn_mrows.min_rows=3`, Qwen3 `Q4_K_M` throughout.
+- Arm order: alternated over two rounds. Reps: `-r 3`.
+- Load: under `gatr perf`, started at a 1-minute load below 1. Date: the backlog
+  entry's (2026-12-14); the run's own date is not recorded.
+- Each cell is the two rounds' t/s; the means and the ratio are not recorded.
 
-  The 1-minute load was below 1 at every stage start. The `compare` tables print
-  one figure per cell and not the reps' spread, and no cell was re-run, so the
-  single-cell noise is not measured; the `pp2` to `pp8` rows at depth are the
-  cells to re-run before any conclusion rests on them.
+| Model      | Depth | Shape | default (t/s) | min_rows 3 (t/s) |
+| ---------- | ----: | ----- | ------------- | ---------------- |
+| Qwen3-0.6B |  8192 | pp2   | 255.3 / 256.0 | 256.5 / 253.5    |
+| Qwen3-0.6B |  8192 | pp3   | 325.3 / 326.2 | 372.7 / 378.6    |
+| Qwen3-0.6B |  8192 | pp4   | 354.4 / 357.0 | 486.2 / 479.4    |
+| Qwen3-0.6B | 16384 | pp2   | 123.5 / 122.7 | 122.3 / 123.1    |
+| Qwen3-0.6B | 16384 | pp3   | 137.3 / 135.8 | 213.8 / 213.9    |
+| Qwen3-0.6B | 16384 | pp4   | 143.4 / 143.3 | 277.2 / 277.0    |
+| Qwen3-0.6B | 32768 | pp2   | 65.8 / 65.5   | 65.8 / 65.5      |
+| Qwen3-0.6B | 32768 | pp3   | 72.0 / 71.8   | 109.0 / 109.0    |
+| Qwen3-0.6B | 32768 | pp4   | 73.6 / 73.7   | 143.5 / 142.8    |
+| Qwen3-1.7B |  8192 | pp2   | 191.1 / 193.0 | 187.9 / 193.1    |
+| Qwen3-1.7B |  8192 | pp3   | 256.1 / 253.2 | 289.6 / 295.9    |
+| Qwen3-1.7B |  8192 | pp4   | 288.5 / 294.6 | 388.5 / 387.0    |
+| Qwen3-1.7B | 16384 | pp2   | 106.2 / 106.3 | 104.3 / 107.6    |
+| Qwen3-1.7B | 16384 | pp3   | 123.4 / 121.6 | 182.6 / 183.2    |
+| Qwen3-1.7B | 16384 | pp4   | 131.5 / 132.0 | 239.5 / 241.6    |
+| Qwen3-1.7B | 32768 | pp2   | 60.8 / 60.9   | 60.5 / 60.8      |
+| Qwen3-1.7B | 32768 | pp3   | 68.0 / 67.8   | 100.3 / 100.4    |
+| Qwen3-1.7B | 32768 | pp4   | 70.7 / 70.8   | 130.9 / 130.9    |
+| Qwen3-8B   |  8192 | pp2   | 73.4 / 72.1   | 73.6 / 74.2      |
+| Qwen3-8B   |  8192 | pp3   | 94.2 / 95.4   | 99.5 / 99.5      |
+| Qwen3-8B   |  8192 | pp4   | 110.9 / 112.1 | 129.7 / 129.4    |
+| Qwen3-8B   | 16384 | pp2   | 51.9 / 52.0   | 52.6 / 51.9      |
+| Qwen3-8B   | 16384 | pp3   | 62.8 / 62.6   | 70.3 / 70.3      |
+| Qwen3-8B   | 16384 | pp4   | 68.8 / 69.4   | 92.1 / 91.7      |
+| Qwen3-8B   | 32768 | pp2   | 34.4 / 34.4   | 34.4 / 34.4      |
+| Qwen3-8B   | 32768 | pp3   | 39.1 / 38.9   | 46.2 / 46.1      |
+| Qwen3-8B   | 32768 | pp4   | 41.3 / 41.3   | 60.3 / 60.0      |
 
-### 2026-12-13: Qwen3-30B-A3B offload on the 16 GB card
+Verdict: `min_rows = 3` wins pp3 and pp4 on all three models at 8192 to 32768
+and leaves pp2 on the default route; backs the row `radv-rdna4-mrows-min-rows`,
+written and held on `rdna4-linux/mrows-min-rows-3-wip` (`027d722d`), not in
+`table.toml`.
 
-The model (18.55 GB, `Q4_K_M`) does not fit the 16 GB card, so it is offloaded.
-This table is separate from the summary because **the two sides are not the same
-configuration**: infr pages experts over PCIe into a VRAM cache, while llama.cpp
-computes twelve layers' experts on the CPU. The ratio compares two offload
-strategies, not one placement.
+### 2026-12-14: `attn_mrows.min_rows`, default against 2
 
-- **infr:** the default automatic expert paging
-  (`infr --config <empty.toml> bench <model> <shape> -r 3`, `INFR_DEV=Vulkan0`).
-  Its log says "MoE placement: the device stayed short for ... ms (16.75 GB
-  allocatable); paging every expert layer" (1008 ms to 1012 ms across the runs)
-  and "MoE pager: 48/48 expert layers PAGED". The VRAM expert budget it logs is
-  10.95 GB (`ctx=528`, the `pp512` runs), 11.22 GB (`ctx=145`, the `tg128` runs)
-  and 10.41 GB (`ctx=4177`, the `d4096` runs); the automatically sized host tier
-  is 15.58 GB to 15.64 GB of about 31.2 GB available host memory.
-- **llama-bench:** `-ngl 99 -ncmoe 12 -dev Vulkan0 -r 3`, so twelve layers'
-  experts stay on the CPU. N = 12 was chosen to leave headroom on the 16 GB
-  card. Probes at `-ncmoe` 4 to 16 all ran (unlogged), so running is no proof of
-  fit: RADV may spill to host memory silently.
-- **Lock:** run under `gatr perf`.
-- **Rounds:** two alternated rounds of `-r 3` per shape (infr, llama, infr,
-  llama); each figure is that round's mean. The 1-minute load read before each
-  run was 0.68 to 1.49, above the 1.0 start rule for most of the run.
+- Tree: release build of `b97fc69c`. Device, driver, command, arm order, reps
+  and load as in the A/B above, with `INFR_TUNE=attn_mrows.min_rows=2` as the
+  second arm.
+- At depth 0 and 4096 `min_rows = 2` moved nothing (`min_kv` 8192 gates it):
+  every pp2, pp3, pp4 and pp6 cell of the three models stayed within -0.9% (1.7B
+  pp2 at d0) to +1.8% (1.7B pp6 at d4096) of the default.
 
-| Shape      | Round | infr (t/s) | infr reps (t/s, spread) | load | llama.cpp (t/s) | load | infr / llama.cpp |
-| ---------- | ----: | ---------: | ----------------------- | ---: | --------------: | ---: | ---------------: |
-| pp512      |     1 |      675.3 | 91.5 to 971.6, 130.3%   | 0.68 |   899.31 ± 1.41 | 1.23 |            0.751 |
-| pp512      |     2 |      939.9 | 925.0 to 948.0, 2.5%    | 1.21 |   891.73 ± 6.23 | 1.18 |            1.054 |
-| tg128      |     1 |       51.1 | 46.1 to 54.0, 15.6%     | 1.17 |    66.49 ± 0.23 | 0.91 |            0.769 |
-| tg128      |     2 |       50.4 | 45.5 to 53.1, 15.0%     | 0.84 |    66.67 ± 0.40 | 0.96 |            0.756 |
-| tg64@d4096 |     1 |       51.0 | 50.9 to 51.1, 0.3%      | 1.44 |    59.03 ± 0.29 | 1.31 |            0.864 |
-| tg64@d4096 |     2 |       50.0 | 48.6 to 51.0, 4.6%      | 1.49 |    59.74 ± 0.55 | 1.43 |            0.837 |
+| Model      | Depth | Shape | default (t/s) | min_rows 2 (t/s) |
+| ---------- | ----: | ----- | ------------- | ---------------- |
+| Qwen3-0.6B |  8192 | pp2   | 254.5 / 254.0 | 265.0 / 263.2    |
+| Qwen3-0.6B |  8192 | pp3   | 322.8 / 321.1 | 381.2 / 379.3    |
+| Qwen3-0.6B |  8192 | pp4   | 354.5 / 350.9 | 486.3 / 485.5    |
+| Qwen3-0.6B |  8192 | pp6   | 408.2 / 416.4 | 450.5 / 448.3    |
+| Qwen3-0.6B | 16384 | pp2   | 121.1 / 122.2 | 144.3 / 145.6    |
+| Qwen3-0.6B | 16384 | pp3   | 135.9 / 136.0 | 209.3 / 212.3    |
+| Qwen3-0.6B | 16384 | pp4   | 142.8 / 142.8 | 278.2 / 277.9    |
+| Qwen3-0.6B | 16384 | pp6   | 146.9 / 147.5 | 240.6 / 239.9    |
+| Qwen3-0.6B | 32768 | pp2   | 65.5 / 65.5   | 75.2 / 74.9      |
+| Qwen3-0.6B | 32768 | pp3   | 71.7 / 71.6   | 109.6 / 109.0    |
+| Qwen3-0.6B | 32768 | pp4   | 74.2 / 73.9   | 142.8 / 143.3    |
+| Qwen3-0.6B | 32768 | pp6   | 75.5 / 75.4   | 119.2 / 119.1    |
+| Qwen3-1.7B |  8192 | pp2   | 194.2 / 192.9 | 203.5 / 198.4    |
+| Qwen3-1.7B |  8192 | pp3   | 258.2 / 255.4 | 295.3 / 295.2    |
+| Qwen3-1.7B |  8192 | pp4   | 294.4 / 281.8 | 384.0 / 384.7    |
+| Qwen3-1.7B |  8192 | pp6   | 347.0 / 351.5 | 380.4 / 382.4    |
+| Qwen3-1.7B | 16384 | pp2   | 105.7 / 107.3 | 123.0 / 125.0    |
+| Qwen3-1.7B | 16384 | pp3   | 123.4 / 123.0 | 182.6 / 184.9    |
+| Qwen3-1.7B | 16384 | pp4   | 132.5 / 130.7 | 238.3 / 239.1    |
+| Qwen3-1.7B | 16384 | pp6   | 138.4 / 138.6 | 220.6 / 218.7    |
+| Qwen3-1.7B | 32768 | pp2   | 60.8 / 60.8   | 69.1 / 68.4      |
+| Qwen3-1.7B | 32768 | pp3   | 68.1 / 67.9   | 100.8 / 100.8    |
+| Qwen3-1.7B | 32768 | pp4   | 70.7 / 70.5   | 131.8 / 131.8    |
+| Qwen3-1.7B | 32768 | pp6   | 73.0 / 73.0   | 114.0 / 113.9    |
+| Qwen3-8B   |  8192 | pp2   | 72.6 / 72.1   | 67.5 / 67.8      |
+| Qwen3-8B   |  8192 | pp3   | 95.4 / 97.4   | 99.3 / 99.4      |
+| Qwen3-8B   |  8192 | pp4   | 112.0 / 110.9 | 130.9 / 130.5    |
+| Qwen3-8B   |  8192 | pp6   | 135.9 / 135.9 | 140.2 / 141.2    |
+| Qwen3-8B   | 16384 | pp2   | 52.3 / 53.2   | 48.0 / 48.0      |
+| Qwen3-8B   | 16384 | pp3   | 63.4 / 62.5   | 71.0 / 70.5      |
+| Qwen3-8B   | 16384 | pp4   | 69.4 / 68.8   | 91.7 / 91.8      |
+| Qwen3-8B   | 16384 | pp6   | 77.5 / 77.7   | 91.6 / 91.2      |
+| Qwen3-8B   | 32768 | pp2   | 34.7 / 34.4   | 31.6 / 31.6      |
+| Qwen3-8B   | 32768 | pp3   | 39.1 / 39.0   | 46.2 / 46.2      |
+| Qwen3-8B   | 32768 | pp4   | 41.3 / 41.3   | 60.2 / 60.5      |
+| Qwen3-8B   | 32768 | pp6   | 44.7 / 44.8   | 54.2 / 54.1      |
 
-The ratio column is the quotient of the two printed means, computed here, not
-printed by a tool. **The round-1 infr `pp512` of 675.3 t/s is not
-representative**: its spread is 130.3% because one rep ran cold at 91.5 t/s (the
-best rep reached 971.6), so the mean is dragged down; round 2 (925.0 to 948.0)
-is the figure to read. The runs were at a load above the start rule, so
-re-measure them at a load below 1 before quoting them.
+Verdict: `min_rows = 2` wins on the 0.6B and 1.7B and loses on the 8B at pp2
+(8192: 72.6 / 72.1 to 67.5 / 67.8 t/s), which is why the held row
+`radv-rdna4-mrows-min-rows` sets 3 (`B-RDNA4-RADV-MROWS-MIN-ROWS`).
 
-### Decode GQA grouping on Mesa 26.3.1: the ladder `2@0;4@4` (2026-12-07)
+### 2026-12-13: `gemm.coopmat_fresh_acc`, default against `true`
 
-`attn_split.decode_gqa_heads` was measured here on Mesa 25.3.5 (the 2026-12-02
-sweep in [`../vulkan-decode.md`](../vulkan-decode.md), "RX 9060 XT under RADV"),
-which left the card on the default `2`. After the driver update it was measured
-again, with a ladder as a third candidate. Decision: the row
-`radv-rx9060xt-decode-gqa-ladder` sets `attn_split.decode_gqa_heads` to
-`2@0;4@4` on this card under RADV. Only Qwen3-8B at d32768 gains, +2.7% over
-`2`; every other cell is within its spread, so the row costs nothing shallow.
+- Tree: release build of `fa312854`.
+- Device and driver: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel
+  7.3.7-arch1-1), `Vulkan0`.
+- Command: `infr bench <model> -p P -n 0 [-d D] --json`, `--config` an empty
+  file, `-r 3` at d0 and `-r 2` at depth. A is the default tuning, C is
+  `INFR_TUNE=gemm.float_coopmat=true,gemm.coopmat_fresh_acc=true`; K-quant
+  dtypes ignore `gemm.float_coopmat`, so C against A on them is this parameter
+  alone. B and D are other arms of the same script and are not tabled.
+- Arm order: A B C D D C B A, as one `gatr perf` command
+  (`~/infr-logs/fa/speed.sh` on the linux-9060xt machine, not in the repo).
+- Load: 1-minute load at the start of every run at most 0.97, 2026-12-13.
 
-Setup, both runs: release build of `main` at `7fca4085`, Vulkan0 (the RX 9060
-XT, Mesa RADV 26.3.1, kernel 7.3.7-arch1-1), under `agent-lock perf`, models
-`unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3-8B-GGUF`, both `Q4_K_M`. Each run:
+Prefill t/s per run in run order, A against C:
 
-```sh
-INFR_TUNE=attn_split.decode_gqa_heads=<arm> infr --config <empty file> bench <model> -p 0 -n N -d D -r 3 --dev Vulkan0 --json
-```
+| Model, cell                   | A t/s            | C t/s            | Mean A | Mean C | C / A   |
+| ----------------------------- | ---------------- | ---------------- | ------ | ------ | ------- |
+| LFM3-1.7B-Q4_K_M pp512        | 8703.76, 6841.75 | 6727.53, 8890.65 | 7772.8 | 7809.1 | 1.005 ‡ |
+| LFM3-1.7B-Q4_K_M pp2048       | 8432.27, 9018.38 | 9337.13, 9335.01 | 8725.3 | 9336.1 | 1.070 † |
+| LFM3-1.7B-Q4_K_M pp512@d16384 | 7249.84, 7275.09 | 7452.36, 7436.82 | 7262.5 | 7444.6 | 1.025   |
+| LFM3-1.7B-Q4_K_M pp512@d32768 | 6307.30, 6283.05 | 6445.02, 6406.05 | 6295.2 | 6425.5 | 1.021   |
+| Qwen3-1.7B-Q6_K pp512         | 6587.47, 5956.16 | 6211.87, 6969.83 | 6271.8 | 6590.9 | 1.051 ‡ |
+| Qwen3-1.7B-Q6_K pp2048        | 6421.13, 6649.66 | 7053.05, 7053.52 | 6535.4 | 7053.3 | 1.079 † |
+| Qwen3-1.7B-Q6_K pp512@d16384  | 4132.40, 4134.17 | 4262.61, 4271.54 | 4133.3 | 4267.1 | 1.032   |
+| Qwen3-1.7B-Q6_K pp512@d32768  | 2951.77, 2946.64 | 3011.57, 3014.20 | 2949.2 | 3012.9 | 1.022   |
 
-with `N` = 128 at d0 and 64 at depth, the default `llama-bench` workload, `-r 3`
-with the warm-up rep kept (not dropped). Before every run the script waited for
-the 1-minute load below 1.0, VRAM in use below 1 GiB, the junction below 50 °C
-and the CPU Tctl below 60 °C. Each figure is one run's `avg_ts`, in run order;
-"rep range" is the lowest to highest of all the runs' reps. The ratio is the
-arm's mean over `2`'s mean. The junction and Tctl columns are the card's
-junction and the CPU's Tctl at the start and the end of the cell's runs.
+† A runs first in each cell (A B C D D C B A), so its first run carries the
+warm-up (first reps 7396.04 and 5984.09 at pp2048); against the second A run
+alone the ratios are 1.035 (9336.1 / 9018.38) and 1.061 (7053.3 / 6649.66).
 
-**Run 1, `1`, `2`, `4` and `auto`** (`~/infr-logs/remeasure/step2.sh`,
-2026-12-07 11:24 to 14:41 +08:00, the `dgqa` part). Two rounds per cell, the
-second in reverse arm order (Qwen3-1.7B: `1 2 auto` then `auto 2 1`; Qwen3-8B:
-`1 2 4 auto` then `auto 4 2 1`; `4` is not run on Qwen3-1.7B, which has two
-query heads per kv head and takes the `2` build for `4`).
+‡ The pp512 runs spread widely (the A runs of LFM3-Q4 read 8703.76 and 6841.75,
+those of Qwen3-Q6_K 6587.47 and 5956.16), so the shallow gain is not resolved.
+
+Verdict: C is +2.1% to +3.2% at depth (runs within 1%) and costs no speed in any
+cell; backs the row `radv-rdna4-coopmat-fresh-acc`.
+
+### Float GEMMs: coopmat against the fma GEMM, `gemm.float_coopmat` (2026-12-12)
+
+Kept under this title because `rx9060xt-amdwin.md` cites it
+(`B-AMDWIN-PAGE-RADV-CITERS`); it is the A/B of `gemm.float_coopmat`, ON against
+OFF.
+
+- Tree: release build of `c5ea4e31`.
+- Device and driver: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel
+  7.3.7-arch1-1), `Vulkan0`.
+- Command:
+  `infr --config <empty file> bench <model> -p P -n 0 [-d D] -r 3 --dev Vulkan0 --json`
+  with `INFR_TUNE=gemm.float_coopmat=true|false` (`-r 2` at depth); F16 models
+  only (BF16 takes the same route and is unmeasured; decode not measured).
+- Arm order: ON OFF OFF ON.
+- Load: 1-minute load 0.28 to 0.93 at the start, 2026-12-12. The two ERNIE ON
+  runs at pp512 and pp2048 spread widely, so those ratios are loose.
+
+Prefill t/s per run, ON (coopmat, the old default) against OFF (fma, the row):
+
+| Model, cell                        | ON (coopmat) t/s   | OFF (fma) t/s    | Mean ON  | Mean OFF | OFF / ON |
+| ---------------------------------- | ------------------ | ---------------- | -------- | -------- | -------- |
+| LFM3-1.7B-F16 pp512                | 2401.22, 2200.45   | 1520.39, 1522.39 | 2300.84  | 1521.39  | 0.661    |
+| LFM3-1.7B-F16 pp2048               | 2346.78, 2344.69   | 1602.11, 1600.81 | 2345.74  | 1601.46  | 0.683    |
+| LFM3-1.7B-F16 pp512@d16384         | 2326.55, 2322.58   | 1532.42, 1534.70 | 2324.57  | 1533.56  | 0.660    |
+| ERNIE-4.5-0.3B-PT-F16 pp512        | 12841.42, 10658.61 | 6238.98, 6066.02 | 11750.01 | 6152.50  | 0.524    |
+| ERNIE-4.5-0.3B-PT-F16 pp2048       | 13080.50, 16475.12 | 8595.00, 9219.51 | 14777.81 | 8907.26  | 0.603    |
+| ERNIE-4.5-0.3B-PT-F16 pp512@d16384 | 7124.33, 7092.72   | 5388.13, 5373.61 | 7108.52  | 5380.87  | 0.757    |
+
+Verdict: prefill falls to 0.52x to 0.76x with OFF; backs the row
+`radv-rdna4-float-coopmat-off`, taken for accuracy (the KL table:
+`docs/kernel-tuning.md`, `gemm.float_coopmat`).
+
+### 2026-12-07: `attn_split.decode_gqa_heads`, `2`, `auto` and `2@0;4@4`
+
+- Tree: release build of `main` at `7fca4085`.
+- Device and driver: `Vulkan0` (RX 9060 XT, Mesa RADV 26.3.1, kernel
+  7.3.7-arch1-1); models `unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3-8B-GGUF`,
+  both `Q4_K_M`.
+- Command:
+  `INFR_TUNE=attn_split.decode_gqa_heads=<arm> infr --config <empty file> bench <model> -p 0 -n N -d D -r 3 --dev Vulkan0 --json`,
+  `N` = 128 at d0 and 64 at depth, the default `llama-bench` workload, the
+  warm-up rep kept.
+- Arm order: three rounds per cell, `2 auto 2@0;4@4`, `2@0;4@4 auto 2` and
+  `auto 2@0;4@4 2`. Script: `~/infr-logs/remeasure/dgqa2.sh`, 2026-12-07 14:54
+  to 16:09 +08:00, under `agent-lock perf`.
+- Load: the script's start line reads load 17.70, taken before `agent-lock perf`
+  had drained the other jobs; every run line carries its own load, read after
+  the script waited for it to fall below 1.0, VRAM in use below 1 GiB, the
+  junction below 50 °C and the CPU Tctl below 60 °C.
+- Each figure is one run's `avg_ts`, in run order; "rep range" is the lowest to
+  highest of all the runs' reps; the ratio is the arm's mean over `2`'s mean;
+  the junction and Tctl columns are the card's and the CPU's, at the start and
+  the end of the cell's runs.
+
+| Cell                   | Arm       | t/s per run              |   mean |  vs 2 | rep range        | load at start | junction start → end (°C) | Tctl start → end (°C) |
+| ---------------------- | --------- | ------------------------ | -----: | ----: | ---------------- | ------------- | ------------------------- | --------------------- |
+| Qwen3-1.7B tg128 d0    | `2`       | 227.27 / 225.09 / 228.11 | 226.82 |     — | 224.78 to 228.33 | 0.34 to 0.99  | 48 to 49 → 61 to 65       | 56 → 57 to 58         |
+| Qwen3-1.7B tg128 d0    | `auto`    | 228.58 / 229.36 / 227.92 | 228.62 | +0.8% | 226.52 to 230.05 | 0.35 to 0.84  | 49 → 62 to 64             | 56 → 57 to 58         |
+| Qwen3-1.7B tg128 d0    | `2@0;4@4` | 227.48 / 228.63 / 227.14 | 227.75 | +0.4% | 225.02 to 229.07 | 0.27 to 0.87  | 49 → 63 to 64             | 56 to 57 → 57 to 58   |
+| Qwen3-8B tg128 d0      | `2`       | 60.88 / 60.89 / 60.75    |  60.84 |     — | 60.72 to 60.93   | 0.13 to 0.95  | 48 to 50 → 70 to 72       | 56 → 57               |
+| Qwen3-8B tg128 d0      | `auto`    | 61.27 / 60.92 / 60.87    |  61.02 | +0.3% | 60.82 to 61.37   | 0.22 to 0.62  | 49 to 50 → 71 to 72       | 56 → 57               |
+| Qwen3-8B tg128 d0      | `2@0;4@4` | 60.78 / 60.76 / 60.88    |  60.81 | −0.1% | 60.70 to 60.97   | 0.24 to 0.46  | 49 → 71 to 72             | 56 → 57               |
+| Qwen3-1.7B tg64 d4096  | `2`       | 170.45 / 170.58 / 170.39 | 170.47 |     — | 170.15 to 170.65 | 0.06 to 0.17  | 49 → 67                   | 55 to 56 → 57         |
+| Qwen3-1.7B tg64 d4096  | `auto`    | 168.76 / 169.29 / 169.05 | 169.03 | −0.8% | 168.63 to 169.35 | 0.04 to 0.23  | 49 → 67                   | 55 to 56 → 57         |
+| Qwen3-1.7B tg64 d4096  | `2@0;4@4` | 170.46 / 169.15 / 170.54 | 170.05 | −0.2% | 168.34 to 170.55 | 0.11 to 0.23  | 49 → 66 to 67             | 55 to 56 → 57         |
+| Qwen3-8B tg64 d4096    | `2`       | 53.32 / 53.22 / 53.27    |  53.27 |     — | 53.16 to 53.32   | 0.07 to 0.13  | 49 → 75                   | 55 to 56 → 57         |
+| Qwen3-8B tg64 d4096    | `auto`    | 53.88 / 53.86 / 53.82    |  53.85 | +1.1% | 53.73 to 53.96   | 0.04 to 0.21  | 49 → 75 to 76             | 55 to 56 → 57         |
+| Qwen3-8B tg64 d4096    | `2@0;4@4` | 53.30 / 53.25 / 53.23    |  53.26 | −0.0% | 53.19 to 53.32   | 0.13 to 0.29  | 49 → 75 to 76             | 55 to 56 → 57         |
+| Qwen3-1.7B tg64 d16384 | `2`       | 94.51 / 96.43 / 94.72    |  95.22 |     — | 94.23 to 96.53   | 0.11 to 0.33  | 49 → 75                   | 56 → 57               |
+| Qwen3-1.7B tg64 d16384 | `auto`    | 96.05 / 95.34 / 95.72    |  95.70 | +0.5% | 94.57 to 96.79   | 0.06 to 0.14  | 49 → 75                   | 55 → 57               |
+| Qwen3-1.7B tg64 d16384 | `2@0;4@4` | 94.42 / 94.66 / 95.06    |  94.71 | −0.5% | 94.15 to 96.83   | 0.05 to 0.13  | 49 → 75                   | 56 → 57               |
+| Qwen3-8B tg64 d16384   | `2`       | 39.04 / 39.05 / 39.07    |  39.05 |     — | 39.02 to 39.09   | 0.06 to 0.15  | 49 → 83                   | 55 to 56 → 57 to 58   |
+| Qwen3-8B tg64 d16384   | `auto`    | 39.06 / 39.06 / 39.07    |  39.06 | +0.0% | 39.03 to 39.12   | 0.07 to 0.20  | 49 to 50 → 83             | 56 → 57 to 58         |
+| Qwen3-8B tg64 d16384   | `2@0;4@4` | 39.04 / 39.05 / 39.09    |  39.06 | +0.0% | 39.02 to 39.10   | 0.15 to 0.37  | 49 to 50 → 83             | 55 to 56 → 57 to 58   |
+| Qwen3-1.7B tg64 d32768 | `2`       | 56.90 / 56.90 / 56.86    |  56.89 |     — | 56.75 to 56.97   | 0.03 to 0.14  | 49 → 81                   | 55 to 56 → 57         |
+| Qwen3-1.7B tg64 d32768 | `auto`    | 56.86 / 56.98 / 56.89    |  56.91 | +0.0% | 56.80 to 57.13   | 0.15 to 0.23  | 49 to 50 → 81             | 55 → 57               |
+| Qwen3-1.7B tg64 d32768 | `2@0;4@4` | 56.89 / 56.94 / 56.83    |  56.89 | +0.0% | 56.73 to 56.96   | 0.07 to 0.20  | 49 → 81                   | 55 → 57               |
+| Qwen3-8B tg64 d32768   | `2`       | 26.36 / 26.38 / 26.37    |  26.37 |     — | 26.35 to 26.40   | 0.19 to 0.32  | 49 to 50 → 85             | 55 to 56 → 58         |
+| Qwen3-8B tg64 d32768   | `auto`    | 27.07 / 27.09 / 27.09    |  27.08 | +2.7% | 27.05 to 27.10   | 0.08 to 0.12  | 49 → 85                   | 55 to 56 → 58         |
+| Qwen3-8B tg64 d32768   | `2@0;4@4` | 27.08 / 27.11 / 27.09    |  27.09 | +2.7% | 27.07 to 27.14   | 0.04 to 0.26  | 49 → 85                   | 55 to 56 → 58         |
+
+Verdict: Qwen3-8B d32768 gains +2.7% and every other cell is within its spread;
+backs the row `radv-rx9060xt-decode-gqa-ladder` (`2@0;4@4`); `auto` loses
+Qwen3-1.7B tg64 d4096 by 0.8%.
+
+### 2026-12-07: `attn_split.decode_gqa_heads`, `1`, `2`, `4` and `auto`
+
+- Tree, device, driver, models, command and load rules as in the A/B above.
+- Arm order: two rounds per cell, the second in reverse arm order (Qwen3-1.7B:
+  `1 2 auto` then `auto 2 1`; Qwen3-8B: `1 2 4 auto` then `auto 4 2 1`); `4` is
+  not run on Qwen3-1.7B, which has two query heads per kv head and takes the `2`
+  build for `4`. Script: `~/infr-logs/remeasure/step2.sh`, the `dgqa` part,
+  2026-12-07 11:24 to 14:41 +08:00.
 
 | Cell                   | Arm    | t/s per run     |   mean |   vs 2 | rep range        | load at start | junction start → end (°C) | Tctl start → end (°C) |
 | ---------------------- | ------ | --------------- | -----: | -----: | ---------------- | ------------- | ------------------------- | --------------------- |
@@ -379,136 +541,28 @@ query heads per kv head and takes the `2` build for `4`).
 | Qwen3-8B tg64 d32768   | `4`    | 27.08 / 27.07   |  27.07 |  +2.7% | 27.07 to 27.09   | 0.04 to 0.11  | 49 to 50 → 86             | 56 → 59               |
 | Qwen3-8B tg64 d32768   | `auto` | 27.07 / 27.08   |  27.07 |  +2.7% | 27.05 to 27.10   | 0.11 to 0.13  | 49 → 86                   | 56 → 59               |
 
-**Run 2, `2`, `auto` and `2@0;4@4`** (`~/infr-logs/remeasure/dgqa2.sh`,
-2026-12-07 14:54 to 16:09 +08:00). Three rounds per cell, in the orders
-`2 auto 2@0;4@4`, `2@0;4@4 auto 2` and `auto 2@0;4@4 2`. The script's start line
-reads load 17.70, taken before `agent-lock perf` had drained the other jobs;
-every run line carries its own load, read after the script waited for it to fall
-below 1.0.
+Verdict: `1` loses 20.5% at Qwen3-8B d32768 while `4` and `auto` gain 2.7%
+there; the figures the row `radv-rx9060xt-decode-gqa-ladder` was chosen from.
 
-| Cell                   | Arm       | t/s per run              |   mean |  vs 2 | rep range        | load at start | junction start → end (°C) | Tctl start → end (°C) |
-| ---------------------- | --------- | ------------------------ | -----: | ----: | ---------------- | ------------- | ------------------------- | --------------------- |
-| Qwen3-1.7B tg128 d0    | `2`       | 227.27 / 225.09 / 228.11 | 226.82 |     — | 224.78 to 228.33 | 0.34 to 0.99  | 48 to 49 → 61 to 65       | 56 → 57 to 58         |
-| Qwen3-1.7B tg128 d0    | `auto`    | 228.58 / 229.36 / 227.92 | 228.62 | +0.8% | 226.52 to 230.05 | 0.35 to 0.84  | 49 → 62 to 64             | 56 → 57 to 58         |
-| Qwen3-1.7B tg128 d0    | `2@0;4@4` | 227.48 / 228.63 / 227.14 | 227.75 | +0.4% | 225.02 to 229.07 | 0.27 to 0.87  | 49 → 63 to 64             | 56 to 57 → 57 to 58   |
-| Qwen3-8B tg128 d0      | `2`       | 60.88 / 60.89 / 60.75    |  60.84 |     — | 60.72 to 60.93   | 0.13 to 0.95  | 48 to 50 → 70 to 72       | 56 → 57               |
-| Qwen3-8B tg128 d0      | `auto`    | 61.27 / 60.92 / 60.87    |  61.02 | +0.3% | 60.82 to 61.37   | 0.22 to 0.62  | 49 to 50 → 71 to 72       | 56 → 57               |
-| Qwen3-8B tg128 d0      | `2@0;4@4` | 60.78 / 60.76 / 60.88    |  60.81 | −0.1% | 60.70 to 60.97   | 0.24 to 0.46  | 49 → 71 to 72             | 56 → 57               |
-| Qwen3-1.7B tg64 d4096  | `2`       | 170.45 / 170.58 / 170.39 | 170.47 |     — | 170.15 to 170.65 | 0.06 to 0.17  | 49 → 67                   | 55 to 56 → 57         |
-| Qwen3-1.7B tg64 d4096  | `auto`    | 168.76 / 169.29 / 169.05 | 169.03 | −0.8% | 168.63 to 169.35 | 0.04 to 0.23  | 49 → 67                   | 55 to 56 → 57         |
-| Qwen3-1.7B tg64 d4096  | `2@0;4@4` | 170.46 / 169.15 / 170.54 | 170.05 | −0.2% | 168.34 to 170.55 | 0.11 to 0.23  | 49 → 66 to 67             | 55 to 56 → 57         |
-| Qwen3-8B tg64 d4096    | `2`       | 53.32 / 53.22 / 53.27    |  53.27 |     — | 53.16 to 53.32   | 0.07 to 0.13  | 49 → 75                   | 55 to 56 → 57         |
-| Qwen3-8B tg64 d4096    | `auto`    | 53.88 / 53.86 / 53.82    |  53.85 | +1.1% | 53.73 to 53.96   | 0.04 to 0.21  | 49 → 75 to 76             | 55 to 56 → 57         |
-| Qwen3-8B tg64 d4096    | `2@0;4@4` | 53.30 / 53.25 / 53.23    |  53.26 | −0.0% | 53.19 to 53.32   | 0.13 to 0.29  | 49 → 75 to 76             | 55 to 56 → 57         |
-| Qwen3-1.7B tg64 d16384 | `2`       | 94.51 / 96.43 / 94.72    |  95.22 |     — | 94.23 to 96.53   | 0.11 to 0.33  | 49 → 75                   | 56 → 57               |
-| Qwen3-1.7B tg64 d16384 | `auto`    | 96.05 / 95.34 / 95.72    |  95.70 | +0.5% | 94.57 to 96.79   | 0.06 to 0.14  | 49 → 75                   | 55 → 57               |
-| Qwen3-1.7B tg64 d16384 | `2@0;4@4` | 94.42 / 94.66 / 95.06    |  94.71 | −0.5% | 94.15 to 96.83   | 0.05 to 0.13  | 49 → 75                   | 56 → 57               |
-| Qwen3-8B tg64 d16384   | `2`       | 39.04 / 39.05 / 39.07    |  39.05 |     — | 39.02 to 39.09   | 0.06 to 0.15  | 49 → 83                   | 55 to 56 → 57 to 58   |
-| Qwen3-8B tg64 d16384   | `auto`    | 39.06 / 39.06 / 39.07    |  39.06 | +0.0% | 39.03 to 39.12   | 0.07 to 0.20  | 49 to 50 → 83             | 56 → 57 to 58         |
-| Qwen3-8B tg64 d16384   | `2@0;4@4` | 39.04 / 39.05 / 39.09    |  39.06 | +0.0% | 39.02 to 39.10   | 0.15 to 0.37  | 49 to 50 → 83             | 55 to 56 → 57 to 58   |
-| Qwen3-1.7B tg64 d32768 | `2`       | 56.90 / 56.90 / 56.86    |  56.89 |     — | 56.75 to 56.97   | 0.03 to 0.14  | 49 → 81                   | 55 to 56 → 57         |
-| Qwen3-1.7B tg64 d32768 | `auto`    | 56.86 / 56.98 / 56.89    |  56.91 | +0.0% | 56.80 to 57.13   | 0.15 to 0.23  | 49 to 50 → 81             | 55 → 57               |
-| Qwen3-1.7B tg64 d32768 | `2@0;4@4` | 56.89 / 56.94 / 56.83    |  56.89 | +0.0% | 56.73 to 56.96   | 0.07 to 0.20  | 49 → 81                   | 55 → 57               |
-| Qwen3-8B tg64 d32768   | `2`       | 26.36 / 26.38 / 26.37    |  26.37 |     — | 26.35 to 26.40   | 0.19 to 0.32  | 49 to 50 → 85             | 55 to 56 → 58         |
-| Qwen3-8B tg64 d32768   | `auto`    | 27.07 / 27.09 / 27.09    |  27.08 | +2.7% | 27.05 to 27.10   | 0.08 to 0.12  | 49 → 85                   | 55 to 56 → 58         |
-| Qwen3-8B tg64 d32768   | `2@0;4@4` | 27.08 / 27.11 / 27.09    |  27.09 | +2.7% | 27.07 to 27.14   | 0.04 to 0.26  | 49 → 85                   | 55 to 56 → 58         |
+### 2026-12-07: `attn_flash.sg_rows`, `false` against `true`
 
-What the two runs say:
-
-- **Qwen3-8B tg64 d32768 is the one clear win.** `2` 26.37 t/s (reps 26.35 to
-  26.40) against `2@0;4@4` 27.09 (27.07 to 27.14), +2.7%, ranges not
-  overlapping; `4` in run 1 gave 27.07 (+2.7%) and `1` gave 20.95 (−20.5%). The
-  other `2@0;4@4` cells are inside their spread of `2`: Qwen3-8B tg128 d0 −0.1%,
-  d4096 0.0%, d16384 0.0%; Qwen3-1.7B tg128 d0 +0.4%, d4096 −0.2%, d16384 −0.5%,
-  d32768 0.0%.
-- **The ladder is `2` until 4 caches, then `4`.** The steps are in units of
-  `device.llc_bytes` (32 MiB here, row `radv-rx9060xt-llc`) against the layer's
-  K and V bytes, so `4@4` starts at 128 MiB, which Qwen3-8B's 134 MB layer (8 kv
-  heads x 128 x 32768 x 2 x 2 bytes) reaches at d32768 and its 67 MB layer at
-  d16384 does not. A profile with `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`
-  (`infr bench <Qwen3-8B> --dev Vulkan0 -p 0 -n 8 -d D -r 1`, one run each, in
-  `dgqa2.sh`) shows the ladder running `attn_decode_g2_dynac` at d16384 and
-  `attn_decode_g4_dynac` at d32768. On Qwen3-1.7B, whose two query heads per kv
-  head clamp every step to `2`, it runs what `2` runs:
-  `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 ... -p 0 -n 16 -d D -r 1` (`probe3.sh`,
-  11:18 to 11:23) put `1` on `attn_decode_dynac` and `2` and `4` on
-  `attn_decode_g2_dynac` at d4096 and d16384; on Qwen3-8B it put `1` on
-  `attn_decode_dynac`, `2` on `attn_decode_g2_dynac` and `4` on
-  `attn_decode_g4_dynac` at both depths.
-- **`auto` was rejected.** It matches the ladder at Qwen3-8B d32768 (27.08 t/s,
-  +2.7%), but it takes the one-head build at d4096 (`attn_decode_dynac` in both
-  models' probes) and loses Qwen3-1.7B tg64 d4096 past the spread: 170.47 →
-  169.03 (−0.8%) in run 2, 170.40 → 168.60 (−1.1%) in run 1, with ranges that do
-  not overlap in run 2 (168.63 to 169.35 against 170.15 to 170.65).
-- **`1` beat `2` at Qwen3-8B d16384 in run 1** (40.63 against 39.05, +4.1%,
-  ranges 40.59 to 40.68 and 39.02 to 39.10) and by 1.2% at d4096 (53.91 against
-  53.28), and lost 20.5% at d32768. The ladder keeps `2` there. A ladder with a
-  `1` step below `2` was not measured (`docs/backlog.md`,
-  B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
-
-Accuracy of `2@0;4@4`, at `b183f3de` on Vulkan0, under `agent-lock job`, with
-the reference cache on (`INFR_TOL_REFCACHE=on`), from `~/infr-logs/dgqa-acc/`:
-
-- `attn_decode_gqa_heads_are_bit_identical` passed
-  (`INFR_DEV=Vulkan0 cargo test --release -p infr-vulkan --test attn_decode_parity attn_decode_gqa_heads_are_bit_identical -- --ignored`):
-  `attn_decode_g2` and `attn_decode_g4` equal `attn_decode` on raw f32 bits, on
-  the 10 shapes the table held then, through the static and the replay call
-  paths. That run predates the Qwen3-8B shape below.
-- The amended test, with Qwen3-8B's decode shape at depth added (kv 32768, 32
-  heads over 8 kv heads, head dim 128, chunk 512):
-  `attn_decode_gqa_heads_are_bit_identical` passed on 2026-12-07 on Vulkan0 and
-  on Vulkan1 (the Ryzen 5 7600 iGPU), release build of `e08c6040` plus this
-  change, `INFR_DEV=Vulkan0` (then `Vulkan1`)
-  `cargo test --release -p infr-vulkan --test attn_decode_parity -- --ignored --nocapture`.
-  Both runs printed
-  `attn_decode_g2/_g4 == attn_decode bit-for-bit across 11 shapes x 2 call paths`
-  and
-  `test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out`
-  (0.91 s and 1.09 s). The test also runs that shape alone on its own backend
-  with `decode_gqa_heads=4` and asserts `attn_decode_g4` and
-  `attn_decode_g4_dynac` were built, so the shape itself dispatched them; with
-  the setting changed to `2` that assertion fails.
-- `gpu_seam_tolerance` with `INFR_TUNE=attn_split.decode_gqa_heads=2@0;4@4`
-  (`cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_seam_tolerance)'`):
-  `Summary [330.235s] 22/23 tests run: 21 passed (2 slow), 1 failed, 25 skipped`.
-  The one failure, `gpu_seam_tolerance_synthetic_f32`, is not this row's: it
-  fails the same way on the RX 7900 XTX with the reference cache verifying, and
-  was bisected to `0dd0ad6a`'s KV row alignment. The same test with
-  `attn_split.decode_gqa_heads=4` gave
-  `22/23 tests run: 21 passed (6 slow), 1 failed, 25 skipped`, the same failure.
-
-One card. The ladder is in units of `device.llc_bytes`, so it may carry to other
-RDNA4 cards under RADV (the 9070 class); that is unmeasured and the row matches
-`device_id = "0x7590"` only (`docs/backlog.md`,
-B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
-
-### Three RDNA4 RADV tuning rows re-measured on Mesa 26.3.1 (2026-12-07)
-
-The rows `radv-rdna4-flash-sg-rows`, `radv-rdna4-flash-bm32` and
-`radv-rdna4-q4k-decode-float` were measured on Mesa 25.3.5; after the driver
-update each was A/B'd again. All three hold: no parameter, default or match
-changed, and the rows' `source` now cites this run.
-
-Setup, all three: release build of `main` at `7fca4085` (built from a checkout
-with no `crates/` diff), Vulkan0, Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, under
-`agent-lock perf`, 2026-12-07 10:15 to 11:10 (+08:00). Models
-`unsloth/Qwen3-1.7B-GGUF`, `unsloth/Qwen3-8B-GGUF` and
-`unsloth/Llama-3.2-1B-Instruct-GGUF`, all `Q4_K_M`. Each arm is set by
-`INFR_TUNE`, on the default `llama-bench` workload:
-
-```sh
-INFR_TUNE=<arm> infr --config <empty file> bench <model> <cell> --dev Vulkan0 --json
-```
-
-Before every run the script waited until the 1-minute load read below 1.0, VRAM
-in use below 1 GiB and the junction below 50 °C. Each figure below is one run's
-mean over its reps (`avg_ts`), in run order; a cell's mean is over its runs.
-
-**`attn_flash.sg_rows`** (`radv-rdna4-flash-sg-rows`, `false` =
-`attn_flash_warp_bm32`, `true` = `attn_flash_sg`). `-p 512 -n 0 -d D -r 3`,
-three rounds ordered false,true / true,false / false,true. Load 0.07 to 0.98 and
-junction 47 to 49 °C at the starts; 49 to 89 °C at the ends (82 to 89 °C after
-the d32768 runs).
+- Tree: release build of `main` at `7fca4085` (from a checkout with no `crates/`
+  diff).
+- Device and driver: `Vulkan0` (RX 9060 XT, Mesa RADV 26.3.1, kernel
+  7.3.7-arch1-1); models `unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3-8B-GGUF`,
+  both `Q4_K_M`.
+- Command:
+  `INFR_TUNE=attn_flash.sg_rows=false|true infr --config <empty file> bench <model> -p 512 -n 0 -d D -r 3 --dev Vulkan0 --json`,
+  the default `llama-bench` workload; `false` is `attn_flash_warp_bm32`, `true`
+  is `attn_flash_sg`.
+- Arm order: three rounds, false,true / true,false / false,true, under
+  `agent-lock perf`, 2026-12-07 10:15 to 11:10 (+08:00).
+- Load: before every run the script waited for the 1-minute load below 1.0, VRAM
+  in use below 1 GiB and the junction below 50 °C; load 0.07 to 0.98 and
+  junction 47 to 49 °C at the starts, 49 to 89 °C at the ends (82 to 89 °C after
+  the d32768 runs). Raw record: `~/infr-logs/remeasure/rows-results.txt` from
+  `~/infr-logs/remeasure/rows.sh`.
+- Each figure is one run's mean over its reps (`avg_ts`), in run order.
 
 | Model      | Depth | `false` t/s, per run        | mean    | `true` t/s, per run         | mean    | true/false |
 | ---------- | ----- | --------------------------- | ------- | --------------------------- | ------- | ---------- |
@@ -519,38 +573,42 @@ the d32768 runs).
 | Qwen3-8B   | 8192  | 1244.11 / 1243.80 / 1244.00 | 1243.97 | 1601.89 / 1601.93 / 1599.77 | 1601.20 | +28.7%     |
 | Qwen3-8B   | 32768 | 616.70 / 616.78 / 616.75    | 616.74  | 997.36 / 997.36 / 996.67    | 997.13  | +61.7%     |
 
-The Qwen3-1.7B d0 cell's first `false` run, the session's first run, is
-unexplained: it ran faster than every later run of the cell (even its slowest
-rep, 8044.90, beats them), its reps rising within the run (8044.90, 8439.73,
-8761.46). sclk read after each of that cell's six runs was 1201 to 1418 MHz, and
-the 1-minute load read 0.98 at each of their starts. Without that run `false`
-averages 7212.035 (7219.53, 7204.54) and true/false is +2.4%. The row's case
-rests on depth, where every round agrees. At Qwen3-8B d32768 the JSON's
-`submit_cap` reads 121 on the `false` runs and 191 on the `true` runs (0 on
-every other run of the session).
+Verdict: `true` wins at depth in every round (+41.6% and +77.2% on Qwen3-1.7B at
+d8192 and d32768, +28.7% and +61.7% on Qwen3-8B); backs the row
+`radv-rdna4-flash-sg-rows`.
 
-**`attn_flash.force_bm32`** (`radv-rdna4-flash-bm32`, `false` = the 64-row
-`attn_flash_warp`, `true` = `attn_flash_warp_bm32`). Qwen3-1.7B,
-`-p 512 -n 0 -d D -r 2`, three alternated pairs (false,true / true,false /
-false,true). Both arms set `attn_flash.sg_rows=false`: with it on, this card's
-default through the row above, the hd-128 f16 prefill takes `attn_flash_sg`
-whatever tile is picked, and the tile `force_bm32` chooses is never dispatched.
-Load 0.06 to 0.25 and junction 49 °C at every start; 73 °C at the end of the
-d8192 runs, 86 to 88 °C at d32768.
+### 2026-12-07: `attn_flash.force_bm32`, `false` against `true`
+
+- Tree, device, driver, load rules and `INFR_TUNE` form as in the A/B above;
+  model Qwen3-1.7B only.
+- Command: `-p 512 -n 0 -d D -r 2` at d8192 and d32768; `false` is the 64-row
+  `attn_flash_warp`, `true` is `attn_flash_warp_bm32`. Both arms set
+  `attn_flash.sg_rows=false`: with it on, this card's default through the row
+  above, the hd-128 f16 prefill takes `attn_flash_sg` whatever tile is picked,
+  and the tile `force_bm32` chooses is never dispatched.
+- Arm order: three alternated pairs, false,true / true,false / false,true.
+- Load: 0.06 to 0.25 and junction 49 °C at every start; 73 °C at the end of the
+  d8192 runs, 86 to 88 °C at d32768.
 
 | Depth | `false` t/s, per run        | mean    | `true` t/s, per run         | mean    | true/false |
 | ----- | --------------------------- | ------- | --------------------------- | ------- | ---------- |
 | 8192  | 4370.14 / 4377.89 / 4373.18 | 4373.74 | 4612.73 / 4604.92 / 4610.29 | 4609.31 | +5.4%      |
 | 32768 | 1732.61 / 1729.62 / 1729.83 | 1730.69 | 1861.35 / 1860.68 / 1860.24 | 1860.76 | +7.5%      |
 
-The `true` arm is the configuration the `sg_rows` A/B's `false` arm ran, and the
-two agree (4609.31 against 4614.01 at d8192, 1860.76 against 1860.76 at d32768).
+Verdict: the 32-row tile wins by 5.4% and 7.5%; backs the row
+`radv-rdna4-flash-bm32`.
 
-**`mmv_mw.decode_int8@q4_k`** (`radv-rdna4-q4k-decode-float`, `true` = int8 Q4_K
-decode, `false` = float). `-p 0 -n 256 -d D -r 3`, order A B B A A B B A with A
-= `true`. Load 0.05 to 0.58 and junction 49 to 50 °C at the starts; 61 to 72 °C
-at the ends. sclk was read after each run, and 10 of the 32 readings are idle (0
-to 36 MHz), so they do not compare the arms' clocks.
+### 2026-12-07: `mmv_mw.decode_int8@q4_k`, `true` against `false`
+
+- Tree, device, driver and load rules as in the `sg_rows` A/B above; models
+  Qwen3-1.7B and `unsloth/Llama-3.2-1B-Instruct-GGUF`, both `Q4_K_M`.
+- Command:
+  `INFR_TUNE=mmv_mw.decode_int8@q4_k=true|false infr --config <empty file> bench <model> -p 0 -n 256 -d D -r 3 --dev Vulkan0 --json`;
+  `true` is int8 Q4_K decode, `false` float.
+- Arm order: A B B A A B B A with A = `true`.
+- Load: 0.05 to 0.58 and junction 49 to 50 °C at the starts; 61 to 72 °C at the
+  ends. sclk was read after each run, and 10 of the 32 readings are idle (0 to
+  36 MHz), so they do not compare the arms' clocks.
 
 | Model        | Depth | `true` (int8) t/s, per run        | mean   | `false` (float) t/s, per run      | mean   | false/true |
 | ------------ | ----- | --------------------------------- | ------ | --------------------------------- | ------ | ---------- |
@@ -559,293 +617,15 @@ to 36 MHz), so they do not compare the arms' clocks.
 | Llama-3.2-1B | 0     | 286.96 / 286.99 / 288.90 / 287.67 | 287.63 | 294.64 / 292.98 / 292.31 / 289.56 | 292.37 | +1.6%      |
 | Llama-3.2-1B | 4096  | 202.35 / 202.56 / 202.20 / 202.39 | 202.38 | 205.34 / 203.57 / 205.47 / 204.99 | 204.84 | +1.2%      |
 
-In every cell the slowest float run is faster than the fastest int8 run. The
-margin is smaller than the row's first measurement (+2.4% to +5.0%, Mesa 25.3.5,
-`main` at `5ac0d13f`), where both arms were slower; that comparison crosses both
-the driver and the build (`5ac0d13f` against `7fca4085`), so the difference
-cannot be put down to the driver alone.
+Verdict: float wins by 1.2% to 2.3% and in every cell its slowest run beats the
+fastest int8 run; backs the row `radv-rdna4-q4k-decode-float`.
 
-No run here was profiled, so the kernels each arm took are inferred from the
-setting, not confirmed. The Mesa 25.3.5 measurements are in `CHANGELOG.md`
-(`radv-rdna4-flash-bm32` under 0.4.0, the other two under 0.5.0) and, for the
-flash rows, [`../vulkan-long-context.md`](../vulkan-long-context.md). Raw
-record: `~/infr-logs/remeasure/rows-results.txt` on this box, from
-`~/infr-logs/remeasure/rows.sh`.
+### Flash prefill per-op profile (2026-11-30)
 
-### Flash score-scale input on Bonsai-1.7B Q1_0 (2026-12-07)
-
-A = `8915c110`, B = `47a42c3b` ("perf(vulkan)!: give flash prefill a score-scale
-input"). Model `prism-ml/Bonsai-1.7B-gguf` `Bonsai-1.7B-Q1_0.gguf` (snapshot
-`210a9e99`), Vulkan0, Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, under
-`agent-lock perf`; VRAM settled below 1 GiB before each run. Command, the
-default `llama-bench` workload at ubatch 1024:
-
-```sh
-infr bench <model> --dev Vulkan0 --ctx 33536 -r R --json -p 512 -n 0 -d D
-```
-
-Order A B B A A B at each depth. d16384 and d32768 ran with `-r 1`, 2026-12-07
-09:41 to 09:47. d0 ran with `-r 3`, re-taken once the 1-minute load was under 1
-(0.94 at the start, 0.86 throughout), 2026-12-07 09:54:50 to 09:54:56.
-
-| Depth | A pp512 t/s (mean) | B pp512 t/s (mean) | B/A    |
-| ----- | -----------------: | -----------------: | ------ |
-| 0     |            3147.66 |            3264.60 | +3.7%  |
-| 16384 |            1331.75 |            2402.06 | +80.4% |
-| 32768 |             627.92 |            1914.89 | +205%  |
-
-Raw t/s per run, in run order, with the 1-minute load read beside each:
-
-- **d0** (`-r 3`; each run's mean, then its reps):
-  - A 3093.74 (2920.33, 3175.87, 3185.03), load 0.86
-  - B 3271.63 (3260.01, 3267.01, 3287.87), load 0.86
-  - B 3272.39 (3259.29, 3278.69, 3279.20), load 0.86
-  - A 3177.97 (3186.85, 3173.20, 3173.86), load 0.86
-  - A 3171.28 (3170.50, 3165.22, 3178.12), load 0.86
-  - B 3249.77 (3248.00, 3253.66, 3247.65), load 0.86
-- **d16384** (`-r 1`): A 1335.40 (load 2.46), B 2406.19 (2.08), B 2402.92
-  (1.69), A 1333.84 (1.21), A 1326.00 (1.09), B 2397.08 (0.91).
-- **d32768** (`-r 1`): A 627.78 (load 0.41), B 1915.18 (0.27), B 1915.78 (0.29),
-  A 627.18 (0.37), A 628.81 (0.40), B 1913.72 (0.24). The JSON's `submit_cap`
-  reads 73 on A's three runs at this depth and 0 on B's (0 on every other run).
-
-At d0, A's first rep of the sequence's first run read 2920.33; A's other eight
-reps read 3165.22 to 3186.85. Without that rep A's mean is 3176.08, and B/A
-+2.8%.
-
-Checks run for that change on this card (tree `7772c0f1`, Mesa 26.3.1):
-
-```sh
-INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --lib flash -- --ignored --test-threads=1
-INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on cargo nextest run --release -p infr-llama --test gpu_tolerance --run-ignored only -E 'test(=gpu_seam_tolerance_bonsai_q1_0)' --no-capture
-```
-
-- The flash tests: 11 passed, 1 failed.
-  `attention_prefill_flash_takes_any_score_scale` passed. The failure was
-  `attention_prefill_flash_gqa_fold_matches_cpu` at q=6 ("folded and unfolded
-  outputs are bit-identical; the fold did not run"): both builds took 4 splits
-  there, and `7fca4085` changed the test to check the fold by its dispatch.
-- `gpu_seam_tolerance_bonsai_q1_0` passed (reference cache `on`, greedy check
-  included). Worst over the Float configurations: KL 4.684168e-6 (mean
-  4.719524e-7), logit deviation 4.560187e-4 (`gpu-ub32`, prompt 2, prefill). The
-  `gpu` and `gpu-float-static` configurations' own worst: KL 2.686190e-6 (mean
-  3.794613e-7), logit deviation 4.264863e-4 (prompt 2, prefill). On prompt 2 the
-  top-1 token agrees 2 of 2 (first), 147 of 147 (prefill) and 25 of 25 (decode)
-  above a 0.25-nat margin, in every configuration; the greedy check took the
-  reference's token 116 of 116.
-
-### Decode logits on device, `8915c110` against `abdda370` (2026-12-07)
-
-A = `abdda370`, B = `8915c110` ("perf(llama): write the decode logits on
-device"). Model `unsloth/Qwen3-0.6B-GGUF` `Qwen3-0.6B-Q4_K_M.gguf`, Vulkan0,
-Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, under `agent-lock perf`, 2026-12-07
-09:26:17 to 09:27:57; VRAM settled below 1 GiB before each run. Command, the
-default `llama-bench` workload at ubatch 1024, one run of one rep per arm, order
-A B B A A B per cell:
-
-```sh
-infr bench <model> --dev Vulkan0 --ctx 33536 -r 1 --json <cell>
-```
-
-| Cell                  | A t/s (mean) | B t/s (mean) | B/A   |
-| --------------------- | -----------: | -----------: | ----- |
-| `-p 512 -n 0 -d 0`    |     17294.79 |     17131.03 | −0.9% |
-| `-p 0 -n 128 -d 0`    |       421.47 |       424.18 | +0.6% |
-| `-p 0 -n 64 -d 16384` |       124.65 |       123.85 | −0.6% |
-| `-p 0 -n 64 -d 32768` |        65.77 |        65.67 | −0.2% |
-
-Raw t/s per run, in run order, with the 1-minute load:
-
-- **pp512 d0:** A 17635.99, B 17110.35, B 17070.97, A 17022.94, A 17225.43, B
-  17211.76; load 1.15 throughout.
-- **tg128 d0:** A 386.05 (load 1.15), B 397.12 (1.22), B 411.82 (1.22), A 426.28
-  (1.22), A 452.09 (1.22), B 463.59 (1.22). The six runs climb in run order for
-  both builds, so this cell cannot call a difference.
-- **tg64 d16384:** A 124.50 (load 1.12), B 124.10 (1.03), B 123.62 (1.03), A
-  124.87 (0.95), A 124.58 (0.87), B 123.82 (0.87).
-- **tg64 d32768:** A 65.75 (load 0.68), B 65.70 (0.65), B 65.67 (0.71), A 65.81
-  (0.67), A 65.76 (0.59), B 65.64 (0.50).
-
-### Float GEMMs: coopmat against the fma GEMM, `gemm.float_coopmat` (2026-12-12)
-
-The row `radv-rdna4-float-coopmat-off` sets `gemm.float_coopmat = false` on this
-card under RADV: F16 and BF16 prefill Linears take the fma GEMM
-(`native_gemm_fma_f16`, `native_gemm_fma_bf16`) instead of the coopmat GEMMs,
-whose accumulate floors every term toward minus infinity (a one-signed bias,
-`B-RDNA4-COOPMAT-ACCUM`). It was the owner's choice of accuracy over speed.
-Every figure here is from F16 models; BF16 takes the same route and is
-unmeasured.
-
-Setup: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel 7.3.7-arch1-1), `Vulkan0`,
-release build of `c5ea4e31`, `--config` an empty file,
-`INFR_TUNE=gemm.float_coopmat=true|false`, runs alternated ON OFF OFF ON,
-`infr bench <model> -p P -n 0 [-d D] -r 3 (-r 2 at depth) --dev Vulkan0 --json`,
-1-minute load 0.28 to 0.93 at the start, 2026-12-12. The two ERNIE ON runs at
-pp512 and pp2048 spread widely, so those ratios are loose. One-row decode is
-unchanged (it takes the GEMV path), but multi-row F16 Linears (such as an MTP
-verify, `m` of 2 or more) take the fma GEMM too; for BF16, small `m` takes the
-multi-row arm first. Decode throughput was not measured.
-
-Prefill t/s per run, ON (coopmat, the old default) against OFF (fma, the row):
-
-| Model, cell                        | ON (coopmat) t/s   | OFF (fma) t/s    | Mean ON  | Mean OFF | OFF / ON |
-| ---------------------------------- | ------------------ | ---------------- | -------- | -------- | -------- |
-| LFM3-1.7B-F16 pp512                | 2401.22, 2200.45   | 1520.39, 1522.39 | 2300.84  | 1521.39  | 0.661    |
-| LFM3-1.7B-F16 pp2048               | 2346.78, 2344.69   | 1602.11, 1600.81 | 2345.74  | 1601.46  | 0.683    |
-| LFM3-1.7B-F16 pp512@d16384         | 2326.55, 2322.58   | 1532.42, 1534.70 | 2324.57  | 1533.56  | 0.660    |
-| ERNIE-4.5-0.3B-PT-F16 pp512        | 12841.42, 10658.61 | 6238.98, 6066.02 | 11750.01 | 6152.50  | 0.524    |
-| ERNIE-4.5-0.3B-PT-F16 pp2048       | 13080.50, 16475.12 | 8595.00, 9219.51 | 14777.81 | 8907.26  | 0.603    |
-| ERNIE-4.5-0.3B-PT-F16 pp512@d16384 | 7124.33, 7092.72   | 5388.13, 5373.61 | 7108.52  | 5380.87  | 0.757    |
-
-Prefill falls by a quarter to a half on these F16 models.
-
-Accuracy, GPU against the plain f32 reference, max KL over positions, config
-`gpu` (the tolerance harness; `gpu-float-static` reads the same, `gpu-ub32`
-differs only at prompt 2), ON then OFF per phase:
-
-| Model, prompt            | First, ON | First, OFF | Prefill, ON | Prefill, OFF |
-| ------------------------ | --------- | ---------- | ----------- | ------------ |
-| LFM3-1.7B-F16 p0         | 1.3794e-4 | 3.8309e-7  | 2.8058e-5   | 3.4986e-7    |
-| LFM3-1.7B-F16 p1         | 1.9099e-4 | 6.6130e-7  | 1.0537e-5   | 7.2119e-7    |
-| LFM3-1.7B-F16 p2         | 5.3191e-5 | 1.2305e-7  | 2.5402e-5   | 1.6784e-6    |
-| ERNIE-4.5-0.3B-PT-F16 p0 | 2.8803e-6 | 7.9442e-7  | 3.4242e-6   | 1.8385e-6    |
-| ERNIE-4.5-0.3B-PT-F16 p1 | 1.2655e-5 | 1.0156e-6  | 1.8213e-5   | 4.6233e-6    |
-| ERNIE-4.5-0.3B-PT-F16 p2 | 9.2532e-5 | 6.3805e-7  | 1.6033e-5   | 3.3368e-5    |
-
-Five of six ERNIE-F16 cells and all six LFM3-F16 cells improve, by 14x to 432x
-on LFM3-F16; ERNIE-F16 prompt 2 prefill worsens 2.1x. The Q4_K_M LFM3 and ERNIE
-models' KL is equal to the digits shown (`gemm.float_coopmat` does not reroute
-K-quant dtypes). Mitigation and flip-back criteria: `docs/backlog.md`
-`B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
-
-### K-quant coopmat GEMMs with fresh accumulators, `gemm.coopmat_fresh_acc` (2026-12-13)
-
-The row `radv-rdna4-coopmat-fresh-acc` sets `gemm.coopmat_fresh_acc = true` on
-this card under RADV: each BK k-tile of a coopmat GEMM accumulates into zeroed
-accumulators that are added into the running f32 ones, so the one-signed
-accumulate bias (`B-RDNA4-COOPMAT-ACCUM`) no longer compounds over the whole K.
-With `gemm.float_coopmat` off here (`radv-rdna4-float-coopmat-off`) it reaches
-the K-quant GEMMs only (the `_fa` stems of `native_gemm_warp_q*k*`); F16 and
-BF16 take the fma GEMM, which has no twin.
-
-Setup: RX 9060 XT (RADV GFX1200, Mesa 26.3.1, kernel 7.3.7-arch1-1), `Vulkan0`,
-release build of `fa312854`, `--config` an empty file, runs alternated A B C D D
-C B A (`~/infr-logs/fa/speed.sh`, run as one `gatr perf` command; the
-`~/infr-logs` paths here are on the linux-9060xt machine, not in the repo), A
-the default tuning, C
-`INFR_TUNE=gemm.float_coopmat=true,gemm.coopmat_fresh_acc=true`; K-quant dtypes
-ignore `gemm.float_coopmat`, so C against A on them is this parameter alone.
-`infr bench <model> -p P -n 0 [-d D] --json`, `-r 3` at d0 and `-r 2` at depth,
-1-minute load at the start of every run at most 0.97, 2026-12-13.
-
-Prefill t/s per run in run order, A against C:
-
-| Model, cell                   | A t/s            | C t/s            | Mean A | Mean C | C / A   |
-| ----------------------------- | ---------------- | ---------------- | ------ | ------ | ------- |
-| LFM3-1.7B-Q4_K_M pp512        | 8703.76, 6841.75 | 6727.53, 8890.65 | 7772.8 | 7809.1 | 1.005 ‡ |
-| LFM3-1.7B-Q4_K_M pp2048       | 8432.27, 9018.38 | 9337.13, 9335.01 | 8725.3 | 9336.1 | 1.070 † |
-| LFM3-1.7B-Q4_K_M pp512@d16384 | 7249.84, 7275.09 | 7452.36, 7436.82 | 7262.5 | 7444.6 | 1.025   |
-| LFM3-1.7B-Q4_K_M pp512@d32768 | 6307.30, 6283.05 | 6445.02, 6406.05 | 6295.2 | 6425.5 | 1.021   |
-| Qwen3-1.7B-Q6_K pp512         | 6587.47, 5956.16 | 6211.87, 6969.83 | 6271.8 | 6590.9 | 1.051 ‡ |
-| Qwen3-1.7B-Q6_K pp2048        | 6421.13, 6649.66 | 7053.05, 7053.52 | 6535.4 | 7053.3 | 1.079 † |
-| Qwen3-1.7B-Q6_K pp512@d16384  | 4132.40, 4134.17 | 4262.61, 4271.54 | 4133.3 | 4267.1 | 1.032   |
-| Qwen3-1.7B-Q6_K pp512@d32768  | 2951.77, 2946.64 | 3011.57, 3014.20 | 2949.2 | 3012.9 | 1.022   |
-
-† A runs first in each cell (A B C D D C B A), so its first run carries the
-warm-up (first reps 7396.04 and 5984.09 at pp2048); against the second A run
-alone the ratios are 1.035 (9336.1 / 9018.38) and 1.061 (7053.3 / 6649.66).
-
-‡ The pp512 runs spread widely (the A runs of LFM3-Q4 read 8703.76 and 6841.75,
-those of Qwen3-Q6_K 6587.47 and 5956.16), so the shallow gain is not resolved.
-
-Lead with the deep cells: their runs agree within 1% and read +2.1% to +3.2%.
-The row costs no speed in any cell.
-
-**Decode.** One-row K-quant decode takes the GEMV and is unaffected. Small-`m`
-K-quant Linears take the multi-row GEMV bands first (`mrow_arm`, ahead of
-`gemm_ok` in `adapter.rs`); only shapes that reach the coopmat GEMM take the
-`_fa` twins. Only that routing order was read, not the tile choice per `m`, and
-decode throughput was not measured.
-
-**Accuracy**, all on this card, logs on the linux-9060xt machine, not in the
-repo.
-
-- S7 shadow gate at `fa312854`, 26 tests per arm, default tuning against
-  `INFR_TUNE=gemm.coopmat_fresh_acc=true` standing in for the row
-  (`~/infr-logs/s7/shadow-default.log`, `shadow-freshacc.log`). In both arms
-  four failures were missing models (`bonsai2`, `bonsai2_pq2_0`,
-  `bonsai2_ptq1_0`, `exl3_qwen3`, not in the HF cache then); the fifth was
-  `gpu_seam_tolerance_qwen3_1_7b` in the default arm (the row miss below) and
-  `gpu_seam_tolerance_lfm3` in the fresh-acc arm, which panicked on the three
-  stale known-defect entries after lfm3-q4, so lfm3-f16 never ran there.
-- The four models were then pulled and rerun in both arms
-  (`shadow4-default.log`, `shadow4-freshacc.log`, `summary4.txt`): the three
-  Bonsai2 tests pass in both, `exl3_qwen3` fails in both on
-  `exl3-qwen3-gpu-ub32-tail-conflict`, an entry stale under the default tuning
-  too and not this row's, and the shadow verdicts of the two arms are identical
-  (45 `UNEXPECTED` in each, the same cells, from the Bonsai2 and ub32
-  conflicted-ops cells; the Bonsai2 op-4 refusal, "the emulated GPU run filed no
-  Linear at Prefill op 4", is not this card's: `docs/backlog.md`
-  `B-MX550-BONSAI2-UB32-DECODE` records it for `gpu_seam_tolerance_bonsai2` from
-  the MX550 (NVIDIA) run, a `GraphShape` / `gated_rmsnorm` mismatch (Vulkan
-  emits `Op::GatedRmsNorm`, the CPU `Op::QkNorm` + `Op::GatedAct`); the ub32
-  conflicted-ops cells are not shown to be device-independent here).
-- Per-cell comparison, every model except lfm3-f16: no `UNEXPECTED` line in
-  either 26-test log, and identical shadow verdicts except the three `lfm3-q4`
-  `gpu-float`, `gpu-float-ub32` and `gpu-float-static` prompt 0 first `kl_mean`
-  cells, which go clean: shadow `kl_mean` 2.8232e-5 (bound 2.0000e-5, emulated
-  offset 4.5143e-6) becomes 3.1913e-6, GPU-vs-f32 mean 3.134541e-5 becomes
-  4.538962e-6. Their `KNOWN_DEFECTS` entries
-  (`lfm3-q4-gpu-float-first-kl-mean-rdna4`, `-ub32-` and `-static-` forms) were
-  removed at that commit. Note, 2026-12-13: they are now `-nofa` entries
-  (`lfm3-q4-gpu-float-first-kl-mean-rdna4-nofa`, `-ub32-` and `-static-` forms)
-  that apply only with `gemm.coopmat_fresh_acc=false` and `gemm.quant_coopmat`
-  on, so a run overriding the row off has them.
-- `qwen3-1.7b` `gpu-float` and `gpu-float-static` prompt 2 first, mean KL
-  against f32 7.212370e-6 (worst 1.323503e-5) over the 7.0e-6 row becomes
-  3.583064e-6 (worst 6.473582e-6). That cell failed bit-identically at
-  `53eac501` (where the gate was added), `c3367895`, `21048df0` and `fa312854`,
-  so it never passed on RDNA4: the row's bound (`7e893db7`) came from four
-  device setups, none RDNA4 (the RX 7900 XTX with and without coopmat, the Ryzen
-  iGPU under the AMD Windows driver and the Intel Raptor Lake-U iGPU under Mesa
-  ANV), and the worst first mean, 3.452e-6 (RX 7900 XTX), set it. The tolerance
-  row is unchanged.
-- Run on the row's tree (`ad503675` plus this slice's diff, no `INFR_TUNE`,
-  `gpu_seam_tolerance_lfm3` and `gpu_seam_tolerance_qwen3_1_7b`,
-  `~/infr-logs/s7/shadow-row.log`, `summary-row.txt`):
-  `Summary [3556.729s] 2 tests run: 2 passed (2 slow), 58 skipped`, 0
-  `UNEXPECTED`, 0 `STALE`. lfm3-f16: 9 of 9 shadow cells PASS (`gpu`,
-  `gpu-ub32`, `gpu-float-static`, 3 prompts each). lfm3-q4: prompt 0 first
-  GPU-vs-f32 mean KL 4.538962e-6 (worst 7.674065e-6) in `gpu-float`,
-  `gpu-float-ub32` and `gpu-float-static`; its 14 remaining shadow FAILs are all
-  prefill-mixed or decode-mixed cells matched by existing entries, none of the
-  removed first-`kl_mean` class, and its `gpu-ub32` prompt 1 (119 conflicted
-  ops) is a separate `NOT_EMULATED` cell matched by the ub32 tail-conflict
-  entry. qwen3-1.7b: `gpu-float` and `gpu-float-static` prompt 2 first mean KL
-  3.583064e-6 (worst 6.473582e-6), inside its row; 11 shadow cells PASS, 5 FAIL
-  (known mixed entries) and 2 `NOT_EMULATED` (known ub32 tail-conflict entries).
-
-The open finding that stays is LFM3-F16 under float coopmat, not this row's:
-`docs/backlog.md` `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
-
-## Earlier point measurements
-
-All on Mesa RADV 25.3.5.
-
-### Figures kept in the long-context topic doc
-
-These live in [`../vulkan-long-context.md`](../vulkan-long-context.md) (Mesa
-25.3.5, 2026-12-01 unless the section says otherwise); this page points at them
-rather than repeating them.
-
-- **Prefill against llama.cpp at depth:** "RX 9060 XT" — prefill and decode at
-  each depth, with the raw t/s.
-- **ERNIE re-measured:** "ERNIE re-measured".
-- **Decode attention:** "Where the time goes (RX 9060 XT)", item 3.
-- **Flash split and tile:** "The split count and the tile".
-- **Skipping the O rescale:** "Skipping the rescale when no row's max moved".
-
-### Flash prefill per-op profile
+Kept on this page because `rx9060xt-amdwin.md` cites it
+(`B-AMDWIN-PAGE-RADV-CITERS`); `../vulkan-long-context.md`, "Flash prefill
+per-op profile, Mesa 25.3.5 (2026-11-30)" holds the same text, and this entry
+goes when the owner repoints.
 
 Mesa RADV 25.3.5, `main` at `07f85355`, recorded 2026-11-30, Qwen3-1.7B Q4_K_M,
 pp512 at d8192, Vulkan0, default config (the 64-row tile;

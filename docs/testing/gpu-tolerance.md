@@ -1834,6 +1834,72 @@ cannot separate: the within-block P.V chain (the step the twin bounds, so the
 leading one), the score accumulate (also a per-block chain, over the head dim,
 unchanged), the f16 rounding of P, and exp.
 
+### The fresh-accumulator row on the RX 9060 XT, accuracy runs (2026-12-13)
+
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (the 2026-12-13
+A/B of `gemm.coopmat_fresh_acc`, whose speed table stays there).
+
+**Accuracy**, all on this card, logs on the linux-9060xt machine, not in the
+repo.
+
+- S7 shadow gate at `fa312854`, 26 tests per arm, default tuning against
+  `INFR_TUNE=gemm.coopmat_fresh_acc=true` standing in for the row
+  (`~/infr-logs/s7/shadow-default.log`, `shadow-freshacc.log`). In both arms
+  four failures were missing models (`bonsai2`, `bonsai2_pq2_0`,
+  `bonsai2_ptq1_0`, `exl3_qwen3`, not in the HF cache then); the fifth was
+  `gpu_seam_tolerance_qwen3_1_7b` in the default arm (the row miss below) and
+  `gpu_seam_tolerance_lfm3` in the fresh-acc arm, which panicked on the three
+  stale known-defect entries after lfm3-q4, so lfm3-f16 never ran there.
+- The four models were then pulled and rerun in both arms
+  (`shadow4-default.log`, `shadow4-freshacc.log`, `summary4.txt`): the three
+  Bonsai2 tests pass in both, `exl3_qwen3` fails in both on
+  `exl3-qwen3-gpu-ub32-tail-conflict`, an entry stale under the default tuning
+  too and not this row's, and the shadow verdicts of the two arms are identical
+  (45 `UNEXPECTED` in each, the same cells, from the Bonsai2 and ub32
+  conflicted-ops cells; the Bonsai2 op-4 refusal, "the emulated GPU run filed no
+  Linear at Prefill op 4", is not this card's: `docs/backlog.md`
+  `B-MX550-BONSAI2-UB32-DECODE` records it for `gpu_seam_tolerance_bonsai2` from
+  the MX550 (NVIDIA) run, a `GraphShape` / `gated_rmsnorm` mismatch (Vulkan
+  emits `Op::GatedRmsNorm`, the CPU `Op::QkNorm` + `Op::GatedAct`); the ub32
+  conflicted-ops cells are not shown to be device-independent here).
+- Per-cell comparison, every model except lfm3-f16: no `UNEXPECTED` line in
+  either 26-test log, and identical shadow verdicts except the three `lfm3-q4`
+  `gpu-float`, `gpu-float-ub32` and `gpu-float-static` prompt 0 first `kl_mean`
+  cells, which go clean: shadow `kl_mean` 2.8232e-5 (bound 2.0000e-5, emulated
+  offset 4.5143e-6) becomes 3.1913e-6, GPU-vs-f32 mean 3.134541e-5 becomes
+  4.538962e-6. Their `KNOWN_DEFECTS` entries
+  (`lfm3-q4-gpu-float-first-kl-mean-rdna4`, `-ub32-` and `-static-` forms) were
+  removed at that commit. Note, 2026-12-13: they are now `-nofa` entries
+  (`lfm3-q4-gpu-float-first-kl-mean-rdna4-nofa`, `-ub32-` and `-static-` forms)
+  that apply only with `gemm.coopmat_fresh_acc=false` and `gemm.quant_coopmat`
+  on, so a run overriding the row off has them.
+- `qwen3-1.7b` `gpu-float` and `gpu-float-static` prompt 2 first, mean KL
+  against f32 7.212370e-6 (worst 1.323503e-5) over the 7.0e-6 row becomes
+  3.583064e-6 (worst 6.473582e-6). That cell failed bit-identically at
+  `53eac501` (where the gate was added), `c3367895`, `21048df0` and `fa312854`,
+  so it never passed on RDNA4: the row's bound (`7e893db7`) came from four
+  device setups, none RDNA4 (the RX 7900 XTX with and without coopmat, the Ryzen
+  iGPU under the AMD Windows driver and the Intel Raptor Lake-U iGPU under Mesa
+  ANV), and the worst first mean, 3.452e-6 (RX 7900 XTX), set it. The tolerance
+  row is unchanged.
+- Run on the row's tree (`ad503675` plus this slice's diff, no `INFR_TUNE`,
+  `gpu_seam_tolerance_lfm3` and `gpu_seam_tolerance_qwen3_1_7b`,
+  `~/infr-logs/s7/shadow-row.log`, `summary-row.txt`):
+  `Summary [3556.729s] 2 tests run: 2 passed (2 slow), 58 skipped`, 0
+  `UNEXPECTED`, 0 `STALE`. lfm3-f16: 9 of 9 shadow cells PASS (`gpu`,
+  `gpu-ub32`, `gpu-float-static`, 3 prompts each). lfm3-q4: prompt 0 first
+  GPU-vs-f32 mean KL 4.538962e-6 (worst 7.674065e-6) in `gpu-float`,
+  `gpu-float-ub32` and `gpu-float-static`; its 14 remaining shadow FAILs are all
+  prefill-mixed or decode-mixed cells matched by existing entries, none of the
+  removed first-`kl_mean` class, and its `gpu-ub32` prompt 1 (119 conflicted
+  ops) is a separate `NOT_EMULATED` cell matched by the ub32 tail-conflict
+  entry. qwen3-1.7b: `gpu-float` and `gpu-float-static` prompt 2 first mean KL
+  3.583064e-6 (worst 6.473582e-6), inside its row; 11 shadow cells PASS, 5 FAIL
+  (known mixed entries) and 2 `NOT_EMULATED` (known ub32 tail-conflict entries).
+
+The open finding that stays is LFM3-F16 under float coopmat, not this row's:
+`docs/backlog.md` `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
+
 ## Mixing f32 and int8 prefill Linears
 
 Measured 2026-11-26 on the RX 7900 XTX under RADV with the cooperative-matrix

@@ -719,6 +719,21 @@ not reroute K-quant dtypes, so the switch does not reach their GEMMs (that is
 worsens (2.1x). The row goes when a coopmat variant lands within the fma GEMM's
 accuracy class (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`).
 
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (its 2026-12-12
+A/B of `gemm.float_coopmat`, whose speed table stays there; the accuracy table
+above is the page's table too). The page's lead-in to that table, and the
+paragraph after it:
+
+> Accuracy, GPU against the plain f32 reference, max KL over positions, config
+> `gpu` (the tolerance harness; `gpu-float-static` reads the same, `gpu-ub32`
+> differs only at prompt 2), ON then OFF per phase:
+
+Five of six ERNIE-F16 cells and all six LFM3-F16 cells improve, by 14x to 432x
+on LFM3-F16; ERNIE-F16 prompt 2 prefill worsens 2.1x. The Q4_K_M LFM3 and ERNIE
+models' KL is equal to the digits shown (`gemm.float_coopmat` does not reroute
+K-quant dtypes). Mitigation and flip-back criteria: `docs/backlog.md`
+`B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
+
 **Row (2026-12-13): `amd-proprietary-rdna4-float-coopmat-off` sets it to `false`
 on RDNA4 under the AMD Windows driver** (`vendor = amd`, `arch = AmdRdna4`,
 `driver = AMD_PROPRIETARY`), the same accuracy-first choice on the same card.
@@ -1064,7 +1079,18 @@ and only shapes that reach the coopmat GEMM take the `_fa` twins; decode
 throughput was not measured. The fresh accumulators do not explain the F16
 first-position excess of LFM3-F16 under float coopmat
 (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`). Measurements:
-`docs/perf/devices/rx9060xt-radv.md`.
+`docs/perf/devices/rx9060xt-radv.md` (the speed A/B) and
+`docs/testing/gpu-tolerance.md`, "The RDNA4 cooperative-matrix accumulate" (the
+accuracy runs).
+
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (the 2026-12-13
+A/B of `gemm.coopmat_fresh_acc`):
+
+**Decode.** One-row K-quant decode takes the GEMV and is unaffected. Small-`m`
+K-quant Linears take the multi-row GEMV bands first (`mrow_arm`, ahead of
+`gemm_ok` in `adapter.rs`); only shapes that reach the coopmat GEMM take the
+`_fa` twins. Only that routing order was read, not the tile choice per `m`, and
+decode throughput was not measured.
 
 `gemm.cm8` (default `false`) selects the 8x8x16 f16 cooperative-matrix tile, and
 with it the `native_gemm_warp` `_cm8` prefill GEMM, on a device whose only

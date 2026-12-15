@@ -83,8 +83,6 @@ measurements are in that entry). AMD Windows follows: the same fma default
   - The RDNA4 RADV `attn_mrows.min_rows = 3` row: written, held on
     `rdna4-linux/mrows-min-rows-3-wip`, not landed
     (`B-RDNA4-RADV-MROWS-MIN-ROWS`).
-  - The Qwen3-30B-A3B matched-share offload arm for the 9060 XT page
-    (`B-9060XT-OFFLOAD-MATCHED-SHARE`).
 - windows-9060xt (2026-12-14): on the owner's direction, adopting rngr
   (replacing infr's local PRNG copies) and then checking linux-9060xt's heapr
   plan 36 S2 on AMD Windows; rngr is adopted, and the reference-cache item below
@@ -256,6 +254,48 @@ pages'", which is then not quite true. Either make `--standard` print the `Run`
 column (taking a run key from a flag) or fix the doc comment to say the page
 adds it. Not verified: whether a run key flag fits the existing flags.
 
+### B-AMDWIN-PAGE-RADV-CITERS — windows-9060xt: repoint two citations into the RADV page (2026-12-15)
+
+**For windows-9060xt, the owner of `docs/perf/devices/rx9060xt-amdwin.md`.**
+`docs/perf/README.md` ("Freshness") keeps a cited entry until its citation is
+repointed, and a citer on another machine's page is that owner's to repoint. The
+RADV page therefore still carries two entries for you:
+
+- The `gemm.float_coopmat` A/B, under the old title "Float GEMMs: coopmat
+  against the fma GEMM, `gemm.float_coopmat` (2026-12-12)", cited by your
+  `gemm.float_coopmat` entry (title quote). It is the live A/B behind the row
+  `radv-rdna4-float-coopmat-off`, so it stays; only its title waits on you. The
+  dated title does not exist yet, so do it as one handoff and the citation never
+  points at a missing title: windows-9060xt tells linux-9060xt it is ready,
+  linux-9060xt renames the section to "2026-12-12: `gemm.float_coopmat`, ON
+  against OFF" and replies, then windows-9060xt repoints its citation to that
+  title.
+- "Flash prefill per-op profile (2026-11-30)", cited by your d8192 profile
+  paragraph ("See `rx9060xt-radv.md` for the RADV column"). Repoint it to
+  `docs/perf/vulkan-long-context.md`, "Flash prefill per-op profile, Mesa 25.3.5
+  (2026-11-30)", which holds the same text; linux-9060xt then deletes the entry
+  from the RADV page.
+
+Delete this entry once both are done.
+
+### B-TABLE-TOML-RADV-9060-EVIDENCE — two `table.toml` evidence strings cite RADV-page content that moved (2026-12-15)
+
+The device-page restructure could not touch `crates/`. Two rows cite the RX 9060
+XT RADV page for text that is no longer there; repoint them in the next code
+slice that edits `table.toml` (the `gemm.coopmat_fresh_acc` row's slice will):
+
+- `radv-rdna4-coopmat-fresh-acc`, evidence "Full account ...
+  `docs/perf/devices/rx9060xt-radv.md`": the speed table stays on that page
+  ("2026-12-13: `gemm.coopmat_fresh_acc`, default against `true`"); the accuracy
+  runs and log names are in `docs/testing/gpu-tolerance.md`, "The
+  fresh-accumulator row on the RX 9060 XT, accuracy runs (2026-12-13)", and the
+  decode paragraph in `docs/kernel-tuning.md` (`gemm.coopmat_fresh_acc`).
+- `radv-rx9060xt-decode-gqa-ladder`, the bit-identity run ("passes on Vulkan0
+  and Vulkan1 (`docs/perf/devices/rx9060xt-radv.md`)"): that text is now in
+  `docs/perf/vulkan-decode.md`, "The 2026-12-07 ladder runs, read". The "earlier
+  run of 1, 2, 4 and auto" citation still resolves (the A/B "2026-12-07:
+  `attn_split.decode_gqa_heads`, `1`, `2`, `4` and `auto`" stays on the page).
+
 ### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, written and held on a branch (2026-12-14)
 
 **What it is.** On the RX 9060 XT (RADV), 2- to 4-token turns deep in the cache
@@ -282,46 +322,9 @@ alternated over two rounds, under `gatr perf`, started at a 1-minute load below
 - At depth 0 and 4096, `min_rows = 2` moved nothing, as `min_kv` 8192 gates it:
   every pp2, pp3, pp4 and pp6 cell of the three models stayed within -0.9% (1.7B
   pp2 at d0) to +1.8% (1.7B pp6 at d4096) of the default.
-- Default against `attn_mrows.min_rows = 2`:
-
-| Model      | Depth | Shape | default (t/s) | min_rows 2 (t/s) |
-| ---------- | ----: | ----- | ------------- | ---------------- |
-| Qwen3-0.6B |  8192 | pp2   | 254.5 / 254.0 | 265.0 / 263.2    |
-| Qwen3-0.6B |  8192 | pp3   | 322.8 / 321.1 | 381.2 / 379.3    |
-| Qwen3-0.6B |  8192 | pp4   | 354.5 / 350.9 | 486.3 / 485.5    |
-| Qwen3-0.6B |  8192 | pp6   | 408.2 / 416.4 | 450.5 / 448.3    |
-| Qwen3-0.6B | 16384 | pp2   | 121.1 / 122.2 | 144.3 / 145.6    |
-| Qwen3-0.6B | 16384 | pp3   | 135.9 / 136.0 | 209.3 / 212.3    |
-| Qwen3-0.6B | 16384 | pp4   | 142.8 / 142.8 | 278.2 / 277.9    |
-| Qwen3-0.6B | 16384 | pp6   | 146.9 / 147.5 | 240.6 / 239.9    |
-| Qwen3-0.6B | 32768 | pp2   | 65.5 / 65.5   | 75.2 / 74.9      |
-| Qwen3-0.6B | 32768 | pp3   | 71.7 / 71.6   | 109.6 / 109.0    |
-| Qwen3-0.6B | 32768 | pp4   | 74.2 / 73.9   | 142.8 / 143.3    |
-| Qwen3-0.6B | 32768 | pp6   | 75.5 / 75.4   | 119.2 / 119.1    |
-| Qwen3-1.7B |  8192 | pp2   | 194.2 / 192.9 | 203.5 / 198.4    |
-| Qwen3-1.7B |  8192 | pp3   | 258.2 / 255.4 | 295.3 / 295.2    |
-| Qwen3-1.7B |  8192 | pp4   | 294.4 / 281.8 | 384.0 / 384.7    |
-| Qwen3-1.7B |  8192 | pp6   | 347.0 / 351.5 | 380.4 / 382.4    |
-| Qwen3-1.7B | 16384 | pp2   | 105.7 / 107.3 | 123.0 / 125.0    |
-| Qwen3-1.7B | 16384 | pp3   | 123.4 / 123.0 | 182.6 / 184.9    |
-| Qwen3-1.7B | 16384 | pp4   | 132.5 / 130.7 | 238.3 / 239.1    |
-| Qwen3-1.7B | 16384 | pp6   | 138.4 / 138.6 | 220.6 / 218.7    |
-| Qwen3-1.7B | 32768 | pp2   | 60.8 / 60.8   | 69.1 / 68.4      |
-| Qwen3-1.7B | 32768 | pp3   | 68.1 / 67.9   | 100.8 / 100.8    |
-| Qwen3-1.7B | 32768 | pp4   | 70.7 / 70.5   | 131.8 / 131.8    |
-| Qwen3-1.7B | 32768 | pp6   | 73.0 / 73.0   | 114.0 / 113.9    |
-| Qwen3-8B   |  8192 | pp2   | 72.6 / 72.1   | 67.5 / 67.8      |
-| Qwen3-8B   |  8192 | pp3   | 95.4 / 97.4   | 99.3 / 99.4      |
-| Qwen3-8B   |  8192 | pp4   | 112.0 / 110.9 | 130.9 / 130.5    |
-| Qwen3-8B   |  8192 | pp6   | 135.9 / 135.9 | 140.2 / 141.2    |
-| Qwen3-8B   | 16384 | pp2   | 52.3 / 53.2   | 48.0 / 48.0      |
-| Qwen3-8B   | 16384 | pp3   | 63.4 / 62.5   | 71.0 / 70.5      |
-| Qwen3-8B   | 16384 | pp4   | 69.4 / 68.8   | 91.7 / 91.8      |
-| Qwen3-8B   | 16384 | pp6   | 77.5 / 77.7   | 91.6 / 91.2      |
-| Qwen3-8B   | 32768 | pp2   | 34.7 / 34.4   | 31.6 / 31.6      |
-| Qwen3-8B   | 32768 | pp3   | 39.1 / 39.0   | 46.2 / 46.2      |
-| Qwen3-8B   | 32768 | pp4   | 41.3 / 41.3   | 60.2 / 60.5      |
-| Qwen3-8B   | 32768 | pp6   | 44.7 / 44.8   | 54.2 / 54.1      |
+- Default against `attn_mrows.min_rows = 2`: the per-cell t/s are on the 9060 XT
+  device page, `docs/perf/devices/rx9060xt-radv.md`, "2026-12-14:
+  `attn_mrows.min_rows`, default against 2".
 
 - The 2-token turns split by model: the 0.6B and 1.7B gain 4 to 19% at 8k to
   32k, and the 8B loses (8192: 72.6/72.1 to 67.5/67.8; 16384: 52.3/53.2 to
@@ -329,37 +332,8 @@ alternated over two rounds, under `gatr perf`, started at a 1-minute load below
   the same kind of 2-token loss.
 - Default against `attn_mrows.min_rows = 3`, a separate run of the same setup
   (release binary sha256 prefix `9299a815d2c4`, not recorded against a commit;
-  pp2 stays on the default route, pp3 and pp4 take the win):
-
-| Model      | Depth | Shape | default (t/s) | min_rows 3 (t/s) |
-| ---------- | ----: | ----- | ------------- | ---------------- |
-| Qwen3-0.6B |  8192 | pp2   | 255.3 / 256.0 | 256.5 / 253.5    |
-| Qwen3-0.6B |  8192 | pp3   | 325.3 / 326.2 | 372.7 / 378.6    |
-| Qwen3-0.6B |  8192 | pp4   | 354.4 / 357.0 | 486.2 / 479.4    |
-| Qwen3-0.6B | 16384 | pp2   | 123.5 / 122.7 | 122.3 / 123.1    |
-| Qwen3-0.6B | 16384 | pp3   | 137.3 / 135.8 | 213.8 / 213.9    |
-| Qwen3-0.6B | 16384 | pp4   | 143.4 / 143.3 | 277.2 / 277.0    |
-| Qwen3-0.6B | 32768 | pp2   | 65.8 / 65.5   | 65.8 / 65.5      |
-| Qwen3-0.6B | 32768 | pp3   | 72.0 / 71.8   | 109.0 / 109.0    |
-| Qwen3-0.6B | 32768 | pp4   | 73.6 / 73.7   | 143.5 / 142.8    |
-| Qwen3-1.7B |  8192 | pp2   | 191.1 / 193.0 | 187.9 / 193.1    |
-| Qwen3-1.7B |  8192 | pp3   | 256.1 / 253.2 | 289.6 / 295.9    |
-| Qwen3-1.7B |  8192 | pp4   | 288.5 / 294.6 | 388.5 / 387.0    |
-| Qwen3-1.7B | 16384 | pp2   | 106.2 / 106.3 | 104.3 / 107.6    |
-| Qwen3-1.7B | 16384 | pp3   | 123.4 / 121.6 | 182.6 / 183.2    |
-| Qwen3-1.7B | 16384 | pp4   | 131.5 / 132.0 | 239.5 / 241.6    |
-| Qwen3-1.7B | 32768 | pp2   | 60.8 / 60.9   | 60.5 / 60.8      |
-| Qwen3-1.7B | 32768 | pp3   | 68.0 / 67.8   | 100.3 / 100.4    |
-| Qwen3-1.7B | 32768 | pp4   | 70.7 / 70.8   | 130.9 / 130.9    |
-| Qwen3-8B   |  8192 | pp2   | 73.4 / 72.1   | 73.6 / 74.2      |
-| Qwen3-8B   |  8192 | pp3   | 94.2 / 95.4   | 99.5 / 99.5      |
-| Qwen3-8B   |  8192 | pp4   | 110.9 / 112.1 | 129.7 / 129.4    |
-| Qwen3-8B   | 16384 | pp2   | 51.9 / 52.0   | 52.6 / 51.9      |
-| Qwen3-8B   | 16384 | pp3   | 62.8 / 62.6   | 70.3 / 70.3      |
-| Qwen3-8B   | 16384 | pp4   | 68.8 / 69.4   | 92.1 / 91.7      |
-| Qwen3-8B   | 32768 | pp2   | 34.4 / 34.4   | 34.4 / 34.4      |
-| Qwen3-8B   | 32768 | pp3   | 39.1 / 38.9   | 46.2 / 46.1      |
-| Qwen3-8B   | 32768 | pp4   | 41.3 / 41.3   | 60.3 / 60.0      |
+  pp2 stays on the default route, pp3 and pp4 take the win): the per-cell t/s
+  are on the same page, "2026-12-14: `attn_mrows.min_rows`, default against 3".
 
 **Status: held, not landed.** The row (`radv-rdna4-mrows-min-rows` in
 `table.toml`, its snapshot, tuning test, `docs/kernel-tuning.md`, the 9060 XT
@@ -654,32 +628,6 @@ Wanted: the measure path serves and stores both kinds of reference through the
 cache, keyed as the deep test keys them, with the canary the deep test uses; and
 the `time` line counts the KV reference. Not a blocker for the spread, which
 runs as is.
-
-### B-9060XT-OFFLOAD-MATCHED-SHARE — the Qwen3-30B-A3B offload row needs its matched-share llama.cpp arm on the 9060 XT page (2026-12-14)
-
-The 2026-12-13 sweep's offload row on `docs/perf/devices/rx9060xt-radv.md`
-compares infr's automatic expert paging (all 48 expert layers paged through a
-VRAM cache of about 59% of the expert blocks: 10920 of 18432 cached) with
-`llama-bench -ngl 99 -ncmoe 12`, which keeps 36 of 48 layers' experts on the
-GPU. That makes infr's decode look about 24% behind when the gap is mostly
-placement. A second llama.cpp arm at `-ncmoe 20` (28 of 48 layers resident, 58%)
-matches infr's resident share; it was measured, and goes onto the page beside
-the `-ncmoe 12` arm with the share reasoning.
-
-Measured on the same setup as the sweep (`llama-bench` `db11654`, Mesa RADV
-26.3.1, `Vulkan0`, `-r 3`, two rounds, under `gatr perf`; Qwen3-30B-A3B Q4_K_M):
-
-| Shape      | infr, auto paging (t/s) | llama.cpp `-ncmoe 20` (t/s) | llama.cpp `-ncmoe 12` (t/s) |
-| ---------- | ----------------------- | --------------------------- | --------------------------- |
-| pp512      | 939.9 (round 2)         | 674.14 / 670.11             | 899.31 / 891.73             |
-| tg128      | 51.1 / 50.4             | 52.59 / 52.51               | 66.49 / 66.67               |
-| tg64@d4096 | 51.0 / 50.0             | 48.50 / 49.05               | 59.03 / 59.74               |
-
-infr's round-1 pp512 was a cold 675.3 t/s (a 91.5 t/s first rep) and is left
-out; the infr and `-ncmoe 12` runs saw 1-minute loads of 0.68 to 1.49. At a
-matched resident share infr is about even on tg128 and ahead at depth and on
-pp512. infr has no knob that pages only some expert layers (placement is all
-resident or all paged), so the share is matched on llama.cpp's side.
 
 ### B-REFCACHE-FINGERPRINT-CHURN — the tolerance gate's reference cache is cold after a gate-table edit (partly fixed), and the S9 floor's working set overflows its cap (2026-12-13)
 
@@ -1673,8 +1621,10 @@ measured. The nine `lfm3-f16-*-rdna4` `KNOWN_DEFECTS` entries are removed.
    entries, scoped to `coopmat_fresh_acc` off, so they apply only to a run that
    overrides the row off (the `-win` entries are the AMD Windows driver's and
    stay), and the `qwen3-1.7b` `gpu-float` prompt 2 first row miss is fixed. The
-   speed (deep cells +2.1% to +3.2%), the accuracy figures, the decode routing
-   and the log names are in `docs/perf/devices/rx9060xt-radv.md`.
+   speed (deep cells +2.1% to +3.2%) is in `docs/perf/devices/rx9060xt-radv.md`;
+   the accuracy figures and the log names are in `docs/testing/gpu-tolerance.md`
+   ("The fresh-accumulator row on the RX 9060 XT, accuracy runs"), and the
+   decode routing in `docs/kernel-tuning.md` (`gemm.coopmat_fresh_acc`).
 
    **LFM3-F16 under float coopmat stays open, unexplained.** RX 9060 XT RADV,
    `gemm.float_coopmat=true` (`fa312854`, arm B), LFM3-F16 prompt 0: first
@@ -2424,13 +2374,15 @@ Evidence from the diagnosis (measured on the XTX, decode replay):
   (pool, dedicated, `KvCache`, host-visible BAR VRAM).
 - Memory type does not predict the winner: a BAR-mapped VRAM row is as slow as a
   device-local one, so neither a memory-type nor a ReBAR rule can choose.
-- Other cards: RX 9060 XT under RADV flat (-0.6 to +0.6%); AMD Windows driver on
-  the RX 9060 XT below in every decode cell, by under 1% (-0.76% at depth 0,
-  about -0.25% at depth; `direct` itself not yet measured there, an A/B owed by
-  its session); the MX550 (no ReBAR) gains +11.4%; the Intel Xe1 iGPU's
-  `Readback` is mapped device-local, so `auto` writes it directly; Raphael's
-  (RADV) is not, so `auto` copies there, at no measured cost (tg128 67.98
-  against 68.08 t/s with and without the device row; abdda370 68.05).
+- Other cards: RX 9060 XT under RADV flat (-0.6 to +0.6%; the per-run figures
+  are in `docs/perf/vulkan-decode.md`, "Decode logits on device, `8915c110`
+  against `abdda370` (2026-12-07)"); AMD Windows driver on the RX 9060 XT below
+  in every decode cell, by under 1% (-0.76% at depth 0, about -0.25% at depth;
+  `direct` itself not yet measured there, an A/B owed by its session); the MX550
+  (no ReBAR) gains +11.4%; the Intel Xe1 iGPU's `Readback` is mapped
+  device-local, so `auto` writes it directly; Raphael's (RADV) is not, so `auto`
+  copies there, at no measured cost (tg128 67.98 against 68.08 t/s with and
+  without the device row; abdda370 68.05).
 
 To find: why a VRAM-writing LM head does not overlap with the next dispatch
 under replay on RDNA3 (a barrier or cache-flush the VRAM write brings, a
@@ -5648,10 +5600,11 @@ and `8bf7adb8` staged its codebook in LDS and fused the header reads, on the RX
 `radv-rdna4-flash-bm32` RDNA4 under RADV runs `attn_flash_warp_bm32`, the kernel
 the AMD Windows driver already ran there (it reports 32 KiB of shared memory),
 and still takes about 40% longer per dispatch on the same source. The figures
-are in `perf/devices/rx9060xt-radv.md` and `perf/vulkan-long-context.md`
-("Qwen3-1.7B at depth, RX 9060 XT (2026-11-28/29 bring-up)"). The prefill GEMM
-is within about 6% across the two drivers. That is the reverse of the Q4_K
-decode GEMV result (B-AMDWIN-Q4K-GEMV), where RADV is the faster driver.
+are in `perf/vulkan-long-context.md` ("Flash prefill per-op profile, Mesa 25.3.5
+(2026-11-30)" and "Qwen3-1.7B at depth, RX 9060 XT (2026-11-28/29 bring-up)")
+and `perf/devices/rx9060xt-amdwin.md`. The prefill GEMM is within about 6%
+across the two drivers. That is the reverse of the Q4_K decode GEMV result
+(B-AMDWIN-Q4K-GEMV), where RADV is the faster driver.
 
 First step: compare `attn_flash_warp_bm32`'s pipeline statistics (VGPRs,
 scratch, occupancy) as each compiler builds it. Under RADV through
@@ -5666,24 +5619,25 @@ depth: what limits the kernel"; build `440c828e`, Qwen3-1.7B pp512):
 scheduling), 128 SGPRs, no spills, 4 subgroups per SIMD and 1880 instructions
 (816 VALU, 191 VMEM). Read as an inference: its 31 KiB of shared memory holds
 the WGP to 4 subgroups per SIMD, and ACO then takes all 256 VGPRs. The knobs are
-not the lever (the figures are in `perf/devices/rx9060xt-radv.md`). Still to do:
-the same statistics from Radeon GPU Analyzer for the AMD Windows driver. The
-first in-kernel change, skipping the O rescale for blocks where no row's max
-moved (CHANGELOG), is measured in `perf/devices/rx9060xt-radv.md`; the read of
-llama.cpp's `flash_attn_cm1_flip` in the same doc lists the larger candidates (Q
-and O in registers, no workgroup barriers in the key loop).
+not the lever (the figures are in `perf/vulkan-long-context.md`, "The split
+count and the tile"). Still to do: the same statistics from Radeon GPU Analyzer
+for the AMD Windows driver. The first in-kernel change, skipping the O rescale
+for blocks where no row's max moved (CHANGELOG), is measured in
+`perf/vulkan-long-context.md` ("Skipping the rescale when no row's max moved");
+the read of llama.cpp's `flash_attn_cm1_flip` in the same doc lists the larger
+candidates (Q and O in registers, no workgroup barriers in the key loop).
 
 **Rows re-measured on Mesa 26.3.1 (2026-12-07)**
-(`perf/devices/rx9060xt-radv.md`, "Three RDNA4 RADV tuning rows re-measured on
-Mesa 26.3.1"; `main` at `7fca4085`, under `agent-lock perf`). All three RDNA4
-RADV rows hold: `radv-rdna4-flash-bm32` puts the 32-row tile ahead by 5.4% at
-d8192 (4373.74 → 4609.31 t/s) and 7.5% at d32768 (1730.69 → 1860.76), Qwen3-1.7B
-pp512 with `attn_flash.sg_rows` off in both arms; `radv-rdna4-flash-sg-rows` is
-+41.6% and +77.2% on Qwen3-1.7B at d8192 and d32768, +28.7% and +61.7% on
-Qwen3-8B; and `radv-rdna4-q4k-decode-float` keeps float Q4_K decode 1.2% to 2.3%
-ahead of int8 (tg256, Qwen3-1.7B and Llama-3.2-1B at d0 and d4096). The 40%
-per-dispatch gap above was measured on Mesa 25.3.5 and has not been compared
-again on 26.3.1.
+(`perf/devices/rx9060xt-radv.md`, the three 2026-12-07 A/Bs of
+`attn_flash.sg_rows`, `attn_flash.force_bm32` and `mmv_mw.decode_int8@q4_k`;
+`main` at `7fca4085`, under `agent-lock perf`). All three RDNA4 RADV rows hold:
+`radv-rdna4-flash-bm32` puts the 32-row tile ahead by 5.4% at d8192 (4373.74 →
+4609.31 t/s) and 7.5% at d32768 (1730.69 → 1860.76), Qwen3-1.7B pp512 with
+`attn_flash.sg_rows` off in both arms; `radv-rdna4-flash-sg-rows` is +41.6% and
++77.2% on Qwen3-1.7B at d8192 and d32768, +28.7% and +61.7% on Qwen3-8B; and
+`radv-rdna4-q4k-decode-float` keeps float Q4_K decode 1.2% to 2.3% ahead of int8
+(tg256, Qwen3-1.7B and Llama-3.2-1B at d0 and d4096). The 40% per-dispatch gap
+above was measured on Mesa 25.3.5 and has not been compared again on 26.3.1.
 
 ### B-TOL-FLASH-SPLITK — no tolerance-gate run reaches the split-K flash prefill (2026-11-30)
 
@@ -5772,16 +5726,17 @@ In order:
    - Prefill against llama.cpp on Qwen3-1.7B, Qwen3-8B and gemma-3-4b loses at
      both depths. ERNIE-4.5-21B-A3B, re-measured like for like on `440c828e`
      (resident at d32768, random-id decode), is in the same place. The figures
-     are in `perf/devices/rx9060xt-radv.md`, which points at
-     `perf/vulkan-long-context.md`.
+     are in `perf/vulkan-long-context.md` ("RX 9060 XT" and "ERNIE
+     re-measured").
    - Decode on the dense models is level or ahead at d0 and within about 3%
      deeper, except in one place:
      - Qwen3-8B at d32768, −33.5%: `attn_decode` at the bandwidth in
-       `perf/devices/rx9060xt-radv.md`, likely its 4 query heads per KV head
-       each reading K/V. Grouping them (`attn_split.decode_gqa_heads`) gained at
-       that cell on the RX 7900 XTX and on the 9060 XT under RADV (the figures
-       are in `perf/vulkan-long-context.md`). No row was added on the 9060 XT:
-       it loses elsewhere (B-DECODE-GQA-LEFT).
+       `perf/vulkan-long-context.md` ("Where the time goes (RX 9060 XT)"),
+       likely its 4 query heads per KV head each reading K/V. Grouping them
+       (`attn_split.decode_gqa_heads`) gained at that cell on the RX 7900 XTX
+       and on the 9060 XT under RADV (the figures are in
+       `perf/vulkan-long-context.md`). No row was added on the 9060 XT: it loses
+       elsewhere (B-DECODE-GQA-LEFT).
    - At d32768 the coopmat flash kernel (`attn_flash_warp_bm32`) is 76 to 85% of
      prefill on the two Qwen3 models, at about 12 TFLOP/s where llama.cpp's
      attention runs at least 1.9 and an estimated 2.7 to 3.6 times faster (cf.
@@ -5799,14 +5754,15 @@ In order:
    **Started 2026-12-01 on the RX 9060 XT** (`perf/vulkan-long-context.md`,
    "Flash prefill at depth: what limits the kernel"):
    - The flash split count and tile are not the lever (the figures are in
-     `perf/devices/rx9060xt-radv.md`); the time is inside
-     `attn_flash_warp_bm32`, which RADV runs at 4 subgroups per SIMD with all
-     256 VGPRs (B-RADV-RDNA4-FLASH).
+     `perf/vulkan-long-context.md`, "The split count and the tile"); the time is
+     inside `attn_flash_warp_bm32`, which RADV runs at 4 subgroups per SIMD with
+     all 256 VGPRs (B-RADV-RDNA4-FLASH).
    - On Raphael, `attn_nc_fa_hd128` at d8192 takes the same time in 128-row and
      512-row chunks, so the kernel, not the chunk height, is the gap there.
    - Done: the shared-memory flash kernels skip the O rescale and its barrier
      for a key block where no row's max moved. Same bits; the speed-up is in
-     `perf/devices/rx9060xt-radv.md`.
+     `perf/vulkan-long-context.md` ("Skipping the rescale when no row's max
+     moved").
    - Next, from the read of llama.cpp's `flash_attn_cm1_flip`: subgroups that
      own their rows with Q and O in registers, Q in registers alone, and, for
      the flash prefill, one K/V read shared by a KV group's query heads (decode
@@ -13761,10 +13717,10 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
   decoding the model's own tokens. Since `infr bench` decodes llama-bench's
   random ids (`docs/perf/benchmarking.md`), the gap still stands: Qwen3-30B-A3B
   tg64 d0 on the XTX is 165.0 against 202.7 (−18.6%), and ERNIE on the RX 9060
-  XT under RADV is in `perf/devices/rx9060xt-radv.md` (three alternated rounds,
-  main `440c828e`). The per-op parity above says the remainder is outside the
-  expert GEMVs: profile a whole decode token against llama.cpp's, host and
-  submit side included, before choosing a kernel.
+  XT under RADV is in `perf/vulkan-long-context.md`, "ERNIE re-measured" (three
+  alternated rounds, main `440c828e`). The per-op parity above says the
+  remainder is outside the expert GEMVs: profile a whole decode token against
+  llama.cpp's, host and submit side included, before choosing a kernel.
 
 **Paged decode throughput** is no longer here: the early-submit cadence
 (`paging.early_submit`) replaced the overlap the accidental watchdog split used

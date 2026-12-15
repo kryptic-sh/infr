@@ -161,8 +161,9 @@ sets it, with the bit-identity and tolerance checks of the same run. The
 Qwen3-1.7B d32768 cell above (−1.8% at G=2 on Mesa 25.3.5) read 0.0% against `2`
 with the ladder and `1` read +1.9% over `2` in this run. Raw figures per run,
 the dispatches and the loads are in
-[`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md), "Decode GQA grouping on
-Mesa 26.3.1".
+[`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md), "2026-12-07:
+`attn_split.decode_gqa_heads`, `2`, `auto` and `2@0;4@4`" and "2026-12-07:
+`attn_split.decode_gqa_heads`, `1`, `2`, `4` and `auto`".
 
 The parity tests (`attn_decode_parity`, `attn_split_host`, `--include-ignored`)
 pass in parallel on both GPUs under RADV: once on the RX 9060 XT (`INFR_DEV=0`),
@@ -170,6 +171,143 @@ and in six logged runs on the Raphael iGPU (`INFR_DEV=1`). The tests do not
 print the device; `infr devices` maps 0 and 1 to those cards. Under the AMD
 Windows driver the same tests fail in parallel on the Raphael
 (B-IGPU-STAGED-UPLOAD-CORRUPT).
+
+**The 2026-12-07 ladder runs, read.** Moved here on 2026-12-15 from
+`perf/devices/rx9060xt-radv.md`; the two A/Bs (the tables) stay there:
+"2026-12-07: `attn_split.decode_gqa_heads`, `1`, `2`, `4` and `auto`" (the text
+below calls it run 1) and "2026-12-07: `attn_split.decode_gqa_heads`, `2`,
+`auto` and `2@0;4@4`" (run 2).
+
+`attn_split.decode_gqa_heads` was measured here on Mesa 25.3.5 (the 2026-12-02
+sweep in "RX 9060 XT under RADV", above), which left the card on the default
+`2`. After the driver update it was measured again, with a ladder as a third
+candidate. Decision: the row `radv-rx9060xt-decode-gqa-ladder` sets
+`attn_split.decode_gqa_heads` to `2@0;4@4` on this card under RADV. Only
+Qwen3-8B at d32768 gains, +2.7% over `2`; every other cell is within its spread,
+so the row costs nothing shallow.
+
+What the two runs say:
+
+- **Qwen3-8B tg64 d32768 is the one clear win.** `2` 26.37 t/s (reps 26.35 to
+  26.40) against `2@0;4@4` 27.09 (27.07 to 27.14), +2.7%, ranges not
+  overlapping; `4` in run 1 gave 27.07 (+2.7%) and `1` gave 20.95 (−20.5%). The
+  other `2@0;4@4` cells are inside their spread of `2`: Qwen3-8B tg128 d0 −0.1%,
+  d4096 0.0%, d16384 0.0%; Qwen3-1.7B tg128 d0 +0.4%, d4096 −0.2%, d16384 −0.5%,
+  d32768 0.0%.
+- **The ladder is `2` until 4 caches, then `4`.** The steps are in units of
+  `device.llc_bytes` (32 MiB here, row `radv-rx9060xt-llc`) against the layer's
+  K and V bytes, so `4@4` starts at 128 MiB, which Qwen3-8B's 134 MB layer (8 kv
+  heads x 128 x 32768 x 2 x 2 bytes) reaches at d32768 and its 67 MB layer at
+  d16384 does not. A profile with `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1`
+  (`infr bench <Qwen3-8B> --dev Vulkan0 -p 0 -n 8 -d D -r 1`, one run each, in
+  `dgqa2.sh`) shows the ladder running `attn_decode_g2_dynac` at d16384 and
+  `attn_decode_g4_dynac` at d32768. On Qwen3-1.7B, whose two query heads per kv
+  head clamp every step to `2`, it runs what `2` runs:
+  `INFR_PROF_OPS=1 INFR_SEAM_NO_REPLAY=1 ... -p 0 -n 16 -d D -r 1` (`probe3.sh`,
+  11:18 to 11:23) put `1` on `attn_decode_dynac` and `2` and `4` on
+  `attn_decode_g2_dynac` at d4096 and d16384; on Qwen3-8B it put `1` on
+  `attn_decode_dynac`, `2` on `attn_decode_g2_dynac` and `4` on
+  `attn_decode_g4_dynac` at both depths.
+- **`auto` was rejected.** It matches the ladder at Qwen3-8B d32768 (27.08 t/s,
+  +2.7%), but it takes the one-head build at d4096 (`attn_decode_dynac` in both
+  models' probes) and loses Qwen3-1.7B tg64 d4096 past the spread: 170.47 →
+  169.03 (−0.8%) in run 2, 170.40 → 168.60 (−1.1%) in run 1, with ranges that do
+  not overlap in run 2 (168.63 to 169.35 against 170.15 to 170.65).
+- **`1` beat `2` at Qwen3-8B d16384 in run 1** (40.63 against 39.05, +4.1%,
+  ranges 40.59 to 40.68 and 39.02 to 39.10) and by 1.2% at d4096 (53.91 against
+  53.28), and lost 20.5% at d32768. The ladder keeps `2` there. A ladder with a
+  `1` step below `2` was not measured (`docs/backlog.md`,
+  B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
+
+Accuracy of `2@0;4@4`, at `b183f3de` on Vulkan0, under `agent-lock job`, with
+the reference cache on (`INFR_TOL_REFCACHE=on`), from `~/infr-logs/dgqa-acc/`:
+
+- `attn_decode_gqa_heads_are_bit_identical` passed
+  (`INFR_DEV=Vulkan0 cargo test --release -p infr-vulkan --test attn_decode_parity attn_decode_gqa_heads_are_bit_identical -- --ignored`):
+  `attn_decode_g2` and `attn_decode_g4` equal `attn_decode` on raw f32 bits, on
+  the 10 shapes the table held then, through the static and the replay call
+  paths. That run predates the Qwen3-8B shape below.
+- The amended test, with Qwen3-8B's decode shape at depth added (kv 32768, 32
+  heads over 8 kv heads, head dim 128, chunk 512):
+  `attn_decode_gqa_heads_are_bit_identical` passed on 2026-12-07 on Vulkan0 and
+  on Vulkan1 (the Ryzen 5 7600 iGPU), release build of `e08c6040` plus this
+  change, `INFR_DEV=Vulkan0` (then `Vulkan1`)
+  `cargo test --release -p infr-vulkan --test attn_decode_parity -- --ignored --nocapture`.
+  Both runs printed
+  `attn_decode_g2/_g4 == attn_decode bit-for-bit across 11 shapes x 2 call paths`
+  and
+  `test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out`
+  (0.91 s and 1.09 s). The test also runs that shape alone on its own backend
+  with `decode_gqa_heads=4` and asserts `attn_decode_g4` and
+  `attn_decode_g4_dynac` were built, so the shape itself dispatched them; with
+  the setting changed to `2` that assertion fails.
+- `gpu_seam_tolerance` with `INFR_TUNE=attn_split.decode_gqa_heads=2@0;4@4`
+  (`cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_seam_tolerance)'`):
+  `Summary [330.235s] 22/23 tests run: 21 passed (2 slow), 1 failed, 25 skipped`.
+  The one failure, `gpu_seam_tolerance_synthetic_f32`, is not this row's: it
+  fails the same way on the RX 7900 XTX with the reference cache verifying, and
+  was bisected to `0dd0ad6a`'s KV row alignment. The same test with
+  `attn_split.decode_gqa_heads=4` gave
+  `22/23 tests run: 21 passed (6 slow), 1 failed, 25 skipped`, the same failure.
+
+One card. The ladder is in units of `device.llc_bytes`, so it may carry to other
+RDNA4 cards under RADV (the 9070 class); that is unmeasured and the row matches
+`device_id = "0x7590"` only (`docs/backlog.md`,
+B-RX9060XT-GQA-LADDER-OTHER-RDNA4).
+
+**The Q4_K decode notes of the 2026-12-07 re-measure.** Moved here on 2026-12-15
+from `perf/devices/rx9060xt-radv.md`; the A/B (`mmv_mw.decode_int8@q4_k`) stays
+there.
+
+In every cell the slowest float run is faster than the fastest int8 run. The
+margin is smaller than the row's first measurement (+2.4% to +5.0%, Mesa 25.3.5,
+`main` at `5ac0d13f`), where both arms were slower; that comparison crosses both
+the driver and the build (`5ac0d13f` against `7fca4085`), so the difference
+cannot be put down to the driver alone.
+
+No run here was profiled, so the kernels each arm took are inferred from the
+setting, not confirmed. The Mesa 25.3.5 measurements are in `CHANGELOG.md`
+(`radv-rdna4-flash-bm32` under 0.4.0, the other two under 0.5.0) and, for the
+flash rows, [`vulkan-long-context.md`](vulkan-long-context.md). Raw record:
+`~/infr-logs/remeasure/rows-results.txt` on this box, from
+`~/infr-logs/remeasure/rows.sh`.
+
+**Decode logits on device, `8915c110` against `abdda370` (2026-12-07).** Moved
+here on 2026-12-15 from `perf/devices/rx9060xt-radv.md` (the RX 9060 XT under
+RADV; a code change with no tuning row on this card, so no A/B stays there). The
+XTX's A/B of the same change, and the row `radv-rx7900xtx-logits-direct`, are on
+`perf/devices/rx7900xtx-radv.md`; the open cause is
+`B-LM-HEAD-VRAM-WRITE-REPLAY`.
+
+A = `abdda370`, B = `8915c110` ("perf(llama): write the decode logits on
+device"). Model `unsloth/Qwen3-0.6B-GGUF` `Qwen3-0.6B-Q4_K_M.gguf`, Vulkan0,
+Mesa RADV 26.3.1, kernel 7.3.7-arch1-1, under `agent-lock perf`, 2026-12-07
+09:26:17 to 09:27:57; VRAM settled below 1 GiB before each run. Command, the
+default `llama-bench` workload at ubatch 1024, one run of one rep per arm, order
+A B B A A B per cell:
+
+```sh
+infr bench <model> --dev Vulkan0 --ctx 33536 -r 1 --json <cell>
+```
+
+| Cell                  | A t/s (mean) | B t/s (mean) | B/A   |
+| --------------------- | -----------: | -----------: | ----- |
+| `-p 512 -n 0 -d 0`    |     17294.79 |     17131.03 | −0.9% |
+| `-p 0 -n 128 -d 0`    |       421.47 |       424.18 | +0.6% |
+| `-p 0 -n 64 -d 16384` |       124.65 |       123.85 | −0.6% |
+| `-p 0 -n 64 -d 32768` |        65.77 |        65.67 | −0.2% |
+
+Raw t/s per run, in run order, with the 1-minute load:
+
+- **pp512 d0:** A 17635.99, B 17110.35, B 17070.97, A 17022.94, A 17225.43, B
+  17211.76; load 1.15 throughout.
+- **tg128 d0:** A 386.05 (load 1.15), B 397.12 (1.22), B 411.82 (1.22), A 426.28
+  (1.22), A 452.09 (1.22), B 463.59 (1.22). The six runs climb in run order for
+  both builds, so this cell cannot call a difference.
+- **tg64 d16384:** A 124.50 (load 1.12), B 124.10 (1.03), B 123.62 (1.03), A
+  124.87 (0.95), A 124.58 (0.87), B 123.82 (0.87).
+- **tg64 d32768:** A 65.75 (load 0.68), B 65.70 (0.65), B 65.67 (0.71), A 65.81
+  (0.67), A 65.76 (0.59), B 65.64 (0.50).
 
 ### Intel Xe1 iGPU and NVIDIA MX550
 

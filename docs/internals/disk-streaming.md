@@ -609,6 +609,32 @@ Mesa RADV 26.3.1 (commit `a38dcb82`), Qwen3-8B Q6_K at `INFR_VRAM_LIMIT=3g`, no
 `--ctx`: the default context opened at 3592 tokens, streaming, and four tokens
 decoded (before the fix the run was refused).
 
+**Qwen3-30B-A3B offload on the 16 GB card, measured.** Moved here on 2026-12-15
+from `docs/backlog.md` (`B-9060XT-OFFLOAD-MATCHED-SHARE`, 2026-12-14), whose
+table is in `perf/devices/rx9060xt-radv.md`, Run 3, and from the same page's
+"2026-12-13: Qwen3-30B-A3B offload on the 16 GB card" section:
+
+The model (18.55 GB, `Q4_K_M`) does not fit the 16 GB card, so it is offloaded.
+This table is separate from the summary because **the two sides are not the same
+configuration**: infr pages experts over PCIe into a VRAM cache, while llama.cpp
+computes twelve layers' experts on the CPU. The ratio compares two offload
+strategies, not one placement.
+
+The 2026-12-13 sweep's offload row on `docs/perf/devices/rx9060xt-radv.md`
+compares infr's automatic expert paging (all 48 expert layers paged through a
+VRAM cache of about 59% of the expert blocks: 10920 of 18432 cached) with
+`llama-bench -ngl 99 -ncmoe 12`, which keeps 36 of 48 layers' experts on the
+GPU. That makes infr's decode look about 24% behind when the gap is mostly
+placement. A second llama.cpp arm at `-ncmoe 20` (28 of 48 layers resident, 58%)
+matches infr's resident share; it was measured, and goes onto the page beside
+the `-ncmoe 12` arm with the share reasoning.
+
+infr's round-1 pp512 was a cold 675.3 t/s (a 91.5 t/s first rep) and is left
+out; the infr and `-ncmoe 12` runs saw 1-minute loads of 0.68 to 1.49. At a
+matched resident share infr is about even on tg128 and ahead at depth and on
+pp512. infr has no knob that pages only some expert layers (placement is all
+resident or all paged), so the share is matched on llama.cpp's side.
+
 ### 3.9 Locks and panics in the CPU expert pager
 
 Recorded 2026-11-16 and 2026-11-17, after a broken bank stride hung a test for

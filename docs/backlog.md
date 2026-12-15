@@ -318,24 +318,6 @@ pages'", which is then not quite true. Either make `--standard` print the `Run`
 column (taking a run key from a flag) or fix the doc comment to say the page
 adds it. Not verified: whether a run key flag fits the existing flags.
 
-### B-TABLE-TOML-RADV-9060-EVIDENCE — two `table.toml` evidence strings cite RADV-page content that moved (2026-12-15)
-
-The device-page restructure could not touch `crates/`. Two rows cite the RX 9060
-XT RADV page for text that is no longer there; repoint them in the next code
-slice that edits `table.toml` (the `gemm.coopmat_fresh_acc` row's slice will):
-
-- `radv-rdna4-coopmat-fresh-acc`, evidence "Full account ...
-  `docs/perf/devices/rx9060xt-radv.md`": the speed table stays on that page
-  ("2026-12-13: `gemm.coopmat_fresh_acc`, default against `true`"); the accuracy
-  runs and log names are in `docs/testing/gpu-tolerance.md`, "The
-  fresh-accumulator row on the RX 9060 XT, accuracy runs (2026-12-13)", and the
-  decode paragraph in `docs/kernel-tuning.md` (`gemm.coopmat_fresh_acc`).
-- `radv-rx9060xt-decode-gqa-ladder`, the bit-identity run ("passes on Vulkan0
-  and Vulkan1 (`docs/perf/devices/rx9060xt-radv.md`)"): that text is now in
-  `docs/perf/vulkan-decode.md`, "The 2026-12-07 ladder runs, read". The "earlier
-  run of 1, 2, 4 and auto" citation still resolves (the A/B "2026-12-07:
-  `attn_split.decode_gqa_heads`, `1`, `2`, `4` and `auto`" stays on the page).
-
 ### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, written and held on a branch (2026-12-14)
 
 **What it is.** On the RX 9060 XT (RADV), 2- to 4-token turns deep in the cache
@@ -811,14 +793,20 @@ shapes are known (beside `bda_weight_alloc`), refuse a cap too small to split
 some weight that breaches it, with an error naming the key and the minimum. The
 check must cover every dense weight, not only the LM head and embedding tables:
 a lowered cap reaches them all. The file and `--set` paths also refuse 0 and 1,
-as the environment does. The same code slice fixes the `.expect` message in
-`dispatch_gemv_chunked`, which blames the load-time addressing guard
-(`check_bda_element_cap` / `bda_weight_alloc`), though neither checks the
-configured caps. It also corrects the two comments in
-`crates/infr-vulkan/src/adapter.rs` that say "Only lm_head/embed can breach"
-(beside the multi-warp int8 mmv decline and the int8 mmv tier decline): that
-holds only at the default caps, and a lowered cap makes any dense weight breach.
-Until the code lands the docs describe the gap.
+as the environment does. Also open (read from the tree by review, not
+reproduced): `bda_out_f_chunks` refuses a breaching weight with a nonzero
+`w_base`, and `dispatch_gemv_chunked` `.expect`s it. The main case is fused-QKV
+decode: the `fuse_qkv` arm in `runner.rs` emits `Op::Linear` on `aw.wq` with
+`w_off` of `qrow*ne` and `(qrow+kvrow)*ne`. The DSV4 grouped output projection
+(`w_off = grp*olr*hdg`) is affected only for a quantized `wo_a`; a float `wo_a`
+goes through `float_linear` and never reaches `bda_out_f_chunks`. For a native
+quant dtype, `quant_linear` passes `w_off` on as `w_base` to
+`linear_native_*_at`, which calls `bda_gemv_needs_chunk` with it; under a
+lowered element cap at or below the slice's end offset it chunks,
+`bda_out_f_chunks` returns the nonzero-offset `Err`, and the `.expect` panics.
+The decided load-time minimum-cap check does not prevent this. The fix is either
+to fold `w_base` into each chunk's base address or to refuse such slices at
+load. Until the code lands the docs describe the gap.
 
 **Also:** `docs/internals/disk-streaming.md` §1.3's "measured crossover" (about
 a quarter of Qwen3-14B Q8_0 overflowing, where streaming starts to beat the CPU
@@ -5102,15 +5090,6 @@ position read that execute. Such a plan would decode correctly there, without a
 rebuild per token. Before lifting the refusal for those graphs, check that
 nothing else in the static walk reads a baked position.
 
-### B-E2B-GATE-BITS — `e2b_gate` claims bit identity with the unfused pair, untested (2026-12-01)
-
-**Kind:** doc claim not verified. `Recorder::e2b_gate`'s doc says it is
-bit-identical to a separate f32 `Linear` and `GatedAct`. Its shader reduces each
-output over 64 threads in a shared-memory tree, while the f32 GEMV it replaces
-(`linear_f32_mo`, `linear_f32r_*`) has its own reduction, so that is unlikely.
-The replay and the static path's replay-mode walk now share the fusion
-(`lower_e2b_gate`), so neither path depends on the claim. Test it or reword it.
-
 ### B-SMALL-CARD-COVERAGE — what the GPU tests skip on a 2 GB card (2026-11-30)
 
 **Kind:** coverage gap. On the MX550 the tests that need Qwen3-1.7B or LFM3-1.7B
@@ -5204,16 +5183,6 @@ Recorded in `docs/perf/cpu.md`, "The bench prompt's routing, before and after
 Not measured: the routing of any other MoE model, of `llama-bench`'s own ids,
 and on the GPU backends (the routing is the model's, so the same skew is
 expected there but was not read).
-
-### B-NCFA-TEST-MESSAGES — `run_attn_nc_fa`'s failures do not name the shape (2026-12-01)
-
-**Kind:** test diagnostics, not fixed. In `crates/infr-vulkan/src/recorder.rs`,
-`run_attn_nc_fa`'s finiteness and nondeterminism asserts name only `q_len`,
-`kv_len`, `hd` (and the ring), not `nh`, `nkv` or `window`, and its final
-mismatch assert names no shape at all; the `println!` before it does. A failure
-in `attention_prefill_nc_fa_matches_cpu` therefore has to be matched to its
-shape through the printed lines. Fix: put the full shape and the backend's
-`pv_unroll8` / `gqa_heads` in every assert message.
 
 ### B-UNNAMED-FLAKE — an unidentified flaky test (2026-11-29)
 
@@ -17241,9 +17210,6 @@ Notes for the extraction, from a static reading at `cbc06bf3` (not measured):
   segments, `ForwardClock` diffing backend-wide atomics (contamination by
   parallel forwards is inferred, unconfirmed), and decode replay using a
   different mechanism.
-- Also fix: the doc comment near line 918 of `crates/infr-vulkan/src/lib.rs`
-  says the dispatch cap is "unlimited on discrete", which misses the
-  slow-discrete 64 that `infr_core::initial_submit_dispatch_cap` returns.
 
 ### B-DISPATCH-SEAM-UNKNOWNS — dispatch-seam questions that were never measured (2026-12-08)
 

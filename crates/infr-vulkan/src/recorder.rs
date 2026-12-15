@@ -1066,12 +1066,14 @@ struct OutRowChunk {
 /// whole-tensor chunk (`o0=0, n=out_f, byte_off=0`) whenever the tensor already fits — the
 /// zero-cost path for every current model. Chunk starts are [`BDA_CHUNK_ROW_ALIGN`]-aligned.
 ///
-/// Errors (never loops forever) when a SINGLE output row already breaches a cap — `in_f >= elem_cap`
-/// or one row `>= byte_cap`, or a forced cap so small it can't hold even one aligned group of rows.
+/// Errors (never loops forever) when a SINGLE output row already breaches a cap —
+/// `in_f >= elem_cap` or one row `>= byte_cap`, or a forced cap so small it can't hold even one
+/// aligned group of rows.
 /// A nonzero `w_base` (a fused-QKV slice offset) on a breaching tensor is rejected: the chunk base
 /// folds into the 64-bit arena address, leaving `w_base` for the shader's per-output index, and
-/// mixing a breaching tensor with a nonzero slice offset is not wired (no such tensor exists — only
-/// lm_head/embed breach, and they carry `w_base == 0`).
+/// mixing a breaching tensor with a nonzero slice offset is not wired. At the default caps only
+/// lm_head/embed breach, at `w_base == 0`; a lowered cap can make other weights breach, and a
+/// sliced one can carry a nonzero `w_base`.
 fn bda_out_f_chunks(
     dtype: infr_core::DType,
     in_f: usize,
@@ -2391,14 +2393,15 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Chunked twin of one `dispatch_wide` GEMV: when a `[out_f, in_f]` dense weight (lm_head /
-    /// embed) breaches a u32 addressing cap, split the dispatch into output-row chunks — each under
-    /// BOTH caps, its weight read from the pre-offset base `arena_addr + chunk.byte_off` (u64 base,
-    /// u32 in-kernel indices, NO widening) — and, at m>1, into single input rows so every
-    /// sub-dispatch writes a CONTIGUOUS slice of `y` bound at its own offset. Bitwise-identical to
-    /// the single big dispatch: each output row's dot-product reduction is independent of how the
-    /// output rows are partitioned across dispatches. The caller has already ruled out the no-chunk
-    /// case with [`bda_gemv_needs_chunk`], so this only runs on a genuinely over-cap projection.
+    /// Chunked twin of one `dispatch_wide` GEMV: when a `[out_f, in_f]` dense weight (at the
+    /// default caps only lm_head/embed) breaches a u32 addressing cap, split the dispatch into
+    /// output-row chunks — each under BOTH caps, its weight read from the pre-offset base
+    /// `arena_addr + chunk.byte_off` (u64 base, u32 in-kernel indices, NO widening) — and, at m>1,
+    /// into single input rows so every sub-dispatch writes a CONTIGUOUS slice of `y` bound at its
+    /// own offset. Bitwise-identical to the single big dispatch: each output row's dot-product
+    /// reduction is independent of how the output rows are partitioned across dispatches. The
+    /// caller has already ruled out the no-chunk case with [`bda_gemv_needs_chunk`], so this only
+    /// runs on a genuinely over-cap projection.
     /// `residual` present ⇒ the fused-add binding order `[filler, x, residual, y]`; absent ⇒
     /// `[filler, x, y]`. `grid(chunk_n)` gives the workgroup count for a `chunk_n`-row chunk at ONE
     /// input row. `push` carries `in_f` (`[4..8]`) and `w_base` (`[12..16]`) unchanged; this
@@ -2420,10 +2423,8 @@ impl<'a> Recorder<'a> {
         grid: impl Fn(u32) -> u32,
     ) {
         let (elem_cap, byte_cap) = self.chunk_caps();
-        let chunks = bda_out_f_chunks(dtype, in_f, out_f, w_base, elem_cap, byte_cap).expect(
-            "chunked dense GEMV reached an un-chunkable weight — the load-time addressing guard \
-             (check_bda_element_cap / bda_weight_alloc) should have rejected it",
-        );
+        let chunks = bda_out_f_chunks(dtype, in_f, out_f, w_base, elem_cap, byte_cap)
+            .expect("chunked dense GEMV cannot split this weight");
         if rows > 1 {
             // Per-row binding offsets (r*in_f for x, r*out_f for y/residual) must stay
             // 256-byte aligned; the chunk-start alignment only covers o0.
@@ -2897,7 +2898,9 @@ impl<'a> Recorder<'a> {
 
     /// E2B per-layer inp_gate: fused f32 GEMV + GELU activation * strided up-read.
     /// `dst[r,o] = gelu(sum_k x[r,k] * w[o,k]) * up[up_off + r*up_stride + o]`.
-    /// Scalar MROW=4 kernel, bit-identical to separate Linear(f32) + GatedAct(gelu, stride).
+    /// Scalar MROW=4 kernel computing the same math as a separate Linear(f32) + GatedAct(gelu,
+    /// stride). Not claimed bit-identical to that pair: each output is reduced over a
+    /// shared-memory tree, in a different order from the f32 GEMV's reduction.
     /// Resident-BDA route: `w.device_addr()` `Some` forks to the `-DSTREAMED` twin (the only
     /// weight build — see [`Self::e2b_gate_at`]'s doc).
     pub fn e2b_gate(
@@ -14122,9 +14125,10 @@ mod chunk_math_tests {
 
     #[test]
     fn nonzero_slice_offset_on_breach_errors() {
-        // A breaching tensor with a nonzero within-tensor slice offset (fused-QKV) is unsupported —
-        // no such tensor exists (only lm_head/embed breach, at w_base 0), and the chunk base folds
-        // into the arena address, so mixing the two must fail loudly rather than mis-address.
+        // A breaching tensor with a nonzero within-tensor slice offset (fused-QKV) is unsupported:
+        // the chunk base folds into the arena address, so mixing the two must fail loudly rather
+        // than mis-address. At the default caps no such tensor exists (only lm_head/embed breach,
+        // at w_base 0); a lowered cap can make a sliced weight breach.
         let out_f = (CAP / 1024) as usize + 1;
         assert!(bda_out_f_chunks(DType::F16, 1024, out_f, 512, CAP, u64::MAX).is_err());
         // A nonzero offset on a NON-breaching tensor is fine (the common fused-QKV case).
@@ -20770,18 +20774,21 @@ mod tests {
         let (q_len, kv_len, nh, nkv, hd, window, _, ring_rows) = shape;
         let pv_unroll8 = be.tuning().attn_nc_fa_pv_unroll8;
         let gqa_heads = be.tuning().attn_nc_fa_gqa_heads;
+        let tag = format!(
+            "attn_nc_fa pv_unroll8={pv_unroll8} gqa_heads={gqa_heads} q={q_len} kv={kv_len} \
+             nh={nh}/{nkv} hd={hd} win={window} ring={ring_rows:?}"
+        );
         let outs = nc_fa_dispatch(be, shape, q, k, v, 3);
         let got = &outs[0];
         assert!(
             got.iter().all(|x| x.is_finite()),
-            "attn_nc_fa q={q_len} kv={kv_len} hd={hd}: non-finite output"
+            "{tag}: non-finite output"
         );
         for (run, other) in outs.iter().enumerate().skip(1) {
             let ndiff = got.iter().zip(other).filter(|(a, b)| a != b).count();
             assert_eq!(
                 ndiff, 0,
-                "attn_nc_fa q={q_len} kv={kv_len} hd={hd} ring={ring_rows:?}: \
-                 nondeterministic — dispatch 0 vs {run}: {ndiff} differ"
+                "{tag}: nondeterministic — dispatch 0 vs {run}: {ndiff} differ"
             );
         }
         let err = got
@@ -20789,14 +20796,8 @@ mod tests {
             .zip(want)
             .map(|(a, b)| (a - b).abs())
             .fold(0f32, infr_testkit::nan_max);
-        println!(
-            "attn_nc_fa pv_unroll8={pv_unroll8} gqa_heads={gqa_heads} q={q_len} kv={kv_len} \
-             nh={nh}/{nkv} hd={hd} win={window} ring={ring_rows:?} max_err={err:e}"
-        );
-        assert!(
-            err < 5e-3,
-            "attn_nc_fa pv_unroll8={pv_unroll8} gqa_heads={gqa_heads}: mismatch: {err}"
-        );
+        println!("{tag} max_err={err:e}");
+        assert!(err < 5e-3, "{tag}: mismatch: {err}");
     }
 
     /// The work bound cuts the non-coopmat flash prefill (`attn_nc_fa`, one workgroup per query

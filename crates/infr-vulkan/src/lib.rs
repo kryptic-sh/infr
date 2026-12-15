@@ -927,10 +927,12 @@ struct VulkanShared {
     /// work: the segments still run back-to-back on the queue (`finish_nowait`, no host sync), the
     /// watchdog just gets N short jobs to watch instead of one long one.
     ///
-    /// Seeded from `infr_core::initial_submit_dispatch_cap` (unlimited on discrete — a dGPU
-    /// forward is tens of ms and must not pay for barriers it does not need) and then RE-TUNED
-    /// from measurement after every forward (`infr_core::submit_cap_from_measurement`), so the
-    /// bound tracks whatever the device actually is rather than a table of magic numbers.
+    /// Seeded from `infr_core::initial_submit_dispatch_cap` (a cap for integrated and slow
+    /// discrete devices, unlimited on every other discrete one — a dGPU forward is tens of ms and
+    /// must not pay for barriers it does not need; the slow-discrete seed protects prefill only,
+    /// see `split_prefill_only` and `decode_submit_cap`) and then RE-TUNED from measurement after
+    /// every forward (`infr_core::submit_cap_from_measurement`), so the bound tracks whatever the
+    /// device actually is rather than a table of magic numbers.
     submit_dispatch_cap: AtomicUsize,
     /// Cap is only a `slow_device` seed: decode ignores it until a measured forward tightens it.
     split_prefill_only: AtomicBool,

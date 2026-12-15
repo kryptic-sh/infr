@@ -8006,8 +8006,9 @@ fn quant_linear(
         // A `>= 2^32`-element lm_head is chunk-covered on the native dequant GEMV
         // (`linear_native`, the `else` below) but NOT on this multi-warp int8 dp4a mmv
         // route — route a breaching weight to the chunked path rather than wrap its u32
-        // index (issue #77). Only lm_head/embed can breach; the tier skipped here matters
-        // only for a 256k-vocab model's single vocab GEMV.
+        // index (issue #77). Which weights breach depends on the chunk caps
+        // (`bda_chunk_caps`): at the default caps only lm_head/embed do, a lowered cap
+        // can make any dense weight breach.
         let mw = m == 1
             && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan)
             && !moe_decode_float(be_, graph)
@@ -8076,8 +8077,8 @@ fn quant_linear(
             // A `>= 2^32`-element lm_head is chunk-covered on the native dequant GEMV
             // (`linear_native`, below) but NOT on this int8 dp4a mmv tier — route a
             // breaching weight to the chunked path rather than wrap its u32 index (issue
-            // #77). Only lm_head/embed can breach, and the perf tier they skip here matters
-            // only for a 256k-vocab model's single vocab GEMV.
+            // #77). Which weights breach depends on the chunk caps (`bda_chunk_caps`): at the
+            // default caps only lm_head/embed do, a lowered cap can make any dense weight breach.
             && !crate::recorder::bda_weight_breaches(dt, in_f, out_f, &be_.cfg().kernels.vulkan)
         {
             let nblk = in_f / 32;

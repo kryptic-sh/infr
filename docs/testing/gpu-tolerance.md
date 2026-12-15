@@ -638,11 +638,11 @@ reference and floor; its prune is confirmed by the XTX
 `d8c11a26` (RADV 26.3.1, `INFR_TOL_REFCACHE=on`).
 
 Each machine re-judged its Int8 `kl_max` entries on its own hardware after this
-floor landed (below): an entry the floor passes goes stale and `forced::settle`
-fails the gate, and one it does not pass stays. Nothing was verified for them on
-the RDNA4 RADV machine (none is in its scope). They are `kl_max` entries on Int8
+floor landed: an entry the floor passes goes stale and `forced::settle` fails
+the gate, and one it does not pass stays. Nothing was verified for them on the
+RDNA4 RADV machine (none is in its scope). They are `kl_max` entries on Int8
 cells (`KNOWN_DEFECTS`, `known_defects/defects.rs`); every one has now been
-re-judged, so only the Kv8 and FP8 question below is still open:
+re-judged:
 
 - Intel Xe1, Mesa ANV (`arch IntelXe1`), re-judged on office-infr (Mesa ANV
   26.3.1, `Vulkan0`) with `gpu_seam_tolerance_gemma3` on tree `a2615032` (main
@@ -660,7 +660,7 @@ re-judged, so only the Kv8 and FP8 question below is still open:
   which are pruned. `gemma3-1b-gpu-int8-decode-kl-max-mx550` and
   `gemma3-1b-gpu-ub32-int8-decode-kl-max-mx550` stay (prompt 0, decode, kl_max
   `1.5125e-2` at pos 11, over its row limit `1.2035e-2`). The confirming run on
-  the pruned tree (main `a991dc33` plus this diff) passed with no `STALE` line:
+  the pruned tree (main `a991dc33` plus the prune) passed with no `STALE` line:
   `Summary [650.656s] 1 test run: 1 passed (1 slow), 59 skipped`. Every MX550
   entry is a `gemma3-1b` Int8 entry, so this re-judged all of them.
 - AMD Windows RDNA4 (`RDNA4_QUANT`, `AMD_PROPRIETARY`), re-judged on
@@ -672,7 +672,7 @@ re-judged, so only the Kv8 and FP8 question below is still open:
   position-36 row), which are pruned:
   `1 test run: 0 passed, 1 failed, 59 skipped` (`469.709s`). The ERNIE
   mixed-math and `ub32` conflict entries stay. The confirming run on the pruned
-  tree (main `80b9b612` plus this diff, `Vulkan0`, `INFR_TOL_REFCACHE=on`)
+  tree (main `80b9b612` plus the prune, `Vulkan0`, `INFR_TOL_REFCACHE=on`)
   passed with no `STALE` line:
   `Summary [1107.079s] 1 test run: 1 passed (1 slow), 59 skipped`.
 - AMD Windows RDNA2 (`RDNA2_QUANT`, `AMD_PROPRIETARY`), re-judged on
@@ -741,7 +741,7 @@ test verdict:
   logs every shadow check beside today's `TABLE` rows without failing
   `Evaluation::failures`. Real shadow failures and `NotEmulated` gaps on RX 7900
   XTX and Raphael iGPU under RADV, and on the Intel Xe1 (ANV) and NVIDIA MX550,
-  are filed in `docs/backlog.md` `B-PLAN23-S7-FINDINGS`.
+  are recorded in "Shadow sweeps by device" below.
 - `GateMode::Emulated` (selected automatically by `gate::check_cached` when
   `rope.scaling != RopeScaling::File`, i.e., opt-in YaRN): holds the run
   directly to the S7 shadow gate instead of `TABLE` rows. Any unexpected KL,
@@ -1137,9 +1137,9 @@ on the office laptop (i7-1355U), release at `5ba5a243`. Xe1 (`Vulkan0`, Mesa ANV
 26.3.1): 26/26 tests passed, **74 PASS / 8 FAIL / 71 NOT_EMULATED**, 4392 s.
 MX550 (`Vulkan1`, 620.85.02): 25/26 passed, **76 PASS / 6 FAIL / 71
 NOT_EMULATED**, 3219 s; the one test failure is `gpu_seam_tolerance_bonsai2`
-with the figures `B-MX550-BONSAI2-UB32-DECODE` already records (`gpu-ub32`
-prompt 2 decode KL 9.2740e-3 over 5.9e-3, mean 3.6126e-4 over 3.4e-4), not a new
-finding.
+with the figures "The table" records for that model's MX550 diagnosis
+(`gpu-ub32` prompt 2 decode KL 9.2740e-3 over 5.9e-3, mean 3.6126e-4 over
+3.4e-4), not a new finding.
 
 New on these devices:
 
@@ -1465,11 +1465,11 @@ Entries landed: 67 `known_defects` entries scoped `Targeted` to
 `AMD_PROPRIETARY` and the arch, `AmdRdna4` (43) and `AmdRdna2` (24, after the
 four `Vulkan1` float prefill entries were removed), each with `coopmat`,
 `i8_dot` and `float_coopmat` as the configuration ran: mixing under
-`B-PRECISION-MIXED` (22 and 10), numeric under this entry (10 and 5; the two
-`Vulkan0` `gemma3-1b` `gpu-float-nocoopmat` and `-static` prefill ones were
-removed after the live re-run, the S9 floor (`66199bc8`) clearing those cells),
-conflicts under `B-EMULATION-S3B-GAPS` (6 and 4) and the `qwen35-0.8b` graph
-mismatches (5 and 5). Mixed entries match the exact math signature the log
+`B-PRECISION-MIXED` (22 and 10), numeric under `B-PLAN23-S7-FINDINGS` (10 and 5;
+the two `Vulkan0` `gemma3-1b` `gpu-float-nocoopmat` and `-static` prefill ones
+were removed after the live re-run, the S9 floor (`66199bc8`) clearing those
+cells), conflicts under `B-EMULATION-S3B-GAPS` (6 and 4) and the `qwen35-0.8b`
+graph mismatches (5 and 5). Mixed entries match the exact math signature the log
 shows; `kl` ceilings sit 6.2% to 6.7% over the measured figure (three
 significant digits), which each note records; the two top-1 entries
 (`gemma3-1b-gpu-prefill-top1-rdna2-win` and its `ub32` twin) follow the existing
@@ -1546,13 +1546,14 @@ verdicts (82 / 52 / 22, 89 `known,`, 0 `UNEXPECTED:`, 0 `STALE:`,
 Recorded 2026-12-12, when RDNA4's WMMA accumulate was fitted bit for bit on the
 RX 9060 XT under RADV and modelled in the per-kernel harness.
 
-Follow-up to `B-LFM3-F16-COOPMAT-PREFILL-FIRST`, which localised the bias to the
-coopmat GEMMs, and sibling of `B-XTX-COOPMAT-ACCUM-NOISE` (RDNA3). Fitted on the
-RX 9060 XT (RADV GFX1200, Mesa 26.3.1); the harness models it as
-`CoopmatUnit::Rdna4` (selected for the `AmdRdna4` architecture bucket),
-`coopmat_rdna4_group` / `coopmat_rdna4_step` / `coopmat_rdna4_dot`, and
-`Order::CoopmatRdna4`, which is the floor of `float_gemm_coopmat` on such a
-device (the same `coopmat_split_k_sum` split-K form as RDNA3).
+The LFM3-F16 first-position diagnosis (`B-LFM3-F16-COOPMAT-PREFILL-FIRST` in
+`docs/backlog.md`) localised the bias to the coopmat GEMMs; RDNA3's accumulate
+was fitted the same way (`B-XTX-COOPMAT-ACCUM-NOISE`). Fitted on the RX 9060 XT
+(RADV GFX1200, Mesa 26.3.1); the harness models it as `CoopmatUnit::Rdna4`
+(selected for the `AmdRdna4` architecture bucket), `coopmat_rdna4_group` /
+`coopmat_rdna4_step` / `coopmat_rdna4_dot`, and `Order::CoopmatRdna4`, which is
+the floor of `float_gemm_coopmat` on such a device (the same
+`coopmat_split_k_sum` split-K form as RDNA3).
 
 **The rule.** One K = 16 WMMA step takes its four 4-wide K groups in the order K
 offsets 0..3, 8..11, 4..7, 12..15 (not K order). A group, given the accumulator:
@@ -1574,15 +1575,15 @@ error being a floor is the bias seen in `B-LFM3-F16-COOPMAT-PREFILL-FIRST`.
 
 **Measured (bit for bit, m = 64, n = 128, 8192 outputs per dump): the rule
 matches all 8192 on 32 of the 34 dumps, and 8191 of 8192 on the other two,
-`p331_f16` and `p331_bf16` (the unresolved edge below). Experiments:**
-`gemm_proj` f16 with single pairs; products at K distance 2, 4, 8 and 16; 3 and
-4 products in one group; one product in each of a step's 4 groups; all-positive;
-all-negative; accumulator-then-pair; single products; random full k = 32, 64
-and 512. bf16 weights through `native_gemm_bf16` (k ≤ 32) and
-`native_gemm_warp_bf16_n128` (k = 64, 512) matched too, except the same output
-in `p331_bf16`; the bf16 inputs were also exact f16 values, so whether bf16 is
-converted to f16 first is not distinguished by that probe (the harness converts,
-as for RDNA3).
+`p331_f16` and `p331_bf16` (an unresolved edge, left open in `docs/backlog.md`
+`B-RDNA4-COOPMAT-ACCUM`). Experiments:** `gemm_proj` f16 with single pairs;
+products at K distance 2, 4, 8 and 16; 3 and 4 products in one group; one
+product in each of a step's 4 groups; all-positive; all-negative;
+accumulator-then-pair; single products; random full k = 32, 64 and 512. bf16
+weights through `native_gemm_bf16` (k ≤ 32) and `native_gemm_warp_bf16_n128` (k
+= 64, 512) matched too, except the same output in `p331_bf16`; the bf16 inputs
+were also exact f16 values, so whether bf16 is converted to f16 first is not
+distinguished by that probe (the harness converts, as for RDNA3).
 
 **The probe** lives outside the repository, on the linux-9060xt machine, in
 `~/.cache/infr-coopmat-diag/`: `rdna4_dump.rs` (wired into `kernel_precision.rs`
@@ -1761,29 +1762,28 @@ the exact choices and were seen to fail on the pre-gate choice.
 Measured 2026-12-03 under RADV (Mesa 26.3.1, RX 7900 XTX, `INFR_NO_COOPMAT=1` as
 the non-coopmat stand-in), gemma-3-1b Q4_K_M prompt 1, the harness's `gpu`
 configuration. With `gemm.kq_fma` forced on and no gate: prefill worst KL 0.7447
-at position 13 (bound 0.52), mean 8.00e-2, cosine 0.695 — the size the entry
-records before the summation fix, not the 1.19 it records after it (the
-difference is not explained here). With the gate: the same run builds no
-`native_gemm_kq_fma` kernel and measures the default's values to the digit
-(kl_max 0.5175, mean 6.3767e-2, cosine 0.684093). **The default itself is
-outside the Int8 row's mean and cosine bounds on that forced configuration**
-(6.3767e-2 against 2.7e-2 and 0.684093 against 0.7106, with the parameter on or
-off; `infr tune check` fails it), which is a separate finding — the row's
-worst-KL bound alone (0.5175 < 0.52) does not show it. Qwen3-0.6B Q4_K_M does
-take the tile (every `in_f` a multiple of 256): prefill worst KL 3.0e-6, 2.7e-6
-and 1.9e-5 on prompts 0-2, its kernels the `native_gemm_kq_fma_*` tiles.
-Qwen3-30B-A3B with the parameter on builds no tile either (its expert GEMMs are
-int8), prefill worst KL 7.3e-4 on prompt 0. **The default stays off:** no device
-class that takes this tier has a measured row. Owed, each with the prefill speed
-A/B the entry already lists: GCN (RX 580), Intel Arc without f16 coopmat, and
-the MX550.
+at position 13 (bound 0.52), mean 8.00e-2, cosine 0.695 — the size the table
+above records before the summation fix, not the 1.19 that "The fp32 K-quant
+prefill GEMM in the float runs" records after it (the difference is not
+explained here). With the gate: the same run builds no `native_gemm_kq_fma`
+kernel and measures the default's values to the digit (kl_max 0.5175, mean
+6.3767e-2, cosine 0.684093). **The default itself is outside the Int8 row's mean
+and cosine bounds on that forced configuration** (6.3767e-2 against 2.7e-2 and
+0.684093 against 0.7106, with the parameter on or off; `infr tune check` fails
+it), which is a separate finding — the row's worst-KL bound alone (0.5175 <
+0.52) does not show it. Qwen3-0.6B Q4_K_M does take the tile (every `in_f` a
+multiple of 256): prefill worst KL 3.0e-6, 2.7e-6 and 1.9e-5 on prompts 0-2, its
+kernels the `native_gemm_kq_fma_*` tiles. Qwen3-30B-A3B with the parameter on
+builds no tile either (its expert GEMMs are int8), prefill worst KL 7.3e-4 on
+prompt 0. **The default stays off:** no device class that takes this tier has a
+measured row.
 
 Recorded 2026-11-30 on the NVIDIA MX550:
 
 **On the NVIDIA MX550 too (2026-11-30):** with `gemm.kq_fma` on where int8 arms
 run, gemma-3-1b-it Q4_K_M's `gpu` rows fail at prefill KL 1.19 against a 0.52
 bound, while its float configurations, where no int8 arm runs, pass
-(B-MX550-FLOAT-FORWARD has the figures).
+(`B-MX550-FLOAT-FORWARD` in `docs/backlog.md` has the figures).
 
 ## The fp32 K-quant prefill GEMM in the float runs
 
@@ -2200,16 +2200,18 @@ quiet-window A/B is owed before the parameter is recommended for speed.
 ## What int8 prefill activations cost
 
 Recorded 2026-11-15, when the int8 cooperative-matrix K-quant prefill GEMM was
-measured against llama.cpp on the RX 7900 XTX:
+measured on the RX 7900 XTX against infr's CPU reference, with llama.cpp
+alongside:
 
-The int8 coopmat K-quant prefill GEMM (CHANGELOG) quantizes activations to int8
-per 32-element block, as llama.cpp's Vulkan backend does on the same card, where
-the f16 coopmat GEMM rounded them to f16. Measured on the RX 7900 XTX with
-`int8_prefill_accuracy` (`crates/infr-llama/tests/`, ignored, a measurement): 6
-windows of 512 tokens of wikitext-2 `wiki.test.raw`, the second half of each
-scored (1530 positions), every backend against infr's CPU reference
-(`kernels.cpu.reference`, f32 activations), on the exact tokens
-`llama-perplexity -c 512 --chunks 6` used (llama.cpp `5676dfbe0`):
+The int8 coopmat K-quant prefill GEMM (`gemm_i8cm_kq`, in `CHANGELOG.md`)
+quantizes activations to int8 per 32-element block, as llama.cpp's Vulkan
+backend does on the same card, where the f16 coopmat GEMM rounded them to f16.
+Measured on the RX 7900 XTX with `int8_prefill_accuracy`
+(`crates/infr-llama/tests/`, ignored, a measurement): 6 windows of 512 tokens of
+wikitext-2 `wiki.test.raw`, the second half of each scored (1530 positions),
+every backend against infr's CPU reference (`kernels.cpu.reference`, f32
+activations), on the exact tokens `llama-perplexity -c 512 --chunks 6` used
+(llama.cpp `5676dfbe0`):
 
 | Qwen3-1.7B Q4_K_M | KLD mean | KLD max |  top-1 |     PPL | cos mean |  cos min | max abs Δlogit |
 | ----------------- | -------: | ------: | -----: | ------: | -------: | -------: | -------------: |
@@ -2543,11 +2545,11 @@ other tokens than a resident one; it is not a defect:
 **What was seen.** SmolLM3-3B Q4_K_M on the RX 7900 XTX (`INFR_DEV=Vulkan0`),
 `infr run --temp 0` with two chat turns piped on stdin, resident against
 `INFR_VRAM_LIMIT=4g INFR_KV_OVERFLOW=1 --ctx 32768` (weights streamed, 70 to 72
-of the 72 KV buffers in system RAM): the replies differ in places. The earlier
-note said the first turn was identical and the second differed; that was the one
-prompt. Four other conversations all diverged within the FIRST reply (at reply
-tokens 33 to 95), so nothing is specific to the second turn, the prefix reuse or
-the re-prefill at an offset.
+of the 72 KV buffers in system RAM): the replies differ in places. A first
+reading said the first turn was identical and the second differed; that was the
+one prompt. Four other conversations all diverged within the FIRST reply (at
+reply tokens 33 to 95), so nothing is specific to the second turn, the prefix
+reuse or the re-prefill at an offset.
 
 **The one factor.** Each variable alone, with every decode row's logits dumped
 and compared bit for bit against the resident default (both turns):

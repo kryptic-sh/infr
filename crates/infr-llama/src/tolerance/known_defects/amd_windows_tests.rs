@@ -1,5 +1,6 @@
-//! The AMD Windows proprietary driver's entries (B-PLAN23-S7-FINDINGS, windows-9060xt-infr,
-//! 2026-12-12): the cells its two GPUs reported, replayed through the real table, and the
+//! The AMD Windows proprietary driver's entries (B-PLAN23-S7-FINDINGS; the run is in
+//! docs/testing/gpu-tolerance.md, "Shadow sweeps by device", windows-9060xt-infr, 2026-12-12):
+//! the cells its two GPUs reported, replayed through the real table, and the
 //! scoping of every entry to its own device.
 
 use super::tests::{

@@ -887,9 +887,9 @@ fn floor_to_multiple(v: f64, q: f64) -> f64 {
 }
 
 /// One group of RDNA4's WMMA accumulate: the accumulator `acc` and the products of four operand
-/// pairs `(x, w)` at consecutive K. The rule as fitted (`B-RDNA4-COOPMAT-ACCUM` has what it was
-/// fitted on and what it was not), with `h` = [`COOPMAT_PRODUCT_HEADROOM`] and `A` =
-/// [`COOPMAT_ALIGN_BITS`]:
+/// pairs `(x, w)` at consecutive K. The rule as fitted (docs/testing/gpu-tolerance.md, "The RDNA4
+/// cooperative-matrix accumulate", has what it was fitted on; `B-RDNA4-COOPMAT-ACCUM` what it was
+/// not), with `h` = [`COOPMAT_PRODUCT_HEADROOM`] and `A` = [`COOPMAT_ALIGN_BITS`]:
 ///
 /// - The group is two pairs, K and K + 1, K + 2 and K + 3. A pair's `Ep` is the largest of its
 ///   nonzero products' operand-exponent sums ([`coopmat_exponent`]) plus `h`; its sum is the exact
@@ -2093,8 +2093,8 @@ fn a_wrongly_modelled_order_disagrees_with_the_gpu() {
 /// disagree with a GPU whose coopmat unit is `unit` (`None` for an unmodelled unit), on
 /// [`exact_inputs`] at m = 64 and k = 512. Each is set under what that unit's rule measures against
 /// a plain sum on the host (`plain_f32_and_the_coopmat_accumulates_disagree_on_most_exact_inputs`);
-/// the measured shares of both are in `B-RDNA4-COOPMAT-ACCUM` (RDNA3's unit is in
-/// `B-XTX-COOPMAT-ACCUM-NOISE`).
+/// the measured shares of both are in docs/testing/gpu-tolerance.md, "The RDNA4 cooperative-matrix
+/// accumulate" (RDNA3's unit is in `B-XTX-COOPMAT-ACCUM-NOISE`).
 fn min_coopmat_rne_disagreement_percent(unit: CoopmatUnit) -> Option<usize> {
     match unit {
         CoopmatUnit::Rdna3 => Some(90),

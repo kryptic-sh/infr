@@ -14,7 +14,8 @@ RX 7900 XTX and Raphael iGPU under RADV on 2026-12-10/11; RX 7900 XTX under AMD
 Windows shadow runs still owed (RX 9060 XT Linux, Intel Xe1, NVIDIA MX550 and
 AMD Windows RX 9060 XT and Raphael landed 2026-12-11/12; ERNIE, LFM3 and Qwen3.5
 on the RX 7900 XTX and Raphael iGPU on Linux landed 2026-12-13); findings in
-`docs/backlog.md` `B-PLAN23-S7-FINDINGS`), and S8 (known-defects list and
+`docs/testing/gpu-tolerance.md`, "Shadow sweeps by device"; what is still owed
+in `docs/backlog.md` `B-PLAN23-S7-FINDINGS`), and S8 (known-defects list and
 staleness tests in `infr_llama::tolerance::known_defects`, completed 2026-12-11
 and verified on both RX 7900 XTX and Raphael iGPU under RADV on the 8 original
 models with 0 unexpected shadow failures and 0 stale defects) are done; next is
@@ -481,11 +482,12 @@ smaller than that spread at a row is not seen at that row; it is held at every
 other row. Reproducing the GPU's actual orders is `B-EMU-GPU-REDUCTION-ORDERS`.
 An entry the floor passes goes stale and fails the gate. The Int8 `kl_max`
 entries on every machine have been re-judged against the floor
-(`B-INT8-ORDER-FLOOR` records the Xe1, MX550 and AMD Windows results); the
-quantized-KV ones such as the RDNA3 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3` are
-not (the Kv8 class takes no floor). The RDNA4 coopmat accumulate bias on
-LFM3-F16 is the real-data check of whether a GPU bias can hide under the floor.
-RADV now runs F16 prefill on the fma GEMM by default, so the check forced
+(`docs/testing/gpu-tolerance.md`, "The precision report", records the Xe1, MX550
+and AMD Windows results under the per-row `kl_max` floor); the quantized-KV ones
+such as the RDNA3 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3` are not (the Kv8
+class takes no floor). The RDNA4 coopmat accumulate bias on LFM3-F16 is the
+real-data check of whether a GPU bias can hide under the floor. RADV now runs
+F16 prefill on the fma GEMM by default, so the check forced
 `gemm.float_coopmat=true` (the coopmat GEMMs confirmed dispatched) on the RX
 9060 XT on the S9 floor slice, and the floor does not hide the bias: every
 LFM3-F16 `first` and prefill row has `lifted=0 saved=0`; prompt 0 `first` fails

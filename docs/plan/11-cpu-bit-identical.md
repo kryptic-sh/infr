@@ -225,10 +225,11 @@ absolute error thresholds. What is left of the first three, test by test, is in
 GPU tests".
 
 **The reference is the CPU's reference mode** (`kernels.cpu.reference`: f32
-dots, no int8 activations). Its error is closest to exact, and B192 already
-scores every GPU variant against it. The production CPU path has its own int8
-activation error in places that differ from a GPU's, and keeps its own exact
-goldens.
+dots, no int8 activations). Its error is closest to exact, and the int8 prefill
+measurement ([`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md), "What
+int8 prefill activations cost") already scores every GPU variant against it. The
+production CPU path has its own int8 activation error in places that differ from
+a GPU's, and keeps its own exact goldens.
 
 **Target.** Teacher-force the CPU reference's tokens through the GPU so the two
 never fork, and score several positions with: KL divergence over the full

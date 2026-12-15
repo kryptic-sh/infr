@@ -307,9 +307,10 @@ code:
   and gate/up decisions on both paths; `session_stable` does not read the
   placement. And on the default configuration a streamed model's logits are the
   resident ones bit for bit at the same prefill chunk (plan 08 step 4's
-  `streamed_quant_takes_the_resident_kernels`; backlog B-PLACEMENT-TOKEN-FLIP's
-  "weights streamed, KV resident" row). Streamed placement settles on a smaller
-  chunk on its own, so the chunk must be pinned to the resident one.
+  `streamed_quant_takes_the_resident_kernels`; "weights streamed, KV resident"
+  row of the table in `docs/testing/gpu-tolerance.md`, "Placement and the
+  prefill chunk"). Streamed placement settles on a smaller chunk on its own, so
+  the chunk must be pinned to the resident one.
 - **A streamed model whose cache holds every block runs near resident speed.**
   Plan 08, RX 7900 XTX, tg128: Qwen3-1.7B 469 against 479 t/s, ERNIE-4.5-0.3B
   444 against 450; prefill within noise; on the integrated GPU, Qwen3-1.7B 27.54
@@ -610,10 +611,11 @@ Under the accuracy rule, every slice shows its output unchanged:
   serve, a model parked and loaded again answers a fixed prompt with the same
   logits row as one never parked, and a model demoted and promoted again the
   same as one never demoted. This holds only when the placement is the same:
-  backlog B-PLACEMENT-TOKEN-FLIP records that the prefill chunk alone changes
-  greedy tokens. So the first load's placement (context, chunk, KV formats) is
-  recorded and kept through demotion and reload, a reload that cannot reproduce
-  it is refused (decision 8), and the test asserts the placement first.
+  `docs/testing/gpu-tolerance.md`, "Placement and the prefill chunk", records
+  that the prefill chunk alone changes greedy tokens. So the first load's
+  placement (context, chunk, KV formats) is recorded and kept through demotion
+  and reload, a reload that cannot reproduce it is refused (decision 8), and the
+  test asserts the placement first.
 - **Stale state** (the project has shipped bugs of this class: the recurrent
   state inherited after a reset or warmup, rings recycled before a rewind,
   forked rings sized from the wrong chunk, Q8_0 seeds without scales): the first

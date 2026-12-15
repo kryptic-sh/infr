@@ -61,11 +61,12 @@ measurements are in that entry). AMD Windows follows: the same fma default
   `the_amd_windows_cells_are_all_accounted_for`: a prune removes its cell there
   and lowers the count in
   `the_amd_windows_entries_stay_scoped_to_their_devices`. Evidence per class:
-  - RDNA3 RADV: confirmed, `B-PLAN23-S7-FINDINGS` item 6 (P4), `Vulkan0` (RX
+  - RDNA3 RADV: confirmed, item 6 (P4) of the RADV list in
+    `docs/testing/gpu-tolerance.md`, "Shadow sweeps by device", `Vulkan0` (RX
     7900 XTX) `gpu-ub32` prompt 1, 1 op (2026-12-11).
-  - RDNA4 AMD Windows: confirmed, the EXL3 paragraph under windows-9060xt-infr
-    in `B-PLAN23-S7-FINDINGS` (run alone at `0b914563`), `Vulkan0` `gpu-ub32`
-    prompt 1.
+  - RDNA4 AMD Windows: confirmed, the EXL3 paragraph of the
+    "windows-9060xt-infr" subsection of `docs/testing/gpu-tolerance.md`, "Shadow
+    sweeps by device" (run alone at `0b914563`), `Vulkan0` `gpu-ub32` prompt 1.
   - RDNA4 RADV: never observed firing. The linux-9060xt sweep at `c3367895`
     skipped exl3 (not cached), and the first run, at `fa312854`, reported it
     stale with default tuning and with `gemm.coopmat_fresh_acc=true`.
@@ -474,9 +475,10 @@ bounds stay as they are. This row fails (c) today: the ub5 prefill `kl_max` is
 deterministic: 2.2407e-4 in both reps, and 4.8550e-5 with the row off.
 
 **Next.** Rerun the full ub2 to ub7 spread for both arms on one build with
-`attn_flash.fresh_acc` on (`B-RDNA4-COOPMAT-ACCUM`, the flash paragraph, where
-the variant now exists, off by default; the flash P.V accumulate bias is the
-suspect), and judge by (c).
+`attn_flash.fresh_acc` on (`docs/testing/gpu-tolerance.md`, "The RDNA4
+cooperative-matrix accumulate", the flash paragraph, where the variant now
+exists, off by default; the flash P.V accumulate bias is the suspect), and judge
+by (c).
 
 ### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — the AMD Windows mrows row waits on its ubatch spread, judged by rule (c) (2026-12-14)
 
@@ -1509,23 +1511,25 @@ whether the float lineup (plan 16) has a faster kernel for them.
 Recorded in `docs/testing/gpu-tolerance.md`, "Shadow sweeps by device".
 
 **Entered for the XTX and still open for the iGPU:** ERNIE-Q4 now has its own
-RDNA3 RADV entries (the `-rdna3` entries above, in `KNOWN_DEFECTS` in
-`crates/infr-llama/src/tolerance/known_defects/defects.rs`); the `-rdna4`
-entries are unchanged. Still unentered are Raphael's ERNIE-Q4 mixed cells (the
-`Vulkan1` runs) and its `gpu-ub32` prompt 1 tail conflict (109 ops on both
-devices, the `NotEmulated` bullet above), and the XTX's and Raphael's LFM3-Q4
-and Qwen3.5 cells (the mixed-phase and `NotEmulated` families above). When those
-are entered, rewrite the RDNA4 entries' `note` strings: they say the model has
-never been run on another device and wait on a cross-check on Linux RADV (XTX,
-Raphael iGPU), which the 2026-12-13 runs answered.
+RDNA3 RADV entries (the `-rdna3` entries the "linux-xtx" subsection lists, in
+`KNOWN_DEFECTS` in `crates/infr-llama/src/tolerance/known_defects/defects.rs`);
+the `-rdna4` entries are unchanged. Still unentered are Raphael's ERNIE-Q4 mixed
+cells (the `Vulkan1` runs) and its `gpu-ub32` prompt 1 tail conflict (109 ops on
+both devices, the `NotEmulated` bullet of that subsection), and the XTX's and
+Raphael's LFM3-Q4 and Qwen3.5 cells (the mixed-phase and `NotEmulated` families
+of that subsection). When those are entered, rewrite the RDNA4 entries' `note`
+strings: they say the model has never been run on another device and wait on a
+cross-check on Linux RADV (XTX, Raphael iGPU), which the 2026-12-13 runs
+answered.
 
 **Still owed for S7:**
 
 - Shadow runs on the RX 7900 XTX under Windows. The RX 9060 XT Linux run, ERNIE,
   LFM3 and Qwen3.5 on the RX 7900 XTX and Raphael iGPU on Linux, and the AMD
-  Windows RX 9060 XT and Raphael runs (windows-9060xt-infr, above) are done.
+  Windows RX 9060 XT and Raphael runs (the "windows-9060xt-infr" subsection of
+  `docs/testing/gpu-tolerance.md`, "Shadow sweeps by device") are done.
 - Widening the RDNA4 S8 entries for ERNIE, LFM3-Q4 and Qwen3.5 to the XTX and
-  the Raphael iGPU, with their `note` strings rewritten (above).
+  the Raphael iGPU, with their `note` strings rewritten (the paragraph above).
 - The full live RX 9060 XT rerun with the new S8 entries, expecting 0
   `UNEXPECTED` and 0 `STALE` lines in the log, was to follow office-infr's S9
   per-row order floor, which has landed on `main` (`66199bc8`): one rerun
@@ -1535,8 +1539,9 @@ Raphael iGPU), which the 2026-12-13 runs answered.
 ### B-LFM3-F16-COOPMAT-PREFILL-FIRST — LFM3 first-position KL far past the emulated offset on F16-operand prefill (2026-12-12)
 
 Found by the S7 shadow sweep on the RX 9060 XT (RADV, Mesa 26.3.1, `main` at
-`c3367895`; see `B-PLAN23-S7-FINDINGS`, "linux-9060xt"). The numbers, from the
-run's log:
+`c3367895`; see the "linux-9060xt" subsection of
+`docs/testing/gpu-tolerance.md`, "Shadow sweeps by device"). The numbers, from
+the run's log:
 
 - `lfm3-f16` prompt 0, `gpu`, `gpu-ub32`, `gpu-float-static`: first kl_max
   1.9181e-4 at pos 0 over the 1.0000e-4 shadow bound (emulated offset
@@ -1560,21 +1565,22 @@ LFM3, which leaves attention on coopmat: see the Decision below (the whole-model
 mask below also masked attention coopmat).
 
 **Also on RDNA3 (RX 7900 XTX, 2026-12-13).** The S7 run on the XTX (`Vulkan0`,
-Mesa RADV 26.3.1, `main` at `8b9589ae`, `INFR_TOL_REFCACHE=on`; see
-`B-PLAN23-S7-FINDINGS`, "linux-xtx") shows the same first-position excess on
-`lfm3-f16` (`lfm3-q4` does not repeat it, below), so the symptom is not
-RDNA4-only; whether the cause is shared is not diagnosed (below). Prompt 0 first
-kl_max is 1.7203e-4 at pos 0 over the 1.0000e-4 limit (about 10.2x the emulated
-offset, against about 11x on the RX 9060 XT), and first kl_mean is 9.1058e-5
-over 2.3032e-5; prompt 2 first kl_mean is 4.3115e-5 over 3.1631e-5 (`gpu`,
-`gpu-float-static`) and 3.3222e-5 over 3.1757e-5 (`gpu-ub32`). The prefill
-excess on prompt 0 is smaller (kl_max 2.3303e-5 against an offset of 6.7531e-6,
-inside its bound). Prompt 1 decode is also over its limit: kl_max 2.5843e-4 at
-pos 43 over 2.0920e-4, where the GPU sits closer to f32 (5.1191e-5) than to the
-emulation (2.5843e-4; offset 8.3681e-5). The Raphael iGPU (`Vulkan1`, no
-coopmat) has no overrun: every `lfm3-f16` cell is inside its bounds, with
-GPU-vs-emulated kl_max at most 2.4585e-6 (`gpu-ub32` prompt 2 decode). `gpu`,
-`lfm3-f16`, KL max, in order first, prefill, decode:
+Mesa RADV 26.3.1, `main` at `8b9589ae`, `INFR_TOL_REFCACHE=on`; see the
+"linux-xtx" subsection of `docs/testing/gpu-tolerance.md`, "Shadow sweeps by
+device") shows the same first-position excess on `lfm3-f16` (`lfm3-q4` does not
+repeat it, below), so the symptom is not RDNA4-only; whether the cause is shared
+is not diagnosed (below). Prompt 0 first kl_max is 1.7203e-4 at pos 0 over the
+1.0000e-4 limit (about 10.2x the emulated offset, against about 11x on the RX
+9060 XT), and first kl_mean is 9.1058e-5 over 2.3032e-5; prompt 2 first kl_mean
+is 4.3115e-5 over 3.1631e-5 (`gpu`, `gpu-float-static`) and 3.3222e-5 over
+3.1757e-5 (`gpu-ub32`). The prefill excess on prompt 0 is smaller (kl_max
+2.3303e-5 against an offset of 6.7531e-6, inside its bound). Prompt 1 decode is
+also over its limit: kl_max 2.5843e-4 at pos 43 over 2.0920e-4, where the GPU
+sits closer to f32 (5.1191e-5) than to the emulation (2.5843e-4; offset
+8.3681e-5). The Raphael iGPU (`Vulkan1`, no coopmat) has no overrun: every
+`lfm3-f16` cell is inside its bounds, with GPU-vs-emulated kl_max at most
+2.4585e-6 (`gpu-ub32` prompt 2 decode). `gpu`, `lfm3-f16`, KL max, in order
+first, prefill, decode:
 
 | Prompt | Phase   | GPU vs f32 | Emulated offset | GPU vs emulated | GPU vs f32 / offset | GPU vs emulated / offset |
 | ------ | ------- | ---------- | --------------- | --------------- | ------------------- | ------------------------ |
@@ -1840,8 +1846,9 @@ accumulate".
 column 119) did not match, and the same output in its bf16 twin `p331_bf16`: a
 2^22 product at K = 31 after an accumulator of −0.01068 left by K = 3, 31
 binades below `E`. The GPU dropped the accumulator to 0 where the rule floors it
-to −Q. One sample, not fitted; it may be a limit on how far the accumulator is
-shifted.
+to −Q (`E` and `Q` as the fitted rule defines them:
+`docs/testing/gpu-tolerance.md`, "The RDNA4 cooperative-matrix accumulate"). One
+sample, not fitted; it may be a limit on how far the accumulator is shifted.
 
 **Not probed:** f16 overflow, f32-subnormal accumulators (the model asserts a
 normal f32 or zero accumulator), −0 operands, other drivers (keyed on the
@@ -2177,10 +2184,10 @@ final pass/fail is the XTX's, the only device seen failing.
 On the RX 7900 XTX (RADV), `gpu_seam_tolerance_qwen3` fails one row: run
 `gpu-float-ub32`, prompt 2, prefill "KL 8.7249e-5 at position 155 over
 8.5000e-5", a 3% miss. Every other qwen3 row passes. It fails identically at
-`15c82e28` (after the interval in the bisect below), before the KV row alignment
-fix, so that fix did not cause it. The same test passed on the RX 9060 XT under
-AMD's Windows driver on `d57944e4` code, so it may be specific to the XTX, or to
-RADV.
+`15c82e28` (after the interval in the bisect in `docs/testing/gpu-tolerance.md`,
+"The table"), before the KV row alignment fix, so that fix did not cause it. The
+same test passed on the RX 9060 XT under AMD's Windows driver on `d57944e4`
+code, so it may be specific to the XTX, or to RADV.
 
 It is not RADV-wide: on the RX 9060 XT under RADV, at `8478dd8e` (with the KV
 row alignment fix) and `INFR_TOL_REFCACHE=verify`, the same row passes with its
@@ -2189,15 +2196,16 @@ figure. The bound stays as it is: find the cause, don't widen the row.
 
 Recorded in `docs/testing/gpu-tolerance.md`, "The table".
 
-So the 8.5e-5 bound passed when it was set (3.093270e-5 at 4c4ccb89, see the
-bisect below) and the failure came with a commit in that interval. The F16
-operand class's real spread at position 155 runs from 2.3e-5 to 8.7e-5 with the
-summation order. Lowering `max_splits` only picks a better draw and costs pp512.
-The resolution is plan 23's: S7's shadow gate judges the GPU against the
-emulated reference (f16 operands simulated), where this noise belongs to the
-class, and S9 replaces the hand-set rows. Until then the row stays failing on
-the XTX and is not widened. Not tested: why `gemm.kq_fma` (the f32-operand
-K-quant tile) is never dispatched in `gpu-float-ub32` on the XTX.
+The 8.5e-5 bound passed when it was set (3.093270e-5 at 4c4ccb89, by the bisect
+in `docs/testing/gpu-tolerance.md`, "The table") and the failure came with a
+commit in that interval. The F16 operand class's real spread at position 155
+runs from 2.3e-5 to 8.7e-5 with the summation order. Lowering `max_splits` only
+picks a better draw and costs pp512. The resolution is plan 23's: S7's shadow
+gate judges the GPU against the emulated reference (f16 operands simulated),
+where this noise belongs to the class, and S9 replaces the hand-set rows. Until
+then the row stays failing on the XTX and is not widened. Not tested: why
+`gemm.kq_fma` (the f32-operand K-quant tile) is never dispatched in
+`gpu-float-ub32` on the XTX.
 
 The bound stays as it is.
 
@@ -5052,7 +5060,8 @@ are `tolerance::DEEP_TABLE`.
   (the reference's numerics would change, so it needs its own accuracy
   argument), or computing the reference first and freeing it before the device
   run on the integrated GPU, so the two are not counted together. Not measured:
-  the real peak against this estimate.
+  the real peak against the estimate (`docs/testing/gpu-tolerance.md`, "At
+  depth").
 - **Not covered by the deep case**: Qwen3-1.7B, Llama-3.2-1B, LFM3, ERNIE and
   every MoE model (no deep rows); the int8 kernels at `SMALL_UBATCH` and the
   static per-token decode (`deep_runs_for` leaves them out as running the same
@@ -7911,13 +7920,14 @@ Int8 row's 0.52 (the table and the method are in
 on the RX 7900 XTX with `INFR_NO_COOPMAT=1`, not on a GCN card). The f32 dequant
 GEMV given the same Linears lands further out (1.12), and the Float rows with
 the new kernel pass on both GPUs, so the mix, not either kernel, explains this
-figure. The summation fix above moved the mix further out again, as the GEMV
-did: gemma-3's Int8 row under `INFR_NO_COOPMAT=1` with `gemm.kq_fma` on, worst
-prefill KL of prompt 1, 0.74 to 1.19 on the RX 7900 XTX and 0.67 to 1.22 on the
-integrated GPU. The more exact the f32 Linears, the further the mix sits from
-the reference, which fits the cancellation guess under "Also open" and does not
-prove it. Ruled out by runs that did not move the figures: the activation memo,
-split-K, the kernel at gemma-3's shapes.
+figure. The summation fix (the Kahan form, since removed in plan 23 S10) moved
+the mix further out again, as the GEMV did: gemma-3's Int8 row under
+`INFR_NO_COOPMAT=1` with `gemm.kq_fma` on, worst prefill KL of prompt 1, 0.74 to
+1.19 on the RX 7900 XTX and 0.67 to 1.22 on the integrated GPU. The more exact
+the f32 Linears, the further the mix sits from the reference, which fits the
+cancellation guess under "Also open" and does not prove it. Ruled out by runs
+that did not move the figures: the activation memo, split-K, the kernel at
+gemma-3's shapes.
 
 **The owner's direction is a full float lineup on every GPU without a natively
 accelerated int8 dot** (plan 16: what each class runs today and what is
@@ -11812,9 +11822,10 @@ Recorded in `docs/testing/gpu-tolerance.md`, "The precision report" (the per-row
 Not covered: on the RX 9060 XT (RDNA4 RADV, Linux) ERNIE-Q4's Int8 decode does
 not overrun (kl_max `8.3e-4` to `1.5e-3`, floor `9e-4` to `1.1e-3`, bound
 `1.0e-2` to `2.6e-2`, `lifted=0`), so the floor is exercised there only as a
-no-op; the XTX (`Vulkan0`) is where it lifts a row (above). The Int8 phases of
-every Q4_K_M model measured here mix F32 and Int8 Linears on RADV, so the
-planted test judges the metrics and sets the mixed failure aside.
+no-op; the XTX (`Vulkan0`) is where it lifts a row
+(`docs/testing/gpu-tolerance.md`, "The precision report", the masking case). The
+Int8 phases of every Q4_K_M model measured here mix F32 and Int8 Linears on
+RADV, so the planted test judges the metrics and sets the mixed failure aside.
 
 **Kv8 and FP8:** what would settle Kv8 is a measurement of the spread on the
 cells that fail today (the RDNA3 `qwen3-0.6b-kv-q8-float-decode-kl-rdna3` entry)
@@ -15454,10 +15465,8 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
 ### B192 — what int8 prefill activations cost in accuracy (2026-11-15)
 
 **Tag:** vulkan · precision · **Needs:** a decision on the default (the numbers
-for it are here)
-
-Recorded in `docs/testing/gpu-tolerance.md`, "What int8 prefill activations
-cost".
+for it are in `docs/testing/gpu-tolerance.md`, "What int8 prefill activations
+cost")
 
 Open: the decision on the default above, whether the int8 cooperative-matrix
 K-quant prefill (`gemm_i8cm_kq.enabled`, off in the built-in defaults) stays on
@@ -16340,11 +16349,12 @@ holds its values. What it leaves:
     (worst KL 8.81e-4 on both GPUs): no Windows run of the
     `gpu-float-nocoopmat*` configurations exists. The one older Windows figure
     that may be of this path, the integrated GPU's Float worst of 1.6e-3 quoted
-    under "Against Windows" below, has no printed run behind it, is from the
-    code of 2026-11-18, and is of this path only by inference (that device took
-    the non-coopmat GEMMs on Qwen3); it set nothing, and would sit inside the KL
-    bound. Owed on the Windows box: `gpu_seam_tolerance_gemma3` on both GPUs,
-    and `measure_gpu_tolerance` for gemma with the three `gpu-float-nocoopmat*`
+    under "Against Windows" in the evidence (`docs/testing/gpu-tolerance.md`,
+    "Running it"), has no printed run behind it, is from the code of 2026-11-18,
+    and is of this path only by inference (that device took the non-coopmat
+    GEMMs on Qwen3); it set nothing, and would sit inside the KL bound. Owed on
+    the Windows box: `gpu_seam_tolerance_gemma3` on both GPUs, and
+    `measure_gpu_tolerance` for gemma with the three `gpu-float-nocoopmat*`
     configurations, natively and with wave64 forced. A run outside the row there
     is a finding to investigate, not a reason to widen it.
   - **The fine row's gap to (d) is thin.** A 1% scale of one layer's FFN output
@@ -16397,12 +16407,12 @@ holds its values. What it leaves:
     7.14e-4, and no tuning row matches RADV (B231), so the card's Int8
     configurations prefill on the same f16 GEMMs. The product option: run the
     first positions of a prefill through f32-operand kernels. It would help
-    every cooperative-matrix device, Windows included; but the simulation below
-    says a handful of rows is not reliably enough (three held, four to eight did
-    not, of this prompt's 32), so it is a kernel-selection change with a
-    prefill-speed cost on short prompts, unmeasured on any GPU, in code another
-    session owns. Its size is not known until the first-rows curve is taken on a
-    GPU and on more than one prompt. The evidence:
+    every cooperative-matrix device, Windows included; but the simulation in
+    that evidence says a handful of rows is not reliably enough (three held,
+    four to eight did not, of this prompt's 32), so it is a kernel-selection
+    change with a prefill-speed cost on short prompts, unmeasured on any GPU, in
+    code another session owns. Its size is not known until the first-rows curve
+    is taken on a GPU and on more than one prompt. The evidence:
     `docs/testing/gpu-tolerance.md`, "Running it".
   - **The dp4a K-quant prefill GEMM is the far int8 kernel on the integrated
     GPU.** Configuration `gpu`, prompt 2 (180 tokens), position 179, the first

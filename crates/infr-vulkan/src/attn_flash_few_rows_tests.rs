@@ -89,8 +89,8 @@
 //! The blind spot: the guard is wide and the gate compares with the plain level, so a partly
 //! broken twin whose residual lands between the twin's own and the plain level (a tile reset only
 //! every few blocks, say) passes both. The twin's residual itself is characterised by the
-//! printed values and the backlog entry (`B-RDNA4-COOPMAT-ACCUM`, which holds the figures), not
-//! asserted.
+//! printed values and docs/testing/gpu-tolerance.md, "The RDNA4 cooperative-matrix accumulate",
+//! which holds the figures, not asserted.
 //!
 //! The per-case checks are many tests of one hypothesis, so their threshold is not a fixed
 //! number of standard errors: [`case_sigmas`] raises it with the case count (a Bonferroni bound

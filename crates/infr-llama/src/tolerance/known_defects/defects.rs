@@ -656,7 +656,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                gemm.float_coopmat=true forced it still matches this entry (prompt 1)",
     },
     // ── B-PLAN23-S7-FINDINGS P3: gemma3-1b Int8 decode mixes F32 + Int8 on Intel Xe1 (ANV) and
-    //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12). The Targeted
+    //    NVIDIA MX550 with a signature unlike RADV's (office-infr, 2026-12-12; the run is in
+    //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The Targeted
     //    scope is the driver's Xe1 bucket, so every Xe1 ANV part is held to these ceilings; the
     //    numbers are the RPL-U iGPU's. The MX550 half is the `NvidiaPreTuring` bucket, which is
     //    every NVIDIA part without the cooperative-matrix extension, not just this card.
@@ -793,7 +794,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                bound on Intel Xe1 ANV",
     },
     // ── B-PLAN23-S7-FINDINGS P3: the same mixing on the NVIDIA MX550, whose first/prefill cells
-    //    also miss (office-infr, 2026-12-12) ───────────────────────────────────────────────────
+    //    also miss (office-infr, 2026-12-12; docs/testing/gpu-tolerance.md, "Shadow sweeps by
+    //    device") ─────────────────────────────────────────────────────────────────────────────
     KnownDefect {
         id: "gemma3-1b-gpu-int8-decode-mixed-mx550",
         backlog: "B-PLAN23-S7-FINDINGS",
@@ -1013,8 +1015,9 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                the 1.50-nat near-tie margin, on NVIDIA MX550",
     },
     // ── B-PLAN23-S7-FINDINGS: the RX 9060 XT (RDNA4 RADV, Mesa 26.3.1) cells, linux-9060xt run of
-    //    2026-12-12. ERNIE, LFM3 and Qwen3.5 have never run on another device, so their entries are
-    //    scoped here and widen only once other devices' runs show the same cells.
+    //    2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). ERNIE, LFM3 and
+    //    Qwen3.5 have never run on another device, so their entries are scoped here and widen
+    //    only once other devices' runs show the same cells.
     KnownDefect {
         id: "ernie-0.3b-q4-gpu-decode-mixed-rdna4",
         backlog: "B-PRECISION-MIXED",
@@ -1766,7 +1769,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                Int8/b32 Q6_K GEMVs (native_mmv_mrow_q6k_m4(_res)).",
     },
     // ── B-PLAN23-S7-FINDINGS: the AMD Windows proprietary driver (`AMD_PROPRIETARY`) on the
-    //    RX 9060 XT (RDNA4), from the shadow sweep of windows-9060xt-infr, 2026-12-12. The scope
+    //    RX 9060 XT (RDNA4), from the shadow sweep of windows-9060xt-infr, 2026-12-12
+    //    (docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The scope
     //    follows the run's capabilities per configuration: the float configs turn
     //    `kernels.vulkan.i8_dot` off, and the nocoopmat ones the coopmat tier as well. The
     //    `qwen35-0.8b` graph-mismatch refusals and `ub32` conflicts are matched too, following
@@ -2325,7 +2329,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
                AMD Windows RDNA4 (RX 9060 XT)",
     },
     // ── B-PLAN23-S7-FINDINGS: the same driver on the Ryzen 5 7600 iGPU (RDNA2), which the
-    //    driver gives no cooperative matrices (`coopmat_trust`). The scope is the `AmdRdna2`
+    //    driver gives no cooperative matrices (`coopmat_trust`; the run is in
+    //    docs/testing/gpu-tolerance.md, "Shadow sweeps by device"). The scope is the `AmdRdna2`
     //    bucket, so every RDNA2 part under this driver (other Raphael iGPUs, discrete RX 6000
     //    cards) is held to these entries, the numbers being the Ryzen 5 7600's. Three entries sit
     //    within about 2% of their shadow bound and could go stale on another part:

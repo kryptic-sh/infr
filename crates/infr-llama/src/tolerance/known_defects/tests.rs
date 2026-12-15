@@ -858,10 +858,11 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
     );
 }
 
-/// The cells the office machine's two GPUs actually reported (B-PLAN23-S7-FINDINGS,
-/// office-infr, 2026-12-12), replayed through the real table. Every cell must match its
-/// entry: a ceiling below the measurement, a mistyped scope string or a missing entry fails
-/// here, where the table-with-shadow gate mode would only log an `UNEXPECTED:` line.
+/// The cells the office machine's two GPUs actually reported (docs/testing/gpu-tolerance.md,
+/// "Shadow sweeps by device", office-infr, 2026-12-12), replayed through the real table.
+/// Every cell must match its entry: a ceiling below the measurement, a mistyped scope string
+/// or a missing entry fails here, where the table-with-shadow gate mode would only log an
+/// `UNEXPECTED:` line.
 /// The MX550 prompt 2 `first` `kl_max` cell was dropped after the Int8 floor re-judge
 /// (`B-INT8-ORDER-FLOOR`): the floor passes it.
 #[test]
@@ -1208,13 +1209,14 @@ enum Cell {
 }
 
 /// Every non-PASS cell the RX 9060 XT (RDNA4, RADV, Mesa 26.3.1) reported in the S7 shadow
-/// sweep of 2026-12-12 (`B-PLAN23-S7-FINDINGS`, "linux-9060xt"), replayed through the real
+/// sweep of 2026-12-12 (docs/testing/gpu-tolerance.md, "Shadow sweeps by device",
+/// "linux-9060xt"), replayed through the real
 /// table, the cells existing entries cover included. Each `(model, config)` is one run:
 /// every cell must match an entry and every entry applicable to it must match a cell. Every
 /// other entry that applies to the card must also have been hit, except those of a model
 /// the run skipped, or the replay is missing a run.
 /// The three Bonsai-2 2B GGUFs were not cached for that sweep; their cells come from the later
-/// run at `fa312854` (`B-PLAN23-S7-FINDINGS`) and are replayed with the rest.
+/// run at `fa312854` (the same "linux-9060xt" subsection) and are replayed with the rest.
 /// The `lfm3-f16` and `synthetic-f16` cells are not replayed: on RDNA4 RADV the
 /// `radv-rdna4-float-coopmat-off` tuning row runs F16 prefill on the fma GEMM, which is F32
 /// linear math and passes.

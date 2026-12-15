@@ -3,11 +3,10 @@
 **Status:** Approved by the owner 2026-12-13, on condition that it was reviewed
 first; reviewed. S1 done in kryptic-sh/heapr: heapr 0.2.2 and heapr-vulkan 0.2.0
 are on crates.io (`heapr = "0.2"` and `heapr-vulkan = "0.2"` are workspace
-dependencies). S2's first step is on `main` (`259042df`, memory locations from
-heapr-vulkan). S2's pool placement, S3's device-memory count and S5's
-explicit-type requests are stacked on the branch `land/heapr-s2s3` and not
-merged to `main` yet. S4 is split into S4a to S4d (below); S4a, S4b and S4c are
-built on that branch, and S4d is open.
+dependencies). S2 (memory locations from heapr-vulkan, then pool placement), S3
+(the device-memory count), S5 (explicit-type requests) and S4a to S4c are on
+`main`. S4 is split into S4a to S4d (below); S4d is open, and gpu-allocator's
+removal follows it.
 
 Source: a read-only research report on `main`, code reads with no runs. Where
 the report marks a claim as an inference, this plan says so. Nothing below was
@@ -599,9 +598,8 @@ In build order. Every test below is **proposed, not written**.
   after it, once they run on Vulkan: they stream, and a streamed forward's
   allocation churn is where retention and the threshold matter most.
 
-  - **S4a: the mechanism, with behaviour identical at the defaults.** Done on
-    the landing branch `land/heapr-s2s3` with S2, S3 and S5, and not merged to
-    `main` (verified on mxaddict-pc under RADV). infr's own heapr policy,
+  - **S4a: the mechanism, with behaviour identical at the defaults.** On `main`
+    (verified on mxaddict-pc under RADV). infr's own heapr policy,
     `pool::BlockPolicy`, wraps `heapr_vulkan::VkPolicy`: `block_size` delegates
     to it at the tuned sizes, and `retain_empty` is
     `open_blocks == 1 || (retaining && empty_bytes <= retain_bytes)`, where a
@@ -631,20 +629,20 @@ In build order. Every test below is **proposed, not written**.
     planted defect. The opens over B-ACT-RECYCLE-MX550-CHURN's 11 forwards (19,
     counted before this counter existed) need a new baseline on the S4a counter,
     taken on the MX550 before S4b changes anything there.
-  - **S4b: reclaimable bytes counted as room.** Done on the landing branch
-    `land/heapr-s2s3`, not merged to `main` (verified on mxaddict-pc under RADV:
-    the RX 7900 XTX and Raphael). `Pool::trim` is heapr's `Heap::trim` under the
-    pool's lock; a trimmed block holds no live allocation, so the `prof.vram`
-    record and the opens count are untouched, and `Pool::blocks` follows the
-    adapter's counters. `VulkanShared::release_recycled` drains the activation
-    cache and then trims every empty shared block, each type's last one
-    included, so S4b changes behaviour at the defaults too (a refusal now also
-    frees that last block); the teardown drains without trimming
-    (`drain_recycled`). `VulkanShared::reclaimable`, an estimate (neither bound:
-    a trim can destroy a block that only held buffers kept, worth more than
-    their bytes), is `act_held` plus, with a live budget, `Pool::empty_bytes`
-    (without one the guard reads `device_used`, which an empty block is not in).
-    It is `VramInfo::held`, the unified-memory spill's check, and
+  - **S4b: reclaimable bytes counted as room.** On `main` (verified on
+    mxaddict-pc under RADV: the RX 7900 XTX and Raphael). `Pool::trim` is
+    heapr's `Heap::trim` under the pool's lock; a trimmed block holds no live
+    allocation, so the `prof.vram` record and the opens count are untouched, and
+    `Pool::blocks` follows the adapter's counters.
+    `VulkanShared::release_recycled` drains the activation cache and then trims
+    every empty shared block, each type's last one included, so S4b changes
+    behaviour at the defaults too (a refusal now also frees that last block);
+    the teardown drains without trimming (`drain_recycled`).
+    `VulkanShared::reclaimable`, an estimate (neither bound: a trim can destroy
+    a block that only held buffers kept, worth more than their bytes), is
+    `act_held` plus, with a live budget, `Pool::empty_bytes` (without one the
+    guard reads `device_used`, which an empty block is not in). It is
+    `VramInfo::held`, the unified-memory spill's check, and
     `kv_stays_in_vram`'s: a KV buffer the first reading would send to system RAM
     is tested again with it counted as room, and when that fits, the release
     runs and the first reading is taken again. The KV allocation-count retry
@@ -759,32 +757,31 @@ In build order. Every test below is **proposed, not written**.
     and, in a server with more than one slot, at the forks' check after the
     warmup, where it also drops the warmup's recycled activations. The
     near-budget case on the MX550 is not run.
-  - **S4c: near-budget block sizing, driven by a refusal.** Done on the landing
-    branch `land/heapr-s4`, not merged to `main`. Both device tests below pass
-    on the RX 9060 XT (one run) and on the Raphael iGPU (8 of 8 runs), with the
-    S4b settle fix underneath, under RADV (Mesa 26.3.1), 2026-12-16; the RX 7900
-    XTX, the MX550 and AMD Windows are not run yet (the orchestrator,
-    office-infr and the windows-9060xt session check them). When the guard
-    refuses a shared block that a request opens and that is bigger than the
-    request, `Pool::allocate` plans the allocation again once, under the same
-    lock, with `BlockPolicy`'s `fit_request` set: `block_size` then answers the
-    request itself, which heapr opens as a shared block (a request not bigger
-    than the answer is shared, not personal) holding exactly it, a fresh block
-    starting at offset 0 so the alignment needs no room. `allocate_fitted` makes
-    the decision from the refusal alone, reading no budget in `block_size`; the
-    flag is an `Arc<AtomicBool>` cleared by a drop guard (`Fitting`) on every
-    path, a panic included. A right-sized block counts in `open_blocks`, so it
-    advances `VkPolicy`'s doubling schedule. A refusal the smaller block cannot
-    cure (a block already the request's size, a personal or dedicated block, a
-    device without a live budget, which charges every request its size) is not
-    planned again. The order on a refusal is the right-sized plan first, then
-    S4b's `try_after_release`, which lives outside `Pool::allocate` in
-    `make_buf_ex`: a refusal the right-sized block cures never drains the cache.
-    `Pool::allocate_in_type` is dedicated-only and asks the guard nothing, so it
-    needs no change. Tests, each shown to fail with a planted defect (no
-    re-plan, a second re-plan, the flag left set, a re-plan on a refusal that is
-    not a block's, and a re-plan on a block already the request's size):
-    `near_the_budget_a_block_is_sized_to_the_request`,
+  - **S4c: near-budget block sizing, driven by a refusal.** On `main`. Both
+    device tests below pass on the RX 9060 XT (one run) and on the Raphael iGPU
+    (8 of 8 runs), with the S4b settle fix underneath, under RADV (Mesa 26.3.1),
+    2026-12-16; the RX 7900 XTX, the MX550 and AMD Windows are not run yet (the
+    orchestrator, office-infr and the windows-9060xt session check them). When
+    the guard refuses a shared block that a request opens and that is bigger
+    than the request, `Pool::allocate` plans the allocation again once, under
+    the same lock, with `BlockPolicy`'s `fit_request` set: `block_size` then
+    answers the request itself, which heapr opens as a shared block (a request
+    not bigger than the answer is shared, not personal) holding exactly it, a
+    fresh block starting at offset 0 so the alignment needs no room.
+    `allocate_fitted` makes the decision from the refusal alone, reading no
+    budget in `block_size`; the flag is an `Arc<AtomicBool>` cleared by a drop
+    guard (`Fitting`) on every path, a panic included. A right-sized block
+    counts in `open_blocks`, so it advances `VkPolicy`'s doubling schedule. A
+    refusal the smaller block cannot cure (a block already the request's size, a
+    personal or dedicated block, a device without a live budget, which charges
+    every request its size) is not planned again. The order on a refusal is the
+    right-sized plan first, then S4b's `try_after_release`, which lives outside
+    `Pool::allocate` in `make_buf_ex`: a refusal the right-sized block cures
+    never drains the cache. `Pool::allocate_in_type` is dedicated-only and asks
+    the guard nothing, so it needs no change. Tests, each shown to fail with a
+    planted defect (no re-plan, a second re-plan, the flag left set, a re-plan
+    on a refusal that is not a block's, and a re-plan on a block already the
+    request's size): `near_the_budget_a_block_is_sized_to_the_request`,
     `a_request_that_does_not_fit_is_replanned_exactly_once`,
     `a_refusal_a_smaller_block_cannot_cure_is_not_replanned`,
     `the_fit_flag_is_cleared_after_a_backend_error`,

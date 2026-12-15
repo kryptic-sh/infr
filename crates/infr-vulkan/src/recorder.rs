@@ -7475,7 +7475,9 @@ impl<'a> Recorder<'a> {
         // The kernels write every score of the padded [nh, mpad, kv_pad] tile, and index P as f16
         // elements (`p_mul` per score slot) in 32 bits.
         let score_size = if f16_scores { 2 } else { 4 };
-        let p_mul = score_size as u32 / 2;
+        // The f32-P arm has no f16-score route: its PV reads P as f32 at the score's own index.
+        assert!(!f16_scores, "the full-f32 P arm has no f16-score build");
+        let p_mul = 1u32;
         let score_bytes = nh * mpad as usize * kv_pad as usize * score_size;
         assert!(
             s.len_bytes() >= score_bytes,

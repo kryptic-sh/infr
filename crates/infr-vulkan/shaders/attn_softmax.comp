@@ -25,7 +25,7 @@ layout(push_constant) uniform PC {
 layout(binding = 0) buffer SB { float16_t s[]; }; // [nh, m, kv_pad] f16 scores, read + write
 #else
 layout(binding = 0) readonly buffer SB { float s[]; };      // [nh, m, kv_pad] f32 scores
-layout(binding = 1) writeonly buffer PB { float16_t p[]; }; // same buffer: P rows, stride 2*kv_pad
+layout(binding = 1) writeonly buffer PB { float p[]; };      // same buffer: f32 P, same index as S
 #endif
 
 shared float red[256];
@@ -94,7 +94,7 @@ void main() {
         float v = (n >= lo && n < limit) ? exp(float(s[base + n]) - m0) * inv : 0.0;
         memoryBarrierBuffer();
         barrier();
-        p[2u * base + n] = float16_t(v);
+        p[base + n] = v;
     }
 #endif
 }

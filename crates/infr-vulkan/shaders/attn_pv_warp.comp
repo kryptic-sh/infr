@@ -41,7 +41,7 @@ layout(push_constant) uniform PC {
     uint window;   // sliding-window span (0 = full causal), as attn_softmax
     uint p_mul;    // f16 P elements per key slot: 2 over f32 scores, 1 over f16 scores
 } pc;
-layout(binding = 0) readonly buffer PB { float16_t p[]; }; // P rows, [nh, m, p_mul*kv_pad]
+layout(binding = 0) readonly buffer PB { float p[]; }; // f32 P over the scores, [nh, m, kv_pad]
 layout(binding = 1) readonly buffer VB { float16_t v[]; }; // [kv, nkv, hd]
 layout(binding = 2) writeonly buffer OB { float o[]; };    // [n_splits, m, nh*hd]
 
@@ -84,7 +84,7 @@ void main() {
         for (uint idx = li; idx < BM * BK; idx += THREADS) {
             uint r = idx / BK;
             uint cc = idx % BK;
-            As[r * SAK + cc] = p[pc.p_mul * pbase + (wgRow + r) * pc.p_mul * pc.kv_pad + (k0 + cc)];
+            As[r * SAK + cc] = float16_t(p[pc.p_mul * pbase + (wgRow + r) * pc.p_mul * pc.kv_pad + (k0 + cc)]);
         }
         for (uint idx = li; idx < BK * BN; idx += THREADS) {
             uint kk = idx / BN;

@@ -12,6 +12,8 @@
 mod adapter;
 mod attn_chunk;
 #[cfg(test)]
+mod attn_flash_capture_tests;
+#[cfg(test)]
 mod attn_flash_few_rows_tests;
 #[cfg(test)]
 mod attn_mrows_gqa_tests;

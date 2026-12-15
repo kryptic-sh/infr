@@ -536,6 +536,26 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "tolerance gate: ends the prompt after this many tokens, keeping the reference's sequence (infr-llama/tests/support/forced.rs).",
     ),
     (
+        "INFR_FACAP_MODEL",
+        "test/dev knob: the model the flash-prefill capture diagnosis reads (infr-llama/tests/facap_capture.rs, infr-vulkan/src/attn_flash_capture_tests.rs).",
+    ),
+    (
+        "INFR_FACAP_DEPTH",
+        "test/dev knob: the deep prompt's depth of the flash-prefill capture diagnosis (infr-llama/tests/facap_capture.rs, infr-vulkan/src/attn_flash_capture_tests.rs).",
+    ),
+    (
+        "INFR_FACAP_LAYER",
+        "test/dev knob: the layer whose attention inputs the flash-prefill capture diagnosis reads (infr-llama/tests/facap_capture.rs, infr-vulkan/src/attn_flash_capture_tests.rs).",
+    ),
+    (
+        "INFR_FACAP_ROWS",
+        "test/dev knob: the query row counts the flash-prefill capture diagnosis runs on the GPU (infr-vulkan/src/attn_flash_capture_tests.rs).",
+    ),
+    (
+        "INFR_FACAP_RECAPTURE",
+        "test/dev knob: captures the flash-prefill diagnosis inputs again over an existing file (infr-llama/tests/facap_capture.rs).",
+    ),
+    (
         "INFR_TOL_DEPTH",
         "tolerance gate: measures the deep case at this depth (infr-llama/tests/support/forced.rs).",
     ),

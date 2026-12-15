@@ -47,6 +47,8 @@ toml.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+# The attention-input capture tap `tests/facap_capture.rs` drives; test builds only.
+infr-cpu = { workspace = true, features = ["facap"] }
 infr-hub.workspace = true
 infr-testkit.workspace = true
 

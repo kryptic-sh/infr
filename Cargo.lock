@@ -1356,6 +1356,7 @@ dependencies = [
  "half",
  "infr-core",
  "infr-gguf",
+ "infr-plat",
  "rngr",
 ]
 

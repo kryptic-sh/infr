@@ -2840,6 +2840,46 @@ impl CpuBackend {
                     // kv_len <= cap_rows and everything below is the old identity indexing.
                     let cap_rows = g.desc(k_cache).numel() / (nkv * hd).max(1);
                     let need = kv_len.min(cap_rows) * nkv * hd;
+                    #[cfg(feature = "facap")]
+                    if op_tap::attention_wanted(
+                        rows,
+                        kv_len,
+                        k_cache.0,
+                        if !matches!(mask, AttnMask::Causal) {
+                            Some("a mask other than causal")
+                        } else if sinks.is_some() {
+                            Some("attention sinks")
+                        } else if key_bias.is_some() {
+                            Some("a key bias")
+                        } else if comp.is_some() {
+                            Some("a compressed segment")
+                        } else if pos as usize + rows != kv_len {
+                            Some("a chunk that does not end at its keys")
+                        } else {
+                            None
+                        },
+                    ) {
+                        let mut widen = |cache: TensorId, buf| {
+                            attn_kv::kv_prefix_f32(
+                                self.pool(),
+                                &mut rc,
+                                &cpu_buf(buf).read(),
+                                g.desc(cache).dtype,
+                                need,
+                            )
+                        };
+                        op_tap::capture_attention(op_tap::AttnCapture {
+                            rows,
+                            kv_len,
+                            n_head: nh,
+                            n_kv: nkv,
+                            head_dim: hd,
+                            scale,
+                            q: vals[q.0 as usize].clone(),
+                            k: widen(k_cache, kbuf),
+                            v: widen(v_cache, vbuf),
+                        });
+                    }
                     // An f16 or f32 side that is not rounded is read where it lies: widening the
                     // whole prefix to f32 on every call costs more than the dots that read it.
                     // The emulation's rows (`needs_rows`) work on materialized f32, and so does

@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+# The attention-input capture tap (`op_tap::start_attention_capture`) for the flash-prefill
+# diagnosis (`infr-llama/tests/facap_capture.rs`). Off by default: a normal build has none of it,
+# and only infr-llama's dev-dependency turns it on.
+facap = []
 # Host instrumentation: turns every `#[cfg_attr(feature = "profile", infr_prof::instrument)]` live
 # (`docs/perf/playbook.md`). Off by default: a normal build has no profiling code.
 profile = ["dep:infr-prof", "infr-core/profile", "infr-gguf/profile"]

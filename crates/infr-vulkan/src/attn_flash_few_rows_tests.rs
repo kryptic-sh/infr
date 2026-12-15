@@ -116,7 +116,7 @@
 //! order one over the keys); the first test is the one that sees a shifted mask, the second the one
 //! that sees a drifting sum.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::attn_mrows_tests::tests::{
         assert_pass1, bias, gamma, inputs, noisy_inputs, pool, reference, route_weight_err,
         run_route, ulp_distance, upload_f16, z_score, Reference, Route, BIAS_SIGMAS, EXP_BASE_ULPS,
@@ -183,7 +183,7 @@ mod tests {
 
     /// Which flash build a backend's tuning is meant to reach.
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Kind {
+    pub(crate) enum Kind {
         Sg,
         Fold,
         Warp,
@@ -191,7 +191,7 @@ mod tests {
 
     /// The build and grid a call is expected to dispatch.
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Pick {
+    pub(crate) enum Pick {
         Sg,
         /// `attn_flash_own` folded at this tile, with this many splits.
         Fold(u32, u32),
@@ -210,11 +210,11 @@ mod tests {
     }
 
     /// One flash prefill's output and what it dispatched.
-    struct FlashRun {
+    pub(crate) struct FlashRun {
         /// `[rows, nh, hd]`.
-        out: Vec<f32>,
-        kernel: &'static str,
-        grid: [u32; 3],
+        pub(crate) out: Vec<f32>,
+        pub(crate) kernel: &'static str,
+        pub(crate) grid: [u32; 3],
         /// Keys one split covers: `attention_prefill_flash`'s `ksplit`.
         ksplit: usize,
     }
@@ -285,7 +285,7 @@ mod tests {
 
     /// `attention_prefill_flash` on the bound f16 path, on Q padded to whole 64-row tiles and K and
     /// V padded past `kv_len` by a tile (the kernels read K to the tile edge).
-    fn run_flash(
+    pub(crate) fn run_flash(
         be: &VulkanBackend,
         (q, k, v): (&[f32], &[f32], &[f32]),
         rows: usize,
@@ -368,7 +368,7 @@ mod tests {
 
     /// The dispatched kernel, grid and split count are the pick's: the fold's plan, or the
     /// unfolded policy's count for the other two builds.
-    fn assert_pick(
+    pub(crate) fn assert_pick(
         label: &str,
         be: &VulkanBackend,
         run: &FlashRun,
@@ -520,14 +520,14 @@ mod tests {
 
     /// One flash build under test: a pick and whether it is the `attn_flash.fresh_acc` twin, on a
     /// backend pinned to reach it.
-    struct Build {
-        kind: Kind,
-        fresh: bool,
-        be: VulkanBackend,
+    pub(crate) struct Build {
+        pub(crate) kind: Kind,
+        pub(crate) fresh: bool,
+        pub(crate) be: VulkanBackend,
     }
 
     impl Build {
-        fn new(kind: Kind, fresh: bool) -> Self {
+        pub(crate) fn new(kind: Kind, fresh: bool) -> Self {
             Build {
                 kind,
                 fresh,
@@ -536,14 +536,14 @@ mod tests {
         }
 
         /// `Sg`, `Fold`, `Warp` and a `_fa` suffix where fresh, as the log names it.
-        fn label(&self) -> String {
+        pub(crate) fn label(&self) -> String {
             format!("{:?}{}", self.kind, if self.fresh { "_fa" } else { "" })
         }
     }
 
     /// The flash builds under test, plain and `_fa`; each warp build follows the sg build of its
     /// accumulate, which it is held bit-identical to.
-    fn builds() -> Vec<Build> {
+    pub(crate) fn builds() -> Vec<Build> {
         [false, true]
             .into_iter()
             .flat_map(|fresh| [Kind::Sg, Kind::Fold, Kind::Warp].map(|k| Build::new(k, fresh)))
@@ -553,7 +553,7 @@ mod tests {
     /// Whether `be`'s build `kind` runs the case: the fold build only where the plan folds, so a
     /// case that falls back to `attn_flash_sg` is not run twice. Every build is checked to take the
     /// pick its pins promise.
-    fn case_pick(
+    pub(crate) fn case_pick(
         build: &Build,
         (rows, kv_len, nh, nkv): (usize, usize, usize, usize),
     ) -> Option<Pick> {

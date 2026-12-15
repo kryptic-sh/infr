@@ -38,6 +38,7 @@
 
 pub mod bench;
 pub mod bound;
+pub mod facap;
 pub mod gguf;
 pub mod gpu_env;
 pub mod llama_cpp;

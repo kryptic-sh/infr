@@ -4293,6 +4293,63 @@ the MoE models have no deep rows; the int8 kernels at `SMALL_UBATCH`, the static
 decode and the greedy check do not run at depth. B-DEEP-TOLERANCE-GAPS keeps the
 list.
 
+### The flash prefill on a real layer's inputs (`FACAP`)
+
+A diagnosis, not a gate: it makes no claim about the bias and asserts only that
+it ran. `attn_flash.fresh_acc` removes the RDNA4 coopmat accumulate bias on
+synthetic inputs (`attn_flash_few_rows_tests`) but moves Qwen3-0.6B and
+Qwen3-1.7B (the same attention shapes) in opposite directions at depth, so the
+real data must differ. It runs in two steps, because the model loader lives in
+`infr-llama` and the flash helpers in `infr-vulkan`:
+
+1. `facap_capture` (`crates/infr-llama/tests/facap_capture.rs`, CPU only, no
+   GPU) prefills the deep gate's prompt on the CPU reference with a tap on
+   `Op::Attention` (`infr_cpu::op_tap::start_attention_capture`, behind
+   `infr-cpu`'s `facap` feature, which only `infr-llama`'s dev-dependency turns
+   on). It keeps one layer's Q (after RoPE and q-norm), K and V for the last
+   multi-row prefill chunk, rounded to f16, in `infr-facap` under the cache base
+   (`$XDG_CACHE_HOME`, else `~/.cache`). These are the CPU's f32 values, not the
+   GPU's: the GPU's own Q, K and V differ by the rounding of the layers below,
+   which is the deviation the tolerance harness measures, not the bias under
+   diagnosis. The CPU reference prefills the prompt but its last token in chunks
+   of its own height (the default ubatch, 1024 rows) and takes the last token as
+   a one-row op, so the captured chunk ends one position before the prompt's end
+   and holds what is left of those keys after the full-height chunks (64 rows at
+   depth 16384, the remainder of 16448 by 1024). The GPU test's rows are at most
+   the captured chunk's rows. The full-height chunk that ends at the depth,
+   which the deep gate's tail also scores, is not captured.
+2. `facap_flash_prefill_error_on_real_attention_inputs`
+   (`crates/infr-vulkan/src/attn_flash_capture_tests.rs`, GPU) runs the hd128
+   coopmat flash prefill on the last `rows` rows of that chunk in the sg, fold
+   and warp builds, plain and `_fa`, against an f64 reference over the same f16
+   values, and prints `FACAP` lines: per head and pooled signed mean, mean and
+   max absolute error, the plain and `_fa` means side by side (`FACAP bias`),
+   and per head what could explain it (`FACAP inputs`: max logit and range,
+   entropy, top weight, weight on key 0, weight on the last 128 keys, `|V|`
+   scale).
+
+Knobs: `INFR_FACAP_MODEL` (a `forced.rs` `MODELS` key, default `qwen3-0.6b`),
+`INFR_FACAP_DEPTH` (default 16384), `INFR_FACAP_LAYER` (default 14),
+`INFR_FACAP_ROWS` (GPU step only; comma separated, each at least 2, default
+`5,16,64`: below `attn_flash.min_rows`, a tile fraction, and a whole tile, the
+most the captured chunk held at depth 16384), and `INFR_FACAP_RECAPTURE`
+(capture again over an existing file). A run that names any knob and would
+compare nothing (the model is not downloaded, no capture file, no row count that
+fits the captured chunk, a head dim other than 128) fails with the reason; with
+none named it prints `skip:`. A row count above the captured chunk is skipped
+with a printed line.
+
+```text
+INFR_FACAP_MODEL=qwen3-1.7b INFR_FACAP_LAYER=14 gatr job --what "facap capture" -- \
+  cargo nextest run -p infr-llama --release --test facap_capture --run-ignored all --no-capture
+INFR_DEV=Vulkan0 INFR_FACAP_MODEL=qwen3-1.7b INFR_FACAP_LAYER=14 gatr job --what "facap flash" -- \
+  cargo nextest run -p infr-vulkan --release --run-ignored all --no-capture \
+  -E 'test(facap_flash_prefill_error)'
+```
+
+Run both models over several layers and compare the `FACAP bias` and
+`FACAP inputs` lines. Findings go in `B-RDNA4-COOPMAT-ACCUM`.
+
 ## The command: `infr tune check`
 
 `infr tune check <model>` runs the gate on one model from the shipped binary,

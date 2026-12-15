@@ -97,7 +97,7 @@ fn check_finite(row: &[f32], which: &'static str) -> Result<(), RowError> {
 
 /// The row's probabilities in f64, and its log-sum-exp. Each exponential is
 /// `infr_core::math::exp`'s (the workspace takes no math from the platform library,
-/// `docs/plan/11-cpu-bit-identical.md`), of the f32 nearest `x - max`: a relative error near 2^-23
+/// `docs/internals/math.md`), of the f32 nearest `x - max`: a relative error near 2^-23
 /// per probability, far below any distance a tolerance is set at, and normalized away from the
 /// sum. A token more than about 104 below the row's maximum underflows to probability 0 here;
 /// [`kl_divergence`] does not rely on these probabilities for such tokens.

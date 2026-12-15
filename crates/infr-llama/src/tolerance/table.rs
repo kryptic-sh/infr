@@ -164,9 +164,10 @@ use PathClass::{Float, FloatNoCoopmat, Int8, KvQ8};
 ///
 /// **Ternary-Bonsai-2-2B's rows, 2026-12-06**, from `measure_gpu_tolerance` at the prompts' own
 /// ends, native lanes, tuning rows on, every configuration of the three classes, on Windows, AMD
-/// proprietary driver 2.0.353, `main` at `9dd0e102` with `Op::Hadamard` (plan 28 S2b): `Vulkan0`
-/// RX 7900 XTX at its defaults and with `INFR_NO_COOPMAT=1`, and `Vulkan1` the integrated GPU
-/// (RDNA2). The comment above each row says which device and configuration set each worst value.
+/// proprietary driver 2.0.353, `main` at `9dd0e102` with `Op::Hadamard` (`docs/models/bonsai.md`,
+/// S2b): `Vulkan0` RX 7900 XTX at its defaults and with `INFR_NO_COOPMAT=1`, and `Vulkan1` the
+/// integrated GPU (RDNA2). The comment above each row says which device and configuration set each
+/// worst value.
 ///
 /// **How each value was set**, separately for the first rows and for the rest, from the worst
 /// legitimate value over every device, configuration, prompt and phase: KL max and mean times 2;

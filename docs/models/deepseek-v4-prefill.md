@@ -206,9 +206,10 @@ bears on it.
 **Why.** On V4-Flash a chunk of more than about 43 rows routes to most of every
 layer's 256 experts, so a chunk-major prompt reads nearly all 90.9 GB of expert
 banks once PER CHUNK through a 12 GB arena that keeps about 5 GB of them. The
-fix is the order every streamed model already had on the GPU (plan 08): run
-every chunk of the prompt through layer L before any chunk reaches L+1, so each
-layer's experts are read once for the whole prompt.
+fix is the order every streamed model already had on the GPU
+(`internals/disk-streaming.md` §9): run every chunk of the prompt through layer
+L before any chunk reaches L+1, so each layer's experts are read once for the
+whole prompt.
 
 **What it is.** The runner's existing layer-major walk (`spans` × `chunks` in
 `generate_dense_backend`, one single-layer span graph per (layer, chunk)), now

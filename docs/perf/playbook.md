@@ -527,7 +527,7 @@ Perf work is only real if the output stays within its accuracy bounds.
   bound to fit. Prefer designs that are bit-identical by construction:
   fixed-order reductions instead of atomics, same rounding points, same
   accumulation order. CPU exact-token goldens remain for bit-identical CPU
-  parity (`docs/plan/11-cpu-bit-identical.md`).
+  parity (`docs/internals/math.md`).
 - **Determinism.** Any parallel reduction you introduce must have a fixed
   summation order. Atomics that affect _values_ (not just placement) are out.
 - **Zero-init discipline.** `Backend::alloc` is calloc-style; `alloc_uninit`

@@ -8,7 +8,7 @@ EXL3 model runs on the CPU, scored against ExLlamaV3); S7d-1 done (the tolerance
 harness takes a model directory, and an EXL3 model runs on Vulkan on the dense
 weights); S7d-2 done (the two EXL3 Vulkan kernels, checked against the host);
 S7d-3 done (an EXL3 model runs on Vulkan on its packed trellis); S0, S2c–S2g,
-S3–S6 and S7d-4 to S7f not started. S7 (EXL3) is lifted ahead of the rest: the
+S3–S6, S7d-4 and S7e not started. S7 (EXL3) is lifted ahead of the rest: the
 owner's order of 2026-12-06 and 2026-12-07 (after the rope and correctness items
 and `B108`); it needs only S1's container. This widens `B-SAFETENSORS-EXL3`
 (owner, 2026-11-26: safetensors first, EXL3 after, and a plan plus a dependency

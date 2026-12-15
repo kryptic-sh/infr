@@ -1,7 +1,11 @@
 # 36 — heapr, a GPU memory allocator crate
 
 **Status:** Approved by the owner 2026-12-13, on condition that it was reviewed
-first; reviewed. S1 in progress in kryptic-sh/heapr.
+first; reviewed. S1 done in kryptic-sh/heapr: v0.1.0 and v0.2.0 are tagged, and
+`heapr-vulkan = "0.1"` is a workspace dependency on `main`. S2's first step is
+on `main` (`259042df`, memory locations from heapr-vulkan); S2's pool placement
+(`97b4fcd5`, branch `windows-9060xt/heapr-pool`) and S3's device-memory count
+(`68a89400`, branch `windows-9060xt/heapr-guard`) are pushed and not merged.
 
 Source: a read-only research report on `main`, code reads with no runs. Where
 the report marks a claim as an inference, this plan says so. Nothing below was

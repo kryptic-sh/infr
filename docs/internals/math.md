@@ -8,8 +8,10 @@ goldens used to carry one hash per operating system. `infr_core::math` replaces
 them with functions that return the **correctly rounded** binary32 result — the
 one nearest the exact mathematical value, ties to even — so there is exactly one
 right answer, the same everywhere, and tests can take it from a multi-precision
-library instead of from the code under test. The plan this serves is
-[`plan/11-cpu-bit-identical.md`](../plan/11-cpu-bit-identical.md).
+library instead of from the code under test. The phase of the plans that built
+it (plan 11) is closed; its record is
+["The bit-identity phase's record"](#the-bit-identity-phases-record-2026-11-17)
+below.
 
 Every call site in the workspace uses it (slice S2, which changed every CPU
 output once), and the lint `crates/infr-core/tests/no_platform_libm.rs` fails on
@@ -184,8 +186,8 @@ was found; the two-pass loop instead runs the binary32 division four lanes wide.
 
 ## Identity across tiers, threads, row counts and architectures
 
-Plan 11's S3 and S4 extend the guarantee from this module to the whole CPU
-backend. What is proven, and how:
+Plan 11's S3 and S4 ("The bit-identity phase's record", below) extend the
+guarantee from this module to the whole CPU backend. What is proven, and how:
 
 - **Every SIMD tier.** `kernels.cpu.max_tier` (`scalar`, `avx2`, `avx512`,
   `avx512vnni`, `dotprod`; `infr_core::simd`) caps every run-time dispatch in
@@ -407,7 +409,7 @@ next to x86, which also points at the GEMM as where prefill time still is. B206
 lists what is left. The job took about 11 minutes, most of it the cold release
 build. A real Mac's numbers are requested on issue 100, with the commands above.
 
-## The f32 dots on baseline builds: the FMA tier (plan 11 S6)
+## The f32 dots on baseline builds: the FMA tier (S6)
 
 The f32 dots (`kernels::Dots`: `dot`, `dot_n`, `dot_mn`, `dot_f16`, `dot_bf16`,
 the value sums `axpy` and `mul_add_into`, and `dequant_dot_rows`, the
@@ -572,7 +574,23 @@ once, not what each one computes). IEEE 754 specifies each of those operations
 exactly and Rust never contracts or reassociates them, so baseline x86-64,
 AVX-512 and aarch64 builds give identical bits.
 
+### What stays tolerance-based
+
+The rule from plan 11 §4, item 6 (last present at `90540239`), on which
+comparisons are not held to bit identity:
+
+Comparisons with llama.cpp dumps, GPU against CPU, and comparisons of two CPU
+paths that differ by design (production against reference, quantized KV against
+f32).
+
 ## How it works
+
+`infr_core::math`: `exp`, `ln`, `ln_1p`, `tanh`, `sin_cos`, `powf` for f32, and
+thin `sigmoid`, `silu`, `gelu_tanh`, `softplus` built on them. Chosen over a
+pure-Rust libm dependency (a new dependency, not correctly rounded, with
+arch-specific paths to audit **[I]**) and over simple polynomials (accurate to a
+ULP or two, so test expectations would encode the implementation). (From plan 11
+§2, last present at `90540239`; **[I]** is that plan's tag for inferred.)
 
 CORE-MATH's design for binary32: evaluate in binary64 with a proven error bound;
 when every real number within that bound rounds to the same binary32, that is
@@ -942,8 +960,8 @@ coherent.
 | `cpu_golden_qwen3moe` (Qwen3-30B-A3B), France                                              | `0xe1a4ed6cecc5eb14 / 0xbc4f22b22d3e3c1d` | `0xe1a4ed6cecc5eb14` |
 
 Plan 11's S4 then changed one case once more: the AVX-512 Q8_0 kernels
-associated their block sums differently from the scalar and AVX2 ones (see
-`docs/plan/11-cpu-bit-identical.md`), and making them compute the scalar
+associated their block sums differently from the scalar and AVX2 ones (see S4 in
+"The bit-identity phase's record", below), and making them compute the scalar
 expression changed Qwen3.5-0.8B's output on AVX-512 machines, the same natively
 on Windows and under WSL. Both texts stay coherent; each forks at its first near
 tie:
@@ -1196,3 +1214,110 @@ element for a slice function) of its run:
 | sigmoid_slice (-6..6) [avx512]                  | 0.72 / 0.71 / 0.72                | 1.19 / 1.18 / 1.19       | 0.60 / 0.60 / 0.60 |
 | silu_slice (-6..6) [avx512]                     | 0.72 / 0.71 / 0.72                | 1.19 / 1.21 / 1.20       | 0.60 / 0.59 / 0.60 |
 | gelu_tanh_slice (-6..6) [avx512]                | 1.10 / 1.09 / 1.10                | 3.46 / 3.43 / 3.47       | 0.32 / 0.32 / 0.32 |
+
+## The bit-identity phase's record (2026-11-17)
+
+Recorded when phase 11 of the plans (`docs/plan/11-cpu-bit-identical.md`, last
+present at `90540239`) was closed: the measurement that found the cause, the
+guarantee as it was staged, and the evidence of each slice, as the plan wrote
+them. "S0" to "S6" and "L1" to "L3" name that plan's slices and milestones; the
+sections above say what was built. What the GPU half (G1 to G4) built is in
+`docs/testing/gpu-tolerance.md`; what it left is in `backlog.md` B207 and B234.
+
+### 0. The cause, measured
+
+A standalone probe evaluated each math function the CPU path takes from the C
+runtime on a few hundred thousand f32 inputs, natively on Windows (rustc
+1.100.0, MSVC, UCRT) and under WSL Ubuntu 26.04 (rustc 1.99.0, glibc 2.43) on
+the same Ryzen, at baseline and at `target-cpu=native` **[ran]**. Baseline and
+native agree with each other on each system. Windows against Linux:
+
+| Function                                   | Inputs differing | Max ULP |
+| ------------------------------------------ | ---------------- | ------- |
+| `f32::exp`                                 | 267 of 400k      | 1       |
+| `f32::ln`                                  | 75 of 300k       | 1       |
+| `f32::ln_1p`                               | 69,165 of 300k   | 1       |
+| `f32::tanh`                                | 5,131 of 300k    | 1       |
+| `f32::powf` (RoPE bases)                   | 153 of 203k      | 1       |
+| `sin`/`cos` at Qwen3's RoPE angles         | 4,970 of 524k    | 1       |
+| `f32::mul_add`, `f64::mul_add` (any build) | 0                | 0       |
+
+So the recorded guess was right: the difference is the C runtime's math
+functions, and it enters at layer 0 of every forward (RoPE `sin`/`cos`/`powf`),
+then every attention softmax (`exp`), every SiLU or GELU, the MoE router and
+DeltaNet. Greedy text forks at the first near-tie, which is why short goldens
+agreed and long ones carried `per_os` hashes until S2.
+
+Neither runtime is correctly rounded across the board; glibc 2.43's `tanhf` and
+`log1pf` are **[ran]**, which means Linux output also depends on the glibc
+VERSION (the released binary links the user's glibc), a plausible cause of the
+runner-against-dev-box divergence `docs/testing/synthetic-models.md` records
+**[I]**.
+
+Nothing else was found that differs between operating systems **[read]**: thread
+count never changes an arithmetic order (the pool only partitions outputs);
+there is no fast-math, contraction, FTZ or DAZ; allocator state never reaches
+results; the RNG is integer xorshift. `mul_add` is exact everywhere (hardware
+FMA, or the C runtime's software `fma`, which the probe found identical) but is
+a slow library call on the baseline x86 builds CI and the release ship.
+
+### 3. The guarantee, as milestones
+
+- **L1 — identical across operating systems.** The math module, every call site
+  migrated, a lint against the platform library. One re-bless of the CPU
+  goldens.
+- **L2 — identical across SIMD tiers, CPUs and thread counts.** Holds by design;
+  needs proof: a forced-tier switch (`kernels.cpu.max_tier`), op-level hashes at
+  every tier the host supports and at several thread counts, a
+  tier-against-scalar kernel test for every family, and row-count identity for
+  the MoE layer and attention. Cheap unless a family fails, in which case its
+  kernel is made to match the scalar expression. The prefill `Op::Linear`'s
+  cache blocking is sized from each machine's caches and thread count
+  (`kernels.cpu.prefill_*`, `crates/infr-cpu/src/prefill.rs`), so two machines
+  run different schedules; their goldens agree only because every blocking gives
+  the same bits, which `infr-cpu`'s
+  `linear_prefill_is_bit_identical_under_every_blocking` holds on every route
+  the host has: the packed AVX-512 VNNI GEMM only where the CPU has it, and the
+  per-row routes everywhere (its `per_row_only` pin reaches them on a VNNI host
+  and changes nothing elsewhere). **[ran]** The CPU goldens under a forced
+  blocking (`INFR_CPU_PREFILL_ROWS=24`, `_TOKENS=5`, `_SPAN=13`), on a Ryzen 9
+  9950X3D under Windows at the commit "docs: measure the prefill span, note
+  invariance": `cpu_golden_qwen3` (Qwen3-0.6B), `cpu_golden_gemma3` (gemma-3-1b)
+  and `cpu_golden_qwen35` (Qwen3.5-0.8B), all Q4_K_M, and
+  `cpu_golden_qwen3_quants` (now `cpu_golden_qwen3_quant_*`; the Qwen3-0.6B
+  quants in the cache), `4 passed; 0 failed; 1 ignored`.
+- **L3 — identical across architectures.** aarch64 runs the scalar kernels and
+  `mul_add` is exact on both, so this should follow from L1 **[I]**; it needs
+  the same hashes asserted on macOS arm64, an audit of `f32::max` at ±0, and a
+  rule that any future NEON kernel matches scalar (a possible speed cost only
+  then).
+
+No part is expected to cost measurable speed; the one to measure is correctly
+rounded `sin`/`cos` for RoPE at long context.
+
+### 5. Slices
+
+| #   | Slice                                                                                                                                                                                                                                                                                                                                         | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S0  | **Done.** An env-gated per-op output hash in the CPU executor (`INFR_CPU_OP_HASH`), kept as a debug aid; the cross-OS bisect on the cached Qwen3-0.6B case whose `per_os` hashes differ                                                                                                                                                       | **[ran]** First difference: graph 0, op 5, layer 0's `QkNormRope`, its inputs identical on both systems; 470 of graph 0's 477 ops differ after it. Ops that are a SOURCE of difference (inputs equal, output not): `QkNormRope` (96), `GatedAct`/SiLU (37), `Attention`'s softmax (7); never Linear, RmsNorm, Add, WriteKv, EmbedGather or Argmax. First differing token in graph 41 (the second prompt)                                                                                                                                                                         |
+| S1  | **Done.** `infr_core::math`, the known-answer table and its generator, the exhaustive test, the grid hash on every system, the lint with today's sites allowlisted; slice forms of `exp`, `tanh`, `sigmoid`, `silu`, `gelu_tanh`                                                                                                              | **[ran]** Every unary function correctly rounded on all 2^32 inputs; `powf` correctly rounded on every input tested (not proven); grid hashes identical on Windows (native, baseline) and WSL; slices identical to the scalars on all 2^32 inputs. Details and speed: [`docs/internals/math.md`](../internals/math.md)                                                                                                                                                                                                                                                           |
+| S2  | **Done.** Every call site migrated (slice forms on the hot paths, one shared RoPE helper), the allowlist emptied and the lint made exceptionless, the CPU goldens re-blessed once, `per_os` deleted; with it S5: the slices dispatched at run time to baseline/AVX2/AVX-512 (`kernels.cpu.math_tier` forces one), and the two-lane path tuned | **[ran]** One hash per case, identical natively on Windows and under WSL, for every cached CPU golden (five of the 17 cached cases changed text on each system, against the checked-in hashes); the goldens identical with the math forced to each tier on a baseline build; every slice identical to its scalar function at every tier on all 2^32 inputs; llama.cpp distances unchanged (synthetic oracles, Qwen3-0.6B dump). Speed and the table of changes: [`docs/internals/math.md`](../internals/math.md)                                                                 |
+| S3  | **Done.** The op-level hash suite (`crates/infr-cpu/tests/op_hashes.rs`) in the normal test job on all three systems; two goldens (Qwen3-0.6B, Qwen3.5-0.8B) after the `test` matrix suite on Windows and macOS, with `INFR_TEST_REQUIRE_MODELS` so a missing model fails; Qwen3.5-0.8B back in the Linux goldens job                         | **[ran]** 158 cases covering all 39 `Op` variants, every KV cache format and each pool size threshold, one hash each at every tier (scalar, AVX2, AVX-512, AVX-512 VNNI) and at 1, 2, 3, 7, 33 and 32 threads, the same on Windows and under WSL. **[U]** CI steps not run before the push: Windows and macOS goldens, macOS op hashes (the first aarch64 run; the macOS golden step is informational until it passes, B205)                                                                                                                                                     |
+| S4  | **Done.** `kernels.cpu.max_tier` (one ceiling for the kernels and the math slices, replacing `math_tier`); every kernel family against its scalar kernel at every tier; thread-count and row-count identity; the float `min`/`max` audit                                                                                                      | **[ran]** One family failed: AVX-512 Q8_0 (super-block activations) associated its block sums differently; fixed, which re-blessed Qwen3.5-0.8B (the new knight hash is the one a CI runner printed in July; the new France hash is not: unsettled until its first CI run). Every other family bit-identical at every tier. Six dense models bit-identical at chunk heights 512, 7, 3 and 1, Windows and WSL; MoE excluded by design (B203)                                                                                                                                      |
+| S5  | **Done, in S2.** A vectorized `exp` (and `tanh`) identical to the scalar one                                                                                                                                                                                                                                                                  | see S2                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| S6  | **Done.** The f32 dots (`kernels::Dots`: `dot`, `dot_n`, `dot_mn`, `dot_f16`, `dot_bf16`, `axpy`, `mul_add_into`, `dequant_dot_rows`) run, on a build without FMA, an AVX2+FMA+F16C compilation of the same source, chosen once per graph under the `avx2` ceiling; the f16 dot and the f16 KV write convert eight values at a time           | **[ran]** Bits unchanged: `tier_tests` (each dot against scalar at every tier, and fused, with planted failures; the f16 narrowing against `half`'s software conversion on all 2^32 inputs), op hashes and goldens intact on Windows native and baseline and WSL. Baseline build: Qwen3-1.7B pp512 314-325 to 986-1027 tok/s (native 1036-1155), reference-mode decode 14.0-14.3 to 26.6-27.3 (one low run per build left out); native build level over eight paired rounds (one core busy with another agent's test). Details: [`docs/internals/math.md`](../internals/math.md) |
+
+**What is left for L2 and L3.** L2 holds on the one AVX-512 machine every x86
+tier was run on **[ran]**: every kernel family and the op suite at each tier,
+thread counts 1 to 33, prefill chunk heights for six cached dense families. Its
+listed exception was `Op::MoeFfn` across row counts; one row has taken the int8
+expert kernels since 2026-11-18, and ERNIE-4.5-21B-A3B and Qwen3-30B-A3B are
+bit-identical at the same heights on Windows **[ran]** (WSL not run). L3 **[ran,
+CI 2026-11-17]**: on `macos-15` (aarch64) the op suite, the math grid hashes and
+`mul_add_exact` passed in the normal test job, and the goldens subset
+(Qwen3-0.6B, Qwen3.5-0.8B) reproduced the same hashes as Linux and Windows; that
+step is now required. Not run there: the other goldens, the exhaustive math
+tests and the row-identity tests on real models. The `f32::min`/`max` audit
+(`docs/internals/math.md`, "Identity across tiers, …") found one zero-sign site
+reaching stored bits (fixed). `powf` is correctly rounded on every input tested,
+not proven. S6 (FMA for the f32 dots on baseline builds) is done.

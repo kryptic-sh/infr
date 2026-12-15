@@ -1,8 +1,8 @@
 //! Measurement probe: how long ONE heavy dispatch, or one submit of several, may run on the
-//! `INFR_DEV` device before the driver's watchdog drops the work (plan 12 section 0d, whose table
-//! it produced). Every iteration executes one graph, one submit unless the work bound cuts it,
-//! and reports its wall time; an iteration the backend reports as failed fails the test, so a
-//! point past the device's limit is a red run, not a line in a passing one.
+//! `INFR_DEV` device before the driver's watchdog drops the work (`docs/internals/dispatch.md`
+//! section 0d, whose table it produced). Every iteration executes one graph, one submit unless the
+//! work bound cuts it, and reports its wall time; an iteration the backend reports as failed fails
+//! the test, so a point past the device's limit is a red run, not a line in a passing one.
 //!
 //! The heavy op is a Q4_K `Op::Linear` of `INFR_PROBE_ROWS` rows over a 2048 x 22016 weight
 //! (SmolLM3-3B's fused gate/up shape). With the int8 kernels off (`INFR_NO_I8DOT=1`) on a device

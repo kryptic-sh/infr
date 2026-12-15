@@ -18,7 +18,7 @@ item marked **to confirm** was taken from a doc and not re-read in code on
 These are the ones that break the goal outright, so they come first.
 
 1. **Only llama-shaped projections stream.** The dense planner in `seam/mod.rs`
-   (`dense_plan`) enumerates each layer's `attn_q/k/v`, `attn_output`,
+   (`dense_stream_groups`) enumerates each layer's `attn_q/k/v`, `attn_output`,
    `ffn_gate`/`ffn_up` and `ffn_down`, whatever their dtype (F16 and F32
    included since 2026-11-15). Any other per-layer projection stays resident
    under any budget: LFM3's `shortconv.in_proj`/`out_proj` (read on LFM3-1.7B

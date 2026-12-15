@@ -7,7 +7,8 @@ already done), and the cells in `B-PLAN23-S7-FINDINGS` are fixed or entered as
 known defects. Until then this plan is read, not built. S0 below is a
 measurement and may run earlier only if the owner says so.
 
-Closes plan 28 S6 and `B-BONSAI-S6-PARKED`.
+Closes S6 of plan 28 (closed 2026-12-15, its record `docs/models/bonsai.md`) and
+`B-BONSAI-S6-PARKED`.
 
 ## Goal
 
@@ -32,10 +33,11 @@ grep for `pq2_0m` under `ggml/src`:
 - **SYCL:** no hit.
 
 The format is `PQ2_0M` (type id 145; `m + q·d`, 128-element blocks, 36 B), per
-plan 28. The fork rotates every quantized KV side by an orthonormal Sylvester
-Hadamard matrix when the head width is a multiple of 64 (`attn_rot_k` /
-`attn_rot_v` in `llama-kv-cache.cpp`). infr rotates only a session that names
-pq2_0m; widening that is `B-KV-ATTN-ROT`, an accuracy lever outside this plan.
+`docs/models/bonsai.md`. The fork rotates every quantized KV side by an
+orthonormal Sylvester Hadamard matrix when the head width is a multiple of 64
+(`attn_rot_k` / `attn_rot_v` in `llama-kv-cache.cpp`). infr rotates only a
+session that names pq2_0m; widening that is `B-KV-ATTN-ROT`, an accuracy lever
+outside this plan.
 
 ## What already exists
 
@@ -118,8 +120,9 @@ refuses the rest.
 `B-PQ2_0M-QWEN3-K`: the fork's pq2_0m K cache lands far from its f16 run on
 Qwen3-0.6B `Q8_0` (probability cosine 0.0013, KL 9.48, per the branch), and is
 coherent on Ternary-Bonsai-2-2B (`qwen35`). Whether `Bonsai-1.7B` is affected is
-not known: plan 28 S5 says that file is `qwen3` arch, the same arch as the
-garbled model. Measure it before S1 decides what to refuse or warn about.
+not known: `docs/models/bonsai.md` (S5) says that file is `qwen3` arch, the same
+arch as the garbled model. Measure it before S1 decides what to refuse or warn
+about.
 
 - **Does:** run the fork (CPU) on `Bonsai-1.7B-Q1_0.gguf` with `-ctk pq2_0m` and
   `-ctv pq2_0m`, f16 against pq2_0m, rotation on, KL of the next-token
@@ -156,8 +159,8 @@ garbled model. Measure it before S1 decides what to refuse or warn about.
     `B-PQ2_0M-VULKAN-TWO-WIDTHS`; the CPU runs it (the branch measured the CPU
     at KL 2.97e-3 on gemma-4-E2B with both widths rotated). Metal and DeepSeek
     models refuse pq2_0m. Update `docs/config.md`, `infr.example.toml`,
-    `docs/backends/metal.md`, the changelog, and plan 28 S6, against the docs
-    layout on `main`.
+    `docs/backends/metal.md`, the changelog, and `docs/models/bonsai.md`,
+    against the docs layout on `main`.
 - **Tests ported now:** `pq2_0m_matches_the_bonsai_fork_on_real_values`, the
   rotation test, `cpu_kv_pq2_0m_coherent` (Ternary-Bonsai-2-2B),
   `pq2_0m_kv_prefill_tracks_the_fork_on_{cpu,vulkan}`,
@@ -305,13 +308,14 @@ The shadow gate skips Metal (`precision: None`), so it cannot be the check.
   `-ctk/-ctv`), at shallow (`pp512`, `tg128`) and deep (16k and 32k) cells, with
   the raw `t/s` of both tools beside every ratio. The fork's Linux Vulkan build
   already exists at `ref/llama.cpp-bonsai/build` (`libggml-vulkan.so`,
-  `llama-bench`, `llama-debug`); on the Windows box plan 28 built its own. Then,
-  if the data supports it, attention that reads pq2_0m directly instead of the
-  `dequant_kv_f16` prepass (the fork's `flash_attn_dequant.glsl` is the
-  reference for the idea). The new variant is a tuning parameter in
-  `crates/infr-vulkan/src/tuning/` (`families.rs`, `table.toml`, the fixtures,
-  `docs/config.md`, `docs/kernel-tuning.md`, `infr.example.toml`), off where it
-  does not win, per `AGENTS.md`.
+  `llama-bench`, `llama-debug`); on the Windows box the Bonsai work
+  (`docs/models/bonsai.md`) built its own. Then, if the data supports it,
+  attention that reads pq2_0m directly instead of the `dequant_kv_f16` prepass
+  (the fork's `flash_attn_dequant.glsl` is the reference for the idea). The new
+  variant is a tuning parameter in `crates/infr-vulkan/src/tuning/`
+  (`families.rs`, `table.toml`, the fixtures, `docs/config.md`,
+  `docs/kernel-tuning.md`, `infr.example.toml`), off where it does not win, per
+  `AGENTS.md`.
 - **Verified by:** the S2 shadow cases pass with the variant on, and an A/B
   under `gatr perf`, builds alternated, shallow and deep both recorded. A
   variant that wins shallow and loses deep is judged by the depth rule in
@@ -324,9 +328,9 @@ The shadow gate skips Metal (`precision: None`), so it cannot be the check.
 
 ## When it ships
 
-Close out as plan 28 and `AGENTS.md` say: leftovers to the backlog, this file
-deleted, plan 28's S6 line and the index marked done, `B-BONSAI-S6-PARKED`
-deleted, and the branch `xtx-win/s6-pq2_0m-kv-parked` deleted after the owner
-agrees. The branch `xtx-win/coopmat-neg-zero-parked` is deleted if S2 closed
-`B-COOPMAT-NEG-ZERO-PRODUCT`, and stays, named in the entry, if the entry is
-still open.
+Close out as `AGENTS.md` says: leftovers to the backlog, this file deleted, this
+plan's line in the index and plan 28's (which names this plan) marked done,
+`B-BONSAI-S6-PARKED` deleted, and the branch `xtx-win/s6-pq2_0m-kv-parked`
+deleted after the owner agrees. The branch `xtx-win/coopmat-neg-zero-parked` is
+deleted if S2 closed `B-COOPMAT-NEG-ZERO-PRODUCT`, and stays, named in the
+entry, if the entry is still open.

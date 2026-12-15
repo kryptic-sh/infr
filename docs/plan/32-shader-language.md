@@ -102,7 +102,7 @@ Rust whatever the outcome.
 - **Deferred (owner, 2026-12-06):** the language question, S1 to S4. It comes
   back when the owner raises it; S0 goes ahead meanwhile, since it guards the
   GLSL we keep.
-- **Decided (owner, 2026-12-06):** new kernels (plan 28's Bonsai kernels, plan
-  29 and 30's image kernels, everything else) are written in GLSL; none waits
-  for the language question.
+- **Decided (owner, 2026-12-06):** new kernels (the Bonsai kernels of
+  `docs/models/bonsai.md`, plan 29 and 30's image kernels, everything else) are
+  written in GLSL; none waits for the language question.
 - **Owed when it comes back:** S3, once S1 and S2 are done.

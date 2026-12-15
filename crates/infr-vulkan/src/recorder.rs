@@ -13920,16 +13920,16 @@ impl PendingSegment {
 /// segment's two-stamp pool, null when it was recorded untimed; it is only read here, never
 /// destroyed. Returns the interval in ns, `None` for an untimed segment.
 ///
-/// The stamps double as a completion check. A signalled fence does not prove the work ran: after
-/// a hang-watchdog reset (Windows TDR, an engine timeout) AMD's Windows driver signalled the
-/// fence of a forward on the integrated GPU after about 6 s, and a `WAIT` read of its stamps then
-/// never returned, spinning a core (plan 12 section 0b). So the stamps are read WITHOUT waiting,
-/// and a closing stamp (the segment's last command) missing after the fence signalled poisons
-/// the backend: whatever that segment should have written cannot be trusted. A lost device met
-/// by the read poisons it too. Nothing else has this check: an untimed segment (a queue without
-/// timestamps), a decode replay (`RecordedCmd`: persistent recorders carry no stamps), a one-shot
-/// or staging copy. Dropped work there is reported only by the next submit (`docs/backlog.md`
-/// B222).
+/// The stamps double as a completion check. A signalled fence does not prove the work ran: after a
+/// hang-watchdog reset (Windows TDR, an engine timeout) AMD's Windows driver signalled the fence of
+/// a forward on the integrated GPU after about 6 s, and a `WAIT` read of its stamps then never
+/// returned, spinning a core (`docs/internals/dispatch.md` section 0b). So the stamps are read
+/// WITHOUT waiting, and a closing stamp (the segment's last command) missing after the fence
+/// signalled poisons the backend: whatever that segment should have written cannot be trusted. A
+/// lost device met by the read poisons it too. Nothing else has this check: an untimed segment (a
+/// queue without timestamps), a decode replay (`RecordedCmd`: persistent recorders carry no
+/// stamps), a one-shot or staging copy. Dropped work there is reported only by the next submit
+/// (`docs/backlog.md` B222).
 fn account_segment(
     shared: &crate::VulkanShared,
     qp: vk::QueryPool,

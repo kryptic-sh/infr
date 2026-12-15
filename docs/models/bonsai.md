@@ -1,8 +1,19 @@
-# 28 — Bonsai: everything the Prism fork runs
+# Bonsai: the Prism fork's formats and `prism.hadamard`
 
-**Status:** in progress: S1, S2a, S2b, S3, S4 and S5 done. Owner's priority,
-after `B-TUNABLE-KERNEL-SHAPES`. Closes `B-BONSAI-FULL-SUPPORT`; the speed work
-that follows is `B-BONSAI-CPU-OPT` and `B-BONSAI-GPU-OPT`.
+Prism ML's Bonsai models (Ternary Bonsai 2 on `qwen35`, the older Ternary Bonsai
+line, a 1-bit Bonsai line) ship in weight formats and a weight contract that
+infr did not run when the work started. This page records what was built for
+them and how it was checked. It was written on 2026-12-15 from phase 28 of the
+plans (`docs/plan/28-bonsai-support.md`, last present at `90540239`), whose text
+follows as the plan wrote it; "S1" to "S7" name that plan's slices. What is
+still open is in `backlog.md`: `B-BONSAI-FULL-SUPPORT` (the rest of
+`prism.hadamard`, the plan's S2c, among it), `B-BONSAI-CPU-OPT` and
+`B-BONSAI-GPU-OPT` (speed), and the owner decisions on the fork's optional
+extras (its S7). The `PQ2_0M` KV cache (its S6) is
+[`plan/38-pq2_0m-kv-cache.md`](../plan/38-pq2_0m-kv-cache.md). The tolerance
+rows are in [`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md), "The
+table", and format coverage per backend in
+[`perf/kernels.md`](../perf/kernels.md).
 
 The reference is the Prism ML fork at `ref/llama.cpp-bonsai` (branch `prism`,
 `ba8becb`, a shallow clone), built on the Windows box for CPU
@@ -11,7 +22,10 @@ fork's shader generator overruns Windows' 260-character path limit inside it).
 What the fork adds was read from its source on 2026-12-06; S1 to S5 below ran
 against real Bonsai 2 files.
 
-## What the fork has that infr does not
+## What the fork adds
+
+As the plan kept it through S5. Its "infr has none of it" under `prism.hadamard`
+predates S2a, which built the contract on `qwen35` (below).
 
 - **Weight formats:** none left (S3 to S5 added them). Layouts are in the fork's
   `ggml/src/ggml-common.h`, dequants in `ggml/src/ggml-quants.c`.
@@ -41,7 +55,7 @@ The models: Ternary Bonsai 2 (2B, 4B, 9B, 27B) on `qwen35`, shipped as `PTQ1_0`,
 supported); a 1-bit Bonsai line on `Q1_0` / `PQ1_0` (inferred, not confirmed
 from the fork's docs).
 
-## Slices
+## As built: S1 to S5 (2026-12-06 and 2026-12-07)
 
 Each slice follows the model-port recipe: CPU reference first, compared with the
 fork's logits on the same input, then Vulkan and Metal through the seam with a
@@ -113,12 +127,7 @@ blocks.
      | tg128          |       350.8 |                385.7 |         418.7 |       1.10 |         0.92 |
      | pp512 @ d16384 |      4836.2 |               6851.6 |        6893.4 |       1.42 |         0.99 |
      | tg128 @ d16384 |       277.7 |                295.6 |         314.1 |       1.06 |         0.94 |
-
-4. **S2c — the rest of `prism.hadamard`.** The arches beyond `qwen35` the fork
-   allows, and folded expert and MTP weights; each refused today. What decode
-   still loses to the floor above, and the DeltaNet q/k normalization decision,
-   are in `B-BONSAI-FULL-SUPPORT`.
-5. **S3 — `PQ2_0`. Done.** `DType::Pq2_0` (ggml type id 142) runs on `Q2_0`'s
+4. **S3 — `PQ2_0`. Done.** `DType::Pq2_0` (ggml type id 142) runs on `Q2_0`'s
    code with the block size as a parameter: `dequant_block`, the CPU int8 kernel
    `vec_dot_q2_0_batch::<CAP, QK>` (VNNI and AVX2 bit-identical to the scalar
    oracle at both sizes, in `kernels::tier_tests` too), the Vulkan decode in
@@ -138,7 +147,7 @@ blocks.
    measured on both GPUs here; no Int8 row, since no int8 tier takes the format)
    and `gpu_seam_tolerance_bonsai2_pq2_0`, which passes on both GPUs, its greedy
    check included (on the RX 7900 XTX once S2b's greedy-check fix landed).
-6. **S4 — `PTQ1_0`. Done.** `DType::Ptq1_0` (ggml type id 143) runs on `TQ1_0`'s
+5. **S4 — `PTQ1_0`. Done.** `DType::Ptq1_0` (ggml type id 143) runs on `TQ1_0`'s
    code with the block size as a parameter: `dequant_block`, the CPU row
    expansion `tq1_0_expand_row::<QK>`, the Vulkan decode in `native_decode.glsl`
    at `TQ1_0_QK = 128` (dense GEMV, coopmat GEMM, the id / multi-slot / paged
@@ -161,7 +170,7 @@ blocks.
    weights are the same, and so were both GPUs' worst values) and
    `gpu_seam_tolerance_bonsai2_ptq1_0`, which passes on both GPUs, its greedy
    check included (on the RX 7900 XTX once S2b's greedy-check fix landed).
-7. **S5 — `Q1_0` and `PQ1_0`. Done.** `DType::Q1_0` (ggml type id 41, one sign
+6. **S5 — `Q1_0` and `PQ1_0`. Done.** `DType::Q1_0` (ggml type id 41, one sign
    bit per weight on 128-element blocks, as upstream) and `DType::Pq1_0` (144,
    the same codec on 64-element blocks) share one code path with the block size
    as a parameter: `dequant_block`, the CPU kernel `vec_dot_q1_0_batch::<QK>` on
@@ -184,10 +193,6 @@ blocks.
    tolerance row holds the GPU to infr's own CPU (worst KL 3.543e-6, RX 7900
    XTX), so it does not cover the YaRN gap; the re-measure with YaRN applied was
    done 2026-12-07 and the row stands (`docs/testing/gpu-tolerance.md`).
-8. **S6 — `PQ2_0M` KV cache,** as a KV data type beside f16 / q8. Planned in
-   [plan 38](38-pq2_0m-kv-cache.md), after the accuracy fixes.
-9. **S7, optional and each its own decision:** MTP draft head, K-cache
-   mean-centering, and the reasoning-effort fallback in `infr serve`.
 
 ## Verification
 

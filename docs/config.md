@@ -217,7 +217,7 @@ so raise the bound for such runs rather than lower it (a bound too low fails
 work that would complete; one too high only delays the error of a rare hang).
 The gate figures are from 2026-11-18. Before this bound a submit whose work the
 GPU dropped hung the process forever with one core spinning
-(`docs/plan/12-low-capability-vulkan.md`). What the backend can and cannot
+(`docs/internals/dispatch.md`, section 0c). What the backend can and cannot
 detect about dropped work is in `docs/backlog.md` B222.
 
 **`[sampling]`** — `temp` (0 = greedy), `top_k`, `top_p`, `seed`, `max_new`,

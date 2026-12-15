@@ -27,7 +27,7 @@ env:
 # (they need a real device) — CI runs the CPU suite.
 #
 # The CPU output is the same bits on every OS, SIMD tier and thread count
-# (`docs/plan/11-cpu-bit-identical.md`), so the exact-token goldens run on all
+# (`docs/internals/math.md`), so the exact-token goldens run on all
 # three: `cpu-goldens` runs the whole golden file on Linux, and the `test`
 # matrix's Windows and macOS legs run two of its goldens after their own suite
 # (macOS's is aarch64, and informational until it has passed once: B205). What
@@ -167,19 +167,20 @@ jobs:
           gpu_tolerance -E 'test(planted_bugs_fail_the_gate_on_the_cpu) |
           test(/^planted::shadow::tests::/)'
       # Two CPU goldens on Windows and macOS: the checked-in hashes are the
-      # Linux ones, and one CPU output on every system is plan 11's point. They
-      # reuse the debug build above (`infr-cpu` is built at opt-level 3 in dev)
-      # rather than a release build with a rust-cache entry of its own. The
-      # models (Qwen3-0.6B 379 MB, Qwen3.5-0.8B 508 MB: the smallest pair that
-      # holds a Q4_K/Q6_K dense model and the gated DeltaNet one, whose golden
-      # the Q8_0 tier fix changed) live in their own hub cache, which only this
-      # step reads, and the cache is saved from `main` only (pull requests
-      # restore it). macOS is the first whole-model run on aarch64; until it has
-      # passed once the step cannot fail the job (B205 says when to flip it).
-      # Cache cost: one models entry per OS, 379 + 508 MB, about 0.9 GB each, and
-      # no rust-cache entry of its own. With the Linux models entry's change to
-      # `-v3` (1.66 GB, replacing the 1.1 GB `-v2`, which is no longer written and
-      # ages out), these steps add about 2.3 GB to the repository's cache.
+      # Linux ones, and one CPU output on every system is the point
+      # (`docs/internals/math.md`). They reuse the debug build above (`infr-cpu`
+      # is built at opt-level 3 in dev) rather than a release build with a
+      # rust-cache entry of its own. The models (Qwen3-0.6B 379 MB, Qwen3.5-0.8B
+      # 508 MB: the smallest pair that holds a Q4_K/Q6_K dense model and the
+      # gated DeltaNet one, whose golden the Q8_0 tier fix changed) live in
+      # their own hub cache, which only this step reads, and the cache is saved
+      # from `main` only (pull requests restore it). macOS is the first
+      # whole-model run on aarch64; until it has passed once the step cannot
+      # fail the job (B205 says when to flip it). Cache cost: one models entry
+      # per OS, 379 + 508 MB, about 0.9 GB each, and no rust-cache entry of its
+      # own. With the Linux models entry's change to `-v3` (1.66 GB, replacing
+      # the 1.1 GB `-v2`, which is no longer written and ages out), these steps
+      # add about 2.3 GB to the repository's cache.
       - name: Restore the golden models
         if: runner.os != 'Linux'
         id: os-models
@@ -276,7 +277,8 @@ jobs:
   #   unsloth/Qwen3-0.6B-GGUF     (379 MB) — dense; also drives the cpu_kv_*
   #                                          coherence + quant-sweep tests
   #   unsloth/Qwen3.5-0.8B-GGUF   (508 MB) — gated DeltaNet. It was left out as
-  #                                          "not portable" (273f8d4). Plan 11 S4
+  #                                          "not portable" (273f8d4). S4 of plan 11
+  #                                          (`docs/internals/math.md`)
   #                                          made the AVX-512 Q8_0 kernels round
   #                                          as the others do; whether that was
   #                                          July's cause, this job will say.

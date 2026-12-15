@@ -2,7 +2,7 @@
 //! their relatives lower to the C runtime, whose last bits differ between operating systems,
 //! C library versions and architectures — so any output computed through one differs too. The
 //! workspace uses `infr_core::math` (correctly rounded, the same bits everywhere) instead; see
-//! `docs/internals/math.md` and `docs/plan/11-cpu-bit-identical.md`.
+//! `docs/internals/math.md`.
 //!
 //! **What it scans:** the production source of every workspace crate — `crates/<crate>/src/**`,
 //! anchored at the crate roots — minus `#[cfg(test)]` code: the one element the attribute

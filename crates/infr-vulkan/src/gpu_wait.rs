@@ -9,14 +9,14 @@
 //!
 //! Why a timeout is fatal rather than retried: a fence that has not signalled after tens of
 //! seconds belongs to work that will not finish, whether the GPU hung or a driver reset left it
-//! unsignalled. (On the integrated GPU of plan 12 section 0c the reset DID signal the fence, and
-//! the host then spun forever on a timestamp read instead; `recorder::account_segment` covers
-//! that case, for forward segments only.) Whatever that submit was doing to its
-//! buffers is unknown, so nothing it touched can be trusted, and nothing it USES may be destroyed
-//! either: destroying a command buffer, a descriptor pool or memory still in use by a device that
-//! is merely slow is undefined behaviour. So a poisoned backend LEAKS instead of freeing — every
-//! drop path asks [`VulkanShared::poisoned`] first — and the process is expected to report the
-//! error and exit, which hands the whole context back to the driver.
+//! unsignalled. (On the integrated GPU of `docs/internals/dispatch.md` section 0c the reset DID
+//! signal the fence, and the host then spun forever on a timestamp read instead;
+//! `recorder::account_segment` covers that case, for forward segments only.) Whatever that submit
+//! was doing to its buffers is unknown, so nothing it touched can be trusted, and nothing it USES
+//! may be destroyed either: destroying a command buffer, a descriptor pool or memory still in use
+//! by a device that is merely slow is undefined behaviour. So a poisoned backend LEAKS instead of
+//! freeing — every drop path asks [`VulkanShared::poisoned`] first — and the process is expected to
+//! report the error and exit, which hands the whole context back to the driver.
 //!
 //! [`vk::Queue`] waits (`vkQueueWaitIdle`, `vkDeviceWaitIdle`) take no timeout at all. A path
 //! that submits work and waits for it ([`VulkanShared::submit_wait`]: a forward's last command
@@ -633,8 +633,8 @@ mod tests {
         let be = VulkanBackend::new_with(Arc::new(crate::test_config())).expect("backend");
         let buf = be.alloc(FILL_BYTES, BufferUsage::Activations).unwrap();
         be.shared.set_gpu_wait_timeout_ms(1);
-        // The pipelined path (`finish_nowait` + `PendingSegment::wait`) is where plan 12's
-        // integrated-GPU stall spun forever.
+        // The pipelined path (`finish_nowait` + `PendingSegment::wait`) is where the
+        // integrated-GPU stall of `docs/internals/dispatch.md` section 0b spun forever.
         let seg = heavy_recorder(&be, buf.as_ref())
             .finish_nowait()
             .expect("submit");

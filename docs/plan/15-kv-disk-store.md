@@ -167,10 +167,10 @@ a mismatch wipes the namespace. The key holds:
    resolved `kernels.*` path and tuning parameter. CPU: crate version and
    `kernels.cpu.*`. Metal: `None` until checked on Apple hardware. Serving one
    backend's or device's rows to another is off, because GPUs are only held
-   within tolerance of the CPU (plan 11). The device part names the GPU model
-   and driver, never the card instance. A model split across GPUs adds the split
-   layout to the key, since it decides which kernels compute which rows (the
-   multi-GPU wrappers are out of scope until then).
+   within tolerance of the CPU (`docs/internals/math.md`). The device part names
+   the GPU model and driver, never the card instance. A model split across GPUs
+   adds the split layout to the key, since it decides which kernels compute
+   which rows (the multi-GPU wrappers are out of scope until then).
 5. **KV formats** and each stored layer's row widths.
 
 Not in the key: template and BOS (the chain is over token ids), context length

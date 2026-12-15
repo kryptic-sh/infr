@@ -1,7 +1,7 @@
 # GPU logits within tolerance of the CPU reference
 
 The CPU backend gives the same bits on every system, tier, thread count and
-prefill chunk height ([plan 11](../plan/11-cpu-bit-identical.md)), so it is the
+prefill chunk height ([`internals/math.md`](../internals/math.md)), so it is the
 one reference every GPU is held to. GPU kernels do not reproduce its bits, and
 become tunable per device ([plan 10](../plan/10-tunable-kernels.md)), so the
 check is a tolerance. This page says how the comparison is made, what it can and
@@ -2631,11 +2631,11 @@ in the reference: top-2 margins 0.065, 0.059 and 0.0023 logits. Which placement
 picked the reference's token there varies (chunk 128 on two, resident on one).
 
 **Why it is not a defect.** GPU kernels are not chunk-height invariant by design
-(only the CPU backend is, plan 11), and the chunked prefill is already held to
-the reference by the tolerance gate's `SMALL_UBATCH` runs. Neither placement is
-further from the reference than the other. If greedy output that does not depend
-on the chunk height is ever wanted, that is a feature (chunk-invariant GPU
-prefill), not a fix to the streaming or spill paths.
+(only the CPU backend is, `internals/math.md`), and the chunked prefill is
+already held to the reference by the tolerance gate's `SMALL_UBATCH` runs.
+Neither placement is further from the reference than the other. If greedy output
+that does not depend on the chunk height is ever wanted, that is a feature
+(chunk-invariant GPU prefill), not a fix to the streaming or spill paths.
 
 ## Mutations
 
@@ -3111,18 +3111,18 @@ the `Q2_0` file of Prism's `prism.hadamard` contract on `qwen35`
 (`crate::hadamard`), from `measure_gpu_tolerance` at the prompts' own ends,
 native lanes, tuning rows on, every configuration of the three classes, on
 Windows, AMD proprietary driver 2.0.353, `main` at `9dd0e102` with the transform
-as `Op::Hadamard` (plan 28 S2b): `Vulkan0` RX 7900 XTX at its defaults and with
-`INFR_NO_COOPMAT=1`, and `Vulkan1` the integrated GPU (RDNA2). The measurement
-computes its CPU reference afresh and does not read the reference cache. Each
-row's comment in `TABLE` names the device and configuration behind each worst
-value. Its Float steady worst KL is 9.2e-6 (the RX 7900 XTX at its defaults,
-`gpu-float`) and its Int8 one 2.9e-3 (the same device, `gpu`, prompt 1), where
-the integrated GPU measures 1.2e-3. The same runs with the transform as the
-dense `Op::Linear` it replaced measured an Int8 worst of 1.7e-2 (the RX 7900 XTX
-with `INFR_NO_COOPMAT=1`) and 1.2e-2 (the integrated GPU), so the butterfly took
-most of the Int8 distance away on those two. The gate
-(`gpu_seam_tolerance_bonsai2`) then passed on the RX 7900 XTX with the reference
-cache `refresh` and on the integrated GPU with it `on`.
+as `Op::Hadamard` (S2b of [`models/bonsai.md`](../models/bonsai.md)): `Vulkan0`
+RX 7900 XTX at its defaults and with `INFR_NO_COOPMAT=1`, and `Vulkan1` the
+integrated GPU (RDNA2). The measurement computes its CPU reference afresh and
+does not read the reference cache. Each row's comment in `TABLE` names the
+device and configuration behind each worst value. Its Float steady worst KL is
+9.2e-6 (the RX 7900 XTX at its defaults, `gpu-float`) and its Int8 one 2.9e-3
+(the same device, `gpu`, prompt 1), where the integrated GPU measures 1.2e-3.
+The same runs with the transform as the dense `Op::Linear` it replaced measured
+an Int8 worst of 1.7e-2 (the RX 7900 XTX with `INFR_NO_COOPMAT=1`) and 1.2e-2
+(the integrated GPU), so the butterfly took most of the Int8 distance away on
+those two. The gate (`gpu_seam_tolerance_bonsai2`) then passed on the RX 7900
+XTX with the reference cache `refresh` and on the integrated GPU with it `on`.
 
 One planted bug was run against the rows, on the RX 7900 XTX: the first entry of
 every scaled sign vector negated in the GPU upload only (the runner's
@@ -3135,11 +3135,11 @@ Qwen3-1.7B has no planted-bug test of its own: it is the architecture of
 Qwen3-0.6B, which `gpu_planted_qwen3` covers. `gpu_planted_llama32` is the llama
 architecture's ("Mutations"), run on the Intel iGPU so far.
 
-**Ternary-Bonsai-2-2B's `PQ2_0` row was set 2026-12-06** (plan 28 S3), Float
-alone, from `measure_gpu_tolerance` at the prompts' own ends, native lanes,
-tuning rows on, on Windows with the AMD proprietary driver: `Vulkan0` the RX
-7900 XTX at its defaults and `Vulkan1` the integrated RDNA2 GPU. The RX 7900 XTX
-set every Float worst value (KL 7.731e-6, `gpu`, prompt 2, prefill); the
+**Ternary-Bonsai-2-2B's `PQ2_0` row was set 2026-12-06** (`models/bonsai.md`
+S3), Float alone, from `measure_gpu_tolerance` at the prompts' own ends, native
+lanes, tuning rows on, on Windows with the AMD proprietary driver: `Vulkan0` the
+RX 7900 XTX at its defaults and `Vulkan1` the integrated RDNA2 GPU. The RX 7900
+XTX set every Float worst value (KL 7.731e-6, `gpu`, prompt 2, prefill); the
 integrated GPU measured at most 2.6e-7. On **2026-12-10** (Bonsai perf slice A,
 `B-BONSAI-GPU-OPT`), after `PQ2_0` gained the full int8 `dp4a` Vulkan tier
 (`mmv_mw.decode_int8@pq2_0 = true`, `native_mmv_pq2_warp`, `native_mmv_mrow`,
@@ -3214,25 +3214,25 @@ driver 620.85.02) and Intel Xe1 (`Vulkan0`, Mesa 26.3.1 ANV):
     pos 183); `gpu-ub32` `4.6388e-3` at pos 183 (mean `2.1254e-4`, vs `cpuprod`
     `1.3113e-3` at pos 181).
 
-**Ternary-Bonsai-2-2B's `PTQ1_0` row was set the same day** (plan 28 S4), Float
-alone because no Vulkan int8 tier takes `PTQ1_0` yet, from the same runs on the
-same devices. The checkpoint is ternary at group 128, so the `PTQ1_0` file holds
-the `PQ2_0` file's weights: compared on 2026-12-06, every quantized tensor of
-the two files decodes (the fork's `to_float`) to the same f32 bits and every f32
-tensor is byte-identical. And the float kernels accumulate the decoded values
-alike: the RX 7900 XTX gave the `PQ2_0` Float row's worst values to the last
-digit (KL 7.731e-6, `gpu`, prompt 2, prefill) and the integrated GPU at most
-2.6e-7 again, so the Float row matches `PQ2_0`'s.
+**Ternary-Bonsai-2-2B's `PTQ1_0` row was set the same day** (`models/bonsai.md`
+S4), Float alone because no Vulkan int8 tier takes `PTQ1_0` yet, from the same
+runs on the same devices. The checkpoint is ternary at group 128, so the
+`PTQ1_0` file holds the `PQ2_0` file's weights: compared on 2026-12-06, every
+quantized tensor of the two files decodes (the fork's `to_float`) to the same
+f32 bits and every f32 tensor is byte-identical. And the float kernels
+accumulate the decoded values alike: the RX 7900 XTX gave the `PQ2_0` Float
+row's worst values to the last digit (KL 7.731e-6, `gpu`, prompt 2, prefill) and
+the integrated GPU at most 2.6e-7 again, so the Float row matches `PQ2_0`'s.
 `gpu_seam_tolerance_bonsai2_ptq1_0` passes on both GPUs, its greedy check
 included (89 of 89 on the RX 7900 XTX after S2b's fix). No planted bug was run
 against this row.
 
-**Bonsai-1.7B's `Q1_0` row was set the same day** (plan 28 S5), Float alone, as
-no Vulkan int8 tier takes `Q1_0`, from the same kind of runs on the same
-devices. The model is `qwen3` with YaRN rope scaling in its file, which infr did
-not apply when the row was measured: the CPU reference and the GPU runs both
-left it out, so the row holds the GPU to infr's CPU and says nothing about the
-distance to llama.cpp. infr applies it now, on the CPU reference and the GPU
+**Bonsai-1.7B's `Q1_0` row was set the same day** (`models/bonsai.md` S5), Float
+alone, as no Vulkan int8 tier takes `Q1_0`, from the same kind of runs on the
+same devices. The model is `qwen3` with YaRN rope scaling in its file, which
+infr did not apply when the row was measured: the CPU reference and the GPU runs
+both left it out, so the row holds the GPU to infr's CPU and says nothing about
+the distance to llama.cpp. infr applies it now, on the CPU reference and the GPU
 alike, and the row stands unchanged with it. Re-measured 2026-12-07
 (`measure_gpu_tolerance` with YaRN applied, release build of `7aa9925e`,
 reference cache refreshed for the model, RADV Mesa 26.3.1), the first run moved
@@ -3379,12 +3379,12 @@ Every test ends as a pass, a fail or a printed `skip:` line, never a hang:
   every int8 kernel off that head is one vocabulary-wide dispatch of about 25 ms
   per chunk row there (3.26 s at the default 128-row chunk), and one submit of
   more than about 2 s is what Windows resets
-  ([plan 12](../plan/12-low-capability-vulkan.md) sections 0c and 0d). The
+  ([`internals/dispatch.md`](../internals/dispatch.md) sections 0c and 0d). The
   backend now cuts such a dispatch into ranges of its grid, each in a submit of
-  its own and bit-identical to the whole (`submit.budget_ms`, plan 12 S2), so
-  the head runs as it is. Until 2026-11-22 those runs scored the prefill on each
-  chunk's last row only, under a submit cap of 4: a harness workaround, removed
-  with no table row changed.
+  its own and bit-identical to the whole (`submit.budget_ms`,
+  `internals/dispatch.md`), so the head runs as it is. Until 2026-11-22 those
+  runs scored the prefill on each chunk's last row only, under a submit cap of
+  4: a harness workaround, removed with no table row changed.
 
 These tests are one part of the **GPU gate**, the ignored GPU tests run on each
 device before a slice lands. Its filter was kept in the scripts of whoever ran
@@ -3742,10 +3742,10 @@ list is typed by hand (B207).
 
 The CPU reference is the same for every GPU, configuration and tuning mode of
 one commit, so the gate keeps it on disk and computes it once per build rather
-than once per run ([plan 17](../plan/17-reference-cache.md)). The cache is
-`infr_llama::tolerance::oracle`; the gate reads it through `gate::check_cached`,
-whose reference is built by `Reference::cached`. Only the `gpu_seam_tolerance_*`
-cases that call `forced::gate` and the `gpu_deep_tolerance_*` cases that call
+than once per run. The cache is `infr_llama::tolerance::oracle`; the gate reads
+it through `gate::check_cached`, whose reference is built by
+`Reference::cached`. Only the `gpu_seam_tolerance_*` cases that call
+`forced::gate` and the `gpu_deep_tolerance_*` cases that call
 `forced::gate_deep` go through it.
 
 `INFR_TOL_REFCACHE` picks what it does, read by the test support only (the
@@ -3872,6 +3872,21 @@ is `Reference::new`), the `cpu_act_quant` tests, the CPU goldens, the int8
 prefill accuracy test, `measure_gpu_tolerance` — and every test that calls
 `gate::forced_reference` directly. `infr tune check` stays uncached; it logs the
 same three timing lines.
+
+**Recorded when the cache landed (2026-11-26).** From phase 17 of the plans
+(`docs/plan/17-reference-cache.md`, last present at `90540239`), which built it:
+the measurement that motivated it and one cleanup rule not written out above
+(its rules 2 and 3 are the age and size limits). The one measured split: on
+ERNIE-21B-A3B the reference took 3.9 to 10.5 s a prompt against 1.1 to 3.2 s for
+each GPU configuration. ERNIE-21B's first GPU run took 6.4 s against 1.1 s
+after, which is why keeping one backend across runs
+(`docs/plan/18-serve-model-manager.md`, T1) is the larger saving.
+
+- Rule 4 of the cleanup (a foreign magic or version) removes a file whose name
+  is the cache's and whose magic is of the cache's family (`INFRTR`) in another
+  version, or whose envelope version differs; a file of another family under one
+  of the cache's names is not provably the cache's and is left alone. Temp files
+  a dead writer left count as entries for rules 2 and 3.
 
 ## Under YaRN
 
@@ -4362,9 +4377,9 @@ float file, and a file of the other kind exits 1 unscored (`gate::check_file`).
 Nothing ties a row to its file's contents beyond that (B234).
 
 **`--against cpu-reference`** is the default and the only value; another is a
-usage error. The op-level families that plan 11 first named for this command are
-not in it: they are test binaries of `infr-vulkan`, which a shipped binary does
-not carry.
+usage error. The op-level families that the bit-identity phase (plan 11, last
+present at `90540239`) first named for this command are not in it: they are test
+binaries of `infr-vulkan`, which a shipped binary does not carry.
 
 **Output.** stdout has the row and the file, then per configuration and phase
 each limit with the worst value measured over the prompts, its bound and `ok` or
@@ -4500,7 +4515,28 @@ runs on Vulkan only. What it leaves otherwise is what the gate leaves (B207).
 
 ## The exact and cosine GPU tests: what G4 did with each
 
-Before plan 11's G4 the GPU side of `crates/infr-llama/tests/cpu_backend.rs` was
+Why they were retired, as phase 11 of the plans recorded it on 2026-11-23
+(`docs/plan/11-cpu-bit-identical.md`, last present at `90540239`; G4 is that
+plan's slice, and "this section" below means the plan's §6, not this page):
+
+**The exact-token GPU goldens** are retired from gating in favour of the
+tolerance test, since tunable kernels let each device choose parameters that
+change bits and contributors cannot bless hashes for their own devices. The
+forced runs do not exercise the replayed and the chained decode, which those
+goldens did, so a golden goes only where the model's gate case also runs the
+greedy check: the chained and the replayed decode against the per-token path on
+the same device, bit for bit, and the greedy tokens against the reference
+outside near ties. One command for hardware nobody has seen, a new driver or a
+changed tuning parameter: `infr tune check <model>` (`--against cpu-reference`,
+the default and the only reference; done 2026-11-23). It runs the gate's own
+evaluation, the teacher-forced comparison and the greedy check, on a model that
+has rows in the table, under the tuning in effect, and prints every limit with
+the measured value and pass or fail
+([`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md), "The command"). The
+op-level families this section first named for it are not in it: they are test
+binaries of `infr-vulkan`, which a shipped binary cannot run (B234).
+
+Before G4 (above) the GPU side of `crates/infr-llama/tests/cpu_backend.rs` was
 held by exact hashes of generated text, exact tokens against the CPU reference
 and whole-vocabulary logit cosines against the CPU. This is every one of them,
 the path it exercises, whether the tolerance gate exercises that path, and what
@@ -4602,7 +4638,7 @@ cannot separate a match from a mismatch; each also asserts something else):
 | `gpu_seam_matches_cpu_diffusion_gemma_denoise` | DiffusionGemma-26B-A4B   | a canvas denoise step                                                      | skipped | A forced run does not drive a denoise step                                                                                                                                         |
 | `gpu_seam_matches_cpu_bitnet`                  | bitnet_b1_58-large       | TQ2_0 prefill, last row                                                    | skipped |                                                                                                                                                                                    |
 | `gpu_seam_matches_cpu_deepseek2`               | DeepSeek-V2-Lite         | MLA attention and MoE prefill, last row                                    | skipped |                                                                                                                                                                                    |
-| `gpu_prefill_matches_llama_debug_dump`         | a llama.cpp dump's model | prefill against llama.cpp's logits                                         | skipped | Skips without `INFR_LLAMA_DUMP`. Not a comparison with the CPU: llama.cpp comparisons stay tolerance-based by plan 11 section 4                                                    |
+| `gpu_prefill_matches_llama_debug_dump`         | a llama.cpp dump's model | prefill against llama.cpp's logits                                         | skipped | Skips without `INFR_LLAMA_DUMP`. Not a comparison with the CPU: llama.cpp comparisons stay tolerance-based (`internals/math.md`, "What stays tolerance-based")                     |
 
 **Not in scope, unchanged:** the GPU-against-GPU comparisons (session reuse and
 prefix sharing against a fresh prefill, paged and streamed against resident,

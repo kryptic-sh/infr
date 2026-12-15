@@ -1,7 +1,7 @@
-//! The work bound's part of the recorder (`crate::work`, plan 12 S2): what a tagged dispatch
-//! costs, the cut of a heavy one into ranges of its grid, each in a submit of its own
-//! ([`Recorder::rollover`]), the timestamps around the dispatches it times, and the accounting of
-//! a completed segment into the work estimate.
+//! The work bound's part of the recorder (`crate::work`, `docs/internals/dispatch.md`): what a
+//! tagged dispatch costs, the cut of a heavy one into ranges of its grid, each in a submit of its
+//! own ([`Recorder::rollover`]), the timestamps around the dispatches it times, and the accounting
+//! of a completed segment into the work estimate.
 
 use super::*;
 

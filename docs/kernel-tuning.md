@@ -338,6 +338,75 @@ lands at the int8-free one's distance (its decode GEMVs are then the fp32 ones).
 So on this device and driver, for this model, each is inside the rows on its
 own.
 
+**The RX 580 fork's contributions (recorded 2026-11-22 to 2026-11-28).** Phase
+12 of the plans (`docs/plan/12-low-capability-vulkan.md`, last present at
+`90540239`) brought kernels from the KessokuNet/infr fork for GCN-class devices
+(issue 94). How its S3, S5, S6 and S7 became the parameters above, what was
+declined and the rule for the fork's authorship, as the plan wrote them
+("section 3" is the plan's rule that default kernel selection and output bits on
+the RX 7900 XTX and the integrated GPU must not change). The watchdog
+measurements and the work bound (its S1 and S2) are in
+`docs/internals/dispatch.md`.
+
+**S3, S5 and S7 arrived as PRs 105 to 107 and are now tuning parameters (branch
+`fix/pr-followups`, 2026-11-22).** The fork's author opened the three as pull
+requests and they were merged as written; on top of them each choice became a
+parameter. For S3 and S5 the default is what was measured on the RX 580, on that
+class of device only, so "must not change" (section 3) holds again for the RX
+7900 XTX and the integrated GPU; S7 changes the queue they submit on, which
+changes no output bit:
+
+- **S3** (PR 107): `gemv.kq_fma`, on where the driver does not report an
+  accelerated packed int8 dot. It selects the fp32 K-quant decode GEMV and its
+  verify twin, `linear_f32_mo` and the one-row bf16 reduction GEMV. Decode and
+  MTP verify take the K-quant kernels from one predicate ahead of every int8
+  route (`kq_fma_choice`), and the kernels' sums are `precise`, without which
+  the verify twin was one ulp off its decode kernel on the RX 7900 XTX.
+- **S5** (PR 105): `attn_split.decode_min_chunk`, 16 on a discrete slow-class
+  device and 64 elsewhere. The floor moves every span under 32 times its value,
+  so 16 changed decode up to 2047 keys and moved a GPU golden on the RX 7900
+  XTX; with the parameter at 64 there the golden passes unchanged.
+- **S7** (PR 106): `queue.family` (`auto`, `compute` or `graphics`), with `auto`
+  taking a compute-only family by default wherever the device has a compute-only
+  family that writes timestamps, by the project owner's decision (it keeps the
+  desktop responsive): every discrete device, and an integrated GPU under the
+  AMD Windows driver. On the RX 7900 XTX that costs 4.2% of decode and 1.1% of
+  prefill. A compute-only family that writes no timestamps is refused.
+
+The measurements on the two GPUs here, the decisions they leave open and what
+was not verified (the RX 580 above all) are in the backlog (B227).
+
+**S6 done (PR 121, branch `fix/pr121-q4k-meta`, 2026-11-28).** The fork's packed
+Q4_K header load landed as PR 121 and is the tuning parameter
+`mmv_mrow.q4k_packed_meta`: off by default, on through two table rows for AMD
+RDNA2 integrated GPUs (the AMD Windows driver, measured here, and RADV, the
+contributor's measurement). The output is bit-identical
+(`packed_metadata_matches_scalar_exact` on both GPUs here, and identical
+tolerance rows on and off); tg128 on both GPUs is in
+[`perf/vulkan-q4k-packed-meta.md`](perf/vulkan-q4k-packed-meta.md). What it left
+is in the backlog (B-Q4K-PACKED-META).
+
+Declined: the fork's opt-in SSBO weight binding, which its own config doc marks
+as producing wrong output in a model on the RX 580, and its GQA decode pass,
+which its own commit measured as a 5–7% loss on its target. Native 64-lane
+subgroup decode stays with plan 10's S4; the reporter measured no gain from it
+on Q4_K_M (123.3 against 123.1 t/s), because K-quant decode never selects the
+kernel family it switches.
+
+Not analysed in the fork: KV paging, EXL3, vision and MTP additions, server
+features, the extra CLI commands.
+
+The fork's 203 non-merge commits are by its author, and many carry that author's
+own trailers. They are taken as cherry-picks of the re-land hashes (the hashes
+above), or as PRs the author opens, with every line of their messages kept as
+written.
+
+The hashes "above" refers to are the fork's, from plan 12's slice table (last
+present at `90540239`): S1 `a35dac2f`; S3 `e600b702`, `23cda86d`, `d90b1c97`,
+`688fdbca`, `26d639d6`, `ad2256df`, `a6929cd1` and `67582783`, plus the Vulkan
+hunks of `244cd37c` and `6c0293a1` (not `ca67e1ee`); S5 `6b63767b` and
+`a8e0977d`; S6 `ea3008ca` and `7a6147b3`; S7 `a9c50bce`.
+
 **The MX550's reserves, measured.** Recorded 2026-12-12 and 2026-12-13, as the
 NVIDIA MX550 (driver 620.85.02) was tried with a 32 MiB post-KV reserve and the
 reserves were sized:
@@ -1969,17 +2038,17 @@ recorded where no submit can be opened (a decode replay, or under
 (everything but the kernels above, and every single-row forward) count as free:
 the dispatch cap is what bounds those.
 
-What that costs is in [plan 12](plan/12-low-capability-vulkan.md), with the
-runs: the bound holds a kernel's estimate above its real time wherever the
-kernel is more than that much faster than its prior, which is extra cuts, not
-lost work. On the integrated GPU measured the int8 GEMMs and the flash attention
-are, so its estimates read about twice the GPU time and a `pp512` forward of
-Qwen3-1.7B is cut by work where the dispatch cap cut it before, at the same
-number of submits and the same throughput. On the RX 7900 XTX a small or
-mid-sized model's forward at the default batch takes no cut. SmolLM3-3B at
-`-u 4096`, which really runs longer than the budget, takes two cuts on every
-pass: one is owed, the other comes from its estimate standing above the real
-time.
+What that costs is in [`internals/dispatch.md`](internals/dispatch.md), "S1 and
+S2, as built and measured", with the runs: the bound holds a kernel's estimate
+above its real time wherever the kernel is more than that much faster than its
+prior, which is extra cuts, not lost work. On the integrated GPU measured the
+int8 GEMMs and the flash attention are, so its estimates read about twice the
+GPU time and a `pp512` forward of Qwen3-1.7B is cut by work where the dispatch
+cap cut it before, at the same number of submits and the same throughput. On the
+RX 7900 XTX a small or mid-sized model's forward at the default batch takes no
+cut. SmolLM3-3B at `-u 4096`, which really runs longer than the budget, takes
+two cuts on every pass: one is owed, the other comes from its estimate standing
+above the real time.
 
 `submit.ubatch_rows` (range `16..=4096`) is the default prefill chunk height
 (rows per forward) when `device.ubatch` / `INFR_UBATCH` / `--ubatch` is unset.

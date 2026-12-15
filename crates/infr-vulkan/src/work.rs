@@ -1,4 +1,4 @@
-//! The work bound on one dispatch and one submit (plan 12, S2).
+//! The work bound on one dispatch and one submit (`docs/internals/dispatch.md`).
 //!
 //! A driver watchdog drops a GPU's work when one submit runs too long: on AMD's Windows driver
 //! an engine reset (`LiveKernelEvent` 0x141), on Linux amdgpu's job timeout. A bound on
@@ -461,9 +461,9 @@ mod tests {
 
     const MS: u64 = 1_000_000;
 
-    /// The limit the watchdogs were measured at, about 2 s (plan 12 sections 0d and 0e), written
-    /// out here and not taken from the module's constants: these tests are what says the
-    /// constants respect it.
+    /// The limit the watchdogs were measured at, about 2 s (`docs/internals/dispatch.md` sections
+    /// 0d and 0e), written out here and not taken from the module's constants: these tests are what
+    /// says the constants respect it.
     const MEASURED_LIMIT_NS: u64 = 2_000 * MS;
 
     /// The integrated GPU here (2 CUs): its per-row GEMV over the SmolLM3 gate/up weight at 512

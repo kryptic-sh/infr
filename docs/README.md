@@ -60,6 +60,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   text-diffusion on the unified seam.
 - [models/mtp.md](models/mtp.md): multi-token prediction speculative decoding
   for qwen35, built and then parked.
+- [models/bonsai.md](models/bonsai.md): Prism ML's Bonsai models, the fork's
+  weight formats and the `prism.hadamard` contract, as built and checked.
 
 ## Backends
 

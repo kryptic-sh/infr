@@ -356,14 +356,20 @@ deleted. Move it to the owning doc, then trim the done slices from the plan:
 - Plan 26 "S1, as built" and "S2, as built" (`llc_bytes`, the ladder) to
   `kernel-tuning/` (S8).
 - Plan 27's landed S4 and S5 to `perf/vulkan-long-context.md`.
-- Plan 28's done S1 to S5 (Bonsai formats) to `perf/kernels.md` or the models
-  docs.
-- Plan 06 (about 500 lines of "Measurements (2026-11-13)") and plan 08 ("Results
-  of steps ...") to `internals/disk-streaming.md`.
-- Overlap between plans 12, 16, 20 and 22 (the right kernel or precision for
-  devices without matrix or int8 units; plan 22 waits on 23, plan 20's S8 and S9
-  depend on plan 10 S13): add a "depends on / superseded by" note to each index
-  line, and consider folding plan 16 into plan 20.
+- Done 2026-12-15 with the plan closures: plan 28's S1 to S5 (Bonsai formats) to
+  `models/bonsai.md`, plan 08's results to `internals/disk-streaming.md` §9, and
+  plans 11, 12 and 17 to `internals/math.md`, `internals/dispatch.md`,
+  `kernel-tuning.md` and `testing/gpu-tolerance.md`.
+- Plan 06 (about 500 lines of "Measurements (2026-11-13)") to
+  `internals/disk-streaming.md`.
+- Trim the fix-round narrative now in `internals/dispatch.md` (about 300 lines
+  of plan 12's S2 rounds, "S1 and S2, as built and measured") to what the work
+  bound still rests on: the measured limits, the final defaults and the A/B
+  tables; the rest to git history.
+- Overlap between plans 12 (closed 2026-12-15), 16, 20 and 22 (the right kernel
+  or precision for devices without matrix or int8 units; plan 22 waits on 23,
+  plan 20's S8 and S9 depend on plan 10 S13): add a "depends on / superseded by"
+  note to each index line, and consider folding plan 16 into plan 20.
 
 ### S14: new docs and the organization rules
 

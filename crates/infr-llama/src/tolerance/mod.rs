@@ -1,7 +1,7 @@
 //! How far a backend's logits are from the CPU reference's, and how far they may be.
 //!
 //! The CPU backend's output is bit-identical across systems, tiers, thread counts and chunk
-//! heights (`docs/plan/11-cpu-bit-identical.md`), so it is the one reference every GPU is held
+//! heights (`docs/internals/math.md`), so it is the one reference every GPU is held
 //! to. GPU kernels are not bit-identical to it, and become tunable per device, so the check is a
 //! tolerance: the backend under test is teacher-forced along the reference's own greedy tokens
 //! (the two never fork at a near tie), and each scored position's two logit rows are compared by

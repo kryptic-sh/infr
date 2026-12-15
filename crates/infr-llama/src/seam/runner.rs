@@ -8098,7 +8098,8 @@ mod tests {
     /// mode and with the grouped `ssm_out` regrouping, and version 1 (a folded `output.weight`)
     /// with the embedding latent and not. The folded weights read without any transform give
     /// logits far from them, so the fold is not a no-op. Missing a single site is caught only by
-    /// the bound; the single-site checks that were run by hand are listed in plan 28 S2a.
+    /// the bound; the single-site checks that were run by hand are listed in
+    /// `docs/models/bonsai.md`, S2a.
     #[test]
     fn qwen35_hadamard_folded_matches_unfolded_on_cpu() {
         let g = HADAMARD_GROUPED_DT_RANK;

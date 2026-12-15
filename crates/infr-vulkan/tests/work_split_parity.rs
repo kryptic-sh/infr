@@ -1,5 +1,5 @@
-//! The work bound (plan 12 S2, `crate::work`) cuts a heavy prefill GEMM or GEMV into ranges of
-//! its workgroup grid, each in its own submit, without changing a bit of the output.
+//! The work bound (`docs/internals/dispatch.md`, `crate::work`) cuts a heavy prefill GEMM or GEMV
+//! into ranges of its workgroup grid, each in its own submit, without changing a bit of the output.
 //!
 //! Each case runs a two-layer chain of `Op::Linear` once with the bound off
 //! (`submit.budget_ms = 0`) and once with a budget so small, and a prior so slow

@@ -133,6 +133,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A forced tool call is generated with thinking off.** A request whose
+  `tool_choice` is `"required"` or names a function (with `tools`) rendered its
+  prompt with thinking on (unless `sampling.no_think`), so on a template that
+  prefills `<think>` the call was written inside an unclosed reasoning block. It
+  now renders as `response_format` does, with thinking off.
 - **A failed `DISPATCH_BASE` pipeline build returns an error.** Cutting a
   dispatch into ranges panicked the forward's thread when the twin pipeline
   could not be created (for example out of memory); the forward now returns an

@@ -2823,8 +2823,11 @@ struct Prepared {
 ///
 /// `response_format` renders with thinking OFF: its grammar constrains the whole reply to JSON,
 /// and the reasoning markers are the model's own special tokens, which that grammar does not
-/// model. llama.cpp's server instead lets the model reason first and constrains only what
-/// follows, through a per-template reasoning parser this crate does not have.
+/// model. A forced `tool_choice` renders the same way, because its prompt ends in the
+/// `<tool_call>` opener: with thinking on, a template that prefills `<think>` would leave the call
+/// inside an unclosed reasoning block. Both arms therefore drop reasoning. llama.cpp's server
+/// instead lets the model reason first and constrains only what follows, through a per-template
+/// reasoning parser this crate does not have; reason-first was not taken here.
 fn prepare(
     be: &dyn GenBackend,
     messages: &[infr_engine::ChatMessage],
@@ -2858,7 +2861,7 @@ fn prepare(
         refuse_logprobs_with(params, "tool_choice")?;
         let prompt = be
             .renderer()
-            .render(messages, tools)
+            .render_no_think(messages, tools)
             .map_err(template_refused)?;
         return Ok(Prepared {
             prompt: format!("{prompt}<tool_call>\n"),
@@ -6169,6 +6172,17 @@ mod tests {
     /// marker tokens, and a template that honours `enable_thinking` as Qwen3's does — enough for
     /// an [`infr_llama::chat::OaiRenderer`] and the grammar environment, with no model download.
     fn chat_only_gguf() -> infr_testkit::gguf::TempGguf {
+        chat_only_gguf_with(
+            "{% for m in messages %}{{ '<|im_start|>' + m.role + '\\n' + m.content + \
+             '<|im_end|>\\n' }}{% endfor %}{% if add_generation_prompt %}{{ \
+             '<|im_start|>assistant\\n' }}{% if enable_thinking is defined and \
+             enable_thinking is false %}{{ '<think>\\n\\n</think>\\n\\n' }}{% endif \
+             %}{% endif %}",
+        )
+    }
+
+    /// [`chat_only_gguf`] with the chat template `template`.
+    fn chat_only_gguf_with(template: &str) -> infr_testkit::gguf::TempGguf {
         use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
         // The byte-level alphabet: one token per byte, as GPT-2's BPE spells bytes.
         let mut bytes: Vec<String> = (0u8..=255)
@@ -6196,11 +6210,6 @@ mod tests {
             types.push(ty);
         }
         let eos = tokens.iter().position(|t| t == "<|im_end|>").expect("eos") as u32;
-        let template = "{% for m in messages %}{{ '<|im_start|>' + m.role + '\\n' + m.content + \
-                        '<|im_end|>\\n' }}{% endfor %}{% if add_generation_prompt %}{{ \
-                        '<|im_start|>assistant\\n' }}{% if enable_thinking is defined and \
-                        enable_thinking is false %}{{ '<think>\\n\\n</think>\\n\\n' }}{% endif \
-                        %}{% endif %}";
         let model = SyntheticModel {
             meta: vec![
                 ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
@@ -6234,7 +6243,19 @@ mod tests {
 
     impl ScriptBackend {
         fn new(constrains: bool, reply: &[&'static str]) -> Self {
-            let gguf = chat_only_gguf();
+            Self::over(chat_only_gguf(), constrains, reply)
+        }
+
+        /// A backend whose chat template is `template`.
+        fn with_template(template: &str, constrains: bool, reply: &[&'static str]) -> Self {
+            Self::over(chat_only_gguf_with(template), constrains, reply)
+        }
+
+        fn over(
+            gguf: infr_testkit::gguf::TempGguf,
+            constrains: bool,
+            reply: &[&'static str],
+        ) -> Self {
             Self {
                 renderer: infr_llama::chat::OaiRenderer::open(
                     gguf.path(),
@@ -6554,10 +6575,42 @@ mod tests {
         );
     }
 
+    /// A forced tool call is rendered with thinking off, as `response_format` is: on a template that
+    /// prefills `<think>` when thinking is on, the prompt must not end inside that open block.
+    #[test]
+    fn a_forced_tool_call_is_not_written_inside_an_open_think() {
+        let template = "{% for m in messages %}{{ '<|im_start|>' + m.role + '\\n' + m.content + \
+                        '<|im_end|>\\n' }}{% endfor %}{% if add_generation_prompt %}{{ \
+                        '<|im_start|>assistant\\n' }}{% if enable_thinking is defined and \
+                        enable_thinking is false %}{{ '<think>\\n\\n</think>\\n\\n' }}{% \
+                        else %}{{ '<think>\\n' }}{% endif %}{% endif %}";
+        let be = ScriptBackend::with_template(template, true, &[]);
+        let msgs = user_hi();
+        let tools = weather_tools();
+        // Thinking is on for the free arm: the template prefills the opener.
+        let free = prepare(&be, &msgs, Some(&tools), None, &params_with(None)).expect("prepare");
+        assert!(free.prompt.ends_with("<think>\n"), "{:?}", free.prompt);
+        for forced in ["required", "get_weather"] {
+            let p = prepare(&be, &msgs, Some(&tools), Some(forced), &params_with(None))
+                .expect("prepare");
+            assert!(matches!(p.plan, Plan::ForcedTool(_)), "{forced}");
+            assert!(p.prompt.ends_with("<tool_call>\n"), "{forced}");
+            let before_call = p
+                .prompt
+                .strip_suffix("<tool_call>\n")
+                .expect("ends with the opener");
+            assert!(
+                before_call.ends_with("</think>\n\n"),
+                "{forced}: {before_call:?}"
+            );
+        }
+    }
+
     /// How `tools`, `tool_choice` and `response_format` combine (B137): a forced call wins and
     /// primes the call opener; with tools callable (`auto` or unset) the JSON grammar also admits
     /// calls, as OpenAI allows; `none` or no tools leaves JSON only. Every `response_format` plan
-    /// renders with thinking off; free text keeps it. No model: a template-only GGUF.
+    /// and every forced call renders with thinking off; free text keeps it. No model: a
+    /// template-only GGUF.
     #[test]
     fn response_format_and_tools_combine_as_openai_does() {
         let be = ScriptBackend::new(true, &[]);
@@ -6572,7 +6625,11 @@ mod tests {
         for forced in ["required", "get_weather"] {
             let p = plan(Some(&tools), Some(forced));
             assert!(matches!(p.plan, Plan::ForcedTool(_)), "{forced}");
-            assert!(p.prompt.ends_with("<tool_call>\n"), "{forced}");
+            assert!(
+                p.prompt.ends_with(&format!("{NO_THINK}<tool_call>\n")),
+                "{forced}: {:?}",
+                p.prompt
+            );
         }
         for choice in [None, Some("auto")] {
             let p = plan(Some(&tools), choice);

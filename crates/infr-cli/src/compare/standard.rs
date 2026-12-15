@@ -1,6 +1,7 @@
 //! `infr compare --standard`: plan 40's benchmark set, run on both tools in ABBA order, printed
-//! as the device pages' `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` table
-//! and, with `--json`, as one JSON object.
+//! as a `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama` table and, with `--json`,
+//! as one JSON object. A device page's table adds a final `Run` column keyed to its `Runs` list
+//! (`docs/perf/README.md`), which is filled in when the output is pasted.
 
 use super::cells::{
     fmt_ratio, fmt_ts, load_1min, model_dir_name, parse_turn, refusal, split_model_name,

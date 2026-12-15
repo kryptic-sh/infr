@@ -290,16 +290,6 @@ and heapr's `ci.yml` already call. What the move needs:
   has one; nothing may publish from the branch. The first real check is the next
   release, which must be watched to a confirmed publish on every channel.
 
-### B-COMPARE-STANDARD-RUN-COLUMN — `infr compare --standard` prints no `Run` column, and its doc comment calls the table the device pages' (2026-12-15)
-
-**Kind:** small CLI change, unassigned. Plan 40's table layout adds a final
-`Run` column keyed to the page's `Runs` list, and `--standard` prints the six
-columns without it, so it is appended when the output is pasted. The doc comment
-in `crates/infr-cli/src/compare/standard.rs` calls the table "the device
-pages'", which is then not quite true. Either make `--standard` print the `Run`
-column (taking a run key from a flag) or fix the doc comment to say the page
-adds it. Not verified: whether a run key flag fits the existing flags.
-
 ### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, written and held on a branch (2026-12-14)
 
 **What it is.** On the RX 9060 XT (RADV), 2- to 4-token turns deep in the cache
@@ -16871,18 +16861,6 @@ until the owner confirms them (put to the owner through the orchestrator). Left:
   llguidance's error text.
 - **Whether a stuck state still happens under `NonCanonicalEnv`** was not run
   (as B195's open question about `try_accept` rejections).
-
-### B-SERVE-FORCED-TOOL-INSIDE-THINK — a forced call is written inside an open `<think>` (2026-12-07)
-
-`prepare` in `infr-cli/src/main.rs` builds the forced-tool prompt with `render`,
-which follows the configured thinking setting (on unless `sampling.no_think`),
-and appends `<tool_call>\n`; JSON mode uses `render_no_think`. On a template
-that prefills `<think>` (Qwen3.5 style), with thinking on, the prompt ends
-`<think>\n<tool_call>\n`, so the call is generated inside an unclosed reasoning
-block: grammar-valid, out of distribution. Fix options: `render_no_think`, as
-JSON mode does, which drops reasoning before a forced call; or llama.cpp's way,
-which `prepare`'s own doc mentions: let the model reason first and constrain
-only after the reasoning closes. Quality impact inferred, not measured.
 
 ## GGUF parser review 2026-12-07
 

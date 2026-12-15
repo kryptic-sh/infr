@@ -316,13 +316,13 @@ noise), and its Q6_K figures are what they say. A model's Q4_K decode on a
 device with an int8 dot may not run that kernel at all: `mmv_mw.decode_int8` and
 `mmv_mw_choice` (`adapter.rs`) send large Q4_K layers to the int8
 `linear_mmv_mrow` path, which the bench did not measure then (`kq_fma_gemv` in
-`docs/perf/devices/rx9060xt-amdwin.md` put it at 270 GB/s on the 9060 XT under
-that driver, over a rotation small enough to be partly cached). Since `f895c2ed`
-every column pins its route and asserts the kernel it built, and the int8 path
-is its own column (item 1 of B-AMDWIN-Q4K-GEMV's to-do list in
-`docs/backlog.md`). On RDNA4 under RADV the row `radv-rdna4-q4k-decode-float`
-turns Q4_K's int8 decode off, so model decode there does run
-`native_q4k_rm2_reg`; the AMD Windows driver keeps int8.
+"Microbenchmarks at the AMD Windows bring-up" (RX 9060 XT, below) put it at 270
+GB/s on the 9060 XT under that driver, over a rotation small enough to be partly
+cached). Since `f895c2ed` every column pins its route and asserts the kernel it
+built, and the int8 path is its own column (item 1 of B-AMDWIN-Q4K-GEMV's to-do
+list in `docs/backlog.md`). On RDNA4 under RADV the row
+`radv-rdna4-q4k-decode-float` turns Q4_K's int8 decode off, so model decode
+there does run `native_q4k_rm2_reg`; the AMD Windows driver keeps int8.
 
 For that kernel: The same `decode_gemv_bw` kernels reach a far smaller share of
 each card's measured bandwidth (`bw_scan`, 2048 MiB) under the AMD Windows
@@ -337,8 +337,8 @@ column, run 1), each as a share of that card's own `bw_scan` figure:
 | gate+up out24576        | 198.3 (64%)                     | 301 (99%)               | 495.3 (57%)              |
 | Q6_K lm_head out151936  | 301 (97%)                       | 285 (94%)               | 674.0 (77%)              |
 
-Sources: the 9060 XT AMD Windows column is
-`docs/perf/devices/rx9060xt-amdwin.md` (`main` at `d82a7611`); the RADV column
+Sources: the 9060 XT AMD Windows column is this doc's "Microbenchmarks at the
+AMD Windows bring-up" (RX 9060 XT, below; `main` at `d82a7611`); the RADV column
 is linux-9060xt-infr's run at `07f85355` (run 1; runs 2 and 3 within 1 GB/s),
 whose Q4_K rows are the `reg` kernel that the honest RADV run in that backlog
 item puts at 249, 271 and 300 GB/s. Its "about 304 GB/s" peak was recorded with
@@ -419,8 +419,9 @@ segmented bench runner (`infr_vulkan::bench::run`).
 Each figure below is run 1, then the mean and range over the runs (n=3 unless
 stated). The Q4_K `decode_gemv_bw` rows' "SG8 / tree" labels are not separate
 kernels: in that bench every Q4_K column dispatches `native_q4k_rm2_reg`, so the
-two figures are two samples of one kernel (backlog B-AMDWIN-Q4K-GEMV). Values
-are taken from the first matching line of each run's log.
+two figures are two samples of one kernel ("The float Q4_K GEMV under the AMD
+Windows driver", above). Values are taken from the first matching line of each
+run's log.
 
 | Item | Figure                                                                   | Run 1         | Mean          | Range                     |
 | ---- | ------------------------------------------------------------------------ | ------------- | ------------- | ------------------------- |
@@ -466,7 +467,7 @@ still owe their check on this driver).
 
 Copied from the bring-up record of the `windows-9060xt-infr` session; the raw
 logs stayed on that box under `%LOCALAPPDATA%\infr-logs\`. The RX 9060 XT's
-figures from the same session are on [`rx9060xt-amdwin.md`](rx9060xt-amdwin.md).
+figures from the same session are in the "RX 9060 XT" section above.
 
 - Every run is at `main` `d82a7611`, release build.
 - Device: Vulkan1, AMD Radeon(TM) Graphics (Raphael, RDNA2, 2 CUs), device ID

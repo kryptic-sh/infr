@@ -459,9 +459,9 @@ step, and changes no runtime behaviour. It measures; nothing in `infr` reads it.
 - Device: Vulkan0, AMD Radeon RX 9060 XT, driver id `AMD_PROPRIETARY`, AMD
   Software 26.11.2. Windows' driver version 32.0.32029.2010 was read on
   2026-12-13 with `Win32_VideoController`; the Vulkan driverVersion 2.0.416 is
-  the figure of this page's Driver row (read 2026-12-07), not re-read today.
-  Heap 1 is the device-local heap, 16304 MiB; heap 0 is the host heap, 15930
-  MiB. Every filler went into memory type 0 of heap 1.
+  the figure of the device page's Driver row (read 2026-12-07), not re-read
+  today. Heap 1 is the device-local heap, 16304 MiB; heap 0 is the host heap,
+  15930 MiB. Every filler went into memory type 0 of heap 1.
 - Logs: `%LOCALAPPDATA%\infr-logs\wddm-probe-v0.log` (defaults),
   `wddm-probe-v0-second-process.log` (probe A: `INFR_WDDM_PROBE_HOLD_S=10`,
   `INFR_WDDM_PROBE_WAIT_S=120`) and `wddm-probe-v0-second-process-B.log` (probe
@@ -569,9 +569,9 @@ step, and changes no runtime behaviour. It measures; nothing in `infr` reads it.
 - Device: Vulkan1, AMD Radeon(TM) Graphics (integrated), driver id
   `AMD_PROPRIETARY`, AMD Software 26.11.2. Windows' driver version
   32.0.21045.29003 was read on 2026-12-13 with `Win32_VideoController`; the
-  Vulkan driverVersion 2.0.353 is the figure of this page's Driver row (read
-  2026-12-07), not re-read today. Heap 0 is the host heap, 5395 MiB; heap 1 is
-  the device-local heap, 10791 MiB. Every filler went into memory type 0 of
+  Vulkan driverVersion 2.0.353 is the figure of the device page's Driver row
+  (read 2026-12-07), not re-read today. Heap 0 is the host heap, 5395 MiB; heap
+  1 is the device-local heap, 10791 MiB. Every filler went into memory type 0 of
   heap 1.
 - Log: `%LOCALAPPDATA%\infr-logs\wddm-probe-v1.log`.
 

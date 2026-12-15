@@ -873,8 +873,9 @@ Moved here on 2026-12-15 from `perf/devices/rx9060xt-amdwin.md` and
 From "2026-12-14 — attention kernels of the short turns at 32k" on
 `perf/devices/rx9060xt-amdwin.md`.
 
-Which attention kernel the 2- to 16-row prefill takes at depth, measured on this
-machine after the sweep above.
+Which attention kernel the 2- to 16-row prefill takes at depth, measured on the
+RX 9060 XT machine after the 2026-12-14 sweep (runs 1 and 2 of
+`perf/devices/rx9060xt-amdwin.md`).
 
 - Build: the sweep's release build, `633b548e`. Device: `Vulkan0`, RX 9060 XT,
   AMD Windows driver (driverVersion 2.0.416).
@@ -931,7 +932,8 @@ Per-op profile of the timed pp512 (the exit `== per-op device report`):
   The GEMMs stay flat.
 
 For the d8192 profile, the same kernel source under RADV takes about 40% longer
-per dispatch. See [`rx9060xt-radv.md`](rx9060xt-radv.md) for the RADV column.
+per dispatch. See [`rx9060xt-radv.md`](devices/rx9060xt-radv.md) for the RADV
+column.
 
 ### Qwen3-1.7B at depth, Ryzen 5 7600 iGPU (2026-11-28/29 bring-up)
 

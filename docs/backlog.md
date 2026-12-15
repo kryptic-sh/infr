@@ -107,12 +107,13 @@ measurements are in that entry). AMD Windows follows: the same fma default
     orchestrator for a decision: (1) few-row prefill at depth, `pp2` to `pp16`
     at 16k and 32k, 0.31x to 0.80x; (2) prefill throughput, 0.79x to 0.89x
     (`pp512` and the context loads); (3) 8B decode at 32k (0.84x) and the
-    `pg8192,512` turn at 32k (0.69x). Measured on the 1.7B at 32k only (page
-    section "2026-12-14 — attention kernels of the short turns at 32k"; other
-    models and depths not profiled): `pp2` and `pp4` run `attn_partial_bda`,
-    `pp8` and `pp16` run `attn_flash_warp_bm32` (76% to 80% of their GPU time),
-    and `attn_mrows.min_rows` is 12, so there a `min_rows` row reaches only 2 to
-    7 rows. An AMD Windows `attn_mrows.min_rows` A/B (arms 12/4/3/2, plus
+    `pg8192,512` turn at 32k (0.69x). Measured on the 1.7B at 32k only
+    (`docs/perf/vulkan-long-context.md`, "Attention kernels of the short turns
+    at 32k, RX 9060 XT (2026-12-14)"; other models and depths not profiled):
+    `pp2` and `pp4` run `attn_partial_bda`, `pp8` and `pp16` run
+    `attn_flash_warp_bm32` (76% to 80% of their GPU time), and
+    `attn_mrows.min_rows` is 12, so there a `min_rows` row reaches only 2 to 7
+    rows. An AMD Windows `attn_mrows.min_rows` A/B (arms 12/4/3/2, plus
     llama-bench in the same run) is running on windows-9060xt toward its own
     row; what `pp8` and `pp16` lose to llama.cpp at depth is open and unassigned
     (llama.cpp's attention time was not measured).
@@ -540,66 +541,23 @@ by (c).
 ### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — the AMD Windows mrows row waits on its ubatch spread, judged by rule (c) (2026-12-14)
 
 **Where it stands.** At ub4, deep decode KL moves with the route (default
-against the row). Every run below was at ub4, so only the route effect was
-measured on this machine; linux-9060xt's finding that its off arm alone moves
-about 2x with chunk height (below) points at summation order. The owner decided
-how such a row is gated (option (c), 2026-12-14, over (a) gating only at the
-shipped heights and (b) requiring every cell of a spread to pass): over chunk
-heights 2 to 7 plus the default, on one build, each gated cell's checks must
-stay within `DEEP_TABLE`'s bounds, or where one is over, be no worse than the
-default route's worst over the same spread; the bounds do not change. The rule,
-check by check, is in `docs/testing/gpu-tolerance.md` ("Gating a route change at
-depth"). The default route's own overshoot at ub4 is
+against the row). Every run in that record was at ub4, so only the route effect
+was measured on this machine; linux-9060xt's finding that its off arm alone
+moves about 2x with chunk height (below) points at summation order. The owner
+decided how such a row is gated (option (c), 2026-12-14, over (a) gating only at
+the shipped heights and (b) requiring every cell of a spread to pass): over
+chunk heights 2 to 7 plus the default, on one build, each gated cell's checks
+must stay within `DEEP_TABLE`'s bounds, or where one is over, be no worse than
+the default route's worst over the same spread; the bounds do not change. The
+rule, check by check, is in `docs/testing/gpu-tolerance.md` ("Gating a route
+change at depth"). The default route's own overshoot at ub4 is
 B-AMDWIN-DEEP-FLOAT-DECODE-UB4.
 
-**Setup.**
-`cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=measure_gpu_tolerance)'`
-on origin/main at `3dee7434`; RX 9060 XT, AMD Windows driver 26.11.2 (2.0.416),
-AMD_PROPRIETARY, `Vulkan0`. `INFR_TOL_MODELS=qwen3-0.6b`, `INFR_TOL_UBATCH=4`,
-`INFR_TOL_DEPTH=16384` or `4096`, `INFR_TOL_REFCACHE=on`. Two arms: default
-(`INFR_TUNE` unset) and row
-(`INFR_TUNE=attn_mrows.min_rows=3,attn_mrows.min_kv=4096`). Each run was under
-`gatr job`, and each printed `1 test run: 1 passed`; the measure test asserts no
-bound, so the verdicts below were scored by hand against `DEEP_TABLE`
-(`crates/infr-llama/src/tolerance/table.rs`) on the runs `deep_runs_for` gates,
-mapping `gpu` to Int8, `gpu-float` and `gpu-float-ub32` to Float, and
-`gpu-kv-q8-float` to KvQ8. The three Qwen3-0.6B rows, as
-`t(kl_max, kl_mean, topk_cos_min, logit_dev_max, near_tie, rank_max)`:
-
-- Float: `t(2.0e-4, 1.4e-5, 0.9998, 2.5e-3, 0.25, 1)`
-- Int8: `t(4.0e-2, 2.4e-3, 0.9514, 2.9e-2, 1.00, 1)`
-- KvQ8: `t(1.5e-1, 6.4e-3, 0.8539, 8.2e-2, 1.00, 3)`
-
-The scorer applies `Tolerance::checks` to the TOL line's fields. Top-1 misses
-were scored as the gate scores them: a miss counts only when its margin
-(`widest_miss`) is above the row's `near_tie`. The KvQ8 misses have
-`widest_miss` of at most 0.151 against a `near_tie` of 1.00, so `top1_misses`
-stays 0, even though the line's `near=0` uses a lower threshold.
-
-**Measured, d16384** (prompt length 16449; default / row; `gpu-float-ub32`
-printed the same as `gpu-float` in both arms, because `INFR_TOL_UBATCH` sets
-every configuration's chunk height, its own 32 included, so it is not a separate
-row):
-
-| Run (bound class)      | Phase   | kl_max default | kl_max row | Other metric, default / row                | Verdict default / row |
-| ---------------------- | ------- | -------------- | ---------- | ------------------------------------------ | --------------------- |
-| gpu (Int8)             | prefill | 2.7940e-5      | 3.4951e-5  | none over                                  | ok / ok               |
-| gpu (Int8)             | decode  | 3.4580e-3      | 4.6672e-3  | none over                                  | ok / ok               |
-| gpu-float (Float)      | prefill | 3.2742e-5      | 1.3019e-4  | none over                                  | ok / ok               |
-| gpu-float (Float)      | decode  | 2.6575e-4      | 4.9185e-5  | cos_min 0.999735 / 0.999978 (bound 0.9998) | OVER / ok             |
-| gpu-kv-q8-float (KvQ8) | prefill | 4.4134e-2      | 4.9909e-2  | none over                                  | ok / ok               |
-| gpu-kv-q8-float (KvQ8) | decode  | 5.4341e-2      | 8.3898e-3  | none over                                  | ok / ok               |
-
-**Measured, d4096** (prompt length 4161; default / row):
-
-| Run (bound class)      | Phase   | kl_max default | kl_max row | Other metric, default / row                  | Verdict default / row |
-| ---------------------- | ------- | -------------- | ---------- | -------------------------------------------- | --------------------- |
-| gpu (Int8)             | prefill | 2.3614e-5      | 2.3614e-5  | none over                                    | ok / ok               |
-| gpu (Int8)             | decode  | 2.4931e-3      | 1.7132e-3  | dev_max 2.3067e-2 / 3.1543e-2 (bound 2.9e-2) | ok / OVER             |
-| gpu-float (Float)      | prefill | 2.7610e-5      | 2.7610e-5  | none over                                    | ok / ok               |
-| gpu-float (Float)      | decode  | 1.6434e-5      | 9.5880e-6  | none over                                    | ok / ok               |
-| gpu-kv-q8-float (KvQ8) | prefill | 1.4311e-2      | 1.4122e-2  | none over                                    | ok / ok               |
-| gpu-kv-q8-float (KvQ8) | decode  | 9.5228e-3      | 4.5367e-3  | none over                                    | ok / ok               |
+**Setup and measured tables.** In `docs/testing/gpu-tolerance.md`, "The AMD
+Windows mrows row at ub4 (2026-12-14)", after "Gating a route change at depth":
+the build, the commands, the `DEEP_TABLE` rows the runs were scored against and
+the default-against-row tables at d16384 and d4096. The findings below read
+them.
 
 **Findings.**
 
@@ -631,7 +589,8 @@ row):
   build (main at `caa5c9be`), d4096 and d16384, ub 2 to 7 plus the default, both
   arms, restricted with
   `INFR_TOL_ONLY=gpu,gpu-float,gpu-float-ub32,gpu-kv-q8-float`: 28 runs. It is
-  queued behind other GPU work, not yet run. The ub4 runs above were on
+  queued behind other GPU work, not yet run. The ub4 runs
+  (`docs/testing/gpu-tolerance.md`, "The AMD Windows mrows row at ub4") were on
   `3dee7434`, so they are run again on the spread's build. The unrestricted
   d16384 runs took about 6600 s here (6821.331 s default and 6597.491 s row) and
   the d4096 ones 804.522 s and 861.364 s; the restricted runs are not timed yet.
@@ -646,9 +605,9 @@ AMD_PROPRIETARY, `Vulkan0`; `INFR_TOL_REFCACHE=on`, under `gatr job`. The
 `gpu-float` decode's worst KL is 2.6575e-4 (position 16461) against the Float
 row's 2.0e-4, and its `topk_cos_min` is 0.999735 against 0.9998. `gpu-float`
 prefill passes (kl_max 3.2742e-5), and so does every other gated cell of that
-run. Scored by hand against `DEEP_TABLE`, as B-MROWS-UB4-DEEP-DECODE-SENSITIVITY
-describes. The shipped gate does not see it: `deep_runs_for` runs the default
-chunk height and ub32 only.
+run. Scored by hand against `DEEP_TABLE`, as the ub4 record in
+`docs/testing/gpu-tolerance.md` describes. The shipped gate does not see it:
+`deep_runs_for` runs the default chunk height and ub32 only.
 
 **Why it matters.** It is the default route, no tuning row: a user who sets
 `device.ubatch` to 4 on this card gets decode at 16K past the bound the deep
@@ -3003,107 +2962,21 @@ tg64 at d32768, +2.7% over `2` (`perf/devices/rx9060xt-radv.md`).
   XTX and are best-or-tied on the Raphael, 558.5 against 559.3 / 559.4, at
   pp512), on more than one model, and decide; any move needs the tolerance gate.
 
-### B-SWEEP-9060XT-IGPU-AMDWIN-OWED — the 2026-12-08 AMD Windows sweep: the 7600 iGPU's figures, the RX 9060 XT's Q6_K column and two RX 9060 XT profiles still owed (2026-12-09)
+### B-SWEEP-9060XT-IGPU-AMDWIN-OWED — the 2026-12-08 AMD Windows sweep: the 7600 iGPU's depth rows and two RX 9060 XT profiles still owed (2026-12-09)
 
-**Kind:** owed work, parked at a wrap-up. The figures below are measured; the
-device pages and `docs/perf/results.md` are not yet updated.
-
-**Provenance.**
-
-- infr release built at `a26f2606` (code identical to `039f68a2`), with an empty
-  `--config`.
-- llama-bench from `ref/llama.cpp` `b3dceab` (2026-12-07), Vulkan.
-- Run under `gatr perf`; agent jobs drained; desktop load not recorded.
-- Shallow cells: `infr compare --sweep -r 3`. Depth rows:
-  `infr compare --ctx 16384 --ctx 32768 --reps 1`.
-- Qwen3-30B-A3B was left out: it needs 18.56 GB and C: had about 27 GB free
-  (orchestrator-agreed).
-- Raw logs are on the windows-9060xt-infr box under
-  `%LOCALAPPDATA%\infr-logs\sweep-1208\`.
-
-For the Q4_K_M models (Qwen3-0.6B and 1.7B), the RX 9060 XT half below is
-superseded by the 2026-12-14 sweep on `docs/perf/devices/rx9060xt-amdwin.md`
-(`c67543d6`), which ran Q4_K_M only; its Qwen3-8B Q6_K column is still the only
-record of that model on this card.
-
-**RX 9060 XT (Vulkan0, AMD Windows 26.11.2, driverVersion 2.0.416), 2026-12-08
-21:35–22:29 +08:00, complete.** Values are infr / llama.cpp t/s (ratio).
-
-Shallow:
-
-| model             | pp512                 | tg128             | tg64@d4096        | pp4@d4096         |
-| ----------------- | --------------------- | ----------------- | ----------------- | ----------------- |
-| Qwen3-0.6B Q4_K_M | 23231 / 24252 (0.96x) | 424 / 479 (0.88x) | 263 / 275 (0.96x) | 549 / 600 (0.91x) |
-| Qwen3-1.7B Q4_K_M | 9363 / 10646 (0.88x)  | 220 / 228 (0.97x) | 166 / 167 (0.99x) | 446 / 406 (1.10x) |
-| Qwen3-8B Q6_K     | 1365 / 1804 (0.76x)   | 47 / 48 (0.99x)   | 42 / 43 (0.98x)   | 134 / 149 (0.90x) |
-
-Depth (each cell infr/llama (ratio)):
-
-| cell             | Qwen3-0.6B        | Qwen3-1.7B        | Qwen3-8B         |
-| ---------------- | ----------------- | ----------------- | ---------------- |
-| pp16384          | 7149/8374 (0.85x) | 4872/5690 (0.86x) | 976/1318 (0.74x) |
-| pp32768          | 4126/4896 (0.84x) | 3255/3839 (0.85x) | 783/1031 (0.76x) |
-| tg256@16384      | 120/123 (0.97x)   | 94/96 (0.99x)     | 33/35 (0.96x)    |
-| tg256@32768      | 66/71 (0.93x)     | 58/61 (0.95x)     | 23/27 (0.85x)    |
-| pp2              | 859/555 (1.55x)   | 438/425 (1.03x)   | 93/92 (1.01x)    |
-| pp2@16384        | 122/167 (0.73x)   | 108/148 (0.73x)   | 48/59 (0.80x)    |
-| pp2@32768        | 66/110 (0.60x)    | 62/95 (0.65x)     | 32/48 (0.67x)    |
-| pp4              | 1258/1516 (0.83x) | 820/714 (1.15x)   | 185/177 (1.04x)  |
-| pp4@16384        | 141/322 (0.44x)   | 133/232 (0.58x)   | 64/106 (0.61x)   |
-| pp4@32768        | 75/229 (0.33x)    | 72/179 (0.40x)    | 39/90 (0.43x)    |
-| pp8              | 1559/1470 (1.06x) | 1150/1148 (1.00x) | 340/223 (1.52x)  |
-| pp8@16384        | 455/557 (0.82x)   | 392/415 (0.94x)   | 142/145 (0.98x)  |
-| pp8@32768        | 263/411 (0.64x)   | 240/336 (0.72x)   | 91/135 (0.67x)   |
-| pp16             | 2962/3193 (0.93x) | 1841/1801 (1.02x) | 539/255 (2.11x)  |
-| pp16@16384       | 835/1092 (0.76x)  | 735/727 (1.01x)   | 257/190 (1.36x)  |
-| pp16@32768       | 504/744 (0.68x)   | 466/637 (0.73x)   | 172/181 (0.95x)  |
-| pg2048,256@16384 | 802/849 (0.94x)   | 646/674 (0.96x)   | 211/238 (0.89x)  |
-| pg2048,256@32768 | 453/502 (0.90x)   | 397/435 (0.91x)   | 152/185 (0.82x)  |
-| pg8192,512@16384 | 1039/1127 (0.92x) | 867/929 (0.93x)   | 304/341 (0.89x)  |
-| pg8192,512@32768 | 636/716 (0.89x)   | 567/630 (0.90x)   | 186/265 (0.70x)  |
-
-Unlike the RX 7900 XTX under the same driver family, where infr leads pp512 (+6%
-to +30% on the three dense models in `docs/perf/devices/rx7900xtx-amdwin.md`),
-infr is behind llama.cpp on most cells of this card.
-
-**Ryzen 5 7600 iGPU (Vulkan1, Raphael RDNA2, AMD Windows 26.11.2, driverVersion
-2.0.353), started 2026-12-08 22:29 +08:00, PARTIAL.** The shallow cells are
-complete. The depth run was stopped at the wrap-up partway through Qwen3-0.6B,
-after about 5 hours. The integer t/s at these rates hide the ratio's precision
-on 8B and the deep cells: a ratio from 2 / 3 or 4 / 4 t/s can move by tens of
-percent with the rounding alone, so read those as orders of magnitude.
-
-Shallow (infr / llama.cpp t/s, ratio):
-
-| model             | pp512             | tg128           | tg64@d4096      | pp4@d4096       |
-| ----------------- | ----------------- | --------------- | --------------- | --------------- |
-| Qwen3-0.6B Q4_K_M | 481 / 437 (1.10x) | 43 / 25 (1.70x) | 23 / 16 (1.47x) | 53 / 35 (1.53x) |
-| Qwen3-1.7B Q4_K_M | 201 / 182 (1.10x) | 16 / 11 (1.42x) | 12 / 9 (1.35x)  | 32 / 23 (1.40x) |
-| Qwen3-8B Q6_K     | 40 / 29 (1.39x)   | 2 / 3 (0.90x)   | 2 / 2 (1.18x)   | 6 / 5 (1.44x)   |
-
-Qwen3-0.6B depth, the rows completed before the stop:
-
-- pp16384 56/72 (0.77x)
-- pp32768 28/39 (0.70x)
-- tg256@16384 7/7 (1.08x)
-- tg256@32768 4/4 (0.95x)
-- pp2 98/40 (2.47x)
-- pp2@16384 6/4 (1.28x)
-- pp2@32768 2/2 (0.98x)
-- pp4 150/69 (2.16x)
-- pp4@16384 12/11 (1.08x)
-- pp4@32768 5/5 (1.12x)
-- pp8 225/106 (2.13x)
+**Kind:** owed work, parked at a wrap-up. The sweep's measured figures are on
+the device pages, with the build, the commands and the load: run 3 of
+`docs/perf/devices/rx9060xt-amdwin.md` (the RX 9060 XT, `Qwen3-8B` `Q6_K`) and
+run 1 of `docs/perf/devices/raphael-amdwin-ddr5-5600-32gb.md` (the iGPU).
+`Qwen3-30B-A3B` was left out of the sweep: it needs 18.56 GB and `C:` had about
+27 GB free (orchestrator-agreed).
 
 **Owed.**
 
-- The iGPU depth rows for all three models. 0.6B took over 5 hours for part of
-  its rows, so the 8B 32k cells may need a narrower method; plan the run before
-  starting it.
-- Writing the iGPU's device page
-  (`docs/perf/devices/raphael-amdwin-ddr5-5600-32gb.md`) and its row in
-  `docs/perf/results.md` from these figures, and the RX 9060 XT's Qwen3-8B Q6_K
-  column onto `docs/perf/devices/rx9060xt-amdwin.md`.
+- The iGPU depth rows for all three models. The depth run was stopped at the
+  wrap-up partway through Qwen3-0.6B, after about 5 hours; the rows it finished
+  are on the iGPU's page. 0.6B took over 5 hours for part of its rows, so the 8B
+  32k cells may need a narrower method; plan the run before starting it.
 - Two `INFR_PROF_OPS=1` profiles on the RX 9060 XT under `gatr perf`, which
   never quote t/s:
   - (a) Qwen3-8B Q6_K pp512: which GEMM kernel Q6_K prefill takes and its share
@@ -3115,10 +2988,11 @@ Qwen3-0.6B depth, the rows completed before the stop:
 
 **Kind:** measured, not diagnosed.
 
-**Figures** (infr / llama.cpp t/s, from the RX 9060 XT table in
-`B-SWEEP-9060XT-IGPU-AMDWIN-OWED`; the 2026-12-14 sweep ran Q4_K_M only): pp512
-1365/1804 (0.76x), pp16384 976/1318 (0.74x), pp32768 783/1031 (0.76x). The
-Q4_K_M models' prefill on the same card is 0.84–0.96x.
+**Figures** (infr / llama.cpp t/s, from run 3 of
+`docs/perf/devices/rx9060xt-amdwin.md`; the 2026-12-14 sweep ran Q4_K_M only):
+pp512 1365/1804 (0.76x), pp16384 976/1318 (0.74x), pp32768 783/1031 (0.76x). The
+Q4_K_M models' prefill on the same card is 0.79–0.89x at those three shapes (the
+2026-12-14 sweep, same page, runs 1 and 2).
 
 No earlier backlog entry covers GPU Q6_K prefill. The related open RDNA4 entries
 are `B-AMDWIN-Q4K-GEMV` (decode), `B-RADV-RDNA4-FLASH` and
@@ -3192,10 +3066,12 @@ their raw t/s in `docs/perf/vulkan-long-context.md`,
 
 **The RX 9060 XT under AMD Windows 2.0.416 (2026-12-08)** is worse than the
 XTX's 0.47–0.62× at 32k on pp4 (0.33–0.43×) and similar on pp2 (0.60–0.67×).
-Each cell is Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s (ratio), from the RX
-9060 XT depth table in `B-SWEEP-9060XT-IGPU-AMDWIN-OWED` (the 0.6B and 1.7B
-cells are superseded by the 2026-12-14 sweep on
-`docs/perf/devices/rx9060xt-amdwin.md`):
+Each cell is Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s (ratio), from the
+2026-12-08 sweep (the 8B Q6_K cells are run 3 of
+`docs/perf/devices/rx9060xt-amdwin.md`; the 0.6B and 1.7B cells are superseded
+by the 2026-12-14 sweep there and exist only here and in `docs/backlog.md` at
+`90540239`, "B-SWEEP-9060XT-IGPU-AMDWIN-OWED", the entry that held the whole
+table):
 
 - pp2@32768: 66/110 (0.60x), 62/95 (0.65x), 32/48 (0.67x)
 - pp4@32768: 75/229 (0.33x), 72/179 (0.40x), 39/90 (0.43x)
@@ -5772,10 +5648,10 @@ and `8bf7adb8` staged its codebook in LDS and fused the header reads, on the RX
 `radv-rdna4-flash-bm32` RDNA4 under RADV runs `attn_flash_warp_bm32`, the kernel
 the AMD Windows driver already ran there (it reports 32 KiB of shared memory),
 and still takes about 40% longer per dispatch on the same source. The figures
-are in `perf/devices/rx9060xt-radv.md` and `perf/devices/rx9060xt-amdwin.md`.
-The prefill GEMM is within about 6% across the two drivers. That is the reverse
-of the Q4_K decode GEMV result (B-AMDWIN-Q4K-GEMV), where RADV is the faster
-driver.
+are in `perf/devices/rx9060xt-radv.md` and `perf/vulkan-long-context.md`
+("Qwen3-1.7B at depth, RX 9060 XT (2026-11-28/29 bring-up)"). The prefill GEMM
+is within about 6% across the two drivers. That is the reverse of the Q4_K
+decode GEMV result (B-AMDWIN-Q4K-GEMV), where RADV is the faster driver.
 
 First step: compare `attn_flash_warp_bm32`'s pipeline statistics (VGPRs,
 scratch, occupancy) as each compiler builds it. Under RADV through
@@ -6193,11 +6069,11 @@ run:
 
 - **The tolerance gate.** Two runs on an RDNA4 card, both with the reference
   cache mode `on` (the default), and `docs/testing/gpu-tolerance.md` records
-  neither yet:
+  only the second (moved there on 2026-12-15):
   - RADV: the `gpu_seam_tolerance` run in the item above.
-  - The AMD Windows driver: `docs/perf/devices/rx9060xt-amdwin.md` records the
-    RX 9060 XT's `gpu_seam_tolerance` run under AMD proprietary 26.11.2
-    (driverVersion 2.0.416) at `d82a7611`:
+  - The AMD Windows driver: "windows-9060xt-infr: the 2026-11-28/29 bring-up
+    gate runs" in that doc has the RX 9060 XT's `gpu_seam_tolerance` run under
+    AMD proprietary 26.11.2 (driverVersion 2.0.416) at `d82a7611`:
     `Summary [ 776.251s] 14 tests run: 14 passed (5 slow), 13 skipped`.
     `gpu_seam_tolerance_moe` skipped the whole test without `ernie-21b-moe`.
     That build predates the RDNA4 bucket, so the card ran as `AmdRdna3`; no gate

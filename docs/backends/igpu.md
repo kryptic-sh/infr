@@ -201,5 +201,5 @@ The iGPU matches `amd-proprietary-split-k`, `amd-proprietary-i8cm-kq`,
 `amd-proprietary-integrated-compute-queue` and
 `amd-proprietary-rdna2-integrated-q4k-packed-meta`. Its f16 coopmat is refused,
 as expected for this driver on RDNA2. The dump is
-[`../rdna4-amdwin/tune-show-Vulkan1.json`](../rdna4-amdwin/tune-show-Vulkan1.json)
+[`../perf/rdna4-amdwin/tune-show-Vulkan1.json`](../perf/rdna4-amdwin/tune-show-Vulkan1.json)
 (`infr tune show --json` from that build).

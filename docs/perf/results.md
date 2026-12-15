@@ -35,7 +35,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | 2026-12-14                     |
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV          | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | 2026-12-12 (0.6B shallow only) |
 | Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05                     |
-| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | no sweep                       |
+| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | 2026-12-08 (partial)           |
 | Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                       |
 | Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2026-12-05                     |
 | NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-05                     |
@@ -82,10 +82,28 @@ the 8B at 32k (`tg256@32k` 0.84x) and the 0.6B `tg128` (0.88x); the 8B's
 `pg8192,512@32k` whole turn is 0.69x. At or above parity are the 1.7B
 `pp4@d4096` (1.20x), the `pp2@d0` and `pp4@d0` of the 1.7B and the `pp4@d0`,
 `pp8@d0` and `pp16@d0` of the 8B, and the 8B `tg128` (1.00x). A per-op profile
-on the page covers the 1.7B at 32k only (`attn_partial_bda` at 2 and 4 rows,
-`attn_flash_warp_bm32` at 8 and 16); the other models and depths, the prefill
-throughput and the deep decode are not diagnosed. The page has the raw `t/s`,
-the commands and the load.
+in [`vulkan-long-context.md`](vulkan-long-context.md) ("Attention kernels of the
+short turns at 32k, RX 9060 XT") covers the 1.7B at 32k only (`attn_partial_bda`
+at 2 and 4 rows, `attn_flash_warp_bm32` at 8 and 16); the other models and
+depths, the prefill throughput and the deep decode are not diagnosed. The page
+has the raw `t/s`, the commands and the load.
+
+The page also has `Qwen3-8B` `Q6_K` from the 2026-12-08 sweep (infr `a26f2606`,
+same llama.cpp): `pp512` 1365 vs 1804 t/s (0.76x), `pp16k@d0` 976 vs 1318
+(0.74x), `pp32k@d0` 783 vs 1031 (0.76x), `tg128` 47 vs 48 (0.99x) and
+`tg256@d32k` 23 vs 27 (0.85x).
+
+Ryzen 5 7600 iGPU (Raphael, RDNA2, 2 CU, 32 GB DDR5-5600 MT/s) / AMD Windows
+driver 2.0.353, headline from its 2026-12-08 partial sweep (infr `a26f2606`,
+llama.cpp `b3dceab`, `-r 3` shallow and `--reps 1` at depth): `Qwen3-0.6B` and
+`Qwen3-1.7B` are ahead of llama.cpp on the shallow cells: `Qwen3-0.6B` `pp512`
+481 vs 437 t/s (1.10x) and `tg128` 43 vs 25 (1.70x), `Qwen3-1.7B` `pp512` 201 vs
+182 (1.10x) and `tg128` 16 vs 11 (1.42x). `Qwen3-8B` `Q6_K` is ahead on `pp512`
+(40 vs 29, 1.39x) but behind on `tg128` (2 vs 3, 0.90x). The `Qwen3-0.6B` depth
+cells that finished trail on the long prefills: `pp16k@d0` 56 vs 72 (0.77x) and
+`pp32k@d0` 28 vs 39 (0.70x). The depth run was stopped partway, so the 1.7B and
+8B depth cells and the rest of the 0.6B's are owed; the integer t/s at these
+rates hide the ratio's precision, so read the deep cells as orders of magnitude.
 
 Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU, 64 GB DDR5-6000 MT/s) / Mesa RADV
 26.3.1, headline from its 2026-12-12 run (same builds as above, `-r 3`): only

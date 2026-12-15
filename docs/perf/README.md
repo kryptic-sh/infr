@@ -24,10 +24,13 @@ headline.
 - **[vulkan-long-context.md](vulkan-long-context.md)** — prefill at depth (d8192
   to d65536) against llama.cpp on an RX 9060 XT under RADV, with per-op profiles
   at d32768: what grows with depth, the flash prefill's limits, and the three
-  fixes of 2026-12-03.
+  fixes of 2026-12-03, and the AMD Windows driver at depth on the RX 9060 XT and
+  the Ryzen 5 7600 iGPU (short-turn attention kernels at 32k, the bring-up
+  profiles).
 - **[vulkan-decode.md](vulkan-decode.md)** — the decode half: grouped decode
   attention across the four GPUs, and the cache-aware ladder that picks when to
-  group.
+  group, and the AMD Windows bring-up microbenchmarks (2026-11-28/29) on the RX
+  9060 XT and the Ryzen 5 7600 iGPU.
 - **[kernels.md](kernels.md)** — cross-backend fast-kernel coverage: which
   weight-quant formats have a native kernel on CPU / Vulkan / Metal, and each
   backend's decode strategy.
@@ -40,7 +43,8 @@ headline.
   Raphael iGPU and the RX 7900 XTX under the AMD Windows driver, and a Raphael
   iGPU and the RX 9060 XT under RADV: read bandwidth and decode GEMV time per
   placement, upload throughput, Resizable BAR, and what each would need as a
-  selectable path (plan 25, S0).
+  selectable path (plan 25, S0); and the WDDM video-memory budget probe on the
+  RX 9060 XT and the Ryzen 5 7600 iGPU under the AMD Windows driver.
 - **[devices/](devices/)** — one page per machine's GPU; every page is in the
   table under "Device pages" below and in the Devices table of
   [results.md](results.md). `rdna4-amdwin/` is not a page: it holds raw data

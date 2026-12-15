@@ -1639,6 +1639,27 @@ against `47a42c3b`. Accuracy, on `Vulkan0`, both run on Windows 11 Home
   prefill, in both `gpu` and `gpu-float-static` (Float). Greedy:
   `116 of 116 are the reference's above a 0.250-nat margin (13 near ties left out; widest miss at a 0.000-nat margin)`.
 
+### windows-9060xt-infr: `gemm.float_coopmat`, accuracy (2026-12-13)
+
+Moved here on 2026-12-15 from `perf/devices/rx9060xt-amdwin.md` ("2026-12-13:
+`gemm.float_coopmat`, `true` against `false`"), which keeps that A/B's speed
+table and its max-KL table. Accuracy command: `gpu_seam_tolerance_lfm3` and
+`gpu_seam_tolerance_ernie` on `Vulkan0` with `INFR_TOL_REFCACHE=on`,
+`INFR_TUNE=gemm.float_coopmat=true` then `false`.
+
+Both arms: `2 tests run: 2 passed`, 0 UNEXPECTED, 0 STALE. `gpu-float-static`
+was identical to `gpu` in every cell; `gpu-ub32` differed only on prompt 2 (LFM3
+first 7.2762e-5 to 1.1104e-7, prefill 1.0417e-5 to 1.6993e-6, decode 4.3096e-6
+to 3.1471e-6; ERNIE first 9.2089e-5 to 4.4615e-7, prefill 1.7634e-5 to
+1.6154e-5, decode 7.1193e-6 to 8.4694e-6, another cell where OFF is worse). On
+`gpu`, OFF is worse only in ERNIE decode prompts 0 to 2 and ERNIE prompt 2
+prefill, all at the 1e-6 to 1e-5 level; decode is a one-row GEMV this setting
+does not route, so those come from the different prefill KV history. ON's
+first-token KL on LFM3 is 56x to 431x OFF's on `gpu` (655x on `gpu-ub32` prompt
+2); that excess is the one-signed RDNA4 WMMA accumulate bias of "The RDNA4
+cooperative-matrix accumulate" (below), here seen under the AMD Windows driver
+too. The Q4_K_M models are unaffected: K-quant dtypes do not take this setting.
+
 ## The RDNA4 cooperative-matrix accumulate
 
 Recorded 2026-12-12, when RDNA4's WMMA accumulate was fitted bit for bit on the

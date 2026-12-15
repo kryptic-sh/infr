@@ -500,11 +500,55 @@ bounds stay as they are. This row fails (c) today: the ub5 prefill `kl_max` is
 2.241e-4 against the default's worst of 1.19e-4. A one-build rerun showed it
 deterministic: 2.2407e-4 in both reps, and 4.8550e-5 with the row off.
 
-**Next.** Rerun the full ub2 to ub7 spread for both arms on one build with
-`attn_flash.fresh_acc` on (`docs/testing/gpu-tolerance.md`, "The RDNA4
-cooperative-matrix accumulate", the flash paragraph, where the variant now
-exists, off by default; the flash P.V accumulate bias is the suspect), and judge
-by (c).
+**16k spread, done (linux-9060xt, 2026-12-15).** On the RX 9060 XT (RADV
+GFX1200, Mesa 26.3.1), Qwen3-0.6B `gpu-float` at 16k with `attn_flash.fresh_acc`
+on in both arms: ub8, ub16 and the default ubatch are inside every `DEEP_TABLE`
+bound. The route switch was confirmed per cell: the row runs
+`attn_flash_own_fold_bm16_fa` at ub8 and `_bm32_fa` at ub16, while the default
+runs `attn_flash_sg_fa`, and the default ubatch is bit-identical. Perf, reported
+then: pp2 to pp4 1.4 to 3.5x, pp8 1.05 to 1.37x, pp512 flat.
+
+**32k, half done.** Only the row arm at ub8 ran (log
+`~/.cache/infr-flash-few-logs/spread2-d32768-ub8-B.log` on linux-9060xt). Its
+prefill is over the Qwen3-0.6B Float `DEEP_TABLE` row: `kl_max` 5.6264e-4 (bound
+2.0e-4), `kl_mean` 1.6393e-5 (1.4e-5), `cos_min` 0.999556 (0.9998), `dev_max`
+5.4611e-3 (2.5e-3), rank 1, top1 127/128. Its decode is inside (KL 5.83e-5, dev
+1.71e-3). Rule (c) cannot be judged until the default arm runs at the same depth
+and ubatch. The default route was already over the 16k dev bound at d8192 (up to
+4.356e-3), so it may be over too; that default overshoot wants its own entry
+once confirmed.
+
+**Next.** At `INFR_TOL_DEPTH=32768`, run the default arm at ub8, both arms at
+ub16 and at the default ubatch, and judge each check by (c). Then the row slice:
+the row with its evidence (the 1.312e-2 outlier, and that `min_head_rows=16` is
+what matters), and the `table.toml` evidence strings repointed
+(B-TABLE-TOML-RADV-9060-EVIDENCE). Whether to spread ub2 to ub7 at 32k is the
+orchestrator's call after that. Its `gqa_fold` half also wants the A/B in
+B-PLAN27-S5-GQA-FOLD.
+
+### B-FA-CAPTURE-GPU-REPLAY — the flash prefill capture harness is built, its GPU replay never ran (2026-12-15)
+
+**Parked:** `rdna4-linux/fa-capture` (`d6f9f483`, on main `0896dcde`; 4 review
+rounds, the last clean; full gate 2958/2958). It asks why `attn_flash.fresh_acc`
+moves Qwen3-1.7B away from the CPU reference around 16k (worse at d15360, d16384
+and d17408) while Qwen3-0.6B moves closer. The `fresh_acc` rows stay held until
+that is answered.
+
+`crates/infr-llama/tests/facap_capture.rs` captures a real layer's Q, K and V at
+depth through an op tap behind infr-cpu's `facap` feature (enabled only by
+infr-llama's dev-dependency).
+`crates/infr-vulkan/src/attn_flash_capture_tests.rs`
+(`facap_flash_prefill_error`) replays a capture through the plain and `_fa`
+flash prefill against an f64 reference, per head. Knobs: `INFR_FACAP_MODEL`,
+`INFR_FACAP_DEPTH`, `INFR_FACAP_LAYER`, `INFR_FACAP_ROWS`,
+`INFR_FACAP_RECAPTURE`; the default rows are 5, 16 and 64. CPU captures of both
+models at d16384, layer 14, a 64-row chunk at kv_len 16448, exist on
+linux-9060xt (`~/.cache/infr-facap/`, 67,633,192 bytes each) and are cheap to
+regenerate anywhere.
+
+**Left:** run the GPU replay for both models and compare the plain and `_fa`
+per-head signed mean error; run the per-position KL (`INFR_TOL_ROWS`) for 1.7B
+at d16384, row against default; then decide whether the harness lands as a test.
 
 ### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — the AMD Windows mrows row waits on its ubatch spread, judged by rule (c) (2026-12-14)
 
@@ -1877,8 +1921,25 @@ A first bisect blamed `5b2206d3`; it caught a decode failure at that commit
 (fixed later by `afafc120`), and `5b2206d3`'s prefill line is `9.349307e-4`, as
 on its parent.
 
-**Fix in progress, parked on `xtx/nonfa-f32-scores-parked`** (`7ed64dd5`, on
-main `17dd0ca0`):
+**Fix reviewed, parked on `rdna4-linux/nonfa-f32-scores`** (`7744b422`, on
+`a991dc33`; 10 review rounds, the last clean; full gate 2926/2926). It keeps the
+scores in f32 and writes the f16 P in place over each row's scores (4 bytes a
+score, a `p_mul` push constant), with `-DF16_SCORES` twins (`attn_qk_s16`,
+`attn_qk_warp_s16`, `attn_softmax_s16`) as the fallback; a pure `nonfa_route`
+picks the 4-byte tile, split-K (`nonfa_refused_split_chunk` 512/1024), the f16
+tile or `AttnKv`, and `nonfa_unserved` refuses `AttnKv` past `chunk_max`. New
+precision rows `ATTN_THREE_PASS` and `ATTN_THREE_PASS_S16`; the GPU tests are
+parametrized over f16 scores with kernel-name asserts.
+`rdna4-linux/nonfa-full-f32-arm` (one wip commit on top) is the full-f32
+comparison arm and never lands. No GPU step has run on it: the infr-vulkan
+ignored tests on each device, the tolerance set with the deep qwen35 test, a
+route check, and the A/B under `gatr perf` (main, the fix and full f32:
+Qwen3.5-0.8B pp512 at d0/16k/32k and pp64@16k, Qwen3.5-4B pp2048@d98304, the
+llama cells at 16k/32k). The 9060 XT already passes the deep qwen35 test on main
+(8.818609e-4), so the XTX is where the fix must show.
+
+The earlier XTX attempt, `xtx/nonfa-f32-scores-parked` (`7ed64dd5`, on main
+`17dd0ca0`), measured the full-f32 arm:
 
 - Full f32 (scores and the stored P in f32; P rounded to f16 only at the PV
   operand load): `gpu_deep_tolerance_qwen35` passes at `7.251356e-4`. The deep
@@ -1893,11 +1954,12 @@ main `17dd0ca0`):
   softmax) and may not build: the error is expected to come from f16 scores (an
   ulp of about 0.016 near 30, so about 1.6% after `exp`), not from f16 P.
 
-**Left:** finish the variant; measure it and the full-f32 arm against main at
-load below 1 (Qwen3.5 pp512@d16k/d32k, pp64@d16k, pp512@d0); pass the deep
-qwen35 test on the XTX. The project rule takes the accuracy: the most accurate
-arm that passes lands with its cost stated, and the speed is won back after. The
-final pass/fail is the XTX's, the only device seen failing.
+**Left:** run the GPU steps above on `rdna4-linux/nonfa-f32-scores`; measure it
+and the full-f32 arm against main at load below 1 (Qwen3.5 pp512@d16k/d32k,
+pp64@d16k, pp512@d0); pass the deep qwen35 test on the XTX. The project rule
+takes the accuracy: the most accurate arm that passes lands with its cost
+stated, and the speed is won back after. The final pass/fail is the XTX's, the
+only device seen failing.
 
 ### B-TOL-QWEN3-UB32-XTX — `gpu_seam_tolerance_qwen3` misses one prefill KL bound on the RX 7900 XTX (2026-12-07)
 
@@ -3045,7 +3107,10 @@ predicate.
 Open:
 
 1. A/B `attn_flash.gqa_fold` (and `attn_flash.sg_rows`, see `B-FLASH-SG-ROWS`)
-   on Linux Mesa RADV.
+   on Linux Mesa RADV. The RX 9060 XT run was queued and never ran: under
+   `gatr perf`, Qwen3 0.6B/1.7B/8B, pp512 at d0/16k and pp8/pp16 at 16k/32k, off
+   against on. B-RADV-RDNA4-FLASH-FEW-ROWS's row sets `gqa_fold=true` with only
+   the few-rows perf behind that half.
 2. Consider a GQA-grouped non-coopmat split-K kernel for `rows * nkv < 64` (e.g.
    `8B pp2@32k`), where the fold costs -23% on `8B pp2@32k` and -15% on
    `30B pp8@16k` and so stays on `attn_partial`; also tracked in

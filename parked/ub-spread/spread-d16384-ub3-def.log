@@ -1,0 +1,73 @@
+warning: ignoring --test-threads because --no-capture is specified
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.45s
+────────────
+ Nextest run ID 1b0c8d32-e094-4dc0-90e6-961f912657a5 with nextest profile: default
+    Starting 1 test across 1 binary (59 tests skipped)
+       START [         ] (1/1) infr-llama::gpu_tolerance measure_gpu_tolerance
+
+running 1 test
+        SLOW [> 60.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+test measure_gpu_tolerance has been running for over 60 seconds
+        SLOW [>120.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>180.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>240.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>300.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>360.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>420.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>480.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>540.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>600.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>660.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>720.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>780.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>840.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>900.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>960.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=16449 pair=gpu-ref phase=prefill n=128 kl_max=3.6110e-5 kl_mean=2.6482e-6 cos_min=0.999974 cos_mean=0.999999 dev_max=9.2195e-4 dev_mean=4.4561e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=16348
+TOL model=qwen3-0.6b prompt=0 len=16449 pair=gpu-ref phase=decode n=32 kl_max=9.0244e-4 kl_mean=1.4619e-4 cos_min=0.999432 cos_mean=0.999956 dev_max=1.0102e-2 dev_mean=6.7403e-3 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=16459
+time qwen3-0.6b prompt 0 gpu: 67.6s
+        SLOW [>1020.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1080.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=16449 pair=gpu-float-ref phase=prefill n=128 kl_max=5.3504e-5 kl_mean=5.2379e-6 cos_min=0.999963 cos_mean=0.999997 dev_max=1.7055e-3 dev_mean=6.1938e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=16347
+TOL model=qwen3-0.6b prompt=0 len=16449 pair=gpu-float-ref phase=decode n=32 kl_max=5.8775e-5 kl_mean=3.6631e-6 cos_min=0.999942 cos_mean=0.999998 dev_max=1.7052e-3 dev_mean=5.7233e-4 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=16461
+time qwen3-0.6b prompt 0 gpu-float: 89.8s
+        SLOW [>1140.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=16449 pair=gpu-float-ub32-ref phase=prefill n=128 kl_max=5.3504e-5 kl_mean=5.2379e-6 cos_min=0.999963 cos_mean=0.999997 dev_max=1.7055e-3 dev_mean=6.1938e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=16347
+TOL model=qwen3-0.6b prompt=0 len=16449 pair=gpu-float-ub32-ref phase=decode n=32 kl_max=5.8775e-5 kl_mean=3.6631e-6 cos_min=0.999942 cos_mean=0.999998 dev_max=1.7052e-3 dev_mean=5.7233e-4 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=16461
+time qwen3-0.6b prompt 0 gpu-float-ub32: 89.9s
+        SLOW [>1200.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1260.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1320.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1380.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1440.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1500.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1560.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1620.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1680.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1740.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1800.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1860.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1920.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>1980.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2040.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2100.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2160.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2220.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2280.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2340.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2400.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2460.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2520.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2580.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>2640.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=16449 pair=gpu-kv-q8-float-ref phase=prefill n=128 kl_max=2.5439e-2 kl_mean=1.4078e-3 cos_min=0.990446 cos_mean=0.999480 dev_max=5.1281e-2 dev_mean=1.0169e-2 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=16337
+TOL model=qwen3-0.6b prompt=0 len=16449 pair=gpu-kv-q8-float-ref phase=decode n=32 kl_max=2.3842e-2 kl_mean=2.3287e-3 cos_min=0.973676 cos_mean=0.998357 dev_max=1.6762e-2 dev_mean=1.0076e-2 rank_max=1 top1=31/32 near=0 widest_miss=0.151 worst_kl_pos=16461
+time qwen3-0.6b prompt 0 gpu-kv-q8-float: 116.8s
+time qwen3-0.6b prompt 0: reference 935.8s, cpu production 0.0s
+test measure_gpu_tolerance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 2653.77s
+
+        PASS [2653.793s] (1/1) infr-llama::gpu_tolerance measure_gpu_tolerance
+────────────
+     Summary [2653.794s] 1 test run: 1 passed (1 slow), 59 skipped

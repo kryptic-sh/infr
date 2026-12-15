@@ -1,0 +1,50 @@
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ubdef def 11:50:14
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 267.340s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ubdef row 11:59:38
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 274.918s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub2 def 12:04:13
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 331.167s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub2 row 12:09:45
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 326.331s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub3 def 12:15:13
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 320.729s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub3 row 12:20:34
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 318.121s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub4 def 12:25:57
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 311.425s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub4 row 12:31:09
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 313.634s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub5 def 12:36:23
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 357.593s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub5 row 12:42:24
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 329.703s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub6 def 12:48:02
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 354.551s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub6 row 12:53:57
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 515.824s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub7 def 13:02:34
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 373.512s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d4096 ub7 row 13:08:54
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [ 380.820s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d16384 ubdef def 13:15:16
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [3294.814s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d16384 ubdef row 14:10:12
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:exit 0      Summary [2998.758s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== d16384 ub2 def 15:00:15
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== PAUSED 15:28:43: tol2.sh stopped while d16384 ub2 def runs (started 15:00:15); it finishes on its own; resume at d16384 ub2 row with the same binary (sha256 4864e80d...2005)
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== CORRECTION 15:28:54: stopping tol2.sh also killed the d16384 ub2 def run (about 28 min in, incomplete); resume AT d16384 ub2 def, rerun from the start, same binary
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/tol2.out:=== RESUME 22:19:01: spread2.sh, from d16384 ub2 def (rerun from the start), same binary verified (sha256 4864e80d...2005), one gatr job per cell, pausable
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:=== d16384 ub2 def 22:19:05 (resumed run, hash ok)
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:exit 0      Summary [2748.007s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:=== d16384 ub2 row 23:04:54 (resumed run, hash ok)
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:exit 0      Summary [2752.423s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:=== d16384 ub3 def 23:50:47 (resumed run, hash ok)
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:exit 0      Summary [2653.794s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:=== d16384 ub3 row 00:35:02 (resumed run, hash ok)
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:exit 0      Summary [2555.402s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:=== d16384 ub4 def 01:17:44 (resumed run, hash ok)
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:exit 0      Summary [2672.462s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:=== d16384 ub4 row 02:02:18 (resumed run, hash ok)
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:exit 0      Summary [3506.974s] 1 test run: 1 passed (1 slow), 59 skipped
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:=== d16384 ub5 def 03:19:59 (resumed run, hash ok)
+/c/Users/xy/.cache/infr-sweep-amdwin-rqkTF1/spread2.out:exit 0      Summary [4001.088s] 1 test run: 1 passed (1 slow), 59 skipped

@@ -1,0 +1,34 @@
+warning: ignoring --test-threads because --no-capture is specified
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.38s
+────────────
+ Nextest run ID b9aaca18-9a50-4937-9880-6e2cf062239f with nextest profile: default
+    Starting 1 test across 1 binary (59 tests skipped)
+       START [         ] (1/1) infr-llama::gpu_tolerance measure_gpu_tolerance
+
+running 1 test
+test measure_gpu_tolerance has been running for over 60 seconds
+        SLOW [> 60.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>120.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-ref phase=prefill n=128 kl_max=2.3614e-5 kl_mean=1.4953e-6 cos_min=0.999982 cos_mean=0.999999 dev_max=8.1358e-4 dev_mean=3.1372e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4049
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-ref phase=decode n=32 kl_max=2.4931e-3 kl_mean=5.0875e-4 cos_min=0.998987 cos_mean=0.999806 dev_max=2.3067e-2 dev_mean=7.9759e-3 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4180
+time qwen3-0.6b prompt 0 gpu: 6.3s
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-ref phase=prefill n=128 kl_max=2.7610e-5 kl_mean=3.5218e-6 cos_min=0.999980 cos_mean=0.999998 dev_max=1.6089e-3 dev_mean=5.2023e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4049
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-ref phase=decode n=32 kl_max=1.6434e-5 kl_mean=1.8511e-6 cos_min=0.999997 cos_mean=1.000000 dev_max=6.2353e-4 dev_mean=4.0936e-4 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4180
+time qwen3-0.6b prompt 0 gpu-float: 9.4s
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-ub32-ref phase=prefill n=128 kl_max=2.7610e-5 kl_mean=3.5218e-6 cos_min=0.999980 cos_mean=0.999998 dev_max=1.6089e-3 dev_mean=5.2023e-4 rank_max=0 top1=128/128 near=0 widest_miss=0.000 worst_kl_pos=4049
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-float-ub32-ref phase=decode n=32 kl_max=1.6434e-5 kl_mean=1.8511e-6 cos_min=0.999997 cos_mean=1.000000 dev_max=6.2353e-4 dev_mean=4.0936e-4 rank_max=0 top1=32/32 near=0 widest_miss=0.000 worst_kl_pos=4180
+time qwen3-0.6b prompt 0 gpu-float-ub32: 9.4s
+        SLOW [>180.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>240.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+        SLOW [>300.000s] (───) infr-llama::gpu_tolerance measure_gpu_tolerance
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-kv-q8-float-ref phase=prefill n=128 kl_max=1.4311e-2 kl_mean=1.6956e-3 cos_min=0.993371 cos_mean=0.999349 dev_max=2.3268e-2 dev_mean=1.0154e-2 rank_max=1 top1=126/128 near=0 widest_miss=0.047 worst_kl_pos=4137
+TOL model=qwen3-0.6b prompt=0 len=4161 pair=gpu-kv-q8-float-ref phase=decode n=32 kl_max=9.5228e-3 kl_mean=1.2022e-3 cos_min=0.995370 cos_mean=0.999519 dev_max=3.9544e-2 dev_mean=1.0448e-2 rank_max=1 top1=31/32 near=0 widest_miss=0.047 worst_kl_pos=4164
+time qwen3-0.6b prompt 0 gpu-kv-q8-float: 10.1s
+time qwen3-0.6b prompt 0: reference 127.3s, cpu production 0.0s
+test measure_gpu_tolerance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 311.40s
+
+        PASS [ 311.425s] (1/1) infr-llama::gpu_tolerance measure_gpu_tolerance
+────────────
+     Summary [ 311.425s] 1 test run: 1 passed (1 slow), 59 skipped

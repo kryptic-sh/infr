@@ -1,0 +1,105 @@
+warning: ignoring --test-threads because --no-capture is specified
+   Compiling infr-vulkan v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-vulkan)
+   Compiling infr-llama v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-llama)
+   Compiling infr-cpu v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-cpu)
+    Finished `release` profile [optimized + debuginfo] target(s) in 5m 02s
+────────────
+ Nextest run ID cb1df296-b295-4740-bed4-05d2cee579eb with nextest profile: default
+    Starting 1 test across 1 binary (59 tests skipped)
+       START [         ] (1/1) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+
+running 1 test
+refcache: On at C:\Users\xy\.cache\infr\tolerance-reference
+refcache stored e-4d757af0bcf1632efeaedd64a575866b69919f4a04860b359ac32b285b911f19.ref (64 prompt tokens, 32 steps, head All, greedy, kv default, its own routing) 7.18s
+        SLOW [> 60.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+test gpu_deep_tolerance_qwen35 has been running for over 60 seconds
+        SLOW [>120.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>180.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>240.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>300.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>360.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>420.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>480.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>540.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+refcache stored e-10b7d0d009c0d493188758075b0f2fe1318f199700eda651619a99fe5842c5b8.ref (16449 prompt tokens, 32 steps, head From(16320), greedy, kv default, its own routing) 535.81s
+qwen35-0.8b gpu (Int8) prompt 0 (16449 tokens), precision:
+prefill: F16-operand MIXED; linear F32 F16-operand; attention F16-operand; KV F16
+  prefill linear kernels: native_q8_0=F32 native_gemm_warp_q4k_n128_ag=F16-operand native_gemm_warp_q4k_sk_ag=F16-operand native_gemm_warp_q5k_n128_ag=F16-operand native_gemm_warp_q5k_sk_ag=F16-operand native_gemm_warp_q6k_n128_ag=F16-operand native_gemm_warp_q6k_sk_ag=F16-operand
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: native_q4k_rm2_reg=F32 native_q6k=F32 native_q8_0=F32 native_mmv_mrow_q4k_m4_res=Int8/b32 native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32 native_mmv_mrow_q5k_m4_res=Int8/b32 native_mmv_mrow_q5k_o4_m4=Int8/b32 native_mmv_mrow_q6k_m4_res=Int8/b32 native_mmv_mrow_q6k_o4_m4=Int8/b32
+qwen35-0.8b gpu (Int8) prompt 0 (16449 tokens), prefill:
+  KL             worst  1.060528e-5 at pos 16343  mean  1.532565e-6
+  top-k cos      worst  9.999903e-1 at pos 16343  mean  9.999994e-1
+  logit dev      worst  8.672538e-4 at pos 16403  mean  4.514148e-4
+  ref top-1 rank worst   1.000000e0 at pos 16326  mean  7.812500e-3
+  top-1          98 of 98 agree above a 1.000-nat margin (30 near ties left out; widest miss at a 0.000-nat margin)
+
+qwen35-0.8b gpu (Int8) prompt 0 (16449 tokens), decode:
+  KL             worst  9.256831e-4 at pos 16461  mean  1.808205e-4
+  top-k cos      worst  9.995466e-1 at pos 16461  mean  9.999237e-1
+  logit dev      worst  1.070956e-2 at pos 16478  mean  7.282108e-3
+  ref top-1 rank worst   0.000000e0 at pos 16448  mean   0.000000e0
+  top-1          19 of 19 agree above a 1.000-nat margin (13 near ties left out; widest miss at a 0.000-nat margin)
+
+qwen35-0.8b gpu (Int8) prompt 0 (16449 tokens): no emulated reference, the f32 reference's rows above stand alone: a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration
+
+qwen35-0.8b gpu (Int8) prompt 0 (16449 tokens), shadow: NOT_EMULATED (a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration)
+
+qwen35-0.8b gpu-float (Float) prompt 0 (16449 tokens), precision:
+prefill: F16-operand MIXED; linear F32 F16-operand; attention F16-operand; KV F16
+  prefill linear kernels: native_q8_0=F32 native_gemm_warp_q4k_n128_ag=F16-operand native_gemm_warp_q4k_sk_ag=F16-operand native_gemm_warp_q5k_n128_ag=F16-operand native_gemm_warp_q5k_sk_ag=F16-operand native_gemm_warp_q6k_n128_ag=F16-operand native_gemm_warp_q6k_sk_ag=F16-operand
+decode: F32; linear F32; attention F32; KV F16
+qwen35-0.8b gpu-float (Float) prompt 0 (16449 tokens), prefill:
+  KL             worst  1.060528e-5 at pos 16343  mean  1.532565e-6
+  top-k cos      worst  9.999903e-1 at pos 16343  mean  9.999994e-1
+  logit dev      worst  8.672538e-4 at pos 16403  mean  4.514148e-4
+  ref top-1 rank worst   1.000000e0 at pos 16326  mean  7.812500e-3
+  top-1          112 of 112 agree above a 0.250-nat margin (16 near ties left out; widest miss at a 0.000-nat margin)
+
+qwen35-0.8b gpu-float (Float) prompt 0 (16449 tokens), decode:
+  KL             worst  3.620706e-6 at pos 16459  mean  5.676887e-7
+  top-k cos      worst  9.999979e-1 at pos 16453  mean  9.999997e-1
+  logit dev      worst  3.387546e-4 at pos 16452  mean  2.303193e-4
+  ref top-1 rank worst   0.000000e0 at pos 16448  mean   0.000000e0
+  top-1          30 of 30 agree above a 0.250-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+qwen35-0.8b gpu-float (Float) prompt 0 (16449 tokens): no emulated reference, the f32 reference's rows above stand alone: a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration
+
+qwen35-0.8b gpu-float (Float) prompt 0 (16449 tokens), shadow: NOT_EMULATED (a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration)
+
+qwen35-0.8b gpu-float-ub32 (Float) prompt 0 (16449 tokens), precision:
+prefill: F16-operand MIXED; linear F32 F16-operand; attention F32; KV F16
+  prefill linear kernels: native_q8_0=F32 native_gemm_warp_q4k_sk_ag=F16-operand native_gemm_warp_q5k_sk_ag=F16-operand native_gemm_warp_q6k_n128_ag=F16-operand native_gemm_warp_q6k_sk_ag=F16-operand
+decode: F32; linear F32; attention F32; KV F16
+qwen35-0.8b gpu-float-ub32 (Float) prompt 0 (16449 tokens), prefill:
+  KL             worst  9.376297e-6 at pos 16347  mean  8.047250e-7
+  top-k cos      worst  9.999973e-1 at pos 16368  mean  9.999997e-1
+  logit dev      worst  8.136800e-4 at pos 16442  mean  3.505797e-4
+  ref top-1 rank worst   0.000000e0 at pos 16320  mean   0.000000e0
+  top-1          112 of 112 agree above a 0.250-nat margin (16 near ties left out; widest miss at a 0.000-nat margin)
+
+qwen35-0.8b gpu-float-ub32 (Float) prompt 0 (16449 tokens), decode:
+  KL             worst  4.591759e-6 at pos 16459  mean  5.289589e-7
+  top-k cos      worst  9.999973e-1 at pos 16453  mean  9.999997e-1
+  logit dev      worst  3.092681e-4 at pos 16461  mean  2.046911e-4
+  ref top-1 rank worst   0.000000e0 at pos 16448  mean   0.000000e0
+  top-1          30 of 30 agree above a 0.250-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+qwen35-0.8b gpu-float-ub32 (Float) prompt 0 (16449 tokens): no emulated reference, the f32 reference's rows above stand alone: a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration
+
+qwen35-0.8b gpu-float-ub32 (Float) prompt 0 (16449 tokens), shadow: NOT_EMULATED (a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration)
+
+time qwen35-0.8b: the teacher-forced runs 561.2s
+time qwen35-0.8b: the greedy check 0.0s
+time qwen35-0.8b: the CPU reference's weights hashed 0.1s
+time qwen35-0.8b: the CPU reference computed 543.0s
+time qwen35-0.8b: the CPU reference read from the cache 0.0s
+qwen35-0.8b: a deep case runs no greedy check, so its chained and replayed decode at depth are not held to the per-token path
+time qwen35-0.8b deep: 561.3s on Vulkan0 (AMD Radeon RX 9060 XT)
+test gpu_deep_tolerance_qwen35 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 563.71s
+
+        PASS [ 563.738s] (1/1) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+────────────
+     Summary [ 563.738s] 1 test run: 1 passed (1 slow), 59 skipped

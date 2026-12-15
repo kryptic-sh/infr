@@ -1,0 +1,7 @@
+at 79e645a9
+seam-fix exit 100      Summary [3490.654s] 8/26 tests run: 7 passed (2 slow), 1 failed, 34 skipped
+deep-fix exit 0      Summary [6438.088s] 2 tests run: 2 passed (2 slow), 58 skipped
+at caa5c9be
+seam-main exit 0      Summary [8924.784s] 26 tests run: 26 passed (7 slow), 34 skipped
+ncfa tol done 08:28:21
+tol2 done 15:28:41

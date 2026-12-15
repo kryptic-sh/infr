@@ -1,0 +1,749 @@
+warning: ignoring --test-threads because --no-capture is specified
+   Compiling syn v2.0.119
+   Compiling syn v3.0.10
+   Compiling serde v1.0.230
+   Compiling memchr v2.8.4
+   Compiling either v1.19.0
+   Compiling rayon v1.12.0
+   Compiling serde_json v1.0.157
+   Compiling windows-interface v0.58.0
+   Compiling windows-implement v0.58.0
+   Compiling zerocopy-derive v0.8.66
+   Compiling windows-interface v0.59.3
+   Compiling windows-implement v0.60.2
+   Compiling windows-core v0.58.0
+   Compiling thiserror-impl v2.0.21
+   Compiling serde_derive v1.0.230
+   Compiling tracing-attributes v0.1.32
+   Compiling windows-core v0.62.2
+   Compiling zerocopy v0.8.66
+   Compiling windows v0.58.0
+   Compiling thiserror v2.0.21
+   Compiling tracing v0.1.44
+   Compiling windows-future v0.3.2
+   Compiling toml_datetime v0.6.11
+   Compiling serde_spanned v0.6.9
+   Compiling toml_edit v0.22.27
+   Compiling windows-numerics v0.3.1
+   Compiling windows-collections v0.3.2
+   Compiling half v2.7.1
+   Compiling windows v0.62.2
+   Compiling toml v0.8.23
+   Compiling infr-plat v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-plat)
+   Compiling infr-core v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-core)
+   Compiling gpu-allocator v0.28.0
+   Compiling infr-vulkan v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-vulkan)
+   Compiling infr-gguf v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-gguf)
+   Compiling infr-testkit v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-testkit)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 58s
+────────────
+ Nextest run ID bb6c17a7-906f-46cc-b34b-93fdc400c4fb with nextest profile: default
+    Starting 5 tests across 62 binaries (1036 tests skipped)
+       START [         ] (1/5) infr-vulkan adapter::tests::coopmat_fresh_acc_switch_flips_the_coopmat_gemm_to_its_twin
+
+running 1 test
+test adapter::tests::coopmat_fresh_acc_switch_flips_the_coopmat_gemm_to_its_twin ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 806 filtered out; finished in 0.74s
+
+        PASS [   0.766s] (1/5) infr-vulkan adapter::tests::coopmat_fresh_acc_switch_flips_the_coopmat_gemm_to_its_twin
+       START [         ] (2/5) infr-vulkan adapter::tests::every_fresh_acc_twin_builds
+
+running 1 test
+every_fresh_acc_twin_builds: 62 pipelines created
+test adapter::tests::every_fresh_acc_twin_builds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 806 filtered out; finished in 4.10s
+
+        PASS [   4.125s] (2/5) infr-vulkan adapter::tests::every_fresh_acc_twin_builds
+       START [         ] (3/5) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_bias_by_split_count
+
+running 1 test
+        SLOW [> 60.000s] (───) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_bias_by_split_count
+test attn_flash_few_rows_tests::tests::attn_flash_few_rows_bias_by_split_count has been running for over 60 seconds
+        SLOW [>120.000s] (───) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_bias_by_split_count
+        SLOW [>180.000s] (───) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_bias_by_split_count
+        SLOW [>240.000s] (───) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_bias_by_split_count
+per-row pass, kv 8269, 36 cases: mean error against f64 -7.877e-9 +- 1.5e-9 (z -5.22)
+per-row pass, kv 16449, 36 cases: mean error against f64 -1.090e-8 +- 1.5e-9 (z -7.48)
+per-row pass, kv 32833, 36 cases: mean error against f64 -1.325e-8 +- 1.5e-9 (z -8.92)
+sg kv 8269 splits 1 (ksplit 8320), 36 cases: z(flash - per-row) -46.47; mean error against f64 -1.115e-5 +- 2.3e-7 (z -48.40); |mean(flash - per-row)| 1.114e-5 +- 2.3e-7 against term 5.966e-4
+sg kv 8269 splits 2 (ksplit 4160), 36 cases: z(flash - per-row) -26.06; mean error against f64 -5.389e-6 +- 2.0e-7 (z -27.12); |mean(flash - per-row)| 5.381e-6 +- 2.0e-7 against term 5.065e-4
+sg kv 8269 splits 4 (ksplit 2112), 36 cases: z(flash - per-row) -15.07; mean error against f64 -2.594e-6 +- 1.7e-7 (z -15.49); |mean(flash - per-row)| 2.586e-6 +- 1.7e-7 against term 4.626e-4
+sg kv 8269 splits 8 (ksplit 1088), 36 cases: z(flash - per-row) -9.78; mean error against f64 -1.510e-6 +- 1.4e-7 (z -10.61); |mean(flash - per-row)| 1.502e-6 +- 1.4e-7 against term 4.415e-4
+sg kv 16449 splits 1 (ksplit 16512), 36 cases: z(flash - per-row) -111.33; mean error against f64 -2.246e-5 +- 1.9e-7 (z -115.70); |mean(flash - per-row)| 2.245e-5 +- 1.9e-7 against term 8.127e-4
+sg kv 16449 splits 2 (ksplit 8256), 36 cases: z(flash - per-row) -64.36; mean error against f64 -1.136e-5 +- 1.7e-7 (z -67.00); |mean(flash - per-row)| 1.134e-5 +- 1.7e-7 against term 6.336e-4
+sg kv 16449 splits 4 (ksplit 4160), 36 cases: z(flash - per-row) -37.77; mean error against f64 -5.697e-6 +- 1.5e-7 (z -39.23); |mean(flash - per-row)| 5.687e-6 +- 1.5e-7 against term 5.451e-4
+sg kv 16449 splits 8 (ksplit 2112), 36 cases: z(flash - per-row) -24.38; mean error against f64 -3.084e-6 +- 1.2e-7 (z -25.22); |mean(flash - per-row)| 3.073e-6 +- 1.2e-7 against term 5.017e-4
+sg kv 32833 splits 1 (ksplit 32896), 36 cases: z(flash - per-row) -263.12; mean error against f64 -4.414e-5 +- 1.6e-7 (z -273.61); |mean(flash - per-row)| 4.413e-5 +- 1.6e-7 against term 1.242e-3
+sg kv 32833 splits 2 (ksplit 16448), 36 cases: z(flash - per-row) -150.02; mean error against f64 -2.186e-5 +- 1.4e-7 (z -156.06); |mean(flash - per-row)| 2.185e-5 +- 1.4e-7 against term 8.845e-4
+sg kv 32833 splits 4 (ksplit 8256), 36 cases: z(flash - per-row) -88.77; mean error against f64 -1.098e-5 +- 1.2e-7 (z -91.46); |mean(flash - per-row)| 1.096e-5 +- 1.2e-7 against term 7.070e-4
+sg kv 32833 splits 8 (ksplit 4160), 36 cases: z(flash - per-row) -52.58; mean error against f64 -5.558e-6 +- 1.0e-7 (z -54.17); |mean(flash - per-row)| 5.544e-6 +- 1.0e-7 against term 6.191e-4
+sg_fa kv 8269 splits 1 (ksplit 8320), 36 cases: z(flash - per-row) -0.59; mean error against f64 -1.719e-7 +- 2.3e-7 (z -0.75); |mean(flash - per-row)| 1.636e-7 +- 2.3e-7 against term 5.966e-4
+sg_fa kv 8269 splits 2 (ksplit 4160), 36 cases: z(flash - per-row) +0.46; mean error against f64 +5.249e-8 +- 2.0e-7 (z +0.26); |mean(flash - per-row)| 6.083e-8 +- 2.0e-7 against term 5.065e-4
+sg_fa kv 8269 splits 4 (ksplit 2112), 36 cases: z(flash - per-row) +0.32; mean error against f64 +6.963e-8 +- 1.7e-7 (z +0.42); |mean(flash - per-row)| 7.846e-8 +- 1.7e-7 against term 4.626e-4
+sg_fa kv 8269 splits 8 (ksplit 1088), 36 cases: z(flash - per-row) -0.95; mean error against f64 -2.053e-7 +- 1.4e-7 (z -1.44); |mean(flash - per-row)| 1.971e-7 +- 1.4e-7 against term 4.415e-4
+sg_fa kv 16449 splits 1 (ksplit 16512), 36 cases: z(flash - per-row) -2.39; mean error against f64 -5.692e-7 +- 1.9e-7 (z -2.97); |mean(flash - per-row)| 5.578e-7 +- 1.9e-7 against term 8.127e-4
+sg_fa kv 16449 splits 2 (ksplit 8256), 36 cases: z(flash - per-row) -2.34; mean error against f64 -4.586e-7 +- 1.7e-7 (z -2.72); |mean(flash - per-row)| 4.477e-7 +- 1.7e-7 against term 6.336e-4
+sg_fa kv 16449 splits 4 (ksplit 4160), 36 cases: z(flash - per-row) -1.76; mean error against f64 -2.967e-7 +- 1.4e-7 (z -2.05); |mean(flash - per-row)| 2.863e-7 +- 1.4e-7 against term 5.451e-4
+sg_fa kv 16449 splits 8 (ksplit 2112), 36 cases: z(flash - per-row) -3.35; mean error against f64 -4.247e-7 +- 1.2e-7 (z -3.48); |mean(flash - per-row)| 4.136e-7 +- 1.2e-7 against term 5.017e-4
+sg_fa kv 32833 splits 1 (ksplit 32896), 36 cases: z(flash - per-row) -1.53; mean error against f64 -1.623e-7 +- 1.5e-7 (z -1.05); |mean(flash - per-row)| 1.496e-7 +- 1.5e-7 against term 1.242e-3
+sg_fa kv 32833 splits 2 (ksplit 16448), 36 cases: z(flash - per-row) -0.04; mean error against f64 +4.022e-8 +- 1.4e-7 (z +0.29); |mean(flash - per-row)| 5.301e-8 +- 1.4e-7 against term 8.845e-4
+sg_fa kv 32833 splits 4 (ksplit 8256), 36 cases: z(flash - per-row) -0.85; mean error against f64 -7.615e-8 +- 1.2e-7 (z -0.64); |mean(flash - per-row)| 6.341e-8 +- 1.2e-7 against term 7.070e-4
+sg_fa kv 32833 splits 8 (ksplit 4160), 36 cases: z(flash - per-row) -1.71; mean error against f64 -1.537e-7 +- 1.0e-7 (z -1.50); |mean(flash - per-row)| 1.406e-7 +- 1.0e-7 against term 6.191e-4
+test attn_flash_few_rows_tests::tests::attn_flash_few_rows_bias_by_split_count ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 806 filtered out; finished in 248.43s
+
+        PASS [ 248.453s] (3/5) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_bias_by_split_count
+       START [         ] (4/5) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_deep_matches_host_reference
+
+running 1 test
+attn_flash_sg rows=2 kv=8269 nh=16/8: max |err|/bound 1.001e-1 (element 2052, splits 4)
+attn_flash_warp_bm32 rows=2 kv=8269 nh=16/8: max |err|/bound 1.001e-1 (element 2052, splits 4)
+attn_flash_sg_fa rows=2 kv=8269 nh=16/8: max |err|/bound 1.007e-1 (element 2052, splits 4)
+attn_flash_warp_bm32_fa rows=2 kv=8269 nh=16/8: max |err|/bound 1.007e-1 (element 2052, splits 4)
+attn_flash_sg rows=2 kv=16449 nh=16/8: max |err|/bound 1.033e-1 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=2 kv=16449 nh=16/8: max |err|/bound 1.033e-1 (element 2052, splits 8)
+attn_flash_sg_fa rows=2 kv=16449 nh=16/8: max |err|/bound 1.039e-1 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=2 kv=16449 nh=16/8: max |err|/bound 1.039e-1 (element 2052, splits 8)
+attn_flash_sg rows=2 kv=32833 nh=16/8: max |err|/bound 7.057e-2 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=2 kv=32833 nh=16/8: max |err|/bound 7.057e-2 (element 2052, splits 8)
+attn_flash_sg_fa rows=2 kv=32833 nh=16/8: max |err|/bound 7.151e-2 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=2 kv=32833 nh=16/8: max |err|/bound 7.151e-2 (element 2052, splits 8)
+attn_flash_sg rows=3 kv=8269 nh=16/8: max |err|/bound 1.001e-1 (element 2052, splits 4)
+attn_flash_warp_bm32 rows=3 kv=8269 nh=16/8: max |err|/bound 1.001e-1 (element 2052, splits 4)
+attn_flash_sg_fa rows=3 kv=8269 nh=16/8: max |err|/bound 1.007e-1 (element 2052, splits 4)
+attn_flash_warp_bm32_fa rows=3 kv=8269 nh=16/8: max |err|/bound 1.007e-1 (element 2052, splits 4)
+attn_flash_sg rows=3 kv=16449 nh=16/8: max |err|/bound 1.033e-1 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=3 kv=16449 nh=16/8: max |err|/bound 1.033e-1 (element 2052, splits 8)
+attn_flash_sg_fa rows=3 kv=16449 nh=16/8: max |err|/bound 1.039e-1 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=3 kv=16449 nh=16/8: max |err|/bound 1.039e-1 (element 2052, splits 8)
+attn_flash_sg rows=3 kv=32833 nh=16/8: max |err|/bound 7.059e-2 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=3 kv=32833 nh=16/8: max |err|/bound 7.059e-2 (element 2052, splits 8)
+attn_flash_sg_fa rows=3 kv=32833 nh=16/8: max |err|/bound 7.151e-2 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=3 kv=32833 nh=16/8: max |err|/bound 7.151e-2 (element 2052, splits 8)
+attn_flash_sg rows=4 kv=8269 nh=16/8: max |err|/bound 1.001e-1 (element 2052, splits 4)
+attn_flash_own_fold_bm16 rows=4 kv=8269 nh=16/8: max |err|/bound 1.323e-1 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=4 kv=8269 nh=16/8: max |err|/bound 1.001e-1 (element 2052, splits 4)
+attn_flash_sg_fa rows=4 kv=8269 nh=16/8: max |err|/bound 1.007e-1 (element 2052, splits 4)
+attn_flash_own_fold_bm16_fa rows=4 kv=8269 nh=16/8: max |err|/bound 1.327e-1 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=4 kv=8269 nh=16/8: max |err|/bound 1.007e-1 (element 2052, splits 4)
+attn_flash_sg rows=4 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_own_fold_bm16 rows=4 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=4 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_sg_fa rows=4 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_own_fold_bm16_fa rows=4 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=4 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_sg rows=4 kv=32833 nh=16/8: max |err|/bound 7.059e-2 (element 2052, splits 8)
+attn_flash_own_fold_bm16 rows=4 kv=32833 nh=16/8: max |err|/bound 7.059e-2 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=4 kv=32833 nh=16/8: max |err|/bound 7.059e-2 (element 2052, splits 8)
+attn_flash_sg_fa rows=4 kv=32833 nh=16/8: max |err|/bound 7.153e-2 (element 2052, splits 8)
+attn_flash_own_fold_bm16_fa rows=4 kv=32833 nh=16/8: max |err|/bound 7.153e-2 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=4 kv=32833 nh=16/8: max |err|/bound 7.153e-2 (element 2052, splits 8)
+attn_flash_sg rows=5 kv=8269 nh=16/8: max |err|/bound 1.001e-1 (element 2052, splits 4)
+attn_flash_own_fold_bm16 rows=5 kv=8269 nh=16/8: max |err|/bound 1.323e-1 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=5 kv=8269 nh=16/8: max |err|/bound 1.001e-1 (element 2052, splits 4)
+attn_flash_sg_fa rows=5 kv=8269 nh=16/8: max |err|/bound 1.007e-1 (element 2052, splits 4)
+attn_flash_own_fold_bm16_fa rows=5 kv=8269 nh=16/8: max |err|/bound 1.327e-1 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=5 kv=8269 nh=16/8: max |err|/bound 1.007e-1 (element 2052, splits 4)
+attn_flash_sg rows=5 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_own_fold_bm16 rows=5 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=5 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_sg_fa rows=5 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_own_fold_bm16_fa rows=5 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=5 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_sg rows=5 kv=32833 nh=16/8: max |err|/bound 7.059e-2 (element 2052, splits 8)
+attn_flash_own_fold_bm16 rows=5 kv=32833 nh=16/8: max |err|/bound 7.059e-2 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=5 kv=32833 nh=16/8: max |err|/bound 7.059e-2 (element 2052, splits 8)
+attn_flash_sg_fa rows=5 kv=32833 nh=16/8: max |err|/bound 7.151e-2 (element 2052, splits 8)
+attn_flash_own_fold_bm16_fa rows=5 kv=32833 nh=16/8: max |err|/bound 7.151e-2 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=5 kv=32833 nh=16/8: max |err|/bound 7.151e-2 (element 2052, splits 8)
+attn_flash_sg rows=6 kv=8269 nh=16/8: max |err|/bound 1.002e-1 (element 2052, splits 4)
+attn_flash_own_fold_bm16 rows=6 kv=8269 nh=16/8: max |err|/bound 1.324e-1 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=6 kv=8269 nh=16/8: max |err|/bound 1.002e-1 (element 2052, splits 4)
+attn_flash_sg_fa rows=6 kv=8269 nh=16/8: max |err|/bound 1.008e-1 (element 2052, splits 4)
+attn_flash_own_fold_bm16_fa rows=6 kv=8269 nh=16/8: max |err|/bound 1.328e-1 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=6 kv=8269 nh=16/8: max |err|/bound 1.008e-1 (element 2052, splits 4)
+attn_flash_sg rows=6 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_own_fold_bm16 rows=6 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=6 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_sg_fa rows=6 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_own_fold_bm16_fa rows=6 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=6 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_sg rows=6 kv=32833 nh=16/8: max |err|/bound 7.060e-2 (element 2052, splits 8)
+attn_flash_own_fold_bm16 rows=6 kv=32833 nh=16/8: max |err|/bound 7.060e-2 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=6 kv=32833 nh=16/8: max |err|/bound 7.060e-2 (element 2052, splits 8)
+attn_flash_sg_fa rows=6 kv=32833 nh=16/8: max |err|/bound 7.153e-2 (element 2052, splits 8)
+attn_flash_own_fold_bm16_fa rows=6 kv=32833 nh=16/8: max |err|/bound 7.153e-2 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=6 kv=32833 nh=16/8: max |err|/bound 7.153e-2 (element 2052, splits 8)
+attn_flash_sg rows=7 kv=8269 nh=16/8: max |err|/bound 1.002e-1 (element 2052, splits 4)
+attn_flash_own_fold_bm16 rows=7 kv=8269 nh=16/8: max |err|/bound 1.324e-1 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=7 kv=8269 nh=16/8: max |err|/bound 1.002e-1 (element 2052, splits 4)
+attn_flash_sg_fa rows=7 kv=8269 nh=16/8: max |err|/bound 1.008e-1 (element 2052, splits 4)
+attn_flash_own_fold_bm16_fa rows=7 kv=8269 nh=16/8: max |err|/bound 1.328e-1 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=7 kv=8269 nh=16/8: max |err|/bound 1.008e-1 (element 2052, splits 4)
+attn_flash_sg rows=7 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_own_fold_bm16 rows=7 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=7 kv=16449 nh=16/8: max |err|/bound 1.034e-1 (element 2052, splits 8)
+attn_flash_sg_fa rows=7 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_own_fold_bm16_fa rows=7 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=7 kv=16449 nh=16/8: max |err|/bound 1.040e-1 (element 2052, splits 8)
+attn_flash_sg rows=7 kv=32833 nh=16/8: max |err|/bound 7.061e-2 (element 2052, splits 8)
+attn_flash_own_fold_bm16 rows=7 kv=32833 nh=16/8: max |err|/bound 7.061e-2 (element 2052, splits 8)
+attn_flash_warp_bm32 rows=7 kv=32833 nh=16/8: max |err|/bound 7.061e-2 (element 2052, splits 8)
+attn_flash_sg_fa rows=7 kv=32833 nh=16/8: max |err|/bound 7.155e-2 (element 2052, splits 8)
+attn_flash_own_fold_bm16_fa rows=7 kv=32833 nh=16/8: max |err|/bound 7.155e-2 (element 2052, splits 8)
+attn_flash_warp_bm32_fa rows=7 kv=32833 nh=16/8: max |err|/bound 7.155e-2 (element 2052, splits 8)
+attn_flash_sg rows=2 kv=8269 nh=32/8: max |err|/bound 1.106e-1 (element 1428, splits 4)
+attn_flash_own_fold_bm16 rows=2 kv=8269 nh=32/8: max |err|/bound 1.438e-1 (element 1428, splits 8)
+attn_flash_warp_bm32 rows=2 kv=8269 nh=32/8: max |err|/bound 1.106e-1 (element 1428, splits 4)
+attn_flash_sg_fa rows=2 kv=8269 nh=32/8: max |err|/bound 1.089e-1 (element 1428, splits 4)
+attn_flash_own_fold_bm16_fa rows=2 kv=8269 nh=32/8: max |err|/bound 1.429e-1 (element 1428, splits 8)
+attn_flash_warp_bm32_fa rows=2 kv=8269 nh=32/8: max |err|/bound 1.089e-1 (element 1428, splits 4)
+attn_flash_sg rows=2 kv=16449 nh=32/8: max |err|/bound 1.265e-1 (element 1428, splits 8)
+attn_flash_own_fold_bm16 rows=2 kv=16449 nh=32/8: max |err|/bound 1.265e-1 (element 1428, splits 8)
+attn_flash_warp_bm32 rows=2 kv=16449 nh=32/8: max |err|/bound 1.265e-1 (element 1428, splits 8)
+attn_flash_sg_fa rows=2 kv=16449 nh=32/8: max |err|/bound 1.245e-1 (element 1428, splits 8)
+attn_flash_own_fold_bm16_fa rows=2 kv=16449 nh=32/8: max |err|/bound 1.245e-1 (element 1428, splits 8)
+attn_flash_warp_bm32_fa rows=2 kv=16449 nh=32/8: max |err|/bound 1.245e-1 (element 1428, splits 8)
+attn_flash_sg rows=2 kv=32833 nh=32/8: max |err|/bound 9.310e-2 (element 1428, splits 8)
+attn_flash_own_fold_bm16 rows=2 kv=32833 nh=32/8: max |err|/bound 9.310e-2 (element 1428, splits 8)
+attn_flash_warp_bm32 rows=2 kv=32833 nh=32/8: max |err|/bound 9.310e-2 (element 1428, splits 8)
+attn_flash_sg_fa rows=2 kv=32833 nh=32/8: max |err|/bound 9.072e-2 (element 1428, splits 8)
+attn_flash_own_fold_bm16_fa rows=2 kv=32833 nh=32/8: max |err|/bound 9.072e-2 (element 1428, splits 8)
+attn_flash_warp_bm32_fa rows=2 kv=32833 nh=32/8: max |err|/bound 9.072e-2 (element 1428, splits 8)
+attn_flash_sg rows=3 kv=8269 nh=32/8: max |err|/bound 1.106e-1 (element 1428, splits 4)
+attn_flash_own_fold_bm16 rows=3 kv=8269 nh=32/8: max |err|/bound 1.439e-1 (element 1428, splits 8)
+attn_flash_warp_bm32 rows=3 kv=8269 nh=32/8: max |err|/bound 1.106e-1 (element 1428, splits 4)
+attn_flash_sg_fa rows=3 kv=8269 nh=32/8: max |err|/bound 1.089e-1 (element 1428, splits 4)
+attn_flash_own_fold_bm16_fa rows=3 kv=8269 nh=32/8: max |err|/bound 1.429e-1 (element 1428, splits 8)
+attn_flash_warp_bm32_fa rows=3 kv=8269 nh=32/8: max |err|/bound 1.089e-1 (element 1428, splits 4)
+attn_flash_sg rows=3 kv=16449 nh=32/8: max |err|/bound 1.265e-1 (element 1428, splits 8)
+attn_flash_own_fold_bm16 rows=3 kv=16449 nh=32/8: max |err|/bound 1.265e-1 (element 1428, splits 8)
+attn_flash_warp_bm32 rows=3 kv=16449 nh=32/8: max |err|/bound 1.265e-1 (element 1428, splits 8)
+attn_flash_sg_fa rows=3 kv=16449 nh=32/8: max |err|/bound 1.245e-1 (element 1428, splits 8)
+attn_flash_own_fold_bm16_fa rows=3 kv=16449 nh=32/8: max |err|/bound 1.245e-1 (element 1428, splits 8)
+attn_flash_warp_bm32_fa rows=3 kv=16449 nh=32/8: max |err|/bound 1.245e-1 (element 1428, splits 8)
+attn_flash_sg rows=3 kv=32833 nh=32/8: max |err|/bound 9.311e-2 (element 1428, splits 8)
+attn_flash_own_fold_bm16 rows=3 kv=32833 nh=32/8: max |err|/bound 9.311e-2 (element 1428, splits 8)
+attn_flash_warp_bm32 rows=3 kv=32833 nh=32/8: max |err|/bound 9.311e-2 (element 1428, splits 8)
+attn_flash_sg_fa rows=3 kv=32833 nh=32/8: max |err|/bound 9.074e-2 (element 1428, splits 8)
+attn_flash_own_fold_bm16_fa rows=3 kv=32833 nh=32/8: max |err|/bound 9.074e-2 (element 1428, splits 8)
+attn_flash_warp_bm32_fa rows=3 kv=32833 nh=32/8: max |err|/bound 9.074e-2 (element 1428, splits 8)
+attn_flash_sg rows=4 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_own_fold_bm16 rows=4 kv=8269 nh=32/8: max |err|/bound 1.446e-1 (element 12564, splits 8)
+attn_flash_warp_bm32 rows=4 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_sg_fa rows=4 kv=8269 nh=32/8: max |err|/bound 1.093e-1 (element 12564, splits 4)
+attn_flash_own_fold_bm16_fa rows=4 kv=8269 nh=32/8: max |err|/bound 1.438e-1 (element 12564, splits 8)
+attn_flash_warp_bm32_fa rows=4 kv=8269 nh=32/8: max |err|/bound 1.093e-1 (element 12564, splits 4)
+attn_flash_sg rows=4 kv=16449 nh=32/8: max |err|/bound 1.272e-1 (element 12564, splits 8)
+attn_flash_own_fold_bm16 rows=4 kv=16449 nh=32/8: max |err|/bound 1.272e-1 (element 12564, splits 8)
+attn_flash_warp_bm32 rows=4 kv=16449 nh=32/8: max |err|/bound 1.272e-1 (element 12564, splits 8)
+attn_flash_sg_fa rows=4 kv=16449 nh=32/8: max |err|/bound 1.252e-1 (element 12564, splits 8)
+attn_flash_own_fold_bm16_fa rows=4 kv=16449 nh=32/8: max |err|/bound 1.252e-1 (element 12564, splits 8)
+attn_flash_warp_bm32_fa rows=4 kv=16449 nh=32/8: max |err|/bound 1.252e-1 (element 12564, splits 8)
+attn_flash_sg rows=4 kv=32833 nh=32/8: max |err|/bound 9.341e-2 (element 12564, splits 8)
+attn_flash_own_fold_bm16 rows=4 kv=32833 nh=32/8: max |err|/bound 9.341e-2 (element 12564, splits 8)
+attn_flash_warp_bm32 rows=4 kv=32833 nh=32/8: max |err|/bound 9.341e-2 (element 12564, splits 8)
+attn_flash_sg_fa rows=4 kv=32833 nh=32/8: max |err|/bound 9.103e-2 (element 12564, splits 8)
+attn_flash_own_fold_bm16_fa rows=4 kv=32833 nh=32/8: max |err|/bound 9.103e-2 (element 12564, splits 8)
+attn_flash_warp_bm32_fa rows=4 kv=32833 nh=32/8: max |err|/bound 9.103e-2 (element 12564, splits 8)
+attn_flash_sg rows=5 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_own_fold_bm16 rows=5 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_warp_bm32 rows=5 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_sg_fa rows=5 kv=8269 nh=32/8: max |err|/bound 1.093e-1 (element 12564, splits 4)
+attn_flash_own_fold_bm16_fa rows=5 kv=8269 nh=32/8: max |err|/bound 1.093e-1 (element 12564, splits 4)
+attn_flash_warp_bm32_fa rows=5 kv=8269 nh=32/8: max |err|/bound 1.093e-1 (element 12564, splits 4)
+attn_flash_sg rows=5 kv=16449 nh=32/8: max |err|/bound 1.272e-1 (element 12564, splits 8)
+attn_flash_own_fold_bm16 rows=5 kv=16449 nh=32/8: max |err|/bound 8.665e-2 (element 12564, splits 4)
+attn_flash_warp_bm32 rows=5 kv=16449 nh=32/8: max |err|/bound 1.272e-1 (element 12564, splits 8)
+attn_flash_sg_fa rows=5 kv=16449 nh=32/8: max |err|/bound 1.251e-1 (element 12564, splits 8)
+attn_flash_own_fold_bm16_fa rows=5 kv=16449 nh=32/8: max |err|/bound 8.438e-2 (element 12564, splits 4)
+attn_flash_warp_bm32_fa rows=5 kv=16449 nh=32/8: max |err|/bound 1.251e-1 (element 12564, splits 8)
+attn_flash_sg rows=5 kv=32833 nh=32/8: max |err|/bound 9.345e-2 (element 12564, splits 8)
+attn_flash_own_fold_bm16 rows=5 kv=32833 nh=32/8: max |err|/bound 5.692e-2 (element 12564, splits 4)
+attn_flash_warp_bm32 rows=5 kv=32833 nh=32/8: max |err|/bound 9.345e-2 (element 12564, splits 8)
+attn_flash_sg_fa rows=5 kv=32833 nh=32/8: max |err|/bound 9.105e-2 (element 12564, splits 8)
+attn_flash_own_fold_bm16_fa rows=5 kv=32833 nh=32/8: max |err|/bound 5.498e-2 (element 12564, splits 4)
+attn_flash_warp_bm32_fa rows=5 kv=32833 nh=32/8: max |err|/bound 9.105e-2 (element 12564, splits 8)
+attn_flash_sg rows=6 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_own_fold_bm16 rows=6 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_warp_bm32 rows=6 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_sg_fa rows=6 kv=8269 nh=32/8: max |err|/bound 1.093e-1 (element 12564, splits 4)
+attn_flash_own_fold_bm16_fa rows=6 kv=8269 nh=32/8: max |err|/bound 1.093e-1 (element 12564, splits 4)
+attn_flash_warp_bm32_fa rows=6 kv=8269 nh=32/8: max |err|/bound 1.093e-1 (element 12564, splits 4)
+attn_flash_sg rows=6 kv=16449 nh=32/8: max |err|/bound 1.272e-1 (element 12564, splits 8)
+attn_flash_own_fold_bm16 rows=6 kv=16449 nh=32/8: max |err|/bound 8.668e-2 (element 12564, splits 4)
+attn_flash_warp_bm32 rows=6 kv=16449 nh=32/8: max |err|/bound 1.272e-1 (element 12564, splits 8)
+attn_flash_sg_fa rows=6 kv=16449 nh=32/8: max |err|/bound 1.252e-1 (element 12564, splits 8)
+attn_flash_own_fold_bm16_fa rows=6 kv=16449 nh=32/8: max |err|/bound 8.441e-2 (element 12564, splits 4)
+attn_flash_warp_bm32_fa rows=6 kv=16449 nh=32/8: max |err|/bound 1.252e-1 (element 12564, splits 8)
+attn_flash_sg rows=6 kv=32833 nh=32/8: max |err|/bound 9.343e-2 (element 12564, splits 8)
+attn_flash_own_fold_bm16 rows=6 kv=32833 nh=32/8: max |err|/bound 5.688e-2 (element 12564, splits 4)
+attn_flash_warp_bm32 rows=6 kv=32833 nh=32/8: max |err|/bound 9.343e-2 (element 12564, splits 8)
+attn_flash_sg_fa rows=6 kv=32833 nh=32/8: max |err|/bound 9.104e-2 (element 12564, splits 8)
+attn_flash_own_fold_bm16_fa rows=6 kv=32833 nh=32/8: max |err|/bound 5.495e-2 (element 12564, splits 4)
+attn_flash_warp_bm32_fa rows=6 kv=32833 nh=32/8: max |err|/bound 9.104e-2 (element 12564, splits 8)
+attn_flash_sg rows=7 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_own_fold_bm16 rows=7 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_warp_bm32 rows=7 kv=8269 nh=32/8: max |err|/bound 1.111e-1 (element 12564, splits 4)
+attn_flash_sg_fa rows=7 kv=8269 nh=32/8: max |err|/bound 1.094e-1 (element 12564, splits 4)
+attn_flash_own_fold_bm16_fa rows=7 kv=8269 nh=32/8: max |err|/bound 1.094e-1 (element 12564, splits 4)
+attn_flash_warp_bm32_fa rows=7 kv=8269 nh=32/8: max |err|/bound 1.094e-1 (element 12564, splits 4)
+attn_flash_sg rows=7 kv=16449 nh=32/8: max |err|/bound 1.272e-1 (element 12564, splits 8)
+attn_flash_own_fold_bm16 rows=7 kv=16449 nh=32/8: max |err|/bound 8.666e-2 (element 12564, splits 4)
+attn_flash_warp_bm32 rows=7 kv=16449 nh=32/8: max |err|/bound 1.272e-1 (element 12564, splits 8)
+attn_flash_sg_fa rows=7 kv=16449 nh=32/8: max |err|/bound 1.252e-1 (element 12564, splits 8)
+attn_flash_own_fold_bm16_fa rows=7 kv=16449 nh=32/8: max |err|/bound 8.441e-2 (element 12564, splits 4)
+attn_flash_warp_bm32_fa rows=7 kv=16449 nh=32/8: max |err|/bound 1.252e-1 (element 12564, splits 8)
+attn_flash_sg rows=7 kv=32833 nh=32/8: max |err|/bound 9.342e-2 (element 12564, splits 8)
+attn_flash_own_fold_bm16 rows=7 kv=32833 nh=32/8: max |err|/bound 5.691e-2 (element 12564, splits 4)
+attn_flash_warp_bm32 rows=7 kv=32833 nh=32/8: max |err|/bound 9.342e-2 (element 12564, splits 8)
+attn_flash_sg_fa rows=7 kv=32833 nh=32/8: max |err|/bound 9.104e-2 (element 12564, splits 8)
+attn_flash_own_fold_bm16_fa rows=7 kv=32833 nh=32/8: max |err|/bound 5.498e-2 (element 12564, splits 4)
+attn_flash_warp_bm32_fa rows=7 kv=32833 nh=32/8: max |err|/bound 9.104e-2 (element 12564, splits 8)
+Sg: worst max |err|/bound 1.272e-1 over 36 cases
+Fold: worst max |err|/bound 1.446e-1 over 30 cases
+Warp: worst max |err|/bound 1.272e-1 over 36 cases
+Sg_fa: worst max |err|/bound 1.252e-1 over 36 cases
+Fold_fa: worst max |err|/bound 1.438e-1 over 30 cases
+Warp_fa: worst max |err|/bound 1.252e-1 over 36 cases
+test attn_flash_few_rows_tests::tests::attn_flash_few_rows_deep_matches_host_reference ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 806 filtered out; finished in 45.38s
+
+        PASS [  45.411s] (4/5) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_deep_matches_host_reference
+       START [         ] (5/5) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_matches_per_row_route_on_noisy_inputs
+
+running 1 test
+attn_flash_sg rows=2 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 4.548e-2, pair 4.091e-2; z(flash - per-row) -2.09; mean error against f64: flash -3.633e-6 +- 1.7e-6 (limit 3.2e-4), per-row -8.017e-9 +- 1.1e-8
+attn_flash_sg_fa rows=2 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 4.391e-2, pair 3.948e-2; z(flash - per-row) -0.57; mean error against f64: flash -9.965e-7 +- 1.7e-6 (limit 3.2e-4), per-row -8.017e-9 +- 1.1e-8
+attn_flash_sg rows=2 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 3.891e-2, pair 3.498e-2; z(flash - per-row) -3.08; mean error against f64: flash -4.003e-6 +- 1.3e-6 (limit 3.2e-4), per-row -1.566e-8 +- 1.7e-8
+attn_flash_sg_fa rows=2 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 4.055e-2, pair 3.646e-2; z(flash - per-row) -0.98; mean error against f64: flash -1.287e-6 +- 1.3e-6 (limit 3.2e-4), per-row -1.566e-8 +- 1.7e-8
+attn_flash_sg rows=2 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 3.341e-2, pair 2.972e-2; z(flash - per-row) -1.40; mean error against f64: flash -2.040e-6 +- 1.4e-6 (limit 3.2e-4), per-row -3.617e-8 +- 1.9e-8
+attn_flash_sg_fa rows=2 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 3.460e-2, pair 3.077e-2; z(flash - per-row) +0.44; mean error against f64: flash +6.027e-7 +- 1.4e-6 (limit 3.2e-4), per-row -3.617e-8 +- 1.9e-8
+attn_flash_sg rows=2 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.834e-2, pair 3.338e-2; z(flash - per-row) -2.49; mean error against f64: flash -3.321e-6 +- 1.3e-6 (limit 3.2e-4), per-row -2.735e-8 +- 1.7e-8
+attn_flash_sg_fa rows=2 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.672e-2, pair 3.198e-2; z(flash - per-row) -0.50; mean error against f64: flash -6.820e-7 +- 1.3e-6 (limit 3.2e-4), per-row -2.735e-8 +- 1.7e-8
+attn_flash_sg rows=2 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.422e-2, pair 3.030e-2; z(flash - per-row) -2.84; mean error against f64: flash -3.690e-6 +- 1.3e-6 (limit 3.2e-4), per-row -1.697e-8 +- 1.5e-8
+attn_flash_sg_fa rows=2 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.251e-2, pair 2.878e-2; z(flash - per-row) -0.79; mean error against f64: flash -1.026e-6 +- 1.3e-6 (limit 3.2e-4), per-row -1.697e-8 +- 1.5e-8
+attn_flash_sg rows=2 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 2.995e-2, pair 2.629e-2; z(flash - per-row) -3.66; mean error against f64: flash -4.665e-6 +- 1.3e-6 (limit 3.2e-4), per-row -1.311e-8 +- 1.2e-8
+attn_flash_sg_fa rows=2 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 2.842e-2, pair 2.494e-2; z(flash - per-row) -1.54; mean error against f64: flash -1.981e-6 +- 1.3e-6 (limit 3.2e-4), per-row -1.311e-8 +- 1.2e-8
+attn_flash_sg rows=2 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 1.479e-2, pair 1.311e-2; z(flash - per-row) -6.43; mean error against f64: flash -6.095e-6 +- 9.5e-7 (limit 6.2e-4), per-row +9.883e-9 +- 1.3e-8
+attn_flash_sg_fa rows=2 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 1.362e-2, pair 1.199e-2; z(flash - per-row) -0.76; mean error against f64: flash -7.089e-7 +- 9.5e-7 (limit 6.2e-4), per-row +9.883e-9 +- 1.3e-8
+attn_flash_sg rows=2 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 1.899e-2, pair 1.687e-2; z(flash - per-row) -5.34; mean error against f64: flash -6.754e-6 +- 1.3e-6 (limit 6.2e-4), per-row +1.367e-8 +- 1.4e-8
+attn_flash_sg_fa rows=2 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 1.641e-2, pair 1.459e-2; z(flash - per-row) -1.02; mean error against f64: flash -1.272e-6 +- 1.3e-6 (limit 6.2e-4), per-row +1.367e-8 +- 1.4e-8
+attn_flash_sg rows=2 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 2.302e-2, pair 2.042e-2; z(flash - per-row) -8.38; mean error against f64: flash -7.862e-6 +- 9.4e-7 (limit 6.2e-4), per-row -1.741e-8 +- 1.1e-8
+attn_flash_sg_fa rows=2 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 2.051e-2, pair 1.819e-2; z(flash - per-row) -2.57; mean error against f64: flash -2.431e-6 +- 9.4e-7 (limit 6.2e-4), per-row -1.741e-8 +- 1.1e-8
+attn_flash_sg rows=3 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 5.236e-2, pair 4.731e-2; z(flash - per-row) -0.63; mean error against f64: flash -9.085e-7 +- 1.4e-6 (limit 3.2e-4), per-row -9.374e-9 +- 1.6e-8
+attn_flash_sg_fa rows=3 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 5.050e-2, pair 4.563e-2; z(flash - per-row) +1.23; mean error against f64: flash +1.755e-6 +- 1.4e-6 (limit 3.2e-4), per-row -9.374e-9 +- 1.6e-8
+attn_flash_sg rows=3 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 5.453e-2, pair 4.950e-2; z(flash - per-row) -1.81; mean error against f64: flash -3.279e-6 +- 1.8e-6 (limit 3.2e-4), per-row +8.413e-9 +- 1.4e-8
+attn_flash_sg_fa rows=3 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 5.264e-2, pair 4.778e-2; z(flash - per-row) -0.35; mean error against f64: flash -6.209e-7 +- 1.8e-6 (limit 3.2e-4), per-row +8.413e-9 +- 1.4e-8
+attn_flash_sg rows=3 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 4.675e-2, pair 4.179e-2; z(flash - per-row) -2.44; mean error against f64: flash -3.866e-6 +- 1.6e-6 (limit 3.2e-4), per-row +8.740e-9 +- 1.3e-8
+attn_flash_sg_fa rows=3 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 4.512e-2, pair 4.032e-2; z(flash - per-row) -0.75; mean error against f64: flash -1.194e-6 +- 1.6e-6 (limit 3.2e-4), per-row +8.740e-9 +- 1.3e-8
+attn_flash_sg rows=3 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 2.642e-2, pair 2.324e-2; z(flash - per-row) -3.53; mean error against f64: flash -3.609e-6 +- 1.0e-6 (limit 3.2e-4), per-row -7.692e-9 +- 1.3e-8
+attn_flash_sg_fa rows=3 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 2.440e-2, pair 2.145e-2; z(flash - per-row) -0.87; mean error against f64: flash -8.983e-7 +- 1.0e-6 (limit 3.2e-4), per-row -7.692e-9 +- 1.3e-8
+attn_flash_sg rows=3 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 4.501e-2, pair 3.985e-2; z(flash - per-row) -2.32; mean error against f64: flash -2.612e-6 +- 1.1e-6 (limit 3.2e-4), per-row -5.290e-9 +- 1.4e-8
+attn_flash_sg_fa rows=3 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 4.694e-2, pair 4.156e-2; z(flash - per-row) +0.05; mean error against f64: flash +4.998e-8 +- 1.1e-6 (limit 3.2e-4), per-row -5.290e-9 +- 1.4e-8
+attn_flash_sg rows=3 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 3.375e-2, pair 2.974e-2; z(flash - per-row) -0.89; mean error against f64: flash -1.065e-6 +- 1.2e-6 (limit 3.2e-4), per-row -2.547e-10 +- 1.1e-8
+attn_flash_sg_fa rows=3 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 3.583e-2, pair 3.156e-2; z(flash - per-row) +1.33; mean error against f64: flash +1.599e-6 +- 1.2e-6 (limit 3.2e-4), per-row -2.547e-10 +- 1.1e-8
+attn_flash_sg rows=3 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 2.372e-2, pair 2.098e-2; z(flash - per-row) -5.43; mean error against f64: flash -4.989e-6 +- 9.1e-7 (limit 6.2e-4), per-row -3.233e-8 +- 1.4e-8
+attn_flash_sg_fa rows=3 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 2.058e-2, pair 1.818e-2; z(flash - per-row) +0.52; mean error against f64: flash +4.416e-7 +- 9.1e-7 (limit 6.2e-4), per-row -3.233e-8 +- 1.4e-8
+attn_flash_sg rows=3 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.461e-2, pair 2.174e-2; z(flash - per-row) -7.19; mean error against f64: flash -6.478e-6 +- 9.0e-7 (limit 6.2e-4), per-row -1.951e-9 +- 1.2e-8
+attn_flash_sg_fa rows=3 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.228e-2, pair 1.968e-2; z(flash - per-row) -1.14; mean error against f64: flash -1.033e-6 +- 9.0e-7 (limit 6.2e-4), per-row -1.951e-9 +- 1.2e-8
+attn_flash_sg rows=3 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 4.079e-2, pair 3.601e-2; z(flash - per-row) -6.76; mean error against f64: flash -6.921e-6 +- 1.0e-6 (limit 6.2e-4), per-row -1.926e-8 +- 1.4e-8
+attn_flash_sg_fa rows=3 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 3.889e-2, pair 3.433e-2; z(flash - per-row) -1.50; mean error against f64: flash -1.550e-6 +- 1.0e-6 (limit 6.2e-4), per-row -1.926e-8 +- 1.4e-8
+attn_flash_sg rows=4 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 6.217e-2, pair 5.634e-2; z(flash - per-row) -1.32; mean error against f64: flash -1.922e-6 +- 1.5e-6 (limit 3.2e-4), per-row +1.539e-8 +- 1.4e-8
+attn_flash_own_fold_bm16 rows=4 kv=8269 nh=16/8 seed=1 splits=8: max |err|/bound 7.507e-2, pair 6.636e-2; z(flash - per-row) -0.16; mean error against f64: flash -2.107e-7 +- 1.4e-6 (limit 1.7e-4), per-row +1.539e-8 +- 1.4e-8
+attn_flash_sg_fa rows=4 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 6.051e-2, pair 5.484e-2; z(flash - per-row) +0.49; mean error against f64: flash +7.388e-7 +- 1.5e-6 (limit 3.2e-4), per-row +1.539e-8 +- 1.4e-8
+attn_flash_own_fold_bm16_fa rows=4 kv=8269 nh=16/8 seed=1 splits=8: max |err|/bound 7.360e-2, pair 6.507e-2; z(flash - per-row) +0.77; mean error against f64: flash +1.073e-6 +- 1.4e-6 (limit 1.7e-4), per-row +1.539e-8 +- 1.4e-8
+attn_flash_sg rows=4 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 5.168e-2, pair 4.629e-2; z(flash - per-row) -2.01; mean error against f64: flash -2.466e-6 +- 1.2e-6 (limit 3.2e-4), per-row -1.399e-8 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=4 kv=8269 nh=16/8 seed=2 splits=8: max |err|/bound 6.342e-2, pair 5.590e-2; z(flash - per-row) -0.97; mean error against f64: flash -9.612e-7 +- 9.8e-7 (limit 1.7e-4), per-row -1.399e-8 +- 1.1e-8
+attn_flash_sg_fa rows=4 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 5.355e-2, pair 4.796e-2; z(flash - per-row) +0.19; mean error against f64: flash +2.184e-7 +- 1.2e-6 (limit 3.2e-4), per-row -1.399e-8 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=4 kv=8269 nh=16/8 seed=2 splits=8: max |err|/bound 6.477e-2, pair 5.709e-2; z(flash - per-row) +0.36; mean error against f64: flash +3.428e-7 +- 9.8e-7 (limit 1.7e-4), per-row -1.399e-8 +- 1.1e-8
+attn_flash_sg rows=4 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 4.867e-2, pair 4.363e-2; z(flash - per-row) -2.96; mean error against f64: flash -4.356e-6 +- 1.5e-6 (limit 3.2e-4), per-row -2.964e-10 +- 9.7e-9
+attn_flash_own_fold_bm16 rows=4 kv=8269 nh=16/8 seed=3 splits=8: max |err|/bound 6.297e-2, pair 5.482e-2; z(flash - per-row) -1.49; mean error against f64: flash -1.926e-6 +- 1.3e-6 (limit 1.7e-4), per-row -2.964e-10 +- 9.7e-9
+attn_flash_sg_fa rows=4 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 4.714e-2, pair 4.226e-2; z(flash - per-row) -1.13; mean error against f64: flash -1.660e-6 +- 1.5e-6 (limit 3.2e-4), per-row -2.964e-10 +- 9.7e-9
+attn_flash_own_fold_bm16_fa rows=4 kv=8269 nh=16/8 seed=3 splits=8: max |err|/bound 6.393e-2, pair 5.566e-2; z(flash - per-row) -0.49; mean error against f64: flash -6.357e-7 +- 1.3e-6 (limit 1.7e-4), per-row -2.964e-10 +- 9.7e-9
+attn_flash_sg rows=4 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 2.923e-2, pair 2.583e-2; z(flash - per-row) -4.14; mean error against f64: flash -3.387e-6 +- 8.2e-7 (limit 3.2e-4), per-row +2.346e-9 +- 1.2e-8
+attn_flash_own_fold_bm16 rows=4 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 2.923e-2, pair 2.583e-2; z(flash - per-row) -4.14; mean error against f64: flash -3.387e-6 +- 8.2e-7 (limit 3.2e-4), per-row +2.346e-9 +- 1.2e-8
+attn_flash_sg_fa rows=4 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.041e-2, pair 2.640e-2; z(flash - per-row) -0.88; mean error against f64: flash -7.172e-7 +- 8.2e-7 (limit 3.2e-4), per-row +2.346e-9 +- 1.2e-8
+attn_flash_own_fold_bm16_fa rows=4 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.041e-2, pair 2.640e-2; z(flash - per-row) -0.88; mean error against f64: flash -7.172e-7 +- 8.2e-7 (limit 3.2e-4), per-row +2.346e-9 +- 1.2e-8
+attn_flash_sg rows=4 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.182e-2, pair 2.787e-2; z(flash - per-row) -2.42; mean error against f64: flash -2.437e-6 +- 1.0e-6 (limit 3.2e-4), per-row +1.148e-8 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=4 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.182e-2, pair 2.787e-2; z(flash - per-row) -2.42; mean error against f64: flash -2.437e-6 +- 1.0e-6 (limit 3.2e-4), per-row +1.148e-8 +- 1.1e-8
+attn_flash_sg_fa rows=4 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.006e-2, pair 2.633e-2; z(flash - per-row) +0.20; mean error against f64: flash +2.111e-7 +- 1.0e-6 (limit 3.2e-4), per-row +1.148e-8 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=4 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.006e-2, pair 2.633e-2; z(flash - per-row) +0.20; mean error against f64: flash +2.111e-7 +- 1.0e-6 (limit 3.2e-4), per-row +1.148e-8 +- 1.1e-8
+attn_flash_sg rows=4 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 3.547e-2, pair 3.088e-2; z(flash - per-row) -3.38; mean error against f64: flash -3.311e-6 +- 9.8e-7 (limit 3.2e-4), per-row -1.436e-8 +- 1.2e-8
+attn_flash_own_fold_bm16 rows=4 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 3.547e-2, pair 3.088e-2; z(flash - per-row) -3.38; mean error against f64: flash -3.311e-6 +- 9.8e-7 (limit 3.2e-4), per-row -1.436e-8 +- 1.2e-8
+attn_flash_sg_fa rows=4 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 3.373e-2, pair 2.936e-2; z(flash - per-row) -0.67; mean error against f64: flash -6.639e-7 +- 9.7e-7 (limit 3.2e-4), per-row -1.436e-8 +- 1.2e-8
+attn_flash_own_fold_bm16_fa rows=4 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 3.373e-2, pair 2.936e-2; z(flash - per-row) -0.67; mean error against f64: flash -6.639e-7 +- 9.7e-7 (limit 3.2e-4), per-row -1.436e-8 +- 1.2e-8
+attn_flash_sg rows=4 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 2.663e-2, pair 2.359e-2; z(flash - per-row) -5.00; mean error against f64: flash -4.491e-6 +- 9.0e-7 (limit 6.2e-4), per-row -8.103e-10 +- 1.2e-8
+attn_flash_own_fold_bm16 rows=4 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 2.663e-2, pair 2.359e-2; z(flash - per-row) -5.00; mean error against f64: flash -4.491e-6 +- 9.0e-7 (limit 6.2e-4), per-row -8.103e-10 +- 1.2e-8
+attn_flash_sg_fa rows=4 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 2.466e-2, pair 2.201e-2; z(flash - per-row) +1.12; mean error against f64: flash +1.006e-6 +- 9.0e-7 (limit 6.2e-4), per-row -8.103e-10 +- 1.2e-8
+attn_flash_own_fold_bm16_fa rows=4 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 2.466e-2, pair 2.201e-2; z(flash - per-row) +1.12; mean error against f64: flash +1.006e-6 +- 9.0e-7 (limit 6.2e-4), per-row -8.103e-10 +- 1.2e-8
+attn_flash_sg rows=4 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.431e-2, pair 2.159e-2; z(flash - per-row) -6.42; mean error against f64: flash -5.265e-6 +- 8.2e-7 (limit 6.2e-4), per-row -2.791e-8 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=4 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.431e-2, pair 2.159e-2; z(flash - per-row) -6.42; mean error against f64: flash -5.265e-6 +- 8.2e-7 (limit 6.2e-4), per-row -2.791e-8 +- 1.1e-8
+attn_flash_sg_fa rows=4 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.723e-2, pair 2.418e-2; z(flash - per-row) +0.23; mean error against f64: flash +1.575e-7 +- 8.2e-7 (limit 6.2e-4), per-row -2.791e-8 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=4 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.723e-2, pair 2.418e-2; z(flash - per-row) +0.23; mean error against f64: flash +1.575e-7 +- 8.2e-7 (limit 6.2e-4), per-row -2.791e-8 +- 1.1e-8
+attn_flash_sg rows=4 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 1.731e-2, pair 1.524e-2; z(flash - per-row) -5.30; mean error against f64: flash -4.398e-6 +- 8.3e-7 (limit 6.2e-4), per-row -1.019e-8 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=4 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 1.731e-2, pair 1.524e-2; z(flash - per-row) -5.30; mean error against f64: flash -4.398e-6 +- 8.3e-7 (limit 6.2e-4), per-row -1.019e-8 +- 1.1e-8
+attn_flash_sg_fa rows=4 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 1.733e-2, pair 1.540e-2; z(flash - per-row) +1.25; mean error against f64: flash +1.014e-6 +- 8.2e-7 (limit 6.2e-4), per-row -1.019e-8 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=4 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 1.733e-2, pair 1.540e-2; z(flash - per-row) +1.25; mean error against f64: flash +1.014e-6 +- 8.2e-7 (limit 6.2e-4), per-row -1.019e-8 +- 1.1e-8
+attn_flash_sg rows=5 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 3.732e-2, pair 3.347e-2; z(flash - per-row) -1.16; mean error against f64: flash -1.278e-6 +- 1.1e-6 (limit 3.2e-4), per-row -2.801e-8 +- 1.2e-8
+attn_flash_own_fold_bm16 rows=5 kv=8269 nh=16/8 seed=1 splits=8: max |err|/bound 5.663e-2, pair 4.953e-2; z(flash - per-row) -0.74; mean error against f64: flash -7.720e-7 +- 1.0e-6 (limit 1.7e-4), per-row -2.801e-8 +- 1.2e-8
+attn_flash_sg_fa rows=5 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 3.753e-2, pair 3.371e-2; z(flash - per-row) +1.30; mean error against f64: flash +1.381e-6 +- 1.1e-6 (limit 3.2e-4), per-row -2.801e-8 +- 1.2e-8
+attn_flash_own_fold_bm16_fa rows=5 kv=8269 nh=16/8 seed=1 splits=8: max |err|/bound 5.562e-2, pair 4.865e-2; z(flash - per-row) +0.58; mean error against f64: flash +5.546e-7 +- 1.0e-6 (limit 1.7e-4), per-row -2.801e-8 +- 1.2e-8
+attn_flash_sg rows=5 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 4.357e-2, pair 3.905e-2; z(flash - per-row) -2.22; mean error against f64: flash -2.595e-6 +- 1.2e-6 (limit 3.2e-4), per-row -2.142e-8 +- 1.0e-8
+attn_flash_own_fold_bm16 rows=5 kv=8269 nh=16/8 seed=2 splits=8: max |err|/bound 4.837e-2, pair 4.259e-2; z(flash - per-row) -2.02; mean error against f64: flash -1.765e-6 +- 8.6e-7 (limit 1.7e-4), per-row -2.142e-8 +- 1.0e-8
+attn_flash_sg_fa rows=5 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 4.514e-2, pair 4.046e-2; z(flash - per-row) +0.09; mean error against f64: flash +8.716e-8 +- 1.2e-6 (limit 3.2e-4), per-row -2.142e-8 +- 1.0e-8
+attn_flash_own_fold_bm16_fa rows=5 kv=8269 nh=16/8 seed=2 splits=8: max |err|/bound 4.959e-2, pair 4.366e-2; z(flash - per-row) -0.50; mean error against f64: flash -4.562e-7 +- 8.6e-7 (limit 1.7e-4), per-row -2.142e-8 +- 1.0e-8
+attn_flash_sg rows=5 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 4.404e-2, pair 3.949e-2; z(flash - per-row) -2.38; mean error against f64: flash -2.705e-6 +- 1.1e-6 (limit 3.2e-4), per-row -6.581e-9 +- 1.2e-8
+attn_flash_own_fold_bm16 rows=5 kv=8269 nh=16/8 seed=3 splits=8: max |err|/bound 5.272e-2, pair 4.616e-2; z(flash - per-row) -1.36; mean error against f64: flash -1.336e-6 +- 9.8e-7 (limit 1.7e-4), per-row -6.581e-9 +- 1.2e-8
+attn_flash_sg_fa rows=5 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 4.490e-2, pair 4.030e-2; z(flash - per-row) -0.03; mean error against f64: flash -4.371e-8 +- 1.1e-6 (limit 3.2e-4), per-row -6.581e-9 +- 1.2e-8
+attn_flash_own_fold_bm16_fa rows=5 kv=8269 nh=16/8 seed=3 splits=8: max |err|/bound 5.191e-2, pair 4.545e-2; z(flash - per-row) -0.02; mean error against f64: flash -2.661e-8 +- 9.8e-7 (limit 1.7e-4), per-row -6.581e-9 +- 1.2e-8
+attn_flash_sg rows=5 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.349e-2, pair 2.914e-2; z(flash - per-row) -2.54; mean error against f64: flash -2.097e-6 +- 8.2e-7 (limit 3.2e-4), per-row -1.092e-8 +- 1.0e-8
+attn_flash_own_fold_bm16 rows=5 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.349e-2, pair 2.914e-2; z(flash - per-row) -2.54; mean error against f64: flash -2.097e-6 +- 8.2e-7 (limit 3.2e-4), per-row -1.092e-8 +- 1.0e-8
+attn_flash_sg_fa rows=5 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.183e-2, pair 2.768e-2; z(flash - per-row) +0.70; mean error against f64: flash +5.662e-7 +- 8.2e-7 (limit 3.2e-4), per-row -1.092e-8 +- 1.0e-8
+attn_flash_own_fold_bm16_fa rows=5 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.183e-2, pair 2.768e-2; z(flash - per-row) +0.70; mean error against f64: flash +5.662e-7 +- 8.2e-7 (limit 3.2e-4), per-row -1.092e-8 +- 1.0e-8
+attn_flash_sg rows=5 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.589e-2, pair 3.175e-2; z(flash - per-row) -3.96; mean error against f64: flash -3.096e-6 +- 7.8e-7 (limit 3.2e-4), per-row +1.527e-9 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=5 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.589e-2, pair 3.175e-2; z(flash - per-row) -3.96; mean error against f64: flash -3.096e-6 +- 7.8e-7 (limit 3.2e-4), per-row +1.527e-9 +- 1.1e-8
+attn_flash_sg_fa rows=5 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.396e-2, pair 3.003e-2; z(flash - per-row) -0.55; mean error against f64: flash -4.287e-7 +- 7.8e-7 (limit 3.2e-4), per-row +1.527e-9 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=5 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.396e-2, pair 3.003e-2; z(flash - per-row) -0.55; mean error against f64: flash -4.287e-7 +- 7.8e-7 (limit 3.2e-4), per-row +1.527e-9 +- 1.1e-8
+attn_flash_sg rows=5 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.209e-2, pair 3.698e-2; z(flash - per-row) -2.95; mean error against f64: flash -2.646e-6 +- 9.0e-7 (limit 3.2e-4), per-row -6.287e-10 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=5 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.209e-2, pair 3.698e-2; z(flash - per-row) -2.95; mean error against f64: flash -2.646e-6 +- 9.0e-7 (limit 3.2e-4), per-row -6.287e-10 +- 1.1e-8
+attn_flash_sg_fa rows=5 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.032e-2, pair 3.542e-2; z(flash - per-row) -0.06; mean error against f64: flash -5.573e-8 +- 9.0e-7 (limit 3.2e-4), per-row -6.287e-10 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=5 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.032e-2, pair 3.542e-2; z(flash - per-row) -0.06; mean error against f64: flash -5.573e-8 +- 9.0e-7 (limit 3.2e-4), per-row -6.287e-10 +- 1.1e-8
+attn_flash_sg rows=5 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 3.282e-2, pair 2.901e-2; z(flash - per-row) -8.15; mean error against f64: flash -6.503e-6 +- 8.0e-7 (limit 6.2e-4), per-row +1.575e-9 +- 1.2e-8
+attn_flash_own_fold_bm16 rows=5 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 3.282e-2, pair 2.901e-2; z(flash - per-row) -8.15; mean error against f64: flash -6.503e-6 +- 8.0e-7 (limit 6.2e-4), per-row +1.575e-9 +- 1.2e-8
+attn_flash_sg_fa rows=5 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 3.045e-2, pair 2.692e-2; z(flash - per-row) -1.45; mean error against f64: flash -1.143e-6 +- 7.9e-7 (limit 6.2e-4), per-row +1.575e-9 +- 1.2e-8
+attn_flash_own_fold_bm16_fa rows=5 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 3.045e-2, pair 2.692e-2; z(flash - per-row) -1.45; mean error against f64: flash -1.143e-6 +- 7.9e-7 (limit 6.2e-4), per-row +1.575e-9 +- 1.2e-8
+attn_flash_sg rows=5 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.235e-2, pair 1.956e-2; z(flash - per-row) -7.74; mean error against f64: flash -5.946e-6 +- 7.7e-7 (limit 6.2e-4), per-row -2.004e-8 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=5 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.235e-2, pair 1.956e-2; z(flash - per-row) -7.74; mean error against f64: flash -5.946e-6 +- 7.7e-7 (limit 6.2e-4), per-row -2.004e-8 +- 1.1e-8
+attn_flash_sg_fa rows=5 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.022e-2, pair 1.769e-2; z(flash - per-row) -0.67; mean error against f64: flash -5.366e-7 +- 7.7e-7 (limit 6.2e-4), per-row -2.004e-8 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=5 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.022e-2, pair 1.769e-2; z(flash - per-row) -0.67; mean error against f64: flash -5.366e-7 +- 7.7e-7 (limit 6.2e-4), per-row -2.004e-8 +- 1.1e-8
+test attn_flash_few_rows_tests::tests::attn_flash_few_rows_matches_per_row_route_on_noisy_inputs has been running for over 60 seconds
+        SLOW [> 60.000s] (───) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_matches_per_row_route_on_noisy_inputs
+attn_flash_sg rows=5 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 2.143e-2, pair 1.899e-2; z(flash - per-row) -8.49; mean error against f64: flash -6.257e-6 +- 7.3e-7 (limit 6.2e-4), per-row -1.385e-8 +- 9.7e-9
+attn_flash_own_fold_bm16 rows=5 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 2.143e-2, pair 1.899e-2; z(flash - per-row) -8.49; mean error against f64: flash -6.257e-6 +- 7.3e-7 (limit 6.2e-4), per-row -1.385e-8 +- 9.7e-9
+attn_flash_sg_fa rows=5 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 1.873e-2, pair 1.659e-2; z(flash - per-row) -1.17; mean error against f64: flash -8.675e-7 +- 7.3e-7 (limit 6.2e-4), per-row -1.385e-8 +- 9.7e-9
+attn_flash_own_fold_bm16_fa rows=5 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 1.873e-2, pair 1.659e-2; z(flash - per-row) -1.17; mean error against f64: flash -8.675e-7 +- 7.3e-7 (limit 6.2e-4), per-row -1.385e-8 +- 9.7e-9
+attn_flash_sg rows=6 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 4.503e-2, pair 4.065e-2; z(flash - per-row) -4.41; mean error against f64: flash -4.081e-6 +- 9.2e-7 (limit 3.2e-4), per-row -8.404e-9 +- 9.3e-9
+attn_flash_own_fold_bm16 rows=6 kv=8269 nh=16/8 seed=1 splits=8: max |err|/bound 5.153e-2, pair 4.458e-2; z(flash - per-row) -1.20; mean error against f64: flash -1.042e-6 +- 8.6e-7 (limit 1.7e-4), per-row -8.404e-9 +- 9.3e-9
+attn_flash_sg_fa rows=6 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 4.294e-2, pair 3.876e-2; z(flash - per-row) -1.59; mean error against f64: flash -1.479e-6 +- 9.2e-7 (limit 3.2e-4), per-row -8.404e-9 +- 9.3e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=8269 nh=16/8 seed=1 splits=8: max |err|/bound 5.082e-2, pair 4.397e-2; z(flash - per-row) +0.30; mean error against f64: flash +2.476e-7 +- 8.6e-7 (limit 1.7e-4), per-row -8.404e-9 +- 9.3e-9
+attn_flash_sg rows=6 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 5.895e-2, pair 5.311e-2; z(flash - per-row) -1.30; mean error against f64: flash -1.404e-6 +- 1.1e-6 (limit 3.2e-4), per-row -1.192e-8 +- 9.2e-9
+attn_flash_own_fold_bm16 rows=6 kv=8269 nh=16/8 seed=2 splits=8: max |err|/bound 7.153e-2, pair 6.282e-2; z(flash - per-row) -2.38; mean error against f64: flash -1.972e-6 +- 8.2e-7 (limit 1.7e-4), per-row -1.192e-8 +- 9.2e-9
+attn_flash_sg_fa rows=6 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 5.709e-2, pair 5.143e-2; z(flash - per-row) +1.20; mean error against f64: flash +1.283e-6 +- 1.1e-6 (limit 3.2e-4), per-row -1.192e-8 +- 9.2e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=8269 nh=16/8 seed=2 splits=8: max |err|/bound 7.056e-2, pair 6.196e-2; z(flash - per-row) -0.81; mean error against f64: flash -6.830e-7 +- 8.2e-7 (limit 1.7e-4), per-row -1.192e-8 +- 9.2e-9
+attn_flash_sg rows=6 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 8.683e-2, pair 7.735e-2; z(flash - per-row) -1.27; mean error against f64: flash -1.517e-6 +- 1.2e-6 (limit 3.2e-4), per-row +3.903e-9 +- 1.0e-8
+attn_flash_own_fold_bm16 rows=6 kv=8269 nh=16/8 seed=3 splits=8: max |err|/bound 1.063e-1, pair 9.219e-2; z(flash - per-row) -0.61; mean error against f64: flash -6.375e-7 +- 1.1e-6 (limit 1.7e-4), per-row +3.903e-9 +- 1.0e-8
+attn_flash_sg_fa rows=6 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 8.810e-2, pair 7.848e-2; z(flash - per-row) +0.96; mean error against f64: flash +1.147e-6 +- 1.2e-6 (limit 3.2e-4), per-row +3.903e-9 +- 1.0e-8
+attn_flash_own_fold_bm16_fa rows=6 kv=8269 nh=16/8 seed=3 splits=8: max |err|/bound 1.072e-1, pair 9.297e-2; z(flash - per-row) +0.62; mean error against f64: flash +6.556e-7 +- 1.1e-6 (limit 1.7e-4), per-row +3.903e-9 +- 1.0e-8
+attn_flash_sg rows=6 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.196e-2, pair 2.773e-2; z(flash - per-row) -5.22; mean error against f64: flash -3.883e-6 +- 7.4e-7 (limit 3.2e-4), per-row -1.877e-8 +- 8.9e-9
+attn_flash_own_fold_bm16 rows=6 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.196e-2, pair 2.773e-2; z(flash - per-row) -5.22; mean error against f64: flash -3.883e-6 +- 7.4e-7 (limit 3.2e-4), per-row -1.877e-8 +- 8.9e-9
+attn_flash_sg_fa rows=6 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.026e-2, pair 2.643e-2; z(flash - per-row) -1.63; mean error against f64: flash -1.226e-6 +- 7.4e-7 (limit 3.2e-4), per-row -1.877e-8 +- 8.9e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 3.026e-2, pair 2.643e-2; z(flash - per-row) -1.63; mean error against f64: flash -1.226e-6 +- 7.4e-7 (limit 3.2e-4), per-row -1.877e-8 +- 8.9e-9
+attn_flash_sg rows=6 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 4.117e-2, pair 3.606e-2; z(flash - per-row) -2.46; mean error against f64: flash -1.949e-6 +- 7.9e-7 (limit 3.2e-4), per-row -1.037e-8 +- 9.9e-9
+attn_flash_own_fold_bm16 rows=6 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 4.117e-2, pair 3.606e-2; z(flash - per-row) -2.46; mean error against f64: flash -1.949e-6 +- 7.9e-7 (limit 3.2e-4), per-row -1.037e-8 +- 9.9e-9
+attn_flash_sg_fa rows=6 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.881e-2, pair 3.398e-2; z(flash - per-row) +0.91; mean error against f64: flash +7.045e-7 +- 7.9e-7 (limit 3.2e-4), per-row -1.037e-8 +- 9.9e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.881e-2, pair 3.398e-2; z(flash - per-row) +0.91; mean error against f64: flash +7.045e-7 +- 7.9e-7 (limit 3.2e-4), per-row -1.037e-8 +- 9.9e-9
+attn_flash_sg rows=6 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.395e-2, pair 3.843e-2; z(flash - per-row) -3.66; mean error against f64: flash -3.315e-6 +- 9.0e-7 (limit 3.2e-4), per-row -1.885e-8 +- 8.8e-9
+attn_flash_own_fold_bm16 rows=6 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.395e-2, pair 3.843e-2; z(flash - per-row) -3.66; mean error against f64: flash -3.315e-6 +- 9.0e-7 (limit 3.2e-4), per-row -1.885e-8 +- 8.8e-9
+attn_flash_sg_fa rows=6 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.195e-2, pair 3.668e-2; z(flash - per-row) -0.71; mean error against f64: flash -6.595e-7 +- 9.0e-7 (limit 3.2e-4), per-row -1.885e-8 +- 8.8e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.195e-2, pair 3.668e-2; z(flash - per-row) -0.71; mean error against f64: flash -6.595e-7 +- 9.0e-7 (limit 3.2e-4), per-row -1.885e-8 +- 8.8e-9
+attn_flash_sg rows=6 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 2.128e-2, pair 1.887e-2; z(flash - per-row) -7.50; mean error against f64: flash -5.296e-6 +- 7.0e-7 (limit 6.2e-4), per-row -1.853e-8 +- 9.5e-9
+attn_flash_own_fold_bm16 rows=6 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 2.128e-2, pair 1.887e-2; z(flash - per-row) -7.50; mean error against f64: flash -5.296e-6 +- 7.0e-7 (limit 6.2e-4), per-row -1.853e-8 +- 9.5e-9
+attn_flash_sg_fa rows=6 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 1.918e-2, pair 1.700e-2; z(flash - per-row) +0.19; mean error against f64: flash +1.125e-7 +- 7.0e-7 (limit 6.2e-4), per-row -1.853e-8 +- 9.5e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 1.918e-2, pair 1.700e-2; z(flash - per-row) +0.19; mean error against f64: flash +1.125e-7 +- 7.0e-7 (limit 6.2e-4), per-row -1.853e-8 +- 9.5e-9
+attn_flash_sg rows=6 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 1.879e-2, pair 1.654e-2; z(flash - per-row) -7.32; mean error against f64: flash -4.349e-6 +- 5.9e-7 (limit 6.2e-4), per-row -1.171e-8 +- 9.6e-9
+attn_flash_own_fold_bm16 rows=6 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 1.879e-2, pair 1.654e-2; z(flash - per-row) -7.32; mean error against f64: flash -4.349e-6 +- 5.9e-7 (limit 6.2e-4), per-row -1.171e-8 +- 9.6e-9
+attn_flash_sg_fa rows=6 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 1.774e-2, pair 1.570e-2; z(flash - per-row) +1.87; mean error against f64: flash +1.097e-6 +- 5.9e-7 (limit 6.2e-4), per-row -1.171e-8 +- 9.6e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 1.774e-2, pair 1.570e-2; z(flash - per-row) +1.87; mean error against f64: flash +1.097e-6 +- 5.9e-7 (limit 6.2e-4), per-row -1.171e-8 +- 9.6e-9
+attn_flash_sg rows=6 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 2.100e-2, pair 1.862e-2; z(flash - per-row) -10.13; mean error against f64: flash -5.663e-6 +- 5.6e-7 (limit 6.2e-4), per-row +8.064e-9 +- 1.0e-8
+attn_flash_own_fold_bm16 rows=6 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 2.100e-2, pair 1.862e-2; z(flash - per-row) -10.13; mean error against f64: flash -5.663e-6 +- 5.6e-7 (limit 6.2e-4), per-row +8.064e-9 +- 1.0e-8
+attn_flash_sg_fa rows=6 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 1.858e-2, pair 1.647e-2; z(flash - per-row) -0.50; mean error against f64: flash -2.739e-7 +- 5.6e-7 (limit 6.2e-4), per-row +8.064e-9 +- 1.0e-8
+attn_flash_own_fold_bm16_fa rows=6 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 1.858e-2, pair 1.647e-2; z(flash - per-row) -0.50; mean error against f64: flash -2.739e-7 +- 5.6e-7 (limit 6.2e-4), per-row +8.064e-9 +- 1.0e-8
+attn_flash_sg rows=7 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 6.321e-2, pair 5.650e-2; z(flash - per-row) -2.58; mean error against f64: flash -2.532e-6 +- 9.9e-7 (limit 3.2e-4), per-row +1.043e-8 +- 7.5e-9
+attn_flash_own_fold_bm16 rows=7 kv=8269 nh=16/8 seed=1 splits=8: max |err|/bound 6.668e-2, pair 5.824e-2; z(flash - per-row) -3.00; mean error against f64: flash -2.624e-6 +- 8.8e-7 (limit 1.7e-4), per-row +1.043e-8 +- 7.5e-9
+attn_flash_sg_fa rows=7 kv=8269 nh=16/8 seed=1 splits=4: max |err|/bound 6.500e-2, pair 5.810e-2; z(flash - per-row) +0.13; mean error against f64: flash +1.388e-7 +- 9.9e-7 (limit 3.2e-4), per-row +1.043e-8 +- 7.5e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=8269 nh=16/8 seed=1 splits=8: max |err|/bound 6.595e-2, pair 5.760e-2; z(flash - per-row) -1.52; mean error against f64: flash -1.322e-6 +- 8.8e-7 (limit 1.7e-4), per-row +1.043e-8 +- 7.5e-9
+attn_flash_sg rows=7 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 4.213e-2, pair 3.793e-2; z(flash - per-row) -2.57; mean error against f64: flash -2.313e-6 +- 9.0e-7 (limit 3.2e-4), per-row +4.210e-10 +- 8.7e-9
+attn_flash_own_fold_bm16 rows=7 kv=8269 nh=16/8 seed=2 splits=8: max |err|/bound 4.971e-2, pair 4.381e-2; z(flash - per-row) -1.83; mean error against f64: flash -1.657e-6 +- 9.0e-7 (limit 1.7e-4), per-row +4.210e-10 +- 8.7e-9
+attn_flash_sg_fa rows=7 kv=8269 nh=16/8 seed=2 splits=4: max |err|/bound 4.053e-2, pair 3.648e-2; z(flash - per-row) +0.41; mean error against f64: flash +3.712e-7 +- 9.0e-7 (limit 3.2e-4), per-row +4.210e-10 +- 8.7e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=8269 nh=16/8 seed=2 splits=8: max |err|/bound 5.071e-2, pair 4.462e-2; z(flash - per-row) -0.40; mean error against f64: flash -3.603e-7 +- 9.0e-7 (limit 1.7e-4), per-row +4.210e-10 +- 8.7e-9
+attn_flash_sg rows=7 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 4.520e-2, pair 4.025e-2; z(flash - per-row) -2.69; mean error against f64: flash -2.557e-6 +- 9.4e-7 (limit 3.2e-4), per-row -1.508e-8 +- 7.9e-9
+attn_flash_own_fold_bm16 rows=7 kv=8269 nh=16/8 seed=3 splits=8: max |err|/bound 5.542e-2, pair 4.895e-2; z(flash - per-row) -0.50; mean error against f64: flash -4.643e-7 +- 9.0e-7 (limit 1.7e-4), per-row -1.508e-8 +- 7.9e-9
+attn_flash_sg_fa rows=7 kv=8269 nh=16/8 seed=3 splits=4: max |err|/bound 4.376e-2, pair 3.897e-2; z(flash - per-row) +0.15; mean error against f64: flash +1.271e-7 +- 9.4e-7 (limit 3.2e-4), per-row -1.508e-8 +- 7.9e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=8269 nh=16/8 seed=3 splits=8: max |err|/bound 5.656e-2, pair 5.016e-2; z(flash - per-row) +0.97; mean error against f64: flash +8.530e-7 +- 9.0e-7 (limit 1.7e-4), per-row -1.508e-8 +- 7.9e-9
+attn_flash_sg rows=7 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 6.938e-2, pair 6.063e-2; z(flash - per-row) -3.82; mean error against f64: flash -2.868e-6 +- 7.5e-7 (limit 3.2e-4), per-row -8.912e-9 +- 9.3e-9
+attn_flash_own_fold_bm16 rows=7 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 6.938e-2, pair 6.063e-2; z(flash - per-row) -3.82; mean error against f64: flash -2.868e-6 +- 7.5e-7 (limit 3.2e-4), per-row -8.912e-9 +- 9.3e-9
+attn_flash_sg_fa rows=7 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 7.036e-2, pair 6.149e-2; z(flash - per-row) -0.26; mean error against f64: flash -2.049e-7 +- 7.5e-7 (limit 3.2e-4), per-row -8.912e-9 +- 9.3e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=16449 nh=16/8 seed=1 splits=8: max |err|/bound 7.036e-2, pair 6.149e-2; z(flash - per-row) -0.26; mean error against f64: flash -2.049e-7 +- 7.5e-7 (limit 3.2e-4), per-row -8.912e-9 +- 9.3e-9
+attn_flash_sg rows=7 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.031e-2, pair 2.688e-2; z(flash - per-row) -3.04; mean error against f64: flash -1.968e-6 +- 6.4e-7 (limit 3.2e-4), per-row -1.902e-8 +- 9.5e-9
+attn_flash_own_fold_bm16 rows=7 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 3.031e-2, pair 2.688e-2; z(flash - per-row) -3.04; mean error against f64: flash -1.968e-6 +- 6.4e-7 (limit 3.2e-4), per-row -1.902e-8 +- 9.5e-9
+attn_flash_sg_fa rows=7 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 2.827e-2, pair 2.507e-2; z(flash - per-row) +1.16; mean error against f64: flash +7.265e-7 +- 6.4e-7 (limit 3.2e-4), per-row -1.902e-8 +- 9.5e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=16449 nh=16/8 seed=2 splits=8: max |err|/bound 2.827e-2, pair 2.507e-2; z(flash - per-row) +1.16; mean error against f64: flash +7.265e-7 +- 6.4e-7 (limit 3.2e-4), per-row -1.902e-8 +- 9.5e-9
+attn_flash_sg rows=7 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.425e-2, pair 3.882e-2; z(flash - per-row) -6.06; mean error against f64: flash -4.399e-6 +- 7.2e-7 (limit 3.2e-4), per-row -1.366e-8 +- 9.5e-9
+attn_flash_own_fold_bm16 rows=7 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.425e-2, pair 3.882e-2; z(flash - per-row) -6.06; mean error against f64: flash -4.399e-6 +- 7.2e-7 (limit 3.2e-4), per-row -1.366e-8 +- 9.5e-9
+attn_flash_sg_fa rows=7 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.236e-2, pair 3.716e-2; z(flash - per-row) -2.38; mean error against f64: flash -1.730e-6 +- 7.2e-7 (limit 3.2e-4), per-row -1.366e-8 +- 9.5e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=16449 nh=16/8 seed=3 splits=8: max |err|/bound 4.236e-2, pair 3.716e-2; z(flash - per-row) -2.38; mean error against f64: flash -1.730e-6 +- 7.2e-7 (limit 3.2e-4), per-row -1.366e-8 +- 9.5e-9
+attn_flash_sg rows=7 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 1.832e-2, pair 1.631e-2; z(flash - per-row) -11.43; mean error against f64: flash -6.477e-6 +- 5.6e-7 (limit 6.2e-4), per-row -1.899e-8 +- 9.0e-9
+attn_flash_own_fold_bm16 rows=7 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 1.832e-2, pair 1.631e-2; z(flash - per-row) -11.43; mean error against f64: flash -6.477e-6 +- 5.6e-7 (limit 6.2e-4), per-row -1.899e-8 +- 9.0e-9
+attn_flash_sg_fa rows=7 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 1.778e-2, pair 1.558e-2; z(flash - per-row) -1.87; mean error against f64: flash -1.074e-6 +- 5.6e-7 (limit 6.2e-4), per-row -1.899e-8 +- 9.0e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=32833 nh=16/8 seed=1 splits=8: max |err|/bound 1.778e-2, pair 1.558e-2; z(flash - per-row) -1.87; mean error against f64: flash -1.074e-6 +- 5.6e-7 (limit 6.2e-4), per-row -1.899e-8 +- 9.0e-9
+attn_flash_sg rows=7 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.448e-2, pair 2.172e-2; z(flash - per-row) -11.10; mean error against f64: flash -6.755e-6 +- 6.1e-7 (limit 6.2e-4), per-row -1.013e-8 +- 9.1e-9
+attn_flash_own_fold_bm16 rows=7 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.448e-2, pair 2.172e-2; z(flash - per-row) -11.10; mean error against f64: flash -6.755e-6 +- 6.1e-7 (limit 6.2e-4), per-row -1.013e-8 +- 9.1e-9
+attn_flash_sg_fa rows=7 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.697e-2, pair 2.392e-2; z(flash - per-row) -2.16; mean error against f64: flash -1.325e-6 +- 6.1e-7 (limit 6.2e-4), per-row -1.013e-8 +- 9.1e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=32833 nh=16/8 seed=2 splits=8: max |err|/bound 2.697e-2, pair 2.392e-2; z(flash - per-row) -2.16; mean error against f64: flash -1.325e-6 +- 6.1e-7 (limit 6.2e-4), per-row -1.013e-8 +- 9.1e-9
+attn_flash_sg rows=7 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 2.252e-2, pair 2.005e-2; z(flash - per-row) -8.98; mean error against f64: flash -5.245e-6 +- 5.8e-7 (limit 6.2e-4), per-row -1.993e-8 +- 8.6e-9
+attn_flash_own_fold_bm16 rows=7 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 2.252e-2, pair 2.005e-2; z(flash - per-row) -8.98; mean error against f64: flash -5.245e-6 +- 5.8e-7 (limit 6.2e-4), per-row -1.993e-8 +- 8.6e-9
+attn_flash_sg_fa rows=7 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 2.028e-2, pair 1.806e-2; z(flash - per-row) +0.35; mean error against f64: flash +1.869e-7 +- 5.8e-7 (limit 6.2e-4), per-row -1.993e-8 +- 8.6e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=32833 nh=16/8 seed=3 splits=8: max |err|/bound 2.028e-2, pair 1.806e-2; z(flash - per-row) +0.35; mean error against f64: flash +1.869e-7 +- 5.8e-7 (limit 6.2e-4), per-row -1.993e-8 +- 8.6e-9
+attn_flash_sg rows=2 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 7.332e-2, pair 6.536e-2; z(flash - per-row) -2.77; mean error against f64: flash -3.769e-6 +- 1.4e-6 (limit 3.2e-4), per-row -1.109e-8 +- 1.5e-8
+attn_flash_own_fold_bm16 rows=2 kv=8269 nh=32/8 seed=1 splits=8: max |err|/bound 8.117e-2, pair 7.048e-2; z(flash - per-row) -2.44; mean error against f64: flash -3.014e-6 +- 1.2e-6 (limit 1.7e-4), per-row -1.109e-8 +- 1.5e-8
+attn_flash_sg_fa rows=2 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 7.250e-2, pair 6.463e-2; z(flash - per-row) -0.76; mean error against f64: flash -1.051e-6 +- 1.4e-6 (limit 3.2e-4), per-row -1.109e-8 +- 1.5e-8
+attn_flash_own_fold_bm16_fa rows=2 kv=8269 nh=32/8 seed=1 splits=8: max |err|/bound 8.016e-2, pair 6.960e-2; z(flash - per-row) -1.37; mean error against f64: flash -1.698e-6 +- 1.2e-6 (limit 1.7e-4), per-row -1.109e-8 +- 1.5e-8
+attn_flash_sg rows=2 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 5.818e-2, pair 5.234e-2; z(flash - per-row) -1.61; mean error against f64: flash -2.571e-6 +- 1.6e-6 (limit 3.2e-4), per-row +5.629e-9 +- 1.2e-8
+attn_flash_own_fold_bm16 rows=2 kv=8269 nh=32/8 seed=2 splits=8: max |err|/bound 5.722e-2, pair 5.002e-2; z(flash - per-row) -0.54; mean error against f64: flash -6.570e-7 +- 1.2e-6 (limit 1.7e-4), per-row +5.629e-9 +- 1.2e-8
+attn_flash_sg_fa rows=2 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 6.004e-2, pair 5.402e-2; z(flash - per-row) +0.07; mean error against f64: flash +1.103e-7 +- 1.6e-6 (limit 3.2e-4), per-row +5.629e-9 +- 1.2e-8
+attn_flash_own_fold_bm16_fa rows=2 kv=8269 nh=32/8 seed=2 splits=8: max |err|/bound 5.803e-2, pair 5.113e-2; z(flash - per-row) +0.53; mean error against f64: flash +6.547e-7 +- 1.2e-6 (limit 1.7e-4), per-row +5.629e-9 +- 1.2e-8
+attn_flash_sg rows=2 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.364e-2, pair 4.773e-2; z(flash - per-row) -3.27; mean error against f64: flash -3.628e-6 +- 1.1e-6 (limit 3.2e-4), per-row +7.583e-11 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=2 kv=8269 nh=32/8 seed=3 splits=8: max |err|/bound 5.997e-2, pair 5.195e-2; z(flash - per-row) -1.70; mean error against f64: flash -1.874e-6 +- 1.1e-6 (limit 1.7e-4), per-row +7.583e-11 +- 1.1e-8
+attn_flash_sg_fa rows=2 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.287e-2, pair 4.705e-2; z(flash - per-row) -0.92; mean error against f64: flash -1.016e-6 +- 1.1e-6 (limit 3.2e-4), per-row +7.583e-11 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=2 kv=8269 nh=32/8 seed=3 splits=8: max |err|/bound 5.927e-2, pair 5.136e-2; z(flash - per-row) -0.53; mean error against f64: flash -5.856e-7 +- 1.1e-6 (limit 1.7e-4), per-row +7.583e-11 +- 1.1e-8
+attn_flash_sg rows=2 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 3.330e-2, pair 2.958e-2; z(flash - per-row) -3.69; mean error against f64: flash -3.357e-6 +- 9.2e-7 (limit 3.2e-4), per-row +1.626e-8 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=2 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 3.330e-2, pair 2.958e-2; z(flash - per-row) -3.69; mean error against f64: flash -3.357e-6 +- 9.2e-7 (limit 3.2e-4), per-row +1.626e-8 +- 1.1e-8
+attn_flash_sg_fa rows=2 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 3.519e-2, pair 3.124e-2; z(flash - per-row) -0.82; mean error against f64: flash -7.308e-7 +- 9.1e-7 (limit 3.2e-4), per-row +1.626e-8 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=2 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 3.519e-2, pair 3.124e-2; z(flash - per-row) -0.82; mean error against f64: flash -7.308e-7 +- 9.1e-7 (limit 3.2e-4), per-row +1.626e-8 +- 1.1e-8
+attn_flash_sg rows=2 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 5.353e-2, pair 4.760e-2; z(flash - per-row) -3.08; mean error against f64: flash -3.270e-6 +- 1.1e-6 (limit 3.2e-4), per-row -1.806e-8 +- 9.5e-9
+attn_flash_own_fold_bm16 rows=2 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 5.353e-2, pair 4.760e-2; z(flash - per-row) -3.08; mean error against f64: flash -3.270e-6 +- 1.1e-6 (limit 3.2e-4), per-row -1.806e-8 +- 9.5e-9
+attn_flash_sg_fa rows=2 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 5.145e-2, pair 4.575e-2; z(flash - per-row) -0.52; mean error against f64: flash -5.646e-7 +- 1.1e-6 (limit 3.2e-4), per-row -1.806e-8 +- 9.5e-9
+attn_flash_own_fold_bm16_fa rows=2 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 5.145e-2, pair 4.575e-2; z(flash - per-row) -0.52; mean error against f64: flash -5.646e-7 +- 1.1e-6 (limit 3.2e-4), per-row -1.806e-8 +- 9.5e-9
+attn_flash_sg rows=2 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 2.979e-2, pair 2.629e-2; z(flash - per-row) -5.01; mean error against f64: flash -4.399e-6 +- 8.8e-7 (limit 3.2e-4), per-row -7.882e-9 +- 1.2e-8
+attn_flash_own_fold_bm16 rows=2 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 2.979e-2, pair 2.629e-2; z(flash - per-row) -5.01; mean error against f64: flash -4.399e-6 +- 8.8e-7 (limit 3.2e-4), per-row -7.882e-9 +- 1.2e-8
+attn_flash_sg_fa rows=2 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 3.090e-2, pair 2.741e-2; z(flash - per-row) -1.95; mean error against f64: flash -1.710e-6 +- 8.7e-7 (limit 3.2e-4), per-row -7.882e-9 +- 1.2e-8
+attn_flash_own_fold_bm16_fa rows=2 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 3.090e-2, pair 2.741e-2; z(flash - per-row) -1.95; mean error against f64: flash -1.710e-6 +- 8.7e-7 (limit 3.2e-4), per-row -7.882e-9 +- 1.2e-8
+attn_flash_sg rows=2 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 1.919e-2, pair 1.719e-2; z(flash - per-row) -7.72; mean error against f64: flash -6.156e-6 +- 8.0e-7 (limit 6.2e-4), per-row -1.127e-8 +- 9.5e-9
+attn_flash_own_fold_bm16 rows=2 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 1.919e-2, pair 1.719e-2; z(flash - per-row) -7.72; mean error against f64: flash -6.156e-6 +- 8.0e-7 (limit 6.2e-4), per-row -1.127e-8 +- 9.5e-9
+attn_flash_sg_fa rows=2 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 1.986e-2, pair 1.750e-2; z(flash - per-row) -0.89; mean error against f64: flash -7.164e-7 +- 7.9e-7 (limit 6.2e-4), per-row -1.127e-8 +- 9.5e-9
+attn_flash_own_fold_bm16_fa rows=2 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 1.986e-2, pair 1.750e-2; z(flash - per-row) -0.89; mean error against f64: flash -7.164e-7 +- 7.9e-7 (limit 6.2e-4), per-row -1.127e-8 +- 9.5e-9
+attn_flash_sg rows=2 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 1.806e-2, pair 1.608e-2; z(flash - per-row) -6.84; mean error against f64: flash -5.434e-6 +- 7.9e-7 (limit 6.2e-4), per-row -2.972e-8 +- 1.2e-8
+attn_flash_own_fold_bm16 rows=2 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 1.806e-2, pair 1.608e-2; z(flash - per-row) -6.84; mean error against f64: flash -5.434e-6 +- 7.9e-7 (limit 6.2e-4), per-row -2.972e-8 +- 1.2e-8
+attn_flash_sg_fa rows=2 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 1.673e-2, pair 1.481e-2; z(flash - per-row) -0.11; mean error against f64: flash -1.142e-7 +- 8.0e-7 (limit 6.2e-4), per-row -2.972e-8 +- 1.2e-8
+attn_flash_own_fold_bm16_fa rows=2 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 1.673e-2, pair 1.481e-2; z(flash - per-row) -0.11; mean error against f64: flash -1.142e-7 +- 8.0e-7 (limit 6.2e-4), per-row -2.972e-8 +- 1.2e-8
+attn_flash_sg rows=2 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 1.939e-2, pair 1.729e-2; z(flash - per-row) -6.80; mean error against f64: flash -4.916e-6 +- 7.2e-7 (limit 6.2e-4), per-row -5.077e-9 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=2 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 1.939e-2, pair 1.729e-2; z(flash - per-row) -6.80; mean error against f64: flash -4.916e-6 +- 7.2e-7 (limit 6.2e-4), per-row -5.077e-9 +- 1.1e-8
+attn_flash_sg_fa rows=2 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 1.694e-2, pair 1.511e-2; z(flash - per-row) +0.69; mean error against f64: flash +4.955e-7 +- 7.2e-7 (limit 6.2e-4), per-row -5.077e-9 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=2 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 1.694e-2, pair 1.511e-2; z(flash - per-row) +0.69; mean error against f64: flash +4.955e-7 +- 7.2e-7 (limit 6.2e-4), per-row -5.077e-9 +- 1.1e-8
+attn_flash_sg rows=3 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 4.527e-2, pair 4.115e-2; z(flash - per-row) -1.80; mean error against f64: flash -1.749e-6 +- 9.7e-7 (limit 3.2e-4), per-row -8.696e-9 +- 9.9e-9
+attn_flash_own_fold_bm16 rows=3 kv=8269 nh=32/8 seed=1 splits=8: max |err|/bound 4.706e-2, pair 4.137e-2; z(flash - per-row) -1.75; mean error against f64: flash -1.527e-6 +- 8.6e-7 (limit 1.7e-4), per-row -8.696e-9 +- 9.9e-9
+attn_flash_sg_fa rows=3 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 4.638e-2, pair 4.160e-2; z(flash - per-row) +0.95; mean error against f64: flash +9.160e-7 +- 9.7e-7 (limit 3.2e-4), per-row -8.696e-9 +- 9.9e-9
+attn_flash_own_fold_bm16_fa rows=3 kv=8269 nh=32/8 seed=1 splits=8: max |err|/bound 4.603e-2, pair 4.047e-2; z(flash - per-row) -0.25; mean error against f64: flash -2.229e-7 +- 8.7e-7 (limit 1.7e-4), per-row -8.696e-9 +- 9.9e-9
+attn_flash_sg rows=3 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 7.022e-2, pair 6.227e-2; z(flash - per-row) -2.71; mean error against f64: flash -3.256e-6 +- 1.2e-6 (limit 3.2e-4), per-row -7.792e-9 +- 9.8e-9
+attn_flash_own_fold_bm16 rows=3 kv=8269 nh=32/8 seed=2 splits=8: max |err|/bound 5.328e-2, pair 4.663e-2; z(flash - per-row) -2.12; mean error against f64: flash -2.036e-6 +- 9.6e-7 (limit 1.7e-4), per-row -7.792e-9 +- 9.8e-9
+attn_flash_sg_fa rows=3 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 7.158e-2, pair 6.347e-2; z(flash - per-row) -0.53; mean error against f64: flash -6.386e-7 +- 1.2e-6 (limit 3.2e-4), per-row -7.792e-9 +- 9.8e-9
+attn_flash_own_fold_bm16_fa rows=3 kv=8269 nh=32/8 seed=2 splits=8: max |err|/bound 5.208e-2, pair 4.557e-2; z(flash - per-row) -0.76; mean error against f64: flash -7.385e-7 +- 9.6e-7 (limit 1.7e-4), per-row -7.792e-9 +- 9.8e-9
+attn_flash_sg rows=3 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.929e-2, pair 5.217e-2; z(flash - per-row) -1.89; mean error against f64: flash -2.341e-6 +- 1.2e-6 (limit 3.2e-4), per-row -9.358e-9 +- 9.1e-9
+attn_flash_own_fold_bm16 rows=3 kv=8269 nh=32/8 seed=3 splits=8: max |err|/bound 7.406e-2, pair 6.337e-2; z(flash - per-row) -0.36; mean error against f64: flash -3.330e-7 +- 9.1e-7 (limit 1.7e-4), per-row -9.358e-9 +- 9.1e-9
+attn_flash_sg_fa rows=3 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.835e-2, pair 5.134e-2; z(flash - per-row) +0.25; mean error against f64: flash +3.040e-7 +- 1.2e-6 (limit 3.2e-4), per-row -9.358e-9 +- 9.1e-9
+attn_flash_own_fold_bm16_fa rows=3 kv=8269 nh=32/8 seed=3 splits=8: max |err|/bound 7.334e-2, pair 6.277e-2; z(flash - per-row) +1.09; mean error against f64: flash +9.794e-7 +- 9.1e-7 (limit 1.7e-4), per-row -9.358e-9 +- 9.1e-9
+        SLOW [>120.000s] (───) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_matches_per_row_route_on_noisy_inputs
+attn_flash_sg rows=3 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 3.858e-2, pair 3.377e-2; z(flash - per-row) -6.44; mean error against f64: flash -5.087e-6 +- 7.9e-7 (limit 3.2e-4), per-row -7.423e-9 +- 9.7e-9
+attn_flash_own_fold_bm16 rows=3 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 3.858e-2, pair 3.377e-2; z(flash - per-row) -6.44; mean error against f64: flash -5.087e-6 +- 7.9e-7 (limit 3.2e-4), per-row -7.423e-9 +- 9.7e-9
+attn_flash_sg_fa rows=3 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 3.670e-2, pair 3.212e-2; z(flash - per-row) -3.06; mean error against f64: flash -2.411e-6 +- 7.9e-7 (limit 3.2e-4), per-row -7.423e-9 +- 9.7e-9
+attn_flash_own_fold_bm16_fa rows=3 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 3.670e-2, pair 3.212e-2; z(flash - per-row) -3.06; mean error against f64: flash -2.411e-6 +- 7.9e-7 (limit 3.2e-4), per-row -7.423e-9 +- 9.7e-9
+attn_flash_sg rows=3 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 3.044e-2, pair 2.689e-2; z(flash - per-row) -2.81; mean error against f64: flash -1.911e-6 +- 6.8e-7 (limit 3.2e-4), per-row +8.139e-10 +- 1.0e-8
+attn_flash_own_fold_bm16 rows=3 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 3.044e-2, pair 2.689e-2; z(flash - per-row) -2.81; mean error against f64: flash -1.911e-6 +- 6.8e-7 (limit 3.2e-4), per-row +8.139e-10 +- 1.0e-8
+attn_flash_sg_fa rows=3 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 3.198e-2, pair 2.826e-2; z(flash - per-row) +1.06; mean error against f64: flash +7.221e-7 +- 6.8e-7 (limit 3.2e-4), per-row +8.139e-10 +- 1.0e-8
+attn_flash_own_fold_bm16_fa rows=3 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 3.198e-2, pair 2.826e-2; z(flash - per-row) +1.06; mean error against f64: flash +7.221e-7 +- 6.8e-7 (limit 3.2e-4), per-row +8.139e-10 +- 1.0e-8
+attn_flash_sg rows=3 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 4.601e-2, pair 4.024e-2; z(flash - per-row) -4.82; mean error against f64: flash -4.257e-6 +- 8.8e-7 (limit 3.2e-4), per-row -1.208e-8 +- 9.6e-9
+attn_flash_own_fold_bm16 rows=3 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 4.601e-2, pair 4.024e-2; z(flash - per-row) -4.82; mean error against f64: flash -4.257e-6 +- 8.8e-7 (limit 3.2e-4), per-row -1.208e-8 +- 9.6e-9
+attn_flash_sg_fa rows=3 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 4.388e-2, pair 3.838e-2; z(flash - per-row) -1.81; mean error against f64: flash -1.604e-6 +- 8.8e-7 (limit 3.2e-4), per-row -1.208e-8 +- 9.6e-9
+attn_flash_own_fold_bm16_fa rows=3 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 4.388e-2, pair 3.838e-2; z(flash - per-row) -1.81; mean error against f64: flash -1.604e-6 +- 8.8e-7 (limit 3.2e-4), per-row -1.208e-8 +- 9.6e-9
+attn_flash_sg rows=3 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 2.209e-2, pair 1.952e-2; z(flash - per-row) -8.39; mean error against f64: flash -6.001e-6 +- 7.1e-7 (limit 6.2e-4), per-row -2.471e-8 +- 1.1e-8
+attn_flash_own_fold_bm16 rows=3 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 2.209e-2, pair 1.952e-2; z(flash - per-row) -8.39; mean error against f64: flash -6.001e-6 +- 7.1e-7 (limit 6.2e-4), per-row -2.471e-8 +- 1.1e-8
+attn_flash_sg_fa rows=3 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 1.988e-2, pair 1.756e-2; z(flash - per-row) -0.83; mean error against f64: flash -6.137e-7 +- 7.1e-7 (limit 6.2e-4), per-row -2.471e-8 +- 1.1e-8
+attn_flash_own_fold_bm16_fa rows=3 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 1.988e-2, pair 1.756e-2; z(flash - per-row) -0.83; mean error against f64: flash -6.137e-7 +- 7.1e-7 (limit 6.2e-4), per-row -2.471e-8 +- 1.1e-8
+attn_flash_sg rows=3 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.448e-2, pair 2.150e-2; z(flash - per-row) -7.31; mean error against f64: flash -5.145e-6 +- 7.0e-7 (limit 6.2e-4), per-row -6.084e-9 +- 9.0e-9
+attn_flash_own_fold_bm16 rows=3 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.448e-2, pair 2.150e-2; z(flash - per-row) -7.31; mean error against f64: flash -5.145e-6 +- 7.0e-7 (limit 6.2e-4), per-row -6.084e-9 +- 9.0e-9
+attn_flash_sg_fa rows=3 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.665e-2, pair 2.341e-2; z(flash - per-row) +0.30; mean error against f64: flash +2.022e-7 +- 7.1e-7 (limit 6.2e-4), per-row -6.084e-9 +- 9.0e-9
+attn_flash_own_fold_bm16_fa rows=3 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.665e-2, pair 2.341e-2; z(flash - per-row) +0.30; mean error against f64: flash +2.022e-7 +- 7.1e-7 (limit 6.2e-4), per-row -6.084e-9 +- 9.0e-9
+attn_flash_sg rows=3 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.595e-2, pair 2.307e-2; z(flash - per-row) -7.24; mean error against f64: flash -4.518e-6 +- 6.2e-7 (limit 6.2e-4), per-row -9.187e-9 +- 1.0e-8
+attn_flash_own_fold_bm16 rows=3 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.595e-2, pair 2.307e-2; z(flash - per-row) -7.24; mean error against f64: flash -4.518e-6 +- 6.2e-7 (limit 6.2e-4), per-row -9.187e-9 +- 1.0e-8
+attn_flash_sg_fa rows=3 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.362e-2, pair 2.102e-2; z(flash - per-row) +1.37; mean error against f64: flash +8.431e-7 +- 6.2e-7 (limit 6.2e-4), per-row -9.187e-9 +- 1.0e-8
+attn_flash_own_fold_bm16_fa rows=3 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.362e-2, pair 2.102e-2; z(flash - per-row) +1.37; mean error against f64: flash +8.431e-7 +- 6.2e-7 (limit 6.2e-4), per-row -9.187e-9 +- 1.0e-8
+attn_flash_sg rows=4 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 4.535e-2, pair 4.081e-2; z(flash - per-row) -0.99; mean error against f64: flash -9.436e-7 +- 9.5e-7 (limit 3.2e-4), per-row -2.675e-9 +- 7.4e-9
+attn_flash_own_fold_bm16 rows=4 kv=8269 nh=32/8 seed=1 splits=8: max |err|/bound 5.770e-2, pair 5.025e-2; z(flash - per-row) -1.31; mean error against f64: flash -1.130e-6 +- 8.6e-7 (limit 1.7e-4), per-row -2.675e-9 +- 7.4e-9
+attn_flash_sg_fa rows=4 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 4.400e-2, pair 3.960e-2; z(flash - per-row) +1.81; mean error against f64: flash +1.722e-6 +- 9.5e-7 (limit 3.2e-4), per-row -2.675e-9 +- 7.4e-9
+attn_flash_own_fold_bm16_fa rows=4 kv=8269 nh=32/8 seed=1 splits=8: max |err|/bound 5.652e-2, pair 4.923e-2; z(flash - per-row) +0.22; mean error against f64: flash +1.823e-7 +- 8.6e-7 (limit 1.7e-4), per-row -2.675e-9 +- 7.4e-9
+attn_flash_sg rows=4 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 4.154e-2, pair 3.719e-2; z(flash - per-row) -2.53; mean error against f64: flash -2.171e-6 +- 8.6e-7 (limit 3.2e-4), per-row +1.548e-9 +- 9.0e-9
+attn_flash_own_fold_bm16 rows=4 kv=8269 nh=32/8 seed=2 splits=8: max |err|/bound 5.185e-2, pair 4.589e-2; z(flash - per-row) -0.35; mean error against f64: flash -2.774e-7 +- 8.0e-7 (limit 1.7e-4), per-row +1.548e-9 +- 9.0e-9
+attn_flash_sg_fa rows=4 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 3.997e-2, pair 3.579e-2; z(flash - per-row) +0.54; mean error against f64: flash +4.639e-7 +- 8.6e-7 (limit 3.2e-4), per-row +1.548e-9 +- 9.0e-9
+attn_flash_own_fold_bm16_fa rows=4 kv=8269 nh=32/8 seed=2 splits=8: max |err|/bound 5.295e-2, pair 4.686e-2; z(flash - per-row) +1.28; mean error against f64: flash +1.027e-6 +- 8.0e-7 (limit 1.7e-4), per-row +1.548e-9 +- 9.0e-9
+attn_flash_sg rows=4 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.042e-2, pair 4.530e-2; z(flash - per-row) -2.78; mean error against f64: flash -2.727e-6 +- 9.8e-7 (limit 3.2e-4), per-row -7.410e-9 +- 8.6e-9
+attn_flash_own_fold_bm16 rows=4 kv=8269 nh=32/8 seed=3 splits=8: max |err|/bound 5.995e-2, pair 5.253e-2; z(flash - per-row) -1.01; mean error against f64: flash -7.265e-7 +- 7.1e-7 (limit 1.7e-4), per-row -7.410e-9 +- 8.6e-9
+attn_flash_sg_fa rows=4 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 4.858e-2, pair 4.365e-2; z(flash - per-row) -0.01; mean error against f64: flash -1.641e-8 +- 9.8e-7 (limit 3.2e-4), per-row -7.410e-9 +- 8.6e-9
+attn_flash_own_fold_bm16_fa rows=4 kv=8269 nh=32/8 seed=3 splits=8: max |err|/bound 5.849e-2, pair 5.125e-2; z(flash - per-row) +0.85; mean error against f64: flash +5.965e-7 +- 7.1e-7 (limit 1.7e-4), per-row -7.410e-9 +- 8.6e-9
+attn_flash_sg rows=4 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 4.916e-2, pair 4.338e-2; z(flash - per-row) -5.53; mean error against f64: flash -3.792e-6 +- 6.9e-7 (limit 3.2e-4), per-row -9.343e-9 +- 8.0e-9
+attn_flash_own_fold_bm16 rows=4 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 4.916e-2, pair 4.338e-2; z(flash - per-row) -5.53; mean error against f64: flash -3.792e-6 +- 6.9e-7 (limit 3.2e-4), per-row -9.343e-9 +- 8.0e-9
+attn_flash_sg_fa rows=4 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 4.734e-2, pair 4.176e-2; z(flash - per-row) -1.66; mean error against f64: flash -1.145e-6 +- 6.8e-7 (limit 3.2e-4), per-row -9.343e-9 +- 8.0e-9
+attn_flash_own_fold_bm16_fa rows=4 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 4.734e-2, pair 4.176e-2; z(flash - per-row) -1.66; mean error against f64: flash -1.145e-6 +- 6.8e-7 (limit 3.2e-4), per-row -9.343e-9 +- 8.0e-9
+attn_flash_sg rows=4 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 5.139e-2, pair 4.506e-2; z(flash - per-row) -3.54; mean error against f64: flash -2.340e-6 +- 6.6e-7 (limit 3.2e-4), per-row -2.530e-9 +- 8.3e-9
+attn_flash_own_fold_bm16 rows=4 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 5.139e-2, pair 4.506e-2; z(flash - per-row) -3.54; mean error against f64: flash -2.340e-6 +- 6.6e-7 (limit 3.2e-4), per-row -2.530e-9 +- 8.3e-9
+attn_flash_sg_fa rows=4 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 5.302e-2, pair 4.650e-2; z(flash - per-row) +0.46; mean error against f64: flash +3.043e-7 +- 6.6e-7 (limit 3.2e-4), per-row -2.530e-9 +- 8.3e-9
+attn_flash_own_fold_bm16_fa rows=4 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 5.302e-2, pair 4.650e-2; z(flash - per-row) +0.46; mean error against f64: flash +3.043e-7 +- 6.6e-7 (limit 3.2e-4), per-row -2.530e-9 +- 8.3e-9
+attn_flash_sg rows=4 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 3.719e-2, pair 3.272e-2; z(flash - per-row) -2.61; mean error against f64: flash -1.576e-6 +- 6.0e-7 (limit 3.2e-4), per-row -1.777e-8 +- 8.9e-9
+attn_flash_own_fold_bm16 rows=4 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 3.719e-2, pair 3.272e-2; z(flash - per-row) -2.61; mean error against f64: flash -1.576e-6 +- 6.0e-7 (limit 3.2e-4), per-row -1.777e-8 +- 8.9e-9
+attn_flash_sg_fa rows=4 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 3.902e-2, pair 3.433e-2; z(flash - per-row) +1.83; mean error against f64: flash +1.076e-6 +- 6.0e-7 (limit 3.2e-4), per-row -1.777e-8 +- 8.9e-9
+attn_flash_own_fold_bm16_fa rows=4 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 3.902e-2, pair 3.433e-2; z(flash - per-row) +1.83; mean error against f64: flash +1.076e-6 +- 6.0e-7 (limit 3.2e-4), per-row -1.777e-8 +- 8.9e-9
+attn_flash_sg rows=4 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 2.321e-2, pair 2.040e-2; z(flash - per-row) -10.23; mean error against f64: flash -5.555e-6 +- 5.4e-7 (limit 6.2e-4), per-row -6.274e-9 +- 8.7e-9
+attn_flash_own_fold_bm16 rows=4 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 2.321e-2, pair 2.040e-2; z(flash - per-row) -10.23; mean error against f64: flash -5.555e-6 +- 5.4e-7 (limit 6.2e-4), per-row -6.274e-9 +- 8.7e-9
+attn_flash_sg_fa rows=4 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 2.085e-2, pair 1.831e-2; z(flash - per-row) -0.28; mean error against f64: flash -1.596e-7 +- 5.4e-7 (limit 6.2e-4), per-row -6.274e-9 +- 8.7e-9
+attn_flash_own_fold_bm16_fa rows=4 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 2.085e-2, pair 1.831e-2; z(flash - per-row) -0.28; mean error against f64: flash -1.596e-7 +- 5.4e-7 (limit 6.2e-4), per-row -6.274e-9 +- 8.7e-9
+attn_flash_sg rows=4 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.275e-2, pair 2.044e-2; z(flash - per-row) -10.11; mean error against f64: flash -5.918e-6 +- 5.8e-7 (limit 6.2e-4), per-row -9.338e-9 +- 8.0e-9
+attn_flash_own_fold_bm16 rows=4 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.275e-2, pair 2.044e-2; z(flash - per-row) -10.11; mean error against f64: flash -5.918e-6 +- 5.8e-7 (limit 6.2e-4), per-row -9.338e-9 +- 8.0e-9
+attn_flash_sg_fa rows=4 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.149e-2, pair 1.916e-2; z(flash - per-row) -0.80; mean error against f64: flash -4.788e-7 +- 5.8e-7 (limit 6.2e-4), per-row -9.338e-9 +- 8.0e-9
+attn_flash_own_fold_bm16_fa rows=4 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.149e-2, pair 1.916e-2; z(flash - per-row) -0.80; mean error against f64: flash -4.788e-7 +- 5.8e-7 (limit 6.2e-4), per-row -9.338e-9 +- 8.0e-9
+attn_flash_sg rows=4 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.031e-2, pair 1.798e-2; z(flash - per-row) -9.28; mean error against f64: flash -5.089e-6 +- 5.5e-7 (limit 6.2e-4), per-row -1.311e-8 +- 8.0e-9
+attn_flash_own_fold_bm16 rows=4 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.031e-2, pair 1.798e-2; z(flash - per-row) -9.28; mean error against f64: flash -5.089e-6 +- 5.5e-7 (limit 6.2e-4), per-row -1.311e-8 +- 8.0e-9
+attn_flash_sg_fa rows=4 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 1.843e-2, pair 1.618e-2; z(flash - per-row) +0.59; mean error against f64: flash +3.070e-7 +- 5.4e-7 (limit 6.2e-4), per-row -1.311e-8 +- 8.0e-9
+attn_flash_own_fold_bm16_fa rows=4 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 1.843e-2, pair 1.618e-2; z(flash - per-row) +0.59; mean error against f64: flash +3.070e-7 +- 5.4e-7 (limit 6.2e-4), per-row -1.311e-8 +- 8.0e-9
+attn_flash_sg rows=5 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 4.677e-2, pair 4.213e-2; z(flash - per-row) -3.08; mean error against f64: flash -2.489e-6 +- 8.1e-7 (limit 3.2e-4), per-row -5.628e-9 +- 7.4e-9
+attn_flash_own_fold_bm16 rows=5 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 4.677e-2, pair 4.213e-2; z(flash - per-row) -3.08; mean error against f64: flash -2.489e-6 +- 8.1e-7 (limit 3.2e-4), per-row -5.628e-9 +- 7.4e-9
+attn_flash_sg_fa rows=5 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 4.441e-2, pair 4.001e-2; z(flash - per-row) +0.22; mean error against f64: flash +1.674e-7 +- 8.0e-7 (limit 3.2e-4), per-row -5.628e-9 +- 7.4e-9
+attn_flash_own_fold_bm16_fa rows=5 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 4.441e-2, pair 4.001e-2; z(flash - per-row) +0.22; mean error against f64: flash +1.674e-7 +- 8.0e-7 (limit 3.2e-4), per-row -5.628e-9 +- 7.4e-9
+attn_flash_sg rows=5 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 5.668e-2, pair 5.037e-2; z(flash - per-row) -3.00; mean error against f64: flash -2.521e-6 +- 8.4e-7 (limit 3.2e-4), per-row -8.253e-9 +- 7.9e-9
+attn_flash_own_fold_bm16 rows=5 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 5.668e-2, pair 5.037e-2; z(flash - per-row) -3.00; mean error against f64: flash -2.521e-6 +- 8.4e-7 (limit 3.2e-4), per-row -8.253e-9 +- 7.9e-9
+attn_flash_sg_fa rows=5 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 5.738e-2, pair 5.156e-2; z(flash - per-row) +0.17; mean error against f64: flash +1.329e-7 +- 8.4e-7 (limit 3.2e-4), per-row -8.253e-9 +- 7.9e-9
+attn_flash_own_fold_bm16_fa rows=5 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 5.738e-2, pair 5.156e-2; z(flash - per-row) +0.17; mean error against f64: flash +1.329e-7 +- 8.4e-7 (limit 3.2e-4), per-row -8.253e-9 +- 7.9e-9
+attn_flash_sg rows=5 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.282e-2, pair 4.724e-2; z(flash - per-row) -3.40; mean error against f64: flash -3.103e-6 +- 9.1e-7 (limit 3.2e-4), per-row -1.964e-8 +- 7.4e-9
+attn_flash_own_fold_bm16 rows=5 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.282e-2, pair 4.724e-2; z(flash - per-row) -3.40; mean error against f64: flash -3.103e-6 +- 9.1e-7 (limit 3.2e-4), per-row -1.964e-8 +- 7.4e-9
+attn_flash_sg_fa rows=5 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.144e-2, pair 4.561e-2; z(flash - per-row) -0.46; mean error against f64: flash -4.409e-7 +- 9.1e-7 (limit 3.2e-4), per-row -1.964e-8 +- 7.4e-9
+attn_flash_own_fold_bm16_fa rows=5 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.144e-2, pair 4.561e-2; z(flash - per-row) -0.46; mean error against f64: flash -4.409e-7 +- 9.1e-7 (limit 3.2e-4), per-row -1.964e-8 +- 7.4e-9
+attn_flash_sg rows=5 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 5.178e-2, pair 4.554e-2; z(flash - per-row) -4.38; mean error against f64: flash -2.854e-6 +- 6.5e-7 (limit 3.2e-4), per-row -7.978e-9 +- 6.3e-9
+attn_flash_own_fold_bm16 rows=5 kv=16449 nh=32/8 seed=1 splits=4: max |err|/bound 4.267e-2, pair 3.901e-2; z(flash - per-row) -7.37; mean error against f64: flash -5.966e-6 +- 8.1e-7 (limit 6.2e-4), per-row -7.978e-9 +- 6.3e-9
+attn_flash_sg_fa rows=5 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 5.324e-2, pair 4.682e-2; z(flash - per-row) -0.29; mean error against f64: flash -1.941e-7 +- 6.5e-7 (limit 3.2e-4), per-row -7.978e-9 +- 6.3e-9
+attn_flash_own_fold_bm16_fa rows=5 kv=16449 nh=32/8 seed=1 splits=4: max |err|/bound 4.145e-2, pair 3.745e-2; z(flash - per-row) -0.77; mean error against f64: flash -6.240e-7 +- 8.0e-7 (limit 6.2e-4), per-row -7.978e-9 +- 6.3e-9
+attn_flash_sg rows=5 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 3.387e-2, pair 2.961e-2; z(flash - per-row) -4.38; mean error against f64: flash -3.071e-6 +- 7.0e-7 (limit 3.2e-4), per-row -1.851e-8 +- 6.6e-9
+attn_flash_own_fold_bm16 rows=5 kv=16449 nh=32/8 seed=2 splits=4: max |err|/bound 3.442e-2, pair 3.143e-2; z(flash - per-row) -8.29; mean error against f64: flash -5.951e-6 +- 7.2e-7 (limit 6.2e-4), per-row -1.851e-8 +- 6.6e-9
+attn_flash_sg_fa rows=5 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 3.226e-2, pair 2.820e-2; z(flash - per-row) -0.53; mean error against f64: flash -3.873e-7 +- 7.0e-7 (limit 3.2e-4), per-row -1.851e-8 +- 6.6e-9
+attn_flash_own_fold_bm16_fa rows=5 kv=16449 nh=32/8 seed=2 splits=4: max |err|/bound 3.317e-2, pair 3.014e-2; z(flash - per-row) -0.68; mean error against f64: flash -5.031e-7 +- 7.1e-7 (limit 6.2e-4), per-row -1.851e-8 +- 6.6e-9
+attn_flash_sg rows=5 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 4.008e-2, pair 3.528e-2; z(flash - per-row) -2.35; mean error against f64: flash -1.481e-6 +- 6.2e-7 (limit 3.2e-4), per-row -2.271e-8 +- 7.1e-9
+attn_flash_own_fold_bm16 rows=5 kv=16449 nh=32/8 seed=3 splits=4: max |err|/bound 2.667e-2, pair 2.416e-2; z(flash - per-row) -6.48; mean error against f64: flash -4.720e-6 +- 7.2e-7 (limit 6.2e-4), per-row -2.271e-8 +- 7.1e-9
+attn_flash_sg_fa rows=5 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 3.828e-2, pair 3.369e-2; z(flash - per-row) +1.95; mean error against f64: flash +1.188e-6 +- 6.2e-7 (limit 3.2e-4), per-row -2.271e-8 +- 7.1e-9
+attn_flash_own_fold_bm16_fa rows=5 kv=16449 nh=32/8 seed=3 splits=4: max |err|/bound 2.831e-2, pair 2.566e-2; z(flash - per-row) +1.02; mean error against f64: flash +7.146e-7 +- 7.2e-7 (limit 6.2e-4), per-row -2.271e-8 +- 7.1e-9
+attn_flash_sg rows=5 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 3.022e-2, pair 2.628e-2; z(flash - per-row) -11.57; mean error against f64: flash -6.014e-6 +- 5.2e-7 (limit 6.2e-4), per-row -2.065e-9 +- 8.4e-9
+attn_flash_own_fold_bm16 rows=5 kv=32833 nh=32/8 seed=1 splits=4: max |err|/bound 1.918e-2, pair 1.763e-2; z(flash - per-row) -20.29; mean error against f64: flash -1.183e-5 +- 5.8e-7 (limit 1.2e-3), per-row -2.065e-9 +- 8.4e-9
+attn_flash_sg_fa rows=5 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 2.805e-2, pair 2.438e-2; z(flash - per-row) -1.17; mean error against f64: flash -6.085e-7 +- 5.2e-7 (limit 6.2e-4), per-row -2.065e-9 +- 8.4e-9
+attn_flash_own_fold_bm16_fa rows=5 kv=32833 nh=32/8 seed=1 splits=4: max |err|/bound 1.637e-2, pair 1.500e-2; z(flash - per-row) -1.59; mean error against f64: flash -9.191e-7 +- 5.8e-7 (limit 1.2e-3), per-row -2.065e-9 +- 8.4e-9
+attn_flash_sg rows=5 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.653e-2, pair 2.344e-2; z(flash - per-row) -8.29; mean error against f64: flash -4.806e-6 +- 5.8e-7 (limit 6.2e-4), per-row -1.010e-8 +- 8.1e-9
+attn_flash_own_fold_bm16 rows=5 kv=32833 nh=32/8 seed=2 splits=4: max |err|/bound 1.835e-2, pair 1.707e-2; z(flash - per-row) -16.28; mean error against f64: flash -1.046e-5 +- 6.4e-7 (limit 1.2e-3), per-row -1.010e-8 +- 8.1e-9
+attn_flash_sg_fa rows=5 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.908e-2, pair 2.569e-2; z(flash - per-row) +1.03; mean error against f64: flash +5.832e-7 +- 5.8e-7 (limit 6.2e-4), per-row -1.010e-8 +- 8.1e-9
+attn_flash_own_fold_bm16_fa rows=5 kv=32833 nh=32/8 seed=2 splits=4: max |err|/bound 1.985e-2, pair 1.830e-2; z(flash - per-row) +0.69; mean error against f64: flash +4.326e-7 +- 6.4e-7 (limit 1.2e-3), per-row -1.010e-8 +- 8.1e-9
+attn_flash_sg rows=5 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.775e-2, pair 2.456e-2; z(flash - per-row) -10.96; mean error against f64: flash -5.812e-6 +- 5.3e-7 (limit 6.2e-4), per-row -2.168e-8 +- 7.2e-9
+attn_flash_own_fold_bm16 rows=5 kv=32833 nh=32/8 seed=3 splits=4: max |err|/bound 1.718e-2, pair 1.583e-2; z(flash - per-row) -19.46; mean error against f64: flash -1.110e-5 +- 5.7e-7 (limit 1.2e-3), per-row -2.168e-8 +- 7.2e-9
+attn_flash_sg_fa rows=5 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.511e-2, pair 2.223e-2; z(flash - per-row) -0.67; mean error against f64: flash -3.765e-7 +- 5.3e-7 (limit 6.2e-4), per-row -2.168e-8 +- 7.2e-9
+attn_flash_own_fold_bm16_fa rows=5 kv=32833 nh=32/8 seed=3 splits=4: max |err|/bound 1.402e-2, pair 1.289e-2; z(flash - per-row) -0.35; mean error against f64: flash -2.184e-7 +- 5.7e-7 (limit 1.2e-3), per-row -2.168e-8 +- 7.2e-9
+attn_flash_sg rows=6 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 5.686e-2, pair 5.097e-2; z(flash - per-row) -3.70; mean error against f64: flash -2.848e-6 +- 7.6e-7 (limit 3.2e-4), per-row -2.109e-8 +- 6.6e-9
+attn_flash_own_fold_bm16 rows=6 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 5.686e-2, pair 5.097e-2; z(flash - per-row) -3.70; mean error against f64: flash -2.848e-6 +- 7.6e-7 (limit 3.2e-4), per-row -2.109e-8 +- 6.6e-9
+attn_flash_sg_fa rows=6 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 5.533e-2, pair 4.948e-2; z(flash - per-row) -0.28; mean error against f64: flash -2.333e-7 +- 7.6e-7 (limit 3.2e-4), per-row -2.109e-8 +- 6.6e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 5.533e-2, pair 4.948e-2; z(flash - per-row) -0.28; mean error against f64: flash -2.333e-7 +- 7.6e-7 (limit 3.2e-4), per-row -2.109e-8 +- 6.6e-9
+        SLOW [>180.000s] (───) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_matches_per_row_route_on_noisy_inputs
+attn_flash_sg rows=6 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 6.845e-2, pair 6.050e-2; z(flash - per-row) -5.04; mean error against f64: flash -4.018e-6 +- 8.0e-7 (limit 3.2e-4), per-row -9.292e-9 +- 7.1e-9
+attn_flash_own_fold_bm16 rows=6 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 6.845e-2, pair 6.050e-2; z(flash - per-row) -5.04; mean error against f64: flash -4.018e-6 +- 8.0e-7 (limit 3.2e-4), per-row -9.292e-9 +- 7.1e-9
+attn_flash_sg_fa rows=6 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 6.745e-2, pair 5.962e-2; z(flash - per-row) -1.68; mean error against f64: flash -1.350e-6 +- 8.0e-7 (limit 3.2e-4), per-row -9.292e-9 +- 7.1e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 6.745e-2, pair 5.962e-2; z(flash - per-row) -1.68; mean error against f64: flash -1.350e-6 +- 8.0e-7 (limit 3.2e-4), per-row -9.292e-9 +- 7.1e-9
+attn_flash_sg rows=6 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.554e-2, pair 5.044e-2; z(flash - per-row) -4.23; mean error against f64: flash -3.231e-6 +- 7.6e-7 (limit 3.2e-4), per-row -1.782e-8 +- 7.0e-9
+attn_flash_own_fold_bm16 rows=6 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.554e-2, pair 5.044e-2; z(flash - per-row) -4.23; mean error against f64: flash -3.231e-6 +- 7.6e-7 (limit 3.2e-4), per-row -1.782e-8 +- 7.0e-9
+attn_flash_sg_fa rows=6 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.770e-2, pair 5.240e-2; z(flash - per-row) -0.69; mean error against f64: flash -5.423e-7 +- 7.6e-7 (limit 3.2e-4), per-row -1.782e-8 +- 7.0e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.770e-2, pair 5.240e-2; z(flash - per-row) -0.69; mean error against f64: flash -5.423e-7 +- 7.6e-7 (limit 3.2e-4), per-row -1.782e-8 +- 7.0e-9
+attn_flash_sg rows=6 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 4.905e-2, pair 4.298e-2; z(flash - per-row) -4.77; mean error against f64: flash -2.638e-6 +- 5.5e-7 (limit 3.2e-4), per-row -1.048e-8 +- 6.5e-9
+attn_flash_own_fold_bm16 rows=6 kv=16449 nh=32/8 seed=1 splits=4: max |err|/bound 3.333e-2, pair 3.033e-2; z(flash - per-row) -7.79; mean error against f64: flash -5.394e-6 +- 6.9e-7 (limit 6.2e-4), per-row -1.048e-8 +- 6.5e-9
+attn_flash_sg_fa rows=6 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 4.767e-2, pair 4.176e-2; z(flash - per-row) +0.07; mean error against f64: flash +2.610e-8 +- 5.5e-7 (limit 3.2e-4), per-row -1.048e-8 +- 6.5e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=16449 nh=32/8 seed=1 splits=4: max |err|/bound 3.038e-2, pair 2.764e-2; z(flash - per-row) +0.02; mean error against f64: flash +2.008e-9 +- 6.9e-7 (limit 6.2e-4), per-row -1.048e-8 +- 6.5e-9
+attn_flash_sg rows=6 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 3.672e-2, pair 3.215e-2; z(flash - per-row) -5.99; mean error against f64: flash -3.494e-6 +- 5.8e-7 (limit 3.2e-4), per-row -1.629e-8 +- 6.1e-9
+attn_flash_own_fold_bm16 rows=6 kv=16449 nh=32/8 seed=2 splits=4: max |err|/bound 3.334e-2, pair 3.040e-2; z(flash - per-row) -9.70; mean error against f64: flash -6.409e-6 +- 6.6e-7 (limit 6.2e-4), per-row -1.629e-8 +- 6.1e-9
+attn_flash_sg_fa rows=6 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 3.471e-2, pair 3.038e-2; z(flash - per-row) -1.38; mean error against f64: flash -8.203e-7 +- 5.8e-7 (limit 3.2e-4), per-row -1.629e-8 +- 6.1e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=16449 nh=32/8 seed=2 splits=4: max |err|/bound 3.091e-2, pair 2.819e-2; z(flash - per-row) -1.49; mean error against f64: flash -9.999e-7 +- 6.6e-7 (limit 6.2e-4), per-row -1.629e-8 +- 6.1e-9
+attn_flash_sg rows=6 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 3.479e-2, pair 3.066e-2; z(flash - per-row) -6.07; mean error against f64: flash -3.348e-6 +- 5.5e-7 (limit 3.2e-4), per-row -1.018e-8 +- 6.6e-9
+attn_flash_own_fold_bm16 rows=6 kv=16449 nh=32/8 seed=3 splits=4: max |err|/bound 2.998e-2, pair 2.744e-2; z(flash - per-row) -9.36; mean error against f64: flash -5.971e-6 +- 6.4e-7 (limit 6.2e-4), per-row -1.018e-8 +- 6.6e-9
+attn_flash_sg_fa rows=6 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 3.328e-2, pair 2.928e-2; z(flash - per-row) -1.26; mean error against f64: flash -7.049e-7 +- 5.5e-7 (limit 3.2e-4), per-row -1.018e-8 +- 6.6e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=16449 nh=32/8 seed=3 splits=4: max |err|/bound 2.783e-2, pair 2.547e-2; z(flash - per-row) -0.85; mean error against f64: flash -5.529e-7 +- 6.4e-7 (limit 6.2e-4), per-row -1.018e-8 +- 6.6e-9
+attn_flash_sg rows=6 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 3.719e-2, pair 3.321e-2; z(flash - per-row) -10.38; mean error against f64: flash -5.057e-6 +- 4.9e-7 (limit 6.2e-4), per-row -1.029e-8 +- 6.5e-9
+attn_flash_own_fold_bm16 rows=6 kv=32833 nh=32/8 seed=1 splits=4: max |err|/bound 2.490e-2, pair 2.293e-2; z(flash - per-row) -20.38; mean error against f64: flash -1.142e-5 +- 5.6e-7 (limit 1.2e-3), per-row -1.029e-8 +- 6.5e-9
+attn_flash_sg_fa rows=6 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 3.978e-2, pair 3.552e-2; z(flash - per-row) +0.78; mean error against f64: flash +3.660e-7 +- 4.9e-7 (limit 6.2e-4), per-row -1.029e-8 +- 6.5e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=32833 nh=32/8 seed=1 splits=4: max |err|/bound 2.763e-2, pair 2.544e-2; z(flash - per-row) -0.77; mean error against f64: flash -4.354e-7 +- 5.6e-7 (limit 1.2e-3), per-row -1.029e-8 +- 6.5e-9
+attn_flash_sg rows=6 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.694e-2, pair 2.387e-2; z(flash - per-row) -11.54; mean error against f64: flash -5.163e-6 +- 4.5e-7 (limit 6.2e-4), per-row -2.209e-8 +- 6.6e-9
+attn_flash_own_fold_bm16 rows=6 kv=32833 nh=32/8 seed=2 splits=4: max |err|/bound 2.004e-2, pair 1.855e-2; z(flash - per-row) -19.56; mean error against f64: flash -1.093e-5 +- 5.6e-7 (limit 1.2e-3), per-row -2.209e-8 +- 6.6e-9
+attn_flash_sg_fa rows=6 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.886e-2, pair 2.580e-2; z(flash - per-row) +0.61; mean error against f64: flash +2.512e-7 +- 4.4e-7 (limit 6.2e-4), per-row -2.209e-8 +- 6.6e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=32833 nh=32/8 seed=2 splits=4: max |err|/bound 1.878e-2, pair 1.747e-2; z(flash - per-row) -0.04; mean error against f64: flash -4.628e-8 +- 5.5e-7 (limit 1.2e-3), per-row -2.209e-8 +- 6.6e-9
+attn_flash_sg rows=6 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.274e-2, pair 2.019e-2; z(flash - per-row) -12.35; mean error against f64: flash -5.373e-6 +- 4.3e-7 (limit 6.2e-4), per-row -1.411e-8 +- 7.3e-9
+attn_flash_own_fold_bm16 rows=6 kv=32833 nh=32/8 seed=3 splits=4: max |err|/bound 1.672e-2, pair 1.538e-2; z(flash - per-row) -19.14; mean error against f64: flash -1.109e-5 +- 5.8e-7 (limit 1.2e-3), per-row -1.411e-8 +- 7.3e-9
+attn_flash_sg_fa rows=6 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.006e-2, pair 1.781e-2; z(flash - per-row) +0.01; mean error against f64: flash -1.054e-8 +- 4.3e-7 (limit 6.2e-4), per-row -1.411e-8 +- 7.3e-9
+attn_flash_own_fold_bm16_fa rows=6 kv=32833 nh=32/8 seed=3 splits=4: max |err|/bound 1.424e-2, pair 1.306e-2; z(flash - per-row) -0.27; mean error against f64: flash -1.719e-7 +- 5.8e-7 (limit 1.2e-3), per-row -1.411e-8 +- 7.3e-9
+attn_flash_sg rows=7 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 5.217e-2, pair 4.713e-2; z(flash - per-row) -3.28; mean error against f64: flash -2.318e-6 +- 7.0e-7 (limit 3.2e-4), per-row -8.235e-9 +- 7.0e-9
+attn_flash_own_fold_bm16 rows=7 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 5.217e-2, pair 4.713e-2; z(flash - per-row) -3.28; mean error against f64: flash -2.318e-6 +- 7.0e-7 (limit 3.2e-4), per-row -8.235e-9 +- 7.0e-9
+attn_flash_sg_fa rows=7 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 5.047e-2, pair 4.547e-2; z(flash - per-row) +0.50; mean error against f64: flash +3.429e-7 +- 7.1e-7 (limit 3.2e-4), per-row -8.235e-9 +- 7.0e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=8269 nh=32/8 seed=1 splits=4: max |err|/bound 5.047e-2, pair 4.547e-2; z(flash - per-row) +0.50; mean error against f64: flash +3.429e-7 +- 7.1e-7 (limit 3.2e-4), per-row -8.235e-9 +- 7.0e-9
+attn_flash_sg rows=7 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 7.570e-2, pair 6.787e-2; z(flash - per-row) -4.52; mean error against f64: flash -3.204e-6 +- 7.1e-7 (limit 3.2e-4), per-row -5.104e-9 +- 6.8e-9
+attn_flash_own_fold_bm16 rows=7 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 7.570e-2, pair 6.787e-2; z(flash - per-row) -4.52; mean error against f64: flash -3.204e-6 +- 7.1e-7 (limit 3.2e-4), per-row -5.104e-9 +- 6.8e-9
+attn_flash_sg_fa rows=7 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 7.809e-2, pair 7.015e-2; z(flash - per-row) -0.72; mean error against f64: flash -5.125e-7 +- 7.1e-7 (limit 3.2e-4), per-row -5.104e-9 +- 6.8e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=8269 nh=32/8 seed=2 splits=4: max |err|/bound 7.809e-2, pair 7.015e-2; z(flash - per-row) -0.72; mean error against f64: flash -5.125e-7 +- 7.1e-7 (limit 3.2e-4), per-row -5.104e-9 +- 6.8e-9
+attn_flash_sg rows=7 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.945e-2, pair 5.233e-2; z(flash - per-row) -1.53; mean error against f64: flash -1.082e-6 +- 7.0e-7 (limit 3.2e-4), per-row -8.298e-9 +- 6.1e-9
+attn_flash_own_fold_bm16 rows=7 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.945e-2, pair 5.233e-2; z(flash - per-row) -1.53; mean error against f64: flash -1.082e-6 +- 7.0e-7 (limit 3.2e-4), per-row -8.298e-9 +- 6.1e-9
+attn_flash_sg_fa rows=7 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.766e-2, pair 5.076e-2; z(flash - per-row) +2.29; mean error against f64: flash +1.597e-6 +- 7.0e-7 (limit 3.2e-4), per-row -8.298e-9 +- 6.1e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=8269 nh=32/8 seed=3 splits=4: max |err|/bound 5.766e-2, pair 5.076e-2; z(flash - per-row) +2.29; mean error against f64: flash +1.597e-6 +- 7.0e-7 (limit 3.2e-4), per-row -8.298e-9 +- 6.1e-9
+attn_flash_sg rows=7 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 4.205e-2, pair 3.685e-2; z(flash - per-row) -7.55; mean error against f64: flash -3.805e-6 +- 5.0e-7 (limit 3.2e-4), per-row -1.097e-8 +- 6.5e-9
+attn_flash_own_fold_bm16 rows=7 kv=16449 nh=32/8 seed=1 splits=4: max |err|/bound 3.232e-2, pair 2.922e-2; z(flash - per-row) -9.75; mean error against f64: flash -5.978e-6 +- 6.1e-7 (limit 6.2e-4), per-row -1.097e-8 +- 6.5e-9
+attn_flash_sg_fa rows=7 kv=16449 nh=32/8 seed=1 splits=8: max |err|/bound 4.397e-2, pair 3.854e-2; z(flash - per-row) -2.27; mean error against f64: flash -1.149e-6 +- 5.0e-7 (limit 3.2e-4), per-row -1.097e-8 +- 6.5e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=16449 nh=32/8 seed=1 splits=4: max |err|/bound 2.994e-2, pair 2.707e-2; z(flash - per-row) -0.90; mean error against f64: flash -5.602e-7 +- 6.1e-7 (limit 6.2e-4), per-row -1.097e-8 +- 6.5e-9
+attn_flash_sg rows=7 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 4.927e-2, pair 4.398e-2; z(flash - per-row) -6.09; mean error against f64: flash -3.202e-6 +- 5.2e-7 (limit 3.2e-4), per-row -1.738e-8 +- 5.9e-9
+attn_flash_own_fold_bm16 rows=7 kv=16449 nh=32/8 seed=2 splits=4: max |err|/bound 3.552e-2, pair 3.274e-2; z(flash - per-row) -8.95; mean error against f64: flash -5.497e-6 +- 6.1e-7 (limit 6.2e-4), per-row -1.738e-8 +- 5.9e-9
+attn_flash_sg_fa rows=7 kv=16449 nh=32/8 seed=2 splits=8: max |err|/bound 4.750e-2, pair 4.240e-2; z(flash - per-row) -0.98; mean error against f64: flash -5.295e-7 +- 5.2e-7 (limit 3.2e-4), per-row -1.738e-8 +- 5.9e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=16449 nh=32/8 seed=2 splits=4: max |err|/bound 3.489e-2, pair 3.160e-2; z(flash - per-row) -0.14; mean error against f64: flash -1.060e-7 +- 6.1e-7 (limit 6.2e-4), per-row -1.738e-8 +- 5.9e-9
+attn_flash_sg rows=7 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 4.560e-2, pair 3.975e-2; z(flash - per-row) -7.80; mean error against f64: flash -3.875e-6 +- 5.0e-7 (limit 3.2e-4), per-row -7.370e-9 +- 6.4e-9
+attn_flash_own_fold_bm16 rows=7 kv=16449 nh=32/8 seed=3 splits=4: max |err|/bound 4.065e-2, pair 3.697e-2; z(flash - per-row) -10.19; mean error against f64: flash -6.529e-6 +- 6.4e-7 (limit 6.2e-4), per-row -7.370e-9 +- 6.4e-9
+attn_flash_sg_fa rows=7 kv=16449 nh=32/8 seed=3 splits=8: max |err|/bound 4.685e-2, pair 4.084e-2; z(flash - per-row) -2.44; mean error against f64: flash -1.216e-6 +- 4.9e-7 (limit 3.2e-4), per-row -7.370e-9 +- 6.4e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=16449 nh=32/8 seed=3 splits=4: max |err|/bound 3.983e-2, pair 3.598e-2; z(flash - per-row) -1.72; mean error against f64: flash -1.110e-6 +- 6.4e-7 (limit 6.2e-4), per-row -7.370e-9 +- 6.4e-9
+attn_flash_sg rows=7 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 3.363e-2, pair 2.986e-2; z(flash - per-row) -12.85; mean error against f64: flash -6.050e-6 +- 4.7e-7 (limit 6.2e-4), per-row -1.955e-8 +- 5.8e-9
+attn_flash_own_fold_bm16 rows=7 kv=32833 nh=32/8 seed=1 splits=4: max |err|/bound 2.118e-2, pair 1.954e-2; z(flash - per-row) -19.91; mean error against f64: flash -1.090e-5 +- 5.5e-7 (limit 1.2e-3), per-row -1.955e-8 +- 5.8e-9
+attn_flash_sg_fa rows=7 kv=32833 nh=32/8 seed=1 splits=8: max |err|/bound 3.219e-2, pair 2.859e-2; z(flash - per-row) -1.34; mean error against f64: flash -6.494e-7 +- 4.7e-7 (limit 6.2e-4), per-row -1.955e-8 +- 5.8e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=32833 nh=32/8 seed=1 splits=4: max |err|/bound 2.392e-2, pair 2.226e-2; z(flash - per-row) +0.11; mean error against f64: flash +4.040e-8 +- 5.4e-7 (limit 1.2e-3), per-row -1.955e-8 +- 5.8e-9
+attn_flash_sg rows=7 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 2.077e-2, pair 1.842e-2; z(flash - per-row) -14.13; mean error against f64: flash -5.724e-6 +- 4.0e-7 (limit 6.2e-4), per-row -1.174e-8 +- 6.6e-9
+attn_flash_own_fold_bm16 rows=7 kv=32833 nh=32/8 seed=2 splits=4: max |err|/bound 1.695e-2, pair 1.561e-2; z(flash - per-row) -22.80; mean error against f64: flash -1.110e-5 +- 4.9e-7 (limit 1.2e-3), per-row -1.174e-8 +- 6.6e-9
+attn_flash_sg_fa rows=7 kv=32833 nh=32/8 seed=2 splits=8: max |err|/bound 1.893e-2, pair 1.676e-2; z(flash - per-row) -0.78; mean error against f64: flash -3.266e-7 +- 4.0e-7 (limit 6.2e-4), per-row -1.174e-8 +- 6.6e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=32833 nh=32/8 seed=2 splits=4: max |err|/bound 1.388e-2, pair 1.277e-2; z(flash - per-row) -0.47; mean error against f64: flash -2.413e-7 +- 4.9e-7 (limit 1.2e-3), per-row -1.174e-8 +- 6.6e-9
+attn_flash_sg rows=7 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 2.255e-2, pair 1.997e-2; z(flash - per-row) -12.40; mean error against f64: flash -5.178e-6 +- 4.2e-7 (limit 6.2e-4), per-row -1.809e-8 +- 5.6e-9
+attn_flash_own_fold_bm16 rows=7 kv=32833 nh=32/8 seed=3 splits=4: max |err|/bound 2.384e-2, pair 2.204e-2; z(flash - per-row) -22.12; mean error against f64: flash -1.051e-5 +- 4.7e-7 (limit 1.2e-3), per-row -1.809e-8 +- 5.6e-9
+attn_flash_sg_fa rows=7 kv=32833 nh=32/8 seed=3 splits=8: max |err|/bound 1.994e-2, pair 1.766e-2; z(flash - per-row) +0.54; mean error against f64: flash +2.073e-7 +- 4.2e-7 (limit 6.2e-4), per-row -1.809e-8 +- 5.6e-9
+attn_flash_own_fold_bm16_fa rows=7 kv=32833 nh=32/8 seed=3 splits=4: max |err|/bound 2.086e-2, pair 1.929e-2; z(flash - per-row) +0.83; mean error against f64: flash +3.774e-7 +- 4.8e-7 (limit 1.2e-3), per-row -1.809e-8 +- 5.6e-9
+worst over every case: max |err|/bound 1.072e-1, pair 9.297e-2, max ulp distance to per-row 2816 (outputs >= 0.25)
+Warp: bit-identical to Sg on all 216 cases it ran, plain and _fa
+per-row pass, kv 8269, pooled over 36 cases: mean error against f64 -7.877e-9 +- 1.5e-9 (z -5.22)
+per-row pass, kv 16449, pooled over 36 cases: mean error against f64 -1.090e-8 +- 1.5e-9 (z -7.48)
+per-row pass, kv 32833, pooled over 36 cases: mean error against f64 -1.325e-8 +- 1.5e-9 (z -8.92)
+Sg, kv 8269, pooled over 36 cases: z(flash - per-row) -15.07 (informational), max |z| 5.04; mean error against f64: flash -2.594e-6 +- 1.7e-7 (z -15.49); |mean(flash - per-row)| 2.586e-6 +- 1.7e-7 against term 1.023e-3 [informational: B-RDNA4-COOPMAT-ACCUM]
+Sg, kv 16449, pooled over 36 cases: z(flash - per-row) -24.38 (informational), max |z| 7.80; mean error against f64: flash -3.084e-6 +- 1.2e-7 (z -25.22); |mean(flash - per-row)| 3.073e-6 +- 1.2e-7 against term 1.062e-3 [informational: B-RDNA4-COOPMAT-ACCUM]
+Sg, kv 32833, pooled over 36 cases: z(flash - per-row) -52.58 (informational), max |z| 14.13; mean error against f64: flash -5.558e-6 +- 1.0e-7 (z -54.17); |mean(flash - per-row)| 5.544e-6 +- 1.0e-7 against term 1.741e-3 [informational: B-RDNA4-COOPMAT-ACCUM]
+Fold, kv 8269, pooled over 30 cases: z(flash - per-row) -10.88 (informational), max |z| 5.04; mean error against f64: flash -1.822e-6 +- 1.6e-7 (z -11.37); |mean(flash - per-row)| 1.815e-6 +- 1.6e-7 against term 8.122e-4 [informational: B-RDNA4-COOPMAT-ACCUM]
+Fold, kv 16449, pooled over 30 cases: z(flash - per-row) -29.04 (informational), max |z| 10.19; mean error against f64: flash -4.055e-6 +- 1.4e-7 (z -29.90); |mean(flash - per-row)| 4.043e-6 +- 1.4e-7 against term 1.244e-3 [informational: B-RDNA4-COOPMAT-ACCUM]
+Fold, kv 32833, pooled over 30 cases: z(flash - per-row) -64.16 (informational), max |z| 22.80; mean error against f64: flash -7.641e-6 +- 1.1e-7 (z -67.20); |mean(flash - per-row)| 7.628e-6 +- 1.1e-7 against term 2.104e-3 [informational: B-RDNA4-COOPMAT-ACCUM]
+Sg_fa, kv 8269, pooled over 36 cases: z(flash - per-row) +0.32 (informational), max |z| 2.29; mean error against f64: flash +6.963e-8 +- 1.7e-7 (z +0.42); |mean(flash - per-row)| 7.846e-8 +- 1.7e-7 against term 4.626e-4
+gate Sg_fa, kv 8269: asserted, plain -2.594e-6 +- 1.7e-7, twin below by a margin of 1.184e-6 after 4 standard errors
+Sg_fa, kv 16449, pooled over 36 cases: z(flash - per-row) -3.35 (informational), max |z| 3.06; mean error against f64: flash -4.247e-7 +- 1.2e-7 (z -3.48); |mean(flash - per-row)| 4.136e-7 +- 1.2e-7 against term 5.017e-4
+gate Sg_fa, kv 16449: asserted, plain -3.084e-6 +- 1.2e-7, twin below by a margin of 1.682e-6 after 4 standard errors
+Sg_fa, kv 32833, pooled over 36 cases: z(flash - per-row) -1.71 (informational), max |z| 2.57; mean error against f64: flash -1.537e-7 +- 1.0e-7 (z -1.50); |mean(flash - per-row)| 1.406e-7 +- 1.0e-7 against term 6.191e-4
+gate Sg_fa, kv 32833: asserted, plain -5.558e-6 +- 1.0e-7, twin below by a margin of 4.584e-6 after 4 standard errors
+Fold_fa, kv 8269, pooled over 30 cases: z(flash - per-row) +0.04 (informational), max |z| 2.29; mean error against f64: flash +1.485e-8 +- 1.6e-7 (z +0.09); |mean(flash - per-row)| 2.276e-8 +- 1.6e-7 against term 4.479e-4
+gate Fold_fa, kv 8269: asserted, plain -1.822e-6 +- 1.6e-7, twin below by a margin of 5.255e-7 after 4 standard errors
+Fold_fa, kv 16449, pooled over 30 cases: z(flash - per-row) -2.95 (informational), max |z| 3.06; mean error against f64: flash -3.830e-7 +- 1.4e-7 (z -2.83); |mean(flash - per-row)| 3.723e-7 +- 1.4e-7 against term 5.148e-4
+gate Fold_fa, kv 16449: asserted, plain -4.055e-6 +- 1.4e-7, twin below by a margin of 2.588e-6 after 4 standard errors
+Fold_fa, kv 32833, pooled over 30 cases: z(flash - per-row) -0.85 (informational), max |z| 2.16; mean error against f64: flash -1.146e-7 +- 1.1e-7 (z -1.01); |mean(flash - per-row)| 1.014e-7 +- 1.1e-7 against term 6.454e-4
+gate Fold_fa, kv 32833: asserted, plain -7.641e-6 +- 1.1e-7, twin below by a margin of 6.618e-6 after 4 standard errors
+test attn_flash_few_rows_tests::tests::attn_flash_few_rows_matches_per_row_route_on_noisy_inputs ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 806 filtered out; finished in 229.91s
+
+        PASS [ 229.933s] (5/5) infr-vulkan attn_flash_few_rows_tests::tests::attn_flash_few_rows_matches_per_row_route_on_noisy_inputs
+────────────
+     Summary [ 528.689s] 5 tests run: 5 passed (2 slow), 1036 skipped

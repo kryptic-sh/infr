@@ -1,0 +1,303 @@
+warning: ignoring --test-threads because --no-capture is specified
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.55s
+────────────
+ Nextest run ID 81ec9721-1802-49ad-a2a6-53a3036de934 with nextest profile: default
+    Starting 2 tests across 1 binary (58 tests skipped)
+       START [         ] (1/2) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+
+running 1 test
+refcache: cleanup removed 107 files under C:\Users\xy\.cache\infr\tolerance-reference
+refcache: On at C:\Users\xy\.cache\infr\tolerance-reference
+refcache stored e-98a121f6e77892a1ee2bf1df45179bcdef6a2fce251560f0713b11a6f73a369f.ref (64 prompt tokens, 32 steps, head All, greedy, kv default, its own routing) 10.39s
+        SLOW [> 60.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+test gpu_deep_tolerance_gemma3 has been running for over 60 seconds
+        SLOW [>120.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>180.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>240.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>300.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>360.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>420.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>480.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>540.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>600.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>660.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>720.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+refcache stored e-e0ee7d72ee7d9b4d5e4db74002cbc08f738577c4c0741e082e74215920e589a7.ref (16449 prompt tokens, 32 steps, head From(16320), greedy, kv default, its own routing) 764.47s
+        SLOW [>780.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>840.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+gemma3-1b gpu (Int8) prompt 0 (16449 tokens), precision:
+prefill: Int8; linear Int8/b32; attention F32; KV F16
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: native_q4k_rm2_reg=F32 native_q5_0=F32 native_q8_0=F32 native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32 native_mmv_mrow_q5_0_o4_m4=Int8/b32 native_mmv_mrow_q6k_o4_m4=Int8/b32 native_mmv_mrow_q8_0_o4_m4=Int8/b32
+gemma3-1b gpu (Int8) prompt 0 (16449 tokens), prefill:
+  KL             worst  3.691556e-2 at pos 16382  mean  1.980904e-3
+  top-k cos      worst  9.682439e-1 at pos 16352  mean  9.990626e-1
+  logit dev      worst  2.883033e-2 at pos 16382  mean  1.207931e-2
+  ref top-1 rank worst   1.000000e0 at pos 16382  mean  7.812500e-3
+  top-1          115 of 115 agree above a 1.000-nat margin (13 near ties left out; widest miss at a 0.189-nat margin)
+
+gemma3-1b gpu (Int8) prompt 0 (16449 tokens), decode:
+  KL             worst  3.754238e-2 at pos 16449  mean  1.329450e-3
+  top-k cos      worst  9.965382e-1 at pos 16449  mean  9.998448e-1
+  logit dev      worst  1.842949e-2 at pos 16449  mean  1.018167e-2
+  ref top-1 rank worst   0.000000e0 at pos 16448  mean   0.000000e0
+  top-1          30 of 30 agree above a 1.000-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+gemma3-1b gpu (Int8) prompt 0 (16449 tokens): no emulated reference, the f32 reference's rows above stand alone: a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration
+
+gemma3-1b gpu (Int8) prompt 0 (16449 tokens), shadow: NOT_EMULATED (a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration)
+
+        SLOW [>900.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>960.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1020.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1080.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1140.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1200.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1260.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1320.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1380.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1440.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1500.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1560.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1620.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1680.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1740.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1800.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1860.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>1920.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+gemma3-1b gpu-float (Float) prompt 0 (16449 tokens), precision:
+prefill: F32; linear F32; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+        SLOW [>1980.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+gemma3-1b gpu-float (Float) prompt 0 (16449 tokens), prefill:
+  KL             worst  1.350935e-5 at pos 16362  mean  7.572146e-7
+  top-k cos      worst  9.999915e-1 at pos 16362  mean  9.999997e-1
+  logit dev      worst  7.388700e-4 at pos 16330  mean  2.286551e-4
+  ref top-1 rank worst   0.000000e0 at pos 16320  mean   0.000000e0
+  top-1          126 of 126 agree above a 0.250-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+gemma3-1b gpu-float (Float) prompt 0 (16449 tokens), decode:
+  KL             worst  4.334176e-6 at pos 16449  mean  2.552901e-7
+  top-k cos      worst  9.999992e-1 at pos 16449  mean   1.000000e0
+  logit dev      worst  2.671213e-4 at pos 16475  mean  1.763007e-4
+  ref top-1 rank worst   0.000000e0 at pos 16448  mean   0.000000e0
+  top-1          32 of 32 agree above a 0.250-nat margin (0 near ties left out; widest miss at a 0.000-nat margin)
+
+gemma3-1b gpu-float (Float) prompt 0 (16449 tokens): no emulated reference, the f32 reference's rows above stand alone: a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration
+
+gemma3-1b gpu-float (Float) prompt 0 (16449 tokens), shadow: NOT_EMULATED (a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration)
+
+        SLOW [>2040.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2100.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2160.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2220.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2280.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2340.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2400.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2460.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2520.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2580.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2640.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2700.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2760.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2820.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2880.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>2940.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3000.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3060.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+gemma3-1b gpu-float-ub32 (Float) prompt 0 (16449 tokens), precision:
+prefill: F32; linear F32; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+gemma3-1b gpu-float-ub32 (Float) prompt 0 (16449 tokens), prefill:
+  KL             worst  1.124555e-5 at pos 16346  mean  7.344418e-7
+  top-k cos      worst  9.999906e-1 at pos 16346  mean  9.999997e-1
+  logit dev      worst  6.101028e-4 at pos 16367  mean  2.342597e-4
+  ref top-1 rank worst   0.000000e0 at pos 16320  mean   0.000000e0
+  top-1          126 of 126 agree above a 0.250-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+gemma3-1b gpu-float-ub32 (Float) prompt 0 (16449 tokens), decode:
+  KL             worst  4.333293e-6 at pos 16468  mean  2.273556e-7
+  top-k cos      worst  9.999995e-1 at pos 16479  mean   1.000000e0
+  logit dev      worst  3.835222e-4 at pos 16468  mean  1.921742e-4
+  ref top-1 rank worst   0.000000e0 at pos 16448  mean   0.000000e0
+  top-1          32 of 32 agree above a 0.250-nat margin (0 near ties left out; widest miss at a 0.000-nat margin)
+
+gemma3-1b gpu-float-ub32 (Float) prompt 0 (16449 tokens): no emulated reference, the f32 reference's rows above stand alone: a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration
+
+gemma3-1b gpu-float-ub32 (Float) prompt 0 (16449 tokens), shadow: NOT_EMULATED (a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration)
+
+        SLOW [>3120.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3180.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3240.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3300.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3360.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3420.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3480.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3540.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3600.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3660.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3720.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3780.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3840.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3900.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>3960.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>4020.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>4080.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>4140.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+        SLOW [>4200.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+gemma3-1b gpu-float-nocoopmat (FloatNoCoopmat) prompt 0 (16449 tokens), precision:
+prefill: F32; linear F32; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+gemma3-1b gpu-float-nocoopmat (FloatNoCoopmat) prompt 0 (16449 tokens), prefill:
+  KL             worst  1.350935e-5 at pos 16362  mean  7.572146e-7
+  top-k cos      worst  9.999915e-1 at pos 16362  mean  9.999997e-1
+  logit dev      worst  7.388700e-4 at pos 16330  mean  2.286551e-4
+  ref top-1 rank worst   0.000000e0 at pos 16320  mean   0.000000e0
+  top-1          126 of 126 agree above a 0.250-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+gemma3-1b gpu-float-nocoopmat (FloatNoCoopmat) prompt 0 (16449 tokens), decode:
+  KL             worst  4.334176e-6 at pos 16449  mean  2.552901e-7
+  top-k cos      worst  9.999992e-1 at pos 16449  mean   1.000000e0
+  logit dev      worst  2.671213e-4 at pos 16475  mean  1.763007e-4
+  ref top-1 rank worst   0.000000e0 at pos 16448  mean   0.000000e0
+  top-1          32 of 32 agree above a 0.250-nat margin (0 near ties left out; widest miss at a 0.000-nat margin)
+
+gemma3-1b gpu-float-nocoopmat (FloatNoCoopmat) prompt 0 (16449 tokens): no emulated reference, the f32 reference's rows above stand alone: a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration
+
+gemma3-1b gpu-float-nocoopmat (FloatNoCoopmat) prompt 0 (16449 tokens), shadow: NOT_EMULATED (a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration)
+
+time gemma3-1b: the teacher-forced runs 4223.7s
+time gemma3-1b: the greedy check 0.0s
+time gemma3-1b: the CPU reference's weights hashed 0.1s
+time gemma3-1b: the CPU reference computed 774.9s
+time gemma3-1b: the CPU reference read from the cache 0.0s
+gemma3-1b: a deep case runs no greedy check, so its chained and replayed decode at depth are not held to the per-token path
+time gemma3-1b deep: 4223.8s on Vulkan1 (AMD Radeon(TM) Graphics)
+test gpu_deep_tolerance_gemma3 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 4228.20s
+
+        PASS [4228.254s] (1/2) infr-llama::gpu_tolerance gpu_deep_tolerance_gemma3
+       START [         ] (2/2) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+
+running 1 test
+refcache: cleanup removed 3 files under C:\Users\xy\.cache\infr\tolerance-reference
+refcache: On at C:\Users\xy\.cache\infr\tolerance-reference
+refcache stored e-4d757af0bcf1632efeaedd64a575866b69919f4a04860b359ac32b285b911f19.ref (64 prompt tokens, 32 steps, head All, greedy, kv default, its own routing) 10.41s
+        SLOW [> 60.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+test gpu_deep_tolerance_qwen35 has been running for over 60 seconds
+        SLOW [>120.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>180.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>240.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>300.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>360.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>420.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>480.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>540.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>600.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>660.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>720.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+refcache stored e-10b7d0d009c0d493188758075b0f2fe1318f199700eda651619a99fe5842c5b8.ref (16449 prompt tokens, 32 steps, head From(16320), greedy, kv default, its own routing) 734.44s
+        SLOW [>780.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>840.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+qwen35-0.8b gpu (Int8) prompt 0 (16449 tokens), precision:
+prefill: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  prefill linear kernels: native_q8_0=F32 native_gemm_dp4a_q4k=Int8/b32 native_gemm_dp4a_q5k=Int8/b32 native_gemm_dp4a_q6k=Int8/b32 native_gemm_mmq_q4k_streamed=Int8/b32 native_gemm_mmq_q5k=Int8/b32 native_gemm_mmq_q6k_streamed=Int8/b32
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: native_q4k_rm2_reg=F32 native_q6k=F32 native_q8_0=F32 native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32 native_mmv_mrow_q4k_o4_m4_res_packed_meta=Int8/b32 native_mmv_mrow_q5k_o4_m4=Int8/b32 native_mmv_mrow_q5k_o4_m4_res=Int8/b32 native_mmv_mrow_q6k_o4_m4=Int8/b32 native_mmv_mrow_q6k_o4_m4_res=Int8/b32
+qwen35-0.8b gpu (Int8) prompt 0 (16449 tokens), prefill:
+  KL             worst  4.812666e-3 at pos 16328  mean  4.651455e-4
+  top-k cos      worst  9.946938e-1 at pos 16328  mean  9.997809e-1
+  logit dev      worst  1.711979e-2 at pos 16374  mean  8.996559e-3
+  ref top-1 rank worst   1.000000e0 at pos 16328  mean  2.343750e-2
+  top-1          98 of 98 agree above a 1.000-nat margin (30 near ties left out; widest miss at a 0.136-nat margin)
+
+qwen35-0.8b gpu (Int8) prompt 0 (16449 tokens), decode:
+  KL             worst  1.540465e-3 at pos 16468  mean  3.227315e-4
+  top-k cos      worst  9.991800e-1 at pos 16477  mean  9.998689e-1
+  logit dev      worst  1.168260e-2 at pos 16476  mean  8.515400e-3
+  ref top-1 rank worst   1.000000e0 at pos 16450  mean  3.125000e-2
+  top-1          19 of 19 agree above a 1.000-nat margin (13 near ties left out; widest miss at a 0.014-nat margin)
+
+qwen35-0.8b gpu (Int8) prompt 0 (16449 tokens): no emulated reference, the f32 reference's rows above stand alone: a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration
+
+qwen35-0.8b gpu (Int8) prompt 0 (16449 tokens), shadow: NOT_EMULATED (a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration)
+
+        SLOW [>900.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>960.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1020.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1080.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1140.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1200.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1260.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1320.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1380.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1440.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1500.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+qwen35-0.8b gpu-float (Float) prompt 0 (16449 tokens), precision:
+prefill: F32; linear F32; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+qwen35-0.8b gpu-float (Float) prompt 0 (16449 tokens), prefill:
+  KL             worst  8.010201e-7 at pos 16375  mean  5.196905e-8
+  top-k cos      worst  9.999996e-1 at pos 16375  mean   1.000000e0
+  logit dev      worst  1.749601e-4 at pos 16374  mean  7.979647e-5
+  ref top-1 rank worst   0.000000e0 at pos 16320  mean   0.000000e0
+  top-1          112 of 112 agree above a 0.250-nat margin (16 near ties left out; widest miss at a 0.000-nat margin)
+
+qwen35-0.8b gpu-float (Float) prompt 0 (16449 tokens), decode:
+  KL             worst  6.883386e-7 at pos 16461  mean  5.844583e-8
+  top-k cos      worst  9.999998e-1 at pos 16461  mean   1.000000e0
+  logit dev      worst  1.408560e-4 at pos 16461  mean  7.938803e-5
+  ref top-1 rank worst   0.000000e0 at pos 16448  mean   0.000000e0
+  top-1          30 of 30 agree above a 0.250-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+qwen35-0.8b gpu-float (Float) prompt 0 (16449 tokens): no emulated reference, the f32 reference's rows above stand alone: a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration
+
+qwen35-0.8b gpu-float (Float) prompt 0 (16449 tokens), shadow: NOT_EMULATED (a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration)
+
+        SLOW [>1560.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1620.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1680.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1740.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1800.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1860.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1920.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>1980.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>2040.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>2100.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+        SLOW [>2160.000s] (───) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+qwen35-0.8b gpu-float-ub32 (Float) prompt 0 (16449 tokens), precision:
+prefill: F32; linear F32; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+qwen35-0.8b gpu-float-ub32 (Float) prompt 0 (16449 tokens), prefill:
+  KL             worst  5.497282e-7 at pos 16412  mean  5.352306e-8
+  top-k cos      worst  9.999996e-1 at pos 16328  mean   1.000000e0
+  logit dev      worst  1.569439e-4 at pos 16320  mean  7.772349e-5
+  ref top-1 rank worst   0.000000e0 at pos 16320  mean   0.000000e0
+  top-1          112 of 112 agree above a 0.250-nat margin (16 near ties left out; widest miss at a 0.000-nat margin)
+
+qwen35-0.8b gpu-float-ub32 (Float) prompt 0 (16449 tokens), decode:
+  KL             worst  4.081133e-7 at pos 16461  mean  5.460636e-8
+  top-k cos      worst  9.999998e-1 at pos 16453  mean   1.000000e0
+  logit dev      worst  1.253750e-4 at pos 16461  mean  8.089557e-5
+  ref top-1 rank worst   0.000000e0 at pos 16448  mean   0.000000e0
+  top-1          30 of 30 agree above a 0.250-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+qwen35-0.8b gpu-float-ub32 (Float) prompt 0 (16449 tokens): no emulated reference, the f32 reference's rows above stand alone: a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration
+
+qwen35-0.8b gpu-float-ub32 (Float) prompt 0 (16449 tokens), shadow: NOT_EMULATED (a deep case's emulated run is not made: it costs as much as the deep reference itself, per configuration)
+
+time qwen35-0.8b: the teacher-forced runs 2204.4s
+time qwen35-0.8b: the greedy check 0.0s
+time qwen35-0.8b: the CPU reference's weights hashed 0.1s
+time qwen35-0.8b: the CPU reference computed 744.9s
+time qwen35-0.8b: the CPU reference read from the cache 0.0s
+qwen35-0.8b: a deep case runs no greedy check, so its chained and replayed decode at depth are not held to the per-token path
+time qwen35-0.8b deep: 2206.4s on Vulkan1 (AMD Radeon(TM) Graphics)
+test gpu_deep_tolerance_qwen35 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 59 filtered out; finished in 2209.78s
+
+        PASS [2209.833s] (2/2) infr-llama::gpu_tolerance gpu_deep_tolerance_qwen35
+────────────
+     Summary [6438.088s] 2 tests run: 2 passed (2 slow), 58 skipped

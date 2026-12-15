@@ -1,0 +1,766 @@
+warning: ignoring --test-threads because --no-capture is specified
+   Compiling infr-plat v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-plat)
+   Compiling infr-prof-rt v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-prof-rt)
+   Compiling heapr v0.2.0
+   Compiling infr-llama v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-llama)
+   Compiling infr-core v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-core)
+   Compiling heapr-vulkan v0.1.0
+   Compiling infr-vulkan v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-vulkan)
+   Compiling infr-gguf v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-gguf)
+   Compiling infr-chat v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-chat)
+   Compiling infr-cpu v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-cpu)
+   Compiling infr-hub v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-hub)
+   Compiling infr-testkit v0.8.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-testkit)
+    Finished `release` profile [optimized + debuginfo] target(s) in 5m 09s
+────────────
+ Nextest run ID 52380d9d-62b6-4d23-b769-4ff37e0b197f with nextest profile: default
+    Starting 1 test across 1 binary (59 tests skipped)
+       START [         ] (1/1) infr-llama::gpu_tolerance gpu_seam_tolerance_ernie
+
+running 1 test
+refcache: On at C:\Users\xy\.cache\infr\tolerance-reference
+refcache stored e-617352d05a319c293ace156a03cef1450a5bd2564870c748bcda9bef9ae5517b.ref (12 prompt tokens, 32 steps, head All, greedy, kv default, its own routing) 2.28s
+refcache stored e-375e28931be5f0a2a3de6a3b4d4ae31181d16418a3bfce29d5dd1598241d2d43.ref (36 prompt tokens, 32 steps, head All, greedy, kv default, its own routing) 2.72s
+refcache stored e-2cc1401e9d16333727d80153b2bab1e59ed00f137d02eef66e4cc0d2d232e83f.ref (185 prompt tokens, 32 steps, head All, greedy, kv default, its own routing) 5.49s
+ernie-0.3b-q4 gpu (Int8) prompt 0 (12 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: native_q4k_rm2_reg=F32 native_q6k=F32 native_mmv_mrow_q4k_m4_res=Int8/b32 native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32 native_mmv_mrow_q6k_m4_res=Int8/b32 native_mmv_mrow_q6k_o4_m4=Int8/b32
+ernie-0.3b-q4 gpu (Int8) prompt 0 (12 tokens), first:
+  KL             worst  4.107085e-5 at pos    0  mean  2.455766e-5
+  top-k cos      worst  9.999974e-1 at pos    1  mean  9.999987e-1
+  logit dev      worst  1.752178e-3 at pos    0  mean  1.271516e-3
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          1 of 1 agree above a 1.000-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu (Int8) prompt 0 (12 tokens), prefill:
+  KL             worst  3.081591e-6 at pos    6  mean  1.710255e-6
+  top-k cos      worst  9.999983e-1 at pos    6  mean  9.999995e-1
+  logit dev      worst  5.989971e-4 at pos    9  mean  5.110109e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          3 of 3 agree above a 1.000-nat margin (6 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu (Int8) prompt 0 (12 tokens), decode:
+  KL             worst  1.250148e-2 at pos   36  mean  1.267662e-3
+  top-k cos      worst  9.925485e-1 at pos   36  mean  9.994867e-1
+  logit dev      worst  2.962849e-2 at pos   36  mean  1.153344e-2
+  ref top-1 rank worst   1.000000e0 at pos   36  mean  3.125000e-2
+  top-1          23 of 23 agree above a 1.000-nat margin (9 near ties left out; widest miss at a 0.335-nat margin)
+
+refcache stored e-97223ebea440468f62b35d35bac0ec0624e6457ff0f6d360a51310423f793ca7.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.77s
+refcache stored e-7c33181f5ccd3f46efdfafb255c500d4a1eb9ca96dd9ac5398a04146568264f5.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.88s
+refcache stored e-d869c94e8f9bfc0b64e6eefc1ba34505526bfa693a09e58b2ad828e0d9b17fe4.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.99s
+refcache stored e-aebf8e74899fdb68ba28c2155583f1217b6cf6651ea974a6b9286ceb2a5a7bdc.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.84s
+refcache stored e-17b5b658b6e31b182f6f815a98595ad1353a09ef2d784359c2caa109d788360f.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.73s
+refcache stored e-4c6c2732e5bc1bde749083db2c23e3db8e1c2bc985eeb97c0c2f9c63a42dd136.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.19s
+ernie-0.3b-q4 gpu (Int8) prompt 0 (12 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  4.107085e-5 emulated  6.351630e-5  mean f32  2.455766e-5 emulated  3.379339e-5
+  logit dev  worst f32  1.752178e-3 emulated  1.804754e-3  mean f32  1.271516e-3 emulated  1.133935e-3
+ernie-0.3b-q4 gpu (Int8) prompt 0 (12 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  3.081591e-6 emulated  6.535826e-6  mean f32  1.710255e-6 emulated  1.655630e-6
+  logit dev  worst f32  5.989971e-4 emulated  6.130038e-4  mean f32  5.110109e-4 emulated  4.720788e-4
+ernie-0.3b-q4 gpu (Int8) prompt 0 (12 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.250148e-2 emulated  3.150061e-2  mean f32  1.267662e-3 emulated  2.093783e-3
+  logit dev  worst f32  2.962849e-2 emulated  4.344246e-2  mean f32  1.153344e-2 emulated  1.363152e-2
+
+ernie-0.3b-q4 gpu (Int8) prompt 0 (12 tokens), shadow: FAIL
+  first    [F16-operand] kl_max=6.3516e-5 (pos 0, offset=5.9196e-5, bound=1.4799e-4, floor=2.7184e-9) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.02 kl_mean=3.3793e-5 (offset=3.0997e-5, bound=7.7491e-5) top1=2/2 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=6.5358e-6 (pos 9, offset=6.1147e-6, bound=1.0000e-4, floor=5.0787e-6) floor_rows: lifted=0/9 saved=0 max_floor/bound=0.05 kl_mean=1.6556e-6 (offset=2.2387e-6, bound=2.0000e-5) top1=8/8 (near=0.25, widest=0.000) mixed=false
+  decode   [Int8] kl_max=3.1501e-2 (pos 36, offset=6.7440e-3, bound=1.6860e-2, floor=4.8013e-2) floor_rows: lifted=1/32 saved=1 max_floor/bound=2.85 worst_lifted=pos 36 floor=4.8013e-2 set_by=Forward/Blocked32 kl_mean=2.0938e-3 (offset=1.0299e-3, bound=2.5746e-3) top1=20/20 (near=1.50, widest=0.662) mixed=true
+  FAIL: decode [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q4k_rm2_reg=F32, native_q6k=F32, native_mmv_mrow_q4k_m4_res=Int8/b32, native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32, native_mmv_mrow_q6k_m4_res=Int8/b32, native_mmv_mrow_q6k_o4_m4=Int8/b32)
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 0 (12 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: native_q4k_rm2_reg=F32 native_q6k=F32 native_mmv_mrow_q4k_m4_res=Int8/b32 native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32 native_mmv_mrow_q6k_m4_res=Int8/b32 native_mmv_mrow_q6k_o4_m4=Int8/b32
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 0 (12 tokens), first:
+  KL             worst  4.107085e-5 at pos    0  mean  2.455766e-5
+  top-k cos      worst  9.999974e-1 at pos    1  mean  9.999987e-1
+  logit dev      worst  1.752178e-3 at pos    0  mean  1.271516e-3
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          1 of 1 agree above a 1.000-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 0 (12 tokens), prefill:
+  KL             worst  3.081591e-6 at pos    6  mean  1.710255e-6
+  top-k cos      worst  9.999983e-1 at pos    6  mean  9.999995e-1
+  logit dev      worst  5.989971e-4 at pos    9  mean  5.110109e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          3 of 3 agree above a 1.000-nat margin (6 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 0 (12 tokens), decode:
+  KL             worst  1.250148e-2 at pos   36  mean  1.267662e-3
+  top-k cos      worst  9.925485e-1 at pos   36  mean  9.994867e-1
+  logit dev      worst  2.962849e-2 at pos   36  mean  1.153344e-2
+  ref top-1 rank worst   1.000000e0 at pos   36  mean  3.125000e-2
+  top-1          23 of 23 agree above a 1.000-nat margin (9 near ties left out; widest miss at a 0.335-nat margin)
+
+refcache stored e-88ef39a49e5054b9808ac046a8d9c4da6aaec7f7cf491268ae73cd50ddeeedac.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.80s
+refcache stored e-186fd3cc8dd52f831744e2549c5b0303fff3aa4189e7ed6206b862689ecb816a.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.91s
+refcache stored e-f6855e06cb83ed1158bb2fa6d87a99c0936be0b2a6a1932cc70a18cc88b85861.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 4.07s
+refcache stored e-ba39ca1c3ae61f0dfaa3baa2d687e4e69ba2a6c7111b0c8c3f652f28b456ab2f.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.87s
+refcache stored e-0a6c0a6bf3d4c8548872e6a52aa38d17eeacbc60bcb4b70a2dd1e139650e921d.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.76s
+refcache stored e-4c0b9acc352a6306efdd3aa9d58fac247e17e09ba17ad8c26e3c78a5b0d86d7c.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.24s
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 0 (12 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  4.107085e-5 emulated  6.351630e-5  mean f32  2.455766e-5 emulated  3.379339e-5
+  logit dev  worst f32  1.752178e-3 emulated  1.804754e-3  mean f32  1.271516e-3 emulated  1.133935e-3
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 0 (12 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  3.081591e-6 emulated  6.535826e-6  mean f32  1.710255e-6 emulated  1.655630e-6
+  logit dev  worst f32  5.989971e-4 emulated  6.130038e-4  mean f32  5.110109e-4 emulated  4.720788e-4
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 0 (12 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.250148e-2 emulated  3.150061e-2  mean f32  1.267662e-3 emulated  2.093783e-3
+  logit dev  worst f32  2.962849e-2 emulated  4.344246e-2  mean f32  1.153344e-2 emulated  1.363152e-2
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 0 (12 tokens), shadow: FAIL
+  first    [F16-operand] kl_max=6.3516e-5 (pos 0, offset=5.9196e-5, bound=1.4799e-4, floor=2.7184e-9) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.02 kl_mean=3.3793e-5 (offset=3.0997e-5, bound=7.7491e-5) top1=2/2 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=6.5358e-6 (pos 9, offset=6.1147e-6, bound=1.0000e-4, floor=5.0787e-6) floor_rows: lifted=0/9 saved=0 max_floor/bound=0.05 kl_mean=1.6556e-6 (offset=2.2387e-6, bound=2.0000e-5) top1=8/8 (near=0.25, widest=0.000) mixed=false
+  decode   [Int8] kl_max=3.1501e-2 (pos 36, offset=6.7440e-3, bound=1.6860e-2, floor=4.8013e-2) floor_rows: lifted=1/32 saved=1 max_floor/bound=2.85 worst_lifted=pos 36 floor=4.8013e-2 set_by=Forward/Blocked32 kl_mean=2.0938e-3 (offset=1.0299e-3, bound=2.5746e-3) top1=20/20 (near=1.50, widest=0.662) mixed=true
+  FAIL: decode [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q4k_rm2_reg=F32, native_q6k=F32, native_mmv_mrow_q4k_m4_res=Int8/b32, native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32, native_mmv_mrow_q6k_m4_res=Int8/b32, native_mmv_mrow_q6k_o4_m4=Int8/b32)
+
+ernie-0.3b-q4 gpu-float (Float) prompt 0 (12 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+ernie-0.3b-q4 gpu-float (Float) prompt 0 (12 tokens), first:
+  KL             worst  4.107085e-5 at pos    0  mean  2.455766e-5
+  top-k cos      worst  9.999974e-1 at pos    1  mean  9.999987e-1
+  logit dev      worst  1.752178e-3 at pos    0  mean  1.271516e-3
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          2 of 2 agree above a 0.250-nat margin (0 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float (Float) prompt 0 (12 tokens), prefill:
+  KL             worst  3.081591e-6 at pos    6  mean  1.710255e-6
+  top-k cos      worst  9.999983e-1 at pos    6  mean  9.999995e-1
+  logit dev      worst  5.989971e-4 at pos    9  mean  5.110109e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          8 of 8 agree above a 0.250-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float (Float) prompt 0 (12 tokens), decode:
+  KL             worst  8.008423e-6 at pos   36  mean  1.367573e-6
+  top-k cos      worst  9.999946e-1 at pos   36  mean  9.999995e-1
+  logit dev      worst  5.939148e-4 at pos   39  mean  3.808155e-4
+  ref top-1 rank worst   0.000000e0 at pos   11  mean   0.000000e0
+  top-1          28 of 28 agree above a 0.250-nat margin (4 near ties left out; widest miss at a 0.000-nat margin)
+
+refcache stored e-018971d631ad5781f138a417a3d77991b1f9174b3af1600657a94d5125e7f9a2.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.37s
+        SLOW [> 60.000s] (───) infr-llama::gpu_tolerance gpu_seam_tolerance_ernie
+test gpu_seam_tolerance_ernie has been running for over 60 seconds
+refcache stored e-5933312f627f64037192799d74288178e607e71dc294bf32a3e2e032d0aa7962.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.49s
+refcache stored e-dda05ff8d1074b3159081c1f11e9ae452fa98a292bc12685f7d8d2b07cf1a725.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.67s
+refcache stored e-785f2cd77af88f770070e301090b1b139b5b6eda315f644e1ddcb88e314dbe5b.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.47s
+refcache stored e-4d595c370bc21649105a7e458361eebea48a36300e2170c911b2cc8c34922760.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.38s
+refcache stored e-2861d77affda7585853269673a3bd0138a75b48eb777e3cbc56966d6a0846f3a.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.84s
+ernie-0.3b-q4 gpu-float (Float) prompt 0 (12 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  4.107085e-5 emulated  6.351630e-5  mean f32  2.455766e-5 emulated  3.379339e-5
+  logit dev  worst f32  1.752178e-3 emulated  1.804754e-3  mean f32  1.271516e-3 emulated  1.133935e-3
+ernie-0.3b-q4 gpu-float (Float) prompt 0 (12 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  3.081591e-6 emulated  6.535826e-6  mean f32  1.710255e-6 emulated  1.655630e-6
+  logit dev  worst f32  5.989971e-4 emulated  6.130038e-4  mean f32  5.110109e-4 emulated  4.720788e-4
+ernie-0.3b-q4 gpu-float (Float) prompt 0 (12 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  8.008423e-6 emulated  8.967873e-6  mean f32  1.367573e-6 emulated  1.100232e-6
+  logit dev  worst f32  5.939148e-4 emulated  4.853033e-4  mean f32  3.808155e-4 emulated  3.403073e-4
+
+ernie-0.3b-q4 gpu-float (Float) prompt 0 (12 tokens), shadow: PASS
+  first    [F16-operand] kl_max=6.3516e-5 (pos 0, offset=5.9196e-5, bound=1.4799e-4, floor=2.7184e-9) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.02 kl_mean=3.3793e-5 (offset=3.0997e-5, bound=7.7491e-5) top1=2/2 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=6.5358e-6 (pos 9, offset=6.1147e-6, bound=1.0000e-4, floor=5.0787e-6) floor_rows: lifted=0/9 saved=0 max_floor/bound=0.05 kl_mean=1.6556e-6 (offset=2.2387e-6, bound=2.0000e-5) top1=8/8 (near=0.25, widest=0.000) mixed=false
+  decode   [F16-operand] kl_max=8.9679e-6 (pos 41, offset=2.0628e-5, bound=1.0000e-4, floor=6.5534e-6) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.07 kl_mean=1.1002e-6 (offset=1.7962e-6, bound=2.0000e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 0 (12 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 0 (12 tokens), first:
+  KL             worst  4.107085e-5 at pos    0  mean  2.455766e-5
+  top-k cos      worst  9.999974e-1 at pos    1  mean  9.999987e-1
+  logit dev      worst  1.752178e-3 at pos    0  mean  1.271516e-3
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          2 of 2 agree above a 0.250-nat margin (0 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 0 (12 tokens), prefill:
+  KL             worst  3.081591e-6 at pos    6  mean  1.710255e-6
+  top-k cos      worst  9.999983e-1 at pos    6  mean  9.999995e-1
+  logit dev      worst  5.989971e-4 at pos    9  mean  5.110109e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          8 of 8 agree above a 0.250-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 0 (12 tokens), decode:
+  KL             worst  8.008423e-6 at pos   36  mean  1.367573e-6
+  top-k cos      worst  9.999946e-1 at pos   36  mean  9.999995e-1
+  logit dev      worst  5.939148e-4 at pos   39  mean  3.808155e-4
+  ref top-1 rank worst   0.000000e0 at pos   11  mean   0.000000e0
+  top-1          28 of 28 agree above a 0.250-nat margin (4 near ties left out; widest miss at a 0.000-nat margin)
+
+refcache stored e-e9efde398dbf3b319a62e37f5000a988db41cd39d6661cfc5ec91c1c8e8b58c3.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.41s
+refcache stored e-937af7b35c2c2ad7349757c19a239e9968f8c748c5719044a3d3ad512a6fa866.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.51s
+refcache stored e-00ceacf9811d09da1424e13612b3792b735446d371f7271bacb5abe63fdb8e29.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.70s
+refcache stored e-4bf763c03d0df93822f063f6ad8df937d3eb1d490061d58f2cf1e33aa4eb2d1b.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.49s
+refcache stored e-808e64b0170d366cc368bc61ef0df64753ba58654eb60a2be3baa5d242f0d4fa.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.39s
+refcache stored e-dbf1d7d2c9c5b291f6c66593f90db1a6edc64ef7b402f58b2c7d7dde9a5281d4.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.85s
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 0 (12 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  4.107085e-5 emulated  6.351630e-5  mean f32  2.455766e-5 emulated  3.379339e-5
+  logit dev  worst f32  1.752178e-3 emulated  1.804754e-3  mean f32  1.271516e-3 emulated  1.133935e-3
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 0 (12 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  3.081591e-6 emulated  6.535826e-6  mean f32  1.710255e-6 emulated  1.655630e-6
+  logit dev  worst f32  5.989971e-4 emulated  6.130038e-4  mean f32  5.110109e-4 emulated  4.720788e-4
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 0 (12 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  8.008423e-6 emulated  8.967873e-6  mean f32  1.367573e-6 emulated  1.100232e-6
+  logit dev  worst f32  5.939148e-4 emulated  4.853033e-4  mean f32  3.808155e-4 emulated  3.403073e-4
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 0 (12 tokens), shadow: PASS
+  first    [F16-operand] kl_max=6.3516e-5 (pos 0, offset=5.9196e-5, bound=1.4799e-4, floor=2.7184e-9) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.02 kl_mean=3.3793e-5 (offset=3.0997e-5, bound=7.7491e-5) top1=2/2 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=6.5358e-6 (pos 9, offset=6.1147e-6, bound=1.0000e-4, floor=5.0787e-6) floor_rows: lifted=0/9 saved=0 max_floor/bound=0.05 kl_mean=1.6556e-6 (offset=2.2387e-6, bound=2.0000e-5) top1=8/8 (near=0.25, widest=0.000) mixed=false
+  decode   [F16-operand] kl_max=8.9679e-6 (pos 41, offset=2.0628e-5, bound=1.0000e-4, floor=6.5534e-6) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.07 kl_mean=1.1002e-6 (offset=1.7962e-6, bound=2.0000e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 0 (12 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+ernie-0.3b-q4 gpu-float-static (Float) prompt 0 (12 tokens), first:
+  KL             worst  4.107085e-5 at pos    0  mean  2.455766e-5
+  top-k cos      worst  9.999974e-1 at pos    1  mean  9.999987e-1
+  logit dev      worst  1.752178e-3 at pos    0  mean  1.271516e-3
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          2 of 2 agree above a 0.250-nat margin (0 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 0 (12 tokens), prefill:
+  KL             worst  3.081591e-6 at pos    6  mean  1.710255e-6
+  top-k cos      worst  9.999983e-1 at pos    6  mean  9.999995e-1
+  logit dev      worst  5.989971e-4 at pos    9  mean  5.110109e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          8 of 8 agree above a 0.250-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 0 (12 tokens), decode:
+  KL             worst  8.008423e-6 at pos   36  mean  1.367573e-6
+  top-k cos      worst  9.999946e-1 at pos   36  mean  9.999995e-1
+  logit dev      worst  5.939148e-4 at pos   39  mean  3.808155e-4
+  ref top-1 rank worst   0.000000e0 at pos   11  mean   0.000000e0
+  top-1          28 of 28 agree above a 0.250-nat margin (4 near ties left out; widest miss at a 0.000-nat margin)
+
+refcache hit e-018971d631ad5781f138a417a3d77991b1f9174b3af1600657a94d5125e7f9a2.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.02s
+refcache canary e-018971d631ad5781f138a417a3d77991b1f9174b3af1600657a94d5125e7f9a2.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing): recomputed, bit-identical
+refcache hit e-5933312f627f64037192799d74288178e607e71dc294bf32a3e2e032d0aa7962.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.02s
+refcache hit e-dda05ff8d1074b3159081c1f11e9ae452fa98a292bc12685f7d8d2b07cf1a725.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.02s
+refcache hit e-785f2cd77af88f770070e301090b1b139b5b6eda315f644e1ddcb88e314dbe5b.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.02s
+refcache hit e-4d595c370bc21649105a7e458361eebea48a36300e2170c911b2cc8c34922760.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.02s
+refcache hit e-2861d77affda7585853269673a3bd0138a75b48eb777e3cbc56966d6a0846f3a.ref (emulated, 12 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.02s
+ernie-0.3b-q4 gpu-float-static (Float) prompt 0 (12 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  4.107085e-5 emulated  6.351630e-5  mean f32  2.455766e-5 emulated  3.379339e-5
+  logit dev  worst f32  1.752178e-3 emulated  1.804754e-3  mean f32  1.271516e-3 emulated  1.133935e-3
+ernie-0.3b-q4 gpu-float-static (Float) prompt 0 (12 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  3.081591e-6 emulated  6.535826e-6  mean f32  1.710255e-6 emulated  1.655630e-6
+  logit dev  worst f32  5.989971e-4 emulated  6.130038e-4  mean f32  5.110109e-4 emulated  4.720788e-4
+ernie-0.3b-q4 gpu-float-static (Float) prompt 0 (12 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  8.008423e-6 emulated  8.967873e-6  mean f32  1.367573e-6 emulated  1.100232e-6
+  logit dev  worst f32  5.939148e-4 emulated  4.853033e-4  mean f32  3.808155e-4 emulated  3.403073e-4
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 0 (12 tokens), shadow: PASS
+  first    [F16-operand] kl_max=6.3516e-5 (pos 0, offset=5.9196e-5, bound=1.4799e-4, floor=2.7184e-9) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.02 kl_mean=3.3793e-5 (offset=3.0997e-5, bound=7.7491e-5) top1=2/2 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=6.5358e-6 (pos 9, offset=6.1147e-6, bound=1.0000e-4, floor=5.0787e-6) floor_rows: lifted=0/9 saved=0 max_floor/bound=0.05 kl_mean=1.6556e-6 (offset=2.2387e-6, bound=2.0000e-5) top1=8/8 (near=0.25, widest=0.000) mixed=false
+  decode   [F16-operand] kl_max=8.9679e-6 (pos 41, offset=2.0628e-5, bound=1.0000e-4, floor=6.5534e-6) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.07 kl_mean=1.1002e-6 (offset=1.7962e-6, bound=2.0000e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+
+ernie-0.3b-q4 gpu (Int8) prompt 1 (36 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: native_q4k_rm2_reg=F32 native_q6k=F32 native_mmv_mrow_q4k_m4_res=Int8/b32 native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32 native_mmv_mrow_q6k_m4_res=Int8/b32 native_mmv_mrow_q6k_o4_m4=Int8/b32
+ernie-0.3b-q4 gpu (Int8) prompt 1 (36 tokens), first:
+  KL             worst  1.179607e-5 at pos    0  mean  7.395855e-6
+  top-k cos      worst  9.999997e-1 at pos    1  mean  9.999998e-1
+  logit dev      worst  1.572418e-3 at pos    0  mean  1.112095e-3
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          0 of 0 agree above a 1.000-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu (Int8) prompt 1 (36 tokens), prefill:
+  KL             worst  2.807031e-5 at pos    2  mean  5.134894e-6
+  top-k cos      worst  9.999912e-1 at pos   18  mean  9.999984e-1
+  logit dev      worst  8.943184e-4 at pos    3  mean  5.308167e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          15 of 15 agree above a 1.000-nat margin (18 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu (Int8) prompt 1 (36 tokens), decode:
+  KL             worst  2.260922e-3 at pos   62  mean  1.072891e-3
+  top-k cos      worst  9.984976e-1 at pos   59  mean  9.995619e-1
+  logit dev      worst  1.277432e-2 at pos   62  mean  9.256847e-3
+  ref top-1 rank worst   0.000000e0 at pos   35  mean   0.000000e0
+  top-1          14 of 14 agree above a 1.000-nat margin (18 near ties left out; widest miss at a 0.000-nat margin)
+
+refcache stored e-678f351f318244ca5de58b9621f72b9351b5f0a12e0b7bfd246a48adfd86575c.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.33s
+refcache stored e-a760075d2cc4bc688777eda1bb0b7deb1df39be3499d25bc0e24b6107301dd86.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.44s
+refcache stored e-57c57e030338f41fbd91ff1c671271937e18ae026bb6523b121202f96f5dee4b.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 5.36s
+refcache stored e-30ae8adb8ea669e6005d97353b7d42bbdfdbd1e1ba858616ae4e55c1f6e34ab3.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.45s
+        SLOW [>120.000s] (───) infr-llama::gpu_tolerance gpu_seam_tolerance_ernie
+refcache stored e-0f0cfb7b39d102de287f94269a0aac6d648d24d0b55cd02a9265d4a4444df31e.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.28s
+refcache stored e-99abe5ba98d9b3cb2d8e0dd5889bf8d5379dbbf4da8e5600e3d428461da45829.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 4.04s
+ernie-0.3b-q4 gpu (Int8) prompt 1 (36 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.179607e-5 emulated  3.985592e-6  mean f32  7.395855e-6 emulated  2.172347e-6
+  logit dev  worst f32  1.572418e-3 emulated  5.576058e-4  mean f32  1.112095e-3 emulated  4.808627e-4
+ernie-0.3b-q4 gpu (Int8) prompt 1 (36 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  2.807031e-5 emulated  3.903881e-5  mean f32  5.134894e-6 emulated  5.066913e-6
+  logit dev  worst f32  8.943184e-4 emulated  8.369433e-4  mean f32  5.308167e-4 emulated  4.971986e-4
+ernie-0.3b-q4 gpu (Int8) prompt 1 (36 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  2.260922e-3 emulated  4.048247e-3  mean f32  1.072891e-3 emulated  1.605743e-3
+  logit dev  worst f32  1.277432e-2 emulated  1.740013e-2  mean f32  9.256847e-3 emulated  1.116262e-2
+
+ernie-0.3b-q4 gpu (Int8) prompt 1 (36 tokens), shadow: FAIL
+  first    [F16-operand] kl_max=3.9856e-6 (pos 1, offset=1.2319e-5, bound=1.0000e-4, floor=5.9171e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.06 kl_mean=2.1723e-6 (offset=8.2904e-6, bound=2.0726e-5) top1=1/1 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=3.9039e-5 (pos 33, offset=4.8747e-5, bound=1.2187e-4, floor=3.9061e-5) floor_rows: lifted=0/33 saved=0 max_floor/bound=0.51 kl_mean=5.0669e-6 (offset=5.3160e-6, bound=2.0000e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+  decode   [Int8] kl_max=4.0482e-3 (pos 39, offset=3.3105e-3, bound=1.0000e-2, floor=3.8082e-3) floor_rows: lifted=1/32 saved=0 max_floor/bound=1.16 worst_lifted=pos 60 floor=1.1604e-2 set_by=Pairwise/LaneTree64 kl_mean=1.6057e-3 (offset=1.1330e-3, bound=2.8326e-3) top1=11/11 (near=1.50, widest=0.000) mixed=true
+  FAIL: decode [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q4k_rm2_reg=F32, native_q6k=F32, native_mmv_mrow_q4k_m4_res=Int8/b32, native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32, native_mmv_mrow_q6k_m4_res=Int8/b32, native_mmv_mrow_q6k_o4_m4=Int8/b32)
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 1 (36 tokens), precision:
+prefill: F16-operand MIXED; linear F32 F16-operand; attention F32; KV F16; CONFLICT op 2@35b46f443e16ce21 Whole op 3@35b46f443e16ce21 Whole op 4@35b46f443e16ce21 Whole op 10@35b46f443e16ce21 Whole op 13@35b46f443e16ce21 Whole op 15@35b46f443e16ce21 Whole op 18@35b46f443e16ce21 Whole op 19@35b46f443e16ce21 Whole op 20@35b46f443e16ce21 Whole op 26@35b46f443e16ce21 Whole op 29@35b46f443e16ce21 Whole op 31@35b46f443e16ce21 Whole op 34@35b46f443e16ce21 Whole op 35@35b46f443e16ce21 Whole op 36@35b46f443e16ce21 Whole op 42@35b46f443e16ce21 Whole op 45@35b46f443e16ce21 Whole op 47@35b46f443e16ce21 Whole op 50@35b46f443e16ce21 Whole op 51@35b46f443e16ce21 Whole op 52@35b46f443e16ce21 Whole op 58@35b46f443e16ce21 Whole op 61@35b46f443e16ce21 Whole op 63@35b46f443e16ce21 Whole op 66@35b46f443e16ce21 Whole op 67@35b46f443e16ce21 Whole op 68@35b46f443e16ce21 Whole op 74@35b46f443e16ce21 Whole op 77@35b46f443e16ce21 Whole op 79@35b46f443e16ce21 Whole op 82@35b46f443e16ce21 Whole op 83@35b46f443e16ce21 Whole op 84@35b46f443e16ce21 Whole op 90@35b46f443e16ce21 Whole op 93@35b46f443e16ce21 Whole op 95@35b46f443e16ce21 Whole op 98@35b46f443e16ce21 Whole op 99@35b46f443e16ce21 Whole op 100@35b46f443e16ce21 Whole op 106@35b46f443e16ce21 Whole op 109@35b46f443e16ce21 Whole op 111@35b46f443e16ce21 Whole op 114@35b46f443e16ce21 Whole op 115@35b46f443e16ce21 Whole op 116@35b46f443e16ce21 Whole op 122@35b46f443e16ce21 Whole op 125@35b46f443e16ce21 Whole op 127@35b46f443e16ce21 Whole op 130@35b46f443e16ce21 Whole op 131@35b46f443e16ce21 Whole op 132@35b46f443e16ce21 Whole op 138@35b46f443e16ce21 Whole op 141@35b46f443e16ce21 Whole op 143@35b46f443e16ce21 Whole op 146@35b46f443e16ce21 Whole op 147@35b46f443e16ce21 Whole op 148@35b46f443e16ce21 Whole op 154@35b46f443e16ce21 Whole op 157@35b46f443e16ce21 Whole op 159@35b46f443e16ce21 Whole op 162@35b46f443e16ce21 Whole op 163@35b46f443e16ce21 Whole op 164@35b46f443e16ce21 Whole op 170@35b46f443e16ce21 Whole op 173@35b46f443e16ce21 Whole op 175@35b46f443e16ce21 Whole op 178@35b46f443e16ce21 Whole op 179@35b46f443e16ce21 Whole op 180@35b46f443e16ce21 Whole op 186@35b46f443e16ce21 Whole op 189@35b46f443e16ce21 Whole op 191@35b46f443e16ce21 Whole op 194@35b46f443e16ce21 Whole op 195@35b46f443e16ce21 Whole op 196@35b46f443e16ce21 Whole op 202@35b46f443e16ce21 Whole op 205@35b46f443e16ce21 Whole op 207@35b46f443e16ce21 Whole op 210@35b46f443e16ce21 Whole op 211@35b46f443e16ce21 Whole op 212@35b46f443e16ce21 Whole op 218@35b46f443e16ce21 Whole op 221@35b46f443e16ce21 Whole op 223@35b46f443e16ce21 Whole op 226@35b46f443e16ce21 Whole op 227@35b46f443e16ce21 Whole op 228@35b46f443e16ce21 Whole op 234@35b46f443e16ce21 Whole op 237@35b46f443e16ce21 Whole op 239@35b46f443e16ce21 Whole op 242@35b46f443e16ce21 Whole op 243@35b46f443e16ce21 Whole op 244@35b46f443e16ce21 Whole op 250@35b46f443e16ce21 Whole op 253@35b46f443e16ce21 Whole op 255@35b46f443e16ce21 Whole op 258@35b46f443e16ce21 Whole op 259@35b46f443e16ce21 Whole op 260@35b46f443e16ce21 Whole op 266@35b46f443e16ce21 Whole op 269@35b46f443e16ce21 Whole op 271@35b46f443e16ce21 Whole op 274@35b46f443e16ce21 Whole op 275@35b46f443e16ce21 Whole op 276@35b46f443e16ce21 Whole op 282@35b46f443e16ce21 Whole op 285@35b46f443e16ce21 Whole op 287@35b46f443e16ce21 Whole op 290@35b46f443e16ce21 Whole
+  prefill linear kernels: native_mrow_q4k=F32 native_mrow_q6k=F32 native_gemm_warp_q4k_sk_ag=F16-operand native_gemm_warp_q6k_n128_ag=F16-operand native_gemm_warp_q6k_sk_ag=F16-operand
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: native_q4k_rm2_reg=F32 native_q6k=F32 native_mmv_mrow_q4k_m4_res=Int8/b32 native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32 native_mmv_mrow_q6k_m4_res=Int8/b32 native_mmv_mrow_q6k_o4_m4=Int8/b32
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 1 (36 tokens), first:
+  KL             worst  1.179607e-5 at pos    0  mean  7.395855e-6
+  top-k cos      worst  9.999997e-1 at pos    1  mean  9.999998e-1
+  logit dev      worst  1.572418e-3 at pos    0  mean  1.112095e-3
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          0 of 0 agree above a 1.000-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 1 (36 tokens), prefill:
+  KL             worst  2.807031e-5 at pos    2  mean  5.062724e-6
+  top-k cos      worst  9.999912e-1 at pos   18  mean  9.999984e-1
+  logit dev      worst  8.943184e-4 at pos    3  mean  5.192208e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          15 of 15 agree above a 1.000-nat margin (18 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 1 (36 tokens), decode:
+  KL             worst  4.358583e-3 at pos   66  mean  1.164292e-3
+  top-k cos      worst  9.950769e-1 at pos   66  mean  9.994111e-1
+  logit dev      worst  1.466266e-2 at pos   61  mean  9.356914e-3
+  ref top-1 rank worst   1.000000e0 at pos   60  mean  3.125000e-2
+  top-1          14 of 14 agree above a 1.000-nat margin (18 near ties left out; widest miss at a 0.019-nat margin)
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 1 (36 tokens): no emulated reference, the f32 reference's rows above stand alone: the report is refused: 109 conflicted ops in one run (multiple precisions or a router precision violation), first Some((Prefill, 3869840318708239905, 2, Whole))
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 1 (36 tokens), shadow: NOT_EMULATED (the report is refused: 109 conflicted ops in one run (multiple precisions or a router precision violation), first Some((Prefill, 3869840318708239905, 2, Whole)))
+
+ernie-0.3b-q4 gpu-float (Float) prompt 1 (36 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+ernie-0.3b-q4 gpu-float (Float) prompt 1 (36 tokens), first:
+  KL             worst  1.179607e-5 at pos    0  mean  7.395855e-6
+  top-k cos      worst  9.999997e-1 at pos    1  mean  9.999998e-1
+  logit dev      worst  1.572418e-3 at pos    0  mean  1.112095e-3
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          1 of 1 agree above a 0.250-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float (Float) prompt 1 (36 tokens), prefill:
+  KL             worst  2.807031e-5 at pos    2  mean  5.134894e-6
+  top-k cos      worst  9.999912e-1 at pos   18  mean  9.999984e-1
+  logit dev      worst  8.943184e-4 at pos    3  mean  5.308167e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          28 of 28 agree above a 0.250-nat margin (5 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float (Float) prompt 1 (36 tokens), decode:
+  KL             worst  1.249175e-5 at pos   62  mean  2.692830e-6
+  top-k cos      worst  9.999926e-1 at pos   50  mean  9.999988e-1
+  logit dev      worst  6.788390e-4 at pos   62  mean  3.778458e-4
+  ref top-1 rank worst   0.000000e0 at pos   35  mean   0.000000e0
+  top-1          28 of 28 agree above a 0.250-nat margin (4 near ties left out; widest miss at a 0.000-nat margin)
+
+refcache stored e-9479fc148ee9ba090c19758c5769f031bcedadd58ec33e8170cbd7260be315df.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.90s
+refcache stored e-c6ae6471e73b278790c271eb69acc4d8346b3f1f9dd1c98343a83aadb926718f.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.03s
+refcache stored e-bc328060158653c5f95f3b9fa09bb043cadb40c8acb1dcd98a6eae6ed4af1342.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 4.98s
+refcache stored e-4e18c2150d584e7716740bc0189d595a3ad1dfc0e89c351704dba9723e3637db.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.04s
+refcache stored e-2ccfeff88bbf4910bb5a2ae94765ac79603de0d6e68eee6a7c16817c2ca32dfd.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.89s
+refcache stored e-c9e2dcca2a7523b771de399e40f711445a98f01dc1225373e80141fd77f14a51.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.66s
+ernie-0.3b-q4 gpu-float (Float) prompt 1 (36 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.179607e-5 emulated  3.985592e-6  mean f32  7.395855e-6 emulated  2.172347e-6
+  logit dev  worst f32  1.572418e-3 emulated  5.576058e-4  mean f32  1.112095e-3 emulated  4.808627e-4
+ernie-0.3b-q4 gpu-float (Float) prompt 1 (36 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  2.807031e-5 emulated  3.903881e-5  mean f32  5.134894e-6 emulated  5.066913e-6
+  logit dev  worst f32  8.943184e-4 emulated  8.369433e-4  mean f32  5.308167e-4 emulated  4.971986e-4
+ernie-0.3b-q4 gpu-float (Float) prompt 1 (36 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.249175e-5 emulated  1.125072e-5  mean f32  2.692830e-6 emulated  2.281908e-6
+  logit dev  worst f32  6.788390e-4 emulated  6.837521e-4  mean f32  3.778458e-4 emulated  3.585535e-4
+
+ernie-0.3b-q4 gpu-float (Float) prompt 1 (36 tokens), shadow: PASS
+  first    [F16-operand] kl_max=3.9856e-6 (pos 1, offset=1.2319e-5, bound=1.0000e-4, floor=5.9171e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.06 kl_mean=2.1723e-6 (offset=8.2904e-6, bound=2.0726e-5) top1=1/1 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=3.9039e-5 (pos 33, offset=4.8747e-5, bound=1.2187e-4, floor=3.9061e-5) floor_rows: lifted=0/33 saved=0 max_floor/bound=0.51 kl_mean=5.0669e-6 (offset=5.3160e-6, bound=2.0000e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+  decode   [F16-operand] kl_max=1.1251e-5 (pos 44, offset=1.6778e-5, bound=1.0000e-4, floor=1.5083e-5) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.41 kl_mean=2.2819e-6 (offset=3.0952e-6, bound=2.0000e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 1 (36 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 1 (36 tokens), first:
+  KL             worst  1.179607e-5 at pos    0  mean  7.395855e-6
+  top-k cos      worst  9.999997e-1 at pos    1  mean  9.999998e-1
+  logit dev      worst  1.572418e-3 at pos    0  mean  1.112095e-3
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          1 of 1 agree above a 0.250-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 1 (36 tokens), prefill:
+  KL             worst  2.807031e-5 at pos    2  mean  5.134894e-6
+  top-k cos      worst  9.999912e-1 at pos   18  mean  9.999984e-1
+  logit dev      worst  8.943184e-4 at pos    3  mean  5.308167e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          28 of 28 agree above a 0.250-nat margin (5 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 1 (36 tokens), decode:
+  KL             worst  1.249175e-5 at pos   62  mean  2.692830e-6
+  top-k cos      worst  9.999926e-1 at pos   50  mean  9.999988e-1
+  logit dev      worst  6.788390e-4 at pos   62  mean  3.778458e-4
+  ref top-1 rank worst   0.000000e0 at pos   35  mean   0.000000e0
+  top-1          28 of 28 agree above a 0.250-nat margin (4 near ties left out; widest miss at a 0.000-nat margin)
+
+refcache stored e-a44ad0ad4ae3c6392ed3e2f17f9b4735270e4420f55ba6d51d784cbdaec063ed.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.03s
+refcache stored e-7979e632d77f110ed9429d1c24a300b933ec9c2421c4b2074c3e43da3dc4a685.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.13s
+refcache stored e-bf0123af7ecfdc3485cd9bf9e8ef29544cd48b14c52bb6ffbbed67f5aca71b4c.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 5.07s
+refcache stored e-ce702ce204e4c8df2d00d5a7c83fddbb17ee25ca6f3da0e3d416f018cafae256.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.13s
+refcache stored e-9a2b6cb2e1bf705e29c3288891f04f47cf4b0984c28682bac9109ca772cf2b1a.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 2.96s
+refcache stored e-9b2b943cc208df8af712164991c9813e486306014de8d58ef5ac74458a63d550.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 3.73s
+        SLOW [>180.000s] (───) infr-llama::gpu_tolerance gpu_seam_tolerance_ernie
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 1 (36 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.179607e-5 emulated  3.985592e-6  mean f32  7.395855e-6 emulated  2.172347e-6
+  logit dev  worst f32  1.572418e-3 emulated  5.576058e-4  mean f32  1.112095e-3 emulated  4.808627e-4
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 1 (36 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  2.807031e-5 emulated  3.903881e-5  mean f32  5.134894e-6 emulated  5.066913e-6
+  logit dev  worst f32  8.943184e-4 emulated  8.369433e-4  mean f32  5.308167e-4 emulated  4.971986e-4
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 1 (36 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.249175e-5 emulated  1.125072e-5  mean f32  2.692830e-6 emulated  2.281908e-6
+  logit dev  worst f32  6.788390e-4 emulated  6.837521e-4  mean f32  3.778458e-4 emulated  3.585535e-4
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 1 (36 tokens), shadow: PASS
+  first    [F16-operand] kl_max=3.9856e-6 (pos 1, offset=1.2319e-5, bound=1.0000e-4, floor=5.9171e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.06 kl_mean=2.1723e-6 (offset=8.2904e-6, bound=2.0726e-5) top1=1/1 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=3.9039e-5 (pos 33, offset=4.8747e-5, bound=1.2187e-4, floor=3.9061e-5) floor_rows: lifted=0/33 saved=0 max_floor/bound=0.51 kl_mean=5.0669e-6 (offset=5.3160e-6, bound=2.0000e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+  decode   [F16-operand] kl_max=1.1251e-5 (pos 44, offset=1.6778e-5, bound=1.0000e-4, floor=1.5083e-5) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.41 kl_mean=2.2819e-6 (offset=3.0952e-6, bound=2.0000e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 1 (36 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+ernie-0.3b-q4 gpu-float-static (Float) prompt 1 (36 tokens), first:
+  KL             worst  1.179607e-5 at pos    0  mean  7.395855e-6
+  top-k cos      worst  9.999997e-1 at pos    1  mean  9.999998e-1
+  logit dev      worst  1.572418e-3 at pos    0  mean  1.112095e-3
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          1 of 1 agree above a 0.250-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 1 (36 tokens), prefill:
+  KL             worst  2.807031e-5 at pos    2  mean  5.134894e-6
+  top-k cos      worst  9.999912e-1 at pos   18  mean  9.999984e-1
+  logit dev      worst  8.943184e-4 at pos    3  mean  5.308167e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          28 of 28 agree above a 0.250-nat margin (5 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 1 (36 tokens), decode:
+  KL             worst  1.249175e-5 at pos   62  mean  2.692830e-6
+  top-k cos      worst  9.999926e-1 at pos   50  mean  9.999988e-1
+  logit dev      worst  6.788390e-4 at pos   62  mean  3.778458e-4
+  ref top-1 rank worst   0.000000e0 at pos   35  mean   0.000000e0
+  top-1          28 of 28 agree above a 0.250-nat margin (4 near ties left out; widest miss at a 0.000-nat margin)
+
+refcache hit e-9479fc148ee9ba090c19758c5769f031bcedadd58ec33e8170cbd7260be315df.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.03s
+refcache hit e-c6ae6471e73b278790c271eb69acc4d8346b3f1f9dd1c98343a83aadb926718f.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.03s
+refcache hit e-bc328060158653c5f95f3b9fa09bb043cadb40c8acb1dcd98a6eae6ed4af1342.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.03s
+refcache hit e-4e18c2150d584e7716740bc0189d595a3ad1dfc0e89c351704dba9723e3637db.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.03s
+refcache hit e-2ccfeff88bbf4910bb5a2ae94765ac79603de0d6e68eee6a7c16817c2ca32dfd.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.03s
+refcache hit e-c9e2dcca2a7523b771de399e40f711445a98f01dc1225373e80141fd77f14a51.ref (emulated, 36 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.03s
+ernie-0.3b-q4 gpu-float-static (Float) prompt 1 (36 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.179607e-5 emulated  3.985592e-6  mean f32  7.395855e-6 emulated  2.172347e-6
+  logit dev  worst f32  1.572418e-3 emulated  5.576058e-4  mean f32  1.112095e-3 emulated  4.808627e-4
+ernie-0.3b-q4 gpu-float-static (Float) prompt 1 (36 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  2.807031e-5 emulated  3.903881e-5  mean f32  5.134894e-6 emulated  5.066913e-6
+  logit dev  worst f32  8.943184e-4 emulated  8.369433e-4  mean f32  5.308167e-4 emulated  4.971986e-4
+ernie-0.3b-q4 gpu-float-static (Float) prompt 1 (36 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.249175e-5 emulated  1.125072e-5  mean f32  2.692830e-6 emulated  2.281908e-6
+  logit dev  worst f32  6.788390e-4 emulated  6.837521e-4  mean f32  3.778458e-4 emulated  3.585535e-4
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 1 (36 tokens), shadow: PASS
+  first    [F16-operand] kl_max=3.9856e-6 (pos 1, offset=1.2319e-5, bound=1.0000e-4, floor=5.9171e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.06 kl_mean=2.1723e-6 (offset=8.2904e-6, bound=2.0726e-5) top1=1/1 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=3.9039e-5 (pos 33, offset=4.8747e-5, bound=1.2187e-4, floor=3.9061e-5) floor_rows: lifted=0/33 saved=0 max_floor/bound=0.51 kl_mean=5.0669e-6 (offset=5.3160e-6, bound=2.0000e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+  decode   [F16-operand] kl_max=1.1251e-5 (pos 44, offset=1.6778e-5, bound=1.0000e-4, floor=1.5083e-5) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.41 kl_mean=2.2819e-6 (offset=3.0952e-6, bound=2.0000e-5) top1=28/28 (near=0.25, widest=0.000) mixed=false
+
+ernie-0.3b-q4 gpu (Int8) prompt 2 (185 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F16-operand; KV F16
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: native_q4k_rm2_reg=F32 native_q6k=F32 native_mmv_mrow_q4k_m4_res=Int8/b32 native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32 native_mmv_mrow_q6k_m4_res=Int8/b32 native_mmv_mrow_q6k_o4_m4=Int8/b32
+ernie-0.3b-q4 gpu (Int8) prompt 2 (185 tokens), first:
+  KL             worst  1.827966e-5 at pos    0  mean  1.056769e-5
+  top-k cos      worst  9.999975e-1 at pos    1  mean  9.999987e-1
+  logit dev      worst  1.437925e-3 at pos    0  mean  9.722978e-4
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          0 of 0 agree above a 1.000-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu (Int8) prompt 2 (185 tokens), prefill:
+  KL             worst  3.975614e-5 at pos   50  mean  4.252048e-6
+  top-k cos      worst  9.999528e-1 at pos   50  mean  9.999981e-1
+  logit dev      worst  8.774500e-4 at pos  164  mean  5.124764e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          82 of 82 agree above a 1.000-nat margin (100 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu (Int8) prompt 2 (185 tokens), decode:
+  KL             worst  6.388474e-3 at pos  185  mean  1.034604e-3
+  top-k cos      worst  9.986756e-1 at pos  202  mean  9.997363e-1
+  logit dev      worst  1.857564e-2 at pos  185  mean  9.779233e-3
+  ref top-1 rank worst   2.000000e0 at pos  185  mean  6.250000e-2
+  top-1          20 of 20 agree above a 1.000-nat margin (12 near ties left out; widest miss at a 0.120-nat margin)
+
+refcache stored e-7a3034d0088a8c17123fc864ed0cf2a198200538c5eb45e64ec1f83ea1edab8b.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.30s
+refcache stored e-b16d8898755a5692eae1501b2a184ee40112d8dbe7c1866136dfdcc7a55901b8.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.47s
+refcache stored e-2664de566ff2775b43b15c0d2c963f32d6850012488dbc319190d7f3b3dd401b.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 12.87s
+refcache stored e-96efe6134e1a8399164052835b8b94a82075a426a5587d5e7c95e3a893f3cc5c.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.56s
+refcache stored e-d2979efdebe6d1f92bca6b79357d288d7400c89846fad3f70bdd986c0eda5cc2.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.14s
+refcache stored e-789158830d5f4273bd835142d86cd52aac9a35df0a53e608392a276193f12178.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 8.62s
+        SLOW [>240.000s] (───) infr-llama::gpu_tolerance gpu_seam_tolerance_ernie
+ernie-0.3b-q4 gpu (Int8) prompt 2 (185 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.827966e-5 emulated  2.085645e-6  mean f32  1.056769e-5 emulated  1.055121e-6
+  logit dev  worst f32  1.437925e-3 emulated  3.564431e-4  mean f32  9.722978e-4 emulated  2.085562e-4
+ernie-0.3b-q4 gpu (Int8) prompt 2 (185 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  3.975614e-5 emulated  3.921576e-5  mean f32  4.252048e-6 emulated  4.376214e-6
+  logit dev  worst f32  8.774500e-4 emulated  1.028435e-3  mean f32  5.124764e-4 emulated  4.830129e-4
+ernie-0.3b-q4 gpu (Int8) prompt 2 (185 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  6.388474e-3 emulated  4.395220e-3  mean f32  1.034604e-3 emulated  1.252896e-3
+  logit dev  worst f32  1.857564e-2 emulated  1.655597e-2  mean f32  9.779233e-3 emulated  1.144061e-2
+
+ernie-0.3b-q4 gpu (Int8) prompt 2 (185 tokens), shadow: FAIL
+  first    [F16-operand] kl_max=2.0856e-6 (pos 1, offset=1.8243e-5, bound=1.0000e-4, floor=2.0156e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.02 kl_mean=1.0551e-6 (offset=1.0331e-5, bound=2.5828e-5) top1=1/1 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=3.9216e-5 (pos 50, offset=3.5380e-5, bound=1.0000e-4, floor=4.5276e-5) floor_rows: lifted=0/182 saved=0 max_floor/bound=0.45 kl_mean=4.3762e-6 (offset=4.3892e-6, bound=2.0000e-5) top1=149/149 (near=0.25, widest=0.000) mixed=false
+  decode   [Int8] kl_max=4.3952e-3 (pos 204, offset=4.0854e-3, bound=1.0213e-2, floor=3.1573e-3) floor_rows: lifted=2/32 saved=0 max_floor/bound=2.83 worst_lifted=pos 185 floor=2.8894e-2 set_by=Blocked32/Strided8 kl_mean=1.2529e-3 (offset=1.1404e-3, bound=2.8510e-3) top1=12/12 (near=1.50, widest=0.000) mixed=true
+  FAIL: decode [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q4k_rm2_reg=F32, native_q6k=F32, native_mmv_mrow_q4k_m4_res=Int8/b32, native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32, native_mmv_mrow_q6k_m4_res=Int8/b32, native_mmv_mrow_q6k_o4_m4=Int8/b32)
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 2 (185 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: native_q4k_rm2_reg=F32 native_q6k=F32 native_mmv_mrow_q4k_m4_res=Int8/b32 native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32 native_mmv_mrow_q6k_m4_res=Int8/b32 native_mmv_mrow_q6k_o4_m4=Int8/b32
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 2 (185 tokens), first:
+  KL             worst  1.829481e-5 at pos    0  mean  1.042326e-5
+  top-k cos      worst  9.999997e-1 at pos    1  mean  9.999998e-1
+  logit dev      worst  1.445973e-3 at pos    0  mean  9.960572e-4
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          0 of 0 agree above a 1.000-nat margin (2 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 2 (185 tokens), prefill:
+  KL             worst  2.929455e-5 at pos   28  mean  4.620269e-6
+  top-k cos      worst  9.999767e-1 at pos   22  mean  9.999981e-1
+  logit dev      worst  1.151257e-3 at pos  147  mean  5.272090e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          82 of 82 agree above a 1.000-nat margin (100 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 2 (185 tokens), decode:
+  KL             worst  3.718629e-3 at pos  196  mean  1.076817e-3
+  top-k cos      worst  9.981423e-1 at pos  196  mean  9.997043e-1
+  logit dev      worst  1.427278e-2 at pos  209  mean  1.018357e-2
+  ref top-1 rank worst   1.000000e0 at pos  185  mean  3.125000e-2
+  top-1          20 of 20 agree above a 1.000-nat margin (12 near ties left out; widest miss at a 0.120-nat margin)
+
+refcache stored e-11a32c29f955d63191ca4cf6dd519bfa169db2907db34f87d32741f8b27ad6fe.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.72s
+refcache stored e-ed13ffe3df2fa19e466e48553259cee738e0c7778f2f88c96d48bed928395824.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.89s
+refcache stored e-35f6a176be82354fb2f449c52e070a75d7da601cd14234a489062afbef2fd6bb.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 13.40s
+refcache stored e-eed99c37c63f959fbc67175201a0b335291073b45e629a14065892801a39573b.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 7.06s
+refcache stored e-9409063909849a2417a2835f473d49843ece52bd63beb6f7e33acaed37c3821d.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.60s
+        SLOW [>300.000s] (───) infr-llama::gpu_tolerance gpu_seam_tolerance_ernie
+refcache stored e-f705d7a72991c811a1d22d447b69992999956726b8001bf5312222fb6c1383a3.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 9.13s
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 2 (185 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.829481e-5 emulated  1.583211e-6  mean f32  1.042326e-5 emulated  7.928374e-7
+  logit dev  worst f32  1.445973e-3 emulated  5.803330e-4  mean f32  9.960572e-4 emulated  2.979484e-4
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 2 (185 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  2.929455e-5 emulated  1.862678e-5  mean f32  4.620269e-6 emulated  3.784084e-6
+  logit dev  worst f32  1.151257e-3 emulated  9.704448e-4  mean f32  5.272090e-4 emulated  4.698573e-4
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 2 (185 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  3.718629e-3 emulated  5.849435e-3  mean f32  1.076817e-3 emulated  1.265751e-3
+  logit dev  worst f32  1.427278e-2 emulated  1.355875e-2  mean f32  1.018357e-2 emulated  1.120101e-2
+
+ernie-0.3b-q4 gpu-ub32 (Int8) prompt 2 (185 tokens), shadow: FAIL
+  first    [F16-operand] kl_max=1.5832e-6 (pos 1, offset=1.8243e-5, bound=1.0000e-4, floor=2.6761e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.03 kl_mean=7.9284e-7 (offset=1.0885e-5, bound=2.7212e-5) top1=1/1 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=1.8627e-5 (pos 22, offset=2.9719e-5, bound=1.0000e-4, floor=5.5418e-6) floor_rows: lifted=0/182 saved=0 max_floor/bound=0.40 kl_mean=3.7841e-6 (offset=4.2548e-6, bound=2.0000e-5) top1=149/149 (near=0.25, widest=0.000) mixed=false
+  decode   [Int8] kl_max=5.8494e-3 (pos 205, offset=4.7585e-3, bound=1.1896e-2, floor=6.5702e-3) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.80 kl_mean=1.2658e-3 (offset=1.1351e-3, bound=2.8377e-3) top1=14/14 (near=1.50, widest=0.000) mixed=true
+  FAIL: decode [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q4k_rm2_reg=F32, native_q6k=F32, native_mmv_mrow_q4k_m4_res=Int8/b32, native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32, native_mmv_mrow_q6k_m4_res=Int8/b32, native_mmv_mrow_q6k_o4_m4=Int8/b32)
+
+ernie-0.3b-q4 gpu-float (Float) prompt 2 (185 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F16-operand; KV F16
+decode: F32; linear F32; attention F32; KV F16
+ernie-0.3b-q4 gpu-float (Float) prompt 2 (185 tokens), first:
+  KL             worst  1.827966e-5 at pos    0  mean  1.056769e-5
+  top-k cos      worst  9.999975e-1 at pos    1  mean  9.999987e-1
+  logit dev      worst  1.437925e-3 at pos    0  mean  9.722978e-4
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          1 of 1 agree above a 0.250-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float (Float) prompt 2 (185 tokens), prefill:
+  KL             worst  3.975614e-5 at pos   50  mean  4.252048e-6
+  top-k cos      worst  9.999528e-1 at pos   50  mean  9.999981e-1
+  logit dev      worst  8.774500e-4 at pos  164  mean  5.124764e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          148 of 148 agree above a 0.250-nat margin (34 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float (Float) prompt 2 (185 tokens), decode:
+  KL             worst  9.518199e-6 at pos  205  mean  1.801202e-6
+  top-k cos      worst  9.999970e-1 at pos  184  mean  9.999996e-1
+  logit dev      worst  7.275660e-4 at pos  186  mean  3.852749e-4
+  ref top-1 rank worst   0.000000e0 at pos  184  mean   0.000000e0
+  top-1          29 of 29 agree above a 0.250-nat margin (3 near ties left out; widest miss at a 0.000-nat margin)
+
+refcache stored e-fff264f7de02325443ddf84612a5277c22c8d1aefbdba38725931b9e8c9a4fd1.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 5.81s
+refcache stored e-d617a8251848076eaac357cba250b8afa1b4268722ee2f1b882027716c3ab672.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 5.98s
+refcache stored e-7bad765ac2df4d85e4f7046125194aef459e07e473e5dbe67d9782c085f2888c.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 12.30s
+refcache stored e-aa1e03e6ee6dc2a7a7250b157dbc4f70f00835fcc32800c259eddb1ff3f04eaa.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.06s
+refcache stored e-cfbca25c46366701ee762eb3d3fe86679fada363e2add1ae01d5f70a796ef4b6.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 5.63s
+refcache stored e-c6a60f75d0c95bfd9fe0bcfec162cf44955b4757cf78eac0a2f052192e897d4c.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 8.08s
+        SLOW [>360.000s] (───) infr-llama::gpu_tolerance gpu_seam_tolerance_ernie
+ernie-0.3b-q4 gpu-float (Float) prompt 2 (185 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.827966e-5 emulated  2.085645e-6  mean f32  1.056769e-5 emulated  1.055121e-6
+  logit dev  worst f32  1.437925e-3 emulated  3.564431e-4  mean f32  9.722978e-4 emulated  2.085562e-4
+ernie-0.3b-q4 gpu-float (Float) prompt 2 (185 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  3.975614e-5 emulated  3.921576e-5  mean f32  4.252048e-6 emulated  4.376214e-6
+  logit dev  worst f32  8.774500e-4 emulated  1.028435e-3  mean f32  5.124764e-4 emulated  4.830129e-4
+ernie-0.3b-q4 gpu-float (Float) prompt 2 (185 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  9.518199e-6 emulated  2.553128e-5  mean f32  1.801202e-6 emulated  2.181036e-6
+  logit dev  worst f32  7.275660e-4 emulated  8.796491e-4  mean f32  3.852749e-4 emulated  3.473660e-4
+
+ernie-0.3b-q4 gpu-float (Float) prompt 2 (185 tokens), shadow: PASS
+  first    [F16-operand] kl_max=2.0856e-6 (pos 1, offset=1.8243e-5, bound=1.0000e-4, floor=2.0156e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.02 kl_mean=1.0551e-6 (offset=1.0331e-5, bound=2.5828e-5) top1=1/1 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=3.9216e-5 (pos 50, offset=3.5380e-5, bound=1.0000e-4, floor=4.5276e-5) floor_rows: lifted=0/182 saved=0 max_floor/bound=0.45 kl_mean=4.3762e-6 (offset=4.3892e-6, bound=2.0000e-5) top1=149/149 (near=0.25, widest=0.000) mixed=false
+  decode   [F16-operand] kl_max=2.5531e-5 (pos 184, offset=8.9588e-6, bound=1.0000e-4, floor=3.2417e-5) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.32 kl_mean=2.1810e-6 (offset=1.9498e-6, bound=2.0000e-5) top1=29/29 (near=0.25, widest=0.000) mixed=false
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 2 (185 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F32; KV F16
+decode: F32; linear F32; attention F32; KV F16
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 2 (185 tokens), first:
+  KL             worst  1.829481e-5 at pos    0  mean  1.042326e-5
+  top-k cos      worst  9.999997e-1 at pos    1  mean  9.999998e-1
+  logit dev      worst  1.445973e-3 at pos    0  mean  9.960572e-4
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          1 of 1 agree above a 0.250-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 2 (185 tokens), prefill:
+  KL             worst  2.929455e-5 at pos   28  mean  4.620269e-6
+  top-k cos      worst  9.999767e-1 at pos   22  mean  9.999981e-1
+  logit dev      worst  1.151257e-3 at pos  147  mean  5.272090e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          148 of 148 agree above a 0.250-nat margin (34 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 2 (185 tokens), decode:
+  KL             worst  1.537830e-5 at pos  187  mean  1.856980e-6
+  top-k cos      worst  9.999970e-1 at pos  187  mean  9.999996e-1
+  logit dev      worst  7.477678e-4 at pos  187  mean  3.790126e-4
+  ref top-1 rank worst   0.000000e0 at pos  184  mean   0.000000e0
+  top-1          29 of 29 agree above a 0.250-nat margin (3 near ties left out; widest miss at a 0.000-nat margin)
+
+refcache stored e-6f93d11791c8967871a30674a52be2f3bc5c28f9132657c0acf42f77f1852dda.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.22s
+refcache stored e-196c6ff77a5165228f0f49c7064cb7728e9cf65483bfa6da921f84c0e17855c6.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.37s
+refcache stored e-06aea729288fdcedafa79c6ff22ccbba1a42ae60264bb860afa459a55a7ae822.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 12.81s
+refcache stored e-4c59ec938bda5ce8a3d40d8ef1e37ccb5c5ec0744a90aba8b1e732b36798d9f2.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.55s
+refcache stored e-0053b586c66461468141205c614aba274eb9a80cd8645c6300e9eedc1fd7508f.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 6.06s
+refcache stored e-7ed76fac628f39beaf26ebbaccb99e926aee78bc5afc34615b2a48a8f03f7a90.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 8.55s
+        SLOW [>420.000s] (───) infr-llama::gpu_tolerance gpu_seam_tolerance_ernie
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 2 (185 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.829481e-5 emulated  1.583211e-6  mean f32  1.042326e-5 emulated  7.928374e-7
+  logit dev  worst f32  1.445973e-3 emulated  5.803330e-4  mean f32  9.960572e-4 emulated  2.979484e-4
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 2 (185 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  2.929455e-5 emulated  1.862678e-5  mean f32  4.620269e-6 emulated  3.784084e-6
+  logit dev  worst f32  1.151257e-3 emulated  9.704448e-4  mean f32  5.272090e-4 emulated  4.698573e-4
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 2 (185 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.537830e-5 emulated  7.400587e-6  mean f32  1.856980e-6 emulated  1.305709e-6
+  logit dev  worst f32  7.477678e-4 emulated  5.013399e-4  mean f32  3.790126e-4 emulated  3.158301e-4
+
+ernie-0.3b-q4 gpu-float-ub32 (Float) prompt 2 (185 tokens), shadow: PASS
+  first    [F16-operand] kl_max=1.5832e-6 (pos 1, offset=1.8243e-5, bound=1.0000e-4, floor=2.6761e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.03 kl_mean=7.9284e-7 (offset=1.0885e-5, bound=2.7212e-5) top1=1/1 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=1.8627e-5 (pos 22, offset=2.9719e-5, bound=1.0000e-4, floor=5.5418e-6) floor_rows: lifted=0/182 saved=0 max_floor/bound=0.40 kl_mean=3.7841e-6 (offset=4.2548e-6, bound=2.0000e-5) top1=149/149 (near=0.25, widest=0.000) mixed=false
+  decode   [F16-operand] kl_max=7.4006e-6 (pos 184, offset=5.9128e-6, bound=1.0000e-4, floor=3.9943e-5) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.40 kl_mean=1.3057e-6 (offset=1.3164e-6, bound=2.0000e-5) top1=29/29 (near=0.25, widest=0.000) mixed=false
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 2 (185 tokens), precision:
+prefill: F16-operand; linear F16-operand; attention F16-operand; KV F16
+decode: F32; linear F32; attention F32; KV F16
+ernie-0.3b-q4 gpu-float-static (Float) prompt 2 (185 tokens), first:
+  KL             worst  1.827966e-5 at pos    0  mean  1.056769e-5
+  top-k cos      worst  9.999975e-1 at pos    1  mean  9.999987e-1
+  logit dev      worst  1.437925e-3 at pos    0  mean  9.722978e-4
+  ref top-1 rank worst   0.000000e0 at pos    0  mean   0.000000e0
+  top-1          1 of 1 agree above a 0.250-nat margin (1 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 2 (185 tokens), prefill:
+  KL             worst  3.975614e-5 at pos   50  mean  4.252048e-6
+  top-k cos      worst  9.999528e-1 at pos   50  mean  9.999981e-1
+  logit dev      worst  8.774500e-4 at pos  164  mean  5.124764e-4
+  ref top-1 rank worst   0.000000e0 at pos    2  mean   0.000000e0
+  top-1          148 of 148 agree above a 0.250-nat margin (34 near ties left out; widest miss at a 0.000-nat margin)
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 2 (185 tokens), decode:
+  KL             worst  9.518199e-6 at pos  205  mean  1.801202e-6
+  top-k cos      worst  9.999970e-1 at pos  184  mean  9.999996e-1
+  logit dev      worst  7.275660e-4 at pos  186  mean  3.852749e-4
+  ref top-1 rank worst   0.000000e0 at pos  184  mean   0.000000e0
+  top-1          29 of 29 agree above a 0.250-nat margin (3 near ties left out; widest miss at a 0.000-nat margin)
+
+refcache hit e-fff264f7de02325443ddf84612a5277c22c8d1aefbdba38725931b9e8c9a4fd1.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.10s
+refcache hit e-d617a8251848076eaac357cba250b8afa1b4268722ee2f1b882027716c3ab672.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.10s
+refcache hit e-7bad765ac2df4d85e4f7046125194aef459e07e473e5dbe67d9782c085f2888c.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.10s
+refcache hit e-aa1e03e6ee6dc2a7a7250b157dbc4f70f00835fcc32800c259eddb1ff3f04eaa.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.10s
+refcache hit e-cfbca25c46366701ee762eb3d3fe86679fada363e2add1ae01d5f70a796ef4b6.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.10s
+refcache hit e-c6a60f75d0c95bfd9fe0bcfec162cf44955b4757cf78eac0a2f052192e897d4c.ref (emulated, 185 prompt tokens, 32 steps, head All, forced along given tokens, kv default, its own routing) 0.10s
+ernie-0.3b-q4 gpu-float-static (Float) prompt 2 (185 tokens), first: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  1.827966e-5 emulated  2.085645e-6  mean f32  1.056769e-5 emulated  1.055121e-6
+  logit dev  worst f32  1.437925e-3 emulated  3.564431e-4  mean f32  9.722978e-4 emulated  2.085562e-4
+ernie-0.3b-q4 gpu-float-static (Float) prompt 2 (185 tokens), prefill: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  3.975614e-5 emulated  3.921576e-5  mean f32  4.252048e-6 emulated  4.376214e-6
+  logit dev  worst f32  8.774500e-4 emulated  1.028435e-3  mean f32  5.124764e-4 emulated  4.830129e-4
+ernie-0.3b-q4 gpu-float-static (Float) prompt 2 (185 tokens), decode: distance from the GPU, f32 reference against emulated reference:
+  KL         worst f32  9.518199e-6 emulated  2.553128e-5  mean f32  1.801202e-6 emulated  2.181036e-6
+  logit dev  worst f32  7.275660e-4 emulated  8.796491e-4  mean f32  3.852749e-4 emulated  3.473660e-4
+
+ernie-0.3b-q4 gpu-float-static (Float) prompt 2 (185 tokens), shadow: PASS
+  first    [F16-operand] kl_max=2.0856e-6 (pos 1, offset=1.8243e-5, bound=1.0000e-4, floor=2.0156e-6) floor_rows: lifted=0/2 saved=0 max_floor/bound=0.02 kl_mean=1.0551e-6 (offset=1.0331e-5, bound=2.5828e-5) top1=1/1 (near=0.25, widest=0.000) mixed=false
+  prefill  [F16-operand] kl_max=3.9216e-5 (pos 50, offset=3.5380e-5, bound=1.0000e-4, floor=4.5276e-5) floor_rows: lifted=0/182 saved=0 max_floor/bound=0.45 kl_mean=4.3762e-6 (offset=4.3892e-6, bound=2.0000e-5) top1=149/149 (near=0.25, widest=0.000) mixed=false
+  decode   [F16-operand] kl_max=2.5531e-5 (pos 184, offset=8.9588e-6, bound=1.0000e-4, floor=3.2417e-5) floor_rows: lifted=0/32 saved=0 max_floor/bound=0.32 kl_mean=2.1810e-6 (offset=1.9498e-6, bound=2.0000e-5) top1=29/29 (near=0.25, widest=0.000) mixed=false
+
+ernie-0.3b-q4 gpu shadow: known, B-PRECISION-MIXED (ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna4-win) [prompt 0]: decode [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q4k_rm2_reg=F32, native_q6k=F32, native_mmv_mrow_q4k_m4_res=Int8/b32, native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32, native_mmv_mrow_q6k_m4_res=Int8/b32, native_mmv_mrow_q6k_o4_m4=Int8/b32)
+ernie-0.3b-q4 gpu shadow: known, B-PRECISION-MIXED (ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna4-win) [prompt 1]: decode [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q4k_rm2_reg=F32, native_q6k=F32, native_mmv_mrow_q4k_m4_res=Int8/b32, native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32, native_mmv_mrow_q6k_m4_res=Int8/b32, native_mmv_mrow_q6k_o4_m4=Int8/b32)
+ernie-0.3b-q4 gpu shadow: known, B-PRECISION-MIXED (ernie-0.3b-q4-gpu-decode-mixed-f32-i8-rdna4-win) [prompt 2]: decode [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q4k_rm2_reg=F32, native_q6k=F32, native_mmv_mrow_q4k_m4_res=Int8/b32, native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32, native_mmv_mrow_q6k_m4_res=Int8/b32, native_mmv_mrow_q6k_o4_m4=Int8/b32)
+ernie-0.3b-q4 gpu shadow: STALE: stale known defect ernie-0.3b-q4-gpu-decode-kl-max-rdna4-win (B-PLAN23-S7-FINDINGS) on ERNIE-4.5-0.3B-PT-Q4_K_M.gguf `gpu`: run no longer mixes or no longer fails; remove this entry from KNOWN_DEFECTS
+
+ernie-0.3b-q4 gpu-ub32 shadow: known, B-PRECISION-MIXED (ernie-0.3b-q4-gpu-ub32-decode-mixed-f32-i8-rdna4-win) [prompt 0]: decode [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q4k_rm2_reg=F32, native_q6k=F32, native_mmv_mrow_q4k_m4_res=Int8/b32, native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32, native_mmv_mrow_q6k_m4_res=Int8/b32, native_mmv_mrow_q6k_o4_m4=Int8/b32)
+ernie-0.3b-q4 gpu-ub32 shadow: known, B-EMULATION-S3B-GAPS (ernie-0.3b-q4-gpu-ub32-tail-conflict-rdna4-win) [prompt 1]: not emulated: the report is refused: 109 conflicted ops in one run (multiple precisions or a router precision violation), first Some((Prefill, 3869840318708239905, 2, Whole))
+ernie-0.3b-q4 gpu-ub32 shadow: known, B-PRECISION-MIXED (ernie-0.3b-q4-gpu-ub32-decode-mixed-f32-i8-rdna4-win) [prompt 2]: decode [Int8]: mixed Linear data types (F32 Int8/b32; kernels: native_q4k_rm2_reg=F32, native_q6k=F32, native_mmv_mrow_q4k_m4_res=Int8/b32, native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32, native_mmv_mrow_q6k_m4_res=Int8/b32, native_mmv_mrow_q6k_o4_m4=Int8/b32)
+ernie-0.3b-q4 gpu-ub32 shadow: STALE: stale known defect ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna4-win (B-PLAN23-S7-FINDINGS) on ERNIE-4.5-0.3B-PT-Q4_K_M.gguf `gpu-ub32`: run no longer mixes or no longer fails; remove this entry from KNOWN_DEFECTS
+
+time ernie-0.3b-q4: the teacher-forced runs 446.1s
+GREEDY ernie-0.3b-q4 gpu prompt 0 (12 tokens): chained 32 of 33 tokens (the backend allowed an unbounded chain); 1 decode recording(s) for the per-token generation's 33 tokens
+refcache stored e-19e90a184d95c227fa616dd4c27d6c5fa8064c4d8a000b889c6447b407418260.ref (12 prompt tokens, 33 steps, head Off, forced along given tokens, kv default, its own routing) 2.32s
+GREEDY ernie-0.3b-q4 gpu prompt 1 (36 tokens): chained 32 of 33 tokens (the backend allowed an unbounded chain); 1 decode recording(s) for the per-token generation's 33 tokens
+refcache stored e-0994bf0c5c17cd7499567fa2f8747094f4730e5b1f603ea8cf92d5fae738f271.ref (36 prompt tokens, 33 steps, head Off, forced along given tokens, kv default, its own routing) 2.64s
+GREEDY ernie-0.3b-q4 gpu prompt 2 (185 tokens): chained 32 of 33 tokens (the backend allowed an unbounded chain); 1 decode recording(s) for the per-token generation's 33 tokens
+refcache stored e-3f38865dacfc8fc6926e76bf34249f5a9f32c546930e45ee2d06a9c5d3e9a97c.ref (185 prompt tokens, 33 steps, head Off, forced along given tokens, kv default, its own routing) 4.65s
+GREEDY ernie-0.3b-q4 gpu chat prompt (12 tokens): chained 9 of 9 tokens (the backend allowed an unbounded chain); 1 decode recording(s) for the per-token generation's 9 tokens, which end on an end token
+refcache stored e-69134171706bcf2590e7fa2c65f2149f7d6521d1160b2ce154ae2264e7da4813.ref (12 prompt tokens, 9 steps, head Off, forced along given tokens, kv default, its own routing) 0.76s
+ernie-0.3b-q4 gpu (Int8), greedy:
+  greedy tokens  75 of 75 are the reference's above a 1.000-nat margin (33 near ties left out; widest miss at a 0.335-nat margin)
+
+precision:
+prefill: F16-operand; linear F16-operand; attention F32 F16-operand; KV F16
+decode: Int8 MIXED; linear F32 Int8/b32; attention F32; KV F16
+  decode linear kernels: native_q4k_rm2_reg=F32 native_q6k=F32 native_mmv_mrow_q4k_m4_res=Int8/b32 native_mmv_mrow_q4k_o4_m4_packed_meta=Int8/b32 native_mmv_mrow_q6k_m4_res=Int8/b32 native_mmv_mrow_q6k_o4_m4=Int8/b32
+GREEDY ernie-0.3b-q4 gpu-float prompt 0 (12 tokens): chained 32 of 33 tokens (the backend allowed an unbounded chain); 1 decode recording(s) for the per-token generation's 33 tokens
+refcache stored e-cfde58c758a41b22971d45339d73b424c768b09e2af8620f58f358e00be04422.ref (12 prompt tokens, 33 steps, head Off, forced along given tokens, kv default, its own routing) 2.33s
+GREEDY ernie-0.3b-q4 gpu-float prompt 1 (36 tokens): chained 32 of 33 tokens (the backend allowed an unbounded chain); 1 decode recording(s) for the per-token generation's 33 tokens
+GREEDY ernie-0.3b-q4 gpu-float prompt 2 (185 tokens): chained 32 of 33 tokens (the backend allowed an unbounded chain); 1 decode recording(s) for the per-token generation's 33 tokens
+refcache stored e-a90c303490d162a1a91b0b2aea541613988d4c463621e04c706e3d750eb8be13.ref (185 prompt tokens, 33 steps, head Off, forced along given tokens, kv default, its own routing) 4.68s
+GREEDY ernie-0.3b-q4 gpu-float chat prompt (12 tokens): chained 9 of 9 tokens (the backend allowed an unbounded chain); 1 decode recording(s) for the per-token generation's 9 tokens, which end on an end token
+ernie-0.3b-q4 gpu-float (Float), greedy:
+  greedy tokens  95 of 95 are the reference's above a 0.250-nat margin (13 near ties left out; widest miss at a 0.000-nat margin)
+
+precision:
+prefill: F16-operand; linear F16-operand; attention F32 F16-operand; KV F16
+decode: F32; linear F32; attention F32; KV F16
+time ernie-0.3b-q4: the greedy check 23.0s
+time ernie-0.3b-q4: the CPU reference's weights hashed 0.1s
+time ernie-0.3b-q4: the CPU reference computed 351.5s
+time ernie-0.3b-q4: the CPU reference read from the cache 0.9s
+time ernie-0.3b-q4: 469.1s on Vulkan0 (AMD Radeon RX 9060 XT)
+
+thread 'gpu_seam_tolerance_ernie' (7504) panicked at crates\infr-llama\tests\support\forced.rs:1069:9:
+ernie-0.3b-q4 has stale known-defect entry(ies) (remove from KNOWN_DEFECTS):
+  stale known defect ernie-0.3b-q4-gpu-decode-kl-max-rdna4-win (B-PLAN23-S7-FINDINGS) on ERNIE-4.5-0.3B-PT-Q4_K_M.gguf `gpu`: run no longer mixes or no longer fails; remove this entry from KNOWN_DEFECTS
+  stale known defect ernie-0.3b-q4-gpu-ub32-decode-kl-max-rdna4-win (B-PLAN23-S7-FINDINGS) on ERNIE-4.5-0.3B-PT-Q4_K_M.gguf `gpu-ub32`: run no longer mixes or no longer fails; remove this entry from KNOWN_DEFECTS
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test gpu_seam_tolerance_ernie ... FAILED
+
+failures:
+
+failures:
+    gpu_seam_tolerance_ernie
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 59 filtered out; finished in 469.68s
+
+        FAIL [ 469.708s] (1/1) infr-llama::gpu_tolerance gpu_seam_tolerance_ernie
+────────────
+     Summary [ 469.709s] 1 test run: 0 passed, 1 failed, 59 skipped
+        FAIL [ 469.708s] (1/1) infr-llama::gpu_tolerance gpu_seam_tolerance_ernie
+error: test run failed

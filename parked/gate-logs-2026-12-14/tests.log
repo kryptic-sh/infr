@@ -1,0 +1,16 @@
+   Compiling infr-vulkan v0.7.0 (C:\Users\xy\.cache\infr-ncfa-qw4xyV\wt\crates\infr-vulkan)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 15s
+────────────
+ Nextest run ID 9cd0468e-45cc-48a2-a844-d9aa597cd583 with nextest profile: default
+    Starting 7 tests across 62 binaries (1025 tests skipped)
+        PASS [   0.018s] (1/7) infr-vulkan gemm::tests::nc_fa_rows64_shared_matches_shader
+        PASS [  30.020s] (2/7) infr-vulkan recorder::tests::attention_prefill_nc_fa_masked_nonfinite_v
+        SLOW [> 60.000s] (───) infr-vulkan recorder::tests::attention_prefill_nc_fa_matches_cpu
+        SLOW [>120.000s] (───) infr-vulkan recorder::tests::attention_prefill_nc_fa_matches_cpu
+        PASS [ 140.970s] (3/7) infr-vulkan recorder::tests::attention_prefill_nc_fa_matches_cpu
+        PASS [   8.062s] (4/7) infr-vulkan recorder::tests::attention_prefill_nc_fa_pv_unroll_is_bit_identical
+        PASS [   0.186s] (5/7) infr-vulkan recorder::tests::attention_prefill_nc_fa_rows64_is_bit_identical
+        PASS [   0.184s] (6/7) infr-vulkan recorder::tests::attention_prefill_nc_fa_rows_selects_the_build_and_grid
+        PASS [   0.497s] (7/7) infr-vulkan recorder::tests::attn_kv_split_mrows_masked_nonfinite_v
+────────────
+     Summary [ 179.939s] 7 tests run: 7 passed (1 slow), 1025 skipped

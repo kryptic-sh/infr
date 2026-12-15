@@ -1,0 +1,8 @@
+new exit 0
+old exit 0
+TMPBITS wrote 33586176 words
+TMPBITS wrote 33586176 words
+/c/Users/xy/.cache/infr-ncfa-qw4xyV/bits-old.bin /c/Users/xy/.cache/infr-ncfa-qw4xyV/bits-new.bin differ: char 13, line 1
+tests exit 0
+ Nextest run ID 9cd0468e-45cc-48a2-a844-d9aa597cd583 with nextest profile: default
+     Summary [ 179.939s] 7 tests run: 7 passed (1 slow), 1025 skipped

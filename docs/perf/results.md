@@ -1,8 +1,9 @@
 # Performance results — index
 
 One summary per device, and how to reproduce any of it. The full tables — every
-model × quant, with each sweep's own provenance and caveats — live in
-[`devices/`](devices/), one file per device, all with the same columns:
+model × quant, with the `Runs` list naming each figure's build, driver and
+command — live in [`devices/`](devices/), one file per device, all with the same
+columns:
 
 | column        | what it is                                                      |
 | ------------- | --------------------------------------------------------------- |

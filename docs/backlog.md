@@ -182,6 +182,16 @@ and heapr's `ci.yml` already call. What the move needs:
   has one; nothing may publish from the branch. The first real check is the next
   release, which must be watched to a confirmed publish on every channel.
 
+### B-COMPARE-STANDARD-RUN-COLUMN — `infr compare --standard` prints no `Run` column, and its doc comment calls the table the device pages' (2026-12-15)
+
+**Kind:** small CLI change, unassigned. Plan 40's table layout adds a final
+`Run` column keyed to the page's `Runs` list, and `--standard` prints the six
+columns without it, so it is appended when the output is pasted. The doc comment
+in `crates/infr-cli/src/compare/standard.rs` calls the table "the device
+pages'", which is then not quite true. Either make `--standard` print the `Run`
+column (taking a run key from a flag) or fix the doc comment to say the page
+adds it. Not verified: whether a run key flag fits the existing flags.
+
 ### B-RDNA4-RADV-MROWS-MIN-ROWS — an RDNA4 RADV row for `attn_mrows.min_rows = 3`, written and held on a branch (2026-12-14)
 
 **What it is.** On the RX 9060 XT (RADV), 2- to 4-token turns deep in the cache

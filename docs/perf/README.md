@@ -43,13 +43,9 @@ headline.
   selectable path (plan 25, S0).
 - **[devices/](devices/)** — one page per machine's GPU; every page is in the
   table under "Device pages" below and in the Devices table of
-  [results.md](results.md). Two of them go beyond the sweep:
-  **[devices/rx9060xt-amdwin.md](devices/rx9060xt-amdwin.md)** and
-  **[devices/raphael-amdwin-ddr5-5600-32gb.md](devices/raphael-amdwin-ddr5-5600-32gb.md)**
-  (the RX 9060 XT and a Raphael iGPU on the AMD proprietary Windows driver) add
-  `infr tune show`, the tolerance gate, kernel microbenchmarks and long-context
-  prefill profiles. `rdna4-amdwin/` holds the raw `infr tune show` JSON for that
-  card.
+  [results.md](results.md). `rdna4-amdwin/` is not a page: it holds raw data
+  files (the `infr tune show` JSON for the RX 9060 XT on the AMD Windows driver)
+  that runs link to.
 - **[cpu.md](cpu.md)** — the CPU backend's perf notes: the two-regime model
   (decode DRAM-bound, prefill cache-bound) and the native int8-quant landing
   history. Open items are in `backlog.md` § B101.
@@ -90,7 +86,7 @@ and memory sets its speed, so its name carries the memory:
 the sticks' rating. A hostname is appended only when two machines still collide
 on the whole name: `raphael-<driver>-<memory>-<speed>-<size>-<hostname>.md`.
 
-**Header block.** The title is `# <GPU> (<architecture>, <memory>) — <driver>`,
+**Header table.** The title is `# <GPU> (<architecture>, <memory>) — <driver>`,
 and a table of these rows follows, each filled in or written "not recorded":
 
 | row                  | content                                                                               |
@@ -109,22 +105,69 @@ swap) names the value it was measured on in its own entry.
 
 **Sections, in this order.**
 
-1. **Summary table.** The latest full sweep against llama.cpp, one row per
-   model, quant and shape, with `infr` t/s, `llama.cpp` t/s and the diff side by
-   side. It has the shallow cells (`pp512`, `tg128`, `tg64@d4096`, `pp4@d4096`)
-   and the deep ones (`@16k` and `@32k`, loads and whole turns), so both ends of
-   the context range are on the page. A sweep is re-run every 3 to 5 stacked
-   perf changes. A page with no sweep yet says so in one line here and has no
-   table.
-2. **What the table says.** Bullets that read the table: wins, losses, the
-   outliers and what they are blamed on. It links the analysis docs rather than
-   repeating them.
-3. **Dated sweeps and A/Bs**, newest first, each its own `###` heading with the
-   date in it. A change measured after the last sweep goes here, and moves into
-   the summary table the next time a sweep is run.
-4. **Earlier point measurements.** Figures recorded before the page had this
-   shape, or copied from the backlog where they were first written; each names
-   its metric, model, driver and date.
+1. **Summary table.** One table holding every model tested on that card, with
+   the latest figure only per (model, quant, shape). It uses plan 40's canonical
+   shape names and columns
+   (`Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama`) plus a
+   final `Run` column keyed to a short `Runs` list under the table. A `Runs`
+   entry gives the date, the `infr` sha, the llama.cpp `build_commit` and build
+   type, the driver, the exact command, the arm order, the reps, the load or
+   `gatr perf` window, and each tool's ubatch. Per-cell spread and load go in
+   `infr compare --standard`'s detail table under the `Runs` entry, or in the
+   kept raw output it links.
+
+   The required models and shapes come first, in the order of the canonical
+   shapes in `docs/perf/benchmarking.md` (plan 40 S3 moves them there; until
+   then plan 40 holds them), and carry both ends of the context range (`@16k`
+   and `@32k`). Other models follow with whatever shapes they were measured at.
+   A cell that cannot run says the tool's own `not run: …` / `error: …` text,
+   plus these for hand-entered cells: `not run: context`, `not run: memory`,
+   `not run: time`; `owed` for a model with no oracle figure; `n/a: format` for
+   a format llama.cpp cannot run. A page with no sweep yet says so in one line
+   here and has no table.
+
+   Ratios keep each source's own precision. `0.000` is only for runs whose raw
+   output was kept, linked from the `Runs` entry; a three-decimal ratio is never
+   recomputed from rounded integer t/s.
+
+2. **Dated A/Bs**, newest first. Each is a `###` heading with the date and the
+   lever, a Setup line or list with no narrative (tree or trees, device and
+   driver, command, arm order, reps, load), one table of the raw per-run t/s
+   with the means and the ratio, and a one-line Verdict naming the row or
+   default it backs. A tolerance-gate log is linked, not pasted.
+
+**Perf data only.** A device page holds the header table, the summary table with
+its `Runs` list (each entry may carry its run's detail table), and the dated
+A/Bs, and nothing else. There is no prose section: readers get wins and losses
+from the table, and cross-device reading lives in [results.md](results.md).
+Analysis, diagnosis, profiles, hypotheses, history and methodology go to the
+topic doc that owns them (`docs/perf/vulkan-*.md`, `docs/kernel-tuning.md`,
+`docs/testing/gpu-tolerance.md`, `docs/perf/benchmarking.md`), linked from the
+entry in one line, never written on the page.
+
+**Freshness.** The page is kept current, not accumulated.
+
+- A summary row's older figure, or a dated infr-vs-llama.cpp run, is deleted
+  once a newer figure supersedes it, unless something still cites it: a
+  `table.toml` evidence string, `docs/kernel-tuning.md`, another doc, a plan or
+  the backlog.
+- A lever A/B stays while the row or default its Verdict names stands. It is
+  deleted when that row or default is removed or changed, or when a newer A/B of
+  the same lever on this device replaces it.
+- A cited entry stays only until its citation is repointed at a fixed commit
+  (`<path>` at `<sha>`); then it is deleted. To repoint: find the citers with
+  `grep -rn '<page file name>' docs crates AGENTS.md README.md` (`table.toml`
+  evidence strings are the most common citers), and repoint each to `<path>` at
+  `<sha>`, where `<sha>` is a commit that still has the entry (the `HEAD` you
+  start from), in the same commit as the deletion. A `table.toml` edit is a
+  change under `crates/`, so the code gate applies. A citer on another machine's
+  page is recorded in `docs/backlog.md` for its owner, and the entry stays until
+  that owner repoints it.
+- `git log -p -- <page>` is the history. There is no "Earlier point
+  measurements" section: what is still current folds into the summary table, and
+  the rest goes to history.
+- A measurement that is not about the card (a CPU math table, say) moves to the
+  doc that owns its topic.
 
 **How a measurement is recorded.** Every entry states:
 
@@ -146,9 +189,9 @@ Two things bite people:
 **Ratios are against a moving target.** Every ratio is `infr ÷ llama.cpp` on
 matched flags, so it shifts when _either_ side changes. A row that drops between
 two snapshots may mean upstream got faster, not that infr got slower — the
-provenance block in the device file under [devices/](devices/) names the exact
-`llama-bench` build each snapshot used, and comparing across different oracles
-is invalid.
+`Runs` list in the device file under [devices/](devices/) names the
+`llama-bench` build each figure used, and comparing across different oracles is
+invalid.
 
 **To ask "did WE regress?", compare infr against infr.** Build the older commit
 and A/B it on the same GPU, alternating order with cooldowns between runs. The

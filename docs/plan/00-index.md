@@ -85,7 +85,7 @@ reference to judge tuned values against.
 | ----- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
 | 34    | [Training](34-training.md)                                               | not started                                                                       |
 | 37    | [Docs reorganization](37-docs-reorganization.md)                         | in progress: S0 (backlog prune) running; S1 to S4, S10, S11 done; S14 partly done |
-| 40    | [One benchmark standard for every device page](40-benchmark-standard.md) | approved 2026-12-14; S1 next                                                      |
+| 40    | [One benchmark standard for every device page](40-benchmark-standard.md) | approved 2026-12-14; S2 next                                                      |
 
 ## Notes on the model phases
 

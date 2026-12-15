@@ -1,7 +1,7 @@
 # 40 — One benchmark standard for every device page
 
-**Status:** approved by the owner (2026-12-14); S1 next. Source: an audit of
-`docs/perf/devices/`.
+**Status:** approved by the owner (2026-12-14); S1 landed (`80b9b612`), S2 next.
+Source: an audit of `docs/perf/devices/`.
 
 ## Goal
 
@@ -19,11 +19,11 @@ Required, all `Q4_K_M` from `unsloth/Qwen3-*-GGUF`:
   and unmeasured on 8 GiB), its 32k cells on 12 GiB or more, optional below.
   Arithmetic, not a measurement: the `Q4_K_M` weights are 5,027,784,512 bytes
   (4.68 GiB) and f16 KV is 147,456 bytes per token (36 layers x 8 KV heads x 128
-  x 2 x 2). The largest required 16k cell, `pp4096@d16k`, is 20,480 tokens: 2.81
+  x 2 x 2). The largest required 16k cell, `pp4k@d16k`, is 20,480 tokens: 2.81
   GiB of KV, 7.49 GiB with the weights. The optional `pg8192,512@d16k` is 25,088
   tokens: 3.45 GiB of KV, 8.13 GiB with the weights, so it cannot fit an 8 GiB
-  card. `pp4096@d32k` is 36,864 tokens: 5.06 GiB of KV, 9.74 GiB with the
-  weights. All before activations.
+  card. `pp4k@d32k` is 36,864 tokens: 5.06 GiB of KV, 9.74 GiB with the weights.
+  All before activations.
 
 F16 case: ERNIE-4.5-0.3B-PT F16 (`unsloth/ERNIE-4.5-0.3B-PT-GGUF:F16`). Its
 native context is 131072, so it hosts the optional 64k cells.
@@ -33,8 +33,18 @@ Optional: Qwen3-30B-A3B `Q4_K_M`, resident only.
 Owner decisions (2026-12-14):
 
 - The 8B quant is `Q4_K_M` everywhere; the XTX pages keep their `Q6_K` rows as
-  history.
+  other-model rows (latest figure only).
 - ERNIE is the F16 model.
+
+Owner decisions (2026-12-15), on the device-page template:
+
+- A `Run` column keyed to a `Runs` list under the table (date, infr sha,
+  llama.cpp build, reps, load, each tool's ubatch).
+- The summary table holds every model tested on the card, latest figure only per
+  (model, quant, shape); the page is kept fresh, and what the table supersedes
+  is deleted (`docs/perf/README.md`, "Device pages").
+- Ratio precision is the source's own; `0.000` only for runs whose raw output
+  was kept, linked from the `Runs` entry.
 
 ## Shapes
 
@@ -45,7 +55,7 @@ Owner decisions (2026-12-14):
 | shallow baseline | `pp512@d0`, `tg128@d0`, `pp2`/`pp4`/`pp8`/`pp16@d0` | the llama-bench default shapes and the short-batch rows                                       |
 | continuity       | `tg64@d4k`, `pp4@d4k`                               | keeps the cells the existing pages already record                                             |
 | first prompt     | `pp8k@d0`, `pp16k@d0`, `pp32k@d0`                   | loading a repository into an empty context                                                    |
-| tool-result turn | `pp512@dD`, `pp4096@dD`                             | a tool's output appended to a deep context                                                    |
+| tool-result turn | `pp512@dD`, `pp4k@dD`                               | a tool's output appended to a deep context                                                    |
 | short turn       | `pp2`/`pp4`/`pp8`/`pp16@dD`                         | a short user message or a speculative-decoding verify batch at depth                          |
 | code reply       | `tg256@dD`                                          | decode at depth                                                                               |
 | full turn        | `pg2048,256@dD`                                     | a tool result and its reply, end to end                                                       |
@@ -68,16 +78,27 @@ Not covered, and why:
 - One `gatr perf` window per device.
 - The 1-minute load is below 1 at each start, and recorded per cell.
 - Record the infr sha, llama.cpp's `build_commit` and build type, the driver and
-  kernel, f16 KV with `-fa auto`, and each tool's ubatch.
+  kernel, f16 KV with `-fa auto`, and each tool's ubatch. These go in the page's
+  `Runs` entry with the date, the exact command, the arm order, the reps and the
+  load or `gatr perf` window; per-cell spread and load go in
+  `infr compare --standard`'s detail table under the entry, or in the kept raw
+  output it links.
 - `pp512@d0` can measure clock ramping on RADV RDNA4
   (`docs/perf/benchmarking.md`).
 
 ## Table layout
 
-Every page uses `Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama`.
+Every page uses
+`Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama | Run`; `Run`
+keys a row to the `Runs` list under the table (date, infr sha, llama.cpp
+`build_commit` and build type, driver, exact command, arm order, reps, load or
+`gatr perf` window, each tool's ubatch). `infr compare --standard` prints no
+`Run` column; it is appended when the output is pasted onto a page.
 
 - t/s to 1 decimal below 100, otherwise integers.
-- The ratio as `0.000`.
+- The ratio at the source's own precision: `0.000` only for runs whose raw
+  output was kept (linked from the `Runs` entry), never recomputed from rounded
+  t/s.
 - Canonical shape names `pp<P>@d<D>`, `tg<G>@d<D>` and `pg<P>,<G>@d<D>`, always
   with `@d`, and D in k when it divides by 1024.
 
@@ -115,7 +136,7 @@ silently.
 - Refuse a cell where D + P + G exceeds the GGUF's `context_length`.
 - Fix the `--ctx` defaults to 16384,32768.
 - Print `@d` and `pp` sizes in k only when exactly divisible by 1024 (8000
-  prints as 8000).
+  prints as 8000). So `pp4096@dD` is `pp4k@dD`, as shipped in S1.
 - Update, in the same commit, every doc that names the defaults or labels it
   changes: `AGENTS.md` ("Common commands" and "Performance claims"),
   `docs/perf/results.md`, `docs/perf/benchmarking.md`, `docs/perf/playbook.md`
@@ -143,7 +164,8 @@ references:
 - `results.md`'s column definitions name cells no page records, and must match.
 
 **S4, measurement.** Each machine runs the standard set on its cards and
-rewrites its device page's "Standard set (date)" table:
+rewrites its device page's summary table, which holds every model tested on the
+card (`docs/perf/README.md`), deleting what it supersedes:
 
 - mxaddict-pc: XTX RADV, Raphael RADV 64 GB.
 - linux-9060xt: 9060 XT RADV, Raphael RADV 32 GB.

@@ -33,6 +33,21 @@ are organized" section states the rules; read it before moving or adding a doc.
 - A page under `docs/perf/devices/` is edited only by the machine it describes.
 - A move changes no wording and lands apart from content edits.
 
+### Device pages are perf data only
+
+- **Read `docs/perf/README.md` before editing anything under `docs/perf/`:** it
+  holds the full layout and the recording rules.
+- A page under `docs/perf/devices/` holds the header table, one summary table
+  (every model tested on the card, latest figure per model, quant and shape,
+  with a `Run` column and a `Runs` list of date, sha, llama.cpp build, driver,
+  command, arm order, reps, load and each tool's ubatch) and dated A/Bs (Setup,
+  one raw-t/s table, a one-line Verdict).
+- No prose there. Analysis, diagnosis, profiles, history and methodology go to
+  the topic doc, linked in one line.
+- Freshness: when a newer figure supersedes an entry, delete the entry. If
+  something cites it, repoint the citation to `<path>` at `<sha>` first.
+  `git log` is the history.
+
 ## Common commands
 
 `infr <cmd> --help` is the flag reference; `docs/config.md` maps each flag to
@@ -435,8 +450,8 @@ missed in a pull request we then had to correct by hand:
   at a time, but stacked changes interact across models, depths, and memory
   tiers. Once 3–5 perf changes have landed on a device, run a fresh full
   hardware sweep (`infr compare --standard`, which carries the 16k/32k deep
-  cells) and update the device's table in `docs/perf/devices/` and
-  `docs/perf/results.md`.
+  cells) and update the device's summary table in `docs/perf/devices/`, deleting
+  what it supersedes, and `docs/perf/results.md`.
 
 ## Reviewing outside pull requests
 

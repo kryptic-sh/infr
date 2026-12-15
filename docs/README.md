@@ -17,7 +17,8 @@ the deeper reference.
   `plan/00-index.md` is marked done without a link. A reference doc does not
   depend on a plan's slice ids.
 - **Device pages are owned by the machine they describe.** Only that machine
-  edits a page under `perf/devices/`, and only a measurement from it goes there.
+  edits a page under `perf/devices/`, only a measurement from it goes there, and
+  the pages hold perf data only (see `perf/README.md`).
 - **Moves are kept apart from content edits.** A move-only commit changes no
   wording; links and indexes are updated in the same commit.
 

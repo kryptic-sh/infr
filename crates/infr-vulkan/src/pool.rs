@@ -41,9 +41,14 @@
 //! the largest block it can hold, where gpu-allocator opened one the driver refused and sent the
 //! request to host memory (a `CpuToGpu` one) or failed it (any other).
 //!
-//! With `prof.vram` on, [`Pool`] also keeps every live allocation's memory type and kind, the
-//! memory the backend allocates itself included ([`Pool::raw_allocated`]), for the checkpoints'
-//! breakdown by memory type ([`Pool::breakdown`]).
+//! The backend's own placements (`VulkanBackend::alloc_vram_mapped`: the unified-memory spill, the
+//! `kv.overflow` host KV buffers and the system-placed upload staging ring) are made in the same
+//! heap, in the exact memory type the backend chose ([`Pool::allocate_in_type`]), so the heap's
+//! blocks are every `VkDeviceMemory` the backend holds but the P2P ones and the UMA probe's
+//! host-pointer import.
+//!
+//! With `prof.vram` on, [`Pool`] also keeps every live allocation's memory type and kind, for the
+//! checkpoints' breakdown by memory type ([`Pool::breakdown`]).
 
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
@@ -52,7 +57,7 @@ use std::sync::Mutex;
 use ash::vk;
 use heapr::{Allocation, AllocationKind, Heap, HeapErr};
 use heapr_vulkan::{
-    allocate, AllocationSizes, DedicatedBuffer, Location, VkBackend, VkErr, VkPolicy,
+    allocate, AllocationSizes, DedicatedBuffer, Location, MemoryTypeSel, VkBackend, VkErr, VkPolicy,
 };
 use infr_core::error::{backend as be, Error, Result};
 
@@ -220,8 +225,8 @@ pub(crate) enum MemKind {
     /// An allocation with a block of its own: a dedicated one, or one larger than its memory
     /// type's shared block (a personal block).
     Own(Location),
-    /// A `VkDeviceMemory` the backend allocated and mapped itself (`alloc_vram_mapped`), charged to
-    /// `device_used`.
+    /// A mapped block of its own in a memory type the backend chose itself (`alloc_vram_mapped`,
+    /// [`Pool::allocate_in_type`]), charged to `device_used`.
     Mapped,
     /// The same, not charged to `device_used`: the unified-memory spill or a `kv.overflow` host KV
     /// buffer.
@@ -229,6 +234,14 @@ pub(crate) enum MemKind {
     /// The same, not charged to `device_used`: a host-memory upload staging slot the backend
     /// placed itself (`memory.staging_ring` = `system` on a discrete device).
     MappedStaging,
+}
+
+impl MemKind {
+    /// Whether an allocation of this kind has a `VkDeviceMemory` of its own, which the heap counts
+    /// whole among its blocks: every kind but a range of a shared block.
+    pub(crate) fn own_block(self) -> bool {
+        !matches!(self, MemKind::Sub(_))
+    }
 }
 
 /// Bytes in one memory type, of one kind: a single live allocation in [`Pool`]'s record of them,
@@ -337,19 +350,50 @@ impl Pool {
             admit(charged(plan, size, live))
         })?;
         let allocation = placed.allocation;
+        let kind = match allocation.kind() {
+            AllocationKind::Shared => MemKind::Sub(location),
+            AllocationKind::Personal | AllocationKind::Dedicated => MemKind::Own(location),
+        };
+        self.record(&mut inner, &allocation, kind);
+        Ok(allocation)
+    }
+
+    /// Allocate `requirements` as a dedicated block for `dedicated` in exactly memory type `ty`
+    /// ([`MemoryTypeSel::Explicit`]: no other type is tried), recorded for the breakdown as `kind`.
+    /// Nothing is asked of the guard here: what such an allocation may take is the caller's
+    /// decision, made before it calls (`alloc_vram_mapped`). A block of a host-visible type is
+    /// mapped for its life ([`Pool::mapped_ptr`]).
+    pub(crate) fn allocate_in_type(
+        &self,
+        requirements: vk::MemoryRequirements,
+        ty: u32,
+        dedicated: DedicatedBuffer,
+        kind: MemKind,
+    ) -> Result<Allocation> {
+        let mut inner = self.lock();
+        let placed = allocate(
+            &mut inner.heap,
+            MemoryTypeSel::Explicit(ty),
+            requirements,
+            Some(dedicated),
+            |_| Ok::<(), std::convert::Infallible>(()),
+        )
+        .map_err(|e| be(format!("heapr_vulkan::allocate in memory type {ty}: {e}")))?;
+        self.record(&mut inner, &placed.allocation, kind);
+        Ok(placed.allocation)
+    }
+
+    /// Keep `allocation`, of `kind`, in the breakdown's record ([`PoolInner::live`]), with the
+    /// breakdown on; balanced in [`Pool::free`].
+    fn record(&self, inner: &mut PoolInner, allocation: &Allocation, kind: MemKind) {
         if self.track {
-            let PoolInner { heap, live } = &mut *inner;
-            let memory = vk::Handle::as_raw(heap.block(&allocation).memory());
-            let kind = match allocation.kind() {
-                AllocationKind::Shared => MemKind::Sub(location),
-                AllocationKind::Personal | AllocationKind::Dedicated => MemKind::Own(location),
-            };
+            let PoolInner { heap, live } = inner;
+            let memory = vk::Handle::as_raw(heap.block(allocation).memory());
             live.insert(
                 (memory, allocation.offset()),
-                (placed.memory_type as usize, kind, allocation.size()),
+                (allocation.memory_type() as usize, kind, allocation.size()),
             );
         }
-        Ok(allocation)
     }
 
     /// Return `alloc` to the heap, which destroys its block when it was a block of its own, or
@@ -377,34 +421,6 @@ impl Pool {
     /// The property flags of the memory type `alloc` was placed in.
     pub(crate) fn memory_flags(&self, alloc: &Allocation) -> vk::MemoryPropertyFlags {
         self.types[alloc.memory_type() as usize]
-    }
-
-    /// Record a `VkDeviceMemory` of `size` bytes in memory type `ty` that the backend allocated
-    /// itself, for [`Pool::breakdown`]; balanced by [`Pool::raw_freed`]. Nothing with the
-    /// breakdown off.
-    pub(crate) fn raw_allocated(
-        &self,
-        memory: vk::DeviceMemory,
-        ty: u32,
-        kind: MemKind,
-        size: u64,
-    ) {
-        if self.track {
-            self.inner
-                .lock()
-                .unwrap()
-                .live
-                .insert((vk::Handle::as_raw(memory), 0), (ty as usize, kind, size));
-        }
-    }
-
-    /// Record that the backend is about to free `memory`, recorded by [`Pool::raw_allocated`].
-    /// Called while `memory` is still allocated: once it is freed, the driver may hand the same
-    /// handle to another thread's allocation, whose record this would then remove.
-    pub(crate) fn raw_freed(&self, memory: vk::DeviceMemory) {
-        if self.track {
-            self.lock().live.remove(&(vk::Handle::as_raw(memory), 0));
-        }
     }
 
     /// The live allocations by memory type and kind, the shared blocks by type and the bytes of
@@ -1469,8 +1485,9 @@ mod gpu_tests {
     fn each_kind_of_allocation_adds_a_block_of_its_own_kind() {
         let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
         let live = || be.shared.pool.inspect(|heap| heap.backend().live_total());
-        // Memory the backend allocates itself, which construction may have made (on a
-        // unified-memory device).
+        // Memory this backend allocated outside the heap: read rather than assumed zero, as its
+        // construction could allocate some (it does not since S5, the UMA probe's host import
+        // being test-only).
         let outside = || {
             be.shared
                 .raw_memory_allocations
@@ -1538,15 +1555,16 @@ mod gpu_tests {
     enum Held {
         /// A `make_buf_ex` buffer: a range of a shared block, a personal block or a dedicated one.
         Pooled(VkBuffer),
-        /// A `VkDeviceMemory` the backend allocates itself (`alloc_host_mapped`).
-        Raw(VkBuffer),
+        /// A dedicated block in a memory type the backend chose (`alloc_host_mapped`).
+        Mapped(VkBuffer),
         /// A P2P export, which holds a `Backing::External` buffer.
         External(crate::P2pExport),
     }
 
     /// What the script's live buffers account for, counted from the buffers themselves and not
-    /// from the heap: allocations by kind, the bytes `Allocation::size` says the pooled ones take,
-    /// and the `VkDeviceMemory` the backend made outside the pool.
+    /// from the heap: allocations by kind (a mapped buffer is a dedicated one), the bytes
+    /// `Allocation::size` says the heap's take, and the `VkDeviceMemory` the backend made outside
+    /// the pool.
     #[derive(Default)]
     struct Tally {
         dedicated: usize,
@@ -1572,7 +1590,15 @@ mod gpu_tests {
                         }
                         t.pooled_bytes += a.size();
                     }
-                    Held::Raw(_) | Held::External(_) => t.outside_pool += 1,
+                    Held::Mapped(buf) => {
+                        let Backing::Vram { alloc, .. } = &buf.backing else {
+                            panic!("a mapped buffer was expected")
+                        };
+                        assert!(alloc.is_dedicated(), "a mapped buffer is a dedicated block");
+                        t.dedicated += 1;
+                        t.pooled_bytes += alloc.size();
+                    }
+                    Held::External(_) => t.outside_pool += 1,
                 }
             }
             t
@@ -1605,16 +1631,26 @@ mod gpu_tests {
         }
     }
 
+    /// The memory types holding at least one shared block: each may keep one empty, and a type
+    /// that only ever held dedicated blocks (the mapped buffers') keeps none.
+    fn types_with_shared_blocks(heap: &Heap<VkBackend, VkPolicy>) -> usize {
+        heap.types()
+            .filter(|&ty| heap.type_stats(ty).shared_blocks > 0)
+            .count()
+    }
+
     /// The count the KV check reads (`device_memory_allocations`) against what the script's live
     /// buffers account for, which is computed from the buffers and not read from the heap:
     ///
-    /// - the memory the backend made outside the pool is the script's live raw and external
-    ///   buffers, so a drop that forgets its `raw_memory_allocations` decrement leaves it high;
+    /// - the memory the backend made outside the pool is the script's live external buffers, so a
+    ///   drop that forgets its `raw_memory_allocations` decrement leaves it high, and a mapped
+    ///   buffer counted there as well as in the heap leaves it high too;
     /// - the adapter's dedicated and personal blocks are the script's live buffers of those kinds,
-    ///   so a free that leaves a block alive leaves them high;
-    /// - the heap's allocated bytes are the sizes of the script's live pooled buffers, so a
-    ///   shared range that is never freed leaves them high;
-    /// - each live shared range lies in one block, and a type keeps at most one empty block;
+    ///   mapped ones among the dedicated, so a free that leaves a block alive leaves them high;
+    /// - the heap's allocated bytes are the sizes of the script's live pooled and mapped buffers,
+    ///   so a shared range that is never freed leaves them high;
+    /// - each live shared range lies in one block, and a type that holds shared blocks keeps at
+    ///   most one empty one;
     /// - the count is the adapter's live blocks plus the outside-the-pool count.
     fn assert_count_is_exact(be: &VulkanBackend, start: Start, tally: &Tally, when: &str) {
         let outside = be
@@ -1624,14 +1660,14 @@ mod gpu_tests {
         assert_eq!(
             outside,
             start.outside_pool + tally.outside_pool,
-            "{when}: memory made outside the pool against the script's live raw and \
-             external buffers"
+            "{when}: memory made outside the pool against the script's live external \
+             buffers"
         );
         let (adapter, stats, types) = be.shared.pool.inspect(|heap| {
             (
                 heap.backend().live_total(),
                 heap.stats(),
-                heap.types().count(),
+                types_with_shared_blocks(heap),
             )
         });
         assert_eq!(
@@ -1652,11 +1688,12 @@ mod gpu_tests {
         assert_eq!(
             stats.used_bytes,
             start.used_bytes + tally.pooled_bytes,
-            "{when}: the heap's allocated bytes against the script's live pooled buffers"
+            "{when}: the heap's allocated bytes against the script's live pooled and mapped \
+             buffers"
         );
         assert!(
             adapter.shared <= start.blocks.shared + tally.shared + types,
-            "{when}: {} shared blocks for {} live ranges in {types} types",
+            "{when}: {} shared blocks for {} live ranges in {types} types with shared blocks",
             adapter.shared,
             tally.shared
         );
@@ -1669,16 +1706,18 @@ mod gpu_tests {
     }
 
     /// After a seeded script of allocations and frees of every kind (shared ranges, personal and
-    /// dedicated blocks in every location, memory the backend allocates itself, and a P2P export
-    /// where the device has the extension), the count the KV check reads is what the script's own
+    /// dedicated blocks in every location, a mapped block in a memory type the backend chose, and
+    /// a P2P export where the device has the extension), the count the KV check reads is what the
+    /// script's own
     /// tally of its live buffers says at every step (`assert_count_is_exact`), and once everything
     /// is freed no block but a type's retained empty one is left.
     ///
     /// To see it fail, break a free path: skip the `heap.free` of a dedicated allocation in
     /// `Pool::free` (the dedicated count and the heap's bytes stay high), skip the
-    /// `raw_memory_allocations` decrement in `VkBuffer::drop`'s `Vram` or `External` arm (the
-    /// outside-the-pool count stays high), or skip the heap free of a shared range (the heap's
-    /// allocated bytes stay high).
+    /// `raw_memory_allocations` decrement in `VkBuffer::drop`'s `External` arm (the
+    /// outside-the-pool count stays high), skip the pool free in its `Vram` arm (the dedicated
+    /// count stays high), or skip the heap free of a shared range (the heap's allocated bytes stay
+    /// high).
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn the_allocation_count_is_the_live_blocks_after_a_random_script() {
@@ -1695,21 +1734,21 @@ mod gpu_tests {
             2 * MIB,
         ];
         let mut seen = [0usize; 5];
-        let mut raw_possible = false;
+        let mut mapped_possible = false;
         let mut exports_possible = false;
         for seed in [0x5eed_u64, 0xa110c, 0xf4ee] {
             let be = VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
             let start = Start::of(&be);
-            // The memory type the script's raw allocations are made in, when a host-visible one
+            // The memory type the script's mapped allocations are made in, when a host-visible one
             // takes a buffer; the export is made where the device has the extension.
-            let raw_type = be.shared.pool.inspect(|heap| {
+            let mapped_type = be.shared.pool.inspect(|heap| {
                 memory_type_for(
                     heap.backend().memory_properties(),
                     Location::GpuToCpu,
                     requirements_of(&be, MIB as usize).memory_type_bits,
                 )
             });
-            raw_possible |= raw_type.is_some();
+            mapped_possible |= mapped_type.is_some();
             let exports = be.p2p_supported(crate::P2pHandleType::OpaqueFd);
             exports_possible |= exports;
             let mut rng = SplitMix64::new(seed);
@@ -1723,10 +1762,10 @@ mod gpu_tests {
                     live_bytes -= bytes;
                 } else {
                     let roll = rng.below(12);
-                    let made = match (roll, raw_type) {
+                    let made = match (roll, mapped_type) {
                         (0, Some(ty)) => be
                             .alloc_host_mapped(MIB as usize, ty, false)
-                            .map(|b| (Held::Raw(b), MIB)),
+                            .map(|b| (Held::Mapped(b), MIB)),
                         (1, _) if exports => be
                             .p2p_export(MIB as usize, crate::P2pHandleType::OpaqueFd)
                             .map(|e| (Held::External(e), MIB)),
@@ -1757,7 +1796,7 @@ mod gpu_tests {
                 seen[2] += tally.shared;
                 seen[3] += live
                     .iter()
-                    .filter(|(h, _)| matches!(h, Held::Raw(_)))
+                    .filter(|(h, _)| matches!(h, Held::Mapped(_)))
                     .count();
                 seen[4] += live
                     .iter()
@@ -1773,10 +1812,11 @@ mod gpu_tests {
                 &format!("seed {seed:#x}, all freed"),
             );
             let left = be.shared.pool.blocks() - start.blocks.total() as u64;
-            let types = be.shared.pool.inspect(|heap| heap.types().count()) as u64;
+            let types = be.shared.pool.inspect(types_with_shared_blocks) as u64;
             assert!(
                 left <= types,
-                "seed {seed:#x}: {left} blocks left past the start's, for {types} types"
+                "seed {seed:#x}: {left} blocks left past the start's, for {types} types with \
+                 shared blocks"
             );
         }
         assert!(
@@ -1784,13 +1824,128 @@ mod gpu_tests {
             "the script never held a buffer of every pooled kind: {seen:?}"
         );
         assert!(
-            seen[3] > 0 || !raw_possible,
-            "the script never held memory the backend allocated itself"
+            seen[3] > 0 || !mapped_possible,
+            "the script never held a mapped block"
         );
         assert!(
             seen[4] > 0 || !exports_possible,
             "the script never held a P2P export"
         );
+    }
+
+    /// Each of the backend's mapped placements (`alloc_vram_mapped`) is one dedicated block of the
+    /// heap while it lives and none after its drop: the `INFR_KV_OVERFLOW` host KV buffer
+    /// (`alloc_kv_host`), the unified-memory spill (`MappedUse::Spill` in the overflow type, or in
+    /// any host-mappable type on a device without one) and a system-placed staging slot
+    /// (`alloc_host_mapped`). The count the KV check reads moves by exactly one, the memory made
+    /// outside the pool by none, and the host reaches the block through the buffer's mapping.
+    ///
+    /// To see it fail, count the placement outside the pool as well (a `raw_memory_allocations`
+    /// increment in `alloc_vram_mapped`: the count moves by two), or skip the pool free in
+    /// `VkBuffer::drop`'s `Vram` arm (the count stays one high after the drop).
+    #[test]
+    #[ignore = "requires a Vulkan-capable GPU"]
+    fn a_mapped_placement_is_one_heap_block_until_it_drops() {
+        let be = &VulkanBackend::new_with(Arc::new(test_config())).expect("VulkanBackend");
+        let s = &be.shared;
+        let outside = || {
+            s.raw_memory_allocations
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let dedicated = || s.pool.inspect(|heap| heap.backend().live_total().dedicated);
+        let size = MIB as usize;
+        // The spill's memory type: the unified-memory overflow type, else any host-mappable type
+        // a device-addressed buffer takes, so the path runs on a discrete card too.
+        let spill_type = s.uma_overflow_type.or_else(|| {
+            let mp = unsafe {
+                s.instance
+                    .get_physical_device_memory_properties(s.physical_device)
+            };
+            let ci = vk::BufferCreateInfo::default()
+                .size(size as u64)
+                .usage(crate::BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
+            let bits = unsafe { s.device.get_buffer_memory_requirements(buffer) }.memory_type_bits;
+            unsafe { s.device.destroy_buffer(buffer, None) };
+            (0..mp.memory_type_count).find(|&t| {
+                bits & (1 << t) != 0 && host_mappable(mp.memory_types[t as usize].property_flags)
+            })
+        });
+        let spill = |ty: u32| {
+            let ci = vk::BufferCreateInfo::default()
+                .size(size as u64)
+                .usage(crate::BUFFER_USAGE | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            let buffer = unsafe { s.device.create_buffer(&ci, None) }.expect("create_buffer");
+            let req = unsafe { s.device.get_buffer_memory_requirements(buffer) };
+            be.alloc_vram_mapped(buffer, size, &req, ty, crate::MappedUse::Spill, true, false)
+                .inspect_err(|_| unsafe { s.device.destroy_buffer(buffer, None) })
+        };
+        type Make<'a> = Box<dyn Fn() -> infr_core::error::Result<VkBuffer> + 'a>;
+        // Each case with the memory type it asks for, when the device has one.
+        let cases: [(&str, Option<(u32, Make)>); 3] = [
+            (
+                "a host KV buffer",
+                s.host_overflow_type
+                    .map(|ty| (ty, Box::new(|| be.alloc_kv_host(size)) as Make)),
+            ),
+            (
+                "a unified-memory spill",
+                spill_type.map(|ty| (ty, Box::new(move || spill(ty)) as Make)),
+            ),
+            (
+                "a system-placed staging slot",
+                be.system_ring_memory_type().map(|ty| {
+                    (
+                        ty,
+                        Box::new(move || be.alloc_host_mapped(size, ty, false)) as Make,
+                    )
+                }),
+            ),
+        ];
+        let mut ran = 0;
+        for (name, case) in cases {
+            let Some((ty, make)) = case else {
+                eprintln!("skip: {name}: this device has no memory type for it");
+                continue;
+            };
+            ran += 1;
+            let before = (be.device_memory_allocations(), outside(), dedicated());
+            let buf = make().unwrap_or_else(|e| panic!("{name}: {e}"));
+            let Backing::Vram { alloc, ptr, .. } = &buf.backing else {
+                panic!("{name}: a mapped buffer was expected");
+            };
+            assert!(alloc.is_dedicated(), "{name}: a dedicated block");
+            assert_eq!(
+                alloc.memory_type(),
+                ty,
+                "{name}: in exactly the memory type asked for"
+            );
+            assert_eq!(
+                (be.device_memory_allocations(), outside(), dedicated()),
+                (before.0 + 1, before.1, before.2 + 1),
+                "{name}: one heap block, counted once, and nothing outside the pool"
+            );
+            // SAFETY: the buffer is `size` bytes of host-coherent memory mapped at `ptr`, which
+            // nothing else touches while the test holds it.
+            unsafe {
+                std::ptr::write_bytes(*ptr, 0xa5, size);
+                assert_eq!(
+                    *ptr.add(size - 1),
+                    0xa5,
+                    "{name}: written through the mapping"
+                );
+            }
+            drop(buf);
+            assert_eq!(
+                (be.device_memory_allocations(), outside(), dedicated()),
+                before,
+                "{name}: its drop frees the block through the heap"
+            );
+            assert_pool_consistent(be, name);
+        }
+        assert!(ran > 0, "no mapped placement ran on this device");
     }
 
     /// A request the guard refuses leaves the heap as it was: no block made, the heap's stats, its

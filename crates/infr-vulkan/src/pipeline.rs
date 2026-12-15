@@ -151,9 +151,10 @@ fn last_writer_devices(op_writes: &[(Vec<TensorId>, usize)]) -> HashMap<TensorId
 enum Handoff {
     /// Host-less P2P: `export` is a device-local exportable buffer on the PRODUCER; `imported`
     /// aliases it on the CONSUMER. Each step copies producer-replica → export, then imported →
-    /// consumer-replica (a real PCIe read), byte-for-byte.
+    /// consumer-replica (a real PCIe read), byte-for-byte. Boxed: an export holds a whole
+    /// `VkBuffer`, far larger than the host variant.
     P2p {
-        export: crate::P2pExport,
+        export: Box<crate::P2pExport>,
         imported: Box<dyn Buffer>,
     },
     /// Host-bounce fallback: producer→host RAM→consumer.
@@ -452,7 +453,12 @@ impl PipelineBackend {
             // cross-device import) is not fatal — fall back to host-bounce.
             match self.backends[producer].p2p_export(bytes, P2pHandleType::DmaBuf) {
                 Ok(export) => match self.backends[consumer].p2p_import(&export) {
-                    Ok(imported) => return Ok(Handoff::P2p { export, imported }),
+                    Ok(imported) => {
+                        return Ok(Handoff::P2p {
+                            export: Box::new(export),
+                            imported,
+                        })
+                    }
                     Err(e) => tracing::warn!(
                         "pipeline: P2P import Vulkan{producer}→Vulkan{consumer} rejected \
                          ({e}); using host-bounce handoff"

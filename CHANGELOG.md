@@ -149,6 +149,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   which no block of the schedule reaches. gpu-allocator is now only a
   dev-dependency of `infr-vulkan`, for the test that holds the two allocators
   against each other.
+- **The unified-memory spill, `kv.overflow` host KV buffers and a system-placed
+  upload staging ring are now blocks of the same `heapr` heap** (heapr-vulkan
+  0.2, in the exact memory type the backend picks for them), not memory the
+  backend allocated beside it. Each is still a `VkDeviceMemory` of its own, now
+  made with `VkMemoryDedicatedAllocateInfo` and the device-address flag like
+  every other dedicated block, and its budget treatment is unchanged: the spill
+  is checked by the VRAM guard before it is made, the host KV is not, and a
+  system ring is charged only on unified memory. The `INFR_PROF_VRAM` count
+  `live memory objects` is the same number, now all heap blocks but the P2P and
+  UMA-probe imports; the breakdown's last line now counts these allocations in
+  both the tally and the heap's own count of its blocks.
 
 ### Fixed
 

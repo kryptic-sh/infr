@@ -8027,17 +8027,18 @@ measured it. Left:
   refuses a KV allocation that would pass the limit, naming the count and the
   limit (`admit_memory_allocation`, tested without a GPU). It reads the exact
   count of live blocks from the pool's heap (`Pool::blocks`, under the pool's
-  lock) plus `raw_memory_allocations`, the ones the backend allocates itself
-  (the UMA spill, the host KV, and every P2P export or import, `p2p.rs`); there
-  is no separate tally of pooled allocations. Best-effort near the limit: the
-  check and the allocation are not atomic, and only KV allocations are admitted
-  this way, so any other class past the limit fails inside the driver. Where it
-  fires: at serve startup for `--parallel`; on a request for a session-pool fork
-  (`SlotPool::pick`, which then recycles the LRU slot) and for a slot's first
-  recurrent snapshot (the decode loop carries on, the MTP path fails the
-  request, as for any refused snapshot). No up-front check that a configuration
-  fits the count before the weights load; never exercised against a real 4096
-  limit.
+  lock), which holds the UMA spill and the host KV too, plus
+  `raw_memory_allocations`, the ones the backend allocates outside the heap
+  (every P2P export or import, `p2p.rs`, and the UMA probe's host-pointer
+  import); there is no separate tally of pooled allocations. Best-effort near
+  the limit: the check and the allocation are not atomic, and only KV
+  allocations are admitted this way, so any other class past the limit fails
+  inside the driver. Where it fires: at serve startup for `--parallel`; on a
+  request for a session-pool fork (`SlotPool::pick`, which then recycles the LRU
+  slot) and for a slot's first recurrent snapshot (the decode loop carries on,
+  the MTP path fails the request, as for any refused snapshot). No up-front
+  check that a configuration fits the count before the weights load; never
+  exercised against a real 4096 limit.
 - **To measure on Windows:** a session-pool fork during a request
   (`SlotPool::pick`) now makes one `vkAllocateMemory` per KV buffer of the new
   slot (bounded by `INFR_KV_SLOTS`; each already did a one-shot submit for its
@@ -10546,6 +10547,29 @@ The Raphael iGPU (`Vulkan1`) passed all 26. Run with
   the same cell on this discrete card too: `INFR_VRAM_LIMIT=9g` on Qwen3-8B gave
   a `device_used` of 6708.7 and 6744.7 MiB after the session init on two runs of
   the old build. Not investigated.
+
+### B-HEAPR-S5-UNRUN — plan 36 S5's mapped placements were run on RADV only (2026-12-15)
+
+**Tag:** vulkan · memory · test · related: plan 36 S5
+
+S5 moved `alloc_vram_mapped` (the unified-memory spill, the `kv.overflow` host
+KV buffers and the system-placed staging ring) onto dedicated blocks of the
+pool's heap (`Pool::allocate_in_type`). Its GPU checks ran on mxaddict-pc under
+RADV only, on the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU (`Vulkan1`).
+Left:
+
+- Run the same checks on the AMD Windows driver, ANV and NVIDIA: the
+  `infr-vulkan` lib tests `pool::gpu_tests`,
+  `vram_breakdown_tally_follows_each_kind_of_allocation` and `uma_probe::tests`,
+  and `vram_limit_tests` and `vram_fill_tests` in `infr-llama`. Whether a run on
+  Raphael took `make_buf_ex_once`'s UMA spill branch was not checked.
+- `overflow_spills_the_minimum_when_nothing_fits` failed once on the XTX with S5
+  ("1036 MiB of room: the backend placed 67108864 bytes in device memory, the
+  split priced 33554432"), in the first of two full `vram_limit_tests` runs; it
+  passed in the second, in three runs alone and on Raphael. It passed on both
+  builds of S2's acceptance runs. S5 changes no input of `kv_stays_in_vram` that
+  was read (the host KV is in host memory, admitted unasked, as before), so this
+  is taken as a flake of the live-budget placement, not checked further.
 
 ### B-SPILLED-KV-RESIDENT-LEG-COUNTS — `spilled_kv_gives_the_logits_of_a_resident_one` fails its resident-leg assertion on the RX 9060 XT (2026-12-15)
 

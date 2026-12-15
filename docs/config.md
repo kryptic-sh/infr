@@ -586,9 +586,11 @@ memory), the driver's `VK_EXT_memory_budget` budget and usage over them (or says
 the extension is absent), the backend's own `device_used` tally,
 `usage - device_used`, the open pool blocks and how much of them is
 sub-allocated, the live and peak activation bytes, and the live `VkDeviceMemory`
-object count (`live memory objects N`: the pool's blocks plus the backend's own
-allocations, P2P imports and exports and the UMA probe's imported memory
-included). `device_used` charges a device-only buffer by its own size, never its
+object count (`live memory objects N`: the pool's heap blocks, which include the
+backend's mapped placements (the unified-memory spill, `kv.overflow` host KV
+buffers and a system-placed upload staging ring), plus the P2P imports and
+exports and the UMA probe's imported memory, which the backend allocates outside
+the heap). `device_used` charges a device-only buffer by its own size, never its
 pool block whole, so `usage - device_used` is the driver's own memory plus
 everything on those heaps the tally leaves out: the free space of the open
 blocks, non-device-only allocations (upload staging, readback), unified-memory
@@ -602,15 +604,19 @@ with its property flags (`DEVICE_LOCAL`, `HOST_VISIBLE`, `HOST_COHERENT`,
 are its open shared blocks whole, with what they hold by memory location
 (`GpuOnly`, `CpuToGpu`, `GpuToCpu`), plus every allocation with memory of its
 own: blocks of their own by location, the backend's own mapped allocations
-(`mapped by the backend`, which nothing makes today), and the unified-memory
-spill and `kv.overflow` host KV (`mapped spill (uncharged)`). A last line sums
-the types on the counted heaps beside the driver's usage of them;
-`usage - by type` is the driver's own memory and anything allocated outside the
-backend's allocators. That line also holds the pool's blocks by memory type and
-the tally against the heap's own count of its blocks, and says whether they
-agree. P2P allocations (exported or imported) and the UMA probe test's imported
-host memory are not in the breakdown. With `vram` on, the backend keeps every
-live allocation's type and kind for this; with it off, nothing is kept.
+(`mapped by the backend`: a system-placed upload staging ring on unified memory,
+charged like any device allocation), the unified-memory spill and `kv.overflow`
+host KV (`mapped spill (uncharged)`), and a system-placed upload staging ring on
+a discrete card (`mapped host staging (uncharged)`). The mapped allocations are
+dedicated blocks of the pool's heap, so they are in both the tally and the
+heap's own count below. A last line sums the types on the counted heaps beside
+the driver's usage of them; `usage - by type` is the driver's own memory and
+anything allocated outside the backend's allocators. That line also holds the
+pool's blocks by memory type and the tally against the heap's own count of its
+blocks, and says whether they agree. P2P allocations (exported or imported) and
+the UMA probe test's imported host memory are not in the breakdown. With `vram`
+on, the backend keeps every live allocation's type and kind for this; with it
+off, nothing is kept.
 
 Every forward is also sampled once its `execute` returns, which is after its
 last submit has completed: the reading holds everything still allocated then

@@ -795,9 +795,9 @@ struct VulkanShared {
     /// ([`admit_memory_allocation`]) instead of failing inside the driver.
     max_memory_allocations: u64,
     /// Live `VkDeviceMemory` objects this backend allocated itself rather than through the pool:
-    /// `alloc_vram_mapped` (the UMA spill and `INFR_KV_OVERFLOW`'s host KV) and every
-    /// [`Backing::External`] (a P2P export or import, `p2p.rs`, and `uma_probe.rs`'s host-pointer
-    /// import), each counted where it is made and balanced in `VkBuffer::drop`.
+    /// every [`Backing::External`] (a P2P export or import, `p2p.rs`, and `uma_probe.rs`'s
+    /// host-pointer import), each counted where it is made and balanced in `VkBuffer::drop`. The
+    /// backend's mapped placements (`alloc_vram_mapped`) are heap blocks, so they are not here.
     raw_memory_allocations: AtomicU64,
     /// `maxPushConstantsSize` and the compute workgroup limits — every kernel's push block and
     /// `LocalSize` are checked against THESE rather than against the floors Vulkan merely
@@ -1139,8 +1139,9 @@ unsafe impl Sync for VulkanShared {}
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl VulkanShared {
     /// Live `VkDeviceMemory` objects: every block the pool's heap holds (shared, personal and
-    /// dedicated) plus those this backend allocated itself, which include a P2P export or import
-    /// (`p2p.rs`, `Backing::External`) and the UMA probe's imported host memory. Takes the
+    /// dedicated, the backend's mapped placements from `alloc_vram_mapped` among them) plus those
+    /// this backend allocated itself, which are a P2P export or import (`p2p.rs`,
+    /// `Backing::External`) and the UMA probe's imported host memory. Takes the
     /// pool's lock to sum the adapter's per-type counters, so it is for `prof.vram`, tests and the
     /// KV allocation-count check (`admit_memory_allocation`, once per KV buffer), not for every
     /// allocation. [`VulkanBackend::device_memory_allocations`] is this count.
@@ -1241,7 +1242,7 @@ impl Drop for VulkanShared {
 // ── VkBuffer ──────────────────────────────────────────────────────────────────
 
 /// What a dedicated mapped allocation ([`VulkanBackend::alloc_vram_mapped`]) is for, which decides
-/// whether it counts against the device-local tally and what the memory ledger calls it.
+/// whether it counts against the device-local tally and what the `prof.vram` breakdown calls it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MappedUse {
     /// Counted like any other device allocation: charged to `device_used`, and admitted by the
@@ -1264,13 +1265,15 @@ enum Backing {
     /// allocation until `drop` frees it (or a recycler holds it with this pointer), so the pointer
     /// is valid exactly as long as the buffer, and nothing needs the pool's lock to read it.
     Pooled(ManuallyDrop<Allocation>, Option<*mut u8>),
-    /// A DEDICATED `VkDeviceMemory` this buffer owns outright, PERSISTENTLY MAPPED
-    /// ([`MappedUse`]): the unified-memory overflow spill (`spilled: true`, see
-    /// `probe_uma_overflow_type`), a host KV buffer, or an upload staging slot in system memory.
-    /// `upload` memcpys straight through the mapped pointer. Freed (unmapped + `vkFreeMemory`) on
-    /// drop.
+    /// A dedicated block of the pool's heap in a memory type the backend chose itself
+    /// ([`VulkanBackend::alloc_vram_mapped`], [`MappedUse`]), persistently mapped: the
+    /// unified-memory overflow spill (`spilled: true`, see `probe_uma_overflow_type`), a host KV
+    /// buffer, or an upload staging slot in system memory. `upload` memcpys straight through
+    /// `ptr`, the heap's mapping of the block, which is unmapped only when the block is destroyed:
+    /// when `drop` frees the allocation back to the pool, so the pointer is valid exactly as long
+    /// as the buffer.
     Vram {
-        memory: vk::DeviceMemory,
+        alloc: ManuallyDrop<Allocation>,
         ptr: *mut u8,
         /// True when this is a UNIFIED-MEMORY SPILL (see `probe_uma_overflow_type`): the memory came
         /// from the non-device-local overflow heap, so it is NOT charged to `device_used` (the
@@ -1322,7 +1325,7 @@ struct VkBuffer {
     size: usize,
     /// Device-memory bytes actually committed for this buffer (`requirements.size`, i.e. `size`
     /// rounded up for alignment). Charged to / released from the VRAM budget guard's accounting
-    /// by [`Backing::Vram`], which owns its `VkDeviceMemory` outright.
+    /// by [`Backing::Vram`], whose dedicated block is exactly this size.
     mem_size: u64,
     location: Location,
     /// Byte offset of this tensor's logical range within `buffer` — `0` for every buffer except a
@@ -1423,27 +1426,19 @@ impl Drop for VkBuffer {
                     let alloc = ManuallyDrop::take(alloc);
                     self.shared.free_pooled(alloc, self.location);
                 }
-                // A dedicated VkDeviceMemory we own outright, from `alloc_vram_mapped`
-                // (`MappedUse`): the UMA overflow spill, a host KV buffer and a system-memory
-                // upload staging slot are all `spilled: true`, off the device-local heap and never
-                // counted there. Only `MappedUse::Device` (`spilled: false`: a counted mapped
-                // buffer, such as the staging ring on unified memory) is charged to `device_used`
-                // at allocation, so balance that same charge here.
-                Backing::Vram {
-                    memory, spilled, ..
-                } => {
+                // A dedicated block from `alloc_vram_mapped` (`MappedUse`): the UMA overflow
+                // spill, a host KV buffer and a system-memory upload staging slot are all
+                // `spilled: true`, off the device-local heap and never counted there. Only
+                // `MappedUse::Device` (`spilled: false`: a counted mapped buffer, such as the
+                // staging ring on unified memory) is charged to `device_used` at allocation, so
+                // balance that same charge here. The heap unmaps and frees the block.
+                Backing::Vram { alloc, spilled, .. } => {
                     if !*spilled {
                         self.shared
                             .device_used
                             .fetch_sub(self.mem_size, Ordering::Relaxed);
                     }
-                    // While the handle is still ours: see `Pool::raw_freed`.
-                    self.shared.pool.raw_freed(*memory);
-                    self.shared.device.unmap_memory(*memory);
-                    self.shared.device.free_memory(*memory, None);
-                    self.shared
-                        .raw_memory_allocations
-                        .fetch_sub(1, Ordering::Relaxed);
+                    self.shared.pool.free(ManuallyDrop::take(alloc));
                 }
                 // Shares the block's `vk::Buffer` handle byte-for-byte with every other sub-tensor
                 // and the block's own keepalive copy — this handle owns NEITHER the buffer object
@@ -3584,7 +3579,7 @@ fn vram_breakdown_lines(
     let own_blocks: u64 = b
         .live
         .iter()
-        .filter(|(_, kind, _)| matches!(kind, pool::MemKind::Own(_)))
+        .filter(|(_, kind, _)| kind.own_block())
         .map(|(_, _, bytes)| bytes)
         .sum();
     let driver = match usage {
@@ -5510,7 +5505,8 @@ impl VulkanBackend {
         // - `mem_props` are `physical_device`'s.
         // - nothing else frees or unmaps a pooled block: the pool is the only holder of its
         //   `VkDeviceMemory` handles, which are used to bind buffers and nothing else, and the
-        //   backend's own allocations (`alloc_vram_mapped`, `p2p.rs`) are never pooled ones.
+        //   backend's own allocations (`p2p.rs`, the UMA probe's host import) are never pooled
+        //   ones.
         let pool = unsafe {
             pool::Pool::new(
                 device.clone(),
@@ -6763,9 +6759,11 @@ impl VulkanBackend {
     /// (`pool`) is exact; `make_buf_ex` runs it under the pool's lock, so no other allocation can
     /// take the free range it counted on. The live budget it reads can still move between the
     /// check and the allocation: with other processes, and with this process's own allocations
-    /// that do not go through the pool and so do not wait for its lock — the unified-memory spill
-    /// and `INFR_KV_OVERFLOW`'s host KV (`alloc_vram_mapped`), and P2P exports and imports
-    /// (`p2p.rs`) — made on another thread.
+    /// that do not go through the pool and so do not wait for its lock — P2P exports and imports
+    /// (`p2p.rs`) — made on another thread. (The unified-memory spill, `INFR_KV_OVERFLOW`'s host
+    /// KV and the system-placed staging ring, `alloc_vram_mapped`, are made under the pool's lock;
+    /// the spill's own check, of its size, and the ring's on unified memory run before it takes
+    /// the lock.)
     fn check_vram_commit(&self, commit: pool::Commit) -> Result<()> {
         if self.cfg.kernels.vulkan.no_vram_guard {
             return Ok(());
@@ -6892,23 +6890,25 @@ impl VulkanBackend {
         })
     }
 
-    /// Bind `buffer` to a fresh, PERSISTENTLY MAPPED dedicated allocation of memory type `ty`. The
-    /// Its callers are the unified-memory overflow spill, the host KV buffers (`alloc_kv_host`) and
-    /// the system-placed upload staging ring (`alloc_host_mapped`), each named by `usage`. See
-    /// [`Backing::Vram`].
+    /// Bind `buffer` to a fresh, persistently mapped dedicated block of exactly memory type `ty`,
+    /// made in the pool's heap ([`pool::Pool::allocate_in_type`]), so it is one of the heap's
+    /// blocks in the live `VkDeviceMemory` count. Its callers are the unified-memory overflow
+    /// spill, the host KV buffers (`alloc_kv_host`) and the system-placed upload staging ring
+    /// (`alloc_host_mapped`), each named by `usage`. See [`Backing::Vram`].
     ///
-    /// The caller owns `buffer` and must destroy it if this returns `Err`. Charged to `device_used`
-    /// like any other allocation for [`MappedUse::Device`], and not for the others (they live off
+    /// The caller owns `buffer`, unbound, and must destroy it if this returns `Err`;
+    /// `requirements` are `buffer`'s own (`vkGetBufferMemoryRequirements`), which the dedicated
+    /// block is made at. Counted in the heap's blocks whatever `usage` is, and charged to
+    /// `device_used` like any other allocation for [`MappedUse::Device`] only (the others live off
     /// the device-local heap and are deliberately not counted against it); `budget_check` asks the
     /// guard to admit the size first, as it does for any counted allocation.
     ///
-    /// `device_address` must mirror the buffer's `SHADER_DEVICE_ADDRESS` usage: when the buffer was
-    /// created with that usage (a paged-MoE `alloc_arena_bda` / resident-BDA `bda_weight_alloc`
-    /// block that spilled onto the UMA overflow heap), its backing memory MUST carry the
-    /// `DEVICE_ADDRESS` alloc flag too, or binding it violates
-    /// VUID-VkMemoryAllocateInfo-flags-03331 (validation error / a bogus 64-bit `device_addr()`).
-    /// This is the manual mirror of the flag the pool sets on its own path (`Pool::new` makes every block with
-    /// the device-address flag). Every non-device_address caller passes `false`.
+    /// `device_address` says the buffer was created with `SHADER_DEVICE_ADDRESS` usage (a
+    /// paged-MoE `alloc_arena_bda` / resident-BDA `bda_weight_alloc` block that spilled onto the UMA
+    /// overflow heap, a host KV buffer, a staging slot), so its address is read into `own_addr`.
+    /// The block carries the `DEVICE_ADDRESS` allocate flag either way, as every block of the pool
+    /// does (`Pool::new`), so binding such a buffer never violates
+    /// VUID-VkMemoryAllocateInfo-flags-03331.
     fn alloc_vram_mapped(
         &self,
         buffer: vk::Buffer,
@@ -6938,50 +6938,38 @@ impl VulkanBackend {
             mp.memory_types[ty as usize].property_flags,
         )?;
 
-        let mut flags_info =
-            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-        let mut alloc_info = vk::MemoryAllocateInfo::default()
-            .allocation_size(requirements.size)
-            .memory_type_index(ty);
-        if device_address {
-            alloc_info = alloc_info.push_next(&mut flags_info);
-        }
-        let memory = unsafe { self.shared.device.allocate_memory(&alloc_info, None) }
-            .map_err(|e| be(format!("rebar allocate_memory({}): {e}", requirements.size)))?;
-
-        let ptr = match unsafe {
-            self.shared
-                .device
-                .map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty())
-        } {
-            Ok(p) => p as *mut u8,
-            Err(e) => {
-                unsafe { self.shared.device.free_memory(memory, None) };
-                return Err(be(format!("rebar map_memory: {e}")));
-            }
-        };
-
-        if let Err(e) = unsafe { self.shared.device.bind_buffer_memory(buffer, memory, 0) } {
-            unsafe {
-                self.shared.device.unmap_memory(memory);
-                self.shared.device.free_memory(memory, None);
-            }
-            return Err(be(format!("rebar bind_buffer_memory: {e}")));
-        }
-
-        // Count the `VkDeviceMemory` this owns outside the pool (balanced in
-        // `VkBuffer::drop`).
-        self.shared
-            .raw_memory_allocations
-            .fetch_add(1, Ordering::Relaxed);
+        // SAFETY: the caller hands over `buffer` unbound, with its own requirements (this
+        // function's contract), and destroys it only after this returns, so after the heap is done
+        // with it; the heap refuses a block whose size differs from `requirements.size`.
+        let dedicated = unsafe { DedicatedBuffer::new(buffer, requirements.size) };
         let kind = match usage {
             MappedUse::Device => pool::MemKind::Mapped,
             MappedUse::Spill => pool::MemKind::MappedSpill,
             MappedUse::HostStaging => pool::MemKind::MappedStaging,
         };
-        self.shared
+        let alloc = self
+            .shared
             .pool
-            .raw_allocated(memory, ty, kind, requirements.size);
+            .allocate_in_type(*requirements, ty, dedicated, kind)?;
+        // The heap maps every block of a host-visible type, and `ty` is one (checked above).
+        let Some(ptr) = self.shared.pool.mapped_ptr(&alloc) else {
+            self.shared.pool.free(alloc);
+            return Err(be(format!(
+                "the dedicated block in memory type {ty} was not mapped"
+            )));
+        };
+        let bound = unsafe {
+            self.shared.device.bind_buffer_memory(
+                buffer,
+                self.shared.pool.memory(&alloc),
+                alloc.offset(),
+            )
+        };
+        if let Err(e) = bound {
+            self.shared.pool.free(alloc);
+            return Err(be(format!("bind_buffer_memory (mapped, type {ty}): {e}")));
+        }
+
         // Charge the device-local budget tally — UNLESS this is a UMA/host spill, which lives off
         // the device-local heap and must not count against it (balanced in `VkBuffer::drop`).
         if !spilled {
@@ -6991,7 +6979,7 @@ impl VulkanBackend {
         }
 
         // Mirror `make_buf_ex`'s own-address computation: `device_address` here means the caller
-        // already added `SHADER_DEVICE_ADDRESS` to the buffer's usage AND (just above) chained the
+        // already added `SHADER_DEVICE_ADDRESS` to the buffer's usage, and the block carries the
         // matching `DEVICE_ADDRESS` memory-allocate flag, so the query is valid.
         let own_addr = device_address.then(|| unsafe {
             self.shared
@@ -7003,7 +6991,7 @@ impl VulkanBackend {
             shared: Arc::clone(&self.shared),
             buffer,
             backing: Backing::Vram {
-                memory,
+                alloc: ManuallyDrop::new(alloc),
                 ptr,
                 spilled,
             },
@@ -7310,9 +7298,8 @@ impl VulkanBackend {
     ) -> std::result::Result<VkBuffer, pool::Failed> {
         // `device_address` (the paged-MoE / resident-BDA arena blocks): add SHADER_DEVICE_ADDRESS
         // so the buffer can be handed to a shader as a 64-bit pointer. Its backing memory needs the
-        // matching DEVICE_ADDRESS alloc flag — the pool sets it on every block (`Pool::new`) on the
-        // pooled path below, and the UMA-overflow spill passes it through to `alloc_vram_mapped`
-        // explicitly.
+        // matching DEVICE_ADDRESS alloc flag — the pool sets it on every block (`Pool::new`), on the
+        // pooled path below and on the UMA-overflow spill's (`alloc_vram_mapped`) alike.
         let usage = if device_address {
             vk::BufferUsageFlags::from_raw(
                 BUFFER_USAGE.as_raw() | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw(),
@@ -9339,7 +9326,8 @@ mod tests {
     /// The `prof.vram` breakdown prints one line per memory type holding memory, in type order,
     /// its shared blocks whole with what they hold by location and every allocation with memory
     /// of its own beside them; sums the types on the counted heaps against the driver's usage;
-    /// and holds the tally against the bytes of every block the heap itself holds.
+    /// and holds the tally, the backend's mapped blocks among its own, against the bytes of every
+    /// block the heap itself holds.
     #[test]
     fn vram_breakdown_groups_by_memory_type_and_kind() {
         use pool::MemKind::{Mapped, MappedSpill, Own, Sub};
@@ -9356,6 +9344,8 @@ mod tests {
             (F::DEVICE_LOCAL, 0),
         ];
         let counted = [true, false];
+        // The heap's own count: the shared blocks (448 MiB) and every allocation with a block of
+        // its own, the backend's mapped ones included (448 MiB).
         let breakdown = |reserved: u64| pool::Breakdown {
             live: vec![
                 (0, Own(GpuOnly), 400 * MIB),
@@ -9369,7 +9359,7 @@ mod tests {
             blocks: vec![256 * MIB, 0, 64 * MIB, 128 * MIB, 0],
             reserved,
         };
-        let lines = vram_breakdown_lines(&breakdown(848 * MIB), &types, &counted, Some(1000 * MIB));
+        let lines = vram_breakdown_lines(&breakdown(896 * MIB), &types, &counted, Some(1000 * MIB));
         assert_eq!(
             lines,
             [
@@ -9384,7 +9374,7 @@ mod tests {
                  the backend 16.0 MiB",
                 "by memory type on the counted heaps 800.0 MiB; driver usage 1000.0 MiB; usage - \
                  by type 200.0 MiB (the driver's own memory and anything allocated outside the \
-                 backend's allocators); the heap's blocks by type and tally 848.0 MiB \
+                 backend's allocators); the heap's blocks by type and tally 896.0 MiB \
                  (agree with the heap's own count)",
             ]
         );
@@ -9393,7 +9383,7 @@ mod tests {
         assert_eq!(
             off.last().unwrap(),
             "by memory type on the counted heaps 800.0 MiB; driver usage unknown (no \
-             VK_EXT_memory_budget); the heap's blocks by type and tally 848.0 MiB \
+             VK_EXT_memory_budget); the heap's blocks by type and tally 896.0 MiB \
              (DISAGREE: the heap holds 900.0 MiB with the heap's own count)"
         );
     }
@@ -9416,7 +9406,7 @@ mod tests {
             let own: u64 = b
                 .live
                 .iter()
-                .filter(|(_, kind, _)| matches!(kind, Own(_)))
+                .filter(|(_, kind, _)| kind.own_block())
                 .map(|(_, _, bytes)| bytes)
                 .sum();
             assert_eq!(

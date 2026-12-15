@@ -5669,23 +5669,48 @@ mod tests {
     /// deadline and finding the flags still clear.
     #[tokio::test]
     async fn dropping_the_done_signal_disarms_the_watchdog() {
+        /// How long the watchdog under test waits before it fires.
+        const WATCHDOG_DEADLINE: Duration = Duration::from_millis(50);
+        /// How long the test sleeps after arming a watchdog before reading its flags; a multiple of
+        /// the deadline so a watchdog left armed has time to fire.
+        const WATCHDOG_WAIT: Duration = WATCHDOG_DEADLINE.saturating_mul(4);
+        /// The most the test gives an armed watchdog to latch its flags, however loaded the host.
+        const WATCHDOG_LATCH_LIMIT: Duration = Duration::from_secs(5);
+
         let cancel = Arc::new(AtomicBool::new(false));
         let hit = Arc::new(AtomicBool::new(false));
-        let done_tx = arm_deadline(Duration::from_millis(50), cancel.clone(), hit.clone());
+        let done_tx = arm_deadline(WATCHDOG_DEADLINE, cancel.clone(), hit.clone());
         drop(done_tx); // the generation finished first
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(WATCHDOG_WAIT).await;
+        // Let a watchdog that was wrongly left armed run, as in the second half.
+        tokio::task::yield_now().await;
         assert!(
             !cancel.load(Ordering::Relaxed) && !hit.load(Ordering::Relaxed),
-            "a disarmed watchdog must never fire"
+            "a disarmed watchdog must never fire (cancel={}, hit={})",
+            cancel.load(Ordering::Relaxed),
+            hit.load(Ordering::Relaxed)
         );
 
         // …and one that is NOT disarmed does fire, on both flags (so the finish reason can tell a
-        // deadline apart from a client disconnect, which latches only `cancel`).
+        // deadline apart from a client disconnect, which latches only `cancel`). The flags are
+        // polled rather than read once: the runtime can fire the test's timer and the watchdog's in
+        // the same park and poll the test body first, before the watchdog has stored anything.
         let cancel = Arc::new(AtomicBool::new(false));
         let hit = Arc::new(AtomicBool::new(false));
-        let _done_tx = arm_deadline(Duration::from_millis(50), cancel.clone(), hit.clone());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(cancel.load(Ordering::Relaxed) && hit.load(Ordering::Relaxed));
+        let _done_tx = arm_deadline(WATCHDOG_DEADLINE, cancel.clone(), hit.clone());
+        tokio::time::sleep(WATCHDOG_WAIT).await;
+        let give_up = tokio::time::Instant::now() + WATCHDOG_LATCH_LIMIT;
+        while !(cancel.load(Ordering::Relaxed) && hit.load(Ordering::Relaxed))
+            && tokio::time::Instant::now() < give_up
+        {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            cancel.load(Ordering::Relaxed) && hit.load(Ordering::Relaxed),
+            "an armed watchdog must latch both flags (cancel={}, hit={})",
+            cancel.load(Ordering::Relaxed),
+            hit.load(Ordering::Relaxed)
+        );
     }
 
     /// A request queued behind an occupied slot times out once `request_timeout_secs` expires

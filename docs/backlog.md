@@ -10374,6 +10374,27 @@ declines it there while the streamed one does not. Fix: either build the Q5_K
 `_sg16` twins (as Q2_K, Q3_K, Q4_K and Q6_K have) or decline Q5_K on a 16-lane
 device at the routing gate, and replace the `.expect` with an error.
 
+### B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS — four infr-vulkan GPU tests fail on the RX 9060 XT under RADV because its rows turn their path off (2026-12-15)
+
+Found by linux-9060xt while checking plan 36 S5 (`c269159f`); they fail the same
+on the S2 build `97b4fcd5`, so they are not heapr's. Run with
+`cargo nextest run -p infr-vulkan --release --locked --lib --run-ignored only --test-threads 1`
+on `Vulkan0` (RADV GFX1200, Mesa 26.3.1):
+
+- `adapter::tests::moe_decode_float_switch`: "switch off took no int8 GEMV at
+  one of the decode sites".
+- `kernel_precision::exl3::measure_exl3_prefill_coopmat` and
+  `kernel_precision::float_gemm_coopmat_matches_its_emulation`: "dispatched
+  `native_gemm_fma_f16`, expected `gemm_proj`".
+- `recorder::exl3_tests::tests::exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for`:
+  `["native_gemm_fma_f16"]`.
+
+Each asserts a dispatched kernel that the RADV RDNA4 tuning rows route away from
+(the float coopmat off, the float Q4_K decode). Not checked against the rows by
+name. Fix: each test pins the parameter it is about (`--set`/`INFR_TUNE` in the
+test's config) or asks the tuning what the device resolves and asserts that,
+rather than assuming the generic default.
+
 ### B-VRAM-LIMIT-TESTS-DISCRETE-FAILS — three `vram_limit_tests` fail on the discrete RADV cards, on both heapr builds (2026-12-15)
 
 Found while running plan 36 S2's acceptance on mxaddict-pc, RX 7900 XTX

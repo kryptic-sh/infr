@@ -69,7 +69,7 @@ closes a submit between ops. `segment_cut` is called from
 (`infr_vulkan::bench::run`).
 
 The known gaps in this coverage are in `docs/backlog.md`:
-`B-DECODE-REPLAY-FROZEN-CAP`, `B-CHAINED-DECODE-UNBOUNDED`,
-`B-UNTAGGED-DISPATCH-UNBOUNDED` (on B226), `B-WORKMODEL-PRIOR-NEVER-RAISES`,
+`B-DECODE-REPLAY-FROZEN-CAP`, `B-CHAINED-DECODE-UNBOUNDED`, B226 (untagged
+dispatches and the never-raised prior on a cap-0 device),
 `B-SUBMIT-CAP-RATCHET-ONE-WAY`, `B-WATCHDOG-CEILING-NO-MARGIN`,
 `B-DISPATCH-BASE-TWIN-PANIC`, `B-INDIRECT-STALE-WORK-TAG` and B222.

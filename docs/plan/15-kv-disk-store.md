@@ -4,9 +4,8 @@
 both hold only a live window. Nothing keeps rows that no request is reading: an
 idle prefix or a parked conversation is recomputed by prefill. The owner decided
 2026-11-25 to build infr's own disk store for those rows, with no database
-dependency, designed for speed and for how infr already moves data. Backlog
-B-KV-TIERS carries the tier picture this plan fills in; issue #109 is the
-outside proposal it answers.
+dependency, designed for speed and for how infr already moves data. Issue #109
+is the outside proposal it answers.
 
 Nothing here is built or measured yet. Every figure marked **guess** is one.
 

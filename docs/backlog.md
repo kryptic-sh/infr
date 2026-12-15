@@ -362,30 +362,12 @@ times off their `time ... reference` lines.
   The off arm alone moves decode worst KL from 5.50e-5 (ub 4) to 1.00e-4 (ub 3)
   with the chunk height, so the 2.0e-4 bound sits inside the spread of one
   route's results.
-- **Gate design is with the owner.** How the deep case should treat decode KL
-  that depends on the chunk height, and whether it should gain a small-chunk
-  configuration (hours of GPU time per run at 4 rows), is a question for the
-  owner, not decided here. No bound was widened.
+- **Gate design was the owner's call**, now made: rule (c) (below). No bound was
+  widened.
 
-**To land the row, the owner's options:**
-
-1. Accept the cell, with a rationale written into the row's evidence: the ub 4
-   pair is deterministic, every other cell is inside, the off arm's own decode
-   worst KL spans 5.50e-5 to 1.00e-4 over chunk heights, and the Float row's
-   2.0e-4 was set from other devices. Cheapest and ships the speedups; it lands
-   a cell over its bound, which the accuracy rule forbids without the owner's
-   call, and the next device to run this case at ub 4 will see it.
-2. Give the deep case a small-chunk configuration (a chunk-height knob in
-   `gate_deep`, or a `gpu-float-ub4` entry), run it on this and the other
-   devices, and set the Float row from those runs with the usual margin. It
-   makes the row's accuracy a gated property, not a one-off measurement; it
-   costs hours of GPU time per run at 4 rows and a decision on which chunk
-   heights to gate.
-3. Hold the row until the 2-row diagnosis (the per-row route at 2 rows loses to
-   the rows-batched tier on the 0.6B and 1.7B and wins on the 8B), which may
-   change which route serves 3 to 4 rows. It keeps the question open without a
-   bound crossed, and leaves 3- and 4-token turns at depth at 0.40x to 0.70x of
-   llama.cpp meanwhile.
+**To land the row:** the owner's rule (c) (2026-12-14) applies, as for the AMD
+Windows row (`B-MROWS-UB4-DEEP-DECODE-SENSITIVITY`); the rule, check by check,
+is in `docs/testing/gpu-tolerance.md` ("Gating a route change at depth").
 
 **The kernel tests, in `crates/infr-vulkan/src/attn_mrows_tests.rs` (ignored,
 `INFR_DEV=Vulkan0`).** Figures below are from the final run of both tests, one
@@ -752,8 +734,8 @@ slim working set for a two-GPU machine, with margin, recorded in
 `docs/testing/gpu-tolerance.md`. Owner: windows-9060xt-infr.
 
 **Parked (2026-12-14):** branch `windows-9060xt/refcache-floor-entries`
-(`c19810f7`, rebased onto linux-9060xt's Int8 order-floor commit `6c09eae1`,
-which is not on `main` yet). It replaces the non-Forward emulated sum-order runs
+(`c19810f7`, rebased onto linux-9060xt's Int8 order-floor commit, which landed
+on `main` as `9a619d9f`). It replaces the non-Forward emulated sum-order runs
 with an order-floor entry (each pair's per-row KL as exact f64 bits, payload tag
 `INFRFLR1`, served by `Oracle::order_pair_kls`) for every run that takes the
 floor, and cleanup rule 3 no longer evicts the current generation. It includes
@@ -764,9 +746,9 @@ found nothing; the full gate on `c19810f7` was green (nextest
 `planted_gemma3_bugs_fail_the_fine_row_on_the_cpu` (`--features mutations`)
 passed with `INFR_TEST_REQUIRE_MODELS=1`. Left to do, in order:
 
-1. Once linux-9060xt's Int8 floor (with the fix the orchestrator's XTX run asked
-   for) lands on `main`, rebase onto `main`, rerun the full gate, and ask the
-   orchestrator before pushing.
+1. Rebase onto `main` (the Int8 floor landed as `9a619d9f`, and the XTX run's
+   fix as `d8c11a26`, "count floor losses only past clean rows"), rerun the full
+   gate, and ask the orchestrator before pushing.
 2. Measure: a cold then warm full gate on both devices with snapshots, to get
    the working set under floor entries and the warm hit rate; set
    `Limits::DEFAULT.size_cap` from it and record the figure in
@@ -878,8 +860,8 @@ In that order:
   `B-METAL-SWA-RING`, `B-METAL-HEAD-DIM-256`, `B-METAL-ARGMAX-ROWS`, EXL3 on
   Metal (plan 31 S7e), the Metal bench driver (`B-METAL-BENCH-DRIVER`),
   `B-MACOS-DEFAULT-BACKEND`, `B68`.
-- **CI and housekeeping:** `B-METAL-DEQUANT-CACHE-MESSAGE`, `B37`, `B143`,
-  `B196`, `B103` (its macOS x86_64 part).
+- **CI and housekeeping:** `B-METAL-DEQUANT-CACHE-MESSAGE`, `B143`, `B196`,
+  `B103` (its macOS x86_64 part).
 
 **Declined:** multi-GPU (tensor, expert or pipeline parallel) on Metal. Apple
 Silicon has one GPU per machine, so `tp*.rs`, `ep.rs` and `p2p.rs` have nothing
@@ -910,14 +892,16 @@ against the CPU reference (`tests/parity.rs`) plus the crate's other tests
 (`kernel_names.rs`, `pcache.rs`, `device_facts.rs`); the bandwidth probes run
 only from the `probes` input of the dispatch workflow `metal.yml`. It downloads
 no model, so no forward pass of any family is checked end to end on Metal
-(`B125` and `B142` note there is no llama-family model test; this entry owns it,
-and theirs now point here). The other macOS legs run CPU goldens, not Metal. Add
-a small-model run on the macOS runner: one small GGUF from the listed sources,
-scored against the CPU reference within a stated bound, not a golden hash. Mind
-the runner's GPU working set (`recommendedMaxWorkingSetSize` 5010800640 bytes,
-about 4.67 GiB, from the `device_facts` run 49101996049 at `e7af6dd7`; see
-`docs/backends/metal.md`): pick a model well under it. Doable on CI without a
-Mac, so it is the one Mac accuracy item no hardware blocks.
+(`B125` notes there is no llama-family model test and points here; the
+2026-11-11 test review found, by reading, that the Metal sampling test uses
+Qwen3 and compares Metal with Metal, and that the Llama test is greedy). The
+other macOS legs run CPU goldens, not Metal. Add a small-model run on the macOS
+runner: one small GGUF from the listed sources, scored against the CPU reference
+within a stated bound, not a golden hash. Mind the runner's GPU working set
+(`recommendedMaxWorkingSetSize` 5010800640 bytes, about 4.67 GiB, from the
+`device_facts` run 49101996049 at `e7af6dd7`; see `docs/backends/metal.md`):
+pick a model well under it. Doable on CI without a Mac, so it is the one Mac
+accuracy item no hardware blocks.
 
 ### B-METAL-PERF-SWEEP — Metal's only numbers are from July, with no device page (2026-12-12)
 
@@ -2104,7 +2088,6 @@ verdicts (82 / 52 / 22, 89 `known,`, 0 `UNEXPECTED:`, 0 `STALE:`,
   Windows RX 9060 XT and Raphael runs (windows-9060xt-infr, above) are done.
 - Widening the RDNA4 S8 entries for ERNIE, LFM3-Q4 and Qwen3.5 to the XTX and
   the Raphael iGPU, with their `note` strings rewritten (above).
-- Diagnosing the ERNIE-Q4 decode `Int8` kl_max overrun on the XTX (above).
 - The full live RX 9060 XT rerun with the new S8 entries, expecting 0
   `UNEXPECTED` and 0 `STALE` lines in the log, was to follow office-infr's S9
   per-row order floor, which has landed on `main` (`66199bc8`): one rerun
@@ -3921,7 +3904,9 @@ Xe1 and MX550 cells of 2026-12-10, which ship the `1@0;2@1` rows
   inside 30 minutes on the Windows box. The depth-0 cells are level between 1
   and 2 (19.5 t/s for Qwen3-1.7B, 3.2–3.4 for Qwen3-8B across the run's spread),
   so the staircase's first step is right there; the deep cells are still
-  unknown. A smaller model or a shorter `-n` would make it finish.
+  unknown. Fixed G=2's d8192 profile there already shows the gain on Qwen3-8B
+  (4.1 to 2.7 ms a layer; one d8192 run takes 14 minutes). A smaller model or a
+  shorter `-n` would make it finish.
 - **Ignored probe/bench tests record a decode attention without settling the
   figure.** `attn_decode_parity.rs` (both recorders), `attn_ktile_probe.rs`,
   `gemm_bench.rs` and `kv_q8_roundtrip.rs` call `attn_kv_split*` /
@@ -3996,7 +3981,7 @@ tg64 at d32768, +2.7% over `2` (`perf/devices/rx9060xt-radv.md`).
   XTX and are best-or-tied on the Raphael, 558.5 against 559.3 / 559.4, at
   pp512), on more than one model, and decide; any move needs the tolerance gate.
 
-### B-SWEEP-9060XT-IGPU-AMDWIN-OWED — the 2026-12-08 sweep of the RX 9060 XT and 7600 iGPU under AMD Windows, figures not yet on the device pages (2026-12-09)
+### B-SWEEP-9060XT-IGPU-AMDWIN-OWED — the 2026-12-08 AMD Windows sweep: the 7600 iGPU's figures, the RX 9060 XT's Q6_K column and two RX 9060 XT profiles still owed (2026-12-09)
 
 **Kind:** owed work, parked at a wrap-up. The figures below are measured; the
 device pages and `docs/perf/results.md` are not yet updated.
@@ -4013,6 +3998,11 @@ device pages and `docs/perf/results.md` are not yet updated.
   (orchestrator-agreed).
 - Raw logs are on the windows-9060xt-infr box under
   `%LOCALAPPDATA%\infr-logs\sweep-1208\`.
+
+For the Q4_K_M models (Qwen3-0.6B and 1.7B), the RX 9060 XT half below is
+superseded by the 2026-12-14 sweep on `docs/perf/devices/rx9060xt-amdwin.md`
+(`c67543d6`), which ran Q4_K_M only; its Qwen3-8B Q6_K column is still the only
+record of that model on this card.
 
 **RX 9060 XT (Vulkan0, AMD Windows 26.11.2, driverVersion 2.0.416), 2026-12-08
 21:35–22:29 +08:00, complete.** Values are infr / llama.cpp t/s (ratio).
@@ -4088,9 +4078,10 @@ Qwen3-0.6B depth, the rows completed before the stop:
 - The iGPU depth rows for all three models. 0.6B took over 5 hours for part of
   its rows, so the 8B 32k cells may need a narrower method; plan the run before
   starting it.
-- Writing both device pages (`docs/perf/devices/rx9060xt-amdwin.md`,
-  `docs/perf/devices/raphael-amdwin-ddr5-5600-32gb.md`) and their rows in
-  `docs/perf/results.md` from these figures. Both pages say "no sweep" today.
+- Writing the iGPU's device page
+  (`docs/perf/devices/raphael-amdwin-ddr5-5600-32gb.md`) and its row in
+  `docs/perf/results.md` from these figures, and the RX 9060 XT's Qwen3-8B Q6_K
+  column onto `docs/perf/devices/rx9060xt-amdwin.md`.
 - Two `INFR_PROF_OPS=1` profiles on the RX 9060 XT under `gatr perf`, which
   never quote t/s:
   - (a) Qwen3-8B Q6_K pp512: which GEMM kernel Q6_K prefill takes and its share
@@ -4102,8 +4093,9 @@ Qwen3-0.6B depth, the rows completed before the stop:
 
 **Kind:** measured, not diagnosed.
 
-**Figures** (infr / llama.cpp t/s, from `B-SWEEP-9060XT-IGPU-AMDWIN-OWED`):
-pp512 1365/1804 (0.76x), pp16384 976/1318 (0.74x), pp32768 783/1031 (0.76x). The
+**Figures** (infr / llama.cpp t/s, from the RX 9060 XT table in
+`B-SWEEP-9060XT-IGPU-AMDWIN-OWED`; the 2026-12-14 sweep ran Q4_K_M only): pp512
+1365/1804 (0.76x), pp16384 976/1318 (0.74x), pp32768 783/1031 (0.76x). The
 Q4_K_M models' prefill on the same card is 0.84–0.96x.
 
 No earlier backlog entry covers GPU Q6_K prefill. The related open RDNA4 entries
@@ -4177,8 +4169,10 @@ their raw t/s in `docs/perf/vulkan-long-context.md` and
 
 **The RX 9060 XT under AMD Windows 2.0.416 (2026-12-08)** is worse than the
 XTX's 0.47–0.62× at 32k on pp4 (0.33–0.43×) and similar on pp2 (0.60–0.67×).
-Each cell is Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s (ratio), from
-`B-SWEEP-9060XT-IGPU-AMDWIN-OWED`:
+Each cell is Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s (ratio), from the RX
+9060 XT depth table in `B-SWEEP-9060XT-IGPU-AMDWIN-OWED` (the 0.6B and 1.7B
+cells are superseded by the 2026-12-14 sweep on
+`docs/perf/devices/rx9060xt-amdwin.md`):
 
 - pp2@32768: 66/110 (0.60x), 62/95 (0.65x), 32/48 (0.67x)
 - pp4@32768: 75/229 (0.33x), 72/179 (0.40x), 39/90 (0.43x)
@@ -4654,8 +4648,6 @@ attention with GQA groups").
   only to d4096. Unmeasured devices: the RX 9060 XT under the AMD Windows
   driver, RADV on the Raphael (not timed), other NVIDIA and Intel parts, and
   Apple.
-- **Raphael at d32768 was not run**: one Qwen3-8B run at d8192 takes 14 minutes
-  there. Its d8192 profile already shows the gain (4.1 to 2.7 ms a layer).
 - **Shallow cost on the RX 7900 XTX and RX 9060 XT `auto` ladder tuning:** fixed
   G=2 takes a shallow cost of 0.8% (Qwen3-8B) and 1.1% (Qwen3-1.7B) at d0 on the
   RX 7900 XTX, and Qwen3-1.7B gains nothing at any depth there (its one-head
@@ -7329,47 +7321,11 @@ read and agree. Not read: the `attn_flash_warp*`, `attn_partial*` and combine
 kernel internals, the KV store kernels, serve's prefix reuse, the pager paths,
 and Metal and CPU.
 
-### B-IMAGE-VIDEO-GEN — image and video generation: considered, deferred (owner, 2026-11-30)
+### B-VIDEO-GEN — video generation: deferred (owner, 2026-11-30)
 
-**Kind:** considered and deferred, by the owner's decision. Not started.
-
-**What it would need.** Modern image and video generators (Flux, SD3, and
-Wan-style video models) are diffusion transformers, built from the same blocks
-as an LLM: GEMMs, attention, norms, SiLU/GELU and RoPE-style positions, over
-GGML-style quantized weights, with a text encoder that is itself a small
-transformer. What differs:
-
-- **No decode and no KV cache.** A generation runs the whole latent through the
-  network for 20 to 50 denoising steps, each like one large prefill. So it is
-  compute-bound GEMM and attention work, and infr's decode GEMVs, KV formats,
-  paging and append path do not apply.
-- **Very long non-causal attention.** A 1024x1024 image is about 4K patches, and
-  a few seconds of video is hundreds of thousands of tokens across space and
-  time, with full (not causal) masks.
-- **New parts:** conv2d/conv3d kernels for the VAE (and older UNet models),
-  schedulers and samplers, classifier-free guidance (about twice the batch), new
-  model formats, image and video I/O, and a new server API.
-
-**Why deferred.** It is a different product from infr's current priorities: LLM
-serving for coding agents (B-LONG-CONTEXT-PRIORITY) and plan 20's reference
-kernels. Most of what those build would not serve it, and it would take effort
-from them. Its accuracy rule also needs a reference infr does not have:
-llama.cpp does not generate images, so stable-diffusion.cpp (or diffusers) would
-be the oracle, with a new image tolerance harness. Output that looks right is
-not evidence here. Video is harder still, and practical only once the streaming
-and long-attention work matures.
-
-**What carries over:** the prefill GEMMs (int8 and coopmat), flash attention at
-long sequence lengths, the quantized weight formats, and the diffusion-gemma
-canvas path (`AttnMask::Canvas`, its bidirectional `[lo, kv_len)` attention and
-step loop).
-
-**When to pick it up:** after the long-context work and plan 20 have landed,
-write a plan under `docs/plan/` for one recent image model people run (a Flux or
-SD3.5 variant), with stable-diffusion.cpp as the reference. Its first slice
-would be the VAE conv kernels and the denoising loop through the seam, so it
-runs on CPU, Vulkan and Metal with a CPU reference. Video only after image
-generation is solid.
+Deferred until plan 30's image generation is solid: a few seconds of video is
+hundreds of thousands of non-causal tokens across space and time, practical only
+once the streaming and long-attention work matures.
 
 ### B-UNTESTED-HW-KERNELS — research kernels and math paths for hardware we do not have (asked by the owner, 2026-11-29)
 
@@ -7384,7 +7340,8 @@ Intel discrete GPUs** (the owner's example). Candidates to check, none read or
 measured yet: NVIDIA (tensor-core coopmat shapes, `VK_NV_cooperative_matrix2`,
 int8 dot on Turing and later; the `nvidia-rtx2080ti` fixture has no gate run),
 Intel Arc / Xe-HPG and Xe2 (XMX through coopmat, the `intel-arc-a770-anv`
-fixture), AMD RDNA4 WMMA and fp8, CDNA (B-NVSHAPE-AMD-NOT-HERE), Apple through
+fixture), AMD RDNA4 WMMA and fp8, CDNA (MFMA, on CDNA/MI-series only per
+llama.cpp's `ggml-cuda/common.cuh`; no maintainer has one), Apple through
 MoltenVK, mobile GPUs (Adreno, Mali), and data types the backend lacks on any
 device (fp8, bf16 coopmat, native int4). For each: the capability check, the
 kernel or tile it would take, its accuracy class, and how a user with that
@@ -7528,7 +7485,18 @@ run:
     `gpu_seam_tolerance_moe` skipped the whole test without `ernie-21b-moe`.
     That build predates the RDNA4 bucket, so the card ran as `AmdRdna3`; no gate
     run under this driver has used the current classification.
-- **The f8 and bf16 feature bits and tiers** (B-HWDET-FEATUREBITS).
+- **The f8 and bf16 feature bits and tiers.** `crates/infr-vulkan/src/vkext.rs`
+  supplies the `VK_KHR_shader_bfloat16` and `VK_EXT_shader_float8` feature
+  structs ash 0.38 predates; `caps.bf16` / `caps.f8` mean extension and feature
+  bit, the coopmat tiers also require `shaderBFloat16CooperativeMatrix` /
+  `shaderFloat8CooperativeMatrix`, and both are enabled on the device when their
+  tier is live. Only the raw `sType`/`pNext` chaining is tested
+  (`vkext::tests::raw_chaining_matches_ash`, on RDNA3, which advertises neither
+  extension). The first check on the card, that `create_device` succeeds with
+  those features enabled (enabling a bit the device reports false fails device
+  creation; the `enable` constructors ask only for bits the query returned), is
+  not recorded. Until the tiers run, the `coopmat_bf16` and `coopmat_f8` tiers
+  are correct by compile-time claim only.
 - **llama.cpp's RDNA4-specific choices**, none ported: the `q_in_regs` occupancy
   pad for flash attention at `hsk > 256`, the formats it keeps off the int8
   coopmat matmul on RDNA4 (Q4_1, Q5_1, Q4_K, Q5_K), the default row count it
@@ -7536,15 +7504,12 @@ run:
   the strided raw-KV flash path it turns off on RDNA4. Each would be a tuning
   row with gate evidence, measured on the card (B-UNTESTED-HW-KERNELS).
 
-### B-HANDOFF-2026-11-28 — where the Windows session of 2026-11-28 stopped
+### B-HUB-PULL-TESTS-FLAKE — four `infr-hub` `pull::tests` tests failed once under load (2026-11-28)
 
-- **`infr-hub` `pull::tests` timing flakes:** four tests (one is "three bodies
-  never parked together") failed once with the Intel patch applied while the
-  machine was loaded, and passed on the branch tip without it. Not reproduced,
-  and unconfirmed as load flakes.
-- **Next in the queue:** B233 (`%Z` strftime on Windows), plan 11 G4 remainder
-  (G3 is done and G4 is partly done), the `TILE_BKS` per-device tuning
-  candidate, the f32 `slo` staging cost and B-MOE-FLOAT-BITS-WIN-XTX.
+On the Windows box, four `infr-hub` `pull::tests` tests (one is "three bodies
+never parked together") failed once with the Intel patch applied while the
+machine was loaded, and passed on the branch tip without it. Not reproduced, and
+unconfirmed as load flakes.
 
 ### B-CI-PR-SCOPE — scope pull request CI runs to the jobs a change needs (asked by the owner, 2026-11-28)
 
@@ -8060,20 +8025,6 @@ reference over the RoPE domain. Port the include to Metal (`metal::precise::`
 alone does not make the frequency bit-identical to `rope_freqs`), with the same
 kind of test the Vulkan side has (`ops::tests::rope_angle_matches_f64`), and run
 it on macOS CI or a Mac.
-
-### B-ORDER-2026-11-27 — the order of work agreed with the owner
-
-**Kind:** a record of an agreement on the order of work (the owner's other
-decisions are in B-DECISIONS-2026-11-25 and B-DECISIONS-2026-11-26).
-
-Agreed with the owner on 2026-11-27, to follow the fp32 K-quant GEMM's
-compensated-sum fix (B-KQ-FMA-GEMM-UNVERIFIED): plan 18's T0 (measure where a
-test run's time goes) and T1 to T3 (keep a backend alive across test runs); then
-B-PIPELINE-CACHE-PER-SHADER if T0's figures justify it; then the float lineup
-(plan 16). The serve slices of plan 18 follow unless the owner moves them up.
-Two of plan 18's open decisions gate T1 and are unanswered: the gate's loop
-order (decision 12) and the CI default of the reuse switch (decision 15); the
-plan recommends turning the loop around and `verify`.
 
 ### B-HANDOFF-2026-11-26 — where the session of 2026-11-25/26 stopped
 
@@ -9071,7 +9022,7 @@ they keep the speed. What is left:
   it:
   `infr tune check --dev <Intel iGPU> unsloth/ERNIE-4.5-21B-A3B-PT-GGUF:Q4_K_M`
   on an Intel Xe1 machine with enough memory, or on a smaller MoE once one is
-  supported; if it fails, a row can turn `device.i8_dot` off again.
+  supported.
 - **One code on gemma-3 has no Intel kernel defect behind it; it is that
   fragile** (investigated 2026-11-29 on the Raptor Lake-U iGPU, Mesa ANV, `main`
   at `d0c9ab18`, `INFR_TUNE=gemm.mmq_lo=false`, reference cache on). The gate
@@ -9294,7 +9245,15 @@ Queue order (the owner's): MoE routing first, then the rest in the order below.
 9. **Sampler order: match llama.cpp.** Top-p on the raw probabilities,
    temperature last, in `sampling.rs`, `infr-cpu`'s `sample_token`,
    `sample_topk.comp` and the Metal sampler together; a test at logits
-   `[2, 0, 0]`, temperature 0.6, top_p 0.9; decode speed check.
+   `[2, 0, 0]`, temperature 0.6, top_p 0.9; decode speed check. Not built:
+   `truncated_softmax` (`sampling.rs`) still cuts the nucleus on tempered
+   probabilities, and the other three copy that order, so below temperature 1
+   infr's nucleus is systematically smaller. At the test's logits llama.cpp
+   keeps all three tokens (raw 0.787 / 0.107 / 0.107) and draws token 0 at
+   0.933; infr's tempered 0.933 already passes the cut, so it always draws
+   token 0. infr's order is HF transformers', whose `generation_config` the
+   `arch_sampling` defaults come from. The switch re-pins the GPU parity and
+   `reference_full_sort` tests.
 10. (done)
 
 ### B3 — the VNNI kernels' bounds assertions run on the dev box, not in CI
@@ -9586,22 +9545,17 @@ window between the weight upload and the KV allocation, against
 
 ### B12 — what the explicit `--ctx N` fit ladder still does not cover
 
-**Tag:** raised 2026-08-02 · **Blocked on:** nothing; the ladder shipped (q8
-2026-10-27, refuse 2026-10-28), these are its gaps
+**Tag:** raised 2026-08-02 · **Blocked on:** nothing; the refusal shipped
+(2026-10-28), these are its gaps
 
-**DECIDED 2026-08-12 (user):** an explicit `--ctx N` that does not fit must try
-q8_0 KV first, then refuse — f16, then q8_0, then refuse.
-
-**Shipped:** `SeamModel::fit_explicit_ctx` pins q8_0 when f16 misses and q8_0
-holds `want * n_slots`. `SeamModel::refuse_explicit_ctx` then refuses, before
-any weight loads, when `seam::kv_floor_alloc_bytes` (each side at the cheapest
-of the requested format, f16 and q8_0, the ring wherever possible, the shortest
-prefill chunk) exceeds `alloc_room()`. The runner repeats the check with the
-exact buffers against the measured room between the weight upload and the KV
-allocation. Both count only buffers of at least
-`infr_vulkan::VRAM_GUARD_MIN_ALLOC`, and both skip under `INFR_KV_OVERFLOW` and
-`INFR_NO_VRAM_GUARD`. Observed on the iGPU: Qwen3-0.6B at `INFR_CTX=1000000` is
-refused in under a second with the sizes.
+**Shipped:** `SeamModel::refuse_explicit_ctx` refuses, before any weight loads,
+when `seam::kv_floor_alloc_bytes` (each side at the cheapest of the requested
+format, f16 and q8_0, the ring wherever possible, the shortest prefill chunk)
+exceeds `alloc_room()`. The runner repeats the check with the exact buffers
+against the measured room between the weight upload and the KV allocation. Both
+count only buffers of at least `infr_vulkan::VRAM_GUARD_MIN_ALLOC`, and both
+skip under `INFR_KV_OVERFLOW` and `INFR_NO_VRAM_GUARD`. Observed on the iGPU:
+Qwen3-0.6B at `INFR_CTX=1000000` is refused in under a second with the sizes.
 
 **Gaps:**
 
@@ -9613,21 +9567,17 @@ refused in under a second with the sizes.
   them.
 - **Observed now, on the integrated GPU only, under `INFR_VRAM_LIMIT`**
   (`seam::model::vram_limit_tests`, Qwen3-0.6B with 1880 MiB of room above what
-  is in use): `explicit_ctx_f16_cannot_hold_is_served_in_q8` (f16 fit 7 546
-  tokens, q8_0 14 204, asked 10 875, served 10 875 in q8_0) and
-  `explicit_ctx_short_of_the_room_after_the_weights_is_refused`. Since the fit
-  before the load prices the weights as the arena commits them, the upload
-  staging and `POST_KV_DEVICE_RESERVE` (B-PRELOAD-CLAMP), the largest f16 window
-  it accepts (7 546) runs as asked. The post-load refusal is reached by a window
-  the fit rejects and dense placement still takes resident, because
+  is in use): `explicit_ctx_short_of_the_room_after_the_weights_is_refused`.
+  Since the fit before the load prices the weights as the arena commits them,
+  the upload staging and `POST_KV_DEVICE_RESERVE` (B-PRELOAD-CLAMP), the largest
+  f16 window it accepts (7 546) runs as asked. The post-load refusal is reached
+  by a window the fit rejects and dense placement still takes resident, because
   `vulkan_moe_binder`'s residency prices the weights at their bare footprint and
-  holds no reserve: asked 11 104 with `INFR_KV_TYPE_K/V=f16` (so neither q8_0
-  rung takes it), the largest window that footprint leaves, it is refused after
-  the weights (1.19 GiB of KV against 1.10 GiB left); a window whose f16 cache
-  cannot sit beside the footprint stops at dense placement's streaming-floor
-  error first (the gap above). (Both q8_0 rungs this described, the
-  explicit-window one and dense placement's own, were removed on 2026-12-13.)
-  Not run on the RX 7900 XTX.
+  holds no reserve: asked 11 104 with `INFR_KV_TYPE_K/V=f16`, the largest window
+  that footprint leaves, it is refused after the weights (1.19 GiB of KV against
+  1.10 GiB left); a window whose f16 cache cannot sit beside the footprint stops
+  at dense placement's streaming-floor error first (the gap above). Not run on
+  the RX 7900 XTX.
 - The DEFAULT-path refuse rung stays as narrow as it was: only "no usable
   context at all" may refuse, or every ordinary long-context model breaks on a
   24 GiB card.
@@ -9790,7 +9740,7 @@ measured it. Left:
   Qwen3.5-0.8B on the integrated GPU only. No qwen35moe file is cached, so its
   expert budget was not run. gemma-4-31B's documented context (B8) was measured
   with the 64 rows and not re-measured.
-- The MTP head's own K and V cache stays outside the fit (B191).
+- The MTP head's own K and V cache stays outside the fit (B-MTP-UNPARK).
 
 ### B-GUARD-POOLED — what the pooled-block charge left (2026-11-24)
 
@@ -9949,12 +9899,6 @@ Left:
   the driver's own memory during the load (the 0.3 MB above on the RX 7900 XTX,
   none on the integrated GPU), and memory another process takes meanwhile. Each
   makes the pre-load window larger than the re-clamp's, which cuts it as before.
-- **More memory can give fewer tokens.** The default ladder's policy pins q8_0
-  only for a full rescue or for the minimum, so a room where f16 holds the
-  minimum gets f16 at fewer tokens than a slightly smaller room that fell to
-  q8_0: Qwen3-0.6B on the integrated GPU ran 1 641 tokens in q8_0 at 1150 MiB of
-  room and 1 330 in f16 at 1200. A visible consequence of the policy (f16's
-  faster decode over a larger window), not a defect in the fit.
 - **An explicit window can still load and be refused** (medium: the refusal is
   clean and names the sizes, after a full weight load). `refuse_explicit_ctx`
   checks the cache's floor against `alloc_room` alone, and `vulkan_moe_binder`'s
@@ -9962,9 +9906,9 @@ Left:
   and hold no reserve, so an explicit f16 window between the fit and what the
   footprint leaves is placed resident and refused after the weights by
   `refuse_unallocatable_kv` (B12's test). Options: the binder prices
-  `preload_held`'s weights and staging, so such a window streams or takes q8_0
-  instead; or `refuse_explicit_ctx` folds the weights in for a model placement
-  keeps resident. Not done: the same budgets size the streaming and MoE tiers.
+  `preload_held`'s weights and staging, so such a window streams instead; or
+  `refuse_explicit_ctx` folds the weights in for a model placement keeps
+  resident. Not done: the same budgets size the streaming and MoE tiers.
 - **MoE: the paged fit and placement now hold back the same bytes, and a
   boundary room was measured.** The re-clamp's minimum and refusal reach an MoE
   session (it never had a q8_0 retry for MoE, and none remains). Its pre-load
@@ -10136,40 +10080,6 @@ the watchdog risk is about user-visible forwards, and the prime is one
 deliberate bulk operation. (c) Raise the threshold. (b) looks right but changes
 iGPU watchdog behaviour, so it is not a one-liner — see `docs/backends/igpu.md`.
 
-### B18 — three rows the 2026-08-03 re-sweep left unexplained
-
-**Tag:** measured 2026-08-03 · **Blocked on:** nothing; each needs a profile
-
-Recorded so the next `results.md` reader does not have to re-derive them. All
-three are reproducible, not variance: `pp512` and both decode columns now repeat
-to under 3.4% peak-to-peak over four full runs (see the doc's variance box).
-
-- **Gemma-3-1B Q4_K_M `pp512` = 0.95×, and it is real.** Four independent runs
-  gave 0.95 / 0.95 / 0.95 / 0.94. The doc used to dismiss the small-model
-  `pp512` cluster as "prefill variance, not a real deficit"; that explanation
-  died with the warm-rep fix. It is **dtype-specific, not architectural** — the
-  same model's Q2_K reads 1.05× and its Q8_0 1.30× on the same column. Nobody
-  has profiled the Q4_K prefill path on a 1B gemma.
-- **Qwen3-14B Q8_0 `pp4@d4096` = 0.95×** — the table's only `pp4@d4096` loss.
-  `results.md` footnote ⁷ used to imply this cell was 1.18×; that figure was the
-  legacy-int8-GEMV slice's own before/after A/B, never a table cell, and the doc
-  now says so. Why the small-m prefill path loses on Q8_0 specifically, when the
-  same slice's +28.8% held on every other legacy format, is unexplained.
-- **Llama-3.2-1B `tg64@d4096` = 0.88× (Q8_0) / 0.94× (Q4_K_M)** — the worst cell
-  in the table, on the smallest model in it, while both of that model's other
-  columns win. Reproducible (0.92–0.94× on Q4_K_M across four runs). An isolated
-  small-model decode-at-depth deficit with no named cause.
-
-**Coverage gaps in that sweep, stated plainly.** The Ternary-Bonsai Q2_0 table
-(CPU oracle), the Llama-4-Scout pager figures and DiffusionGemma's `dg-e2e` were
-**not** re-measured — of the DG pair only `dg-step` was. Metal was not measured
-at all. The oracle was a cached `llama-cpp-vulkan-b9833` release build run
-through an `LD_LIBRARY_PATH` shim, because the distro `llama-cpp` (b10182) links
-ggml 0.17 against an installed `ggml-vulkan` 0.15.3 and **no system llama.cpp
-binary runs on this box** (`undefined symbol: ggml_dsv4_hc_post`). The packaging
-fix is not ours; the shim lived in session scratch and will not survive, so the
-next sweep needs its own working oracle before it starts.
-
 ### B21a — the DG abort poll is wired but has never fired in a real run
 
 **Tag:** CR-2026-08-03 M3 residual · **Blocked on:** nothing; it is a test that
@@ -10261,32 +10171,6 @@ would stop two `infr` processes sharing one model. `FileLock` is portable as of
 PR #91: the `libc::flock` call is now a `cfg(unix)` arm with a `LockFileEx`
 counterpart, so a revisit no longer has to solve Windows first, and CI tests it
 on windows-2025 as well as ubuntu-26.04 and macos-15.
-
-### B31a — what the weekly miri job does NOT cover
-
-**Tag:** PR#90 review residual · **Blocked on:** nothing; recorded so the
-coverage claim stays accurate
-
-Miri runs weekly against `SpinPool` and `infr_core::hostpager` via
-`.github/workflows/cron.yml` (which carries the reasoning for its flags — two
-upstream workarounds are load-bearing and must not be "simplified" away). That
-covers `collect`'s raw base pointer, its `set_len` over uninitialized slots,
-`CollectGuard`'s `drop_in_place` during unwinding, the `Vec::from_raw_parts`
-rebuild, and the host pager arena's per-slot raw-pointer slices across threads.
-What it does not, and will not:
-
-- **`kernels.rs`** — 168 of `infr-cpu`'s 191 `unsafe` uses are x86 SIMD, which
-  miri cannot execute. That unsafe stays unchecked by anything but review.
-- **Every FFI crate**, by construction: `infr-vulkan` dlopens `libvulkan`,
-  `infr-metal` talks to a real GPU, `infr-gguf` maps a file, `infr-hub` takes an
-  `flock`.
-- **`infr-core` and `infr-chat` in FULL** — both probed crate-wide, neither
-  finished inside the window it was given (10 and 50 minutes; `infr-chat` had
-  completed 16 of 58 tests when stopped). Those bounds are "did not finish by",
-  not measured durations. Little is lost: `infr-chat` contains no `unsafe`, and
-  `infr-core`'s uses outside `hostpager` are three, one being a `libc::kill`
-  miri cannot execute. The `hostpager::` filter added later runs in seconds, so
-  the crate-wide cost was never the obstacle for the part that matters.
 
 ### B34 — no fuzz targets, and there is an obvious first one
 
@@ -10504,30 +10388,6 @@ residue worth tracking; what follows is that plus what was deliberately left.
   `--parallel` sizing gap recorded in B35 but a distinct problem: that one is
   about arena capacity, this one is about lock hold time.
 
-### B37 — a macOS break in `infr-llama` still costs a macOS runner (2026-09-02)
-
-**Tag:** ci coverage · **Blocked on:** nothing; what is left is latency, not
-coverage, so it may never be worth doing
-
-This was "the cheap guard does not guard the crate that keeps breaking", and the
-coverage half of it is closed. `clippy` and `test` now run natively on
-`macos-15` over the whole workspace, so a `WBytes`-style break in `infr-llama`'s
-`#[cfg(target_os = "macos")]` arms — the failure that left `test-macos` red from
-`e657a66d` to `588653b` — is caught on every commit instead of being discovered
-by whoever next looked at the Metal job.
-
-What remains is only how FAST it is caught. `metal-check` cross-lints from the
-Linux runner in about a minute and covers the nine crates that cross-build;
-`infr-llama`, `infr-hub`, `infr-chat`, `infr-engine`, `infr-server` and
-`infr-cli` cannot join it because `ring` and `onig_sys` compile C for the target
-and need an Apple SDK (locally both fail with
-`unrecognized command-line option '-arch'`). So a break in those six is found by
-a macOS runner in about three minutes rather than a Linux one in about one.
-
-That is a small enough difference that paying for an SDK (osxcross or similar)
-on the cross-lint job is probably not worth it. Recorded so the question is not
-re-opened from scratch.
-
 ### B48 — the segment-abort error paths are wired but never fired (2026-08-10)
 
 **Tag:** CR-2026-08-09 deepseek · **Blocked on:** a way to make these calls fail
@@ -10660,7 +10520,9 @@ one real 229 GB five-shard pull. Not covered:
 - **Two `infr` processes pulling the same model at once.** The per-blob `flock`
   that serialises them is unchanged and still unit-tested (`infr_plat::lock`'s
   `a_held_lock_excludes_a_second_holder`), but no test starts a second process,
-  and the cross-process case is now N locks held at once instead of one.
+  and the cross-process case is now N locks held at once instead of one. Ranged
+  downloads (B59) take it from the same `.dl-…lock` name in both modes, so a
+  mode difference cannot dodge it.
 - **A repo with more files than the bound.** `DeepSeek-V3.2-REAP`'s 236 shards
   is the case the bound exists for, and it has only been exercised at 10 files /
   3 workers against a local origin with the progress group HIDDEN. What that
@@ -10673,7 +10535,9 @@ one real 229 GB five-shard pull. Not covered:
   completed bar, at the cost of the per-shard `✓` line.
 - **`HF_TOKEN` on a gated repo.** The token now reaches `download_to_blob` from
   inside rather than as a parameter; unchanged in effect, but no gated repo was
-  pulled.
+  pulled. Over ranges (B59) the bearer token goes on the probe and on every
+  chunk request, and reqwest drops `Authorization` across the cross-origin
+  redirect to the CDN (as it should: the CDN URL is pre-signed).
 - **The progress rendering was read, not eyeballed live.** The five-bar block
   was captured from a `script`-allocated pty and inspected as escape sequences
   (one line per shard, `MultiProgress::suspend` clearing the block around each
@@ -10716,17 +10580,6 @@ equal to HF's `lfs.oid`. Not covered:
   trades (a request per chunk against work lost on interruption) and the real
   pull confirms the request overhead is not visible at 80 MB/s, but 32 or 128
   MiB were never run.
-- **`hub.pull_jobs` above 8.** See B58: aggregate throughput is flat between
-  five and eight connections on this host (78.7 → 79.9 MB/s), so the interesting
-  question is now whether anything is left above 8 — untried.
-- **Two processes pulling the same big file.** The per-blob `flock` that
-  serialises them is unchanged and still unit-tested, and both modes take it
-  from the same `.dl-…lock` name so a mode difference cannot dodge it. No test
-  starts a second process.
-- **A gated repo over ranges.** The bearer token is attached to the probe and to
-  every chunk request, but reqwest drops `Authorization` across the cross-origin
-  redirect to the CDN (as it should — the CDN URL is pre-signed), and no gated
-  repo was pulled.
 - **The progress block was read, not eyeballed.** One bar per file is what the
   code does (chunk workers all `inc` the same bar); the real pull ran with
   stderr redirected to a file, where bars are hidden.
@@ -11198,11 +11051,6 @@ op-level slice, which was explicitly "add the primitive, emit nothing"
 typechecked on Metal): the four ggml nodes both V4 compressor variants share,
 fused, with the permutes folded into the indexing. What is left:
 
-- **Nothing emits it.** `crates/infr-llama/src` was deliberately untouched. The
-  op is only half of what slice B needs: the GATHER that produces its
-  `[blocks, window, n_embd]` operands — the `[persistent | scratch | sentinel]`
-  layout and the two-contiguous-halves read order for the overlapping
-  compressors — is the other half and does not exist (see § B-DSV4-WIRING).
 - **An all-`-inf` window returns `0.0`, deviating from ggml's `NaN`.** The
   reasoning is on `Op::CompressPool`'s doc and in `docs/models/deepseek-v4.md` §
   "The compressed-KV state machine", "`Op::CompressPool`"; the ggml behaviour
@@ -11214,17 +11062,18 @@ fused, with the permutes folded into the indexing. What is left:
   worth re-arguing rather than a defensive default.
 - **Scores are assumed finite-or-`-inf`.** A `+inf` or `NaN` score is out of
   contract and unchecked on every backend; it would produce `NaN` silently. The
-  gather that will feed this op is what should make that impossible, and it does
-  not exist yet.
+  gather that feeds it (`Dsv4CompPlan::gather_read_idxs` in `seam/dsv4_plan.rs`,
+  called from `seam/dsv4_emit`) is what should make that impossible; whether it
+  does was not checked.
 - **Perf is unmeasured, and the kernel is the obvious shape, not a tuned one.**
   Vulkan and Metal run one thread per output element, each walking its own
   window with stride `n_embd`, and read `scores` twice (max pass, then exp
   pass). At HCA's `window = 128` that is 128 strided loads per lane; a
   workgroup-cooperative form (one group per block, lanes splitting the window, a
-  subgroup max/sum reduction) is the natural next step but has nothing to
-  justify it until there is a caller to profile. The CPU arm keeps two
-  `n_embd`-wide scratch vectors per block, allocated inside the chunk closure —
-  fine for a test, worth hoisting if it ever runs hot.
+  subgroup max/sum reduction) is the natural next step; `seam/dsv4_emit` calls
+  the op now, but no profile has sized it. The CPU arm keeps two `n_embd`-wide
+  scratch vectors per block, allocated inside the chunk closure — fine for a
+  test, worth hoisting if it ever runs hot.
 
 ### B-DSV4-HASH — what hash-routed MoE / the SwiGLU clamp do NOT cover yet (2026-08-13)
 
@@ -11534,13 +11383,18 @@ only its routed experts (`CpuBackend::moe_banks`). Left:
 `docs/models/deepseek-v4-oracle.md` § "The synthetic llama.cpp oracle" have the
 design and the numbers. Open items:
 
-- **Two llama.cpp defects at `5676dfbe0`, not reported upstream.** A V4 file
-  with no ratio-4 layer dies with an integer division by zero in
-  `llama_kv_cache`'s constructor (the forced LID rotation loops `n_rot_k` to 0),
-  and `build_hc_mixes` asserts `hc_mult == 4`. Neither affects the shipped file.
-  Reporting them is the user's call; the oracle works around the first with a
-  null ratio-4 tail layer (`OracleCase::null_tail`), which is exact only while
-  `attn_output_b` multiplies a finite attention output.
+- **Two llama.cpp defects at `5676dfbe0`.** A V4 file with no ratio-4 layer dies
+  with an integer division by zero in `llama_kv_cache`'s constructor: the
+  DeepSeek branch sets `attn_rot_k` without the `n_embd_head_k_all > 0` check
+  the general condition has, so with an indexer cache of no layers and a head
+  width of 0 the `while (n_embd_head_k_all % (2*n_rot_k) == 0)` loop doubles
+  `n_rot_k` until it wraps to 0, and the next test divides by zero. Filed as
+  ggml-org/llama.cpp issue 32424 (2026-11-17). And `build_hc_mixes` asserts
+  `hc_mult == 4`: not reported, which is the user's call. Neither affects the
+  shipped file. The oracle works around the first with a null ratio-4 tail layer
+  (`OracleCase::null_tail`), which is exact only while `attn_output_b`
+  multiplies a finite attention output; the layer can go once a llama.cpp with
+  the fix is the pinned reference.
 - **Every case is scored in CI** since slice S7 (`ratio0`, `hca`, `mixed`,
   `csa`; max |logit diff| at most 1.6e-4 at any stored length). `csa`'s first
   data (4 indexer heads) missed by 3.4e-3 at 131 tokens; the bisect found exact
@@ -11762,33 +11616,6 @@ actually has such limits. What is left:
   for it, is used everywhere (`BDA_WEIGHT_ALIGN`, `vkb`'s ranges). Correct on
   every device; the over-alignment's cost is unmeasured.
 
-### B-HWDET-FEATUREBITS — the bf16/f8 feature-bit code is written and cannot be exercised on this box (2026-08-11)
-
-**Tag:** vulkan · detection · **Blocked on:** RDNA4-class hardware
-
-`VK_KHR_shader_bfloat16` and `VK_EXT_shader_float8` are no longer gated on the
-extension string alone. `crates/infr-vulkan/src/vkext.rs` supplies the two
-feature structs ash 0.38 predates (layout and `sType` transcribed from the
-system `vulkan_core.h`), `caps.bf16`/`caps.f8` now mean extension AND feature
-bit, the coopmat tiers additionally require `shaderBFloat16CooperativeMatrix` /
-`shaderFloat8CooperativeMatrix` (the bits the `-DBF16CM` and fp8 kernels'
-operand types actually need), and both extension+feature are ENABLED on the
-device when their tier is live — which they never were before, so those kernels'
-SPIR-V would have violated its VUID on the first RDNA4 run.
-
-**None of that has run.** RDNA3 advertises neither extension, so the query is
-skipped and the enables are absent; this box's device-create chain is byte
-identical to before. What IS exercised here is the raw `sType`/`pNext` chaining
-those structs depend on: `vkext::tests::raw_chaining_matches_ash` hand-rolls
-`VkPhysicalDeviceShaderFloat16Int8Features` and asserts the bits match ash's
-typed query (passes on the 7900 XTX). So the mechanism is tested and the two
-payloads are not.
-
-**First thing to check on an RDNA4 part:** that `create_device` still succeeds
-with `INFR_BF16_COOPMAT=1` — enabling a feature the device reports false is a
-device create FAILURE, and `ShaderBfloat16Features::enable` only asks for bits
-the query returned, which is exactly the code path nobody has run.
-
 ### B-WAVE64-GCN-UNVERIFIED — the wave64 path has never run on GCN hardware here (2026-11-16)
 
 **Tag:** vulkan · amd · **Blocked on:** a GCN card (Polaris, Vega), issue #94
@@ -11887,17 +11714,17 @@ representable for those values. Still absent:
   which is decided from the subgroup range (`caps::subgroup_mode`), not from the
   bucket. See B-WAVE64-GCN-UNVERIFIED for what is and is not verified.
 
-### B-NVSHAPE-COOPMAT2 — `VK_NV_cooperative_matrix2` is gated and researched; the kernel path does not exist (2026-08-11)
+### B-NVSHAPE-COOPMAT2 — `VK_NV_cooperative_matrix2` is gated and has kernels; no device here reaches them (2026-08-11)
 
 **Tag:** vulkan · nvidia · **Blocked on:** NVIDIA hardware; nothing else
 
-The adapter has no coopmat2 kernel — apart from the capability gate described
-below, the only coopmat2 code anywhere in `crates/` is
-`examples/coopmat2_test.rs`, a standalone probe with its own instance and
-device. It is unusually well prepared: its header records the
-`coopMatPerElementNV` signature (a `void` with an `out` result, not a
-value-returning call), confirms via `spirv-dis` that it lowers to
-`OpCooperativeMatrixPerElementOpNV` with no shared memory and no
+Beside the capability gate described below and the kernels it gates
+(`attn_flash_cm2` behind `attn_flash.coopmat2`, and the `_cm2` builds of the FP8
+GEMM, `native_gemm_f8cm_cm2_q8_0`), there is `examples/coopmat2_test.rs`, a
+standalone probe with its own instance and device. The probe is unusually well
+prepared: its header records the `coopMatPerElementNV` signature (a `void` with
+an `out` result, not a value-returning call), confirms via `spirv-dis` that it
+lowers to `OpCooperativeMatrixPerElementOpNV` with no shared memory and no
 `OpControlBarrier`, and it benches two epilogue strategies (single-tile and a
 full 512×2048×2048 int8 GEMM) to answer whether per-element access removes the
 int8 "rescale tax". **It has never been run** — RADV does not expose the
@@ -11916,8 +11743,7 @@ probed by `probe_coopmat2` in `lib.rs` and reported as `cm2:` in the device
 banner). It is a transcription of llama.cpp's — all seven coopmat2 feature bits
 plus `bufferDeviceAddress`, then fp16 A/B with fp16 AND fp32 accumulators at
 BOTH 128- and 256-invocation workgroup sizes, then `maxDimension >= 512` — and
-it fails closed on anything it cannot establish. What is still missing is the
-kernel path: nothing consumes an `Ok`.
+it fails closed on anything it cannot establish.
 
 What has actually been exercised here: the refusal path on lavapipe, which
 **does** advertise `VK_NV_cooperative_matrix2` on this box (device `Vulkan2`)
@@ -11925,7 +11751,7 @@ and is refused because `cooperativeMatrixWorkgroupScope` is clear — i.e. the
 case that proves an extension-string check would have been wrong. No device here
 has ever reached `Ok`, so the ACCEPT side of the gate rests on unit tests alone.
 The optional bf16 half of upstream's gate was deliberately not copied: it only
-feeds bf16 coopmat2 shaders, and there is no coopmat2 shader of any kind.
+feeds bf16 coopmat2 shaders, and there is no bf16 coopmat2 shader.
 
 `examples/coopmat2_test.rs` deliberately does NOT go through this gate. It uses
 only `coopMatPerElementNV`, not flexible dimensions / tensor addressing / block
@@ -12035,24 +11861,6 @@ a Blackwell block-scaled `m16n8k64` mxf4/nvf4 path. Note `TURING_MMA_AVAILABLE`
 is `!defined(GGML_USE_HIP) && __CUDA_ARCH__ >= 750`, so **none** of this is
 reachable on AMD-via-HIP; AMD goes through `AMD_MFMA_AVAILABLE` /
 `AMD_WMMA_AVAILABLE` instead. All read directly.
-
-### B-NVSHAPE-AMD-NOT-HERE — CDNA MFMA and RDNA4 WMMA cannot be exercised on this box (2026-08-11)
-
-**Tag:** amd · coverage-gap · **Blocked on:** hardware
-
-Stated as a coverage gap, not a task. This machine's RX 7900 XTX is RDNA3
-(gfx1100). From llama.cpp's own architecture constants, read directly in
-`ggml/src/ggml-cuda/common.cuh`: RDNA3 is the **minimum for WMMA**, CDNA1 the
-minimum for MFMA, RDNA2 the minimum for dp4a. So this box can exercise WMMA and
-dp4a but **never** MFMA (CDNA/MI-series only) and never RDNA4's WMMA generation
-(RX 9000).
-
-Concretely, that means the following stay unvalidated here no matter how much
-work is done: `infr`'s `coopmat_bf16` and `coopmat_f8` tiers, whose field docs
-already say they are `None` on all pre-RDNA4 hardware and whose dispatches are
-opt-in specifically because "this dev box has none" (read in `adapter.rs`'s
-`bf16cm_ok` comment). Any claim that those tiers are correct is currently a
-compile-time claim only.
 
 ### B-DSHW-MLA-SCALAR-TIER — DeepSeek attention has one subgroup tier now; the occupancy arm is still missing (2026-08-11, re-measured 2026-08-12)
 
@@ -12386,28 +12194,6 @@ names, so a load costs about n² name comparisons — around 10⁶ at n ≈ 10³
 milliseconds against seconds of load. Four more `tensors().iter().find` scans in
 infr-llama mean indexing `resolve` alone would not remove the cost. Worth doing
 only after measuring total name-lookup time on a model with about 2000 tensors.
-
-### B-KV-TIERS — KV cache tiers: disk is planned, remote is not (2026-11-25)
-
-**Owner's decision, 2026-11-25** (given in answer to issue 109, "tiered KV
-cache", which asks for KV spill to system RAM and to remote stores such as
-Redis, in the manner of LMCache):
-
-- The KV cache is to have the same tiers the weights have: VRAM, system RAM and
-  disk.
-- **VRAM to system RAM is built** for dense models (`kv.overflow`; what it
-  leaves open is B62 below).
-- **The disk tier is planned, in `docs/plan/15-kv-disk-store.md`** (its R0 is
-  done; the rest is not started). Nothing in the tree spills or persists KV rows
-  to disk yet. The plan carries the design (which rows go to disk, the RAM
-  ledger across the three placements); read it before re-deriving any of that.
-- **A remote KV cache has no plan.** Not declined: not designed. The questions
-  put to the issue's author: network latency on a path read every token, what a
-  generation does when the store is slow or gone, and how stored state is keyed
-  and invalidated across models, quantizations and KV formats.
-
-The author has an experimental refactor on a fork that unifies the tiers; it was
-not read. Replies on the issue state the above.
 
 ### B62 — what the overflow spill still leaves open (2026-11-25)
 
@@ -13173,12 +12959,20 @@ or entered as known defects (cells from forced overrides, such as
 Under `GateMode::TableWithShadow` the shadow verdicts are advisory:
 `forced::settle` (`crates/infr-llama/tests/support/forced.rs`) fails on harness,
 bound and stale known-defect failures only, and an `UNEXPECTED` line is logged,
-not failed (`B-TABLESHADOW-UNEXPECTED-SILENT` has the gap). The switch-over
-makes the unexpected shadow failures fail the test.
+not failed. So a cell the `TABLE` row itself allows leaves the run green: the
+office-infr S7 sweeps printed `UNEXPECTED:` cells while nextest reported the
+test `ok`, and a known-defect entry with too low a ceiling or too narrow a scope
+is invisible (a too-wide scope is caught only when that device runs the gate).
+The replay and scope tests in `tolerance::known_defects::tests` cover the
+office-infr entries; the gap remains for every other `(model, config)` an entry
+does not cover. The switch-over makes the unexpected shadow failures fail the
+test.
 
 Work: fail `settle` on `gate::Verdict::unexpected_shadow_failures` (it exists
-already and is not read by `settle`); add a test that an `UNEXPECTED` verdict
-fails the test (and that a matched known defect does not); update plan 23 S9,
+already and is not read by `settle`), and carry them into the run outcome so
+`infr tune check` sees them too (`gate::evaluate_with` adds them to `failures`
+only under `GateMode::Emulated`); add a test that an `UNEXPECTED` verdict fails
+the test (and that a matched known defect does not); update plan 23 S9,
 `docs/testing/gpu-tolerance.md` (the `TableWithShadow` paragraph and the
 known-defects section) and the CHANGELOG. Do it once the blocker holds, or the
 first run on a machine goes red on cells nobody entered.
@@ -13189,25 +12983,6 @@ there (LFM3-F16 prompts 1 and 2 `first` on the RX 9060 XT: prompt 1's offset
 `1.8629e-4` lifts the bound to `4.6573e-4`, while prompt 0 fails). The floor
 does not change this, and it does not hide the bias where the offset is small
 (`docs/plan/23-tolerance-by-data-type.md`, S9).
-
-### B-TABLESHADOW-UNEXPECTED-SILENT — an unmatched shadow failure passes in `GateMode::TableWithShadow` (2026-12-12)
-
-**Tag:** tolerance · gate gap · **Blocked on:** nothing
-
-`evaluate_with` (called by `check_cached`) pushes an unmatched shadow failure
-into `failures` only under `GateMode::Emulated`
-(`crates/infr-llama/src/tolerance/gate.rs`); in the default `TableWithShadow` it
-is logged as `UNEXPECTED:`, and a cell the `TABLE` row itself allows still
-leaves the run green. The office-infr S7 sweeps therefore printed `UNEXPECTED:`
-cells while nextest reported the test `ok`, and a known-defect entry with a
-too-low ceiling or a too-narrow scope would be invisible (a too-wide scope is
-only caught when that device runs the gate). The office-infr entries are covered
-by the replay and scope tests in `tolerance::known_defects::tests`; the gap
-remains for every other `(model, config)` an entry does not cover.
-
-What would settle it: fail `TableWithShadow` on `unexpected_failures` too, or
-carry them into the run outcome so `infr tune check` and CI see them. The
-switch-over is tracked in `B-PLAN23-S9-SWITCH-OVER`.
 
 ### B-MX550-VRAM-RESERVES — the 32 MiB reserve row was removed after a deep fill; the reserve is unsized (2026-12-11, updated 2026-12-13)
 
@@ -13699,9 +13474,9 @@ build, or test command was run for this report.
 ## Whole-codebase review 2026-11-08
 
 Three read-only review passes over `main` @ `f2f89cb` (correctness, performance,
-docs/backlog drift). Nothing below is fixed; nothing below was measured. Each
-entry says what was traced in the code versus what is inferred. Baseline at the
-time: `cargo clippy --workspace --all-targets -- -D warnings` and
+docs/backlog drift). Nothing below was measured. Each entry says what was traced
+in the code versus what is inferred. Baseline at the time:
+`cargo clippy --workspace --all-targets -- -D warnings` and
 `cargo test --workspace` both green on Linux.
 
 ### B82 — `infr serve`: what the 2026-11-12 fixes left open
@@ -14111,10 +13886,10 @@ checkout (`models/ggml-vocab-*.gguf.inp/.out`): gemma-4 46/46 rows, llama-bpe
   declares as eos / eot / eom always count. With no token-type array the set is
   the old three names. llama.cpp's FIM pad / rep / sep ids are not in infr's
   set. Not checked against vocabs outside the fixtures (gpt-oss, Kimi, MiniMax).
-- **The GPT-4o regex family keeps HF's exact case classes** (decided 2026-12-07,
-  B-TOK-GPT4O-CASE): llama.cpp's ASCII approximation does not split a lowercase
-  letter followed by a non-ASCII uppercase one (`"getÄnderung"`), HF and infr
-  do.
+- **The GPT-4o regex family keeps HF's exact case classes** (decided 2026-12-07:
+  HF's tokenizer is what these models were trained with): llama.cpp's ASCII
+  approximation does not split a lowercase letter followed by a non-ASCII
+  uppercase one (`"getÄnderung"`), HF and infr do.
 - **Pre-types with a regex infr does not have** (minicpm5, youtu, tekken-num3,
   falcon, starcoder, refact, command-r and any unknown name) still get the GPT-2
   regex, now with a warning; llama.cpp throws on an unknown one. Erroring was
@@ -14206,16 +13981,6 @@ change disagreed by 23% (10.90 and 8.39 t/s, reps 10.90 / 10.91 / 10.90 against
 8.39 / 8.38 / 8.39, loads 0.88 and 0.93;
 `~/infr-logs/b108/baseline-results.txt`). The later A/B measured 12.18 and
 11.53, which suggests 8.39 was the outlier; why it was low is not known.
-
-### Review coverage gaps (2026-11-11)
-
-One reviewer, reading only — nothing was built or run by it. Each finding above
-was then re-read at its call site before being recorded, and B103 was checked
-against the released binaries and a CI job log; "plausible" entries say what was
-not established.
-
-The areas this pass left unreviewed were taken up afterwards; see "Review
-coverage as of 2026-11-12" at the end of this file for what is still unread.
 
 ## Remaining-area review 2026-11-11
 
@@ -14316,9 +14081,9 @@ KV-store kernel on RADV after the subgroup pin.
 The Metal slice was written on Linux, cross-linted for `aarch64-apple-darwin`
 and first compiled and run by the macOS CI jobs. Left:
 
-- **No test samples a llama-family model on Metal** (the B142 gap): now tracked
-  by `B-METAL-WHOLE-MODEL-CI`. `a_step_uniform_reaches_both_sampler_slots`
-  covers the runner side on any OS.
+- **No test samples a llama-family model on Metal**: now tracked by
+  `B-METAL-WHOLE-MODEL-CI`. `a_step_uniform_reaches_both_sampler_slots` covers
+  the runner side on any OS.
 - **Scratch buffers never shrink** while the backend lives; each tag keeps a
   buffer under twice its largest request.
 - **A chain that returns fewer ids than asked** (reachable only when two threads
@@ -14339,9 +14104,6 @@ and first compiled and run by the macOS CI jobs. Left:
   Vulkan ignores it on those ops and when `freq_factors` is set; `QkNormRope`
   uses a `2*hd` head offset on CPU and Vulkan and `x_stride/n_head` on Metal,
   which agree for the only emitter.
-- Building docs for the Apple target fails on a public doc in `shaders.rs`
-  linking the private `crate::pcache`, and on an unresolved
-  ``[`MtlBuffer::contents`]`` in `lib.rs`. CI does not run that build.
 - B50 (a DeepSeek MoE layer on Metal) could be written blind, since a no-model
   CPU parity test would check it in the macOS job, but it is a router-shader
   feature and was not started.
@@ -14709,19 +14471,6 @@ target but were not run.
   machine (60 s against 55 s, the later figure taken at load average 10–16, the
   earlier at 1.3 — not a clean comparison). Read the `cpu-goldens` job time
   after it lands.
-
-### B142 — none of this review's bugs has a test that would catch it (2026-11-11)
-
-The test reviewer was asked, for six of the findings above, whether an existing
-test would fail. All six answers were no; B116, B129 and B130 have since been
-fixed with tests, as have B122 and B123, and the remaining one is:
-
-- B125 (Metal sampling on a llama-family model): the sampling test uses Qwen3
-  and compares Metal with Metal; the Llama test is greedy; neither runs in CI.
-  Now tracked by `B-METAL-WHOLE-MODEL-CI`, which owns the missing test.
-
-This is the reviewer's answer from reading the tests, not re-checked. It is the
-test to write first when the entry is picked up.
 
 ### B143 — the macOS `glslc` install is retried but not cached (2026-11-12)
 
@@ -15225,39 +14974,13 @@ on any OS, and first compiled and run by the macOS CI jobs. Left:
   `elementwise_norms.metal`, most of `tests/parity.rs`, and
   `tests/kernel_names.rs`.
 
-### B151 — MTP as parked: what un-parking it would hit first (2026-11-12)
-
-`mtp_enabled()` returns `false` and every production entry point goes through it
-(read 2026-11-12); `tests/cpu_backend.rs` still calls the public API. Found by
-reading `mtp/`:
-
-- **The MTP branch drops the `RequestCtx`.** `chat/{cpu,vulkan,metal}.rs` call
-  the speculative generators without `req`, and `generate_mtp_spec_core` has no
-  parameter for it — so abort (the stop-sequence latch), cancel (deadline,
-  client hang-up), the `StepGate` baton and per-request sampling would all be
-  lost. First bug on re-enable.
-- **It cannot give output identical to plain decode** beyond the documented int8
-  noise: candidates are computed at `m > 1` where decode uses `m = 1`; a qwen35
-  rollback re-prefills committed rows at another batch size; and at `temp > 0`
-  `spec_accept_stochastic` preserves the distribution but consumes the RNG in
-  another order, so a seed gives different text.
-- It reports `natural_stop: false` always; a snapshot failure aborts the whole
-  generation where the decode loop degrades; its context is sized with no
-  `reply_budget` or trained-context clamp; and `mtp_restore_delta`'s callers
-  leave `cached` / `written_end` unchanged when a restore fails part-way
-  (harmless today: the state is a local dropped on the error).
-- Not read: `build_mtp_graph`, `build_mtp_draft_chain_graph`,
-  `upload_mtp_head_bufs`, `load_mtp_head`.
-
 ### B-MTP-UNPARK — what it takes to turn MTP back on (2026-12-08)
 
 `mtp_enabled()` in `crates/infr-llama/src/mtp/mod.rs` returns `false`, so
 `INFR_MTP=1` is ignored and the `Qwen3.5-*-MTP` files run the ordinary decode
 path. The cause and the design are in
 [`models/mtp.md`](models/mtp.md#mtp-is-parked-2026-07-31); this entry is the way
-back. B151 holds the first bugs a re-enable hits (the dropped `RequestCtx`, the
-unmatched sampling and RNG order), and B-MTP-UNPARK is the gate in front of
-them.
+back: the gate in front of it, and the first bugs a re-enable hits.
 
 - **Blocked on:** `mtp_spec_matches_target_only_greedy` in
   `crates/infr-llama/tests/cpu_backend.rs`, which is `#[ignore]`d and
@@ -15276,8 +14999,7 @@ them.
 - **Also before unparking:** the MoE verify tier mismatch under
   `mmv_mw.moe_float` (the "MTP verify on a MoE model" bullet of
   B-DECISIONS-2026-11-26 says "resolve before MTP is un-parked for MoE models"),
-  the persistent-session conflict (a second `VulkanBackend`) with `mtp_vk`
-  (`generate_constrained`), and the `RequestCtx` gap in B151.
+  and the persistent-session conflict with `mtp_vk` (below).
 - **Found by the 2026-12-09 read of `mtp/` against llama.cpp** (nothing run):
   - **The draft starts one position late** (confirmed by reading both sides).
     `generate_mtp_spec_core` sets `id_last = next_tok; n_past = committed.len()`
@@ -15296,13 +15018,49 @@ them.
     `catch_up` use the trunk's `token_embd` while `draft_chain` uses
     `nextn.embed_tokens`, and the reference prefers the head's table. Latent:
     the shipped 4B file has no such tensor.
-  - **B151's sampling gaps are confirmed:** no penalty or logit bias reaches
-    `run_verify`, `truncated_dist` or `draft_stochastic`, and one RNG feeds the
-    drafts before the accept coins, so a seed gives different text than plain
-    decode.
+  - **The sampling gaps are confirmed** (first found 2026-11-12): no penalty or
+    logit bias reaches `run_verify`, `truncated_dist` or `draft_stochastic`, and
+    one RNG feeds the drafts before the accept coins, so a seed gives different
+    text than plain decode.
   - Read clean: the head graph op for op against `qwen35.cpp`'s MTP block, the
     loader's names, shapes and refusals, `catch_up`'s pairing, head-KV cleanup,
     the bonus token and the DeltaNet rollback bookkeeping.
+- **Found by the 2026-11-12 read of `mtp/`** (`tests/cpu_backend.rs` still calls
+  the public API):
+  - **Per-request sampling does not reach the MTP branch.** Since `44aef85b` the
+    speculative generators take `req` and poll its cancel latch; the request's
+    sampling is still lost (above).
+  - **It cannot give output identical to plain decode** beyond the documented
+    int8 noise: candidates are computed at `m > 1` where decode uses `m = 1`; a
+    qwen35 rollback re-prefills committed rows at another batch size; and at
+    `temp > 0` `spec_accept_stochastic` preserves the distribution but consumes
+    the RNG in another order, so a seed gives different text.
+  - It reports `natural_stop: false` always; a snapshot failure aborts the whole
+    generation where the decode loop degrades; its context is sized with no
+    `reply_budget` or trained-context clamp; and `mtp_restore_delta`'s callers
+    leave `cached` / `written_end` unchanged when a restore fails part-way
+    (harmless today: the state is a local dropped on the error).
+  - Not read then: `build_mtp_graph`, `build_mtp_draft_chain_graph`,
+    `upload_mtp_head_bufs`, `load_mtp_head`.
+- **MTP sessions are sized outside the context fit** (2026-11-15, read, not
+  run). With MTP on, `generate_mtp_spec_*_timed` sizes the head's K and V cache
+  (`MtpHeadSession::build`) and a fresh trunk session (`run_verify` into
+  `generate_dense_backend`, which takes `max_ctx` as given) to
+  `prompt tokens + max_new + DEFAULT_N_MAX + 8`, per call; `DenseSeamChat`'s MTP
+  branch of `generate`, and its warmup, never open the fitted persistent
+  session. When the head's allocation is refused, `build` returns the error and
+  the request fails, with no fallback to plain decode. The conflict:
+  `DenseSeamChat::generate_constrained` always opens the fitted persistent
+  session, which the default context sizes to fill VRAM, and keeps it, so a
+  later MTP `generate` allocates the trunk session and the head's cache on a
+  second `VulkanBackend` (`mtp_vk`) beside it, and a server that answered one
+  forced tool call first can have every MTP request refused. The fix belongs to
+  the session lifetime (share the persistent session, or drop it before an MTP
+  turn), not to the fit (`kv_bytes_estimate_fmt`). Nothing counts the head's own
+  copy of the embedding table (`build_embed_chain_buf`) on GPU backends that run
+  the fused draft chain either. The trunk estimate also counts one snapshot copy
+  that a device with a one-step decode chain (CPU, Metal) never allocates, a
+  small over-count on the safe side.
 - **Not measured:** the speed MTP would give after either option. mtp.md's only
   figures are the llama.cpp oracle's and the parked rationale's.
 
@@ -15788,62 +15546,6 @@ GGUF is cached here, so none of it was run end to end. Left:
   Whether that matches the HF reference implementation of those models (which
   presumably uses the config's values) was not checked.
 
-### B161 — the SmolLM3 golden runs nowhere by default, and its first case is a near tie (2026-11-13)
-
-**Tag:** tests · ci
-
-`cpu_golden_smollm3` (`crates/infr-llama/tests/cpu_backend.rs`) is `#[ignore]`d
-because the `cpu-goldens` CI job downloads only Gemma 3 1B, Qwen3 0.6B and
-Qwen3.5 0.8B. Its two 32-token hashes were captured on Windows only; 32 is the
-length the other goldens keep OS-stable, but no Linux run has confirmed it for
-this model. To run it in CI: add `unsloth/SmolLM3-3B-GGUF`
-`SmolLM3-3B-Q4_K_M.gguf` (about 1.9 GB) to that job's download list, bump its
-cache key and drop the `#[ignore]`; one hash serves every platform (plan 11).
-
-Against llama.cpp, measured 2026-11-13 on this Windows box, CPU, on identical
-prompt ids (llama.cpp's own 39-token render, which infr's now matches byte for
-byte): the ocean case matches for all 32 tokens. The France case matches for 7
-tokens (`The capital of France is Paris.`); infr then ends the turn, and
-`llama-completion` continues `Paris is a city known for …`. The 8th token is a
-near tie between end-of-turn (128012) and ` Paris` (12366), and llama.cpp itself
-picks differently depending on how it gets there:
-
-| engine and path, over the same 46 ids                    | 128012 |  12366 | margin               |
-| -------------------------------------------------------- | -----: | -----: | -------------------- |
-| infr CPU prefill (raw logits)                            | 29.185 | 29.139 | end-of-turn by 0.047 |
-| llama.cpp `llama-server` prefill (logprobs)              | −0.847 | −0.911 | end-of-turn by 0.064 |
-| llama.cpp `llama-server` token-by-token decode (logprob) | −0.970 | −0.818 | ` Paris` by 0.152    |
-
-A logprob difference is a logit difference, so the margins compare directly.
-Third place is ` It` (1102) in every row, about 1 logit further down. infr's
-decode path, the one the golden runs, was not dumped; it ends the turn. The infr
-row came from `cpu_prefill_matches_llama_debug_dump` fed a hand-made token file
-(`llama-debug` does not parse special tokens in `-p`) and an unrelated logits
-file, so only its printed infr top-5 means anything, and that run fails the
-test's comparison by construction. The golden is kept: the flip sits inside
-llama.cpp's own prefill-versus-decode spread.
-
-### B163 — whether `schedule` should close its small gap to Belady on a cyclic sweep (2026-11-13)
-
-**Tag:** pager · policy · **Needs:** a decision, low priority
-
-`Pager::schedule` keeps a stable resident prefix on a cyclic sweep:
-`n_slots − 1` hits per pass. Belady's MIN rotates which blocks it keeps and does
-a little better; in steady state the difference tends to
-`(n_slots − 1)/(n_blocks − 1)` misses per pass (simulated with `pager::sim`:
-0.3375 per pass at 10 blocks / 4 slots over 400 passes against 1/3, 0.1925 at 40
-/ 8 against 0.1795; short runs carry an end effect of a few misses). The docs
-and the test that used to call `schedule` Belady-optimal were corrected in the
-pager-instruments slice (`schedule_cyclic_sweep_keeps_a_stable_prefix`).
-
-Open: is the gap worth closing? On the recorded dense trace (Qwen3-1.7B,
-`paging.cache=400m`, iGPU; `docs/plan/06-pager-eviction.md`, "Measurements")
-Belady saves 0.5–5.8% of each pool's misses, the most on the pool with the most
-slots (pool0: 2600 against 2449). A rotating policy would give up the stable
-prefix's fixed slot assignment, which
-`schedule_stable_prefix_keeps_its_slots_across_passes` pins, for at most that.
-Not worth it unless a dense run is found where those uploads dominate.
-
 ### B165 — the slot-indexed pager: what step 2 left (2026-11-13)
 
 **Tag:** pager · **Needs:** nothing; records
@@ -15944,23 +15646,68 @@ group (Llama 3, Falcon3, LFM2, ...), `tekken`, `chameleon` and `bert`; and
 llama.cpp forces it on for the `gemma4` pre-tokenizer even when the key says
 `false`. Verified by reading `with_bos` (2026-12-07, tokenization review).
 
-### B167 — the ERNIE 4.5 golden runs nowhere by default, and the ocean prompt is a near tie at Q4_K_M (2026-11-13)
+### B167 — CPU goldens the CI job does not run, and two near ties: SmolLM3 and ERNIE 4.5 0.3B Q4_K_M (2026-11-13)
 
 **Tag:** tests · ci
 
-`cpu_golden_ernie4_5` and `ernie4_5_tokenizes_as_llama_cpp`
-(`crates/infr-llama/tests/cpu_backend.rs`) are `#[ignore]`d for the same reason
-as B161: the `cpu-goldens` CI job downloads only Gemma 3 1B, Qwen3 0.6B and
-Qwen3.5 0.8B. The golden's two 32-token hashes were captured on Windows only; no
-Linux run has confirmed them. To run them in CI: add
-`unsloth/ERNIE-4.5-0.3B-PT-GGUF` `ERNIE-4.5-0.3B-PT-Q4_K_M.gguf` (240645600
-bytes) to that job, drop the `#[ignore]`s; one hash serves every platform (plan
-11).
+The `cpu-goldens` CI job downloads Gemma 3 1B, Qwen3 0.6B and Qwen3.5 0.8B
+(Q4_K_M) only, so these goldens run only on a machine that has their files. To
+run one in CI: add its file to that job's download list, bump the cache key and
+drop the `#[ignore]`; one hash serves every platform (plan 11). The cost is
+cache space (B204).
 
-`cpu_golden_ernie4_5_moe` (the 21B-A3B MoE) is `#[ignore]`d too. Its two hashes
-are the same on Windows and Linux (WSL, 2026-11-14), but its file is 13331015456
-bytes, which is not a download for the `cpu-goldens` job.
+- `cpu_golden_smollm3` (`#[ignore]`d): `unsloth/SmolLM3-3B-GGUF`
+  `SmolLM3-3B-Q4_K_M.gguf`, about 1.9 GB. Its two 32-token hashes were captured
+  on Windows only; 32 is the length the other goldens keep OS-stable, but no
+  Linux run has confirmed it for this model. Plain `Op::Rope` (SmolLM3's path)
+  is reached by no CI golden.
+- `cpu_golden_ernie4_5` and `ernie4_5_tokenizes_as_llama_cpp` (`#[ignore]`d):
+  `unsloth/ERNIE-4.5-0.3B-PT-GGUF` `ERNIE-4.5-0.3B-PT-Q4_K_M.gguf`, 240645600
+  bytes. Hashes captured on Windows only.
+- `cpu_golden_lfm3` and every LFM3 GPU test (model-gated):
+  `LiquidAI/LFM3-1.7B-GGUF` `LFM3-1.7B-Q4_K_M.gguf`, 1099627808 bytes. Hashes
+  captured on Windows only. The synthetic LFM3 tests (`synthetic_lfm3.rs`,
+  `seam::runner`'s `lfm3_divergent_turn_matches_a_fresh_slot` /
+  `lfm3_extending_turn_matches_a_fresh_prefill`) do run in CI.
+- The MoE goldens, `cpu_golden_qwen3moe` and `cpu_golden_ernie4_5_moe` (the
+  21B-A3B): each gives the same hash on Windows and under WSL (ERNIE 2026-11-14,
+  `qwen3moe` 2026-11-19), but ERNIE's file is 13331015456 bytes, not a download
+  for the job. So `Op::MoeFfn`'s stages (the packed expert tiles, the down-stage
+  scatter, the `dot_n` f32 router) are reached by no CI golden; closing that
+  takes a small MoE GGUF in the job.
+- **`QWEN3_QUANT_GOLDEN`** (`cpu_golden_qwen3_quant_*`, one test per row) skips
+  a row whose file is not cached, and that is how three rows went stale unseen
+  (all eight were re-checked on 2026-11-19, Windows and WSL agreeing). The job
+  caches only Q4_K_M, so CI runs that one row; the other seven (3.8 GB in all)
+  run only where their files are. A skipped row's test prints that it skipped.
+  Closing it means caching the seven files in CI or accepting a local-only
+  check.
 
+**SmolLM3's France case is a near tie.** Against llama.cpp, measured 2026-11-13
+on this Windows box, CPU, on identical prompt ids (llama.cpp's own 39-token
+render, which infr's now matches byte for byte): the ocean case matches for all
+32 tokens. The France case matches for 7 tokens
+(`The capital of France is Paris.`); infr then ends the turn, and
+`llama-completion` continues `Paris is a city known for …`. The 8th token is a
+near tie between end-of-turn (128012) and ` Paris` (12366), and llama.cpp itself
+picks differently depending on how it gets there:
+
+| engine and path, over the same 46 ids                    | 128012 |  12366 | margin               |
+| -------------------------------------------------------- | -----: | -----: | -------------------- |
+| infr CPU prefill (raw logits)                            | 29.185 | 29.139 | end-of-turn by 0.047 |
+| llama.cpp `llama-server` prefill (logprobs)              | −0.847 | −0.911 | end-of-turn by 0.064 |
+| llama.cpp `llama-server` token-by-token decode (logprob) | −0.970 | −0.818 | ` Paris` by 0.152    |
+
+A logprob difference is a logit difference, so the margins compare directly.
+Third place is ` It` (1102) in every row, about 1 logit further down. infr's
+decode path, the one the golden runs, was not dumped; it ends the turn. The infr
+row came from `cpu_prefill_matches_llama_debug_dump` fed a hand-made token file
+(`llama-debug` does not parse special tokens in `-p`) and an unrelated logits
+file, so only its printed infr top-5 means anything, and that run fails the
+test's comparison by construction. The golden is kept: the flip sits inside
+llama.cpp's own prefill-versus-decode spread.
+
+**ERNIE's ocean prompt is a near tie at Q4_K_M.**
 `gpu_seam_matches_cpu_ernie4_5` (retired 2026-11-23 to
 `gpu_seam_tolerance_ernie`, which holds the GPU's greedy tokens to the reference
 only outside near ties; `docs/testing/gpu-tolerance.md`) ran the ocean prompt on
@@ -16059,21 +15806,6 @@ rows the oracle regenerates; moving them into the `jinja2_text.json` fixture
 would stop them drifting. The corpus counts under B158 come from a scratch
 harness over llama.cpp's templates that is not checked in.
 
-### B171 — minijinja 3.x is out; infr is on 2.24 (2026-11-13)
-
-**Tag:** deps
-
-`Cargo.lock` holds `minijinja` and `minijinja-contrib` 2.24.0, the newest 2.x;
-3.1.0 is published. A new major version is its own change: `build_env`
-(`crates/infr-chat/src/template.rs`) wraps several of minijinja's filters by
-their signatures (`indent`, `format`, `batch`, `slice`, the string filters), and
-the Python text rules lean on `Value::is_kwargs`, `Kwargs::args` / `peek`, the
-formatter hook (`pystr.rs`, `pyformat.rs`) and on wrapping a `DynObject` to
-replace only its `render` (`pyvalue.rs`). Check whether 3.x gives `~` a hook or
-tuples a type before porting: either would close a B158 gap. Not read. A way to
-register a statement there would also let the source rewrite that compiles
-`{% generation %}` as `{% with %}` (`crates/infr-chat/src/generation.rs`) go.
-
 ### B-DEPS-MAJORS-WAITING — new major versions held back at the 0.5.0 cut (2026-12-07)
 
 **Tag:** deps
@@ -16081,7 +15813,7 @@ register a statement there would also let the source rewrite that compiles
 `cargo update --verbose --dry-run` at the 0.5.0 cut lists these as behind their
 latest release by a major (or, below 1.0, a minor) step; each is its own change,
 not part of a cut: `axum` 0.7.9 → 0.8.9, `dirs` 5.0.1 → 7.0.0, `indicatif`
-0.17.11 → 0.18.6, `minijinja` and `minijinja-contrib` 2.24.0 → 3.1.0 (B171),
+0.17.11 → 0.18.6, `minijinja` and `minijinja-contrib` 2.24.0 → 3.1.0 (below),
 `reqwest` 0.12.28 → 0.13.5, `sha2` 0.10.9 → 0.11.3, `syn` 2.0.119 → 3.0.10
 (pulled by proc-macro crates, not ours to move), `tokenizers` 0.20.4 → 0.23.2,
 `toml` 0.8.23 → 1.2.3 and `windows` 0.58.0 → 0.101.0. None was read for what it
@@ -16095,6 +15827,16 @@ dependency of `crates/infr-prof/Cargo.toml`), and `cargo update` resolved
 `cargo update` locked 0 packages, and the same major updates remain waiting.
 `generic-array` 0.14.7 → 0.14.9 is also held back, a patch release pinned by a
 transitive dependency (which one was not checked).
+
+**minijinja 3.x, before porting.** `build_env`
+(`crates/infr-chat/src/template.rs`) wraps several of minijinja's filters by
+their signatures (`indent`, `format`, `batch`, `slice`, the string filters), and
+the Python text rules lean on `Value::is_kwargs`, `Kwargs::args` / `peek`, the
+formatter hook (`pystr.rs`, `pyformat.rs`) and on wrapping a `DynObject` to
+replace only its `render` (`pyvalue.rs`). Check whether 3.x gives `~` a hook or
+tuples a type: either would close a B158 gap. A way to register a statement
+would also let the source rewrite that compiles `{% generation %}` as
+`{% with %}` (`crates/infr-chat/src/generation.rs`) go. 3.x was not read.
 
 ### B173 — what the CPU backend still leaves on dense prefill and decode (2026-11-14, re-measured 2026-11-15)
 
@@ -16368,15 +16110,6 @@ lm_head (a pass the step's GEMM over all canvas rows shares). Not measured: no
 Diffusion-Gemma model is on the Windows box. If a measurement shows a loss, a
 per-backend pack keyed as before is the fix, bounded like `repack_cache`.
 
-### B182 — the per-op profile drops a reference-mode prefill Linear (2026-11-14)
-
-**Tag:** perf-tooling · cpu
-
-The `Op::Linear` arm's reference-mode branch ends with `continue`, which skips
-the per-op timing at the bottom of the interpreter loop, so `INFR_PROF_OPS=1`
-with `kernels.cpu.reference` leaves those Linears out of the table. Noticed
-while restructuring the prefill Linear; not changed.
-
 ### B183 — what CI exercises of the CPU prefill paths depends on the runner's CPU (2026-11-14)
 
 **Tag:** tests · ci · cpu
@@ -16408,19 +16141,14 @@ covers:
   would run, and any x86_64 runner covers the scalar and (with AVX2) AVX2 ones.
   The packed GEMM still needs a VNNI runner.
 - `cargo test (CPU goldens, real models)` (ubuntu, release,
-  `--test cpu_backend`): downloads gemma-3-1b, Qwen3-0.6B and Qwen3.5-0.8B
-  Q4_K_M only. Their multi-token prompts run prefill `Op::Linear` on Q4_K/Q6_K
-  weights (packed with VNNI, per-row without), `QkNormRope`, `Attention` (the
-  `dot_n` scoring) and the buffer recycler. No MoE model is downloaded, so
-  `Op::MoeFfn`'s changed stages (the packed expert tiles, the down-stage
-  scatter, the `dot_n` f32 router) are not reached by any CI golden; the MoE
-  goldens (`cpu_golden_qwen3moe`, `cpu_golden_ernie4_5_moe`) ran only on the
-  Windows dev box. Plain `Op::Rope` (SmolLM3's path) is likewise exercised only
-  there.
+  `--test cpu_backend`): its multi-token prompts run prefill `Op::Linear` on
+  Q4_K/Q6_K weights (packed with VNNI, per-row without), `QkNormRope`,
+  `Attention` (the `dot_n` scoring) and the buffer recycler. Which models it
+  downloads, and what no CI golden reaches (`Op::MoeFfn`, plain `Op::Rope`), is
+  in B167.
 
-Closing the gap would mean a small MoE GGUF in the goldens job and a way to
-force the per-row route on a VNNI host (or the packed route's absence) so both
-are tested on one machine.
+Closing the gap would mean a way to force the per-row route on a VNNI host (or
+the packed route's absence) so both are tested on one machine.
 
 ### B184 — what still separates Vulkan MoE prefill and decode from llama.cpp on the RX 7900 XTX (2026-11-14)
 
@@ -16786,14 +16514,6 @@ Vulkan1 126.3 against 186.83; CPU tg128 49.6 against 56.64).
 
 **Tag:** tests · lfm3 · metal
 
-- **The goldens run nowhere by default.** `cpu_golden_lfm3` and every LFM3 GPU
-  test are model-gated; the `cpu-goldens` CI job downloads Gemma 3 1B, Qwen3
-  0.6B and Qwen3.5 0.8B only. The Q4_K_M file is 1099627808 bytes. Hashes
-  captured on Windows only. To run it in CI: add `LiquidAI/LFM3-1.7B-GGUF`
-  `LFM3-1.7B-Q4_K_M.gguf` to that job, drop the `#[ignore]`; one hash serves
-  every platform (plan 11). The synthetic tests (`synthetic_lfm3.rs`,
-  `seam::runner`'s `lfm3_divergent_turn_matches_a_fresh_slot` /
-  `lfm3_extending_turn_matches_a_fresh_prefill`) do run in CI.
 - **Only the CPU is scored against llama.cpp in CI.**
   `synthetic_lfm3_cpu_matches_llama_cpp` holds the CPU to a committed llama.cpp
   fixture (`crates/infr-llama/tests/fixtures/synthetic_lfm3_llama_cpp.txt`,
@@ -16933,42 +16653,12 @@ floors score the cache format alone (with the int8 GEMM its turbo2 case measured
 bound of the activation quantization (worst observed 0.087-0.205 of it), and
 `i8cm_kq_matches_its_decomposition` holds the kernel to its own decomposition.
 
-### B191 — MTP sessions are sized outside the context fit (2026-11-15)
+### B191 — LFM3 shapes infr refuses, and qwen35's f32 conv widening untested (2026-11-15)
 
-**Tag:** correctness · vram fit · qwen35 · mtp
+**Tag:** lfm3 · qwen35
 
-The first reading of this entry was that the MTP head's own K and V cache
-(`MtpHeadSession::build` in `infr-llama/src/mtp/mod.rs`) should be added to the
-context fit (`kv_bytes_estimate_fmt` in `seam/mod.rs`). Checked by reading, that
-fix would price nothing real, so it was not made:
-
-- MTP is parked: `mtp_enabled` returns `false`, so `should_use_mtp` never
-  returns `true` and no chat path builds a head. The `infr bench` `mtp` arm and
-  `infr compare`'s `mtp128` column check `mtp_enabled` too.
-- With MTP on, the fit is not used for it. `generate_mtp_spec_*_timed` sizes
-  both the head's cache and a fresh trunk session (`run_verify` into
-  `generate_dense_backend`, which takes `max_ctx` as given) to
-  `prompt tokens + max_new + DEFAULT_N_MAX + 8`, per call. `DenseSeamChat`'s MTP
-  branch of `generate` never opens the fitted persistent session, and neither
-  does its warmup, which goes through `generate`.
-- When the head's allocation is refused, `build` returns the error and the
-  request fails; there is no fallback to plain decode.
-
-What is real, for whoever unparks MTP: `DenseSeamChat::generate_constrained`
-always opens the fitted persistent session, which the default context sizes to
-fill VRAM, and keeps it. A later MTP `generate` then allocates the trunk session
-and the head's cache on a second `VulkanBackend` (`mtp_vk`) beside it, so a
-server that answered one forced tool call first can have every MTP request
-refused. The fix belongs to the MTP session lifetime (share the persistent
-session, or drop it before an MTP turn), not to the fit. The head also uploads
-its own copy of the embedding table (`build_embed_chain_buf`) on GPU backends
-that run the fused draft chain, which nothing counts either.
-
-The trunk estimate also counts one snapshot copy that a device with a one-step
-decode chain (CPU, Metal) never allocates, which is a small over-count on the
-safe side.
-
-#### Also from the same review, not fixed
+From the review that found the MTP sizing gap (now in `B-MTP-UNPARK`); not
+fixed:
 
 - infr refuses LFM3 files llama.cpp accepts, none of which exists yet: attention
   layers with different nonzero `attention.head_count_kv`, a scalar
@@ -17225,29 +16915,11 @@ compared with llama.cpp `5676dfbe0` (`common/common.h`, `src/llama-sampler.cpp`,
 cleared only seed handling, penalty indexing, `StopMatcher` and the GPU sampler
 shader bodies.
 
-- **`SpecMetalChat` drops the request's `RequestCtx`.**
-  `SpecMetalChat::generate` (`chat/metal.rs`) takes `_req` and
-  `SeamModel::generate_metal_spec` has no parameter for it and polls no latch.
-  Under `infr serve` on macOS with `INFR_SPEC_DRAFT` set, a stop sequence, a
-  deadline or a client hang-up does not stop decoding (the text is still cut by
-  `StopMatcher`, the compute runs to `max_tokens` holding the model), and a
-  request's `temperature`, `seed` and penalties are ignored without a word. B151
-  records the same for the parked MTP path only; this one is live. Fix: thread
-  `req` through, poll `abort_requested(req)` per draft/verify round, and reject
-  or log a request with `temperature > 0`. Needs macOS to run.
-- **Temperature is applied before top-p; llama.cpp applies it after.**
-  `truncated_softmax` (`sampling.rs`) cuts the nucleus on tempered
-  probabilities, and `infr-cpu`'s `sample_token`, `sample_topk.comp` and the
-  Metal sampler copy that order. llama.cpp's default chain ends with temperature
-  and its top-p takes the softmax of the raw logits. Logits `[2, 0, 0]` at temp
-  0.6, top_p 0.9: llama.cpp keeps all three tokens (raw 0.787 / 0.107 / 0.107)
-  and draws token 0 at 0.933; infr's tempered 0.933 already passes the cut, so
-  it always draws token 0. Below temp 1 infr's nucleus is systematically
-  smaller. infr's order is the one HF transformers uses, and `arch_sampling`
-  defaults come from HF `generation_config`; nothing says which was intended.
-  **Needs a decision:** keep the HF order and document the difference, or
-  switch, which changes four implementations together and re-pins the GPU parity
-  and `reference_full_sort` tests.
+- **`SpecMetalChat` ignores a request's `temperature`, `seed` and penalties
+  without a word.** `SeamModel::generate_metal_spec` decodes on the process
+  sampler; since `44aef85b` it takes `req`, but reads only its cancel latch and
+  tail flush. Fix: reject or log a request with `temperature > 0`. Needs macOS
+  to run. The parked MTP paths share the gap (`B-MTP-UNPARK`).
 - **What is left of `logit_bias`, `min_p`, `logprobs` and `n`.** `infr serve`
   now applies `logit_bias` (in `Penalties::apply`, ahead of the penalties) and
   `min_p` (in `truncated_softmax`) on the dense seam decode loop, answers
@@ -17321,26 +16993,6 @@ compiles the same code paths that `clippy` lints on x86_64 Linux and aarch64
 macOS. The first aarch64-only arm would be linted nowhere; switching the job to
 `cargo-zigbuild clippy` would then cover it at about the same cost.
 
-### B197 — Actions cache pressure: pull-request saves and per-run Zig entries (2026-11-16)
-
-**Tag:** ci cost · **Blocked on:** a decision; nothing is failing
-
-The repo's Actions cache was observed at about 10.43 GB in 35 entries, all on
-`main`, against GitHub's default 10 GB limit, so new entries evict old ones.
-`linux-arm-check` saves its Rust cache only on `main` (`save-if`) and runs
-setup-zig with `use-cache: false`. The rest of `ci.yml` was left as it was:
-
-- **Every other `Swatinem/rust-cache` step saves on pull requests too.** A pull
-  request's entry is readable only by that pull request, so each one can evict a
-  `main` entry that every later run would have used. The same
-  `save-if: ${{ github.ref == 'refs/heads/main' }}` would stop that, at the cost
-  of a cold second run within a long-lived pull request.
-- **`dist`'s setup-zig saves a new Zig cache entry on every run,** about 21 MB
-  each: the pinned action (v2.2.2) keys it on the run id and attempt. Turning it
-  off with `use-cache: false` is safe for what a release contains, since the
-  cache only speeds up zig's own builds, but would cost link time on both Linux
-  legs, unmeasured. Left alone because it touches the release job.
-
 ### B198 — tests creating a temp file on Windows now and then get "Access is denied" (2026-11-17)
 
 **Tag:** tests · **Kind:** fix landed, not yet seen to hold
@@ -17367,19 +17019,6 @@ been seen to flake; wrap one in `retry_denied` only if it does. Never
 reproduced, so a green run says little: if the failure comes back, it now comes
 after the last attempt, which says the denial outlasts the backoff, and the next
 step is a test-owned directory per test binary.
-
-### B199 — llama.cpp divides by zero on a `deepseek4` file with no ratio-4 layer: reported (2026-11-17)
-
-**Tag:** reference · **Kind:** upstream bug, filed
-
-Filed as ggml-org/llama.cpp issue 32424. In the `llama_kv_cache` constructor the
-DeepSeek branch sets `attn_rot_k` without the `n_embd_head_k_all > 0` check the
-general condition has; for a model with no ratio-4 layer the indexer cache has
-no layers and a head width of 0, the
-`while (n_embd_head_k_all % (2*n_rot_k) == 0)` loop doubles `n_rot_k` until it
-wraps to 0, and the next test divides by zero. The synthetic oracle files keep
-their null tail layer (B-DSV4-ORACLE) until a llama.cpp with the fix is the
-pinned reference; then that layer can go.
 
 ### B200 — what the CPU `Op::Linear` row-count identity slice left (2026-11-17)
 
@@ -17579,22 +17218,31 @@ S3/S4 work and not re-read for this entry:
    process: both variants timed side by side, rounds interleaved. Issue 100's
    Mac owner can give quiet-machine figures: the commands in
    `docs/internals/math.md`, aarch64.
-2. **One-row MoE**: done; one-row `Op::MoeFfn` takes the int8 expert kernels
-   (CHANGELOG), and decodes about 2% faster than the f32 path did on
-   Qwen3-30B-A3B and ERNIE-4.5-21B-A3B (`docs/internals/cpu-activations.md`, MoE
-   models).
 
 ### B204 — what plan 11's S3/S4 (tier, thread and row identity) left (2026-11-17)
 
 **Tag:** cpu · tests · ci · **Kind:** coverage gaps and open items
 
-- **The CI cache will exceed its limit.** The repository's Actions cache was at
-  10.52 GB before this work (`gh api`, 2026-11-17), with the old `-v2` Linux
-  models entry still live; the golden steps add about 2.3 GB once `-v2` is
-  evicted. Eviction is least-recently-used, so rust-cache entries will churn.
-  The Windows models entry also stores Qwen3-0.6B a second time, beside the
-  smoke job's `hf-windows-smoke-qwen3-06b-q4km-v1`; sharing one entry would save
-  about 370 MB (see B197).
+- **The CI cache is over its limit, so entries evict each other.** The
+  repository's Actions cache was at 10.43 GB in 35 entries, all on `main`
+  (2026-11-16), and 10.52 GB (`gh api`, 2026-11-17, with the old `-v2` Linux
+  models entry still live), against GitHub's default 10 GB; the golden steps add
+  about 2.3 GB once `-v2` is evicted. Eviction is least-recently-used, so
+  rust-cache entries churn. Each lever needs a decision; nothing is failing:
+  - The Windows models entry stores Qwen3-0.6B a second time, beside the smoke
+    job's `hf-windows-smoke-qwen3-06b-q4km-v1`; sharing one entry would save
+    about 370 MB.
+  - The `Swatinem/rust-cache` steps save on pull requests too, except
+    `linux-arm-check` (`save-if` on `main`) and `cpu-bench-macos` (never). A
+    pull request's entry is readable only by that pull request, so each can
+    evict a `main` entry every later run would have used;
+    `save-if: ${{ github.ref == 'refs/heads/main' }}` would stop that, at the
+    cost of a cold second run within a long-lived pull request.
+  - `dist`'s setup-zig saves a new Zig cache entry on every run, about 21 MB
+    each: the pinned action (v2.2.2) keys it on the run id and attempt.
+    `use-cache: false` is safe for what a release contains, since the cache only
+    speeds up zig's own builds, but would cost link time on both Linux legs,
+    unmeasured. Left alone because it touches the release job.
 - **No test stops `CpuBackend::execute` from always taking the uncapped copy.**
   Every tier gives the same bits, so `op_hashes` and the capped goldens would
   still pass. A review confirmed the routing by planting a bit flip in an
@@ -17632,9 +17280,6 @@ S3/S4 work and not re-read for this entry:
   row maxima, the lightning indexer's `d.max(0.0)` ReLU, the SwiGLU clamp's
   `gate.min(limit)`, the int8 quantizers' `|x|` maxima. If one of them is ever
   used for more than an `exp(x - max)` offset or a sum term, revisit it.
-- **No NEON kernels.** aarch64 runs every family's scalar kernel. A NEON tier
-  must compute the scalar expression; `kernels/tier_tests.rs` will hold it to
-  that once it is a tier `crate::simd` dispatches.
 
 ### B207 — what the GPU tolerance gate (plan 11, G1/G2) cannot see, and left (2026-11-18)
 
@@ -18208,19 +17853,18 @@ holds its values. What it leaves:
   let the small ERNIE cases back in, and the two synthetic MoE tolerance tests
   could be named back in; not changed here because the filter is the record of
   what was run.
-- **`gpu_seam_tolerance_float_runs_build_no_int8_kernel` fails at its own guard
-  when `gemv.kq_fma` is forced on under RADV** (2026-11-23, RX 7900 XTX,
-  `INFR_TUNE=gemv.kq_fma=true,attn_split.decode_min_chunk=16`): the shipped run
-  then builds no int8 kernel at all (fp32 decode GEMVs, and no int8 prefill GEMM
-  under RADV, B231), and the test says it cannot fail. It is right to refuse to
-  pass, and wrong to count as a gate failure on a device whose shipped path is
-  int8-free: such a device (an RX 580 class under RADV, by default) cannot run
-  the tolerance set green. What the test should do instead: when the shipped run
-  builds no int8 kernel, print that the Int8 and Float classes run the same
-  kernels on this device and assert that the two kernel lists are equal, the way
-  `gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm` treats a device
-  without the cooperative-matrix tier. Not done: it changes what a pass of that
-  test means, which is the owner's call.
+- **Tests still to convert, each needing a row first** (the record in
+  `docs/testing/gpu-tolerance.md` lists them one by one):
+  `gpu_seam_golden_qwen3moe`, the last text hash, and the real-MoE token and
+  cosine tests (the Int8 routing near tie of a real MoE model is undecided,
+  above); the exact-token tests of Qwen2.5, Llama-3.2-1B Q8_0 and SmolLM3 (no
+  row; the Llama-3.2-1B Q4_K_M file has rows since 2026-11-29); the KV-format
+  cosine tests (only the coupled q8_0 cache has a row; turbo3's distance is
+  unexplained, above); the models not cached on the Linux machine.
+  `gpu_seam_matches_cpu_gemma3` goes once `gpu_seam_tolerance_gemma3` has passed
+  on the Windows box against the rows re-set under RADV.
+- **Owed on the Windows box:** the `gpu_seam_tolerance_*` tests on both GPUs
+  with the greedy check in them, which has run under RADV only.
 - **Not covered by the gate:** every real MoE model (the synthetic one is; see
   the routed-expert entry above), KV formats other than f16 and q8_0, models not
   cached here (B60's Qwen3.5-MoE and DiffusionGemma), Metal (no Apple hardware:
@@ -18233,7 +17877,7 @@ holds its values. What it leaves:
   context deeper than that, in a batch shape the prompts never make, in the
   chained sampler or at another chain length, is not exercised at all. A PASS
   says the device is inside the model's rows on these runs, not that the
-  parameter is safe at every shape. B220 has what the command itself left out.
+  parameter is safe at every shape. B234 has what the command itself left out.
 
 ### B234 — tolerance rows are keyed by file name: key them by content, and name a hub file without fetching it (2026-11-23)
 
@@ -18274,6 +17918,39 @@ tests have to go by. **[read]**
   `crates/infr-cli/src/tune_check.rs`, tested without network). Closing the rest
   takes a public `infr-hub` call that returns the picked file name from the
   listing alone; `infr-hub` was outside the slice that built the command.
+- **What `infr tune check` itself left** (2026-11-23;
+  `docs/testing/gpu-tolerance.md`, "The command", has the interface and the
+  recorded runs):
+  - **No measuring mode.** A model with no row is an error. Printing distances
+    with no verdict (`--measure`) was left out: without a row there is no class
+    to pick the runs by and no near-tie margin to score top-1 at, so it would be
+    `measure_gpu_tolerance` rebuilt in the command (every configuration, margins
+    at 0, the three-way comparison) rather than a flag. Worth doing when someone
+    without a checkout has to set a row.
+  - **No op-level families**, which plan 11's first wording gave it: they are
+    test binaries of `infr-vulkan`. Plan 10 (section 3.5) still lists
+    `check [family]` as each family's known-answer check at the resolved
+    parameters, a different command under the same name; the two need
+    reconciling when plan 10's S5 is taken up (a subcommand argument, or another
+    name). Not decided.
+  - **No watchdog and no host-memory check**, which the tests have. On an
+    integrated GPU a model that does not fit beside the reference in host memory
+    is not refused.
+  - **Run by hand only on RADV** (both GPUs, Qwen3-0.6B Q4_K_M). No automated
+    test runs the command against a GPU: the tests cover its arguments, its
+    refusal of a model with no row and its report, and the evaluation under it
+    is the gate's. Windows has not run it.
+  - **The reference is loaded under the shipped defaults**, apart from the
+    configuration under test, so a setting that changes the CPU reference's
+    arithmetic (a KV format, or a run-time YaRN under `rope.*`) shows as a
+    distance. The `gpu_seam_tolerance_*` tests differ in the rope alone: their
+    reference loads under the environment's `INFR_ROPE_*` settings
+    (`forced::reference_case`, `docs/testing/gpu-tolerance.md`, "The reference
+    cache"), the command's does not. Each run reports the settings its own edit
+    wrote over (`gate::overridden`), but a setting given at its default value is
+    not listed (the resolved configuration does not say which layer set a
+    value), and nothing lists the settings that differ from the defaults and
+    were left alone; `tune_hash` and `infr tune show` are how to see the tuning.
 
 ### B231 — RADV on RDNA3 runs mostly on the generic Vulkan tuning (2026-11-23)
 
@@ -18369,91 +18046,6 @@ gemma-3-1b, 2026-11-23).
   one); the f16 KV write's NaNs are, exhaustively, and match.
 - **Not run: a whole f16-weight model.** No F16 GGUF is cached here; the f16
   dot's gain (native 0.321 to 0.084 ns per element) is from the microbench.
-
-### B220 — next up: the rest of plan 11's G4; then the queues (2026-11-22)
-
-**Tag:** handoff · **Kind:** queue
-
-**Top priority, the first slice when work resumes: what is left of plan 11's
-G4** (`docs/plan/11-cpu-bit-identical.md`, section 6). It can be done on the
-Linux machine as well as on the Windows box.
-
-- **Done, 2026-11-23:** every gate case runs the greedy check (the chained and
-  the replayed decode against the per-token path bit for bit, from plain and
-  chat-templated prompts, with the stop and the chain-to-replay hand-off held,
-  the greedy tokens against the reference outside near ties), and
-  `gpu_seam_golden_qwen3`, `gpu_seam_flash_matches_cpu` and the exact-token
-  tests of ERNIE-4.5-0.3B, Qwen3.5-0.8B and LFM3 are retired to their models'
-  `gpu_seam_tolerance_*` tests. `docs/testing/gpu-tolerance.md` has the check
-  ("The greedy check") and the record of every exact and cosine GPU test with
-  what covers it ("The exact and cosine GPU tests"); B207 has what the check
-  leaves.
-- **Done, 2026-11-23: `infr tune check <model>`.** The gate's evaluation is
-  library code now (`infr_llama::tolerance::gate` and `greedy`; the
-  `gpu_seam_tolerance_*` tests and the command both call `gate::check`, and
-  `gate::runs_for` reads a model's runs off its rows), and the command scores a
-  Vulkan device under the tuning in effect against a model's rows
-  (`docs/testing/gpu-tolerance.md`, "The command", has the interface and the
-  recorded runs). What it left:
-  - **No measuring mode.** A model with no row is an error. Printing distances
-    with no verdict (`--measure`) was left out: without a row there is no class
-    to pick the runs by and no near-tie margin to score top-1 at, so it would be
-    `measure_gpu_tolerance` rebuilt in the command (every configuration, margins
-    at 0, the three-way comparison) rather than a flag. Worth doing when someone
-    without a checkout has to set a row.
-  - **No op-level families**, which plan 11's first wording gave it: they are
-    test binaries of `infr-vulkan`. Plan 10 (section 3.5) still lists
-    `check [family]` as each family's known-answer check at the resolved
-    parameters, a different command under the same name; the two need
-    reconciling when plan 10's S5 is taken up (a subcommand argument, or another
-    name). Not decided.
-  - **No watchdog and no host-memory check**, which the tests have. On an
-    integrated GPU a model that does not fit beside the reference in host memory
-    is not refused.
-  - **Run by hand only on RADV** (both GPUs, Qwen3-0.6B Q4_K_M). No automated
-    test runs the command against a GPU: the tests cover its arguments, its
-    refusal of a model with no row and its report, and the evaluation under it
-    is the gate's. Windows has not run it.
-  - **The reference is loaded under the shipped defaults**, apart from the
-    configuration under test, so a setting that changes the CPU reference's
-    arithmetic (a KV format, or a run-time YaRN under `rope.*`) shows as a
-    distance. The `gpu_seam_tolerance_*` tests differ in the rope alone: their
-    reference loads under the environment's `INFR_ROPE_*` settings
-    (`forced::reference_case`, `docs/testing/gpu-tolerance.md`, "The reference
-    cache"), the command's does not. Each run reports the settings its own edit
-    wrote over (`gate::overridden`), but a setting given at its default value is
-    not listed (the resolved configuration does not say which layer set a
-    value), and nothing lists the settings that differ from the defaults and
-    were left alone; `tune_hash` and `infr tune show` are how to see the tuning.
-  - **Rows are found by file name only, and a quant selector of an uncached
-    repository is downloaded before it can be refused** (B234).
-- **Tests still to convert, each needing a row first** (the record in
-  `docs/testing/gpu-tolerance.md` lists them one by one):
-  `gpu_seam_golden_qwen3moe`, the last text hash, and the real-MoE token and
-  cosine tests (the Int8 routing near tie of a real MoE model is undecided,
-  B207); the exact-token tests of Qwen2.5, Llama-3.2-1B Q8_0 and SmolLM3 (no
-  row; the Llama-3.2-1B Q4_K_M file has rows since 2026-11-29); the KV-format
-  cosine tests (only the coupled q8_0 cache has a row; turbo3's distance is
-  unexplained, B207); the models not cached on the Linux machine.
-  `gpu_seam_matches_cpu_gemma3` goes once `gpu_seam_tolerance_gemma3` has passed
-  on the Windows box against the rows re-set under RADV.
-- **Owed on the Windows box:** the `gpu_seam_tolerance_*` tests on both GPUs
-  with the greedy check in them, which has run under RADV only.
-- **What the retired golden unblocks:** `attn_split.decode_min_chunk` on the RX
-  7900 XTX, held at 64 by that hash where 16 measured about 4% faster decode at
-  shallow depth. `infr tune check` with the floor at 16 alone passes there under
-  RADV (B227 has the measurement, the verdict and what the change still needs).
-
-Then:
-
-- **Waiting on other people:** issue 94 (the RX 580 owner; a follow-up with
-  commands for the work bound is drafted, not posted), issue 100 (Apple Silicon
-  numbers for the CPU math), issue 101 (the reporter was invited to open a PR
-  for an incremental shader cache), llama.cpp issue 32424.
-- **Next in the queues, not started:** the review findings on the PR follow-ups
-  (B229); the families still scalar on aarch64 and the packed GEMM there (B206);
-  plan 10's tuning slices S2 onward; plan 12's kernel ports from the fork; the
-  activation split's sparse dot on the grid formats (B223).
 
 ### B229 — review findings on the PR 105 to 107 follow-ups, not yet fixed (2026-11-22)
 
@@ -18636,20 +18228,6 @@ still about twice the other rows' (gemma's Q5_0 projections: 1.6e-2 against
 8e-3). The same split would apply (a one-block `Q8x32` part per split block).
 Not measured on a model whose 32-block weights meet a large first-token outlier.
 
-### B212 — llama.cpp parity at position 0 now differs by design (2026-11-18)
-
-**Tag:** cpu · parity · **Kind:** behaviour to know
-
-llama.cpp's CPU quantizes K-quant activations to `Q8_K` (256 elements, one
-scale), the scheme infr used before the split, and has the same first-token
-error: SmolLM3-3B's position 0 is at KL 1.85 from infr's reference in llama.cpp
-and was 1.92 in infr. After the split infr's position 0 is close to its
-reference and therefore 9.5 from llama.cpp's (Qwen3-0.6B 0.075, ERNIE BOS 0.094;
-the first draft of this entry quoted 9.2, 0.073 and 0.085, measured at ratio 8,
-before the committed ratio of 16). A parity test against a llama.cpp dump that
-reads position 0 (a one-token prompt) will now see that distance; later
-positions agree as before.
-
 ### B223 — the activation split's sparse dot on the grid formats (2026-11-19)
 
 **Tag:** cpu · perf · **Kind:** open, small
@@ -18708,20 +18286,10 @@ tasks).
   round) or take an A-against-A pair per build; until then a paired difference
   under about 1.2% is unresolved however many rounds agree.
 
-### B214 — CPU goldens the activation split could not re-bless or confirm (2026-11-18)
+### B214 — the MoE models' chunk-height identity was not run under WSL (2026-11-18)
 
 **Tag:** cpu · tests · goldens · **Kind:** verification gaps
 
-- **`QWEN3_QUANT_GOLDEN`** (`cpu_golden_qwen3_quant_*`, one test per row) skips
-  a row whose file is not cached, and that is how three rows went stale unseen
-  (all eight were re-checked on 2026-11-19, Windows and WSL agreeing). CI's
-  golden job caches only Q4_K_M, so CI runs that one row; the other seven run
-  only on a machine that has their files (3.8 GB in all). A skipped row's test
-  prints that it skipped. Closing the gap means caching the seven files in CI
-  (cache cost, B204) or accepting a local-only check.
-- CI does not run the MoE goldens (`cpu_golden_qwen3moe`,
-  `cpu_golden_ernie4_5_moe`); both give the same hash on Windows and under WSL
-  (`qwen3moe` checked 2026-11-19).
 - Not run under WSL: the MoE models' chunk-height identity
   (`cpu_rows_give_the_same_bits_in_any_chunks`, which loads ERNIE-4.5-21B-A3B
   and Qwen3-30B-A3B one after the other; Windows passed). WSL here has a 30 GB
@@ -18971,6 +18539,24 @@ op boundary once its estimated work reaches the budget. Plan 12 sections 0d and
   integrated GPU beyond the work-split parity tests; a model with a
   cooperative-matrix prefill on a device slow enough to cut it (the RX 7900 XTX
   cuts those kernels only under the tests' forced budget of 1 ms).
+- **On a cap-0 (discrete) device the work bound is the only guard.** From the
+  production dispatch review (2026-12-08, `main` at `cbc06bf3`; read, not run;
+  the bench runner does not change it):
+  - **An untagged dispatch is unbounded there.** Beyond the kernels above with
+    no work estimate, `attention_prefill_nonfa` is untagged, and a whole
+    `MoeFfn` or deltanet op is one indivisible unit for `segment_cut`. Proposed
+    test (not written, expected to fail today): a forced-slow-prior prefill of
+    an `Op::MoeFfn` graph, asserting a cut inside the op or work cuts greater
+    than 0.
+  - **A too-optimistic prior is never raised: a decision, not a defect.**
+    `WorkModel::calibrate` (`work.rs`) lowers rates only, by design, and the
+    ratchet arms only after the first forward past 1 s, so a kernel estimated
+    under the timing threshold (budget/32) whose true time is far above its
+    estimate is never timed and its rate never rises. Inferred, not measured;
+    the `calibrate` early return was spot-checked. If the design changes, its
+    test is a pure `WorkModel` unit test: a kernel estimated under the threshold
+    whose true time is 10x the estimate, asserting after `calibrate` that the
+    rate rises or the kernel gets timed (it fails against today's design).
 
 ### B227 — PRs 105 to 107 as tuning parameters: what was measured here, and what was not (2026-11-22)
 
@@ -19422,7 +19008,9 @@ queue against two, tokens per second and the pager's upload time.
 
 A decode replay (`record_decode_replay`) fixes its segmentation at record time,
 and replay never calls `observe_forward`. When the cap later ratchets down
-(`next_submit_cap`), the already recorded replay keeps the old cut points.
+(`next_submit_cap`), the already recorded replay keeps the old cut points, so a
+single recorded step keeps whatever time bound it was cut to at record time,
+also once `B-CHAINED-DECODE-UNBOUNDED`'s chain collapses to that one step.
 
 - **Evidence:** verified by reading; not run.
 - **Proposed test (not written):** record a replay, feed `observe_forward` a
@@ -19432,7 +19020,7 @@ and replay never calls `observe_forward`. When the cap later ratchets down
   `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
-### B-CHAINED-DECODE-UNBOUNDED — chained decode has no time bound before the splitter arms, and one recorded step has none ever (2026-12-08)
+### B-CHAINED-DECODE-UNBOUNDED — chained decode has no time bound before the splitter arms (2026-12-08)
 
 **Tag:** vulkan · dispatch · **Kind:** risk · **Severity:** medium
 
@@ -19442,9 +19030,8 @@ A step of about 150 ms (slow discrete card, big model, host-spilled KV) makes
 that 1.2 s or more. Once the cap arms (non-zero), `RecordedCmd::max_chain` in
 `recorder.rs` reads the live `submit_dispatch_cap` and gives
 `(cap / dispatches).max(1)`, and `execute_chain` re-checks it, so the chain
-collapses to one step. What stays unbounded: (a) the chain while the cap is
-still 0, before any forward has armed it; (b) a single recorded step, whose
-segmentation is frozen at record time (`B-DECODE-REPLAY-FROZEN-CAP`).
+collapses to one step. What stays unbounded is the chain while the cap is still
+0, before any forward has armed it.
 
 - **Evidence:** inferred. The main session spot-checked `max_decode_chain`
   returning `usize::MAX` at cap 0, and confirmed on the tree that `max_chain`
@@ -19452,50 +19039,6 @@ segmentation is frozen at record time (`B-DECODE-REPLAY-FROZEN-CAP`).
 - **Proposed test (not written):** a mock cap-0 backend with a measured step
   time; `execute_chain` declines when n times the step exceeds the danger
   threshold (`SUBMIT_DANGER_NS`). Expected to fail today.
-- **Origin:** found by the production dispatch review (2026-12-08, `main` at
-  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
-  it.
-
-### B-WORKMODEL-PRIOR-NEVER-RAISES — the lower-only `calibrate` leaves a too-optimistic prior uncorrected on discrete GPUs (2026-12-08)
-
-**Tag:** vulkan · dispatch · **Kind:** decision · **Severity:** medium
-
-See B226 first: it records that only a timed dispatch raises a rate, and the doc
-of `WorkModel::calibrate` in `work.rs` states the lower-only design as
-deliberate. What this entry adds is the consequence on a device with dispatch
-cap 0 (discrete): the work bound is the only guard there, and the ratchet arms
-only after the first forward past 1 s, so a kernel estimated under the timing
-threshold (budget/32) whose true time is far above its estimate is never timed
-and its rate never rises. Whether to keep the design or let `calibrate` raise
-rates is a decision, not a defect.
-
-- **Evidence:** verified by reading; the main session spot-checked the
-  `calibrate` early return. The consequence is inferred, not measured.
-- **Proposed test (not written):** only if the design is changed: a pure
-  `WorkModel` unit test, a kernel estimated under the timing threshold whose
-  true time is 10x the estimate; after `calibrate`, assert the rate rises or the
-  kernel gets timed. This contradicts the documented design, so it is the test
-  for the changed design, and it would fail against today's.
-- **Origin:** found by the production dispatch review (2026-12-08, `main` at
-  `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
-  it.
-
-### B-UNTAGGED-DISPATCH-UNBOUNDED — what B226 leaves for untagged dispatches on a cap-0 device, and a test (2026-12-08)
-
-**Tag:** vulkan · dispatch · **Kind:** risk · **Severity:** medium
-
-See B226 first: it already covers the kernels with no work estimate (MoE
-experts, DeltaNet, coopmat flash prefill, a batched MoE layer as one op, 151 ms
-estimated against 270 to 288 ms measured). B226 lists every other attention
-kernel as untagged; this entry only names `attention_prefill_nonfa` explicitly.
-It adds: a whole `MoeFfn` or deltanet op being one indivisible unit for
-`segment_cut`, and the test below. On discrete (cap 0) nothing else bounds such
-an op.
-
-- **Evidence:** verified by reading, for the parts beyond B226; not run.
-- **Proposed test (not written):** a forced-slow-prior prefill of an
-  `Op::MoeFfn` graph, asserting a cut inside the op or work cuts greater than 0.
-  Expected to fail today.
 - **Origin:** found by the production dispatch review (2026-12-08, `main` at
   `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
@@ -19576,8 +19119,8 @@ the work model is inferred from the `.take()`.
 
 `integrated: false` for Metal rests on an unverified claim that macOS has no
 compute timeout. Minimum fix: read the command buffer's status and error after
-the wait. B222 records the same gap from the other side ("Metal's waits were not
-reviewed").
+the wait. Metal's waits were not reviewed either for the unbounded-wait pattern
+B222 records on Vulkan.
 
 - **Evidence:** unverified: neither the missing check nor the timeout claim was
   run; the severity is unknown.
@@ -19674,7 +19217,6 @@ reviewed").
   reproduction exits and `infr devices` lists both GPUs afterwards); a
   long-lived embedder that recreates backends after a failure would keep the
   leaked one.
-- **Metal's waits were not reviewed** for the same unbounded-wait pattern.
 
 ### B-TOL-ROWS-LLAMA-QWEN3-1.7B — what the new Llama-3.2-1B and Qwen3-1.7B rows leave (2026-11-29)
 
@@ -19686,12 +19228,6 @@ from the AMD session's three devices and the Intel iGPU
 (docs/testing/gpu-tolerance.md, "The table"), so `infr tune check` scores them.
 Left:
 
-- **`gpu_planted_llama32` has run on the Intel iGPU only** (2026-11-29: passed;
-  (d) caught in Float at 3.19x, (d1) missed, as allowed). The AMD devices are to
-  run it
-  (`INFR_DEV=VulkanN cargo nextest run -p infr-llama --release --features mutations --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(gpu_planted_llama32)'`)
-  and its `PLANTED` lines go in docs/testing/gpu-tolerance.md ("Mutations").
-  Qwen3-1.7B relies on `gpu_planted_qwen3`, the same architecture.
 - **No `gpu_seam_tolerance_*` test runs the two models**; only `infr tune check`
   scores them. A test calling `forced::gate("llama32-1b")` and
   `forced::gate("qwen3-1.7b")`, beside `gpu_seam_tolerance_qwen3`, would put
@@ -19754,8 +19290,8 @@ The prefill `Op::Linear` blocking (`crates/infr-cpu/src/prefill.rs`, sized from
   schedule, since their kernels decode per call: Q5_K, Q2_K, Q3_K, the IQ and TQ
   formats, the other 32-element formats (Q8_0 at a sub-256 `in_f`, Q4_0, Q4_1,
   Q5_1, IQ4_NL, MXFP4, Q2_0, NVFP4), the float dots, the AVX-512 Q4_K 8- and
-  2-row tiles, the scalar tier and every NEON kernel. Each is the same split,
-  one format at a time, measured before its default turns on.
+  2-row tiles, the scalar tier and every NEON kernel (aarch64: B206). Each is
+  the same split, one format at a time, measured before its default turns on.
 - **On the 9950X3D the AVX2 Q8_0 prefill beats the AVX-512 one.** Llama-3.2-1B
   Q8_0 with `INFR_CPU_MAX_TIER=avx2` ran pp512 at 395.6 t/s against 361.8 at the
   default tier on `main` (same six rounds, `perf/cpu.md`), and 334.6 against
@@ -20242,8 +19778,8 @@ A read-only pass over sampling in `crates/infr-llama` (`sampling.rs`, the host
 path and the GPU `Op::Sample` / `Op::Argmax` gate in the seam runner, the
 penalties, `logit_bias`, seeding and the RNG, and how server fields map onto
 them), compared with llama.cpp's `common/sampling.cpp` and
-`src/llama-sampler.cpp`. B92 (the gate's cost), `83e5dac3` (top-k ties) and B195
-(temperature before top-p; `B-DECISIONS-2026-11-25` item 9 decided it, still not
+`src/llama-sampler.cpp`. B92 (the gate's cost), `83e5dac3` (top-k ties), B195
+and `B-DECISIONS-2026-11-25` item 9 (temperature before top-p: decided, not
 built) covered parts before; since then `logit_bias`, `min_p`, the index
 tie-break, `math::exp_slice` and `token_logprob` landed, and the RNG, the
 chain's draw accounting and the Metal sampler had not been read for these
@@ -20308,21 +19844,6 @@ quadratic. B166's opening line, that nothing reads `add_bos_token`, is stale:
 session internals (score tie-breaks), and `tokenizer_st_partition`'s match order
 against HF's leftmost-longest.
 
-### B-TOK-GPT4O-CASE — HF's GPT-4o regex against llama.cpp's ASCII approximation (2026-12-07)
-
-`LLAMA4_PRE_RE` in `util.rs` (used for `llama4`, `gpt-4o`, `kanana2`, `talkie`
-and `minimax-m2`) is HF's exact regex. llama.cpp approximates it with an ASCII
-case class run on collapsed text (`unicode.cpp`), which does not split a
-lowercase letter followed by a non-ASCII uppercase one: `"getÄnderung"` or
-`"приветМир"` is two pre-tokens in HF and infr, one in llama.cpp. The collapsed
-text does keep Lu and Ll apart; the split fails because the regex's literal
-`[^a-z]` and `[^A-Z]` classes match both markers. infr matches the model's own
-`tokenizer.json`, so this was a decision, not a bug. **Decided 2026-12-07
-(orchestrator): keep HF's exact regex**: HF's tokenizer is what these models
-were trained with, and llama.cpp's ASCII approximation is the deviation.
-Recorded in B104's list of differences. Traced by hand; no ids checked, and
-llama.cpp has no `gpt-4o` fixture.
-
 ### B-STREAM-TAIL-LEFTOVERS — what the held-tail flush left open (2026-12-07)
 
 A non-streamed reply now returns a held incomplete UTF-8 tail as U+FFFD
@@ -20382,7 +19903,7 @@ measured.
 
 ### B-SYNTHETIC-FIXTURES-LEFT — architectures without a synthetic fixture, and the harness work they wait on (2026-12-08)
 
-**Tag:** testing · **Needs:** the decode-path decision (item 3) before any
+**Tag:** testing · **Needs:** the decode-path decision (item 1) before any
 fixture is built
 
 The rules are in `docs/testing/synthetic-models.md`. Checked against
@@ -20410,32 +19931,14 @@ re-counted; the old "13 of 24 never run through a model load" figure is dropped.
 
 The order the plan set:
 
-1. **Done (2026-12-10): Widen `TensorSpec::ggml_type()`'s `Fill::Quant` arm.**
-   `infr-testkit/src/gguf.rs` now maps all 28 `WEIGHT_QUANTS` plus BitNet `I2S`
-   1-for-1 with `infr-gguf`'s `ggml_type_to_dtype` (with `synth_weight` also
-   producing valid `I2S` packed ternary bytes + trailing f32 scale), and panics
-   explicitly for non-GGUF `Exl3`, `KV_ONLY_QUANTS` (`Turbo2`..`4`), and scalar
-   dtypes (`F32`/`F16`/`Bf16`/`I32`/`U32`), pinned by a round-trip test through
-   `TempGguf::write` -> `Gguf::open` -> `dequant_oracle`. Still unbuilt below:
-2. **Done (2026-12-10): Land B52's shape validation first.**
-   `crates/infr-llama/src/seam/wshape.rs` now covers the remaining model
-   families (qwen35 DeltaNet, dual-FFN MoE and extra norms, Gemma 4 E2B/E4B
-   per-layer embeddings and per-layer output scales, DiffusionGemma
-   self-conditioning MLP, DeepSeek MLA `attn_k_b`/`attn_v_b` and V3.2 lightning
-   indexer, DeepSeek V4 `ffn_gate_tid2eid`, shipped KV-sharing
-   `attn_k`/`attn_v`, and the qwen35/qwen35moe MTP head at `blk.{n_layer}`),
-   `mtp::load_mtp_head` routes required, optional, and fallback tensors through
-   `wshape::check_weight_shape`, and the host-only `token_embd.weight` path (CPU
-   backend with untied `output.weight`) validates `token_embd.weight` in both
-   `generate_dense_backend` cold init and `TokenEmbd::get`. Still unbuilt below:
-3. **Decide the decode path:** extend the harness to the decode loop, sampling,
+1. **Decide the decode path:** extend the harness to the decode loop, sampling,
    tokenizer and chat template, or state that synthetic fixtures cover load and
    prefill only. Decide before building fixtures.
-4. **Fill the fully dark architectures first:** `bitnet-b1.58`, `llama4`,
+2. **Fill the fully dark architectures first:** `bitnet-b1.58`, `llama4`,
    `qwen3moe`, `qwen35moe`, `diffusion-gemma`.
-5. **Then those whose real fixtures are worth deleting:** `qwen35moe` and
+3. **Then those whose real fixtures are worth deleting:** `qwen35moe` and
    `qwen3moe`, then `deepseek2` (9.7 GB) and `deepseek-moe-16b` (11 GB).
-6. **Adversarial variants last** (512 experts, a wrapping KV ring): a dims
+4. **Adversarial variants last** (512 experts, a wrapping KV ring): a dims
    change once the shapes exist; B70 is the case that needs them.
 
 ### B-MACOS-DEFAULT-BACKEND — on macOS the default backend is Vulkan, not Metal (2026-12-08)
@@ -20494,8 +19997,8 @@ runner's design choice") was one shared `Segmenter` core: the budget, the cut
 decision (`segment_cut`, `submit_cap_from_measurement`, `SUBMIT_BUDGET_NS`, the
 `WorkModel` math), per-segment GPU time, and a "close and continue" step in the
 style of `Recorder::rollover`. No `Segmenter` type exists: the bench runner
-shares `segment_cut`, `MAX_INFLIGHT` and the budget lookup only. Settle
-`B-WORKMODEL-PRIOR-NEVER-RAISES` and `B-SUBMIT-CAP-RATCHET-ONE-WAY` first, since
+shares `segment_cut`, `MAX_INFLIGHT` and the budget lookup only. Settle B226's
+lower-only `calibrate` decision and `B-SUBMIT-CAP-RATCHET-ONE-WAY` first, since
 a shared core carries their behaviour into benchmarks.
 
 Notes for the extraction, from a static reading at `cbc06bf3` (not measured):

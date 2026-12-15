@@ -3034,7 +3034,7 @@ setting the edit pins over is reported as `kernels.vulkan.tune.<key>`: a user's
 **The model** is required, given as `infr run` takes one. Only a model with rows
 can be checked: any other is an error that names the file and the models that do
 have rows, exit status 1, and scores nothing. There is no fallback to another
-model's row and no mode that prints distances without a verdict (B220). The
+model's row and no mode that prints distances without a verdict (B234). The
 refusal comes before anything is downloaded wherever the reference itself gives
 the file name: a path, a model already in the cache, an explicit `.gguf`
 selector. A quant selector (`org/repo:Q4_K_M`) of a repository not in the cache

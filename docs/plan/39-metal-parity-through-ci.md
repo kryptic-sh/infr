@@ -83,9 +83,9 @@ and it is built.
   `clippy`
   (`cargo clippy -p infr-metal -p infr-llama --all-targets --locked -- -D warnings`)
   and `test_threads`. `ci.yml`'s clippy matrix also lints `infr-llama` on
-  `macos-15` (`B37`), but it does not run on a branch push; so for a
-  `mac/<slice>` branch the `clippy` input is the only Apple lint of `infr-llama`
-  before the slice lands.
+  `macos-15` (`docs/testing/ci-matrix.md`), but it does not run on a branch
+  push; so for a `mac/<slice>` branch the `clippy` input is the only Apple lint
+  of `infr-llama` before the slice lands.
 - **Guards:** the run fails when the summed "N passed" is zero, so a filter
   matching nothing is red. That guard cannot see a test that returns early with
   `not exercised on this device` (it still counts as passed), so a filtered run
@@ -125,8 +125,8 @@ and it is built.
 - **Light gate, locally.**
   `cargo clippy -p infr-metal [-p infr-core -p infr-testkit] --all-targets --locked --target aarch64-apple-darwin -- -D warnings`
   plus `rustfmt` on touched files. `infr-llama` and `infr-cli` cannot be linted
-  for Apple from Linux (`ring`, `onig_sys`, `B37`); the dispatch workflow's
-  `clippy` input covers them.
+  for Apple from Linux (`ring`, `onig_sys`; `docs/testing/ci-matrix.md`); the
+  dispatch workflow's `clippy` input covers them.
 - **Docs in the same commit:** `docs/backends/metal.md`, the owning backlog
   entry (deleted when the slice ships), and `CHANGELOG.md` where a user sees the
   change.
@@ -308,10 +308,10 @@ and it is built.
 - **Does:** the replayed `WriteKv` position is not bounds-checked
   (`writekv_dyn_*`; `B-METAL-SHADER-REVIEW`): add the capacity check, testable
   once S1 makes tapes record on CI. Delete the dead `linear_q4k_mr` and
-  `linear_q6k_mr` kernels (the executor names only the `_mrv` forms). Fix the
-  doc links `B125` lists and add `cargo doc` for the Apple target to the
-  `metal-check` job. Move the `native_kern` match (a local in `weight_qui`) into
-  `policy.rs` and build the `weight_buf` refusal message from it (closing
+  `linear_q6k_mr` kernels (the executor names only the `_mrv` forms). Add
+  `cargo doc` for the Apple target to the `metal-check` job. Move the
+  `native_kern` match (a local in `weight_qui`) into `policy.rs` and build the
+  `weight_buf` refusal message from it (closing
   `B-METAL-DEQUANT-CACHE-MESSAGE`), since its doc comment still says the IQ2,
   IQ3, TQ and fp4 formats "fall here" though they have native kernels.
 - **Stale text fixed here:** the `MetalCfg` doc in

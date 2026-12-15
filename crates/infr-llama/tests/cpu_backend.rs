@@ -2167,7 +2167,7 @@ fn smollm3_render(model: &infr_llama::SeamModel, prompt: &str) -> String {
 // case matches for 7 and then sits on a near tie between end-of-turn and " Paris": both engines'
 // prefill of that prefix rank end-of-turn first, while llama.cpp's token-by-token decode ranks
 // " Paris" first, which is what `llama-completion` prints ("Paris. Paris is a city …"). The
-// measured margins are in docs/backlog.md (B161). Since the activation split infr's text starts
+// measured margins are in docs/backlog.md (B167). Since the activation split infr's text starts
 // the same way.
 const SMOLLM3_GOLDEN: &[(&str, usize, u64)] = &[
     ("The capital of France is", 32, 0x96c3bb546e0336bf),

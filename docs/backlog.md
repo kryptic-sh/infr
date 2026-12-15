@@ -254,24 +254,23 @@ pages'", which is then not quite true. Either make `--standard` print the `Run`
 column (taking a run key from a flag) or fix the doc comment to say the page
 adds it. Not verified: whether a run key flag fits the existing flags.
 
-### B-AMDWIN-PAGE-RADV-CITERS — windows-9060xt: repoint two citations into the RADV page (2026-12-15)
+### B-AMDWIN-PAGE-RADV-CITERS — windows-9060xt: repoint citations into the RADV page (2026-12-15)
 
 **For windows-9060xt, the owner of `docs/perf/devices/rx9060xt-amdwin.md`.**
 `docs/perf/README.md` ("Freshness") keeps a cited entry until its citation is
 repointed, and a citer on another machine's page is that owner's to repoint. The
-RADV page therefore still carries two entries for you:
+RADV page therefore still carries one entry for you:
 
 - The `gemm.float_coopmat` A/B is renamed to "2026-12-12: `gemm.float_coopmat`,
   ON against OFF" (the live A/B behind the row `radv-rdna4-float-coopmat-off`).
   Your `gemm.float_coopmat` entry still quotes the old title, "Float GEMMs:
   coopmat against the fma GEMM": repoint it to the new one.
-- "Flash prefill per-op profile (2026-11-30)", cited by your d8192 profile
-  paragraph ("See `rx9060xt-radv.md` for the RADV column"). Repoint it to
-  `docs/perf/vulkan-long-context.md`, "Flash prefill per-op profile, Mesa 25.3.5
-  (2026-11-30)", which holds the same text; linux-9060xt then deletes the entry
-  from the RADV page.
 
-Delete this entry once both are done.
+The profile repoint has landed: `docs/perf/vulkan-long-context.md` now cites its
+own copy, so linux-9060xt can delete "Flash prefill per-op profile (2026-11-30)"
+from the RADV page.
+
+Delete this entry once the `gemm.float_coopmat` handoff is done.
 
 ### B-TABLE-TOML-RADV-9060-EVIDENCE — two `table.toml` evidence strings cite RADV-page content that moved (2026-12-15)
 

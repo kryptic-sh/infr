@@ -606,8 +606,7 @@ done.
 
 ### Flash prefill per-op profile, Mesa 25.3.5 (2026-11-30)
 
-Copied here on 2026-12-15 from `perf/devices/rx9060xt-radv.md`, which keeps its
-copy until `rx9060xt-amdwin.md`'s citation is repointed.
+Copied here on 2026-12-15 from `perf/devices/rx9060xt-radv.md`.
 
 Mesa RADV 25.3.5, `main` at `07f85355`, recorded 2026-11-30, Qwen3-1.7B Q4_K_M,
 pp512 at d8192, Vulkan0, default config (the 64-row tile;
@@ -1248,8 +1247,8 @@ Per-op profile of the timed pp512 (the exit `== per-op device report`):
   The GEMMs stay flat.
 
 For the d8192 profile, the same kernel source under RADV takes about 40% longer
-per dispatch. See [`rx9060xt-radv.md`](devices/rx9060xt-radv.md) for the RADV
-column.
+per dispatch. See "Flash prefill per-op profile, Mesa 25.3.5 (2026-11-30)" above
+for the RADV column.
 
 ### Qwen3-1.7B at depth, Ryzen 5 7600 iGPU (2026-11-28/29 bring-up)
 

@@ -22,10 +22,11 @@ Read this first when picking up the project. Replace it, don't append to it,
 whenever the state below changes.
 
 **Paused (2026-12-15 evening).** The owner paused all work on the orchestrating
-machine (mxaddict-pc: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV) and
-put it in low compute mode (`gatr mode` reads `low-compute`; only the owner
-turns it off). Nothing runs there. The other three machines have wrapped up
-their non-heapr work and stand by for heapr checks only.
+machine (mxaddict-pc: RX 7900 XTX `Vulkan0`, Raphael iGPU `Vulkan1`, RADV);
+nothing runs there until a session picks this handoff up. Low compute mode is
+off (`gatr mode` reads `normal`), so GPU work and measurements are allowed when
+work resumes. The other three machines have wrapped up their non-heapr work and
+stand by for heapr checks only.
 
 **Priority.** heapr (plan 36, `docs/plan/36-heapr.md`) first, on the owner's
 direction of 2026-12-15; then back to the accuracy and perf queue (owner,

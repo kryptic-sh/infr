@@ -1795,8 +1795,10 @@ pub(crate) static PARAMS: &[Param] = &[
         ty: uint(1, 4096),
         axis: Axis::None,
         doc: "the largest shared block, in MiB, a memory type that is not host-visible grows \
-              to; a buffer larger than the block its type would open next gets a block of its \
-              own. The device's maxMemoryAllocationSize and the type's heap cap it further",
+              to; a buffer below 32 MiB larger than the block its type would open next gets a \
+              block of its own, while a pooled activation of 32 MiB or more \
+              (memory.act_pool_max_mib) opens a shared block at least its own size. The \
+              device's maxMemoryAllocationSize and the type's heap cap it further",
         rule: "256, gpu-allocator's former fixed device block, the cap of the doubling \
                schedule infr has run since aad0c0d6 (gpu-allocator 0.28)",
         default: |_, _| Value::Uint(crate::pool::MAX_DEVICE_BLOCK >> 20),
@@ -1820,6 +1822,24 @@ pub(crate) static PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(0),
         get: |t, _| Value::Uint(u64::from(t.retain_mib)),
         set: |t, _, v| t.retain_mib = v.u32(),
+    },
+    Param {
+        family: "memory",
+        name: "act_pool_max_mib",
+        kind: Kind::Host,
+        ty: uint(1, 4096),
+        axis: Axis::None,
+        doc: "the size, in MiB, from which an activation buffer gets a dedicated \
+              VkDeviceMemory of its own; a smaller one is a range of the Vulkan pool's shared \
+              blocks, kept for the next forward by the activation cache and memory.retain_mib. \
+              A pooled activation of 32 MiB or more opens a shared block at least its own size. \
+              KV cache, weight and arena buffers stay dedicated, and every other buffer is \
+              pooled below 32 MiB, whatever this says",
+        rule: "32, the size every buffer has been dedicated from since before the heapr pool \
+               (DEDICATED_MIN)",
+        default: |_, _| Value::Uint(crate::DEDICATED_MIN >> 20),
+        get: |t, _| Value::Uint(u64::from(t.act_pool_max_mib)),
+        set: |t, _, v| t.act_pool_max_mib = v.u32(),
     },
     // ── logits ───────────────────────────────────────────────────────────────
     Param {

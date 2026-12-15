@@ -820,9 +820,9 @@ In build order. Every test below is **proposed, not written**.
     whatever the retention rule, and the recycler's exact-size cache does not
     hold it either: `VkBuffer::drop` recycles only buffers that are not
     dedicated, so the cache keeps shared ranges and personal blocks below 32
-    MiB. S4d either lowers the pooling threshold for activations when retention
-    is on (fewer opens, more resident memory), or leaves the large activations
-    dedicated and keeps the recycler for what it serves. Lowering the threshold
+    MiB. S4d either raises the size up to which activations are pooled when
+    retention is on (fewer opens, more resident memory), or leaves the large
+    activations dedicated and keeps the recycler for what it serves. Raising it
     needs three things: `block_size` at least the request (else the request is a
     personal block, which is destroyed on free like a dedicated one), a change
     to `charged()`, which charges any request of `DEDICATED_MIN` or more its own
@@ -833,6 +833,55 @@ In build order. Every test below is **proposed, not written**.
     evidence; removing `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`)
     is then a Breaking entry in `CHANGELOG.md`. heapr itself reads no
     environment variable or config.
+
+    **Part 1 (`memory.act_pool_max_mib`) shipped; XTX and Raphael measured;
+    recycler removal waits on the offline machines.** The
+    `memory.act_pool_max_mib` tuning parameter (`INFR_TUNE`, default 32, so
+    nothing changes by default) is the size from which an activation is
+    dedicated; raised, the larger activations are pooled. It meets the three
+    requirements: `BlockPolicy::block_size` answers at least the request for a
+    shared request in `[DEDICATED_MIN, memory.act_pool_max_mib)` (at the default
+    of 32 that range is empty and `BlockPolicy` matches `VkPolicy`); `charged()`
+    follows the heap's plan whatever the request's size, so a pooled activation
+    is charged the block it opens and a dedicated one its own size; and
+    `pool::dedicates` limits the setting to activations (`make_alloc`'s
+    `PoolUse::Activations`), while KV, weight and arena buffers stay dedicated
+    at any size and every other buffer from `DEDICATED_MIN`. `VkBuffer::drop`
+    holds every activation that is not dedicated, so the recycler holds the
+    pooled ones too, within `kernels.vulkan.act_recycle_mb`: one bigger than
+    that budget is not held but freed at once (`Recycler::put` hands it back),
+    and held ones are evicted oldest first to make room. The S4a counter counts
+    a dedicated block as an open, so the opens of the two arms compare.
+
+    **Measurements (S4d part 1 build, arms interleaved under `gatr perf`):**
+    - **Large-activation pooling on RX 7900 XTX (`Vulkan0`, RADV, Mesa 26.3.1,
+      Qwen3-30B-A3B streamed: `Q4_K_M` with `INFR_VRAM_LIMIT=10g` and `Q8_0`
+      30.3 GiB, `pp2048 -u 512` and `tg128` at `d0`/`16k`/`32k`, start load
+      0.85):** `memory.act_pool_max_mib=512` cut prefill opens from 27 to 19 per
+      11 forwards, and to 5 with `memory.retain_mib=512` at ~320 MiB more peak;
+      every cell's speed was within ~1% of default, so the default stays 32.
+    - **Recycler on (default 64 MiB) vs off (`INFR_ACT_RECYCLE_MB=0`), RX 7900
+      XTX (`Vulkan0`, RADV, same 12 streamed cells, start load 0.94):** opens
+      27→48, peak −180–220 MiB; every cell within ±1% except `Q8_0` decode up to
+      +2% faster with the recycler off (`d0 tg128` 56.2/56.0 vs 58.2/56.1,
+      `d16k tg128` 42.3/42.7 vs 43.5/43.2).
+    - **Recycler on vs off, Raphael iGPU (`Vulkan1`, RADV, `Qwen3-0.6B:Q4_K_M`,
+      `pp2048 -u 512` and `tg128`, interleaved `A D A D`):**
+      - `d0` (start load 0.14): `pp2048` 366.02/365.69 vs 367.22/366.46
+        (`1.003x`), `tg128` 68.42/68.46 vs 68.55/68.34 (`1.000x`).
+      - `d4096` (start load 1.52 right after another job finished, end load
+        0.16): `pp2048` 124.79/124.88 vs 124.63/124.83 (`0.999x`), `tg128`
+        37.76/37.85 vs 37.74/37.74 (`0.998x`).
+      - `d16384 pp2048` (1 pair, same run as `d0`): 41.21 vs 40.95 (`0.994x`);
+        `d32768` not run on the 2-CU iGPU.
+      - `INFR_PROF_VRAM=1` (`pp2048 d0`, 11 forwards): opens 4→32, peak
+        669.8→606.0 MiB (−63.8 MiB).
+    - **Decision:** keep `memory.act_pool_max_mib` at default 32; defer removing
+      `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`) until the same
+      recycler on/off measurement runs on the offline machines (`office-infr`
+      MX550 + Xe1, `linux-9060xt-infr` RX 9060 XT + 7600 iGPU,
+      `windows-9060xt-infr` RX 9060 XT + Raphael WDDM; tracked in
+      `B-S4D-RECYCLER-OTHER-MACHINES`).
 
   **Near the budget, a block is sized to the request (owner, 2026-12-13, from
   office-infr's measurements on the MX550, driver 620.85.02).** This is S4c's

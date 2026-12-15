@@ -16,7 +16,7 @@ correctness reviews (2026-08); the tag is a historical marker, not a link.
 
 ## Open
 
-### B-HANDOFF — where the work stands, for the next session or model (2026-12-15)
+### B-HANDOFF — where the work stands, for the next session or model (2026-12-16)
 
 Read this first when picking up the project. Replace it, don't append to it,
 whenever the state below changes.
@@ -42,23 +42,25 @@ edited only by their own machine.
 **heapr, plan 36.**
 
 - On main: S1, S2, S3, S5, S4a, S4b (with office-infr's MX550 KV-pricing fix and
-  linux-9060xt's unified-memory settle fix) and S4c, plus office-infr's
-  drift-proof guard tests. heapr 0.2.1, 0.2.2 and heapr-vulkan 0.2.0 are on
-  crates.io. The S4b-to-S4c stack was checked at `3caa274e` against `2f213db8`
-  on all four machines: tokens identical everywhere, tolerance and parity
-  unchanged, and only failures already in the backlog. One test S4c rewrote
-  failed on the Xe1 from its own drifting precondition; office-infr's test fix
-  closed that.
-- **S4d** (the large-activation and recycler decision) is in progress on
-  `xtx/heapr-s4d`. Part 1 adds `memory.act_pool_max_mib`, which pools
-  activations below it; the default of 32 changes nothing. Reviewed clean, not
-  pushed yet. Measured on the RX 7900 XTX with Qwen3-30B-A3B streamed (Q4_K_M
-  under a 10 GB `INFR_VRAM_LIMIT`, and Q8_0 at 30.3 GiB), pp2048 at ubatch 512
-  and tg128, at d0, 16k and 32k, arms interleaved under `gatr perf`. Activations
-  pooled cut prefill opens from 27 to 19 per 11 forwards, and to 5 with
-  `memory.retain_mib=512` at about 320 MiB more peak. Every cell's speed was
-  within 1% of the default. The recycler's own on/off timing is the last
-  measurement; it decides whether `kernels.vulkan.act_recycle_mb` goes.
+  linux-9060xt's unified-memory settle fix), S4c (with office-infr's drift-proof
+  guard tests), and S4d Part 1 (`memory.act_pool_max_mib`, default 32). heapr
+  0.2.1, 0.2.2 and heapr-vulkan 0.2.0 are on crates.io. The S4b-to-S4c stack was
+  checked at `3caa274e` against `2f213db8` on all four machines: tokens
+  identical everywhere, tolerance and parity unchanged, and only failures
+  already in the backlog. One test S4c rewrote failed on the Xe1 from its own
+  drifting precondition; office-infr's test fix closed that.
+- **S4d** (the large-activation and recycler decision): Part 1
+  (`memory.act_pool_max_mib`, default 32) is on `main`. On the RX 7900 XTX
+  (Qwen3-30B-A3B streamed `Q4_K_M` under `INFR_VRAM_LIMIT=10g` and `Q8_0` 30.3
+  GiB, `pp2048 -u 512` and `tg128` at `d0`/`16k`/`32k`, S4d part 1 build),
+  `memory.act_pool_max_mib=512` cut prefill opens from 27 to 19 per 11 forwards
+  (and to 5 with `memory.retain_mib=512` at ~320 MiB more peak) with every cell
+  within ~1%, so default stays 32. Recycler on (64 MiB) vs off
+  (`INFR_ACT_RECYCLE_MB=0`) was within ±1% on the XTX (up to +2% faster on
+  `Q8_0` decode, peak −180–220 MiB) and within 0.6% on the Raphael iGPU
+  (`Qwen3-0.6B:Q4_K_M`, peak −63.8 MiB). Removing
+  `kernels.vulkan.act_recycle_mb` is deferred pending the same recycler on/off
+  check on the offline machines (`B-S4D-RECYCLER-OTHER-MACHINES`).
 - **Then remove gpu-allocator,** deciding whether the differential test keeps it
   as a dev-dependency (`B-HEAPR-DIFFERENTIAL-SHARED-BAR`).
 - **Acceptance per slice:**
@@ -143,6 +145,26 @@ unconfirmed and stay until someone with that hardware runs exl3.
   fixes. The plan is `docs/plan/38-pq2_0m-kv-cache.md`.
 - **Native CUDA, ROCm and MLX backends:** later, once the hardware is here
   (`B-NATIVE-BACKENDS-LATER`).
+
+### B-S4D-RECYCLER-OTHER-MACHINES — recycler on/off timing on the offline machines (2026-12-16)
+
+**Tag:** plan-36-s4d.
+
+Removing `kernels.vulkan.act_recycle_mb` (`INFR_ACT_RECYCLE_MB`, default 64 MiB)
+waits on the recycler on vs off (`INFR_ACT_RECYCLE_MB=0`) interleaved timing
+measurement on the machines that were offline when S4d Part 1 landed:
+
+- `office-infr`: NVIDIA MX550 (620.85.02) and Intel Xe1 (Mesa ANV)
+- `linux-9060xt-infr`: RX 9060 XT and Ryzen 5 7600 iGPU (RADV)
+- `windows-9060xt-infr`: RX 9060 XT and Raphael iGPU (AMD Windows WDDM 26.11.2)
+
+On `mxaddict-pc` (the S4d part 1 build), turning the recycler off was within ±1%
+on the RX 7900 XTX (streamed Qwen3-30B-A3B `Q4_K_M`/`Q8_0`, up to +2% faster on
+`Q8_0` decode, opens 27→48, peak −180–220 MiB) and within 0.6% on the Raphael
+iGPU (`Qwen3-0.6B:Q4_K_M`, opens 4→32, peak −63.8 MiB). Once the three offline
+machines report their interleaved on/off timings (and VRAM opens/peak), decide
+whether `kernels.vulkan.act_recycle_mb` is removed (a Breaking entry in
+`CHANGELOG.md`).
 
 ### B-AMDWIN-UB-SPREAD-PARKED — the rule (c) ub spread for the AMD Windows mrows row: 23 of 28 runs done, parked (2026-12-15)
 

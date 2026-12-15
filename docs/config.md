@@ -507,8 +507,10 @@ moment its last buffer goes (except the last open block of a memory type, and
 the blocks the `memory.retain_mib` tuning parameter keeps, none by default), so
 a forward that fills several blocks opened and destroyed them every time. The
 pool's block sizes and that retention budget are the `memory.block_min_mib`,
-`memory.block_max_mib` and `memory.retain_mib` tuning parameters, described in
-[kernel-tuning.md](kernel-tuning.md); a block the allocation guard refuses is
+`memory.block_max_mib` and `memory.retain_mib` tuning parameters, and the size
+from which an activation buffer is dedicated instead (by default 32 MiB, and a
+dedicated buffer is never held here) is `memory.act_pool_max_mib`, all described
+in [kernel-tuning.md](kernel-tuning.md); a block the allocation guard refuses is
 replaced once by a block the buffer's own size before the allocation fails. With
 the cache on, a dropped activation buffer in a shared block is held instead, and
 the next request of exactly its size takes it back; a forward whose buffers

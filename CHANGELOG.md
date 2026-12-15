@@ -66,6 +66,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   block, as before). It is forced to 0 on a device without
   `VK_EXT_memory_budget`. At the defaults the pool allocates exactly as before.
   `docs/kernel-tuning.md` describes them.
+- **`memory.act_pool_max_mib` tuning parameter** (default 32): the size, in MiB,
+  from which a Vulkan activation buffer gets a dedicated `VkDeviceMemory`
+  instead of a range of the pool's shared blocks. Raised, the larger activations
+  are pooled, held by the activation cache and kept by `memory.retain_mib`
+  rather than allocated and freed every forward; a pooled activation of 32 MiB
+  or more opens a shared block at least its own size, and the allocation guard
+  is charged that block. KV cache, weight and arena buffers stay dedicated, and
+  every other buffer is pooled below 32 MiB as before. At the default the pool
+  allocates exactly as before. `docs/kernel-tuning.md` describes it.
 - **`infr compare --standard <models...>`** runs the standard benchmark set of
   `docs/plan/40-benchmark-standard.md` on infr and llama.cpp: each cell twice
   per tool in ABBA order, `-r` reps each, printed as a

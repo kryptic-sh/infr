@@ -1,8 +1,9 @@
 //! What a device-local allocation commits, for the VRAM guard (`VulkanBackend::check_vram_commit`),
 //! and the pool that makes it.
 //!
-//! A buffer below `DEDICATED_MIN` is sub-allocated from a shared block of its memory type, and a
-//! device's live memory budget counts each such block whole from the moment it is opened (on a
+//! A buffer below `DEDICATED_MIN`, and an activation buffer below `memory.act_pool_max_mib`
+//! ([`dedicates`]), is sub-allocated from a shared block of its memory type, and a device's live
+//! memory budget counts each such block whole from the moment it is opened (on a
 //! driver whose own figure does not, the backend holds the reading at the budget it had at open,
 //! which makes it so: `VulkanShared::budget_ceiling`). A pooled buffer that lands in the free
 //! space of an open block therefore commits nothing new, and one that opens a block commits the
@@ -26,7 +27,9 @@
 //!   host-visible, by default [`MIN_DEVICE_BLOCK`] and [`MAX_DEVICE_BLOCK`]; [`MIN_HOST_BLOCK`] and
 //!   [`MAX_HOST_BLOCK`] for a host-visible one, by its flags). A request larger than the block its
 //!   type would open next gets a personal block of its own, with no dedicated info chained, and is
-//!   charged its size. A dedicated request ([`DedicatedBuffer`]) gets one with
+//!   charged its size, except that a shared request in `[DEDICATED_MIN, memory.act_pool_max_mib)`
+//!   (an activation `memory.act_pool_max_mib` pools) opens a shared block at least its own size
+//!   instead, and is charged that block. A dedicated request ([`DedicatedBuffer`]) gets one with
 //!   `VkMemoryDedicatedAllocateInfo`. When the guard refuses a block bigger than the request that
 //!   opens it, the allocation is planned again once with a block the request's size
 //!   ([`BlockPolicy`]'s `fit_request`).
@@ -115,8 +118,9 @@ pub(crate) fn block_policy(
 }
 
 /// The pool's block tunables, resolved for one device: the schedule of a memory type that is not
-/// host-visible (`memory.block_min_mib`, `memory.block_max_mib`) and the emptied blocks a
-/// device-local type that is not host-visible keeps (`memory.retain_mib`).
+/// host-visible (`memory.block_min_mib`, `memory.block_max_mib`), the emptied blocks a
+/// device-local type that is not host-visible keeps (`memory.retain_mib`), and the size below
+/// which an activation is pooled (`memory.act_pool_max_mib`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BlockSizing {
     /// The first shared block of a type that is not host-visible, in bytes.
@@ -128,6 +132,11 @@ pub(crate) struct BlockSizing {
     /// last block's included. A type with one block open keeps it whatever this is; at 0 a type
     /// keeps only that last block.
     pub(crate) retain_bytes: u64,
+    /// The size, in bytes, below which an activation buffer is pooled (`memory.act_pool_max_mib`).
+    /// Shared requests in `[DEDICATED_MIN, act_pool_max_bytes)` open a shared block at least their
+    /// own size; at the default (`DEDICATED_MIN`), that range is empty and [`BlockPolicy`] matches
+    /// [`VkPolicy`].
+    pub(crate) act_pool_max_bytes: u64,
 }
 
 impl BlockSizing {
@@ -145,6 +154,7 @@ impl BlockSizing {
             } else {
                 0
             },
+            act_pool_max_bytes: mib(tuning.act_pool_max_mib),
         }
     }
 
@@ -160,14 +170,15 @@ impl BlockSizing {
 
 #[cfg(test)]
 impl Default for BlockSizing {
-    /// The tunables' generic defaults: [`allocation_sizes`], and a retention budget of 0, so each
-    /// type keeps only its last block.
+    /// The tunables' generic defaults: [`allocation_sizes`], a retention budget of 0 (so each
+    /// type keeps only its last block), and `act_pool_max_bytes` at [`DEDICATED_MIN`].
     fn default() -> Self {
         let sizes = allocation_sizes();
         BlockSizing {
             device_min: sizes.device_min,
             device_max: sizes.device_max,
             retain_bytes: 0,
+            act_pool_max_bytes: DEDICATED_MIN,
         }
     }
 }
@@ -184,6 +195,8 @@ pub(crate) struct BlockPolicy {
     retaining: u32,
     /// [`BlockSizing::retain_bytes`].
     retain_bytes: u64,
+    /// [`BlockSizing::act_pool_max_bytes`].
+    act_pool_max_bytes: u64,
     /// While set, `block_size` answers the request itself, so the heap opens a shared block that
     /// holds exactly that request: what [`allocate_fitted`] asks for once, after the guard refused
     /// a block bigger than the request. It is an `Arc` of an atomic so that the [`Fitting`] that
@@ -209,6 +222,7 @@ impl BlockPolicy {
             inner: VkPolicy::new(props, max_allocation_size).with_sizes(sizing.sizes()),
             retaining: retaining_mask(props),
             retain_bytes: sizing.retain_bytes,
+            act_pool_max_bytes: sizing.act_pool_max_bytes,
             fit_request: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -220,6 +234,12 @@ impl BlockPolicy {
 }
 
 impl Policy for BlockPolicy {
+    /// [`VkPolicy`]'s schedule, under which a request bigger than the block is personal, except
+    /// that a request in `[DEDICATED_MIN, act_pool_max_bytes)` opens a shared block at least its
+    /// own size: such a request reaches the heap shared only as an activation
+    /// `memory.act_pool_max_mib` pooled ([`dedicates`]), and a personal block is destroyed when
+    /// its allocation is freed, as the dedicated block pooling it replaces was. At the default
+    /// (`act_pool_max_bytes == DEDICATED_MIN`), that range is empty and this matches [`VkPolicy`].
     fn block_size(&self, memory_type: u32, open_blocks: usize, request: u64) -> u64 {
         if self.fit_request.load(Ordering::Relaxed) {
             // heapr opens a shared block of this size, not a personal one, for a request that is
@@ -227,7 +247,12 @@ impl Policy for BlockPolicy {
             // no room.
             return request;
         }
-        self.inner.block_size(memory_type, open_blocks, request)
+        let block = self.inner.block_size(memory_type, open_blocks, request);
+        if request >= DEDICATED_MIN && request < self.act_pool_max_bytes {
+            block.max(request)
+        } else {
+            block
+        }
     }
 
     /// A type's last block is kept, as [`VkPolicy`] keeps it; so is any emptied block of a
@@ -347,10 +372,12 @@ pub(crate) fn fits_budget(used: u64, want: u64, budget: u64) -> bool {
 
 /// What the guard is asked about a request that [`heapr::Heap::alloc`] plans to commit as `plan`:
 /// `size` is the request's size, and `live` a device with a live budget, without one of which the
-/// guard counts this backend's own allocations by their size, so every request is charged that. A
-/// request of at least [`DEDICATED_MIN`] is charged its size too.
+/// guard counts this backend's own allocations by their size, so every request is charged that.
+/// With one, the plan decides, whatever the request's size: a dedicated or personal block is
+/// charged its size, and a shared request (an activation `memory.act_pool_max_mib` pools at
+/// [`DEDICATED_MIN`] or more included) what it opens.
 fn charged(plan: &heapr::Commit, size: u64, live: bool) -> Commit {
-    if !live || size >= DEDICATED_MIN {
+    if !live {
         return Commit::Own(size);
     }
     match *plan {
@@ -363,6 +390,31 @@ fn charged(plan: &heapr::Commit, size: u64, live: bool) -> Commit {
             block: block_size,
             request,
         },
+    }
+}
+
+/// What a buffer the backend allocates from the pool is for, which decides the size from which it
+/// gets a dedicated `VkDeviceMemory` ([`dedicates`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PoolUse {
+    /// Dedicated whatever its size: a KV cache buffer, a weight or paged-MoE arena block, and
+    /// whatever else asks for it (`make_buf_ex`'s `force_dedicated`).
+    Dedicated,
+    /// A forward's activation buffer: dedicated from `memory.act_pool_max_mib`.
+    Activations,
+    /// Any other buffer: dedicated from [`DEDICATED_MIN`].
+    Other,
+}
+
+/// Whether a buffer for `pool_use` whose memory requirements are `size` bytes gets a dedicated
+/// block, at `tuning`'s `memory.act_pool_max_mib`. The pool's policy opens a shared block at least
+/// the size of a pooled request of [`DEDICATED_MIN`] or more ([`BlockPolicy`]), and the guard
+/// charges it as any shared request ([`charged`]).
+pub(crate) fn dedicates(pool_use: PoolUse, size: u64, tuning: &crate::tuning::Tuning) -> bool {
+    match pool_use {
+        PoolUse::Dedicated => true,
+        PoolUse::Activations => size >= u64::from(tuning.act_pool_max_mib) << 20,
+        PoolUse::Other => size >= DEDICATED_MIN,
     }
 }
 
@@ -915,8 +967,8 @@ mod tests {
     }
 
     /// The guard is charged what the heap plans: nothing inside an open block, the whole block a
-    /// request opens, the request's own size for a block of its own, and its size whatever the
-    /// plan for a request of `DEDICATED_MIN` or more or on a device without a live budget.
+    /// request opens, whatever the request's size, the request's own size for a block of its own,
+    /// and its size whatever the plan on a device without a live budget.
     #[test]
     fn the_guard_is_charged_what_the_heap_plans_to_commit() {
         let new = |block_size, request| heapr::Commit::NewBlock {
@@ -943,9 +995,18 @@ mod tests {
             Commit::Own(MIB)
         );
         assert_eq!(
-            charged(&new(MAX_DEVICE_BLOCK, DEDICATED_MIN), DEDICATED_MIN, true),
+            charged(&heapr::Commit::Own(DEDICATED_MIN), DEDICATED_MIN, true),
             Commit::Own(DEDICATED_MIN),
-            "a request of DEDICATED_MIN is charged its size"
+            "a dedicated request of DEDICATED_MIN is charged its size"
+        );
+        assert_eq!(
+            charged(&new(MAX_DEVICE_BLOCK, DEDICATED_MIN), DEDICATED_MIN, true),
+            Commit::NewBlock {
+                block: MAX_DEVICE_BLOCK,
+                request: DEDICATED_MIN
+            },
+            "a pooled request of DEDICATED_MIN (an activation memory.act_pool_max_mib pools) is \
+             charged the block it opens"
         );
         // One byte under it is not dedicated (`make_buf_ex` keeps it in the pool): when it opens a
         // block of that class, the guard is charged the block, not the request.
@@ -965,6 +1026,144 @@ mod tests {
             charged(&heapr::Commit::InOpenBlock, MIB, false),
             Commit::Own(MIB),
             "without a live budget every request is charged its size"
+        );
+    }
+
+    /// Which buffers get a dedicated block: an activation from `memory.act_pool_max_mib`, by
+    /// default `DEDICATED_MIN`, so a 48 MiB activation is dedicated at the default and pooled with
+    /// the setting at 64; a buffer that asks for one (KV cache, weight and arena blocks) at any
+    /// size; and every other buffer from `DEDICATED_MIN`, whatever the setting.
+    #[test]
+    fn an_activation_is_dedicated_from_act_pool_max_mib_and_nothing_else_is() {
+        use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+        let request = 48 * MIB;
+        let default = fixture_tuning("unknown");
+        assert_eq!(u64::from(default.act_pool_max_mib) << 20, DEDICATED_MIN);
+        assert!(dedicates(PoolUse::Activations, request, &default));
+        assert!(dedicates(PoolUse::Activations, DEDICATED_MIN, &default));
+        assert!(!dedicates(
+            PoolUse::Activations,
+            DEDICATED_MIN - 1,
+            &default
+        ));
+        let raised = fixture_tuning_env("unknown", &[("INFR_TUNE", "memory.act_pool_max_mib=64")]);
+        assert_eq!(raised.act_pool_max_mib, 64, "the setting resolved");
+        assert!(
+            !dedicates(PoolUse::Activations, request, &raised),
+            "a 48 MiB activation is pooled below 64 MiB"
+        );
+        assert!(!dedicates(PoolUse::Activations, 64 * MIB - 1, &raised));
+        assert!(dedicates(PoolUse::Activations, 64 * MIB, &raised));
+        let lowered = fixture_tuning_env("unknown", &[("INFR_TUNE", "memory.act_pool_max_mib=16")]);
+        assert_eq!(lowered.act_pool_max_mib, 16, "the lowered setting resolved");
+        assert!(
+            dedicates(PoolUse::Activations, 16 * MIB, &lowered),
+            "a 16 MiB activation dedicates when act_pool_max_mib = 16"
+        );
+        assert!(!dedicates(PoolUse::Activations, 16 * MIB - 1, &lowered));
+        assert!(
+            !dedicates(PoolUse::Other, 16 * MIB, &lowered),
+            "a 16 MiB non-activation stays pooled when act_pool_max_mib = 16"
+        );
+        let props = discrete(8192, 8192, 256);
+        let lowered_policy =
+            BlockPolicy::new(&props, u64::MAX, BlockSizing::from_tuning(&lowered, true));
+        let vk_policy = block_policy(&props, u64::MAX);
+        for ty in 0..4 {
+            for open in 0..5 {
+                for req_size in [DEDICATED_MIN, 48 * MIB, 300 * MIB] {
+                    assert_eq!(
+                        lowered_policy.block_size(ty, open, req_size),
+                        vk_policy.block_size(ty, open, req_size),
+                        "act_pool_max_mib < 32 leaves BlockPolicy matching VkPolicy for >= DEDICATED_MIN: ty={ty} open={open} req={req_size}"
+                    );
+                }
+            }
+        }
+        for tuning in [&default, &raised, &lowered] {
+            assert!(
+                dedicates(PoolUse::Dedicated, request, tuning),
+                "a KV, weight or arena buffer stays dedicated"
+            );
+            assert!(dedicates(PoolUse::Dedicated, 1, tuning));
+            assert!(
+                dedicates(PoolUse::Other, request, tuning),
+                "a staging or readback buffer is dedicated from DEDICATED_MIN"
+            );
+            assert!(!dedicates(PoolUse::Other, DEDICATED_MIN - 1, tuning));
+        }
+    }
+
+    /// A 48 MiB activation that `memory.act_pool_max_mib` = 64 pools, and one of exactly
+    /// `DEDICATED_MIN`, opens a shared block of at least its size, not a personal one, at the
+    /// default schedule (whose first block is 4 MiB) and under a maximum below the request; the
+    /// guard is charged that block, as for any shared request; and once freed the block stays
+    /// open, so the next one lands in it and commits nothing. A request below `DEDICATED_MIN`
+    /// bigger than the next block is still personal.
+    #[test]
+    fn a_pooled_large_activation_opens_a_shared_block_and_is_charged_it() {
+        use crate::tuning::tests::fixture_tuning_env;
+        let props = discrete(8192, 8192, 256);
+        for (tune, request) in [
+            "memory.act_pool_max_mib=64",
+            "memory.act_pool_max_mib=64,memory.block_max_mib=16",
+        ]
+        .into_iter()
+        .flat_map(|tune| [(tune, DEDICATED_MIN), (tune, 48 * MIB)])
+        {
+            let tuning = fixture_tuning_env("unknown", &[("INFR_TUNE", tune)]);
+            let tune = format!("{tune}, {} MiB", request / MIB);
+            assert!(!dedicates(PoolUse::Activations, request, &tuning), "{tune}");
+            let mut h = Heap::new(
+                MockBackend,
+                BlockPolicy::new(&props, u64::MAX, BlockSizing::from_tuning(&tuning, true)),
+            );
+            let shared = Request::<MockBackend>::shared(0, request, 256);
+            let plan = h.plan(&shared).unwrap();
+            let heapr::Commit::NewBlock { block_size, .. } = plan else {
+                panic!("{tune}: a pooled activation is not a new shared block: {plan:?}");
+            };
+            assert!(block_size >= request, "{tune}: {block_size}");
+            assert_eq!(
+                charged(&plan, request, true),
+                Commit::NewBlock {
+                    block: block_size,
+                    request
+                },
+                "{tune}: charged the block it opens"
+            );
+            let first = h.alloc(&shared, |_| Ok::<(), ()>(())).unwrap();
+            assert_eq!(first.kind(), AllocationKind::Shared, "{tune}");
+            h.free(first);
+            assert_eq!(
+                h.type_stats(0).shared_blocks,
+                1,
+                "{tune}: the block stays open"
+            );
+            let plan = h.plan(&shared).unwrap();
+            assert_eq!(plan, heapr::Commit::InOpenBlock, "{tune}");
+            assert_eq!(charged(&plan, request, true), Commit::InOpenBlock, "{tune}");
+        }
+        let h = Heap::new(
+            MockBackend,
+            BlockPolicy::new(&props, u64::MAX, BlockSizing::default()),
+        );
+        assert_eq!(
+            h.plan(&Request::<MockBackend>::shared(0, DEDICATED_MIN - 1, 256)),
+            Ok(heapr::Commit::Personal(DEDICATED_MIN - 1)),
+            "below DEDICATED_MIN a request bigger than the next block is personal, as before"
+        );
+        assert_eq!(
+            h.plan(&Request::<MockBackend>::shared(0, DEDICATED_MIN, 256)),
+            Ok(heapr::Commit::Personal(DEDICATED_MIN)),
+            "at the default act_pool_max_bytes == DEDICATED_MIN, a >= DEDICATED_MIN request \
+             bigger than the next block is personal, matching VkPolicy"
+        );
+        assert_eq!(
+            h.plan(&Request::<MockBackend>::shared(0, 64 * MIB + 256, 256)),
+            Ok(heapr::Commit::Personal(64 * MIB + 256)),
+            "at the default, a 64 MiB + 256 B pooled request gets a personal block, not a kept \
+             shared block"
         );
     }
 
@@ -1209,9 +1408,11 @@ mod tests {
 
     /// The pool's own policy at the resolved defaults is `heapr_vulkan`'s, on every device the
     /// tuning fixtures describe: the same block size for every memory type, open count and
-    /// request, and the same keep-or-destroy answer for every emptied block, on a layout with
-    /// room, one with a heap small enough to cap the blocks, and under an allocation limit. A
-    /// retention budget set on a device without a live memory budget is the default too.
+    /// request (including `>= DEDICATED_MIN`, since `act_pool_max_bytes == DEDICATED_MIN` leaves
+    /// the pooled-large-activation range empty), and the same keep-or-destroy answer for every
+    /// emptied block, on a layout with room, one with a heap small enough to cap the blocks, and
+    /// under an allocation limit. A retention budget set on a device without a live memory budget
+    /// is the default too.
     #[test]
     fn the_default_block_policy_answers_as_vkpolicy() {
         use crate::tuning::tests::{fixture_tuning, fixture_tuning_env, fixtures};
@@ -1241,7 +1442,15 @@ mod tests {
                 let theirs = block_policy(props, *max);
                 for ty in 0..4 {
                     for open in 0..10 {
-                        for request in [1, MIB, 5 * MIB, 300 * MIB] {
+                        for request in [
+                            1,
+                            MIB,
+                            5 * MIB,
+                            DEDICATED_MIN - 1,
+                            DEDICATED_MIN,
+                            64 * MIB + 256,
+                            300 * MIB,
+                        ] {
                             assert_eq!(
                                 ours.block_size(ty, open, request),
                                 theirs.block_size(ty, open, request),
@@ -1289,6 +1498,7 @@ mod tests {
                 device_min: 8 * MIB,
                 device_max: 64 * MIB,
                 retain_bytes: 96 * MIB,
+                act_pool_max_bytes: DEDICATED_MIN,
             }
         );
         let policy = BlockPolicy::new(&discrete(8192, 8192, 8192), u64::MAX, sizing);
@@ -1787,21 +1997,25 @@ mod tests {
     fn an_oversized_cpu_to_gpu_fallback_is_refused_without_a_driver_call() {
         // A 256 MiB window, 1 GiB of host memory.
         let pool = stub_pool(discrete(8192, 1024, 256), u64::MAX);
-        let (seen, out) = guard_sees(&pool, Location::CpuToGpu, req(2048 * MIB, ALL), false, true);
         // Only the fallback is attempted: the first type's heap is too small, which needs no
-        // attempt to know. It asks the guard (a request of DEDICATED_MIN or more is charged its
-        // size) and is refused by the backend before the driver is called.
-        assert_eq!(seen, [Commit::Own(2048 * MIB)]);
-        let failed = out.expect_err("2 GiB fits neither heap");
-        assert!(!failed.retry);
-        assert!(
-            failed
-                .error
-                .to_string()
-                .contains("bigger than the memory heap"),
-            "{}",
-            failed.error
-        );
+        // attempt to know. It asks the guard (at default `act_pool_max_bytes == DEDICATED_MIN`,
+        // an oversized shared request plans a personal block, charged its size) and is refused by
+        // the backend before the driver is called.
+        for live in [false, true] {
+            let (seen, out) =
+                guard_sees(&pool, Location::CpuToGpu, req(2048 * MIB, ALL), live, true);
+            assert_eq!(seen, [Commit::Own(2048 * MIB)], "live budget: {live}");
+            let failed = out.expect_err("2 GiB fits neither heap");
+            assert!(!failed.retry);
+            assert!(
+                failed
+                    .error
+                    .to_string()
+                    .contains("bigger than the memory heap"),
+                "{}",
+                failed.error
+            );
+        }
     }
 
     /// Departure from gpu-allocator, a block over its heap: the block a type opens is capped at the

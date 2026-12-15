@@ -1879,7 +1879,8 @@ pub const GENERIC_WEIGHT_OVERHEAD_BP: u32 = 200;
 
 /// Smallest buffer [`VulkanBackend::make_buf_ex`] gives its own dedicated `VkDeviceMemory`; a
 /// smaller one is sub-allocated from one of the pool's shared blocks. KV cache buffers are
-/// dedicated whatever their size (see `make_alloc`).
+/// dedicated whatever their size (see `make_alloc`), and activation buffers from
+/// `memory.act_pool_max_mib`, whose default this is ([`pool::dedicates`]).
 const DEDICATED_MIN: u64 = 32 * 1024 * 1024;
 
 /// Why a device is refused for lacking the device-address path: below Vulkan 1.1 the pool cannot
@@ -7360,8 +7361,27 @@ impl VulkanBackend {
         force_dedicated: bool,
         device_address: bool,
     ) -> Result<VkBuffer> {
+        let pool_use = if force_dedicated {
+            pool::PoolUse::Dedicated
+        } else {
+            pool::PoolUse::Other
+        };
+        self.make_buf_for(size, location, label, pool_use, device_address)
+    }
+
+    /// [`make_buf_ex`](Self::make_buf_ex) for a buffer used as `pool_use`, which decides the size
+    /// from which it gets a dedicated block ([`pool::dedicates`]): `make_alloc` passes
+    /// [`pool::PoolUse::Activations`] for an activation buffer.
+    fn make_buf_for(
+        &self,
+        size: usize,
+        location: Location,
+        label: &str,
+        pool_use: pool::PoolUse,
+        device_address: bool,
+    ) -> Result<VkBuffer> {
         pool::try_after_release(
-            || self.make_buf_ex_once(size, location, label, force_dedicated, device_address),
+            || self.make_buf_ex_once(size, location, label, pool_use, device_address),
             || {
                 if location == Location::GpuOnly {
                     self.release_recycled()
@@ -7379,7 +7399,7 @@ impl VulkanBackend {
         size: usize,
         location: Location,
         label: &str,
-        force_dedicated: bool,
+        pool_use: pool::PoolUse,
         device_address: bool,
     ) -> std::result::Result<VkBuffer, pool::Failed> {
         // `device_address` (the paged-MoE / resident-BDA arena blocks): add SHADER_DEVICE_ADDRESS
@@ -7410,13 +7430,15 @@ impl VulkanBackend {
         // otherwise they sub-allocate into the pool's shared blocks (up to
         // `pool::MAX_DEVICE_BLOCK`) and waste the remainder (e.g. 3×67MB KV buffers per block
         // leave ~55MB unused — ~0.7GB across a long-context KV cache). Small/transient buffers
-        // stay sub-allocated (cheap, pooled).
-        let dedicated = (force_dedicated || requirements.size >= DEDICATED_MIN).then(|| {
-            // SAFETY: `buffer` was created above on this device, is not bound to memory and is
-            // destroyed only on the failure paths below, after the pool is done with it, and
-            // `requirements.size` is what `vkGetBufferMemoryRequirements` reported for it.
-            unsafe { DedicatedBuffer::new(buffer, requirements.size) }
-        });
+        // stay sub-allocated (cheap, pooled), and so do activations below
+        // `memory.act_pool_max_mib`.
+        let dedicated =
+            pool::dedicates(pool_use, requirements.size, &self.shared.tuning).then(|| {
+                // SAFETY: `buffer` was created above on this device, is not bound to memory and is
+                // destroyed only on the failure paths below, after the pool is done with it, and
+                // `requirements.size` is what `vkGetBufferMemoryRequirements` reported for it.
+                unsafe { DedicatedBuffer::new(buffer, requirements.size) }
+            });
 
         // ── UMA spill: device-local heap full, put this on the other heap ─────────────────────
         // UNIFIED-MEMORY PARTS ONLY (`uma_overflow_type` is `None` on every discrete GPU, so a dGPU
@@ -7746,6 +7768,9 @@ impl VulkanBackend {
         };
         let mut buf = match recycled {
             Some(buf) => buf,
+            None if usage == BufferUsage::Activations => {
+                self.make_buf_for(bytes, location, label, pool::PoolUse::Activations, false)?
+            }
             None => self.make_buf(bytes, location, label)?,
         };
         // Advance the weight-load progress bar for host-weights too (the single funnel every

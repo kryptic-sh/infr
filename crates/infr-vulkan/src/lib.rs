@@ -3040,6 +3040,14 @@ struct HeapSnapshot {
     reading: Option<(u64, u64)>,
 }
 
+/// Whether the allocation guard counts a heap: every heap on unified memory, the device-local
+/// heaps alone on a discrete card (see [`vram_info`]). Every reading that has to agree with the
+/// guard (`vram_info_from`'s sums, [`VulkanShared::release_recycled`]'s wait) selects heaps
+/// through it.
+fn heap_counted(uma: bool, device_local: bool) -> bool {
+    uma || device_local
+}
+
 /// Pure helper for [`vram_info`]: combines per-heap [`HeapSnapshot`] readings with an optional
 /// [`BudgetCeiling`] and `vram_limit`.
 ///
@@ -3061,7 +3069,7 @@ fn vram_info_from(
     let mut driver_avail = 0u64;
     let mut held_avail = 0u64;
     for (i, heap) in heaps.iter().enumerate() {
-        if uma || heap.device_local {
+        if heap_counted(uma, heap.device_local) {
             total += heap.size;
             let (raw_free, capped_free) = match heap.reading {
                 Some((budget, usage)) => {
@@ -3329,7 +3337,7 @@ impl CountedHeaps {
         let uma = s.caps.unified_memory;
         let counted: Vec<bool> = mp.memory_heaps[..mp.memory_heap_count as usize]
             .iter()
-            .map(|h| uma || h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|h| heap_counted(uma, h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL)))
             .collect();
         let on = |h: &usize| counted[*h];
         let total = (0..counted.len())
@@ -3347,6 +3355,14 @@ impl CountedHeaps {
             total,
             reading,
         }
+    }
+
+    /// Per memory type, by index, whether its heap is counted.
+    fn counted_types(&self) -> Vec<bool> {
+        self.mp.memory_types[..self.mp.memory_type_count as usize]
+            .iter()
+            .map(|t| self.counted[t.heap_index as usize])
+            .collect()
     }
 }
 
@@ -3429,9 +3445,8 @@ fn vram_checkpoint(s: &VulkanShared, at: &'static str, end: bool) {
     let mib = |b: u64| b as f64 / MIB;
     let heaps = CountedHeaps::read(s);
     let tallied = s.device_used.load(Ordering::Relaxed);
-    let (blocks, chunks) = s
-        .pool
-        .open_blocks(|ty| heaps.counted[heaps.mp.memory_types[ty].heap_index as usize]);
+    let counted_types = heaps.counted_types();
+    let (blocks, chunks) = s.pool.open_blocks(|ty| counted_types[ty]);
     let blocks = format!(
         "open pool blocks {:.1} MiB, {:.1} MiB of them sub-allocated",
         mib(blocks),

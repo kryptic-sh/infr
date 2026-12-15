@@ -660,11 +660,26 @@ In build order. Every test below is **proposed, not written**.
     after `vkFreeMemory`, though `heapUsage` drops at once, so a decision taken
     right after a release saw some of the freed bytes and not the rest (a 64 MiB
     trim showed 28 MiB). `release_recycled` therefore waits, at most
-    `RELEASE_SETTLE` (250 ms), for the driver's device-local
-    `heapBudget - heapUsage`, signed and unclamped so an oversubscribed APU heap
-    still shows the release, to rise by the device-local block bytes the release
-    destroyed; there the whole KV allocation that triggered it, wait included,
-    took 2.6 to 3.7 ms. It does not wait without a live budget or under Mesa
+    `RELEASE_SETTLE` (250 ms), for the driver's `heapBudget - heapUsage`, signed
+    and unclamped, summed over the heaps the allocation guard counts (every heap
+    on unified memory, the device-local heaps on a discrete card; both through
+    `heap_counted`), to rise by at least the bytes of the blocks, shared,
+    personal and dedicated, the release destroyed in the memory types of those
+    heaps (host types too on unified memory). It is unclamped because the
+    guard's own free figure is clamped per heap and at `vram_limit`, and on an
+    oversubscribed heap would never show the release; it is over the guard's
+    heap set because the retry is judged on that sum. A first version summed the
+    device-local heaps alone. On the Raphael iGPU (RADV, unified memory,
+    2026-12-16) the host heap's budget fell by 38801408 bytes at the moment the
+    device-local heap's usage fell by the 34607104 bytes destroyed, so that
+    reading rose at once while the guard's sum was unchanged; the sum had moved
+    by the next reading, 500 ms after the release, so the lag was at most that,
+    and the retry had been refused. A rise past the destroyed bytes ends the
+    wait at once, since a driver can move several heaps for one block (freeing
+    one 4 MiB block on the MX550 moved three). On the RX 7900 XTX the whole KV
+    allocation that triggered a release, wait included, took 2.6 to 3.7 ms with
+    the device-local reading; it is not remeasured with this one, and not
+    measured on an APU. It does not wait without a live budget or under Mesa
     ANV's budget ceiling, where the driver's figure does not follow the
     process's own allocations. A spill decision at the device-local edge can pay
     it every forward (B-UMA-SPILL-RELEASE-WAIT). Tests:
@@ -676,7 +691,33 @@ In build order. Every test below is **proposed, not written**.
     where the placement is off),
     `a_uma_buffer_takes_device_local_room_kept_by_empty_blocks` (Raphael only)
     and `a_trim_frees_the_empty_blocks_and_keeps_the_pool_tally_exact`, each
-    shown to fail with a planted defect;
+    shown to fail with a planted defect; the settle's decision has CPU tests in
+    `recycle.rs`: `a_settle_keeps_waiting_while_the_guards_sum_has_not_moved`,
+    `a_discrete_card_waits_on_its_device_local_heaps_alone`,
+    `an_oversubscribed_heap_still_shows_the_release`,
+    `a_rise_past_the_destroyed_bytes_ends_the_settle_at_once`,
+    `the_settle_ends_at_its_cap_whatever_the_figure_reads`,
+    `a_target_that_includes_the_host_bytes_is_not_met_by_a_host_only_rise` and
+    `a_memory_type_takes_its_heaps_counted_flag`, each shown to fail with a
+    planted defect: `heap_counted` counting the device-local heaps alone turns
+    `a_settle_keeps_waiting_while_the_guards_sum_has_not_moved` and the
+    host-bytes test red; `guard_headroom` summing every heap turns
+    `a_discrete_card_waits_on_its_device_local_heaps_alone` red; clamping each
+    heap's headroom at 0 turns `an_oversubscribed_heap_still_shows_the_release`
+    red; a target that adds a third of the destroyed bytes turns the host-bytes
+    test red; a wait that runs to its cap turns
+    `a_rise_past_the_destroyed_bytes_ends_the_settle_at_once` red; a cap
+    comparison in `settled` multiplied by a thousand turns
+    `the_settle_ends_at_its_cap_whatever_the_figure_reads` red; a type mask that
+    looks up the wrong heap turns `a_memory_type_takes_its_heaps_counted_flag`
+    red. No CPU test catches `release_recycled` bypassing `wait_for_rise`: the
+    only check on that call site is
+    `a_guard_refusal_drains_the_cache_and_then_succeeds`, which fails on the
+    Raphael iGPU (RADV) without the fix and passed 7 of 7 there with the first
+    version of the fix plus S4c (2026-12-16), inside `RELEASE_SETTLE`; the rerun
+    on the final version is still owed. The glue that computes `gone` and the
+    type mask in `release_recycled` is CPU-untested, and that GPU test covers it
+    only partly: its cache may hold no buffer in a personal block;
     `a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard` now reads
     `Pool::opens` instead of the block count, which the refusal's trim lowers.
     The placement then keeps more of a spilled cache in device memory than a

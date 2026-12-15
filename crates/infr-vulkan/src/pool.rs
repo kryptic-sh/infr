@@ -679,15 +679,15 @@ impl Pool {
         })
     }
 
-    /// The bytes of every block of the device-local memory types: shared, personal and dedicated,
-    /// whether in use or empty. What a device-local heap's usage counts of this pool. Read under
-    /// the pool's lock.
-    pub(crate) fn device_local_bytes(&self) -> u64 {
+    /// The bytes of every block of the memory types `counted` accepts (by type index): shared,
+    /// personal and dedicated, whether in use or empty. What those types' heaps' usage counts of
+    /// this pool. Read under the pool's lock.
+    pub(crate) fn block_bytes(&self, counted: impl Fn(usize) -> bool) -> u64 {
         let inner = self.lock();
         inner
             .heap
             .types()
-            .filter(|&ty| self.types[ty as usize].contains(vk::MemoryPropertyFlags::DEVICE_LOCAL))
+            .filter(|&ty| counted(ty as usize))
             .map(|ty| {
                 let t = inner.heap.type_stats(ty);
                 t.shared_bytes + t.personal_bytes + t.dedicated_bytes

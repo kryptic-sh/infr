@@ -384,14 +384,17 @@ pub(crate) struct SeamKv {
     /// the same figure on the `KV cache allocated` debug line.
     #[cfg(test)]
     pub(super) kv_committed: Option<u64>,
-    /// `Backend::device_alloc_room` once the weights were resident, the room the cold init's
-    /// re-clamp sized this slot against. `None` as for `kv_committed`. Kept for the tests that
-    /// compare it with what the fit before the load expected.
+    /// `Backend::device_alloc_room` once the weights were resident, the re-clamp ran and the
+    /// backend had given back what it holds (`Backend::release_reclaimable`, where the cache can
+    /// spill): the room the KV placement allocates from. With `reclaimable_after_weights` added
+    /// (`room + reclaimable`) it is the first reading of `kv_committed`. `None` as for
+    /// `kv_committed`. Kept for the tests that price the spill from it. The tests that compare
+    /// the fit with what the load took read `room_after_load`, taken before the release.
     #[cfg(test)]
     pub(super) room_after_weights: Option<u64>,
-    /// `Backend::device_reclaimable` beside `room_after_weights`: what the KV placement counted
-    /// as room on top of it. `None` as for `room_after_weights`. Kept for the test that prices the
-    /// spill split from the room the placement allocated from.
+    /// `Backend::device_reclaimable` beside `room_after_weights`, so after the release: what the
+    /// backend still holds that the placement may give back, zero where the release returned it
+    /// all. `None` as for `room_after_weights`.
     #[cfg(test)]
     pub(super) reclaimable_after_weights: Option<u64>,
     /// The bytes of the weight-upload staging ring alive on this slot's device after the cold
@@ -400,13 +403,28 @@ pub(crate) struct SeamKv {
     /// for the test that the fit reads the room with the ring already freed.
     #[cfg(test)]
     pub(super) staging_ring: Option<(u64, u64)>,
-    /// Each heap's `(size, device-local, heapBudget, heapUsage)` at the point the cold init read
-    /// `room_after_weights` (`infr_vulkan::heap_readings_of`). `None` off single-device Vulkan,
-    /// and on a fork. Kept for the diagnostic row of the test that compares the fit with the load.
+    /// `Backend::device_alloc_room` where the load ended, BEFORE the re-clamp (whose spill rung
+    /// releases) and the runner's release that precede `room_after_weights`, with
+    /// `reclaimable_after_load` beside it. The end of the load's span: a difference from the room
+    /// read when the session opened (plus what it held then) has no release in it. `None` as for
+    /// `kv_committed`.
     #[cfg(test)]
-    pub(super) heaps_after_weights: Option<Vec<(u64, bool, u64, u64)>>,
+    pub(super) room_after_load: Option<u64>,
+    /// `Backend::device_reclaimable` beside `room_after_load`, before the release.
+    #[cfg(test)]
+    pub(super) reclaimable_after_load: Option<u64>,
+    /// Each heap's `(size, device-local, heapBudget, heapUsage)` where the load ended, before the
+    /// re-clamp and the release (`infr_vulkan::heap_readings_of`): the end of the span whose usage
+    /// delta from the readings at the open is what the load committed, which the load check and
+    /// the weight overhead probe assert on. `None` off single-device Vulkan, and on a fork.
+    #[cfg(test)]
+    pub(super) heaps_after_load: Option<Vec<(u64, bool, u64, u64)>>,
+    /// The same readings after the release, beside `room_after_weights`: the start of the KV
+    /// span. `None` as for `heaps_after_load`.
+    #[cfg(test)]
+    pub(super) heaps_before_kv: Option<Vec<(u64, bool, u64, u64)>>,
     /// The same readings once the KV buffers are allocated, so the usage delta from
-    /// `heaps_after_weights` is what this process's KV allocation committed, whatever other
+    /// `heaps_before_kv` is what this process's KV allocation committed, whatever other
     /// processes do to the device's budget meanwhile (on a unified-memory device the budget is
     /// system-wide, and `kv_committed` moves with it). Read through the first K buffer, so `None`
     /// where there is none or the backend is not single-device Vulkan, and on a fork.
@@ -860,7 +878,13 @@ impl SeamKv {
             #[cfg(test)]
             staging_ring: None,
             #[cfg(test)]
-            heaps_after_weights: None,
+            room_after_load: None,
+            #[cfg(test)]
+            reclaimable_after_load: None,
+            #[cfg(test)]
+            heaps_after_load: None,
+            #[cfg(test)]
+            heaps_before_kv: None,
             #[cfg(test)]
             heaps_after_kv: None,
             kv_ring: self.kv_ring,

@@ -42,7 +42,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   be allocated, so it refuses nothing the guard's release-and-retry admits. The
   served context does not take it, and the differences of two room readings (the
   KV cache's measured commitment, the MoE promotion's room freed since the load)
-  take it on both readings.
+  take it on both readings. Where the cache can spill, the cold init, the
+  re-clamp's spill rung and the forks' check first give it back through
+  `Backend::release_reclaimable` (defaulted to nothing; the Vulkan backend gives
+  back its held activation buffers and empty pool blocks) and read the room
+  after, since a release returns what the driver counts, which is not the
+  estimate (on an NVIDIA MX550 a 4 MiB empty block read as 12 MiB of room), so
+  the split is priced from the room the placement decides on. That release also
+  runs when the cache is then served whole. It drops every empty pool block, the
+  `memory.retain_mib` ones included, and may wait up to the settle bound for the
+  driver's reading. It runs at each cold init where the cache can spill and, in
+  a server with more than one slot, at the forks' check after the warmup, where
+  it also drops the warmup's recycled activations.
 
 - **The Vulkan pool's block schedule and block retention are tuning parameters:
   `memory.block_min_mib`, `memory.block_max_mib` and `memory.retain_mib`.** The

@@ -284,10 +284,7 @@ pub(super) mod tests {
     /// (`heap_deltas`), or `None` where it recorded no readings or the device reports no usage
     /// (every heap reads zero, so a delta would pass the check by measuring nothing).
     fn kv_heap_usage(kv: &SeamKv, uma: bool) -> Option<u64> {
-        let (before, after) = (
-            kv.heaps_after_weights.as_ref()?,
-            kv.heaps_after_kv.as_ref()?,
-        );
+        let (before, after) = (kv.heaps_before_kv.as_ref()?, kv.heaps_after_kv.as_ref()?);
         after
             .iter()
             .any(|h| h.3 > 0)
@@ -310,7 +307,7 @@ pub(super) mod tests {
         snapshot: u64,
         estimate: u64,
         /// What the KV allocation committed in this process: the growth of the heap usage the
-        /// driver reports for it (`SeamKv::heaps_after_kv` less `heaps_after_weights`), not the
+        /// driver reports for it (`SeamKv::heaps_after_kv` less `heaps_before_kv`), not the
         /// fall of the device's free memory, which on a unified-memory device is system-wide and
         /// moves with other processes. `None` on a device that reports no usage.
         committed: Option<u64>,
@@ -599,8 +596,8 @@ pub(super) mod tests {
         floor_allowance: Option<(u64, u64)>,
         /// What the load committed: the device-local heaps' usage (every heap on a unified-memory
         /// part, as the guard counts them) between the open and where the cold init read
-        /// `room_after_weights`, the ring already freed. `None` when the runner recorded no
-        /// readings.
+        /// `heaps_after_load`, the ring already freed and no release in the span. `None` when the
+        /// runner recorded no readings.
         committed: Option<u64>,
         /// The readings of the row ([`load_readings`]).
         readings: String,
@@ -694,7 +691,7 @@ pub(super) mod tests {
                 &model.cfg, ctx, kv.kv_ring, kv.ubatch, align, kv.k_fmt, kv.v_fmt,
             ) + dense_act_reserve_at(&model.cfg, ctx, kv.ubatch)
         };
-        let room_after = kv.room_after_weights.expect("a Vulkan room");
+        let room_after = kv.room_after_load.expect("a Vulkan room");
         let check = load_check(
             &model,
             &sess,
@@ -704,10 +701,10 @@ pub(super) mod tests {
                 driver_free_before,
                 before,
                 room_after,
-                reclaimable_after: kv.reclaimable_after_weights.unwrap_or(0),
+                reclaimable_after: kv.reclaimable_after_load.unwrap_or(0),
                 heaps_before,
                 held_before,
-                heaps_mid: kv.heaps_after_weights.clone(),
+                heaps_mid: kv.heaps_after_load.clone(),
             },
         );
         AutoEnd::Ran {
@@ -734,13 +731,15 @@ pub(super) mod tests {
         driver_free_before: u64,
         /// `alloc_room()` once it had opened, before any weight loaded.
         before: u64,
-        /// `Backend::device_alloc_room` where the cold init's re-clamp read it.
+        /// `Backend::device_alloc_room` where the load ended (`SeamKv::room_after_load`), before
+        /// the cold init's release, as `before` is read before any.
         room_after: u64,
-        /// `Backend::device_reclaimable` beside `room_after`.
+        /// `Backend::device_reclaimable` beside `room_after`, before the release.
         reclaimable_after: u64,
         heaps_before: Heaps,
         held_before: u64,
-        /// The heaps where the cold init read `room_after`, `None` where it recorded none.
+        /// The heaps where the cold init read `room_after` (`SeamKv::heaps_after_load`), `None`
+        /// where it recorded none.
         heaps_mid: Option<Heaps>,
     }
 
@@ -780,7 +779,7 @@ pub(super) mod tests {
     /// the readings behind them as one line of the row (diagnostic output).
     ///
     /// `unused` in the row is `(held.weights + held.staging) - took`, where
-    /// `took = (before + held_before) - (room_after_weights + reclaimable_after_weights)` is the
+    /// `took = (before + held_before) - (room_after_load + reclaimable_after_load)` is the
     /// difference of two readings of the guard's room plus what the backend holds that nothing
     /// uses, so a release between them is not counted as the load's. It moves with the
     /// driver's `heapBudget` as well as with the load, which is why the assertions read the usage
@@ -805,7 +804,7 @@ pub(super) mod tests {
             |(floor, allowance)| format!("floor {floor} allowance {allowance}"),
         );
         // Per heap, `heapBudget` and `heapUsage` at three points: after the open, where the cold
-        // init read `room_after_weights` (`-` where it recorded none), and after the generation
+        // init read `room_after_load` (`-` where it recorded none), and after the generation
         // (the cache, the activations and the first forward are in the device-local heap's
         // figures by then).
         let end = sess.be.heap_readings();
@@ -831,7 +830,7 @@ pub(super) mod tests {
         let readings = format!(
             "priced {priced} (weights {} = {split}, staging {}); committed {} budget drift {}; \
              unused {}; {}; held (activations and empty blocks) {} -> {}; in_use {} \
-             driver_free_after_open {} before {} room_after_weights {} took {took}",
+             driver_free_after_open {} before {} room_after_load {} took {took}",
             held.weights,
             held.staging,
             deltas.map_or("n/a".to_string(), |d| d.0.to_string()),
@@ -1210,7 +1209,7 @@ pub(super) mod tests {
                 continue;
             }
             let (_, kv) = slot(&sess);
-            let Some(mid) = kv.heaps_after_weights.as_ref() else {
+            let Some(mid) = kv.heaps_after_load.as_ref() else {
                 eprintln!("skip: {name}: the cold init recorded no heap readings");
                 continue;
             };
@@ -1654,8 +1653,8 @@ pub(super) mod tests {
     /// with (`kv_spill_reserve`), short by no more than [`RESIDUAL_SLACK`] a buffer placed there
     /// (what the driver takes per buffer past its price, B13); and the bytes the backend placed in
     /// device memory are the split `kv_spill_split` priced from the room the placement allocated
-    /// from (the room after the weights plus `Backend::device_reclaimable`), to within one
-    /// buffer.
+    /// from (`SeamKv::room_after_weights`, read after the backend gave back what it holds, plus
+    /// what it still reports reclaimable), to within one buffer.
     fn spilled_run(
         model: &SeamModel,
         open: impl FnOnce(&SeamModel) -> anyhow::Result<DenseVulkanSession>,
@@ -1694,8 +1693,8 @@ pub(super) mod tests {
             .zip(kv.kv_committed)
             .filter(|_| vram.live && !vram.uma);
         if let Some((room, committed)) = measured {
-            // The room the placement allocated from: the guard's, plus what the backend gives
-            // back before it sends a buffer to system RAM, as the runner reads it. The cache's
+            // The room the placement allocated from, as the runner read it after the release:
+            // the guard's, plus what the backend still reports reclaimable. The cache's
             // commitment is a difference of two readings of the same figure.
             let room = room + kv.reclaimable_after_weights.unwrap_or(0);
             let align = KvAlign::of(&sess.be);

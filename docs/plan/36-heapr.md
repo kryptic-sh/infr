@@ -701,8 +701,23 @@ In build order. Every test below is **proposed, not written**.
     freed since the load, `vram_limit_tests`'s `took` and `left`) take it on
     both readings (`seam::room_with_reclaimable`), so a release between them is
     not read as memory freed. `overflow_spills_the_minimum_when_nothing_fits`
-    then priced and placed 71303168 bytes alike. The near-budget case on the
-    MX550 is not run.
+    then priced and placed 71303168 bytes alike on RADV. On the MX550 (2 GB,
+    NVIDIA) it placed 77594624 bytes against a price of 69206016: the release
+    that the placement ran at its first refused buffer returned 12 MiB of
+    `available` (the usage of both device-local heaps fell 4 MiB, and the 256
+    MiB heap's budget rose 4 MiB with it) where `reclaimable` said 4 MiB, so the
+    price missed four 2 MiB buffers. The estimate is not a bound on what a
+    release returns, and a driver can count a block in more than one heap. So
+    the cold init, the re-clamp's spill rung and the forks' check now release
+    first, when the cache can spill (`Backend::release_reclaimable`), and read
+    the room after. The price and the placement then read one figure, and no
+    release falls between the two readings `kv_committed` is taken over. Both
+    then read 77594624. The release also runs when the cache is then served
+    whole: it drops every empty pool block, the `memory.retain_mib` ones
+    included, and may wait, at most `RELEASE_SETTLE`. It runs at each cold init
+    and, in a server with more than one slot, at the forks' check after the
+    warmup, where it also drops the warmup's recycled activations. The
+    near-budget case on the MX550 is not run.
   - **S4c: near-budget block sizing, driven by a refusal.** heapr already lets a
     policy answer `block_size` with the request itself. S4c adds the signal:
     when the guard refuses a block-opening request, the retry asks for a block

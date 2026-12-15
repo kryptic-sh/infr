@@ -1660,6 +1660,20 @@ pub(crate) fn generate_dense_backend_bound(
         #[cfg(test)]
         let staging_ring = ring_at_load_end.zip(ring_bytes());
 
+        // What the load left, read before anything gives memory back (the re-clamp's spill rung
+        // and the KV placement both can), so the load's span, from the open to here, has no
+        // release in it: the heap readings and the room beside the reclaimable estimate, for the
+        // tests that compare the fit with what the load took.
+        #[cfg(test)]
+        let heaps_after_load = fresh
+            .as_ref()
+            .map(|f| &f.0)
+            .or(prebound.map(|p| &p.weights.wbufs))
+            .and_then(|w| w.first())
+            .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
+        #[cfg(test)]
+        let (room_after_load, reclaimable_after_load) =
+            (be.device_alloc_room(), be.device_reclaimable());
         // ── re-decide the context against what the device says is LEFT ───────────────────────
         // Every weight this session will hold is resident by now — including the arena block tails
         // past the floor the pre-load fit priced, and the driver's own memory — and the upload
@@ -1714,24 +1728,27 @@ pub(crate) fn generate_dense_backend_bound(
         )
         .collect();
         let kv_sizes = &guarded[..c.n_layer];
-        let room = be.device_alloc_room();
+        let spill = be.kv_spill_armed();
+        // Where the cache may spill, the placement gives back what the backend holds that nothing
+        // uses before it sends a buffer to system RAM, and the room it then sees is not the
+        // estimate (`Backend::release_reclaimable`). `placement_room` gives it back first, so the
+        // room read is the one the split is priced from and the placement decides on, and no
+        // release falls between the two readings `kv_committed` is taken over.
+        let (room, reclaimable) = crate::seam::placement_room(be, spill);
         // The guard's room plus what the backend gives back before it refuses a KV buffer
         // (`Backend::device_reclaimable`): what `refuse_unallocatable_kv` may refuse against
         // without refusing a run the guard's release-and-retry admits, and the first of the two
-        // readings `kv_committed` is taken over, so the placement's own release is not counted as
-        // the cache's commitment.
-        let reclaimable = be.device_reclaimable();
+        // readings `kv_committed` is taken over.
         let placement_room = room.map(|r| r.saturating_add(reclaimable.unwrap_or(0)));
-        // The heap readings behind `room`, taken beside it, for the test that compares the fit
-        // with what the load took.
+        // The heap readings behind `room`, taken beside it after the release, where the KV span
+        // starts.
         #[cfg(test)]
-        let heaps_after_weights = fresh
+        let heaps_before_kv = fresh
             .as_ref()
             .map(|f| &f.0)
             .or(prebound.map(|p| &p.weights.wbufs))
             .and_then(|w| w.first())
             .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
-        let spill = be.kv_spill_armed();
         crate::seam::refuse_unallocatable_kv(
             ec,
             spill,
@@ -1815,7 +1832,7 @@ pub(crate) fn generate_dense_backend_bound(
         }
         let cbufs = super::weights::alloc_dsv4_comp_bufs(be, c, want_ctx, k_fmt)?;
         drop(restore);
-        // The heap readings behind the KV allocation, beside `heaps_after_weights`: the process's
+        // The heap readings behind the KV allocation, beside `heaps_before_kv`: the process's
         // own usage, which another process on the device cannot move.
         #[cfg(test)]
         let heaps_after_kv = kbufs
@@ -1950,7 +1967,13 @@ pub(crate) fn generate_dense_backend_bound(
             #[cfg(test)]
             staging_ring,
             #[cfg(test)]
-            heaps_after_weights,
+            room_after_load,
+            #[cfg(test)]
+            reclaimable_after_load,
+            #[cfg(test)]
+            heaps_after_load,
+            #[cfg(test)]
+            heaps_before_kv,
             #[cfg(test)]
             heaps_after_kv,
             kv_ring,
@@ -1992,7 +2015,13 @@ pub(crate) fn generate_dense_backend_bound(
         #[cfg(test)]
             staging_ring: _,
         #[cfg(test)]
-            heaps_after_weights: _,
+            room_after_load: _,
+        #[cfg(test)]
+            reclaimable_after_load: _,
+        #[cfg(test)]
+            heaps_after_load: _,
+        #[cfg(test)]
+            heaps_before_kv: _,
         #[cfg(test)]
             heaps_after_kv: _,
         cached,
@@ -9377,6 +9406,9 @@ mod tests {
         }
         fn device_reclaimable(&self) -> Option<u64> {
             self.0.vk().device_reclaimable()
+        }
+        fn release_reclaimable(&self) {
+            self.0.vk().release_reclaimable()
         }
         fn activation_peak(&self) -> Option<u64> {
             self.0.vk().activation_peak()

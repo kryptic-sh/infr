@@ -8440,6 +8440,12 @@ impl Backend for VulkanBackend {
         Some(self.shared.reclaimable())
     }
 
+    /// `VulkanShared::release_recycled`: the held activation buffers and the pool's empty blocks,
+    /// given back, and the driver's budget settled on the result.
+    fn release_reclaimable(&self) {
+        self.shared.release_recycled();
+    }
+
     /// The reserve this backend's snapshot carries (`memory.post_kv_reserve_mib`), so the seam's
     /// post-load fit and every budget that follows the KV cache hold back the device's own value.
     fn post_kv_reserve(&self) -> Option<u64> {

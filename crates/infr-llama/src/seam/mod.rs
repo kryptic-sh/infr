@@ -3942,6 +3942,18 @@ pub(crate) fn room_with_reclaimable(be: &dyn Backend) -> Option<u64> {
         .map(|room| room.saturating_add(be.device_reclaimable().unwrap_or(0)))
 }
 
+/// The two readings a `kv.overflow` placement is priced from, [`Backend::device_alloc_room`] and
+/// [`Backend::device_reclaimable`], taken after the backend has given back what it holds when the
+/// cache can `spill`. A release returns what the device counts, not the estimate, so one taken
+/// part-way through the placement would leave the price short of the room the placement decides
+/// on; taken first, the placement has nothing left to release.
+pub(crate) fn placement_room(be: &dyn Backend, spill: bool) -> (Option<u64>, Option<u64>) {
+    if spill {
+        be.release_reclaimable();
+    }
+    (be.device_alloc_room(), be.device_reclaimable())
+}
+
 /// [`Backend::post_kv_reserve`], or [`POST_KV_DEVICE_RESERVE`] from a backend that does not report
 /// one (every backend without a live room to fit, which never reaches a reserve).
 pub(crate) fn backend_post_kv_reserve(be: &dyn Backend) -> u64 {
@@ -4287,25 +4299,67 @@ pub(crate) fn refuse_unhostable_forks(
     slot: &SeamKv,
     n_forks: usize,
 ) -> AResult<()> {
+    let cache = ForkSource {
+        ctx: slot.max_ctx,
+        ubatch: slot.ubatch,
+        ring: slot.kv_ring,
+        k_fmt: slot.k_fmt,
+        v_fmt: slot.v_fmt,
+    };
+    refuse_unhostable_forks_with_host(
+        be,
+        cfg,
+        ec,
+        cache,
+        n_forks,
+        infr_core::hostmem::available_bytes,
+    )
+}
+
+/// What a fork copies of the slot it forks from: the shape of one KV cache.
+#[derive(Clone, Copy)]
+struct ForkSource {
+    ctx: usize,
+    ubatch: usize,
+    ring: bool,
+    k_fmt: DType,
+    v_fmt: DType,
+}
+
+/// [`refuse_unhostable_forks`] against a stated `host_free` (what
+/// [`infr_core::hostmem::available_bytes`] reports) and the cache shape of the slot, rather than
+/// the machine's own reading and a live slot, so a test of the forks' host check depends on
+/// neither. `host_free` is called once, after the checks that return early and after the backend
+/// gave back what it holds, where the function read it before the split: a release frees
+/// host-visible blocks too, so a reading taken earlier would miss them.
+fn refuse_unhostable_forks_with_host(
+    be: &dyn Backend,
+    cfg: &Config,
+    ec: &EngineConfig,
+    slot: ForkSource,
+    n_forks: usize,
+    host_free: impl FnOnce() -> Option<u64>,
+) -> AResult<()> {
     if n_forks == 0 || !be.kv_spill_armed() {
         return Ok(());
     }
-    // The forks are placed by the same placement, which counts what the backend gives back.
-    let Some(room) = room_with_reclaimable(be) else {
+    // The forks are placed by the same placement, which gives back what the backend holds first.
+    let (room, reclaimable) = placement_room(be, true);
+    let Some(room) = room.map(|room| room.saturating_add(reclaimable.unwrap_or(0))) else {
         return Ok(());
     };
     let reserve = kv_spill_reserve(
         cfg,
         ec,
-        slot.max_ctx,
+        slot.ctx,
         slot.ubatch,
         be.dense_paged(),
         backend_post_kv_reserve(be),
     );
     let split = kv_spill_split(
         cfg,
-        slot.max_ctx,
-        slot.kv_ring,
+        slot.ctx,
+        slot.ring,
         slot.ubatch,
         KvAlign::of(be),
         slot.k_fmt,
@@ -4318,9 +4372,9 @@ pub(crate) fn refuse_unhostable_forks(
         kv_spill_cap(ec),
     );
     refuse_unhostable_kv(
-        slot.max_ctx,
+        slot.ctx,
         split,
-        infr_core::hostmem::available_bytes(),
+        host_free(),
         host_tier_bytes(),
         slot.k_fmt,
         slot.v_fmt,
@@ -4498,9 +4552,11 @@ fn reclamp_ctx_with_host(
         CtxRung::Spill(ctx) => {
             let terms = kv_spill_reserve_terms(cfg, ec, ctx, ubatch, streamed, post_kv_reserve);
             let reserve = terms.total();
-            // The split is priced from the room the placement allocates from, which counts what
-            // the backend gives back first (`Backend::device_reclaimable`); the window served
-            // above keeps the guard's room, as the fit before the load does.
+            // The split is priced from the room the placement allocates from, read after the
+            // backend gives back what it holds (`placement_room`); the window served above keeps
+            // the guard's room, as the fit before the load does, and so does the reserve check
+            // below.
+            let (placed_room, reclaimable) = placement_room(be, true);
             let split = kv_spill_split(
                 cfg,
                 ctx,
@@ -4510,7 +4566,9 @@ fn reclamp_ctx_with_host(
                 k_fmt,
                 v_fmt,
                 1,
-                room.saturating_add(be.device_reclaimable().unwrap_or(0)),
+                placed_room
+                    .unwrap_or(room)
+                    .saturating_add(reclaimable.unwrap_or(0)),
                 reserve,
                 kv_spill_cap(ec),
             );
@@ -4819,10 +4877,15 @@ fn kv_guarded_bytes(
 ///   pre-load call, the streaming floor and `refuse_spill_short_of_room`. A fresh backend's
 ///   reclaimable bytes are only a leftover block, the bare room is the conservative side, and one
 ///   room for every pre-load refusal keeps two of them from disagreeing at an edge.
-/// - Every split price reads the room plus what the backend gives back first (`VramInfo::held`
-///   before the load, [`room_with_reclaimable`] after it): `preload_spill_split`, dense
-///   placement's resident spill rung, the re-clamp's split and the forks' check, since the price
-///   must match what the `kv.overflow` placement does.
+/// - Before the load, a split price reads the room plus what the backend gives back first
+///   (`VramInfo::held`): `preload_spill_split` and dense placement's resident spill rung. Nothing
+///   is released there: a fresh backend holds only a leftover block.
+/// - After the load, a split price reads [`placement_room`]: the backend gives back what it holds
+///   (`Backend::release_reclaimable`) where the cache can spill, and the room read after it, with
+///   what is still reclaimable, is the one the `kv.overflow` placement decides on. That is the
+///   re-clamp's split (its spill rung), the forks' check and the runner's cold init, which the
+///   price a placement is checked against comes from. The estimate is not what a release
+///   returns, so a price read before the release would fall short of the placement's room.
 /// - After the load, the runner's call here reads [`room_with_reclaimable`]: by then held memory
 ///   is real, and the guard gives it back and retries before it refuses a KV buffer, so a refusal
 ///   at the bare room would refuse a run the guard admits. The re-clamp's
@@ -11772,6 +11835,16 @@ mod seam_helper_tests {
         caps_i8_dot: bool,
         /// What it reports for `Backend::moe_experts_int8`; `None` = no tuning layer.
         moe_experts: Option<bool>,
+        /// What it holds back that a release returns (`Backend::device_reclaimable`).
+        held: Option<Held>,
+    }
+
+    /// What a [`RoomOnly`] holds that nothing uses: an `estimate` it reports, and the `returned`
+    /// bytes of room its release gives, which a driver can make more than the estimate.
+    struct Held {
+        estimate: u64,
+        returned: u64,
+        released: std::sync::atomic::AtomicBool,
     }
 
     impl RoomOnly {
@@ -11785,6 +11858,7 @@ mod seam_helper_tests {
                 armed: false,
                 caps_i8_dot: false,
                 moe_experts: None,
+                held: None,
             }
         }
 
@@ -11798,6 +11872,7 @@ mod seam_helper_tests {
                 armed: false,
                 caps_i8_dot: false,
                 moe_experts: None,
+                held: None,
             }
         }
 
@@ -11827,6 +11902,19 @@ mod seam_helper_tests {
         fn reserved(self, reserve: u64) -> Self {
             Self {
                 post_kv_reserve: Some(reserve),
+                ..self
+            }
+        }
+
+        /// This backend holding `estimate` bytes it reports as reclaimable, whose release returns
+        /// `returned` bytes of room.
+        fn holding(self, estimate: u64, returned: u64) -> Self {
+            Self {
+                held: Some(Held {
+                    estimate,
+                    returned,
+                    released: std::sync::atomic::AtomicBool::new(false),
+                }),
                 ..self
             }
         }
@@ -11888,7 +11976,25 @@ mod seam_helper_tests {
             Ok(())
         }
         fn device_alloc_room(&self) -> Option<u64> {
-            self.room
+            let returned = self.held.as_ref().map_or(0, |h| {
+                if h.released.load(std::sync::atomic::Ordering::SeqCst) {
+                    h.returned
+                } else {
+                    0
+                }
+            });
+            self.room.map(|room| room + returned)
+        }
+        fn device_reclaimable(&self) -> Option<u64> {
+            let held = self.held.as_ref()?;
+            let released = held.released.load(std::sync::atomic::Ordering::SeqCst);
+            Some(if released { 0 } else { held.estimate })
+        }
+        fn release_reclaimable(&self) {
+            if let Some(held) = &self.held {
+                held.released
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
         }
         fn post_kv_reserve(&self) -> Option<u64> {
             self.post_kv_reserve
@@ -11902,6 +12008,29 @@ mod seam_helper_tests {
         fn kv_spill_armed(&self) -> bool {
             self.armed
         }
+    }
+
+    /// The room a spill is priced from is read after the backend has given back what it holds
+    /// where the cache can spill, and not before: the release returns more than the estimate, so a
+    /// reading taken ahead of it prices fewer buffers in device memory than the placement keeps.
+    /// Where nothing can spill, nothing is released and the estimate is carried as it was.
+    #[test]
+    fn the_placement_room_is_read_after_the_release_where_the_cache_can_spill() {
+        let (room, estimate, returned) = (400 << 20, 4 << 20, 12 << 20);
+        let be = RoomOnly::vulkan(room).holding(estimate, returned);
+        let (read_room, read_reclaimable) = super::placement_room(&be, false);
+        assert_eq!(
+            (read_room, read_reclaimable),
+            (Some(room), Some(estimate)),
+            "a cache that cannot spill releases nothing"
+        );
+
+        let (read_room, read_reclaimable) = super::placement_room(&be, true);
+        assert_eq!(
+            (read_room, read_reclaimable),
+            (Some(room + returned), Some(0)),
+            "the release comes before the readings, and what it returned is room"
+        );
     }
 
     /// The post-load re-clamp only ever SHRINKS, and only a context the session chose. Each arm is
@@ -12205,6 +12334,138 @@ mod seam_helper_tests {
                 "explicit {explicit}: the refusal names the window and the sizes: {msg}"
             );
         }
+    }
+
+    /// The least host room (bytes) for which `admits` says yes, found by bisection: `admits` must
+    /// be monotone in it, and say yes at 4 TiB.
+    fn least_host_room(admits: impl Fn(u64) -> bool) -> u64 {
+        let (mut short, mut enough) = (0u64, 1u64 << 42);
+        assert!(admits(enough), "some host room admits the session");
+        while enough - short > 1 {
+            let mid = short + (enough - short) / 2;
+            if admits(mid) {
+                enough = mid;
+            } else {
+                short = mid;
+            }
+        }
+        enough
+    }
+
+    /// The re-clamp prices the spilled cache from the room after the backend gave back what it
+    /// holds, not from the estimate of it: a release that returns more than `reclaimable` said
+    /// leaves the host a smaller part to take. Driven with a backend whose release returns 12 MiB
+    /// against a 4 MiB estimate, at a room where those 8 MiB move a whole buffer between device
+    /// memory and system RAM: the host room that is just enough for the spilled part priced from
+    /// what the release returns admits the session, and is short for the one priced from the
+    /// estimate.
+    #[test]
+    fn the_reclamp_prices_its_spill_from_the_room_after_the_release() {
+        const MIB: u64 = 1 << 20;
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let cfg = gemma3_12b();
+        let (k, v) = (DType::F16, DType::F16);
+        let (ub, want) = (512, 8192);
+        let mut ec = EngineConfig::default();
+        ec.kv.overflow = true;
+        ec.device.ubatch = Some(ub);
+        ec.device.ubatch_specified = true;
+        ec.device.ctx = Some(infr_core::SizeSpec::Bytes(want as u64));
+        let reserve =
+            super::kv_spill_reserve(&cfg, &ec, want, ub, false, super::POST_KV_DEVICE_RESERVE);
+        let admits = |be: &RoomOnly, host_free: u64| {
+            super::reclamp_ctx_with_host(be, &cfg, &ec, want, k, v, Some(host_free)).is_ok()
+        };
+        let host_needed = |be: &RoomOnly| least_host_room(|host_free| admits(be, host_free));
+        let (estimate, returned) = (4 * MIB, 12 * MIB);
+        let mut moved = false;
+        for step in 0..512 {
+            let room = reserve + step * MIB;
+            let from_estimate = host_needed(&RoomOnly::vulkan(room + estimate).armed(true));
+            let from_release = host_needed(&RoomOnly::vulkan(room + returned).armed(true));
+            if from_release >= from_estimate {
+                continue;
+            }
+            moved = true;
+            let holding = |room: u64| {
+                RoomOnly::vulkan(room)
+                    .armed(true)
+                    .holding(estimate, returned)
+            };
+            assert!(
+                admits(&holding(room), from_release),
+                "room {room}: the host room that fits the spill priced after the release admits it"
+            );
+            assert!(
+                !admits(&holding(room), from_release - 1),
+                "room {room}: a byte less is short, so the price is the release's and not looser"
+            );
+            break;
+        }
+        assert!(
+            moved,
+            "a room where the release moves a buffer to the device"
+        );
+    }
+
+    /// The forks' host check prices the forks' spill from the room after the backend gave back
+    /// what it holds, as the re-clamp does: with a release that returns 12 MiB against a 4 MiB
+    /// estimate, at a room where those 8 MiB move a whole buffer, the least host room that admits
+    /// the forks is the one priced after the release, and a byte less is refused.
+    #[test]
+    fn the_forks_check_prices_their_spill_from_the_room_after_the_release() {
+        const MIB: u64 = 1 << 20;
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let cfg = gemma3_12b();
+        let (k, v) = (DType::F16, DType::F16);
+        let (ub, ctx) = (512, 8192);
+        let mut ec = EngineConfig::default();
+        ec.kv.overflow = true;
+        let source = super::ForkSource {
+            ctx,
+            ubatch: ub,
+            ring: true,
+            k_fmt: k,
+            v_fmt: v,
+        };
+        let reserve =
+            super::kv_spill_reserve(&cfg, &ec, ctx, ub, false, super::POST_KV_DEVICE_RESERVE);
+        let admits = |be: &RoomOnly, host_free: u64| {
+            super::refuse_unhostable_forks_with_host(be, &cfg, &ec, source, 1, || Some(host_free))
+                .is_ok()
+        };
+        let host_needed = |be: &RoomOnly| least_host_room(|host_free| admits(be, host_free));
+        let (estimate, returned) = (4 * MIB, 12 * MIB);
+        let base = reserve + super::logits_row_bytes(&cfg);
+        let mut moved = false;
+        for step in 0..1024 {
+            let room = base + step * MIB;
+            let from_estimate = host_needed(&RoomOnly::vulkan(room + estimate).armed(true));
+            let from_release = host_needed(&RoomOnly::vulkan(room + returned).armed(true));
+            if from_release >= from_estimate {
+                continue;
+            }
+            moved = true;
+            let holding = RoomOnly::vulkan(room)
+                .armed(true)
+                .holding(estimate, returned);
+            assert!(
+                admits(&holding, from_release),
+                "room {room}: the host room that fits the forks priced after the release admits it"
+            );
+            let holding = RoomOnly::vulkan(room)
+                .armed(true)
+                .holding(estimate, returned);
+            assert!(
+                !admits(&holding, from_release - 1),
+                "room {room}: a byte less is short, so the price is the release's and not looser"
+            );
+            break;
+        }
+        assert!(
+            moved,
+            "a room where the release moves a buffer to the device"
+        );
     }
 
     /// Arming the spill changes no window the re-clamp serves: for an auto-sized session, every

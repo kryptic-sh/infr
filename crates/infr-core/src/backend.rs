@@ -770,6 +770,14 @@ pub trait Backend: Send + Sync {
     fn device_reclaimable(&self) -> Option<u64> {
         None
     }
+    /// Give back now what [`device_reclaimable`](Self::device_reclaimable) estimates, and wait for
+    /// the device's own reading to show it. The estimate is not what a release returns: a driver
+    /// can count a freed block in more than one heap, so a split priced from `room + reclaimable`
+    /// and a `kv.overflow` placement that releases part-way disagree by the difference. The
+    /// runner calls this before it reads the room it prices a spill from, so the placement has
+    /// nothing left to release and the price is the room the placement sees. Defaults to nothing,
+    /// for a backend that holds nothing back.
+    fn release_reclaimable(&self) {}
     /// The device memory a live session commits AFTER its KV cache — compute pipelines, descriptor
     /// pools, command buffers — that the post-load context fit and every placement budget after the
     /// cache must hold free. `None` (the default) for a backend with no such reserve to report,

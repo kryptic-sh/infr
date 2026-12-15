@@ -289,8 +289,8 @@ mod tests {
             counts.host_bytes > 0,
             "part of the cache is on the host: {counts:?}"
         );
-        // Bounded by the room the placement allocated from: the guard's, plus what the backend
-        // gave back before it sent a buffer to system RAM.
+        // Bounded by the room the placement allocated from: the guard's, read after the backend
+        // gave back what it holds, plus what it still reports reclaimable.
         if let Some(room) = kv
             .room_after_weights
             .map(|room| room + kv.reclaimable_after_weights.unwrap_or(0))

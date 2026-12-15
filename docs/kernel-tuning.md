@@ -294,10 +294,15 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   open block doubles it (at most seven times), and the maximum caps it, as do
   the device's `maxMemoryAllocationSize` and the size of the type's heap. A
   buffer larger than the block its type would open next gets a block of its own.
-  A minimum above the maximum opens every block at the maximum. Host-visible
-  types keep their own 4 to 64 MiB schedule. Default: 4 and 256 on every device
-  (`pool::MIN_DEVICE_BLOCK` and `pool::MAX_DEVICE_BLOCK`), the doubling schedule
-  infr has run since `aad0c0d6` (gpu-allocator 0.28), which the heapr pool kept.
+  Where the allocation guard refuses the block a pooled buffer would open, the
+  pool plans it once more with a shared block of exactly the buffer's size
+  (counted among the type's open blocks, so it advances the doubling schedule),
+  and refuses the buffer only if that block is refused too; this needs no
+  parameter. A minimum above the maximum opens every block at the maximum.
+  Host-visible types keep their own 4 to 64 MiB schedule. Default: 4 and 256 on
+  every device (`pool::MIN_DEVICE_BLOCK` and `pool::MAX_DEVICE_BLOCK`), the
+  doubling schedule infr has run since `aad0c0d6` (gpu-allocator 0.28), which
+  the heapr pool kept.
 - `memory.retain_mib` (0 to 65536) is how many MiB of emptied shared blocks the
   pool keeps open per memory type that is device-local and not host-visible (the
   types the two block sizes apply to; a ReBAR window or a unified-memory

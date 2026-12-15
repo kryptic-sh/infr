@@ -854,8 +854,7 @@ In that order:
   `B-METAL-SWA-RING`, `B-METAL-HEAD-DIM-256`, `B-METAL-ARGMAX-ROWS`, EXL3 on
   Metal (plan 31 S7e), the Metal bench driver (`B-METAL-BENCH-DRIVER`),
   `B-MACOS-DEFAULT-BACKEND`, `B68`.
-- **CI and housekeeping:** `B-METAL-DEQUANT-CACHE-MESSAGE`, `B143`, `B196`,
-  `B103` (its macOS x86_64 part).
+- **CI and housekeeping:** `B143`, `B196`, `B103` (its macOS x86_64 part).
 
 **Declined:** multi-GPU (tensor, expert or pipeline parallel) on Metal. Apple
 Silicon has one GPU per machine, so `tp*.rs`, `ep.rs` and `p2p.rs` have nothing
@@ -949,33 +948,6 @@ likely M5-only (the doc: `has tensor = false` on M3). Nothing uses them. Like
 Vulkan's coopmat tiers, it would be a capability-gated path with the
 `simdgroup_matrix` GEMM kept as the fallback, chosen by the selection logic in
 `policy.rs`.
-
-### B-METAL-DEQUANT-CACHE-MESSAGE — the working-set error names the wrong cause and a stale list of quantizations (2026-12-12)
-
-**Tag:** metal · diagnostics
-
-`weight_buf` in `crates/infr-metal/src/exec.rs` refuses to dequant-cache a
-weight at f32 when it would pass the GPU working set, with a message that says
-"{dtype} has no native Metal kernel" and recommends "a natively-supported
-quantization (Q4_K_M / Q6_K / Q8_0 / Q5_0 / Q4_0 / Q5_1 / Q4_1 / MXFP4 / NVFP4 /
-Q2_0 / PQ2_0 / TQ1_0 / PTQ1_0 / TQ2_0 / Q1_0 / PQ1_0)". Two defects, both read
-from the code on 2026-12-12:
-
-- The list omits formats that run natively through `weight_qui`'s `native_kern`
-  table: Q5_K, Q2_K and Q3_K (unless `kernels.metal.kquant_native` is off),
-  IQ4_XS, IQ4_NL, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ1_S and IQ1_M.
-- F16, BF16 and F32 weights do have native linear kernels (`linear_f16`,
-  `linear_bf16`, `linear_f32`, with `_cmm` and `_rt` variants), on by default
-  (`kernels.metal.f16_native`, `bf16_native`, `f32_native`). The f32 dequant
-  cache is what runs when one of those switches is off, which is how
-  `f16_native_probe`'s baseline arm tripped the guard, most likely because its
-  sibling probes ran beside it, and the message then says the opposite of the
-  truth. Which other dtypes can still reach `weight_buf` for a Linear was not
-  traced; read that first.
-
-Derive the list from `native_kern` so it cannot drift, and make the cause
-accurate. Writable and testable without a Mac. (This replaces a draft entry that
-proposed native float-weight kernels: they already exist.)
 
 ### B-METAL-KV-QUANT-NATIVE — Q4_1, Q5_0 and Q5_1 KV prefill has no in-kernel decode on Metal; the decode prepass is slow on both backends (2026-12-12)
 
@@ -5323,20 +5295,23 @@ verified only where the multi-GPU tests have run on them.
   cover every caller, where B-TOL-DROP-LAG's options cover only
   `tolerance::gate`; or leave it, since it fails toward less room.
 
-### B-PROF-METAL-TAPE — Metal's decode tape is a profiling blind spot with no notice (2026-11-29)
+### B-PROF-METAL-TAPE — check Metal's replay-tape notice on a Mac (2026-11-29)
 
-**Kind:** gap, found by reading; not fixed, and not testable here (no Metal
-device). Vulkan's decode replay now logs one warning and counts its replays into
-the `INFR_PROF_OPS` exit report (`infr_core::prof::note_untimed_replay`, called
-from `adapter::execute` and `execute_chain`). Metal's tape (`infr-metal`
-`exec.rs`, `replay_tape`) says nothing: under `prof.metal_device_time=flush` a
-replayed token is never walked op by op, so the device rows are a sample of the
-one recorded token, as `docs/backends/metal.md` says, but the run itself gives
-no sign. Fix: call `infr_core::prof::note_untimed_replay` from both replay
-paths, `replay_tape` (one replayed token) and `execute_graph_chain` (a chain of
-`n`, counting `n`), when the device-time mode is `flush` (`counters` already
-disables both), with wording that fits "attributed to one token" rather than
-"not timed", and check it on a Mac.
+**Blocked on:** a Mac. `replay_tape` and `execute_graph_chain` in
+`crates/infr-metal/src/exec.rs` now call `infr_core::prof::note_untimed_replay`
+under `prof.metal_device_time=flush` (through `note_flush_replay`), written
+blind. Check on a Mac that a decode run with `INFR_PROF_OPS=1` and
+`--set prof.metal_device_time=flush` logs the notice once and counts the
+replayed forwards in the exit report. The notice's wording is Vulkan's ("carries
+no timestamps ... not timed; set INFR_SEAM_NO_REPLAY=1 to time them"); on Metal
+the replayed tokens' ops are not timed either, but the recorded token IS
+attributed, so "attributed to one token" would be more exact.
+`note_untimed_replay` takes only a replay count, no reason, so a Metal wording
+needs a variant in `infr-core`'s `prof` module and `infr-prof-rt`.
+
+Not traced: the reused notice says `INFR_SEAM_NO_REPLAY=1` times the dispatches.
+On Metal that variable steers only the runner, and whether Metal's own tape is
+then avoided depends on `replay_fp` changing per token.
 
 ### B-PROF-SWEEP-OUT — a mixed `compare --sweep` overwrites the last child's `prof.out` (2026-11-30)
 
@@ -16268,19 +16243,23 @@ the work model is inferred from the `.take()`.
   `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.
 
-### B-METAL-CMDBUF-ERROR-UNCHECKED — Metal never checks a command buffer's status after `wait_until_completed` (2026-12-08)
+### B-METAL-CMDBUF-ERROR-UNCHECKED — Metal's command-buffer waits are unreviewed for timeouts and the error path has no test (2026-12-08)
 
 **Tag:** metal · dispatch · **Kind:** risk · **Severity:** unknown
 
-`integrated: false` for Metal rests on an unverified claim that macOS has no
-compute timeout. Minimum fix: read the command buffer's status and error after
-the wait. Metal's waits were not reviewed either for the unbounded-wait pattern
-B222 records on Vulkan.
+`exec.rs`'s `wait_checked` now turns a command buffer that finishes in the Error
+state into an `Err` at every wait. Still open:
 
-- **Evidence:** unverified: neither the missing check nor the timeout claim was
-  run; the severity is unknown.
+- `integrated: false` for Metal rests on an unverified claim that macOS has no
+  compute timeout.
+- Metal's waits were not reviewed for the unbounded-wait pattern B222 records on
+  Vulkan.
 - **Proposed test (not written):** a Metal test with a command buffer forced to
-  error, asserting the error is surfaced; needs a Mac.
+  error, asserting the error is surfaced; needs a Mac. `wait_checked` itself was
+  written blind: its `error` / `localizedDescription` / `UTF8String` messages
+  were not run.
+- In `execute_graph_chain`, a `wait_checked` failure after the recording step
+  drops that step's id. Accepted: a GPU fault makes the run garbage anyway.
 - **Origin:** found by the production dispatch review (2026-12-08, `main` at
   `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.

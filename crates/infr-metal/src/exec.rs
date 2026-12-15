@@ -14,7 +14,10 @@ use infr_core::tensor::{DType, TensorId};
 use infr_core::Result;
 use infr_gguf::dequant::dequant_block;
 use metal::foreign_types::ForeignType;
-use metal::{Buffer as MtlBuffer, CommandBuffer, ComputeCommandEncoder, MTLSize};
+use metal::{
+    Buffer as MtlBuffer, CommandBuffer, CommandBufferRef, ComputeCommandEncoder,
+    MTLCommandBufferStatus, MTLSize,
+};
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -30,6 +33,154 @@ pub(crate) const MLA_MAX_KEY_LEN: u32 = 576;
 /// MIRRORS `constant constexpr uint MLA_MAX_KV_LORA_RANK` in `shaders/attention.metal`; see
 /// [`MLA_MAX_KEY_LEN`].
 pub(crate) const MLA_MAX_KV_LORA_RANK: u32 = 512;
+
+/// Wait for a committed command buffer, then fail if Metal finished it in the error state.
+/// `waitUntilCompleted` returns for a failed buffer as it does for a good one, so without this
+/// check a faulted GPU run hands back whatever the buffer happened to leave in memory.
+fn wait_checked(cb: &CommandBufferRef) -> Result<()> {
+    cb.wait_until_completed();
+    if cb.status() != MTLCommandBufferStatus::Error {
+        return Ok(());
+    }
+    use objc::runtime::Object;
+    use objc::{msg_send, sel, sel_impl};
+    // SAFETY: `error` and `localizedDescription` are plain getters on a finished buffer; both
+    // results are checked for null before use, and `UTF8String` is copied out before the
+    // autorelease pool the callers hold can drain.
+    let why = unsafe {
+        let err: *mut Object = msg_send![cb, error];
+        if err.is_null() {
+            "no error object".to_string()
+        } else {
+            let desc: *mut Object = msg_send![err, localizedDescription];
+            let utf8: *const std::os::raw::c_char = if desc.is_null() {
+                std::ptr::null()
+            } else {
+                msg_send![desc, UTF8String]
+            };
+            if utf8.is_null() {
+                "no description".to_string()
+            } else {
+                std::ffi::CStr::from_ptr(utf8)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        }
+    };
+    Err(Error::Backend(format!(
+        "metal: command buffer failed: {why}"
+    )))
+}
+
+/// Every quantization with a native Metal Linear kernel that reads the raw GGUF blocks, as
+/// `(dtype, kernel, needs kernels.metal.kquant_native)`. `weight_qui` picks its kernel from here and
+/// the working-set refusal in `weight_buf` lists its formats from here, so neither can drift.
+const NATIVE_QUANT_KERNELS: &[(DType, &str, bool)] = &[
+    (DType::Q4K, "linear_q4k", false),
+    (DType::Q5K, "linear_q5k", true),
+    (DType::Q2K, "linear_q2k", true),
+    (DType::Q3K, "linear_q3k", true),
+    (DType::Q6K, "linear_q6k", false),
+    (DType::Q8_0, "linear_q8_0", false),
+    (DType::Q5_0, "linear_q5_0", false),
+    (DType::Q4_0, "linear_q4_0", false),
+    (DType::Q5_1, "linear_q5_1", false),
+    (DType::Q4_1, "linear_q4_1", false),
+    (DType::Mxfp4, "linear_mxfp4", false),
+    (DType::Nvfp4, "linear_nvfp4", false),
+    (DType::Q2_0, "linear_q2_0", false),
+    (DType::Pq2_0, "linear_pq2_0", false),
+    (DType::Tq2_0, "linear_tq2_0", false),
+    (DType::Tq1_0, "linear_tq1_0", false),
+    (DType::Ptq1_0, "linear_ptq1_0", false),
+    (DType::Q1_0, "linear_q1_0", false),
+    (DType::Pq1_0, "linear_pq1_0", false),
+    (DType::Iq4Xs, "linear_iq4xs", false),
+    (DType::Iq4Nl, "linear_iq4nl", false),
+    (DType::Iq2Xxs, "linear_iq2xxs", false),
+    (DType::Iq3Xxs, "linear_iq3xxs", false),
+    (DType::Iq3S, "linear_iq3s", false),
+    (DType::Iq2S, "linear_iq2s", false),
+    (DType::Iq2Xs, "linear_iq2xs", false),
+    (DType::Iq1S, "linear_iq1s", false),
+    (DType::Iq1M, "linear_iq1m", false),
+];
+
+/// The native kernel for `dt`, or `None` when it has none (or its switch, `kquant_native`, is off).
+fn native_quant_kernel(dt: DType, kquant_native: bool) -> Option<&'static str> {
+    NATIVE_QUANT_KERNELS
+        .iter()
+        .find(|&&(d, _, gated)| d == dt && (kquant_native || !gated))
+        .map(|&(_, kern, _)| kern)
+}
+
+/// What a `weight_buf` caller reads the f32 copy for, which decides what its refusal can truthfully
+/// say about the cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CacheUse {
+    /// A `Linear` weight that took the dequant-to-f32 fallback instead of a native kernel.
+    LinearFallback,
+    /// Any other op's weight (norm scale, bias, router, conv, Mla `wk_b`/`wv_b`, ...): those ops
+    /// read f32 whatever the dtype, and no switch changes that.
+    NonLinear,
+}
+
+/// Why `weight_buf` would hold a `dt` tensor at f32, and the natively supported quantizations as
+/// context. Pure, so the wording is testable; the working-set check itself needs a device.
+fn f32_cache_cause(dt: DType, usage: CacheUse, m: &MetalCfg) -> String {
+    let gated = |dt: DType| {
+        NATIVE_QUANT_KERNELS
+            .iter()
+            .any(|&(d, _, gated)| d == dt && gated)
+    };
+    let float_switch = match dt {
+        DType::F16 => Some(("f16_native", m.f16_native)),
+        DType::Bf16 => Some(("bf16_native", m.bf16_native)),
+        DType::F32 => Some(("f32_native", m.f32_native)),
+        _ => None,
+    };
+    let cause = match (usage, float_switch) {
+        (CacheUse::NonLinear, _) => format!(
+            "this {dt:?} tensor belongs to an op that reads its weights at f32; there is no \
+             native path for it"
+        ),
+        (CacheUse::LinearFallback, Some((key, false))) => format!(
+            "the native {dt:?} Linear kernel is switched off (kernels.metal.{key}=false), so \
+             its weights are cached at f32"
+        ),
+        (CacheUse::LinearFallback, _) if !m.kquant_native && gated(dt) => format!(
+            "{dt:?} has a native Metal kernel only with kernels.metal.kquant_native on, and it \
+             is off, so its weights are cached at f32"
+        ),
+        (CacheUse::LinearFallback, Some((_, true))) => {
+            format!("a native {dt:?} Linear kernel exists, but this weight took the f32 fallback")
+        }
+        (CacheUse::LinearFallback, None) if native_quant_kernel(dt, true).is_some() => {
+            format!("a native {dt:?} kernel exists, but this weight took the f32 fallback")
+        }
+        (CacheUse::LinearFallback, None) => {
+            format!("{dt:?} has no native Metal kernel, so its weights are cached at f32")
+        }
+    };
+    let native: Vec<String> = NATIVE_QUANT_KERNELS
+        .iter()
+        .filter(|&&(_, _, gated)| m.kquant_native || !gated)
+        .map(|&(d, _, _)| format!("{d:?}"))
+        .collect();
+    let mut advice = format!("Natively supported quantizations: {}.", native.join(" / "));
+    if !m.kquant_native {
+        let off: Vec<String> = NATIVE_QUANT_KERNELS
+            .iter()
+            .filter(|&&(_, _, gated)| gated)
+            .map(|&(d, _, _)| format!("{d:?}"))
+            .collect();
+        advice.push_str(&format!(
+            " {} are also native with kernels.metal.kquant_native on.",
+            off.join(" / ")
+        ));
+    }
+    format!("{cause}. {advice}")
+}
 
 /// A quantized weight in the compact FACTORED device form (`infr_gguf::dequant::Factored`):
 /// bit-packed codes (4/6/8-bit, chosen by the format's max code), one `(sc, m)` i16 pair per
@@ -128,6 +279,54 @@ mod tests {
             src.contains("float vacc[MLA_MAX_KV_LORA_RANK];"),
             "attention.metal's vacc[] is no longer sized by MLA_MAX_KV_LORA_RANK"
         );
+    }
+
+    #[test]
+    fn the_f32_cache_refusal_lists_exactly_the_native_table() {
+        let m = MetalCfg::default();
+        let msg = f32_cache_cause(DType::Iq2Xxs, CacheUse::NonLinear, &m);
+        // Every table row is named, and the list is derived: each named format has a kernel.
+        for &(d, kern, _) in NATIVE_QUANT_KERNELS {
+            assert!(msg.contains(&format!("{d:?}")), "{d:?} missing from: {msg}");
+            assert_eq!(native_quant_kernel(d, true), Some(kern));
+            // A table dtype is never reported as lacking a kernel, whatever its use.
+            for usage in [CacheUse::LinearFallback, CacheUse::NonLinear] {
+                let msg = f32_cache_cause(d, usage, &m);
+                assert!(!msg.contains("has no native Metal kernel"), "{d:?}: {msg}");
+            }
+        }
+        assert!(msg.contains("Q5K") && msg.contains("Iq1M"), "{msg}");
+    }
+
+    #[test]
+    fn the_f32_cache_refusal_names_the_true_cause_per_case() {
+        let m = MetalCfg {
+            f16_native: false,
+            kquant_native: false,
+            ..MetalCfg::default()
+        };
+        // (a) A float Linear weight with its switch off names the switch.
+        let f16 = f32_cache_cause(DType::F16, CacheUse::LinearFallback, &m);
+        assert!(f16.contains("kernels.metal.f16_native=false"), "{f16}");
+        assert!(!f16.contains("no native"), "{f16}");
+        // (b) A quant outside the table has no kernel; a gated one names its switch.
+        let i2s = f32_cache_cause(DType::I2S, CacheUse::LinearFallback, &m);
+        assert!(i2s.contains("I2S has no native Metal kernel"), "{i2s}");
+        assert!(!i2s.contains("kernels.metal.kquant_native is"), "{i2s}");
+        let q5k = f32_cache_cause(DType::Q5K, CacheUse::LinearFallback, &m);
+        assert!(
+            q5k.contains("only with kernels.metal.kquant_native on"),
+            "{q5k}"
+        );
+        assert!(native_quant_kernel(DType::Q5K, false).is_none());
+        assert!(native_quant_kernel(DType::Q4K, false).is_some());
+        // (c) A non-Linear tensor names no switch and no missing kernel, even with one off.
+        for dt in [DType::F16, DType::Bf16, DType::F32, DType::Q5K] {
+            let msg = f32_cache_cause(dt, CacheUse::NonLinear, &m);
+            assert!(msg.contains("reads its weights at f32"), "{msg}");
+            assert!(!msg.contains("kernels.metal.f16_native=false"), "{msg}");
+            assert!(!msg.contains("no native Metal kernel"), "{msg}");
+        }
     }
 
     #[test]
@@ -1080,7 +1279,11 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
         if let Err(e) = self.be.run_op(op, idx, self.g, self.bindings, self.r) {
             // Seal the open encoder before unwinding — dropping it un-ended is a Metal
             // assertion failure that masks the real error.
-            self.be.flush(self.r);
+            if let Err(flush_err) = self.be.flush(self.r) {
+                tracing::warn!(
+                    "metal: sealing the batch after a failed op also failed: {flush_err}"
+                );
+            }
             return Err(e);
         }
         if PROF {
@@ -1095,7 +1298,7 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
             // Per-op mode: flush now so this op's GPU wall is isolable (breaks batching).
             let gpu = if self.be.flush_per_op {
                 let tg = std::time::Instant::now();
-                self.be.flush(self.r);
+                self.be.flush(self.r)?;
                 Some(tg.elapsed())
             } else {
                 None
@@ -1784,9 +1987,15 @@ impl MetalBackend {
     /// Encode one kernel dispatch and block until it completes (correctness-first: every op is its
     /// own command buffer, so ops run strictly in graph order with no manual barriers). `data_bufs`
     /// bind to buffer indices `0..k`; `params` (packed scalars) binds at index `k`.
-    fn dispatch(&self, pso: &Pso, data_bufs: &[&MtlBuffer], params: &[u8], threads: usize) {
+    fn dispatch(
+        &self,
+        pso: &Pso,
+        data_bufs: &[&MtlBuffer],
+        params: &[u8],
+        threads: usize,
+    ) -> Result<()> {
         if threads == 0 {
-            return;
+            return Ok(());
         }
         objc::rc::autoreleasepool(|| {
             let cb = self.queue.new_command_buffer();
@@ -1808,12 +2017,13 @@ impl MetalBackend {
             enc.end_encoding();
             let t0 = self.profiling_enabled().then(std::time::Instant::now);
             cb.commit();
-            cb.wait_until_completed();
+            let waited = wait_checked(cb);
             if let Some(t0) = t0 {
                 // Wall time of one op's commit + GPU schedule + wait barrier.
                 self.prof.lock().unwrap().add_dispatch(t0.elapsed());
             }
-        });
+            waited
+        })
     }
 
     /// Encode one kernel into the batch's shared command buffer (lazily opened) WITHOUT committing.
@@ -2017,30 +2227,45 @@ impl MetalBackend {
     /// Re-encode a recorded tape: one command buffer, the flat dispatch list, commit + wait.
     /// This IS the per-token decode cost on the replay path — no graph walk, no host mirror,
     /// no allocation.
-    fn replay_tape(&self, tape: &Tape) {
+    fn replay_tape(&self, tape: &Tape) -> Result<()> {
         objc::rc::autoreleasepool(|| {
             let cb = self.queue.new_command_buffer();
             self.encode_tape(cb, tape);
             let t0 = self.profiling_enabled().then(std::time::Instant::now);
             cb.commit();
-            cb.wait_until_completed();
+            let waited = wait_checked(cb);
             if let Some(t0) = t0 {
                 let mut pr = self.prof.lock().unwrap();
                 pr.add_dispatch(t0.elapsed());
                 pr.add_forward();
             }
-        });
+            waited
+        })?;
+        self.note_flush_replay(1);
+        Ok(())
+    }
+
+    /// Under `prof.metal_device_time=flush` a replayed token is never walked op by op, so the
+    /// per-op device rows describe the one recorded token; tell the profiler (`counters` mode
+    /// disables the tape instead).
+    fn note_flush_replay(&self, replays: u64) {
+        if self.flush_per_op {
+            infr_core::prof::note_untimed_replay(&self.cfg().prof, replays);
+        }
     }
 
     /// Close the open batch: end encoding, commit, and wait. A no-op if nothing is buffered.
-    fn flush(&self, r: &mut Resident) {
+    fn flush(&self, r: &mut Resident) -> Result<()> {
         if let Some(enc) = r.enc.take() {
             enc.end_encoding();
         }
         if let Some(cb) = r.cb.take() {
             let t0 = self.profiling_enabled().then(std::time::Instant::now);
             cb.commit();
-            cb.wait_until_completed();
+            // A failed buffer is reported after the counter state below is reset, so the next
+            // batch does not resolve this one's samples; its samples are not read, as the
+            // buffer's timestamps are not trustworthy.
+            let waited = wait_checked(&cb);
             if let Some(t0) = t0 {
                 self.prof.lock().unwrap().add_dispatch(t0.elapsed());
             }
@@ -2049,7 +2274,7 @@ impl MetalBackend {
             // calibrate ticks→ns by bracketing the wait with two CPU/GPU timestamp
             // correlations (sampleTimestamps) and using their ratio.
             if r.csb_idx > 0 {
-                if let Some(csb) = r.csb.as_ref() {
+                if let Some(csb) = r.csb.as_ref().filter(|_| waited.is_ok()) {
                     let (mut cpu1, mut gpu1) = (0u64, 0u64);
                     self.device.sample_timestamps(&mut cpu1, &mut gpu1);
                     let ns_per_tick = {
@@ -2083,7 +2308,9 @@ impl MetalBackend {
                 r.csb_idx = 0;
                 r.op_samples.clear();
             }
+            return waited;
         }
+        Ok(())
     }
 
     /// Ensure a tensor's value is a device buffer (uploading from the host mirror if needed), and
@@ -2109,14 +2336,20 @@ impl MetalBackend {
 
     /// Ensure a tensor's value is in the host mirror `vals`, flushing the batch and downloading from
     /// the device if the latest value lives there. This is the only place a GPU→host stall happens.
-    fn ensure_host(&self, r: &mut Resident, g: &infr_core::graph::Graph, id: TensorId) {
+    fn ensure_host(
+        &self,
+        r: &mut Resident,
+        g: &infr_core::graph::Graph,
+        id: TensorId,
+    ) -> Result<()> {
         let i = id.0 as usize;
         if r.loc[i] == Loc::Device {
-            self.flush(r);
+            self.flush(r)?;
             let n = g.desc(id).numel();
             r.vals[i] = Self::read_f32(r.dev[i].as_ref().unwrap(), n);
             r.loc[i] = Loc::Host;
         }
+        Ok(())
     }
 
     fn replay_capable(&self, g: &infr_core::graph::Graph, bindings: &Bindings) -> bool {
@@ -2230,7 +2463,7 @@ impl MetalBackend {
             let fp = replay_fp(g, bindings);
             if let Some(tape) = self.replay.lock().unwrap().as_ref() {
                 if tape.fp == fp {
-                    self.replay_tape(tape);
+                    self.replay_tape(tape)?;
                     return Ok(());
                 }
             }
@@ -2359,13 +2592,15 @@ impl MetalBackend {
             }
             let t0 = self.profiling_enabled().then(std::time::Instant::now);
             cb.commit();
-            cb.wait_until_completed();
+            let waited = wait_checked(cb);
             if let Some(t0) = t0 {
                 let mut pr = self.prof.lock().unwrap();
                 pr.add_dispatch(t0.elapsed());
                 pr.add_forward();
             }
-        });
+            waited
+        })?;
+        self.note_flush_replay(remaining as u64);
         let chained = unsafe {
             std::slice::from_raw_parts(result.contents() as *const u32, remaining).to_vec()
         };
@@ -2525,7 +2760,7 @@ impl MetalBackend {
                     continue;
                 }
                 // Pull the value back to the host mirror (flushes the batch if it's still on-device).
-                self.ensure_host(&mut r, g, id);
+                self.ensure_host(&mut r, g, id)?;
                 let src: &[u8] = bytemuck::cast_slice(&r.vals[i]);
                 unsafe {
                     std::ptr::copy_nonoverlapping(
@@ -2537,21 +2772,25 @@ impl MetalBackend {
             }
         }
         // Close any trailing batch (an Internal-only tail never pulled to host).
-        self.flush(&mut r);
+        self.flush(&mut r)?;
         Ok(r.tape.take())
     }
 
     /// Fetch a dequantized weight as a device f32 buffer, cached by bound-buffer address.
     ///
     /// GUARDED against silent OOM corruption: this cache stores the weight at 4 bytes/element,
-    /// ballooning a quant tensor 4-8x. Formats without native kernels (IQ2*/IQ3*/TQ*/fp4 — every
-    /// Linear falls here) can push a model that FITS in its quantized form past the GPU working
-    /// set, and Metal shared-storage allocation doesn't fail there — it silently corrupts under
-    /// pressure (observed: a 4B IQ4_XS ballooned to 16 GB on a 12.9 GB working set and generated
-    /// garbage with no error). Exceeding the budget is now a hard error naming the fix.
+    /// ballooning a quant tensor 4-8x. A Linear reaches it only for an F16/BF16/F32 weight whose
+    /// native float kernel is switched off (`kernels.metal.{f16,bf16,f32}_native`; quantized
+    /// Linear weights go through `weight_qui`, which falls back to the compact factored form).
+    /// The non-Linear weights (norm scales, biases, ...) always come here. That can push a model
+    /// that FITS in its stored form past the GPU working set, and Metal shared-storage
+    /// allocation doesn't fail there: it silently corrupts under pressure (observed: a 4B
+    /// IQ4_XS ballooned to 16 GB on a 12.9 GB working set and generated garbage with no error).
+    /// Exceeding the budget is now a hard error naming the cause (`usage`).
     fn weight_buf(
         &self,
         id: TensorId,
+        usage: CacheUse,
         g: &infr_core::graph::Graph,
         bindings: &Bindings,
     ) -> Result<Arc<MtlBuffer>> {
@@ -2574,14 +2813,13 @@ impl MetalBackend {
         let used = self.device.current_allocated_size();
         let budget = self.device.recommended_max_working_set_size();
         if budget > 0 && used + want > budget {
+            let cause = f32_cache_cause(dt, usage, self.metal());
             return Err(Error::Backend(format!(
                 "dequant-cached f32 weight would exceed the GPU working set: \
                  {:.2} GiB allocated + {:.2} GiB for this {dt:?} tensor > {:.2} GiB budget. \
-                 {dt:?} has no native Metal kernel, so its weights are cached at f32 (4-8x the \
-                 quantized size) and the total no longer fits — proceeding would corrupt \
-                 silently. Use a natively-supported quantization (Q4_K_M / Q6_K / Q8_0 / Q5_0 / \
-                 Q4_0 / Q5_1 / Q4_1 / MXFP4 / NVFP4 / Q2_0 / PQ2_0 / TQ1_0 / PTQ1_0 / \
-                 TQ2_0 / Q1_0 / PQ1_0) or run this checkpoint on the CPU backend (INFR_DEV=cpu).",
+                 {cause} The total no longer fits, and proceeding would corrupt silently. \
+                 Use a smaller quantization or run this checkpoint on the CPU backend \
+                 (INFR_DEV=cpu).",
                 used as f64 / (1u64 << 30) as f64,
                 want as f64 / (1u64 << 30) as f64,
                 budget as f64 / (1u64 << 30) as f64,
@@ -2632,37 +2870,7 @@ impl MetalBackend {
         // aux-shuffled scale + hmask high bit) — all decode the raw GGUF block so the narrower
         // stream (2.5 / 3.44 bpw) is what the decode GEMV is bound on, no host repack.
         let kq_native = self.metal().kquant_native;
-        let native_kern = match g.desc(id).dtype {
-            DType::Q4K => Some("linear_q4k"),
-            DType::Q5K if kq_native => Some("linear_q5k"),
-            DType::Q2K if kq_native => Some("linear_q2k"),
-            DType::Q3K if kq_native => Some("linear_q3k"),
-            DType::Q6K => Some("linear_q6k"),
-            DType::Q8_0 => Some("linear_q8_0"),
-            DType::Q5_0 => Some("linear_q5_0"),
-            DType::Q4_0 => Some("linear_q4_0"),
-            DType::Q5_1 => Some("linear_q5_1"),
-            DType::Q4_1 => Some("linear_q4_1"),
-            DType::Mxfp4 => Some("linear_mxfp4"),
-            DType::Nvfp4 => Some("linear_nvfp4"),
-            DType::Q2_0 => Some("linear_q2_0"),
-            DType::Pq2_0 => Some("linear_pq2_0"),
-            DType::Tq2_0 => Some("linear_tq2_0"),
-            DType::Tq1_0 => Some("linear_tq1_0"),
-            DType::Ptq1_0 => Some("linear_ptq1_0"),
-            DType::Q1_0 => Some("linear_q1_0"),
-            DType::Pq1_0 => Some("linear_pq1_0"),
-            DType::Iq4Xs => Some("linear_iq4xs"),
-            DType::Iq4Nl => Some("linear_iq4nl"),
-            DType::Iq2Xxs => Some("linear_iq2xxs"),
-            DType::Iq3Xxs => Some("linear_iq3xxs"),
-            DType::Iq3S => Some("linear_iq3s"),
-            DType::Iq2S => Some("linear_iq2s"),
-            DType::Iq2Xs => Some("linear_iq2xs"),
-            DType::Iq1S => Some("linear_iq1s"),
-            DType::Iq1M => Some("linear_iq1m"),
-            _ => None,
-        };
+        let native_kern = native_quant_kernel(g.desc(id).dtype, kq_native);
         if let Some(kern) = native_kern {
             // The kernel never reads scm/dd for native formats; bind tiny dummies.
             let w = Arc::new(QuiWeight {
@@ -2791,7 +2999,7 @@ impl MetalBackend {
         let mut p = 1u32.to_ne_bytes().to_vec(); // m = 1
         p.extend_from_slice(&(in_f as u32).to_ne_bytes());
         p.extend_from_slice(&(out_f as u32).to_ne_bytes());
-        self.dispatch(&pso, &[&bx, &bw, &bd], &p, out_f * 32); // 32 lanes/output — see linear_f32
+        self.dispatch(&pso, &[&bx, &bw, &bd], &p, out_f * 32)?; // 32 lanes/output — see linear_f32
         Ok(Self::read_f32(&bd, out_f))
     }
 
@@ -2814,7 +3022,7 @@ impl MetalBackend {
             } => {
                 let (rows, dim) = (rows as usize, dim as usize);
                 let bx = self.ensure_device(r, x)?;
-                let bw = self.weight_buf(weight, g, bindings)?;
+                let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
                 let bd = self.dev_dst(r, dst, rows * dim)?;
                 // Decode (few rows): the WIDE kernel — 8 simdgroups per row; the 32-lane form
                 // is latency-bound on dim/32 serial loads (~20 us/launch at dim 1152). Prefill
@@ -2866,8 +3074,8 @@ impl MetalBackend {
                 eps,
             } => {
                 // Metal fallback: read post_norm weight from host, compute on host values.
-                self.ensure_host(r, g, x);
-                self.ensure_host(r, g, dst);
+                self.ensure_host(r, g, x)?;
+                self.ensure_host(r, g, dst)?;
                 let w = self.weight_host(weight, g, bindings);
                 let xs = &r.vals[x.0 as usize];
                 let mut ds = r.vals[dst.0 as usize].clone();
@@ -2897,8 +3105,8 @@ impl MetalBackend {
             } => {
                 let (rows, dim) = (rows as usize, dim as usize);
                 let bx = self.ensure_device(r, x)?;
-                let bw = self.weight_buf(weight, g, bindings)?;
-                let bb = self.weight_buf(bias, g, bindings)?;
+                let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
+                let bb = self.weight_buf(bias, CacheUse::NonLinear, g, bindings)?;
                 let bd = self.dev_dst(r, dst, rows * dim)?;
                 let pso = self.pipelines.get("layernorm_f32")?;
                 let mut p = (rows as u32).to_ne_bytes().to_vec();
@@ -2961,7 +3169,7 @@ impl MetalBackend {
                     );
                     r.loc[dst.0 as usize] = Loc::Device;
                 } else {
-                    self.ensure_host(r, g, x);
+                    self.ensure_host(r, g, x)?;
                     let xs = &r.vals[x.0 as usize];
                     let mut ds = vec![0f32; rows * dim];
                     for ri in 0..rows {
@@ -3014,7 +3222,7 @@ impl MetalBackend {
                 // one buffer fewer, so the write mask shifts with the binding count.
                 match weight {
                     Some(w) => {
-                        let bw = self.weight_buf(w, g, bindings)?;
+                        let bw = self.weight_buf(w, CacheUse::NonLinear, g, bindings)?;
                         let pso = self.pipelines.get("qknorm_f32")?;
                         self.encode_tg_w(
                             r,
@@ -3053,7 +3261,7 @@ impl MetalBackend {
             } => {
                 let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
                 let bx = self.ensure_device(r, x)?;
-                let bw = self.weight_buf(weight, g, bindings)?;
+                let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
                 let bg = self.ensure_device(r, gate)?;
                 let bd = self.dev_dst(r, dst, rows * nh * hd)?;
                 let pso = self.pipelines.get("gated_rmsnorm_f32")?;
@@ -3671,7 +3879,7 @@ impl MetalBackend {
                         );
                     } else {
                         // bf16 or a forced-control float weight: dequant-to-f32 device cache.
-                        let bw = self.weight_buf(weight, g, bindings)?;
+                        let bw = self.weight_buf(weight, CacheUse::LinearFallback, g, bindings)?;
                         let pso = self.pipelines.get(kern)?;
                         if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern)
                         {
@@ -3759,7 +3967,7 @@ impl MetalBackend {
             } => {
                 let (rows, nh, hd) = (rows as usize, n_head as usize, head_dim as usize);
                 let bx = self.ensure_device(r, x)?;
-                let bw = self.weight_buf(weight, g, bindings)?;
+                let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
                 // The kernel reads the bound i32 positions buffer directly (exact widening in
                 // the shader) — no host round-trip, and the decode-replay tape stays valid when
                 // the engine rewrites the position between replays.
@@ -3844,7 +4052,7 @@ impl MetalBackend {
                 let (rows, n) = (rows as usize, n as usize);
                 let total = rows * n;
                 let bx = self.ensure_device(r, x)?;
-                let bb = self.weight_buf(bias, g, bindings)?;
+                let bb = self.weight_buf(bias, CacheUse::NonLinear, g, bindings)?;
                 let bd = self.dev_dst(r, dst, total)?;
                 let pso = self.pipelines.get("add_bias_f32")?;
                 let mut p = (n as u32).to_ne_bytes().to_vec();
@@ -3881,7 +4089,7 @@ impl MetalBackend {
                 let (rows, n) = (rows as usize, n as usize);
                 let total = rows * n;
                 let bx = self.ensure_device(r, x)?;
-                let bv = self.weight_buf(vec, g, bindings)?;
+                let bv = self.weight_buf(vec, CacheUse::NonLinear, g, bindings)?;
                 let bd = self.dev_dst(r, dst, total)?;
                 let pso = self.pipelines.get("mul_vec_f32")?;
                 let mut p = (n as u32).to_ne_bytes().to_vec();
@@ -3917,7 +4125,7 @@ impl MetalBackend {
                     ))
                 })?;
                 let bx = self.ensure_device(r, x)?;
-                let bs = self.weight_buf(signs, g, bindings)?;
+                let bs = self.weight_buf(signs, CacheUse::NonLinear, g, bindings)?;
                 let bd = self.dev_dst(r, dst, rows * n)?;
                 const TG: usize = 256;
                 let pso = self.pipelines.get("hadamard_f32")?;
@@ -4491,7 +4699,7 @@ impl MetalBackend {
                     // One simdgroup per (query, head), like the sink/bias-free `attention_*` pair.
                     match (sinks, key_bias) {
                         (Some(sk), Some(kb)) => {
-                            let bsk = self.weight_buf(sk, g, bindings)?;
+                            let bsk = self.weight_buf(sk, CacheUse::NonLinear, g, bindings)?;
                             let bkb = self.ensure_device(r, kb)?;
                             let kern = if f16kv {
                                 "attention_sinks_bias_f16kv"
@@ -4517,7 +4725,7 @@ impl MetalBackend {
                             );
                         }
                         (Some(sk), None) => {
-                            let bsk = self.weight_buf(sk, g, bindings)?;
+                            let bsk = self.weight_buf(sk, CacheUse::NonLinear, g, bindings)?;
                             let kern = if f16kv {
                                 "attention_sinks_f16kv"
                             } else {
@@ -5114,7 +5322,7 @@ impl MetalBackend {
                     // Router logits for ALL rows (one GEMV-per-(row, expert) dispatch over the
                     // dequant-cached router weight), then per-row top-k into the [rows, 32]
                     // expert table (idx in slots 0..16, f32 weights in 16..32).
-                    let rw = self.weight_buf(router, g, bindings)?;
+                    let rw = self.weight_buf(router, CacheUse::NonLinear, g, bindings)?;
                     let logits = self.scratch_buf(rows * n_expert, 0)?;
                     let pso = self.pipelines.get("linear_f32")?;
                     let mut p = (rows as u32).to_ne_bytes().to_vec();
@@ -5139,7 +5347,7 @@ impl MetalBackend {
                     };
                     // The router bias, or the same harmless placeholder (`has_bias == 0`).
                     let bb = match exp_probs_b {
-                        Some(epb) => self.weight_buf(epb, g, bindings)?,
+                        Some(epb) => self.weight_buf(epb, CacheUse::NonLinear, g, bindings)?,
                         None => logits.clone(),
                     };
                     let pso = self.pipelines.get("moe_topk")?;
@@ -5402,8 +5610,8 @@ impl MetalBackend {
                     r.loc[dst.0 as usize] = Loc::Device;
                     return Ok(());
                 }
-                self.ensure_host(r, g, x);
-                self.ensure_host(r, g, router_x);
+                self.ensure_host(r, g, x)?;
+                self.ensure_host(r, g, router_x)?;
                 let xs = r.vals[x.0 as usize].clone();
                 // diffusion-gemma's router reads a DIFFERENTLY normalized/scaled row than the
                 // experts (see the `Op::MoeFfn` doc); qwen3moe binds the same handle as `x`.
@@ -5433,10 +5641,12 @@ impl MetalBackend {
                     (Some(b), dt, s)
                 };
                 let dscale = down_scale.map(|id| self.weight_host(id, g, bindings));
-                let hash_ids: Option<Vec<f32>> = expert_ids.map(|id| {
-                    self.ensure_host(r, g, id);
-                    r.vals[id.0 as usize].clone()
-                });
+                let hash_ids: Option<Vec<f32>> = expert_ids
+                    .map(|id| {
+                        self.ensure_host(r, g, id)?;
+                        Ok::<_, Error>(r.vals[id.0 as usize].clone())
+                    })
+                    .transpose()?;
                 let bias = exp_probs_b.map(|id| self.weight_host(id, g, bindings));
                 let mut out = vec![0f32; rows * ne];
                 for (row, orow) in out.chunks_mut(ne).enumerate() {
@@ -5544,7 +5754,7 @@ impl MetalBackend {
                 if kk <= 8 && self.metal().deltanet {
                     if let Some(sb) = bindings.get(state) {
                         let bx = self.ensure_device(r, x)?;
-                        let bw = self.weight_buf(weight, g, bindings)?;
+                        let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
                         let bd = self.dev_dst(r, dst, rr * cc)?;
                         let sbuf = metal_buf(sb);
                         let i = state.0 as usize;
@@ -5588,8 +5798,8 @@ impl MetalBackend {
                         return Ok(());
                     }
                 }
-                self.ensure_host(r, g, x);
-                self.ensure_host(r, g, state);
+                self.ensure_host(r, g, x)?;
+                self.ensure_host(r, g, state)?;
                 let xs = r.vals[x.0 as usize].clone(); // [rows, channels]
                 let ws = self.weight_host(weight, g, bindings); // [channels, kernel]
                 let st = &mut r.vals[state.0 as usize]; // [(kernel-1), channels], oldest first
@@ -5612,7 +5822,7 @@ impl MetalBackend {
                 if kk <= 8 && self.metal().deltanet {
                     if let Some(sb) = bindings.get(state) {
                         let bx = self.ensure_device(r, bcx)?;
-                        let bw = self.weight_buf(weight, g, bindings)?;
+                        let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
                         let bd = self.dev_dst(r, dst, rr * cc)?;
                         let sbuf = metal_buf(sb);
                         let i = state.0 as usize;
@@ -5655,8 +5865,8 @@ impl MetalBackend {
                         return Ok(());
                     }
                 }
-                self.ensure_host(r, g, bcx);
-                self.ensure_host(r, g, state);
+                self.ensure_host(r, g, bcx)?;
+                self.ensure_host(r, g, state)?;
                 let bv = r.vals[bcx.0 as usize].clone(); // [rows, 3*channels]: B | C | X
                 let bxs: Vec<f32> = (0..rr * cc)
                     .map(|i| {
@@ -5790,8 +6000,8 @@ impl MetalBackend {
                             let bv = self.ensure_device(r, v)?;
                             let bb = self.ensure_device(r, b)?;
                             let ba = self.ensure_device(r, a)?;
-                            let bac = self.weight_buf(a_coef, g, bindings)?;
-                            let bdt = self.weight_buf(dt_bias, g, bindings)?;
+                            let bac = self.weight_buf(a_coef, CacheUse::NonLinear, g, bindings)?;
+                            let bdt = self.weight_buf(dt_bias, CacheUse::NonLinear, g, bindings)?;
                             let gates = if gate_prep {
                                 self.scratch_buf(rr * nv * 2, 15)?
                             } else {
@@ -5878,7 +6088,7 @@ impl MetalBackend {
                     }
                 }
                 for id in [q, k, v, b, a, state] {
-                    self.ensure_host(r, g, id);
+                    self.ensure_host(r, g, id)?;
                 }
                 let qf = r.vals[q.0 as usize].clone(); // [rows, nk*kd]
                 let kf = r.vals[k.0 as usize].clone();
@@ -6067,8 +6277,8 @@ impl MetalBackend {
                         .get(k_cache)
                         .expect("metal backend: unbound KV cache"),
                 );
-                let bwk = self.weight_buf(wk_b, g, bindings)?;
-                let bwv = self.weight_buf(wv_b, g, bindings)?;
+                let bwk = self.weight_buf(wk_b, CacheUse::NonLinear, g, bindings)?;
+                let bwv = self.weight_buf(wv_b, CacheUse::NonLinear, g, bindings)?;
                 let bff = freq_factors.map(|f| self.ensure_device(r, f)).transpose()?;
                 // deepseek32's `[rows, kv_len]` additive top-k score mask (`Op::TopkMask`'s
                 // output); `None` on deepseek2, which keeps the exact kernel it always took.
@@ -6285,8 +6495,8 @@ impl MetalBackend {
                 }
                 let (rows_u, hc_u) = (rows as usize, hc as usize);
                 let bm = self.ensure_device(r, mixes)?;
-                let bs = self.weight_buf(scale, g, bindings)?;
-                let bb = self.weight_buf(base, g, bindings)?;
+                let bs = self.weight_buf(scale, CacheUse::NonLinear, g, bindings)?;
+                let bb = self.weight_buf(base, CacheUse::NonLinear, g, bindings)?;
                 let bp = self.dev_dst(r, pre, rows_u * hc_u)?;
                 // (2 + hc)*hc for the wrapping form, hc for `build_hc_head`'s narrower `mixes`.
                 let mix_dim = if gates.is_some() { (2 + hc) * hc } else { hc };

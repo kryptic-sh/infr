@@ -283,9 +283,10 @@ accident.
   stage-boundary timestamps — **the only honest per-op device mode** — and
   disables the replay tape for the run. `=flush` flushes after each op instead,
   which costs the batching and, because the tape re-executes decode tokens
-  without walking ops, silently attributes a sample of one token. Left `off`
-  (the default), `INFR_PROF_OPS` still gives you host encode time. Sweep with
-  `--dev MTL0` (llama-bench rejects `Vulkan0` on a Metal box).
+  without walking ops, attributes a sample of one token (the run logs a replay
+  notice, written blind, not yet checked on a Mac). Left `off` (the default),
+  `INFR_PROF_OPS` still gives you host encode time. Sweep with `--dev MTL0`
+  (llama-bench rejects `Vulkan0` on a Metal box).
 - **CPU** measures host wall per op, which for a host backend _is_ execution
   time, so its rows are `Unit::Device` and compare directly against a GPU's.
 

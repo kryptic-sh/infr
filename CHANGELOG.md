@@ -133,6 +133,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The Metal working-set refusal now names the right cause and the full list.**
+  When a weight cached at f32 would pass the GPU working set, the error used to
+  say the dtype "has no native Metal kernel" and listed a stale set of
+  quantizations. It now says the native float kernel is switched off
+  (`kernels.metal.{f16,bf16,f32}_native`) for an F16, BF16 or F32 weight, or
+  that a quantization has no native kernel (naming `kernels.metal.kquant_native`
+  when that switch is off), or that an op which always reads its weights at f32
+  (norms, biases, router, Mla) has no native path. It lists every native format
+  from the kernel table.
+- **A failed Metal command buffer is now an error instead of being ignored.**
+  Every wait in the Metal executor checks its status and returns the buffer's
+  error description, where a faulted GPU run used to hand back whatever was left
+  in memory.
+
 - **A per-layer `feed_forward_length`, `swiglu_clamp_exp` or
   `swiglu_clamp_shexp` array without exactly `block_count` entries is now
   refused**, as llama.cpp refuses it (`get_key_or_arr`). `infr` used to take a

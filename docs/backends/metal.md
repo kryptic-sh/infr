@@ -392,7 +392,9 @@ CPU-encode wall plus the GPU commit+wait total, printed on drop. Device time per
 op is a separate axis, because on Metal it is never free:
 `--set prof.metal_device_time=flush` flushes after each op to attribute GPU wall
 per op — costs the batching AND, because the replay tape re-executes decode
-tokens without walking ops, only ever attributes the RECORDED token.
+tokens without walking ops, only ever attributes the RECORDED token (a replay
+under `flush` logs a notice and counts the replayed forwards in the exit report,
+as Vulkan's does; written blind, not yet checked on a Mac).
 `--set prof.metal_device_time=counters` is the honest mode:
 `MTLCounterSampleBuffer` stage-boundary timestamps, one encoder per op inside
 ONE command buffer — true in-context per-op GPU time, with the tape disabled so

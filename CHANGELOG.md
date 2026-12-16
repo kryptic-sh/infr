@@ -227,9 +227,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for the bigger block and, once it refused, sent a `CpuToGpu` request to host
   memory and failed any other (a dedicated block, such as a staging ring slot,
   is never capped). A shared block is also capped at `maxMemoryAllocationSize`,
-  which no block of the schedule reaches. gpu-allocator is now only a
-  dev-dependency of `infr-vulkan`, for the test that holds the two allocators
-  against each other.
+  which no block of the schedule reaches.
 - **The unified-memory spill, `kv.overflow` host KV buffers and a system-placed
   upload staging ring are now blocks of the same `heapr` heap** (heapr-vulkan
   0.2, in the exact memory type the backend picks for them), not memory the
@@ -310,6 +308,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`gpu-float`, `gpu-float-static`, `gpu-float-nocoopmat` and
   `gpu-float-nocoopmat-static`) STALE, so the fix clears them and they are
   removed.
+
+### Removed
+
+- **`gpu-allocator` dev-dependency and `pool::differential_tests`.** With the
+  `heapr` migration complete, `gpu-allocator` is removed from the workspace and
+  `infr-vulkan` dev-dependencies and `pool/differential_tests.rs` is retired;
+  `pool::type_tests`, `pool::tests`, and `pool::gpu_tests` cover memory-type
+  placement, block schedules, retention, right-sizing, and `act_pool_max_mib`.
 
 ## [0.8.0] - 2026-12-14
 

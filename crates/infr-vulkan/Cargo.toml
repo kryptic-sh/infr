@@ -48,6 +48,3 @@ memmap2.workspace = true
 infr-testkit.workspace = true
 infr-plat.workspace = true
 rngr.workspace = true
-# The differential test (`pool` differential_tests) runs the same script through gpu-allocator, the
-# allocator `heapr` replaced.
-gpu-allocator.workspace = true

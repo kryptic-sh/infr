@@ -4498,6 +4498,3 @@ mod gpu_tests {
         assert_pool_consistent(&be, "after the buffers kept live were freed");
     }
 }
-
-#[cfg(test)]
-mod differential_tests;

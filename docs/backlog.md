@@ -61,8 +61,10 @@ edited only by their own machine.
   (`Qwen3-0.6B:Q4_K_M`, peak −63.8 MiB). Removing
   `kernels.vulkan.act_recycle_mb` is deferred pending the same recycler on/off
   check on the offline machines (`B-S4D-RECYCLER-OTHER-MACHINES`).
-- **Then remove gpu-allocator,** deciding whether the differential test keeps it
-  as a dev-dependency (`B-HEAPR-DIFFERENTIAL-SHARED-BAR`).
+- **`gpu-allocator` is completely removed** (no longer in workspace dependencies
+  or dev-dependencies; `pool/differential_tests.rs` retired, with
+  `pool/type_tests.rs` and `pool.rs` unit/GPU tests owning placement and policy
+  coverage).
 - **Acceptance per slice:**
   - linux-9060xt: RX 9060 XT and 7600 iGPU, RADV;
   - windows-9060xt: RX 9060 XT and Raphael, AMD Windows. Its Raphael 8B step is
@@ -10592,33 +10594,10 @@ The fix in `15b45dfe` makes the KV pricing and the placement read the same
 figure after the release, so they agree, but both still read that sum, and
 `device_alloc_room` overstates the room on this driver by the BAR heap's
 movement. Not measured beyond that one case. To act on it: decide whether the
-guard should count the BAR heap's budget at all on NVIDIA. It is also what
-`B-HEAPR-DIFFERENTIAL-SHARED-BAR` trips over, and linux-9060xt saw it end S4b's
-settle wait early on the MX550 (harmless there).
-
-### B-HEAPR-DIFFERENTIAL-SHARED-BAR — the pool's differential test fails on the MX550 because both sides share the BAR heap (2026-12-15)
-
-**Kind:** test defect, not a heapr divergence (diagnosed by office-infr).
-`pool::differential_tests::the_pool_places_what_gpu_allocator_places` fails on
-the MX550 (`Vulkan1`, NVIDIA 620.85.02) at seed 2, Lifo, op 14: a 134217984-byte
-`CpuToGpu` request lands in type 5
-(`DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT`, the only type on heap 2, the
-246.00 MiB BAR window) on the pool side and in type 3 (host memory) on the
-gpu-allocator side. Both sides apply the same rule: type 5 preferred, the
-heap-size precheck (passes, 128 MiB < 246 MiB), a personal block above the 64
-MiB host cap, and a fallback to the first host-visible coherent type on any
-error. Both sides are real allocators on one backend (`Sides::new`), and
-`run_script` allocates the pool side first, so the pool's block fills heap 2 and
-the driver refuses gpu-allocator's second one, which falls back. Swapping the
-order swaps the outcomes. Fix the test: free each side's block before the other
-allocates, or count "the second side fell back because the first side's block
-filled the heap" as a known departure, as `is_an_oversized_fallback` does for
-oversized requests. Not run: other seeds, or heap 2's budget captured at op 14.
-
-The placement itself is gpu-allocator's policy, copied: a large `CpuToGpu`
-buffer goes into the BAR whenever it fits, which spends device-local memory on a
-2 GiB card. Whether `CpuToGpu` should avoid a small BAR heap is plan 36 S4's
-block-policy question.
+guard should count the BAR heap's budget at all on NVIDIA. The same small BAR
+heap contention also caused the retired `pool::differential_tests` to fall back
+on the second allocator, and linux-9060xt saw it end S4b's settle wait early on
+the MX550 (harmless there).
 
 ### B-GUARD-TEST-FILL-TO-DRIFT — two pool GPU tests still size a filler from one reading of a drifting budget (2026-12-16)
 

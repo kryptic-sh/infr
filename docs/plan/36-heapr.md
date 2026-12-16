@@ -4,9 +4,13 @@
 first; reviewed. S1 done in kryptic-sh/heapr: heapr 0.2.2 and heapr-vulkan 0.2.0
 are on crates.io (`heapr = "0.2"` and `heapr-vulkan = "0.2"` are workspace
 dependencies). S2 (memory locations from heapr-vulkan, then pool placement), S3
-(the device-memory count), S5 (explicit-type requests) and S4a to S4c are on
-`main`. S4 is split into S4a to S4d (below); S4d is open, and gpu-allocator's
-removal follows it.
+(the device-memory count), S5 (explicit-type requests), S4a to S4c, and S4d Part
+1 (`memory.act_pool_max_mib`) are on `main`, and `gpu-allocator` is completely
+removed from workspace dependencies and dev-dependencies
+(`pool/differential_tests.rs` retired; `pool/type_tests.rs` and `pool.rs`
+unit/GPU tests own the placement and policy coverage). Only S4d's recycler
+on/off check on the offline machines (`B-S4D-RECYCLER-OTHER-MACHINES`) remains
+open.
 
 Source: a read-only research report on `main`, code reads with no runs. Where
 the report marks a claim as an inference, this plan says so. Nothing below was
@@ -490,7 +494,8 @@ In build order. Every test below is **proposed, not written**.
   grep of `crates` finds it in six files, all in `crates/infr-vulkan/src`:
   `lib.rs` (including `VkBuffer.location`), `pool.rs`, `llc.rs`, `p2p.rs`,
   `recycle.rs` and `uma_probe.rs`; the grep is rerun when S2 starts.
-  gpu-allocator stays only as a dev-dependency of the differential test;
+  gpu-allocator stayed only as a dev-dependency of the differential test during
+  S2 (since removed completely along with `pool/differential_tests.rs`);
   `Allocation` in `Backing::Pooled` and `HeldBuf` becomes heapr's;
   `Pool::breakdown` and `blocks`, and `device_memory_allocations`, are rebuilt
   on heapr's counts.
@@ -500,14 +505,16 @@ In build order. Every test below is **proposed, not written**.
   (`ledger_matches_gpu_allocators_blocks`,
   `predicted_commits_are_what_gpu_allocator_opens`,
   `ledger_matches_gpu_allocator_after_reuse_eviction_and_release`,
-  `the_mirror_is_of_the_resolved_gpu_allocator`). They are replaced by heapr's
-  own consistency tests plus one differential test that runs the same random
-  alloc and free script through heapr and gpu-allocator on a device and compares
+  `the_mirror_is_of_the_resolved_gpu_allocator`). They were replaced by heapr's
+  own consistency tests plus one differential test that ran the same random
+  alloc and free script through heapr and gpu-allocator on a device and compared
   all three outcomes (sub-allocated, personal block, dedicated) and the memory
-  type per request. It does not compare placement inside a block: TLSF and
+  type per request. It did not compare placement inside a block: TLSF and
   gpu-allocator's best-fit over a `HashSet` free list differ (gpu-allocator's
-  placement is not deterministic either). It needs gpu-allocator as a
-  dev-dependency while it exists, see decision 2.
+  placement is not deterministic either). Once S1–S5 and S4a–S4d Part 1 landed,
+  that differential test was retired and gpu-allocator was removed completely
+  from dev-dependencies (`pool/type_tests.rs` and `pool.rs` unit/GPU tests own
+  the placement and policy coverage); see decision 2.
 
   _Pinned:_ a test pins the memory-type choice per location (`GpuOnly`,
   `CpuToGpu`, `GpuToCpu`), per `memory_type_bits` mask, and for each value of
@@ -959,13 +966,17 @@ In build order. Every test below is **proposed, not written**.
    the seed printed on failure. The generators hand-copied in about 50 infr
    files move onto rngr later, in a separate migration (rngr's
    `docs/backlog.md`, "Moving infr onto rngr").
-2. **gpu-allocator after S2 (decided by the orchestrator, 2026-12-13).** S2
-   removes gpu-allocator from every infr crate's normal dependencies and
-   replaces `gpu_allocator::MemoryLocation` with a heapr-owned `Location`
-   everywhere. gpu-allocator stays only as a dev-dependency of the differential
-   test, for as long as that test is wanted. No switch: AGENTS.md says no
-   backward-compatibility shims before 1.0, and a switch keeps the mirror and
-   its version test alive.
+2. **gpu-allocator after S2 (decided by the orchestrator, 2026-12-13; retired
+   2026-12-16).** S2 removes gpu-allocator from every infr crate's normal
+   dependencies and replaces `gpu_allocator::MemoryLocation` with a heapr-owned
+   `Location` everywhere. gpu-allocator initially stayed only as a
+   dev-dependency of the differential test, for as long as that test was wanted.
+   No switch: AGENTS.md says no backward-compatibility shims before 1.0, and a
+   switch keeps the mirror and its version test alive. Once S1–S5 and S4a–S4d
+   Part 1 landed on `main`, `pool/differential_tests.rs` was retired and
+   gpu-allocator was removed completely from workspace dependencies and
+   dev-dependencies; `pool/type_tests.rs` and `pool.rs` unit/GPU tests own the
+   placement and policy coverage.
 3. **`VkMemoryDedicatedRequirements`.** Deferred: querying it could change which
    allocations are dedicated, which would break the bit-identity and budget
    gates in S2. Decide whether to add it after S2 (crcbl needs it for images

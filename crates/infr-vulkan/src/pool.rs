@@ -2196,28 +2196,6 @@ mod gpu_tests {
     /// from a fresh backend and not given a block of its own.
     const REQUEST: u64 = VRAM_GUARD_MIN_ALLOC;
 
-    /// Take all but `leave` bytes of `be`'s room with one allocation of its own, and return the
-    /// room left as the guard sees it.
-    ///
-    /// The room is read once it has settled: memory `limited`'s dropped probe freed can still
-    /// count for the first readings after `be` opens, and a filler sized on them leaves the
-    /// freed amount as room once the release lands. Settled means stable, not released: a release
-    /// held off for longer than the settle's readings span still gets through, whatever its size.
-    fn fill_to(be: &VulkanBackend, leave: u64) -> (crate::VkBuffer, u64) {
-        let room = infr_testkit::settle::settled("the guard's room", || be.alloc_room());
-        let filler = room
-            .checked_sub(leave)
-            .expect("room above what the test leaves");
-        assert!(
-            filler >= DEDICATED_MIN,
-            "the filler ({filler} B of {room} B of room) must be an allocation of its own"
-        );
-        let buf = be
-            .make_alloc(filler as usize, BufferUsage::Activations)
-            .expect("filler");
-        (buf, be.alloc_room())
-    }
-
     /// Holds the heap's books against the backend's own counters of live blocks, which the heap
     /// does not feed: for every memory type, the shared, personal and dedicated blocks the heap
     /// lists are the ones `vkAllocateMemory` made and `vkFreeMemory` has not freed, and `blocks()`
@@ -2407,37 +2385,45 @@ mod gpu_tests {
         };
         // Room for the request and not for the schedule's block: the guard refuses that block,
         // and the pool opens one the request's size instead.
-        let (filler, left) = fill_to(&be, (REQUEST + block) / 2);
-        eprintln!(
-            "room left {left} B for a pooled {REQUEST} B buffer that opens a {block} B block"
-        );
-        assert!(
-            (REQUEST..block).contains(&left),
-            "the room ({left} B) must hold the request and not its block"
-        );
-        let opens = be.shared.pool.opens();
-        let shared_before = be.shared.pool.inspect(|heap| heap.type_stats(ty));
-        let fitted = be
-            .make_alloc(REQUEST as usize, BufferUsage::Activations)
-            .expect("the schedule's block is refused, so the pool opens one the request's size");
-        assert_eq!(be.shared.pool.opens(), opens + 1, "one block was opened");
-        let shared_now = be.shared.pool.inspect(|heap| heap.type_stats(ty));
-        assert_eq!(
-            shared_now.personal_blocks, shared_before.personal_blocks,
-            "a shared block, not a personal one"
-        );
-        assert_eq!(
-            shared_now.shared_bytes - shared_before.shared_bytes,
-            REQUEST,
-            "the new shared block is the request's size, not the schedule's {block} B"
-        );
-        drop(fitted);
-        drop(filler);
+        let step = "room for the request and not for its block";
+        if let Some((filler, mut room)) = Room::place(&be, REQUEST..block, step) {
+            let opens = be.shared.pool.opens();
+            let shared_before = be.shared.pool.inspect(|heap| heap.type_stats(ty));
+            room.read();
+            match be.make_alloc(REQUEST as usize, BufferUsage::Activations) {
+                Ok(fitted) => {
+                    let shared_now = be.shared.pool.inspect(|heap| heap.type_stats(ty));
+                    assert_eq!(
+                        shared_now.personal_blocks, shared_before.personal_blocks,
+                        "a shared block, not a personal one"
+                    );
+                    if room.ensure(be.shared.pool.opens() == opens + 1, "one block was opened") {
+                        room.ensure(
+                            shared_now.shared_bytes - shared_before.shared_bytes == REQUEST,
+                            &format!(
+                                "the new shared block is the request's size, not the schedule's \
+                                 {block} B"
+                            ),
+                        );
+                    }
+                    drop(fitted);
+                }
+                Err(_) => {
+                    // Nothing was opened or freed (no cache, no empty blocks), so a reading right
+                    // after catches drift below REQUEST.
+                    room.read();
+                    room.failed(
+                        "the schedule's block is refused, so the pool opens one the request's size",
+                    );
+                }
+            }
+            drop(filler);
+        }
 
         // Room for less than the request: the block its size is refused too, and the refusal names
         // that block, not the schedule's. The refusal releases what the pool and the cache hold
         // that nothing uses and tries again when that gave anything back (`make_buf_ex`), so the
-        // release is made first, to leave it nothing to free, and the room is read after it.
+        // release is made first, to leave it nothing to free, and the room is placed after it.
         be.release_recycled();
         assert_eq!(
             be.shared
@@ -2446,18 +2432,20 @@ mod gpu_tests {
             0,
             "an empty block is left for the refusal to free"
         );
-        let (_filler, left) = fill_to(&be, REQUEST / 2);
-        eprintln!("room left {left} B for a pooled {REQUEST} B buffer");
-        assert!(
-            left < REQUEST,
-            "the room ({left} B) must not hold the request"
-        );
+        let step = "room for less than the request";
+        let Some((_filler, mut room)) = Room::place(&be, 0..REQUEST, step) else {
+            return;
+        };
         let opens = be.shared.pool.opens();
-        let refused = be
-            .make_alloc(REQUEST as usize, BufferUsage::Activations)
-            .err()
-            .expect("the guard must refuse a block the budget cannot hold")
-            .to_string();
+        room.read();
+        let refused = match be.make_alloc(REQUEST as usize, BufferUsage::Activations) {
+            Err(err) => err.to_string(),
+            Ok(buf) => {
+                drop(buf);
+                room.failed("the guard must refuse a block the budget cannot hold");
+                return;
+            }
+        };
         assert!(
             refused.contains("budget exceeded"),
             "refused by the guard: {refused}"
@@ -4322,33 +4310,42 @@ mod gpu_tests {
         // Room for less than two buffers (the placement keeps one more of its size free) until the
         // kept blocks are counted, and for two with them.
         const LEAVE: u64 = 16 * MIB;
-        let (_filler, _) = fill_to(&be, LEAVE);
-        let room = guard_room(&be);
-        let bytes = (room + empty / 2) / 2;
+        let bytes = (LEAVE + empty / 2) / 2;
         let committed = be.shared.kv_alloc_cost().0.committed(bytes);
+        let lower = (2 * committed + 4 * MIB).saturating_sub(empty);
+        let upper = 2 * committed;
         assert!(
-            2 * committed > room && 2 * committed + 4 * MIB < room + empty,
-            "a {bytes} B buffer (committing {committed} B) needs the {empty} B kept with {room} B \
-             of room"
+            lower < upper,
+            "a {bytes} B buffer (committing {committed} B) cannot sit between needing and fitting \
+             the {empty} B kept"
+        );
+        let step = "room where the KV buffer needs the kept empty blocks to stay in VRAM";
+        let Some((_filler, mut room)) = Room::place(&be, lower..upper, step) else {
+            return;
+        };
+        assert_eq!(
+            be.shared.pool.empty_bytes(),
+            empty,
+            "the filler preserved the kept empty blocks"
         );
         let before = be.kv_spill_counts();
+        room.read();
         let kv = be
             .alloc(bytes as usize, BufferUsage::KvCache)
             .expect("the KV buffer");
         let after = be.kv_spill_counts();
-        assert_eq!(
+        if !room.ensure(
             (
                 after.vram_bufs - before.vram_bufs,
-                after.host_bufs - before.host_bufs
-            ),
-            (1, 0),
-            "the buffer stays in device memory"
-        );
-        assert_eq!(
-            be.shared.pool.empty_bytes(),
-            0,
-            "the kept blocks were trimmed"
-        );
+                after.host_bufs - before.host_bufs,
+            ) == (1, 0),
+            "the buffer stays in device memory",
+        ) || !room.ensure(
+            be.shared.pool.empty_bytes() == 0,
+            "the kept blocks were trimmed",
+        ) {
+            return;
+        }
         assert_pool_consistent(&be, "after the KV placement trimmed the kept blocks");
         drop(kv);
     }

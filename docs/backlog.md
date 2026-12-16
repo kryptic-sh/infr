@@ -42,12 +42,16 @@ edited only by their own machine.
 **What each machine owns next (read your section).**
 
 - **`office-infr` (Intel Xe1 ANV + NVIDIA MX550):**
-  1. `B-S4D-RECYCLER-OTHER-MACHINES` (the `office-infr` subsection: recycler
-     on/off A/B on MX550 + Xe1, plus Plan 36 S4c MX550
-     `memory.post_kv_reserve_mib` bisection in `docs/plan/36-heapr.md`).
-  2. Its parked branches (`office/nc-fa-f16-stage`, `office/deep-baseline`,
-     `office/s9-row-floor`, `office/xe1-localize`, `office/xe1-ub32-tap-probe`,
-     `intel/mrows-sg16`, `nvidia/ring-placement-measure`).
+  1. Heapr work done on `main` (`5800d299`, 2026-12-16):
+     `B-S4D-RECYCLER-OTHER-MACHINES` (MX550 + Xe1 recycler on/off A/B), Plan 36
+     S4c MX550 `memory.post_kv_reserve_mib` bisection (`(124, 128] MiB`, no
+     row), `B-HEAPR-S5-UNRUN` ANV/NVIDIA legs (22/22 `infr-vulkan`, 28/28
+     `infr-llama` on both GPUs), and `B-POOL-FIT-REQUEST-UNTRACKED` MX550
+     opens/live-blocks check (ruled out; recorded in `docs/plan/36-heapr.md`).
+  2. Next: its parked branches (`office/nc-fa-f16-stage`,
+     `office/deep-baseline`, `office/s9-row-floor`, `office/xe1-localize`,
+     `office/xe1-ub32-tap-probe`, `intel/mrows-sg16`,
+     `nvidia/ring-placement-measure`).
 - **`linux-9060xt-infr` (RX 9060 XT + Ryzen 5 7600 iGPU, RADV):**
   1. `B-S4D-RECYCLER-OTHER-MACHINES` (the `linux-9060xt-infr` subsection).
   2. `B-FA-CAPTURE-GPU-REPLAY` (unblocks `fresh_acc` everywhere),
@@ -81,10 +85,13 @@ edited only by their own machine.
   (and to 5 with `memory.retain_mib=512` at ~320 MiB more peak) with every cell
   within ~1%, so default stays 32. Recycler on (64 MiB) vs off
   (`INFR_ACT_RECYCLE_MB=0`) was within ±1% on the XTX (up to +2% faster on
-  `Q8_0` decode, peak −180–220 MiB) and within 0.6% on the Raphael iGPU
-  (`Qwen3-0.6B:Q4_K_M`, peak −63.8 MiB). Removing
-  `kernels.vulkan.act_recycle_mb` is deferred pending the same recycler on/off
-  check on the offline machines (`B-S4D-RECYCLER-OTHER-MACHINES`).
+  `Q8_0` decode, peak −180–220 MiB), within 0.6% on the Raphael iGPU
+  (`Qwen3-0.6B:Q4_K_M`, peak −63.8 MiB), and on `office-infr` (`5800d299`)
+  0.980x–0.988x `pp2048` / 0.995x–0.998x `tg128` on MX550 (peak −160.0 MiB) and
+  0.979x `d0 pp2048` / 0.995x–1.002x elsewhere on Xe1 (peak −120.0 MiB).
+  Removing `kernels.vulkan.act_recycle_mb` is deferred pending the same recycler
+  on/off check on the remaining offline machines (`linux-9060xt-infr`,
+  `windows-9060xt-infr`; `B-S4D-RECYCLER-OTHER-MACHINES`).
 - **`gpu-allocator` is completely removed** (no longer in workspace dependencies
   or dev-dependencies; `pool/differential_tests.rs` retired, with
   `pool/type_tests.rs` and `pool.rs` unit/GPU tests owning placement and policy
@@ -182,29 +189,46 @@ measurement on the machines that were offline when S4d Part 1 landed. On
 `mxaddict-pc` (the S4d part 1 build), turning the recycler off was within ±1% on
 the RX 7900 XTX (streamed Qwen3-30B-A3B `Q4_K_M`/`Q8_0`, up to +2% faster on
 `Q8_0` decode, opens 27→48, peak −180–220 MiB) and within 0.6% on the Raphael
-iGPU (`Qwen3-0.6B:Q4_K_M`, opens 4→32, peak −63.8 MiB). Once all three offline
-machines report their interleaved on/off timings (and VRAM opens/peak), decide
-whether `kernels.vulkan.act_recycle_mb` is removed (a Breaking entry in
-`CHANGELOG.md`).
+iGPU (`Qwen3-0.6B:Q4_K_M`, opens 4→32, peak −63.8 MiB). `office-infr` has
+reported on `main` (`5800d299`, 2026-12-16); two offline machines
+(`linux-9060xt-infr`, `windows-9060xt-infr`) remain. Once all offline machines
+report their interleaved on/off timings (and VRAM opens/peak), decide whether
+`kernels.vulkan.act_recycle_mb` is removed (a Breaking entry in `CHANGELOG.md`).
 
-**Shared protocol:** release build of `main`, arms `A` = default (64 MiB) vs
-`D` = `INFR_ACT_RECYCLE_MB=0`, interleaved `A D A D` per cell under one
-`gatr perf` (start with 1-min load < 1, record load). Run untimed
-`INFR_PROF_VRAM=1` once per arm on `pp2048 d0` (summed forward opens + highest
-usage). Report raw t/s per run per arm, `D/A`, opens, peaks, and load; record
-results in `docs/plan/36-heapr.md` and update or close this entry once all three
-machines have reported.
+**Shared protocol:** release build of `main`, arms `A` = default (64 MiB) vs `D`
+= `INFR_ACT_RECYCLE_MB=0`, interleaved `A D A D` per cell under one `gatr perf`
+(start with 1-min load < 1, record load). Run untimed `INFR_PROF_VRAM=1` once
+per arm on `pp2048 d0` (summed forward opens + highest usage). Report raw t/s
+per run per arm, `D/A`, opens, peaks, and load; record results in
+`docs/plan/36-heapr.md` and update or close this entry once all three machines
+have reported.
 
-- **`office-infr` (NVIDIA MX550 `620.85.02` + Intel Xe1 Mesa ANV):**
-  - MX550: `Qwen3.5-0.8B` `Q4_K_M` (its opens-baseline model; baseline was 21
-    opens over forwards 5–15).
-  - Xe1: `Qwen3-0.6B` `Q4_K_M`.
-  - Cells: `infr bench -p 2048 -n 0 -u 512 -d D -r 1 --json` and
-    `infr bench -p 0 -n 128 -d D -r 1 --json` at `D = 0, 16384`, plus `32768`
-    where context fits (note any cell that does not fit).
-  - Also owed on MX550 (separate check, Plan 36 S4c):
-    `a_fitted_ctx_fills_to_its_length_without_a_guard_refusal` bisecting
-    `memory.post_kv_reserve_mib` down from 256 (`docs/plan/36-heapr.md`, S4c).
+- **`office-infr` (NVIDIA MX550 `620.85.02` + Intel Xe1 Mesa `26.3.1-arch1.3`
+  ANV) — done on `main` (`5800d299`, 2026-12-16); full numbers in
+  `docs/plan/36-heapr.md` (S4d / S4c):**
+  - MX550 (`Vulkan1`, `Qwen3.5-0.8B:Q4_K_M`): `d0` (load `0.11→0.21`) `pp2048`
+    `1525.51/1518.49` vs `1495.96/1486.72` (`D/A = 0.980x`), `tg128`
+    `113.49/112.84` vs `112.77/113.03` (`0.998x`); `d16384` `pp2048` first run
+    (load `1.27→1.24`) `662.52/653.23` vs `650.96/648.75` (`0.988x`; clean
+    repeat `0.18→1.16` had one `[2] D` dip, `655.54/649.62` vs `553.45/641.84`,
+    `0.916x` / `0.984x` ex-dip), `tg128` (load `1.16→0.69`) `69.46/69.91` vs
+    `69.29/69.40` (`0.995x`); `d32768` (load `0.68→0.13`) `pp2048` does not fit
+    (KV cap `25088`), `tg128` `58.92/58.58` vs `58.41/58.61` (`0.996x`).
+    `INFR_PROF_VRAM=1` (`pp2048 d0`, 11 forwards): opens `19→41` (forwards 5–11:
+    `13→35`), highest usage `772.5→612.5 MiB` (`−160.0 MiB`).
+  - Xe1 (`Vulkan0`, `Qwen3-0.6B:Q4_K_M`): `d0` (load `0.53→1.35`) `pp2048`
+    `692.83/692.79` vs `678.58/677.60` (`D/A = 0.979x`), `tg128` `37.47/37.64`
+    vs `37.10/37.62` (`0.995x`); `d16384` (load `1.35→0.17→0.15`) `pp2048`
+    `79.07/79.11` vs `79.02/78.98` (`0.999x`), `tg128` `9.24/9.19` vs
+    `9.24/9.22` (`1.002x`); `d32768` (load `0.11→0.30`; `gatr perf` lease lapsed
+    during the 116-minute run, load stayed `0.06–0.30`, spread `<= 0.01 t/s`)
+    `pp2048` `37.24/37.25` vs `37.20/37.20` (`0.999x`), `tg128` `5.06/5.07` vs
+    `5.06/5.06` (`0.999x`). `INFR_PROF_VRAM=1` (`pp2048 d0`, 11 forwards): opens
+    `4→32` (forwards 5–11: `0→28`), highest usage `761.7→641.7 MiB`
+    (`−120.0 MiB`).
+  - Plan 36 S4c MX550 `memory.post_kv_reserve_mib` bisection: re-confirmed at
+    `(124, 128] MiB` (`128` pass, `124` fail); no table row landed (see
+    `docs/plan/36-heapr.md`, S4c).
 - **`linux-9060xt-infr` (RX 9060 XT `Vulkan0` + Ryzen 5 7600 iGPU `Vulkan1`,
   RADV):**
   - `Vulkan0`: `Qwen3-8B` `Q4_K_M`; `Vulkan1`: `Qwen3-0.6B` `Q4_K_M`.
@@ -2162,14 +2186,16 @@ Open:
 
 ### B-POOL-FIT-REQUEST-UNTRACKED — what a request-sized block near the budget leaves unchecked (2026-12-16)
 
-**Tag:** vulkan · pool · **Kind:** consequences of plan 36's S4c, not bugs found
+**Tag:** vulkan · pool · **Kind:** consequence of plan 36's S4c, not a bug found
 **Evidence:** read from the code (`allocate_fitted`, `Commit::checked`,
 `BlockPolicy::block_size` in `crates/infr-vulkan/src/pool.rs`); no run measured
-either
+it
 
 When the guard refuses a block that a pooled `GpuOnly` request opens and that is
 bigger than the request, the pool plans the allocation again with a shared block
-holding exactly the request. Two things are left open that nothing tracks:
+holding exactly the request. One thing is left open that nothing tracks (the
+near-budget opens and live-block count question was measured and ruled out on
+the MX550; see `docs/plan/36-heapr.md`, S4c):
 
 - **A right-sized block below `VRAM_GUARD_MIN_ALLOC` is admitted without a
   budget reading.** `Commit::checked` lets a commitment below that size through
@@ -2178,14 +2204,6 @@ holding exactly the request. Two things are left open that nothing tracks:
   their own already are. The overshoot is at most one such block per refused
   opening. Settled by: deciding whether the second attempt should ask the guard
   whatever the size.
-- **Near the budget every opening becomes right-sized.** A right-sized block
-  counts in `open_blocks`, so the schedule's next block doubles and is likelier
-  to be refused in turn, and small activations can each become their own
-  `VkDeviceMemory`: one `vkAllocateMemory` per opening, destroyed when the block
-  empties at `memory.retain_mib` of 0. Nothing checks `maxMemoryAllocationCount`
-  on this path. Settled by: a deep prefill on the MX550 at the lowered reserve
-  (the plan's bisection) counting `Pool::opens` and the live block count per
-  forward (`INFR_PROF_VRAM=1`), against that limit.
 
 ### B-UMA-SPILL-RELEASE-WAIT — a unified-memory spill near the edge can wait on the driver every forward (2026-12-15)
 
@@ -10709,21 +10727,26 @@ The Raphael iGPU (`Vulkan1`) passed all 26. Run with
   22 to 29 MiB short each time. Once on Raphael in a full vram run on
   `3caa274e`; it then passed 3 of 3 alone.
 
-### B-HEAPR-S5-UNRUN — plan 36 S5's mapped placements were run on RADV only (2026-12-15)
+### B-HEAPR-S5-UNRUN — plan 36 S5's mapped placements are unrun on AMD Windows (2026-12-15, updated 2026-12-16)
 
 **Tag:** vulkan · memory · test · related: plan 36 S5
 
 S5 moved `alloc_vram_mapped` (the unified-memory spill, the `kv.overflow` host
 KV buffers and the system-placed staging ring) onto dedicated blocks of the
-pool's heap (`Pool::allocate_in_type`). Its GPU checks ran on mxaddict-pc under
-RADV only, on the RX 7900 XTX (`Vulkan0`) and the Raphael iGPU (`Vulkan1`).
-Left:
+pool's heap (`Pool::allocate_in_type`). Its GPU checks passed on `mxaddict-pc`
+under RADV (RX 7900 XTX `Vulkan0` and Raphael iGPU `Vulkan1`) and on
+`office-infr` on `main` (`5800d299`, 2026-12-16) under Mesa `26.3.1-arch1.3` ANV
+(Intel Xe1 `Vulkan0`) and NVIDIA `620.85.02` (MX550 `Vulkan1`): 22/22
+`infr-vulkan` lib GPU tests (`pool::gpu_tests`,
+`vram_breakdown_tally_follows_each_kind_of_allocation`, `uma_probe::tests`) and
+28/28 `infr-llama` GPU tests (`vram_limit_tests`, `vram_fill_tests`) passed on
+both `office-infr` devices. Left:
 
-- Run the same checks on the AMD Windows driver, ANV and NVIDIA: the
-  `infr-vulkan` lib tests `pool::gpu_tests`,
-  `vram_breakdown_tally_follows_each_kind_of_allocation` and `uma_probe::tests`,
-  and `vram_limit_tests` and `vram_fill_tests` in `infr-llama`. Whether a run on
-  Raphael took `make_buf_ex_once`'s UMA spill branch was not checked.
+- Run the same checks on the AMD Windows driver: the `infr-vulkan` lib tests
+  `pool::gpu_tests`, `vram_breakdown_tally_follows_each_kind_of_allocation` and
+  `uma_probe::tests`, and `vram_limit_tests` and `vram_fill_tests` in
+  `infr-llama`. Whether a run on Raphael took `make_buf_ex_once`'s UMA spill
+  branch was not checked.
 - `overflow_spills_the_minimum_when_nothing_fits` failed once on the XTX with S5
   ("1036 MiB of room: the backend placed 67108864 bytes in device memory, the
   split priced 33554432"), in the first of two full `vram_limit_tests` runs; it
@@ -11263,7 +11286,7 @@ there (LFM3-F16 prompts 1 and 2 `first` on the RX 9060 XT: prompt 1's offset
 does not change this, and it does not hide the bias where the offset is small
 (`docs/plan/23-tolerance-by-data-type.md`, S9).
 
-### B-MX550-VRAM-RESERVES — the 32 MiB reserve row was removed after a deep fill; the reserve is unsized (2026-12-11, updated 2026-12-13)
+### B-MX550-VRAM-RESERVES — the 32 MiB reserve row was removed after a deep fill; the reserve is unsized (2026-12-11, updated 2026-12-16)
 
 **Tag:** vulkan · memory · **Blocked on:** plan 36 (heapr), which replaces the
 block growth the reserve pays for
@@ -11309,7 +11332,12 @@ is in (124, 128] MiB; before S4c it was in (214, 228] MiB. The bisection went
 steps were refused at a 32.0 MiB request (Qwen3-0.6B) or a 23.5 to 26.8 MiB new
 shared block (Bonsai-1.7B). Plan 36 lands a row only in 140 to 170 MiB, so no
 row landed and the default stays 256. At 128 Qwen3-0.6B served 17152 tokens
-against 15360 at 256, and Bonsai-1.7B 18944 against 13312. A row is open: it
+against 15360 at 256, and Bonsai-1.7B 18944 against 13312. Re-confirmed on
+`main` (`5800d299`, 2026-12-16: `128` pass on `Qwen3-0.6B` `17152` and
+`Ternary-Bonsai-1.7B` `18944`, `124` fail on `Ternary-Bonsai-1.7B` at a
+`32.0 MiB` request), where `INFR_PROF_VRAM=1` `infr run`/`infr bench` at `128`
+on `Ternary-Bonsai-1.7B` ctx `18944` hit a `12.8–13.8 MiB` right-sized refusal
+on forward 54–56, confirming `128` sits right on the edge. A row is open: it
 would need a margin above 128 and a deep fill, as the 32 MiB row did before it
 was removed.
 

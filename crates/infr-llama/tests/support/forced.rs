@@ -671,13 +671,13 @@ fn dense_float_ub32(c: &mut EngineConfig) {
 /// leaves the CPU production and Vulkan runs on their own routers' selections instead (what a user
 /// gets), the comparison a router near tie throws off (`docs/testing/gpu-tolerance.md`), for telling a
 /// routing difference from an arithmetic one. The `{name}-cpuprod` lines then compare two runs that
-/// each followed their own routers, not one routing. `INFR_TOL_DEPTH` (a token count) scores the
-/// deep case at that depth instead ([`open_deep_case`]): its tail and decode rows, against the
-/// reference alone (no CPU production run), once the host has the memory for it
-/// ([`deep_host_verdict`]).
+/// each followed their own routers, not one routing. `INFR_TOL_DEPTH` (a positive token count,
+/// [`parse_tol_depth`]) scores the deep case at that depth instead ([`open_deep_case`]): its tail
+/// and decode rows, against the reference alone (no CPU production run), once the host has the
+/// memory for it ([`deep_host_verdict`]).
 pub fn measure(key: &str) {
     let count = |k: &str, v: Option<String>| v.map(|v| v.parse::<usize>().expect(k));
-    let depth = count("INFR_TOL_DEPTH", std::env::var("INFR_TOL_DEPTH").ok());
+    let depth = parse_tol_depth(env_tol_depth_raw().as_deref()).unwrap_or_else(|e| panic!("{e}"));
     let opened = match depth {
         Some(d) => open_deep_case(key, d),
         None => open_case(key),
@@ -1224,24 +1224,70 @@ pub fn deep_reference_bytes(case: &Case) -> u64 {
     case.bytes * hostroom::UNIFIED_RESIDENT_FACTOR + kv_upper_bytes(case)
 }
 
+/// Parse `INFR_TOL_DEPTH` (`setting`): `None` when unset, `Some(tokens)` for a positive token
+/// count, and an error naming the variable and value otherwise. Shared by [`measure`] and
+/// [`gate_deep`] (through [`gate_deep_depth`]).
+pub fn parse_tol_depth(setting: Option<&str>) -> Result<Option<usize>, String> {
+    let Some(raw) = setting else {
+        return Ok(None);
+    };
+    let n = raw
+        .parse::<usize>()
+        .map_err(|e| format!("INFR_TOL_DEPTH={raw:?}: {e}"))?;
+    if n == 0 {
+        return Err(format!(
+            "INFR_TOL_DEPTH={raw:?}: expected a positive token count"
+        ));
+    }
+    Ok(Some(n))
+}
+
+/// The depth [`gate_deep`] runs at for `INFR_TOL_DEPTH`'s value (`setting`): [`gate::DEEP_DEPTH`]
+/// when unset, else the parsed token count ([`parse_tol_depth`]).
+pub fn gate_deep_depth(setting: Option<&str>) -> Result<usize, String> {
+    Ok(parse_tol_depth(setting)?.unwrap_or(gate::DEEP_DEPTH))
+}
+
+/// Read `INFR_TOL_DEPTH` from the process environment: `None` when unset, `Some(value)` when set,
+/// panicking on a non-UTF-8 value.
+fn env_tol_depth_raw() -> Option<String> {
+    match std::env::var("INFR_TOL_DEPTH") {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(v)) => {
+            panic!("INFR_TOL_DEPTH={v:?}: not valid UTF-8")
+        }
+    }
+}
+
 /// The longest one [`gate_deep`] call may run: a prefill thousands of tokens deep per run, on
 /// the integrated GPU most of all, where a run is minutes long.
 pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90 * 60);
 
 /// The deep-context gate (`docs/testing/gpu-tolerance.md`, "At depth"): the `key` model's prompt
-/// [`gate::DEEP_DEPTH`] tokens deep, each run of [`gate::deep_runs_for`] held to the model's
-/// [`DEEP_TABLE`](infr_llama::tolerance::DEEP_TABLE) rows on the prompt's tail and the decode
-/// after it. Skips as [`gate`] does; when the host lacks the memory for the reference and run at
-/// depth ([`deep_host_verdict`]), checked before anything runs; and when the device grants a run
-/// less KV context than the depth asks for (`gate::capacity_verdict`, each run's session sized
-/// on the device), checked before the reference is computed. Under an opt-in YaRN it runs and
-/// reports as [`gate`] does, and sizes only the runs it makes.
+/// [`gate::DEEP_DEPTH`] tokens deep by default (or `INFR_TOL_DEPTH` when set, via
+/// [`gate_deep_depth`]), each run of [`gate::deep_runs_for`] held to the model's
+/// [`DEEP_TABLE`](infr_llama::tolerance::DEEP_TABLE) rows (which remain measured at
+/// [`gate::DEEP_DEPTH`]) on the prompt's tail and the decode after it. Skips as [`gate`] does;
+/// when the host lacks the memory for the reference and run at depth ([`deep_host_verdict`]),
+/// checked before anything runs; and when the device grants a run less KV context than the depth
+/// asks for (`gate::capacity_verdict`, each run's session sized on the device), checked before the
+/// reference is computed. Under an opt-in YaRN it runs and reports as [`gate`] does, and sizes
+/// only the runs it makes.
 pub fn gate_deep(key: &str) {
+    let depth = gate_deep_depth(env_tol_depth_raw().as_deref()).unwrap_or_else(|e| panic!("{e}"));
     let _guard = watchdog(&format!("the {key} deep tolerance case"), DEEP_GATE_TIMEOUT);
-    if open_or_skip(key).is_none() {
+    let Some(mut case) = open_or_skip(key) else {
         return;
+    };
+    make_deep(&mut case, depth);
+    if depth != gate::DEEP_DEPTH {
+        eprintln!(
+            "note: {key} deep gate running at INFR_TOL_DEPTH={depth} \
+             (DEEP_TABLE rows were measured at {})",
+            gate::DEEP_DEPTH
+        );
     }
-    let case = open_deep_case(key, gate::DEEP_DEPTH).expect("the model just opened");
     let Some(device) = deep_device_for(key, &case, 1) else {
         return;
     };
@@ -1286,10 +1332,10 @@ pub fn gate_deep(key: &str) {
         eprintln!("{n}");
     }
     eprintln!(
-        "time {key} deep: {:.1}s on {device}",
+        "time {key} deep (d{depth}): {:.1}s on {device}",
         t_case.elapsed().as_secs_f64()
     );
-    settle(&format!("{key} at depth"), &verdict);
+    settle(&format!("{key} at depth {depth}"), &verdict);
 }
 
 /// The engine configuration the gate's CPU reference loads under: the shipped defaults, plus

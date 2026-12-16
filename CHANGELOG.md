@@ -148,6 +148,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`gpu_deep_tolerance_*` (`forced::gate_deep`) now honours `INFR_TOL_DEPTH`**
+  (a positive token count), matching `measure_gpu_tolerance`
+  (`forced::measure`). When unset, the deep gate still runs at `DEEP_DEPTH`
+  (16384), and `DEEP_TABLE` rows are unchanged; when set to another depth, it
+  prints a note that the table rows were measured at 16384 and runs the deep
+  gate (`gate::check_cached`, scored against `DEEP_TABLE`'s 16K rows, with the
+  reference cache) at the requested depth, still skipping emulated shadow runs
+  and the greedy check as at 16K (`docs/testing/gpu-tolerance.md`).
+
 - **Near the Vulkan allocation guard's budget, a pooled buffer opens a block its
   own size.** When the guard refuses the shared block a pooled `GpuOnly` buffer
   would open (the whole block counts against the budget, so a 24 MiB buffer

@@ -793,6 +793,80 @@ fn the_deep_text_is_the_frozen_one() {
     );
 }
 
+/// `forced::gate_deep_depth` keeps `gate::DEEP_DEPTH` when `INFR_TOL_DEPTH` is unset, honours a
+/// positive token count when set, and rejects zero or non-numeric values naming the variable and
+/// offending value; `forced::parse_tol_depth` agrees on the `Option<usize>` form `forced::measure`
+/// uses.
+#[test]
+fn the_deep_gate_depth_honours_infr_tol_depth() {
+    use infr_llama::tolerance::gate::DEEP_DEPTH;
+    assert_eq!(forced::gate_deep_depth(None), Ok(DEEP_DEPTH));
+    assert_eq!(forced::parse_tol_depth(None), Ok(None));
+
+    for (raw, want) in [
+        ("4096", 4096),
+        ("8192", 8192),
+        ("16384", 16384),
+        ("32768", 32768),
+    ] {
+        assert_eq!(forced::gate_deep_depth(Some(raw)), Ok(want), "{raw}");
+        assert_eq!(forced::parse_tol_depth(Some(raw)), Ok(Some(want)), "{raw}");
+    }
+
+    for bad in ["0", "00", "", " ", " 4096 ", "-1", "bogus"] {
+        let e = forced::gate_deep_depth(Some(bad))
+            .expect_err(&format!("expected INFR_TOL_DEPTH={bad:?} to be rejected"));
+        assert!(
+            e.contains("INFR_TOL_DEPTH") && e.contains(bad),
+            "bad={bad:?}: {e}"
+        );
+        let m = forced::parse_tol_depth(Some(bad))
+            .expect_err(&format!("expected parse_tol_depth({bad:?}) to fail"));
+        assert_eq!(m, e);
+    }
+}
+
+/// `forced::gate_deep` reads `INFR_TOL_DEPTH` from the environment before touching any model or
+/// GPU: a malformed value fails inside `gate_deep` naming the variable rather than being ignored.
+#[test]
+fn gate_deep_reads_infr_tol_depth_from_the_environment() {
+    const SELF: &str = "gate_deep_reads_infr_tol_depth_from_the_environment";
+    const SENTINEL: &str = "bogus-depth-probe";
+    if std::env::var("INFR_TOL_DEPTH").as_deref() == Ok(SENTINEL) {
+        forced::gate_deep("no-such-model");
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([SELF, "--exact", "--nocapture"])
+        .env("INFR_TOL_DEPTH", SENTINEL)
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// `CREATE_NO_WINDOW` from Win32 process-creation flags so the child never flashes a
+        /// console window on Windows.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().expect("spawn child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("running 1 test"),
+        "child filter {SELF} did not run exactly 1 test:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !out.status.success(),
+        "expected child to panic on bad INFR_TOL_DEPTH:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let combined = format!("{stdout}\n{stderr}");
+    assert!(
+        combined.contains("INFR_TOL_DEPTH") && combined.contains(SENTINEL),
+        "expected gate_deep to reject INFR_TOL_DEPTH={SENTINEL:?}, got:\n{combined}"
+    );
+}
+
 /// A measurement, not a gate: CPU production and every Vulkan configuration against the CPU
 /// reference on the models named in `INFR_TOL_MODELS` (keys of [`forced::MODELS`]), printed as one
 /// line per pair and phase (see [`forced::measure`]).
@@ -1892,9 +1966,10 @@ fn gpu_seam_tolerance_exl3_qwen3() {
 }
 
 // ─── at depth (`docs/testing/gpu-tolerance.md`, "At depth") ─────────────────────────────
-// Opt-in, not in the GPU gate's filter: each runs a prefill `gate::DEEP_DEPTH` tokens deep per
-// configuration. A change to the attention kernels, the KV formats or paths, or the chunked
-// prefill runs them on the devices it reaches: `-E 'test(gpu_deep_tolerance)'`.
+// Opt-in, not in the GPU gate's filter: each runs a prefill `gate::DEEP_DEPTH` tokens deep by
+// default (or `INFR_TOL_DEPTH` when set) per configuration. A change to the attention kernels,
+// the KV formats or paths, or the chunked prefill runs them on the devices it reaches:
+// `-E 'test(gpu_deep_tolerance)'`.
 
 #[test]
 #[ignore = "deep: needs Qwen3-0.6B Q4_K_M and a Vulkan GPU"]

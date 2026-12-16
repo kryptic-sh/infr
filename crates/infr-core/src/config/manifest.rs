@@ -536,7 +536,7 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
     ),
     (
         "INFR_TOL_DEPTH",
-        "tolerance gate: measures the deep case at this depth (infr-llama/tests/support/forced.rs).",
+        "tolerance gate: runs (`gate_deep`) and measures (`measure`) the deep case at this depth (infr-llama/tests/support/forced.rs).",
     ),
     (
         "INFR_TOL_OWN_ROUTING",

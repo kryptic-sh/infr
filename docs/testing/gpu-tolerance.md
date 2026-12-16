@@ -3615,9 +3615,11 @@ the reference also prints a `ROUTE` line: how many of the run's own selections
 differ from the reference's, the widest margin among them, and each one as
 `position/layer:margin`, which is what a row's routing near tie is set from.
 `INFR_TOL_DEPTH=<tokens>` measures the deep case at that depth instead of the
-three prompts ("At depth" below). `INFR_TOL_OWN_ROUTING=1` leaves the Vulkan
-runs on their own routers' selections, the comparison as it was before the
-routing was forced: a distance that goes away without it was a routing
+three prompts in `measure_gpu_tolerance`, and overrides the depth of
+`gpu_deep_tolerance_*` (`forced::gate_deep`, which defaults to
+`DEEP_DEPTH`, 16384) ("At depth" below). `INFR_TOL_OWN_ROUTING=1` leaves the
+Vulkan runs on their own routers' selections, the comparison as it was before
+the routing was forced: a distance that goes away without it was a routing
 difference, one that stays is arithmetic. One configuration is for diagnosis
 only (`DIAGNOSIS_CONFIGS`): no gate scores it, and `measure_gpu_tolerance` runs
 it only when `INFR_TOL_ONLY` names it. `gpu-no-dp4a-kq` is the shipped
@@ -4386,15 +4388,22 @@ prompt's first 64 tokens, of the same model and code, when the cache serves
 them; a run that had to store that prefix canaries the deep entry it was served
 instead (`a_deep_case_canaries_its_deep_entry_without_a_stored_prefix`).
 
-**Measuring at another depth.** `INFR_TOL_DEPTH=<tokens>` makes
-`measure_gpu_tolerance` score the deep case at that depth (8192 and 32768 are
-the ones in use; no rows hold either), with the same knobs as above. Unlike the
-deep test, it does not go through the reference cache at any depth: it computes
-the CPU reference again on every run, whatever `INFR_TOL_REFCACHE` says, and a
-second one for each configuration with its own KV types (`gpu-kv-*`), whose time
-its `time` lines leave out (B-TOL-MEASURE-NO-REFCACHE). With `INFR_TOL_UBATCH`
-set, every configuration runs at that chunk height, its own included, so
-`gpu-float-ub32` then measures the same thing as `gpu-float`.
+**Running or measuring at another depth.** `INFR_TOL_DEPTH=<tokens>` (a positive
+token count) overrides the deep prompt's depth in both `gpu_deep_tolerance_*`
+(`forced::gate_deep`, which defaults to `DEEP_DEPTH` = 16384 when unset) and
+`measure_gpu_tolerance` (8192 and 32768 are the ones in use; 4096 is used on
+hosts whose memory cannot hold 16K; no rows hold any depth but 16384). In
+`forced::gate_deep` the override runs the deep gate (`gate::check_cached`,
+scored against `DEEP_TABLE`'s 16K rows, with the reference cache) at that depth
+— still skipping emulated shadow runs and the greedy check as at 16K — printing
+a note that the rows were measured at 16384, without changing the default depth
+or any row. Unlike the deep test, `measure_gpu_tolerance` does not go through
+the reference cache at any depth: it computes the CPU reference again on every
+run, whatever `INFR_TOL_REFCACHE` says, and a second one for each configuration
+with its own KV types (`gpu-kv-*`), whose time its `time` lines leave out
+(B-TOL-MEASURE-NO-REFCACHE). With `INFR_TOL_UBATCH` set, every configuration
+runs at that chunk height, its own included, so `gpu-float-ub32` then measures
+the same thing as `gpu-float`.
 
 **Gating a route change at depth (decided by the owner, 2026-12-14).** Deep KL
 moves with the prefill chunk height (`INFR_TOL_UBATCH`) as well as with the

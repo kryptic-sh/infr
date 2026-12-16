@@ -137,6 +137,10 @@ pub struct Case {
     /// ([`PrefillHead::From`]) and its decode rows, against the deep rows ([`DEEP_TABLE`]), and
     /// no greedy check runs. `None`: every prefill row, against [`TABLE`].
     pub tail: Option<usize>,
+    /// Whether a deep case (`tail.is_some()`) also runs its emulated CPU reference and S7/S9
+    /// shadow gate (`false` by default: each configuration's emulated runs cost as much as the
+    /// deep reference itself). Ignored when `tail` is `None`.
+    pub deep_emulate: bool,
 }
 
 impl Case {
@@ -151,6 +155,7 @@ impl Case {
             batched_prefill: true,
             chains: true,
             tail: None,
+            deep_emulate: false,
         })
     }
 
@@ -857,10 +862,10 @@ impl<'a> Reference<'a> {
     /// `g`: how far the GPU is from a CPU run that rounds as `g`'s precision report says its
     /// kernels did, alongside `reference_run` vs the emulated reference (the emulated offset) and
     /// any MoE routing comparison. A run the emulation cannot reproduce (no report, a report
-    /// [`Emulation::from_report`] refuses, a deep case, an op the table refuses when the CPU
-    /// reaches it) is [`EmulatedOutcome::NotEmulated`], with the reason. Any other failure is an
-    /// error: a cache that fails or disagrees with a recomputation, a defect in the emulated run,
-    /// a run that cannot be scored.
+    /// [`Emulation::from_report`] refuses, a deep case without [`Case::deep_emulate`], an op the
+    /// table refuses when the CPU reaches it) is [`EmulatedOutcome::NotEmulated`], with the
+    /// reason. Any other failure is an error: a cache that fails or disagrees with a
+    /// recomputation, a defect in the emulated run, a run that cannot be scored.
     pub fn emulated_outcome(
         &self,
         r: &ForcedLogits,
@@ -882,10 +887,10 @@ impl<'a> Reference<'a> {
         kv: Option<(&str, &str)>,
         table: impl FnOnce(&PrecisionReport) -> Result<Emulation, Refusal>,
     ) -> Result<EmulatedOutcome> {
-        if self.case.tail.is_some() {
+        if self.case.tail.is_some() && !self.case.deep_emulate {
             return Ok(EmulatedOutcome::NotEmulated(
                 "a deep case's emulated run is not made: it costs as much as the deep reference \
-                 itself, per configuration"
+                 itself, per configuration (set INFR_TOL_DEEP_EMULATE=1 to opt in)"
                     .into(),
             ));
         }
@@ -1474,8 +1479,9 @@ pub fn evaluate_with_emulation(
     if run_emulated {
         for (ri, o) in outcomes.iter_mut().enumerate() {
             // Known-defect matching and staleness apply only when the run reported precision (so
-            // Metal `precision: None` skips Vulkan defects cleanly) and is not a deep case (which
-            // skips emulation by design).
+            // Metal `precision: None` skips Vulkan defects cleanly) and is not a deep case
+            // (`KNOWN_DEFECTS` entries are calibrated and staleness-checked on the short-prompt
+            // suite, so deep cases keep it off even when `Case::deep_emulate` is enabled).
             let check_known = saw_precision[ri] && reference.case.tail.is_none();
             let shadow = ShadowRunOutcome::finalize_for(
                 table,
@@ -1489,9 +1495,10 @@ pub fn evaluate_with_emulation(
                 log(Event::Values(&lines));
             }
             if gate_mode == GateMode::Emulated {
+                let deep_skipped = reference.case.tail.is_some() && !reference.case.deep_emulate;
                 if shadow.emulated_prompts == 0 {
                     if saw_precision[ri]
-                        && reference.case.tail.is_none()
+                        && !deep_skipped
                         && (!shadow.known_defects.unexpected_not_emulated.is_empty()
                             || shadow.known_defects.matched_known.is_empty())
                     {
@@ -1504,7 +1511,12 @@ pub fn evaluate_with_emulation(
                         ));
                     }
                 } else {
-                    for f in &shadow.known_defects.unexpected_bound_failures {
+                    let bound = if check_known {
+                        &shadow.known_defects.unexpected_bound_failures
+                    } else {
+                        &shadow.bound_failures
+                    };
+                    for f in bound {
                         bound_failures.push(f.clone());
                         failures.push(f.clone());
                     }

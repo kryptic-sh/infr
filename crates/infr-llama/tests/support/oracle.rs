@@ -594,6 +594,129 @@ fn a_run_with_a_report_is_logged_with_both_distances() {
     );
 }
 
+/// A deep case (`tail.is_some()`) skips its emulated reference by default (`deep_emulate == false`)
+/// and runs the full emulated + S9 order-floor path when opted in (`deep_emulate == true`).
+#[test]
+fn a_deep_case_skips_emulation_by_default_and_scores_when_opted_in() {
+    let mut case = synthetic();
+    case.prompts = vec![case.prompts[2].clone()];
+    case.tail = Some(16);
+    assert!(!case.deep_emulate, "deep_emulate must default to false");
+
+    let reference = Reference::new(&case).unwrap();
+    let r = &reference.runs[0];
+    let head = case.head(&case.prompts[0]);
+    let cpu = gate::forced_with(&case.model, ForcedOn::Cpu, |_| {}, head, r)
+        .expect("a forced cpu run on the deep tail");
+    let g = with_a_report(&cpu);
+    let f32_scored = gate::try_score(r, &g, 0.05, 0.05).unwrap();
+
+    // Default (deep_emulate == false): short-circuits to NotEmulated without building a table.
+    let skipped = reference
+        .emulated_outcome_with(r, r, &g, None, |_| {
+            panic!("table callback must not run when deep_emulate is false")
+        })
+        .expect("skipped deep emulation is an outcome");
+    assert!(
+        matches!(&skipped, EmulatedOutcome::NotEmulated(why) if why.contains("deep case's emulated run is not made")),
+        "{skipped:?}"
+    );
+    let mut skipped_log = String::new();
+    let (skip_out, skip_verdict) = reference
+        .emulate_and_log(
+            "deep default",
+            r,
+            r,
+            &g,
+            None,
+            &f32_scored,
+            |_| panic!("table callback must not run when deep_emulate is false"),
+            &mut |e| skipped_log.push_str(&e.to_string()),
+        )
+        .expect("skipped deep emulate_and_log");
+    assert!(matches!(skip_out, EmulatedOutcome::NotEmulated(_)));
+    assert!(skip_verdict.is_not_emulated());
+    assert!(
+        skipped_log.contains("shadow: NOT_EMULATED"),
+        "{skipped_log}"
+    );
+
+    // Opted in (deep_emulate == true): invokes the table builder and scores prefill tail + decode
+    // with per-row S9 order floor.
+    case.deep_emulate = true;
+    let reference = Reference::new(&case).unwrap();
+    let r = &reference.runs[0];
+    let mut called = false;
+    let outcome = reference
+        .emulated_outcome_with(r, r, &g, None, |_| {
+            called = true;
+            Ok(rounding_table(Round::F16))
+        })
+        .expect("opted-in deep emulation");
+    assert!(
+        called,
+        "table callback was not invoked with deep_emulate=true"
+    );
+    let EmulatedOutcome::Scored {
+        scored,
+        offset,
+        floor,
+        ..
+    } = outcome
+    else {
+        panic!("expected Scored on opted-in deep case, got {outcome:?}");
+    };
+    assert_eq!(scored.first.positions, 0);
+    assert_eq!(scored.prefill.positions, 16);
+    assert_eq!(scored.decode.positions, N_DECODE);
+    assert_eq!(offset.first.positions, 0);
+    assert_eq!(offset.prefill.positions, 16);
+    assert_eq!(offset.decode.positions, N_DECODE);
+    assert!(floor.phase(OffsetPhase::First).is_empty());
+    assert_eq!(floor.phase(OffsetPhase::Prefill).len(), 16);
+    assert_eq!(floor.phase(OffsetPhase::Decode).len(), N_DECODE);
+    for &(pos, _) in &scored.prefill.kl_rows {
+        assert!(
+            floor.phase(OffsetPhase::Prefill).contains_key(&pos),
+            "missing prefill floor at tail position {pos}"
+        );
+    }
+    for &(pos, _) in &scored.decode.kl_rows {
+        assert!(
+            floor.phase(OffsetPhase::Decode).contains_key(&pos),
+            "missing decode floor at position {pos}"
+        );
+    }
+
+    let mut logged = String::new();
+    let (_, verdict) = reference
+        .emulate_and_log(
+            "deep opted-in",
+            r,
+            r,
+            &g,
+            None,
+            &f32_scored,
+            |_| Ok(rounding_table(Round::F16)),
+            &mut |e| logged.push_str(&e.to_string()),
+        )
+        .expect("opted-in deep emulate_and_log");
+    let (ShadowVerdict::Pass { phases, .. } | ShadowVerdict::Fail { phases, .. }) = &verdict else {
+        panic!("expected Pass or Fail shadow verdict on opted-in deep case, got {verdict:?}");
+    };
+    let phase_names: Vec<OffsetPhase> = phases.iter().map(|p| p.phase).collect();
+    assert_eq!(phase_names, vec![OffsetPhase::Prefill, OffsetPhase::Decode]);
+    for p in phases {
+        assert!(p.floor.active, "{:?}: floor must be active", p.phase);
+        assert!(
+            p.floor.rows > 0,
+            "{:?}: floor must count scored rows",
+            p.phase
+        );
+    }
+    assert!(logged.contains("floor_rows: lifted="), "{logged}");
+}
+
 /// `Reference::emulated_scored`'s wiring, on a small synthetic model: it runs the table in every
 /// order of [`SumOrder::ALL`] (each its own cache entry), scores the GPU run against the
 /// `Forward` one only, gives every scored row a floor, and the floor is what the shadow verdict

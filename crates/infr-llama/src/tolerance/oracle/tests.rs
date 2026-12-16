@@ -1290,7 +1290,7 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
                 "use super::order_floor::OrderFloor;",
                 "&& (!shadow.known_defects.unexpected_not_emulated.is_empty()",
                 "|| shadow.known_defects.matched_known.is_empty())",
-                "for f in &shadow.known_defects.unexpected_bound_failures {",
+                "&shadow.known_defects.unexpected_bound_failures",
                 "for s in &shadow.known_defects.stale_defects {",
                 ".flat_map(|s| s.known_defects.stale_defects.iter().map(|d| d.summary()))",
                 ".flat_map(|s| s.known_defects.unexpected_failures.iter().cloned())",

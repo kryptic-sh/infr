@@ -539,6 +539,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "tolerance gate: runs (`gate_deep`) and measures (`measure`) the deep case at this depth (infr-llama/tests/support/forced.rs).",
     ),
     (
+        "INFR_TOL_DEEP_EMULATE",
+        "tolerance gate: opts `gate_deep` into running the emulated CPU reference and S7/S9 shadow gate on deep cases (infr-llama/tests/support/forced.rs).",
+    ),
+    (
         "INFR_TOL_OWN_ROUTING",
         "tolerance gate: leaves the Vulkan run on its own MoE routers instead of the reference's (infr-llama/tests/support/forced.rs).",
     ),

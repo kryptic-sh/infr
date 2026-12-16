@@ -867,6 +867,276 @@ fn gate_deep_reads_infr_tol_depth_from_the_environment() {
     );
 }
 
+/// `forced::parse_tol_deep_emulate` defaults to `false` when `INFR_TOL_DEEP_EMULATE` is unset or
+/// `0`/`false`, enables deep emulation for `1`/`true`, and rejects any other value naming the
+/// variable and offending value.
+#[test]
+fn the_deep_gate_emulate_flag_honours_infr_tol_deep_emulate() {
+    assert_eq!(forced::parse_tol_deep_emulate(None), Ok(false));
+    for off in ["0", "false"] {
+        assert_eq!(
+            forced::parse_tol_deep_emulate(Some(off)),
+            Ok(false),
+            "{off}"
+        );
+    }
+    for on in ["1", "true"] {
+        assert_eq!(forced::parse_tol_deep_emulate(Some(on)), Ok(true), "{on}");
+    }
+    for bad in ["", " ", " 1 ", "2", "yes", "on", "TRUE", "FALSE", "bogus"] {
+        let e = forced::parse_tol_deep_emulate(Some(bad)).expect_err(&format!(
+            "expected INFR_TOL_DEEP_EMULATE={bad:?} to be rejected"
+        ));
+        assert!(
+            e.contains("INFR_TOL_DEEP_EMULATE") && e.contains(bad),
+            "bad={bad:?}: {e}"
+        );
+    }
+}
+
+/// `forced::gate_deep` reads `INFR_TOL_DEEP_EMULATE` from the environment before touching any
+/// model or GPU: a malformed value fails inside `gate_deep` naming the variable rather than being
+/// ignored.
+#[test]
+fn gate_deep_reads_infr_tol_deep_emulate_from_the_environment() {
+    const SELF: &str = "gate_deep_reads_infr_tol_deep_emulate_from_the_environment";
+    const SENTINEL: &str = "bogus-deep-emulate-probe";
+    if std::env::var("INFR_TOL_DEEP_EMULATE").as_deref() == Ok(SENTINEL) {
+        forced::gate_deep("no-such-model");
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([SELF, "--exact", "--nocapture"])
+        .env_remove("INFR_TOL_DEPTH")
+        .env("INFR_TOL_DEEP_EMULATE", SENTINEL)
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().expect("spawn child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("running 1 test"),
+        "child filter {SELF} did not run exactly 1 test:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !out.status.success(),
+        "expected child to panic on bad INFR_TOL_DEEP_EMULATE:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let combined = format!("{stdout}\n{stderr}");
+    assert!(
+        combined.contains("INFR_TOL_DEEP_EMULATE") && combined.contains(SENTINEL),
+        "expected gate_deep to reject INFR_TOL_DEEP_EMULATE={SENTINEL:?}, got:\n{combined}"
+    );
+}
+
+/// When a deep case opts into `deep_emulate`, `evaluate_with_emulation` runs the shadow verdict
+/// with known-defect checking kept off (`KNOWN_DEFECTS` stays scoped to short prompts), and
+/// under `GateMode::Emulated` still surfaces shadow bound/mixed failures instead of dropping them.
+#[test]
+fn deep_emulated_gating_evaluates_shadow_bounds_without_known_defects() {
+    use infr_core::precision::{
+        Acc, Act, DispatchTag, OpRole, Part, Phase, Precision, PrecisionReport, Round, Weight,
+    };
+    use infr_cpu::emulation::{ActEmu, Emulation, LinearEmu};
+    use infr_llama::tolerance::gate::{self, Comparison, GateMode};
+    use infr_llama::tolerance::shadow::ShadowRunStatus;
+
+    let mut clean = forced::open_case("synthetic-f32").expect("synthetic model");
+    clean.prompts = vec![clean.prompts[2].clone()];
+    clean.tail = Some(32);
+    clean.deep_emulate = true;
+    let reference = forced::reference(&clean);
+    // Use a `(table, config, RunEnv)` pair (`Qwen3-0.6B-Q4_K_M.gguf`, `gpu-float-ub32`,
+    // `f16_coopmat = true`) that has an applicable short-prompt `KNOWN_DEFECTS` entry
+    // (`qwen3-0.6b-gpu-float-ub32-tail-conflict`), so asserting `stale_defects.is_empty()` is
+    // non-vacuous: turning `check_known` on for deep cases would flag it as stale.
+    let runs = [("gpu-float-ub32", Float)];
+
+    let tag = |phase: Phase, index: u32, act: Act, kernel: &'static str| DispatchTag {
+        phase,
+        role: OpRole::Linear,
+        op: "Linear",
+        graph: 1,
+        index,
+        part: Part::Whole,
+        prec: Some(Precision::Linear {
+            act,
+            weight: Weight::Widened,
+            acc: Acc::F32,
+        }),
+        rounds: None,
+        kv: None,
+        kernel,
+        router_row: false,
+    };
+    let clean_f32_report = PrecisionReport::from_tags(
+        &[
+            tag(Phase::Prefill, 0, Act::F32, "native_gemm_fma"),
+            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+        ],
+        &[],
+        &[],
+    );
+    let mixed_report = PrecisionReport::from_tags(
+        &[
+            tag(Phase::Prefill, 0, Act::F32, "native_q4k"),
+            tag(Phase::Prefill, 1, Act::F16, "native_gemm_warp_q4k"),
+            tag(Phase::Decode, 0, Act::F32, "native_q4k"),
+        ],
+        &[],
+        &[],
+    );
+    let f32_emu = || {
+        Ok(Emulation::uniform(
+            LinearEmu {
+                act: ActEmu::None,
+                weight: Round::None,
+                min: infr_core::precision::MinSum::None,
+            },
+            Round::None,
+        ))
+    };
+
+    // 1. TableWithShadow on a deep case with deep_emulate=true: runs emulation and logs shadow
+    //    verdict (Pass on clean f32), with known-defect matching kept off (so the applicable
+    //    short-prompt `qwen3-0.6b-gpu-float-ub32-tail-conflict` entry is NOT flagged stale).
+    let cmp_shadow = Comparison {
+        key: "synthetic-deep",
+        table: "Qwen3-0.6B-Q4_K_M.gguf",
+        reference: &reference,
+        test: &clean,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: true,
+        gate_mode: GateMode::TableWithShadow,
+    };
+    let mut log_shadow = String::new();
+    let eval_shadow = gate::evaluate_with_emulation(
+        &cmp_shadow,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| {
+            g.f16_coopmat = true;
+            g.precision = Some(clean_f32_report.clone());
+        },
+        |_| f32_emu(),
+        &mut |ev| log_shadow.push_str(&ev.to_string()),
+    )
+    .expect("deep TableWithShadow evaluation");
+    assert!(
+        eval_shadow.failures.is_empty(),
+        "{:?}",
+        eval_shadow.failures
+    );
+    let shadow = eval_shadow.runs[0].shadow.as_ref().expect("shadow outcome");
+    assert_eq!(shadow.emulated_prompts, 1);
+    assert_eq!(shadow.status, ShadowRunStatus::Pass);
+    assert!(shadow.known_defects.matched_known.is_empty());
+    assert!(shadow.known_defects.stale_defects.is_empty());
+    assert!(log_shadow.contains("shadow: PASS"), "{log_shadow}");
+
+    // 2. GateMode::Emulated on a deep case with deep_emulate=true: a shadow failure (mixed
+    //    prefill) must fail Evaluation::failures even though known-defect matching is off.
+    let cmp_emu = Comparison {
+        gate_mode: GateMode::Emulated,
+        ..cmp_shadow
+    };
+    let eval_emu_fail = gate::evaluate_with_emulation(
+        &cmp_emu,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| {
+            g.f16_coopmat = true;
+            g.precision = Some(mixed_report.clone());
+        },
+        |_| f32_emu(),
+        &mut |_| {},
+    )
+    .expect("deep Emulated evaluation");
+    assert!(
+        eval_emu_fail
+            .bound_failures
+            .iter()
+            .any(|f| f.contains("mixed Linear")),
+        "deep GateMode::Emulated must surface shadow failures: {:?}",
+        eval_emu_fail.bound_failures
+    );
+    assert_eq!(
+        eval_emu_fail.runs[0].shadow.as_ref().unwrap().status,
+        ShadowRunStatus::Fail
+    );
+
+    // 3. GateMode::Emulated with deep_emulate=true and a refused table_builder: `!deep_skipped`
+    //    must fail Evaluation::failures when no prompt could be emulated.
+    let eval_emu_refused = gate::evaluate_with_emulation(
+        &cmp_emu,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| {
+            g.f16_coopmat = true;
+            g.precision = Some(clean_f32_report.clone());
+        },
+        Emulation::from_report,
+        &mut |_| {},
+    )
+    .expect("deep Emulated refused evaluation");
+    assert!(
+        eval_emu_refused
+            .failures
+            .iter()
+            .any(|f| f.contains("no prompt could be emulated under emulated gating")),
+        "deep GateMode::Emulated with deep_emulate=true must fail on refused emulation: {:?}",
+        eval_emu_refused.failures
+    );
+
+    // 4. GateMode::Emulated with deep_emulate=false (default): `deep_skipped` passes with
+    //    `not_exercised` and `ShadowRunStatus::NotEmulated`.
+    let mut skipped_case = forced::open_case("synthetic-f32").expect("synthetic model");
+    skipped_case.prompts = vec![skipped_case.prompts[2].clone()];
+    skipped_case.tail = Some(32);
+    assert!(!skipped_case.deep_emulate);
+    let skipped_ref = forced::reference(&skipped_case);
+    let cmp_emu_skipped = Comparison {
+        reference: &skipped_ref,
+        test: &skipped_case,
+        ..cmp_emu
+    };
+    let eval_emu_skipped = gate::evaluate_with_emulation(
+        &cmp_emu_skipped,
+        &runs,
+        |_, _, _, _| {},
+        |_, _, g| {
+            g.f16_coopmat = true;
+            g.precision = Some(clean_f32_report.clone());
+        },
+        |_| panic!("table_builder must not run when deep_emulate is false"),
+        &mut |_| {},
+    )
+    .expect("deep Emulated default-skipped evaluation");
+    assert!(
+        eval_emu_skipped.failures.is_empty(),
+        "default deep GateMode::Emulated must not fail when skipped: {:?}",
+        eval_emu_skipped.failures
+    );
+    assert!(
+        eval_emu_skipped
+            .not_exercised
+            .iter()
+            .any(|n| n.contains("not emulated under emulated gating")),
+        "expected not_exercised note: {:?}",
+        eval_emu_skipped.not_exercised
+    );
+    assert_eq!(
+        eval_emu_skipped.runs[0].shadow.as_ref().unwrap().status,
+        ShadowRunStatus::NotEmulated
+    );
+}
+
 /// A measurement, not a gate: CPU production and every Vulkan configuration against the CPU
 /// reference on the models named in `INFR_TOL_MODELS` (keys of [`forced::MODELS`]), printed as one
 /// line per pair and phase (see [`forced::measure`]).

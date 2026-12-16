@@ -3616,24 +3616,26 @@ differ from the reference's, the widest margin among them, and each one as
 `position/layer:margin`, which is what a row's routing near tie is set from.
 `INFR_TOL_DEPTH=<tokens>` measures the deep case at that depth instead of the
 three prompts in `measure_gpu_tolerance`, and overrides the depth of
-`gpu_deep_tolerance_*` (`forced::gate_deep`, which defaults to
-`DEEP_DEPTH`, 16384) ("At depth" below). `INFR_TOL_OWN_ROUTING=1` leaves the
-Vulkan runs on their own routers' selections, the comparison as it was before
-the routing was forced: a distance that goes away without it was a routing
-difference, one that stays is arithmetic. One configuration is for diagnosis
-only (`DIAGNOSIS_CONFIGS`): no gate scores it, and `measure_gpu_tolerance` runs
-it only when `INFR_TOL_ONLY` names it. `gpu-no-dp4a-kq` is the shipped
-configuration without the dp4a K-quant prefill GEMM. Every diagnosis
-configuration splits the int8 kernels, so each turns int8 on (`forced::int8_on`:
-the `kernels.vulkan.i8_dot` mask set in code over any config layer that turns it
-off, and `gemm.mmq`, `mmv_mrow.enabled`, `moe.int8_experts` and
-`mmv_decode.enabled` pinned on), though the route masks (`kernels.vulkan.mrow`,
-`.mmv`) still apply and a device's fp32 decode GEMV (`gemv.kq_fma`) still
-decides its decode route: where the environment or a user's tuning turns them
-off, they score the int8 kernels a run with that setting does not take. The
-three `gpu-float-nocoopmat*` configurations (the Float ones with the whole
-cooperative-matrix tier off) were diagnosis too until 2026-11-23; they are gated
-now, for gemma-3, and a default measurement runs them for every model.
+`gpu_deep_tolerance_*` (`forced::gate_deep`, which defaults to `DEEP_DEPTH`,
+16384), while `INFR_TOL_DEEP_EMULATE=1` opts `forced::gate_deep` into running
+the emulated CPU reference and S7/S9 shadow + order-floor verdict on deep cases
+("At depth" below). `INFR_TOL_OWN_ROUTING=1` leaves the Vulkan runs on their own
+routers' selections, the comparison as it was before the routing was forced: a
+distance that goes away without it was a routing difference, one that stays is
+arithmetic. One configuration is for diagnosis only (`DIAGNOSIS_CONFIGS`): no
+gate scores it, and `measure_gpu_tolerance` runs it only when `INFR_TOL_ONLY`
+names it. `gpu-no-dp4a-kq` is the shipped configuration without the dp4a K-quant
+prefill GEMM. Every diagnosis configuration splits the int8 kernels, so each
+turns int8 on (`forced::int8_on`: the `kernels.vulkan.i8_dot` mask set in code
+over any config layer that turns it off, and `gemm.mmq`, `mmv_mrow.enabled`,
+`moe.int8_experts` and `mmv_decode.enabled` pinned on), though the route masks
+(`kernels.vulkan.mrow`, `.mmv`) still apply and a device's fp32 decode GEMV
+(`gemv.kq_fma`) still decides its decode route: where the environment or a
+user's tuning turns them off, they score the int8 kernels a run with that
+setting does not take. The three `gpu-float-nocoopmat*` configurations (the
+Float ones with the whole cooperative-matrix tier off) were diagnosis too until
+2026-11-23; they are gated now, for gemma-3, and a default measurement runs them
+for every model.
 
 **A tuning value left in the environment changes a gate verdict.** `INFR_TUNE`,
 `INFR_TUNE_FILE`, `INFR_TUNE_DISABLE`, `INFR_TUNE_NO_ROWS` and
@@ -4049,9 +4051,10 @@ logit, vacuity, greedy recording or chain failure). Because the emulated
 reference models f16/bf16 operand rounding under YaRN's attention gain, its
 offset automatically absorbs the gain's natural precision amplification without
 weakening the check against real kernel bugs. Runs without a precision report
-(Metal, `precision: None`) and deep cases (which skip emulation) record
-`NotEmulated` in `not_exercised` while still running the harness checks (and
-greedy checks on non-deep runs); on Vulkan regular runs, an inconsistent or
+(Metal, `precision: None`) and deep cases without `INFR_TOL_DEEP_EMULATE=1`
+(which skip emulation by default) record `NotEmulated` in `not_exercised` while
+still running the harness checks (and greedy checks on non-deep runs); on Vulkan
+regular runs and deep cases with `INFR_TOL_DEEP_EMULATE=1`, an inconsistent or
 untagged precision report or a run with zero emulated prompts fails the verdict.
 Without the `INFR_ROPE_*` variables every run uses `GateMode::TableWithShadow`
 as normal. `measure_gpu_tolerance` gates nothing and keeps printing every
@@ -4395,12 +4398,19 @@ token count) overrides the deep prompt's depth in both `gpu_deep_tolerance_*`
 hosts whose memory cannot hold 16K; no rows hold any depth but 16384). In
 `forced::gate_deep` the override runs the deep gate (`gate::check_cached`,
 scored against `DEEP_TABLE`'s 16K rows, with the reference cache) at that depth
-— still skipping emulated shadow runs and the greedy check as at 16K — printing
-a note that the rows were measured at 16384, without changing the default depth
-or any row. Unlike the deep test, `measure_gpu_tolerance` does not go through
-the reference cache at any depth: it computes the CPU reference again on every
-run, whatever `INFR_TOL_REFCACHE` says, and a second one for each configuration
-with its own KV types (`gpu-kv-*`), whose time its `time` lines leave out
+— skipping emulated shadow runs by default and always skipping the greedy check
+as at 16K — printing a note that the rows were measured at 16384, without
+changing the default depth or any row. Set `INFR_TOL_DEEP_EMULATE=1` (or `true`;
+unset, `0`, or `false` keeps the default; any other value fails before touching
+a model or GPU) to opt `forced::gate_deep` into running each configuration's
+emulated CPU reference and S7/S9 shadow + order-floor verdict on the deep tail
+and decode rows (cached through `INFR_TOL_REFCACHE` as on short prompts;
+`KNOWN_DEFECTS` matching and staleness stay off on deep cases, because its
+entries are calibrated and staleness-checked on the short-prompt suite). Unlike
+the deep test, `measure_gpu_tolerance` does not go through the reference cache
+at any depth: it computes the CPU reference again on every run, whatever
+`INFR_TOL_REFCACHE` says, and a second one for each configuration with its own
+KV types (`gpu-kv-*`), whose time its `time` lines leave out
 (B-TOL-MEASURE-NO-REFCACHE). With `INFR_TOL_UBATCH` set, every configuration
 runs at that chunk height, its own included, so `gpu-float-ub32` then measures
 the same thing as `gpu-float`.

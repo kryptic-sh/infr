@@ -27,6 +27,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (it was `takes_order_floor(self)`), because `Int8` takes the floor only on a
   float KV cache, and `ShadowClass::phase_takes_order_floor(report, phase)` is
   new and public. Callers pass whether the phase's KV cache is quantized.
+- **`tolerance::gate::Case` adds `pub deep_emulate: bool`** (default `false` in
+  `Case::of_model`), opting a deep case (`tail.is_some()`) into running its
+  emulated CPU reference and S7/S9 shadow + order-floor verdict.
 
 ### Added
 
@@ -148,14 +151,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- **`gpu_deep_tolerance_*` (`forced::gate_deep`) now honours `INFR_TOL_DEPTH`**
-  (a positive token count), matching `measure_gpu_tolerance`
-  (`forced::measure`). When unset, the deep gate still runs at `DEEP_DEPTH`
-  (16384), and `DEEP_TABLE` rows are unchanged; when set to another depth, it
-  prints a note that the table rows were measured at 16384 and runs the deep
-  gate (`gate::check_cached`, scored against `DEEP_TABLE`'s 16K rows, with the
-  reference cache) at the requested depth, still skipping emulated shadow runs
-  and the greedy check as at 16K (`docs/testing/gpu-tolerance.md`).
+- **`gpu_deep_tolerance_*` (`forced::gate_deep`) now honours `INFR_TOL_DEPTH`
+  and `INFR_TOL_DEEP_EMULATE=1`.** `INFR_TOL_DEPTH` (a positive token count)
+  overrides the deep prompt's depth as in `measure_gpu_tolerance`
+  (`forced::measure`); when unset, the deep gate still runs at `DEEP_DEPTH`
+  (16384), and `DEEP_TABLE` rows are unchanged. `INFR_TOL_DEEP_EMULATE=1` (or
+  `true`; unset, `0`, or `false` keeps the default) sets `Case::deep_emulate` so
+  `forced::gate_deep` runs each configuration's emulated CPU reference and S7/S9
+  shadow + order-floor verdict on the deep tail and decode rows (cached through
+  `INFR_TOL_REFCACHE`; short-prompt `KNOWN_DEFECTS` matching and the greedy
+  check stay off on deep cases). When `INFR_TOL_DEEP_EMULATE` is unset, deep
+  cases still skip emulated shadow runs identically to before
+  (`docs/testing/gpu-tolerance.md`).
 
 - **Near the Vulkan allocation guard's budget, a pooled buffer opens a block its
   own size.** When the guard refuses the shared block a pooled `GpuOnly` buffer

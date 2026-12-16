@@ -320,6 +320,7 @@ pub fn open_file(file: TempGguf, synthetic: bool, batched_prefill: bool) -> Case
             batched_prefill,
             chains: false,
             tail: None,
+            deep_emulate: false,
         }
     } else {
         gate::Case {
@@ -1260,6 +1261,30 @@ fn env_tol_depth_raw() -> Option<String> {
     }
 }
 
+/// Parse `INFR_TOL_DEEP_EMULATE` (`setting`): `false` when unset, `"0"`, or `"false"`; `true`
+/// for `"1"` or `"true"`; and an error naming the variable and value otherwise.
+pub fn parse_tol_deep_emulate(setting: Option<&str>) -> Result<bool, String> {
+    match setting {
+        None | Some("0") | Some("false") => Ok(false),
+        Some("1") | Some("true") => Ok(true),
+        Some(other) => Err(format!(
+            "INFR_TOL_DEEP_EMULATE={other:?}: expected 0, 1, false or true"
+        )),
+    }
+}
+
+/// Read `INFR_TOL_DEEP_EMULATE` from the process environment: `None` when unset, `Some(value)`
+/// when set, panicking on a non-UTF-8 value.
+fn env_tol_deep_emulate_raw() -> Option<String> {
+    match std::env::var("INFR_TOL_DEEP_EMULATE") {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(v)) => {
+            panic!("INFR_TOL_DEEP_EMULATE={v:?}: not valid UTF-8")
+        }
+    }
+}
+
 /// The longest one [`gate_deep`] call may run: a prefill thousands of tokens deep per run, on
 /// the integrated GPU most of all, where a run is minutes long.
 pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90 * 60);
@@ -1268,24 +1293,34 @@ pub const DEEP_GATE_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// [`gate::DEEP_DEPTH`] tokens deep by default (or `INFR_TOL_DEPTH` when set, via
 /// [`gate_deep_depth`]), each run of [`gate::deep_runs_for`] held to the model's
 /// [`DEEP_TABLE`](infr_llama::tolerance::DEEP_TABLE) rows (which remain measured at
-/// [`gate::DEEP_DEPTH`]) on the prompt's tail and the decode after it. Skips as [`gate`] does;
-/// when the host lacks the memory for the reference and run at depth ([`deep_host_verdict`]),
-/// checked before anything runs; and when the device grants a run less KV context than the depth
-/// asks for (`gate::capacity_verdict`, each run's session sized on the device), checked before the
-/// reference is computed. Under an opt-in YaRN it runs and reports as [`gate`] does, and sizes
-/// only the runs it makes.
+/// [`gate::DEEP_DEPTH`]) on the prompt's tail and the decode after it. Emulated shadow runs are
+/// skipped by default and opted in with `INFR_TOL_DEEP_EMULATE=1` ([`parse_tol_deep_emulate`]).
+/// Skips as [`gate`] does; when the host lacks the memory for the reference and run at depth
+/// ([`deep_host_verdict`]), checked before anything runs; and when the device grants a run less
+/// KV context than the depth asks for (`gate::capacity_verdict`, each run's session sized on the
+/// device), checked before the reference is computed. Under an opt-in YaRN it runs and reports
+/// as [`gate`] does, and sizes only the runs it makes.
 pub fn gate_deep(key: &str) {
     let depth = gate_deep_depth(env_tol_depth_raw().as_deref()).unwrap_or_else(|e| panic!("{e}"));
+    let deep_emulate = parse_tol_deep_emulate(env_tol_deep_emulate_raw().as_deref())
+        .unwrap_or_else(|e| panic!("{e}"));
     let _guard = watchdog(&format!("the {key} deep tolerance case"), DEEP_GATE_TIMEOUT);
     let Some(mut case) = open_or_skip(key) else {
         return;
     };
     make_deep(&mut case, depth);
+    case.deep_emulate = deep_emulate;
     if depth != gate::DEEP_DEPTH {
         eprintln!(
             "note: {key} deep gate running at INFR_TOL_DEPTH={depth} \
              (DEEP_TABLE rows were measured at {})",
             gate::DEEP_DEPTH
+        );
+    }
+    if deep_emulate {
+        eprintln!(
+            "note: {key} deep gate running with INFR_TOL_DEEP_EMULATE=1 \
+             (emulated shadow and order floor enabled)"
         );
     }
     let Some(device) = deep_device_for(key, &case, 1) else {
@@ -1377,6 +1412,7 @@ pub fn reference_case(case: &Case) -> gate::Case {
         batched_prefill: case.batched_prefill,
         chains: case.chains,
         tail: case.tail,
+        deep_emulate: case.deep_emulate,
     }
 }
 

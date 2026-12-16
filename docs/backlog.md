@@ -10539,9 +10539,11 @@ device at the routing gate, and replace the `.expect` with an error.
 (`pp4@d8192`/`d16384` +59% to +82%, `pp8` flat), and d4096 accuracy summary
 recorded in `docs/kernel-tuning.md`, and the `attn_partial_mrows` reachability
 note in `docs/testing/gpu-tolerance.md`. `forced::gate_deep` now honours
-`INFR_TOL_DEPTH` (default unchanged at `DEEP_DEPTH`, no row changes; `gate.rs`
-still skips emulated shadow runs and known-defect matching for deep cases where
-`case.tail.is_some()`).
+`INFR_TOL_DEPTH` (default unchanged at `DEEP_DEPTH`, no row changes) and
+`INFR_TOL_DEEP_EMULATE=1` (default off, preserving default deep-case skipping;
+sets `Case::deep_emulate` so `emulated_outcome_with` runs the emulated CPU
+reference and S7/S9 shadow + order-floor verdict on deep cases while keeping
+short-prompt `KNOWN_DEFECTS` matching off).
 
 **Decision (owner, 2026-12-15, on office-infr's recommendation):** the Xe1 row
 is judged by plan 23's emulated shadow and its S9 order floor, not by "no worse
@@ -10549,14 +10551,14 @@ than 32".
 
 **Left:**
 
-1. Opt deep cases into emulated shadow runs in `gate.rs` (currently skipped when
-   `case.tail.is_some()`), then run the deep gate with emulated shadow at d4096
-   on Qwen3-0.6B, Xe1, mrows forced and nc_fa declined, 32 against 16. If 16
-   sits inside the order floor, an Xe1 row lands as its own slice, stating d4096
-   (16384 is out of reach on a 15 GiB host), that the `DEEP_TABLE` row was
-   measured at 16384, that the verdict is the shadow's order floor, and that the
-   emulation models `attn_partial_mrows*` as generic F32 FMA; with the floor's
-   width beside 16's excess over 32.
+1. Run the deep gate with `INFR_TOL_DEPTH=4096 INFR_TOL_DEEP_EMULATE=1` on
+   Qwen3-0.6B, Xe1, mrows forced and nc_fa declined, 32 against 16
+   (`TableWithShadow` and S9 order floor). If 16 sits inside the order floor, an
+   Xe1 row lands as its own slice, stating d4096 (16384 is out of reach on a 15
+   GiB host), that the `DEEP_TABLE` row was measured at 16384, that the verdict
+   is the shadow's order floor, and that the emulation models
+   `attn_partial_mrows*` as generic F32 FMA; with the floor's width beside 16's
+   excess over 32.
 2. A per-kernel precision case for `attn_partial_mrows` (sg16 and sg32), so the
    order floor models its real reduction order.
 

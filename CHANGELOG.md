@@ -108,6 +108,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to 144.30 t/s (-24.9%). It is kept for devices it may help, such as wave64
   parts with large register files. `docs/kernel-tuning.md` has the cells, both
   arms' t/s and what was not measured.
+- **`attn_mrows.subgroup`** (`INFR_TUNE=attn_mrows.subgroup=16`, default `32`,
+  no built-in row sets it): the rows-batched split-K attention pass 1 can run as
+  four 16-lane subgroups instead of two 32-lane ones
+  (`attn_partial_mrows_c256_sg16` and its `_g2` / `_g4` and `_bda` variants,
+  pinned to `requiredSubgroupSize` 16), each lane owning two vec4 of the head
+  dim. It sums in a different order from the 32-lane builds, so it is not
+  bit-identical to them; its tests hold it to the f64 reference and to the
+  per-row route. A device that cannot pin 16, or runs the wave64 path, takes 32
+  whatever the setting, and the 32-lane builds are unchanged.
 - **`attn_flash.fresh_acc`** (`INFR_TUNE=attn_flash.fresh_acc=true`, default
   `false`, no built-in row sets it yet): the hd=128 cooperative-matrix flash
   prefill takes fresh-accumulator `_fa` builds (`attn_flash_sg_fa`,

@@ -4685,57 +4685,118 @@ dyn_spv!(
     "attn_partial_mrows_c256_g4_bda"
 );
 
+dyn_spv!(
+    attn_partial_mrows_c256_sg16_spv,
+    "attn_partial_mrows_c256_sg16"
+);
+dyn_spv!(
+    attn_partial_mrows_c256_bda_sg16_spv,
+    "attn_partial_mrows_c256_bda_sg16"
+);
+dyn_spv!(
+    attn_partial_mrows_c256_g2_sg16_spv,
+    "attn_partial_mrows_c256_g2_sg16"
+);
+dyn_spv!(
+    attn_partial_mrows_c256_g2_bda_sg16_spv,
+    "attn_partial_mrows_c256_g2_bda_sg16"
+);
+dyn_spv!(
+    attn_partial_mrows_c256_g4_sg16_spv,
+    "attn_partial_mrows_c256_g4_sg16"
+);
+dyn_spv!(
+    attn_partial_mrows_c256_g4_bda_sg16_spv,
+    "attn_partial_mrows_c256_g4_bda_sg16"
+);
+
 /// The rows-batched split-K pass-1 build taking `gqa_heads` query heads of one kv head per
 /// workgroup (1, 2 or 4, already narrowed by [`attn_mrows_gqa_heads`]) in the bound or the
-/// device-address (`bda`) form. `None` for any other `gqa_heads`.
+/// device-address (`bda`) form, for a `subgroup` of 16 or 32 lanes (`attn_mrows.subgroup`). `None`
+/// for any other `gqa_heads` or `subgroup`.
 pub(crate) fn attn_mrows_kernel(
     gqa_heads: usize,
     bda: bool,
+    subgroup: u32,
 ) -> Option<(&'static str, &'static [u32])> {
-    Some(match (gqa_heads, bda) {
-        (1, false) => ("attn_partial_mrows_c256", attn_partial_mrows_c256_spv()),
-        (1, true) => (
+    Some(match (subgroup, gqa_heads, bda) {
+        (32, 1, false) => ("attn_partial_mrows_c256", attn_partial_mrows_c256_spv()),
+        (32, 1, true) => (
             "attn_partial_mrows_c256_bda",
             attn_partial_mrows_c256_bda_spv(),
         ),
-        (2, false) => (
+        (32, 2, false) => (
             "attn_partial_mrows_c256_g2",
             attn_partial_mrows_c256_g2_spv(),
         ),
-        (2, true) => (
+        (32, 2, true) => (
             "attn_partial_mrows_c256_g2_bda",
             attn_partial_mrows_c256_g2_bda_spv(),
         ),
-        (4, false) => (
+        (32, 4, false) => (
             "attn_partial_mrows_c256_g4",
             attn_partial_mrows_c256_g4_spv(),
         ),
-        (4, true) => (
+        (32, 4, true) => (
             "attn_partial_mrows_c256_g4_bda",
             attn_partial_mrows_c256_g4_bda_spv(),
+        ),
+        (16, 1, false) => (
+            "attn_partial_mrows_c256_sg16",
+            attn_partial_mrows_c256_sg16_spv(),
+        ),
+        (16, 1, true) => (
+            "attn_partial_mrows_c256_bda_sg16",
+            attn_partial_mrows_c256_bda_sg16_spv(),
+        ),
+        (16, 2, false) => (
+            "attn_partial_mrows_c256_g2_sg16",
+            attn_partial_mrows_c256_g2_sg16_spv(),
+        ),
+        (16, 2, true) => (
+            "attn_partial_mrows_c256_g2_bda_sg16",
+            attn_partial_mrows_c256_g2_bda_sg16_spv(),
+        ),
+        (16, 4, false) => (
+            "attn_partial_mrows_c256_g4_sg16",
+            attn_partial_mrows_c256_g4_sg16_spv(),
+        ),
+        (16, 4, true) => (
+            "attn_partial_mrows_c256_g4_bda_sg16",
+            attn_partial_mrows_c256_g4_bda_sg16_spv(),
         ),
         _ => return None,
     })
 }
 
-/// Shared memory, in bytes, of the `-DSC_MAX=256u` rows-batched builds taking `gqa_heads` heads:
-/// per (head, row) slot the score staging (`sc`), the reduction lanes (`red`) and the subgroup-1 V
-/// partials (`vsh`). `attn_mrows_shared_matches_shader` reads the declarations back out of the
+/// Shared memory, in bytes, of the `-DSC_MAX=256u` rows-batched builds taking `gqa_heads` heads at
+/// `subgroup` lanes: per (head, row) slot the score staging (`sc`), the reduction lanes (`red`) and
+/// the V partials of every subgroup but the first (`vsh`), of which a 64-invocation workgroup has
+/// `64 / subgroup - 1`. `attn_mrows_shared_matches_shader` reads the declarations back out of the
 /// shader.
-pub(crate) const fn attn_mrows_shared_bytes(gqa_heads: usize) -> u32 {
+pub(crate) const fn attn_mrows_shared_bytes(gqa_heads: usize, subgroup: u32) -> u32 {
     const RB: usize = 4;
     const SC: usize = crate::adapter::ATTN_MROWS_CHUNK;
+    const WG: usize = 64;
     const F32: usize = std::mem::size_of::<f32>();
     const VEC4: usize = 4 * F32;
-    (gqa_heads * RB * (SC * F32 + 64 * F32 + 32 * VEC4)) as u32
+    let extra_subgroups = WG / subgroup as usize - 1;
+    (gqa_heads * RB * (SC * F32 + WG * F32 + extra_subgroups * 32 * VEC4)) as u32
 }
 
 /// The heads of one kv group a rows-batched attention workgroup takes (`attn_mrows.gqa_heads`)
 /// for a layer of `nh` heads over `nkv` kv heads: [`attn_gqa_heads`]'s narrowing, further
-/// narrowed to the largest count whose build fits `max_shared` bytes of shared memory.
-pub(crate) fn attn_mrows_gqa_heads(want: usize, nh: usize, nkv: usize, max_shared: u32) -> usize {
+/// narrowed to the largest count whose `subgroup`-lane build fits `max_shared` bytes of shared
+/// memory.
+pub(crate) fn attn_mrows_gqa_heads(
+    want: usize,
+    nh: usize,
+    nkv: usize,
+    max_shared: u32,
+    subgroup: u32,
+) -> usize {
     let mut g = attn_gqa_heads(want, nh, nkv);
-    while g > 1 && attn_mrows_shared_bytes(g) > max_shared {
+    while g > 1 && attn_mrows_shared_bytes(g, subgroup) > max_shared {
         g /= 2;
     }
     g
@@ -5411,9 +5472,11 @@ mod tests {
     }
 
     /// The shared-memory bytes the host counts for the rows-batched builds are the ones the shader
-    /// declares: its declarations (and no others) are the ones counted, and each shared build passes
-    /// the `-DSC_MAX` and `-DGQA_G` it is named for. Every build fits the 32 KB shared memory most
-    /// devices report.
+    /// declares, at both subgroup widths: its declarations (and no others) are the ones counted
+    /// (the 32-lane `vsh` and the 16-lane one sit in an `#if SG == 16` pair), and each build passes
+    /// the `-DSC_MAX`, `-DGQA_G`, `-DKV_BDA` and `-DSG` it is named for. Every 32-lane build fits
+    /// the 32 KB shared memory most devices report; the 16-lane four-head one does not, and
+    /// `attn_mrows_gqa_heads` narrows it on a device that has less (see its test).
     #[test]
     fn attn_mrows_shared_matches_shader() {
         let src = include_str!("../shaders/attn_partial_mrows.comp");
@@ -5424,6 +5487,8 @@ mod tests {
             "shared float sc[NS * SC];",
             "shared float red[NS * 64u];",
             "shared vec4 vsh[NS * 32u];",
+            "shared vec4 vsh[(NSG - 1u) * NS * 32u];",
+            "const uint NSG = 4u;",
         ] {
             assert!(src.contains(want), "attn_partial_mrows.comp lacks `{want}`");
         }
@@ -5432,15 +5497,31 @@ mod tests {
             .filter(|l| l.trim_start().starts_with("shared "))
             .count();
         assert_eq!(
-            shared, 3,
+            shared, 4,
             "attn_partial_mrows.comp declares other shared memory"
         );
         let build = include_str!("../build.rs");
-        for (g, want) in [(1, 7168), (2, 14336), (4, 28672)] {
-            assert_eq!(attn_mrows_shared_bytes(g), want, "gqa_heads {g}");
-            assert!(want <= 32 * 1024, "gqa_heads {g} outgrew 32 KB");
+        // (subgroup, gqa_heads, bytes): 4 rows of (256 scores + 64 lanes) floats and the V
+        // partials of every subgroup but the first, one vec4 per dimension vec4 (32).
+        for (sg, g, want) in [
+            (32, 1, 7168),
+            (32, 2, 14336),
+            (32, 4, 28672),
+            (16, 1, 11264),
+            (16, 2, 22528),
+            (16, 4, 45056),
+        ] {
+            assert_eq!(
+                attn_mrows_shared_bytes(g, sg),
+                want,
+                "gqa_heads {g} subgroup {sg}"
+            );
+            if sg == 32 {
+                assert!(want <= 32 * 1024, "gqa_heads {g} outgrew 32 KB");
+            }
             for bda in [false, true] {
-                let (name, _) = attn_mrows_kernel(g, bda).expect("a build");
+                let (name, _) = attn_mrows_kernel(g, bda, sg).expect("a build");
+                assert_eq!(name.ends_with("_sg16"), sg == 16, "{name}");
                 let at = build
                     .find(&format!("\"{name}\""))
                     .unwrap_or_else(|| panic!("{name} not in build.rs"));
@@ -5452,44 +5533,57 @@ mod tests {
                 if bda {
                     flags.push("\"-DKV_BDA\"".to_string());
                 }
+                if sg == 16 {
+                    flags.push("\"-DSG=16\"".to_string());
+                }
                 for flag in flags {
                     assert!(entry.contains(&flag), "{name}: {entry} lacks {flag}");
                 }
                 assert_eq!(entry.contains("GQA_G"), g > 1, "{name}: {entry}");
                 assert_eq!(entry.contains("KV_BDA"), bda, "{name}: {entry}");
+                assert_eq!(entry.contains("-DSG=16"), sg == 16, "{name}: {entry}");
             }
         }
-        assert!(attn_mrows_kernel(3, false).is_none());
+        assert!(attn_mrows_kernel(3, false, 32).is_none());
+        assert!(attn_mrows_kernel(1, false, 8).is_none());
     }
 
     /// `attn_mrows.gqa_heads` narrows like `attn_nc_fa.gqa_heads`, then to a build whose shared
-    /// memory the device has, and every count it returns has a build in both form factors.
+    /// memory the device has at the subgroup width in use, and every count it returns has a build
+    /// in both form factors at both widths.
     #[test]
     fn attn_mrows_gqa_heads_narrows_to_a_built_shape() {
-        // (want, nh, nkv, max_shared, taken)
-        for (want, nh, nkv, max_shared, g) in [
-            (1, 32, 8, 65536, 1),
-            (2, 32, 8, 65536, 2),
-            (4, 32, 8, 65536, 4),
-            (4, 32, 8, 32768, 4),
-            (4, 32, 8, 28671, 2),
-            (4, 32, 8, 16384, 2),
-            (4, 32, 8, 14335, 1),
-            (4, 16, 8, 65536, 2),
-            (2, 16, 8, 65536, 2),
-            (4, 8, 8, 65536, 1),
-            (4, 24, 8, 65536, 1),
-            (0, 32, 8, 65536, 1),
+        // (want, nh, nkv, max_shared, subgroup, taken)
+        for (want, nh, nkv, max_shared, sg, g) in [
+            (1, 32, 8, 65536, 32, 1),
+            (2, 32, 8, 65536, 32, 2),
+            (4, 32, 8, 65536, 32, 4),
+            (4, 32, 8, 32768, 32, 4),
+            (4, 32, 8, 28671, 32, 2),
+            (4, 32, 8, 16384, 32, 2),
+            (4, 32, 8, 14335, 32, 1),
+            (4, 16, 8, 65536, 32, 2),
+            (2, 16, 8, 65536, 32, 2),
+            (4, 8, 8, 65536, 32, 1),
+            (4, 24, 8, 65536, 32, 1),
+            (0, 32, 8, 65536, 32, 1),
+            (4, 32, 8, 65536, 16, 4),
+            (4, 32, 8, 45055, 16, 2),
+            (4, 32, 8, 32768, 16, 2),
+            (4, 32, 8, 22527, 16, 1),
+            (2, 32, 8, 22528, 16, 2),
         ] {
-            let taken = attn_mrows_gqa_heads(want, nh, nkv, max_shared);
+            let taken = attn_mrows_gqa_heads(want, nh, nkv, max_shared, sg);
             assert_eq!(
                 taken, g,
-                "want {want}, nh {nh}, nkv {nkv}, shared {max_shared}"
+                "want {want}, nh {nh}, nkv {nkv}, shared {max_shared}, subgroup {sg}"
             );
             for bda in [false, true] {
-                let (name, _) = attn_mrows_kernel(taken, bda).expect("a build for every count");
+                let (name, _) = attn_mrows_kernel(taken, bda, sg).expect("a build for every count");
                 assert_eq!(name.contains(&format!("_g{taken}")), taken > 1, "{name}");
-                assert_eq!(name.ends_with("_bda"), bda, "{name}");
+                assert_eq!(name.ends_with("_sg16"), sg == 16, "{name}");
+                let stem = name.strip_suffix("_sg16").unwrap_or(name);
+                assert_eq!(stem.ends_with("_bda"), bda, "{name}");
             }
         }
     }

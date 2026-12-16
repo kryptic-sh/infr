@@ -6,6 +6,12 @@
 //! row, would move bits, because every head's `q` differs in these inputs. The cases cover a
 //! sliding window and non-finite V rows planted where some rows of a group mask them, so the
 //! per-head masked re-sum and each row's window base are read too.
+//!
+//! The same holds for the 16-lane builds (`attn_mrows.subgroup` 16): the `_sg16` shared builds
+//! against the `_sg16` one-head build. They are not bit-identical to the 32-lane builds, so they are
+//! compared only with each other here (the host-reference tests in `attn_mrows_tests` bound them
+//! against the f64 reference). On a device that cannot pin 16 the request resolves to 32, and the
+//! same test then asserts the stock builds ran.
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::attn_mrows_tests::tests::{inputs, upload_f16};
@@ -34,12 +40,30 @@ pub(crate) mod tests {
         grids: Vec<(&'static str, [u32; 3])>,
     }
 
-    fn backend(gqa_heads: usize) -> VulkanBackend {
+    /// A backend with `attn_mrows.gqa_heads` and `attn_mrows.subgroup` as requested. The subgroup
+    /// width in use is `be.tuning().attn_mrows_subgroup`: 32 where the device cannot pin 16.
+    fn backend(gqa_heads: usize, subgroup: u32) -> VulkanBackend {
         let gqa = gqa_heads.to_string();
-        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[("attn_mrows.gqa_heads", &gqa)]);
+        let sg = subgroup.to_string();
+        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
+            ("attn_mrows.gqa_heads", &gqa),
+            ("attn_mrows.subgroup", &sg),
+        ]);
         let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
         assert_eq!(be.tuning().attn_mrows_gqa_heads, gqa_heads);
         be
+    }
+
+    /// The width a device that can pin 16 (and is not on the wave64 path) uses for a request of
+    /// `subgroup`, and 32 for every other device.
+    fn expected_subgroup(be: &VulkanBackend, subgroup: u32) -> u32 {
+        let caps = be.caps();
+        let can16 = !be.shared.wave64 && caps.subgroup_min <= 16 && 16 <= caps.subgroup_max;
+        if subgroup == 16 && can16 {
+            16
+        } else {
+            32
+        }
     }
 
     fn bits(be: &VulkanBackend, b: &dyn infr_core::backend::Buffer, n: usize) -> Vec<u32> {
@@ -199,8 +223,29 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_mrows_gqa_heads_are_bit_identical() {
-        let one = backend(1);
-        let shared = [(2, backend(2)), (4, backend(4))];
+        gqa_heads_are_bit_identical(32);
+    }
+
+    /// [`attn_mrows_gqa_heads_are_bit_identical`] on `attn_mrows.subgroup` 16: the `_sg16` builds of
+    /// two and four heads against the `_sg16` one-head build. Where the device cannot pin 16 the
+    /// request resolves to 32, and the stock builds are the ones checked (and named).
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_mrows_sg16_gqa_heads_are_bit_identical() {
+        gqa_heads_are_bit_identical(16);
+    }
+
+    fn gqa_heads_are_bit_identical(subgroup: u32) {
+        let one = backend(1, subgroup);
+        let sg = expected_subgroup(&one, subgroup);
+        assert_eq!(one.tuning().attn_mrows_subgroup, sg);
+        if sg != subgroup {
+            println!(
+                "sg{subgroup} not pinnable on {}: ran the {sg}-lane builds (fallback check only)",
+                one.caps().name
+            );
+        }
+        let shared = [(2, backend(2, subgroup)), (4, backend(4, subgroup))];
         let max_shared = one.max_shared_memory_bytes();
         let mut reached = [false; 5];
         for &(nh, nkv, hd) in SHAPES {
@@ -224,10 +269,11 @@ pub(crate) mod tests {
                                 let n_chunks = kv_len.div_ceil(crate::adapter::ATTN_MROWS_CHUNK);
                                 let want_name = |g: usize| {
                                     let bda = if bda { "_bda" } else { "" };
+                                    let sg16 = if sg == 16 { "_sg16" } else { "" };
                                     if g == 1 {
-                                        format!("attn_partial_mrows_c256{bda}")
+                                        format!("attn_partial_mrows_c256{bda}{sg16}")
                                     } else {
-                                        format!("attn_partial_mrows_c256_g{g}{bda}")
+                                        format!("attn_partial_mrows_c256_g{g}{bda}{sg16}")
                                     }
                                 };
                                 let (name, grid) = pass1(&base);
@@ -235,7 +281,7 @@ pub(crate) mod tests {
                                 assert_eq!(grid[0] as usize, nh * n_chunks, "{tag}");
                                 for (want, be) in &shared {
                                     let taken = crate::gemm::attn_mrows_gqa_heads(
-                                        *want, nh, nkv, max_shared,
+                                        *want, nh, nkv, max_shared, sg,
                                     );
                                     let got =
                                         run(be, bda, (&q, &k, &v), rows, kv_len, shape, window);
@@ -265,7 +311,7 @@ pub(crate) mod tests {
         }
         // Each shared build ran, unless this device's shared memory cannot hold it.
         for g in [2, 4] {
-            if crate::gemm::attn_mrows_shared_bytes(g) > max_shared {
+            if crate::gemm::attn_mrows_shared_bytes(g, sg) > max_shared {
                 assert!(!reached[g], "g{g} ran past {max_shared} shared bytes");
                 println!("g{g} skipped: it needs more than {max_shared} shared bytes");
             } else {

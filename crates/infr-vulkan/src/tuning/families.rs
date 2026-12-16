@@ -1543,6 +1543,22 @@ pub(crate) static PARAMS: &[Param] = &[
         set: |t, _, v| t.attn_mrows_gqa_heads = v.usize(),
     },
     Param {
+        family: "attn_mrows",
+        name: "subgroup",
+        kind: Kind::Variant,
+        ty: Ty::Set(&[16, 32]),
+        axis: Axis::None,
+        doc: "lanes of the subgroup a rows-batched split-K attention (attn_mrows) workgroup is \
+              pinned to: 32 the base builds, 16 the _sg16 builds, which give each lane two \
+              vec4 of the head dim and add the keys' dots over 16 lanes (a different summation \
+              order, so not bit-identical to 32). A device that cannot pin 16, or runs the wave64 \
+              path, takes 32",
+        rule: "32 on every device (rows can turn 16 on where it is measured faster)",
+        default: |_, _| Value::Uint(32),
+        get: |t, _| Value::Uint(u64::from(t.attn_mrows_subgroup)),
+        set: |t, _, v| t.attn_mrows_subgroup = v.u32(),
+    },
+    Param {
         family: "mla",
         name: "sg_width",
         kind: Kind::Fixed,
@@ -2603,20 +2619,28 @@ pub(crate) fn lookup(key: &str) -> Result<(&'static Param, Qual), String> {
 }
 
 /// The value a device can actually USE for `p` when the resolved value is `v`, if different, with
-/// the reason: a 16-wide `device.sg_pref` on a device that cannot pin 16 runs at 32 (the rule the
-/// backend has always applied, now part of resolution so the report and its hash show the width in
-/// use).
+/// the reason: a 16-wide `device.sg_pref` or `attn_mrows.subgroup` on a device that cannot pin 16
+/// runs at 32 (the rule the backend has always applied, now part of resolution so the report and
+/// its hash show the width in use).
 pub(crate) fn in_use(p: &Param, f: &DeviceFacts, v: &Value) -> Option<(Value, String)> {
-    if p.family == "device" && p.name == "sg_pref" && *v == Value::Uint(16) {
-        let pinnable = f.subgroup_min <= 16 && 16 <= f.subgroup_max;
-        if !pinnable {
-            return Some((
-                Value::Uint(32),
+    let is_16_pin = (p.family == "device" && p.name == "sg_pref")
+        || (p.family == "attn_mrows" && p.name == "subgroup");
+    if is_16_pin && *v == Value::Uint(16) {
+        // The wave64 path pins 64 for every pipeline whatever a kernel asks for
+        // (`ops::subgroup_pin`), which would run a 16-lane build wrong. It already reads [64, 64]
+        // here, so the `wave64` test is defensive: it keeps 16 refused should that range change.
+        let wave64 = f.wave64;
+        if wave64 || f.subgroup_min > 16 || 16 > f.subgroup_max {
+            let why = if wave64 {
+                "16 requested, but this device runs the wave64 path, which cannot pin 16"
+                    .to_string()
+            } else {
                 format!(
                     "16 requested, but this device's subgroup range [{}, {}] cannot pin 16",
                     f.subgroup_min, f.subgroup_max
-                ),
-            ));
+                )
+            };
+            return Some((Value::Uint(32), why));
         }
     }
     None

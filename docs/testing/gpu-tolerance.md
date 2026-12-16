@@ -4228,6 +4228,15 @@ INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --test gpu_tolerance 
 prefill runs it** on each device the change reaches, and says so in its pull
 request (the template has the box).
 
+**`attn_partial_mrows` reachability.** The standard gate's prompts never reach
+the rows-batched split-K tier (`attn_partial_mrows*`): `attn_nc_fa` takes short
+prompts first, split-K requires more than one 256-key chunk, and only
+`hd <= 128` models enter the tier. Holding an `attn_partial_mrows*` change to
+the CPU reference therefore requires the deep case on an `hd <= 128` model (such
+as Qwen3-0.6B, at a chunk height and tuning that routes chunks there, or with
+`attn_mrows.mode=force` and `attn_nc_fa` declined) alongside its host-reference
+kernel tests.
+
 **The prompt.** `crates/infr-llama/tests/fixtures/deep_context.txt`: files of
 this repository (its README and `docs/config.md`, two modules of the tolerance
 code, plan 11), joined in a fixed order at a fixed commit, both named on its

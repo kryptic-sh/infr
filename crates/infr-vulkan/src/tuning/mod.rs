@@ -644,6 +644,10 @@ pub(crate) struct Tuning {
     /// 4; narrowed per layer by `crate::gemm::attn_mrows_gqa_heads` to a divisor of the heads per
     /// kv head whose build fits the device's shared memory).
     pub attn_mrows_gqa_heads: usize,
+    /// `attn_mrows.subgroup`: the lanes of the subgroup the rows-batched pass-1 workgroup is pinned
+    /// to (16 or 32). Already the width in use: a 16 the device cannot pin resolves to 32
+    /// (`families::in_use`).
+    pub attn_mrows_subgroup: u32,
     /// `attn_canvas.chunks`: the canvas-mask split-K chunk divisor.
     pub canvas_chunks: usize,
     /// `mla.sg_enabled`: the subgroup single-pass MLA tier (`crate::gemm::mla_sg_tier`).

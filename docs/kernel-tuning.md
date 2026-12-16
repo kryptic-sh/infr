@@ -1388,9 +1388,9 @@ depth):
   integrated AMD RDNA2 under the AMD Windows driver
   (`amd-proprietary-rdna2-integrated-attn-depth-short`).
 
-`attn_mrows.mode`, `attn_mrows.min_rows`, `attn_mrows.min_kv`, and
-`attn_mrows.gqa_heads` control the rows-batched split-K attention tier
-(`attn_partial_mrows_c256`) for small-m deep-KV prefills:
+`attn_mrows.mode`, `attn_mrows.min_rows`, `attn_mrows.min_kv`,
+`attn_mrows.gqa_heads`, and `attn_mrows.subgroup` control the rows-batched
+split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
 
 - `attn_mrows.mode` picks when the tier runs: `auto` where the `min_rows` /
   `min_kv` heuristic below admits the shape, `off` never, `force` wherever the
@@ -1418,10 +1418,11 @@ depth):
   head keeps its own scores, reductions and accumulators in the order the
   one-head build uses, so the output is bit-identical to 1. A layer whose heads
   per KV head the value does not divide takes the largest of 2 and 1 that does,
-  and a device whose shared memory does not hold the build (7168 bytes a head;
-  14336 at 2, 28672 at 4) takes the next one down. Default: `1`, and no device
-  row sets it: sharing lost on both devices it was measured on (below), so it is
-  kept for devices it may help, not enabled anywhere.
+  and a device whose shared memory does not hold the build
+  (`attn_mrows_shared_bytes`, which depends on the subgroup width in use) takes
+  the next one down. Default: `1`, and no device row sets it: sharing lost on
+  both devices it was measured on (below), so it is kept for devices it may
+  help, not enabled anywhere.
 
   Measured 2026-12-15, release build,
   `infr bench <model> -p P -n 0 -d D -r 3 --json` with
@@ -1488,8 +1489,66 @@ depth):
   question). The Xe1 loss is consistent with register pressure (a shared
   workgroup holds the query registers, accumulators and scores of every head it
   takes, and the slice 16 profile in `docs/backlog.md` already blamed SIMD32
-  register spills on that device), but this is a hypothesis: no spill count was
-  taken.
+  register spills on that device); `attn_mrows.subgroup` below is the lever for
+  testing it.
+
+- `attn_mrows.subgroup` (16 or 32) is the lanes of the subgroup the rows-batched
+  workgroup is pinned to (`requiredSubgroupSize`). At 32 (the 32-lane builds)
+  the workgroup is two 32-lane subgroups and a lane owns one vec4 of the head
+  dim. At 16 (`-DSG=16`, the `attn_partial_mrows_c256_sg16` builds in the one,
+  two and four head shapes, bound and `_bda`) it is four 16-lane subgroups: a
+  lane owns two vec4 of the head dim, adds its two partial dots, and the key's
+  reduction spans 16 lanes; the four subgroups' V partials are then added in
+  order. The same products are summed in a different order, so the 16-lane
+  output is **not** bit-identical to the 32-lane one. It is held to the f64 host
+  reference and to the per-row route in the host-reference tests
+  (`attn_partial_mrows_sg16_*`), and the shared builds are bit-identical to the
+  one-head build at the same width. The 32-lane builds are unchanged. The
+  16-lane builds take more shared memory (`attn_mrows_shared_bytes`), so
+  `gqa_heads` narrows further on a device with less. A device that cannot pin 16
+  (its subgroup size range excludes it, as on the NVIDIA MX550's fixed 32) or
+  that runs the wave64 path resolves 16 to 32 and says why; `infr tune show`
+  reports the width in use. Default: `32`, and no device row sets it yet.
+
+  On Intel Xe1 under Mesa ANV 26.3.1, `INTEL_DEBUG=cs` reports 66 spills and 268
+  fills for the 32-lane one-head BDA build (and 492 spills / 814 fills for the
+  two-head build), dropping to 13 spills and 89 fills for the 16-lane one-head
+  build.
+
+  Measured 2026-12-15 on Intel Xe1 (`Vulkan0`, Mesa ANV 26.3.1), same release
+  binary, `INFR_TUNE=attn_mrows.subgroup=32` against `=16`, ABBA, two rounds of
+  `infr bench <model> -p P -n 0 -d D -r 3`, under `gatr perf`, 1-minute load
+  0.02 to 0.72, Qwen3 Q4_K_M (unsloth), f16 KV:
+
+  | Model      | Cell       | 32 lanes (t/s) | 16 lanes (t/s) |
+  | ---------- | ---------- | -------------- | -------------- |
+  | Qwen3-0.6B | pp4@d8192  | 26.16, 26.18   | 46.81, 46.99   |
+  | Qwen3-0.6B | pp8@d8192  | 44.51, 44.13   | 44.11, 43.96   |
+  | Qwen3-0.6B | pp4@d16384 | 15.33, 15.31   | 27.83, 27.91   |
+  | Qwen3-0.6B | pp8@d16384 | 24.84, 24.70   | 24.82, 24.63   |
+  | Qwen3-1.7B | pp4@d8192  | 21.78, 21.74   | 34.55, 34.60   |
+  | Qwen3-1.7B | pp8@d8192  | 34.14, 34.02   | 34.33, 34.40   |
+
+  Not measured: `pp512@d16384`/`d32768` against llama.cpp, and whether `pp8` at
+  these depths enters this tier on the Xe1.
+
+  Accuracy measured 2026-12-15 (`measure_gpu_tolerance`, Qwen3-0.6B deep case at
+  `INFR_TOL_DEPTH=4096`, Intel Xe1 `Vulkan0`, `attn_mrows.mode=force` with
+  `attn_nc_fa.min_head_rows=1000000` so the chunks take the tier;
+  `INFR_TOL_ROWS` confirmed `_sg16` built in every 16-lane cell), worst values,
+  32 → 16:
+
+  - `gpu` (Int8), ub8 and ub4: prefill `kl_max` 7.79e-3 → 2.60e-2, `cos_min`
+    0.99336 → 0.98449, `dev_max` 1.72e-2 → 2.64e-2, top-1 127/128 → 126/128;
+    decode `dev_max` 2.37e-2 → 2.98e-2.
+  - `gpu-ub32` (Int8): prefill `kl_max` 9.26e-6 → 1.79e-5; decode `dev_max`
+    6.92e-4 → 1.12e-3.
+  - `gpu-float`: `kl_max` 2.08e-5 → 1.65e-5, `dev_max` 7.75e-4 → 1.04e-3.
+
+  Against the Qwen3-0.6B Int8 `DEEP_TABLE` row (measured at 16384 on other
+  devices), 16 lanes passes every check except decode logit deviation (2.98e-2
+  against 2.9e-2), while the kernel's host-reference error is about 3e-6. No Xe1
+  device row is enabled yet pending the deep `TableWithShadow` gate at d4096.
 
 `attn_flash.row_own` puts the cooperative-matrix flash prefill's O tile in
 loop-carried accumulators (`attn_flash_own`) instead of the shared `Os` slab.

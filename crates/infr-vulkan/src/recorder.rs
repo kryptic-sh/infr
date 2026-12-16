@@ -9250,6 +9250,9 @@ impl<'a> Recorder<'a> {
         // `sc` (nothing clamps the `sc[k*SC + (j-j0)]` write index in-shader). Pin chunk <= 256 =
         // SC_MAX here.
         debug_assert!(!batched || (chunk <= 256 && hd <= 128 && !k_q8 && !v_q8 && rows >= 2));
+        // The lanes of the subgroup the batched kernel is pinned to (`attn_mrows.subgroup`, already
+        // 32 where the device cannot pin 16); decode and the per-row grid keep `ATTN_DECODE_DSW`.
+        let mrows_sg = self.tuning().attn_mrows_subgroup;
         // Query heads of one kv head a rows-batched workgroup takes (`attn_mrows.gqa_heads`): the
         // `-DGQA_G` builds, whose grid has nh/mrows_gqa workgroups per chunk.
         let mrows_gqa = if batched {
@@ -9258,12 +9261,13 @@ impl<'a> Recorder<'a> {
                 nh,
                 nkv,
                 self.be.max_shared_memory_bytes(),
+                mrows_sg,
             )
         } else {
             1
         };
         let (p1name, p1spv) = if batched {
-            crate::gemm::attn_mrows_kernel(mrows_gqa, bda)
+            crate::gemm::attn_mrows_kernel(mrows_gqa, bda, mrows_sg)
                 .expect("attn_mrows_gqa_heads returns a built count")
         } else {
             (p1name, p1spv)
@@ -9332,9 +9336,12 @@ impl<'a> Recorder<'a> {
         // The -DKV_BDA push grows by k_lo/k_hi/v_lo/v_hi (uvec2 splits) → 60 bytes; the bound push is
         // the base 44. n_buf stays 6 (q, kc, vc, pm, pl, pacc): kc/vc are inert-but-bound under BDA.
         let plen: usize = if bda { 60 } else { 44 };
-        let k1 = self
-            .be
-            .kernel_sg(p1name, p1spv, 6, plen as u32, crate::gemm::ATTN_DECODE_DSW);
+        let p1_sg = if batched {
+            mrows_sg
+        } else {
+            crate::gemm::ATTN_DECODE_DSW
+        };
+        let k1 = self.be.kernel_sg(p1name, p1spv, 6, plen as u32, p1_sg);
         let mut p1 = [0u8; 60];
         p1[0..4].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         p1[4..8].copy_from_slice(&(nh as u32).to_ne_bytes());
@@ -20563,7 +20570,18 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_kv_split_mrows_masked_nonfinite_v() {
-        mrows_masked_nonfinite_v(1, 4);
+        mrows_masked_nonfinite_v(1, 4, 32);
+    }
+
+    /// [`attn_kv_split_mrows_masked_nonfinite_v`] on the 16-lane builds (`attn_mrows.subgroup` 16),
+    /// whose masked-key re-sum is its own code: one-, two- and four-head builds. Skipped, and
+    /// said so, where the device cannot pin 16 (it then runs the 32-lane builds).
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_kv_split_mrows_sg16_masked_nonfinite_v() {
+        mrows_masked_nonfinite_v(1, 4, 16);
+        mrows_masked_nonfinite_v(2, 4, 16);
+        mrows_masked_nonfinite_v(4, 8, 16);
     }
 
     /// [`attn_kv_split_mrows_masked_nonfinite_v`] on the `-DGQA_G` builds (`attn_mrows.gqa_heads`
@@ -20572,21 +20590,29 @@ mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_kv_split_mrows_gqa_masked_nonfinite_v() {
-        mrows_masked_nonfinite_v(2, 4);
-        mrows_masked_nonfinite_v(4, 8);
+        mrows_masked_nonfinite_v(2, 4, 32);
+        mrows_masked_nonfinite_v(4, 8, 32);
     }
 
-    /// The body of the two tests above: the batched pass on a backend with
+    /// The body of the three tests above: the batched pass on a backend with
     /// `attn_mrows.gqa_heads` = `gqa_heads` over `nh` heads and two kv heads, against the host
     /// reference, and the build that name selects must have run.
-    fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize) {
+    fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize, subgroup: u32) {
         let gqa = gqa_heads.to_string();
-        let be = be_with(|cfg| cfg.tune.pin("attn_mrows.gqa_heads", &gqa));
+        let sg = subgroup.to_string();
+        let be = be_with(|cfg| {
+            cfg.tune.pin("attn_mrows.gqa_heads", &gqa);
+            cfg.tune.pin("attn_mrows.subgroup", &sg);
+        });
         assert_eq!(be.tuning().attn_mrows_gqa_heads, gqa_heads);
+        if be.tuning().attn_mrows_subgroup != subgroup {
+            println!("skipped: this device cannot pin subgroup {subgroup}");
+            return;
+        }
         // A device whose shared memory cannot hold the build runs the narrower one: say so.
         let max_shared = be.max_shared_memory_bytes();
-        let taken = crate::gemm::attn_mrows_gqa_heads(gqa_heads, nh, 2, max_shared);
-        if crate::gemm::attn_mrows_shared_bytes(gqa_heads) > max_shared {
+        let taken = crate::gemm::attn_mrows_gqa_heads(gqa_heads, nh, 2, max_shared, subgroup);
+        if crate::gemm::attn_mrows_shared_bytes(gqa_heads, subgroup) > max_shared {
             assert!(taken < gqa_heads, "narrowing ignored {max_shared} bytes");
             println!("skipped: gqa_heads {gqa_heads} needs more than {max_shared} shared bytes");
             return;
@@ -20650,7 +20676,7 @@ mod tests {
                 be.download(o.as_ref(), &mut bytes).unwrap();
                 let got: &[f32] = bytemuck::cast_slice(&bytes);
                 let label = format!(
-                    "attn_partial_mrows_c256 gqa_heads={gqa_heads} nh={nh} window={window} \
+                    "attn_partial_mrows_c256 sg={subgroup} gqa_heads={gqa_heads} nh={nh} window={window} \
                      planted={p}"
                 );
                 let (compared, poisoned) =
@@ -20659,11 +20685,15 @@ mod tests {
                 assert!(compared > 0 && poisoned > 0, "{label}: nothing planted");
             }
         }
-        let name = if gqa_heads == 1 {
-            "attn_partial_mrows_c256".to_string()
-        } else {
-            format!("attn_partial_mrows_c256_g{gqa_heads}")
-        };
+        let name = format!(
+            "attn_partial_mrows_c256{}{}",
+            if gqa_heads == 1 {
+                String::new()
+            } else {
+                format!("_g{gqa_heads}")
+            },
+            if subgroup == 16 { "_sg16" } else { "" }
+        );
         let built = be
             .shared
             .kernels

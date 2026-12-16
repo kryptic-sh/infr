@@ -382,6 +382,11 @@ act_recycle_mb = 64
 # layer it does not divide, or a device whose shared memory does not hold the build, takes
 # the largest of 2 and 1 that does. Default: 1.
 # "attn_mrows.gqa_heads" = 1
+# Lanes of the subgroup the rows-batched workgroup is pinned to (16 or 32). 16 selects the
+# _sg16 builds: each lane takes two vec4 of the head dim and the per-key reduction spans 16
+# lanes, a different summation order (not bit-identical to 32). A device that cannot pin 16, or
+# that runs the wave64 path, takes 32 whatever this says. Default: 32.
+# "attn_mrows.subgroup" = 32
 # Whether the decode split-K pass 1 takes the decode-only attn_decode builds
 # (bit-identical to the general attn_partial builds); false keeps attn_partial,
 # for an A/B. Default: true.

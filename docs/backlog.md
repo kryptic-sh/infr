@@ -50,8 +50,7 @@ edited only by their own machine.
      opens/live-blocks check (ruled out; recorded in `docs/plan/36-heapr.md`).
   2. Next: its parked branches (`office/nc-fa-f16-stage`,
      `office/deep-baseline`, `office/s9-row-floor`, `office/xe1-localize`,
-     `office/xe1-ub32-tap-probe`, `intel/mrows-sg16`,
-     `nvidia/ring-placement-measure`).
+     `office/xe1-ub32-tap-probe`, `nvidia/ring-placement-measure`).
 - **`linux-9060xt-infr` (RX 9060 XT + Ryzen 5 7600 iGPU, RADV):**
   1. `B-S4D-RECYCLER-OTHER-MACHINES` (the `linux-9060xt-infr` subsection).
   2. `B-FA-CAPTURE-GPU-REPLAY` (unblocks `fresh_acc` everywhere),
@@ -114,7 +113,7 @@ branch name. linux-9060xt: `rdna4-linux/flash-few-rows`,
 `office/deep-baseline` (the same staging commit plus office's deep-prefill perf
 record on its device pages, which only office-infr lands),
 `office/s9-row-floor`, `office/xe1-localize`, `office/xe1-ub32-tap-probe`,
-`intel/mrows-sg16`, `nvidia/ring-placement-measure`. windows-9060xt:
+`nvidia/ring-placement-measure`. windows-9060xt:
 `windows-9060xt/ub-spread-parked`, `windows-9060xt/gqa-fold-parked`,
 `windows-9060xt/refcache-floor-entries`; its `heapr-pool` and `heapr-guard` are
 fully on main (patch-equivalent) and can be deleted. This machine:
@@ -2814,10 +2813,13 @@ ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
      `docs/kernel-tuning.md`): the same A/B on other devices, the RX 7900 XTX
      under RADV among them (the orchestrator's follow-up); d32768, which was not
      run; and `gqa_heads` 4 beyond the two cards measured.
-   - 16b is the next lever: a SIMD16 path for the Xe1, since the loss is
-     consistent with register pressure (hypothesis, no spill count taken). It is
-     a different reduction width, so it cannot be bit-identical to the 32-lane
-     builds.
+   - 16b: the SIMD16 path (`attn_mrows.subgroup`, default 32, `_sg16` builds;
+     not bit-identical to the 32-lane builds) is on `main` with no device row
+     yet, and the Xe1 depth A/B and d4096 accuracy measurements are in
+     `docs/kernel-tuning.md`. Remaining gate and Xe1 row work is tracked in
+     `B-XE1-MROWS-SG16`. In the diagnosis probe the two-head 16-lane build still
+     spilled (`INTEL_DEBUG=cs`, ANV), so `gqa_heads` is not expected to win
+     there.
    - Open: why pp8@d8192 is flat on the Xe1 under `gqa_heads` when pp4 loses
      most of its rate. Whether pp8 takes this tier at all at that depth was not
      checked.
@@ -10513,84 +10515,39 @@ declines it there while the streamed one does not. Fix: either build the Q5_K
 `_sg16` twins (as Q2_K, Q3_K, Q4_K and Q6_K have) or decline Q5_K on a 16-lane
 device at the routing gate, and replace the `.expect` with an error.
 
-### B-XE1-MROWS-SG16 — 16-lane `attn_partial_mrows` builds parked on `intel/mrows-sg16` (2026-12-15)
+### B-XE1-MROWS-SG16 — Xe1 device row and deep shadow gate for `attn_mrows.subgroup=16` (2026-12-15)
 
-**Kind:** perf, parked mid-slice. **Branch:** `intel/mrows-sg16` (`73df9ab0`,
-one commit, `feat(vulkan): add 16-lane attn_partial_mrows builds`, rebased on
-main 890b11ec). Not landed: it must not reach main as is.
+**Kind:** perf / tolerance follow-up. `attn_mrows.subgroup` (`16|32`, default
+`32`, no device row yet) and the `_sg16` builds (g1, g2, g4; bound and BDA) of
+`attn_partial_mrows` landed on `main`, with the Xe1 ANV spill counts, speed A/B
+(`pp4@d8192`/`d16384` +59% to +82%, `pp8` flat), and d4096 accuracy summary
+recorded in `docs/kernel-tuning.md`, and the `attn_partial_mrows` reachability
+note in `docs/testing/gpu-tolerance.md`.
 
-**What it is.** `attn_mrows.subgroup` (`16|32`, default `32`) and `_sg16` twins
-(g1, g2, g4; bound and BDA) of the rows-batched split-K pass 1. On the Intel Xe1
-under Mesa ANV 26.3.1 the 32-lane pin makes the kernel spill: `INTEL_DEBUG=cs`
-shows g1 BDA SIMD32 at 66 spills and 268 fills, and g2 at 492 and 814, which is
-why `attn_mrows.gqa_heads` lost there. The 16-lane g1 build is at 13 and 89. The
-32-lane SPIR-V is cmp-identical to main's, and `precision_tokens.txt` has
-additions only. Where 16 cannot be pinned (fixed-32 NVIDIA, the wave64 path, no
-subgroup size control) it falls back to 32, with a CPU test. GPU tests pass on
-the Xe1 and the MX550, each shown red by a mutation. Reviewed twice, with no
-blockers.
-
-**Measured speed** (Xe1, `Vulkan0`, same binary, `INFR_TUNE` 32 against 16,
-ABBA, two rounds of `infr bench -p P -n 0 -d D -r 3`, `gatr perf`, load 0.02 to
-0.72; Qwen3 Q4_K_M from unsloth):
-
-| Model      | Cell       | 32 lanes (t/s) | 16 lanes (t/s) |
-| ---------- | ---------- | -------------- | -------------- |
-| Qwen3-0.6B | pp4@d8192  | 26.16, 26.18   | 46.81, 46.99   |
-| Qwen3-0.6B | pp8@d8192  | 44.51, 44.13   | 44.11, 43.96   |
-| Qwen3-0.6B | pp4@d16384 | 15.33, 15.31   | 27.83, 27.91   |
-| Qwen3-0.6B | pp8@d16384 | 24.84, 24.70   | 24.82, 24.63   |
-| Qwen3-1.7B | pp4@d8192  | 21.78, 21.74   | 34.55, 34.60   |
-| Qwen3-1.7B | pp8@d8192  | 34.14, 34.02   | 34.33, 34.40   |
-
-The pp512@d16384/d32768 cells against llama.cpp were not run: the A/B stopped
-for the heapr work.
-
-**Measured accuracy** (`measure_gpu_tolerance`, Qwen3-0.6B deep case at
-`INFR_TOL_DEPTH=4096`, Xe1, `attn_mrows.mode=force` plus
-`attn_nc_fa.min_head_rows=1000000` so the chunks take the tier; `INFR_TOL_ROWS`
-shows `_sg16` built in every 16-lane cell). Worst values, 32 → 16:
-
-- `gpu` (Int8), ub8 and ub4: prefill `kl_max` 7.79e-3 → 2.60e-2, `cos_min`
-  0.99336 → 0.98449, `dev_max` 1.72e-2 → 2.64e-2, top-1 127/128 → 126/128;
-  decode `dev_max` 2.37e-2 → 2.98e-2.
-- `gpu-ub32` (Int8): prefill `kl_max` 9.26e-6 → 1.79e-5; decode `dev_max`
-  6.92e-4 → 1.12e-3.
-- `gpu-float`: `kl_max` 2.08e-5 → 1.65e-5, `dev_max` 7.75e-4 → 1.04e-3.
-
-Against the Qwen3-0.6B Int8 `DEEP_TABLE` row (measured at 16384 on other
-devices), 16 lanes passes every check except decode logit deviation (2.98e-2
-against 2.9e-2). The kernel's host-reference error is about 3e-6. **Decision
-(owner, 2026-12-15, on office-infr's recommendation):** the Xe1 row is judged by
-plan 23's emulated shadow and its S9 order floor, not by "no worse than 32".
+**Decision (owner, 2026-12-15, on office-infr's recommendation):** the Xe1 row
+is judged by plan 23's emulated shadow and its S9 order floor, not by "no worse
+than 32".
 
 **Left:**
 
-1. Finish the slice: the review nits (the overlong V-section comment in the
-   shader, "the original builds" in `docs/kernel-tuning.md`); the figures above
-   in the parameter's `docs/kernel-tuning.md` entry; a note in
-   `docs/testing/gpu-tolerance.md` that the standard gate's prompts never reach
-   `attn_partial_mrows` (nc_fa takes short prompts first, split-K needs more
-   than one 256-key chunk, and only hd ≤ 128 models reach it); a final review
-   and the full gate. It lands at default 32 with no row.
-2. A test-support slice: `forced::gate_deep` honours `INFR_TOL_DEPTH`, as
+1. A test-support slice: `forced::gate_deep` honours `INFR_TOL_DEPTH`, as
    `forced::measure` does, with a test that fails without it; no default depth
    or row changes.
-3. The deep gate (TableWithShadow) at d4096 on Qwen3-0.6B, Xe1, mrows forced and
+2. The deep gate (TableWithShadow) at d4096 on Qwen3-0.6B, Xe1, mrows forced and
    nc_fa declined, 32 against 16. If 16 sits inside the order floor, an Xe1 row
    lands as its own slice, stating d4096 (16384 is out of reach on a 15 GiB
    host), that the `DEEP_TABLE` row was measured at 16384, that the verdict is
    the shadow's order floor, and that the emulation models `attn_partial_mrows*`
    as generic F32 FMA; with the floor's width beside 16's excess over 32.
-4. A per-kernel precision case for `attn_partial_mrows` (sg16 and sg32), so the
+3. A per-kernel precision case for `attn_partial_mrows` (sg16 and sg32), so the
    order floor models its real reduction order.
 
 **Open:** `gpu-float` gave byte-identical per-row results at `INFR_TOL_UBATCH`
 4, 8 and 32 at both widths with nearly unchanged run time, while Int8 differed
 between ub8 and ub4; whether `INFR_TOL_UBATCH` reaches the float configs was not
-checked (if not, it is a knob that silently does nothing there). pp8 is flat at
-16 lanes (and was under `gqa_heads`); whether pp8 at these depths takes this
-tier on the Xe1 was not checked.
+checked (if not, it is a knob that silently does nothing there). `pp8` is flat
+at 16 lanes (and was under `gqa_heads`); whether `pp8` at these depths takes
+this tier on the Xe1 was not checked.
 
 **Not pursued:** a `deep_host_verdict` change so a cached reference is not
 priced, which would let the hd-256 gemma3 and qwen35 deep cases run on this 15

@@ -61,6 +61,22 @@ const uint RB = 4u; // rows per group
 #endif
 // One slot per (head, row): slot k = hi * RB + i.
 const uint NS = GQA_G * RB;
+// -DSG=16 (`attn_mrows.subgroup`): the workgroup is four 16-lane subgroups instead of two 32-lane
+// ones (the host pins requiredSubgroupSize to match), so each lane owns HV = 2 vec4 of the head dim
+// (d4 = lane + 16 * v) and the per-key reduction spans 16 lanes. Same maths, a different summation
+// order (a lane first adds its two dots, and the four subgroups' V partials are added in order),
+// so it is NOT bit-identical to the 32-lane builds. Every `#if SG == 16` below pairs the 16-lane
+// code with an `#else` arm that is the 32-lane build (SG 32, the default).
+#ifndef SG
+#define SG 32
+#endif
+#if SG != 16 && SG != 32
+#error "SG must be 16 or 32"
+#endif
+#if SG == 16
+const uint HV = 2u;   // vec4 of the head dim a lane owns
+const uint NSG = 4u;  // subgroups in the workgroup
+#endif
 // -DSC_MAX=256 variant: half the score staging for chunk <= 256 — the residency probe. The host's
 // byte count for each build is `gemm::attn_mrows_shared_bytes`.
 #ifndef SC_MAX
@@ -69,7 +85,11 @@ const uint NS = GQA_G * RB;
 const uint SC = SC_MAX;
 shared float sc[NS * SC]; // per-(head, row) chunk scores (chunk <= SC)
 shared float red[NS * 64u]; // per-(head, row) reduction lanes
+#if SG == 16
+shared vec4 vsh[(NSG - 1u) * NS * 32u]; // per-(head, row) V partials of subgroups 1..NSG-1
+#else
 shared vec4 vsh[NS * 32u];  // per-(head, row) subgroup-1 V partials
+#endif
 
 void main() {
     uint t = gl_LocalInvocationIndex;
@@ -102,7 +122,21 @@ void main() {
     uint lane = gl_SubgroupInvocationID;
     uint nsg = gl_NumSubgroups;
 
-    // Each lane holds one q vec4 per (head, row) (hd4 <= 32); rows past rb contribute zeros.
+    // Each lane holds its q vec4s per (head, row): one at 32 lanes, HV at 16 (the head dim is at
+    // most 32 vec4 either way); rows past rb contribute zeros.
+#if SG == 16
+    vec4 qreg[NS * HV];
+    [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+        for (uint i = 0u; i < RB; i++) {
+            [[unroll]] for (uint v = 0u; v < HV; v++) {
+                uint d4 = lane + 16u * v;
+                qreg[(hi * RB + i) * HV + v] = (i < rb && d4 < hd4)
+                    ? vec4(q4[((row0 + i) * pc.nh + h0 + hi) * hd4 + d4])
+                    : vec4(0.0);
+            }
+        }
+    }
+#else
     vec4 qreg[NS];
     [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
         for (uint i = 0u; i < RB; i++) {
@@ -111,20 +145,41 @@ void main() {
                 : vec4(0.0);
         }
     }
+#endif
 
     // QK: keys subgroup-strided; ONE coalesced K load serves every head and row of the group, and
     // each head's rows take ONE subgroupAdd(vec4) of their own.
     vec4 lmax[GQA_G];
     [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) { lmax[hi] = vec4(-3.0e38); }
     for (uint j = j0 + sg; j < j1; j += nsg) {
+#if SG == 16
+        vec4 kv[HV];
+        [[unroll]] for (uint v = 0u; v < HV; v++) {
+            uint d4 = lane + 16u * v;
+            kv[v] = (d4 < hd4) ? KVEC4((j * pc.nkv + kvh) * hd4 + d4) : vec4(0.0);
+        }
+#else
         vec4 kv = (lane < hd4) ? KVEC4((j * pc.nkv + kvh) * hd4 + lane) : vec4(0.0);
+#endif
         // Per-row causal mask on the max only (an out-of-range key's score never enters exp).
         bvec4 ok = lessThan(uvec4(j), uvec4(pc.pos + row0 + 1u, pc.pos + row0 + 2u,
                                             pc.pos + row0 + 3u, pc.pos + row0 + 4u));
         [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+#if SG == 16
+            vec4 dp = vec4(0.0);
+            [[unroll]] for (uint v = 0u; v < HV; v++) {
+                vec4 part = vec4(dot(qreg[(hi * RB + 0u) * HV + v], kv[v]),
+                                 dot(qreg[(hi * RB + 1u) * HV + v], kv[v]),
+                                 dot(qreg[(hi * RB + 2u) * HV + v], kv[v]),
+                                 dot(qreg[(hi * RB + 3u) * HV + v], kv[v]));
+                dp = (v == 0u) ? part : dp + part;
+            }
+            vec4 d = subgroupAdd(dp) * scale;
+#else
             vec4 d = subgroupAdd(vec4(dot(qreg[hi * RB + 0u], kv), dot(qreg[hi * RB + 1u], kv),
                                       dot(qreg[hi * RB + 2u], kv), dot(qreg[hi * RB + 3u], kv)))
                 * scale;
+#endif
             if (lane == 0u) {
                 sc[(hi * RB + 0u) * SC + (j - j0)] = d.x;
                 sc[(hi * RB + 1u) * SC + (j - j0)] = d.y;
@@ -180,8 +235,74 @@ void main() {
         barrier();
     }
 
-    // V: lane owns dim-vec4 `lane`; subgroups split keys; ONE V load per key serves all heads and
-    // rows. Keys masked for a row carry p = 0 for it (see the masked re-sum below).
+    // V: each lane owns dim-vec4 `lane` (SG=32) or `lane` and `lane + 16` (SG=16); subgroups split
+    // keys and ONE V load serves all heads and rows (masked keys carry p = 0; re-summed below).
+#if SG == 16
+    vec4 acc[NS * HV];
+    for (uint k = 0u; k < NS * HV; k++) { acc[k] = vec4(0.0); }
+    uint stride = pc.nkv * hd4;
+    for (uint j = j0 + sg; j < j1; j += nsg) {
+        [[unroll]] for (uint v = 0u; v < HV; v++) {
+            uint d4 = lane + 16u * v;
+            if (d4 < hd4) {
+                vec4 vv = VVEC4(j * stride + kvh * hd4 + d4);
+                [[unroll]] for (uint k = 0u; k < NS; k++) {
+                    acc[k * HV + v] += sc[k * SC + (j - j0)] * vv;
+                }
+            }
+        }
+    }
+    // A (row, vec4) accumulator that is not finite is summed again with +0 in place of the V of the
+    // keys the row masks: 0 * non-finite V is NaN though the row never attends it.
+    for (uint k = 0u; k < NS; k++) {
+        [[unroll]] for (uint v = 0u; v < HV; v++) {
+            uint d4 = lane + 16u * v;
+            if (d4 < hd4 && any(equal(floatBitsToUint(acc[k * HV + v]) & 0x7f800000u,
+                                      uvec4(0x7f800000u)))) {
+                uint qpos1 = pc.pos + row0 + (k % RB) + 1u;
+                uint lo_i = (pc.window > 0u && qpos1 > pc.window) ? qpos1 - pc.window : 0u;
+                acc[k * HV + v] = vec4(0.0);
+                for (uint j = j0 + sg; j < j1; j += nsg) {
+                    bool live = j >= lo_i && j < qpos1;
+                    acc[k * HV + v] += sc[k * SC + (j - j0)]
+                        * (live ? VVEC4(j * stride + kvh * hd4 + d4) : vec4(0.0));
+                }
+            }
+        }
+    }
+    if (sg >= 1u) {
+        for (uint k = 0u; k < NS; k++) {
+            [[unroll]] for (uint v = 0u; v < HV; v++) {
+                uint d4 = lane + 16u * v;
+                if (d4 < hd4) { vsh[((sg - 1u) * NS + k) * 32u + d4] = acc[k * HV + v]; }
+            }
+        }
+    }
+    barrier();
+    if (sg == 0u) {
+        [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
+            for (uint i = 0u; i < RB; i++) {
+                if (i < rb) {
+                    uint k = hi * RB + i;
+                    uint pbase = (((row0 + i) * pc.nh + h0 + hi) * pc.n_chunks + c) * hd;
+                    [[unroll]] for (uint v = 0u; v < HV; v++) {
+                        uint d4 = lane + 16u * v;
+                        if (d4 < hd4) {
+                            vec4 a = acc[k * HV + v];
+                            for (uint s2 = 1u; s2 < NSG; s2++) {
+                                a += vsh[((s2 - 1u) * NS + k) * 32u + d4];
+                            }
+                            pacc[pbase + 4u * d4] = a.x;
+                            pacc[pbase + 4u * d4 + 1u] = a.y;
+                            pacc[pbase + 4u * d4 + 2u] = a.z;
+                            pacc[pbase + 4u * d4 + 3u] = a.w;
+                        }
+                    }
+                }
+            }
+        }
+    }
+#else
     vec4 acc[NS];
     for (uint k = 0u; k < NS; k++) { acc[k] = vec4(0.0); }
     if (lane < hd4) {
@@ -229,6 +350,7 @@ void main() {
             }
         }
     }
+#endif
     if (t == 0u) {
         [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
             for (uint i = 0u; i < RB; i++) {

@@ -140,6 +140,39 @@ fn main() {
             "attn_partial_mrows_c256_g4_bda",
             &["-DSC_MAX=256u", "-DGQA_G=4", "-DKV_BDA"],
         ),
+        // The 16-lane twins of the six builds above (`-DSG=16`, `attn_mrows.subgroup`): the host
+        // pins requiredSubgroupSize 16 for them. Named `<build>_sg16`, bound and device-address,
+        // since `kv_addr` decides the form factor per call (`Recorder::attn_kv_split_impl`).
+        (
+            "attn_partial_mrows",
+            "attn_partial_mrows_c256_sg16",
+            &["-DSC_MAX=256u", "-DSG=16"],
+        ),
+        (
+            "attn_partial_mrows",
+            "attn_partial_mrows_c256_bda_sg16",
+            &["-DSC_MAX=256u", "-DKV_BDA", "-DSG=16"],
+        ),
+        (
+            "attn_partial_mrows",
+            "attn_partial_mrows_c256_g2_sg16",
+            &["-DSC_MAX=256u", "-DGQA_G=2", "-DSG=16"],
+        ),
+        (
+            "attn_partial_mrows",
+            "attn_partial_mrows_c256_g2_bda_sg16",
+            &["-DSC_MAX=256u", "-DGQA_G=2", "-DKV_BDA", "-DSG=16"],
+        ),
+        (
+            "attn_partial_mrows",
+            "attn_partial_mrows_c256_g4_sg16",
+            &["-DSC_MAX=256u", "-DGQA_G=4", "-DSG=16"],
+        ),
+        (
+            "attn_partial_mrows",
+            "attn_partial_mrows_c256_g4_bda_sg16",
+            &["-DSC_MAX=256u", "-DGQA_G=4", "-DKV_BDA", "-DSG=16"],
+        ),
         // PROBE (B7 slice 1, tests/attn_ktile_probe.rs only — NOTHING in production dispatches
         // these): LDS-staged K-tile flash-decoding pass 1, one whole 128-dim dot per THREAD out of
         // shared memory, so attn_partial's per-key `subgroupAdd` disappears. Four configurations:

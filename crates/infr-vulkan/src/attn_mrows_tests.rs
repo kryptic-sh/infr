@@ -103,6 +103,10 @@ pub(crate) mod tests {
         MrowsBda,
         /// `attn_partial_bda`, one row per workgroup: the route below `attn_mrows.min_rows`.
         PerRowBda,
+        /// `attn_partial_mrows_c256_sg16`: the 16-lane build (`attn_mrows.subgroup` 16), K/V bound.
+        MrowsBoundSg16,
+        /// `attn_partial_mrows_c256_bda_sg16`: the 16-lane build, K/V by device address.
+        MrowsBdaSg16,
     }
 
     impl Route {
@@ -111,6 +115,8 @@ pub(crate) mod tests {
                 Route::MrowsBound => "attn_partial_mrows_c256",
                 Route::MrowsBda => "attn_partial_mrows_c256_bda",
                 Route::PerRowBda => "attn_partial_bda",
+                Route::MrowsBoundSg16 => "attn_partial_mrows_c256_sg16",
+                Route::MrowsBdaSg16 => "attn_partial_mrows_c256_bda_sg16",
             }
         }
 
@@ -119,7 +125,10 @@ pub(crate) mod tests {
         fn chunk(self, kv_len: usize) -> usize {
             match self {
                 Route::PerRowBda => infr_core::tier::adaptive_chunk(kv_len, &ATTN_SPLIT),
-                Route::MrowsBound | Route::MrowsBda => ATTN_MROWS_CHUNK,
+                Route::MrowsBound
+                | Route::MrowsBda
+                | Route::MrowsBoundSg16
+                | Route::MrowsBdaSg16 => ATTN_MROWS_CHUNK,
             }
         }
     }
@@ -187,7 +196,7 @@ pub(crate) mod tests {
             .unwrap();
         let ((), grids) = capture_test_grids(|| {
             let rec = be.recorder().unwrap();
-            if matches!(route, Route::MrowsBound) {
+            if matches!(route, Route::MrowsBound | Route::MrowsBoundSg16) {
                 rec.attn_kv_split(
                     bq.as_ref(),
                     bk.as_ref(),
@@ -259,8 +268,46 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_partial_mrows_small_rows_deep_matches_host_reference() {
-        let be = VulkanBackend::new_with(std::sync::Arc::new(crate::test_config())).unwrap();
-        let routes = [Route::MrowsBound, Route::MrowsBda, Route::PerRowBda];
+        small_rows_deep_matches_host_reference(32);
+    }
+
+    /// [`attn_partial_mrows_small_rows_deep_matches_host_reference`] with the rows-batched routes on
+    /// the 16-lane builds (`attn_mrows.subgroup` 16), held to the same bound: their summation order
+    /// differs, so the bound, not bit equality, is the claim. Skipped, and said so, where the device
+    /// cannot pin 16.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_partial_mrows_sg16_small_rows_deep_matches_host_reference() {
+        small_rows_deep_matches_host_reference(16);
+    }
+
+    /// A backend with `attn_mrows.subgroup` = `subgroup`, or `None` (after saying why) where the
+    /// device runs another width than asked for.
+    fn subgroup_backend(subgroup: u32) -> Option<VulkanBackend> {
+        if subgroup == 32 {
+            let mut cfg = crate::test_config();
+            cfg.kernels.vulkan.tune.pin("attn_mrows.subgroup", "32");
+            return Some(VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap());
+        }
+        let sg = subgroup.to_string();
+        let cfg = infr_testkit::gpu_env::env_config_with_tune(&[("attn_mrows.subgroup", &sg)]);
+        let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+        if be.tuning().attn_mrows_subgroup != subgroup {
+            println!("skipped: this device cannot pin subgroup {subgroup}");
+            return None;
+        }
+        Some(be)
+    }
+
+    fn small_rows_deep_matches_host_reference(subgroup: u32) {
+        let Some(be) = subgroup_backend(subgroup) else {
+            return;
+        };
+        let routes = if subgroup == 16 {
+            [Route::MrowsBoundSg16, Route::MrowsBdaSg16, Route::PerRowBda]
+        } else {
+            [Route::MrowsBound, Route::MrowsBda, Route::PerRowBda]
+        };
         let mut worst = [0f64; 3];
         for &(nh, nkv, hd) in SHAPES {
             for &rows in ROWS {
@@ -544,8 +591,28 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attn_partial_mrows_matches_per_row_route_on_noisy_inputs() {
-        let be = VulkanBackend::new_with(std::sync::Arc::new(crate::test_config())).unwrap();
-        let (m, p) = (Route::MrowsBda, Route::PerRowBda);
+        matches_per_row_route_on_noisy_inputs(32);
+    }
+
+    /// [`attn_partial_mrows_matches_per_row_route_on_noisy_inputs`] with the rows-batched route on
+    /// the 16-lane build (`attn_mrows.subgroup` 16): the same bounds and the same no-bias check.
+    /// Skipped, and said so, where the device cannot pin 16.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn attn_partial_mrows_sg16_matches_per_row_route_on_noisy_inputs() {
+        matches_per_row_route_on_noisy_inputs(16);
+    }
+
+    fn matches_per_row_route_on_noisy_inputs(subgroup: u32) {
+        let Some(be) = subgroup_backend(subgroup) else {
+            return;
+        };
+        let m = if subgroup == 16 {
+            Route::MrowsBdaSg16
+        } else {
+            Route::MrowsBda
+        };
+        let p = Route::PerRowBda;
         let (mut max_ratio, mut max_ulp) = (0f64, 0u64);
         let (mut z_d_worst, mut z_d_sum, mut cases) = (0f64, 0f64, 0f64);
         let (mut errs_m, mut errs_p) = (Vec::new(), Vec::new());

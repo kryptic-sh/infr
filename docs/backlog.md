@@ -48,9 +48,8 @@ edited only by their own machine.
      row), `B-HEAPR-S5-UNRUN` ANV/NVIDIA legs (22/22 `infr-vulkan`, 28/28
      `infr-llama` on both GPUs), and `B-POOL-FIT-REQUEST-UNTRACKED` MX550
      opens/live-blocks check (ruled out; recorded in `docs/plan/36-heapr.md`).
-  2. Next: its parked branches (`office/nc-fa-f16-stage`,
-     `office/deep-baseline`, `office/s9-row-floor`, `office/xe1-localize`,
-     `office/xe1-ub32-tap-probe`, `nvidia/ring-placement-measure`).
+  2. Next: its parked branches (`office/nc-fa-f16-stage`, `office/s9-row-floor`,
+     `office/xe1-localize`, `office/xe1-ub32-tap-probe`).
 - **`linux-9060xt-infr` (RX 9060 XT + Ryzen 5 7600 iGPU, RADV):**
   1. `B-S4D-RECYCLER-OTHER-MACHINES` (the `linux-9060xt-infr` subsection).
   2. `B-FA-CAPTURE-GPU-REPLAY` (unblocks `fresh_acc` everywhere),
@@ -110,16 +109,13 @@ branch name. linux-9060xt: `rdna4-linux/flash-few-rows`,
 `rdna4-linux/fa-capture`, `rdna4-linux/nonfa-f32-scores` (+
 `nonfa-full-f32-arm`, never lands), `rdna4-linux/mrows-min-rows-3-wip`,
 `rdna4-linux/b108-gqa-share`. office-infr: `office/nc-fa-f16-stage`,
-`office/deep-baseline` (the same staging commit plus office's deep-prefill perf
-record on its device pages, which only office-infr lands),
-`office/s9-row-floor`, `office/xe1-localize`, `office/xe1-ub32-tap-probe`,
-`nvidia/ring-placement-measure`. windows-9060xt:
-`windows-9060xt/ub-spread-parked`, `windows-9060xt/gqa-fold-parked`,
-`windows-9060xt/refcache-floor-entries`; its `heapr-pool` and `heapr-guard` are
-fully on main (patch-equivalent) and can be deleted. This machine:
-`xtx-win/coopmat-neg-zero-parked`, `xtx-win/s6-pq2_0m-kv-parked`,
-`xtx/nonfa-f32-scores-parked` (superseded by `rdna4-linux/nonfa-f32-scores`).
-Open outside pull requests are under `pr/*`.
+`office/s9-row-floor`, `office/xe1-localize`, `office/xe1-ub32-tap-probe`.
+windows-9060xt: `windows-9060xt/ub-spread-parked`,
+`windows-9060xt/gqa-fold-parked`, `windows-9060xt/refcache-floor-entries`; its
+`heapr-pool` and `heapr-guard` are fully on main (patch-equivalent) and can be
+deleted. This machine: `xtx-win/coopmat-neg-zero-parked`,
+`xtx-win/s6-pq2_0m-kv-parked`, `xtx/nonfa-f32-scores-parked` (superseded by
+`rdna4-linux/nonfa-f32-scores`). Open outside pull requests are under `pr/*`.
 
 **After heapr, the orchestrating machine's queue.**
 
@@ -5051,6 +5047,26 @@ submits work to it when the model is resident.
   process (533 dispatches, 1186 ms). Not seen again in the 2026-12-13
   re-measure: 8 of 8 default-chunk runs stayed out of it (`load@4k` is 1,237 vs
   `llama.cpp`'s 1,479 t/s, -16%, `docs/perf/devices/mx550.md`).
+- **The collapse again at the default chunk (2026-12-14, driver 620.85.02, run
+  B):**
+  `infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p 4096 -n 0 -r 3`
+  (`ubatch 1024`) lost its third timed rep in 3 of 4 runs, on both builds of the
+  f16 K/V staging A/B (base `17dd0ca0`, new `a2615032`). Reps in t/s:
+
+  | Build | Round 1                  | Round 2                   |
+  | ----- | ------------------------ | ------------------------- |
+  | base  | 1269.43, 1260.20, 385.23 | 1225.98, 1223.52, 1221.56 |
+  | new   | 1428.33, 1421.44, 391.33 | 1409.24, 1405.57, 362.82  |
+
+  `pp512` and the `gemma-3-1b-it` deep cells in the same run had no slow rep.
+  The JSON's `submit_cap` tracks it: 17 (base round 1), 16 (new round 1) and 16
+  (new round 2) in the three collapsed runs, 108 in the clean base round 2. 108
+  is the splitter's normal re-arm from the length of a 1024-row forward
+  (2026-12-13: "split every 108 to 112 dispatches"), so 16 and 17 are consistent
+  with the splitter having armed on a slow forward (the stderr that would show
+  the splitter arming was not kept). One run on one machine, and a correlation,
+  not a cause.
+
 - **`gemm.kq_fma_split_k`** was first written to avoid this. One slice stalls
   too, so it does not fix the slow mode. It landed anyway, default on
   everywhere, as the one-slice variant behind its parameter for hardware where
@@ -10555,24 +10571,6 @@ this tier on the Xe1 was not checked.
 priced, which would let the hd-256 gemma3 and qwen35 deep cases run on this 15
 GiB host (estimated need 9.4 → about 6.9 GB and 9.8 → about 7.1 GB; Qwen3-0.6B
 would still be about 0.5 GB short). Those never reach this tier. Low priority.
-
-### B-RING-PLACEMENT-MEASURE-BRANCH — measure-only staging-ring knobs parked on `nvidia/ring-placement-measure` (2026-12-15)
-
-**Kind:** parked measurement code, likely superseded. **Branch:**
-`nvidia/ring-placement-measure` (`da246d56`, one commit,
-`test(vulkan): measure-only knobs for the ring placement`, 2026-12-13, on a
-parent that is on main), first pushed in office-infr's wrap-up of 2026-12-15.
-
-It adds `INFR_RING_PLACEMENT=system` and `INFR_RING_SLOT_MIB` (read once by
-`ring_knobs` in `crates/infr-vulkan/src/lib.rs`, listed in `NOT_MIGRATED`) to
-measure the weight-load staging ring in host memory against a ring sized to the
-reserve on the MX550 (`B-MX550-VRAM-RESERVES`). Main now has the tuning
-parameter `memory.staging_ring` and `system_ring_type`, the function this branch
-adds under the same name, so the measurement it served is most likely covered;
-not diffed against main to confirm.
-
-**Left:** compare the branch with `memory.staging_ring`; delete the branch if it
-is covered, otherwise rebase the missing knob and its measurement into a slice.
 
 ### B-AMDWIN-9060-LIB-TEST-FAILS — nine infr-vulkan GPU lib tests fail on the RX 9060 XT under AMD Windows, before heapr too (2026-12-15)
 

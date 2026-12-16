@@ -175,6 +175,49 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-14: deep prefill against llama.cpp (`pp512@d16384`, `pp512@d32768`)
+
+Measured 2026-12-14 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`, `-dev Vulkan0`),
+release builds, under `gatr perf`, one process per figure, `infr` and
+`llama.cpp` one at a time: a baseline of deep prefill against `llama.cpp`. The
+figures come from two measurement runs, and the table names each one's run:
+
+- Run A, 07:41 to 08:19 UTC (1-minute load 0.89 at the start): `infr` build
+  `567b3746`, the `attn_nc_fa` P·V reorder on its pre-rebase base (it later
+  landed as `5def4309` on a newer `main`).
+- Run B, 09:42 to 12:18 UTC (load 0.81 at the start, 0.57 at the end): `infr`
+  build `17dd0ca0` (`main`, which includes the P·V reorder).
+
+`infr` is `infr bench <gguf> -p 512 -n 0 -d D -r 3 --json`, the `llama-bench`
+random-id workload, `unsloth` `Q4_K_M` models: each figure is the mean of 3
+timed reps after the bench's own untimed warmup, with the reps listed.
+`llama.cpp` is `d8c5a344f` (`ref/llama.cpp`, Vulkan), run as
+`llama-bench -m <gguf> -ngl 99 -dev Vulkan0 -fa auto -r 3 -o json -p 512 -n 0 -d D`;
+its figure is the mean of the 3 samples listed. This is the base arm, before the
+f16 K/V staging (`B-NC-FA-F16-STAGE-BIT-IDENTITY`, parked on
+`office/nc-fa-f16-stage` pending RDNA bit-identity).
+
+| Model        | Cell           | Run | `infr` t/s (3 reps)         | `llama.cpp` t/s (3 samples)       | `infr` / `llama.cpp` |
+| ------------ | -------------- | --- | --------------------------- | --------------------------------- | -------------------: |
+| `Qwen3-0.6B` | `pp512@d16384` | A   | 87.67 (87.86, 87.29, 87.86) | 51.82 (51.7607, 51.6904, 51.9992) |                1.692 |
+| `Qwen3-0.6B` | `pp512@d32768` | A   | 38.98 (39.01, 38.99, 38.96) | not measured: run stopped         |                    - |
+| `Qwen3-1.7B` | `pp512@d16384` | B   | 76.87 (77.05, 76.88, 76.68) | 49.26 (49.214, 49.2067, 49.3459)  |                1.561 |
+| `Qwen3-1.7B` | `pp512@d32768` | -   | not run: memory             | not run: memory                   |                    - |
+| `Qwen3-8B`   | both depths    | -   | not run: memory             | not run: memory                   |                    - |
+
+The ratios are derived from the two mean columns. `gemma-3-1b-it` was not run on
+this device for this baseline (not run: reduced plan).
+
+`Qwen3-0.6B` `pp512@d32768` on `llama.cpp`: the session stopped the run,
+reporting host memory pressure (the laptop's 15 GiB of RAM is shared with other
+work), as that cell started, and nothing was measured. It was not retried. The
+`Qwen3-1.7B` `d32768` cell and `Qwen3-8B` were not run for lack of memory.
+
+Run B also measured `Qwen3-0.6B` at `17dd0ca0` on this device as the base arm of
+the parked f16 K/V staging A/B: 88.01 t/s at `d16384` and 39.00 t/s at `d32768`
+(means of 2 rounds), against 111.06 and 52.05 with the staging (see
+`B-NC-FA-F16-STAGE-BIT-IDENTITY`, `office/nc-fa-f16-stage`).
+
 ### 2026-12-14: `attn_nc_fa` P·V reorder
 
 Measured 2026-12-14 on Mesa ANV 26.3.1 (`INFR_DEV=Vulkan0`), release builds,

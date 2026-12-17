@@ -5826,21 +5826,6 @@ To do:
    4096-token prompt. A prompt past 4096 tokens would test the policy itself, at
    the cost of a much longer CPU reference.
 
-### B-BENCH-DEPTH-REFILL — `infr bench -d` refills the depth on every rep, the warm rep too (2026-11-30)
-
-**Kind:** behaviour that surprised us, not a bug; a cheaper bench is an option,
-not needed. `SeamModel::bench_vulkan`'s `one_rep` resets the cache and refills
-`depth` rows on every rep, and the discarded warm rep at the measured shape is
-one more `one_rep`, so `-r R` fills the depth R + 1 times. Each timed rep starts
-from the same state, so the figures are right; only the wall time grows.
-Confirmed on the Raphael iGPU under RADV (linux-9060xt-infr, `main` at
-`4d1ec6f5`, Qwen3-1.7B Q4_K_M, `-p 512 -n 0 -d 8192`, two alternated pairs):
-`-r 1` took 210.5 and 211.0 s, `-r 2` 315.7 and 316.3 s, one rep about 105 s.
-This was the "missing half" of a 32K Raphael cell's wall time under the AMD
-Windows driver (about 41 minutes against about 21 from the per-op costs). Worth
-changing only if deep cells are run often: fill once, then snapshot or truncate
-the cache back to `depth` between reps.
-
 ### B-LONG-CONTEXT-PRIORITY — long-context performance is a priority: infr should serve coding agents (owner, 2026-11-29)
 
 **Kind:** priority, agreed with the owner; the work itself is spread over the
@@ -6010,8 +5995,7 @@ not attention).
    and a d32K chunk is cut into more submits than its budget needs; the
    attention FLOP tag also ignores the sliding window, so window layers' piece
    counts grow with depth while their work does not. Inside the timed figures
-   already, and not part of the extra fill wall time that B-BENCH-DEPTH-REFILL
-   explains.
+   already, and not part of any extra depth-fill wall time.
 6. **Fixed host work per chunk (read, certain; small).** The runner rebuilds and
    compiles the graph and re-records the forward per chunk, allocates its
    internal buffers fresh with a zero-fill submit and wait, and blocks at the

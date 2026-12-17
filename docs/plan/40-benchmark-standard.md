@@ -145,10 +145,14 @@ silently.
 
 **S2, fill once per depth.**
 
-- `infr bench` takes several cells at one `-d` and snapshots or truncates the KV
-  between reps (closes `B-BENCH-DEPTH-REFILL`).
-- One llama-bench process per (model, depth), so its in-process state cache
-  applies; check the restore actually hits.
+- `infr bench` fill-once-per-depth landed (closed `B-BENCH-DEPTH-REFILL`): for
+  append-only KV models (`Config::can_truncate_to_depth`), `bench_vulkan`,
+  `bench_cpu`, and `cmd_bench_metal` fill `depth` once per run (before the
+  shape-warm rep on Vulkan/CPU and before the rep loop on Metal) and truncate
+  the KV cache back to `depth` between reps instead of refilling on every rep.
+- Remaining in S2: `infr bench` taking several cells at one `-d` (multi-cell
+  sharing one fill), and one `llama-bench` process per (model, depth) so its
+  in-process state cache applies (check the restore actually hits).
 - Expected: about 25 to 35 minutes per device, against about 1 hour today (both
   estimates). The only timed run on a page is the 9060 XT RADV page's `pp512`
   d16k/d32k window (about 9 minutes, `docs/perf/devices/rx9060xt-radv.md`,

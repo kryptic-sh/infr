@@ -597,9 +597,8 @@ large Q6_K head reaches it. This is the biggest gap the list shows on this card
 #### Open items from the bring-up
 
 In `docs/backlog.md`: B-AMDWIN-Q4K-GEMV (the Q4_K decode GEMVs far below the
-card's bandwidth), B-BENCH-DEPTH-REFILL (the bench refills the depth on every
-rep) and B-RDNA4-I8CM-LAYOUT (the int8 coopmat GEMMs on gfx12's layout, which
-still owe their check on this driver).
+card's bandwidth) and B-RDNA4-I8CM-LAYOUT (the int8 coopmat GEMMs on gfx12's
+layout, which still owe their check on this driver).
 
 ### Ryzen 5 7600 iGPU
 

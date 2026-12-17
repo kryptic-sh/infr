@@ -3923,10 +3923,19 @@ fn cmd_bench_metal(
         let mut sess = model.metal_session(shape.max_ctx)?;
         // One untimed warmup: build the weight caches and compile pipelines.
         let _ = model.bench_metal(&mut sess, &workload, 8, 2, true, false);
+        let reuse_depth =
+            depth > 0 && model.config().can_truncate_to_depth() && pg.is_none_or(|(p, _)| p > 0);
+        if reuse_depth {
+            if let Some(warm_prompt) = shape.depth_warm_prompt {
+                let _ = model.bench_metal(&mut sess, &workload, warm_prompt, 0, true, false)?;
+            }
+        }
         let mut samples = Vec::with_capacity(reps);
         for _ in 0..reps {
             let reset_measured = if let Some(warm_prompt) = shape.depth_warm_prompt {
-                let _ = model.bench_metal(&mut sess, &workload, warm_prompt, 0, true, false)?;
+                if !(reuse_depth && model.bench_metal_truncate_depth(&mut sess, depth)) {
+                    let _ = model.bench_metal(&mut sess, &workload, warm_prompt, 0, true, false)?;
+                }
                 false
             } else {
                 true

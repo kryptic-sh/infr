@@ -994,6 +994,21 @@ impl Config {
             || (self.deepseek4 && (0..self.n_layer).any(|il| self.layer_compress_ratio(il) != 0))
     }
 
+    /// Whether a session of this model can safely rewind to an earlier depth `d` by truncating the
+    /// cached token list to `d` without resetting and refilling from position 0.
+    ///
+    /// Returns `true` only for models whose session state is strictly append-only per token
+    /// position (standard causal KV caches, MLA, DeepSeek V3.2 lightning indexer). Returns `false`
+    /// for any model with unrewindable state ([`Config::has_unrewindable_state`]: recurrent
+    /// DeltaNet / short-convolution layers or DeepSeek V4 compressed caches), any sliding-window /
+    /// ring KV cache (`swa_window > 0` or any SWA layer), or DiffusionGemma.
+    pub fn can_truncate_to_depth(&self) -> bool {
+        !self.has_unrewindable_state()
+            && self.swa_window == 0
+            && !self.swa_layers.iter().any(|&swa| swa)
+            && !self.diffusion_gemma
+    }
+
     /// f32 element counts of a recurrent layer's two state buffers, held in its K and V cache
     /// slots: qwen35's conv history and DeltaNet `S` matrix, or LFM3's short-convolution history
     /// and a one-element placeholder (the short convolution has no second state, and the slot is
@@ -6660,5 +6675,102 @@ mod tests {
             let mc = cfg.moe.expect("moe");
             assert_eq!((mc.n_expert_groups, mc.n_expert_groups_used), (g, gu));
         }
+    }
+
+    #[test]
+    fn can_truncate_to_depth_admits_only_append_only_kv_configs() {
+        // Pure append-only KV models: Llama / Qwen3, DeepSeek V2 MLA, DeepSeek V3.2 indexer.
+        let llama = Config {
+            n_layer: 4,
+            ..Default::default()
+        };
+        assert!(llama.can_truncate_to_depth());
+
+        let qwen3 = Config {
+            n_layer: 4,
+            qk_norm: true,
+            ..Default::default()
+        };
+        assert!(qwen3.can_truncate_to_depth());
+
+        let deepseek2 = Config {
+            n_layer: 4,
+            deepseek2: true,
+            kv_lora_rank: 512,
+            qk_rope_dim: 64,
+            ..Default::default()
+        };
+        assert!(deepseek2.can_truncate_to_depth());
+
+        let deepseek32 = Config {
+            n_layer: 4,
+            deepseek2: true,
+            deepseek32: true,
+            kv_lora_rank: 512,
+            qk_rope_dim: 64,
+            indexer_head_size: 128,
+            ..Default::default()
+        };
+        assert!(deepseek32.can_truncate_to_depth());
+
+        // SWA / ring KV models (Gemma3/4, Mistral SWA, per-layer SWA flags) must return false.
+        let gemma_swa = Config {
+            n_layer: 6,
+            gemma: true,
+            swa_window: 1024,
+            swa_pattern: 6,
+            ..Default::default()
+        };
+        assert!(!gemma_swa.can_truncate_to_depth());
+
+        let full_swa = Config {
+            n_layer: 4,
+            swa_window: 4096,
+            ..Default::default()
+        };
+        assert!(!full_swa.can_truncate_to_depth());
+
+        let per_layer_swa = Config {
+            n_layer: 2,
+            swa_layers: vec![true, false],
+            ..Default::default()
+        };
+        assert!(!per_layer_swa.can_truncate_to_depth());
+
+        // Recurrent DeltaNet (Qwen3.5) must return false.
+        let qwen35 = Config {
+            n_layer: 4,
+            qwen35: true,
+            full_attn_interval: 4,
+            ..Default::default()
+        };
+        assert!(!qwen35.can_truncate_to_depth());
+
+        // Short-convolution (LFM3) must return false, even without SWA.
+        let lfm3 = Config {
+            n_layer: 2,
+            lfm3: true,
+            shortconv_layers: vec![true, false],
+            ..Default::default()
+        };
+        assert!(!lfm3.can_truncate_to_depth());
+
+        // DeepSeek V4 (compressed layers or SWA) must return false.
+        let deepseek4_comp = Config {
+            n_layer: 2,
+            deepseek4: true,
+            compress_ratios: vec![0, 4],
+            ..Default::default()
+        };
+        assert!(!deepseek4_comp.can_truncate_to_depth());
+
+        // DiffusionGemma must return false.
+        let diffusion_gemma = Config {
+            n_layer: 2,
+            gemma4: true,
+            diffusion_gemma: true,
+            ..Default::default()
+        };
+        assert!(!diffusion_gemma.can_truncate_to_depth());
     }
 }

@@ -11540,6 +11540,91 @@ mod tests {
         assert_eq!(flat[0].1.n_cached, 0);
     }
 
+    /// Truncating the KV cache back to `depth` between bench reps fills `depth` only once (instead
+    /// of `reps + 1` times) and produces the exact same cached/prompt counts, generated tokens, and
+    /// bit-identical final logits on rep 0 and rep 1 as resetting and refilling `depth` on every
+    /// rep.
+    #[test]
+    fn cpu_bench_truncate_to_depth_matches_reset_and_refill() {
+        use crate::BenchWorkload;
+        let tmp = llama_cpu_gguf("cpu-bench-truncate-depth", Q35_VOCAB);
+        let model = load_cpu(&tmp, |_| {});
+        assert!(model.config().can_truncate_to_depth());
+        let w = BenchWorkload::LlamaBench;
+        let (depth, reps) = (5, 2);
+
+        let bits = |v: &[f32]| -> Vec<u32> { v.iter().map(|x| x.to_bits()).collect() };
+
+        // Decode at depth (`tg`): check depth fill count, generated tokens, and bit-identical logits.
+        let (tg_trunc, tg_trunc_fills) = model
+            .bench_cpu_reps_traced(&w, 0, 3, depth, None, reps, false)
+            .unwrap();
+        let (tg_refill, tg_refill_fills) = model
+            .bench_cpu_reps_traced(&w, 0, 3, depth, None, reps, true)
+            .unwrap();
+        assert_eq!(tg_trunc_fills, 1, "truncate-to-depth must fill depth once");
+        assert_eq!(
+            tg_refill_fills,
+            reps + 1,
+            "forced refill must fill depth on warmup and every timed rep"
+        );
+        assert_eq!(tg_trunc.len(), reps);
+        for r in 0..reps {
+            assert_eq!(tg_trunc[r].1.n_cached, depth);
+            assert_eq!(tg_trunc[r].1.n_prompt, tg_refill[r].1.n_prompt);
+            assert_eq!(tg_trunc[r].1.n_gen, tg_refill[r].1.n_gen);
+            assert_eq!(tg_trunc[r].2, tg_refill[r].2, "tg rep {r} tokens differ");
+            assert!(!tg_trunc[r].3.is_empty());
+            assert_eq!(
+                bits(&tg_trunc[r].3),
+                bits(&tg_refill[r].3),
+                "tg rep {r} final logits differ from reset+refill"
+            );
+        }
+        assert_eq!(
+            bits(&tg_trunc[0].3),
+            bits(&tg_trunc[1].3),
+            "tg rep 0 and rep 1 final logits differ"
+        );
+
+        // Turn at depth (`pg`): same check across prefill + decode.
+        let (pg_trunc, pg_trunc_fills) = model
+            .bench_cpu_reps_traced(&w, 0, 0, depth, Some((3, 2)), reps, false)
+            .unwrap();
+        let (pg_refill, pg_refill_fills) = model
+            .bench_cpu_reps_traced(&w, 0, 0, depth, Some((3, 2)), reps, true)
+            .unwrap();
+        assert_eq!(pg_trunc_fills, 1);
+        assert_eq!(pg_refill_fills, reps + 1);
+        for r in 0..reps {
+            assert_eq!(pg_trunc[r].1.n_cached, depth);
+            assert_eq!(pg_trunc[r].1.n_prompt, pg_refill[r].1.n_prompt);
+            assert_eq!(pg_trunc[r].1.n_gen, pg_refill[r].1.n_gen);
+            assert_eq!(pg_trunc[r].2, pg_refill[r].2, "pg rep {r} tokens differ");
+            assert!(!pg_trunc[r].3.is_empty());
+            assert_eq!(
+                bits(&pg_trunc[r].3),
+                bits(&pg_refill[r].3),
+                "pg rep {r} final logits differ from reset+refill"
+            );
+        }
+
+        // Prefill at depth (`pp`): depth filled once, every rep reuses `depth` rows.
+        let (pp_trunc, pp_trunc_fills) = model
+            .bench_cpu_reps_traced(&w, 4, 0, depth, None, reps, false)
+            .unwrap();
+        let (pp_refill, pp_refill_fills) = model
+            .bench_cpu_reps_traced(&w, 4, 0, depth, None, reps, true)
+            .unwrap();
+        assert_eq!(pp_trunc_fills, 1);
+        assert_eq!(pp_refill_fills, reps + 1);
+        for r in 0..reps {
+            assert_eq!(pp_trunc[r].1.n_cached, depth);
+            assert_eq!(pp_trunc[r].1.n_prompt, pp_refill[r].1.n_prompt);
+            assert_eq!(pp_trunc[r].1.n_gen, 0);
+        }
+    }
+
     /// A model's CPU generations share one backend and one set of bound weights: the second
     /// generation runs on the resident the first left (the slot is empty while it runs, and no
     /// new resident was opened), binds nothing, and produces exactly the first one's tokens (which

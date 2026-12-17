@@ -174,6 +174,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`infr bench -d` now fills `depth` once per run instead of on every rep** on
+  models whose session state is strictly append-only per token position
+  (`Config::can_truncate_to_depth`, e.g. Llama, Qwen2/3, DeepSeek MLA/V3.2):
+  `SeamModel::bench_vulkan`, `SeamModel::bench_cpu`, and `cmd_bench_metal`
+  prefill `depth` once before the rep loop (and before the shape-warm rep on
+  Vulkan/CPU) and truncate the KV cache back to `depth` between reps, avoiding
+  repeated untimed depth refills while leaving timed `pp`/`tg`/`pg` work
+  identical. Models with sliding-window / ring caches or unrewindable
+  recurrent/compressed state (Gemma3/4, Qwen3.5 DeltaNet, LFM3, DeepSeek V4,
+  DiffusionGemma) keep the full reset-and-refill path.
 - **`measure_gpu_tolerance` (`forced::measure`) now uses the tolerance reference
   cache (`INFR_TOL_REFCACHE`)** for both the main CPU reference (shallow and
   deep) and each configuration's `reference_kv` CPU reference (`gpu-kv-*`),

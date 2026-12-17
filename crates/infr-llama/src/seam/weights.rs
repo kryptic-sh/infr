@@ -740,6 +740,23 @@ impl SeamKv {
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
+    /// Rewind the materialized token list back to `depth` rows without dropping weights or KV
+    /// buffers, so the next call reuses rows `0..depth` and overwrites from position `depth`.
+    ///
+    /// Valid only when [`Config::can_truncate_to_depth`] holds (strictly append-only per-token KV
+    /// caches with no SWA ring and no unrewindable recurrent/compressed state) and at least
+    /// `depth` tokens are currently materialized (`self.cached.len() >= depth`).
+    pub(crate) fn truncate_to(&mut self, depth: usize) {
+        debug_assert!(
+            self.cached.len() >= depth,
+            "truncate_to({depth}) called with only {} cached tokens",
+            self.cached.len()
+        );
+        self.cached.truncate(depth);
+        self.written_end = self.written_end.min(depth);
+        invalidate_delta(&mut self.mtp_delta_ckpt);
+    }
+
     /// Snapshot the recurrent state (both state buffers of every recurrent layer:
     /// `Config::is_recurrent_layer`) plus the current `cached` length into the device-resident
     /// [`MtpDeltaCkpt`] (allocated once on the first call). The MTP spec-decode loop calls this at

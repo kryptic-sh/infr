@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`Recorder::linear_mmv_mw` and `Recorder::linear_mmv_mw_at` now return
+  `infr_core::Result<()>`** (previously `()`), returning `Error::Backend` when a
+  weight lacks a BDA device address or no `native_mmv_mw` SPIR-V build exists
+  for `(dtype, residual.is_some(), warps, self.sg16())` instead of panicking.
 - **`kernels.vulkan.mmq` and `INFR_NO_MMQ` are removed**, with no alias. They
   duplicated `gemm.mmq`, which now alone gates the coopmat tier's Q4_K
   `matmul_mmq_q4k` arm as well as the non-coopmat tier's dense dp4a tile. Use
@@ -403,6 +407,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Streamed Q5_K multi-warp GEMV (`native_mmv_mw`) no longer panics on
+  16-lane-subgroup devices (Intel Xe1 ANV).** Wired the four compiled
+  `native_mmv_mw_q5k_w{4,8}{,_res}_sg16` SPIR-V builds in
+  `gemm::native_mmv_mw_spv` and replaced the `.expect` calls in
+  `Recorder::linear_mmv_mw_at` and `Recorder::linear_mmv_mw` with
+  `Error::Backend` returns.
 - **BDA chunk caps (`kernels.vulkan.bda_chunk_elems`, `bda_chunk_bytes`) no
   longer panic at record time.** Config resolution now refuses `0` and `1` from
   config files and `--set` as well as the environment; Vulkan model load checks

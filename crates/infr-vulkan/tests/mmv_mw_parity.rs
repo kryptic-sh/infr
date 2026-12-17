@@ -111,7 +111,8 @@ fn mmv_mw_matches_native_mmv() {
                 y_mw.as_ref(),
                 in_f,
                 out_f,
-            );
+            )
+            .unwrap();
             rec.finish().unwrap();
             let g = read(y_mw.as_ref(), out_f);
             // Mixed abs/rel metric: the pure-relative form blew up on near-zero lm_head outputs
@@ -308,7 +309,8 @@ fn mmv_mw_q2k_q3k_match_host_reference() {
                 y.as_ref(),
                 in_f,
                 out_f,
-            );
+            )
+            .unwrap();
             rec.finish().unwrap();
 
             // Host reference from the GPU's own quantized activation (exact same integers).
@@ -467,7 +469,8 @@ fn mmv_mw_q5k_match_host_reference() {
                 y.as_ref(),
                 in_f,
                 out_f,
-            );
+            )
+            .unwrap();
             rec.finish().unwrap();
 
             let qa_h: Vec<i8> = read_bytes(qa.as_ref(), in_f)
@@ -597,7 +600,8 @@ fn mmv_mw_q2k_q3k_same_dispatch_deterministic() {
                 y.as_ref(),
                 in_f,
                 out_f,
-            );
+            )
+            .unwrap();
             rec.finish().unwrap();
             let mut out = vec![0u8; out_f * 4];
             be.download(y.as_ref(), &mut out).unwrap();
@@ -609,4 +613,85 @@ fn mmv_mw_q2k_q3k_same_dispatch_deterministic() {
         );
         println!("  {dt:?}: 3x same-dispatch bit-identical");
     }
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn mmv_mw_unsupported_dtype_returns_error() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
+        eprintln!("skip: no Vulkan device");
+        return;
+    };
+    let (in_f, out_f) = (256usize, 8usize);
+    let nblk = in_f / 32;
+    let w = be.alloc(in_f * out_f * 4, BufferUsage::Weights).unwrap();
+    let qa = be.alloc(in_f, BufferUsage::Activations).unwrap();
+    let dact = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+    let sact = be.alloc(nblk * 2, BufferUsage::Activations).unwrap();
+    let y = be.alloc(out_f * 4, BufferUsage::Activations).unwrap();
+    let addr = w.device_addr().unwrap();
+
+    let rec = be.recorder().unwrap();
+    let err = rec
+        .linear_mmv_mw_at(
+            DType::F32,
+            4,
+            addr,
+            0,
+            qa.as_ref(),
+            dact.as_ref(),
+            sact.as_ref(),
+            None,
+            y.as_ref(),
+            in_f,
+            out_f,
+        )
+        .expect_err("unsupported dtype F32 must return Err instead of panicking");
+    assert!(
+        matches!(err, infr_core::Error::Backend(ref msg) if msg.contains("no native_mmv_mw SPIR-V")),
+        "expected Error::Backend mentioning missing SPIR-V, got: {err:?}"
+    );
+    let err_w = rec
+        .linear_mmv_mw(
+            DType::Q5K,
+            1,
+            w.as_ref(),
+            0,
+            qa.as_ref(),
+            dact.as_ref(),
+            sact.as_ref(),
+            None,
+            y.as_ref(),
+            in_f,
+            out_f,
+        )
+        .expect_err("unsupported warps=1 for Q5K must return Err instead of panicking");
+    assert!(
+        matches!(err_w, infr_core::Error::Backend(ref msg) if msg.contains("no native_mmv_mw SPIR-V")),
+        "expected Error::Backend mentioning missing SPIR-V, got: {err_w:?}"
+    );
+    assert!(
+        qa.device_addr().is_none(),
+        "Activations buffer must lack a BDA device address"
+    );
+    let err_bda = rec
+        .linear_mmv_mw(
+            DType::Q5K,
+            4,
+            qa.as_ref(),
+            0,
+            qa.as_ref(),
+            dact.as_ref(),
+            sact.as_ref(),
+            None,
+            y.as_ref(),
+            in_f,
+            out_f,
+        )
+        .expect_err("non-BDA weight buffer must return Err instead of panicking");
+    assert!(
+        matches!(err_bda, infr_core::Error::Backend(ref msg) if msg.contains("BDA device address")),
+        "expected Error::Backend mentioning missing BDA device address, got: {err_bda:?}"
+    );
+    rec.discard().unwrap();
 }

@@ -538,6 +538,44 @@ mod tests {
         }
     }
 
+    /// Every `(dtype, res, warps)` with `warps ∈ {4, 8}` that has a `sg16 = false` build in
+    /// `gemm::native_mmv_mw_spv` must also have a `sg16 = true` twin (so 16-lane-subgroup devices
+    /// match 32-lane coverage, including `Q5K`), and unsupported dtypes (such as `F32`) must return
+    /// `None`.
+    #[test]
+    fn native_mmv_mw_spv_sg16_covers_every_sg32_w4_w8_build() {
+        use crate::gemm;
+        use infr_core::DType;
+        for &d in ALL_DTYPES {
+            for &warps in &[4u32, 8] {
+                for res in [false, true] {
+                    if gemm::native_mmv_mw_spv(d, res, warps, false).is_some() {
+                        assert!(
+                            gemm::native_mmv_mw_spv(d, res, warps, true).is_some(),
+                            "native_mmv_mw_spv has sg16=false build for {d:?} res={res} \
+                             warps={warps} but is missing sg16=true"
+                        );
+                    }
+                }
+            }
+        }
+        for &warps in &[4u32, 8] {
+            for res in [false, true] {
+                assert!(
+                    gemm::native_mmv_mw_spv(DType::Q5K, res, warps, true).is_some(),
+                    "Q5K must have a sg16=true native_mmv_mw build for res={res} warps={warps}"
+                );
+                for sg16 in [false, true] {
+                    assert!(
+                        gemm::native_mmv_mw_spv(DType::F32, res, warps, sg16).is_none(),
+                        "F32 must not have a native_mmv_mw build for \
+                         res={res} warps={warps} sg16={sg16}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Iq4Xs has both plain and fused-residual (`_m4_res` / `_o4_m4_res`) mrow builds, matching
     /// Q4K and every other `MMV_MW_DTYPES` format.
     #[test]

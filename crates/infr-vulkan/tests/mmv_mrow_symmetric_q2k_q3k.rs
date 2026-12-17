@@ -114,7 +114,8 @@ fn mrow_matches_mmv_mw_q2k_q3k() {
                         yr.as_ref(),
                         k,
                         n,
-                    );
+                    )
+                    .unwrap();
                     rec.finish().unwrap();
                     let mut refb = vec![0u8; n * 4];
                     be.download(yr.as_ref(), &mut refb).unwrap();

@@ -725,6 +725,7 @@ fn mmv_mw_matches_resident() {
                         in_f,
                         out_f,
                     )
+                    .unwrap()
                 },
                 &|rec, addr, y| {
                     rec.linear_mmv_mw_at(
@@ -740,6 +741,7 @@ fn mmv_mw_matches_resident() {
                         in_f,
                         out_f,
                     )
+                    .unwrap()
                 },
             );
             assert_case(&c);

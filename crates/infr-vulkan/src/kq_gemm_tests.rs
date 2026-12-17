@@ -1198,7 +1198,8 @@ mod tests {
                 y.as_ref(),
                 K,
                 N,
-            );
+            )
+            .unwrap();
             rec.finish().unwrap();
             let mut gemv = vec![0f32; N];
             be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut gemv))

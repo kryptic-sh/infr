@@ -2228,12 +2228,9 @@ fn main() {
             "native_mmv_mw_q3k_w8_res",
             &["-DFMT_Q3K", "-DWARPS=8", "-DUSE_RES"],
         ),
-        // Q5_K mmv_mw: NEW int8 decode arm (previously no int8 tier in either stream — see
-        // adapter.rs's `mmv_mw_choice` doc). Same {plain,res} × WARPS∈{4,8} set as
-        // Q2_K/Q3_K; no dispatch-shape sweep (AMD-only measurement). `native_mmv_mw` is in
-        // SG16_SOURCES below, so a `_sg16` twin gets auto-compiled too, but `gemm.rs`
-        // deliberately leaves the sg16 match arms unwired — Q5_K isn't in Intel's decode-dtype
-        // set, so nothing would ever request it; add the arms alongside an Intel measurement.
+        // Q5_K mmv_mw: int8 decode arm (see adapter.rs's `mmv_mw_choice` doc). Same
+        // {plain,res} × WARPS∈{4,8} set as Q2_K/Q3_K; `native_mmv_mw` is in SG16_SOURCES below,
+        // so `_sg16` twins get compiled too and wired in `gemm::native_mmv_mw_spv`.
         (
             "native_mmv_mw",
             "native_mmv_mw_q5k_w4",

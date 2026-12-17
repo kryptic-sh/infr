@@ -1094,6 +1094,10 @@ pub(crate) fn native_mmv_mw_spv(
         (Q5K, true, 4, false) => v!("native_mmv_mw_q5k_w4_res"),
         (Q5K, false, 8, false) => v!("native_mmv_mw_q5k_w8"),
         (Q5K, true, 8, false) => v!("native_mmv_mw_q5k_w8_res"),
+        (Q5K, false, 4, true) => v!("native_mmv_mw_q5k_w4_sg16"),
+        (Q5K, true, 4, true) => v!("native_mmv_mw_q5k_w4_res_sg16"),
+        (Q5K, false, 8, true) => v!("native_mmv_mw_q5k_w8_sg16"),
+        (Q5K, true, 8, true) => v!("native_mmv_mw_q5k_w8_res_sg16"),
         _ => None,
     }
 }

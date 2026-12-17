@@ -5806,6 +5806,9 @@ impl<'a> Recorder<'a> {
     /// exposing it until the resident-BDA routing fork in [`Self::linear_mmv_mw`] needed it (a
     /// non-unified-mmv-row1 GPU can reach the fused-add peephole on a wave32-native device with a
     /// resident-BDA weight).
+    ///
+    /// Returns [`infr_core::Error::Backend`] if no SPIR-V build exists for
+    /// `(dtype, residual.is_some(), warps, self.sg16())`.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_mmv_mw_at(
         &self,
@@ -5820,12 +5823,17 @@ impl<'a> Recorder<'a> {
         y: &dyn Buffer,
         in_f: usize,
         out_f: usize,
-    ) {
+    ) -> Result<()> {
         assert_native_k("linear_mmv_mw_at", in_f);
-        self.label_gemv("mmv_mw_streamed", 1, in_f, out_f);
         let res = residual.is_some();
         let (name, spv) = crate::gemm::native_mmv_mw_spv(dtype, res, warps, self.sg16())
-            .expect("native mmv_mw streamed spv");
+            .ok_or_else(|| {
+                be(format!(
+                    "no native_mmv_mw SPIR-V for dtype={dtype:?} res={res} warps={warps} sg16={}",
+                    self.sg16()
+                ))
+            })?;
+        self.label_gemv("mmv_mw_streamed", 1, in_f, out_f);
         let nbind = if res { 6 } else { 5 };
         let k = self.be.kernel_sg(name, spv, nbind, 24, self.sgp());
         let mut push = [0u8; 24];
@@ -5847,6 +5855,7 @@ impl<'a> Recorder<'a> {
         bufs.push(Self::vkb(y));
         self.math(om::int8(Q8_PLAIN));
         self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(warps));
+        Ok(())
     }
 
     /// Multi-row int8 dp4a GEMV (`1 <= rows <= 16`): [`Self::linear_native_mrow`]'s shape with
@@ -6312,7 +6321,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// Multi-warp int8 dp4a decode GEMV (`native_mmv_mw.comp`, `warps` rows/block, subgroupAdd).
-    /// Wave32-native GPUs only. `res` selects the fused-residual variant (extra `residual` binding).
+    /// `residual` selects the fused-residual variant (extra `residual` binding).
+    ///
+    /// Returns [`infr_core::Error::Backend`] if `w` has no BDA device address or no SPIR-V build
+    /// exists for `(dtype, residual.is_some(), warps, self.sg16())`.
     #[allow(clippy::too_many_arguments)]
     pub fn linear_mmv_mw(
         &self,
@@ -6327,13 +6339,13 @@ impl<'a> Recorder<'a> {
         y: &dyn Buffer,
         in_f: usize,
         out_f: usize,
-    ) {
-        let arena_addr = w
-            .device_addr()
-            .expect("resident-BDA weight: linear_mmv_mw requires a u64 BDA device address");
+    ) -> Result<()> {
+        let arena_addr = w.device_addr().ok_or_else(|| {
+            be("resident-BDA weight: linear_mmv_mw requires a u64 BDA device address")
+        })?;
         self.linear_mmv_mw_at(
             dtype, warps, arena_addr, w_base, qa, dact, sact, residual, y, in_f, out_f,
-        );
+        )
     }
 
     /// `y = residual + x·Wᵀ` (fused residual add). `residual` and `y` may be the same buffer.

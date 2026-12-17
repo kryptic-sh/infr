@@ -137,10 +137,10 @@ Intel Xe1 `gemv.kq_fma` rows below); `gemm.kq_fma` is off everywhere unless set;
   Its split-k sum pass splits its grid in two dimensions past 65,535 workgroups,
   Vulkan's guaranteed minimum, on every device, whatever limit the device
   reports. When it is chosen for a prefill, no row of that prefill runs int8:
-  the int8 multi-row GEMV (`mmv_mrow.enabled`, rows 3 to 16 of a weight past
+  the int8 multi-row GEMV (`mmv_mrow.enabled`, rows 2 to 16 of a weight past
   `mmv_mrow.min_elems`) gives up its int8 arm for every Linear of the graph, of
-  any format (Q5_0 and the other non-K-quants lose it at rows 3 to 8 too), so
-  rows 3 to 8 take the f32 dequantizing multi-row GEMV and rows 9 and up the
+  any format (Q5_0 and the other non-K-quants lose it at rows 2 to 8 too), so
+  rows 2 to 8 take the f32 dequantizing multi-row GEMV and rows 9 and up the
   tile. The decision is the graph's: if any Linear would still run an int8 arm
   after that, the whole graph keeps its int8 routes, as without the parameter.
   That covers a weight the tile cannot cover that goes to the `mmq` tile and
@@ -1208,11 +1208,8 @@ one format. Ordinary prefill does not read it.
 
 `mmv_mw.min_elems` is the fewest weight elements (`in_f * out_f`) that take the
 one-row int8 decode GEMV (`0` removes the floor; `max` disables it). Default:
-`2097152` (2M, keeping tiny `k`/`v` projections off the int8 decode path where
-per-dispatch `quant_q8` overhead dominated on RDNA3), lowered to `0` by built-in
-rows for integrated Intel Xe1 under Mesa ANV
-(`intel-xe-lp-anv-integrated-mmv-mw-min-elems`) and the NVIDIA MX550
-(`nvidia-mx550-mmv-mw-min-elems`).
+`0` (promoted cross-tier win across integrated Intel Xe1 under Mesa ANV, NVIDIA
+MX550, Raphael iGPU under Mesa RADV, and RX 7900 XTX under Mesa RADV).
 
 `mmv_mw.q2_warp` selects the 1-warp (32-lane) int8 dp4a `Q2_0` / `PQ2_0` decode
 GEMV (`native_mmv_q2_warp`) and its bit-identical multi-row MTP-verify twin
@@ -1252,16 +1249,14 @@ the 9..=16 band that misses an int8 gate falls through to the tiled GEMM:
   kernel serves the shape, and the 9..=16 band, which has no float arm, falls
   through to the tiled GEMM.
 - `mmv_mrow.min_elems` is the fewest weight elements (`in_f * out_f`) that take
-  the int8 multi-row GEMV (`0` removes the floor). Default: `8388608` (8M),
-  lowered to `0` by built-in rows for integrated Intel Xe1 under Mesa ANV
-  (`intel-xe-lp-anv-integrated-mrow-int8-small`), integrated AMD RDNA2 under the
-  AMD Windows driver (`amd-proprietary-rdna2-integrated-mrow-int8-small`), and
-  the NVIDIA MX550 (`nvidia-mx550-mrow-int8-small`).
+  the int8 multi-row GEMV (`0` removes the floor). Default: `0` (promoted
+  cross-tier win across integrated Intel Xe1 under Mesa ANV, integrated AMD
+  RDNA2 under `AMD_PROPRIETARY` and Mesa RADV, NVIDIA MX550, and RX 7900 XTX
+  under Mesa RADV).
 - `mmv_mrow.min_m` (`2..=16`) is the fewest token rows `m` that take the int8
-  multi-row GEMV. Default: `3` (`m = 2` keeps the float multi-row GEMV), lowered
-  to `2` by `intel-xe-lp-anv-integrated-mrow-int8-small`,
-  `amd-proprietary-rdna2-integrated-mrow-int8-small`, and
-  `nvidia-mx550-mrow-int8-small`.
+  multi-row GEMV. Default: `2` (promoted cross-tier win across integrated Intel
+  Xe1 under Mesa ANV, integrated AMD RDNA2 under `AMD_PROPRIETARY` and Mesa
+  RADV, NVIDIA MX550, and RX 7900 XTX under Mesa RADV).
 - `mmv_mrow.narrow_max_m` (`1..=16`) is the max token rows `m` taking the narrow
   multi-row GEMV sub-band at any output width before `wide_out_f_max` /
   `m16_wide_out_f_max` apply. Default: `4`.

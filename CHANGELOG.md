@@ -162,6 +162,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Promoted `mmv_mw.min_elems = 0`, `mmv_mrow.min_elems = 0`, and
+  `mmv_mrow.min_m = 2` to cross-tier Vulkan defaults** (previously `2097152`,
+  `8388608`, and `3`) and removed the five now-redundant per-device rows from
+  `table.toml` (`intel-xe-lp-anv-integrated-mmv-mw-min-elems`,
+  `intel-xe-lp-anv-integrated-mrow-int8-small`,
+  `amd-proprietary-rdna2-integrated-mrow-int8-small`,
+  `nvidia-mx550-mmv-mw-min-elems`, and `nvidia-mx550-mrow-int8-small`). Already
+  verified on Intel Xe1 ANV, NVIDIA MX550, and Raphael iGPU under AMD Windows;
+  now verified on RX 7900 XTX (`Vulkan0`) and Raphael iGPU (`Vulkan1`) under
+  Mesa 26.3.1 RADV (ABBA `-r 3`): `mmv_mw.min_elems = 0` lifts `Vulkan1`
+  `Qwen3-0.6B` `tg128` `68.96` → `85.00` t/s (`+23.3%`) and `gemma-3-1b-it`
+  `32.26` → `37.40` (`+15.9%`) while `Vulkan0` `Qwen3-0.6B` rises `661.13` →
+  `669.43` (`+1.3%`); `mmv_mrow.min_elems = 0` and `mmv_mrow.min_m = 2` lift
+  `Vulkan1` short-prompt prefill `2.23x`–`9.47x` (`Qwen3-0.6B` `pp8@d0` `37.52`
+  → `355.12` t/s, `pp4@d4096` `23.63` → `52.59`) and `Vulkan0` `+3.5%` to
+  `+18.3%` across 9/11 cells (`Qwen3-0.6B` `pp8@d0` `1990.01` → `2355.17`,
+  `Qwen3-8B` `pp2@d0` `216.57` → `241.78`). Eliminating the small-projection
+  decode mixing and non-coopmat 2-row tail conflict also narrows five RADV
+  `KNOWN_DEFECTS` entries (`gemma3-1b-gpu-decode-mixed`,
+  `gemma3-1b-gpu-ub32-decode-mixed`, `qwen3-0.6b-gpu-decode-mixed-radv`, and
+  `qwen3-0.6b-gpu-ub32-decode-mixed-radv` to `AmdRdna4` where
+  `radv-rdna4-q4k-decode-float` still mixes F32 Q4_K with Int8/b32 dtypes, and
+  `qwen3-0.6b-gpu-ub32-tail-conflict-radv` to `coopmat: Some(true)`)
+  (`docs/kernel-tuning.md`, `docs/perf/devices/rx7900xtx-radv.md`,
+  `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`).
+
 - **Discrete AMD RDNA3 under Mesa RADV now enables `attn_flash.sg_rows = true`
   (`radv-rdna3-flash-sg-rows`).** Routing the bound f16 `hd == 128` coopmat
   flash prefill to `attn_flash_sg` (bit-identical to `attn_flash_warp`,

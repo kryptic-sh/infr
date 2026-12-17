@@ -2945,12 +2945,6 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
     (`amd-proprietary-rdna2-integrated-attn-depth-short`). MX550 keeps
     `nvidia-mx550-attn-depth-short` (`min_rows = 2`, `min_kv = 1024`, keeping
     `min_kv_deep = 8192`).
-  - `mmv_mrow.min_elems = 0`, `mmv_mrow.min_m = 2`: added for Raphael iGPU AMD
-    Windows (`amd-proprietary-rdna2-integrated-mrow-int8-small`: `pp2@d0` 11.59
-    → 73.14 t/s +531%, `pp4@d0` 35.70 → 103.21 t/s +189%, `pp8@d0` 23.86 → 42.77
-    t/s +79%) alongside Intel Xe1 and MX550; pending RX 7900 XTX.
-  - `mmv_mw.min_elems = 0` (proven on Intel Xe1 and MX550; pending RX 7900 XTX &
-    Raphael iGPU).
 - **Coopmat-only (`f16cm`, N/A on Intel Xe1 & MX550):** `attn_flash.row_own`,
   `attn_flash.sg_rows`, `attn_flash.gqa_fold` (proven bit-identical wins across
   RDNA3 RADV/AMD Windows and RDNA4 RADV).

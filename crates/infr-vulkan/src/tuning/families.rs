@@ -666,10 +666,9 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "fewest weight elements (in_f * out_f) that take the one-row int8 decode GEMV \
               (0 = no floor)",
-        rule: "2097152 (2M): below that per-dispatch quant_q8 overhead dominated small k/v \
-               projections on RDNA3; rows lower it to 0 for integrated Intel Xe1 under Mesa ANV \
-               and for the NVIDIA MX550",
-        default: |_, _| Value::Uint(2 << 20),
+        rule: "0 (promoted cross-tier win across integrated Intel Xe1 ANV, NVIDIA MX550, Raphael \
+               iGPU RADV, and RX 7900 XTX RADV)",
+        default: |_, _| Value::Uint(0),
         get: |t, _| Value::Uint(t.mmv_mw_min_elems as u64),
         set: |t, _, v| t.mmv_mw_min_elems = v.usize(),
     },
@@ -728,10 +727,9 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "fewest weight elements (in_f * out_f) that take the int8 multi-row GEMV \
               (0 = no floor)",
-        rule: "8388608 (8M): below that the extra quant_q8 dispatch outweighed the int8 dot on \
-               RDNA3; rows lower it to 0 for integrated Intel Xe1 under Mesa ANV, integrated AMD \
-               RDNA2 under AMD_PROPRIETARY, and the NVIDIA MX550",
-        default: |_, _| Value::Uint(8 << 20),
+        rule: "0 (promoted cross-tier win across integrated Intel Xe1 ANV, NVIDIA MX550, Raphael \
+               iGPU AMD_PROPRIETARY/RADV, and RX 7900 XTX RADV)",
+        default: |_, _| Value::Uint(0),
         get: |t, _| Value::Uint(t.mmv_mrow_min_elems as u64),
         set: |t, _, v| t.mmv_mrow_min_elems = v.usize(),
     },
@@ -744,9 +742,9 @@ pub(crate) static PARAMS: &[Param] = &[
         doc: "fewest token rows m that take the int8 multi-row GEMV (2..=16; shapes below it in \
               the 2..=8 band keep the f32 dequant multi-row GEMV, and 9..=16 fall through to \
               the tiled GEMM)",
-        rule: "3 (rows lower it to 2 for integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2 \
-               under AMD_PROPRIETARY, and the NVIDIA MX550)",
-        default: |_, _| Value::Uint(3),
+        rule: "2 (promoted cross-tier win across integrated Intel Xe1 ANV, NVIDIA MX550, Raphael \
+               iGPU AMD_PROPRIETARY/RADV, and RX 7900 XTX RADV)",
+        default: |_, _| Value::Uint(2),
         get: |t, _| Value::Uint(t.mmv_mrow_min_m as u64),
         set: |t, _, v| t.mmv_mrow_min_m = v.usize(),
     },

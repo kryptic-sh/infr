@@ -1093,9 +1093,9 @@ fn mmv_mw_choice(
     if !caps.i8_dot || !t.mmv_decode_int8(dt) {
         return false;
     }
-    // Skip tiny GEMVs where per-dispatch overhead dominates (k/v projections); the default 2M
-    // floor (`mmv_mw.min_elems`) admits the projection band and lm_head while keeping small
-    // projections on the float GEMV unless a device row or override lowers it.
+    // Enforce the 32-element K alignment and the optional element-count floor (`mmv_mw.min_elems`,
+    // default 0 = no floor unless raised by a device row or override to keep tiny projections on
+    // the float GEMV).
     if !in_f.is_multiple_of(32) || in_f.saturating_mul(out_f) < t.mmv_mw_min_elems {
         return false;
     }
@@ -7734,11 +7734,8 @@ fn quant_linear(
         // independent of the decode set.
         // Gates (tunable via `mmv_mrow.min_m`, `mmv_mrow.min_elems`, `mmv_mrow.max_out_f`,
         // `mmv_mrow.wide_out_f_max`, `mmv_mrow.m16_wide_out_f_max`):
-        //  • m >= mmv_mrow.min_m (default 3): m=2 is the single-head MTP spec-verify shape,
-        //    which keeps the f32-dequant mrow by default.
-        //  • weight >= mmv_mrow.min_elems (default 8M): below that the kernel is
-        //    dispatch-latency-floor bound on fast discrete GPUs and the extra quant_q8 bubble
-        //    costs more than the int8 dot saves.
+        //  • m >= mmv_mrow.min_m (default 2): admits every multi-row shape including m=2.
+        //  • weight >= mmv_mrow.min_elems (default 0): no element-count floor by default.
         //  • out_f < mmv_mrow.max_out_f (default 65536): keeps vocab-sized lm_head projections
         //    off the int8 multi-row GEMV by default.
         //  • out_f <= mmv_mrow.wide_out_f_max (default 65536) for m = 5..=8, and
@@ -11617,7 +11614,10 @@ mod tests {
 
     /// The tuning profile with `gemm.kq_fma` on and the host dispatch thresholds at their shipped
     /// defaults (`Tuning::default()` leaves every field zeroed, so `gemm_float_coopmat` is off
-    /// here, unlike the resolved default).
+    /// here, unlike the resolved default), except `mmv_mw_min_elems` (`2 << 20`),
+    /// `mmv_mrow_min_elems` (`8 << 20`), and `mmv_mrow_min_m` (`3`), which stay pinned to the
+    /// legacy floors so the `kq_fma` tests continue exercising the below-floor and `m = 2`
+    /// branches.
     fn kq_tuning() -> crate::tuning::Tuning {
         crate::tuning::Tuning {
             gemm_kq_fma: true,
@@ -12207,14 +12207,17 @@ mod tests {
     fn q2_warp_verify_refuses_f32_only_prefill() {
         let caps = nc_caps(true);
         let vk = infr_core::config::VulkanCfg::default();
-        let off = crate::tuning::tests::fixture_tuning("unknown");
+        let off = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mrow.min_m=3")],
+        );
         let nr2 = crate::tuning::tests::fixture_tuning_env(
             "unknown",
-            &[("INFR_TUNE", "mmv_mw.q2_warp=nr2")],
+            &[("INFR_TUNE", "mmv_mw.q2_warp=nr2,mmv_mrow.min_m=3")],
         );
 
         // Case 1: `mrow_arm` returns `Some(MrowArm::F32)` (`m = 2 < min_m = 3`), while
-        // `q2_warp_choice` fires on `mtp_verify = true` (`4M >= mmv_mw.min_elems = 2M`).
+        // `q2_warp_choice` fires on `mtp_verify = true` (`4M >= mmv_mw.min_elems = 0`).
         let mut g_m2 = prefill_graph(&[(DType::Q2_0, 2, 2048, 2048)]);
         g_m2.mtp_verify = true;
         let t_off = nc_tier(&caps, &vk, &off);
@@ -12266,7 +12269,7 @@ mod tests {
 
     /// `mrow_arm` honors `mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.max_out_f`,
     /// `mmv_mrow.wide_out_f_max`, and `mmv_mrow.m16_wide_out_f_max`: shipped defaults are
-    /// `8 << 20`, `3`, `65536`, `65536`, `65536`; overrides admit or narrow `m = 2`, small
+    /// `0`, `2`, `65536`, `65536`, `65536`; overrides admit or narrow `m = 2`, small
     /// weights, wide outputs, and 5..=8 / 9..=16 wide projections independently to
     /// `MrowArm::Int8` only when `caps.i8_dot` is true, `MROW16_BAND` falls through to `None` when
     /// `m < mmv_mrow.min_m` or `out_f >= max_out_f`, and `Graph::mtp_verify` keeps its
@@ -12288,12 +12291,12 @@ mod tests {
                 def.mmv_mrow_wide_out_f_max,
                 def.mmv_mrow_m16_wide_out_f_max,
             ),
-            (8 << 20, 3, 65536, 65536, 65536)
+            (0, 2, 65536, 65536, 65536)
         );
         let t_def = nc_tier(&dot, &vk, &def);
         assert_eq!(
             mrow_arm(t_def, &g, DType::Q4K, 2, 4096, 4096),
-            Some(MrowArm::F32)
+            Some(MrowArm::Int8)
         );
         assert_eq!(
             mrow_arm(t_def, &g, DType::Q4K, 3, 4096, 4096),
@@ -12301,7 +12304,7 @@ mod tests {
         );
         assert_eq!(
             mrow_arm(t_def, &g, DType::Q4K, 4, 1024, 1024),
-            Some(MrowArm::F32)
+            Some(MrowArm::Int8)
         );
         assert_eq!(
             mrow_arm(t_def, &g, DType::Q4K, 4, 2048, 4096),
@@ -12314,6 +12317,20 @@ mod tests {
         assert_eq!(
             mrow_arm(t_def, &g, DType::Q4K, 4, 2048, 65504),
             Some(MrowArm::Int8)
+        );
+        // Raising `min_elems` and `min_m` gates small weights and `m = 2` back to `F32`.
+        let floored = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mrow.min_elems=8388608,mmv_mrow.min_m=3")],
+        );
+        let t_floored = nc_tier(&dot, &vk, &floored);
+        assert_eq!(
+            mrow_arm(t_floored, &g, DType::Q4K, 2, 4096, 4096),
+            Some(MrowArm::F32)
+        );
+        assert_eq!(
+            mrow_arm(t_floored, &g, DType::Q4K, 4, 1024, 1024),
+            Some(MrowArm::F32)
         );
         // At defaults (`65536`, `65536`), m = 8 and m = 16 at out_f = 12288 take `MrowArm::Int8`,
         // while out_f = 65536 still obeys `mmv_mrow.max_out_f` (strict `< 65536`: `F32` at m = 8,
@@ -12460,7 +12477,7 @@ mod tests {
         let t_narrow2 = nc_tier(&dot, &vk, &narrow2);
         assert_eq!(
             mrow_arm(t_narrow2, &g, DType::Q4K, 2, 2048, 12288),
-            Some(MrowArm::F32)
+            Some(MrowArm::Int8)
         );
         assert_eq!(mrow_arm(t_narrow2, &g, DType::Q4K, 3, 2048, 12288), None);
         let narrow6 = crate::tuning::tests::fixture_tuning_env(
@@ -12515,9 +12532,10 @@ mod tests {
                 "i8_dot=false shape=({m},{in_f},{out_f})"
             );
         }
-        // `prefill_is_f32_only` shares `mrow_arm`, so lowering `min_m` to 2 flips m=2 prefill too.
+        // `prefill_is_f32_only` shares `mrow_arm`, so raising `min_m` to 3 flips m=2 prefill back.
         let m2_graph = prefill_graph(&[(DType::Q4K, 2, 4096, 4096)]);
-        assert!(prefill_is_f32_only(t_def, &m2_graph));
+        assert!(prefill_is_f32_only(t_floored, &m2_graph));
+        assert!(!prefill_is_f32_only(t_def, &m2_graph));
         assert!(!prefill_is_f32_only(t_open, &m2_graph));
 
         // Explicit numeric `max_out_f` enforces strict `<`.
@@ -13512,10 +13530,10 @@ mod tests {
         }
     }
 
-    /// `mmv_mw_choice` honors `mmv_mw.min_elems`: the shipped `2 << 20` default declines smaller
-    /// projections (e.g. `1024x1024` / `1152x1152`) and admits `>= 2 << 20` (`2048x1024`), an
-    /// override to `0` admits small shapes (while still enforcing `caps.i8_dot`, dtype policy, and
-    /// `in_f % 32 == 0`), and `max` declines even large projections.
+    /// `mmv_mw_choice` honors `mmv_mw.min_elems`: the shipped `0` default admits small shapes
+    /// (while still enforcing `caps.i8_dot`, dtype policy, and `in_f % 32 == 0`), an override to
+    /// `2 << 20` declines smaller projections (e.g. `1024x1024` / `1152x1152`) and admits
+    /// `>= 2 << 20` (`2048x1024`), and `max` declines even large projections.
     #[test]
     fn mmv_mw_choice_follows_min_elems() {
         let vk = infr_core::config::VulkanCfg::default();
@@ -13523,31 +13541,13 @@ mod tests {
         let no_dot = nc_caps(false);
 
         let def = crate::tuning::tests::fixture_tuning("unknown");
-        assert_eq!(def.mmv_mw_min_elems, 2 << 20);
-        assert!(!mmv_mw_choice(
-            &dot,
-            &vk,
-            &def,
-            DType::Q4K,
-            1024,
-            1024,
-            false
-        ));
-        assert!(!mmv_mw_choice(
-            &dot,
-            &vk,
-            &def,
-            DType::Q4K,
-            1152,
-            1152,
-            false
-        ));
+        assert_eq!(def.mmv_mw_min_elems, 0);
         assert!(mmv_mw_choice(
             &dot,
             &vk,
             &def,
             DType::Q4K,
-            2048,
+            1024,
             1024,
             false
         ));
@@ -13556,54 +13556,69 @@ mod tests {
             &vk,
             &def,
             DType::Q4K,
-            1024,
-            2048,
-            false
-        ));
-
-        let zero = crate::tuning::tests::fixture_tuning_env(
-            "unknown",
-            &[("INFR_TUNE", "mmv_mw.min_elems=0")],
-        );
-        assert_eq!(zero.mmv_mw_min_elems, 0);
-        assert!(mmv_mw_choice(
-            &dot,
-            &vk,
-            &zero,
-            DType::Q4K,
-            1024,
-            1024,
-            false
-        ));
-        assert!(mmv_mw_choice(
-            &dot,
-            &vk,
-            &zero,
-            DType::Q4K,
             1152,
             1152,
             false
         ));
-        assert!(mmv_mw_choice(&dot, &vk, &zero, DType::Q4K, 256, 256, false));
+        assert!(mmv_mw_choice(&dot, &vk, &def, DType::Q4K, 256, 256, false));
         assert!(
-            !mmv_mw_choice(&dot, &vk, &zero, DType::Q4K, 1000, 1024, false),
+            !mmv_mw_choice(&dot, &vk, &def, DType::Q4K, 1000, 1024, false),
             "in_f % 32 != 0 must stay off even at min_elems=0"
         );
         assert!(
-            !mmv_mw_choice(&no_dot, &vk, &zero, DType::Q4K, 1024, 1024, false),
+            !mmv_mw_choice(&no_dot, &vk, &def, DType::Q4K, 1024, 1024, false),
             "no i8_dot must stay off even at min_elems=0"
         );
         let zero_q8_off = crate::tuning::tests::fixture_tuning_env(
             "unknown",
-            &[(
-                "INFR_TUNE",
-                "mmv_mw.min_elems=0,mmv_mw.decode_int8@q8_0=false",
-            )],
+            &[("INFR_TUNE", "mmv_mw.decode_int8@q8_0=false")],
         );
         assert!(
             !mmv_mw_choice(&dot, &vk, &zero_q8_off, DType::Q8_0, 1024, 1024, false),
             "disabled decode dtype must stay off even at min_elems=0"
         );
+
+        let floored = crate::tuning::tests::fixture_tuning_env(
+            "unknown",
+            &[("INFR_TUNE", "mmv_mw.min_elems=2097152")],
+        );
+        assert_eq!(floored.mmv_mw_min_elems, 2 << 20);
+        assert!(!mmv_mw_choice(
+            &dot,
+            &vk,
+            &floored,
+            DType::Q4K,
+            1024,
+            1024,
+            false
+        ));
+        assert!(!mmv_mw_choice(
+            &dot,
+            &vk,
+            &floored,
+            DType::Q4K,
+            1152,
+            1152,
+            false
+        ));
+        assert!(mmv_mw_choice(
+            &dot,
+            &vk,
+            &floored,
+            DType::Q4K,
+            2048,
+            1024,
+            false
+        ));
+        assert!(mmv_mw_choice(
+            &dot,
+            &vk,
+            &floored,
+            DType::Q4K,
+            1024,
+            2048,
+            false
+        ));
 
         let cap_max = crate::tuning::tests::fixture_tuning_env(
             "unknown",

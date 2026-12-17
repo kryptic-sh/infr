@@ -397,9 +397,8 @@ act_recycle_mb = 64
 # keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.
 # "mmv_mw.decode_int8@q4_k" = false
 # Fewest weight elements (in_f * out_f) that take the one-row int8 decode GEMV
-# (0 = no floor). Default: 2097152 (2M; lowered to 0 on integrated Intel Xe1
-# under Mesa ANV and on the NVIDIA MX550 via built-in table rows).
-# "mmv_mw.min_elems" = 2097152
+# (0 = no floor). Default: 0.
+# "mmv_mw.min_elems" = 0
 # 1-warp (32-lane) int8 dp4a Q2_0 / PQ2_0 decode GEMV (`native_mmv_q2_warp`) and its
 # bit-identical multi-row MTP-verify twin (`native_mmv_q2_warp_mrow`):
 # "off" (default, keeps `native_mmv_mrow`), "nr2", "k16_nr1", or "k16_nr2"

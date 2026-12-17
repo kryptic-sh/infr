@@ -1716,7 +1716,7 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
             );
         }
     }
-    assert_eq!(checked, 45, "every RX 9060 XT entry must be checked");
+    assert_eq!(checked, 49, "every RX 9060 XT entry must be checked");
 }
 
 /// The ERNIE-Q4 RDNA3 entries (mixed decode, tail conflict) were measured on the RX 7900 XTX.

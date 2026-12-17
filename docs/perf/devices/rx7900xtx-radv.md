@@ -182,6 +182,58 @@ time (2026-12-12)". The analysis behind the depth rows:
 
 ## Dated A/Bs
 
+### 2026-12-17: `mmv_mrow.min_elems` and `mmv_mrow.min_m` A/B
+
+- Tree: release build of `4318159e`.
+- Device and driver: `Vulkan0`, Mesa 26.3.1 RADV.
+- Models: `Qwen3-0.6B`, `Qwen3-1.7B`, and `Qwen3-8B` (`Q4_K_M`).
+- Command:
+  `INFR_TUNE=mmv_mrow.min_elems=8388608,mmv_mrow.min_m=3` against
+  `INFR_TUNE=mmv_mrow.min_elems=0,mmv_mrow.min_m=2` with
+  `infr bench <model> --dev Vulkan0 -p P -n 0 [-d D] -r 3 --json`.
+- Arm order: ABBA (2 rounds per arm per cell).
+- Reps: `-r 3` each.
+- Load: under `gatr perf`, 1-minute load 0.64 at start.
+
+| Cell                  | `8M / 3` runs (mean) t/s     | `0 / 2` runs (mean) t/s      | `new/old` |
+| --------------------- | ---------------------------- | ---------------------------- | --------: |
+| Qwen3-0.6B pp2@d0     | 697.64 / 765.65 (731.64)     | 701.95 / 724.14 (713.05)     |     0.975 |
+| Qwen3-1.7B pp2@d0     | 543.95 / 523.47 (533.71)     | 574.29 / 577.13 (575.71)     |     1.079 |
+| Qwen3-0.6B pp4@d0     | 1289.77 / 1311.12 (1300.44)  | 1354.02 / 1387.29 (1370.65)  |     1.054 |
+| Qwen3-1.7B pp4@d0     | 979.99 / 1014.37 (997.18)    | 1060.30 / 1112.97 (1086.63)  |     1.090 |
+| Qwen3-0.6B pp8@d0     | 1959.84 / 2020.19 (1990.01)  | 2348.52 / 2361.82 (2355.17)  |     1.183 |
+| Qwen3-1.7B pp8@d0     | 1516.27 / 1536.80 (1526.53)  | 1783.80 / 1637.62 (1710.71)  |     1.121 |
+| Qwen3-0.6B pp4@d4096  | 1135.92 / 1119.37 (1127.64)  | 1098.06 / 1125.63 (1111.85)  |     0.986 |
+| Qwen3-0.6B pp8@d4096  | 1554.78 / 1573.74 (1564.26)  | 1688.00 / 1704.07 (1696.03)  |     1.084 |
+| Qwen3-8B pp2@d0       | 213.43 / 219.72 (216.57)     | 242.97 / 240.58 (241.78)     |     1.116 |
+| Qwen3-8B pp4@d0       | 445.59 / 442.78 (444.18)     | 458.90 / 460.86 (459.88)     |     1.035 |
+| Qwen3-8B pp8@d0       | 742.12 / 722.24 (732.18)     | 785.09 / 778.67 (781.88)     |     1.068 |
+
+Verdict: `0 / 2` wins 9/11 cells (+3.5% to +18.3%, two small-0.6B cells within
+spread); backs promoting `mmv_mrow.min_elems = 0` and `mmv_mrow.min_m = 2` to
+cross-tier defaults.
+
+### 2026-12-17: `mmv_mw.min_elems` A/B
+
+- Tree: release build of `4318159e`.
+- Device and driver: `Vulkan0`, Mesa 26.3.1 RADV.
+- Models: `Qwen3-0.6B`, `Qwen3-1.7B`, and `gemma-3-1b-it` (`Q4_K_M`).
+- Command:
+  `INFR_TUNE=mmv_mw.min_elems=2097152|0 infr bench <model> --dev Vulkan0 -p 0 -n 128 -r 3 --json`.
+- Arm order: ABBA (2 rounds per arm per cell).
+- Reps: `-r 3` each.
+- Load: under `gatr perf`, 1-minute load 0.64 at start.
+
+| Cell                | `min_elems=2097152` runs (mean) t/s | `min_elems=0` runs (mean) t/s | `0/2M` |
+| ------------------- | ----------------------------------- | ----------------------------- | -----: |
+| Qwen3-0.6B tg128    | 662.49 / 659.78 (661.13)            | 671.88 / 666.99 (669.43)      |  1.013 |
+| Qwen3-1.7B tg128    | 435.23 / 434.38 (434.81)            | 435.95 / 435.34 (435.64)      |  1.002 |
+| gemma-3-1b-it tg128 | 426.86 / 427.15 (427.00)            | 422.36 / 423.45 (422.90)      |  0.990 |
+
+Verdict: `+1.3%` on `Qwen3-0.6B`, flat on `Qwen3-1.7B`, `-1.0%` on
+`gemma-3-1b-it`; backs promoting `mmv_mw.min_elems = 0` to the cross-tier
+default.
+
 ### 2026-12-17: attn_flash.sg_rows A/B
 
 - Tree: release build of `bf49abc7`.

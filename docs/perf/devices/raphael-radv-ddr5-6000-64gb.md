@@ -48,6 +48,54 @@ The cells still owed, and why the rest of that run did not start:
 
 ## Dated A/Bs
 
+### 2026-12-17: `mmv_mrow.min_elems` and `mmv_mrow.min_m` A/B
+
+- Tree: release build of `4318159e`.
+- Device and driver: `Vulkan1` (2 CUs), Mesa 26.3.1 RADV.
+- Models: `Qwen3-0.6B` and `Qwen3-1.7B` (`Q4_K_M`).
+- Command:
+  `INFR_TUNE=mmv_mrow.min_elems=8388608,mmv_mrow.min_m=3` against
+  `INFR_TUNE=mmv_mrow.min_elems=0,mmv_mrow.min_m=2` with
+  `infr bench <model> --dev Vulkan1 -p P -n 0 [-d D] -r 3 --json`.
+- Arm order: ABBA (2 rounds per arm per cell).
+- Reps: `-r 3` each.
+- Load: under `gatr perf`, 1-minute load 0.64 at start.
+
+| Cell                 | `8M / 3` runs (mean) t/s | `0 / 2` runs (mean) t/s  | `new/old` |
+| -------------------- | ------------------------ | ------------------------ | --------: |
+| Qwen3-0.6B pp2@d0    | 36.57 / 36.52 (36.55)    | 207.50 / 207.85 (207.68) |     5.683 |
+| Qwen3-1.7B pp2@d0    | 10.78 / 10.74 (10.76)    | 75.01 / 75.04 (75.03)    |     6.973 |
+| Qwen3-0.6B pp4@d0    | 37.35 / 37.37 (37.36)    | 283.32 / 283.14 (283.23) |     7.581 |
+| Qwen3-1.7B pp4@d0    | 33.83 / 33.76 (33.80)    | 103.48 / 103.42 (103.45) |     3.061 |
+| Qwen3-0.6B pp8@d0    | 37.52 / 37.52 (37.52)    | 355.60 / 354.64 (355.12) |     9.465 |
+| Qwen3-1.7B pp8@d0    | 36.94 / 36.95 (36.95)    | 132.05 / 131.94 (132.00) |     3.573 |
+| Qwen3-0.6B pp4@d4096 | 23.62 / 23.64 (23.63)    | 52.59 / 52.60 (52.59)    |     2.226 |
+| Qwen3-0.6B pp8@d4096 | 23.78 / 23.76 (23.77)    | 54.84 / 54.87 (54.86)    |     2.308 |
+
+Verdict: `0 / 2` wins 8/8 cells by 2.23x to 9.47x (+122.6% to +846.5%); backs
+promoting `mmv_mrow.min_elems = 0` and `mmv_mrow.min_m = 2` to cross-tier
+defaults.
+
+### 2026-12-17: `mmv_mw.min_elems` A/B
+
+- Tree: release build of `4318159e`.
+- Device and driver: `Vulkan1` (2 CUs), Mesa 26.3.1 RADV.
+- Models: `Qwen3-0.6B`, `gemma-3-1b-it`, and `Qwen3-1.7B` (`Q4_K_M`).
+- Command:
+  `INFR_TUNE=mmv_mw.min_elems=2097152|0 infr bench <model> --dev Vulkan1 -p 0 -n 128 -r 3 --json`.
+- Arm order: ABBA (2 rounds per arm per cell).
+- Reps: `-r 3` each.
+- Load: under `gatr perf`, 1-minute load 0.64 at start.
+
+| Cell                | `min_elems=2097152` runs (mean) t/s | `min_elems=0` runs (mean) t/s | `0/2M` |
+| ------------------- | ----------------------------------- | ----------------------------- | -----: |
+| Qwen3-0.6B tg128    | 68.93 / 68.98 (68.96)               | 85.08 / 84.91 (85.00)         |  1.233 |
+| gemma-3-1b-it tg128 | 32.28 / 32.24 (32.26)               | 37.39 / 37.41 (37.40)         |  1.159 |
+| Qwen3-1.7B tg128    | 34.12 / 34.07 (34.09)               | 34.06 / 34.12 (34.09)         |  1.000 |
+
+Verdict: `+23.3%` on `Qwen3-0.6B` and `+15.9%` on `gemma-3-1b-it` (flat on
+`Qwen3-1.7B`); backs promoting `mmv_mw.min_elems = 0` to the cross-tier default.
+
 ### 2026-12-10: `exl3_mmv.fuse_had`, `false` against `true`
 
 - Tree: not recorded (the switch was added by `b6092a70`).

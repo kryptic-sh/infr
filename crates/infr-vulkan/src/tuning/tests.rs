@@ -415,18 +415,8 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         assert_eq!(t.i8cm_kq_l_fill_per_cu, 2, "{id}");
-        // recorder.rs's mmv_o4 and adapter.rs's mmv_mw / mrow_arm int8 entry thresholds (except
-        // where built-in rows lower min_elems to 0 and min_m to 2).
-        let small_mw = matches!(id.as_str(), "intel-rplu-igpu-anv" | "mx550-nvidia");
-        let small_mrow = matches!(
-            id.as_str(),
-            "intel-rplu-igpu-anv" | "mx550-nvidia" | "raphael-igpu-amdwin"
-        );
-        assert_eq!(
-            t.mmv_mw_min_elems,
-            if small_mw { 0 } else { 2 << 20 },
-            "{id}"
-        );
+        // recorder.rs's mmv_o4 and adapter.rs's mmv_mw / mrow_arm int8 entry thresholds.
+        assert_eq!(t.mmv_mw_min_elems, 0, "{id}");
         assert_eq!(
             (
                 t.mmv_mrow_min_elems,
@@ -436,8 +426,8 @@ fn defaults_are_the_pre_table_rules() {
                 t.mmv_mrow_m16_wide_out_f_max,
             ),
             (
-                if small_mrow { 0 } else { 8 << 20 },
-                if small_mrow { 2 } else { 3 },
+                0,
+                2,
                 65536,
                 65536,
                 if id == "mx550-nvidia" { 8192 } else { 65536 },
@@ -2646,12 +2636,10 @@ fn mmq_wide_defaults_overrides_and_validation() {
 }
 
 /// `mmv_mrow.min_elems`, `mmv_mrow.min_m`, `mmv_mrow.max_out_f`, `mmv_mrow.wide_out_f_max`, and
-/// `mmv_mrow.m16_wide_out_f_max` default to `8 << 20`, `3`, `65536`, `65536`, `65536` except where
-/// built-in rows override them (integrated Intel Xe1 under Mesa ANV, integrated AMD RDNA2 under
-/// `AMD_PROPRIETARY`, and the NVIDIA MX550 lower `min_elems` to `0` and `min_m` to `2`; MX550
-/// explicitly opts out of `m16_wide_out_f_max` to `8192`), honor overrides from `INFR_TUNE`,
-/// `[kernels.vulkan.tune]`, and `--set` (including `max`), and reject `min_m` values outside
-/// `2..=16`.
+/// `mmv_mrow.m16_wide_out_f_max` default to `0`, `2`, `65536`, `65536`, `65536` except where
+/// built-in rows override them (MX550 explicitly opts out of `m16_wide_out_f_max` to `8192`),
+/// honor overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (including `max`), and
+/// reject `min_m` values outside `2..=16`.
 #[test]
 fn mmv_mrow_thresholds_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
@@ -2659,12 +2647,6 @@ fn mmv_mrow_thresholds_default_and_override() {
     const RAPHAEL_WIN: &str = "raphael-igpu-amdwin";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
-        let (want_elems, want_m, want_src) = match id.as_str() {
-            IGPU => (0, 2, "row intel-xe-lp-anv-integrated-mrow-int8-small"),
-            MX550 => (0, 2, "device row nvidia-mx550-mrow-int8-small"),
-            RAPHAEL_WIN => (0, 2, "row amd-proprietary-rdna2-integrated-mrow-int8-small"),
-            _ => (8 << 20, 3, "default"),
-        };
         let (want_wide, want_wide_src) = (65536, "default");
         let (want_m16_wide, want_m16_wide_src) = match id.as_str() {
             MX550 => (8192, "device row nvidia-mx550-mrow-wide-out-f"),
@@ -2678,17 +2660,17 @@ fn mmv_mrow_thresholds_default_and_override() {
                 r.tuning.mmv_mrow_wide_out_f_max,
                 r.tuning.mmv_mrow_m16_wide_out_f_max,
             ),
-            (want_elems, want_m, 65536, want_wide, want_m16_wide),
+            (0, 2, 65536, want_wide, want_m16_wide),
             "{id}"
         );
         assert_eq!(
             value_of(&r, "mmv_mrow.min_elems"),
-            (want_elems.to_string(), want_src.into()),
+            ("0".into(), "default".into()),
             "{id}"
         );
         assert_eq!(
             value_of(&r, "mmv_mrow.min_m"),
-            (want_m.to_string(), want_src.into()),
+            ("2".into(), "default".into()),
             "{id}"
         );
         assert_eq!(
@@ -2726,7 +2708,7 @@ fn mmv_mrow_thresholds_default_and_override() {
                 t.mmv_mrow_wide_out_f_max,
                 t.mmv_mrow_m16_wide_out_f_max,
             ),
-            (8 << 20, 3, 65536, 65536, 65536),
+            (0, 2, 65536, 65536, 65536),
             "{id}"
         );
     }
@@ -2744,7 +2726,7 @@ fn mmv_mrow_thresholds_default_and_override() {
                 t.mmv_mrow_wide_out_f_max,
                 t.mmv_mrow_m16_wide_out_f_max,
             ),
-            (8 << 20, 3, 65536, 65536, 65536),
+            (0, 2, 65536, 65536, 65536),
             "{id} rows=false"
         );
     }
@@ -2753,7 +2735,7 @@ fn mmv_mrow_thresholds_default_and_override() {
         "rx7900xtx-radv",
         &env_cfg(&[(
             "INFR_TUNE",
-            "mmv_mrow.min_elems=0,mmv_mrow.min_m=2,mmv_mrow.max_out_f=max,\
+            "mmv_mrow.min_elems=8388608,mmv_mrow.min_m=3,mmv_mrow.max_out_f=max,\
              mmv_mrow.wide_out_f_max=max,mmv_mrow.m16_wide_out_f_max=max",
         )]),
     );
@@ -2765,7 +2747,7 @@ fn mmv_mrow_thresholds_default_and_override() {
             env.tuning.mmv_mrow_wide_out_f_max,
             env.tuning.mmv_mrow_m16_wide_out_f_max,
         ),
-        (0, 2, usize::MAX, usize::MAX, usize::MAX)
+        (8 << 20, 3, usize::MAX, usize::MAX, usize::MAX)
     );
     assert_eq!(value_of(&env, "mmv_mrow.max_out_f").0, "max");
     assert_eq!(value_of(&env, "mmv_mrow.wide_out_f_max").0, "max");
@@ -2826,25 +2808,19 @@ fn mmv_mrow_thresholds_default_and_override() {
     }
 }
 
-/// `mmv_mw.min_elems` defaults to `2 << 20` (`2097152`) on every fixture except integrated Intel
-/// Xe1 under Mesa ANV and the NVIDIA MX550 (whose built-in rows lower it to `0`), restores the
-/// default under `rows = false`, and honors overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`,
-/// and `--set` (including `0`, `2097152`, and `max`).
+/// `mmv_mw.min_elems` defaults to `0` on every fixture, stays `0` under `rows = false`, and honors
+/// overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (including `0`, `2097152`, and
+/// `max`).
 #[test]
 fn mmv_mw_min_elems_default_and_override() {
     const IGPU: &str = "intel-rplu-igpu-anv";
     const MX550: &str = "mx550-nvidia";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
-        let (want, want_src) = match id.as_str() {
-            IGPU => (0, "row intel-xe-lp-anv-integrated-mmv-mw-min-elems"),
-            MX550 => (0, "device row nvidia-mx550-mmv-mw-min-elems"),
-            _ => (2 << 20, "default"),
-        };
-        assert_eq!(r.tuning.mmv_mw_min_elems, want, "{id}");
+        assert_eq!(r.tuning.mmv_mw_min_elems, 0, "{id}");
         assert_eq!(
             value_of(&r, "mmv_mw.min_elems"),
-            (want.to_string(), want_src.into()),
+            ("0".into(), "default".into()),
             "{id}"
         );
     }
@@ -2854,17 +2830,17 @@ fn mmv_mw_min_elems_default_and_override() {
     for id in [IGPU, MX550] {
         assert_eq!(
             resolve_fixture(id, &no_rows).tuning.mmv_mw_min_elems,
-            2 << 20,
+            0,
             "{id} rows=false"
         );
     }
 
-    let env_zero = resolve_fixture(
+    let env_floor = resolve_fixture(
         "rx7900xtx-radv",
-        &env_cfg(&[("INFR_TUNE", "mmv_mw.min_elems=0")]),
+        &env_cfg(&[("INFR_TUNE", "mmv_mw.min_elems=2097152")]),
     );
-    assert_eq!(env_zero.tuning.mmv_mw_min_elems, 0);
-    assert_eq!(value_of(&env_zero, "mmv_mw.min_elems").0, "0");
+    assert_eq!(env_floor.tuning.mmv_mw_min_elems, 2 << 20);
+    assert_eq!(value_of(&env_floor, "mmv_mw.min_elems").0, "2097152");
 
     let env_max = resolve_fixture(
         "rx7900xtx-radv",

@@ -402,20 +402,20 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
-            coopmat: None,
+            coopmat: Some(true),
             i8_dot: Some(true),
             float_coopmat: None,
             quant_coopmat: None,
             coopmat_fresh_acc: None,
-            arch: None,
+            arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
         },
-        note: "gemma-3-1b shipped decode under RADV default tuning mixes F32 GEMVs (Q8_0 / small \
-               projections) with Int8/b32 native_mmv_mrow_*",
+        note: "gemma-3-1b shipped decode on RDNA4 RADV mixes F32 Q4_K GEMVs \
+               (radv-rdna4-q4k-decode-float) with Int8/b32 native_mmv_mrow_* on other dtypes",
     },
     KnownDefect {
         id: "gemma3-1b-gpu-ub32-decode-mixed",
@@ -423,20 +423,20 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
-            coopmat: None,
+            coopmat: Some(true),
             i8_dot: Some(true),
             float_coopmat: None,
             quant_coopmat: None,
             coopmat_fresh_acc: None,
-            arch: None,
+            arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
         },
-        note: "gemma-3-1b shipped ub32 decode under RADV default tuning mixes F32 GEMVs with \
-               Int8/b32 native_mmv_mrow_*",
+        note: "gemma-3-1b shipped ub32 decode on RDNA4 RADV mixes F32 Q4_K GEMVs \
+               (radv-rdna4-q4k-decode-float) with Int8/b32 native_mmv_mrow_* on other dtypes",
     },
     KnownDefect {
         id: "gemma3-1b-gpu-prefill-mixed-coopmat",
@@ -486,20 +486,20 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Targeted {
-            coopmat: None,
+            coopmat: Some(true),
             i8_dot: Some(true),
             float_coopmat: None,
             quant_coopmat: None,
             coopmat_fresh_acc: None,
-            arch: None,
+            arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
         },
-        note: "Qwen3-0.6B shipped decode under RADV default tuning mixes F32 GEMVs (projections \
-               under 2 Mi elements) with Int8/b32 native_mmv_mrow_*",
+        note: "Qwen3-0.6B shipped decode on RDNA4 RADV mixes F32 Q4_K GEMVs \
+               (radv-rdna4-q4k-decode-float) with Int8/b32 native_mmv_mrow_* on Q6_K",
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-ub32-decode-mixed-radv",
@@ -507,20 +507,20 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
-            coopmat: None,
+            coopmat: Some(true),
             i8_dot: Some(true),
             float_coopmat: None,
             quant_coopmat: None,
             coopmat_fresh_acc: None,
-            arch: None,
+            arch: Some("AmdRdna4"),
             driver: Some("MESA_RADV"),
         },
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
         },
-        note: "Qwen3-0.6B shipped ub32 decode under RADV default tuning mixes F32 GEMVs with \
-               Int8/b32 native_mmv_mrow_*",
+        note: "Qwen3-0.6B shipped ub32 decode on RDNA4 RADV mixes F32 Q4_K GEMVs \
+               (radv-rdna4-q4k-decode-float) with Int8/b32 native_mmv_mrow_* on Q6_K",
     },
     KnownDefect {
         id: "qwen3-1.7b-gpu-prefill-mixed-coopmat",
@@ -571,7 +571,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::Targeted {
-            coopmat: None,
+            coopmat: Some(true),
             i8_dot: Some(true),
             float_coopmat: None,
             quant_coopmat: None,
@@ -582,8 +582,8 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
-        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+2 chunks) hits conflicted ops on RADV \
-               (169 ops on coopmat XTX, 56 ops on Raphael iGPU)",
+        note: "Qwen3-0.6B gpu-ub32 prompt 1 (32+2 chunks) hits conflicted ops on coopmat RADV \
+               (32-row F16-operand coopmat GEMM vs 2-row Int8/b32 mmv_mrow on Q6_K)",
     },
     KnownDefect {
         id: "qwen3-0.6b-gpu-float-ub32-tail-conflict",

@@ -2424,6 +2424,76 @@ fn sampling_range_boundaries_load() {
     assert_eq!(Config::resolve(&[]).unwrap(), Config::default());
 }
 
+// ── BDA chunk cap validation ─────────────────────────────────────────────────
+
+/// `0` and `1` are refused for `kernels.vulkan.bda_chunk_{elems,bytes}` from every source
+/// (environment, config file, and `--set`), naming the key; `2` and above are accepted.
+#[test]
+fn bda_chunk_caps_refuse_zero_and_one_from_every_layer() {
+    for (env_key, toml_key, dotted) in [
+        (
+            "INFR_BDA_CHUNK_ELEMS",
+            "bda_chunk_elems",
+            "kernels.vulkan.bda_chunk_elems",
+        ),
+        (
+            "INFR_BDA_CHUNK_BYTES",
+            "bda_chunk_bytes",
+            "kernels.vulkan.bda_chunk_bytes",
+        ),
+    ] {
+        for bad in ["0", "1"] {
+            let err = try_env_layer(&[(env_key, bad)]).expect_err(env_key);
+            let text = err.to_string();
+            assert!(text.contains(env_key), "env {env_key}={bad}: {text}");
+            assert!(text.contains("at least 2"), "env {env_key}={bad}: {text}");
+
+            let msg = sampling_refusal(&[file_layer(&format!(
+                "[kernels.vulkan]\n{toml_key} = {bad}\n"
+            ))]);
+            assert!(msg.starts_with(&format!("{dotted}:")), "file {bad}: {msg}");
+            assert!(msg.contains("at least 2"), "file {bad}: {msg}");
+
+            let msg = sampling_refusal(&[cli_layer(&[&format!("{dotted}={bad}")])]);
+            assert!(msg.starts_with(&format!("{dotted}:")), "--set {bad}: {msg}");
+            assert!(msg.contains("at least 2"), "--set {bad}: {msg}");
+        }
+
+        for good in ["2", "65537", "4294967296"] {
+            let want: u64 = good.parse().unwrap();
+            let env_cfg = Config::resolve(&[env_layer(&[(env_key, good)])]).unwrap();
+            let file_cfg = Config::resolve(&[file_layer(&format!(
+                "[kernels.vulkan]\n{toml_key} = {good}\n"
+            ))])
+            .unwrap();
+            let cli_cfg = Config::resolve(&[cli_layer(&[&format!("{dotted}={good}")])]).unwrap();
+            for cfg in [env_cfg, file_cfg, cli_cfg] {
+                let got = if toml_key == "bda_chunk_elems" {
+                    cfg.kernels.vulkan.bda_chunk_elems
+                } else {
+                    cfg.kernels.vulkan.bda_chunk_bytes
+                };
+                assert_eq!(got, Some(want), "{dotted}={good}");
+            }
+        }
+    }
+}
+
+/// The BDA chunk cap check runs on the merged config: a valid higher layer overrides a bad lower
+/// layer, and a bad higher layer is refused over a valid lower layer.
+#[test]
+fn bda_chunk_cap_validation_sees_the_merged_value() {
+    let bad_file = file_layer("[kernels.vulkan]\nbda_chunk_elems = 0\n");
+    let good_cli = cli_layer(&["kernels.vulkan.bda_chunk_elems=1024"]);
+    let cfg = Config::resolve(&[bad_file, good_cli]).unwrap();
+    assert_eq!(cfg.kernels.vulkan.bda_chunk_elems, Some(1024));
+
+    let good_file = file_layer("[kernels.vulkan]\nbda_chunk_bytes = 1024\n");
+    let bad_cli = cli_layer(&["kernels.vulkan.bda_chunk_bytes=1"]);
+    let msg = sampling_refusal(&[good_file, bad_cli]);
+    assert!(msg.starts_with("kernels.vulkan.bda_chunk_bytes:"), "{msg}");
+}
+
 // ── rope ─────────────────────────────────────────────────────────────────────
 
 /// The default leaves every model as its file declares it, and the three keys parse from the

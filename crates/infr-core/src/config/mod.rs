@@ -379,13 +379,12 @@ cfg_struct! {
         fuse_add: bool = true,
 
         /// `INFR_BDA_CHUNK_ELEMS`: element cap per BDA addressing unit. `None` =
-        /// `BDA_CHUNK_UNIT_MAX`. Only the environment filters it: a value below
-        /// `MIN_CHUNK_CAP` is refused at load. A value from the file or `--set` is
-        /// used as given (a `0` panics in a debug build, and a release build drops
-        /// the element limit). A cap too small for one aligned group of rows of a
-        /// weight that reaches it panics at record time, from any source. A weight
-        /// that reaches a cap is split into output-row chunks in the dense GEMV,
-        /// and the embedding gather folds rows into the 64-bit base.
+        /// `BDA_CHUNK_UNIT_MAX`. Values below [`MIN_BDA_CHUNK_CAP`] (`0` and `1`) are
+        /// refused at config load from every source (environment, file, and `--set`).
+        /// Once a model's shapes are known at load time, a cap too small to split any
+        /// breaching dense weight along `out_f` is refused cleanly before allocation.
+        /// A weight that reaches a cap is split into output-row chunks in the dense
+        /// GEMV, and the embedding gather folds rows into the 64-bit base.
         bda_chunk_elems: Option<u64> = None,
         /// `INFR_BDA_CHUNK_BYTES`: byte cap per BDA addressing unit.
         bda_chunk_bytes: Option<u64> = None,
@@ -1133,6 +1132,7 @@ impl Config {
     pub fn resolve(layers: &[PartialConfig]) -> Result<Config, ConfigError> {
         let cfg = Config::load_from_layers(layers);
         cfg.sampling.validate()?;
+        cfg.kernels.vulkan.validate()?;
         Ok(cfg)
     }
 
@@ -1201,6 +1201,28 @@ impl SamplingCfg {
         };
         in_range("sampling.temp", self.temp, &TEMPERATURE_RANGE)?;
         in_range("sampling.top_p", self.top_p, &TOP_P_RANGE)
+    }
+}
+
+/// The smallest BDA chunk cap accepted by config validation (`0` and `1` are refused from every
+/// source: environment, config file, and `--set`).
+pub const MIN_BDA_CHUNK_CAP: u64 = 2;
+
+impl VulkanCfg {
+    /// Refuse a BDA chunk cap below [`MIN_BDA_CHUNK_CAP`] (`0` or `1`). Runs on the merged config
+    /// so the file and `--set` paths enforce the same lower bound as the environment layer.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let check = |path: &str, cap: Option<u64>| {
+            if let Some(n) = cap.filter(|&n| n < MIN_BDA_CHUNK_CAP) {
+                return Err(ConfigError::Value {
+                    path: path.to_string(),
+                    message: format!("expected a cap of at least {MIN_BDA_CHUNK_CAP}, got {n}"),
+                });
+            }
+            Ok(())
+        };
+        check("kernels.vulkan.bda_chunk_elems", self.bda_chunk_elems)?;
+        check("kernels.vulkan.bda_chunk_bytes", self.bda_chunk_bytes)
     }
 }
 

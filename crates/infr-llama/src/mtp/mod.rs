@@ -1450,25 +1450,8 @@ impl<'a> MtpHeadSession<'a> {
         embed_table: &'a [f32],
         max_ctx: usize,
     ) -> Result<Self> {
-        Self::build(
-            vk,
-            &|_name, tb, dt, _n| {
-                let bytes = tb.materialize();
-                let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
-                let buf = vk
-                    .alloc(padded.len(), BufferUsage::Weights)
-                    .map_err(|e| anyhow!("{e}"))?;
-                vk.upload(buf.as_ref(), &padded)
-                    .map_err(|e| anyhow!("{e}"))?;
-                Ok((buf, dt))
-            },
-            g,
-            cfg,
-            ec,
-            head,
-            embed_table,
-            max_ctx,
-        )
+        let bind = crate::seam::vulkan_upload_bind(vk, g, cfg);
+        Self::build(vk, &*bind, g, cfg, ec, head, embed_table, max_ctx)
     }
 
     /// Construct over the Metal backend (raw native-dtype upload — mirrors

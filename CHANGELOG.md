@@ -373,6 +373,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **BDA chunk caps (`kernels.vulkan.bda_chunk_elems`, `bda_chunk_bytes`) no
+  longer panic at record time.** Config resolution now refuses `0` and `1` from
+  config files and `--set` as well as the environment; Vulkan model load checks
+  every 2-D dense weight against the active caps and returns an error naming the
+  config key and minimum required value when a breaching weight cannot be split
+  into 64-row chunks; and `bda_out_f_chunks` / `dispatch_gemv_chunked` now fold
+  nonzero `w_base` slice offsets (such as fused-QKV decode and quantized DSV4
+  `wo_a`) into each chunk's 4-byte-aligned device address instead of panicking.
 - **RDNA3 under RADV: F16 and BF16 prefill GEMMs run the fma GEMM.** The tuning
   row `radv-rdna3-float-coopmat-off` sets `gemm.float_coopmat = false` for
   `AmdRdna3` on `MESA_RADV`, matching `radv-rdna4-float-coopmat-off`. On the RX

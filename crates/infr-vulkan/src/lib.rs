@@ -64,7 +64,7 @@ pub use gpu_wait::{any_backend_poisoned, DEFAULT_GPU_WAIT_TIMEOUT_MS};
 pub use llc::LlcFigure;
 pub use p2p::{P2pExport, P2pHandleType};
 pub use pipeline::{PipelineBackend, PipelineBuffer};
-pub use recorder::{FlashStage, RecordedCmd, Recorder};
+pub use recorder::{check_bda_chunk_cap, FlashStage, RecordedCmd, Recorder};
 pub use tp::{TensorParallelBackend, TpBuffer, TpRole};
 pub use tp_allreduce::{AllReduce, AllReduceMode};
 pub use tp_sem::{TpExportSemaphore, TpImportSemaphore};

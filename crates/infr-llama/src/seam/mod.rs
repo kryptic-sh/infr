@@ -4984,6 +4984,61 @@ fn chunk_covered_dense_tensor(name: &str) -> bool {
     )
 }
 
+/// Extract `(in_f, out_f)` for a dense weight from its GGUF tensor shape and total uploaded
+/// element count `numel` (which may span a fused group such as QKV or gate+up). Returns `None`
+/// for 1-D tensors (norms/biases/scales) and 3-D expert banks, while folding 3-D DeepSeek V4
+/// `attn_output_a.weight` (`[rows, o_lora_rank, o_group_count]`, mirroring
+/// `wshape::check_weight_shape`) to `(rows, numel / rows)`.
+fn dense_shape_dims(
+    cfg: &Config,
+    name: &str,
+    dtype: DType,
+    shape: &[usize],
+    numel: usize,
+) -> Option<(usize, usize)> {
+    let in_f = if dtype == DType::Exl3 {
+        let real = wshape::expected_weight_shape(cfg, name)?;
+        if real.len() != 2 {
+            return None;
+        }
+        real[0]
+    } else if shape.len() == 2
+        || (cfg.deepseek4 && name.ends_with(".attn_output_a.weight") && shape.len() == 3)
+    {
+        shape[0]
+    } else {
+        return None;
+    };
+    if in_f == 0 || !numel.is_multiple_of(in_f) {
+        return None;
+    }
+    Some((in_f, numel / in_f))
+}
+
+/// Look up the `(in_f, out_f)` dimensions of a dense weight `name` from the GGUF tensor directory.
+fn dense_weight_dims(g: &Gguf, cfg: &Config, name: &str, numel: usize) -> Option<(usize, usize)> {
+    let info = g.tensors().iter().find(|t| t.name == name)?;
+    dense_shape_dims(cfg, name, info.dtype, &info.shape, numel)
+}
+
+/// Load-time check beside `bda_weight_alloc` / `check_bda_element_cap`: if a 2-D dense weight
+/// breaches an active BDA chunk cap (`kernels.vulkan.bda_chunk_elems` / `bda_chunk_bytes`), verify
+/// that the cap can split it along `out_f` into aligned row chunks. Refuses a too-small cap cleanly
+/// at load time with an error naming the config key and minimum required value instead of panicking
+/// later at record time. Covers every dense weight (not only LM head and embedding tables).
+fn check_bda_dense_chunk_cap(
+    name: &str,
+    dtype: DType,
+    in_f: usize,
+    out_f: usize,
+    vk: &infr_core::config::VulkanCfg,
+) -> AResult<()> {
+    if dtype == DType::Exl3 || in_f == 0 || out_f == 0 {
+        return Ok(());
+    }
+    infr_vulkan::check_bda_chunk_cap(name, dtype, in_f, out_f, vk).map_err(|e| anyhow!("{e}"))
+}
+
 /// The host memory the arenas of `tiers` take ([`infr_core::hostpager::HostPager::arena_bytes`]).
 fn host_arena_bytes<'a>(
     tiers: impl IntoIterator<Item = &'a Option<std::sync::Arc<infr_core::hostpager::HostPager>>>,
@@ -5811,6 +5866,9 @@ pub(crate) fn vulkan_moe_binder<'a>(
             // The same u32 element cap the resident upload below applies: a streamed group runs
             // the same kernels, and the float ones index their weight in u32 elements.
             check_bda_element_cap(name, "tensor", numel)?;
+            if let Some((in_f, out_f)) = dense_weight_dims(g, cfg, name, numel) {
+                check_bda_dense_chunk_cap(name, dt, in_f, out_f, &vk.cfg().kernels.vulkan)?;
+            }
             // With a host tier under this pool, the group's bytes are read from the model file on
             // demand instead of faulted in through the mmap. `file_ranges` is `None` for bytes the
             // loader REWROTE and for a tensor `infr-gguf` built at load, neither of which is on
@@ -5959,8 +6017,14 @@ pub(crate) fn vulkan_moe_binder<'a>(
             // multi-row lm_head GEMM (MTP verify / all-position logits) is still caught loudly at
             // dispatch (the adapter's tiled-GEMM breach guard). Every OTHER dense tensor below
             // keeps the loud whole-tensor element cap.
+            if let Some((in_f, out_f)) = dense_weight_dims(g, cfg, name, numel) {
+                check_bda_dense_chunk_cap(name, dt, in_f, out_f, &vk.cfg().kernels.vulkan)?;
+            }
         } else {
             check_bda_element_cap(name, "tensor", numel)?;
+            if let Some((in_f, out_f)) = dense_weight_dims(g, cfg, name, numel) {
+                check_bda_dense_chunk_cap(name, dt, in_f, out_f, &vk.cfg().kernels.vulkan)?;
+            }
         }
         let bytes = tb.materialize();
         let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
@@ -6179,7 +6243,11 @@ pub fn pipeline_devices(ec: &EngineConfig) -> Option<&[usize]> {
 /// [`infr_vulkan::PipelineBuffer`] so the executor can pin its readers to that device. Dense
 /// resident weights only (pipeline v1 is dense-attention; the MoE-paged / dense-streamed placement
 /// tiers of [`vulkan_moe_binder`] are out of scope).
-fn pipeline_binder<'a>(pb: &'a infr_vulkan::PipelineBackend) -> Box<BindWeight<'a>> {
+fn pipeline_binder<'a>(
+    pb: &'a infr_vulkan::PipelineBackend,
+    g: &'a Gguf,
+    cfg: &'a Config,
+) -> Box<BindWeight<'a>> {
     Box::new(move |name: &str, tb: WBytes, dt: DType, numel: usize| {
         // lm_head / embedding tables (issue #77) are read only by dispatch-chunked ops, so they may
         // legitimately exceed the u32 element cap — mirror the resident/EP binders and exempt them
@@ -6188,6 +6256,9 @@ fn pipeline_binder<'a>(pb: &'a infr_vulkan::PipelineBackend) -> Box<BindWeight<'
             check_bda_element_cap(name, "tensor", numel)?;
         }
         let d = pb.device_for_weight(name);
+        if let Some((in_f, out_f)) = dense_weight_dims(g, cfg, name, numel) {
+            check_bda_dense_chunk_cap(name, dt, in_f, out_f, &pb.backend(d).cfg().kernels.vulkan)?;
+        }
         let bytes = tb.materialize();
         let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
         let buf = pb
@@ -6259,7 +6330,7 @@ pub(crate) fn generate_dense_vulkan_pipeline(
             _ => tracing::info!("  Vulkan{idx} ({}): (no layers)", names[di]),
         }
     }
-    let bind = pipeline_binder(&pb);
+    let bind = pipeline_binder(&pb, g, cfg);
     run_dense_oneshot(
         &pb, &*bind, g, cfg, ec, token_embd, ple, prompt, max_new, on_token,
     )
@@ -6387,6 +6458,7 @@ fn tp_slice_row(bytes: &[u8], dt: DType, in_f: usize, r: usize, world: usize) ->
 /// device role the TP lowering reads.
 fn tensor_parallel_binder<'a>(
     tp: &'a infr_vulkan::TensorParallelBackend,
+    g: &'a Gguf,
     cfg: &'a Config,
 ) -> Box<BindWeight<'a>> {
     let world = tp.world();
@@ -6397,6 +6469,20 @@ fn tensor_parallel_binder<'a>(
         // large/quantized-vocab lm_head that runs fine single-device/EP).
         if !chunk_covered_dense_tensor(name) {
             check_bda_element_cap(name, "tensor", numel)?;
+        }
+        if let Some((in_f, out_f)) = dense_weight_dims(g, cfg, name, numel) {
+            let (rank_in, rank_out) = match tp_weight_role(name, cfg) {
+                Some((infr_vulkan::TpRole::Column, _)) => (in_f, out_f / world),
+                Some((infr_vulkan::TpRole::Row, _)) => (in_f / world, out_f),
+                _ => (in_f, out_f),
+            };
+            check_bda_dense_chunk_cap(
+                name,
+                dt,
+                rank_in,
+                rank_out,
+                &tp.rank(0).cfg().kernels.vulkan,
+            )?;
         }
         match tp_weight_role(name, cfg) {
             Some((role, in_f)) => {
@@ -6493,7 +6579,7 @@ pub(crate) fn generate_dense_vulkan_tp(
             cfg.n_ff,
         );
     }
-    let bind = tensor_parallel_binder(&tp, cfg);
+    let bind = tensor_parallel_binder(&tp, g, cfg);
     run_dense_oneshot(
         &tp, &*bind, g, cfg, ec, token_embd, ple, prompt, max_new, on_token,
     )
@@ -6529,6 +6615,7 @@ fn is_expert_bank(name: &str) -> bool {
 /// `infr_vulkan::EpBuffer`.
 fn expert_parallel_binder<'a>(
     ep: &'a infr_vulkan::ExpertParallelBackend,
+    g: &'a Gguf,
     cfg: &'a Config,
 ) -> Box<BindWeight<'a>> {
     let world = ep.world();
@@ -6577,6 +6664,9 @@ fn expert_parallel_binder<'a>(
                 // no whole-tensor cap (dispatch-chunked reads)
             } else {
                 check_bda_element_cap(name, "tensor", numel)?;
+            }
+            if let Some((in_f, out_f)) = dense_weight_dims(g, cfg, name, numel) {
+                check_bda_dense_chunk_cap(name, dt, in_f, out_f, &ep.rank(0).cfg().kernels.vulkan)?;
             }
             let bytes = tb.materialize();
             let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
@@ -6687,7 +6777,7 @@ pub(crate) fn generate_moe_vulkan_ep(
             moe.n_expert,
         );
     }
-    let bind = expert_parallel_binder(&ep, cfg);
+    let bind = expert_parallel_binder(&ep, g, cfg);
     run_dense_oneshot(
         &ep, &*bind, g, cfg, ec, token_embd, ple, prompt, max_new, on_token,
     )
@@ -6940,10 +7030,17 @@ pub(crate) fn verify_rows_cpu_with_h(
     Ok((logits, h))
 }
 
-/// The Vulkan binder the one-shot verify forwards share: pad each weight to a 4-byte multiple and
-/// upload it.
-fn vulkan_upload_bind(vk: &infr_vulkan::VulkanBackend) -> Box<BindWeight<'_>> {
-    Box::new(move |_name, tb, dt, _n| {
+/// The Vulkan binder the one-shot verify forwards and MTP Vulkan paths share: check the BDA chunk
+/// cap on dense weights, pad each weight to a 4-byte multiple, and upload it.
+pub(crate) fn vulkan_upload_bind<'a>(
+    vk: &'a infr_vulkan::VulkanBackend,
+    g: &'a Gguf,
+    cfg: &'a Config,
+) -> Box<BindWeight<'a>> {
+    Box::new(move |name, tb, dt, numel| {
+        if let Some((in_f, out_f)) = dense_weight_dims(g, cfg, name, numel) {
+            check_bda_dense_chunk_cap(name, dt, in_f, out_f, &vk.cfg().kernels.vulkan)?;
+        }
         let bytes = tb.materialize();
         let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
         let buf = vk
@@ -6972,7 +7069,7 @@ pub(crate) fn verify_dense_vulkan(
     let mut state = None;
     generate_dense_backend(
         vk,
-        &vulkan_upload_bind(vk),
+        &vulkan_upload_bind(vk, g, cfg),
         g,
         cfg,
         ec,
@@ -7013,7 +7110,7 @@ pub(crate) fn verify_rows_vulkan(
     let mut state = None;
     generate_dense_backend(
         vk,
-        &vulkan_upload_bind(vk),
+        &vulkan_upload_bind(vk, g, cfg),
         g,
         cfg,
         ec,
@@ -7430,7 +7527,7 @@ pub(crate) fn forced_run_vulkan(
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
     vk.record_precision();
     let _scope = enter_model_scope(&vk, cfg);
-    let bind = vulkan_upload_bind(&vk);
+    let bind = vulkan_upload_bind(&vk, g, cfg);
     // `moe_topk` writes a selection, not the scores it ranked by (`Op::MoeRoute::dst_scores`).
     let mut out = forced_run(
         &vk, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false, next,
@@ -7481,7 +7578,7 @@ pub(crate) fn forced_ctx_vulkan(
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
     let _scope = enter_model_scope(&vk, cfg);
-    let bind = vulkan_upload_bind(&vk);
+    let bind = vulkan_upload_bind(&vk, g, cfg);
     let mut state = None;
     runner::generate_dense_backend_bound(
         None,
@@ -7740,7 +7837,8 @@ impl WBytes {
 /// GPU binder may convert float weights to f16), so the graph declares the handle to match. The
 /// tensor NAME lets a binder place specific tensors differently (the Vulkan binder puts
 /// auto-fit-offloaded MoE expert banks in host-visible memory instead of VRAM).
-type BindWeight<'a> = dyn Fn(&str, WBytes, DType, usize) -> AResult<(Box<dyn Buffer>, DType)> + 'a;
+pub(crate) type BindWeight<'a> =
+    dyn Fn(&str, WBytes, DType, usize) -> AResult<(Box<dyn Buffer>, DType)> + 'a;
 
 /// Persistent per-session seam state: the uploaded weights, the KV cache (sized to `max_ctx`
 /// once), the per-step IO buffers, and the token ids currently MATERIALIZED in the cache. A caller
@@ -7849,9 +7947,111 @@ fn common_prefix_len(a: &[u32], b: &[u32]) -> usize {
 #[cfg(test)]
 mod bda_cap_tests {
     use super::{
-        check_bda_element_cap, chunk_covered_dense_tensor, expert_parallel_guard, tp_bias_guard,
-        tp_weight_role, Config, BDA_ELEMENT_UNIT_MAX,
+        check_bda_dense_chunk_cap, check_bda_element_cap, chunk_covered_dense_tensor,
+        dense_shape_dims, expert_parallel_guard, tp_bias_guard, tp_weight_role, Config, DType,
+        BDA_ELEMENT_UNIT_MAX,
     };
+
+    #[test]
+    fn dsv4_3d_attn_output_a_is_checked_as_dense_weight() {
+        let cfg = Config {
+            deepseek4: true,
+            ..Default::default()
+        };
+        // 3-D GGUF layout `[rows, o_lora_rank, o_group_count]` -> `(in_f = 256, out_f = 128 * 8 = 1024)`.
+        let dims = dense_shape_dims(
+            &cfg,
+            "blk.0.attn_output_a.weight",
+            DType::Q4K,
+            &[256, 128, 8],
+            256 * 128 * 8,
+        );
+        assert_eq!(dims, Some((256, 1024)));
+
+        let (in_f, out_f) = dims.unwrap();
+        // Minimum element cap for in_f = 256 is 64 * 256 + 1 = 16385.
+        let mut vk = infr_core::config::VulkanCfg {
+            bda_chunk_elems: Some(16384),
+            ..Default::default()
+        };
+        let err =
+            check_bda_dense_chunk_cap("blk.0.attn_output_a.weight", DType::Q4K, in_f, out_f, &vk)
+                .expect_err("too-small cap on 3-D DSV4 attn_output_a must be refused");
+        let text = err.to_string();
+        assert!(text.contains("blk.0.attn_output_a.weight"), "{text}");
+        assert!(text.contains("kernels.vulkan.bda_chunk_elems"), "{text}");
+        assert!(text.contains("16385"), "{text}");
+
+        vk.bda_chunk_elems = Some(16385);
+        check_bda_dense_chunk_cap("blk.0.attn_output_a.weight", DType::Q4K, in_f, out_f, &vk)
+            .expect("exact minimum cap on 3-D DSV4 attn_output_a must pass");
+
+        // Non-DSV4 3-D tensors (e.g. MoE expert banks) remain excluded from dense chunk checks.
+        assert_eq!(
+            dense_shape_dims(
+                &cfg,
+                "blk.0.ffn_up_exps.weight",
+                DType::Q4K,
+                &[256, 128, 8],
+                256 * 128 * 8,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn dense_chunk_cap_refuses_too_small_caps_at_load_and_accepts_valid() {
+        // Covers BOTH lm_head/embed AND ordinary per-layer dense weights (a lowered cap reaches
+        // every dense weight).
+        let mut vk = infr_core::config::VulkanCfg::default();
+        for name in [
+            "output.weight",
+            "token_embd.weight",
+            "blk.0.attn_q.weight",
+            "blk.0.ffn_down.weight",
+        ] {
+            // Default caps accept normal dense weights.
+            check_bda_dense_chunk_cap(name, DType::Q4K, 1024, 4096, &vk)
+                .expect("default caps must pass");
+        }
+
+        // Element cap below 64 * in_f + 1 (= 65537) is refused with an error naming the config key
+        // and the minimum required value.
+        vk.bda_chunk_elems = Some(65536);
+        for name in ["output.weight", "blk.0.ffn_down.weight"] {
+            let err = check_bda_dense_chunk_cap(name, DType::Q4K, 1024, 4096, &vk)
+                .expect_err("cap below 64-row element minimum must be refused");
+            let text = err.to_string();
+            assert!(text.contains(name), "{text}");
+            assert!(text.contains("kernels.vulkan.bda_chunk_elems"), "{text}");
+            assert!(text.contains("65537"), "{text}");
+        }
+        vk.bda_chunk_elems = Some(65537);
+        for name in ["output.weight", "blk.0.ffn_down.weight"] {
+            check_bda_dense_chunk_cap(name, DType::Q4K, 1024, 4096, &vk)
+                .expect("exact minimum element cap must pass");
+        }
+
+        // Byte cap below 64 * row_bytes + 1 (Q4K in_f=1024 -> row_bytes=576 -> min=36865) is
+        // refused with an error naming `kernels.vulkan.bda_chunk_bytes` and `36865`.
+        vk.bda_chunk_elems = None;
+        vk.bda_chunk_bytes = Some(36864);
+        let err = check_bda_dense_chunk_cap("blk.0.attn_q.weight", DType::Q4K, 1024, 4096, &vk)
+            .expect_err("cap below 64-row byte minimum must be refused");
+        let text = err.to_string();
+        assert!(text.contains("blk.0.attn_q.weight"), "{text}");
+        assert!(text.contains("kernels.vulkan.bda_chunk_bytes"), "{text}");
+        assert!(text.contains("36865"), "{text}");
+
+        vk.bda_chunk_bytes = Some(36865);
+        check_bda_dense_chunk_cap("blk.0.attn_q.weight", DType::Q4K, 1024, 4096, &vk)
+            .expect("exact minimum byte cap must pass");
+
+        // Native EXL3 trellis weights are not row-block GEMVs and are exempted.
+        vk.bda_chunk_bytes = Some(2);
+        check_bda_dense_chunk_cap("blk.0.attn_q.weight", DType::Exl3, 1024, 4096, &vk)
+            .expect("native EXL3 trellis must pass");
+    }
 
     #[test]
     fn chunk_covered_names_are_exactly_lm_head_and_embed() {

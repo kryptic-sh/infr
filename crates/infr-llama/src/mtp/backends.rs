@@ -155,16 +155,7 @@ pub fn generate_mtp_spec_vulkan_timed_on(
     let _scope = crate::seam::enter_backend_scope(vk);
     let cfg = model.config();
     let max_ctx = model.encode(prompt)?.len() + max_new + DEFAULT_N_MAX + 8;
-    let bind: &BindWeightFn = &|_name, tb, dt, _n| {
-        let bytes = tb.materialize();
-        let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
-        let buf = vk
-            .alloc(padded.len(), BufferUsage::Weights)
-            .map_err(|e| anyhow!("{e}"))?;
-        vk.upload(buf.as_ref(), &padded)
-            .map_err(|e| anyhow!("{e}"))?;
-        Ok((buf, dt))
-    };
+    let bind = crate::seam::vulkan_upload_bind(vk, model.gguf(), cfg);
     let mut head_sess = MtpHeadSession::new_vulkan(
         vk,
         model.gguf(),
@@ -176,7 +167,7 @@ pub fn generate_mtp_spec_vulkan_timed_on(
     )?;
     generate_mtp_spec_core(
         vk,
-        bind,
+        &*bind,
         model,
         &mut head_sess,
         max_ctx,

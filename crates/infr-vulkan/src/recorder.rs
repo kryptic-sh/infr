@@ -916,13 +916,11 @@ fn expert_grid_x(
     }
 }
 
-/// `(elem_cap, byte_cap)` from a backend's Vulkan config. `None` (unset) = the real u32 cap. A set
-/// value is used as given: only the environment refuses a value below `MIN_CHUNK_CAP` (at config
-/// load). A `0` underflows `elem_cap - 1` in `bda_out_f_chunks` (a debug build panics, a release
-/// build drops the element limit), and a cap too small for one `BDA_CHUNK_ROW_ALIGN` group of rows
-/// of a weight that reaches it panics in `dispatch_gemv_chunked`, from any source. A weight that
-/// reaches a cap is split into output-row chunks in the dense GEMV; the embedding gather folds
-/// rows into the 64-bit base instead (`embed_gather_folds`).
+/// `(elem_cap, byte_cap)` from a backend's Vulkan config. `None` (unset) = the real u32 cap.
+/// Values below `MIN_BDA_CHUNK_CAP` (`0` and `1`) are refused at config load from every source,
+/// and [`check_bda_chunk_cap`] refuses a cap too small to split any breaching dense weight at
+/// model load. A weight that reaches a cap is split into output-row chunks in the dense GEMV; the
+/// embedding gather folds rows into the 64-bit base instead (`embed_gather_folds`).
 pub(crate) fn bda_chunk_caps(vk: &infr_core::config::VulkanCfg) -> (u64, u64) {
     (
         vk.bda_chunk_elems.unwrap_or(BDA_CHUNK_UNIT_MAX),
@@ -992,14 +990,64 @@ fn bda_gemv_needs_chunk(
 ) -> bool {
     let (block_elems, block_bytes) = infr_gguf::block_layout(dtype);
     let whole_elems = w_base as u64 + (out_f as u64) * (in_f as u64);
-    // Row bytes are exact only when a row is a whole number of blocks (always true for a real weight
-    // row); if it somehow isn't, fall back to the element cap alone rather than mis-estimate bytes.
-    let whole_bytes = if in_f.is_multiple_of(block_elems) {
-        (out_f as u64) * ((in_f / block_elems) as u64) * (block_bytes as u64)
+    // Row bytes are exact only when a row and slice offset are whole numbers of blocks (always
+    // true for a real weight); if somehow not, fall back to the element cap alone rather than
+    // mis-estimate bytes.
+    let whole_bytes = if in_f.is_multiple_of(block_elems) && w_base.is_multiple_of(block_elems) {
+        ((w_base / block_elems) as u64 + (out_f as u64) * ((in_f / block_elems) as u64))
+            * (block_bytes as u64)
     } else {
         0
     };
     whole_elems >= caps.0 || whole_bytes >= caps.1
+}
+
+/// Load-time guard for the BDA chunk caps (`kernels.vulkan.bda_chunk_elems` and
+/// `kernels.vulkan.bda_chunk_bytes`). For a `[out_f, in_f]` dense weight, if it breaches either
+/// active cap, checks that both caps can split the weight along `out_f` into at least one
+/// `BDA_CHUNK_ROW_ALIGN`-aligned group of rows — returning an `Err` naming the config key and
+/// the minimum required value instead of panicking later when the GEMV is recorded.
+pub fn check_bda_chunk_cap(
+    name: &str,
+    dtype: infr_core::DType,
+    in_f: usize,
+    out_f: usize,
+    vk: &infr_core::config::VulkanCfg,
+) -> std::result::Result<(), String> {
+    let (elem_cap, byte_cap) = bda_chunk_caps(vk);
+    if !bda_gemv_needs_chunk(dtype, in_f, out_f, 0, (elem_cap, byte_cap)) {
+        return Ok(());
+    }
+    let (block_elems, block_bytes) = infr_gguf::block_layout(dtype);
+    if !in_f.is_multiple_of(block_elems) {
+        return Err(format!(
+            "weight tensor {name}: in_f {in_f} is not a whole number of {dtype:?} blocks \
+             ({block_elems}), so it cannot be split under the BDA addressing caps"
+        ));
+    }
+    let row_elems = in_f as u64;
+    let row_bytes = ((in_f / block_elems) * block_bytes) as u64;
+    let min_elem_cap = (BDA_CHUNK_ROW_ALIGN as u64)
+        .saturating_mul(row_elems)
+        .saturating_add(1);
+    let min_byte_cap = (BDA_CHUNK_ROW_ALIGN as u64)
+        .saturating_mul(row_bytes)
+        .saturating_add(1);
+    if elem_cap < min_elem_cap {
+        return Err(format!(
+            "weight tensor {name} ([{out_f}, {in_f}] {dtype:?}) breaches the BDA addressing cap, \
+             but `kernels.vulkan.bda_chunk_elems` ({elem_cap}) is too small to split it into \
+             {BDA_CHUNK_ROW_ALIGN}-row chunks (minimum: {min_elem_cap})"
+        ));
+    }
+    if byte_cap < min_byte_cap {
+        return Err(format!(
+            "weight tensor {name} ([{out_f}, {in_f}] {dtype:?}) breaches the BDA addressing cap, \
+             but `kernels.vulkan.bda_chunk_bytes` ({byte_cap}) is too small to split it into \
+             {BDA_CHUNK_ROW_ALIGN}-row chunks (minimum: {min_byte_cap})"
+        ));
+    }
+    Ok(())
 }
 
 /// Whether a `[out_f, in_f]` dense weight breaches a u32 addressing cap (at slice offset 0). The
@@ -1057,23 +1105,28 @@ struct OutRowChunk {
     o0: usize,
     /// Number of output rows in this chunk.
     n: usize,
-    /// Byte offset of row `o0` from the tensor base (`chunk_base = tensor.device_addr() + byte_off`).
+    /// Byte offset of row `o0` (plus any 4-byte-aligned portion of `w_base`) from the tensor base
+    /// (`chunk_base = tensor.device_addr() + byte_off`). Always a multiple of 4 so `ArenaWords`
+    /// keeps its `buffer_reference_align = 4` alignment.
     byte_off: u64,
+    /// Residual within-chunk element offset for `pc.w_base`: `0` when `w_base` folds cleanly into
+    /// a 4-byte-aligned `byte_off` (all fused-QKV and DSV4 `wo_a` slices), at most 3 blocks when
+    /// `w_base`'s byte offset is not 4-byte aligned, or the original `w_base` when no split ran.
+    w_base: usize,
 }
 
-/// Split the `out_f` output rows of a `[out_f, in_f]` dense weight into dispatch chunks each
-/// strictly under BOTH the element cap (`elem_cap`) and the byte cap (`byte_cap`). Returns a single
-/// whole-tensor chunk (`o0=0, n=out_f, byte_off=0`) whenever the tensor already fits — the
-/// zero-cost path for every current model. Chunk starts are [`BDA_CHUNK_ROW_ALIGN`]-aligned.
+/// Split the `out_f` output rows of a `[out_f, in_f]` dense weight (at within-tensor element
+/// offset `w_base`) into dispatch chunks each strictly under BOTH the element cap (`elem_cap`) and
+/// the byte cap (`byte_cap`). Returns a single whole-slice chunk (`o0=0, n=out_f, byte_off=0,
+/// w_base`) whenever the slice already fits — the zero-cost path for every current model. Chunk
+/// starts are [`BDA_CHUNK_ROW_ALIGN`]-aligned.
 ///
-/// Errors (never loops forever) when a SINGLE output row already breaches a cap —
-/// `in_f >= elem_cap` or one row `>= byte_cap`, or a forced cap so small it can't hold even one
-/// aligned group of rows.
-/// A nonzero `w_base` (a fused-QKV slice offset) on a breaching tensor is rejected: the chunk base
-/// folds into the 64-bit arena address, leaving `w_base` for the shader's per-output index, and
-/// mixing a breaching tensor with a nonzero slice offset is not wired. At the default caps only
-/// lm_head/embed breach, at `w_base == 0`; a lowered cap can make other weights breach, and a
-/// sliced one can carry a nonzero `w_base`.
+/// When `w_base` is nonzero (e.g. fused-QKV decode or a quantized DSV4 `wo_a` group) and the slice
+/// breaches a cap, the 4-byte-aligned portion of `w_base` is folded into `byte_off` (leaving at
+/// most a tiny sub-dword block remainder in `chunk.w_base`).
+///
+/// Errors (never loops forever) when `in_f` or `w_base` is not a whole number of dtype blocks, or
+/// when a single aligned group of rows cannot fit under the active caps.
 fn bda_out_f_chunks(
     dtype: infr_core::DType,
     in_f: usize,
@@ -1088,28 +1141,58 @@ fn bda_out_f_chunks(
             "chunk-split: in_f {in_f} is not a whole number of {dtype:?} blocks ({block_elems})"
         ));
     }
+    if !w_base.is_multiple_of(block_elems) {
+        return Err(format!(
+            "chunk-split: w_base {w_base} is not a whole number of {dtype:?} blocks ({block_elems})"
+        ));
+    }
     let row_elems = in_f as u64;
     let row_bytes = ((in_f / block_elems) * block_bytes) as u64;
+    let base_blocks = w_base / block_elems;
+    let base_bytes = (base_blocks as u64) * (block_bytes as u64);
     let whole_elems = w_base as u64 + (out_f as u64) * row_elems;
-    let whole_bytes = (out_f as u64) * row_bytes;
+    let whole_bytes = base_bytes + (out_f as u64) * row_bytes;
     if whole_elems < elem_cap && whole_bytes < byte_cap {
         return Ok(vec![OutRowChunk {
             o0: 0,
             n: out_f,
             byte_off: 0,
+            w_base,
         }]);
     }
-    if w_base != 0 {
-        return Err(format!(
-            "chunk-split: a breaching weight with a nonzero slice offset (w_base={w_base}) is \
-             unsupported — the chunk base folds into the 64-bit arena address"
-        ));
+    // Fold the 4-byte-aligned prefix of `w_base` into `byte_off` (matching `ArenaWords`'s
+    // `buffer_reference_align = 4`), leaving any sub-dword block remainder in `chunk.w_base`.
+    let blocks_per_dword = match block_bytes % 4 {
+        0 => 1,
+        2 => 2,
+        _ => 4,
+    };
+    let aligned_blocks = (base_blocks / blocks_per_dword) * blocks_per_dword;
+    let rem_blocks = base_blocks - aligned_blocks;
+    let folded_base_bytes = (aligned_blocks as u64) * (block_bytes as u64);
+    let rem_w_base = rem_blocks * block_elems;
+    let rem_bytes = (rem_blocks as u64) * (block_bytes as u64);
+    if rem_w_base as u64 + (out_f as u64) * row_elems < elem_cap
+        && rem_bytes + (out_f as u64) * row_bytes < byte_cap
+    {
+        return Ok(vec![OutRowChunk {
+            o0: 0,
+            n: out_f,
+            byte_off: folded_base_bytes,
+            w_base: rem_w_base,
+        }]);
     }
     // Rows per chunk under each cap (strict `<`), then floored to the row alignment so every chunk
     // start keeps the output/x binding offset device-aligned. A zero row size (impossible for a
     // real weight — guarded only so the division can't trap) imposes no limit.
-    let by_elem = (elem_cap - 1).checked_div(row_elems).unwrap_or(u64::MAX);
-    let by_byte = (byte_cap - 1).checked_div(row_bytes).unwrap_or(u64::MAX);
+    let by_elem = elem_cap
+        .saturating_sub(1 + rem_w_base as u64)
+        .checked_div(row_elems)
+        .unwrap_or(u64::MAX);
+    let by_byte = byte_cap
+        .saturating_sub(1 + rem_bytes)
+        .checked_div(row_bytes)
+        .unwrap_or(u64::MAX);
     let max_rows = (by_elem.min(by_byte) as usize) / BDA_CHUNK_ROW_ALIGN * BDA_CHUNK_ROW_ALIGN;
     if max_rows == 0 {
         return Err(format!(
@@ -1124,7 +1207,8 @@ fn bda_out_f_chunks(
         chunks.push(OutRowChunk {
             o0,
             n: max_rows.min(out_f - o0),
-            byte_off: (o0 as u64) * row_bytes,
+            byte_off: folded_base_bytes + (o0 as u64) * row_bytes,
+            w_base: rem_w_base,
         });
         o0 += max_rows;
     }
@@ -2408,8 +2492,8 @@ impl<'a> Recorder<'a> {
     /// runs on a genuinely over-cap projection.
     /// `residual` present ⇒ the fused-add binding order `[filler, x, residual, y]`; absent ⇒
     /// `[filler, x, y]`. `grid(chunk_n)` gives the workgroup count for a `chunk_n`-row chunk at ONE
-    /// input row. `push` carries `in_f` (`[4..8]`) and `w_base` (`[12..16]`) unchanged; this
-    /// overwrites `rows` (`[0..4]` → 1), `out_f` (`[8..12]`) and the arena base (`[16..24]`).
+    /// input row. `push` carries `in_f` (`[4..8]`) unchanged; this overwrites `rows` (`[0..4]` →
+    /// 1), `out_f` (`[8..12]`), `w_base` (`[12..16]`) and the arena base (`[16..24]`).
     #[allow(clippy::too_many_arguments)]
     fn dispatch_gemv_chunked(
         &self,
@@ -2460,6 +2544,7 @@ impl<'a> Recorder<'a> {
                 }
                 let base = arena_addr + c.byte_off;
                 push[8..12].copy_from_slice(&(c.n as u32).to_ne_bytes());
+                push[12..16].copy_from_slice(&(c.w_base as u32).to_ne_bytes());
                 push[16..20].copy_from_slice(&(base as u32).to_ne_bytes());
                 push[20..24].copy_from_slice(&((base >> 32) as u32).to_ne_bytes());
                 let out_off = r * out_f + c.o0;
@@ -14084,7 +14169,7 @@ mod chunk_math_tests {
     //! output-row chunking stays under both u32 addressing caps, covers every row exactly once,
     //! keeps chunk starts binding-offset aligned, and fails loudly (never loops) on an un-chunkable
     //! single row. This is the math a `>= 2^32`-element lm_head/embed relies on to run at all.
-    use super::{bda_out_f_chunks, OutRowChunk, BDA_CHUNK_ROW_ALIGN};
+    use super::{bda_out_f_chunks, check_bda_chunk_cap, OutRowChunk, BDA_CHUNK_ROW_ALIGN};
     use infr_core::DType;
 
     const CAP: u64 = 1 << 32; // the production element/byte cap
@@ -14096,8 +14181,21 @@ mod chunk_math_tests {
         dtype: DType,
         byte_cap: u64,
     ) {
+        assert_covers_with_base(chunks, out_f, in_f, 0, dtype, CAP, byte_cap);
+    }
+
+    fn assert_covers_with_base(
+        chunks: &[OutRowChunk],
+        out_f: usize,
+        in_f: usize,
+        w_base: usize,
+        dtype: DType,
+        elem_cap: u64,
+        byte_cap: u64,
+    ) {
         let (be, bb) = infr_gguf::block_layout(dtype);
         let row_bytes = ((in_f / be) * bb) as u64;
+        let base_bytes = ((w_base / be) * bb) as u64;
         // Contiguous, gap-free cover of [0, out_f) with aligned, cap-respecting chunks.
         let mut next = 0usize;
         for c in chunks {
@@ -14108,17 +14206,28 @@ mod chunk_math_tests {
                 "chunk start must be row-aligned"
             );
             assert_eq!(
-                c.byte_off,
-                (c.o0 as u64) * row_bytes,
-                "byte_off = o0 * row_bytes"
+                c.byte_off % 4,
+                0,
+                "chunk byte_off must stay 4-byte aligned for ArenaWords"
+            );
+            assert_eq!(
+                c.w_base % be,
+                0,
+                "residual chunk w_base must be a whole number of blocks"
+            );
+            let rem_bytes = ((c.w_base / be) * bb) as u64;
+            assert_eq!(
+                c.byte_off + rem_bytes,
+                base_bytes + (c.o0 as u64) * row_bytes,
+                "byte_off + rem_bytes must equal exact byte offset of slice row o0"
             );
             assert!(c.n >= 1);
             assert!(
-                (c.n as u64) * (in_f as u64) < CAP,
+                c.w_base as u64 + (c.n as u64) * (in_f as u64) < elem_cap,
                 "chunk elements under the cap"
             );
             assert!(
-                (c.n as u64) * row_bytes < byte_cap,
+                rem_bytes + (c.n as u64) * row_bytes < byte_cap,
                 "chunk bytes under the cap"
             );
             next += c.n;
@@ -14139,7 +14248,8 @@ mod chunk_math_tests {
             vec![OutRowChunk {
                 o0: 0,
                 n: 151936,
-                byte_off: 0
+                byte_off: 0,
+                w_base: 0,
             }]
         );
     }
@@ -14216,21 +14326,111 @@ mod chunk_math_tests {
     }
 
     #[test]
-    fn nonzero_slice_offset_on_breach_errors() {
-        // A breaching tensor with a nonzero within-tensor slice offset (fused-QKV) is unsupported:
-        // the chunk base folds into the arena address, so mixing the two must fail loudly rather
-        // than mis-address. At the default caps no such tensor exists (only lm_head/embed breach,
-        // at w_base 0); a lowered cap can make a sliced weight breach.
-        let out_f = (CAP / 1024) as usize + 1;
-        assert!(bda_out_f_chunks(DType::F16, 1024, out_f, 512, CAP, u64::MAX).is_err());
-        // A nonzero offset on a NON-breaching tensor is fine (the common fused-QKV case).
-        assert!(bda_out_f_chunks(DType::F16, 1024, 4096, 512, CAP, CAP).is_ok());
+    fn nonzero_slice_offset_folds_into_chunk_base() {
+        // Fused-QKV decode (e.g. K slice at w_base = qrow * in_f, V slice at (qrow + kvrow) * in_f)
+        // under a lowered element cap: `w_base` folds cleanly into each chunk's 4-byte-aligned
+        // `byte_off` with `chunk.w_base == 0`.
+        let (in_f, qrow, kvrow) = (1024usize, 1024usize, 256usize);
+        let k_base = qrow * in_f;
+        let v_base = (qrow + kvrow) * in_f;
+        let elem_cap = (128 * in_f + 1) as u64; // fits 128 rows per chunk
+        for (dt, base) in [
+            (DType::Q4K, k_base),
+            (DType::Q4K, v_base),
+            (DType::Q8_0, v_base),
+            (DType::F16, k_base),
+        ] {
+            let chunks = bda_out_f_chunks(dt, in_f, kvrow, base, elem_cap, u64::MAX).unwrap();
+            assert_eq!(chunks.len(), 2, "{dt:?}: 256 rows at 128/chunk -> 2 chunks");
+            assert!(
+                chunks.iter().all(|c| c.w_base == 0),
+                "{dt:?}: 4-byte aligned w_base folds completely"
+            );
+            assert_covers_with_base(&chunks, kvrow, in_f, base, dt, elem_cap, u64::MAX);
+        }
+
+        // When `w_base` alone pushes the slice past the cap while the slice itself fits, folding
+        // `w_base` into `byte_off` produces a single chunk without splitting `out_f`.
+        let single_cap = (kvrow * in_f + 1) as u64;
+        let single =
+            bda_out_f_chunks(DType::Q4K, in_f, kvrow, v_base, single_cap, u64::MAX).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].w_base, 0);
+        assert_covers_with_base(
+            &single,
+            kvrow,
+            in_f,
+            v_base,
+            DType::Q4K,
+            single_cap,
+            u64::MAX,
+        );
+
+        // Sub-dword block offset (Q8_0 has 34-byte blocks, so 1 block = 34 bytes is not 4-byte
+        // aligned): the aligned prefix folds into `byte_off`, leaving 1 block (32 elems) in
+        // `chunk.w_base` so `ArenaWords` stays 4-byte aligned.
+        let odd_block_base = 3 * 32; // 3 blocks = 102 bytes -> 2 blocks (68 bytes) folded, 1 block (32 elems) residual
+        let odd_cap = (128 * in_f + 33) as u64;
+        let odd =
+            bda_out_f_chunks(DType::Q8_0, in_f, 256, odd_block_base, odd_cap, u64::MAX).unwrap();
+        assert_eq!(odd.len(), 2);
+        assert!(odd.iter().all(|c| c.w_base == 32 && c.byte_off % 4 == 0));
+        assert_covers_with_base(
+            &odd,
+            256,
+            in_f,
+            odd_block_base,
+            DType::Q8_0,
+            odd_cap,
+            u64::MAX,
+        );
+
+        // A nonzero offset on a NON-breaching tensor keeps the zero-cost single-chunk path.
+        let unsplit = bda_out_f_chunks(DType::F16, 1024, 4096, 512, CAP, CAP).unwrap();
+        assert_eq!(
+            unsplit,
+            vec![OutRowChunk {
+                o0: 0,
+                n: 4096,
+                byte_off: 0,
+                w_base: 512,
+            }]
+        );
     }
 
     #[test]
-    fn in_f_not_block_multiple_errors() {
-        // A row that isn't a whole number of blocks would mis-map byte offsets — reject.
+    fn in_f_or_w_base_not_block_multiple_errors() {
+        // A row or slice offset that isn't a whole number of blocks would mis-map byte offsets.
         assert!(bda_out_f_chunks(DType::Q4K, 100, 4096, 0, CAP, CAP).is_err());
+        assert!(bda_out_f_chunks(DType::Q4K, 1024, 4096, 100, CAP, CAP).is_err());
+    }
+
+    #[test]
+    fn check_bda_chunk_cap_refuses_too_small_and_accepts_minimum() {
+        let mut vk = infr_core::config::VulkanCfg::default();
+        // Default caps accept normal dense weights.
+        check_bda_chunk_cap("blk.0.ffn_down.weight", DType::Q4K, 1024, 4096, &vk).unwrap();
+
+        // Minimum element cap for in_f = 1024 is 64 * 1024 + 1 = 65537.
+        vk.bda_chunk_elems = Some(65536);
+        let err = check_bda_chunk_cap("blk.0.ffn_down.weight", DType::Q4K, 1024, 4096, &vk)
+            .expect_err("cap below 64-row minimum must fail");
+        assert!(err.contains("kernels.vulkan.bda_chunk_elems"), "{err}");
+        assert!(err.contains("65537"), "{err}");
+
+        vk.bda_chunk_elems = Some(65537);
+        check_bda_chunk_cap("blk.0.ffn_down.weight", DType::Q4K, 1024, 4096, &vk).unwrap();
+
+        // Minimum byte cap for in_f = 1024 Q4K (row_bytes = 4 * 144 = 576) is 64 * 576 + 1 = 36865.
+        vk.bda_chunk_elems = None;
+        vk.bda_chunk_bytes = Some(36864);
+        let err = check_bda_chunk_cap("blk.0.attn_q.weight", DType::Q4K, 1024, 4096, &vk)
+            .expect_err("byte cap below 64-row minimum must fail");
+        assert!(err.contains("kernels.vulkan.bda_chunk_bytes"), "{err}");
+        assert!(err.contains("36865"), "{err}");
+
+        vk.bda_chunk_bytes = Some(36865);
+        check_bda_chunk_cap("blk.0.attn_q.weight", DType::Q4K, 1024, 4096, &vk).unwrap();
     }
 }
 

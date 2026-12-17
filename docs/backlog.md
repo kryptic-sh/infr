@@ -855,41 +855,16 @@ driver-dependent.
   kernels' masked-V handling is not exercised by any device here. It needs a
   device with that tier.
 
-### B-BDA-CHUNK-CAP-PANIC — BDA chunk caps can panic at record time, and an unattributed crossover figure (2026-12-13)
+### B-DISK-STREAMING-CROSSOVER — Unattributed crossover figure in `docs/internals/disk-streaming.md` §1.3 (2026-12-13)
 
-**Kind:** code defect (below) · **Found by:** the S10 review of `docs/config.md`
-(plan 37), which checked each documented key against its read site.
-`docs/config.md` documents today's behaviour of the BDA chunk caps, panic
-included, and the code matches it. What is missing is the decided check below.
+**Kind:** perf measurement · **Found by:** the S10 review of `docs/config.md`
+(plan 37).
 
-**The defect:** a config value must not panic, and this one does from the
-environment, the file and `--set` alike. Whether a cap is big enough to split a
-weight depends on the weight's row size, so it cannot be checked when the config
-loads. **Decided (owner, 2026-12-13):** check at model load. Once the model's
-shapes are known (beside `bda_weight_alloc`), refuse a cap too small to split
-some weight that breaches it, with an error naming the key and the minimum. The
-check must cover every dense weight, not only the LM head and embedding tables:
-a lowered cap reaches them all. The file and `--set` paths also refuse 0 and 1,
-as the environment does. Also open (read from the tree by review, not
-reproduced): `bda_out_f_chunks` refuses a breaching weight with a nonzero
-`w_base`, and `dispatch_gemv_chunked` `.expect`s it. The main case is fused-QKV
-decode: the `fuse_qkv` arm in `runner.rs` emits `Op::Linear` on `aw.wq` with
-`w_off` of `qrow*ne` and `(qrow+kvrow)*ne`. The DSV4 grouped output projection
-(`w_off = grp*olr*hdg`) is affected only for a quantized `wo_a`; a float `wo_a`
-goes through `float_linear` and never reaches `bda_out_f_chunks`. For a native
-quant dtype, `quant_linear` passes `w_off` on as `w_base` to
-`linear_native_*_at`, which calls `bda_gemv_needs_chunk` with it; under a
-lowered element cap at or below the slice's end offset it chunks,
-`bda_out_f_chunks` returns the nonzero-offset `Err`, and the `.expect` panics.
-The decided load-time minimum-cap check does not prevent this. The fix is either
-to fold `w_base` into each chunk's base address or to refuse such slices at
-load. Until the code lands the docs describe the gap.
-
-**Also:** `docs/internals/disk-streaming.md` §1.3's "measured crossover" (about
-a quarter of Qwen3-14B Q8_0 overflowing, where streaming starts to beat the CPU
-backend) comes from the README section added in `9bfd76df` (2026-07-11), which
-does not name the device. A re-measurement on a named device, recorded on its
-page under `docs/perf/devices/`, would replace it.
+`docs/internals/disk-streaming.md` §1.3's "measured crossover" (about a quarter
+of Qwen3-14B Q8_0 overflowing, where streaming starts to beat the CPU backend)
+comes from the README section added in `9bfd76df` (2026-07-11), which does not
+name the device. A re-measurement on a named device, recorded on its page under
+`docs/perf/devices/`, would replace it.
 
 ### B-NATIVE-BACKENDS-LATER — CUDA, ROCm and MLX: revisit once the hardware is on the project (2026-12-15)
 

@@ -402,8 +402,9 @@ alternated over two rounds, under `gatr perf`, started at a 1-minute load below
 
 - The 2-token turns split by model: the 0.6B and 1.7B gain 4 to 19% at 8k to
   32k, and the 8B loses (8192: 72.6/72.1 to 67.5/67.8; 16384: 52.3/53.2 to
-  48.0/48.0; 32768: 34.7/34.4 to 31.6/31.6 t/s). The Xe1 row stopped at 4 for
-  the same kind of 2-token loss.
+  48.0/48.0; 32768: 34.7/34.4 to 31.6/31.6 t/s). The Xe1 row initially stopped
+  at 4 for the same kind of 2-token loss before `subgroup = 16` removed its
+  SIMD32 spills and let Xe1 drop to 2 on 2026-12-17.
 - Default against `attn_mrows.min_rows = 3`, a separate run of the same setup
   (release binary sha256 prefix `9299a815d2c4`, not recorded against a commit;
   pp2 stays on the default route, pp3 and pp4 take the win): the per-cell t/s
@@ -543,11 +544,11 @@ the two `finished in` timings differ), and the three red runs (`red-scale.log`,
 **Related, not this row.** Whether a lower `attn_mrows.min_rows` becomes the
 default waits on the orchestrator's RX 7900 XTX and Raphael A/B (12, 4, 3 and 2,
 at pp2 and pp4 at 16k and 32k, plus the shallow check). The existing rows choose
-differently: Xe1 (ANV) and RDNA2 under the AMD Windows driver set 4 with
-`min_kv` 2048, the MX550 sets 2 with `min_kv` 1024. A default flip would make
-whichever of those rows it matches redundant. Two-token turns at depth trail
-llama.cpp (1.7B pp2@16k 106 against 161 t/s) and are the next diagnosis on this
-card.
+differently: Xe1 (ANV) sets 2 with `min_kv` 2048, RDNA2 under the AMD Windows
+driver sets 4 with `min_kv` 2048, and the MX550 sets 2 with `min_kv` 1024. A
+default flip would make whichever of those rows it matches redundant. Two-token
+turns at depth trail llama.cpp (1.7B pp2@16k 106 against 161 t/s) and are the
+next diagnosis on this card.
 
 The deep-decode accuracy finding on AMD Windows, which bears on how any row for
 this knob is gated, is `B-MROWS-UB4-DEEP-DECODE-SENSITIVITY` (below).
@@ -2740,11 +2741,6 @@ ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
    - Open: why pp8@d8192 is flat on the Xe1 under `gqa_heads` when pp4 loses
      most of its rate. Whether pp8 takes this tier at all at that depth was not
      checked.
-   - Open, to measure: `attn_mrows.min_rows` 2 against 4 at `gqa_heads` 1 in one
-     run, on the Xe1 at pp2@d8192. The only figures are from two different runs
-     (13.61 t/s at `min_rows` 2, 16.68 and 16.46 at the default) and suggest the
-     one-head batched tier is slower than per-row `attn_partial` there; not a
-     matched A/B.
    - Not done, 2026-12-15: `attn_partial` could share heads the same way,
      bit-identically. At the defaults (`attn_mrows.min_rows` 12,
      `attn_mrows.min_kv` 8192), rows 2-11 at depth, and every row count below 64
@@ -2896,13 +2892,14 @@ removed from `crates/infr-vulkan/src/tuning/table.toml`:
   `subgroupAdd` plus a shared-memory add) differs by 1 ULP in reduction-tree
   order, which likely contributes to the Xe1's `pp8` dip.
 - **Remaining per-device / pending A/Bs on RX 7900 XTX:**
-  - `attn_mrows.min_rows = 4`, `attn_mrows.min_kv = 2048`,
-    `attn_flash.min_kv_deep = 1024`: proven +35% to +243% on Intel Xe1
-    (`intel-xe-lp-anv-integrated-attn-depth-short`) and +48.4% (`pp4@d4096`
-    31.80 → 47.20 t/s) on Raphael iGPU AMD Windows
-    (`amd-proprietary-rdna2-integrated-attn-depth-short`). MX550 keeps
-    `nvidia-mx550-attn-depth-short` (`min_rows = 2`, `min_kv = 1024`, keeping
-    `min_kv_deep = 8192`).
+  - `attn_mrows.min_rows` / `attn_mrows.min_kv` / `attn_flash.min_kv_deep`:
+    Intel Xe1 (`intel-xe-lp-anv-integrated-attn-depth-short`) sets
+    `min_rows = 2`, `min_kv = 2048`, `min_kv_deep = 1024` (`+35%` to `+243%` on
+    `pp4..pp16`, and with `subgroup = 16`, `+24.8%` to `+56.5%` on `pp2`);
+    Raphael iGPU AMD Windows (`amd-proprietary-rdna2-integrated-attn-depth-short`)
+    sets `min_rows = 4`, `min_kv = 2048`, `min_kv_deep = 1024` (`+48.4%`,
+    `pp4@d4096` 31.80 → 47.20 t/s); MX550 keeps `nvidia-mx550-attn-depth-short`
+    (`min_rows = 2`, `min_kv = 1024`, keeping `min_kv_deep = 8192`).
 - **Coopmat-only (`f16cm`, N/A on Intel Xe1 & MX550):** `attn_flash.row_own`,
   `attn_flash.sg_rows`, `attn_flash.gqa_fold` (proven bit-identical wins across
   RDNA3 RADV/AMD Windows and RDNA4 RADV).

@@ -1437,8 +1437,9 @@ pub(crate) static PARAMS: &[Param] = &[
               n_chunks, nkv) (-DROWS_X builds of attn_partial.comp, bit-identical to the default \
               grid) so every reader of one (kvh, chunk) K/V slice runs together for L2 reuse; \
               rows == 1 decode is untouched",
-        rule: "false (a row turns it on for integrated AMD RDNA2 under Mesa RADV via \
-               radv-rdna2-integrated-attn-split-rows-x)",
+        rule: "false (rows turn it on for integrated AMD RDNA2 under Mesa RADV via \
+               radv-rdna2-integrated-attn-split-rows-x and for the NVIDIA MX550 via \
+               nvidia-mx550-attn-split-rows-x)",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.attn_split_rows_x),
         set: |t, _, v| t.attn_split_rows_x = v.flag(),
@@ -1521,8 +1522,8 @@ pub(crate) static PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "fewest query rows that take the rows-batched split-K tier at attn_mrows.min_kv+ \
               keys (hd=128 shapes below attn_flash.min_head_rows also enter from 8 rows)",
-        rule: "12 (rows lower it to 4 for integrated Intel Xe1 under Mesa ANV and integrated AMD \
-               RDNA2 under AMD_PROPRIETARY, and to 2 for the NVIDIA MX550)",
+        rule: "12 (rows lower it to 4 for integrated AMD RDNA2 under AMD_PROPRIETARY, and to 2 \
+               for integrated Intel Xe1 under Mesa ANV and the NVIDIA MX550)",
         default: |_, _| Value::Uint(12),
         get: |t, _| Value::Uint(t.attn_mrows_min_rows as u64),
         set: |t, _, v| t.attn_mrows_min_rows = v.usize(),

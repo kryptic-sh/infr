@@ -494,7 +494,9 @@ fn defaults_are_the_pre_table_rules() {
         );
         assert_eq!(
             (t.attn_mrows_min_rows, t.attn_mrows_min_kv),
-            if xe1_anv_igpu || rdna2_amdwin_igpu {
+            if xe1_anv_igpu {
+                (2, 2048)
+            } else if rdna2_amdwin_igpu {
                 (4, 2048)
             } else if mx550 {
                 (2, 1024)
@@ -2222,21 +2224,34 @@ fn decode_chunk_floor_follows_the_device_facts() {
 }
 
 /// `attn_split.rows_x` defaults to `false` except for integrated AMD RDNA2 under Mesa RADV
-/// (`radv-rdna2-integrated-attn-split-rows-x`), can be overridden via `INFR_TUNE`, and refuses
-/// non-boolean values.
+/// (`radv-rdna2-integrated-attn-split-rows-x`) and the NVIDIA MX550
+/// (`nvidia-mx550-attn-split-rows-x`), restores `false` under `rows = false`, can be overridden
+/// via `INFR_TUNE`, and refuses non-boolean values.
 #[test]
 fn attn_split_rows_x_defaults_false_and_parses() {
     for (id, _) in fixtures() {
-        let want = id == "raphael-igpu-radv";
-        assert_eq!(fixture_tuning(&id).attn_split_rows_x, want, "{id}");
+        let want = matches!(id.as_str(), "raphael-igpu-radv" | "mx550-nvidia");
+        let r = resolve_fixture(&id, &Config::default());
+        assert_eq!(r.tuning.attn_split_rows_x, want, "{id}");
+        let want_src = match id.as_str() {
+            "raphael-igpu-radv" => "row radv-rdna2-integrated-attn-split-rows-x",
+            "mx550-nvidia" => "device row nvidia-mx550-attn-split-rows-x",
+            _ => "default",
+        };
+        assert_eq!(
+            value_of(&r, "attn_split.rows_x"),
+            (want.to_string(), want_src.into()),
+            "{id}"
+        );
     }
     let mut no_rows = Config::default();
     no_rows.kernels.vulkan.tuning.rows = false;
-    assert!(
-        !resolve_fixture("raphael-igpu-radv", &no_rows)
-            .tuning
-            .attn_split_rows_x
-    );
+    for id in ["raphael-igpu-radv", "mx550-nvidia"] {
+        assert!(
+            !resolve_fixture(id, &no_rows).tuning.attn_split_rows_x,
+            "{id} rows=false"
+        );
+    }
     let r = resolve_fixture(
         "rx7900xtx-radv",
         &env_cfg(&[("INFR_TUNE", "attn_split.rows_x=true")]),
@@ -3103,7 +3118,7 @@ fn attn_flash_depth_and_head_thresholds_default_and_override() {
 }
 
 /// `attn_mrows.{enabled,min_rows,min_kv}` default to `(true, 12, 8192)` on every fixture except
-/// integrated Intel Xe1 under Mesa ANV (`(true, 4, 2048)`), integrated AMD RDNA2 under
+/// integrated Intel Xe1 under Mesa ANV (`(true, 2, 2048)`), integrated AMD RDNA2 under
 /// `AMD_PROPRIETARY` (`(true, 4, 2048)`), and the NVIDIA MX550 (`(true, 2, 1024)`), restore
 /// generic defaults under `rows = false`, honor overrides from `INFR_TUNE`,
 /// `[kernels.vulkan.tune]`, and `--set`, and reject out-of-range `attn_mrows.min_rows` outside
@@ -3116,7 +3131,7 @@ fn attn_mrows_thresholds_default_and_override() {
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
         let (want_rows, want_kv, want_src) = match id.as_str() {
-            IGPU => (4, 2048, "row intel-xe-lp-anv-integrated-attn-depth-short"),
+            IGPU => (2, 2048, "row intel-xe-lp-anv-integrated-attn-depth-short"),
             RAPHAEL_WIN => (
                 4,
                 2048,

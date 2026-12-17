@@ -39,16 +39,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **`attn_split.rows_x` Vulkan tuning parameter** (default `false`; enabled on
   integrated AMD RDNA2 under Mesa RADV via
-  `radv-rdna2-integrated-attn-split-rows-x`): switches static small-m
+  `radv-rdna2-integrated-attn-split-rows-x` and on NVIDIA MX550 via
+  `nvidia-mx550-attn-split-rows-x`, see Changed below): switches static small-m
   (`rows > 1`) split-K attention pass 1 (`attn_partial.comp`) to the row-major
   `-DROWS_X` grid `(rows * group, n_chunks, nkv)` so every reader of one
   `(kvh, chunk)` K/V slice runs consecutively along `x` for L2 reuse, while
   leaving `rows == 1` decode, `attn_decode`, and `attn_mrows` untouched.
   Bit-identical to the default grid (`attn_partial_rows_x_matches_bitwise`).
   Measured `+4.9%` to `+30.0%` on Raphael iGPU RADV (`Qwen3-0.6B`
-  `pp2`/`pp4`/`pp8@d4096` and `pp4@d16384`) and mixed on RX 7900 XTX RADV
-  (`+1.8%` to `+6.6%` on `Qwen3-8B` `pp2`/`pp4@d32768`, `-5.7%` on
-  `Qwen3-30B-A3B` `pp4@d32768`, `-3.3%` on `Qwen3-0.6B` `pp4@d16384`).
+  `pp2`/`pp4`/`pp8@d4096` and `pp4@d16384`), `+8.3%` to `+24.3%` on NVIDIA
+  MX550, and mixed on RX 7900 XTX RADV (`+1.8%` to `+6.6%` on `Qwen3-8B`
+  `pp2`/`pp4@d32768`, `-5.7%` on `Qwen3-30B-A3B` `pp4@d32768`, `-3.3%` on
+  `Qwen3-0.6B` `pp4@d16384`) and Intel Xe1 ANV (`+10.4%` to `+19.2%` on
+  `hd = 128` `pp2`, `-2.4%` to `-2.7%` on `gemma-3-1b-it` `pp4`/`pp8@d16384`,
+  kept `false`).
 - **`infr_core::backend::Backend::device_reclaimable`**, defaulted to `None`: an
   estimate of the device memory a backend holds that nothing uses and gives back
   before it refuses an allocation or sends a KV buffer to system RAM. The Vulkan
@@ -178,6 +182,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **NVIDIA MX550 now enables `attn_split.rows_x = true`
+  (`nvidia-mx550-attn-split-rows-x`).** Switching static small-m (`rows > 1`)
+  split-K attention pass 1 (`attn_partial.comp`) to the bit-identical `-DROWS_X`
+  grid (`attn_partial_rows_x_matches_bitwise` PASS on `Vulkan1`) speeds all 5
+  measured cells on the MX550 (driver `620.85.02`, ABBA `-r 3` means) by `+8.3%`
+  to `+24.3%`: `gemma-3-1b-it` `Q4_K_M` `pp4@d16384` `209.77` → `227.12` t/s
+  (`+8.3%`), `pp8@d16384` `252.98` → `295.71` (`+16.9%`), `pp16@d16384` `258.99`
+  → `313.29` (`+21.0%`); `Qwen3.5-0.8B` `Q4_K_M` `pp4@d8192` `170.16` → `192.88`
+  (`+13.4%`), `pp8@d8192` `215.88` → `268.36` (`+24.3%`)
+  (`docs/kernel-tuning.md`, `docs/perf/devices/mx550.md`).
+- **Integrated Intel Xe1 under Mesa ANV now lowers `attn_mrows.min_rows` from
+  `4` to `2` (`intel-xe-lp-anv-integrated-attn-depth-short`) and keeps
+  `attn_split.rows_x = false`.** Now that
+  `intel-xe-lp-anv-integrated-mrows-sg16` sets `attn_mrows.subgroup = 16`,
+  routing 2-row prefills at `kv >= 2048` to `attn_partial_mrows_c256_sg16`
+  speeds `pp2` by `+24.8%` to `+56.5%` over `min_rows = 4` (`Qwen3-0.6B`
+  `pp2@d2048` `44.70` → `55.80` t/s, `pp2@d8192` `15.94` → `24.43`;
+  `Ternary-Bonsai-1.7B` `pp2@d8192` `13.18` → `20.63`) and beats
+  `min_rows = 4, attn_split.rows_x = true` head-to-head by `+27.7%` to `+37.0%`
+  (`Qwen3-0.6B` `pp2@d8192` `18.68` → `25.38`, `pp2@d16384` `10.42` → `14.27`;
+  `Ternary-Bonsai-1.7B` `pp2@d8192` `16.13` → `20.59`), while passing all 7
+  `attn_mrows` GPU tests and `gpu_deep_tolerance_qwen3` at `d4096`.
+  `attn_split.rows_x` stays `false` on Xe1 because deep `attn_partial` now
+  mainly serves `hd = 256` (`gemma-3-1b-it`), where `rows_x = true` regresses
+  `-2.4%` to `-2.7%` (`docs/kernel-tuning.md`, `docs/perf/devices/xe1-anv.md`).
 - **Discrete AMD RDNA3 under Mesa RADV now enables `attn_flash.gqa_fold = true`
   (`radv-rdna3-flash-gqa-fold`).** Routing flash-admitted small-m GQA calls to
   `attn_flash_own_fold` speeds all 12 deep short-turn cells on the RX 7900 XTX

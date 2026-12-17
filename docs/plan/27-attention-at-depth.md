@@ -15,20 +15,20 @@ on the same card). S1+S2 are on for the XTX under the AMD Windows driver too
 discrete RDNA3 RADV (`radv-rdna3-flash-sg-rows`, +19.2% to +44.5% on pp512 at
 depth and +12.9% to +33.1% on pp32000 over `row_own`) and discrete RDNA3 AMD
 Windows (`amd-proprietary-rdna3-flash-sg-rows`, +18.1% on 1.7B pp512@d32768 and
-+26.7% on 8B pp8@d32768 over `row_own`). S5
-(`attn_flash.gqa_fold`) is built and landed on `main` (`931c1bb6`, `317f208c`,
-enabled on discrete AMD RDNA3 Windows via `amd-proprietary-rdna3-flash-gqa-fold`
-and discrete AMD RDNA3 RADV via `radv-rdna3-flash-gqa-fold`, +20.5% to +139.2%
-on pp8/pp16 at d16384/d32768; RDNA4 RADV A/B owed in `../backlog.md`,
-`B-PLAN27-S5-GQA-FOLD`). S6 (`attn_split.rows_x`, 2026-12-17) is built and
-landed (bit-identical `-DROWS_X` grid on `attn_partial.comp`, enabled on
-integrated AMD RDNA2 RADV via `radv-rdna2-integrated-attn-split-rows-x`, kept
-`false` on RX 7900 XTX RADV); S3 and S7 are not built. It starts from the
-measurements on this box (`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa RADV
-26.3.1, release at `4ac8c684`, recorded in
-[`../perf/vulkan-long-context.md`](../perf/vulkan-long-context.md), "The flash
-tier at depth" and "The split-chunk fix") against llama.cpp `89a6a470`. It
-closes the kernel half of `B-SHORT-TURN-DEPTH`.
++26.7% on 8B pp8@d32768 over `row_own`). S5 (`attn_flash.gqa_fold`) is built and
+landed on `main` (`931c1bb6`, `317f208c`, enabled on discrete AMD RDNA3 Windows
+via `amd-proprietary-rdna3-flash-gqa-fold` and discrete AMD RDNA3 RADV via
+`radv-rdna3-flash-gqa-fold`, +20.5% to +139.2% on pp8/pp16 at d16384/d32768;
+RDNA4 RADV A/B owed in `../backlog.md`, `B-PLAN27-S5-GQA-FOLD`). S6
+(`attn_split.rows_x`, 2026-12-17) is built and landed (bit-identical `-DROWS_X`
+grid on `attn_partial.comp`, enabled on integrated AMD RDNA2 RADV via
+`radv-rdna2-integrated-attn-split-rows-x` and NVIDIA MX550 via
+`nvidia-mx550-attn-split-rows-x`, kept `false` on RX 7900 XTX RADV and Intel Xe1
+ANV); S3 and S7 are not built. It starts from the measurements on this box
+(`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa RADV 26.3.1, release at `4ac8c684`,
+recorded in [`../perf/vulkan-long-context.md`](../perf/vulkan-long-context.md),
+"The flash tier at depth" and "The split-chunk fix") against llama.cpp
+`89a6a470`. It closes the kernel half of `B-SHORT-TURN-DEPTH`.
 
 ## Why
 
@@ -208,15 +208,24 @@ GQA grouping are untouched.
 
 Landed as `-DROWS_X` builds of `attn_partial.comp` (`attn_partial_rx`,
 `attn_partial_bda_rx`, and `_nohd` twins) behind `attn_split.rows_x` (default
-`false`), verified bit-identical by `attn_partial_rows_x_matches_bitwise` on
-both `Vulkan0` (RX 7900 XTX) and `Vulkan1` (Raphael iGPU). On RX 7900 XTX RADV
-the A/B was mixed (`+1.8%` / `+6.6%` on Qwen3-8B `pp2`/`pp4@d32768`, `-5.7%` on
-Qwen3-30B-A3B `pp4@d32768`, flat on `pp8@d32768`, `-3.3%` on Qwen3-0.6B
-`pp4@d16384`; `../perf/devices/rx7900xtx-radv.md`), so it stays `false` there.
-On Raphael iGPU RADV it won all 4 measured cells by `+4.9%` to `+30.0%`
-(`Qwen3-0.6B` `pp2`/`pp4`/`pp8@d4096` and `pp4@d16384`;
+`false`), verified bit-identical by `attn_partial_rows_x_matches_bitwise` on RX
+7900 XTX (`Vulkan0`), Raphael iGPU (`Vulkan1`), Intel Xe1 ANV (`Vulkan0`), and
+NVIDIA MX550 (`Vulkan1`). On RX 7900 XTX RADV the A/B was mixed (`+1.8%` /
+`+6.6%` on Qwen3-8B `pp2`/`pp4@d32768`, `-5.7%` on Qwen3-30B-A3B `pp4@d32768`,
+flat on `pp8@d32768`, `-3.3%` on Qwen3-0.6B `pp4@d16384`;
+`../perf/devices/rx7900xtx-radv.md`), so it stays `false` there. On Raphael iGPU
+RADV it won all 4 measured cells by `+4.9%` to `+30.0%` (`Qwen3-0.6B`
+`pp2`/`pp4`/`pp8@d4096` and `pp4@d16384`;
 `../perf/devices/raphael-radv-ddr5-6000-64gb.md`), enabled via
-`radv-rdna2-integrated-attn-split-rows-x`.
+`radv-rdna2-integrated-attn-split-rows-x`. On NVIDIA MX550 it won all 5 measured
+cells by `+8.3%` to `+24.3%` (`gemma-3-1b-it` `pp4`/`pp8`/`pp16@d16384` and
+`Qwen3.5-0.8B` `pp4`/`pp8@d8192`; `../perf/devices/mx550.md`), enabled via
+`nvidia-mx550-attn-split-rows-x`. On Intel Xe1 ANV it lifted `hd = 128` `pp2`
+(`+10.4%` to `+19.2%`) when `attn_mrows.min_rows = 4` but regressed `hd = 256`
+`gemma-3-1b-it` `pp4`/`pp8@d16384` (`-2.4%` to `-2.7%`); because lowering
+`attn_mrows.min_rows` to `2` with `subgroup = 16` beats `rows_x` on `hd <= 128`
+`pp2` by `+27.7%` to `+37.0%`, Xe1 lowers `attn_mrows.min_rows` to `2` and keeps
+`attn_split.rows_x = false` (`../perf/devices/xe1-anv.md`).
 
 ## What each slice must move
 

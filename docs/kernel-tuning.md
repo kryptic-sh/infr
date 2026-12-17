@@ -1416,10 +1416,14 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
 - `attn_mrows.min_rows` (`2..=64`) is the fewest query rows that take the
   rows-batched split-K tier at `attn_mrows.min_kv+` keys (`hd == 128` shapes
   with `rows * nkv < attn_flash.min_head_rows` also enter from 8 rows). Default:
-  `12`; lowered to `4` for integrated Intel Xe1 under Mesa ANV
-  (`intel-xe-lp-anv-integrated-attn-depth-short`) and integrated AMD RDNA2 under
-  the AMD Windows driver (`amd-proprietary-rdna2-integrated-attn-depth-short`),
-  and to `2` for the NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
+  `12`; lowered to `2` for integrated Intel Xe1 under Mesa ANV
+  (`intel-xe-lp-anv-integrated-attn-depth-short`, lowered from `4` once
+  `intel-xe-lp-anv-integrated-mrows-sg16` enabled `attn_mrows.subgroup = 16`,
+  lifting `pp2` by `+24.8%` to `+56.5%` at `d2048`/`d8192`;
+  [`perf/devices/xe1-anv.md`](perf/devices/xe1-anv.md)), to `4` for integrated
+  AMD RDNA2 under the AMD Windows driver
+  (`amd-proprietary-rdna2-integrated-attn-depth-short`), and to `2` for the
+  NVIDIA MX550 (`nvidia-mx550-attn-depth-short`).
 - `attn_mrows.min_kv` is the fewest cached keys that take the rows-batched
   split-K tier. Default: `8192`; lowered to `2048` for integrated Intel Xe1
   under Mesa ANV (`intel-xe-lp-anv-integrated-attn-depth-short`) and integrated
@@ -1462,12 +1466,13 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   | Intel Xe1 (Vulkan0), Mesa ANV 26.3.1 | Qwen3-1.7B | pp4@d8192   | 21.47   | 8.80    | -59.0% |
   | Intel Xe1 (Vulkan0), Mesa ANV 26.3.1 | Qwen3-1.7B | pp8@d8192   | 34.10   | 34.02   | -0.2%  |
 
-  ¹ `attn_mrows.min_rows=2` in both arms, so both take this tier. At the default
-  `min_rows` (4 on this device) pp2 takes the per-row `attn_partial` instead,
-  which read 16.68 and 16.46 t/s in the first run (a different measurement run,
-  given only as context). That suggests the one-head batched tier is slower than
-  the per-row path for pp2 on the Xe1, but it is not a matched A/B: running
-  `min_rows` 2 against 4 at `gqa_heads` 1 in one run would confirm it.
+  ¹ `attn_mrows.min_rows=2` in both arms, so both take this tier. At the time of
+  this 2026-12-15 32-lane measurement, Xe1's row held `min_rows = 4`, so `pp2`
+  took the per-row `attn_partial` instead (16.68 and 16.46 t/s in the first
+  run). Once `intel-xe-lp-anv-integrated-mrows-sg16` set `subgroup = 16`, the
+  matched 2026-12-17 ABBA A/B showed `min_rows = 2` beating `4` by `+24.8%` to
+  `+56.5%` on `pp2` ([`perf/devices/xe1-anv.md`](perf/devices/xe1-anv.md)), so
+  `intel-xe-lp-anv-integrated-attn-depth-short` now sets `2`.
 
   `gqa_heads` 4, Llama-3.2-1B (`1` / `2` / `4`, t/s, change against `1`):
 
@@ -1803,7 +1808,19 @@ Qwen3-30B-A3B `pp4@d32768`, `-3.3%` on Qwen3-0.6B `pp4@d16384`), so the generic
 default stays `false`. On integrated AMD RDNA2 under RADV (Raphael iGPU,
 `perf/devices/raphael-radv-ddr5-6000-64gb.md`), it wins all 4 measured cells by
 `+4.9%` to `+30.0%` (Qwen3-0.6B `pp2`/`pp4`/`pp8@d4096` and `pp4@d16384`), so
-the built-in row `radv-rdna2-integrated-attn-split-rows-x` enables it there.
+the built-in row `radv-rdna2-integrated-attn-split-rows-x` enables it there. On
+the NVIDIA MX550 (`perf/devices/mx550.md`), it wins all 5 measured cells by
+`+8.3%` to `+24.3%` (`gemma-3-1b-it` `pp4`/`pp8`/`pp16@d16384` and
+`Qwen3.5-0.8B` `pp4`/`pp8@d8192`), so the built-in row
+`nvidia-mx550-attn-split-rows-x` enables it there. On integrated Intel Xe1
+under Mesa ANV (`perf/devices/xe1-anv.md`), it stays `false`: with
+`attn_mrows.min_rows = 4` it lifted `hd = 128` `pp2` by `+10.4%` to `+19.2%`
+(`Qwen3-0.6B` `pp2@d8192`/`d16384`, `Ternary-Bonsai-1.7B` `pp2@d8192`) while
+regressing `hd = 256` `gemma-3-1b-it` `pp4`/`pp8@d16384` by `-2.4%` to `-2.7%`;
+once `intel-xe-lp-anv-integrated-attn-depth-short` lowers `attn_mrows.min_rows`
+to `2` with `subgroup = 16`, `attn_mrows` beats `attn_partial` + `rows_x` by
+`+27.7%` to `+37.0%` on `hd <= 128` `pp2` and leaves deep `attn_partial` mainly
+serving `hd = 256`.
 
 ## Ladder values
 

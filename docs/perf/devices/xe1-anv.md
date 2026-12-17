@@ -175,6 +175,87 @@ under "Dated sweeps and A/Bs", not the summary table.
 
 ## Dated sweeps and A/Bs
 
+### 2026-12-17: `attn_mrows.min_rows` 4 against 2
+
+- **Setup:** 2026-12-17, release build of `main` `c9cab89e` (with
+  `intel-xe-lp-anv-integrated-mrows-sg16`, `attn_mrows.subgroup = 16`,
+  `attn_split.rows_x = false`), `Vulkan0` (Intel Xe1), Mesa ANV
+  `26.3.1-arch1.3`, `i915`;
+  `INFR_TUNE=attn_mrows.min_rows=4|2 infr bench <model> --dev Vulkan0 -p 2 -n 0 -d D -r 3 --json`
+  (`Qwen3-0.6B` `Q4_K_M`, `Ternary-Bonsai-1.7B` `Q2_0_g64`, f16 KV); ABBA
+  (`4 2 2 4`), 2 rounds per arm, `-r 3`, under `gatr perf`, 1-minute load `0.16`
+  to `0.02`. Accuracy on `Vulkan0` with `INFR_TUNE=attn_mrows.min_rows=2`: 7/7
+  `attn_mrows` GPU tests PASS
+  (`attn_partial_mrows_sg16_small_rows_deep_matches_host_reference`,
+  `attn_mrows_matches_its_emulation`), `gpu_deep_tolerance_qwen3`
+  (`INFR_TOL_DEPTH=4096 INFR_TOL_DEEP_EMULATE=1 INFR_TOL_REFCACHE=on`) PASS
+  (`gpu` prefill `kl_max=1.4486e-5`, decode `8.3529e-6`; `gpu-float-ub32`
+  prefill `2.5155e-5` inside bound `5.0112e-5` / floor `6.2956e-5`, decode
+  `1.1894e-5`; `gpu-kv-q8-float` prefill `1.3495e-2`, decode `4.5056e-3`;
+  `gpu-float` pre-existing shadow FAIL `7.6298e-5`).
+
+| Model                 | Quant    | Cell        | `4` runs (mean) t/s    | `2` runs (mean) t/s   | `2/4` |
+| --------------------- | -------- | ----------- | ---------------------- | --------------------- | ----: |
+| `Qwen3-0.6B`          | Q4_K_M   | `pp2@d2048` | 44.90 / 44.49 (44.70)  | 55.93 / 55.67 (55.80) | 1.248 |
+| `Qwen3-0.6B`          | Q4_K_M   | `pp2@d8192` | 15.96 / 15.92 (15.94)  | 24.44 / 24.42 (24.43) | 1.533 |
+| `Ternary-Bonsai-1.7B` | Q2_0_g64 | `pp2@d8192` | 14.20 / 12.17 (13.18)¹ | 20.66 / 20.60 (20.63) | 1.565 |
+
+¹ Round-2 `min_rows=4` rep 2 dipped to `11.11` t/s; against round-1 `14.20` t/s,
+`20.63` t/s is `1.453` (`+45.3%`).
+
+**Verdict:** `min_rows = 2` wins 3/3 cells by `+24.8%` to `+56.5%` over `4`;
+backs lowering `attn_mrows.min_rows` from `4` to `2` in
+`intel-xe-lp-anv-integrated-attn-depth-short`
+([`docs/kernel-tuning.md`](../../kernel-tuning.md)).
+
+### 2026-12-17: `attn_split.rows_x=true` against `attn_mrows.min_rows=2`
+
+- **Setup:** 2026-12-17, release build of `main` `c9cab89e` (with
+  `attn_mrows.subgroup = 16`), `Vulkan0` (Intel Xe1), Mesa ANV `26.3.1-arch1.3`,
+  `i915`; `INFR_TUNE=attn_mrows.min_rows=4,attn_split.rows_x=true` against
+  `INFR_TUNE=attn_mrows.min_rows=2,attn_split.rows_x=false`,
+  `infr bench <model> --dev Vulkan0 -p 2 -n 0 -d D -r 3 --json` (`Qwen3-0.6B`
+  `Q4_K_M`, `Ternary-Bonsai-1.7B` `Q2_0_g64`, f16 KV); ABBA
+  (`rows_x mrows2 mrows2 rows_x`), 2 rounds per arm, `-r 3`, under `gatr perf`,
+  1-minute load `0.22` to `0.23`.
+
+| Model                 | Quant    | Cell         | `min_rows=4, rows_x=true` (mean) t/s | `min_rows=2, rows_x=false` (mean) t/s | `mrows2/rows_x` |
+| --------------------- | -------- | ------------ | ------------------------------------ | ------------------------------------- | --------------: |
+| `Qwen3-0.6B`          | Q4_K_M   | `pp2@d8192`  | 18.73 / 18.63 (18.68)                | 25.44 / 25.33 (25.38)                 |           1.359 |
+| `Qwen3-0.6B`          | Q4_K_M   | `pp2@d16384` | 10.47 / 10.37 (10.42)                | 14.20 / 14.35 (14.27)                 |           1.370 |
+| `Ternary-Bonsai-1.7B` | Q2_0_g64 | `pp2@d8192`  | 16.08 / 16.18 (16.13)                | 20.65 / 20.53 (20.59)                 |           1.277 |
+
+**Verdict:** `attn_mrows.min_rows = 2` with `subgroup = 16` beats
+`rows_x = true` by `+27.7%` to `+37.0%` on `hd = 128` `pp2`; backs lowering
+`intel-xe-lp-anv-integrated-attn-depth-short` to `2` and keeping
+`attn_split.rows_x = false` ([`docs/kernel-tuning.md`](../../kernel-tuning.md)).
+
+### 2026-12-17: `attn_split.rows_x` `false` against `true`
+
+- **Setup:** 2026-12-17, release build of `main` `c9cab89e` (before lowering
+  `attn_mrows.min_rows` to `2`), `Vulkan0` (Intel Xe1), Mesa ANV
+  `26.3.1-arch1.3`, `i915`;
+  `INFR_TUNE=attn_split.rows_x=false|true infr bench <model> --dev Vulkan0 -p P -n 0 -d D -r 3 --json`
+  (`Qwen3-0.6B` `Q4_K_M`, `Ternary-Bonsai-1.7B` `Q2_0_g64`, `gemma-3-1b-it`
+  `Q4_K_M`, f16 KV); ABBA (`false true true false`), 2 rounds per arm, `-r 3`,
+  under `gatr perf`, 1-minute load `0.41` to `0.41` (Qwen3) and `0.14` to `0.32`
+  (Bonsai/gemma3); parity: bit-identical (`attn_partial_rows_x_matches_bitwise`
+  PASS on `Vulkan0`, `0.63s`).
+
+| Model                 | Quant    | Cell         | `false` runs (mean) t/s | `true` runs (mean) t/s | `true/false` |
+| --------------------- | -------- | ------------ | ----------------------- | ---------------------- | -----------: |
+| `Qwen3-0.6B`          | Q4_K_M   | `pp2@d8192`  | 16.62 / 16.65 (16.63)   | 18.69 / 18.67 (18.68)  |        1.123 |
+| `Qwen3-0.6B`          | Q4_K_M   | `pp2@d16384` | 9.04 / 8.79 (8.91)      | 10.63 / 10.62 (10.62)  |        1.192 |
+| `Ternary-Bonsai-1.7B` | Q2_0_g64 | `pp2@d8192`  | 14.71 / 14.82 (14.77)   | 16.41 / 16.18 (16.30)  |        1.104 |
+| `gemma-3-1b-it`       | Q4_K_M   | `pp4@d16384` | 56.45 / 56.22 (56.34)   | 54.87 / 55.04 (54.95)  |        0.976 |
+| `gemma-3-1b-it`       | Q4_K_M   | `pp8@d16384` | 72.29 / 72.07 (72.18)   | 70.10 / 70.30 (70.20)  |        0.973 |
+
+**Verdict:** Kept `false` on Intel Xe1 ANV — once `attn_mrows.min_rows = 2`
+routes `hd <= 128` `pp2`/`pp3` to `attn_mrows` at `kv >= 2048`, deep
+`attn_partial` mainly serves `hd = 256` (`gemma-3-1b-it`), where `rows_x = true`
+regresses `-2.4%` to `-2.7%`
+([`docs/kernel-tuning.md`](../../kernel-tuning.md)).
+
 ### 2026-12-15: `attn_mrows.subgroup` 32 against 16
 
 - **Setup:** 2026-12-15 (row landed 2026-12-17 after `d4096` deep shadow gate on

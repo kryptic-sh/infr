@@ -130,8 +130,8 @@ deleted. This machine: `xtx-win/coopmat-neg-zero-parked`,
   `fresh_acc`, B = `fresh_acc` + fold (+ the few-rows set), at 16k and 32k, ub2
   to 7, 8, 16 and the default. `fresh_acc` is held everywhere until
   `B-FA-CAPTURE-GPU-REPLAY` is answered.
-- The RDNA4 few-rows set on RDNA3 (`B-RADV-RDNA4-FLASH-FEW-ROWS`), plan 27 S6,
-  and this machine's Windows-boot device pages (`rx7900xtx-amdwin`,
+- The RDNA4 few-rows set on RDNA3 (`B-RADV-RDNA4-FLASH-FEW-ROWS`) and this
+  machine's Windows-boot device pages (`rx7900xtx-amdwin`,
   `raphael-amdwin-6000`).
 - **Release v0.9.0** (minor: `CHANGELOG.md` has Breaking entries) once heapr has
   landed; the orchestrator cuts it and the other sessions hold their pushes

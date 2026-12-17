@@ -182,6 +182,32 @@ time (2026-12-12)". The analysis behind the depth rows:
 
 ## Dated A/Bs
 
+### 2026-12-17: `attn_split.rows_x` A/B
+
+- Tree: `main` (`0c578d35`) + Plan 27 S6 (`attn_split.rows_x`), release build.
+- Device and driver: `Vulkan0`, Mesa RADV 26.3.1.
+- Models: `unsloth/Qwen3-8B-GGUF:Q6_K`, `unsloth/Qwen3-30B-A3B-GGUF:Q4_K_M`
+  (`experts_paged=0/48`), and `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`.
+- Command:
+  `INFR_TUNE=attn_split.rows_x=false|true infr bench <model> --dev Vulkan0 -p P -n 0 -d D -r 3 --json`.
+- Arm order: ABBA (`false true true false`, 2 rounds per arm per cell).
+- Reps: `-r 3` each.
+- Load: under `gatr perf`, 1-minute load 0.88 at start to 0.51 at end.
+- Dispatch, profile-checked (`INFR_PROF_OPS=1`): `attn_partial_bda_rx` on
+  `Qwen3-8B pp4@d32768` (76.1% of device time); bit-identical on
+  `attn_partial_rows_x_matches_bitwise`.
+
+| Cell                     | `false` runs (mean) t/s  | `true` runs (mean) t/s   | `true/false` |
+| ------------------------ | ------------------------ | ------------------------ | -----------: |
+| Qwen3-8B pp2@d32768      | 93.37 / 92.19 (92.78)    | 93.96 / 94.90 (94.43)    |        1.018 |
+| Qwen3-8B pp4@d32768      | 113.01 / 111.81 (112.41) | 119.98 / 119.64 (119.81) |        1.066 |
+| Qwen3-30B-A3B pp4@d32768 | 101.63 / 101.14 (101.39) | 95.65 / 95.54 (95.60)    |        0.943 |
+| Qwen3-30B-A3B pp8@d32768 | 138.28 / 137.01 (137.65) | 138.03 / 137.14 (137.59) |        1.000 |
+| Qwen3-0.6B pp4@d16384    | 553.80 / 556.68 (555.24) | 535.31 / 538.86 (537.09) |        0.967 |
+
+Verdict: mixed (`+1.8%` to `+6.6%` on 8B, `-5.7%` on 30B-A3B `pp4`, `-3.3%` on
+0.6B); keeps `attn_split.rows_x = false` on RX 7900 XTX.
+
 ### 2026-12-17: `gemm.float_coopmat` A/B (LFM3-1.7B-F16)
 
 - Tree: release build of `3afff3b0`.

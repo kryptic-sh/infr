@@ -2222,6 +2222,33 @@ fn decode_chunk_floor_follows_the_device_facts() {
     assert!(e.contains("out of range"), "{e}");
 }
 
+/// `attn_split.rows_x` defaults to `false` except for integrated AMD RDNA2 under Mesa RADV
+/// (`radv-rdna2-integrated-attn-split-rows-x`), can be overridden via `INFR_TUNE`, and refuses
+/// non-boolean values.
+#[test]
+fn attn_split_rows_x_defaults_false_and_parses() {
+    for (id, _) in fixtures() {
+        let want = id == "raphael-igpu-radv";
+        assert_eq!(fixture_tuning(&id).attn_split_rows_x, want, "{id}");
+    }
+    let mut no_rows = Config::default();
+    no_rows.kernels.vulkan.tuning.rows = false;
+    assert!(
+        !resolve_fixture("raphael-igpu-radv", &no_rows)
+            .tuning
+            .attn_split_rows_x
+    );
+    let r = resolve_fixture(
+        "rx7900xtx-radv",
+        &env_cfg(&[("INFR_TUNE", "attn_split.rows_x=true")]),
+    );
+    assert!(r.tuning.attn_split_rows_x);
+    assert_eq!(value_of(&r, "attn_split.rows_x").0, "true");
+    let cfg = env_cfg(&[("INFR_TUNE", "attn_split.rows_x=maybe")]);
+    let e = resolve_with(&fixture("rx7900xtx-radv"), &cfg, &[], None).unwrap_err();
+    assert!(e.contains("attn_split.rows_x"), "{e}");
+}
+
 /// `gemv.kq_fma` defaults to on only where the driver does not report an accelerated packed int8
 /// dot (an RX 580 under RADV), plus built-in rows for integrated Intel Xe1 under Mesa ANV and the
 /// NVIDIA MX550. Other devices keep the kernels they were tuned with; `rows = false` restores the

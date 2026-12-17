@@ -1429,6 +1429,22 @@ pub(crate) static PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_split",
+        name: "rows_x",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "small-m (rows > 1) static split-K pass 1 uses the row-major grid (rows * group, \
+              n_chunks, nkv) (-DROWS_X builds of attn_partial.comp, bit-identical to the default \
+              grid) so every reader of one (kvh, chunk) K/V slice runs together for L2 reuse; \
+              rows == 1 decode is untouched",
+        rule: "false (a row turns it on for integrated AMD RDNA2 under Mesa RADV via \
+               radv-rdna2-integrated-attn-split-rows-x)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.attn_split_rows_x),
+        set: |t, _, v| t.attn_split_rows_x = v.flag(),
+    },
+    Param {
+        family: "attn_split",
         name: "max_chunk",
         kind: Kind::Fixed,
         ty: uint(64, crate::adapter::ATTN_PARTIAL_MAX_CHUNK as u64),

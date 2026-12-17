@@ -636,6 +636,10 @@ pub(crate) struct Tuning {
     /// takes (1, 2 or 4; `auto` is the built-in ladder `1@0;2@1;4@4` over the layer's K/V bytes
     /// against `device.llc_bytes`, narrowed per layer by `crate::gemm::attn_decode_gqa_heads`).
     pub attn_decode_gqa_heads: ladder::Schedule,
+    /// `attn_split.rows_x`: small-m (`rows > 1`) static split-K pass 1 uses the row-major grid
+    /// `(rows * group, n_chunks, nkv)` (`-DROWS_X` builds of `attn_partial.comp`, bit-identical
+    /// to the default grid order) so every reader of one `(kvh, chunk)` K/V slice runs together.
+    pub attn_split_rows_x: bool,
     /// `attn_mrows.*`: the rows-batched split-K attention tier (`attn_partial_mrows_c256`).
     pub attn_mrows_mode: AttnMrowsMode,
     pub attn_mrows_min_rows: usize,

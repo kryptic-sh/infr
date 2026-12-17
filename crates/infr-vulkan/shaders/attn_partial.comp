@@ -31,6 +31,9 @@ layout(push_constant) uniform PC {
 #ifdef KV_BDA
 #include "kv_addr.glsl"
 #endif
+#if defined(ROWS_X) && (defined(USE_PARAMS) || defined(SELF_CHUNK))
+#error "ROWS_X is only valid on static (non-replay) attn_partial builds"
+#endif
 #if defined(KMAINLINE) || defined(VMAINLINE)
 // Lever 1 (kv-decode-perf-levers #1): mainline low-bit KV (q4_0/q4_1/q5_0/q5_1) decode reads the
 // compact GGUF block format INLINE via a dedicated COALESCED, block-amortized decoder (`dqv4` below)
@@ -265,9 +268,20 @@ void main() {
     uint lo = (pc.window > 0u && qpos1 > pc.window) ? qpos1 - pc.window : 0u;
 #else
     uint kv_len = pc.kv_len;
+#ifdef ROWS_X
+    // Plan 27 S6: row-major small-m grid (rows * g, n_chunks, nkv). Every reader of one (kvh, c)
+    // K/V slice is consecutive in gl_WorkGroupID.x for L2 reuse; pc.rows stays free for
+    // canvas_lo+1 since row = x / g and hh = x % g need only g = nh / nkv.
+    uint hh = gl_WorkGroupID.x % g;
+    uint row = gl_WorkGroupID.x / g;
+    uint c = gl_WorkGroupID.y;
+    uint kvh = gl_WorkGroupID.z;
+    uint h = kvh * g + hh;
+#else
     // Small-m static path: workgroup y picks the query row (1D dispatch → row 0 = old decode);
     // this row's causal END is its absolute position + 1 (mirrors attn_kv's per-row bound).
     uint row = gl_WorkGroupID.y;
+#endif
     // DiffusionGemma canvas denoise (docs/models/diffusion-gemma.md): `pc.rows` is otherwise DEAD in this
     // shader (the dispatch grid already encodes the row via gl_WorkGroupID.y, so nothing here
     // ever needed the row COUNT) — repurposed as `canvas_lo+1` (0 = disabled) by
@@ -302,11 +316,13 @@ void main() {
     uint j0 = lo + c * chunkv;
     uint j1 = min(j0 + chunkv, kv_len);
 #else
+#ifndef ROWS_X
     uint hh = gl_WorkGroupID.x % g;
     uint rest = gl_WorkGroupID.x / g;
     uint c = rest % pc.n_chunks;
     uint kvh = rest / pc.n_chunks;
     uint h = kvh * g + hh;
+#endif
     // SWA chunk-grid base: the STATIC host path chunks only the rows' union window span
     // `[base, kv_len)` (`n_chunks` covers that span, not the full cache — see the adapter's
     // `swa_base`), so this MUST derive the identical base from the same pos/window inputs.

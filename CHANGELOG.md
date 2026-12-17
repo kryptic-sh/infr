@@ -33,6 +33,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`attn_split.rows_x` Vulkan tuning parameter** (default `false`; enabled on
+  integrated AMD RDNA2 under Mesa RADV via
+  `radv-rdna2-integrated-attn-split-rows-x`): switches static small-m
+  (`rows > 1`) split-K attention pass 1 (`attn_partial.comp`) to the row-major
+  `-DROWS_X` grid `(rows * group, n_chunks, nkv)` so every reader of one
+  `(kvh, chunk)` K/V slice runs consecutively along `x` for L2 reuse, while
+  leaving `rows == 1` decode, `attn_decode`, and `attn_mrows` untouched.
+  Bit-identical to the default grid (`attn_partial_rows_x_matches_bitwise`).
+  Measured `+4.9%` to `+30.0%` on Raphael iGPU RADV (`Qwen3-0.6B`
+  `pp2`/`pp4`/`pp8@d4096` and `pp4@d16384`) and mixed on RX 7900 XTX RADV
+  (`+1.8%` to `+6.6%` on `Qwen3-8B` `pp2`/`pp4@d32768`, `-5.7%` on
+  `Qwen3-30B-A3B` `pp4@d32768`, `-3.3%` on `Qwen3-0.6B` `pp4@d16384`).
 - **`infr_core::backend::Backend::device_reclaimable`**, defaulted to `None`: an
   estimate of the device memory a backend holds that nothing uses and gives back
   before it refuses an allocation or sends a KV buffer to system RAM. The Vulkan

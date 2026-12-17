@@ -4695,6 +4695,11 @@ dyn_spv!(attn_partial_dynac_q8_spv, "attn_partial_dynac_q8");
 // production forks here via Recorder::attn_kv_split_at / _dyn_at / _dynac_at.
 dyn_spv!(attn_partial_bda_spv, "attn_partial_bda");
 dyn_spv!(attn_partial_nohd_bda_spv, "attn_partial_nohd_bda");
+// Plan 27 S6: `-DROWS_X` row-major small-m grid twins (static rows > 1 only; `attn_split.rows_x`).
+dyn_spv!(attn_partial_rx_spv, "attn_partial_rx");
+dyn_spv!(attn_partial_nohd_rx_spv, "attn_partial_nohd_rx");
+dyn_spv!(attn_partial_bda_rx_spv, "attn_partial_bda_rx");
+dyn_spv!(attn_partial_nohd_bda_rx_spv, "attn_partial_nohd_bda_rx");
 dyn_spv!(attn_partial_kq8_bda_spv, "attn_partial_kq8_bda");
 dyn_spv!(attn_partial_vq8_bda_spv, "attn_partial_vq8_bda");
 dyn_spv!(attn_partial_q8_bda_spv, "attn_partial_q8_bda");

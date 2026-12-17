@@ -393,6 +393,13 @@ act_recycle_mb = 64
 # (bit-identical to the general attn_partial builds); false keeps attn_partial,
 # for an A/B. Default: true.
 # "attn_decode.enabled" = true
+# Small-m (rows > 1) static split-K pass 1 uses the row-major grid
+# (rows * group, n_chunks, nkv) (-DROWS_X builds of attn_partial.comp,
+# bit-identical to the default grid) so every reader of one (kvh, chunk) K/V
+# slice runs together for L2 reuse; rows == 1 decode is untouched.
+# Default: false (true on integrated AMD RDNA2 under Mesa RADV via
+# radv-rdna2-integrated-attn-split-rows-x).
+# "attn_split.rows_x" = false
 # Whether a one-row Linear of a weight format takes the int8 decode GEMV; false
 # keeps it on the float GEMV. Unqualified ("mmv_mw.decode_int8") sets every format.
 # "mmv_mw.decode_int8@q4_k" = false

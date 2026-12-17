@@ -29,6 +29,14 @@ fn main() {
         // A/B escape (INFR_NO_ATTN_HD=1): compile out the hd=256/512 fast paths so a regression
         // on those shapes is diagnosable against the general loops (f16 form-factors only).
         ("attn_partial", "attn_partial_nohd", &["-DNO_HD_SPEC"]),
+        // Plan 27 S6: row-major small-m grid (rows * g, n_chunks, nkv) for static rows > 1
+        // dispatches (`attn_split.rows_x`); bit-identical to the default grid order.
+        ("attn_partial", "attn_partial_rx", &["-DROWS_X"]),
+        (
+            "attn_partial",
+            "attn_partial_nohd_rx",
+            &["-DNO_HD_SPEC", "-DROWS_X"],
+        ),
         ("attn_partial", "attn_partial_dyn", &["-DUSE_PARAMS"]),
         (
             "attn_partial",
@@ -74,6 +82,16 @@ fn main() {
             "attn_partial",
             "attn_partial_nohd_bda",
             &["-DNO_HD_SPEC", "-DKV_BDA"],
+        ),
+        (
+            "attn_partial",
+            "attn_partial_bda_rx",
+            &["-DKV_BDA", "-DROWS_X"],
+        ),
+        (
+            "attn_partial",
+            "attn_partial_nohd_bda_rx",
+            &["-DNO_HD_SPEC", "-DKV_BDA", "-DROWS_X"],
         ),
         (
             "attn_partial",

@@ -117,11 +117,13 @@ attn_dsplit_w4_wg128
 attn_dsplit_w8
 attn_dsplit_w8_wg128
 attn_partial_bda
+attn_partial_bda_rx
 attn_partial_dyn_bda
 attn_partial_dyn_nohd_bda
 attn_partial_dynac_bda
 attn_partial_dynac_nohd_bda
 attn_partial_nohd_bda
+attn_partial_nohd_bda_rx
   4 call unpackHalf2x16
   1 ctor float16_t
   1 type f16vec4
@@ -635,6 +637,8 @@ attn_partial_dyn_nohd
 attn_partial_dynac
 attn_partial_dynac_nohd
 attn_partial_nohd
+attn_partial_nohd_rx
+attn_partial_rx
   3 type f16vec4
 
 attn_partial_dyn_q8

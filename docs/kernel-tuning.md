@@ -1788,6 +1788,22 @@ default where measured: `"2@0;4@4"` on the RX 9060 XT under RADV, and
 (taking `1` while the layer fits cache and `2` past it, without `auto`'s `4@4`
 step, which loses on those two devices).
 
+`attn_split.rows_x` (`false` or `true`, default `false`) switches static
+small-m (`rows > 1`) split-K attention pass 1 (`attn_partial.comp`) to the
+row-major `-DROWS_X` grid `(rows * group, n_chunks, nkv)` (where
+`group = nh / nkv`), decoding `(row, head)` from `gl_WorkGroupID.x`, `chunk`
+from `gl_WorkGroupID.y`, and `kvh` from `gl_WorkGroupID.z`. Every reader of one
+`(kvh, chunk)` K/V slice runs consecutively along `x` for L2 reuse. Single-row
+decode (`rows == 1`), `attn_decode`, and `attn_mrows` are untouched. Output is
+bit-identical to the default grid (`attn_partial_rows_x_matches_bitwise`). On
+the RX 7900 XTX under RADV (`perf/devices/rx7900xtx-radv.md`), results are
+mixed (`+1.8%` to `+6.6%` on Qwen3-8B `pp2`/`pp4@d32768`, `-5.7%` on
+Qwen3-30B-A3B `pp4@d32768`, `-3.3%` on Qwen3-0.6B `pp4@d16384`), so the generic
+default stays `false`. On integrated AMD RDNA2 under RADV (Raphael iGPU,
+`perf/devices/raphael-radv-ddr5-6000-64gb.md`), it wins all 4 measured cells by
+`+4.9%` to `+30.0%` (Qwen3-0.6B `pp2`/`pp4`/`pp8@d4096` and `pp4@d16384`), so
+the built-in row `radv-rdna2-integrated-attn-split-rows-x` enables it there.
+
 ## Ladder values
 
 A tuning parameter may take a **ladder**: steps chosen by how far a measured

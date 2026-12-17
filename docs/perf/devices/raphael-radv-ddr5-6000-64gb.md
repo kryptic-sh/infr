@@ -48,6 +48,29 @@ The cells still owed, and why the rest of that run did not start:
 
 ## Dated A/Bs
 
+### 2026-12-17: `attn_split.rows_x` A/B
+
+- Tree: `main` (`0c578d35`) + Plan 27 S6 (`attn_split.rows_x`), release build.
+- Device and driver: `Vulkan1` (2 CUs), Mesa RADV 26.3.1.
+- Model: `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`.
+- Command:
+  `INFR_TUNE=attn_split.rows_x=false|true infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p P -n 0 -d D -r 3 --json`.
+- Arm order: ABBA (`false true true false`, 2 rounds per arm per cell).
+- Reps: `-r 3` each.
+- Load: under `gatr perf`, 1-minute load 0.43 at start to 0.00 at end.
+- Parity: bit-identical on `attn_partial_rows_x_matches_bitwise`.
+
+| Cell                  | `false` runs (mean) t/s | `true` runs (mean) t/s | `true/false` |
+| --------------------- | ----------------------- | ---------------------- | -----------: |
+| Qwen3-0.6B pp2@d4096  | 48.83 / 48.78 (48.81)   | 55.93 / 55.87 (55.90)  |        1.145 |
+| Qwen3-0.6B pp4@d4096  | 52.58 / 52.55 (52.57)   | 63.68 / 63.66 (63.67)  |        1.211 |
+| Qwen3-0.6B pp8@d4096  | 54.77 / 54.92 (54.85)   | 71.36 / 71.25 (71.31)  |        1.300 |
+| Qwen3-0.6B pp4@d16384 | 16.36 / 16.27 (16.32)   | 17.15 / 17.08 (17.12)  |        1.049 |
+
+Verdict: `true` wins 4/4 cells by `+4.9%` to `+30.0%`; backs
+`radv-rdna2-integrated-attn-split-rows-x`
+([`../../kernel-tuning.md`](../../kernel-tuning.md)).
+
 ### 2026-12-17: `mmv_mrow.min_elems` and `mmv_mrow.min_m` A/B
 
 - Tree: release build of `4318159e`.

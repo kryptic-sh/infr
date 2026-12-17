@@ -390,6 +390,20 @@ command = "infr --config <empty> bench --dev Vulkan1 <model> -p 512 -n 0 -r 3 --
 evidence = "off -> 128x64 (r=3): Ternary-Bonsai-1.7B Q2_0_g64 pp512 154.7 -> 226.0 t/s (+46.1%); Qwen3-1.7B Q4_K_M pp512 211.5 -> 211.3 t/s (-0.1%, flat); native_gemm_mmq_wide is bitwise identical to 64x64 mmq across all builds"
 
 [[row]]
+id = "radv-rdna2-integrated-attn-split-rows-x"
+match = { vendor = "amd", arch = "AmdRdna2", driver = "MESA_RADV", integrated = true }
+verified = "maintainer"
+params = { "attn_split.rows_x" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon(TM) Graphics (Ryzen 9 9950X3D iGPU, Raphael, RDNA2, 2 CUs, 64 GB DDR5-6000)"
+driver = "Mesa 26.3.1 RADV (MESA_RADV)"
+date = "2026-12-17"
+command = "INFR_TUNE=attn_split.rows_x=false|true infr bench unsloth/Qwen3-0.6B-GGUF:Q4_K_M --dev Vulkan1 -p P -n 0 -d D -r 3 --json (ABBA false true true false under gatr perf, load 0.43 -> 0.00); attn_partial_rows_x_matches_bitwise on Vulkan1"
+evidence = "false -> true means (ABBA, r=3): Qwen3-0.6B Q4_K_M pp2@d4096 48.83/48.78 (48.81) -> 55.93/55.87 (55.90, 1.145x, +14.5%), pp4@d4096 52.58/52.55 (52.57) -> 63.68/63.66 (63.67, 1.211x, +21.1%), pp8@d4096 54.77/54.92 (54.85) -> 71.36/71.25 (71.31, 1.300x, +30.0%), pp4@d16384 16.36/16.27 (16.32) -> 17.15/17.08 (17.12, 1.049x, +4.9%); bit-identical (attn_partial_rows_x_matches_bitwise passed on Vulkan1 and Vulkan0); docs/perf/devices/raphael-radv-ddr5-6000-64gb.md"
+
+[[row]]
 id = "radv-rdna4-flash-bm32"
 match = { vendor = "amd", arch = "AmdRdna4", driver = "MESA_RADV" }
 verified = "maintainer"

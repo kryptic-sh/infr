@@ -19,7 +19,10 @@ Windows (`amd-proprietary-rdna3-flash-sg-rows`, +18.1% on 1.7B pp512@d32768 and
 (`attn_flash.gqa_fold`) is built and landed on `main` (`931c1bb6`, `317f208c`,
 enabled on discrete AMD RDNA3 Windows via
 `amd-proprietary-rdna3-flash-gqa-fold`; Linux RADV A/B owed in `../backlog.md`,
-`B-PLAN27-S5-GQA-FOLD`); S3, S6 and S7 are not built. It starts from the
+`B-PLAN27-S5-GQA-FOLD`). S6 (`attn_split.rows_x`, 2026-12-17) is built and
+landed (bit-identical `-DROWS_X` grid on `attn_partial.comp`, enabled on
+integrated AMD RDNA2 RADV via `radv-rdna2-integrated-attn-split-rows-x`, kept
+`false` on RX 7900 XTX RADV); S3 and S7 are not built. It starts from the
 measurements on this box (`INFR_DEV=Vulkan0`, RX 7900 XTX under Mesa RADV
 26.3.1, release at `4ac8c684`, recorded in
 [`../perf/vulkan-long-context.md`](../perf/vulkan-long-context.md), "The flash
@@ -192,12 +195,24 @@ This is the slice that closes the flash-admitted short-turn suffix cells (and
 was verified against the CPU reference and `infr tune check`); no tolerance row
 scores an 8–23-row suffix at depth (`B-TOLERANCE-SHORT-SUFFIX-DEPTH`).
 
-### S6 — the small-m grid order
+### S6 — the small-m grid order (landed 2026-12-17)
 
 Grid `(rows · group, n_chunks, nkv)` with `(row, head)` from x, chunk from y and
 KV head from z, so every reader of one `(kvh, chunk)` K/V slice runs together.
 Byte-identical; static `rows > 1` builds only, so the decode kernels and their
 GQA grouping are untouched.
+
+Landed as `-DROWS_X` builds of `attn_partial.comp` (`attn_partial_rx`,
+`attn_partial_bda_rx`, and `_nohd` twins) behind `attn_split.rows_x` (default
+`false`), verified bit-identical by `attn_partial_rows_x_matches_bitwise` on
+both `Vulkan0` (RX 7900 XTX) and `Vulkan1` (Raphael iGPU). On RX 7900 XTX RADV
+the A/B was mixed (`+1.8%` / `+6.6%` on Qwen3-8B `pp2`/`pp4@d32768`, `-5.7%` on
+Qwen3-30B-A3B `pp4@d32768`, flat on `pp8@d32768`, `-3.3%` on Qwen3-0.6B
+`pp4@d16384`; `../perf/devices/rx7900xtx-radv.md`), so it stays `false` there.
+On Raphael iGPU RADV it won all 4 measured cells by `+4.9%` to `+30.0%`
+(`Qwen3-0.6B` `pp2`/`pp4`/`pp8@d4096` and `pp4@d16384`;
+`../perf/devices/raphael-radv-ddr5-6000-64gb.md`), enabled via
+`radv-rdna2-integrated-attn-split-rows-x`.
 
 ## What each slice must move
 

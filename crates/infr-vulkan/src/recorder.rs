@@ -1505,6 +1505,9 @@ pub(crate) fn flash_reg_br(shared: u32) -> u32 {
 /// K/V rows the non-FA prefill pads `kv_len` to (the 8-warp `attn_qk`'s BN). `attn_qk` reads K up
 /// to it; `attn_pv` reads no V row at or past `kv_len`.
 pub(crate) const NONFA_KV_TILE: usize = 256;
+// `attn_softmax` overwrites each row's scores with its f16 P chunk by chunk of 256 keys, which is
+// safe only when every row is a whole number of such chunks.
+const _: () = assert!(NONFA_KV_TILE.is_multiple_of(256));
 
 /// Source of [`Recorder::serial`].
 static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -7437,8 +7440,10 @@ impl<'a> Recorder<'a> {
 
     /// Non-FA prefill attention: clean coopmat QK → row softmax → coopmat PV (ollama's approach).
     /// `q`=\[mpad,nh,hd\] f16, `kc`/`vc`=\[kv_len,nkv,hd\] f16, `attn`=\[mpad,nh*hd\] f32 out, `s`=
-    /// \[nh,mpad,kv_pad\] f16 scratch (mpad=ceil(n/64)*64, kv_pad=ceil(kv_len/64)*64). `pos_offset` is
-    /// the absolute position of query row 0 (for causal masking).
+    /// \[nh,mpad,kv_pad\] f32 scratch (mpad=ceil(n/64)*64, kv_pad=ceil(kv_len/256)*256; the
+    /// softmax overwrites each row's scores with its f16 P), or f16 under `f16_scores` (half the
+    /// scratch, f16 scores as the tier stored them before the f32 ones). `pos_offset` is the
+    /// absolute position of query row 0 (for causal masking).
     #[allow(clippy::too_many_arguments)]
     pub fn attention_prefill_nonfa(
         &self,
@@ -7456,6 +7461,7 @@ impl<'a> Recorder<'a> {
         pos_offset: usize,
         window: usize,
         scale: f32,
+        f16_scores: bool,
     ) {
         let mpad = (n.div_ceil(64) * 64) as u32;
         // kv padded to NONFA_KV_TILE; extra cols are masked in softmax (and their V is not read by
@@ -7470,6 +7476,21 @@ impl<'a> Recorder<'a> {
              ({kv_bytes} B)",
             kc.len_bytes(),
         );
+        // The kernels write every score of the padded [nh, mpad, kv_pad] tile, and index P as f16
+        // elements (`p_mul` per score slot) in 32 bits.
+        let score_size = if f16_scores { 2 } else { 4 };
+        let p_mul = score_size as u32 / 2;
+        let score_bytes = nh * mpad as usize * kv_pad as usize * score_size;
+        assert!(
+            s.len_bytes() >= score_bytes,
+            "attention_prefill_nonfa: the scores scratch ({} B) must hold the {score_bytes}-byte \
+             padded tile",
+            s.len_bytes(),
+        );
+        assert!(
+            u32::try_from(score_bytes / 2).is_ok(),
+            "attention_prefill_nonfa: the f16 P index of a {score_bytes}-byte tile overflows 32 bits",
+        );
         let hdu = hd as u32;
         // scale override: >0 uses the caller's value (gemma4 = 1.0, QK-norm controls magnitude);
         // 0 keeps the default 1/√hd (qwen3, gemma3).
@@ -7482,10 +7503,20 @@ impl<'a> Recorder<'a> {
         // stage 1: S = scale·Q·Kᵀ. 8-warp/256-thread warptile (BN=256, matches ollama's mul_mm)
         // unless `attn_nonfa.qk_warp` = false forces the 4-warp/2×2 attn_qk.
         let qk_warp = nonfa_qk_warp(self.be.tuning());
-        let (qk_name, qk_spv, qk_bn) = if qk_warp {
-            ("attn_qk_warp", crate::gemm::attn_qk_warp_spv(), 256u32)
+        let (qk_name, qk_spv, qk_bn) = match (qk_warp, f16_scores) {
+            (true, false) => ("attn_qk_warp", crate::gemm::attn_qk_warp_spv(), 256u32),
+            (true, true) => (
+                "attn_qk_warp_s16",
+                crate::gemm::attn_qk_warp_s16_spv(),
+                256u32,
+            ),
+            (false, false) => ("attn_qk", crate::gemm::attn_qk_spv(), 64u32),
+            (false, true) => ("attn_qk_s16", crate::gemm::attn_qk_s16_spv(), 64u32),
+        };
+        let three_pass = if f16_scores {
+            om::ATTN_THREE_PASS_S16
         } else {
-            ("attn_qk", crate::gemm::attn_qk_spv(), 64u32)
+            om::ATTN_THREE_PASS
         };
         let kqk = self.be.kernel_sg(qk_name, qk_spv, 3, 24, 32);
         let mut p = [0u8; 24];
@@ -7496,7 +7527,7 @@ impl<'a> Recorder<'a> {
         p[16..20].copy_from_slice(&(nkv as u32).to_ne_bytes());
         p[20..24].copy_from_slice(&scale.to_ne_bytes());
         let qk_tiles = (mpad / 64) * (kv_pad / qk_bn);
-        self.math(om::ATTN_SPLIT_F16);
+        self.math(three_pass);
         self.dispatch3(
             kqk,
             &[Self::vkb(q), Self::vkb(kc), Self::vkb(s)],
@@ -7507,10 +7538,19 @@ impl<'a> Recorder<'a> {
             nh as u32,
         );
 
-        // stage 2: row softmax (causal + optional sliding window), in place S → P
-        let ksm = self
-            .be
-            .kernel("attn_softmax", crate::gemm::attn_softmax_spv(), 1, 20);
+        // stage 2: row softmax (causal + optional sliding window), scores S → f16 P, in place
+        let ksm = if f16_scores {
+            self.be.kernel(
+                "attn_softmax_s16",
+                crate::gemm::attn_softmax_s16_spv(),
+                1,
+                20,
+            )
+        } else {
+            self.be
+                .kernel("attn_softmax", crate::gemm::attn_softmax_spv(), 2, 20)
+        };
+        let sm_buffers = [Self::vkb(s), Self::vkb(s)];
         let mut ps = [0u8; 20];
         ps[0..4].copy_from_slice(&mpad.to_ne_bytes());
         ps[4..8].copy_from_slice(&kv_pad.to_ne_bytes());
@@ -7518,7 +7558,15 @@ impl<'a> Recorder<'a> {
         ps[12..16].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
         ps[16..20].copy_from_slice(&(window as u32).to_ne_bytes());
         self.rounds(Rounds::ProbsF16);
-        self.dispatch3(ksm, &[Self::vkb(s)], 1, &ps, mpad, 1, nh as u32);
+        self.dispatch3(
+            ksm,
+            &sm_buffers[..if f16_scores { 1 } else { 2 }],
+            1,
+            &ps,
+            mpad,
+            1,
+            nh as u32,
+        );
 
         // stage 3: O = P·V  (one coopmat GEMM per head). Split-K when under-occupied: at high ctx
         // mpad is small so the base workgroup count ((mpad/64)*(hd/64)*nh) is far below the GPU's
@@ -7545,8 +7593,8 @@ impl<'a> Recorder<'a> {
             hdu.is_multiple_of(pv_bn),
             "attn_pv: hd ({hdu}) must be a multiple of BN ({pv_bn}); tilesN=hd/BN would truncate dims / div-by-zero"
         );
-        let kpv = self.be.kernel_sg(pv_name, pv_spv, 3, 40, 32);
-        let mut pp = [0u8; 40];
+        let kpv = self.be.kernel_sg(pv_name, pv_spv, 3, 44, 32);
+        let mut pp = [0u8; 44];
         pp[0..4].copy_from_slice(&mpad.to_ne_bytes());
         pp[4..8].copy_from_slice(&kv_pad.to_ne_bytes());
         pp[8..12].copy_from_slice(&hdu.to_ne_bytes());
@@ -7557,9 +7605,10 @@ impl<'a> Recorder<'a> {
         pp[28..32].copy_from_slice(&(kv_len as u32).to_ne_bytes());
         pp[32..36].copy_from_slice(&(pos_offset as u32).to_ne_bytes());
         pp[36..40].copy_from_slice(&(window as u32).to_ne_bytes());
+        pp[40..44].copy_from_slice(&p_mul.to_ne_bytes());
         let pv_tiles = (mpad / 64) * (hdu / pv_bn);
         let pv_out = if n_splits == 1 { attn } else { pv_part };
-        self.math(om::ATTN_SPLIT_F16);
+        self.math(three_pass);
         self.dispatch3(
             kpv,
             &[Self::vkb(s), Self::vkb(vc), Self::vkb(pv_out)],
@@ -15333,13 +15382,13 @@ mod tests {
                             f(kv_rows * HD / 2),
                             f(kv_rows * HD / 2),
                             f(mpad * HD),
-                            f(mpad * NONFA_KV_TILE / 2),
+                            f(mpad * NONFA_KV_TILE),
                             f(8 * mpad * HD),
                         ]
                     },
                     Box::new(|r, b| {
                         r.attention_prefill_nonfa(
-                            b[0], b[1], b[2], b[3], b[4], b[5], 64, 64, 1, 1, HD, 0, 0, 0.0,
+                            b[0], b[1], b[2], b[3], b[4], b[5], 64, 64, 1, 1, HD, 0, 0, 0.0, false,
                         )
                     }),
                 ),
@@ -16694,6 +16743,37 @@ mod tests {
         run_qk_norm_rope(17, 1, 512, 512, 1e6, 5, 5, true); // gemma4 full K + freq_factors
     }
 
+    /// The dispatched kernel names of one `attention_prefill_nonfa`: the f16-score builds
+    /// (`*_s16`) when `f16_scores` and the f32-score ones otherwise, never both.
+    fn assert_nonfa_score_kernels(
+        be: &VulkanBackend,
+        grids: &crate::recorder::TestGrids,
+        f16_scores: bool,
+        label: &str,
+    ) {
+        let (suffix, other) = if f16_scores {
+            ("_s16", "")
+        } else {
+            ("", "_s16")
+        };
+        let qk = if nonfa_qk_warp(be.tuning()) {
+            "attn_qk_warp"
+        } else {
+            "attn_qk"
+        };
+        let ran = |name: &str| grids.iter().any(|(k, _)| *k == name);
+        for base in [qk, "attn_softmax"] {
+            assert!(
+                ran(&format!("{base}{suffix}")),
+                "{label}: {base}{suffix} did not run"
+            );
+            assert!(
+                !ran(&format!("{base}{other}")),
+                "{label}: {base}{other} ran"
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn attention_prefill_nonfa_matches_cpu() {
@@ -16701,25 +16781,32 @@ mod tests {
         if !crate::test_has_f16_coopmat(&be, "attention_prefill_nonfa_matches_cpu") {
             return;
         }
-        // hd=128 (qwen3), full causal, default scale — the pre-existing regression cases.
-        run_attn_prefill_nonfa(&be, 64, 64, 2, 1, 128, 0, 0.0);
-        run_attn_prefill_nonfa(&be, 128, 200, 4, 2, 128, 0, 0.0);
-        run_attn_prefill_nonfa(&be, 70, 70, 2, 2, 128, 0, 0.0);
-        run_attn_prefill_nonfa(&be, 192, 500, 2, 1, 128, 0, 0.0);
-        run_attn_prefill_nonfa(&be, 80, 300, 9, 3, 64, 0, 0.0);
-        // gemma: hd=256 (SWA, GQA 16:8) and hd=512 (full, GQA 16:1), with the sliding-window mask
-        // and the scale override (gemma4 = 1.0). These are the paths the new routing exercises.
-        run_attn_prefill_nonfa(&be, 128, 300, 16, 8, 256, 100, 1.0); // gemma4 SWA (window)
-        run_attn_prefill_nonfa(&be, 128, 300, 16, 1, 512, 0, 1.0); // gemma4 full (scale=1)
-        run_attn_prefill_nonfa(&be, 128, 300, 16, 8, 256, 100, 0.0); // gemma3 SWA (window, 1/√hd)
-        run_attn_prefill_nonfa(&be, 70, 400, 16, 8, 256, 64, 1.0); // SWA, non-64-aligned q
-                                                                   // Force the split-K PV path (n_splits>1) and verify the partial-sum reduce is correct,
-                                                                   // incl. with a window (split reduce must respect the softmax mask) and hd=512.
         let split = be_with(|v| v.tune.pin("attn_pv.splits", "4"));
-        run_attn_prefill_nonfa(&split, 70, 300, 4, 2, 128, 0, 0.0);
-        run_attn_prefill_nonfa(&split, 128, 500, 2, 1, 128, 0, 0.0);
-        run_attn_prefill_nonfa(&split, 128, 3000, 16, 8, 256, 200, 1.0); // SWA, long kv, split-K
-        run_attn_prefill_nonfa(&split, 128, 3000, 16, 1, 512, 0, 1.0); // hd=512, long kv, split-K
+        // Both score layouts: the f32 tile, and the f16 one the deep-chunk fallback takes, whose
+        // bound is the same.
+        for f16 in [false, true] {
+            // hd=128 (qwen3), full causal, default scale — the pre-existing regression cases.
+            run_attn_prefill_nonfa(&be, 64, 64, 2, 1, 128, 0, 0.0, f16);
+            run_attn_prefill_nonfa(&be, 128, 200, 4, 2, 128, 0, 0.0, f16);
+            run_attn_prefill_nonfa(&be, 70, 70, 2, 2, 128, 0, 0.0, f16);
+            run_attn_prefill_nonfa(&be, 192, 500, 2, 1, 128, 0, 0.0, f16);
+            run_attn_prefill_nonfa(&be, 80, 300, 9, 3, 64, 0, 0.0, f16);
+            // gemma: hd=256 (SWA, GQA 16:8) and hd=512 (full, GQA 16:1), with the sliding-window
+            // mask and the scale override (gemma4 = 1.0). These are the paths the new routing
+            // exercises.
+            // gemma4 SWA, gemma4 full, gemma3 SWA, then SWA with non-64-aligned q.
+            run_attn_prefill_nonfa(&be, 128, 300, 16, 8, 256, 100, 1.0, f16);
+            run_attn_prefill_nonfa(&be, 128, 300, 16, 1, 512, 0, 1.0, f16);
+            run_attn_prefill_nonfa(&be, 128, 300, 16, 8, 256, 100, 0.0, f16);
+            run_attn_prefill_nonfa(&be, 70, 400, 16, 8, 256, 64, 1.0, f16);
+            // Force the split-K PV path (n_splits>1) and verify the partial-sum reduce is correct,
+            // incl. with a window (split reduce must respect the softmax mask) and hd=512.
+            run_attn_prefill_nonfa(&split, 70, 300, 4, 2, 128, 0, 0.0, f16);
+            run_attn_prefill_nonfa(&split, 128, 500, 2, 1, 128, 0, 0.0, f16);
+            // SWA, long kv, then hd=512, long kv.
+            run_attn_prefill_nonfa(&split, 128, 3000, 16, 8, 256, 200, 1.0, f16);
+            run_attn_prefill_nonfa(&split, 128, 3000, 16, 1, 512, 0, 1.0, f16);
+        }
     }
 
     /// A split override of zero falls back to the adaptive policy, like an out-of-range one,
@@ -16734,7 +16821,7 @@ mod tests {
         if !crate::test_has_f16_coopmat(&zero, "attention_zero_split_override_falls_back") {
             return;
         }
-        run_attn_prefill_nonfa(&zero, 70, 300, 4, 2, 128, 0, 0.0);
+        run_attn_prefill_nonfa(&zero, 70, 300, 4, 2, 128, 0, 0.0, false);
         run_attn_prefill_flash(&zero, 128, 500, 2, 1, 128);
         run_attn_flash_reg(&zero, 200, 600, 2, 1, 128);
     }
@@ -16771,10 +16858,12 @@ mod tests {
         hd: usize,
         window: usize,
         scale: f32,
+        f16_scores: bool,
     ) {
         let pos_offset = kv_len - q_len;
         let mpad = q_len.div_ceil(64) * 64;
         let kv_pad = kv_len.div_ceil(256) * 256; // recorder pads kv to 256 (8-warp attn_qk BN)
+        let score_size = if f16_scores { 2 } else { 4 };
         let gen = |n: usize, salt: usize| -> Vec<f32> {
             (0..n)
                 .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
@@ -16795,28 +16884,32 @@ mod tests {
         let bv = upf16(be, &vp);
         let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
         let bs = be
-            .alloc(nh * mpad * kv_pad * 2, BufferUsage::Activations)
+            .alloc(nh * mpad * kv_pad * score_size, BufferUsage::Activations)
             .unwrap();
         let bpv = be
             .alloc(8 * mpad * nh * hd * 4, BufferUsage::Activations)
             .unwrap();
         let rec = be.recorder().unwrap();
-        rec.attention_prefill_nonfa(
-            bq.as_ref(),
-            bk.as_ref(),
-            bv.as_ref(),
-            bo.as_ref(),
-            bs.as_ref(),
-            bpv.as_ref(),
-            q_len,
-            kv_len,
-            nh,
-            nkv,
-            hd,
-            pos_offset,
-            window,
-            scale,
-        );
+        let ((), grids) = crate::recorder::capture_test_grids(|| {
+            rec.attention_prefill_nonfa(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                bo.as_ref(),
+                bs.as_ref(),
+                bpv.as_ref(),
+                q_len,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                pos_offset,
+                window,
+                scale,
+                f16_scores,
+            )
+        });
+        assert_nonfa_score_kernels(be, &grids, f16_scores, "attn_prefill_nonfa");
         rec.finish().unwrap();
         let mut bytes = vec![0u8; mpad * nh * hd * 4];
         be.download(bo.as_ref(), &mut bytes).unwrap();
@@ -16827,7 +16920,10 @@ mod tests {
             .zip(&want)
             .map(|(a, b)| (a - b).abs())
             .fold(0f32, infr_testkit::nan_max);
-        println!("attn_prefill_nonfa q_len={q_len} kv_len={kv_len} max_err={err:e}");
+        println!(
+            "attn_prefill_nonfa q_len={q_len} kv_len={kv_len} f16_scores={f16_scores} \
+             max_err={err:e}"
+        );
         assert!(err < 5e-3, "attn_prefill_nonfa mismatch: {err}");
     }
 
@@ -18916,108 +19012,116 @@ mod tests {
         ];
         for (kernel, be, hd) in &cases {
             let hd = *hd;
-            // (q_len, kv_len, nh, nkv, window)
-            for &(q_len, kv_len, nh, nkv, window) in &[
-                (100usize, 300usize, 4usize, 2usize, 0usize),
-                (192, 500, 2, 1, 0),
-                (130, 700, 4, 2, 100),
-            ] {
-                let pos = kv_len - q_len;
-                let rw = nkv * hd;
-                let mpad = q_len.div_ceil(64) * 64;
-                let kv_pad = kv_len.div_ceil(256) * 256;
-                let rows = kv_pad + 64;
-                let lo = |r: usize| {
-                    if window > 0 {
-                        (pos + r + 1).saturating_sub(window)
-                    } else {
-                        0
-                    }
-                };
-                let masked = |r: usize, p: usize| p > pos + r || p < lo(r);
-                let (q, k, v) = nc_fa_inputs((q_len, kv_len, nh, nkv, hd, 0, 0.0, None));
-                let mut qp = q.clone();
-                qp.resize(mpad * nh * hd, 0.0);
-                let bq = upf16(be, &qp);
-                // Inside kv_len: past the causal end of the first tile's rows, or (windowed)
-                // below the window base of the second tile's rows. One kind at a time, so the
-                // rows one poisons do not hide the rows the other is masked for.
-                let mut kinds = vec![(pos + 70, f32::INFINITY)];
-                if window > 0 {
-                    kinds.push((pos + 64 - window - 5, f32::NAN));
-                }
-                for (planted, inside, stale) in kinds
-                    .iter()
-                    .flat_map(|&kind| [(Some(kind), false), (Some(kind), true)])
-                    .chain([(None, true)])
-                    .map(|(kind, stale)| (kind, kind.is_some(), stale))
-                {
-                    let mut kc = k.clone();
-                    let mut vc = v.clone();
-                    if let Some((p, x)) = planted {
-                        plant_row(&mut vc, rw, p, x);
-                    }
-                    let want = attn_kv_cpu(&q, &kc, &vc, q_len, nh, nkv, hd, pos, window, 0.0);
-                    kc.resize(rows * rw, 0.0);
-                    vc.resize(rows * rw, 0.0);
-                    if stale {
-                        for j in kv_len..rows {
-                            let x = if j % 2 == 0 { f32::NAN } else { f32::INFINITY };
-                            plant_row(&mut kc, rw, j, x);
-                            plant_row(&mut vc, rw, j, x);
+            // Both score layouts: the f32 tile, and the f16 one the deep-chunk fallback takes.
+            for f16_scores in [false, true] {
+                let score_size = if f16_scores { 2 } else { 4 };
+                // (q_len, kv_len, nh, nkv, window)
+                for &(q_len, kv_len, nh, nkv, window) in &[
+                    (100usize, 300usize, 4usize, 2usize, 0usize),
+                    (192, 500, 2, 1, 0),
+                    (130, 700, 4, 2, 100),
+                ] {
+                    let pos = kv_len - q_len;
+                    let rw = nkv * hd;
+                    let mpad = q_len.div_ceil(64) * 64;
+                    let kv_pad = kv_len.div_ceil(256) * 256;
+                    let rows = kv_pad + 64;
+                    let lo = |r: usize| {
+                        if window > 0 {
+                            (pos + r + 1).saturating_sub(window)
+                        } else {
+                            0
                         }
-                    }
-                    let bk = upf16(be, &kc);
-                    let bv = upf16(be, &vc);
-                    let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
-                    let bs = be
-                        .alloc(nh * mpad * kv_pad * 2, BufferUsage::Activations)
-                        .unwrap();
-                    let bpv = be
-                        .alloc(8 * mpad * nh * hd * 4, BufferUsage::Activations)
-                        .unwrap();
-                    let rec = be.recorder().unwrap();
-                    rec.attention_prefill_nonfa(
-                        bq.as_ref(),
-                        bk.as_ref(),
-                        bv.as_ref(),
-                        bo.as_ref(),
-                        bs.as_ref(),
-                        bpv.as_ref(),
-                        q_len,
-                        kv_len,
-                        nh,
-                        nkv,
-                        hd,
-                        pos,
-                        window,
-                        0.0,
-                    );
-                    rec.finish().unwrap();
-                    let mut bytes = vec![0u8; mpad * nh * hd * 4];
-                    be.download(bo.as_ref(), &mut bytes).unwrap();
-                    let got: &[f32] = bytemuck::cast_slice(&bytes);
-                    let label = format!(
-                        "{kernel} q={q_len} kv={kv_len} nh={nh}/{nkv} hd={hd} win={window} \
-                         inside={inside} stale={stale}"
-                    );
-                    // A planted key must be masked for every row of the row's 64-row tile.
-                    let skip = |row: usize| {
-                        let t0 = row / 64 * 64;
-                        planted.is_some_and(|(p, _)| (t0..t0 + 64).any(|r| !masked(r, p)))
                     };
-                    let (compared, poisoned) = finite_rows_match(
-                        &label,
-                        &got[..q_len * nh * hd],
-                        &want,
-                        hd,
-                        nh,
-                        5e-3,
-                        skip,
-                    );
-                    println!("{label}: {compared} slices match, {poisoned} poisoned");
-                    assert!(compared > 0, "{label}: no row compared");
-                    assert_eq!(poisoned > 0, inside, "{label}: planting");
+                    let masked = |r: usize, p: usize| p > pos + r || p < lo(r);
+                    let (q, k, v) = nc_fa_inputs((q_len, kv_len, nh, nkv, hd, 0, 0.0, None));
+                    let mut qp = q.clone();
+                    qp.resize(mpad * nh * hd, 0.0);
+                    let bq = upf16(be, &qp);
+                    // Inside kv_len: past the causal end of the first tile's rows, or (windowed)
+                    // below the window base of the second tile's rows. One kind at a time, so the
+                    // rows one poisons do not hide the rows the other is masked for.
+                    let mut kinds = vec![(pos + 70, f32::INFINITY)];
+                    if window > 0 {
+                        kinds.push((pos + 64 - window - 5, f32::NAN));
+                    }
+                    for (planted, inside, stale) in kinds
+                        .iter()
+                        .flat_map(|&kind| [(Some(kind), false), (Some(kind), true)])
+                        .chain([(None, true)])
+                        .map(|(kind, stale)| (kind, kind.is_some(), stale))
+                    {
+                        let mut kc = k.clone();
+                        let mut vc = v.clone();
+                        if let Some((p, x)) = planted {
+                            plant_row(&mut vc, rw, p, x);
+                        }
+                        let want = attn_kv_cpu(&q, &kc, &vc, q_len, nh, nkv, hd, pos, window, 0.0);
+                        kc.resize(rows * rw, 0.0);
+                        vc.resize(rows * rw, 0.0);
+                        if stale {
+                            for j in kv_len..rows {
+                                let x = if j % 2 == 0 { f32::NAN } else { f32::INFINITY };
+                                plant_row(&mut kc, rw, j, x);
+                                plant_row(&mut vc, rw, j, x);
+                            }
+                        }
+                        let bk = upf16(be, &kc);
+                        let bv = upf16(be, &vc);
+                        let bo = be.alloc(mpad * nh * hd * 4, BufferUsage::Readback).unwrap();
+                        let bs = be
+                            .alloc(nh * mpad * kv_pad * score_size, BufferUsage::Activations)
+                            .unwrap();
+                        let bpv = be
+                            .alloc(8 * mpad * nh * hd * 4, BufferUsage::Activations)
+                            .unwrap();
+                        let rec = be.recorder().unwrap();
+                        let ((), grids) = crate::recorder::capture_test_grids(|| {
+                            rec.attention_prefill_nonfa(
+                                bq.as_ref(),
+                                bk.as_ref(),
+                                bv.as_ref(),
+                                bo.as_ref(),
+                                bs.as_ref(),
+                                bpv.as_ref(),
+                                q_len,
+                                kv_len,
+                                nh,
+                                nkv,
+                                hd,
+                                pos,
+                                window,
+                                0.0,
+                                f16_scores,
+                            )
+                        });
+                        assert_nonfa_score_kernels(be, &grids, f16_scores, kernel);
+                        rec.finish().unwrap();
+                        let mut bytes = vec![0u8; mpad * nh * hd * 4];
+                        be.download(bo.as_ref(), &mut bytes).unwrap();
+                        let got: &[f32] = bytemuck::cast_slice(&bytes);
+                        let label = format!(
+                            "{kernel} q={q_len} kv={kv_len} nh={nh}/{nkv} hd={hd} win={window} \
+                         inside={inside} stale={stale} f16_scores={f16_scores}"
+                        );
+                        // A planted key must be masked for every row of the row's 64-row tile.
+                        let skip = |row: usize| {
+                            let t0 = row / 64 * 64;
+                            planted.is_some_and(|(p, _)| (t0..t0 + 64).any(|r| !masked(r, p)))
+                        };
+                        let (compared, poisoned) = finite_rows_match(
+                            &label,
+                            &got[..q_len * nh * hd],
+                            &want,
+                            hd,
+                            nh,
+                            5e-3,
+                            skip,
+                        );
+                        println!("{label}: {compared} slices match, {poisoned} poisoned");
+                        assert!(compared > 0, "{label}: no row compared");
+                        assert_eq!(poisoned > 0, inside, "{label}: planting");
+                    }
                 }
             }
             let built = be.shared.kernels.lock().unwrap().contains_key(kernel);

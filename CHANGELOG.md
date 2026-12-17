@@ -314,6 +314,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Qwen3.5 and other head-dim-256 models lost accuracy in the last, short batch
+  of a deep prefill, on the non-flash cooperative-matrix attention (shipped
+  since 0.6.0).** That tier (`attn_qk`/`attn_qk_warp`, `attn_softmax`,
+  `attn_pv`/`attn_pv_warp`) stored each score as f16, so a score of magnitude 30
+  carried a step of about 0.016 into `exp`, which pushed a deep Qwen3.5 prefill
+  past its logit bound on an RX 7900 XTX. Aligning the KV cache rows to the
+  tier's 256-row tile sent that tail batch to this tier, where it used to take
+  the f32 split-K kernel. The scores are f32 now, and `attn_softmax` overwrites
+  each row of them with its f16 probabilities, so the `nonfa_s` scratch is 4
+  bytes per score now (it was 2; the placement reserve `dense_act_reserve_at`
+  prices the difference). On the RX 7900 XTX (RADV), `gpu_deep_tolerance_qwen35`
+  prefill logit deviation drops from `1.3912e-3` to `5.123e-4` (bound `1.3e-3`),
+  at a `Qwen3.5-0.8B` deep-prefill cost of `0.923x` (`pp512@d16384`), `0.883x`
+  (`pp512@d32768`) and `0.952x` (`pp64@d16384`), with the `Qwen3-0.6B` flash
+  tier unchanged (`0.999x`). Output bits move for every model that takes this
+  tier (head dim other than 128, or sliding-window layers) on a
+  cooperative-matrix device.
+- **A deep prefill chunk whose non-flash score tile cannot be bound no longer
+  fails the forward.** The tier's scratch (`nonfa_s`, and the split-K partials
+  `nonfa_pv`) is bound whole, and a buffer past the device's
+  `maxStorageBufferRange` is refused. A chunk whose 4-byte tile does not bind
+  (for example 1024 rows of 16 heads at 65,536 keys) takes split-K, with the
+  smallest of the 512 or 1024-key chunks whose partials bind; where split-K
+  cannot bind or stage either (1024 rows of 16 heads at head dim 512, 130,049 to
+  130,816 keys; 64 rows past 1,048,576 keys), it takes new f16-score builds of
+  the tier (`attn_qk_s16`, `attn_qk_warp_s16`, `attn_softmax_s16`, 2 bytes a
+  score), which are the kernels and the accuracy the tier had before this fix.
+  Chunks whose tile fit the old 2-byte layout but not the 4-byte one and whose
+  split-K partials bind (at 1024 rows, 65,536 to 130,816 padded keys for 16
+  heads) now take split-K.
 - **The Metal working-set refusal now names the right cause and the full list.**
   When a weight cached at f32 would pass the GPU working set, the error used to
   say the dtype "has no native Metal kernel" and listed a stale set of

@@ -8223,9 +8223,9 @@ impl Backend for VulkanBackend {
     ///
     /// The padding is for those deep contexts only. A shallower cache keeps the rows the session
     /// asked for: padding it would move the prefill chunk that ends within a tile of the context's
-    /// end off the split-K partial (f32 scores and probabilities) onto the coopmat tier (f16
-    /// ones) for no speed that matters, and would round a short sliding-window ring up to the
-    /// context.
+    /// end off the split-K partial (f32 scores and probabilities) onto the coopmat tier (f32
+    /// scores, f16 probabilities) for no speed that matters, and would round a short
+    /// sliding-window ring up to the context.
     fn kv_row_align(&self) -> KvRowAlign {
         KvRowAlign::from_ctx(
             crate::recorder::NONFA_KV_TILE,

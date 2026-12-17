@@ -933,12 +933,12 @@ own arithmetic over the rounded Q, K and V, bit for bit. The other two shapes
 take rows of their own:
 
 - The three-pass cooperative-matrix attention (`attn_qk`, `attn_softmax`,
-  `attn_pv`; `q_scaled`, f16 scores, f16 probabilities): Q scaled and rounded to
-  f16 again, the score the dot rounded to f16 with no later scale, the softmax
-  over those scores in f32, and the probabilities `exp(s - max) · (1 / sum)`
-  rounded to f16 into P·V. A sliding window is read as the reference reads it.
-  `attn_softmax` has no bidirectional (canvas) range and the adapter keeps
-  canvas off this tier, so none is claimed.
+  `attn_pv`; `q_scaled`, f32 scores, f16 probabilities): Q scaled and rounded to
+  f16 again, the score the dot left in f32 (no rounding after the Q scale), the
+  softmax over those scores in f32, and the probabilities
+  `exp(s - max) · (1 / sum)` rounded to f16 into P·V. A sliding window is read
+  as the reference reads it. `attn_softmax` has no bidirectional (canvas) range
+  and the adapter keeps canvas off this tier, so none is claimed.
 - The flash kernels (`kv_tile`, f16 probabilities): f32 scores, then per block
   of `kv_tile` keys from key 0 the running max, each probability rounded to f16
   against it into P·V, the row sum over the probabilities before they round, and

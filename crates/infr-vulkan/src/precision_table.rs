@@ -22,8 +22,9 @@
 //! here catches a wrong unit on such a kernel; [`every_rows_compute_unit_is_the_scans`] does.
 
 use crate::precision::{
-    attn_f32, attn_flash, int8, ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_SPLIT_F16, F32_LINEAR,
-    F32_WEIGHT_LINEAR, FP8, INT8_FUSED, Q8_OUTLIER, Q8_PLAIN, Q8_ROW, Q8_TWO_CODE,
+    attn_f32, attn_flash, int8, ATTN_F32, ATTN_F32_Q, ATTN_FLASH, ATTN_THREE_PASS,
+    ATTN_THREE_PASS_S16, F32_LINEAR, F32_WEIGHT_LINEAR, FP8, INT8_FUSED, Q8_OUTLIER, Q8_PLAIN,
+    Q8_ROW, Q8_TWO_CODE,
 };
 use infr_core::precision::{Acc, Act, KvRead, Precision, Weight};
 
@@ -169,14 +170,27 @@ const ATTN_INLINE: &[Precision] = &[attn_f32(KvRead::F16Inline, KvRead::F16Inlin
 pub(crate) static TABLE: &[Row] = &[
     Row {
         stems: &[
-            Stem::Prefix("attn_qk"),
+            Stem::Exact("attn_qk"),
+            Stem::Exact("attn_qk_warp"),
         ],
         unit: Some(ComputeUnit::Coopmat),
-        allowed: &[ATTN_SPLIT_F16],
+        allowed: &[ATTN_THREE_PASS],
+        narrow: &[],
+        router: false,
+        case: None,
+        reason: Some("no per-kernel case yet: the three-pass attention (f32 scores, f16 P, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
+    },
+    Row {
+        stems: &[
+            Stem::Exact("attn_qk_s16"),
+            Stem::Exact("attn_qk_warp_s16"),
+        ],
+        unit: Some(ComputeUnit::Coopmat),
+        allowed: &[ATTN_THREE_PASS_S16],
         narrow: &[Store::F16],
         router: false,
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention (f16 scores, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the three-pass attention with f16 scores (the fallback for a tile too big to bind), which the reference does not follow yet (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
@@ -184,22 +198,23 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Exact("attn_pv_warp"),
         ],
         unit: Some(ComputeUnit::Coopmat),
-        allowed: &[ATTN_SPLIT_F16],
+        allowed: &[ATTN_THREE_PASS, ATTN_THREE_PASS_S16],
         narrow: &[],
         router: false,
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention (f16 scores, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the three-pass attention (f32 or f16 scores, f16 P, scaled Q), which the reference does not follow yet (B-S5F-LEFT)"),
     },
     Row {
         stems: &[
             Stem::Exact("attn_softmax"),
+            Stem::Exact("attn_softmax_s16"),
         ],
         unit: Some(ComputeUnit::Scalar),
         allowed: &[],
         narrow: &[Store::F16],
         router: false,
         case: None,
-        reason: Some("no per-kernel case yet: the three-pass attention's softmax and its f16 P store (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the three-pass attention's softmax over f32 or f16 scores and its f16 P store (B-S5F-LEFT)"),
     },
     // Named under `attn_decode` (each row carries one case id); `attn_mrows` also dispatches
     // `attn_combine`.

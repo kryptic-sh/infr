@@ -445,9 +445,22 @@ pub(crate) const fn attn_flash(k: KvRead, v: KvRead) -> Precision {
 pub(crate) const ATTN_FLASH: Precision = attn_flash(KvRead::Stored, KvRead::Stored);
 
 /// The three-pass cooperative-matrix attention: Q scaled and rounded to f16 again by Q·Kᵀ, which
-/// stores f16 scores, and f16 probabilities stored by the softmax. Every dispatch of the op
-/// declares it alike, `attn_pv`'s too, so that the op files one precision.
-pub(crate) const ATTN_SPLIT_F16: Precision = Precision::Attention {
+/// stores f32 scores, and the softmax overwrites them with f16 probabilities. Every dispatch of
+/// the op declares it alike, `attn_pv`'s too, so that the op files one precision.
+pub(crate) const ATTN_THREE_PASS: Precision = Precision::Attention {
+    q: Round::F16,
+    k: KvRead::Stored,
+    v: KvRead::Stored,
+    s: Round::None,
+    p: Round::F16,
+    acc: Acc::F32,
+    q_scaled: true,
+    kv_tile: None,
+};
+
+/// [`ATTN_THREE_PASS`] with the scores rounded to f16 as well: the `F16_SCORES` builds of the
+/// three-pass kernels, which take a tile too big to bind at 4 bytes a score.
+pub(crate) const ATTN_THREE_PASS_S16: Precision = Precision::Attention {
     q: Round::F16,
     k: KvRead::Stored,
     v: KvRead::Stored,
@@ -1523,7 +1536,8 @@ mod tests {
             fields(attn_flash(KvRead::F16Inline, KvRead::Stored)),
             (false, tile)
         );
-        assert_eq!(fields(ATTN_SPLIT_F16), (true, None));
+        assert_eq!(fields(ATTN_THREE_PASS), (true, None));
+        assert_eq!(fields(ATTN_THREE_PASS_S16), (true, None));
         for scalar in [
             ATTN_F32,
             ATTN_F32_Q,

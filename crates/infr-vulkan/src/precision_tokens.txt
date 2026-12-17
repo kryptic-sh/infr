@@ -785,6 +785,7 @@ attn_partial_mrows_c256_sg16
   3 type f16vec4
 
 attn_pv
+attn_qk
   1 const BK=32u
   1 const BM=64u
   1 const BN=64u
@@ -804,7 +805,7 @@ attn_pv_warp
   1 ctor float16_t
   4 type float16_t
 
-attn_qk
+attn_qk_s16
   1 const BK=32u
   1 const BM=64u
   1 const BN=64u
@@ -820,11 +821,23 @@ attn_qk_warp
   1 const WM=32u
   1 const WN=64u
   2 coopmat float
+  2 coopmat float16_t
+  1 ctor float16_t
+  4 type float16_t
+
+attn_qk_warp_s16
+  1 const BK=32u
+  1 const BM=64u
+  1 const BN=256u
+  1 const WM=32u
+  1 const WN=64u
+  2 coopmat float
   4 coopmat float16_t
   1 ctor float16_t
   5 type float16_t
 
 attn_softmax
+attn_softmax_s16
 store_f16
 store_f16_dyn
   1 ctor float16_t

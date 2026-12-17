@@ -1022,12 +1022,15 @@ pub(crate) fn generate_dense_vulkan_session(
 ///   SWA(256)/full(512) head dims, so BOTH pools live at once →
 ///   `32*n_head*(head_dim + head_dim_swa-if-distinct)` per row.
 /// - `nonfa_s` (score tiles, non-flash tier only — any model with SWA layers or head_dim != 128):
-///   `n_head*rows*kv_pad*2`, kv_pad = kv_len rounded up to 256, i.e. `2*n_head*ctx_pad` per row at
-///   the final context. ONE live tile, not two: the pool key includes the byte size, so a deep
-///   prefill does allocate a fresh (larger) tile per chunk, but each chunk's `execute` drops its
-///   pool before the next one builds — and every layer of a chunk shares one kv_len, so one size
-///   is live at a time. Uniform-hd-128 no-SWA models (llama/qwen3) ride the single-pass flash
-///   tier: no score tiles, only the (negligible) flash_pm/pl partials — term skipped.
+///   `n_head*rows*kv_pad*4` (f32 scores, overwritten by the f16 probabilities), kv_pad = kv_len
+///   rounded up to 256, i.e. `4*n_head*ctx_pad` per row at the final context. ONE live tile, not
+///   two: the pool key includes the byte size, so a deep prefill does allocate a fresh (larger)
+///   tile per chunk, but each chunk's `execute` drops its pool before the next one builds — and
+///   every layer of a chunk shares one kv_len, so one size is live at a time. A tile past one
+///   descriptor binding is not allocated at 4 bytes a score (the adapter takes split-K, or the
+///   2-byte tile, which is no larger), so the term stops at [`NONFA_TILE_BIND_CAP`] a chunk.
+///   Uniform-hd-128 no-SWA models (llama/qwen3) ride the single-pass flash tier: no score
+///   tiles, only the (negligible) flash_pm/pl partials — term skipped.
 ///
 /// Times [`ACT_RESERVE_PAD`]. What is deliberately NOT here any more: a fixed 256 MiB that stood
 /// in for the pool's block granularity, retained upload staging and weight-buffer padding.
@@ -1065,7 +1068,7 @@ pub(crate) fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize)
         } else {
             want_ctx
         };
-        2 * cfg.n_head * kv_span.next_multiple_of(256)
+        (4 * cfg.n_head * kv_span.next_multiple_of(256)).min((NONFA_TILE_BIND_CAP / rows) as usize)
     };
     // MoE expert scratch (`moe_*` / `moe_pgb_*` in the Vulkan adapter). Its pools are sized by
     // (row, expert) PAIRS, not rows — the batched path buckets every row's `n_used` picks and runs
@@ -1325,6 +1328,12 @@ pub(crate) fn layer_major_segments(
     }
     out
 }
+
+/// The most one chunk's non-flash score tile allocates: Vulkan's `maxStorageBufferRange` is a
+/// `u32`, so no device binds more, and the adapter takes another route (split-K, or the 2-byte
+/// tile) where the 4-byte tile would pass it. A device with a smaller range only makes the
+/// reserve an over-estimate.
+pub(crate) const NONFA_TILE_BIND_CAP: u64 = u32::MAX as u64;
 
 /// Safety pad on [`dense_act_reserve_at`]'s per-row terms, as `(numerator, denominator)`.
 ///
@@ -9441,7 +9450,7 @@ mod seam_helper_tests {
     /// fails HERE rather than as a `VRAM budget exceeded` on someone's deep prefill.
     ///
     /// The two numbers this pins that a reader is most likely to "simplify": the score tile is ONE
-    /// live pool (`2 * n_head * ctx_pad`), not two, and the only fixed byte term is the decode
+    /// live pool (`4 * n_head * ctx_pad`), not two, and the only fixed byte term is the decode
     /// logits row — the non-activation slop a 256 MiB constant used to stand in for is measured by
     /// `reclamp_ctx_to_live_room` instead of estimated twice.
     #[test]
@@ -9460,7 +9469,7 @@ mod seam_helper_tests {
         let (ctx, ubatch) = (16384usize, 128usize);
         let rows: u64 = 128; // already a multiple of 64
         let attn_pv: u64 = 32 * 32 * 768; // n_head x (head_dim + head_dim_swa), both shapes live
-        let attn_s: u64 = 2 * 32 * 16384; // ONE non-flash score tile: hd 512 misses the flash tier
+        let attn_s: u64 = 4 * 32 * 16384; // ONE non-flash score tile: hd 512 misses the flash tier
         let per_row = 12 * 21504 + 96 * 5376 + attn_pv + attn_s;
         let unpadded = rows * per_row;
         let row = 262_144 * 4; // the decode logits row, an f32 per vocabulary entry
@@ -9470,7 +9479,7 @@ mod seam_helper_tests {
             unpadded * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1 + row,
             "reserve must be the per-row model times the pad, plus the logits row"
         );
-        assert_eq!(got, 502_005_760);
+        assert_eq!(got, 703_332_352);
         // No other fixed term: halving the rows must halve the reserve above the logits row, which
         // a constant would floor.
         let half = super::dense_act_reserve_at(&cfg, ctx, 64);
@@ -9479,6 +9488,37 @@ mod seam_helper_tests {
             got - row,
             "the reserve above the logits row is purely per-row"
         );
+    }
+
+    /// The score term stops at what one chunk's tile can allocate: 1024 rows of a 16-head model at
+    /// a 131,072-token context would be 8.6 GB at 4 bytes a score, past the largest binding
+    /// (`NONFA_TILE_BIND_CAP`), so the reserve prices the binding and not the tile.
+    #[test]
+    fn act_reserve_caps_the_score_tile_at_one_binding() {
+        let cfg = Config {
+            n_head: 16,
+            head_dim: 256,
+            n_embd: 4096,
+            n_ff: 12288,
+            vocab: 32_000,
+            ..Default::default()
+        };
+        let (ctx, ubatch) = (131_072usize, 1024usize);
+        let rows: u64 = 1024;
+        let attn_pv: u64 = 32 * 16 * 256;
+        let per_row = 12 * 12288 + 96 * 4096 + attn_pv;
+        let row = 32_000 * 4;
+        let pad = |x: u64| x * super::ACT_RESERVE_PAD.0 / super::ACT_RESERVE_PAD.1;
+        let uncapped = 4 * 16 * ctx as u64;
+        assert!(rows * uncapped > super::NONFA_TILE_BIND_CAP);
+        let got = super::dense_act_reserve_at(&cfg, ctx, ubatch);
+        assert_eq!(
+            got,
+            pad(rows * (per_row + super::NONFA_TILE_BIND_CAP / rows)) + row
+        );
+        // Below the cap the tile is priced whole, as the measured-model test pins.
+        let shallow = super::dense_act_reserve_at(&cfg, 32_768, ubatch);
+        assert_eq!(shallow, pad(rows * (per_row + 4 * 16 * 32_768)) + row);
     }
 
     /// The ladder is ONE list. Both readers — `vulkan_moe_binder`'s residency /

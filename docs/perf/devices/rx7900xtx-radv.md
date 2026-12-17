@@ -182,6 +182,31 @@ time (2026-12-12)". The analysis behind the depth rows:
 
 ## Dated A/Bs
 
+### 2026-12-17: nonfa f32 scores A/B (Qwen3.5-0.8B)
+
+- Trees: `main` (`e3157fa9`, f16 scores), `fix` (`e3157fa9` + rebased
+  `7744b422`, f32 scores with f16 P in place), `full_f32` (f32 scores and f32 P
+  in place). Release builds.
+- Device and driver: `Vulkan0`, Mesa 26.3.1 RADV.
+- Models: `unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M` (non-flash coopmat tier) and
+  `unsloth/Qwen3-0.6B-GGUF:Q4_K_M` (flash tier sanity check).
+- Command: `infr bench <model> --dev Vulkan0 --ctx 34000 -r 3 -p P -n 0 -d D`.
+- Arm order: `M F U U F M` (2 rounds per arm per cell).
+- Reps: `-r 3` each.
+- Load: under `gatr perf`, 1-minute load 0.70 at start, 0.25 at end.
+
+| Cell                      | `main` runs (mean) t/s            | `fix` runs (mean) t/s             | `fix/main` | `full_f32` runs (mean) t/s        | `full_f32/main` |
+| ------------------------- | --------------------------------- | --------------------------------- | ---------: | --------------------------------- | --------------: |
+| Qwen3.5-0.8B pp512@d0     | 27699.07 / 28605.62 (28152.35)    | 26264.47 / 28542.05 (27403.26)    |      0.973 | 27706.74 / 28312.27 (28009.51)    |           0.995 |
+| Qwen3.5-0.8B pp512@d16384 | 15453.70 / 15464.76 (15459.23)    | 14201.32 / 14342.93 (14272.13)    |      0.923 | 13515.63 / 13393.71 (13454.67)    |           0.870 |
+| Qwen3.5-0.8B pp512@d32768 | 10376.60 / 10171.71 (10274.16)    | 9031.79 / 9116.25 (9074.02)       |      0.883 | 8508.00 / 8570.61 (8539.31)       |           0.831 |
+| Qwen3.5-0.8B pp64@d16384  | 7884.71 / 7851.33 (7868.02)       | 7476.10 / 7504.06 (7490.08)       |      0.952 | 7261.84 / 7622.01 (7441.93)       |           0.946 |
+| Qwen3-0.6B pp512@d16384   | 6143.66 / 6138.22 (6140.94)       | 6127.33 / 6141.35 (6134.34)       |      0.999 | 6129.70 / 6117.32 (6123.51)       |           0.997 |
+
+Verdict: `fix` passes `gpu_deep_tolerance_qwen35` on this card (`5.123e-4`
+against `1.3e-3`, down from `1.3912e-3` on `main`), beats `full_f32` at depth,
+and lands as the default non-flash path at a 5–12% deep-prefill cost.
+
 ### 2026-12-10: `exl3_mmv.fuse_had`, `false` against `true`
 
 - Tree: not recorded (the switch was added by `b6092a70`).

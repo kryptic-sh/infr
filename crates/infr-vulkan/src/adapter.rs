@@ -1270,6 +1270,132 @@ fn flash_prefill_covers(rows: usize, nkv: usize, kv_len: usize, t: &crate::tunin
 /// capacity-limited and canvas shapes still take split-K above it.
 const SPLIT_K_ROW_LIMIT: usize = 64;
 
+/// The bytes of the two scratch buffers the non-FA coopmat prefill binds whole for a chunk, as
+/// `(scores, split-K PV partials)`: the `[nh, mpad, kv_pad]` score tile of `score_bytes` a score
+/// (4 for f32, 2 for the f16-score build; the softmax overwrites it with its f16 probabilities)
+/// and the f32 partial outputs of up to [`crate::tuning::ATTN_PREFILL_MAX_SPLITS`] splits.
+fn nonfa_scratch_bytes(
+    nh: usize,
+    rows: usize,
+    kv_len: usize,
+    hd: usize,
+    score_bytes: usize,
+) -> (usize, usize) {
+    let mpad = rows.div_ceil(64) * 64;
+    let kv_pad = kv_len.div_ceil(NONFA_KV_TILE) * NONFA_KV_TILE;
+    (
+        nh * mpad * kv_pad * score_bytes,
+        crate::tuning::ATTN_PREFILL_MAX_SPLITS as usize * mpad * nh * hd * 4,
+    )
+}
+
+/// Whether both non-FA scratch buffers fit one descriptor binding of `range` bytes
+/// (`maxStorageBufferRange`). Past it the chunk takes another tier, since `pooled` refuses the
+/// buffer and the whole forward with it.
+fn nonfa_scratch_fits(
+    nh: usize,
+    rows: usize,
+    kv_len: usize,
+    hd: usize,
+    score_bytes: usize,
+    range: u64,
+) -> bool {
+    let (scores, partials) = nonfa_scratch_bytes(nh, rows, kv_len, hd, score_bytes);
+    scores.max(partials) as u64 <= range
+}
+
+/// What serves a prefill chunk that passes every other gate of the non-FA coopmat tier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NonfaRoute {
+    /// The tier with f32 scores, 4 bytes a score of scratch.
+    Nonfa,
+    /// Split-K (`attn_partial`, f32 scores), for a tile too big to bind whose partials bind.
+    SplitK,
+    /// The tier with f16 scores, 2 bytes a score: the layout the tier had before its scores went
+    /// f32, for a tile and partials neither of which bind otherwise.
+    NonfaF16,
+    /// Nothing that binds: the forward goes on to the tiers below, and fails as it always did
+    /// where the f16 tile does not bind either.
+    AttnKv,
+}
+
+/// The route of a chunk of `rows` queries over `kv_len` keys (`span` of them read by split-K, which
+/// takes the fixed `batched` chunk when the rows-batched tier is on) for a binding of `range`
+/// bytes: the f32 tile where it binds, else split-K where its partials bind, else the f16 tile.
+fn nonfa_route(
+    nh: usize,
+    rows: usize,
+    kv_len: usize,
+    hd: usize,
+    span: usize,
+    batched: bool,
+    range: u64,
+) -> NonfaRoute {
+    if nonfa_scratch_fits(nh, rows, kv_len, hd, 4, range) {
+        return NonfaRoute::Nonfa;
+    }
+    let (base, max) = if batched {
+        (ATTN_MROWS_CHUNK, ATTN_MROWS_CHUNK)
+    } else {
+        (
+            nonfa_refused_split_chunk(span, rows, nh, hd, range),
+            ATTN_PARTIAL_MAX_CHUNK,
+        )
+    };
+    let chunk = split_k_chunk_count_cap(span, base);
+    let partials = (rows * nh * span.div_ceil(chunk) * hd * 4) as u64;
+    if chunk <= max && span > chunk && partials <= range {
+        NonfaRoute::SplitK
+    } else if nonfa_scratch_fits(nh, rows, kv_len, hd, 2, range) {
+        NonfaRoute::NonfaF16
+    } else {
+        NonfaRoute::AttnKv
+    }
+}
+
+/// Whether the split-K tier serves a static attention the coopmat tiers do not take: few rows, a
+/// canvas mask, a ring past its wrap, a cache short of the non-FA tile read, or a non-FA score
+/// tile too big to bind (`nonfa_too_big`). Without it the last case would fall to the scalar
+/// `attn_kv`, which at prefill row counts is a device loss.
+fn split_k_forced(
+    rows: usize,
+    canvas: bool,
+    ring_past: bool,
+    cap_short: bool,
+    nonfa_too_big: bool,
+) -> bool {
+    rows < SPLIT_K_ROW_LIMIT || canvas || ring_past || cap_short || nonfa_too_big
+}
+
+/// The smallest key chunk from the fixed 512 up, doubling to [`ATTN_PARTIAL_MAX_CHUNK`], whose
+/// split-K accumulator partials (`split_pacc`, `[rows, nh, span.div_ceil(chunk), hd]` f32) fit one
+/// descriptor binding of `range` bytes. A chunk the non-FA tier refuses for its score tile can be
+/// deep enough that the 512-key chunk's partials do not fit either; the largest chunk is returned
+/// when none does, and the allocation then fails as it would for any too-deep split-K.
+fn nonfa_refused_split_chunk(span: usize, rows: usize, nh: usize, hd: usize, range: u64) -> usize {
+    let partials = |chunk: usize| (rows * nh * span.div_ceil(chunk) * hd * 4) as u64;
+    let mut chunk = 512;
+    while chunk < ATTN_PARTIAL_MAX_CHUNK && partials(chunk) > range {
+        chunk *= 2;
+    }
+    chunk
+}
+
+/// Whether a chunk the non-FA tier could not serve at all (`NonfaRoute::AttnKv`) is also past
+/// split-K's reach because the chunk count cap pushed its chunk past the kernel's stage bound
+/// (`chunk > chunk_max`): the forward then fails with an error, as main's did when the tile
+/// allocation was refused, and not in the scalar `attn_kv`, which at prefill row counts is a
+/// device loss.
+fn nonfa_unserved(route: Option<NonfaRoute>, chunk: usize, chunk_max: usize) -> bool {
+    route == Some(NonfaRoute::AttnKv) && chunk > chunk_max
+}
+
+/// Whether a split-K prefill of many rows takes the fixed 512-key chunk, not the adaptive policy,
+/// whose ~32 chunks would balloon the `[rows, nh, n_chunks, hd]` partials.
+fn split_k_fixed_chunk(rows: usize, ring_past: bool, cap_short: bool, nonfa_too_big: bool) -> bool {
+    (ring_past || cap_short || nonfa_too_big) && rows >= SPLIT_K_ROW_LIMIT
+}
+
 /// Whether an attention of `rows` query rows must stay on the split-K tier with the decode chunk
 /// floor ([`crate::attn_chunk::uses_decode_floor`]): an MTP-verify batch (`Graph::mtp_verify`)
 /// whose rows must bit-match the plain decode step, which no other tier's accumulation order does.
@@ -3434,7 +3560,31 @@ fn lower_op(
                     AttnMask::Canvas { lo } => Some(*lo),
                     _ => None,
                 };
-                let nonfa_ok = !flash_ok
+                // Hoisted above the non-FA route, which sizes split-K by the span.
+                let batched_attn = batched_attn_ok(
+                    rows,
+                    nkv,
+                    hd,
+                    kv_len,
+                    att_cap_rows,
+                    canvas_lo.is_some(),
+                    k_q8_eff || v_q8_eff,
+                    graph.mtp_verify,
+                    be_.tuning(),
+                );
+                // The span the split-K tier reads (window-bounded; see the comment where it sizes
+                // its chunk below).
+                let swa_window = match mask {
+                    AttnMask::SlidingWindow(w) => *w,
+                    _ => 0,
+                };
+                let swa_base = if swa_window > 0 && !batched_attn && canvas_lo.is_none() {
+                    (pos + 1).saturating_sub(swa_window)
+                } else {
+                    0
+                };
+                let span = kv_len - swa_base;
+                let nonfa_shape_ok = !flash_ok
                     && canvas_lo.is_none()
                     && rows >= SPLIT_K_ROW_LIMIT
                     // attn_qk reads K tiles up to ceil(kv_len/256)*256 rows (masked in softmax) —
@@ -3449,6 +3599,16 @@ fn lower_op(
                     && be_.caps().f16_coopmat()
                     && matches!(graph.tensors[q.0 as usize].kind, TensorKind::Internal)
                     && matches!(graph.tensors[dst.0 as usize].kind, TensorKind::Internal);
+                // Its score tile grows with the depth and is bound whole: past one binding's
+                // range `nonfa_route` takes split-K (which keeps no score matrix, at every row
+                // count: `nonfa_too_big` in `split_ok` below) where its partials bind, else the
+                // f16-score build of the tier (half the tile).
+                let bind_range = u64::from(crate::max_storage_buffer_range());
+                let route = nonfa_shape_ok
+                    .then(|| nonfa_route(nh, rows, kv_len, hd, span, batched_attn, bind_range));
+                let nonfa_f16 = route == Some(NonfaRoute::NonfaF16);
+                let nonfa_ok = matches!(route, Some(NonfaRoute::Nonfa)) || nonfa_f16;
+                let nonfa_too_big = matches!(route, Some(NonfaRoute::SplitK | NonfaRoute::AttnKv));
                 // Ring cache: only att_cap_rows rows exist — dequant the WHOLE ring (element i →
                 // element i keeps the ring layout, so the f16 scratch is read with the same
                 // row-modulo mapping as the cache itself). Identity on full-context caches.
@@ -3556,17 +3716,6 @@ fn lower_op(
                 // bandwidth saving pays. hd<=128 (one q vec4 per lane per row); q8 never reaches
                 // rows>1 (dequanted above). `attn_mrows.mode = force` forces the batched tier on
                 // (tests / A/B), `off` forces it off.
-                let batched_attn = batched_attn_ok(
-                    rows,
-                    nkv,
-                    hd,
-                    kv_len,
-                    att_cap_rows,
-                    canvas_lo.is_some(),
-                    k_q8_eff || v_q8_eff,
-                    graph.mtp_verify,
-                    be_.tuning(),
-                );
                 // The batched kernel stages chunk scores in 4KB of LDS → chunk 256; the per-row
                 // grid keeps the adaptive ~32-chunks policy.
                 //
@@ -3599,16 +3748,6 @@ fn lower_op(
                 // `attn_partial.comp`'s static branch derives the SAME base from its existing
                 // pos/window push constants (no layout change); the rows-batched mrows kernel and
                 // Canvas don't, so they keep the full-range grid (base 0).
-                let swa_window = match mask {
-                    AttnMask::SlidingWindow(w) => *w,
-                    _ => 0,
-                };
-                let swa_base = if swa_window > 0 && !batched_attn && canvas_lo.is_none() {
-                    (pos + 1).saturating_sub(swa_window)
-                } else {
-                    0
-                };
-                let span = kv_len - swa_base;
                 // SWA ring layer past its wrap (kv_len outran the ring's rows): the coopmat
                 // prefill tiers were gated off above (no ring row mapping in their tile loads),
                 // so the split-K path must take EVERY row count here — the scalar attn_kv
@@ -3633,13 +3772,20 @@ fn lower_op(
                     canvas_chunk(kv_len, be_.tuning().canvas_chunks)
                 } else if batched_attn {
                     ATTN_MROWS_CHUNK
-                } else if (ring_past || cap_short) && rows >= SPLIT_K_ROW_LIMIT {
-                    // Large-rows ring/capacity-limited prefill: the pm/pl/pacc partials are [rows,
-                    // nh, n_chunks, hd] — the ordinary ~32-chunk policy would balloon them (1024
-                    // rows x 32 chunks x hd 256 ≈ 1 GB), and the span is already bounded (window +
-                    // rows for a ring, kv_len itself here), so a few big chunks keep the scratch
-                    // ~100s of MB with plenty of workgroups (nh * n_chunks * rows).
-                    512
+                } else if split_k_fixed_chunk(rows, ring_past, cap_short, nonfa_too_big) {
+                    // Large-rows ring/capacity-limited prefill, or one whose non-FA score tile is
+                    // too big to bind: the pm/pl/pacc partials are [rows, nh, n_chunks, hd] — the
+                    // ordinary ~32-chunk policy would balloon them (1024 rows x 32 chunks x hd 256
+                    // ≈ 1 GB), and the span is already bounded (window + rows for a ring, kv_len
+                    // itself otherwise), so a few big chunks keep the scratch ~100s of MB with
+                    // plenty of workgroups (nh * n_chunks * rows). A non-FA-refused chunk is deep
+                    // enough that 512 can overflow the partials' binding: it takes the smallest
+                    // larger chunk that fits.
+                    if nonfa_too_big {
+                        nonfa_refused_split_chunk(span, rows, nh, hd, bind_range)
+                    } else {
+                        512
+                    }
                 } else if crate::attn_chunk::uses_decode_floor(rows, graph.mtp_verify) {
                     // Decode, and an MTP verify batch: the floor is the tuning parameter
                     // `attn_split.decode_min_chunk`. The verify rows share it because a chunk
@@ -3666,13 +3812,24 @@ fn lower_op(
                 };
                 // Canvas forces the split-K tier regardless of row count (see `canvas_lo` above) —
                 // `attn_partial` carries the fixed `lo` override this mask needs; flash/nonfa don't.
-                let split_ok =
-                    (rows < SPLIT_K_ROW_LIMIT || canvas_lo.is_some() || ring_past || cap_short)
-                        && chunk <= chunk_max
-                        && span > chunk
-                        && hd % 4 == 0
-                        && hd <= 512
-                        && (rows == 1 || !(k_q8_eff || v_q8_eff));
+                let split_ok = split_k_forced(
+                    rows,
+                    canvas_lo.is_some(),
+                    ring_past,
+                    cap_short,
+                    nonfa_too_big,
+                ) && chunk <= chunk_max
+                    && span > chunk
+                    && hd % 4 == 0
+                    && hd <= 512
+                    && (rows == 1 || !(k_q8_eff || v_q8_eff));
+                if nonfa_unserved(route, chunk, chunk_max) {
+                    return Err(be(format!(
+                        "vulkan adapter: attention of {rows} rows over {kv_len} keys ({nh} heads, \
+                         head dim {hd}) needs a score tile past maxStorageBufferRange at two bytes \
+                         a score, and no other prefill tier takes it"
+                    )));
+                }
                 if flash_ok {
                     let mpad = rows.div_ceil(64) * 64;
                     // Opt-in coopmat-prefill BDA (`attn_flash.kv_bda`): fork to the `_bda` builds
@@ -3742,19 +3899,16 @@ fn lower_op(
                         AttnMask::SlidingWindow(w) => *w,
                         AttnMask::Canvas { .. } => unreachable!("nonfa_ok excludes Canvas"),
                     };
-                    let mpad = rows.div_ceil(64) * 64;
-                    let kv_pad = kv_len.div_ceil(256) * 256;
-                    // Pooled scores scratch [nh, mpad, kv_pad] f16 + split-K PV partials (≤8
-                    // splits) f32 — ~80MB per attention op, fully written before read (attn_qk
-                    // fills every [mpad, kv_pad] row; PV partials are written per split before
-                    // the reduce), and one set serves every same-shape layer.
-                    let s = pooled(pool, be_, "nonfa_s", nh * mpad * kv_pad * 2)?;
-                    let pv = pooled(
-                        pool,
-                        be_,
-                        "nonfa_pv",
-                        crate::tuning::ATTN_PREFILL_MAX_SPLITS as usize * mpad * nh * hd * 4,
-                    )?;
+                    // Pooled scores scratch [nh, mpad, kv_pad], f32 (f16 on the `nonfa_f16` route;
+                    // the softmax overwrites it with f16 P) + split-K PV partials (≤8 splits) f32
+                    // — fully written before read (attn_qk fills every [mpad, kv_pad] row; PV
+                    // partials are written per split before the reduce), and one set serves every
+                    // same-shape layer.
+                    let score_bytes = if nonfa_f16 { 2 } else { 4 };
+                    let (s_bytes, pv_bytes) =
+                        nonfa_scratch_bytes(nh, rows, kv_len, hd, score_bytes);
+                    let s = pooled(pool, be_, "nonfa_s", s_bytes)?;
+                    let pv = pooled(pool, be_, "nonfa_pv", pv_bytes)?;
                     let kcb = match &kc_key {
                         Some(k) => pool[k].as_ref(),
                         None => r(*k_cache)?,
@@ -3778,6 +3932,7 @@ fn lower_op(
                         pos,
                         window,
                         *scale,
+                        nonfa_f16,
                     );
                 } else if nc_fa_ok {
                     let window = match mask {
@@ -9424,6 +9579,154 @@ mod tests {
     use infr_core::graph::Graph;
     use infr_core::tensor::TensorDesc;
     use infr_core::DType;
+
+    /// The non-FA coopmat tier's score tile is bound whole, so a chunk whose tile or split-K
+    /// partials exceed one binding must not take it, and must take split-K rather than the
+    /// scalar `attn_kv`. For 16 heads and a 1024-row chunk the largest 256-aligned depth that
+    /// fits a 4 GiB range is 65,280 keys; 65,536 does not.
+    #[test]
+    fn the_nonfa_tier_is_refused_past_one_bindings_range() {
+        const RANGE: u64 = u32::MAX as u64;
+        assert!(nonfa_scratch_fits(16, 1024, 65_280, 256, 4, RANGE));
+        assert!(!nonfa_scratch_fits(16, 1024, 65_536, 256, 4, RANGE));
+        assert!(nonfa_scratch_fits(24, 1024, 43_520, 256, 4, RANGE));
+        assert!(!nonfa_scratch_fits(24, 1024, 43_776, 256, 4, RANGE));
+        // The boundary is the byte count against the range, to the byte.
+        let (scores, partials) = nonfa_scratch_bytes(16, 1024, 32_768, 256, 4);
+        assert!(nonfa_scratch_fits(
+            16,
+            1024,
+            32_768,
+            256,
+            4,
+            scores.max(partials) as u64
+        ));
+        assert!(!nonfa_scratch_fits(
+            16,
+            1024,
+            32_768,
+            256,
+            4,
+            scores.max(partials) as u64 - 1
+        ));
+        // The split-K partials are the larger buffer for a short, tall chunk.
+        let (scores, partials) = nonfa_scratch_bytes(64, 4096, 256, 512, 4);
+        assert!(partials > scores);
+        assert!(!nonfa_scratch_fits(
+            64,
+            4096,
+            256,
+            512,
+            4,
+            partials as u64 - 1
+        ));
+    }
+
+    /// A chunk the non-FA tier refuses takes the 512-key split-K chunk where its partials fit one
+    /// binding, and the next power of two where they do not: 1024 rows of 16 heads from 130,561
+    /// keys (the 512 chunk's partials reach 2^32 bytes there) and of 24 heads from 87,041.
+    #[test]
+    fn a_refused_nonfa_chunk_keeps_its_split_k_partials_bindable() {
+        const RANGE: u64 = u32::MAX as u64;
+        let partials = |span: usize, nh: usize, chunk: usize| {
+            (1024 * nh * span.div_ceil(chunk) * 256 * 4) as u64
+        };
+        assert_eq!(
+            nonfa_refused_split_chunk(130_560, 1024, 16, 256, RANGE),
+            512
+        );
+        assert_eq!(nonfa_refused_split_chunk(87_040, 1024, 24, 256, RANGE), 512);
+        assert_eq!(nonfa_refused_split_chunk(65_536, 1024, 16, 256, RANGE), 512);
+        for (span, nh) in [(130_561, 16), (130_816, 16), (87_041, 24), (87_296, 24)] {
+            assert!(partials(span, nh, 512) > RANGE, "{span}: 512 overflows");
+            let chunk = nonfa_refused_split_chunk(span, 1024, nh, 256, RANGE);
+            assert_eq!(chunk, 1024, "{span}");
+            assert!(partials(span, nh, chunk) <= RANGE, "{span}");
+        }
+        // Past what the largest chunk binds there is nothing larger to take.
+        assert_eq!(
+            nonfa_refused_split_chunk(300_000, 1024, 16, 256, RANGE),
+            ATTN_PARTIAL_MAX_CHUNK
+        );
+    }
+
+    /// Band 1: 1024 rows of 16 heads at head dim 512, 130,049 to 130,816 keys. The f32 tile and
+    /// split-K's partials (largest chunk 1024) both overflow a 4 GiB binding, the f16 tile binds,
+    /// and main ran it, so it takes the f16 tile.
+    #[test]
+    fn the_hd512_band_that_split_k_cannot_bind_takes_the_f16_tile() {
+        const RANGE: u64 = u32::MAX as u64;
+        let route = |kv| nonfa_route(16, 1024, kv, 512, kv, false, RANGE);
+        for kv in [130_049, 130_500, 130_816] {
+            assert_eq!(route(kv), NonfaRoute::NonfaF16, "{kv}");
+        }
+        // Either side of the band: split-K binds below it, nothing binds above it.
+        assert_eq!(route(70_000), NonfaRoute::SplitK);
+        assert_eq!(route(130_817), NonfaRoute::AttnKv);
+    }
+
+    /// Band 2: a refused 64-row chunk of 16 heads past 1,048,576 keys, where the chunk count cap
+    /// leaves split-K no chunk it can stage, up to the f16 tile's ceiling (2,096,896 keys), takes
+    /// the f16 tile. A span within one chunk (a sliding window on a full-context cache), which
+    /// split-K declines, takes it too; the rest keep their routes.
+    #[test]
+    fn the_chunks_past_a_million_keys_take_the_f16_tile() {
+        const RANGE: u64 = u32::MAX as u64;
+        let route = |rows, kv, span| nonfa_route(16, rows, kv, 256, span, false, RANGE);
+        for kv in [1_048_577, 1_500_000, 2_096_896] {
+            assert_eq!(route(64, kv, kv), NonfaRoute::NonfaF16, "{kv}");
+        }
+        assert_eq!(route(64, 1_048_576, 1_048_576), NonfaRoute::SplitK);
+        assert_eq!(route(64, 2_097_152, 2_097_152), NonfaRoute::AttnKv);
+        assert_eq!(route(64, 1_100_000, 512), NonfaRoute::NonfaF16);
+        // The 4-byte tile where it binds, split-K where only it does.
+        assert_eq!(route(1024, 65_280, 65_280), NonfaRoute::Nonfa);
+        assert_eq!(route(1024, 65_536, 65_536), NonfaRoute::SplitK);
+        assert_eq!(route(1024, 130_816, 130_816), NonfaRoute::SplitK);
+        // The rows-batched tier's fixed chunk is what split-K takes there.
+        assert_eq!(
+            nonfa_route(16, 1024, 65_536, 128, 65_536, true, RANGE),
+            NonfaRoute::SplitK
+        );
+    }
+
+    /// Past both caps (the f16 tile does not bind and split-K's chunk count cap leaves it no chunk
+    /// it can stage: 64 rows of 16 heads past 2,096,896 keys) the chunk is an error, as on main;
+    /// any route that runs, or a split-K decline within the chunk bound, is not.
+    #[test]
+    fn a_chunk_no_tile_or_split_k_can_take_is_an_error() {
+        const RANGE: u64 = u32::MAX as u64;
+        let kv = 2_097_152;
+        let route = nonfa_route(16, 64, kv, 256, kv, false, RANGE);
+        assert_eq!(route, NonfaRoute::AttnKv);
+        let chunk = split_k_chunk_count_cap(kv, nonfa_refused_split_chunk(kv, 64, 16, 256, RANGE));
+        assert!(chunk > ATTN_PARTIAL_MAX_CHUNK);
+        assert!(nonfa_unserved(Some(route), chunk, ATTN_PARTIAL_MAX_CHUNK));
+        // Within split-K's chunk bound the scalar tier stays, as before.
+        assert!(!nonfa_unserved(Some(route), 512, ATTN_PARTIAL_MAX_CHUNK));
+        for ran in [NonfaRoute::Nonfa, NonfaRoute::SplitK, NonfaRoute::NonfaF16] {
+            assert!(!nonfa_unserved(Some(ran), chunk, ATTN_PARTIAL_MAX_CHUNK));
+        }
+        assert!(!nonfa_unserved(None, chunk, ATTN_PARTIAL_MAX_CHUNK));
+    }
+
+    /// A tall hd256 chunk the non-FA tier refuses (no ring, no short cache, no canvas) takes the
+    /// split-K tier with the fixed chunk, at every row count; a chunk it takes does not.
+    #[test]
+    fn a_refused_tall_nonfa_shape_takes_split_k_not_attn_kv() {
+        const RANGE: u64 = u32::MAX as u64;
+        let too_big = !nonfa_scratch_fits(16, 1024, 65_536, 256, 4, RANGE);
+        assert!(too_big);
+        assert!(split_k_forced(1024, false, false, false, too_big));
+        assert!(split_k_fixed_chunk(1024, false, false, too_big));
+        let too_big = !nonfa_scratch_fits(16, 1024, 65_280, 256, 4, RANGE);
+        assert!(!too_big);
+        assert!(!split_k_forced(1024, false, false, false, too_big));
+        assert!(!split_k_fixed_chunk(1024, false, false, too_big));
+        // Few rows keep split-K with the adaptive chunk, as before.
+        assert!(split_k_forced(8, false, false, false, false));
+        assert!(!split_k_fixed_chunk(8, false, false, true));
+    }
 
     /// The measured flash-prefill boundary at a 32k depth (`attn_flash.min_head_rows` = 64,
     /// `attn_flash.min_kv_deep` = 8192): 8 query rows of an 8-KV-head model take the flash tier

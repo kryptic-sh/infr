@@ -81,10 +81,14 @@ on every command. Run GPU commands one at a time.
   (`--json` for one JSON object), with an unrunnable cell listed as
   `not run: context` or `not run: memory`. It shells out to `llama-bench` (on
   `PATH`, or `--llama-bench <path>`; build it from `ref/llama.cpp` with Vulkan),
-  same device and `-ngl` for both. `--dev` defaults to `Vulkan0` here, unlike
-  `run` and `devices` (first discrete GPU). `--turn P,G` is one shape per flag;
-  repeat it for several (`--turn 8192,512` adds the large turn). Record both
-  tools' `t/s`.
+  same device and `-ngl` for both. For Prism ML Bonsai models, always pass
+  `--llama-bench` pointing to a `llama-bench` built from the Bonsai fork
+  (`ref/llama.cpp-bonsai`, https://github.com/PrismML-Eng/llama.cpp) rather than
+  upstream `ref/llama.cpp`, because the fork carries better overall Bonsai
+  support, and record the fork and commit in the run's provenance. `--dev`
+  defaults to `Vulkan0` here, unlike `run` and `devices` (first discrete GPU).
+  `--turn P,G` is one shape per flag; repeat it for several (`--turn 8192,512`
+  adds the large turn). Record both tools' `t/s`.
 - Per-op profiler: `INFR_PROF_OPS=1` prints per-kernel device time at exit
   (`INFR_PROF_OP_SHAPES=1` itemizes by shape). Decode replays an untimed
   recording, so add `INFR_SEAM_NO_REPLAY=1` for decode op times.
@@ -263,7 +267,10 @@ on every command. Run GPU commands one at a time.
   https://github.com/ggml-org/llama.cpp there), and for Prism ML Bonsai models
   (ternary/1-bit formats, `Q2_0`/`PQ2_0`/`PTQ1_0`, Bonsai 2/2.5) the fork at
   `ref/llama.cpp-bonsai` (gitignored: clone
-  https://github.com/PrismML-Eng/llama.cpp there) for perf testing and research.
+  https://github.com/PrismML-Eng/llama.cpp there). Performance comparisons for
+  Bonsai models must always use `llama-bench` built from `ref/llama.cpp-bonsai`
+  as the baseline — never upstream `ref/llama.cpp` — because the fork carries
+  better overall Bonsai support, and every run record names the fork and commit.
   For what llama.cpp does not cover, the references sit beside it in the same
   gitignored `ref/` directory, each a shallow clone of the upstream repository:
   `ref/transformers` (https://github.com/huggingface/transformers: Hugging Face

@@ -27,18 +27,18 @@ tree has moved (AGENTS.md, "Performance claims").
 
 ## Devices
 
-| device                      | driver             | file                                                                                   | latest sweep                                  |
-| --------------------------- | ------------------ | -------------------------------------------------------------------------------------- | --------------------------------------------- |
-| RX 7900 XTX (RDNA3, 24 GB)  | Mesa RADV 26.3.1   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)                               | 2026-12-17 (deep rerun; full 2026-12-12)      |
-| RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md)                           | 2026-12-05                                    |
-| RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)                                 | 2026-12-13                                    |
-| RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | 2026-12-14                                    |
-| Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | 2026-12-17 (0.6B shallow+d16k, 1.7B shallow)  |
-| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05                                    |
-| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | 2026-12-08 (partial)                          |
-| Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                                      |
-| Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2026-12-05                                    |
-| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-05                                    |
+| device                      | driver             | file                                                                                   | latest sweep                                 |
+| --------------------------- | ------------------ | -------------------------------------------------------------------------------------- | -------------------------------------------- |
+| RX 7900 XTX (RDNA3, 24 GB)  | Mesa RADV 26.3.1   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)                               | 2026-12-17 (deep rerun; full 2026-12-12)     |
+| RX 7900 XTX (RDNA3, 24 GB)  | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md)                           | 2026-12-05                                   |
+| RX 9060 XT (RDNA4, 16 GB)   | Mesa RADV          | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)                                 | 2026-12-13                                   |
+| RX 9060 XT (RDNA4, 16 GB)   | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | 2026-12-14                                   |
+| Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | 2026-12-17 (0.6B shallow+d16k, 1.7B shallow) |
+| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05                                   |
+| Ryzen iGPU (Raphael, RDNA2) | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | 2026-12-08 (partial)                         |
+| Ryzen iGPU (Raphael, RDNA2) | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                                     |
+| Intel Xe1 (RPL-U iGPU)      | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2026-12-05                                   |
+| NVIDIA MX550 (TU117, 2 GB)  | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-05                                   |
 
 **Deep cells taken 2026-12-03 for all four models** (16384 and 32768). They
 exposed `B-SHORT-TURN-DEPTH` — a 2–16-row turn at 32k depth at 0.27–0.58× of
@@ -121,8 +121,8 @@ Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU, 64 GB DDR5-6000 MT/s) / Mesa RADV
 1.71x–1.76x, `pp16@d0` 1.00x), while trailing `pp512@d0` (622 vs 640, 0.97x),
 `pp4@d4k` (64 vs 92, 0.69x) and `pp512@d16k` (61 vs 79, 0.77x). `Qwen3-1.7B`
 leads shallow decode (`tg128` 34 vs 30, 1.14x; `tg64@d4k` 24 vs 23, 1.04x) and
-trails `pp512@d0` (243 vs 251, 0.97x) and `pp4@d4k` (46 vs 49, 0.94x).
-Remaining shapes (`1.7B` short turns and depth, remaining `0.6B` depth,
+trails `pp512@d0` (243 vs 251, 0.97x) and `pp4@d4k` (46 vs 49, 0.94x). Remaining
+shapes (`1.7B` short turns and depth, remaining `0.6B` depth,
 `ERNIE-4.5-0.3B-PT`) are owed.
 
 RX 7900 XTX / AMD Windows driver 2.0.353, headline from its 2026-12-05 sweeps
@@ -234,6 +234,12 @@ cmake -S ref/llama.cpp -B ref/llama.cpp/build-vulkan \
   -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build ref/llama.cpp/build-vulkan --target llama-bench -j "$(nproc)"
 ```
+
+For Prism ML Bonsai models, build and pass `llama-bench` from the Bonsai fork
+(`ref/llama.cpp-bonsai`, https://github.com/PrismML-Eng/llama.cpp) instead of
+upstream `ref/llama.cpp`, because the fork carries better overall Bonsai
+support. Record the fork and commit in the run's provenance alongside the
+device, driver and `-r`.
 
 Then sweep every model at once (the recurring "where are we behind llama.cpp"
 shape: `pp512@d0`, `tg128@d0`, `tg64@d4k`, `pp4@d4k`), run the standard set

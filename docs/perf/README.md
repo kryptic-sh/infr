@@ -114,11 +114,11 @@ swap) names the value it was measured on in its own entry.
    shape names and columns
    (`Model | Quant | Shape | infr t/s | llama.cpp t/s | infr/llama`) plus a
    final `Run` column keyed to a short `Runs` list under the table. A `Runs`
-   entry gives the date, the `infr` sha, the llama.cpp `build_commit` and build
-   type, the driver, the exact command, the arm order, the reps, the load or
-   `gatr perf` window, and each tool's ubatch. Per-cell spread and load go in
-   `infr compare --standard`'s detail table under the `Runs` entry, or in the
-   kept raw output it links.
+   entry gives the date, the `infr` sha, the llama.cpp `build_commit` (and fork,
+   when not upstream) and build type, the driver, the exact command, the arm
+   order, the reps, the load or `gatr perf` window, and each tool's ubatch.
+   Per-cell spread and load go in `infr compare --standard`'s detail table under
+   the `Runs` entry, or in the kept raw output it links.
 
    The required models and shapes come first, in the order of the canonical
    shapes in `docs/perf/benchmarking.md` (plan 40 S3 moves them there; until

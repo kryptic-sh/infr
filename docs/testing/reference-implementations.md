@@ -12,8 +12,11 @@ Treat these checkouts as the source of truth over any summary in these docs.
 - **`ref/llama.cpp-bonsai`** — Prism ML's llama.cpp fork for Bonsai models,
   cloned into the gitignored `ref/` directory
   (`git clone https://github.com/PrismML-Eng/llama.cpp ref/llama.cpp-bonsai`).
-  Use this fork for Bonsai perf testing (`llama-bench` oracle) and kernel/format
-  research (`Q2_0`, `PQ2_0`, `PTQ1_0`, ternary/1-bit Bonsai and Bonsai 2/2.5).
+  Always use this fork's `llama-bench` as the baseline for Bonsai performance
+  comparisons — never upstream `ref/llama.cpp`, because the fork carries better
+  overall Bonsai support — and record the fork and commit in the run's
+  provenance. Also used for Bonsai kernel and format research (`Q2_0`, `PQ2_0`,
+  `PTQ1_0`, ternary/1-bit Bonsai and Bonsai 2/2.5).
 - **`ref/transformers`** — Hugging Face Transformers (Apache-2.0), cloned into
   the gitignored `ref/` directory
   (`git clone --depth 1 https://github.com/huggingface/transformers ref/transformers`).

@@ -391,9 +391,10 @@ noticeably — use it for correctness passes, never inside timed benches.
 
 ## Comparing to llama.cpp
 
-`infr compare` shells out to `infr bench` and the system `llama-bench` with
-matching flags on coding-agent-shaped workloads (prefill, decode-at-depth, whole
-turns). `--ctx` is the comma-delimited depth list, 16384 and 32768 by default:
+`infr compare` shells out to `infr bench` and `llama-bench` (from `PATH` or
+`--llama-bench <path>`) with matching flags on coding-agent-shaped workloads
+(prefill, decode-at-depth, whole turns). `--ctx` is the comma-delimited depth
+list, 16384 and 32768 by default:
 
 ```bash
 infr compare "$M" --ctx 16384,32768 --gen 256 --turn 2048,256 --reps 2
@@ -435,6 +436,15 @@ precision) and the means unrounded.
   `--json` object with `"cells": []`: `error: …` when it does not resolve,
   `not run: unsupported` for a diffusion-gemma model, and
   `not run: context unknown (…)` when its trained context cannot be read.
+
+### Prism ML Bonsai
+
+Performance comparisons for Prism ML Bonsai models must pass `--llama-bench`
+pointing to a `llama-bench` built from the Bonsai fork (`ref/llama.cpp-bonsai`,
+https://github.com/PrismML-Eng/llama.cpp) rather than upstream `ref/llama.cpp`,
+because the fork carries better overall Bonsai support. Record the fork and
+commit in the run's provenance alongside `build_commit` and the rest of the
+run's metadata.
 
 ### DiffusionGemma
 

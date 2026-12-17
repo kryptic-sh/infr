@@ -4240,7 +4240,8 @@ prompts first, split-K requires more than one 256-key chunk, and only
 the CPU reference therefore requires the deep case on an `hd <= 128` model (such
 as Qwen3-0.6B, at a chunk height and tuning that routes chunks there, or with
 `attn_mrows.mode=force` and `attn_nc_fa` declined) alongside its host-reference
-kernel tests.
+kernel tests and per-kernel precision cases
+(`kernel_precision::attention::attn_mrows_matches_its_emulation`).
 
 **The prompt.** `crates/infr-llama/tests/fixtures/deep_context.txt`: files of
 this repository (its README and `docs/config.md`, two modules of the tolerance

@@ -1,10 +1,11 @@
 //! The attention families of the per-kernel GPU harness (plan 23 S5f): the decode kernels (the
-//! scalar `attn_kv` and the split-K `attn_partial` with `attn_combine`), the cooperative-matrix
-//! flash prefill (`attn_flash_own`, `attn_flash_warp` and `attn_flash_combine`), the fma flash
-//! tile `attn_nc_fa`, latent attention (`mla`, `mla_sg`) and the online-softmax `attn.comp`
-//! (`attention`). Each case runs one attention op on inputs of its own, checks the one tagged
-//! kernel it dispatched and holds every output to an f64 reference over the operands rounded as
-//! the tag's descriptor says.
+//! scalar `attn_kv` and the split-K `attn_partial` with `attn_combine`), the rows-batched split-K
+//! prefill (`attn_partial_mrows_c256` and its 16-lane twin `attn_partial_mrows_c256_sg16`, with
+//! `attn_combine`), the cooperative-matrix flash prefill (`attn_flash_own`, `attn_flash_warp` and
+//! `attn_flash_combine`), the fma flash tile `attn_nc_fa`, latent attention (`mla`, `mla_sg`) and
+//! the online-softmax `attn.comp` (`attention`). Each case runs one attention op on inputs of its
+//! own, checks the one tagged kernel it dispatched and holds every output to an f64 reference over
+//! the operands rounded as the tag's descriptor says.
 //!
 //! **The reference** ([`reference_row`]) is the softmax the descriptor defines, in f64: Q, K and
 //! V rounded as declared ([`infr_core::emulate::round`], the rounding the CPU's attention
@@ -76,16 +77,18 @@
 //! the adds and nothing of the `exp`, the rescale or P's rounding, and it compares only rows
 //! whose key count is a power of two, the only ones whose normalisation is exact.
 //!
-//! **What runs where.** The decode, `attn_nc_fa` (cooperative matrices masked) and `attn.comp`
-//! families run on any device; the flash family needs cooperative matrices and prints SKIPPED
-//! elsewhere; latent attention runs both of its tiers where the subgroup tier's width can be
-//! pinned. Every case pins the tuning parameters that pick its kernel and says which it must
-//! dispatch.
+//! **What runs where.** The decode, 32-lane `attn_mrows`, `attn_nc_fa` (cooperative matrices
+//! masked) and `attn.comp` families run on any device; the 16-lane `attn_mrows` (`_sg16`) cases
+//! run where the device can pin subgroup width 16 and print SKIPPED elsewhere (such as fixed-32
+//! NVIDIA devices); the flash family needs cooperative matrices and prints SKIPPED elsewhere;
+//! latent attention runs both of its tiers where the subgroup tier's width can be pinned. Every
+//! case pins the tuning parameters that pick its kernel and says which it must dispatch.
 //!
 //! **Planted faults** ([`a_planted_dropped_p_rounding_exceeds_the_bound`],
-//! [`a_planted_wrong_kv_tile_exceeds_the_bound`], [`a_planted_missing_q_scale_exceeds_the_bound`])
-//! run real kernels and score them against a reference the fault would have to match; none edits
-//! a shader.
+//! [`a_planted_wrong_kv_tile_exceeds_the_bound`], [`a_planted_missing_q_scale_exceeds_the_bound`],
+//! [`a_planted_mrows_missing_q_scale_exceeds_the_bound`],
+//! [`a_planted_mrows_wrong_p_precision_exceeds_the_bound`]) run real kernels and score them
+//! against a reference the fault would have to match; none edits a shader.
 
 use super::{adjacent_tree, check_dispatch, coopmat_rdna3_dot, coopmat_rdna3_step, halving_tree};
 use super::{CoopmatUnit, Lcg};
@@ -101,8 +104,9 @@ use infr_testkit::bound::{self, Score};
 use std::sync::Arc;
 
 /// The case ids of the attention families, as the table's rows name them.
-pub(super) const CASE_IDS: [&str; 5] = [
+pub(super) const CASE_IDS: [&str; 6] = [
     "attn_decode",
+    "attn_mrows",
     "attn_flash",
     "attn_nc_fa",
     "attn_mla",
@@ -129,6 +133,9 @@ const ULP: f64 = 2.0 * bound::F32_UNIT;
 
 /// Keys per block of the scalar decode kernel `attn_kv` (`attn_kv.comp`'s `TILE`).
 const ATTN_KV_TILE: usize = 1024;
+
+/// Fixed chunk width of the rows-batched split-K kernel (`attn_partial_mrows_c256`'s `SC_MAX`).
+const ATTN_MROWS_CHUNK: usize = crate::adapter::ATTN_MROWS_CHUNK;
 
 /// The online-softmax block of the flash and `attn_nc_fa` kernels (`BN`), which the flash
 /// descriptor declares as its `kv_tile`.
@@ -255,6 +262,25 @@ impl AttnCase {
 /// The decode split's chunk floor, pinned so the chunk does not move with a device's row.
 const DECODE_TUNE: &[(&str, &str)] = &[("attn_split.decode_min_chunk", "64")];
 
+/// The rows-batched split-K tier (`attn_partial_mrows_c256`, one head per workgroup, 32-lane
+/// subgroups): forces the tier on and raises `attn_flash.min_rows` to 64 so shapes below 64 rows
+/// always land on `attn_partial_mrows_c256` regardless of device tuning rows.
+const MROWS_SG32_TUNE: &[(&str, &str)] = &[
+    ("attn_mrows.mode", "force"),
+    ("attn_mrows.gqa_heads", "1"),
+    ("attn_mrows.subgroup", "32"),
+    ("attn_flash.min_rows", "64"),
+];
+
+/// The 16-lane twin (`attn_partial_mrows_c256_sg16`, four 16-lane subgroups per workgroup).
+/// Devices that cannot pin subgroup width 16 resolve `attn_mrows.subgroup` back to 32 and skip.
+const MROWS_SG16_TUNE: &[(&str, &str)] = &[
+    ("attn_mrows.mode", "force"),
+    ("attn_mrows.gqa_heads", "1"),
+    ("attn_mrows.subgroup", "16"),
+    ("attn_flash.min_rows", "64"),
+];
+
 /// The flash parameters that pick a build, pinned to one path: `row_own` takes `attn_flash_own`,
 /// the rest keep the bm=64 warp tile without the fold, the subgroup-row and cm2 builds.
 macro_rules! flash_tune {
@@ -351,6 +377,69 @@ fn cases() -> Vec<AttnCase> {
             (1, 16384, 32, 8, 128),
             "attn_partial",
             DECODE_TUNE,
+        ),
+        // Rows-batched split-K (`attn_partial_mrows_c256`, 32-lane and 16-lane builds): full 4-row
+        // group, ragged last row-group with a non-multiple-of-chunk tail, deep KV at hd 128 and 64
+        // (hd 64 exercises the `d4 < hd4` guard on sg16's second vec4), and the default 8192 min_kv.
+        a(
+            "attn_mrows",
+            (4, 512, 8, 2, 128),
+            "attn_partial_mrows_c256",
+            MROWS_SG32_TUNE,
+        ),
+        a(
+            "attn_mrows",
+            (7, 512 + 77, 8, 2, 128),
+            "attn_partial_mrows_c256",
+            MROWS_SG32_TUNE,
+        ),
+        a(
+            "attn_mrows",
+            (4, DEEP, 8, 2, 128),
+            "attn_partial_mrows_c256",
+            MROWS_SG32_TUNE,
+        ),
+        a(
+            "attn_mrows",
+            (4, DEEP, 8, 4, 64),
+            "attn_partial_mrows_c256",
+            MROWS_SG32_TUNE,
+        ),
+        a(
+            "attn_mrows",
+            (4, 8192, 8, 2, 128),
+            "attn_partial_mrows_c256",
+            MROWS_SG32_TUNE,
+        ),
+        a(
+            "attn_mrows",
+            (4, 512, 8, 2, 128),
+            "attn_partial_mrows_c256_sg16",
+            MROWS_SG16_TUNE,
+        ),
+        a(
+            "attn_mrows",
+            (7, 512 + 77, 8, 2, 128),
+            "attn_partial_mrows_c256_sg16",
+            MROWS_SG16_TUNE,
+        ),
+        a(
+            "attn_mrows",
+            (4, DEEP, 8, 2, 128),
+            "attn_partial_mrows_c256_sg16",
+            MROWS_SG16_TUNE,
+        ),
+        a(
+            "attn_mrows",
+            (4, DEEP, 8, 4, 64),
+            "attn_partial_mrows_c256_sg16",
+            MROWS_SG16_TUNE,
+        ),
+        a(
+            "attn_mrows",
+            (4, 8192, 8, 2, 128),
+            "attn_partial_mrows_c256_sg16",
+            MROWS_SG16_TUNE,
         ),
         // Flash prefill: one split at shallow depth, four at depth; the accumulator-O and the
         // shared-O builds.
@@ -934,8 +1023,13 @@ enum QkOrder {
     /// One accumulator over the elements in order (`attn_kv`, `attn_nc_fa`, `attn.comp`).
     Sequential,
     /// 32 lanes, lane `l` holding the vec4s `l, l + 32, ..` of the row, each summed as a GLSL
-    /// `dot` and added in turn, then the lanes by a subgroup add (`attn_partial`).
+    /// `dot` and added in turn, then the lanes by a subgroup add (`attn_partial`,
+    /// `attn_partial_mrows_c256`).
     Lanes32,
+    /// 16 lanes, lane `l` holding the vec4s `l, l + 16, ..` of the row, each summed as a GLSL
+    /// `dot` and added in turn, then the 16 lanes by a subgroup add
+    /// (`attn_partial_mrows_c256_sg16`).
+    Lanes16,
     /// A cooperative-matrix tile with f16 operands (the flash kernels).
     Coopmat,
 }
@@ -946,7 +1040,7 @@ enum RowSum {
     /// In key order (`attn.comp`, `mla_sg`).
     Sequential,
     /// 64 threads, thread `t` taking keys `t, t + 64, ..`, then a halving tree (`attn_kv`,
-    /// `attn_partial`).
+    /// `attn_partial`, `attn_partial_mrows_c256`, `attn_partial_mrows_c256_sg16`).
     Halving64,
     /// 4 lanes of 16 consecutive keys each, then a clustered add (the flash kernels).
     Cluster4x16,
@@ -960,9 +1054,11 @@ enum PvOrder {
     /// A block's terms summed in key order, then `acc = acc·corr + part` (`attn_kv`,
     /// `attn_nc_fa`, `mla_sg`).
     BlockSequential,
-    /// As `BlockSequential`, with the keys split between two subgroups by parity and the two
-    /// partials added at the end (`attn_partial` at a head dim of 128 or under).
-    BlockTwoSubgroups,
+    /// As `BlockSequential`, with the keys split across `n` subgroups by `j % n` and the subgroup
+    /// partials added in subgroup order `((p_0 + p_1) + ...)` (`attn_partial` at a head dim of 128
+    /// or under and `attn_partial_mrows_c256` with `n = 2`; `attn_partial_mrows_c256_sg16` with
+    /// `n = 4`).
+    BlockSubgroups(usize),
     /// `acc = acc·corr`, then each term added to it in key order (`attn.comp`).
     Running,
     /// The cooperative-matrix accumulator: `acc = acc·corr`, then the f16 P and V pairs of
@@ -1027,7 +1123,7 @@ fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -> AttnOrder
                 split: Some(chunk),
                 rowsum: RowSum::Halving64,
                 pv: if case.hd <= 128 {
-                    PvOrder::BlockTwoSubgroups
+                    PvOrder::BlockSubgroups(2)
                 } else {
                     PvOrder::BlockSequential
                 },
@@ -1035,6 +1131,24 @@ fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -> AttnOrder
                 norm: Norm::MulInv,
             }
         }
+        "attn_partial_mrows_c256" => AttnOrder {
+            qk: QkOrder::Lanes32,
+            tile: ATTN_MROWS_CHUNK,
+            split: Some(ATTN_MROWS_CHUNK),
+            rowsum: RowSum::Halving64,
+            pv: PvOrder::BlockSubgroups(2),
+            combine: Combine::Chunks,
+            norm: Norm::MulInv,
+        },
+        "attn_partial_mrows_c256_sg16" => AttnOrder {
+            qk: QkOrder::Lanes16,
+            tile: ATTN_MROWS_CHUNK,
+            split: Some(ATTN_MROWS_CHUNK),
+            rowsum: RowSum::Halving64,
+            pv: PvOrder::BlockSubgroups(4),
+            combine: Combine::Chunks,
+            norm: Norm::MulInv,
+        },
         "attn_flash_own" | "attn_flash_warp" => AttnOrder {
             qk: QkOrder::Coopmat,
             tile: FLASH_TILE,
@@ -1096,19 +1210,24 @@ fn qk_f32(order: QkOrder, unit: CoopmatUnit, q: &[f32], k: &[f32]) -> f32 {
             q.iter().zip(k).fold(0.0f32, |acc, (a, b)| acc + a * b)
         }
         (QkOrder::Coopmat, CoopmatUnit::Rdna3) => coopmat_rdna3_dot(q, k, 1),
-        (QkOrder::Lanes32, _) => {
-            let vecs = q.len() / 4;
-            let lanes: Vec<f32> = (0..32)
-                .map(|lane| {
-                    (lane..vecs).step_by(32).fold(0.0f32, |acc, v| {
-                        let (a, b) = (&q[4 * v..4 * v + 4], &k[4 * v..4 * v + 4]);
-                        acc + (((a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]) + a[3] * b[3])
-                    })
-                })
-                .collect();
-            adjacent_tree(lanes)
-        }
+        (QkOrder::Lanes32, _) => qk_lanes(q, k, 32),
+        (QkOrder::Lanes16, _) => qk_lanes(q, k, 16),
     }
+}
+
+/// Subgroup-lane Q·K dot over `width` lanes: lane `l` sums its strided vec4 `dot`s in turn, then
+/// `adjacent_tree` reduces across the `width` lanes.
+fn qk_lanes(q: &[f32], k: &[f32], width: usize) -> f32 {
+    let vecs = q.len() / 4;
+    let lanes: Vec<f32> = (0..width)
+        .map(|lane| {
+            (lane..vecs).step_by(width).fold(0.0f32, |acc, v| {
+                let (a, b) = (&q[4 * v..4 * v + 4], &k[4 * v..4 * v + 4]);
+                acc + (((a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]) + a[3] * b[3])
+            })
+        })
+        .collect();
+    adjacent_tree(lanes)
 }
 
 /// The f32 sum of a block's probabilities `p` in `order`.
@@ -1183,11 +1302,14 @@ fn floor_row(
                         PvOrder::BlockSequential => {
                             *acc * corr + (0..pr.len()).fold(0.0f32, |a, i| a + term(i))
                         }
-                        PvOrder::BlockTwoSubgroups => {
-                            let half = |par: usize| {
-                                (par..pr.len()).step_by(2).fold(0.0f32, |a, i| a + term(i))
+                        PvOrder::BlockSubgroups(subgroups) => {
+                            let part = |sg: usize| {
+                                (sg..pr.len())
+                                    .step_by(subgroups)
+                                    .fold(0.0f32, |a, i| a + term(i))
                             };
-                            *acc * corr + (half(0) + half(1))
+                            let sum = (1..subgroups).fold(part(0), |a, sg| a + part(sg));
+                            *acc * corr + sum
                         }
                         PvOrder::Running => (0..pr.len()).fold(*acc * corr, |a, i| a + term(i)),
                         PvOrder::Coopmat => {
@@ -1354,6 +1476,9 @@ struct AttnRun {
     /// `mla_sg`'s tier was open to the run (`gemm::mla_sg_tier`: the device pins the subgroup
     /// width its fixup sums, and the case left `mla.sg_enabled` on).
     mla_sg: bool,
+    /// The subgroup width `attn_mrows` resolved to on this device (16 only where the device can
+    /// pin 16; 32 otherwise).
+    mrows_sg: u32,
     /// The device's coopmat unit, as far as a floor models it.
     unit: CoopmatUnit,
     /// The keys a decode chunk took (`attn_split.decode_min_chunk` and the static chunk policy).
@@ -1398,6 +1523,7 @@ fn finish(be: &VulkanBackend, case: &AttnCase, got: Vec<f32>) -> AttnRun {
         tags: be.precision_log().tags(),
         coopmat: be.caps().f16_coopmat(),
         mla_sg: crate::gemm::mla_sg_tier(be.tuning(), be.caps()),
+        mrows_sg: be.tuning().attn_mrows_subgroup,
         unit: CoopmatUnit::of(facts.arch),
         chunk: crate::attn_chunk::static_chunk(case.kv, be.tuning().attn_decode_min_chunk),
         device: format!(
@@ -1695,6 +1821,11 @@ fn unreachable_reason(case: &AttnCase, run: &AttnRun) -> Option<&'static str> {
     if case.family == "attn_flash" && !run.coopmat {
         return Some("the device runs no cooperative matrices, so prefill takes attn_nc_fa");
     }
+    if case.stem.ends_with("_sg16") && run.mrows_sg != 16 {
+        return Some(
+            "the device cannot pin subgroup width 16, so attn_mrows runs the 32-lane build",
+        );
+    }
     (case.kind == (Kind::Mla { sg: true }) && !run.mla_sg).then_some(
         "the device cannot pin the subgroup width mla_sg's fixup sums, so latent attention takes mla",
     )
@@ -1786,6 +1917,12 @@ fn run_attention_family(id: &str) {
 #[ignore = "requires a Vulkan GPU"]
 fn attn_decode_matches_its_emulation() {
     run_attention_family("attn_decode");
+}
+
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_mrows_matches_its_emulation() {
+    run_attention_family("attn_mrows");
 }
 
 #[test]
@@ -2028,6 +2165,118 @@ fn a_planted_missing_q_scale_exceeds_the_bound() {
         .unwrap_or_else(|why| panic!("the same output against a scale of 1: {why}"));
 }
 
+/// The rows-batched split-K cases (`sg32` and `sg16`) used by the `attn_mrows` planted faults.
+const PLANTED_MROWS_CASES: [AttnCase; 2] = [
+    AttnCase::attention(
+        "attn_mrows",
+        (4, 512, 8, 2, 128),
+        "attn_partial_mrows_c256",
+        MROWS_SG32_TUNE,
+    ),
+    AttnCase::attention(
+        "attn_mrows",
+        (4, 512, 8, 2, 128),
+        "attn_partial_mrows_c256_sg16",
+        MROWS_SG16_TUNE,
+    ),
+];
+
+/// Same missing-scale fault as [`a_planted_missing_q_scale_exceeds_the_bound`] on the rows-batched
+/// split-K builds (`attn_partial_mrows_c256` and, where the device can pin 16 lanes,
+/// `attn_partial_mrows_c256_sg16`): run at scale 1, scored against `1/√hd`, caught by the
+/// worst-case bound; the same output passes against scale 1.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_planted_mrows_missing_q_scale_exceeds_the_bound() {
+    for case in PLANTED_MROWS_CASES {
+        let inp = attn_inputs(&case, 0x5ca1e);
+        let Some(r) = run_attention(&case, &inp, 1.0) else {
+            say!(
+                "SKIPPED the planted mrows missing Q scale (`{}`): no Vulkan device",
+                case.stem
+            );
+            return;
+        };
+        if let Some(why) = unreachable_reason(&case, &r) {
+            say!(
+                "SKIPPED the planted mrows missing Q scale (`{}`) on {}: {why}",
+                case.stem,
+                r.device
+            );
+            continue;
+        }
+        let (prec, _) = check_dispatch(&r.tags, case.stem).expect("the mrows dispatch");
+        let order = attn_order_of(case.stem, &case, Some(r.chunk));
+        let caught = score_against(
+            &case,
+            &inp,
+            &r,
+            &prec,
+            &order,
+            f64::from(scale_f32(case.hd)),
+            &r.got,
+        );
+        let err = caught
+            .verdict()
+            .expect_err("an unscaled mrows score must exceed the bound");
+        say!(
+            "planted mrows missing Q scale (`{}`) on {}, caught by {}: {err}",
+            case.stem,
+            r.device,
+            caught_by(&caught)
+        );
+        assert_eq!(caught_by(&caught), "the worst-case bound", "{err}");
+        score_against(&case, &inp, &r, &prec, &order, 1.0, &r.got)
+            .verdict()
+            .unwrap_or_else(|why| panic!("`{}` against a scale of 1: {why}", case.stem));
+    }
+}
+
+/// A rows-batched split-K build (`attn_partial_mrows_c256` and `_sg16` where supported) keeps P in
+/// f32 (`ATTN_F32`): scoring its real output against an f16-P descriptor at its own 256-key chunk
+/// width fails by the RMS, while the same output passes against its own declared `ATTN_F32`
+/// descriptor.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_planted_mrows_wrong_p_precision_exceeds_the_bound() {
+    let wrong_p = with_tile(FLASH_PREC, ATTN_MROWS_CHUNK);
+    for case in PLANTED_MROWS_CASES {
+        let inp = attn_inputs(&case, 0xd09);
+        let Some(r) = run_attention(&case, &inp, scale_f32(case.hd)) else {
+            say!(
+                "SKIPPED the planted mrows wrong P precision (`{}`): no Vulkan device",
+                case.stem
+            );
+            return;
+        };
+        if let Some(why) = unreachable_reason(&case, &r) {
+            say!(
+                "SKIPPED the planted mrows wrong P precision (`{}`) on {}: {why}",
+                case.stem,
+                r.device
+            );
+            continue;
+        }
+        let (own, _) = check_dispatch(&r.tags, case.stem).expect("the mrows dispatch");
+        let order = attn_order_of(case.stem, &case, Some(r.chunk));
+        let scale = f64::from(scale_f32(case.hd));
+        let caught = score_against(&case, &inp, &r, &wrong_p, &order, scale, &r.got);
+        let err = caught
+            .verdict()
+            .expect_err("an f32-P mrows output must exceed the f16-P bound");
+        say!(
+            "planted mrows wrong P precision (`{}`) on {}, caught by {}: {err}",
+            case.stem,
+            r.device,
+            caught_by(&caught)
+        );
+        assert_eq!(caught_by(&caught), "the RMS", "{err}");
+        score_against(&case, &inp, &r, &own, &order, scale, &r.got)
+            .verdict()
+            .unwrap_or_else(|why| panic!("`{}` against its own descriptor: {why}", case.stem));
+    }
+}
+
 // ─── the shapes against the GPU ───────────────────────────────────────────────────────────────
 
 /// The value every key but the first carries in [`exact_inputs`], in units of 2^-13: products and
@@ -2125,6 +2374,24 @@ fn attn_order_classes() -> Vec<(&'static str, AttnCase)> {
                 (1, DEEP, 8, 1, 256),
                 "attn_partial",
                 DECODE_TUNE,
+            ),
+        ),
+        (
+            "attn_partial_mrows sg32 chunks",
+            a(
+                "attn_mrows",
+                (4, DEEP, 8, 2, 128),
+                "attn_partial_mrows_c256",
+                MROWS_SG32_TUNE,
+            ),
+        ),
+        (
+            "attn_partial_mrows sg16 chunks",
+            a(
+                "attn_mrows",
+                (4, DEEP, 8, 2, 128),
+                "attn_partial_mrows_c256_sg16",
+                MROWS_SG16_TUNE,
             ),
         ),
         (
@@ -2321,8 +2588,9 @@ fn values_after<'a>(code: &'a str, lead: &str, end: char) -> Vec<&'a str> {
         .collect()
 }
 
-/// The block widths [`attn_order_of`] copies from the shaders are the built kernels': `attn_kv`'s
-/// `TILE`, `attn_nc_fa`'s `BN` (the flash kernels' is `precision`'s
+/// The block widths and subgroup counts [`attn_order_of`] copies from the shaders are the built
+/// kernels': `attn_kv`'s `TILE`, `attn_partial_mrows_c256`/`_sg16`'s `SC` (`ATTN_MROWS_CHUNK`)
+/// and `_sg16`'s `HV`/`NSG`, `attn_nc_fa`'s `BN` (the flash kernels' is `precision`'s
 /// `every_flash_kernel_blocks_keys_by_the_declared_tile`) and the key step of `mla_sg`'s batch
 /// loop, `MLA_SG_KB` once the preprocessor has expanded it.
 #[test]
@@ -2332,6 +2600,17 @@ fn the_attention_block_widths_are_the_built_kernels() {
         values_after(&built_code("attn_kv"), "const uint TILE =", ';'),
         [tile.as_str()]
     );
+    let mrows_sc = format!("{ATTN_MROWS_CHUNK}u");
+    for stem in ["attn_partial_mrows_c256", "attn_partial_mrows_c256_sg16"] {
+        assert_eq!(
+            values_after(&built_code(stem), "const uint SC =", ';'),
+            [mrows_sc.as_str()],
+            "{stem}"
+        );
+    }
+    let sg16_code = built_code("attn_partial_mrows_c256_sg16");
+    assert_eq!(values_after(&sg16_code, "const uint HV =", ';'), ["2u"]);
+    assert_eq!(values_after(&sg16_code, "const uint NSG =", ';'), ["4u"]);
     let bn = format!("{FLASH_TILE}u");
     for stem in [
         "attn_nc_fa_hd128_g2",
@@ -2431,16 +2710,24 @@ fn the_host_shapes_pass_the_bound() {
         }
         let prec = row_of(TABLE, case.stem).unwrap().allowed[0];
         let inp = case_inputs(&case, 0x5f);
-        for unit in [
-            CoopmatUnit::Rdna3,
-            CoopmatUnit::Rdna4,
-            CoopmatUnit::Unmodelled,
-        ] {
+        let order = attn_order_of(case.stem, &case, Some(64));
+        let units: &[CoopmatUnit] = if order.qk == QkOrder::Coopmat || order.pv == PvOrder::Coopmat
+        {
+            &[
+                CoopmatUnit::Rdna3,
+                CoopmatUnit::Rdna4,
+                CoopmatUnit::Unmodelled,
+            ]
+        } else {
+            &[CoopmatUnit::Unmodelled]
+        };
+        for &unit in units {
             let run = AttnRun {
                 got: Vec::new(),
                 tags: Vec::new(),
                 coopmat: true,
                 mla_sg: true,
+                mrows_sg: 16,
                 unit,
                 chunk: crate::attn_chunk::static_chunk(case.kv, 64),
                 device: String::new(),
@@ -2556,4 +2843,128 @@ fn the_exact_inputs_make_the_shapes_round() {
         .filter(|(&f, &w)| f64::from(f) != w)
         .count();
     assert!(rounding * 2 > floor.len(), "{rounding} of {}", floor.len());
+}
+
+/// The modelled `attn_partial_mrows` 32-lane (`Lanes32` + `BlockSubgroups(2)`) and 16-lane
+/// (`Lanes16` + `BlockSubgroups(4)`) orders are genuinely distinct on both Q·K and P·V, so
+/// `measure_reduction_orders` tells the two builds apart on [`exact_inputs`], and the host-side
+/// planted faults catch a wrong P precision and a missing Q scale on both orders.
+#[test]
+fn attn_mrows_sg32_and_sg16_orders_are_distinct() {
+    let [sg32_case, sg16_case] = PLANTED_MROWS_CASES;
+    let prec = row_of(TABLE, sg32_case.stem).unwrap().allowed[0];
+    let r = roundings(&prec).unwrap();
+    let scale = scale_f32(sg32_case.hd);
+    let o32 = attn_order_of(sg32_case.stem, &sg32_case, None);
+    let o16 = attn_order_of(sg16_case.stem, &sg16_case, None);
+
+    // 1. On `exact_inputs` (Q = 0, so scores are 0 and P = 1), `BlockSubgroups(2)` and
+    //    `BlockSubgroups(4)` both round on most outputs and disagree with each other.
+    let exact_case = AttnCase::attention(
+        "attn_mrows",
+        (4, DEEP, 8, 2, 128),
+        "attn_partial_mrows_c256",
+        MROWS_SG32_TUNE,
+    );
+    let CaseInputs::Attention(exact) = exact_inputs(&exact_case) else {
+        unreachable!()
+    };
+    let f32_exact = attention_floor(
+        &exact_case,
+        &exact,
+        &r,
+        &o32,
+        CoopmatUnit::Unmodelled,
+        scale,
+    );
+    let f16_exact = attention_floor(
+        &exact_case,
+        &exact,
+        &r,
+        &o16,
+        CoopmatUnit::Unmodelled,
+        scale,
+    );
+    let ref_exact =
+        attention_reference(&exact_case, &exact, &prec, &o32, f64::from(scale)).unwrap();
+    let last_row = (exact_case.rows - 1) * exact_case.nh * exact_case.hd;
+    let n = exact_case.nh * exact_case.hd;
+    let round32 = f32_exact[last_row..]
+        .iter()
+        .zip(&ref_exact.want[last_row..])
+        .filter(|(&f, &w)| f64::from(f) != w)
+        .count();
+    let round16 = f16_exact[last_row..]
+        .iter()
+        .zip(&ref_exact.want[last_row..])
+        .filter(|(&f, &w)| f64::from(f) != w)
+        .count();
+    let differ = f32_exact[last_row..]
+        .iter()
+        .zip(&f16_exact[last_row..])
+        .filter(|(a, b)| a.to_bits() != b.to_bits())
+        .count();
+    assert!(round32 * 2 > n, "sg32 rounded {round32} of {n}");
+    assert!(round16 * 2 > n, "sg16 rounded {round16} of {n}");
+    assert!(
+        differ * 2 > n,
+        "sg32 and sg16 must disagree on exact_inputs: only {differ} of {n} differ"
+    );
+
+    // 2. On seeded hd=128 inputs, `QkOrder::Lanes32` and `QkOrder::Lanes16` disagree.
+    let inp = attn_inputs(&sg32_case, 0xd09);
+    let q0 = &inp.q[..sg32_case.hd];
+    let qk_differ = (0..sg32_case.kv)
+        .filter(|&j| {
+            let k = &inp.k[j * sg32_case.nkv * sg32_case.hd..][..sg32_case.hd];
+            qk_f32(QkOrder::Lanes32, CoopmatUnit::Unmodelled, q0, k).to_bits()
+                != qk_f32(QkOrder::Lanes16, CoopmatUnit::Unmodelled, q0, k).to_bits()
+        })
+        .count();
+    assert!(
+        qk_differ > 0,
+        "Lanes32 and Lanes16 Q·K must differ on hd=128"
+    );
+
+    // 3. Host-side planted faults on both orders: wrong P precision (f16 P at mrows's own 256-key
+    //    chunk width) fails by RMS, missing Q scale fails by worst-case bound, and clean passes.
+    let wrong_p_prec = with_tile(FLASH_PREC, ATTN_MROWS_CHUNK);
+    let flash_r = roundings(&wrong_p_prec).unwrap();
+    for (case, order) in [(sg32_case, o32), (sg16_case, o16)] {
+        let own_ref = attention_reference(&case, &inp, &prec, &order, f64::from(scale)).unwrap();
+        let own_out = attention_floor(&case, &inp, &r, &order, CoopmatUnit::Unmodelled, scale);
+        let own_floor = own_ref.score(&own_out).rms_ratio;
+        own_ref
+            .score(&own_out)
+            .with_floor(own_floor)
+            .verdict()
+            .unwrap();
+
+        let flash_ref =
+            attention_reference(&case, &inp, &wrong_p_prec, &order, f64::from(scale)).unwrap();
+        let flash_floor = flash_ref
+            .score(&attention_floor(
+                &case,
+                &inp,
+                &flash_r,
+                &order,
+                CoopmatUnit::Unmodelled,
+                scale,
+            ))
+            .rms_ratio;
+        let wrong_p = flash_ref.score(&own_out).with_floor(flash_floor);
+        assert!(
+            wrong_p.rms_ratio > 2.0 * wrong_p.rms_limit(),
+            "`{}` wrong P: {wrong_p}",
+            case.stem
+        );
+
+        let unscaled = attention_floor(&case, &inp, &r, &order, CoopmatUnit::Unmodelled, 1.0);
+        let missing_scale = own_ref.score(&unscaled).with_floor(own_floor);
+        assert!(
+            missing_scale.worst_ratio > 4.0,
+            "`{}` missing scale: {missing_scale}",
+            case.stem
+        );
+    }
 }

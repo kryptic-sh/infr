@@ -1502,15 +1502,20 @@ split-K attention tier (`attn_partial_mrows_c256`) for small-m deep-KV prefills:
   order. The same products are summed in a different order, so the 16-lane
   output is **not** bit-identical to the 32-lane one. It is held to the f64 host
   reference and to the per-row route in the host-reference tests
-  (`attn_partial_mrows_sg16_*`), and the shared builds are bit-identical to the
-  one-head build at the same width. The 32-lane builds are unchanged. The
-  16-lane builds take more shared memory (`attn_mrows_shared_bytes`), so
-  `gqa_heads` narrows further on a device with less. A device that cannot pin 16
-  (its subgroup size range excludes it, as on the NVIDIA MX550's fixed 32) or
-  that runs the wave64 path resolves 16 to 32 and says why; `infr tune show`
-  reports the width in use. Default: `32`; built-in row
-  `intel-xe-lp-anv-integrated-mrows-sg16` sets `16` on integrated Intel Xe1
-  under Mesa ANV.
+  (`attn_partial_mrows_sg16_*`) and in the per-kernel precision harness
+  (`kernel_precision::attention::attn_mrows_matches_its_emulation`,
+  `a_planted_mrows_*`, and `measure_reduction_orders`, which models `sg32` as
+  `Lanes32` + 2-subgroup PV and `sg16` as `Lanes16` + 4-subgroup PV; verified
+  bit-for-bit on `exact_inputs` and within `1.011x` floor on Intel Xe1 ANV, and
+  `sg32` bit-for-bit / within `1.019x` floor with `sg16` skipped cleanly on
+  NVIDIA MX550), and the shared builds are bit-identical to the one-head build
+  at the same width. The 32-lane builds are unchanged. The 16-lane builds take
+  more shared memory (`attn_mrows_shared_bytes`), so `gqa_heads` narrows further
+  on a device with less. A device that cannot pin 16 (its subgroup size range
+  excludes it, as on the NVIDIA MX550's fixed 32) or that runs the wave64 path
+  resolves 16 to 32 and says why; `infr tune show` reports the width in use.
+  Default: `32`; built-in row `intel-xe-lp-anv-integrated-mrows-sg16` sets `16`
+  on integrated Intel Xe1 under Mesa ANV.
 
   On Intel Xe1 under Mesa ANV 26.3.1, `INTEL_DEBUG=cs` reports 66 spills and 268
   fills for the 32-lane one-head BDA build (and 492 spills / 814 fills for the

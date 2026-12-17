@@ -201,6 +201,8 @@ pub(crate) static TABLE: &[Row] = &[
         case: None,
         reason: Some("no per-kernel case yet: the three-pass attention's softmax and its f16 P store (B-S5F-LEFT)"),
     },
+    // Named under `attn_decode` (each row carries one case id); `attn_mrows` also dispatches
+    // `attn_combine`.
     Row {
         stems: &[
             Stem::Exact("attn_combine"),
@@ -321,6 +323,18 @@ pub(crate) static TABLE: &[Row] = &[
     },
     Row {
         stems: &[
+            Stem::Exact("attn_partial_mrows_c256"),
+            Stem::Exact("attn_partial_mrows_c256_sg16"),
+        ],
+        unit: Some(ComputeUnit::Fma),
+        allowed: &[ATTN_F32],
+        narrow: &[],
+        router: false,
+        case: Some("attn_mrows"),
+        reason: None,
+    },
+    Row {
+        stems: &[
             Stem::Exact("attn_nc_fa_hd128_g2"),
             Stem::Exact("attn_nc_fa_hd256_g2"),
         ],
@@ -347,20 +361,23 @@ pub(crate) static TABLE: &[Row] = &[
             Stem::Prefix("attn_partial_dyn"),
             Stem::Prefix("attn_partial_dynac"),
             Stem::Prefix("attn_partial_kq8"),
-            Stem::Prefix("attn_partial_mrows"),
+            Stem::Prefix("attn_partial_mrows_c256_bda"),
+            Stem::Prefix("attn_partial_mrows_c256_g2"),
+            Stem::Prefix("attn_partial_mrows_c256_g4"),
             Stem::Prefix("attn_partial_nohd"),
             Stem::Prefix("attn_partial_q8"),
             Stem::Prefix("attn_partial_vq8"),
             Stem::Exact("attn_nc_fa_hd128"),
             Stem::Exact("attn_nc_fa_hd256"),
             Stem::Exact("attn_partial_bda"),
+            Stem::Exact("attn_partial_mrows"),
         ],
         unit: Some(ComputeUnit::Fma),
         allowed: &[ATTN_F32],
         narrow: &[],
         router: false,
         case: None,
-        reason: Some("no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, rows-batched, head-dim-general, sinks, bias and compressed-segment builds, attn_decode, the dsplit and ktile probes, and the other attn_nc_fa builds (B-S5F-LEFT)"),
+        reason: Some("no per-kernel case yet: the replay (_dyn, _dynac), BDA, Q8, the other rows-batched (_bda, _g2, _g4, un-chunked), head-dim-general, sinks, bias and compressed-segment builds, attn_decode, the dsplit and ktile probes, and the other attn_nc_fa builds (B-S5F-LEFT)"),
     },
     Row {
         stems: &[

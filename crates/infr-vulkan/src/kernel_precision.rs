@@ -46,9 +46,10 @@
 //! int8 cooperative-matrix GEMM) are the families of [`int8`], which share this module's runner,
 //! dispatch check and lane trees and say how their bound and floor differ.
 //!
-//! **The attention kernels** (S5f: the decode split and its combine, the flash kernels and their
-//! combine, `attn_nc_fa`, MLA and `attn.comp`) are the families of [`attention`], whose
-//! bound is derived per kernel from the softmax's steps rather than one dot product's `γ(k)`.
+//! **The attention kernels** (S5f: the decode split and its combine, the rows-batched split-K
+//! `attn_partial_mrows` at 32 and 16 lanes, the flash kernels and their combine, `attn_nc_fa`,
+//! MLA and `attn.comp`) are the families of [`attention`], whose bound is derived per kernel from
+//! the softmax's steps rather than one dot product's `γ(k)`.
 //!
 //! **The norms, activations, rope, softcap, the row softmax, argmax and the plumbing ops** (S5g)
 //! are the families of [`elementwise`]. They declare no precision and file no dispatch tag, so a

@@ -111,6 +111,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to 144.30 t/s (-24.9%). It is kept for devices it may help, such as wave64
   parts with large register files. `docs/kernel-tuning.md` has the cells, both
   arms' t/s and what was not measured.
+- **Per-kernel precision coverage for `attn_partial_mrows` (`sg32` and
+  `sg16`):** added the `attn_mrows` case family in
+  `crates/infr-vulkan/src/kernel_precision/attention.rs`
+  (`attn_mrows_matches_its_emulation`,
+  `a_planted_mrows_missing_q_scale_exceeds_the_bound`,
+  `a_planted_mrows_wrong_p_precision_exceeds_the_bound`, `QkOrder::Lanes16`,
+  `PvOrder::BlockSubgroups(4)` and `measure_reduction_orders` order classes for
+  `attn_partial_mrows_c256` and `attn_partial_mrows_c256_sg16`), wired both
+  stems in `precision_table.rs`, and verified graceful `_sg16` skipping on
+  fixed-32 devices.
 - **`attn_mrows.subgroup`** (`INFR_TUNE=attn_mrows.subgroup=16`, default `32`;
   built-in row `intel-xe-lp-anv-integrated-mrows-sg16` sets `16` on integrated
   Intel Xe1 under Mesa ANV, see Changed below): the rows-batched split-K

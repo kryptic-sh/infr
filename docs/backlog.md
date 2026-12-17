@@ -2812,11 +2812,11 @@ ruled-out `attn_nc_fa.pv_unroll8` and `attn_nc_fa.gqa_heads` are in
    - 16b: the SIMD16 path (`attn_mrows.subgroup`, default 32, `_sg16` builds;
      not bit-identical to the 32-lane builds) is enabled on integrated Intel Xe1
      under Mesa ANV by `intel-xe-lp-anv-integrated-mrows-sg16`, with the Xe1
-     depth A/B and d4096 accuracy measurements in `docs/kernel-tuning.md` and
-     `docs/perf/devices/xe1-anv.md`. Remaining per-kernel precision-case work is
-     tracked in `B-XE1-MROWS-SG16`. In the diagnosis probe the two-head 16-lane
-     build still spilled (`INTEL_DEBUG=cs`, ANV), so `gqa_heads` is not expected
-     to win there.
+     depth A/B, d4096 accuracy measurements, and per-kernel `attn_mrows`
+     precision coverage (`sg32` and `sg16`, `measure_reduction_orders`
+     bit-for-bit) in `docs/kernel-tuning.md` and `docs/perf/devices/xe1-anv.md`.
+     In the diagnosis probe the two-head 16-lane build still spilled
+     (`INTEL_DEBUG=cs`, ANV), so `gqa_heads` is not expected to win there.
    - Open: why pp8@d8192 is flat on the Xe1 under `gqa_heads` when pp4 loses
      most of its rate. Whether pp8 takes this tier at all at that depth was not
      checked.
@@ -4343,25 +4343,28 @@ through the plain quantizer. The rows in `precision_table.rs` that still carry a
 ### B-S5F-LEFT — what plan 23 S5f leaves (2026-12-09)
 
 S5f's attention cases (`kernel_precision/attention.rs`) cover `attn_kv`,
-`attn_partial` and `attn_combine` (decode), `attn_flash_own` and
-`attn_flash_warp` with `attn_flash_combine` (prefill on a coopmat device),
-`attn_nc_fa_hd128_g2` and `attn_nc_fa_hd256_g2`, `mla_sg` and `mla`, and
-`attention` (`attn.comp`, reached only through `Recorder::attention`), all over
-f16 K and V caches with no sinks, bias, soft cap or compressed segment. The rows
-in `precision_table.rs` that name `B-S5F-LEFT` have no case:
+`attn_partial` and `attn_combine` (decode), `attn_partial_mrows_c256` and
+`attn_partial_mrows_c256_sg16` with `attn_combine` (`attn_mrows`),
+`attn_flash_own` and `attn_flash_warp` with `attn_flash_combine` (prefill on a
+coopmat device), `attn_nc_fa_hd128_g2` and `attn_nc_fa_hd256_g2`, `mla_sg` and
+`mla`, and `attention` (`attn.comp`, reached only through
+`Recorder::attention`), all over f16 K and V caches with no sinks, bias, soft
+cap or compressed segment. The rows in `precision_table.rs` that name
+`B-S5F-LEFT` have no case:
 
 - The three-pass attention (`attn_qk*`, `attn_softmax`, `attn_pv*`,
   `attn_pv_reduce`), which the XTX takes for head dim 256 prefill: its scores
   are stored f16 and its Q is scaled first (`ATTN_SPLIT_F16`), and `roundings`
   refuses both, so the reference needs an s rounding and a pre-scaled Q first.
 - Other builds: the decode replay (`attn_partial_dyn`, `_dynac`,
-  `attn_combine_live`, `attn_live`), the BDA, Q8, rows-batched (`_mrows`),
-  head-dim-general, sinks, bias and compressed-segment builds, `attn_decode`,
-  the dsplit and ktile probes, the other `attn_nc_fa` builds, and the other
-  flash builds (bm16 and bm32 tiles, GQA fold, fused, register-O, subgroup-row,
-  cm2, staged and BDA). The replay path keeps its own host mirror,
-  `tests/attn_split_host.rs` (with its `host_attention`), which also covers the
-  combine's batch-of-8 edges no case reaches.
+  `attn_combine_live`, `attn_live`), the BDA, Q8, the other rows-batched
+  (`_bda`, `_g2`, `_g4`, un-chunked), head-dim-general, sinks, bias and
+  compressed-segment builds, `attn_decode`, the dsplit and ktile probes, the
+  other `attn_nc_fa` builds, and the other flash builds (bm16 and bm32 tiles,
+  GQA fold, fused, register-O, subgroup-row, cm2, staged and BDA). The replay
+  path keeps its own host mirror, `tests/attn_split_host.rs` (with its
+  `host_attention`), which also covers the combine's batch-of-8 edges no case
+  reaches.
 - Formats: dequant-in-flash and the inline-decode builds over Q4 and Q5 block
   caches, the KV dequantize prepasses, the KV quantizers (`quant_kv_*`,
   `quant_turbo_*`, `store_q8*`) and the f16, bf16 and f32 KV stores.
@@ -10531,33 +10534,6 @@ gate routes Q5_K to `mmv_mw` on a 16-lane device, and whether the resident path
 declines it there while the streamed one does not. Fix: either build the Q5_K
 `_sg16` twins (as Q2_K, Q3_K, Q4_K and Q6_K have) or decline Q5_K on a 16-lane
 device at the routing gate, and replace the `.expect` with an error.
-
-### B-XE1-MROWS-SG16 — per-kernel precision case for `attn_partial_mrows` (`sg16`/`sg32`) (2026-12-15)
-
-**Kind:** tolerance follow-up. `intel-xe-lp-anv-integrated-mrows-sg16`
-(`attn_mrows.subgroup = 16` on integrated Intel Xe1 under Mesa ANV) has shipped
-on `main` after passing `gpu_deep_tolerance_qwen3` at `d4096`
-(`TableWithShadow` + S9 order floor, emulation modeling `attn_partial_mrows*` as
-generic F32 FMA); the spill counts, speed A/B (`+59%` to `+82%` on deep `pp4`,
-`pp8` flat), and `d4096` accuracy verdict are recorded in
-`docs/kernel-tuning.md` and `docs/perf/devices/xe1-anv.md`.
-
-**Left:**
-
-- A per-kernel precision case for `attn_partial_mrows` (`sg16` and `sg32`), so
-  the order floor models its real reduction order instead of generic F32 FMA.
-
-**Open:** `gpu-float` gave byte-identical per-row results at `INFR_TOL_UBATCH`
-4, 8 and 32 at both widths with nearly unchanged run time, while Int8 differed
-between ub8 and ub4; whether `INFR_TOL_UBATCH` reaches the float configs was not
-checked (if not, it is a knob that silently does nothing there). `pp8` is flat
-at 16 lanes (and was under `gqa_heads`); whether `pp8` at these depths takes
-this tier on the Xe1 was not checked.
-
-**Not pursued:** a `deep_host_verdict` change so a cached reference is not
-priced, which would let the hd-256 gemma3 and qwen35 deep cases run on this 15
-GiB host (estimated need 9.4 → about 6.9 GB and 9.8 → about 7.1 GB; Qwen3-0.6B
-would still be about 0.5 GB short). Those never reach this tier. Low priority.
 
 ### B-AMDWIN-9060-LIB-TEST-FAILS — nine infr-vulkan GPU lib tests fail on the RX 9060 XT under AMD Windows, before heapr too (2026-12-15)
 

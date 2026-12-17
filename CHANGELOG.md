@@ -174,6 +174,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Discrete AMD RDNA3 under Mesa RADV now enables `attn_flash.gqa_fold = true`
+  (`radv-rdna3-flash-gqa-fold`).** Routing flash-admitted small-m GQA calls to
+  `attn_flash_own_fold` speeds all 12 deep short-turn cells on the RX 7900 XTX
+  (Mesa 26.3.1 RADV, ABBA `-r 3` means over `radv-rdna3-flash-sg-rows`) by
+  `+20.5%` to `+139.2%` while keeping `pp512` flat (`0.991x`–`1.011x`):
+  `Qwen3-0.6B` `pp8@d16384` `761.02` → `1273.33` t/s (`+67.3%`), `pp16@d16384`
+  `1368.54` → `2081.58` (`+52.1%`), `pp8@d32768` `430.93` → `946.78`
+  (`+119.7%`), `pp16@d32768` `790.66` → `1414.14` (`+78.9%`); `Qwen3-1.7B`
+  `pp8@d16384` `677.18` → `1013.84` (`+49.7%`), `pp16@d16384` `1168.79` →
+  `1698.17` (`+45.3%`), `pp8@d32768` `402.84` → `850.89` (`+111.2%`),
+  `pp16@d32768` `739.96` → `1350.26` (`+82.5%`); `Qwen3-8B` `Q6_K` `pp8@d16384`
+  `298.05` → `472.58` (`+58.6%`), `pp16@d16384` `518.12` → `624.18` (`+20.5%`),
+  `pp8@d32768` `158.79` → `379.84` (`+139.2%`), `pp16@d32768` `330.32` →
+  `489.94` (`+48.3%`). Passes `gpu_deep_tolerance_{gemma3,qwen3,qwen35}` and
+  `gpu_seam_tolerance_gemma3` (`measure_gpu_tolerance` at `d16384` on
+  `qwen3-0.6b` `ub=8`/`16` lowers `gpu-float` prefill `kl_max` `1.0392e-4` →
+  `3.7604e-5` and `1.2027e-4` → `5.8372e-5` and `gpu-kv-q8-float` prefill/decode
+  on both) (`docs/kernel-tuning.md`, `docs/perf/devices/rx7900xtx-radv.md`,
+  `docs/perf/vulkan-long-context.md`).
+
 - **`infr bench -d` now fills `depth` once per run instead of on every rep** on
   models whose session state is strictly append-only per token position
   (`Config::can_truncate_to_depth`, e.g. Llama, Qwen2/3, DeepSeek MLA/V3.2):

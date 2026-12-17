@@ -65,8 +65,8 @@ edited only by their own machine.
      WDDM budget decision).
 - **`mxaddict-pc` (orchestrator: RX 7900 XTX + Raphael, RADV):**
   - Heapr work on this machine is done; next is the post-heapr queue below
-    (`B-PLAN27-S5-GQA-FOLD`, `B-RADV-RDNA4-FLASH-FEW-ROWS` on RDNA3,
-    Windows-boot device pages, and v0.9.0 when the owner asks).
+    (`B-RADV-RDNA4-FLASH-FEW-ROWS` on RDNA3, Windows-boot device pages, and
+    v0.9.0 when the owner asks).
 
 **heapr, plan 36.**
 
@@ -121,16 +121,9 @@ deleted. This machine: `xtx-win/coopmat-neg-zero-parked`,
 
 **After heapr, the orchestrating machine's queue.**
 
-- The XTX `attn_flash.gqa_fold` row (`B-PLAN27-S5-GQA-FOLD`). Measured there,
-  not yet in a doc: 1.4 to 2.8x on pp8/pp16 at d16k/d32k across Qwen3 0.6B,
-  1.7B, 8B and 30B-A3B, no loss on pp512 at d0/16k/32k or pp16384, pp2 to pp6
-  unchanged. Its rule (c) tolerance spread passed at d16384 and failed at d32768
-  on `gpu-float` prefill `kl_max` (default 2.2245e-4, fold 2.3568e-4 at ub8,
-  against the 2.0e-4 row) with `fresh_acc` off; the next spread is A =
-  `fresh_acc`, B = `fresh_acc` + fold (+ the few-rows set), at 16k and 32k, ub2
-  to 7, 8, 16 and the default. `fresh_acc` is held everywhere until
-  `B-FA-CAPTURE-GPU-REPLAY` is answered.
-- The RDNA4 few-rows set on RDNA3 (`B-RADV-RDNA4-FLASH-FEW-ROWS`) and this
+- The RDNA4 few-rows set on RDNA3 (`B-RADV-RDNA4-FLASH-FEW-ROWS`, plus the
+  `fresh_acc` + fold + few-rows tolerance spread once `B-FA-CAPTURE-GPU-REPLAY`
+  is answered; `radv-rdna3-flash-gqa-fold` itself has landed) and this
   machine's Windows-boot device pages (`rx7900xtx-amdwin`,
   `raphael-amdwin-6000`).
 - **Release v0.9.0** (minor: `CHANGELOG.md` has Breaking entries) once heapr has
@@ -288,8 +281,9 @@ machine.
 
 ### B-GQA-FOLD-AMDWIN-AB-PARKED — the `attn_flash.gqa_fold` A/B on the RX 9060 XT under AMD Windows: scripted, not run (2026-12-15)
 
-`attn_flash.gqa_fold` has a row only for RDNA3 under AMD Windows
-(`amd-proprietary-rdna3-flash-gqa-fold`), so it is off on RDNA4. The queued A/B:
+`attn_flash.gqa_fold` has rows for discrete RDNA3
+(`amd-proprietary-rdna3-flash-gqa-fold` and `radv-rdna3-flash-gqa-fold`), so it
+is off on RDNA4. The queued A/B:
 
 - `Vulkan0`, RX 9060 XT, AMD Windows;
 - Qwen3 0.6B, 1.7B and 8B Q4_K_M;
@@ -3177,16 +3171,17 @@ predicate.
 
 ### B-PLAN27-S5-GQA-FOLD — Linux RADV A/B of the GQA-folded flash tile, and the sub-64 `rows * nkv` shapes (2026-12-04)
 
-**Kind:** the fold landed on `main` (`amd-proprietary-rdna3-flash-gqa-fold`;
-`docs/plan/27-attention-at-depth.md` S5, `docs/perf/vulkan-long-context.md`).
+**Kind:** the fold landed on `main` (`amd-proprietary-rdna3-flash-gqa-fold`,
+`radv-rdna3-flash-gqa-fold`; `docs/plan/27-attention-at-depth.md` S5,
+`docs/perf/vulkan-long-context.md`, `docs/perf/devices/rx7900xtx-radv.md`).
 Open:
 
-1. A/B `attn_flash.gqa_fold` on Linux Mesa RADV (`attn_flash.sg_rows` is now on
-   for discrete RDNA3 RADV via `radv-rdna3-flash-sg-rows`). The RX 9060 XT run
-   was queued and never ran: under `gatr perf`, Qwen3 0.6B/1.7B/8B, pp512 at
-   d0/16k and pp8/pp16 at 16k/32k, off against on.
-   B-RADV-RDNA4-FLASH-FEW-ROWS's row sets `gqa_fold=true` with only the few-rows
-   perf behind that half.
+1. A/B `attn_flash.gqa_fold` on RDNA4 Linux Mesa RADV (discrete RDNA3 RADV is
+   done via `radv-rdna3-flash-gqa-fold`, +20.5% to +139.2% on pp8/pp16 at
+   d16384/d32768 across Qwen3 0.6B/1.7B/8B). The RX 9060 XT run was queued and
+   never ran: under `gatr perf`, Qwen3 0.6B/1.7B/8B, pp512 at d0/16k and
+   pp8/pp16 at 16k/32k, off against on. B-RADV-RDNA4-FLASH-FEW-ROWS's row sets
+   `gqa_fold=true` with only the few-rows perf behind that half.
 2. Consider a GQA-grouped non-coopmat split-K kernel for `rows * nkv < 64` (e.g.
    `8B pp2@32k`), where the fold costs -23% on `8B pp2@32k` and -15% on
    `30B pp8@16k` and so stays on `attn_partial`; also tracked in

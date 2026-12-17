@@ -218,6 +218,44 @@ time (2026-12-12)". The analysis behind the depth rows:
 
 ## Dated A/Bs
 
+### 2026-12-17: `attn_flash.gqa_fold` A/B
+
+- Tree: release build of `d05d32ad` (with `radv-rdna3-flash-sg-rows` active).
+- Device and driver: `Vulkan0`, Mesa RADV 26.3.1, kernel `7.3.8-arch1-1`.
+- Models: `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`, `unsloth/Qwen3-1.7B-GGUF:Q4_K_M`,
+  and `unsloth/Qwen3-8B-GGUF:Q6_K`.
+- Command:
+  `INFR_TUNE=attn_flash.gqa_fold=false|true infr bench <model> --dev Vulkan0 -p P -n 0 -d D -r 3 --json`.
+- Arm order: ABBA (`false true true false`, 2 rounds per arm per cell).
+- Reps: `-r 3` each.
+- Load: under `gatr perf`, 1-minute load 0.35 at start to 0.20 at end.
+
+| Cell                       | `false` runs (mean) t/s        | `true` runs (mean) t/s         | `true/false` |
+| -------------------------- | ------------------------------ | ------------------------------ | -----------: |
+| Qwen3-0.6B pp512@d0        | 33231.61 / 34052.81 (33642.21) | 33325.97 / 33328.61 (33327.29) |        0.991 |
+| Qwen3-0.6B pp512@d16384    | 8906.48 / 8768.96 (8837.72)    | 8784.71 / 8982.28 (8883.50)    |        1.005 |
+| Qwen3-0.6B pp8@d16384      | 762.50 / 759.54 (761.02)       | 1378.30 / 1168.35 (1273.33)    |        1.673 |
+| Qwen3-0.6B pp16@d16384     | 1358.60 / 1378.48 (1368.54)    | 2232.04 / 1931.12 (2081.58)    |        1.521 |
+| Qwen3-0.6B pp8@d32768      | 436.25 / 425.61 (430.93)       | 963.11 / 930.45 (946.78)       |        2.197 |
+| Qwen3-0.6B pp16@d32768     | 793.87 / 787.44 (790.66)       | 1313.19 / 1515.09 (1414.14)    |        1.789 |
+| Qwen3-1.7B pp512@d0        | 15522.81 / 15596.24 (15559.53) | 15445.59 / 15521.56 (15483.58) |        0.995 |
+| Qwen3-1.7B pp512@d16384    | 6732.91 / 6740.92 (6736.92)    | 6744.78 / 6761.60 (6753.19)    |        1.002 |
+| Qwen3-1.7B pp8@d16384      | 674.94 / 679.41 (677.18)       | 1039.26 / 988.41 (1013.84)     |        1.497 |
+| Qwen3-1.7B pp16@d16384     | 1119.74 / 1217.83 (1168.79)    | 1747.62 / 1648.71 (1698.17)    |        1.453 |
+| Qwen3-1.7B pp8@d32768      | 404.98 / 400.69 (402.84)       | 821.68 / 880.10 (850.89)       |        2.112 |
+| Qwen3-1.7B pp16@d32768     | 747.12 / 732.80 (739.96)       | 1358.13 / 1342.39 (1350.26)    |        1.825 |
+| Qwen3-8B Q6_K pp512@d0     | 3277.35 / 3363.52 (3320.44)    | 3330.29 / 3286.91 (3308.60)    |        0.996 |
+| Qwen3-8B Q6_K pp512@d16384 | 1812.44 / 1799.11 (1805.78)    | 1832.58 / 1817.66 (1825.12)    |        1.011 |
+| Qwen3-8B Q6_K pp8@d16384   | 299.74 / 296.35 (298.05)       | 471.23 / 473.93 (472.58)       |        1.586 |
+| Qwen3-8B Q6_K pp16@d16384  | 519.51 / 516.73 (518.12)       | 626.34 / 622.02 (624.18)       |        1.205 |
+| Qwen3-8B Q6_K pp8@d32768   | 158.12 / 159.46 (158.79)       | 379.27 / 380.40 (379.84)       |        2.392 |
+| Qwen3-8B Q6_K pp16@d32768  | 329.62 / 331.01 (330.32)       | 490.32 / 489.55 (489.94)       |        1.483 |
+
+Verdict: `true` wins all 12 deep short-turn cells by +20.5% to +139.2% while
+keeping `pp512` flat (`0.991x`–`1.011x`), and passes `gpu_deep_tolerance_*` and
+`gpu_seam_tolerance_gemma3`; backs `radv-rdna3-flash-gqa-fold`
+([`../vulkan-long-context.md`](../vulkan-long-context.md)).
+
 ### 2026-12-17: `attn_split.rows_x` A/B
 
 - Tree: `main` (`0c578d35`) + Plan 27 S6 (`attn_split.rows_x`), release build.

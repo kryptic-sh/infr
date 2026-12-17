@@ -1,9 +1,10 @@
 device = "AMD Radeon RX 7900 XTX (RADV NAVI31) (AmdRdna3, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna3 driver=MESA_RADV integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x6803001"
-hash = "ee0c109d"
+hash = "a947ee27"
 rows = [
   "radv-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own",
   "radv-rdna3-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
+  "radv-rdna3-flash-gqa-fold [class row, maintainer] sets attn_flash.gqa_fold",
   "radv-rdna3-exl3-fuse-had [class row, maintainer] sets exl3_mmv.fuse_had",
   "radv-rdna3-float-coopmat-off [class row, maintainer] sets gemm.float_coopmat",
   "radv-rx7900xtx-llc [device row, maintainer] sets device.llc_bytes",
@@ -86,7 +87,7 @@ rows = [
 "attn_flash.row_own" = { value = "true", source = "row radv-rdna3-flash-row-own" }
 "attn_flash.sg_rows" = { value = "true", source = "row radv-rdna3-flash-sg-rows" }
 "attn_flash.coopmat2" = { value = "false", source = "default" }
-"attn_flash.gqa_fold" = { value = "false", source = "default" }
+"attn_flash.gqa_fold" = { value = "true", source = "row radv-rdna3-flash-gqa-fold" }
 "attn_flash.splits" = { value = "0", source = "default" }
 "attn_flash.full_wg" = { value = "1024", source = "default" }
 "attn_flash.target_wg" = { value = "2048", source = "default" }

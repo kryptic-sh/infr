@@ -17,8 +17,9 @@ depth and +12.9% to +33.1% on pp32000 over `row_own`) and discrete RDNA3 AMD
 Windows (`amd-proprietary-rdna3-flash-sg-rows`, +18.1% on 1.7B pp512@d32768 and
 +26.7% on 8B pp8@d32768 over `row_own`). S5
 (`attn_flash.gqa_fold`) is built and landed on `main` (`931c1bb6`, `317f208c`,
-enabled on discrete AMD RDNA3 Windows via
-`amd-proprietary-rdna3-flash-gqa-fold`; Linux RADV A/B owed in `../backlog.md`,
+enabled on discrete AMD RDNA3 Windows via `amd-proprietary-rdna3-flash-gqa-fold`
+and discrete AMD RDNA3 RADV via `radv-rdna3-flash-gqa-fold`, +20.5% to +139.2%
+on pp8/pp16 at d16384/d32768; RDNA4 RADV A/B owed in `../backlog.md`,
 `B-PLAN27-S5-GQA-FOLD`). S6 (`attn_split.rows_x`, 2026-12-17) is built and
 landed (bit-identical `-DROWS_X` grid on `attn_partial.comp`, enabled on
 integrated AMD RDNA2 RADV via `radv-rdna2-integrated-attn-split-rows-x`, kept
@@ -188,8 +189,11 @@ Landed as `attn_flash_own_fold` behind `attn_flash.gqa_fold` (`931c1bb6`,
 followed by `317f208c` `Ps` reuse and CU-aligned `fold_count`), keeping
 `rows * nkv < 64` on `attn_partial` and enabled by default on discrete AMD RDNA3
 Windows (`amd-proprietary-rdna3-flash-gqa-fold`, +38% to +262% across all 10
-flash-admitted short-turn cells at 16k/32k on RX 7900 XTX). Linux Mesa RADV A/B
-remains owed (`../backlog.md`, `B-PLAN27-S5-GQA-FOLD`).
+flash-admitted short-turn cells at 16k/32k on RX 7900 XTX) and discrete AMD
+RDNA3 RADV (`radv-rdna3-flash-gqa-fold`, 2026-12-17 on RX 7900 XTX Mesa 26.3.1:
++20.5% to +139.2% across all 12 pp8/pp16 cells at 16k/32k on Qwen3-0.6B/1.7B/8B
+with pp512 flat; `../perf/devices/rx7900xtx-radv.md`). RDNA4 RADV A/B remains
+owed (`../backlog.md`, `B-PLAN27-S5-GQA-FOLD`).
 
 This is the slice that closes the flash-admitted short-turn suffix cells (and
 was verified against the CPU reference and `infr tune check`); no tolerance row
@@ -289,11 +293,12 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr --config <empty file> bench --dev Vul
   `amd-proprietary-rdna3-flash-sg-rows` at +18.1% over `row_own` on Qwen3-1.7B
   pp512 at d32768 and +25.3–26.7% on 8B pp8/pp16 at d32768, and
   `amd-proprietary-rdna3-flash-gqa-fold` at +38% to +262% on flash-admitted
-  short-turn cells at 16k/32k, in `../perf/vulkan-long-context.md`), and S4 is
-  on for RDNA4 and discrete RDNA3 under RADV (`radv-rdna4-flash-sg-rows`,
-  `radv-rdna3-flash-sg-rows`). Only S3 remains owed on the XTX under the
-  proprietary driver; S5 is owed on Linux RADV, and S1–S5 on the 9060 XT under
-  AMD Windows.
+  short-turn cells at 16k/32k, in `../perf/vulkan-long-context.md`); S4 is on
+  for RDNA4 and discrete RDNA3 under RADV (`radv-rdna4-flash-sg-rows`,
+  `radv-rdna3-flash-sg-rows`), and S5 is on for discrete RDNA3 under RADV
+  (`radv-rdna3-flash-gqa-fold`, +20.5% to +139.2% on pp8/pp16 at 16k/32k). Only
+  S3 remains owed on the XTX under the proprietary driver; S5 is owed on RDNA4
+  RADV, and S1–S5 on the 9060 XT under AMD Windows.
 - **Intel Xe1 / Arc (ANV)** runs the same flash kernels where f16 coopmat is
   present; the office session owes the ignored flash tests and its pp cells.
 - **NVIDIA MX550** has no f16 coopmat, takes `attn_nc_fa`, and is unaffected by

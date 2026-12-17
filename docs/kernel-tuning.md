@@ -1335,14 +1335,15 @@ windowed layers and ring caches included. The softmax keeps 8 threads a row
 (each takes two rows in turn), so a row's sum keeps its association. A one-head
 64-row tile would span two one-head tiles' window bases, which differ by 32
 keys, so there is no such build; head dim 512 keeps its 16-row tile. The `_r64`
-builds declare 47872 bytes of shared memory, over the 32 KB every device
-guarantees, so a layer takes them only where `maxComputeSharedMemorySize` covers
-that (`NC_FA_ROWS64_SHARED_BYTES` in `crates/infr-vulkan/src/gemm.rs`) and
-`gqa_heads` narrows to 2 or 4; any other layer takes the 32-row build. Default:
-32 on every device, with no table row: 64 loses at depth on both devices
-measured. A masked key's non-finite V leaves a row finite in both row counts, on
-the Xe1 and the MX550 alike (`attention_prefill_nc_fa_masked_nonfinite_v` runs
-both); only the output for finite inputs is held bit-identical.
+builds declare 46848 bytes (head dim 128) and 35072 bytes (head dim 256) of
+shared memory, over the 32 KB every device guarantees, so a layer takes them
+only where `maxComputeSharedMemorySize` covers the larger (46848;
+`NC_FA_ROWS64_SHARED_BYTES` in `crates/infr-vulkan/src/gemm.rs`) and `gqa_heads`
+narrows to 2 or 4; any other layer takes the 32-row build. Default: 32 on every
+device, with no table row: 64 loses at depth on both devices measured. A masked
+key's non-finite V leaves a row finite in both row counts, on the Xe1 and the
+MX550 alike (`attention_prefill_nc_fa_masked_nonfinite_v` runs both); only the
+output for finite inputs is held bit-identical.
 
 Measured on 2d29dc53 with the `_r64` builds, 3 alternating rounds of `-r 1`, raw
 tokens per second, rows=32 then rows=64:

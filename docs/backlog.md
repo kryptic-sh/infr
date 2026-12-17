@@ -48,8 +48,11 @@ edited only by their own machine.
      row), `B-HEAPR-S5-UNRUN` ANV/NVIDIA legs (22/22 `infr-vulkan`, 28/28
      `infr-llama` on both GPUs), and `B-POOL-FIT-REQUEST-UNTRACKED` MX550
      opens/live-blocks check (ruled out; recorded in `docs/plan/36-heapr.md`).
-  2. Next: its parked branches (`office/nc-fa-f16-stage`, `office/s9-row-floor`,
+  2. Next: its remaining parked branches (`office/s9-row-floor`,
      `office/xe1-localize`, `office/xe1-ub32-tap-probe`).
+     `office/nc-fa-f16-stage` has landed on `main` (without its
+     `docs/perf/devices/mx550.md` and `xe1-anv.md` hunks, which `office-infr`
+     owns and can land on its device pages before deleting the branch).
 - **`linux-9060xt-infr` (RX 9060 XT + Ryzen 5 7600 iGPU, RADV):**
   1. `B-S4D-RECYCLER-OTHER-MACHINES` (the `linux-9060xt-infr` subsection).
   2. `B-FA-CAPTURE-GPU-REPLAY` (unblocks `fresh_acc` everywhere),
@@ -108,8 +111,9 @@ edited only by their own machine.
 branch name. linux-9060xt: `rdna4-linux/flash-few-rows`,
 `rdna4-linux/fa-capture`, `rdna4-linux/nonfa-f32-scores` (+
 `nonfa-full-f32-arm`, never lands), `rdna4-linux/mrows-min-rows-3-wip`,
-`rdna4-linux/b108-gqa-share`. office-infr: `office/nc-fa-f16-stage`,
-`office/s9-row-floor`, `office/xe1-localize`, `office/xe1-ub32-tap-probe`.
+`rdna4-linux/b108-gqa-share`. office-infr: `office/s9-row-floor`,
+`office/xe1-localize`, `office/xe1-ub32-tap-probe` (`office/nc-fa-f16-stage`
+has landed on `main`, minus its `mx550.md`/`xe1-anv.md` hunks).
 windows-9060xt: `windows-9060xt/ub-spread-parked`,
 `windows-9060xt/gqa-fold-parked`, `windows-9060xt/refcache-floor-entries`; its
 `heapr-pool` and `heapr-guard` are fully on main (patch-equivalent) and can be
@@ -637,24 +641,6 @@ regenerate anywhere.
 **Left:** run the GPU replay for both models and compare the plain and `_fa`
 per-head signed mean error; run the per-position KL (`INFR_TOL_ROWS`) for 1.7B
 at d16384, row against default; then decide whether the harness lands as a test.
-
-### B-NC-FA-F16-STAGE-BIT-IDENTITY — `attn_nc_fa`'s raw-f16 staging waits on its bit-identity check (2026-12-15)
-
-**Parked:** `office/nc-fa-f16-stage` (`a2615032`, on `17dd0ca0`). It binds
-`attn_nc_fa`'s Q, K and V as `uvec2`, keeps them in shared memory as raw 16-bit
-pairs widened with `unpackHalf2x16` where read, and stages the hd=128 and hd=512
-tile's whole Q once. Its claims: the output is bit-identical (f16 widens
-exactly), the hd=128 tile needs 27520 shared bytes instead of 32128, the modules
-declare no 16-bit capability, and Xe1 Qwen3-0.6B pp512@d32768 goes from 39.00 to
-52.05 t/s. It also edits `docs/perf/devices/mx550.md` and `xe1-anv.md`, which
-only office-infr may land.
-
-**Left:** the bit-identity check, never run: `17dd0ca0` against `a2615032`, on
-an RDNA device (`Vulkan0` and `Vulkan1`), the masked-plain and subnormal
-`attn_nc_fa` bit tests with `cmp` of their outputs, the `nc_fa` GPU tests, and
-the gemma3 and qwen3 seam tolerance tests. Then rebase onto main and land it
-through review. linux-9060xt's exported trees for it were deleted, so it starts
-from a fresh build.
 
 ### B-MROWS-UB4-DEEP-DECODE-SENSITIVITY — the AMD Windows mrows row waits on its ubatch spread, judged by rule (c) (2026-12-14)
 

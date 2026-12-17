@@ -1603,21 +1603,35 @@ pub(crate) fn attn_nc_fa_spv(
         _ => return None,
     })
 }
-/// Shared memory, in bytes, of the `-DROWS64` `attn_nc_fa` builds: the query chunk (`Qs`), the K/V
-/// block (`KVs`), the score tile (`Ss`), the softmax partials (`redm`, `reds`) and the per-row
-/// state (`mrow`, `lrow`, `corr`) for a 64-row tile. A device whose `maxComputeSharedMemorySize`
-/// is below it cannot build them. `nc_fa_rows64_shared_matches_shader` reads the declarations
-/// back out of the shader.
-pub(crate) const NC_FA_ROWS64_SHARED_BYTES: u32 = {
-    const BM: usize = 64;
+/// Shared memory, in bytes, of the `attn_nc_fa` build with a `bm`-row tile and head-dim ceiling
+/// `hd_max`: the query tile (`Qs`: the whole tile where the shader defines `Q_ONCE`, else a chunk
+/// of it), the f16 K/V block (`KVs`), the score tile (`Ss`), the softmax partials (`redm`, `reds`)
+/// and the per-row state (`mrow`, `lrow`, `corr`).
+/// `nc_fa_rows64_shared_matches_shader` reads the declarations back out of the shader.
+const fn nc_fa_shared_bytes(bm: usize, hd_max: usize) -> usize {
     const BN: usize = 64;
-    const VEC4: usize = 4 * std::mem::size_of::<f32>();
+    const UVEC2: usize = 2 * std::mem::size_of::<u32>(); // 4 f16 values
     const QP4: usize = 32 / 4 + 1; // `QP4` of attn_nc_fa.comp: KC / 4 + 1
     const VP4: usize = 64 / 4; // `VP4`: VC / 4
     const SP: usize = BN + 4; // `SP`
-    const SM_T: usize = 256 / 32; // `SM_T`: THREADS / BM_ONE
-    ((BM * QP4 + BN * VP4) * VEC4 + (BM * SP + 2 * BM * SM_T + 3 * BM) * std::mem::size_of::<f32>())
-        as u32
+
+    // `Q_ONCE`, and so `QS_PITCH`, of attn_nc_fa.comp.
+    let qs = if hd_max == 128 || hd_max == 512 {
+        hd_max / 4
+    } else {
+        QP4
+    };
+    // `BM_ONE`, and `SM_T`: THREADS / BM_ONE.
+    let sm_t = 256 / if hd_max > 256 { 16 } else { 32 };
+    (bm * qs + BN * VP4) * UVEC2 + (bm * SP + 2 * bm * sm_t + 3 * bm) * std::mem::size_of::<f32>()
+}
+
+/// Shared memory, in bytes, of the largest `-DROWS64` `attn_nc_fa` build (hd<=128 and hd<=256, the
+/// only head dims it is built for). A device whose `maxComputeSharedMemorySize` is below it cannot
+/// build them.
+pub(crate) const NC_FA_ROWS64_SHARED_BYTES: u32 = {
+    let (a, b) = (nc_fa_shared_bytes(64, 128), nc_fa_shared_bytes(64, 256));
+    (if a > b { a } else { b }) as u32
 };
 
 /// The row tile (`attn_nc_fa.rows`) a layer takes when the parameter asks for `want`: 64 only for
@@ -5420,6 +5434,75 @@ mod tests {
         }
     }
 
+    /// The shared memory each `attn_nc_fa` module declares, read back from its SPIR-V, is what
+    /// [`nc_fa_shared_bytes`] computes, so the formula behind [`NC_FA_ROWS64_SHARED_BYTES`] cannot
+    /// drift from the shader. Every build but the gated `_r64` ones stays within the 32 KB every
+    /// Vulkan device guarantees.
+    #[test]
+    fn nc_fa_builds_fit_their_shared_memory_budget() {
+        const GUARANTEED: usize = 32768; // `maxComputeSharedMemorySize` floor in the Vulkan spec
+        let mut seen = 0;
+        for hd in [128, 256, 512] {
+            for pv in [true, false] {
+                for g in [1, 2, 4] {
+                    for rows in [32, 64] {
+                        let Some((name, words, bm)) = attn_nc_fa_spv(hd, pv, g, rows) else {
+                            continue;
+                        };
+                        let bytes = spirv_workgroup_bytes(words);
+                        assert_eq!(
+                            bytes,
+                            nc_fa_shared_bytes(bm, hd.next_power_of_two().max(128)),
+                            "{name}: the module's shared memory is not the formula's"
+                        );
+                        // The `_r64` builds are gated by `NC_FA_ROWS64_SHARED_BYTES`, the formula's
+                        // largest value for them, which the equality above ties to the module.
+                        if !name.ends_with("_r64") {
+                            assert!(bytes <= GUARANTEED, "{name} needs {bytes} bytes");
+                        }
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        // The loop ran over the builds there are: 6 one-head and GQA shapes per ceiling, and the
+        // `_r64` ones.
+        assert_eq!(seen, 6 * 3 + 8, "the build matrix changed");
+    }
+
+    /// The `attn_nc_fa` modules read f16 K/V/Q as raw `uvec2` words, so they need neither the
+    /// `Float16` capability (`shaderFloat16`) nor `StorageBuffer16BitAccess`, which the gate
+    /// `nc_fa_admits` never checks.
+    #[test]
+    fn nc_fa_builds_declare_no_f16_capability() {
+        // SPIR-V `Capability` enumerants (spirv.h).
+        const SHADER: u32 = 1;
+        const FLOAT16: u32 = 9;
+        const STORAGE_BUFFER_16BIT_ACCESS: u32 = 4433;
+        let mut seen = 0;
+        for hd in [128, 256, 512] {
+            for pv in [true, false] {
+                for g in [1, 2, 4] {
+                    for rows in [32, 64] {
+                        let Some((name, words, _)) = attn_nc_fa_spv(hd, pv, g, rows) else {
+                            continue;
+                        };
+                        let caps = spirv_capabilities(words);
+                        // The scan sees the module's capabilities at all.
+                        assert!(caps.contains(&SHADER), "{name}: {caps:?}");
+                        assert!(!caps.contains(&FLOAT16), "{name} declares Float16");
+                        assert!(
+                            !caps.contains(&STORAGE_BUFFER_16BIT_ACCESS),
+                            "{name} declares StorageBuffer16BitAccess"
+                        );
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 6 * 3 + 8, "the build matrix changed");
+    }
+
     /// [`NC_FA_ROWS64_SHARED_BYTES`] is what decides whether a device can take the 64-row
     /// `attn_nc_fa` builds; the shader declares the arrays. Its declarations (and no others) must
     /// be the ones the Rust side counts, and each `_r64` build must pass `-DROWS64`.
@@ -5432,14 +5515,18 @@ mod tests {
             "const uint KC = 32u;",
             "const uint VC = 64u;",
             "const uint QP4 = KC / 4u + 1u;",
+            "const uint QS_PITCH = HD_MAX / 4u;",
+            "const uint QS_PITCH = QP4;",
+            "#if HD_MAX == 128 || HD_MAX == 512",
+            "#define Q_ONCE",
             "const uint VP4 = VC / 4u;",
             "const uint SP = BN + 4u;",
             "const uint SP4 = SP / 4u;",
             "const uint SM_T = THREADS / BM_ONE;",
             "#define BM_ONE 32u",
             "#define BM 64u",
-            "shared vec4 Qs[BM * QP4];",
-            "shared vec4 KVs[BN * VP4];",
+            "shared uvec2 Qs[BM * QS_PITCH];",
+            "shared uvec2 KVs[BN * VP4];",
             "shared vec4 Ss[BM * SP4];",
             "shared float redm[BM * SM_T];",
             "shared float reds[BM * SM_T];",
@@ -6337,6 +6424,63 @@ mod tests {
             i += len.max(1);
         }
         caps
+    }
+
+    /// Bytes of Workgroup (shared) storage a SPIR-V module declares: every `OpVariable` of storage
+    /// class Workgroup, sized as its array length (an `OpConstant`) times its element's size, the
+    /// element being a scalar int/float or a vector of them. Any other type is a panic, so a shader
+    /// that starts declaring one fails loudly here instead of being undercounted.
+    fn spirv_workgroup_bytes(words: &[u32]) -> usize {
+        use std::collections::HashMap;
+        // SPIR-V opcodes and the Workgroup storage class (spirv.h).
+        const OP_TYPE_INT: u32 = 21;
+        const OP_TYPE_FLOAT: u32 = 22;
+        const OP_TYPE_VECTOR: u32 = 23;
+        const OP_TYPE_ARRAY: u32 = 28;
+        const OP_TYPE_POINTER: u32 = 32;
+        const OP_CONSTANT: u32 = 43;
+        const OP_VARIABLE: u32 = 59;
+        const WORKGROUP: u32 = 4;
+        // Type id -> size in bytes (scalars and vectors), and the pointer / array / constant
+        // tables.
+        let mut size: HashMap<u32, usize> = HashMap::new();
+        let mut pointee: HashMap<u32, u32> = HashMap::new();
+        let mut array: HashMap<u32, (u32, u32)> = HashMap::new();
+        let mut constant: HashMap<u32, u32> = HashMap::new();
+        let mut vars = Vec::new();
+        let mut i = 5;
+        while i < words.len() {
+            let (op, len) = (words[i] & 0xffff, (words[i] >> 16) as usize);
+            let w = &words[i..i + len.max(1)];
+            match op {
+                OP_TYPE_INT | OP_TYPE_FLOAT => {
+                    size.insert(w[1], w[2] as usize / 8);
+                }
+                OP_TYPE_VECTOR => {
+                    size.insert(w[1], size[&w[2]] * w[3] as usize);
+                }
+                OP_TYPE_ARRAY => {
+                    array.insert(w[1], (w[2], w[3]));
+                }
+                OP_TYPE_POINTER if w[2] == WORKGROUP => {
+                    pointee.insert(w[1], w[3]);
+                }
+                OP_CONSTANT => {
+                    constant.insert(w[2], w[3]);
+                }
+                // A variable's result type is its pointer type, which `pointee` resolves.
+                OP_VARIABLE if w[3] == WORKGROUP => vars.push(w[1]),
+                _ => {}
+            }
+            i += len.max(1);
+        }
+        vars.iter()
+            .map(|ptr| {
+                let ty = pointee[ptr];
+                let (elem, len) = array[&ty];
+                size[&elem] * constant[&len] as usize
+            })
+            .sum()
     }
 
     /// No coopvec build declares a capability infr never enables on the device:

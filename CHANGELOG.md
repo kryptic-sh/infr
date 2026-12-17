@@ -227,6 +227,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   deepest cell measured, 3 alternated rounds each: NVIDIA MX550 `gemma-3-1b-it`
   `pp512@d32768` 757.32 → 922.87 t/s, Intel Xe1 `Qwen3-0.6B` `pp512@d32768`
   37.01 → 38.98 t/s. Not yet measured on AMD.
+- **The non-coopmat flash prefill (`attn_nc_fa`) stages K, V and Q in shared
+  memory as raw 16-bit pairs (`uvec2`, four values each) and widens them to f32
+  where they are read.** Q, K and V arrive as f16, so the widening is exact and
+  the output is bit-identical: 55,976,960 words compared in each of two input
+  sets (standard, and a third of Q, K and V scaled into the f16 subnormal
+  range), 0 differing in each, on Intel Xe1 and NVIDIA MX550, and confirmed on
+  AMD RADV (`Vulkan0` RX 7900 XTX and `Vulkan1` Raphael iGPU: 223,907,840-byte
+  standard and 21,790,720-byte subnormal outputs, 0 differing bytes). The hd=128
+  and hd=512 builds stage the tile's whole Q once instead of restaging a chunk
+  per key block. The hd=128 one-head tile drops from 32128 to 27520 shared
+  bytes, the hd=512 one rises from 25280 to 31168 (still under 32 KB), and the
+  `_r64` builds now need 46848 bytes (47872 before), the gate
+  `maxComputeSharedMemorySize` is compared with. The modules declare no 16-bit
+  capability, so the tier no longer needs 16-bit storage
+  (`StorageBuffer16BitAccess`) or `shaderFloat16`. Prefill throughput, 2
+  alternated rounds each, mean of 3 timed reps, raw t/s base → new: Intel Xe1
+  `Qwen3-0.6B` `pp512` 873.44 → 893.81, `pp4096` 491.20 → 568.83,
+  `pp512@d16384` 88.01 → 111.06, `pp512@d32768` 39.00 → 52.05; NVIDIA MX550
+  `Qwen3-0.6B` `pp512` 2795.84 → 2890.23, `gemma-3-1b-it` `pp512@d16384` 1226.86
+  → 1335.34 (`llama.cpp` 1229.37) and `pp512@d32768` 921.55 → 1021.24
+  (`llama.cpp` 951.43). MX550 `pp4096` is not reported: its reps were unstable
+  on both builds (`docs/perf/devices/mx550.md`). Throughput not yet measured on
+  AMD.
 - **The tolerance gate's order floor now also applies to `Int8` on a float KV
   cache.** In 0.8.0 the floor covered the float classes only (`F32`,
   `F16-operand`, `BF16-operand`); the quantized-KV and `FP8` classes keep plain

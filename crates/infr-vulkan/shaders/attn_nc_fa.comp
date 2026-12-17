@@ -13,8 +13,11 @@
 //  • SMALL row tile: BM=32 (16 for the hd=512 build) × BN=64 kv block, 256 threads; the GQA
 //    builds can take BM=64 (`-DROWS64`, `attn_nc_fa.rows`), which needs more than 32 KB.
 //  • Shared within the 32 KB every Vulkan device guarantees (`maxComputeSharedMemorySize`), except
-//    the gated ROWS64 builds (above): Q is staged in KC-dim chunks next to the matching K chunk,
-//    V in VC-dim chunks into the same buffer, and the output accumulator lives in registers.
+//    the gated ROWS64 builds (above): K and V are staged as the f16 bits they arrive as (a uvec2
+//    per 4 dims, so the module needs no f16 capability) and widened to f32 where they are read
+//    (exact, `unpackHalf2x16`), K in KC-dim chunks and V in VC-dim chunks into the same
+//    buffer, and the output accumulator lives in registers. Q is staged once per tile as f16
+//    (also exact) where the whole tile fits (`Q_ONCE`), else in KC-dim chunks per block.
 //  • Barriers AFTER all shared reads of an iteration (the mmq race lesson) — a fast thread must
 //    never restage Qs/KVs/Ss while a slow one still reads the previous block's values.
 //
@@ -71,8 +74,6 @@
 // KV dtype scope: f16 only — at prefill rows>1 the adapter already dequants q8/block-quant KV
 // sides to the f16 ring-layout scratch, so `k_q8_eff`/`v_q8_eff` are false by construction
 // there; the gate keeps them excluded explicitly (no native-q8 read variant of this kernel).
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-#extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
 
 #ifndef HD_MAX
@@ -111,8 +112,22 @@ uint pv_unroll_guard[(BN % PV_UNROLL == 0u && PV_UNROLL % 4u == 0u) ? 1 : -1];
 const uint THREADS = 256u;
 const uint KC = 32u;            // dims per QK chunk
 const uint VC = 64u;            // dims per PV chunk
-const uint QP4 = KC / 4u + 1u;  // vec4 pitch of a Q or K chunk row (+1 spreads banks)
-const uint VP4 = VC / 4u;       // vec4 pitch of a V chunk row
+const uint QP4 = KC / 4u + 1u;  // uvec2 pitch (4 dims) of a K chunk row (+1 spreads banks)
+#if HD_MAX == 128 || HD_MAX == 512
+// The tile's whole Q fits next to the f16 K/V buffer within the shared memory budget of this
+// build; the hd=256 builds (BM × 256 dims) would not fit, and keep the per-block chunk.
+#define Q_ONCE
+#endif
+#ifdef Q_ONCE
+// A Q row is read by every 32 consecutive lanes at once (rg is uniform across them), so the
+// pitch needs no padding to spread banks.
+const uint QS_PITCH = HD_MAX / 4u;
+#define QS_COL(k0) ((k0) >> 2u)
+#else
+const uint QS_PITCH = QP4;
+#define QS_COL(k0) 0u
+#endif
+const uint VP4 = VC / 4u;       // uvec2 pitch (4 dims) of a V chunk row
 const uint SP = BN + 4u;        // float pitch of a score row (+4 keeps rows 16-byte aligned)
 const uint SP4 = SP / 4u;       // vec4 pitch of a score row
 // A score row must hold whole vec4s, or the vec4 view of Ss splits a row.
@@ -120,6 +135,11 @@ uint sp_guard[SP % 4u == 0u ? 1 : -1];
 // QK: thread (rg, cg) owns rows rg·RS .. +RS and key columns cg, cg + BN/2.
 const uint QK_COLS = BN / 2u;
 const uint RS = BM / (THREADS / QK_COLS);
+
+// 4 f16 values, two per word, widened to f32 exactly.
+vec4 f16x4_widen(uvec2 u) {
+    return vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y));
+}
 
 // The P·V sum over one block's keys, GROUP(j) per group of 4 keys j .. j+3 in ascending order.
 #ifdef PV_FULL_UNROLL
@@ -154,7 +174,7 @@ const uint RS = BM / (THREADS / QK_COLS);
             p4[i] = Ss[(rp * RO + i) * SP4 + ((j) >> 2u)];                                     \
         }                                                                                      \
         [[unroll]] for (uint k = 0u; k < 4u; k++) {                                            \
-            vec4 v = KVs[((j) + k) * VP4 + dq];                                                \
+            vec4 v = f16x4_widen(KVs[((j) + k) * VP4 + dq]);                                   \
             [[unroll]] for (uint i = 0u; i < RO; i++) {                                        \
                 part[i] = fma(vec4(p4[i][k]), v, part[i]);                                     \
             }                                                                                  \
@@ -173,7 +193,7 @@ const uint RS = BM / (THREADS / QK_COLS);
             p4[i] = Ss[(rp * RO + i) * SP4 + ((j) >> 2u)];                                     \
         }                                                                                      \
         [[unroll]] for (uint k = 0u; k < 4u; k++) {                                            \
-            vec4 v = KVs[((j) + k) * VP4 + dq];                                                \
+            vec4 v = f16x4_widen(KVs[((j) + k) * VP4 + dq]);                                   \
             [[unroll]] for (uint i = 0u; i < RO; i++) {                                        \
                 uint kp = b0 + (j) + k;                                                        \
                 part[i] = fma(vec4(p4[i][k]), (kp >= klo[i] && kp <= khi[i]) ? v : vec4(0.0),  \
@@ -206,13 +226,13 @@ layout(push_constant) uniform PC {
     float scale; // 0 → 1/√hd
     uint cap; // total cache ELEMENTS (ring row mapping); matches attn_partial's push
 } pc;
-layout(binding = 0) readonly buffer QB { f16vec4 q4[]; }; // [q_len, nh, hd]
-layout(binding = 1) readonly buffer KB { f16vec4 k4[]; }; // [rcap, nkv, hd] (ring rows)
-layout(binding = 2) readonly buffer VB { f16vec4 v4[]; }; // [rcap, nkv, hd]
+layout(binding = 0) readonly buffer QB { uvec2 q4[]; }; // [q_len, nh, hd]
+layout(binding = 1) readonly buffer KB { uvec2 k4[]; }; // [rcap, nkv, hd] (ring rows)
+layout(binding = 2) readonly buffer VB { uvec2 v4[]; }; // [rcap, nkv, hd]
 layout(binding = 3) writeonly buffer OB { float o[]; };   // [q_len, nh, hd]
 
-shared vec4 Qs[BM * QP4];       // KC-dim chunk of the query tile
-shared vec4 KVs[BN * VP4];      // KC-dim chunk of the K block, then VC-dim chunks of V
+shared uvec2 Qs[BM * QS_PITCH];   // the query tile (Q_ONCE), else a KC-dim chunk of it
+shared uvec2 KVs[BN * VP4];      // KC-dim chunk of the K block, then VC-dim chunks of V
 shared vec4 Ss[BM * SP4];       // masked scores, then probabilities; SS(i) is float i of the tile
 shared float redm[BM * SM_T];   // per-thread partial row max
 shared float reds[BM * SM_T];   // per-thread partial row sum
@@ -252,6 +272,23 @@ void main() {
     }
     // A tile with no live block reads lrow straight after this, with no barrier in between.
     barrier();
+#ifdef Q_ONCE
+    // stage Qs once: BM rows × HD_MAX dims (rows >= q_len and dims >= hd stage zeros — q is sized
+    // q_len rows, NOT tile-padded). Nothing writes Qs after this, so the barrier below orders it
+    // against every block's reads.
+    for (uint idx = li; idx < BM * QS_PITCH; idx += THREADS) {
+        uint r = idx / QS_PITCH;
+        uint c4 = idx % QS_PITCH;
+#ifdef GQA_G
+        uint gr = qr0 + r % BMG;
+        uint h = h0 + r / BMG;
+#else
+        uint gr = qr0 + r;
+#endif
+        Qs[idx] = (gr < pc.q_len && c4 < hd4) ? q4[(gr * pc.nh + h) * hd4 + c4] : uvec2(0u);
+    }
+    barrier();
+#endif
 
     uint cg = li % QK_COLS;
     uint rg = li / QK_COLS;
@@ -302,6 +339,7 @@ void main() {
             s[i][1] = 0.0;
         }
         for (uint k0 = 0u; k0 < hd; k0 += KC) {
+#ifndef Q_ONCE
             // stage Qs: BM rows × KC dims (rows >= q_len and dims >= hd stage zeros — q is sized
             // q_len rows, NOT tile-padded)
             for (uint idx = li; idx < BM * (KC / 4u); idx += THREADS) {
@@ -314,10 +352,11 @@ void main() {
                 uint gr = qr0 + r;
 #endif
                 uint d = k0 + c4 * 4u;
-                Qs[r * QP4 + c4] = (gr < pc.q_len && d < hd)
-                                       ? vec4(q4[(gr * pc.nh + h) * hd4 + (d >> 2u)])
-                                       : vec4(0.0);
+                Qs[r * QS_PITCH + c4] = (gr < pc.q_len && d < hd)
+                                            ? q4[(gr * pc.nh + h) * hd4 + (d >> 2u)]
+                                            : uvec2(0u);
             }
+#endif
             // stage K: BN keys × KC dims (positions >= kv_len stage zeros; ring rows via RROW)
             for (uint idx = li; idx < BN * (KC / 4u); idx += THREADS) {
                 uint j = idx / (KC / 4u);
@@ -325,15 +364,15 @@ void main() {
                 uint kpos = b0 + j;
                 uint d = k0 + c4 * 4u;
                 KVs[j * QP4 + c4] = (kpos < pc.kv_len && d < hd)
-                                        ? vec4(k4[(RROW(kpos) * pc.nkv + kvh) * hd4 + (d >> 2u)])
-                                        : vec4(0.0);
+                                        ? k4[(RROW(kpos) * pc.nkv + kvh) * hd4 + (d >> 2u)]
+                                        : uvec2(0u);
             }
             barrier();
             [[unroll]] for (uint c4 = 0u; c4 < KC / 4u; c4++) {
-                vec4 ka = KVs[cg * QP4 + c4];
-                vec4 kb = KVs[(cg + QK_COLS) * QP4 + c4];
+                vec4 ka = f16x4_widen(KVs[cg * QP4 + c4]);
+                vec4 kb = f16x4_widen(KVs[(cg + QK_COLS) * QP4 + c4]);
                 [[unroll]] for (uint i = 0u; i < RS; i++) {
-                    vec4 qv = Qs[(rg * RS + i) * QP4 + c4];
+                    vec4 qv = f16x4_widen(Qs[(rg * RS + i) * QS_PITCH + QS_COL(k0) + c4]);
                     s[i][0] += qv.x * ka.x;
                     s[i][0] += qv.y * ka.y;
                     s[i][0] += qv.z * ka.z;
@@ -427,8 +466,8 @@ void main() {
                     uint kpos = b0 + j;
                     uint d = d0 + c4 * 4u;
                     KVs[j * VP4 + c4] = (kpos < pc.kv_len && d < hd)
-                                            ? vec4(v4[(RROW(kpos) * pc.nkv + kvh) * hd4 + (d >> 2u)])
-                                            : vec4(0.0);
+                                            ? v4[(RROW(kpos) * pc.nkv + kvh) * hd4 + (d >> 2u)]
+                                            : uvec2(0u);
                 }
                 barrier();
                 vec4 part[RO];

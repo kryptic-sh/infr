@@ -2907,9 +2907,11 @@ fn main() {
         // Non-coopmat shared-memory fma flash-attention prefill (adapter.rs `nc_fa_ok`, see
         // attn_nc_fa.comp): the attention companion of the fma GEMM tier above. No subgroup ops.
         // One build per head-dim ceiling (hd<=128, hd<=256, hd<=512), the recorder picking the
-        // smallest that fits the layer. Shared memory does not depend on the head dim: the
-        // BM=32 builds use less than the 32 KB every device guarantees, the BM=16 (hd<=512)
-        // builds less still, and the BM=64 builds more (`gemm::NC_FA_ROWS64_SHARED_BYTES`).
+        // smallest that fits the layer. Shared memory depends on `HD_MAX` (because `Q_ONCE` stages
+        // the whole query tile for hd<=128 and hd<=512): every non-`_r64` build stays within the
+        // 32 KB every device guarantees (hd<=128 BM=32: 27520 B, hd<=256 BM=32: 21632 B, hd<=512
+        // BM=16: 31168 B), while the BM=64 (`_r64`) builds use more
+        // (`gemm::NC_FA_ROWS64_SHARED_BYTES`, up to 46848 B).
         ("attn_nc_fa", "attn_nc_fa_hd128", &[]),
         ("attn_nc_fa", "attn_nc_fa_hd256", &["-DHD_MAX=256"]),
         ("attn_nc_fa", "attn_nc_fa_hd512", &["-DHD_MAX=512"]),

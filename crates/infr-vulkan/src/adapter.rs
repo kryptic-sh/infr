@@ -3516,14 +3516,15 @@ fn lower_op(
                 // without the feature (Intel Arc/ANV) previously ran ALL prefill attention on the
                 // scalar per-row `attn_kv` (31% of knob pp512 on Qwen3-14B) or, for rows<64 /
                 // ring-past shapes, the split-K path. This shared-memory fma tile (no subgroup ops,
-                // ≤54 KB shared) takes the flash tier's row floor with its own head-rows floor
-                // (`nc_fa_admits`); unlike flash/nonfa it handles SWA windows AND ring caches
-                // (attn_partial's `cap` row-modulo mapping), so ring-past prefill rides it too. f16
-                // KV only — quantized KV was already dequanted to the f16 ring-layout scratch above
-                // at rows>1 (`k/v_q8_eff` false by construction), and the gate keeps the exclusion
-                // explicit. No Internal-buffer requirement: the kernel guards pad-row reads/writes
-                // itself. Exercisable on coopmat hardware via INFR_NO_COOPMAT=1; INFR_NO_NC_FA=1
-                // disables the arm (A/B against the scalar/split floor).
+                // shared memory within `NC_FA_ROWS64_SHARED_BYTES`) takes the flash tier's row
+                // floor with its own head-rows floor (`nc_fa_admits`); unlike flash/nonfa it
+                // handles SWA windows AND ring caches (attn_partial's `cap` row-modulo mapping), so
+                // ring-past prefill rides it too. f16 KV only — quantized KV was already dequanted
+                // to the f16 ring-layout scratch above at rows>1 (`k/v_q8_eff` false by
+                // construction), and the gate keeps the exclusion explicit. No Internal-buffer
+                // requirement: the kernel guards pad-row reads/writes itself. Exercisable on
+                // coopmat hardware via INFR_NO_COOPMAT=1; INFR_NO_NC_FA=1 disables the arm (A/B
+                // against the scalar/split floor).
                 let nc_fa_ok = !flash_ok
                     && !nonfa_ok
                     && nc_fa_admits(

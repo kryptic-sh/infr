@@ -32,6 +32,7 @@ it that way.
 | `paths`     | config / cache / home directory resolution     |
 | `proc`      | process liveness                               |
 | `signal`    | `SIGINT` / `SIGTERM`, or the local equivalent  |
+| `socket`    | inherited systemd listeners (TCP or Unix)      |
 | `stdin`     | an interruptible byte read from fd 0           |
 
 ## What must not be sanded off

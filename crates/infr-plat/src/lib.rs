@@ -41,6 +41,7 @@ pub mod paths;
 pub mod persist;
 pub mod proc;
 pub mod signal;
+pub mod socket;
 pub mod stdin;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

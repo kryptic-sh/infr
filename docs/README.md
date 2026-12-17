@@ -27,7 +27,8 @@ one), `backends/` (the Metal and integrated-GPU pages), `perf/` (measurements,
 benchmarking and the per-device pages), `internals/` (machinery shared across
 backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
 (phases still to build) and, at the top level, `setup.md`, `architecture.md`,
-`config.md`, `kernel-tuning.md` and `server.md` (user-facing reference).
+`config.md`, `kernel-tuning.md`, `server.md` and `systemd.md` (user-facing
+reference).
 
 ## Getting started
 
@@ -39,6 +40,8 @@ backends), `testing/` (the tolerance gate, fixtures, oracles, CI), `plan/`
   their values resolve, and `infr tune`.
 - [server.md](server.md): the HTTP server reference, covering routes, request
   fields, `logprobs`, status codes, authentication, `/metrics` and `/status`.
+- [systemd.md](systemd.md): systemd socket activation (TCP or Unix-domain
+  socket) and idle exit for `infr serve`.
 - [architecture.md](architecture.md): the whole-system shape, with the seams,
   the crate layout, the CLI surface and the standing risks.
 

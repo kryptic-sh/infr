@@ -35,6 +35,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Idle exit and systemd socket activation for `infr serve`.**
+  `serve.idle_timeout_secs` / `INFR_SERVE_IDLE_SECS` exits the server cleanly
+  after that many seconds with no request in flight (`0`, the default, never
+  exits), and an inherited systemd listener (`LISTEN_FDS`, TCP or Unix) is
+  served instead of binding `--addr`, so the next connection starts the process
+  again. `pkg/systemd/infr@.service` / `infr@.socket` and `docs/systemd.md`
+  describe the contract.
 - **`infr_core::backend::Backend::device_reclaimable`**, defaulted to `None`: an
   estimate of the device memory a backend holds that nothing uses and gives back
   before it refuses an allocation or sends a KV buffer to system RAM. The Vulkan

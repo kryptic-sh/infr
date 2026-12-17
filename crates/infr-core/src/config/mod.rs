@@ -875,6 +875,13 @@ cfg_struct! {
         /// decision, made once they know their model's token rate and what a `--parallel` slot is
         /// worth to them.
         request_timeout_secs: u64 = 0,
+        /// `INFR_SERVE_IDLE_SECS`: exit after this many seconds with no request in flight;
+        /// `0` (the default) disables idle exit. Only useful with a supervisor that can start the
+        /// server again on the next connection — systemd socket activation is the case this exists
+        /// for, see `docs/systemd.md`. All HTTP requests count as activity, including `/health`,
+        /// `/metrics` and rejected requests; a request whose response body is still streaming holds
+        /// the server awake.
+        idle_timeout_secs: u64 = 0,
         /// `INFR_SERVE_STATS_SECS`: how often `infr serve` logs its throughput line, in seconds.
         /// `0` switches the line off entirely.
         ///

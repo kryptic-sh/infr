@@ -70,6 +70,7 @@ pipeline = [0, 1]    # or ["Vulkan0", "Vulkan1"]
 [serve]
 max_tokens_cap = 8192
 stats_interval_secs = 10  # throughput line every 10 s; 0 turns it off
+idle_timeout_secs = 300   # exit after 5 min quiet; 0 (default) never exits
 ```
 
 Value grammars: booleans accept `true`/`false` (and `1`/`0`, `yes`/`no`,
@@ -696,10 +697,12 @@ in the file; unset, **empty** or only empty entries means no auth. It gates
 `/status`, never `/health`), `prefix_cache_per_key` (below), `max_tokens_cap`,
 `request_timeout_secs` (per-request wall-clock deadline in seconds; `0`, the
 default, means no deadline — a deadline truncates a legitimate slow reply, so it
-is opt-in), and `stats_interval_secs` (`INFR_SERVE_STATS_SECS` — how often the
-server logs its throughput line, default `5`; `0` switches the line off).
-Per-request sampling is not here — it stays on the request. Four more keys shape
-the HTTP surface:
+is opt-in), `idle_timeout_secs` (`INFR_SERVE_IDLE_SECS` — exit cleanly after
+that many seconds with no request in flight; `0`, the default, disables idle
+exit; pair it with systemd socket activation, see [systemd.md](systemd.md)), and
+`stats_interval_secs` (`INFR_SERVE_STATS_SECS` — how often the server logs its
+throughput line, default `5`; `0` switches the line off). Per-request sampling
+is not here — it stays on the request. Five more keys shape the HTTP surface:
 
 | key                    | env                               | what it does                                                                                                                                 |
 | ---------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -707,6 +710,7 @@ the HTTP surface:
 | `allowed_hosts`        | `INFR_SERVE_ALLOWED_HOSTS`        | host names a request's `Host` header may carry (comma-separated in the environment, a list in the file); `*` turns the check off             |
 | `sse_keepalive_secs`   | `INFR_SERVE_SSE_KEEPALIVE_SECS`   | how long a streamed reply may stay silent before the server sends an SSE comment line; `0` sends none                                        |
 | `max_body_bytes`       | `INFR_SERVE_MAX_BODY_BYTES`       | the largest request body accepted; a larger one is a `413`                                                                                   |
+| `idle_timeout_secs`    | `INFR_SERVE_IDLE_SECS`            | exit cleanly after this many seconds with no request in flight; `0` (default) never exits; see [systemd.md](systemd.md)                      |
 
 **`prefix_cache_per_key` keeps one client from probing another's prompts.** With
 the cache shared, a request whose prompt starts with something an earlier

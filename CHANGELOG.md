@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_server` builds on axum 0.8.** `build_router` returns an axum 0.8
+  `Router`, so an embedder that mounts it must take axum 0.8 as well.
 - **`kernels.vulkan.mmq` and `INFR_NO_MMQ` are removed**, with no alias. They
   duplicated `gemm.mmq`, which now alone gates the coopmat tier's Q4_K
   `matmul_mmq_q4k` arm as well as the non-coopmat tier's dense dp4a tile. Use

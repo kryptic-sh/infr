@@ -3103,34 +3103,6 @@ are `B-AMDWIN-Q4K-GEMV` (decode), `B-RADV-RDNA4-FLASH` and
 **First step:** profile (a) in `B-SWEEP-9060XT-IGPU-AMDWIN-OWED`, to find which
 GEMM Q6_K prefill takes and its share.
 
-### B-PERF-DEEP-CELLS — every sweep carries the 16k and 32k context cells (2026-12-02)
-
-**Kind:** measurement owed; the perf columns now require it.
-
-The perf sweep records the shallow cells (`pp512`, `tg128`) and the 4096 depth
-(`tg64@d4096`, `pp4@d4096`). The project competes on coding-agent workloads —
-long context, replies at depth — so a sweep also carries **16384 and 32768**,
-both decode and short-turn prefill (AGENTS.md, "Performance claims", "Record
-both ends of the context range").
-
-- **One gap in the 30B MoE's row** (all four models' 16k and 32k cells are in
-  `docs/perf/devices/rx7900xtx-radv.md` at `0896dcde`; the three dense ones
-  exposed `B-SHORT-TURN-DEPTH`): its placement was not captured — the log was
-  filtered to the comparison rows — so whether it paged at 32k is unrecorded.
-  Re-run it keeping `experts paged N/M`, as the rule asks. `infr compare` on one
-  model runs the coding-agent scenarios (context loads and replies at 8k / 16k /
-  32k); `infr bench -d 16384` / `-d 32768` fills a single cell. The XTX is the
-  device with the oracle built (`ref/llama.cpp/build-vulkan/bin/llama-bench`),
-  so this is the box to take them on.
-- **Record the KV dtype at 32k.** At that depth a context may not fit in f16 and
-  spill to host (`kv.overflow`, on by default) or run in a q8_0 cache the user
-  set, so the row can measure a different cache from the 4k one — record the KV
-  dtype and the placement with the cell (the bench line prints them) rather than
-  letting two depths look comparable when they are not.
-- **The 30B MoE's 32k cell will page** on a 24 GiB card at 17 GiB of weights:
-  record `experts paged N/M` from the bench line alongside the number, and do
-  not compare a paged deep cell with a resident shallow one.
-
 ### B-SHORT-TURN-DEPTH — a 2–4-row turn at 32k depth is still 0.47–0.62× of llama.cpp (2026-12-03)
 
 **Kind:** the rows below the flash tier's floor and the remaining MoE gap are
@@ -3163,8 +3135,10 @@ their raw t/s in `docs/perf/vulkan-long-context.md`,
   lifted `pp8@d32000` on RADV from `0.49×` to `0.60×` (113.8 → 140.0/138.9 t/s)
   via 8-row `attn_partial_mrows` admission for `rows * nkv < 64`, while the rest
   of the MoE gap (0.60–0.85×, `B184`'s gap under RADV where the experts' int8
-  prefill tier stays off) remains open. Its first run's placement was not
-  captured, so whether it paged at 32k is unrecorded.
+  prefill tier stays off) remains open. The 2026-12-17 rerun at `d05d32ad`
+  (`docs/perf/devices/rx7900xtx-radv.md`, Run 4) confirmed
+  `experts_paged: 0/48` and `kv_k: f16, kv_v: f16` at both 16k and 32k
+  (`pp8@d32k` 135 vs 244 t/s, 0.55×).
 
 **The RX 9060 XT under AMD Windows 2.0.416 (2026-12-08)** is worse than the
 XTX's 0.47–0.62× at 32k on pp4 (0.33–0.43×) and similar on pp2 (0.60–0.67×).
@@ -3225,12 +3199,12 @@ Open:
 
 1. The biggest-gap-first targets on the XTX and the Raphael iGPU, with a full
    sweep and `docs/perf/` update after every 3 perf changes. The list below is
-   every cell of the 2026-12-12 sweep (`docs/perf/devices/rx7900xtx-radv.md`,
-   `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`) at or below -10% against
-   llama.cpp by the diff `infr compare` prints, computed by script over the raw
-   `*.sweep.txt` and `*.deep.txt` files and ordered by the exact ratio of the
-   two t/s, worst first. Each line is infr t/s vs llama.cpp t/s (`-r 3`, Mesa
-   RADV 26.3.1); XTX unless marked Raphael:
+   every cell of the 2026-12-12 sweep (`docs/perf/devices/rx7900xtx-radv.md` and
+   `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md` at `d05d32ad`) at or below
+   -10% against llama.cpp by the diff `infr compare` prints, computed by script
+   over the raw `*.sweep.txt` and `*.deep.txt` files and ordered by the exact
+   ratio of the two t/s, worst first. Each line is infr t/s vs llama.cpp t/s
+   (`-r 3`, Mesa RADV 26.3.1); XTX unless marked Raphael:
 
    - Raphael Qwen3-0.6B `pp4@d4096`: 24 vs 91 (-74%)
    - Qwen3-8B `pp8@32k`: 136 vs 241 (-44%)
@@ -3277,20 +3251,22 @@ Open:
    `-23%`; Raphael `Bonsai-1.7B Q2_0` `pp2@8k`/`pp8@8k`/`tg`, testing `706a435c`
    there) are not in this sweep and were not re-measured.
 
-**Still owed from the 2026-12-12 sweep** (the raw files and the commands are in
-the two device pages' `Runs` lists):
+**Still owed from the 2026-12-12 sweep** (the 2026-12-12 raw files and commands
+are in `docs/perf/devices/rx7900xtx-radv.md`'s `Runs` list, and in
+`docs/perf/devices/raphael-radv-ddr5-6000-64gb.md` at `d05d32ad`):
 
-- The Raphael iGPU runs for `Qwen3-1.7B`, `Qwen3-8B` and `Qwen3-30B-A3B`, and
-  the `Qwen3-0.6B` deep cells. Only the 0.6B shallow cells exist. The queue's
-  Raphael runs after the 0.6B shallow one gave up waiting for the `gatr perf`
-  lock to drain (exit 4: other sessions' jobs were still running), so they never
-  started; the 30B-A3B was never queued. Run the 0.6B deep cells at 16k only,
-  with `-r 1`: a 32k run is reported to have timed out on the iGPU (that report
-  is not in the raw files).
-- The XTX `Qwen3-0.6B` deep cells (`load`, `tg256`, short turns and whole turns
-  at 16k and 32k) rerun at a 1-minute load below 1: the recorded run started at
-  load 9.95 (the shallow sweep before it, 16.40), so those rows are marked as
-  taken under load.
+- The Raphael iGPU runs for `Qwen3-1.7B` (`pp2`–`pp16@d0` and depth),
+  `Qwen3-8B`, `Qwen3-30B-A3B`, and the remaining `Qwen3-0.6B` depth cells (the
+  2026-12-17 clean-load ABBA sweep at `d05d32ad`,
+  `docs/perf/devices/raphael-radv-ddr5-6000-64gb.md` Run 1, covered `Qwen3-0.6B`
+  shallow + `pp512@d16k`/`tg128@d16k` and `Qwen3-1.7B` shallow). Run the 0.6B
+  deep cells at 16k only, with `-r 1`: a 32k run is reported to have timed out
+  on the iGPU (that report is not in the raw files).
+- The remaining XTX `Qwen3-0.6B` Run 3 deep cells (`load`, `tg256`, short turns
+  and whole turns at 16k and 32k) rerun at a 1-minute load below 1: the recorded
+  run started at load 9.95 (the shallow sweep before it, 16.40), so those rows
+  are marked as taken under load (`pp512@d16k`/`d32k` and `tg128@d16k`/`d32k`
+  were cleanly measured on 2026-12-17 at `d05d32ad`, Run 4).
 
 **Kind:** tuning-table coverage audit across `crates/infr-vulkan/` (`build.rs`,
 `src/adapter.rs`, `src/recorder.rs`, `src/lib.rs`, `src/caps.rs`, `shaders/`),

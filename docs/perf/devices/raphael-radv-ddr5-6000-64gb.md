@@ -1,50 +1,76 @@
 # Ryzen 9 9950X3D iGPU (Raphael, RDNA2, 2 CU) — Mesa RADV
 
-| Row                  | Value                                                                                                      |
-| -------------------- | ---------------------------------------------------------------------------------------------------------- |
-| GPU and architecture | Raphael iGPU, RDNA2, 2 CUs                                                                                 |
-| Device memory        | carve-out 2048 MiB (`amdgpu` reports `VRAM RAM=2048M`); device-local heap size not recorded                |
-| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB               |
-| Driver               | Mesa RADV, 26.3.1 installed on 2026-12-07; the version of each entry below is in the entry or not recorded |
-| OS                   | Linux (Arch), kernel 7.3.7-arch1-1 on 2026-12-07                                                           |
-| Owner                | the 9950X3D PC, Linux                                                                                      |
-| Last full sweep      | none; `Qwen3-0.6B` shallow cells only, 2026-12-12 at `c3367895`; llama.cpp `89a6a470`                      |
+| Row                  | Value                                                                                                                                        |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | Raphael iGPU, RDNA2, 2 CUs                                                                                                                   |
+| Device memory        | carve-out 2048 MiB (`amdgpu` reports `VRAM RAM=2048M`); device-local heap size not recorded                                                  |
+| Host                 | Ryzen 9 9950X3D; DDR5, 2 x 32 GB at a configured 6000 MT/s (rated 4800), dual channel, 64 GB                                                 |
+| Driver               | Mesa RADV, 26.3.1 installed on 2026-12-07; the version of each entry below is in the entry or not recorded                                   |
+| OS                   | Linux (Arch), kernel `7.3.8-arch1-1` (2026-12-17; `7.3.7-arch1-1` on 2026-12-07)                                                             |
+| Owner                | the 9950X3D PC, Linux                                                                                                                        |
+| Last full sweep      | partial (`Qwen3-0.6B` shallow + `@d16k`, `Qwen3-1.7B` shallow), 2026-12-17 at `d05d32ad` (release); llama.cpp `1579b02545` (`-ngl 99 -fa 1`) |
 
 ## Summary table
 
-| Model             | Quant  | Shape                                                       | infr t/s | llama.cpp t/s | infr/llama | Run |
-| ----------------- | ------ | ----------------------------------------------------------- | -------: | ------------: | ---------: | --- |
-| Qwen3-0.6B        | Q4_K_M | pp512@d0                                                    |      555 |           640 |       0.87 | 1   |
-| Qwen3-0.6B        | Q4_K_M | tg128@d0                                                    |       69 |            67 |       1.03 | 1   |
-| Qwen3-0.6B        | Q4_K_M | pp2@d0                                                      |     owed |          owed |       owed | —   |
-| Qwen3-0.6B        | Q4_K_M | pp4@d0                                                      |     owed |          owed |       owed | —   |
-| Qwen3-0.6B        | Q4_K_M | pp8@d0                                                      |     owed |          owed |       owed | —   |
-| Qwen3-0.6B        | Q4_K_M | pp16@d0                                                     |     owed |          owed |       owed | —   |
-| Qwen3-0.6B        | Q4_K_M | tg64@d4k                                                    |       38 |            41 |       0.93 | 1   |
-| Qwen3-0.6B        | Q4_K_M | pp4@d4k                                                     |       24 |            91 |       0.26 | 1   |
-| Qwen3-0.6B        | Q4_K_M | every other required shape (first prompt, `@d16k`, `@d32k`) |     owed |          owed |       owed | —   |
-| Qwen3-1.7B        | Q4_K_M | every required shape                                        |     owed |          owed |       owed | —   |
-| ERNIE-4.5-0.3B-PT | F16    | every required shape                                        |     owed |          owed |       owed | —   |
+| Model             | Quant  | Shape                                                                     | infr t/s | llama.cpp t/s | infr/llama | Run |
+| ----------------- | ------ | ------------------------------------------------------------------------- | -------: | ------------: | ---------: | --- |
+| Qwen3-0.6B        | Q4_K_M | pp512@d0                                                                  |      622 |           640 |       0.97 | 1   |
+| Qwen3-0.6B        | Q4_K_M | tg128@d0                                                                  |       85 |            67 |       1.27 | 1   |
+| Qwen3-0.6B        | Q4_K_M | pp2@d0                                                                    |      203 |           119 |       1.71 | 1   |
+| Qwen3-0.6B        | Q4_K_M | pp4@d0                                                                    |      285 |           165 |       1.72 | 1   |
+| Qwen3-0.6B        | Q4_K_M | pp8@d0                                                                    |      355 |           202 |       1.76 | 1   |
+| Qwen3-0.6B        | Q4_K_M | pp16@d0                                                                   |      281 |           282 |       1.00 | 1   |
+| Qwen3-0.6B        | Q4_K_M | tg64@d4k                                                                  |       43 |            41 |       1.04 | 1   |
+| Qwen3-0.6B        | Q4_K_M | pp4@d4k                                                                   |       64 |            92 |       0.69 | 1   |
+| Qwen3-0.6B        | Q4_K_M | pp512@d16k                                                                |       61 |            79 |       0.77 | 1   |
+| Qwen3-0.6B        | Q4_K_M | tg128@d16k                                                                |       18 |            17 |       1.05 | 1   |
+| Qwen3-0.6B        | Q4_K_M | every other required shape (first prompt, remaining `@d16k`, `@d32k`)     |     owed |          owed |       owed | —   |
+| Qwen3-1.7B        | Q4_K_M | pp512@d0                                                                  |      243 |           251 |       0.97 | 1   |
+| Qwen3-1.7B        | Q4_K_M | tg128@d0                                                                  |       34 |            30 |       1.14 | 1   |
+| Qwen3-1.7B        | Q4_K_M | tg64@d4k                                                                  |       24 |            23 |       1.04 | 1   |
+| Qwen3-1.7B        | Q4_K_M | pp4@d4k                                                                   |       46 |            49 |       0.94 | 1   |
+| Qwen3-1.7B        | Q4_K_M | every other required shape (`pp2`–`pp16@d0`, first prompt, `@d16k`/`32k`) |     owed |          owed |       owed | —   |
+| ERNIE-4.5-0.3B-PT | F16    | every required shape                                                      |     owed |          owed |       owed | —   |
 
 ### Runs
 
-1. **2026-12-12, shallow sweep, Qwen3-0.6B.** Raw file (not in the repository):
-   `~/.cache/infr-sweep-2026-12-12/out/Vulkan1-q06.sweep.txt` on this machine;
-   the ratio is the one `infr compare` printed there (two decimals).
-   - infr: release at `c3367895`.
-   - llama.cpp: `89a6a470` (Vulkan, static); build type not recorded.
-   - Driver: Mesa 26.3.1-arch1.3 RADV, `--dev Vulkan1` (Ryzen 9 9950X3D iGPU);
-     kernel at the run not recorded.
-   - Model: `unsloth/Qwen3-0.6B-GGUF:Q4_K_M`, `sha256` checked.
-   - Command:
-     `infr compare --sweep --dev Vulkan1 -r 3 --llama-bench <llama-bench> unsloth/Qwen3-0.6B-GGUF:Q4_K_M`.
-   - Arm order: not recorded. Reps: `-r 3`.
-   - Load: under one `gatr perf` lock; 1-minute load 0.73 at the start of the
-     run, 0.81 after it.
-   - Ubatch: not recorded.
+1. **2026-12-17, ABBA sweep, Qwen3-0.6B (shallow + `@d16k`) and Qwen3-1.7B
+   (shallow).**
+   - infr: release at `d05d32ad`.
+   - llama.cpp: `1579b02545`, `/usr/bin/llama-bench` (Arch system Vulkan build,
+     `-ngl 99 -fa 1`).
+   - Driver: Mesa RADV 26.3.1, `--dev Vulkan1` (Ryzen 9 9950X3D iGPU); kernel
+     `7.3.8-arch1-1`.
+   - Models: `unsloth/Qwen3-0.6B-GGUF:Q4_K_M` and
+     `unsloth/Qwen3-1.7B-GGUF:Q4_K_M`.
+   - Command: `infr bench <model> --dev Vulkan1 -p P -n N -d D -r 3 --json` vs
+     `llama-bench -m <file> -dev Vulkan1 -ngl 99 -fa 1 -p P -n N -d D -r 3 -o json`.
+   - Arm order: ABBA (`infr`, `llama-bench`, `llama-bench`, `infr`, 2 rounds per
+     arm per cell). Reps: `-r 3` each.
+   - Load: under `gatr perf`, 1-minute load 0.28 at start to 0.35 at end.
+   - Ubatch: `infr` `ubatch=128` on all cells (`submit_cap=128`, except `66` on
+     `pp512@d16k` and `68` on `tg128@d16k`); `llama-bench` `n_ubatch=512`,
+     `n_batch=2048`.
+   - KV dtype: `kv_k: f16, kv_v: f16` on all cells.
 
-The cells still owed, and why the rest of that run did not start:
-`docs/backlog.md`, `B-TUNABLE-KERNEL-SHAPES`.
+   | Cell                  | infr rounds (t/s) | llama.cpp rounds (t/s) | ratio |
+   | --------------------- | ----------------- | ---------------------- | ----: |
+   | Qwen3-0.6B pp512@d0   | 620.76 / 622.26   | 640.23 / 640.18        | 0.971 |
+   | Qwen3-0.6B tg128@d0   | 84.91 / 85.06     | 66.84 / 66.85          | 1.271 |
+   | Qwen3-0.6B pp2@d0     | 207.24 / 198.89   | 118.93 / 119.11        | 1.706 |
+   | Qwen3-0.6B pp4@d0     | 285.02 / 285.15   | 165.31 / 165.44        | 1.724 |
+   | Qwen3-0.6B pp8@d0     | 355.36 / 355.18   | 202.75 / 202.08        | 1.755 |
+   | Qwen3-0.6B pp16@d0    | 280.88 / 281.14   | 281.67 / 282.09        | 0.997 |
+   | Qwen3-0.6B tg64@d4k   | 42.49 / 42.51     | 40.93 / 40.93          | 1.038 |
+   | Qwen3-0.6B pp4@d4k    | 63.91 / 63.79     | 92.02 / 92.24          | 0.693 |
+   | Qwen3-0.6B pp512@d16k | 60.77 / 60.85     | 78.56 / 78.58          | 0.774 |
+   | Qwen3-0.6B tg128@d16k | 18.26 / 18.23     | 17.41 / 17.46          | 1.046 |
+   | Qwen3-1.7B pp512@d0   | 242.53 / 242.53   | 251.08 / 251.22        | 0.966 |
+   | Qwen3-1.7B tg128@d0   | 34.13 / 34.16     | 30.03 / 30.03          | 1.137 |
+   | Qwen3-1.7B tg64@d4k   | 24.34 / 24.33     | 23.33 / 23.33          | 1.043 |
+   | Qwen3-1.7B pp4@d4k    | 45.82 / 45.91     | 48.69 / 48.84          | 0.941 |
+
+The cells still owed: `docs/backlog.md`, `B-TUNABLE-KERNEL-SHAPES`.
 
 ## Dated A/Bs
 

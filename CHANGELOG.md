@@ -361,6 +361,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **RDNA3 under RADV: F16 and BF16 prefill GEMMs run the fma GEMM.** The tuning
+  row `radv-rdna3-float-coopmat-off` sets `gemm.float_coopmat = false` for
+  `AmdRdna3` on `MESA_RADV`, matching `radv-rdna4-float-coopmat-off`. On the RX
+  7900 XTX (Mesa RADV 26.3.1), `gemm.coopmat_fresh_acc=true` worsens `lfm3-f16`
+  prompt 0 first-position max KL by +28% (`1.2284e-4` to `1.5718e-4`, confirming
+  the excess is not the RDNA4 accumulate-bias bug), while
+  `gemm.float_coopmat=false` drops it 321x (`3.8309e-7`, `cos_min=1.000000`) and
+  passes all 9 `lfm3-f16` shadow cells on `gpu_seam_tolerance_lfm3`. Prefill
+  cost on `LFM3-1.7B-F16`: `pp512@d0` `5322.12` to `4205.86` t/s (`0.790x`,
+  `-21.0%`), `pp512@d16384` `4775.13` to `3807.41` t/s (`0.797x`, `-20.3%`);
+  K-quant models are unaffected. Set `gemm.float_coopmat=true` to restore the
+  coopmat GEMMs.
 - **ReBAR discrete GPUs no longer double-charge the staging ring in VRAM
   budgeting.** `staging_heap_budget_below_size_from` previously returned `true`
   whenever the staging heap's `heapBudget` was below its size, so on ReBAR

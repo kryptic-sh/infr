@@ -733,10 +733,11 @@ and BF16 through the quantised-weight route) take the cooperative-matrix GEMMs
 (`gemm_proj`, `gemm_proj_warp`, `native_gemm_warp_f16_sk`,
 `native_gemm_warp_bf16*`). Off, those Linears take the non-coopmat fma GEMM
 (`native_gemm_fma_f16`, `native_gemm_fma_bf16`) instead, while attention,
-K-quant and int8 coopmat GEMMs stay on coopmat. It exists because the RDNA4
-(RADV) coopmat accumulate carries a one-signed error that the fma GEMMs do not
+K-quant and int8 coopmat GEMMs stay on coopmat. It exists because the RDNA3
+(RADV) and RDNA4 (RADV, AMD Windows) float coopmat GEMMs produce large
+first-position KL excess on LFM3-F16 that the fma GEMMs do not
 (`B-LFM3-F16-COOPMAT-PREFILL-FIRST`), so the switch gives a clean accuracy and
-speed A/B of the two routes. Two rows set it:
+speed A/B of the two routes. Three rows set it:
 
 **Row (2026-12-12): `radv-rdna4-float-coopmat-off` sets it to `false` on RDNA4
 under RADV** (`vendor = amd`, `arch = AmdRdna4`, `driver = MESA_RADV`), the
@@ -816,6 +817,25 @@ pp2048 15479.57 to 8363.34 (-46.0%), pp512@d16384 5219.39 to 3989.36 (-23.6%),
 pp512@d32768 3175.06 to 2682.81 (-15.5%). Every run and the full KL table are in
 [`perf/devices/rx9060xt-amdwin.md`](perf/devices/rx9060xt-amdwin.md). Getting
 the speed back without the bias is `B-RDNA4-COOPMAT-ACCUM`'s target.
+
+**Row (2026-12-17): `radv-rdna3-float-coopmat-off` sets it to `false` on RDNA3
+under RADV** (`vendor = amd`, `arch = AmdRdna3`, `driver = MESA_RADV`), the same
+accuracy-first choice on RDNA3. On the RX 7900 XTX (Mesa RADV 26.3.1,
+`3afff3b0`, `Vulkan0`), a 3-arm `measure_gpu_tolerance` check on `lfm3-f16`
+prompt 0 (`gpu`, `INFR_TOL_REFCACHE=on`) showed that `gemm.coopmat_fresh_acc=true`
+worsens first-position max KL by +28% (`1.2284e-4` to `1.5718e-4`) and prefill
+max KL by 2.2x (`1.1512e-5` to `2.5408e-5`), confirming RDNA3's excess is not
+the RDNA4 accumulate-bias bug (`B-XTX-COOPMAT-ACCUM-NOISE`), whereas
+`gemm.float_coopmat=false` drops first-position max KL 321x (`3.8309e-7`,
+`cos_min=1.000000`), prefill max KL 33x (`3.4986e-7`), and decode max KL 9.5x
+(`3.0951e-7`), and passes the full `gpu_seam_tolerance_lfm3` gate (all 9
+`lfm3-f16` shadow cells PASS, `lfm3-f16` greedy `116/116`, `lfm3-q4` passes with
+zero stale defects). Prefill cost on `LFM3-1.7B-F16` (ABBA, `-r 3`, under
+`gatr perf`): `pp512@d0` `5322.12` to `4205.86` t/s (`0.790x`, `-21.0%`),
+`pp512@d16384` `4775.13` to `3807.41` t/s (`0.797x`, `-20.3%`); K-quant models
+are unaffected. The per-run table is in
+[`perf/devices/rx7900xtx-radv.md`](perf/devices/rx7900xtx-radv.md). Set
+`gemm.float_coopmat=true` to restore the coopmat GEMMs on RDNA3 RADV.
 
 `gemm.quant_coopmat` (default `true` everywhere, no row) is the same switch for
 quantized-weight prefill Linears: the K-quants (Q4_K, Q5_K, Q6_K and the rest),

@@ -647,9 +647,10 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             reason_contains: "conflicted op",
         },
         note: "synthetic-f16 gpu-ub32 prompt 1 (32+2 chunks) hits 13 conflicted ops on coopmat \
-               devices whose float GEMMs run on coopmat; RDNA4 under RADV and under AMD Windows \
-               run them on the fma GEMM by default (`radv-rdna4-float-coopmat-off`, \
-               `amd-proprietary-rdna4-float-coopmat-off`) and do not conflict, so the entry \
+               devices whose float GEMMs run on coopmat; RDNA3 under RADV \
+               (`radv-rdna3-float-coopmat-off`) and RDNA4 under RADV and under AMD Windows \
+               (`radv-rdna4-float-coopmat-off`, `amd-proprietary-rdna4-float-coopmat-off`) run \
+               them on the fma GEMM by default and do not conflict, so the entry \
                applies there only to a run with gemm.float_coopmat=true forced; \
                on the RX 9060 XT under AMD Windows (2026-12-14), \
                gpu_seam_tolerance_synthetic_f16 passed 9 of 9 cells with the row, and with \

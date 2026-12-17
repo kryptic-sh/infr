@@ -3613,11 +3613,12 @@ fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
         assert_eq!(t.gemv_f32_mo_tpo_log2, None, "{id}");
         assert!(!t.mmv_mw_fuse_quant, "{id}");
         assert!(!t.gemm_i8_coopmat_q8, "{id}");
-        // Only RDNA4 runs the fma GEMM for float weights, under RADV and under the AMD Windows
-        // driver (`radv-rdna4-float-coopmat-off`, `amd-proprietary-rdna4-float-coopmat-off`).
+        // RDNA3 under RADV (`radv-rdna3-float-coopmat-off`) and RDNA4 under RADV and the AMD
+        // Windows driver (`radv-rdna4-float-coopmat-off`,
+        // `amd-proprietary-rdna4-float-coopmat-off`) run the fma GEMM for float weights.
         assert_eq!(
             t.gemm_float_coopmat,
-            !matches!(&*id, "rx9060xt-radv" | "rx9060xt-amdwin"),
+            !matches!(&*id, "rx7900xtx-radv" | "rx9060xt-radv" | "rx9060xt-amdwin"),
             "{id}"
         );
         // No row moves it: the default keeps every device's routing.
@@ -3659,6 +3660,13 @@ fn gemm_and_gemv_params_default_to_todays_values_and_take_overrides() {
     assert!(
         fixture_tuning_env("rx9060xt-radv", &[("INFR_TUNE", "gemm.float_coopmat=true")])
             .gemm_float_coopmat
+    );
+    assert!(
+        fixture_tuning_env(
+            "rx7900xtx-radv",
+            &[("INFR_TUNE", "gemm.float_coopmat=true")]
+        )
+        .gemm_float_coopmat
     );
     assert!(
         !fixture_tuning_env(

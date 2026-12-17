@@ -1621,11 +1621,33 @@ XTX: `gpu-float`, `gpu-float-ub32` and `gpu-float-static` prompt 0 first kl_mean
 is 3.9621e-6 (offset 4.5143e-6, bound 2.0000e-5) and kl_max 6.1438e-6, both
 inside their bounds. Those runs fail only on the mixed prefill.
 
-The `radv-rdna4-float-coopmat-off` row is scoped to RDNA4, so this device keeps
-float coopmat on. No S8 entry covers the XTX (the RDNA4-scoped `lfm3-f16` ones
-were removed with that row), so its cells log as unmatched. Whether the cause is
-the same accumulate bias (RDNA3's unit measured zero-mean in
-`B-XTX-COOPMAT-ACCUM-NOISE`) or another unmodelled effect is not diagnosed.
+**Diagnosed and mitigated on RDNA3 RADV (2026-12-17): row
+`radv-rdna3-float-coopmat-off`.** A 3-arm `measure_gpu_tolerance` check on the
+RX 7900 XTX (`Vulkan0`, Mesa RADV 26.3.1, `3afff3b0`, `lfm3-f16`, prompt 0,
+`gpu`, `INFR_TOL_REFCACHE=on`) isolated the cause:
+
+- `default` (`gemm.float_coopmat=true,gemm.coopmat_fresh_acc=false`): first
+  kl_max `1.2284e-4` (kl_mean `6.5222e-5`), prefill kl_max `1.1512e-5`, decode
+  kl_max `2.9418e-6`.
+- `gemm.coopmat_fresh_acc=true`: first kl_max `1.5718e-4` (worsens +28%),
+  prefill kl_max `2.5408e-5` (worsens 2.2x) — confirms RDNA3's `lfm3-f16`
+  excess is not the RDNA4 accumulate-bias bug (consistent with
+  `B-XTX-COOPMAT-ACCUM-NOISE`).
+- `gemm.float_coopmat=false`: first kl_max `3.8309e-7` (321x better,
+  `cos_min=1.000000`), prefill kl_max `3.4986e-7` (33x better), decode kl_max
+  `3.0951e-7` (9.5x better).
+
+The full seam tolerance gate (`gpu_seam_tolerance_lfm3` with
+`gemm.float_coopmat=false`, `INFR_TOL_REFCACHE=on`) passes (`917.548s`): all 9
+`lfm3-f16` shadow cells (`p0/p1/p2` x `gpu/gpu-ub32/gpu-float-static`) PASS,
+`lfm3-f16` greedy `116/116`, and `lfm3-q4` passes with zero stale defects. The
+tuning row `radv-rdna3-float-coopmat-off` (`crates/infr-vulkan/src/tuning/table.toml`)
+sets `gemm.float_coopmat = false` for
+`vendor = amd, arch = AmdRdna3, driver = MESA_RADV`. Prefill cost on
+`LFM3-1.7B-F16` (ABBA, `-r 3`, `gatr perf`, recorded in
+`docs/perf/devices/rx7900xtx-radv.md`): `pp512@d0` `5322.12` to `4205.86` t/s
+(`0.790x`, `-21.0%`), `pp512@d16384` `4775.13` to `3807.41` t/s (`0.797x`,
+`-20.3%`); K-quant models are unaffected.
 
 **Coopmat masked.** `INFR_NO_COOPMAT=1`,
 `INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --test gpu_tolerance --run-ignored only --test-threads 1 --no-capture --no-fail-fast -E 'test(=gpu_seam_tolerance_lfm3)'`
@@ -1752,13 +1774,13 @@ measured. The nine `lfm3-f16-*-rdna4` `KNOWN_DEFECTS` entries are removed.
    and BF16 cells need no row for this on RDNA4 RADV:
    `radv-rdna4-float-coopmat-off` keeps them on the fma GEMM.
 
-   Still to do: flip `radv-rdna4-float-coopmat-off` and
-   `amd-proprietary-rdna4-float-coopmat-off` back (delete them) only when a
-   coopmat variant lands within the fma path's accuracy class: the per-kernel
-   harness error (`docs/kernel-tuning.md`) is still one-signed (means −0.79 to
-   −1.00 against the fma GEMM's about 0), and the F16 excess just above is
-   unexplained. Other formats (Q4_0, Q5_0, Q5_1, Q8_0, the i-quants) and the
-   `_cm8` and `_bf16cm` tiles have no twin.
+   Still to do: flip `radv-rdna3-float-coopmat-off`,
+   `radv-rdna4-float-coopmat-off` and `amd-proprietary-rdna4-float-coopmat-off`
+   back (delete them) only when a coopmat variant lands within the fma path's
+   accuracy class: the per-kernel harness error (`docs/kernel-tuning.md`) is
+   still one-signed (means −0.79 to −1.00 against the fma GEMM's about 0), and
+   the F16 excess just above is unexplained. Other formats (Q4_0, Q5_0, Q5_1,
+   Q8_0, the i-quants) and the `_cm8` and `_bf16cm` tiles have no twin.
 
 ### B-RDNA4-COOPMAT-ACCUM — RDNA4's WMMA accumulate, fitted bit for bit; modelled as `CoopmatUnit::Rdna4` (2026-12-12)
 
@@ -15455,7 +15477,8 @@ measurement to run
 cards and each card's `device.llc_bytes` (the RDNA2 iGPU's rows are
 AMD_PROPRIETARY); on RDNA3 under RADV only `attn_flash.row_own`
 (`radv-rdna3-flash-row-own`), `attn_flash.sg_rows` (`radv-rdna3-flash-sg-rows`),
-`exl3_mmv.fuse_had` (`radv-rdna3-exl3-fuse-had`) and `logits.decode_row`
+`exl3_mmv.fuse_had` (`radv-rdna3-exl3-fuse-had`), `gemm.float_coopmat`
+(`radv-rdna3-float-coopmat-off`) and `logits.decode_row`
 (`radv-rx7900xtx-logits-direct`) have rows, so the RX 7900 XTX runs the generic
 defaults for the rest (`split_k.scale_by_cu` off, `gemm_i8cm_kq.enabled` off)
 and the integrated GPU the generic `queue.family`. **[read]** the table;

@@ -433,8 +433,9 @@ act_recycle_mb = 64
 # "gemm.i8_coopmat_q8" = false
 # Cooperative-matrix f16/bf16 prefill GEMMs for float-weight Linears; false
 # takes the non-coopmat fma GEMM instead (default true; built-in rows
-# radv-rdna4-float-coopmat-off and amd-proprietary-rdna4-float-coopmat-off set
-# false on RDNA4 under RADV and under the AMD Windows driver).
+# radv-rdna3-float-coopmat-off, radv-rdna4-float-coopmat-off and
+# amd-proprietary-rdna4-float-coopmat-off set false on RDNA3 under RADV and
+# RDNA4 under RADV and the AMD Windows driver).
 # "gemm.float_coopmat" = true
 # Cooperative-matrix f16 prefill GEMMs for quantized-weight Linears (K-quants,
 # Q8_0, other native formats); false takes the non-coopmat tier instead: the

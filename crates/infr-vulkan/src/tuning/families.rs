@@ -2227,7 +2227,8 @@ pub(crate) static PARAMS: &[Param] = &[
               native_gemm_warp_f16_sk, native_gemm_warp_bf16*) for float-weight Linears; off, \
               those Linears take the non-coopmat fma GEMM (native_gemm_fma_f16 / \
               native_gemm_fma_bf16). Attention, K-quant and int8 coopmat GEMMs are unaffected",
-        rule: "true",
+        rule: "true (table rows turn it off on RDNA3 under RADV and on RDNA4 under RADV and \
+               AMD Windows)",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.gemm_float_coopmat),
         set: |t, _, v| t.gemm_float_coopmat = v.flag(),

@@ -182,6 +182,28 @@ time (2026-12-12)". The analysis behind the depth rows:
 
 ## Dated A/Bs
 
+### 2026-12-17: `gemm.float_coopmat` A/B (LFM3-1.7B-F16)
+
+- Tree: release build of `3afff3b0`.
+- Device and driver: `Vulkan0`, Mesa RADV 26.3.1.
+- Model: `LFM3-1.7B-F16.gguf`.
+- Command:
+  `INFR_TUNE=gemm.float_coopmat=true|false infr bench LFM3-1.7B-F16.gguf --dev Vulkan0 -p 512 -n 0 [-d 16384 --ctx 17408] -r 3 --json`.
+- Arm order: ABBA (`true false false true`, 2 rounds per arm per cell).
+- Reps: `-r 3` each.
+- Load: under `gatr perf`.
+
+| Cell                       | `true` runs (mean) t/s        | `false` runs (mean) t/s       | `false/true` |
+| -------------------------- | ----------------------------- | ----------------------------- | -----------: |
+| LFM3-1.7B-F16 pp512@d0     | 5328.45 / 5315.79 (5322.12)   | 4208.24 / 4203.48 (4205.86)   |        0.790 |
+| LFM3-1.7B-F16 pp512@d16384 | 4789.57 / 4760.68 (4775.13)   | 3811.76 / 3803.05 (3807.41)   |        0.797 |
+
+Verdict: `false` costs 20.3–21.0% F16 prefill (K-quant unaffected) and clears
+all 9 `lfm3-f16` shadow cells on `gpu_seam_tolerance_lfm3` (321x lower first-pos
+KL); backs `radv-rdna3-float-coopmat-off`
+([`../kernel-tuning.md`](../kernel-tuning.md),
+`docs/backlog.md` `B-LFM3-F16-COOPMAT-PREFILL-FIRST`).
+
 ### 2026-12-17: `mmv_mrow.min_elems` and `mmv_mrow.min_m` A/B
 
 - Tree: release build of `4318159e`.

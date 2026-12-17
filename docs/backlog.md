@@ -369,9 +369,9 @@ this repo. kryptic-sh/actions has shared actions for each (`aur-bin`,
 `brew-tap`, `scoop-bucket`, `crates-publish`, `github-release`), which tmxr's
 and heapr's `ci.yml` already call. What the move needs:
 
-- Use `aur-bin` at v0.6.1 or later, which refuses empty completions or man
-  output. Use v0.6.2 or later if any job runs `rust-setup` on Windows with a
-  toolchain file.
+- Use v0.6.3 or later, which includes the v0.6.1 (`aur-bin` refusing empty
+  completions or man output) and v0.6.2 (`rust-setup` on Windows with a
+  toolchain file) fixes plus `mirror.gcr.io` default images for Alpine and Arch.
 - Keep the inputs, secret names and gating identical; read each `action.yml` for
   its inputs.
 - Dry-run from a branch through each action's no-push or rehearse mode, where it

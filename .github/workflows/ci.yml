@@ -1046,10 +1046,13 @@ jobs:
     name: Publish AUR (infr-bin)
     needs: [publish-github-release]
     runs-on: ubuntu-26.04
-    # Pinned by digest, like every action here by commit, so a re-pointed tag
-    # cannot reach the job that holds AUR_SSH_KEY. `latest` as of 2026-12-06;
-    # refresh by reading the tag's current digest from Docker Hub.
-    container: archlinux:latest@sha256:2c5ac1ad1892a11f26b77c0de62d15556ab4b11e97c166db9706f13e35ab77a7
+    # Pulled from Google's official Docker Hub mirror (mirror.gcr.io) to avoid
+    # Docker Hub anonymous 429 rate limits, and pinned by digest (like every
+    # action here by commit) so a re-pointed tag cannot reach the job that holds
+    # AUR_SSH_KEY. Matches kryptic-sh/actions@v0.6.3; refresh by reading the
+    # current manifest digest of mirror.gcr.io/library/archlinux:base-devel
+    # (e.g. `docker buildx imagetools inspect <ref>` or `crane digest <ref>`).
+    container: mirror.gcr.io/library/archlinux:base-devel@sha256:77c25013573c376b92eb96021aa0e2920d7430c0cb81c44dcfe98838d4b05b4a
     steps:
       # The pinned image ages: the keyring first, so packages signed by keys
       # added since it was built verify, then a full upgrade (-u), since

@@ -35,7 +35,7 @@ use std::{
 };
 
 use axum::{
-    extract::{rejection::JsonRejection, DefaultBodyLimit, Request, State},
+    extract::{rejection::JsonRejection, DefaultBodyLimit, Extension, Request, State},
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{
@@ -47,15 +47,23 @@ use axum::{
 };
 use infr_core::config::{Config, TEMPERATURE_RANGE, TOP_P_RANGE};
 use infr_engine::{ChatMessage, Delta, ToolCall};
+use infr_plat::socket::ActivatedListener;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 
 mod completions;
 mod host;
+mod idle;
 mod logprobs;
 mod metrics;
 mod status;
+
+#[cfg(test)]
+mod idle_tests;
+// `tokio::net::UnixListener`/`UnixStream` do not exist on Windows.
+#[cfg(all(test, unix))]
+mod uds_tests;
 
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
 pub use status::{DeviceMemory, GeneratorStatus};
@@ -1898,10 +1906,14 @@ pub struct AppState {
     stats: Arc<ServeStats>,
     /// When this state was built, for `/status`'s uptime.
     started: Instant,
-    /// The address the listener is bound to, which the `Host` check (`host::host_gate`) reads.
-    /// `None` for a router served some other way, which is then checked only when
+    /// The listening socket a request arrived on, which the `Host` check (`host::host_gate`)
+    /// reads. `None` for a router served some other way, which is then checked only when
     /// `serve.allowed_hosts` is set.
-    bind: Option<SocketAddr>,
+    bind: Option<host::Bind>,
+    /// In-flight request accounting for `serve.idle_timeout_secs`: a request enters before the
+    /// router runs and leaves when its response body ends, so idle exit can tell a quiet server
+    /// from one still streaming an answer.
+    activity: Arc<idle::Activity>,
 }
 
 impl AppState {
@@ -1924,6 +1936,7 @@ impl AppState {
             stats: Arc::default(),
             started: Instant::now(),
             bind: None,
+            activity: Arc::default(),
         }
     }
 
@@ -1949,6 +1962,7 @@ impl AppState {
             stats: Arc::default(),
             started: Instant::now(),
             bind: None,
+            activity: Arc::default(),
         }
     }
 
@@ -1962,6 +1976,7 @@ impl AppState {
             stats: Arc::default(),
             started: Instant::now(),
             bind: None,
+            activity: Arc::default(),
         }
     }
 
@@ -2021,6 +2036,10 @@ pub fn build_router(state: AppState) -> Router {
         ))
         .route("/health", get(health_handler))
         .layer(DefaultBodyLimit::max(body_limit))
+        // The activity extension must be layered OUTSIDE `idle::track` (last added = outermost),
+        // or the middleware runs before the extension it extracts and every request is a 500.
+        .layer(middleware::from_fn(idle::track))
+        .layer(Extension(state.activity.clone()))
         .with_state(state)
 }
 
@@ -2072,26 +2091,77 @@ pub async fn serve_multi(
 async fn serve_state(mut state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
     host::check_allowed_hosts(&state.cfg)?;
     check_prefix_cache_partition(&state.cfg)?;
+    // Serve an inherited systemd listener (TCP or Unix) when there is one, else bind `addr`.
+    // The bound address, not the requested one, is what the `Host` check reads: with port 0 only
+    // the listener knows the port a client will name.
+    match infr_plat::socket::activated_listener()? {
+        Some(ActivatedListener::Tcp(listener)) => {
+            let listener = tokio::net::TcpListener::from_std(listener)?;
+            let addr = listener.local_addr()?;
+            tracing::info!(%addr, "using systemd TCP socket");
+            state.bind = Some(host::Bind::Tcp(addr));
+            serve_listener(state, listener).await
+        }
+        #[cfg(unix)]
+        Some(ActivatedListener::Unix(listener)) => {
+            let listener = tokio::net::UnixListener::from_std(listener)?;
+            tracing::info!(addr = ?listener.local_addr()?, "using systemd Unix socket");
+            state.bind = Some(host::Bind::Unix);
+            serve_listener(state, listener).await
+        }
+        None => {
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            state.bind = Some(host::Bind::Tcp(listener.local_addr()?));
+            serve_listener(state, listener).await
+        }
+    }
+}
+
+/// The listener-independent half of [`serve_state`]: the reporter task, the router and the
+/// graceful-shutdown wiring, over any [`axum::serve::Listener`] (TCP or Unix).
+async fn serve_listener<L>(state: AppState, listener: L) -> anyhow::Result<()>
+where
+    L: axum::serve::Listener,
+    L::Addr: std::fmt::Debug,
+{
+    let addr = listener.local_addr()?;
     let n_models = state.models.len();
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    // The bound address, not the requested one: with port 0 only the listener knows the port a
-    // client's `Host` will name.
-    state.bind = Some(listener.local_addr()?);
+    let activity = state.activity.clone();
+    let idle_secs = state.cfg.serve.idle_timeout_secs;
+    // Serving starts NOW; the idle clock must not run while the model was still loading.
+    activity.start_serving();
     // The periodic throughput reporter (B10), unless `serve.stats_interval_secs` is 0. It reads the
     // SAME shutdown latch the drain path does, and it is aborted here as well: whichever way the
     // server ends, no task is left ticking.
     let reporter = stats_interval(&state.cfg)
         .map(|period| tokio::spawn(stats_reporter(state.clone(), period)));
     let router = build_router(state);
-    tracing::info!(%addr, %n_models, "infr-server listening");
+    tracing::info!(?addr, %n_models, %idle_secs, "infr-server listening");
     let served = axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_latched())
+        .with_graceful_shutdown(server_shutdown(activity, idle_secs))
         .await;
     if let Some(h) = reporter {
         h.abort();
     }
     served?;
     Ok(())
+}
+
+/// Stop accepting when either the process-wide latch is set or the server has been idle for
+/// `idle_secs` (when that is non-zero). Idle shutdown closes admission, lets in-flight requests
+/// finish — [`idle::track`] holds a lease for each — and returns a clean exit so a socket
+/// supervisor can start the process again on the next connection.
+async fn server_shutdown(activity: Arc<idle::Activity>, idle_secs: u64) {
+    if idle_secs == 0 {
+        shutdown_latched().await;
+    } else {
+        tokio::select! {
+            _ = shutdown_latched() => {}
+            _ = activity.wait_idle(Duration::from_secs(idle_secs)) => {
+                tracing::info!(idle_secs, "idle timeout reached — shutting down");
+            }
+        }
+    }
 }
 
 /// Resolves once the process-wide shutdown latch is set (SIGINT/SIGTERM — see
@@ -2169,6 +2239,7 @@ async fn models_handler(State(state): State<AppState>, headers: HeaderMap) -> Re
 /// Bearer auth for this route is [`require_auth`], layered in front of it by [`build_router`].
 async fn chat_completions_handler(
     State(state): State<AppState>,
+    Extension(activity): Extension<idle::Guard>,
     headers: HeaderMap,
     body: Result<Json<ChatRequest>, JsonRejection>,
 ) -> Response {
@@ -2248,6 +2319,7 @@ async fn chat_completions_handler(
         stream: req.stream,
         include_usage: req.stream_options.as_ref().is_some_and(|o| o.include_usage),
         stats: state.stats.clone(),
+        activity,
     };
     let prompt_chars = messages.iter().map(|m| m.content.len()).sum();
     let n_messages = messages.len();
@@ -2361,6 +2433,9 @@ struct ReqCtx {
     /// `stream_options.include_usage`: end the stream with a `usage` chunk.
     include_usage: bool,
     stats: Arc<ServeStats>,
+    /// Held for the request's whole life, including each generation task's blocking thread — a
+    /// client that disconnects does not make work that is still running "idle".
+    activity: idle::Guard,
 }
 
 // ---------------------------------------------------------------------------
@@ -2484,6 +2559,10 @@ async fn run_unary<T: Send + 'static>(
     let req_id = ctx.id;
     let slot = acquire_slot(entry, ctx).await?;
     let engine_arc = entry.engine.clone();
+    // A dropped client drops the handler and its middleware lease, but this blocking generation
+    // keeps running until its abort poll sees the cancel latch. The task's own lease is what keeps
+    // idle exit from racing it.
+    let activity = ctx.activity.clone();
 
     // Per-request abort latch. It lives OUT here, not inside the closure, so the deadline below can
     // reach it: the generator polls it in its decode loop, and that poll is the only way to stop a
@@ -2498,6 +2577,7 @@ async fn run_unary<T: Send + 'static>(
 
     let mut handle = tokio::task::spawn_blocking(move || -> anyhow::Result<T> {
         let _slot = slot;
+        let _activity = activity;
         let Some(engine) = engine_arc else {
             anyhow::bail!("no engine loaded");
         };
@@ -2637,11 +2717,14 @@ async fn run_streamed(
         .map(|dl| arm_deadline_at(dl.at, dl.total, cancel.clone(), deadline_hit.clone()));
 
     let engine = entry.engine.clone();
+    let activity = ctx.activity.clone();
     let (req_id, stats) = (ctx.id, ctx.stats.clone());
     tokio::task::spawn_blocking(move || {
         // Held for exactly this generation; freed for the next queued request on return. The
         // `active` gauge is released by the same return (or unwind).
         let _slot = slot;
+        // And the same for idle exit: the lease outlives a client that stops reading.
+        let _activity = activity;
         // Disarms the deadline watchdog when this task ends — see [`arm_deadline_at`]. `None` when
         // no deadline was configured, in which case there is no watchdog to disarm.
         let _done_tx = done_tx;
@@ -5538,6 +5621,7 @@ mod tests {
             stream,
             include_usage: false,
             stats: Arc::default(),
+            activity: Arc::new(idle::Activity::default()).enter().unwrap(),
         }
     }
 

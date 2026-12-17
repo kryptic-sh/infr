@@ -1,0 +1,14 @@
+[Unit]
+Description=infr serve for %i
+After=network-online.target
+Requires=infr@%i.socket
+After=infr@%i.socket
+
+[Service]
+Type=exec
+EnvironmentFile=-%t/infr/%i.env
+ExecStart=%h/.local/bin/infr serve ${INFR_MODEL}
+Environment=INFR_SERVE_IDLE_SECS=300
+NonBlocking=yes
+Restart=on-failure
+RestartSec=5s

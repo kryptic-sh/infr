@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 infr-core.workspace = true
 infr-engine.workspace = true
+infr-plat.workspace = true
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true
@@ -18,8 +19,11 @@ anyhow.workspace = true
 tracing.workspace = true
 subtle.workspace = true
 futures-util = "0.3"
+http-body = "1"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+tempfile = "3"
 infr-chat.workspace = true

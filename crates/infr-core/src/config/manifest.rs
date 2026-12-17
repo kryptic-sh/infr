@@ -298,6 +298,8 @@ knobs! {
     // `0`/unset = no deadline, so the env layer does NOT refuse `0` the way
     // `INFR_MAX_TOKENS_CAP` does — see `ServeCfg::request_timeout_secs`.
     "INFR_REQUEST_TIMEOUT_SECS" => "serve.request_timeout_secs", Int, Error,   "300", migrated;
+    // `0` disables idle exit, so it is a VALUE the env layer must keep, like the deadline above.
+    "INFR_SERVE_IDLE_SECS" => "serve.idle_timeout_secs", Int, Error,   "300", migrated;
     // Same "`0` is a VALUE, not a bad one" grammar as the deadline above: `0` disables the periodic
     // throughput line, so the env layer must not refuse it.
     "INFR_SERVE_STATS_SECS" => "serve.stats_interval_secs", Int, Error,   "10", migrated;

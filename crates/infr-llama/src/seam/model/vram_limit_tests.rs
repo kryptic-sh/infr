@@ -2112,9 +2112,12 @@ pub(super) mod tests {
         let (want_logits, want_ids, resident) =
             leg(u64::MAX, &|_| {}).unwrap_or_else(|e| panic!("the resident run: {e}"));
         assert_eq!(
-            resident.total_bufs(),
-            0,
-            "the resident run placed {resident:?}"
+            resident.host_bufs, 0,
+            "the resident run spilled to host: {resident:?}"
+        );
+        assert_eq!(
+            resident.host_bytes, 0,
+            "the resident run spilled to host: {resident:?}"
         );
         assert_eq!(
             want_ids.len(),

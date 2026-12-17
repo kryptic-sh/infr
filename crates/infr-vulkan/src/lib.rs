@@ -2814,45 +2814,21 @@ fn staging_ring_vram_bytes_from(cap: u64, slots: u64, slot_bytes: u64) -> u64 {
     (cap / slot_bytes).min(slots).saturating_mul(slot_bytes)
 }
 
-/// Whether the budget the guard reads ([`heap_budget`]) for the device-local staging heap is below
-/// that heap's own size, from the device's memory properties, one `VK_EXT_memory_budget` reading and
-/// the ceilings the guard holds its readings at (`ceiling` is [`heap_ceiling`]).
+/// Whether the budget the guard reads ([`heap_budget`]) for a separate small device-local staging
+/// heap is below that heap's own size, from the device's memory properties, one
+/// `VK_EXT_memory_budget` reading and the ceilings the guard holds its readings at (`ceiling` is
+/// [`heap_ceiling`]).
 ///
 /// The heap is the one the first `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` memory type is in:
 /// the type the pool places a `CpuToGpu` staging allocation on, the same one
-/// [`staging_vram_cap_from`] sizes. `false` when the device has no such type or the reading has no
-/// heap for it (a device without the extension): there is no such heap, or no budget figure saying
-/// the driver lowers it.
+/// [`staging_vram_cap_from`] sizes. `false` when the device has no such type, when that heap is
+/// the card's own main VRAM heap (`size >= largest_local`, i.e. ReBAR — desktop VRAM usage always
+/// puts `heapBudget < heap.size` there without double-charging the ring), or when the reading has
+/// no heap for it (a device without the extension).
 fn staging_heap_budget_below_size_from(
     mp: &vk::PhysicalDeviceMemoryProperties,
     reading: &[(u64, u64)],
     ceiling: impl Fn(usize) -> Option<u64>,
-) -> bool {
-    let staging = vk::MemoryPropertyFlags::HOST_VISIBLE
-        | vk::MemoryPropertyFlags::HOST_COHERENT
-        | vk::MemoryPropertyFlags::DEVICE_LOCAL;
-    let Some(ty) = (0..mp.memory_type_count as usize)
-        .find(|&i| mp.memory_types[i].property_flags.contains(staging))
-    else {
-        return false;
-    };
-    let heap = mp.memory_types[ty].heap_index as usize;
-    reading
-        .get(heap)
-        .is_some_and(|&(budget, _)| heap_budget(budget, ceiling(heap)) < mp.memory_heaps[heap].size)
-}
-
-/// Whether the driver itself lowers the budget of a small staging heap, which is what the
-/// MX550's driver (620.85.02) does and what `memory.staging_ring = auto` moves the ring for:
-/// the heap the first `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` type is in is a heap of its
-/// own, smaller than the largest device-local heap (a BAR window, not the card's memory), and the
-/// driver's RAW `heapBudget` for it, with no ceiling applied, is below its size. The ceilings the
-/// guard holds its readings at (`memory.wddm_budget_pct` on Windows) are left out on purpose: under
-/// WDDM they put every device-local heap's budget below its size whatever the driver does, which
-/// says nothing about the ring. A staging type in the card's own heap (ReBAR) is never this case.
-fn staging_heap_lowers_budget_from(
-    mp: &vk::PhysicalDeviceMemoryProperties,
-    reading: &[(u64, u64)],
 ) -> bool {
     let staging = vk::MemoryPropertyFlags::HOST_VISIBLE
         | vk::MemoryPropertyFlags::HOST_COHERENT
@@ -2872,8 +2848,27 @@ fn staging_heap_lowers_budget_from(
         .map(|h| mp.memory_heaps[h].size)
         .max()
         .unwrap_or(0);
-    mp.memory_heaps[heap].size < largest_local
-        && staging_heap_budget_below_size_from(mp, reading, |_| None)
+    if mp.memory_heaps[heap].size >= largest_local {
+        return false;
+    }
+    reading
+        .get(heap)
+        .is_some_and(|&(budget, _)| heap_budget(budget, ceiling(heap)) < mp.memory_heaps[heap].size)
+}
+
+/// Whether the driver itself lowers the budget of a small staging heap, which is what the
+/// MX550's driver (620.85.02) does and what `memory.staging_ring = auto` moves the ring for:
+/// the heap the first `HOST_VISIBLE | HOST_COHERENT | DEVICE_LOCAL` type is in is a heap of its
+/// own, smaller than the largest device-local heap (a BAR window, not the card's memory), and the
+/// driver's RAW `heapBudget` for it, with no ceiling applied, is below its size. The ceilings the
+/// guard holds its readings at (`memory.wddm_budget_pct` on Windows) are left out on purpose: under
+/// WDDM they put every device-local heap's budget below its size whatever the driver does, which
+/// says nothing about the ring. A staging type in the card's own heap (ReBAR) is never this case.
+fn staging_heap_lowers_budget_from(
+    mp: &vk::PhysicalDeviceMemoryProperties,
+    reading: &[(u64, u64)],
+) -> bool {
+    staging_heap_budget_below_size_from(mp, reading, |_| None)
 }
 
 /// The device memory the upload staging a load copies through costs the room the guard reports:
@@ -2888,12 +2883,14 @@ fn staging_heap_lowers_budget_from(
 /// `budget - usage` stays positive; twice the counted bytes is the upper bound on that fall, and
 /// the MX550's reading is recorded in `docs/backlog.md` (`B-MX550-VRAM-RESERVES`).
 ///
-/// Where the ceiling binds (`memory.wddm_budget_pct` of a device-local heap on Windows WDDM) the
-/// budget the guard reads is below the heap's size whatever the driver does with the ring, so the
-/// price doubles there too. That is an over-reservation of about one ring's bytes (a little more
-/// where the ring is a fraction of the grant), and it is the direction a fit can afford:
-/// over-pricing refuses a load the device might have taken, where under-pricing plans into room
-/// the guard does not have and strands the load mid-way.
+/// Where the ceiling binds (`memory.wddm_budget_pct` of a separate small staging heap on Windows
+/// WDDM — ReBAR main VRAM heaps are excluded by the `size < largest_local` guard in
+/// `staging_heap_budget_below_size_from`) the budget the guard reads is below the heap's size
+/// whatever the driver does with the ring, so the price doubles there too. That is an
+/// over-reservation of about one ring's bytes (a little more where the ring is a fraction of the
+/// grant), and it is the direction a fit can afford: over-pricing refuses a load the device might
+/// have taken, where under-pricing plans into room the guard does not have and strands the load
+/// mid-way.
 pub fn staging_ring_price_from(counted: u64, budget_below_size: bool) -> u64 {
     if budget_below_size {
         counted.saturating_mul(2)
@@ -3211,21 +3208,28 @@ const RECLAIM_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_mil
 const RECLAIM_POLL_MAX_STEPS: usize = 50;
 
 /// Wait until the driver's live `VK_EXT_memory_budget` availability reflects at least
-/// three-quarters of `counted_ring_bytes` freed since `before`, polling every
+/// fifteen-sixteenths of `counted_ring_bytes` freed since `before`, polling every
 /// [`RECLAIM_POLL_INTERVAL`] up to [`RECLAIM_POLL_MAX_STEPS`] times.
+///
+/// The 15/16 threshold (120 MiB for a 128 MiB ring) is strictly above
+/// `(RING_SLOTS - 1) / RING_SLOTS` (3/4 = 96 MiB for 4 x 32 MiB slots), so all four ring BOs must
+/// reclaim before returning (on RADV / `amdgpu` async TTM reclaim, a 3/4 threshold exited with the
+/// 4th 32 MiB slot still unreclaimed in `heapBudget`), while still tolerating up to 1/16 (8 MiB)
+/// of concurrent desktop VRAM noise without stalling to the 100 ms timeout.
 ///
 /// Drivers that update `VK_EXT_memory_budget` synchronously on `vkFreeMemory` (such as NVIDIA)
 /// satisfy the check on the first read and return with zero sleeps. Drivers whose kernel BO
 /// reclaim runs asynchronously on a workqueue (Intel Xe1 under Mesa ANV / `i915` UMA drops both
 /// `heapUsage` and `heapBudget` at +0 ms and returns the freed `shmem` pages to `MemAvailable`
-/// ~2 ms later) settle before the post-load context fit reads the room.
+/// ~2 ms later; RADV / `amdgpu` TTM reclaim returns freed BOs asynchronously) settle before the
+/// post-load context fit reads the room.
 fn wait_for_reclaim(
     before: u64,
     counted_ring_bytes: u64,
     mut read_avail: impl FnMut() -> u64,
     mut sleep: impl FnMut(std::time::Duration),
 ) {
-    let target = counted_ring_bytes * 3 / 4;
+    let target = counted_ring_bytes * 15 / 16;
     if target == 0 {
         return;
     }
@@ -6679,17 +6683,19 @@ impl VulkanBackend {
     }
 
     /// Whether the guard charges twice for each byte counted on this device's device-local
-    /// host-visible staging heap ([`staging_ring_price_from`]): the driver reports that heap's
-    /// budget, as the guard reads it, below the heap's size, so placing the ring there lowers the
-    /// budget by its bytes on top of the usage they add. `false` on unified memory, where the ring
-    /// is not a heap of its own and the free figure is charged once.
+    /// host-visible staging heap ([`staging_ring_price_from`]): true only for a separate small BAR
+    /// window whose budget, as the guard reads it, is below its size, so placing the ring there
+    /// lowers the budget by its bytes on top of the usage they add. `false` on unified memory and
+    /// on ReBAR discrete cards where the staging type lives in the card's own main VRAM heap,
+    /// where the free figure is charged once.
     ///
     /// A caller that prices a ring it sizes itself reads this: the seam's pager and
     /// dense-streaming holdback is a fixed point of the price (`pager_ring_vram_over` in
     /// `infr-llama`), so it applies the price itself rather than pricing one counted figure.
     pub fn staging_ring_doubled(&self) -> bool {
-        // On unified memory the staging allocation is not on a heap of its own: the free figure is
-        // charged once, by the usage it adds.
+        // On unified memory (and on ReBAR discrete cards, filtered in
+        // `staging_heap_budget_below_size_from`) the staging allocation is not on a separate small
+        // BAR heap of its own: the free figure is charged once, by the usage it adds.
         !self.shared.caps.unified_memory && self.staging_heap_budget_below_size()
     }
 
@@ -7713,13 +7719,14 @@ impl VulkanBackend {
                 Err(_) if self.shared.release_recycled_unsettled() > 0 => admit()?,
                 admitted => admitted?,
             }
-            // Opt-in overflow (issue: KV-in-system-RAM), VRAM-FIRST: keep this KV buffer resident
+            // Overflow (issue: KV-in-system-RAM), VRAM-FIRST: keep this KV buffer resident
             // in device-local VRAM while it leaves the session's spill reserve free (what the run
             // allocates after its cache: activations, the driver's pipelines); else place it in
             // host RAM, read by attention over PCIe via its device address (the read seam is 100%
             // BDA — see `alloc_kv_host`). This bounds PCIe cost to the overflow tail instead of
             // paying it on the whole cache; whole-host (slice-1 behavior) is now just the case
-            // where nothing fits. Off by default ⇒ unchanged device-local VRAM KV.
+            // where nothing fits. On by default (`kv.overflow = true`); when disabled, KV stays in
+            // device-local VRAM without spilling.
             if self.spill_armed() {
                 // The placement reads the guard's own budget (`kv_stays_in_vram`), so a `true` here
                 // with any reserve means the VRAM alloc's own guard will pass. Guard against the
@@ -11215,16 +11222,22 @@ mod tests {
             RingPlacement::Bar,
             "a ceiling alone does not move the ring"
         );
-        // ReBAR: the staging type is in the card's own heap, whose budget the driver reads below
-        // its size under a ceiling or not: never a small BAR window.
+        // ReBAR: the staging type is in the card's own main VRAM heap, whose budget desktop usage
+        // always puts below its size (under a ceiling or not): never a separate small BAR window,
+        // so neither double-charged nor moved to system RAM.
         let rebar = layout(0);
+        assert!(!staging_heap_budget_below_size_from(
+            &rebar,
+            &idle(246 * MIB),
+            |_| Some(wddm)
+        ));
         assert_eq!(
             resolved(&rebar, &idle(246 * MIB), Some(wddm)),
             RingPlacement::Bar
         );
         let mut low = idle(246 * MIB);
         low[0].0 = 1900 * MIB;
-        assert!(staging_heap_budget_below_size_from(&rebar, &low, |_| None));
+        assert!(!staging_heap_budget_below_size_from(&rebar, &low, |_| None));
         assert_eq!(resolved(&rebar, &low, None), RingPlacement::Bar);
         // No reading (no VK_EXT_memory_budget): nothing says the driver lowers it.
         assert_eq!(resolved(&mx550, &[], None), RingPlacement::Bar);
@@ -12042,14 +12055,15 @@ mod tests {
     }
 
     /// `wait_for_reclaim` returns immediately with zero sleeps when availability rises right away,
-    /// polls until at least 3/4 of the freed bytes appear when kernel BO reclaim is delayed, is a
-    /// no-op for zero freed bytes, and stops at `RECLAIM_POLL_MAX_STEPS` without hanging if the
-    /// memory never returns.
+    /// polls until at least 15/16 of the freed bytes appear when kernel BO reclaim is delayed (not
+    /// exiting early at 3/4, which leaves 1 of 4 ring slots unreclaimed), is a no-op for zero freed
+    /// bytes, and stops at `RECLAIM_POLL_MAX_STEPS` without hanging if the memory never returns.
     #[test]
     fn wait_for_reclaim_handles_immediate_delayed_zero_and_timeout() {
         let before: u64 = 1000 << 20;
         let ring: u64 = 128 << 20;
-        let target: u64 = ring * 3 / 4; // 96 MiB
+        let three_quarters: u64 = ring * 3 / 4; // 96 MiB (3 of 4 slots)
+        let target: u64 = ring * 15 / 16; // 120 MiB
 
         // 1. Immediate reclaim: 0 sleeps, 1 read.
         let (mut reads, mut sleeps) = (0usize, 0usize);
@@ -12064,12 +12078,13 @@ mod tests {
         );
         assert_eq!((reads, sleeps), (1, 0), "immediate reclaim must not sleep");
 
-        // 2. Delayed reclaim: stops as soon as delta >= 3/4 of ring.
+        // 2. Delayed reclaim: does not exit early at 3/4 (96 MiB), stops as soon as delta >= 15/16.
         let sequence = [
-            before,              // +0 ms: dip still hides freed bytes
-            before + target - 1, // +2 ms: still 1 byte short
-            before + target,     // +4 ms: hits 3/4 threshold -> stop
-            before + ring,       // must not be read
+            before,                  // +0 ms: dip still hides freed bytes
+            before + three_quarters, // +2 ms: 3 of 4 slots (96 MiB) -> must keep polling
+            before + target - 1,     // +4 ms: still 1 byte short of 15/16
+            before + target,         // +6 ms: hits 15/16 threshold (120 MiB) -> stop
+            before + ring,           // must not be read
         ];
         let (mut idx, mut slept) = (0usize, Vec::new());
         wait_for_reclaim(
@@ -12082,8 +12097,8 @@ mod tests {
             },
             |d| slept.push(d),
         );
-        assert_eq!(idx, 3, "must stop on the first reading >= 3/4");
-        assert_eq!(slept, vec![RECLAIM_POLL_INTERVAL; 2]);
+        assert_eq!(idx, 4, "must stop on the first reading >= 15/16");
+        assert_eq!(slept, vec![RECLAIM_POLL_INTERVAL; 3]);
 
         // 3. Zero counted bytes: no reads, no sleeps.
         let (mut reads, mut sleeps) = (0usize, 0usize);
@@ -12384,12 +12399,15 @@ mod tests {
         let heap = 246 * MIB;
         let mut mp = vk::PhysicalDeviceMemoryProperties {
             memory_type_count: 2,
-            memory_heap_count: 2,
+            memory_heap_count: 3,
             ..Default::default()
         };
+        // Heap 0: separate small BAR window; heap 1: system RAM; heap 2: main device VRAM.
         mp.memory_heaps[0].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
         mp.memory_heaps[0].size = heap;
         mp.memory_heaps[1].size = 16 << 30;
+        mp.memory_heaps[2].flags = vk::MemoryHeapFlags::DEVICE_LOCAL;
+        mp.memory_heaps[2].size = 2048 * MIB;
         mp.memory_types[0] = vk::MemoryType {
             property_flags: bar,
             heap_index: 0,
@@ -12423,7 +12441,19 @@ mod tests {
         // nothing about the budget, and a budget above the heap's size is not below it.
         assert_eq!(price(&[], None), counted);
         assert_eq!(price(&[(heap + MIB, 0)], None), counted);
+        // ReBAR: when the staging type lives in the main VRAM heap (`size >= largest_local`),
+        // desktop VRAM usage puts `heapBudget < heap.size` without double-charging the ring.
+        mp.memory_types[0].heap_index = 2;
+        assert!(
+            !staging_heap_budget_below_size_from(
+                &mp,
+                &[(heap, 0), (16 << 30, 0), (1900 * MIB, 0)],
+                |_| None
+            ),
+            "ReBAR main VRAM heap is not double-charged when heapBudget < heap.size"
+        );
         // No DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT type: no counted staging heap at all.
+        mp.memory_types[0].heap_index = 0;
         mp.memory_types[0].property_flags = F::DEVICE_LOCAL;
         assert!(
             !staging_heap_budget_below_size_from(&mp, &[(MIB, 0)], |_| None),

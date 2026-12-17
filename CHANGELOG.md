@@ -355,6 +355,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **ReBAR discrete GPUs no longer double-charge the staging ring in VRAM
+  budgeting.** `staging_heap_budget_below_size_from` previously returned `true`
+  whenever the staging heap's `heapBudget` was below its size, so on ReBAR
+  discrete GPUs where the staging type lives in the card's main VRAM heap,
+  desktop VRAM usage falsely set `staging_ring_doubled` to `true` and charged
+  2x for the upload staging ring. It now returns `false` when the staging heap
+  is the largest `DEVICE_LOCAL` heap (`size >= largest_local`), doubling only
+  for a separate small BAR window.
+- **`wait_for_reclaim` no longer returns with the last staging-ring slot still
+  unreclaimed.** Its threshold was raised from 3/4 (96 MiB = 3 of the 4 x 32 MiB
+  ring slots) to 15/16 (120 MiB), strictly above `(RING_SLOTS - 1) / RING_SLOTS`
+  so all four ring BOs must reclaim under async TTM reclaim (such as RADV /
+  `amdgpu`) before the post-load context fit reads VRAM room, while still
+  tolerating up to 1/16 (8 MiB) of concurrent desktop VRAM noise.
 - **Qwen3.5 and other head-dim-256 models lost accuracy in the last, short batch
   of a deep prefill, on the non-flash cooperative-matrix attention (shipped
   since 0.6.0).** That tier (`attn_qk`/`attn_qk_warp`, `attn_softmax`,

@@ -10560,38 +10560,6 @@ class. Fix: each test pins the parameter it is about (`--set`/`INFR_TUNE` in the
 test's config) or asks the tuning what the device resolves and asserts that,
 rather than assuming the generic default.
 
-### B-VRAM-LIMIT-TESTS-DISCRETE-FAILS — three `vram_limit_tests` fail on the discrete RADV cards, on both heapr builds (2026-12-15)
-
-Found while running plan 36 S2's acceptance on mxaddict-pc, RX 7900 XTX
-(`Vulkan0`, RADV, Mesa 26.3.1). The build without heapr (`dfcfbf9d`) and the
-build with it (`97b4fcd5`) fail the same way, so none of the three is heapr's.
-The Raphael iGPU (`Vulkan1`) passed all 26. Run with
-`cargo nextest run --release -p infr-llama --run-ignored all --test-threads 1 --no-fail-fast -E 'test(vram_limit_tests)'`.
-
-- **`spilled_kv_gives_the_logits_of_a_resident_one`** fails on the XTX as well,
-  with the same resident-leg counts that `B-SPILLED-KV-RESIDENT-LEG-COUNTS`
-  records for the RX 9060 XT.
-- **`a_streamed_spill_is_priced_before_an_automatic_host_tier`** fails on the
-  XTX on both builds, and on the RX 9060 XT under RADV on both builds
-  (linux-9060xt, the same message on `dfcfbf9d` and `97b4fcd5`). The child
-  refuses the run, "context 32256 cannot be served on this device: even with its
-  whole KV cache (3.45 GiB in F16/F16 …) in system RAM, the activation reserve
-  and the driver's own later allocations …", and the parent reports that the
-  child under its `MemoryMax` failed. The test exercises the R0 pricing order
-  above; whether it ever passed on a discrete card was not checked.
-- **`auto_ctx_before_the_load_is_the_ctx_after_it` is flaky on the XTX**, not
-  only on the Xe1 (`B-UMA-BUDGET-DRIFT-TESTS`). Run alone three times per build,
-  interleaved, it failed in 2 of 3 runs on the old build and 3 of 3 on the new,
-  each time at a different room and model, always 22 to 26 MiB short. For
-  example: "Qwen3-0.6B at 1100 MiB: opened with 1474 tokens, ran with 1248:
-  25919488 bytes promised and not held". The fit's figure moves between runs of
-  the same cell on this discrete card too: `INFR_VRAM_LIMIT=9g` on Qwen3-8B gave
-  a `device_used` of 6708.7 and 6744.7 MiB after the session init on two runs of
-  the old build. Not investigated. Seen again on 2026-12-16 on the XTX alone: 3
-  of 3 runs on `land/heapr-s4` (`3caa274e`) and 2 of 2 on `main` (`2f213db8`),
-  22 to 29 MiB short each time. Once on Raphael in a full vram run on
-  `3caa274e`; it then passed 3 of 3 alone.
-
 ### B-HEAPR-S5-UNRUN — plan 36 S5's mapped placements are unrun on AMD Windows (2026-12-15, updated 2026-12-16)
 
 **Tag:** vulkan · memory · test · related: plan 36 S5
@@ -10619,77 +10587,6 @@ both `office-infr` devices. Left:
   builds of S2's acceptance runs. S5 changes no input of `kv_stays_in_vram` that
   was read (the host KV is in host memory, admitted unasked, as before), so this
   is taken as a flake of the live-budget placement, not checked further.
-
-### B-SPILLED-KV-RESIDENT-LEG-COUNTS — `spilled_kv_gives_the_logits_of_a_resident_one` fails its resident-leg assertion on the RX 9060 XT (2026-12-15)
-
-**Tag:** vram · kv · test · related: B62 (its list of GPU tests names this one)
-
-`seam::model::vram_limit_tests::tests::spilled_kv_gives_the_logits_of_a_resident_one`
-(`crates/infr-llama/src/seam/model/vram_limit_tests.rs`) fails on the RX 9060 XT
-(`Vulkan0`, AMD Windows driver 26.11.2), run with:
-
-```
-INFR_DEV=Vulkan0 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --release --locked --run-ignored all --test-threads 1 -E 'test(=seam::model::vram_limit_tests::tests::spilled_kv_gives_the_logits_of_a_resident_one)'
-```
-
-It panics at the first assertion, that `resident.total_bufs()` is `0`: "the
-resident run placed
-`SpillCounts { vram_bufs: 56, vram_bytes: 4697620480, host_bufs: 0, host_bytes: 0 }`"
-(left `56`, right `0`).
-
-**Evidence.** Pre-existing: it fails identically on main `4368b5e4` and on
-`c7fe601c` (the heapr pool branch), so neither is the cause. On the Raphael iGPU
-(`Vulkan1`, same driver) all 26 `vram_limit_tests` pass, but this one's pass is
-a skip: its log prints "skip: nothing spills on a unified-memory device" and
-then `ok` (PASS 0.128 s). So the test has run its assertions only on the
-discrete card here.
-
-**What the code says (read, not run).**
-
-- `SpillCounts::total_bufs` (`infr_core::budget`) is `vram_bufs + host_bufs`;
-  its doc says "buffers placed either way". It counts the KV buffers
-  `kv.overflow`'s VRAM-first placement put in device memory as well as the ones
-  it put in host RAM.
-- In `infr_vulkan`'s KV allocation, when `spill_armed()` holds every KV buffer
-  is recorded: `kv_spill.record_vram(bytes)` when it stays in VRAM, else
-  `record_host`. `kv_spill_armed` is
-  `overflow && !unified_memory && live_budget` (`VK_EXT_memory_budget`). Nothing
-  is recorded when it is not armed.
-- `kv.overflow` is on by default (`overflow: bool = true` in the config,
-  `2a9e1f2e` of 2026-12-13, "spill the KV cache by default"). The test's
-  resident leg (`leg(u64::MAX, &|_| {})`) does not touch it, and only the two
-  spilled legs set `c.kv.overflow = true` explicitly.
-- The panic's figures fit a fully VRAM-resident cache: 56 buffers, host `0`. The
-  byte total fits Qwen3-0.6B's published config (28 layers, 8 KV heads, head dim
-  128, not read from the GGUF here) at the trained window of 40960 tokens in
-  f16: 28 layers x 2 (K, V) x 40960 x 8 x 128 x 2 bytes = `4697620480`.
-- Derived from the code: counts are recorded only when `spill_armed()` holds,
-  which needs `has_mem_budget`. A nonzero `vram_bufs` therefore means the
-  backend was armed on `Vulkan0` under this driver, so `VK_EXT_memory_budget` is
-  present and the device is not unified-memory.
-
-**Observed and inferred.** Observed: the resident run did not spill, since the
-panic prints `host_bufs: 0` and `host_bytes: 0`. Inferred, not run: the
-assertion is what is wrong. On an armed discrete device the default-on flag
-makes the tally count the resident cache's buffers as `vram_bufs`, so
-`total_bufs() == 0` can only hold where the spill is not armed. The check that
-fits what the test means (the resident run spilled nothing) is
-`resident.host_bufs == 0`. The assertion predates the default flip (its test is
-from `b9b0045a`, 2026-11-25, when the flag was off), and nothing shows it was
-revisited. Not established: why the same test passed on earlier machines (RADV
-on Linux) after the flip, or whether those runs predate `2a9e1f2e`. The iGPU's
-skip is the test's early return on `capabilities().unified_memory`, as the code
-reads.
-
-**What would settle it.** Change the assertion to `resident.host_bufs == 0`
-(keeping `vram_bytes` as a sanity check if wanted) and re-run on `Vulkan0`. Not
-changed here.
-
-Related, outside this test's scope: the comment above the `spill_armed()` branch
-in `infr_vulkan`'s KV allocation (`VulkanBackend::make_alloc`'s
-`BufferUsage::KvCache` block) still says "Off by default ⇒ unchanged
-device-local VRAM KV", which `2a9e1f2e` made false (`kv.overflow` is on by
-default).
 
 ### B63 — deep-context performance: the model matrix is only partly measured (2026-08-12)
 

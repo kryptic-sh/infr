@@ -17789,6 +17789,116 @@ mod tests {
         }
     }
 
+    /// Build the config for [`moe_decode_float_switch`]: pin the fp32 K-quant decode GEMVs off
+    /// (`gemv.kq_warp`, `gemv.kq_fma`) and pin `mmv_mw.decode_int8` to `!off_everywhere` so device
+    /// rows that bypass or disable Q4_K int8 decode (Intel Xe1, NVIDIA MX550, RDNA4 RADV) do not
+    /// mask `mmv_mw.moe_float`, while leaving `mmv_mw.moe_float` at its real default when `None`.
+    fn moe_decode_float_switch_config(
+        mut cfg: infr_core::config::Config,
+        moe_float: Option<bool>,
+        off_everywhere: bool,
+    ) -> infr_core::config::Config {
+        cfg.kernels.vulkan.tune.pin("gemv.kq_warp", "false");
+        cfg.kernels.vulkan.tune.pin("gemv.kq_fma", "false");
+        cfg.kernels.vulkan.tune.pin(
+            "mmv_mw.decode_int8",
+            if off_everywhere { "false" } else { "true" },
+        );
+        if let Some(on) = moe_float {
+            cfg.kernels
+                .vulkan
+                .tune
+                .entries
+                .push(infr_core::config::TuneEntry {
+                    key: "mmv_mw.moe_float".into(),
+                    value: on.to_string(),
+                    level: infr_core::config::TuneLevel::Cli,
+                });
+        }
+        cfg
+    }
+
+    /// [`moe_decode_float_switch_config`] overrides device rows that bypass or disable Q4_K int8
+    /// decode on Xe1, MX550, RDNA4 RADV and RDNA3 RADV so Q4_K decode routes to `mmv_mw` when
+    /// `moe_float = false` and leaves it off when `moe_float = true` or `off_everywhere = true`.
+    #[test]
+    fn moe_decode_float_switch_config_routes_q4k_to_mmv_on_all_device_rows() {
+        let vk = infr_core::config::VulkanCfg::default();
+        for id in [
+            "intel-rplu-igpu-anv",
+            "mx550-nvidia",
+            "rx9060xt-radv",
+            "rx7900xtx-radv",
+        ] {
+            let facts = crate::tuning::tests::fixture(id);
+            let caps = infr_core::backend::Capabilities {
+                i8_dot: facts.dot_accelerated,
+                ..Default::default()
+            };
+            let resolve = |moe_float, off_everywhere| {
+                let cfg = moe_decode_float_switch_config(
+                    infr_core::config::Config::default(),
+                    moe_float,
+                    off_everywhere,
+                );
+                crate::tuning::resolve::resolve(&facts, &cfg)
+                    .expect("tuning resolves")
+                    .tuning
+            };
+
+            for (moe_float, off_everywhere) in [
+                (None, false),
+                (Some(false), false),
+                (Some(true), false),
+                (None, true),
+            ] {
+                let t = resolve(moe_float, off_everywhere);
+                assert!(
+                    kq_warp_choice(
+                        t.gemv_kq_warp,
+                        t.gemv_kq_warp_rows,
+                        DType::Q4K,
+                        1,
+                        2048,
+                        0,
+                        false,
+                        false,
+                    )
+                    .is_none(),
+                    "{id}: gemv.kq_warp must be pinned off"
+                );
+                assert!(
+                    kq_fma_choice(t.gemv_kq_fma, DType::Q4K, 1, 2048, 0, false, false).is_none(),
+                    "{id}: gemv.kq_fma must be pinned off"
+                );
+                let want_decode_int8 = !off_everywhere;
+                assert_eq!(
+                    t.mmv_decode_int8(DType::Q4K),
+                    want_decode_int8,
+                    "{id}: mmv_mw.decode_int8@q4_k for off_everywhere={off_everywhere}"
+                );
+                assert_eq!(
+                    t.mmv_mw_moe_float,
+                    moe_float.unwrap_or(true),
+                    "{id}: mmv_mw.moe_float for moe_float={moe_float:?}"
+                );
+                for (in_f, out_f, res) in [(2048, 1024, false), (2048, 2048, true)] {
+                    let mw_choice = mmv_mw_choice(&caps, &vk, &t, DType::Q4K, in_f, out_f, res);
+                    assert_eq!(
+                        mw_choice, want_decode_int8,
+                        "{id} ({in_f}x{out_f}, res={res}): mmv_mw_choice for off_everywhere={off_everywhere}"
+                    );
+                    let moe_uses_int8 = !t.mmv_mw_moe_float && mw_choice;
+                    let want_moe_int8 = moe_float == Some(false) && !off_everywhere;
+                    assert_eq!(
+                        moe_uses_int8, want_moe_int8,
+                        "{id} ({in_f}x{out_f}, res={res}): MoE Q4_K decode int8 route for ({moe_float:?}, {off_everywhere})"
+                    );
+                }
+            }
+        }
+    }
+
     /// The tuning parameter `mmv_mw.moe_float` on two decode graphs (one row, two Q4_K `Linear`s
     /// at int8-GEMV size, one with its residual `Add` fused in): one also running a routed-expert
     /// `MoeFfn`, one without, and the MoE graph cut as the multi-GPU wrappers cut it
@@ -17803,21 +17913,8 @@ mod tests {
         // `None`: the default configuration; `Some(on)`: the parameter set; `mmv_mw.decode_int8`
         // pinned off for every format when `off_everywhere`.
         let backend = |moe_float: Option<bool>, off_everywhere: bool| {
-            let mut cfg = crate::test_config();
-            if let Some(on) = moe_float {
-                cfg.kernels
-                    .vulkan
-                    .tune
-                    .entries
-                    .push(infr_core::config::TuneEntry {
-                        key: "mmv_mw.moe_float".into(),
-                        value: on.to_string(),
-                        level: infr_core::config::TuneLevel::Cli,
-                    });
-            }
-            if off_everywhere {
-                cfg.kernels.vulkan.tune.pin("mmv_mw.decode_int8", "false");
-            }
+            let cfg =
+                moe_decode_float_switch_config(crate::test_config(), moe_float, off_everywhere);
             infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
         };
         let Some(probe) = backend(None, false) else {

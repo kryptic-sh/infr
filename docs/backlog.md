@@ -6244,12 +6244,11 @@ four groups.
    it).
 2. **Three multi-device tests failed on llvmpipe instead of skipping:** fixed,
    since CPU devices take no `VulkanN` index (`listed_devices`).
-3. **Two slow-device tests force wave64, which Intel cannot pin.**
-   `gpu_seam_first_forward_split_on_a_slow_device` and
-   `gpu_seam_work_split_slow_class_forward_under_the_default_budget` set
-   `INFR_FORCE_WAVE64=1` to make the device slow. On a device without 64 in its
-   subgroup range the backend refuses to open, so the tests fail where they
-   should take another way to slow the device down or skip.
+3. **Two slow-device tests forced wave64, which Intel cannot pin:** fixed
+   (`gpu_seam_first_forward_split_on_a_slow_device` and
+   `gpu_seam_work_split_slow_class_forward_under_the_default_budget` now use
+   `slow_class_support::slow_by` instead of `INFR_FORCE_WAVE64=1`; verified
+   passing on Xe1 `Vulkan0`, 2026-12-17).
 4. **The two pool-guard tests see room the filler should have taken.**
    `pool::gpu_tests::a_pooled_buffer_in_an_open_block_is_admitted_below_its_size`
    reports 1160773632 B of room after `fill_to` left half a request, and
@@ -10438,7 +10437,7 @@ heap contention also caused the retired `pool::differential_tests` to fall back
 on the second allocator, and linux-9060xt saw it end S4b's settle wait early on
 the MX550 (harmless there).
 
-### B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS — four infr-vulkan GPU tests fail on the RX 9060 XT under RADV because its rows turn their path off (2026-12-15)
+### B-RDNA4-ROUTE-TESTS-IGNORE-DEVICE-ROWS — four infr-vulkan GPU tests fail on the RX 9060 XT under RADV because its rows turn their path off (2026-12-15, updated 2026-12-17)
 
 Found by linux-9060xt while checking plan 36 S5 (`c269159f`); they fail the same
 on the S2 build `97b4fcd5`, so they are not heapr's. Run with
@@ -10461,9 +10460,28 @@ the same way on the Xe1 (ANV) and the MX550 (NVIDIA 620.85.02), on `a7eba6d7`,
 GEMV at one of the decode sites: [moe_accumulate, moe_topk,
 native_gemv_kq_warp_q4k, native_gemv_kq_warp_q4k_res, native_idm_q4k,
 native_q8_0, silu_mul]"), so its premise may be wrong on more than one device
-class. Fix: each test pins the parameter it is about (`--set`/`INFR_TUNE` in the
-test's config) or asks the tuning what the device resolves and asserts that,
-rather than assuming the generic default.
+class.
+
+**Fix landed (2026-12-17, awaiting RDNA3/RDNA4 confirmation to close):**
+
+- `adapter::tests::moe_decode_float_switch` pins `gemv.kq_warp=false`,
+  `gemv.kq_fma=false`, and `mmv_mw.decode_int8` (`!off_everywhere`) via
+  `moe_decode_float_switch_config` (unit-tested on `intel-rplu-igpu-anv`,
+  `mx550-nvidia`, `rx9060xt-radv`, and `rx7900xtx-radv`). Passed on both Intel
+  Xe1 ANV (`Vulkan0`) and NVIDIA MX550 (`Vulkan1`).
+- `kernel_precision::linear_run_config` pins `gemm.float_coopmat=true` (and
+  `gemm.coopmat_fresh_acc=false` when not set in the environment, before
+  `op.tune` so `FRESH_ACC` still overrides it) whenever `!op.no_coopmat`,
+  covering `float_gemm_coopmat_matches_its_emulation`,
+  `exl3::measure_exl3_prefill_coopmat`, `measure_reduction_orders`, and
+  `a_planted_round_to_nearest_model_disagrees_with_a_modelled_coopmat_unit`
+  (unit-tested on `rx7900xtx-radv`, `rx9060xt-radv`, and `rx9060xt-amdwin`).
+- `recorder::exl3_tests::tests::exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for`
+  pins `gemm.float_coopmat=true` across all three arms (unit-tested on the
+  RDNA3/RDNA4 fixtures) and accepts the `_fa` twins (`gemm_proj_fa`,
+  `native_gemm_warp_f16_sk_fa`) enabled by `radv-rdna4-coopmat-fresh-acc`.
+- **Left to close:** run all four tests on RDNA3/RDNA4 (RX 7900 XTX RADV and RX
+  9060 XT RADV/AMDWin) and delete this entry once green there.
 
 ### B-HEAPR-S5-UNRUN — plan 36 S5's mapped placements are unrun on AMD Windows (2026-12-15, updated 2026-12-16)
 

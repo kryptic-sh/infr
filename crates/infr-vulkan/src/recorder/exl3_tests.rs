@@ -694,11 +694,74 @@ mod tests {
         assert!(be.exl3_scratch(128 * 256 * 2).is_ok(), "compile grew it");
     }
 
+    /// Build the config for [`exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for`]:
+    /// pin `gemm.float_coopmat = true` across all three arms so device rows turning float coopmat
+    /// off (RDNA3/RDNA4) neither block the explicit coopmat arm nor make `None` / `Some("false")`
+    /// pass vacuously, leave `exl3.prefill_coopmat` at its default for `None`, and set it for
+    /// `Some(v)`.
+    fn exl3_prefill_coopmat_config(
+        mut cfg: infr_core::config::Config,
+        coopmat: Option<&str>,
+    ) -> infr_core::config::Config {
+        cfg.kernels.vulkan.tune.pin("gemm.float_coopmat", "true");
+        if let Some(v) = coopmat {
+            cfg.kernels
+                .vulkan
+                .tune
+                .entries
+                .push(infr_core::config::TuneEntry {
+                    key: "exl3.prefill_coopmat".into(),
+                    value: v.into(),
+                    level: infr_core::config::TuneLevel::Cli,
+                });
+        }
+        cfg
+    }
+
+    /// [`exl3_prefill_coopmat_config`] pins `gemm.float_coopmat = true` across all three arms and
+    /// resolves `exl3.prefill_coopmat` as expected on RDNA3/RDNA4 fixtures whose device rows turn
+    /// `gemm.float_coopmat` off.
+    #[test]
+    fn exl3_prefill_coopmat_config_pins_float_coopmat_on_rdna_fixtures() {
+        for id in ["rx7900xtx-radv", "rx9060xt-radv", "rx9060xt-amdwin"] {
+            let facts = crate::tuning::tests::fixture(id);
+            let resolve = |coopmat| {
+                let cfg =
+                    exl3_prefill_coopmat_config(infr_core::config::Config::default(), coopmat);
+                crate::tuning::resolve::resolve(&facts, &cfg)
+                    .expect("resolves")
+                    .tuning
+            };
+            let def = resolve(None);
+            assert!(!def.exl3_prefill_coopmat, "{id}: default must be off");
+            assert!(
+                def.gemm_float_coopmat,
+                "{id}: default arm must pin gemm.float_coopmat = true"
+            );
+            let off = resolve(Some("false"));
+            assert!(
+                !off.exl3_prefill_coopmat,
+                "{id}: explicit false must be off"
+            );
+            assert!(
+                off.gemm_float_coopmat,
+                "{id}: explicit false arm must pin gemm.float_coopmat = true"
+            );
+            let on = resolve(Some("true"));
+            assert!(on.exl3_prefill_coopmat, "{id}: explicit true must be on");
+            assert!(
+                on.gemm_float_coopmat,
+                "{id}: explicit true arm must pin gemm.float_coopmat = true"
+            );
+        }
+    }
+
     /// The native EXL3 prefill linear takes the f32-activation fma GEMM by default, even on a
     /// device with f16 cooperative matrices, and the coopmat GEMM (`gemm_proj`, or its split-K
-    /// build) only with `exl3.prefill_coopmat` on. The route is asserted by the GEMM kernels each
-    /// run's backend built (a fresh backend per run, so only that run's linear built one). Without
-    /// f16 coopmat the default and `false` runs are still asserted; only the `true` arm is skipped.
+    /// build, or their `_fa` twins) only with `exl3.prefill_coopmat` on. The route is asserted by
+    /// the GEMM kernels each run's backend built (a fresh backend per run, so only that run's
+    /// linear built one). Without f16 coopmat the default and `false` runs are still asserted;
+    /// only the `true` arm is skipped.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn exl3_prefill_takes_the_fma_gemm_unless_coopmat_is_asked_for() {
@@ -735,18 +798,7 @@ mod tests {
         };
         let trellis = random_trellis(&mut Rng::new(11), (in_f * out_f) as usize / 256, bits);
         let run = |coopmat: Option<&str>| {
-            let mut cfg = crate::test_config();
-            if let Some(v) = coopmat {
-                cfg.kernels
-                    .vulkan
-                    .tune
-                    .entries
-                    .push(infr_core::config::TuneEntry {
-                        key: "exl3.prefill_coopmat".into(),
-                        value: v.into(),
-                        level: infr_core::config::TuneLevel::Cli,
-                    });
-            }
+            let cfg = exl3_prefill_coopmat_config(crate::test_config(), coopmat);
             let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
             let (g, [x, si, w, so], y) = graph();
             let f32s = |n: u32, v: f32| infr_testkit::f32_bytes(&vec![v; n as usize]);
@@ -768,7 +820,7 @@ mod tests {
         let gemms = |kernels: &[String]| -> Vec<String> {
             kernels
                 .iter()
-                .filter(|k| k.starts_with("native_gemm") || *k == "gemm_proj")
+                .filter(|k| k.starts_with("native_gemm") || k.starts_with("gemm_proj"))
                 .cloned()
                 .collect()
         };
@@ -783,7 +835,14 @@ mod tests {
         let (_, on) = run(Some("true"));
         let on = gemms(&on);
         assert!(
-            on.len() == 1 && (on[0] == "gemm_proj" || on[0] == "native_gemm_warp_f16_sk"),
+            on.len() == 1
+                && matches!(
+                    on[0].as_str(),
+                    "gemm_proj"
+                        | "gemm_proj_fa"
+                        | "native_gemm_warp_f16_sk"
+                        | "native_gemm_warp_f16_sk_fa"
+                ),
             "{on:?}"
         );
     }

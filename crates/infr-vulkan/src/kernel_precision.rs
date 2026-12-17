@@ -1195,15 +1195,37 @@ fn run_linear(op: &LinearRun, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
     run_linear_with(op, false, x, w_bytes)
 }
 
-/// [`run_linear`] with an option to mask `i8_dot` off (`no_i8_dot`), forcing float mode on every
-/// device.
-fn run_linear_with(op: &LinearRun, no_i8_dot: bool, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
-    let mut cfg = infr_testkit::env_config();
+/// Build the backend config for [`run_linear_with`]: mask cooperative matrices and int8 dot as
+/// requested, pin the plain float-coopmat route (`gemm.float_coopmat = true`, and
+/// `gemm.coopmat_fresh_acc = false` when the test environment does not set it, matching
+/// [`fresh_acc_of`]) before `op.tune` whenever `!op.no_coopmat` so device rows such as
+/// `radv-rdna3-float-coopmat-off`, `radv-rdna4-float-coopmat-off`,
+/// `amd-proprietary-rdna4-float-coopmat-off` and `radv-rdna4-coopmat-fresh-acc` do not route
+/// coopmat cases away from their expected kernel, then apply `op.tune` so explicit case pins
+/// (such as [`FRESH_ACC`]) override it.
+fn linear_run_config(
+    mut cfg: infr_core::config::Config,
+    op: &LinearRun,
+    no_i8_dot: bool,
+) -> infr_core::config::Config {
     cfg.kernels.vulkan.coopmat &= !op.no_coopmat;
     cfg.kernels.vulkan.i8_dot &= !no_i8_dot;
+    if !op.no_coopmat {
+        cfg.kernels.vulkan.tune.pin("gemm.float_coopmat", "true");
+        if cfg.kernels.vulkan.tune.value_for(FRESH_ACC_KEY).is_none() {
+            cfg.kernels.vulkan.tune.pin(FRESH_ACC_KEY, "false");
+        }
+    }
     for (key, value) in op.tune {
         cfg.kernels.vulkan.tune.pin(key, value);
     }
+    cfg
+}
+
+/// [`run_linear`] with an option to mask `i8_dot` off (`no_i8_dot`), forcing float mode on every
+/// device.
+fn run_linear_with(op: &LinearRun, no_i8_dot: bool, x: &[f32], w_bytes: &[u8]) -> Option<Run> {
+    let cfg = linear_run_config(infr_testkit::env_config(), op, no_i8_dot);
     let be = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))?;
     be.record_precision();
     be.op_phase(Phase::Decode);
@@ -2964,4 +2986,112 @@ fn a_fresh_accumulator_twin_takes_its_plain_tiles_order_in_runs_of_its_bk() {
         );
     }
     assert!(std::panic::catch_unwind(|| order_of("linear_f16_fa", CoopmatUnit::Rdna4, 1)).is_err());
+}
+
+/// [`linear_run_config`] pins `gemm.float_coopmat = true` (and plain `gemm.coopmat_fresh_acc =
+/// false` unless the case or env asks for `_fa`) when `!op.no_coopmat`, overriding the RDNA3 and
+/// RDNA4 device rows that turn float coopmat off or fresh-acc on, while [`FRESH_ACC`] still flips
+/// `gemm.coopmat_fresh_acc = true` and `without_coopmat()` still masks `coopmat` off.
+#[test]
+fn linear_run_config_pins_float_coopmat_on_rdna3_and_rdna4_fixtures() {
+    let to_op = |case: Case| LinearRun {
+        dtype: case.dtype,
+        m: case.m,
+        k: case.k,
+        n: N,
+        w_off: 0,
+        no_coopmat: case.no_coopmat,
+        tune: case.tune,
+    };
+    for id in ["rx7900xtx-radv", "rx9060xt-radv", "rx9060xt-amdwin"] {
+        let facts = crate::tuning::tests::fixture(id);
+        let plain_cfg = linear_run_config(
+            infr_core::config::Config::default(),
+            &to_op(Case::new(DType::F16, 64, 512)),
+            false,
+        );
+        let plain = crate::tuning::resolve::resolve(&facts, &plain_cfg)
+            .expect("resolves")
+            .tuning;
+        assert!(
+            plain.gemm_float_coopmat,
+            "{id}: plain coopmat case must pin gemm.float_coopmat = true"
+        );
+        assert!(
+            !plain.gemm_coopmat_fresh_acc,
+            "{id}: plain coopmat case must pin gemm.coopmat_fresh_acc = false"
+        );
+
+        let fa_cfg = linear_run_config(
+            infr_core::config::Config::default(),
+            &to_op(Case::new(DType::F16, 64, 512).tuned(FRESH_ACC)),
+            false,
+        );
+        let fa = crate::tuning::resolve::resolve(&facts, &fa_cfg)
+            .expect("resolves")
+            .tuning;
+        assert!(
+            fa.gemm_float_coopmat,
+            "{id}: FRESH_ACC case must pin gemm.float_coopmat = true"
+        );
+        assert!(
+            fa.gemm_coopmat_fresh_acc,
+            "{id}: FRESH_ACC case must override gemm.coopmat_fresh_acc = true"
+        );
+
+        let fma_cfg = linear_run_config(
+            infr_core::config::Config::default(),
+            &to_op(Case::new(DType::F16, 64, 512).without_coopmat()),
+            false,
+        );
+        assert!(
+            !fma_cfg.kernels.vulkan.coopmat,
+            "{id}: without_coopmat must mask coopmat off"
+        );
+
+        let mut env_true = infr_core::config::Config::default();
+        env_true
+            .kernels
+            .vulkan
+            .tune
+            .entries
+            .push(infr_core::config::TuneEntry {
+                key: FRESH_ACC_KEY.into(),
+                value: "true".into(),
+                level: infr_core::config::TuneLevel::Env,
+            });
+        let plain_env_true_cfg =
+            linear_run_config(env_true, &to_op(Case::new(DType::F16, 64, 512)), false);
+        let plain_env_true = crate::tuning::resolve::resolve(&facts, &plain_env_true_cfg)
+            .expect("resolves")
+            .tuning;
+        assert!(
+            plain_env_true.gemm_coopmat_fresh_acc,
+            "{id}: Env gemm.coopmat_fresh_acc=true on a plain case must resolve true"
+        );
+
+        let mut env_false = infr_core::config::Config::default();
+        env_false
+            .kernels
+            .vulkan
+            .tune
+            .entries
+            .push(infr_core::config::TuneEntry {
+                key: FRESH_ACC_KEY.into(),
+                value: "false".into(),
+                level: infr_core::config::TuneLevel::Env,
+            });
+        let fa_env_false_cfg = linear_run_config(
+            env_false,
+            &to_op(Case::new(DType::F16, 64, 512).tuned(FRESH_ACC)),
+            false,
+        );
+        let fa_env_false = crate::tuning::resolve::resolve(&facts, &fa_env_false_cfg)
+            .expect("resolves")
+            .tuning;
+        assert!(
+            fa_env_false.gemm_coopmat_fresh_acc,
+            "{id}: FRESH_ACC Code pin must override Env gemm.coopmat_fresh_acc=false"
+        );
+    }
 }

@@ -1175,3 +1175,204 @@ fn the_reference_config_is_the_defaults_plus_the_rope() {
     };
     assert_eq!(format!("{back:?}"), format!("{default:?}"));
 }
+
+/// `forced::measure`'s reference path keys both main prompts and `reference_kv` runs identically
+/// to `forced::gate`, hits on a warm cache (both for all prompts and for a prompt subset), and
+/// accounts for KV reference compute and cache-read timing in both the per-config deltas and the
+/// oracle summary lines.
+#[test]
+fn measure_reference_cache_shares_keys_with_gate_and_accounts_for_kv_time() {
+    let root = Root::new("measure-shallow");
+    let case = synthetic();
+    let (cache, lines) = open(&root, FP, Mode::On);
+
+    // 1. Populate the cache through `gate`'s own path (main prompts + one KV pair).
+    let gate_case = forced::reference_case(&case);
+    let gate_ref = Reference::cached(&gate_case, &cache).expect("gate reference");
+    let kv_q8 = ("q8_0", "q8_0");
+    let gate_kv = gate_ref
+        .along_kv(&gate_ref.runs[2], kv_q8)
+        .expect("gate kv reference");
+    let after_gate = lines.lock().unwrap().len();
+
+    // 2. Run `measure`'s path on the same cache: every main prompt and the stored KV pair must hit
+    //    with zero new `stored` entries, and match `gate`'s logits bit for bit.
+    let selected = forced::selected_prompts(case.prompts.len(), None);
+    assert_eq!(selected, vec![0, 1, 2]);
+    let measure_case = forced::measure_reference_case(&case, &selected);
+    let measure_ref = forced::reference_with_cache(&measure_case, Some(&cache));
+    for (a, b) in gate_ref.runs.iter().zip(&measure_ref.runs) {
+        assert!(bits(a) == bits(b), "measure main ref differs from gate");
+    }
+    let (kv_hit, kv_hit_computed, kv_hit_read) =
+        forced::measure_kv_reference(&measure_ref, &measure_ref.runs[2], Some(kv_q8));
+    let kv_hit = kv_hit.expect("kv reference returned");
+    assert!(
+        bits(&gate_kv) == bits(&kv_hit),
+        "measure kv ref differs from gate"
+    );
+    assert_eq!(
+        kv_hit_computed, 0.0,
+        "a cached KV reference hit must not report compute time"
+    );
+    assert!(
+        kv_hit_read >= 0.0,
+        "a cached KV reference hit must record read time"
+    );
+    {
+        let log = lines.lock().unwrap();
+        let warm_slice = &log[after_gate..];
+        assert!(
+            !warm_slice.iter().any(|l| l.starts_with("refcache stored")),
+            "measure missed entries stored by gate: {warm_slice:?}"
+        );
+        assert!(
+            warm_slice.iter().any(|l| l.starts_with("refcache hit")),
+            "expected cache hits: {warm_slice:?}"
+        );
+        assert!(
+            warm_slice.iter().any(|l| l.starts_with("refcache canary")),
+            "expected canary on warm measure: {warm_slice:?}"
+        );
+    }
+
+    // 3. A cold KV pair through `measure_kv_reference` computes, stores, and credits compute time;
+    //    a second lookup of that same KV pair hits and adds zero compute time.
+    let kv_q4v = ("f16", "q4_0");
+    let before_cold = measure_ref.oracle().seconds();
+    let (kv_cold, cold_computed, cold_read) =
+        forced::measure_kv_reference(&measure_ref, &measure_ref.runs[2], Some(kv_q4v));
+    let kv_cold = kv_cold.expect("cold kv reference");
+    let after_cold = measure_ref.oracle().seconds();
+    assert!(
+        cold_computed > 0.0,
+        "cold KV reference must report positive compute time"
+    );
+    assert_eq!(
+        cold_read, 0.0,
+        "cold KV reference must not report read time"
+    );
+    assert!(
+        after_cold.computed > before_cold.computed,
+        "oracle total compute time must include KV reference compute"
+    );
+
+    let (kv_warm, warm_computed, _) =
+        forced::measure_kv_reference(&measure_ref, &measure_ref.runs[2], Some(kv_q4v));
+    let kv_warm = kv_warm.expect("warm kv reference");
+    assert!(bits(&kv_cold) == bits(&kv_warm));
+    assert_eq!(warm_computed, 0.0);
+
+    // 4. `None` KV pair returns `(None, 0.0, 0.0)`.
+    let (none_ref, none_comp, none_read) =
+        forced::measure_kv_reference(&measure_ref, &measure_ref.runs[2], None);
+    assert!(none_ref.is_none());
+    assert_eq!((none_comp, none_read), (0.0, 0.0));
+
+    // 5. Summary lines match `gate::check_cached`'s format.
+    let summary = forced::format_ref_time_lines("synthetic-f32", measure_ref.oracle().seconds());
+    assert!(
+        summary[0].starts_with("time synthetic-f32: the CPU reference's weights hashed "),
+        "{summary:?}"
+    );
+    assert!(
+        summary[1].starts_with("time synthetic-f32: the CPU reference computed "),
+        "{summary:?}"
+    );
+    assert!(
+        summary[2].starts_with("time synthetic-f32: the CPU reference read from the cache "),
+        "{summary:?}"
+    );
+
+    // 6. A prompt subset (`INFR_TOL_PROMPTS=2`) hits prompt 2's entry stored by `gate`.
+    let before_sub = lines.lock().unwrap().len();
+    let sub = forced::selected_prompts(case.prompts.len(), Some(&[2]));
+    assert_eq!(sub, vec![2]);
+    let sub_case = forced::measure_reference_case(&case, &sub);
+    let sub_ref = forced::reference_with_cache(&sub_case, Some(&cache));
+    assert_eq!(sub_ref.runs.len(), 1);
+    assert!(bits(&sub_ref.runs[0]) == bits(&gate_ref.runs[2]));
+    let log = lines.lock().unwrap();
+    let sub_slice = &log[before_sub..];
+    assert!(
+        !sub_slice.iter().any(|l| l.starts_with("refcache stored")),
+        "prompt subset missed entry stored by gate: {sub_slice:?}"
+    );
+}
+
+/// At depth (`tail.is_some()`), `forced::measure`'s reference path stores and serves both the
+/// deep main reference and deep `reference_kv` runs under the exact same keys and prefix canary
+/// that `forced::gate_deep` uses.
+#[test]
+fn measure_deep_reference_cache_shares_keys_and_canary_with_gate_deep() {
+    let root = Root::new("measure-deep");
+    let mut case = synthetic();
+    case.prompts = vec![case.prompts[2].clone()];
+    case.tail = Some(16);
+    let (cache, lines) = open(&root, FP, Mode::On);
+    let kv_q8 = ("q8_0", "q8_0");
+
+    // 1. Cold `measure` at depth populates the 64-token prefix, the deep main reference, and the
+    //    deep KV reference.
+    let selected = forced::selected_prompts(case.prompts.len(), None);
+    let measure_case = forced::measure_reference_case(&case, &selected);
+    let measure_ref = forced::reference_with_cache(&measure_case, Some(&cache));
+    let (measure_kv, cold_computed, _) =
+        forced::measure_kv_reference(&measure_ref, &measure_ref.runs[0], Some(kv_q8));
+    let measure_kv = measure_kv.expect("deep kv reference");
+    assert!(cold_computed > 0.0);
+    let after_cold = lines.lock().unwrap().len();
+
+    // 2. `gate_deep`'s path hits every entry stored by `measure` and canaries only the short
+    //    prefix.
+    let deep_case = forced::reference_case(&case);
+    let deep_ref = Reference::cached(&deep_case, &cache).expect("gate_deep reference");
+    let deep_kv = deep_ref
+        .along_kv(&deep_ref.runs[0], kv_q8)
+        .expect("gate_deep kv reference");
+    assert!(bits(&measure_ref.runs[0]) == bits(&deep_ref.runs[0]));
+    assert!(bits(&measure_kv) == bits(&deep_kv));
+    let after_gate = lines.lock().unwrap().len();
+    {
+        let log = lines.lock().unwrap();
+        let gate_slice = &log[after_cold..after_gate];
+        assert!(
+            !gate_slice.iter().any(|l| l.starts_with("refcache stored")),
+            "gate_deep missed entries stored by measure: {gate_slice:?}"
+        );
+        let canaries: Vec<_> = gate_slice
+            .iter()
+            .filter(|l| l.starts_with("refcache canary"))
+            .collect();
+        assert_eq!(
+            canaries.len(),
+            1,
+            "expected exactly one canary (the short prefix): {gate_slice:?}"
+        );
+        assert!(
+            canaries[0].contains("64 prompt tokens"),
+            "deep canary should be the 64-token prefix: {canaries:?}"
+        );
+    }
+
+    // 3. A second `measure` pass at depth hits everything with zero recomputation of the deep
+    //    main or deep KV entries.
+    let warm_case = forced::measure_reference_case(&case, &selected);
+    let warm_ref = forced::reference_with_cache(&warm_case, Some(&cache));
+    let (warm_kv, warm_kv_computed, _) =
+        forced::measure_kv_reference(&warm_ref, &warm_ref.runs[0], Some(kv_q8));
+    assert!(bits(&measure_kv) == bits(&warm_kv.expect("warm deep kv")));
+    assert_eq!(warm_kv_computed, 0.0);
+    let log = lines.lock().unwrap();
+    let warm_slice = &log[after_gate..];
+    assert!(
+        !warm_slice.iter().any(|l| l.starts_with("refcache stored")),
+        "second deep measure missed cache: {warm_slice:?}"
+    );
+    let canaries: Vec<_> = warm_slice
+        .iter()
+        .filter(|l| l.starts_with("refcache canary"))
+        .collect();
+    assert_eq!(canaries.len(), 1, "{warm_slice:?}");
+    assert!(canaries[0].contains("64 prompt tokens"), "{canaries:?}");
+}

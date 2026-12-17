@@ -162,6 +162,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`measure_gpu_tolerance` (`forced::measure`) now uses the tolerance reference
+  cache (`INFR_TOL_REFCACHE`)** for both the main CPU reference (shallow and
+  deep) and each configuration's `reference_kv` CPU reference (`gpu-kv-*`),
+  keyed and canaried identically to `forced::gate` and `forced::gate_deep`, and
+  reports KV reference compute/cache-read time and the three reference summary
+  timing lines (`weights hashed`, `computed`, `read from the cache`).
 - **Promoted `mmv_mw.min_elems = 0`, `mmv_mrow.min_elems = 0`, and
   `mmv_mrow.min_m = 2` to cross-tier Vulkan defaults** (previously `2097152`,
   `8388608`, and `3`) and removed the five now-redundant per-device rows from

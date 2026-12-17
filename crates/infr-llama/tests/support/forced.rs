@@ -7,10 +7,10 @@
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use infr_llama::tolerance::gate;
 pub use infr_llama::tolerance::gate::{
-    argmax, kv_types, try_score, vulkan_float, vulkan_float_nocoopmat, GpuConfig, Reference,
-    Scored, GPU_CONFIGS, N_DECODE, SMALL_UBATCH,
+    argmax, try_score, vulkan_float, vulkan_float_nocoopmat, GpuConfig, Reference, Scored,
+    GPU_CONFIGS, N_DECODE, SMALL_UBATCH,
 };
-use infr_llama::tolerance::oracle::{Mode, RefCache};
+use infr_llama::tolerance::oracle::{Mode, Pick, Query, RefCache, Seconds};
 use infr_llama::tolerance::{PathClass, RunScore};
 
 /// The residency rule that keeps a model off an integrated device without the host memory for it,
@@ -659,23 +659,98 @@ fn dense_float_ub32(c: &mut EngineConfig) {
     no_experts_hi(c);
 }
 
+/// The prompt indices of `case` that `prompts` (`INFR_TOL_PROMPTS`) selects, in order.
+pub fn selected_prompts(n_prompts: usize, prompts: Option<&[usize]>) -> Vec<usize> {
+    (0..n_prompts)
+        .filter(|pi| prompts.is_none_or(|p| p.contains(pi)))
+        .collect()
+}
+
+/// The reference [`gate::Case`] for [`measure`]: [`reference_case`] restricted to the prompt
+/// indices in `selected`, so the reference model loads under [`reference_engine_config`] (with the
+/// environment's rope and no GPU settings) and keys the cache identically to [`gate`] and
+/// [`gate_deep`].
+pub fn measure_reference_case(case: &Case, selected: &[usize]) -> gate::Case {
+    let mut ref_case = reference_case(case);
+    ref_case.prompts = selected
+        .iter()
+        .map(|&pi| case.prompts[pi].clone())
+        .collect();
+    ref_case
+}
+
+/// Build [`Reference`] for `ref_case`, serving and storing through `cache` when given (with the
+/// same canary check as [`gate`] and [`gate_deep`]).
+pub fn reference_with_cache<'a>(
+    ref_case: &'a gate::Case,
+    cache: Option<&'a RefCache>,
+) -> Reference<'a> {
+    match cache {
+        Some(c) => Reference::cached(ref_case, c),
+        None => Reference::new(ref_case),
+    }
+    .unwrap_or_else(|e| panic!("{e:#}"))
+}
+
+/// Resolve the per-configuration KV reference for [`measure`] through `reference`'s oracle (and
+/// therefore its cache), returning `(kv_reference, computed_secs, read_secs)`.
+pub fn measure_kv_reference(
+    reference: &Reference<'_>,
+    r: &ForcedLogits,
+    kv: Option<(&str, &str)>,
+) -> (Option<ForcedLogits>, f64, f64) {
+    let Some((k, v)) = kv else {
+        return (None, 0.0, 0.0);
+    };
+    let before = reference.oracle().seconds();
+    let kv_ref = reference
+        .along_kv(r, (k, v))
+        .unwrap_or_else(|e| panic!("{e:#}"));
+    let after = reference.oracle().seconds();
+    (
+        Some(kv_ref),
+        (after.computed - before.computed).max(0.0),
+        (after.read - before.read).max(0.0),
+    )
+}
+
+/// The three reference-timing summary lines matching [`gate::check_cached`].
+pub fn format_ref_time_lines(key: &str, spent: Seconds) -> [String; 3] {
+    [
+        format!(
+            "time {key}: the CPU reference's weights hashed {:.1}s",
+            spent.hashed
+        ),
+        format!(
+            "time {key}: the CPU reference computed {:.1}s",
+            spent.computed
+        ),
+        format!(
+            "time {key}: the CPU reference read from the cache {:.1}s",
+            spent.read
+        ),
+    ]
+}
+
 /// The three-way measurement on one model: CPU production against the CPU reference, then each
 /// [`GPU_CONFIGS`] entry against the CPU reference (run with the configuration's KV format) and
-/// against CPU production. `INFR_TOL_NO_REPLAY` runs the Vulkan decode on the per-token static
-/// path (what the scratch mutations need). `INFR_TOL_SPLIT` (a token count) moves the end of the
-/// prompt: the reference's greedy sequence is kept, its first that-many tokens are fed as the
-/// prompt and the rest forced, so the same positions are scored with the prefill-to-decode
-/// boundary elsewhere; the forced run refuses a prompt shorter than its batched prefill needs (the
-/// check at the top of `seam::forced_run`). `INFR_TOL_ROWS` adds a [`rows_line`] per comparison and
-/// the kernels the run built. On a routed-expert model every run is forced along the reference's
-/// expert selections and a [`route_line`] per comparison gives its own; `INFR_TOL_OWN_ROUTING`
-/// leaves the CPU production and Vulkan runs on their own routers' selections instead (what a user
-/// gets), the comparison a router near tie throws off (`docs/testing/gpu-tolerance.md`), for telling a
-/// routing difference from an arithmetic one. The `{name}-cpuprod` lines then compare two runs that
-/// each followed their own routers, not one routing. `INFR_TOL_DEPTH` (a positive token count,
-/// [`parse_tol_depth`]) scores the deep case at that depth instead ([`open_deep_case`]): its tail
-/// and decode rows, against the reference alone (no CPU production run), once the host has the
-/// memory for it ([`deep_host_verdict`]).
+/// against CPU production. Both the main CPU reference (shallow or deep) and each configuration's
+/// `reference_kv` CPU reference are served from and stored in [`ref_cache`] (`INFR_TOL_REFCACHE`),
+/// keyed and canaried as [`gate`] and [`gate_deep`] do. `INFR_TOL_NO_REPLAY` runs the Vulkan
+/// decode on the per-token static path (what the scratch mutations need). `INFR_TOL_SPLIT` (a
+/// token count) moves the end of the prompt: the reference's greedy sequence is kept, its first
+/// that-many tokens are fed as the prompt and the rest forced, so the same positions are scored
+/// with the prefill-to-decode boundary elsewhere; the forced run refuses a prompt shorter than its
+/// batched prefill needs (the check at the top of `seam::forced_run`). `INFR_TOL_ROWS` adds a
+/// [`rows_line`] per comparison and the kernels the run built. On a routed-expert model every run
+/// is forced along the reference's expert selections and a [`route_line`] per comparison gives its
+/// own; `INFR_TOL_OWN_ROUTING` leaves the CPU production and Vulkan runs on their own routers'
+/// selections instead (what a user gets), the comparison a router near tie throws off
+/// (`docs/testing/gpu-tolerance.md`), for telling a routing difference from an arithmetic one. The
+/// `{name}-cpuprod` lines then compare two runs that each followed their own routers, not one
+/// routing. `INFR_TOL_DEPTH` (a positive token count, [`parse_tol_depth`]) scores the deep case at
+/// that depth instead ([`open_deep_case`]): its tail and decode rows, against the reference alone
+/// (no CPU production run), once the host has the memory for it ([`deep_host_verdict`]).
 pub fn measure(key: &str) {
     let count = |k: &str, v: Option<String>| v.map(|v| v.parse::<usize>().expect(k));
     let depth = parse_tol_depth(env_tol_depth_raw().as_deref()).unwrap_or_else(|e| panic!("{e}"));
@@ -721,11 +796,15 @@ pub fn measure(key: &str) {
     let split = count("INFR_TOL_SPLIT", std::env::var("INFR_TOL_SPLIT").ok());
     let rows = std::env::var_os("INFR_TOL_ROWS").is_some();
     let own_routing = std::env::var_os("INFR_TOL_OWN_ROUTING").is_some();
+    let selected = selected_prompts(case.prompts.len(), prompts.as_deref());
+    if selected.is_empty() {
+        return;
+    }
+    let ref_case = measure_reference_case(&case, &selected);
+    let reference = reference_with_cache(&ref_case, ref_cache());
     let model = &case.model;
-    for (pi, ids) in case.prompts.iter().enumerate() {
-        if prompts.as_ref().is_some_and(|p| !p.contains(&pi)) {
-            continue;
-        }
+    for (si, &pi) in selected.iter().enumerate() {
+        let ids = &case.prompts[pi];
         // A deep prompt scores its tail, whatever INFR_TOL_HEAD says: every row of it would be
         // gigabytes of logits.
         let head = if depth.is_some() {
@@ -733,41 +812,26 @@ pub fn measure(key: &str) {
         } else {
             head
         };
-        let t0 = std::time::Instant::now();
-        let mut r = if depth.is_some() {
-            model
-                .forced_logits(
-                    ForcedOn::CpuReference,
-                    |_| {},
-                    ids,
-                    N_DECODE,
-                    head,
-                    None,
-                    |_, row| argmax(row),
-                )
-                .expect("cpu reference run of the deep prompt")
-        } else {
-            forced_reference(model, ids, N_DECODE)
-        };
+        let mut r = reference.runs[si].clone();
         if let Some(p) = split {
             // The same sequence with the prompt ending at `p`: on the CPU reference the rows are
             // the greedy run's (`forced_run_reproduces_the_cpu_reference_on_every_path`); only
             // which of them the batched prefill produced changes.
             let seq = r.seq;
             assert!(p < seq.len(), "INFR_TOL_SPLIT is past the sequence's end");
-            r = model
-                .forced_logits(
-                    ForcedOn::CpuReference,
-                    |_| {},
-                    &seq[..p],
-                    seq.len() - p,
-                    PrefillHead::All,
-                    None,
-                    |s, _| seq[p + s],
-                )
+            let q = Query {
+                prompt: &seq[..p],
+                steps: seq.len() - p,
+                head: PrefillHead::All,
+                pick: Pick::Along(&seq[p..]),
+                route: None,
+                kv: None,
+            };
+            r = reference
+                .oracle()
+                .run(&q)
                 .expect("cpu reference run at the moved prompt end");
         }
-        let t_ref = t0.elapsed();
         let t0 = std::time::Instant::now();
         // At depth the CPU production run costs minutes and sets no row, so it is left out.
         let prod = depth.is_none().then(|| {
@@ -796,26 +860,18 @@ pub fn measure(key: &str) {
         let gated = GPU_CONFIGS
             .iter()
             .filter(|c| only.is_none() || named(c.name));
+        let mut prompt_kv_computed = 0.0;
+        let mut prompt_kv_read = 0.0;
         for &GpuConfig {
             name,
             edit,
             reference_kv: kv,
         } in gated.chain(diagnosis)
         {
-            let reference = match kv {
-                None => r.clone(),
-                Some((k, v)) => forced_with(
-                    model,
-                    ForcedOn::CpuReference,
-                    |c| kv_types(c, k, v),
-                    if depth.is_some() {
-                        head
-                    } else {
-                        PrefillHead::All
-                    },
-                    &r,
-                ),
-            };
+            let (kv_ref, kv_computed, kv_read) = measure_kv_reference(&reference, &r, kv);
+            prompt_kv_computed += kv_computed;
+            prompt_kv_read += kv_read;
+            let target_ref = kv_ref.as_ref().unwrap_or(&r);
             let t0 = std::time::Instant::now();
             let g = forced_along(
                 model,
@@ -839,7 +895,7 @@ pub fn measure(key: &str) {
                 "{}",
                 line(
                     &tag(&format!("pair={name}-ref")),
-                    &score(&reference, &g, 0.0, 0.0)
+                    &score(target_ref, &g, 0.0, 0.0)
                 )
             );
             if let Some(prod) = &prod {
@@ -857,17 +913,30 @@ pub fn measure(key: &str) {
             if rows {
                 println!(
                     "{}",
-                    rows_line(&tag(&format!("pair={name}-ref")), &reference, &g)
+                    rows_line(&tag(&format!("pair={name}-ref")), target_ref, &g)
                 );
                 println!("KERNELS {} {:?}", tag(&format!("pair={name}")), g.kernels);
             }
-            eprintln!("time {key} prompt {pi} {name}: {:.1}s", t_gpu.as_secs_f64());
+            if kv.is_some() {
+                eprintln!(
+                    "time {key} prompt {pi} {name}: {:.1}s (kv reference: computed {:.1}s, read {:.1}s)",
+                    t_gpu.as_secs_f64(),
+                    kv_computed,
+                    kv_read,
+                );
+            } else {
+                eprintln!("time {key} prompt {pi} {name}: {:.1}s", t_gpu.as_secs_f64());
+            }
         }
         eprintln!(
-            "time {key} prompt {pi}: reference {:.1}s, cpu production {:.1}s",
-            t_ref.as_secs_f64(),
+            "time {key} prompt {pi}: kv reference computed {:.1}s, read {:.1}s, cpu production {:.1}s",
+            prompt_kv_computed,
+            prompt_kv_read,
             t_prod.as_secs_f64()
         );
+    }
+    for line in format_ref_time_lines(key, reference.oracle().seconds()) {
+        eprintln!("{line}");
     }
 }
 

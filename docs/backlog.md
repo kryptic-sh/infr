@@ -728,35 +728,6 @@ devices, or on RADV for the same card, was not checked.
 per-op diff of the prefill K/V at ub4 against the CPU reference's (or against
 ub32 on the same device) to find the first layer that moves.
 
-### B-TOL-MEASURE-NO-REFCACHE — `measure_gpu_tolerance` recomputes the CPU reference on every run, whatever `INFR_TOL_REFCACHE` says (2026-12-14)
-
-`forced::measure` (`crates/infr-llama/tests/support/forced.rs`) takes its
-reference from `model.forced_logits(ForcedOn::CpuReference, ..)` at depth and
-from `forced_reference` otherwise, never through `forced::ref_cache()` the way
-the gate's cases and the deep test do. On top of that, each configuration with
-its own KV types (`gpu-kv-*`, `reference_kv` in `GPU_CONFIGS`) computes a second
-CPU reference with those types through
-`forced_with(.., ForcedOn::CpuReference, ..)` inside the configuration loop,
-before its timer starts, so neither the `reference` line nor the configuration's
-own `time` line counts it.
-
-What it costs, on the Ryzen 5 7600 host, Qwen3-0.6B, unrestricted runs: at
-d16384 the `time` lines gave `reference 902.2s` and `reference 977.9s` of runs
-of 6821.331 s and 6597.491 s, while each configuration's GPU time was 62 to 162
-s in the default run and 37.5 to 139.5 s in the row run. The float
-configurations finish about 1440 s into the default run, and the four KV ones
-then land about 1200 to 1440 s apart, so most of the roughly 5000 s left is
-their uncounted references. At d4096: `reference 118.9s` of an 804.522 s run,
-the KV configurations again spaced far wider than their 7 to 16 s of GPU time.
-Neither reference depends on the chunk height or the route, so a rule-(c) spread
-restricted to the gated runs (which include `gpu-kv-q8-float`) computes the same
-two references 14 times per depth, and they are most of its wall time.
-
-Wanted: the measure path serves and stores both kinds of reference through the
-cache, keyed as the deep test keys them, with the canary the deep test uses; and
-the `time` line counts the KV reference. Not a blocker for the spread, which
-runs as is.
-
 ### B-REFCACHE-FINGERPRINT-CHURN — the tolerance gate's reference cache is cold after a gate-table edit (partly fixed), and the S9 floor's working set overflows its cap (2026-12-13)
 
 On windows-9060xt-infr (RX 9060 XT, AMD Windows), the full `gpu_seam_tolerance`

@@ -3888,8 +3888,8 @@ one commit, so the gate keeps it on disk and computes it once per build rather
 than once per run. The cache is `infr_llama::tolerance::oracle`; the gate reads
 it through `gate::check_cached`, whose reference is built by
 `Reference::cached`. Only the `gpu_seam_tolerance_*` cases that call
-`forced::gate` and the `gpu_deep_tolerance_*` cases that call
-`forced::gate_deep` go through it.
+`forced::gate`, the `gpu_deep_tolerance_*` cases that call `forced::gate_deep`,
+and `measure_gpu_tolerance` (`forced::measure`) go through it.
 
 `INFR_TOL_REFCACHE` picks what it does, read by the test support only (the
 library takes an opened cache and reads no environment):
@@ -4012,9 +4012,8 @@ prove its own by name and header, and removes a directory only once it is empty.
 CPU production — `forced_run_reproduces_the_cpu_reference_on_every_path`, the
 self-checks, the red-path tests and the planted demonstrations (whose reference
 is `Reference::new`), the `cpu_act_quant` tests, the CPU goldens, the int8
-prefill accuracy test, `measure_gpu_tolerance` — and every test that calls
-`gate::forced_reference` directly. `infr tune check` stays uncached; it logs the
-same three timing lines.
+prefill accuracy test — and every test that calls `gate::forced_reference`
+directly. `infr tune check` stays uncached; it logs the same three timing lines.
 
 **Recorded when the cache landed (2026-11-26).** From phase 17 of the plans
 (`docs/plan/17-reference-cache.md`, last present at `90540239`), which built it:
@@ -4407,14 +4406,16 @@ a model or GPU) to opt `forced::gate_deep` into running each configuration's
 emulated CPU reference and S7/S9 shadow + order-floor verdict on the deep tail
 and decode rows (cached through `INFR_TOL_REFCACHE` as on short prompts;
 `KNOWN_DEFECTS` matching and staleness stay off on deep cases, because its
-entries are calibrated and staleness-checked on the short-prompt suite). Unlike
-the deep test, `measure_gpu_tolerance` does not go through the reference cache
-at any depth: it computes the CPU reference again on every run, whatever
-`INFR_TOL_REFCACHE` says, and a second one for each configuration with its own
-KV types (`gpu-kv-*`), whose time its `time` lines leave out
-(B-TOL-MEASURE-NO-REFCACHE). With `INFR_TOL_UBATCH` set, every configuration
-runs at that chunk height, its own included, so `gpu-float-ub32` then measures
-the same thing as `gpu-float`.
+entries are calibrated and staleness-checked on the short-prompt suite).
+`measure_gpu_tolerance` (`forced::measure`) goes through the reference cache
+(`INFR_TOL_REFCACHE`) at every depth too: both its main CPU reference and each
+configuration's `reference_kv` CPU reference (`gpu-kv-*`) are served and stored
+through `Reference::cached` / `Reference::along_kv` under the same keys and
+canary as `forced::gate` and `forced::gate_deep`, and its `time` lines report
+per-config and per-prompt KV reference compute/read time alongside the three
+reference-summary lines (weights hashed, computed, and read from the cache).
+With `INFR_TOL_UBATCH` set, every configuration runs at that chunk height, its
+own included, so `gpu-float-ub32` then measures the same thing as `gpu-float`.
 
 **Gating a route change at depth (decided by the owner, 2026-12-14).** Deep KL
 moves with the prefill chunk height (`INFR_TOL_UBATCH`) as well as with the

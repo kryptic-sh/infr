@@ -2504,32 +2504,135 @@ fn int8_route_switches_default_on_and_take_overrides() {
     assert_eq!(value(&r.tuning, "gemm.mmq"), Value::Bool(true));
 }
 
-/// `gemm.mmq_lo` is on only on the class its table row names, integrated
-/// Xe1 (Xe-LP and Xe-LPG) under ANV, where one int8 code per activation failed gemma-3's
-/// tolerance rows. Every other fixture keeps one code, the RX 7900 XTX included: it fails that
-/// row on one code only with its cooperative matrices turned off (docs/backlog.md,
-/// B-DP4A-GEMMA3-INT8). `rows = false` and `INFR_TUNE` turn it back off there.
+/// `MMQ_DTYPES` covers the exact set of formats in `infr_core::tensor::MOE_MMQ_DTYPES` with no
+/// duplicates or omissions.
+#[test]
+fn mmq_dtypes_matches_moe_mmq_dtypes_set() {
+    use std::collections::HashSet;
+
+    let mmq: Vec<_> = super::MMQ_DTYPES.iter().map(|&(_, d)| d).collect();
+    let mmq_set: HashSet<_> = mmq.iter().copied().collect();
+    assert_eq!(
+        mmq.len(),
+        mmq_set.len(),
+        "duplicate DType in tuning::MMQ_DTYPES"
+    );
+    let names: HashSet<_> = super::MMQ_DTYPES.iter().map(|&(n, _)| n).collect();
+    assert_eq!(
+        super::MMQ_DTYPES.len(),
+        names.len(),
+        "duplicate qualifier name in tuning::MMQ_DTYPES"
+    );
+    let moe_set: HashSet<_> = infr_core::tensor::MOE_MMQ_DTYPES.iter().copied().collect();
+    assert_eq!(
+        mmq_set, moe_set,
+        "tuning::MMQ_DTYPES must match infr_core::tensor::MOE_MMQ_DTYPES exactly"
+    );
+}
+
+/// `gemm.mmq_lo` is qualified by [`super::MMQ_DTYPES`] and is on only on the class its table row
+/// names, integrated Xe1 (Xe-LP and Xe-LPG) under ANV — where one int8 code per activation failed
+/// gemma-3's tolerance rows — except `@q2_0` and `@pq2_0`, which
+/// `intel-xe-lp-anv-integrated-mmq-lo-q2-off` turns back off. Every other fixture keeps one code
+/// for all 18 formats, the RX 7900 XTX included: it fails gemma-3 on one code only with its
+/// cooperative matrices turned off (docs/backlog.md, B-DP4A-GEMMA3-INT8). `rows = false` and
+/// `INFR_TUNE` (qualified or unqualified) override it cleanly.
 #[test]
 fn mmq_lo_is_on_only_on_the_class_its_row_names() {
+    use infr_core::DType;
+
     const IGPU: &str = "intel-rplu-igpu-anv";
     for (id, f) in fixtures() {
         let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
-        assert_eq!(r.tuning.gemm_mmq_lo, id == IGPU, "{id}");
+        for &(q, dt) in super::MMQ_DTYPES {
+            let want = id == IGPU && !matches!(dt, DType::Q2_0 | DType::Pq2_0);
+            assert_eq!(r.tuning.gemm_mmq_lo(dt), want, "{id} {q}");
+        }
+        // A format outside MMQ_DTYPES always returns false.
+        assert!(!r.tuning.gemm_mmq_lo(DType::F16), "{id} F16");
     }
-    assert_eq!(
-        value_of(&resolve_fixture(IGPU, &Config::default()), "gemm.mmq_lo"),
-        (
-            "true".into(),
-            "row intel-xe-lp-anv-integrated-mmq-lo".into()
-        )
-    );
-    // The discrete Xe1 part under the same driver keeps one code: the row names `integrated`.
-    assert!(!fixture_tuning("intel-arc-a770-anv").gemm_mmq_lo);
+
+    let igpu = resolve_fixture(IGPU, &Config::default());
+    for &(q, dt) in super::MMQ_DTYPES {
+        let expected = if matches!(dt, DType::Q2_0 | DType::Pq2_0) {
+            (
+                "false".into(),
+                "row intel-xe-lp-anv-integrated-mmq-lo-q2-off".into(),
+            )
+        } else {
+            (
+                "true".into(),
+                "row intel-xe-lp-anv-integrated-mmq-lo".into(),
+            )
+        };
+        assert_eq!(
+            value_of(&igpu, &format!("gemm.mmq_lo@{q}")),
+            expected,
+            "igpu {q}"
+        );
+    }
+
+    // The discrete Xe1 part under the same driver keeps one code for every format: the rows name
+    // `integrated`.
+    let a770 = fixture_tuning("intel-arc-a770-anv");
+    for &(_, dt) in super::MMQ_DTYPES {
+        assert!(!a770.gemm_mmq_lo(dt), "a770 {dt:?}");
+    }
+
+    // `rows = false` drops both rows.
     let mut cfg = Config::default();
     cfg.kernels.vulkan.tuning.rows = false;
-    assert!(!resolve_fixture(IGPU, &cfg).tuning.gemm_mmq_lo);
-    let r = resolve_fixture(IGPU, &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo=false")]));
-    assert!(!r.tuning.gemm_mmq_lo);
+    let no_rows = resolve_fixture(IGPU, &cfg);
+    for &(_, dt) in super::MMQ_DTYPES {
+        assert!(!no_rows.tuning.gemm_mmq_lo(dt), "no_rows {dt:?}");
+    }
+
+    // Unqualified `gemm.mmq_lo=false` disables all 18 formats on Xe1.
+    let all_off = resolve_fixture(IGPU, &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo=false")]));
+    for &(_, dt) in super::MMQ_DTYPES {
+        assert!(!all_off.tuning.gemm_mmq_lo(dt), "all_off {dt:?}");
+    }
+
+    // Unqualified `gemm.mmq_lo=true` enables all 18 formats (including q2_0/pq2_0 on Xe1 and all
+    // formats on a discrete card).
+    for id in [IGPU, "intel-arc-a770-anv"] {
+        let all_on = resolve_fixture(id, &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo=true")]));
+        for &(_, dt) in super::MMQ_DTYPES {
+            assert!(all_on.tuning.gemm_mmq_lo(dt), "{id} all_on {dt:?}");
+        }
+    }
+
+    // Qualified `gemm.mmq_lo@q2_0=true` re-enables only `q2_0` on Xe1, leaving `pq2_0` off and the
+    // other 16 formats on.
+    let q2_on = resolve_fixture(IGPU, &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo@q2_0=true")]));
+    for &(_, dt) in super::MMQ_DTYPES {
+        let want = dt != DType::Pq2_0;
+        assert_eq!(q2_on.tuning.gemm_mmq_lo(dt), want, "q2_on {dt:?}");
+    }
+    assert_eq!(
+        value_of(&q2_on, "gemm.mmq_lo@q2_0"),
+        ("true".into(), "env INFR_TUNE (gemm.mmq_lo@q2_0)".into())
+    );
+    assert_eq!(
+        value_of(&q2_on, "gemm.mmq_lo@pq2_0"),
+        (
+            "false".into(),
+            "row intel-xe-lp-anv-integrated-mmq-lo-q2-off".into()
+        )
+    );
+
+    // An unknown qualifier (outside `MMQ_DTYPES`) is rejected by `families::lookup`.
+    let bad = resolve_with(
+        &fixture(IGPU),
+        &env_cfg(&[("INFR_TUNE", "gemm.mmq_lo@f16=true")]),
+        table::builtin(),
+        None,
+    )
+    .expect_err("gemm.mmq_lo@f16 must be rejected");
+    assert!(
+        bad.contains("gemm.mmq_lo") && bad.contains("has no qualifier `@f16`"),
+        "unexpected error for gemm.mmq_lo@f16: {bad}"
+    );
 }
 
 /// `device.i8_dot` is deleted (plan 10's S13k step (d)): `kernels.vulkan.i8_dot` is the one

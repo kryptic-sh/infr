@@ -8320,7 +8320,7 @@ fn nc_prefill_gemm(
                     && crate::gemm::dp4a_kq_lo_shared_bytes(dt)
                         <= be_.caps().max_shared_memory_bytes as usize;
                 let mmq_lo = crate::gemm::native_gemm_mmq_lo_spv(dt).is_some();
-                let lo = be_.tuning().gemm_mmq_lo
+                let lo = be_.tuning().gemm_mmq_lo(dt)
                     && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
                 // The dp4a GEMM's two-code build where it fits, else the wide or 64x64 mmq tile.
                 let kq = if lo && !kq_lo && mmq_lo { false } else { kq };

@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`gemm.mmq_lo` gains a per-dtype `@<format>` qualifier axis (`MMQ_DTYPES`),
+  splitting its `TuningReport` / `infr tune show` entry into 18
+  `gemm.mmq_lo@<format>` keys** (replacing bare `gemm.mmq_lo`) and changing
+  resolved tuning report keys and tuning hashes on every device. Unqualified
+  `gemm.mmq_lo=true|false` overrides still apply to all 18 formats.
 - **`Recorder::linear_mmv_mw` and `Recorder::linear_mmv_mw_at` now return
   `infr_core::Result<()>`** (previously `()`), returning `Error::Backend` when a
   weight lacks a BDA device address or no `native_mmv_mw` SPIR-V build exists
@@ -182,6 +187,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`gemm.mmq_lo` now supports per-dtype `@<format>` overrides (`MMQ_DTYPES`),
+  and integrated Intel Xe1 under Mesa ANV disables two-code activations for
+  `Q2_0` and `PQ2_0` (`intel-xe-lp-anv-integrated-mmq-lo-q2-off`).** Single-code
+  prefill passes both `gpu_seam_tolerance_bonsai2` and
+  `gpu_seam_tolerance_bonsai2_pq2_0` on `Vulkan0` and speeds Bonsai
+  `Q2_0`/`PQ2_0` `pp512` by `+41.6%` to `+50.5%` (`Ternary-Bonsai-1.7B` `412.42`
+  → `598.51`, `4B` `163.97` → `241.86`, `8B` `91.58` → `137.81`,
+  `Ternary-Bonsai-2-2B` `PQ2_0` `396.92` → `561.94` t/s, ABBA `-r 3` means),
+  while `Q4_K_M` keeps `gemm.mmq_lo = true` via
+  `intel-xe-lp-anv-integrated-mmq-lo` because `gpu_seam_tolerance_gemma3` fails
+  single-code (`docs/kernel-tuning.md`, `docs/perf/devices/xe1-anv.md`).
 - **NVIDIA MX550 now enables `attn_split.rows_x = true`
   (`nvidia-mx550-attn-split-rows-x`).** Switching static small-m (`rows > 1`)
   split-K attention pass 1 (`attn_partial.comp`) to the bit-identical `-DROWS_X`

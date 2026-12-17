@@ -157,12 +157,15 @@ under "Dated sweeps and A/Bs", not the summary table.
   eliminated the `pp8` cliff (`1.7B` `pp8@d0` `47 → 99.2` t/s +111.1%, `pp8@8k`
   `26 → 35.6` t/s +36.9%; `4B` `pp8` `39.0`, `pp16` `71.9` t/s).
 - **Remaining gaps**:
-  - **Two-code `-DACT_LO` `pp512` tax (`gemm.mmq_lo = true`)**: shallow `pp512`
-    trails -33% to -18% on `Q4_K_M` (`Qwen3-0.6B` 930 vs 1,135, `Qwen3-1.7B` 365
-    vs 544, `gemma-3-1b-it` 681 vs 835 t/s) and -17.6% to -10.5% on
-    `Bonsai-1.7B`/`4B`/`8B` because `gemm.mmq_lo = true` runs two int8
-    activation codes per prefill matmul to maintain `gemma-3` Intel ANV accuracy
-    (`B-DP4A-GEMMA3-INT8`).
+  - **Two-code `-DACT_LO` `pp512` tax (`gemm.mmq_lo = true` on `Q4_K_M`)**:
+    shallow `pp512` trails -33% to -18% on `Q4_K_M` (`Qwen3-0.6B` 930 vs 1,135,
+    `Qwen3-1.7B` 365 vs 544, `gemma-3-1b-it` 681 vs 835 t/s) because
+    `gemm.mmq_lo = true` runs two int8 activation codes per prefill matmul to
+    maintain `gemma-3` Intel ANV accuracy (`B-DP4A-GEMMA3-INT8`). `Q2_0` and
+    `PQ2_0` now disable it via `intel-xe-lp-anv-integrated-mmq-lo-q2-off` (see
+    the 2026-12-18 A/B below: `Bonsai-1.7B`/`4B`/`8B` `Q2_0_g64` and
+    `Bonsai-2-2B` `PQ2_0` `pp512` `+41.6%` to `+50.5%`, `598.51` / `241.86` /
+    `137.81` / `561.94` t/s).
   - **Short-turn `pp2`/`pp4@8k` (`attn_partial_mrows`) and residual
     `pp8@depth`**: `pp2`/`pp4` at depth still trail -49.1% to -24% on Qwen3 and
     Bonsai (`Qwen3-0.6B` `pp4@8k` 27 vs 45 t/s -41%, `Bonsai-1.7B` `pp4@8k` 22.4
@@ -174,6 +177,45 @@ under "Dated sweeps and A/Bs", not the summary table.
     +2.5% (94.3 vs 92 t/s), a win, and `pp8@16k` to -16.7% (70.8 vs 85 t/s).
 
 ## Dated sweeps and A/Bs
+
+### 2026-12-18: `gemm.mmq_lo` per-dtype (`@q2_0`/`@pq2_0 = false`) on `pp512`
+
+- **Setup:** 2026-12-18, release build of `main` `5d113811`, `Vulkan0` (Intel
+  Xe1), Mesa ANV `26.3.1-arch1.3`, `i915`, `ubatch 256`, f16 KV, default
+  `llama-bench` workload;
+  `INFR_TUNE=gemm.mmq_lo=true|false infr bench <model> --dev Vulkan0 -p 512 -n 0 -r 3 --json`;
+  ABBA (`true false false true`), 2 rounds per arm, `-r 3`, under `gatr perf`,
+  1-minute load `0.41` to `0.68` (`Q2_0_g64` and `Q4_K_M`) and `0.14` to `0.10`
+  (`Ternary-Bonsai-2-2B` `PQ2_0`). Tolerance on `Vulkan0`
+  (`INFR_TOL_REFCACHE=on`): `gpu_seam_tolerance_bonsai2` (with
+  `INFR_TUNE=gemm.mmq_lo=false`) and `gpu_seam_tolerance_bonsai2_pq2_0` (with
+  `intel-xe-lp-anv-integrated-mmq-lo-q2-off` active by default) both PASS (`gpu`
+  Int8 prompt 0 prefill KL max `1.2809e-4` / mean `4.0574e-5`, decode KL max
+  `1.2244e-4` / mean `3.1330e-5`; prompt 2 180-tok prefill KL max `4.9926e-4` /
+  mean `1.0107e-4`, decode KL max `2.0018e-3` / mean `1.0255e-4`, top-k cos min
+  `0.999408`; `gpu-ub32` prompt 2 prefill KL max `1.1747e-3` / mean `1.2576e-4`,
+  decode KL max `4.9080e-4` / mean `9.4309e-5`; greedy 74/74 `gpu`, 89/89
+  `gpu-float`, 69/69 `gpu-kv-q8-float`); `gpu_seam_tolerance_qwen3` PASS;
+  `gpu_seam_tolerance_gemma3` FAIL (`gpu`/`gpu-ub32` prompt 1 prefill KL max
+  `6.1987e-1 > 5.2000e-1`, mean `7.3308e-2 > 2.7000e-2`, top-k cos
+  `0.675951 < 0.710600`, decode mean `5.2849e-2 > 2.7000e-2`).
+
+| Model                 | Quant    | Cell    | `true` runs (mean) t/s   | `false` runs (mean) t/s     | `false/true` |
+| --------------------- | -------- | ------- | ------------------------ | --------------------------- | -----------: |
+| `Ternary-Bonsai-1.7B` | Q2_0_g64 | `pp512` | 412.75 / 412.08 (412.42) | 598.87 / 598.15 (598.51)    |        1.451 |
+| `Ternary-Bonsai-4B`   | Q2_0_g64 | `pp512` | 163.90 / 164.04 (163.97) | 242.24 / 241.48 (241.86)    |        1.475 |
+| `Ternary-Bonsai-8B`   | Q2_0_g64 | `pp512` | 91.60 / 91.56 (91.58)    | 137.71 / 137.91 (137.81)    |        1.505 |
+| `Ternary-Bonsai-2-2B` | PQ2_0    | `pp512` | 396.89 / 396.94 (396.92) | 561.88 / 561.99 (561.94)    |        1.416 |
+| `Qwen3-0.6B`          | Q4_K_M   | `pp512` | 985.53 / 989.90 (987.72) | 1389.81 / 1388.00 (1388.91) |        1.406 |
+| `Qwen3-1.7B`          | Q4_K_M   | `pp512` | 373.67 / 373.36 (373.52) | 556.63 / 555.87 (556.25)    |        1.489 |
+
+**Verdict:** Single-code `Q2_0`/`PQ2_0` wins 4/4 Bonsai cells by `+41.6%` to
+`+50.5%` and passes both `gpu_seam_tolerance_bonsai2` and
+`gpu_seam_tolerance_bonsai2_pq2_0`, while `Q4_K_M` stays on `gemm.mmq_lo = true`
+(despite `+40.6%` / `+48.9%` on `Qwen3-0.6B`/`1.7B`) because
+`gpu_seam_tolerance_gemma3` fails single-code; backs
+`intel-xe-lp-anv-integrated-mmq-lo-q2-off`
+([`docs/kernel-tuning.md`](../../kernel-tuning.md)).
 
 ### 2026-12-17: `attn_mrows.min_rows` 4 against 2
 

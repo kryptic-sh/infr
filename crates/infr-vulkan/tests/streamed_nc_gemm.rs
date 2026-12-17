@@ -251,7 +251,8 @@ fn streamed_prefill_takes_the_non_coopmat_gemm() {
         eprintln!("skip: the non-coopmat GEMM tier runs only without f16 coopmat");
         return;
     }
-    let lo = two_codes(&be);
+    let lo_q8_0 = two_codes(&be, "q8_0");
+    let lo_q4_k = two_codes(&be, "q4_k");
     drop(be);
     let mut cases = vec![Case {
         dt: DType::Bf16,
@@ -266,7 +267,7 @@ fn streamed_prefill_takes_the_non_coopmat_gemm() {
                 dt: DType::Q8_0,
                 out_f: 128,
                 skip_rows: 128,
-                tiled: nc_mmq_q8_0(lo),
+                tiled: nc_mmq_q8_0(lo_q8_0),
                 gemv: "native_q8_0",
             },
             // Min-carrying, so the `sact` binding is in play.
@@ -274,7 +275,7 @@ fn streamed_prefill_takes_the_non_coopmat_gemm() {
                 dt: DType::Q4K,
                 out_f: 192,
                 skip_rows: 0,
-                tiled: if lo {
+                tiled: if lo_q4_k {
                     "native_gemm_mmq_q4k_lo"
                 } else {
                     "native_gemm_mmq_q4k_streamed"
@@ -290,14 +291,15 @@ fn streamed_prefill_takes_the_non_coopmat_gemm() {
     }
 }
 
-/// Whether this backend's non-coopmat tier runs two activation codes (`gemm.mmq_lo`).
-fn two_codes(be: &VulkanBackend) -> bool {
+/// Whether this backend's non-coopmat tier runs two activation codes (`gemm.mmq_lo@<format>`).
+fn two_codes(be: &VulkanBackend, format: &str) -> bool {
+    let key = format!("gemm.mmq_lo@{format}");
     let p = be
         .tuning_report()
         .params
         .iter()
-        .find(|p| p.key == "gemm.mmq_lo")
-        .expect("gemm.mmq_lo in the tuning report");
+        .find(|p| p.key == key)
+        .unwrap_or_else(|| panic!("{key} in the tuning report"));
     p.value == "true"
 }
 
@@ -366,7 +368,7 @@ fn streamed_breaching_weight_keeps_the_gemv() {
     };
     let caps = probe.capabilities();
     let narrow_q4k = narrow_q4k_gemm(&probe);
-    let lo = two_codes(&probe);
+    let lo = two_codes(&probe, "q8_0");
     drop(probe);
     // A shape whose route on this device is the tiled GEMM the tests above observe.
     let c = match (caps.f16_coopmat(), caps.i8_dot) {

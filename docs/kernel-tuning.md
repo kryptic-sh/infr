@@ -1983,18 +1983,29 @@ the scalar GEMV; the coopmat tier's Q4_K `Linear` keeps `native_warp_gemm`.
 `kernels.vulkan.mmq_fallback` (`INFR_NO_MMQ_FALLBACK`) turns the whole
 non-coopmat tier off.
 
-`gemm.mmq_lo` runs the non-coopmat tier's int8 prefill GEMMs (the dense `mmq`
-tiles and the dp4a K-quant GEMM) on two int8 codes per activation: the quantizer
-also writes a second code for what the first leaves, and the GEMMs dot both, for
-about 16-bit activation precision at the cost of a second int8 dot. A format
-with a `-DACT_LO` build reads both codes in one dispatch; any other format
-without a block-sum term runs its plain GEMM once per code. Default: off, since
-one code is faster, except on an integrated Intel Xe1 GPU (Xe-LP and Xe-LPG)
-under Mesa ANV, where a class row turns it on because one code fails gemma-3's
-Int8 row there (`CHANGELOG.md`). Cooperative-matrix devices, the decode GEMVs
-and the routed experts' GEMMs do not read it. The accuracy and the prefill cost
-measured are in [`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "Two
-int8 codes per activation".
+`gemm.mmq_lo@<format>` decides, per weight format, whether the non-coopmat
+tier's int8 prefill GEMMs (the dense `mmq` tiles and the dp4a K-quant GEMM) run
+on two int8 codes per activation: the quantizer also writes a second code for
+what the first leaves, and the GEMMs dot both, for about 16-bit activation
+precision at the cost of a second int8 dot. The formats are the 18 `MMQ_DTYPES`
+(`MOE_MMQ_DTYPES`): `q4_k`, `q6_k`, `q2_k`, `q3_k`, `q5_k`, `q8_0`, `q4_0`,
+`q5_0`, `q4_1`, `q5_1`, `iq4_nl`, `iq4_xs`, `iq2_s`, `iq3_s`, `mxfp4`, `nvfp4`,
+`q2_0` and `pq2_0`. A format with a `-DACT_LO` build reads both codes in one
+dispatch; any other format without a block-sum term runs its plain GEMM once per
+code. Default: off for all 18 formats, since one code is faster, except on an
+integrated Intel Xe1 GPU (Xe-LP and Xe-LPG) under Mesa ANV, where
+`intel-xe-lp-anv-integrated-mmq-lo` turns it on (`gemm.mmq_lo = true`) because
+one code fails gemma-3's Int8 row there (`CHANGELOG.md`), and
+`intel-xe-lp-anv-integrated-mmq-lo-q2-off` turns `gemm.mmq_lo@q2_0` and
+`gemm.mmq_lo@pq2_0` back off (`+41.6%` to `+50.5%` on Bonsai `Q2_0`/`PQ2_0`
+`pp512`, with both `gpu_seam_tolerance_bonsai2` and
+`gpu_seam_tolerance_bonsai2_pq2_0` passing single-code). Unqualified
+`INFR_TUNE=gemm.mmq_lo=false` or `=true` sets all 18 formats; a qualified key
+such as `gemm.mmq_lo@q2_0=true` overrides one format. Cooperative-matrix
+devices, the decode GEMVs and the routed experts' GEMMs do not read it. The
+accuracy and the prefill cost measured are in
+[`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "Two int8 codes per
+activation".
 
 `gemm.dp4a_kq` and `gemm.dp4a_kq_min_rows` control the non-coopmat tier's Q4_K,
 Q5_K and Q6_K prefill GEMMs on the register-blocked int8-dot GEMM

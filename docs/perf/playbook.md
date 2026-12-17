@@ -797,3 +797,23 @@ and off interleaved in one process, three runs at load average 1.2–1.6:
 - 64 KiB blocks: +4.6% to +4.9% (about 100 ns on 2.1–2.2 µs).
 - 256 KiB blocks: +0.65% to +1.24% (about 60–110 ns on 8.6–8.7 µs).
 - 1 MiB blocks: +0.02% to +0.50%.
+
+### Reverted `Q2_0`/`PQ2_0` decode and small-m prefill experiments (`backlog.md` B-BONSAI-GPU-OPT, 2026-12-18)
+
+Measured on `5d113811` under `gatr perf` (ABBA, `-r 3`, `Ternary-Bonsai-1.7B`
+`Q2_0_g64`) on NVIDIA MX550 (`Vulkan1`) and Intel Xe1 (`Vulkan0`, Mesa ANV
+26.3.1-arch1.3) and reverted:
+
+- **`native_mmv_q2_warp.comp` conditional BDA load (`(!odd && sub_off != 0u)`)
+  and `-DNO_SHARED`:** flat on MX550 (`tg128` `127.80 -> 127.30` `-0.4%`,
+  `tg64@2k` `95.82 -> 96.09` `+0.3%`, `tg256@2k` `93.71 -> 93.81` `+0.1%`) and
+  regressed Intel Xe1 (`tg128` `39.51 -> 38.53` `-2.5%`, `tg64@4k`
+  `21.64 -> 21.27` `-1.7%`).
+- **`mmv_mrow.q2_warp_max_m` (routing ordinary `m = 2..16` `Q2_0`/`PQ2_0`
+  prefills to `native_mmv_q2_warp_mrow`):** lost on every MX550 cell (`pp2@d0`
+  `242.36 -> 198.34` `-18.2%`, `pp4@d0` `334.25 -> 262.23` `-21.5%`, `pp8@d0`
+  `370.11 -> 283.00` `-23.5%`, `pp16@d0` `314.08 -> 298.49` `-5.0%`,
+  `pp4/8/16@d2048` `-16.1% / -16.2% / -3.8%`) and on Xe1 for `m >= 4` (`pp4@d0`
+  `66.03 -> 65.62` `-0.6%`, `pp8@d0` `100.09 -> 94.08` `-6.0%`, `pp16@d0`
+  `181.42 -> 100.31` `-44.7%`, `pp4@d4096` `43.01 -> 42.50` `-1.2%`, `pp8@d8192`
+  `43.82 -> 42.84` `-2.2%`; only `pp2@d0` `54.14 -> 55.38` `+2.3%`).

@@ -219,6 +219,20 @@ command = "infr tune check --dev Vulkan0 on gemma-3-1b, Qwen3-0.6B and LFM3-1.7B
 evidence = "gemma-3-1b gpu prefill mean KL 2.441e-4 (bound 2.7e-2), decode 1.688e-3 (bound 2.7e-2), every configuration PASS; on one code the gpu run fails as before (prefill mean KL 5.69e-2); Qwen3-0.6B and LFM3-1.7B PASS; the five int8 op tests pass. pp512 Qwen3-1.7B 13.09/13.08 -> 81.38/79.46 t/s, Llama-3.2-1B 22.15/21.83 -> 116.27/115.33, gemma-3-1b 15.78/15.72 -> 251.17/249.71; tg128 Qwen3-1.7B 10.22/10.11 -> 16.61/15.79, Llama-3.2-1B 14.20/13.98 -> 21.74/20.85, gemma-3-1b 9.02/9.03 -> 17.29/17.41. Against one code (device.i8_dot=true alone then, the same command in its own two rounds, load 0.28 to 3.27): pp512 Qwen3-1.7B 146.31/145.47 -> 79.25/79.21, Llama-3.2-1B 209.12/209.76 -> 114.75/114.61, gemma-3-1b 343.29/343.21 -> 247.82/247.13, tg128 unchanged within 1%. Not checked: an MoE model, whose routed experts' _xp GEMMs keep one code (none the engine supports fits the 15 GiB host; docs/backlog.md B-DP4A-GEMMA3-INT8)"
 
 [[row]]
+id = "intel-xe-lp-anv-integrated-mmq-lo-q2-off"
+match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
+verified = "maintainer"
+params = { "gemm.mmq_lo@q2_0" = false, "gemm.mmq_lo@pq2_0" = false }
+
+[row.source]
+by = "infr maintainers"
+device = "Intel(R) Graphics (RPL-U, PCI 0xa721, Xe-LP integrated, no cooperative matrices)"
+driver = "Mesa 26.3.1-arch1.3 ANV (INTEL_OPEN_SOURCE_MESA), driverVersion 0x6803001, i915"
+date = "2026-12-18"
+command = "INFR_TUNE=gemm.mmq_lo=true|false infr bench <model> --dev Vulkan0 -p 512 -n 0 -r 3 --json (ABBA true false false true, under gatr perf, release build of 5d113811, f16 KV, default llama-bench workload, load 0.41 -> 0.68 for Q2_0_g64/Q4_K_M and 0.14 -> 0.10 for Ternary-Bonsai-2-2B PQ2_0); INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on INFR_TUNE=gemm.mmq_lo=false cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=gpu_seam_tolerance_bonsai2)' (and same for gpu_seam_tolerance_qwen3 and gpu_seam_tolerance_gemma3); plus INFR_DEV=Vulkan0 INFR_TOL_REFCACHE=on cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=gpu_seam_tolerance_bonsai2_pq2_0)' with this row active by default"
+evidence = "true -> false (ABBA means of 2 rounds x 3 reps, ubatch 256): Ternary-Bonsai-1.7B Q2_0_g64 pp512 412.75/412.08 (412.42) -> 598.87/598.15 (598.51, 1.451x, +45.1%), Ternary-Bonsai-4B Q2_0_g64 pp512 163.90/164.04 (163.97) -> 242.24/241.48 (241.86, 1.475x, +47.5%), Ternary-Bonsai-8B Q2_0_g64 pp512 91.60/91.56 (91.58) -> 137.71/137.91 (137.81, 1.505x, +50.5%), Ternary-Bonsai-2-2B PQ2_0 pp512 396.89/396.94 (396.92) -> 561.88/561.99 (561.94, 1.416x, +41.6%); gpu_seam_tolerance_bonsai2 (with gemm.mmq_lo=false) and gpu_seam_tolerance_bonsai2_pq2_0 (with this row active by default) both PASS on Vulkan0 (gpu Int8 prompt 0 prefill KL max 1.2809e-4 / mean 4.0574e-5, decode KL max 1.2244e-4 / mean 3.1330e-5; prompt 2 180-tok prefill KL max 4.9926e-4 / mean 1.0107e-4, decode KL max 2.0018e-3 / mean 1.0255e-4, top-k cos min 0.999408; gpu-ub32 prompt 2 prefill KL max 1.1747e-3 / mean 1.2576e-4, decode KL max 4.9080e-4 / mean 9.4309e-5; greedy 74/74 gpu, 89/89 gpu-float, 69/69 gpu-kv-q8-float); Q4_K_M models keep gemm.mmq_lo=true via intel-xe-lp-anv-integrated-mmq-lo because gpu_seam_tolerance_gemma3 fails single-code on Vulkan0 (gpu/gpu-ub32 prompt 1 prefill KL max 6.1987e-1 > 5.2000e-1, mean 7.3308e-2 > 2.7000e-2, top-k cos 0.675951 < 0.710600, decode mean 5.2849e-2 > 2.7000e-2), even though Qwen3-0.6B passes single-code; docs/perf/devices/xe1-anv.md"
+
+[[row]]
 id = "intel-xe-lp-anv-integrated-no-dp4a-kq"
 match = { vendor = "intel", arch = "IntelXe1", driver = "INTEL_OPEN_SOURCE_MESA", integrated = true }
 verified = "maintainer"

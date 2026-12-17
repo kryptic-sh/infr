@@ -168,6 +168,33 @@ pub(crate) const MMV_MW_DTYPES: &[(&str, infr_core::DType)] = {
     ]
 };
 
+/// The quant formats the `gemm.mmq_lo` parameter is qualified by, in its storage order, with the
+/// qualifier spelling a key uses (`gemm.mmq_lo@q2_0`): every format in
+/// [`infr_core::tensor::MOE_MMQ_DTYPES`] (the non-coopmat dense dp4a MMQ tier).
+pub(crate) const MMQ_DTYPES: &[(&str, infr_core::DType)] = {
+    use infr_core::DType::*;
+    &[
+        ("q4_k", Q4K),
+        ("q6_k", Q6K),
+        ("q2_k", Q2K),
+        ("q3_k", Q3K),
+        ("q5_k", Q5K),
+        ("q8_0", Q8_0),
+        ("q4_0", Q4_0),
+        ("q5_0", Q5_0),
+        ("q4_1", Q4_1),
+        ("q5_1", Q5_1),
+        ("iq4_nl", Iq4Nl),
+        ("iq4_xs", Iq4Xs),
+        ("iq2_s", Iq2S),
+        ("iq3_s", Iq3S),
+        ("mxfp4", Mxfp4),
+        ("nvfp4", Nvfp4),
+        ("q2_0", Q2_0),
+        ("pq2_0", Pq2_0),
+    ]
+};
+
 /// The most split-K partials the coopmat attention prefill can take: the adapter sizes the
 /// `attn_pv` (`nonfa_pv`) partials scratch and the unfolded flash (`flash_po`/`pm`/`pl`) scratch
 /// for this many, and the `attn_flash.*` / `attn_pv.*` split counts are bounded by it. The
@@ -737,9 +764,10 @@ pub(crate) struct Tuning {
     pub gemm_dp4a_kq: bool,
     /// `gemm.dp4a_kq_min_rows`: rows at or below which `gemm.dp4a_kq` keeps the smaller mmq tile.
     pub gemm_dp4a_kq_min_rows: usize,
-    /// `gemm.mmq_lo`: the non-coopmat tier's prefill GEMMs on two int8 codes per activation
-    /// (`quant_q8.comp`'s `-DLO` and the GEMMs' `-DACT_LO` builds).
-    pub gemm_mmq_lo: bool,
+    /// `gemm.mmq_lo@<format>`, in [`MMQ_DTYPES`] order: the formats whose non-coopmat tier prefill
+    /// GEMMs run on two int8 codes per activation (`quant_q8.comp`'s `-DLO` and the GEMMs'
+    /// `-DACT_LO` builds; [`Tuning::gemm_mmq_lo`]).
+    pub gemm_mmq_lo: [bool; MMQ_DTYPES.len()],
     /// `gemm.mmq_wide`: tile width of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
     /// (`native_gemm_mmq_wide.comp`): `off`, `128x64`, or `128x128`.
     pub gemm_mmq_wide: crate::gemm::MmqWideTile,
@@ -846,5 +874,15 @@ impl Tuning {
             .iter()
             .position(|&(_, d)| d == dt)
             .is_some_and(|i| self.mmv_mrow_prefill_int8[i])
+    }
+
+    /// `gemm.mmq_lo` for `dt`: whether the non-coopmat tier's int8 prefill GEMMs run on two int8
+    /// codes per activation. `false` for a format the parameter has no qualifier for, which is not
+    /// in the dense dp4a MMQ tier.
+    pub fn gemm_mmq_lo(&self, dt: infr_core::DType) -> bool {
+        MMQ_DTYPES
+            .iter()
+            .position(|&(_, d)| d == dt)
+            .is_some_and(|i| self.gemm_mmq_lo[i])
     }
 }

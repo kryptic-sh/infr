@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0"
-hash = "9f565a5b"
+hash = "e6279e03"
 rows = []
 
 [params]
@@ -166,7 +166,24 @@ rows = []
 "gemm.quant_coopmat" = { value = "true", source = "default" }
 "gemm.coopmat_fresh_acc" = { value = "false", source = "default" }
 "gemm.cm8" = { value = "false", source = "default" }
-"gemm.mmq_lo" = { value = "false", source = "default" }
+"gemm.mmq_lo@q4_k" = { value = "false", source = "default" }
+"gemm.mmq_lo@q6_k" = { value = "false", source = "default" }
+"gemm.mmq_lo@q2_k" = { value = "false", source = "default" }
+"gemm.mmq_lo@q3_k" = { value = "false", source = "default" }
+"gemm.mmq_lo@q5_k" = { value = "false", source = "default" }
+"gemm.mmq_lo@q8_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@q4_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@q5_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@q4_1" = { value = "false", source = "default" }
+"gemm.mmq_lo@q5_1" = { value = "false", source = "default" }
+"gemm.mmq_lo@iq4_nl" = { value = "false", source = "default" }
+"gemm.mmq_lo@iq4_xs" = { value = "false", source = "default" }
+"gemm.mmq_lo@iq2_s" = { value = "false", source = "default" }
+"gemm.mmq_lo@iq3_s" = { value = "false", source = "default" }
+"gemm.mmq_lo@mxfp4" = { value = "false", source = "default" }
+"gemm.mmq_lo@nvfp4" = { value = "false", source = "default" }
+"gemm.mmq_lo@q2_0" = { value = "false", source = "default" }
+"gemm.mmq_lo@pq2_0" = { value = "false", source = "default" }
 "gemm.mmq_wide" = { value = "off", source = "default" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }
 "gemm_i8cm_kq.enabled" = { value = "false", source = "default" }

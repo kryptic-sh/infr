@@ -2457,19 +2457,16 @@ other sessions.
     coopmat GPU (RX 7900 XTX / RX 9060 XT) and measure against the Bonsai fork
     and at depth (16k / 32k).
 - **Prioritized remaining GPU slices (audited 2026-12-10):**
-  - **Slice B (`Q2_0`/`PQ2_0` short turns + 1-warp decode cleanup):** route
-    ordinary `m = 2..8` `Q2_0`/`PQ2_0` prefills to `native_mmv_q2_warp_mrow`
-    (add `mmv_mrow.q2_warp_max_m` + optional `MR = 8` build + per-dtype
-    `m16_wide_out_f_max` for MX550 `+9%`); refactor `native_mmv_q2_warp.comp` to
-    1 lane per full 64-elem block (3× fewer BDA loads, drop redundant `NW`
-    reloads, compile-gate dead `shared float red` on `sg >= 16` for 0 LDS on
-    MX550, and optional precomputed `sum_a` for `NR >= 2`).
-  - **Slice C (Xe1 per-dtype `gemm.mmq_lo` + 64×64 `mmq_q2_0` SWAR):** add a
-    per-dtype axis to `gemm.mmq_lo` (`@q2_0`/`@pq2_0 = false` on Intel Xe1 after
-    verifying `gpu_seam_tolerance_bonsai2` passes single-code on `Vulkan0`),
-    removing 2× DP4A / +8 KiB LDS on `mmq_wide` and 2-pass 64×64 MMQ on
-    `m = 17..64`, plus vectorize 64×64 `native_gemm_mmq_q2_0.comp` (SWAR unpack
-    replacing byte-at-a-time `rb()`).
+  - **Slice B (`Q2_0`/`PQ2_0` short turns + 1-warp decode cleanup):** remaining
+    open items after reverting the conditional BDA load / `-DNO_SHARED` and
+    `mmv_mrow.q2_warp_max_m` experiments (measurements in
+    `docs/perf/playbook.md`, "Reverted `Q2_0`/`PQ2_0` decode and small-m prefill
+    experiments"): per-dtype `m16_wide_out_f_max` (for MX550 `+9%`), and a full
+    1-lane-per-64-elem block refactor of `native_mmv_q2_warp.comp` only if it
+    avoids conditional loads (plus optional precomputed `sum_a` for `NR >= 2`).
+  - **Slice C (64×64 `mmq_q2_0` SWAR):** vectorize 64×64
+    `native_gemm_mmq_q2_0.comp` for `m = 17..64` (SWAR unpack replacing
+    byte-at-a-time `rb()`).
   - **Slice D (`Bonsai-2`/`2.5` `qwen35` graph & recurrent ops):** fold
     `gdn_v_grouped` `[hd, nk, rep] -> [hd, rep, nk]` permutation into
     `hadamard.comp` (eliminating 2,304 `Op::CopyStrided` dispatches/fwd on

@@ -5996,30 +5996,31 @@ scales, so they do not explain Intel's larger figures.
 
 ### Two int8 codes per activation (`gemm.mmq_lo`)
 
-Built from the simulation above, as the Vulkan tuning parameter `gemm.mmq_lo`
-(off by default; `INFR_TUNE=gemm.mmq_lo=true` or
-`--set kernels.vulkan.tune.gemm.mmq_lo=true` turns it on; the class row
-`intel-xe-lp-anv-integrated-mmq-lo` turns it on for integrated Intel Xe1 under
-Mesa ANV, where one code was measured outside the bounds). `quant_q8`'s `-DLO`
-build rounds a block's scale `amax/127` up to a value f16 holds (`dact`; a
-subnormal one up to its own grid; past f16's largest finite value it keeps the
-plain build's rounding, so 65504 below 65520 and inf from there), rounds the
-first code against it, adds a second int8 code per element for the remainder on
-a fixed step of `dact / QUANT_Q8_LO_DIV` (never stored, so no f16 subnormal
-coarsens it), and writes as `slo`, in f32, what `sact`'s own f16 rounding and
-the second code leave of the block's sum, in units of that step, so a format
-whose weights carry a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its min term to f32
-rounding too. (The first build stored `slo` as f16; its integer part reaches
-several thousand, where f16 steps by up to 4, so the min term was off by up to
-about `2·dact/254·|min|` per block.) The non-coopmat tier's `NcGemm::Mmq` arm
-(`nc_prefill_gemm`) then runs a `-DACT_LO` build of its GEMM, which stages the
-second code beside the first and dots both against each staged weight tile: the
-Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0 and Q8_0 `mmq` tiles, and the dp4a K-quant
-GEMM (Q4_K, Q5_K, Q6_K) where its shared memory (`dp4a_kq_lo_shared_bytes`) fits
-the device. The other formats, all without a block-sum term, run their plain
-GEMM once per code and add the second output scaled by `1/QUANT_Q8_LO_DIV`.
-Cooperative-matrix devices, the CPU, the decode GEMVs and the routed experts'
-GEMMs are untouched.
+Built from the simulation above, as the Vulkan tuning parameter
+`gemm.mmq_lo@<format>` (off by default for all 18 `MMQ_DTYPES`; unqualified
+`INFR_TUNE=gemm.mmq_lo=true` or `--set kernels.vulkan.tune.gemm.mmq_lo=true`
+turns it on for every format; the class row `intel-xe-lp-anv-integrated-mmq-lo`
+turns it on for integrated Intel Xe1 under Mesa ANV, where one code was measured
+outside the bounds for gemma-3, while `intel-xe-lp-anv-integrated-mmq-lo-q2-off`
+disables `@q2_0` and `@pq2_0` there). `quant_q8`'s `-DLO` build rounds a block's
+scale `amax/127` up to a value f16 holds (`dact`; a subnormal one up to its own
+grid; past f16's largest finite value it keeps the plain build's rounding, so
+65504 below 65520 and inf from there), rounds the first code against it, adds a
+second int8 code per element for the remainder on a fixed step of
+`dact / QUANT_Q8_LO_DIV` (never stored, so no f16 subnormal coarsens it), and
+writes as `slo`, in f32, what `sact`'s own f16 rounding and the second code
+leave of the block's sum, in units of that step, so a format whose weights carry
+a min (Q4_K, Q5_K, Q4_1, Q5_1) gets its min term to f32 rounding too. (The first
+build stored `slo` as f16; its integer part reaches several thousand, where f16
+steps by up to 4, so the min term was off by up to about `2·dact/254·|min|` per
+block.) The non-coopmat tier's `NcGemm::Mmq` arm (`nc_prefill_gemm`) then runs a
+`-DACT_LO` build of its GEMM, which stages the second code beside the first and
+dots both against each staged weight tile: the Q4_K, Q5_K, Q6_K, Q4_1, Q5_1,
+Q5_0 and Q8_0 `mmq` tiles, and the dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where
+its shared memory (`dp4a_kq_lo_shared_bytes`) fits the device. The other
+formats, all without a block-sum term, run their plain GEMM once per code and
+add the second output scaled by `1/QUANT_Q8_LO_DIV`. Cooperative-matrix devices,
+the CPU, the decode GEMVs and the routed experts' GEMMs are untouched.
 
 **Op level** (`two_code_gemms_match_the_exact_dot`, `kq_gemm_tests.rs`): on rows
 of four kinds (gemma-3-like outliers over five decades; all-positive rows with

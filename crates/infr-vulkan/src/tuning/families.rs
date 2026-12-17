@@ -6,7 +6,7 @@
 //! code chose before, on every device. Moving a default is a later, separate step.
 
 use super::ladder::Schedule;
-use super::{DeviceFacts, Tuning, MMV_MW_DTYPES};
+use super::{DeviceFacts, Tuning, MMQ_DTYPES, MMV_MW_DTYPES};
 
 /// How a parameter acts on the kernels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,6 +219,8 @@ pub(crate) enum Axis {
     None,
     /// One value per quant format of [`MMV_MW_DTYPES`] (`family.param@q4_k`).
     Dtype,
+    /// One value per quant format of [`MMQ_DTYPES`] (`gemm.mmq_lo@q2_0`).
+    MmqDtype,
 }
 
 impl Axis {
@@ -227,13 +229,14 @@ impl Axis {
         match self {
             Axis::None => Vec::new(),
             Axis::Dtype => MMV_MW_DTYPES.iter().map(|&(n, _)| n).collect(),
+            Axis::MmqDtype => MMQ_DTYPES.iter().map(|&(n, _)| n).collect(),
         }
     }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             Axis::None => "-",
-            Axis::Dtype => "dtype",
+            Axis::Dtype | Axis::MmqDtype => "dtype",
         }
     }
 }
@@ -2310,16 +2313,19 @@ pub(crate) static PARAMS: &[Param] = &[
         name: "mmq_lo",
         kind: Kind::Variant,
         ty: Ty::Bool,
-        axis: Axis::None,
-        doc: "the non-coopmat tier's int8 prefill GEMMs (mmq tiles, dp4a K-quant GEMM) on two \
-              int8 codes per activation: a second code for what the first leaves \
-              (quant_q8.comp's -DLO), about 16-bit activation precision for the cost of a \
-              second int8 dot",
+        axis: Axis::MmqDtype,
+        doc: "per weight format (MMQ_DTYPES), whether the non-coopmat tier's int8 prefill GEMMs \
+              (mmq tiles, dp4a K-quant GEMM) run on two int8 codes per activation: a second code \
+              for what the first leaves (quant_q8.comp's -DLO), about 16-bit activation precision \
+              for the cost of a second int8 dot",
         rule: "false everywhere: one code is faster; a table row turns it on for a class that \
-               needs it, where one code was measured outside gemma-3's Int8 row",
+               needs it, where one code was measured outside gemma-3's Int8 row \
+               (intel-xe-lp-anv-integrated-mmq-lo turns it on for integrated Intel Xe1 under Mesa \
+               ANV, and intel-xe-lp-anv-integrated-mmq-lo-q2-off disables @q2_0 and @pq2_0 there \
+               where single-code passes tolerance and is +42% to +51% faster on pp512)",
         default: |_, _| Value::Bool(false),
-        get: |t, _| Value::Bool(t.gemm_mmq_lo),
-        set: |t, _, v| t.gemm_mmq_lo = v.flag(),
+        get: |t, q| Value::Bool(t.gemm_mmq_lo[q.expect("qualified")]),
+        set: |t, q, v| t.gemm_mmq_lo[q.expect("qualified")] = v.flag(),
     },
     Param {
         family: "gemm",

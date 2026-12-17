@@ -429,6 +429,12 @@ act_recycle_mb = 64
 # "mmv_mrow.prefill_int8@q4_k" = true
 # Non-coopmat dp4a K-quant prefill GEMM row floor (`m > dp4a_kq_min_rows`, 1..=4096).
 # "gemm.dp4a_kq_min_rows" = 64
+# Whether the non-coopmat tier's int8 prefill GEMMs of a weight format run on two
+# int8 codes per activation (`-DACT_LO`). Unqualified ("gemm.mmq_lo") sets all 18
+# MMQ_DTYPES formats. Default: false everywhere (integrated Intel Xe1 under Mesa
+# ANV sets true via intel-xe-lp-anv-integrated-mmq-lo and disables @q2_0/@pq2_0
+# via intel-xe-lp-anv-integrated-mmq-lo-q2-off).
+# "gemm.mmq_lo@q2_0" = false
 # fp32 K-quant prefill GEMM (gemm.kq_fma) grid fill, in workgroups per compute
 # unit: the wide BN=128 tile's floor and the split-K aim. Defaults: 1, 8.
 # "gemm_kq_fma.wide_fill_per_cu" = 1
